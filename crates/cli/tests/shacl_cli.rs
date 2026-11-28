@@ -1136,6 +1136,119 @@ const SHAPES_GRAPH_DATA: &str = concat!(
 
 const SHAPES_GRAPH_IRI: &str = "http://example.org/sg";
 
+/// Rules read an immutable named base and a growing default graph. The
+/// base/default join also requires shared blank identity and RDF 1.2 rows.
+#[test]
+fn rules_name_only_original_triples_in_the_selected_base_graph() {
+    let dir = purrdf_testkit::temp_dir!().expect("tempdir");
+    let shapes = write_file(
+        dir.path(),
+        "rules.ttl",
+        r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+
+ex:insert a sh:SPARQLRule ; sh:runOnce true ;
+  sh:construct "CONSTRUCT { ex:s ex:seed ex:inferred } WHERE {}" .
+ex:read-base a sh:SPARQLRule ; sh:layer 1 ;
+  sh:construct """
+    CONSTRUCT { ex:s ex:base ?value }
+    WHERE { GRAPH <urn:graph:base> { ex:s ex:seed ?value } }
+  """ .
+ex:read-default a sh:SPARQLRule ; sh:layer 1 ;
+  sh:construct """
+    CONSTRUCT { ex:s ex:default ?value } WHERE { ex:s ex:seed ?value }
+  """ .
+ex:read-empty a sh:SPARQLRule ; sh:layer 1 ;
+  sh:construct """
+    CONSTRUCT { ex:s ex:named ex:present }
+    WHERE { GRAPH ?g {} FILTER (?g = <urn:graph:base>) }
+  """ .
+ex:join-statement a sh:SPARQLRule ; sh:layer 1 ;
+  sh:construct """
+    CONSTRUCT { ex:s ex:statement ex:visible }
+    WHERE {
+      ex:s ex:witness ?w .
+      GRAPH <urn:graph:base> {
+        ?w rdf:reifies <<( ex:s ex:seed ex:original )>> ; ex:confidence ex:certain .
+      }
+    }
+  """ .
+"#,
+    );
+    let empty = write_file(dir.path(), "empty.ttl", "");
+    let original = write_file(
+        dir.path(),
+        "original.ttl",
+        r"
+@prefix ex: <http://example.org/> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+ex:s ex:seed ex:original ; ex:witness _:w .
+_:w rdf:reifies <<( ex:s ex:seed ex:original )>> ; ex:confidence ex:certain .
+",
+    );
+    let execute = |input, extras: &[&str]| {
+        let mut args = vec!["rules", "--shapes", &shapes, "--to", "ntriples"];
+        args.extend_from_slice(extras);
+        args.push(input);
+        run(&args)
+    };
+    let law = ["--rule-dataset-law", "shacl12-ed-2026-11-23"];
+    let expected = |predicates: &[(&str, &str)]| {
+        let mut lines: Vec<_> = predicates
+            .iter()
+            .map(|(p, o)| {
+                format!(
+                    "<http://example.org/s> <http://example.org/{p}> <http://example.org/{o}> ."
+                )
+            })
+            .collect();
+        lines.sort_unstable();
+        lines
+    };
+    let answers = |result: &Output| {
+        assert_eq!(code(result), 0, "{}", stderr(result));
+        let mut lines: Vec<_> = stdout(result).lines().map(str::to_owned).collect();
+        lines.sort_unstable();
+        lines
+    };
+    assert_eq!(
+        answers(&execute(&empty, &law)),
+        expected(&[
+            ("default", "inferred"),
+            ("seed", "inferred"),
+            ("named", "present")
+        ]),
+    );
+    let coexist = [law[0], law[1], "--shapes-graph", SHAPES_GRAPH_IRI];
+    assert_eq!(
+        answers(&execute(&original, &coexist)),
+        expected(&[
+            ("default", "inferred"),
+            ("default", "original"),
+            ("seed", "inferred"),
+            ("named", "present"),
+            ("base", "original"),
+            ("statement", "visible"),
+        ]),
+    );
+    assert_eq!(
+        answers(&execute(&original, &[])),
+        expected(&[
+            ("default", "inferred"),
+            ("default", "original"),
+            ("seed", "inferred")
+        ]),
+    );
+    let collision = execute(
+        &original,
+        &[law[0], law[1], "--shapes-graph", "urn:graph:base"],
+    );
+    assert_eq!(code(&collision), 1, "{}", stderr(&collision));
+    assert!(stderr(&collision).contains("conflicts with the reserved base graph"));
+}
+
 /// THE FALSIFIABLE CORE: `shacl pack --shapes-graph` records the same absolute IRI
 /// `validate --shapes --shapes-graph` resolves and binds, so packing with the flag and
 /// validating the document with the same flag reach the byte-identical report. Before

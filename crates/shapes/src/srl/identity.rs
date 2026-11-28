@@ -89,6 +89,7 @@ impl Encoder {
 pub(super) fn program(
     set: &RuleSet<'_>,
     shapes: &crate::shapes::Shapes,
+    dataset_law: crate::rules::RuleDatasetLaw,
 ) -> Result<Digest32, crate::error::ShapesError> {
     let mut encoder = Encoder(Hasher::new());
     encoder.field(PROGRAM.as_bytes());
@@ -175,6 +176,10 @@ pub(super) fn program(
         for term in triple {
             encoder.field(term.to_string().as_bytes());
         }
+    }
+    if dataset_law != crate::rules::RuleDatasetLaw::Legacy {
+        encoder.field(b"rule-dataset-law");
+        encoder.field(dataset_law.id().as_bytes());
     }
     Ok(Digest32::from(*encoder.0.finalize().as_bytes()))
 }

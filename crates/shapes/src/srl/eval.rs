@@ -414,7 +414,8 @@ where
     let mut coordinates = crate::sparql::coordinates::snapshot();
     let recording = crate::sparql::coordinates::RecordingScope::enter();
     let outcome = (|| {
-        let program_identity = super::identity::program(set, shapes)?;
+        let dataset_law = options.dataset_law();
+        let program_identity = super::identity::program(set, shapes, dataset_law)?;
         coordinates.program = Some(program_identity);
         recording
             .bind_implementation(program_identity)
@@ -495,8 +496,23 @@ where
         let shapes_graph_iri = data
             .and_then(ShaclData::shapes_graph_iri)
             .map(ToOwned::to_owned)
-            .or_else(|| shapes.shapes_graph.clone())
-            .filter(|_| shapes.shapes_dataset.quad_count() > 0);
+            .or_else(|| shapes.shapes_graph.clone());
+        if let Some(iri) = dataset_law.base_graph_iri() {
+            if shapes_graph_iri.as_deref() == Some(iri) {
+                return Err(rules::RulesError::Shapes(
+                    format!("shapes graph <{iri}> conflicts with the reserved base graph").into(),
+                ));
+            }
+            if base.as_ref().is_some_and(|base| {
+                base.term_id_by_iri(iri)
+                    .is_some_and(|id| base.named_graphs().any(|graph| graph == id))
+            }) {
+                return Err(rules::RulesError::Shapes(
+                    format!("input graph <{iri}> conflicts with the reserved base graph").into(),
+                ));
+            }
+        }
+        let shapes_graph_iri = shapes_graph_iri.filter(|_| shapes.shapes_dataset.quad_count() > 0);
         let mut engine = Engine::<N> {
             shape: std::marker::PhantomData,
             codec: Codec::default(),
@@ -506,6 +522,7 @@ where
             shapes,
             class_supplement: crate::engine::request_subclasses(shapes),
             shapes_graph_iri,
+            dataset_law,
             empty,
             view: RefCell::new(None),
             generation: Cell::new(0),
@@ -934,8 +951,8 @@ struct LiveView {
     spent: usize,
     /// The Core graph: the compacted view plus the delta.
     core: MutableDataset,
-    /// The SPARQL dataset (the Core graph plus the shapes graph), when it is a separate
-    /// dataset; `None` when it is the Core graph.
+    /// The SPARQL dataset including any named shapes or base graph; `None` when
+    /// it is the same as the Core graph.
     sparql: Option<MutableDataset>,
     /// The view as SHACL data.
     data: Rc<ShaclData>,
@@ -1013,6 +1030,8 @@ struct Engine<'r, 'a, const N: usize> {
     class_supplement: Option<Box<crate::data::ClassSupplement>>,
     /// The shapes graph IRI a SPARQL rule sees as `$shapesGraph`.
     shapes_graph_iri: Option<String>,
+    /// The law for constructing the rule query dataset.
+    dataset_law: rules::RuleDatasetLaw,
     /// The empty dataset a pure expression is evaluated over.
     empty: ShaclData,
     /// The evaluation-graph view last built.
@@ -1147,7 +1166,13 @@ where
             rules::push_fact(&mut builder, triple, &reifiers)?;
         }
         let core = builder.freeze().map_err(crate::error::ShapesError::from)?;
-        let sparql = rules::build_round_base(&core, self.shapes, self.shapes_graph_iri.as_deref())?;
+        let sparql = rules::build_round_base(
+            &core,
+            base,
+            self.shapes,
+            self.shapes_graph_iri.as_deref(),
+            self.dataset_law,
+        )?;
         LiveView::compacted(generation, model.row_slots(), core, sparql, self)
     }
 
