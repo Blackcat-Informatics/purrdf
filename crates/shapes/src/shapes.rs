@@ -947,6 +947,8 @@ impl Shape {
 pub struct ModelOwner {
     pub(crate) index: link::ShapeIndex,
     pub(crate) functions: Box<[Arc<crate::expression::CustomFunction>]>,
+    /// Validation conditions by original shape identity, including inherited class shapes.
+    pub(crate) conditions: OnceLock<ShapeConditions>,
     pub(crate) recursion_admission: crate::recursion::cache::Admission,
     /// Non-owning anchors of installed undocumented list functions. The closures
     /// own this model, so retaining them strongly here would create a cycle.
@@ -955,6 +957,8 @@ pub struct ModelOwner {
 
 pub(crate) type WeakExpressionBody =
     std::sync::Weak<<purrdf_sparql_eval::ExprFnBody as std::ops::Deref>::Target>;
+
+pub(crate) type ShapeConditions = FastMap<Term, Vec<Term>>;
 
 purrdf_hash::debug_non_exhaustive!(ModelOwner {});
 
@@ -975,6 +979,7 @@ impl ModelOwner {
         Self {
             index: Arc::new(OnceLock::from(FastMap::default())),
             functions: Box::new([]),
+            conditions: OnceLock::new(),
             recursion_admission: crate::recursion::cache::Admission::default(),
             list_function_bodies: OnceLock::new(),
         }
@@ -993,6 +998,7 @@ impl ModelOwner {
         Ok(Arc::new(Self {
             index,
             functions: functions.into_boxed_slice(),
+            conditions: OnceLock::new(),
             recursion_admission: crate::recursion::cache::Admission::default(),
             list_function_bodies: OnceLock::new(),
         }))
@@ -1012,6 +1018,44 @@ impl ModelOwner {
 purrdf_hash::default_from_new!(ModelOwner => empty);
 
 impl ModelOwner {
+    pub(crate) fn conditions_of(&self, id: &Term) -> &[Term] {
+        self.conditions
+            .get()
+            .and_then(|entries| entries.get(id))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Conditions belong to definitions, not their handles or caller-edited bodies.
+    pub(crate) fn shape_conditions(&self, shape: &Shape) -> &[Term] {
+        let conditions = self.conditions_of(&shape.id);
+        if conditions.is_empty() || shape.as_property().is_some() {
+            return &[];
+        }
+        self.definition(&shape.id)
+            .filter(|&definition| std::ptr::eq(definition, shape))
+            .map_or(&[], |_| conditions)
+    }
+
+    pub(crate) fn property_conditions(&self, property: &PropertyShape) -> &[Term] {
+        let conditions = self.conditions_of(&property.id);
+        if conditions.is_empty() {
+            return &[];
+        }
+        self.definition(&property.id)
+            .and_then(Shape::as_property)
+            .filter(|&definition| std::ptr::eq(definition, property))
+            .map_or(&[], |_| conditions)
+    }
+
+    pub(crate) fn install_conditions(&self, conditions: ShapeConditions) -> Result<(), String> {
+        if !conditions.is_empty() {
+            self.conditions
+                .set(conditions)
+                .map_err(|_| "validation conditions were already installed".to_owned())?;
+        }
+        Ok(())
+    }
+
     /// Borrow every original bare definition without exporting or cloning it.
     /// Iteration order is not a canonical identity order; consumers that emit an
     /// ordered artifact must select and sort the identities they actually use.
@@ -2564,6 +2608,7 @@ impl<'s> Parser<'s> {
         // the part no downstream test could observe. See `shapes::link`.
         let declarations: Vec<Arc<crate::expression::CustomFunction>> =
             custom_fns.iter().map(Arc::clone).collect();
+        let conditions = self.validation_conditions(&definitions)?;
         let owner = if preparation != Preparation::SourceOccurrences {
             let owner = link::link_shapes(
                 definitions,
@@ -2586,6 +2631,7 @@ impl<'s> Parser<'s> {
             ModelOwner::from_declarations(Arc::clone(&self.node_shape_index), declarations)
                 .map_err(|error| error.to_string())?
         };
+        owner.install_conditions(conditions)?;
         let recursion_source = match self.check_shape_recursion(&owner) {
             Ok(analysis) => analysis,
             Err(refusal) => {

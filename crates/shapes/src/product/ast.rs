@@ -898,7 +898,8 @@ impl AstWriter {
         }
         let id = self.owners.len() as u64;
         self.owners.insert(address, id);
-        self.tag(2);
+        let conditions = owner.conditions.get();
+        self.tag(if conditions.is_some() { 3 } else { 2 });
         self.uint(id);
         self.index(&owner.index)?;
         self.count(owner.functions.len());
@@ -908,6 +909,18 @@ impl AstWriter {
                 .get(&Arc::as_ptr(function).addr())
                 .ok_or_else(|| malformed("retained function was not inventoried"))?;
             self.uint(id);
+        }
+        if let Some(conditions) = conditions {
+            let mut rows: Vec<_> = conditions.iter().collect();
+            rows.sort_unstable_by(|(left, _), (right, _)| crate::term::canonical_cmp(left, right));
+            self.count(rows.len());
+            for (shape, conditions) in rows {
+                self.term(shape)?;
+                self.count(conditions.len());
+                for condition in conditions {
+                    self.term(condition)?;
+                }
+            }
         }
         Ok(())
     }
@@ -2158,7 +2171,8 @@ impl<'a> AstReader<'a> {
     }
 
     fn owner(&mut self) -> Result<Option<Arc<ModelOwner>>, ShapesProductError> {
-        match self.tag("ModelOwner", 3)? {
+        let tag = self.tag("ModelOwner", 4)?;
+        match tag {
             0 => Ok(None),
             1 => {
                 let id = self.uint()?;
@@ -2182,6 +2196,26 @@ impl<'a> AstReader<'a> {
                     reader.custom_function(id)
                 })?;
                 let owner = ModelOwner::from_declarations(index, functions)?;
+                if tag == 3 {
+                    let count = self.count()?;
+                    if count == 0 {
+                        return Err(malformed("empty validation-condition table"));
+                    }
+                    let mut conditions = crate::shapes::ShapeConditions::default();
+                    for _ in 0..count {
+                        let shape = self.term()?;
+                        let values = self.seq(Self::term)?;
+                        if values.is_empty()
+                            || !values
+                                .windows(2)
+                                .all(|pair| crate::term::canonical_cmp(&pair[0], &pair[1]).is_lt())
+                            || conditions.insert(shape, values).is_some()
+                        {
+                            return Err(malformed("invalid validation-condition table"));
+                        }
+                    }
+                    owner.install_conditions(conditions).map_err(malformed)?;
+                }
                 self.owners.push(Arc::clone(&owner));
                 Ok(Some(owner))
             }
@@ -3100,6 +3134,16 @@ pub(crate) fn decode_ast(bytes: &[u8]) -> Result<AstParts, ShapesProductError> {
     for (index, rows) in reader.indexes.iter().zip(definitions) {
         if let Some(rows) = rows {
             ModelOwner::install_definitions(index, rows)?;
+        }
+    }
+    for owner in &reader.owners {
+        if let Some(conditions) = owner.conditions.get() {
+            for (shape, values) in conditions {
+                owner.definition_required(shape)?;
+                for condition in values {
+                    owner.definition_required(condition)?;
+                }
+            }
         }
     }
     for (function, body) in reader.functions.iter().zip(bodies) {

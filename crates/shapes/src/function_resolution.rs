@@ -187,6 +187,12 @@ impl Walk<'_> {
             self.model = previous_model;
             return;
         }
+        if self.model.conditions.get().is_some() {
+            let model = Arc::clone(&self.model);
+            for condition in model.shape_conditions(shape) {
+                self.reference(condition, false);
+            }
+        }
         let id = shape.id.to_string();
         self.exprs(&shape.deactivated_when, &id);
         for rule in &shape.rules {
@@ -203,6 +209,12 @@ impl Walk<'_> {
     fn property(&mut self, property: &PropertyShape) {
         if !crate::PreparationRefusal::admit_walk(&mut self.refusal) {
             return;
+        }
+        if self.model.conditions.get().is_some() {
+            let model = Arc::clone(&self.model);
+            for condition in model.property_conditions(property) {
+                self.reference(condition, false);
+            }
         }
         let id = property.id.to_string();
         self.exprs(&property.deactivated_when, &id);

@@ -51,6 +51,148 @@ fn parsed(
 }
 
 #[test]
+fn validation_conditions_gate_the_focus_without_leaking_results_after_restore() {
+    let text = r#"
+        ex:Owner sh:targetNode ex:active, ex:inactive;
+            sh:closed true; sh:ignoredProperties (ex:enabled); sh:property ex:Property .
+        ex:Property sh:path ex:code; sh:condition ex:Gate; sh:pattern "^yes$" .
+        ex:Gate sh:property [ sh:path ex:enabled; sh:hasValue true ] .
+        ex:Outer sh:targetNode ex:outerActive, ex:outerInactive;
+            sh:property [ sh:path ex:child; sh:node ex:Nested ] .
+        ex:Nested sh:condition ex:Gate; sh:class ex:Eligible .
+    "#;
+    let profile = ShaclProfile::from_id("shacl-ed-2026-11-26").unwrap();
+    assert_eq!(profile, ShaclProfile::ED_20261126);
+    let options = ValidationOptions::default().with_profile(profile);
+    let shapes = parsed(text, &options).expect("the latest Core profile admits shape conditions");
+    assert!(
+        parsed(
+            text,
+            &ValidationOptions::default().with_profile(ShaclProfile::ED_20261106)
+        )
+        .is_err(),
+        "the earlier Core draft does not admit a condition on a shape"
+    );
+    let malformed = text.replace("sh:condition ex:Gate", "sh:condition 7");
+    assert!(
+        parsed(&malformed, &options)
+            .unwrap_err()
+            .to_string()
+            .contains("condition-node")
+    );
+    let data = turtle::data(
+        PREFIXES,
+        r#"
+        ex:active ex:enabled true; ex:code "no" .
+        ex:inactive ex:code "no" .
+        ex:outerActive ex:child ex:active .
+        ex:outerInactive ex:child ex:inactive .
+        "#,
+    );
+    let check = |report: &purrdf_shapes::report::ValidationReport| {
+        let mut focuses = report
+            .results
+            .iter()
+            .map(|result| result.focus_node.to_string())
+            .collect::<Vec<_>>();
+        focuses.sort_unstable();
+        assert_eq!(
+            focuses,
+            [
+                "<http://example.org/active>",
+                "<http://example.org/outerActive>"
+            ],
+            "neither condition failures to conform nor a skipped property alter the report"
+        );
+    };
+    check(&engine::validate_dataset(&data, &shapes).unwrap());
+    let prepared = PreparedShapes::new(shapes);
+    let bytes = prepared
+        .to_product(
+            &ShapesProfile::CORE,
+            &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+        )
+        .unwrap();
+    let restored = ShapesProduct::open(&bytes)
+        .unwrap()
+        .admit_with_options(&ShapesProfile::CORE, &HostBindings::empty(), &options)
+        .unwrap();
+    check(
+        &restored
+            .bind_shared_dataset(Arc::clone(&data))
+            .unwrap()
+            .validate()
+            .unwrap(),
+    );
+    let rebuilt = ShapesProduct::open(&bytes)
+        .unwrap()
+        .rebuild_with_options(&ShapesProfile::CORE, &HostBindings::empty(), &options)
+        .unwrap();
+    check(
+        &rebuilt
+            .bind_shared_dataset(data)
+            .unwrap()
+            .validate()
+            .unwrap(),
+    );
+    assert!(
+        ShapesProduct::open(&bytes)
+            .unwrap()
+            .admit_with_options(
+                &ShapesProfile::CORE,
+                &HostBindings::empty(),
+                &ValidationOptions::default(),
+            )
+            .is_err(),
+        "the compatibility law must not silently strip a product's validation gates"
+    );
+}
+
+#[test]
+fn validation_conditions_propagate_execution_failure_after_a_false_condition() {
+    let text = r#"
+        ex:S sh:targetNode ex:n; sh:condition ex:False, ex:Query; sh:class ex:Person .
+        ex:False sh:class ex:Unrelated .
+        ex:Query sh:sparql [ sh:select '''
+            SELECT $this WHERE { $this ?p ?o MINUS { $this ?p 7 } }
+        ''' ] .
+    "#;
+    let options = ValidationOptions::default().with_profile(ShaclProfile::ED_20261126);
+    let shapes = parsed(text, &options).expect("the condition query's failure is deferred");
+    let data = turtle::data(PREFIXES, "ex:n a ex:Person .");
+    let error = engine::validate_dataset(&data, &shapes).unwrap_err();
+    assert!(error.to_string().contains("MINUS"), "{error}");
+}
+
+#[test]
+fn validation_conditions_observe_the_selected_recursive_truth() {
+    use purrdf_shapes::recursion::{RecursionOptions, RecursionSemantics};
+    let text = "ex:S sh:targetNode ex:n; sh:condition ex:Gate; sh:class ex:Person .
+                ex:Gate sh:node ex:Gate .";
+    let data = turtle::data(PREFIXES, "ex:n ex:p 1 .");
+    for (semantics, conforms) in [
+        (RecursionSemantics::Lfp, true),
+        (RecursionSemantics::Gfp, false),
+    ] {
+        let options = ValidationOptions::default()
+            .with_profile(ShaclProfile::ED_20261126)
+            .with_recursion(RecursionOptions {
+                semantics,
+                max_pairs: 16,
+                max_iterations: 16,
+            });
+        let shapes = parsed(text, &options).unwrap();
+        let report = engine::validate_dataset(&data, &shapes).unwrap();
+        assert_eq!(report.conforms, conforms, "{semantics:?}");
+        let negative_cycle = text.replace("sh:node ex:Gate", "sh:node ex:S");
+        assert!(
+            parsed(&negative_cycle, &options).is_err(),
+            "the gate creates a negative cycle only when the condition refers back to its owner"
+        );
+    }
+}
+
+#[test]
 fn each_dated_bundle_reaches_free_complete_and_every_binding_door() {
     let data = turtle::data(PREFIXES, r#"ex:n ex:p "aa" ."#);
     for profile in PROFILES {

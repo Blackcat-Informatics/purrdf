@@ -24,6 +24,7 @@ enum Identity {
     WorkingDraft,
     EditorsDraft,
     EditorsDraft20261106,
+    EditorsDraft20261126,
 }
 
 /// An immutable, explicitly dated SHACL semantic law.
@@ -42,6 +43,7 @@ impl purrdf_hash::error::StructuredError for ShaclProfile {
             Self(Identity::WorkingDraft) => "shacl-profile-wd-2026-09-18",
             Self(Identity::EditorsDraft) => "shacl-profile-ed-2026-10-16",
             Self(Identity::EditorsDraft20261106) => "shacl-profile-ed-2026-11-06",
+            Self(Identity::EditorsDraft20261126) => "shacl-profile-ed-2026-11-26",
         });
     }
 }
@@ -76,6 +78,11 @@ impl ShaclProfile {
     /// body runs; a shared run-once rule executes once per distinct focus node.
     pub const ED_20261106: Self = Self(Identity::EditorsDraft20261106);
 
+    /// The editor's drafts at W3C commit
+    /// `b59a977a336fd7e99a1312318923fc2ceaca7ba8` (2026-11-26).
+    /// Shapes can condition validation of each focus node on other shapes.
+    pub const ED_20261126: Self = Self(Identity::EditorsDraft20261126);
+
     /// The stable identifier accepted by [`Self::from_id`].
     #[must_use]
     pub const fn id(self) -> &'static str {
@@ -85,6 +92,7 @@ impl ShaclProfile {
             Identity::WorkingDraft => "shacl-wd-2026-09-18",
             Identity::EditorsDraft => "shacl-ed-2026-10-16",
             Identity::EditorsDraft20261106 => "shacl-ed-2026-11-06",
+            Identity::EditorsDraft20261126 => "shacl-ed-2026-11-26",
         }
     }
 
@@ -100,6 +108,7 @@ impl ShaclProfile {
             "shacl-wd-2026-09-18" => Ok(Self::WD_20260918),
             "shacl-ed-2026-10-16" => Ok(Self::ED_20261016),
             "shacl-ed-2026-11-06" => Ok(Self::ED_20261106),
+            "shacl-ed-2026-11-26" => Ok(Self::ED_20261126),
             _ => Err(UnsupportedProfile { id: id.to_owned() }),
         }
     }
@@ -116,6 +125,9 @@ impl ShaclProfile {
             ),
             Identity::EditorsDraft20261106 => Some(
                 "https://github.com/w3c/data-shapes/blob/40231dfb97c5b606d22ae733947c0d14b4f45c07/shacl12-core/index.html",
+            ),
+            Identity::EditorsDraft20261126 => Some(
+                "https://github.com/w3c/data-shapes/blob/b59a977a336fd7e99a1312318923fc2ceaca7ba8/shacl12-core/index.html",
             ),
         }
     }
@@ -135,6 +147,9 @@ impl ShaclProfile {
             Identity::EditorsDraft20261106 => Some(
                 "https://github.com/w3c/data-shapes/blob/40231dfb97c5b606d22ae733947c0d14b4f45c07/shacl12-sparql/index.html",
             ),
+            Identity::EditorsDraft20261126 => Some(
+                "https://github.com/w3c/data-shapes/blob/b59a977a336fd7e99a1312318923fc2ceaca7ba8/shacl12-sparql/index.html",
+            ),
         }
     }
 
@@ -144,7 +159,10 @@ impl ShaclProfile {
     pub const fn is_shacl12(self) -> bool {
         matches!(
             self.0,
-            Identity::WorkingDraft | Identity::EditorsDraft | Identity::EditorsDraft20261106
+            Identity::WorkingDraft
+                | Identity::EditorsDraft
+                | Identity::EditorsDraft20261106
+                | Identity::EditorsDraft20261126
         )
     }
 
@@ -158,14 +176,25 @@ impl ShaclProfile {
     pub(crate) const fn reads_editors_draft_semantics(self) -> bool {
         matches!(
             self.0,
-            Identity::Legacy | Identity::EditorsDraft | Identity::EditorsDraft20261106
+            Identity::Legacy
+                | Identity::EditorsDraft
+                | Identity::EditorsDraft20261106
+                | Identity::EditorsDraft20261126
         )
     }
 
     /// Whether the November draft's eager list arguments and shared run-once
     /// focus identity apply. Earlier dated laws and the default stay unchanged.
     pub(crate) const fn reads_november_draft_semantics(self) -> bool {
-        matches!(self.0, Identity::EditorsDraft20261106)
+        matches!(
+            self.0,
+            Identity::EditorsDraft20261106 | Identity::EditorsDraft20261126
+        )
+    }
+
+    /// Whether Core conditions apply to validation, separately from rule conditions.
+    pub(crate) const fn reads_validation_conditions(self) -> bool {
+        matches!(self.0, Identity::EditorsDraft20261126)
     }
 
     /// The required native XPath law's exact specification.
@@ -181,7 +210,10 @@ impl ShaclProfile {
             Identity::Recommendation => {
                 Some("https://www.w3.org/TR/2010/REC-xpath-functions-20101214/")
             }
-            Identity::WorkingDraft | Identity::EditorsDraft | Identity::EditorsDraft20261106 => {
+            Identity::WorkingDraft
+            | Identity::EditorsDraft
+            | Identity::EditorsDraft20261106
+            | Identity::EditorsDraft20261126 => {
                 Some("https://www.w3.org/TR/2017/REC-xpath-functions-31-20170321/")
             }
         }
@@ -197,9 +229,10 @@ impl ShaclProfile {
         match self.0 {
             Identity::Legacy => None,
             Identity::Recommendation => Some(Profile::Xpath20),
-            Identity::WorkingDraft | Identity::EditorsDraft | Identity::EditorsDraft20261106 => {
-                Some(Profile::Xpath31)
-            }
+            Identity::WorkingDraft
+            | Identity::EditorsDraft
+            | Identity::EditorsDraft20261106
+            | Identity::EditorsDraft20261126 => Some(Profile::Xpath31),
         }
     }
 
