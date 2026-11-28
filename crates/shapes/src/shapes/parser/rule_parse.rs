@@ -624,6 +624,40 @@ impl Parser<'_> {
         Ok(predicates)
     }
 
+    /// Retain Core validation conditions by definition identity without unfolding them.
+    pub(in crate::shapes) fn validation_conditions(
+        &self,
+        definitions: &[crate::shapes::Shape],
+    ) -> Result<crate::shapes::ShapeConditions, String> {
+        let mut result = crate::shapes::ShapeConditions::default();
+        if !self.profile.reads_validation_conditions() {
+            return Ok(result);
+        }
+        for definition in definitions {
+            let mut values = self.objects_of(&definition.id, sh::CONDITION);
+            if values.is_empty() {
+                continue;
+            }
+            crate::term::sort_terms_canonical(&mut values);
+            let mut conditions = Vec::new();
+            for node in values {
+                self.class_shape_closure(&node, &mut conditions)?;
+            }
+            crate::term::sort_terms_canonical(&mut conditions);
+            result.try_reserve(1).map_err(|_| {
+                self.retain_native_refusal(
+                    purrdf_lex::allocation::StorageError::AllocationFailed.into(),
+                )
+            })?;
+            let id = definition
+                .id
+                .try_clone()
+                .map_err(|error| self.retain_native_refusal(error.into()))?;
+            result.insert(id, conditions);
+        }
+        Ok(result)
+    }
+
     /// Resolve every `sh:condition` node of a rule into parsed shapes.
     ///
     /// SHACL 1.2 Inference Rules: "The values of sh:condition at a rule must be well-formed

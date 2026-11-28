@@ -1905,6 +1905,8 @@ impl ValidationOptions {
 #[derive(Debug, Clone)]
 pub struct PreparedShapes {
     shapes: Arc<Shapes>,
+    /// Condition presence audited across the entire decoded product model.
+    carried_validation_conditions: bool,
     /// Complete analysis or the original admission refusal. A refused walk never
     /// supplies a placeholder class catalog to binding or product writing.
     classes: Result<Arc<ClassCatalog>, crate::error::PreparationRefusal>,
@@ -2072,7 +2074,7 @@ impl PreparedShapes {
             .as_ref()
             .map(|lowered| Arc::clone(lowered.classes()))
             .map_err(Clone::clone);
-        let prepared = Self::with_carried_analysis(shapes, provenance, classes);
+        let prepared = Self::with_carried_analysis(shapes, provenance, classes, false);
         let _ = prepared.lowered.set(lowered);
         prepared
     }
@@ -2099,9 +2101,11 @@ impl PreparedShapes {
         shapes: Arc<Shapes>,
         provenance: ValidatorProvenance,
         classes: Result<Arc<ClassCatalog>, crate::error::PreparationRefusal>,
+        carried_validation_conditions: bool,
     ) -> Self {
         Self {
             shapes,
+            carried_validation_conditions,
             classes,
             lowered: OnceLock::new(),
             xpath_caches: OnceLock::new(),
@@ -2552,10 +2556,12 @@ impl PreparedValidator {
         );
         let _aggregate_scope = crate::sparql::enter_aggregate_scope(Arc::clone(&shapes.aggregates));
         data.prepare_class_membership();
+        let lowered = prepared.lowered()?;
+        admit_validation_model_law(&shapes, &lowered, prepared.carried_validation_conditions)?;
         let bound = BoundShapes::bind(
             &data,
             &shapes.node_shapes,
-            prepared.lowered()?,
+            lowered,
             prepared.class_catalog()?,
             &shapes.validation_options,
         )?;
@@ -3917,6 +3923,19 @@ fn admit_native_shapes(shapes: &Shapes) -> Result<(), ShapesError> {
     Ok(())
 }
 
+/// Admit the shape model, independently of which targets will be evaluated.
+/// Product admission also accounts for every owner retained in its decoded AST.
+fn admit_validation_model_law(
+    shapes: &Shapes,
+    lowered: &LoweredShapes,
+    carried_validation_conditions: bool,
+) -> Result<(), ShapesError> {
+    lowered.admit_validation_model_law(
+        shapes.validation_options.shacl_profile,
+        carried_validation_conditions || shapes.owner.conditions.get().is_some(),
+    )
+}
+
 /// Validate a DOCUMENT against a fixed oracle shapes graph, reading none of its
 /// `sh:shapesGraph` triples as links.
 ///
@@ -4190,6 +4209,7 @@ where
     F: FnMut(&Shape, &Term) -> bool,
 {
     let lowered = Arc::new(crate::plan::lower_shapes(shapes.node_shapes.iter())?);
+    admit_validation_model_law(shapes, &lowered, false)?;
     let classes = Arc::clone(lowered.classes());
     let bound = BoundShapes::bind_untargeted(data, lowered, classes, &shapes.validation_options);
     validate_with_plan_and_focus_filter(data, shapes, &bound, &mut include_focus)

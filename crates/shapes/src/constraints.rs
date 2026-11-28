@@ -1238,6 +1238,7 @@ impl<'a> OneShotLowering<'a> {
             options.recursion.as_ref().map(|options| options.semantics),
         )?;
         let lowered = crate::plan::lower_shapes(std::iter::once(shape))?;
+        lowered.admit_validation_model_law(options.shacl_profile, false)?;
         let mut binding = lowered.bind(store.core_view(), lowered.classes());
         binding.set_validation_request(&options.clone().into());
         Ok(Self {
@@ -1494,6 +1495,9 @@ fn walk_shape_body<S: ResultSink>(
     {
         return Ok(Flow::Continue);
     }
+    if !validation_conditions_hold(context, focus, plan.shape_conditions()?)? {
+        return Ok(Flow::Continue);
+    }
 
     // --- Node-level constraints (value nodes = [focus], no path) ---
     let node_value_nodes = [ValueNode::of_focus(focus)];
@@ -1604,6 +1608,21 @@ fn walk_shape_body<S: ResultSink>(
         }
     }
     Ok(Flow::Continue)
+}
+
+/// Conditions decide whether validation applies, not what it reports. Visit
+/// every condition even if another has already failed conformance, because an
+/// execution failure must not depend on the order of unordered conditions.
+fn validation_conditions_hold<'a>(
+    context: ValidationContext<'a, '_>,
+    focus: &FocusNode,
+    conditions: impl Iterator<Item = Result<ShapePlan<'a>, crate::error::ShapesError>>,
+) -> Result<bool, crate::error::ShapesError> {
+    let mut holds = true;
+    for condition in conditions {
+        holds &= conforms_memoized(context, condition?, focus)?;
+    }
+    Ok(holds)
 }
 
 /// Whether a constraint reifier of the shape being walked deactivates its
@@ -2194,6 +2213,9 @@ fn eval_property_shape<'a, S: ResultSink>(
             property_plan.edge_deactivation(),
         )?
     {
+        return Ok(Flow::Continue);
+    }
+    if !validation_conditions_hold(context, focus, property_plan.conditions(ps)?)? {
         return Ok(Flow::Continue);
     }
     // The value nodes: the path's, plus `sh:values` / `sh:defaultValue` output

@@ -23,7 +23,7 @@ pub(crate) fn source_rank_proves_acyclic(
     dataset: &purrdf_rdf::RdfDataset,
     owner: &Arc<ModelOwner>,
 ) -> bool {
-    if !owner.functions.is_empty() {
+    if !owner.functions.is_empty() || owner.conditions.get().is_some() {
         return false;
     }
     let mut expressions = ExpressionPresence::default();
@@ -149,6 +149,14 @@ impl Parser<'_> {
         }
         memory.push(&mut parameters, (sh::TARGET_WHERE, ValueRule::Shape))?;
         for (source, shape) in shapes.iter().enumerate() {
+            for condition in owner.conditions_of(shape) {
+                let target = destination(condition)?;
+                memory.push(&mut adjacency[source], target)?;
+                memory.push(
+                    &mut dependencies,
+                    (source, target, sh::CONDITION, RecursionPolarity::Negative),
+                )?;
+            }
             for &(predicate, value_rule) in &parameters {
                 for object in self.objects_of(shape, predicate) {
                     let targets = if matches!(value_rule, ValueRule::ShapeList) {

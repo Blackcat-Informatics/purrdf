@@ -179,7 +179,9 @@ impl Parser<'_> {
                         ),
                     ));
                 }
-                if row.class == TermClass::NonValidating || (is_shape && row.on_shape()) {
+                if row.class == TermClass::NonValidating
+                    || (is_shape && row.on_shape_with_profile(self.profile))
+                {
                     continue;
                 }
                 return Err(format!(
@@ -374,6 +376,13 @@ impl Parser<'_> {
                 shapes.insert(object);
             }
         }
+        if self.profile.reads_validation_conditions() {
+            for (subject, _, object) in self.quads_with(None, Some(sh::CONDITION), None) {
+                if matches!(object, Term::NamedNode(_) | Term::BlankNode(_)) && !skip(&subject) {
+                    shapes.insert(object);
+                }
+            }
+        }
         for component in crate::spec::implemented().components() {
             for p in component.params() {
                 match p.value {
@@ -513,9 +522,9 @@ impl Parser<'_> {
                 ));
             }
             let allowed = if is_parameter {
-                row.on_parameter_declaration()
+                row.on_parameter_declaration() || row.on_shape_with_profile(self.profile)
             } else {
-                row.on_shape()
+                row.on_shape_with_profile(self.profile)
             } || (is_sparql_executable && SPARQL_EXECUTABLE_TERMS.contains(&p));
             if !allowed {
                 return Err(format!(
@@ -547,6 +556,14 @@ impl Parser<'_> {
                 TermClass::NonValidating => check_non_validating_value(shape, p, object)?,
                 TermClass::Structural(Role::ComputedValues) => {
                     self.check_computed_values_site(shape, p, is_parameter)?;
+                }
+                TermClass::Rule
+                    if p == sh::CONDITION
+                        && !matches!(object, Term::NamedNode(_) | Term::BlankNode(_)) =>
+                {
+                    return Err(format!(
+                        "condition-node: sh:condition {object} of {shape} must be a well-formed shape"
+                    ));
                 }
                 TermClass::Structural(_) | TermClass::Rule => {}
                 TermClass::Refused(_) => {}
