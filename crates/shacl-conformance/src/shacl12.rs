@@ -18,9 +18,9 @@
 //!
 //! * an entry of a type this module does not know is a PANIC, never a skip;
 //! * every `.ttl` under the suite root that lists `mf:entries` must be reached
-//!   from a root ([`W3C12_UNREACHED_MANIFESTS`] is empty). Three vendored files
-//!   carry approved entries that no upstream manifest includes; they are walked
-//!   as extra roots, each with its reason, in [`W3C12_UNINCLUDED_MANIFESTS`];
+//!   from a root ([`W3C12_UNREACHED_MANIFESTS`] is empty). The vendored file
+//!   that carries an approved entry no upstream manifest includes is walked
+//!   as an extra root listed in [`W3C12_UNINCLUDED_MANIFESTS`];
 //! * every node a reached manifest TYPES as a test must be one of its listed
 //!   entries, so a test declared but never listed cannot vanish either — save
 //!   the one evidenced stray in [`W3C12_UNLISTED_TYPED_NODES`];
@@ -51,7 +51,7 @@ pub const SHACL12_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../vector
 /// The `gh-pages` commit of `w3c/data-shapes` the vendored suite was taken from
 /// (`vectors/shacl12/PROVENANCE.md`, written by `scripts/vendor-shacl12.py`).
 /// Bump only together with that script's pin, on a deliberate re-vendor.
-pub const W3C12_SUITE_COMMIT: &str = "40231dfb97c5b606d22ae733947c0d14b4f45c07";
+pub const W3C12_SUITE_COMMIT: &str = "b59a977a336fd7e99a1312318923fc2ceaca7ba8";
 
 /// Independent SPARQL Rules corpus for the supported 2026-09-19 Working Draft.
 /// This root is outside the SHACL EARL and has its own vendor pin.
@@ -62,7 +62,11 @@ pub const W3C12_SPARQL_RL_SUITE_COMMIT: &str = "4cd469867a1cc6d2fff80e8a40723b26
 /// `inference-rules/` but not `sparql-rl/`). These are the entries the Working
 /// Group's reports page collects, so they are the scope of a SHACL 1.2 EARL
 /// report. Bump only on a deliberate re-vendor.
-pub const W3C12_SHACL_ROOT_APPROVED: usize = 591;
+pub const W3C12_SHACL_ROOT_APPROVED: usize = 592;
+
+/// Exact number of proposed validation cases reachable from the SHACL root.
+/// These cases are run and reported separately and are not EARL assertions.
+pub const W3C12_SHACL_ROOT_PROPOSED: usize = 13;
 
 /// Entries the engine fails against their UNAMENDED expectation because the
 /// specification text contradicts that expectation: `(test id, the clause and the
@@ -104,14 +108,14 @@ pub fn default_conformance_class(folder: &str) -> Option<&'static str> {
 ///
 /// The per-type split is pinned by [`W3C12_CASES_BY_TYPE`]; this is its sum.
 /// Bump only on a deliberate re-vendor (the corpus is byte-frozen).
-pub const W3C12_TOTAL_CASES: usize = 801;
+pub const W3C12_TOTAL_CASES: usize = 815;
 
 /// The discovered count of each test type, pinned so a walk that lost one kind
 /// of test while gaining another cannot keep the total.
 pub const W3C12_CASES_BY_TYPE: &[(&str, usize)] = &[
-    ("sht:Validate", 274),
+    ("sht:Validate", 287),
     ("sht:EvalNodeExpr", 276),
-    ("sht:Infer", 42),
+    ("sht:Infer", 43),
     ("srlt:RulesPositiveSyntaxTest", 111),
     ("srlt:RulesNegativeSyntaxTest", 30),
     ("srlt:RulesPositiveWellFormednessTest", 4),

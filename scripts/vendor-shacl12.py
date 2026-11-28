@@ -38,7 +38,7 @@ import urllib.request
 from pathlib import Path
 
 REPO = "w3c/data-shapes"
-COMMIT = "40231dfb97c5b606d22ae733947c0d14b4f45c07"
+COMMIT = "b59a977a336fd7e99a1312318923fc2ceaca7ba8"
 SPARQL_RL_COMMIT = "4cd469867a1cc6d2fff80e8a40723b26c695d67a"
 LICENSE_NAME = "W3C Software and Document License"
 LICENSE_URL = "http://www.w3.org/Consortium/Legal/copyright-software"
@@ -96,13 +96,13 @@ fails the build. A deliberate re-vendor regenerates that manifest with
     `tests/node-expr/README.md` and `tests/sparql-rl/README.md` (kept
     verbatim — distinct from this file).
 
-## Spec facts: the `sparql:plus` / `sparql:encode` spellings
+## SPARQL function spellings
 
 `shnex-sparql.ttl` declares the SPARQL-function node-expression bindings
-`sparql:plus` and `sparql:encode`. The SPARQL Working Group's own
+`sparql:plus` and `sparql:encode-for-uri`. The SPARQL Working Group's own
 `sparql-ns.ttl` names the same two functions `sparql:add` and
-`sparql:encodeForUri`. Both spellings name the same built-in function; an
-engine implementing SHACL 1.2 node expressions accepts both.
+`sparql:encodeForUri`. PurRDF accepts both names for each operation and
+retains the earlier SHACL spelling `sparql:encode`.
 
 ## Runtime copy
 

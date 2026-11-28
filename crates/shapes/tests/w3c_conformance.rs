@@ -545,7 +545,7 @@ fn w3c_2017_earl_subject_and_assertor_are_exact() {
     w3c_earl::check_descriptions(
         &w3c_earl::sample_bytes(&SUITE, &scope_entries(graded())),
         w3c_earl::SAMPLE_COMMIT,
-        "08adb3776709a014bc3062ede793c36275b22446",
+        "b59a977a336fd7e99a1312318923fc2ceaca7ba8",
         "shacl-rec-2017-07-20",
     )
     .unwrap_or_else(|error| panic!("{error}"));
