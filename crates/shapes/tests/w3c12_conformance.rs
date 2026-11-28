@@ -830,8 +830,7 @@ fn w3c_shacl12_conformance() {
     let total = board.total;
 
     println!(
-        "W3C SHACL 1.2 conformance scoreboard ({} approved SHACL and {} SPARQL Rules tests):",
-        W3C12_SHACL_ROOT_APPROVED, SRL_TOTAL
+        "W3C SHACL 1.2 conformance scoreboard ({W3C12_SHACL_ROOT_APPROVED} approved SHACL and {SRL_TOTAL} SPARQL Rules tests):"
     );
     for (section, tally) in &board.sections {
         println!("  {section:<36} {}", tally.line());
@@ -1091,10 +1090,10 @@ fn the_shacl_root_scope_is_pinned() {
             ),
             Root12::Shacl => match case.status {
                 Some(Status12::Approved) => {
-                    assert!(!matches!(case.body, Body::Srl(_)), "{}", case.id)
+                    assert!(!matches!(case.body, Body::Srl(_)), "{}", case.id);
                 }
                 Some(Status12::Proposed) => {
-                    assert!(matches!(case.body, Body::Validate(_)), "{}", case.id)
+                    assert!(matches!(case.body, Body::Validate(_)), "{}", case.id);
                 }
                 None => panic!("{}: a SHACL-root case needs an explicit status", case.id),
             },
