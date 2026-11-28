@@ -24,8 +24,10 @@ mod turtle;
 use std::sync::Arc;
 
 use purrdf_shapes::data::ShaclData;
-use purrdf_shapes::engine::parse_shapes;
+use purrdf_shapes::engine::{ValidationOptions, parse_shapes, validate_graphs_with_options};
 use purrdf_shapes::expression::{NodeExpr, RecursionGuard, eval_node_expr};
+use purrdf_shapes::imports::ShapesImports;
+use purrdf_shapes::profile::ShaclProfile;
 use purrdf_shapes::shapes::Constraint;
 use purrdf_shapes::term::{NamedNode, Term};
 use purrdf_shapes::text_ingest::parse_turtle_to_dataset;
@@ -355,12 +357,9 @@ fn sparql_ns_call_resolves_the_in_membership_form() {
     );
 }
 
-/// `sparql:equals` is the `=` operator; `sparql:sameValue` and
-/// `sparql:RDFterm-equal` name the same operator (the specification says
-/// `sameValue` "cannot be used directly in a query" — `=` IS its call form), so
-/// all three must agree.
+/// The compatibility law interprets all three names as the `=` operator.
 #[test]
-fn sparql_ns_equality_names_all_lower_to_the_same_operator() {
+fn compatibility_sparql_equality_names_lower_to_the_same_operator() {
     for local in ["equals", "sameValue", "RDFterm-equal"] {
         let out = outputs(
             "",
@@ -375,6 +374,97 @@ fn sparql_ns_equality_names_all_lower_to_the_same_operator() {
             "sparql:{local} must answer true for 3 = 3"
         );
     }
+}
+
+/// The current dated law separates same-value comparison from operator
+/// dispatch and term identity without changing previously released profiles.
+#[test]
+fn latest_same_value_is_not_operator_equality_or_term_identity() {
+    let parser = purrdf_sparql_algebra::SparqlParser::new();
+    assert!(
+        parser
+            .parse_query("SELECT (sameValue(1, 1) AS ?answer) WHERE {}")
+            .is_err()
+    );
+    assert!(
+        parser
+            .parse_query("SELECT (sameTerm(1, 1) AS ?answer) WHERE {}")
+            .is_ok()
+    );
+    let nan = r#""NaN"^^xsd:double "NaN"^^xsd:float"#;
+    let nested_nan = r#"<<( ex:s ex:p "NaN"^^xsd:double )>> <<( ex:s ex:p "NaN"^^xsd:float )>>"#;
+    let rounded = "1.000000000000000001 1.0E0";
+    for profile in [ShaclProfile::ED_20261106, ShaclProfile::ED_20261126] {
+        let options = ValidationOptions::default().with_profile(profile);
+        for (operands, same_value, operator_answer) in [
+            (nan, true, false),
+            (nested_nan, true, false),
+            (rounded, false, true),
+        ] {
+            for local in ["sameValue", "equals", "sameTerm", "RDFterm-equal"] {
+                let shapes = format!(
+                    "{PREFIXES} ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+                       sh:expression [ sparql:{local} ( {operands} ) ] ."
+                );
+                let report = validate_graphs_with_options(
+                    "",
+                    &shapes,
+                    None,
+                    &options,
+                    &ShapesImports::new(),
+                )
+                .unwrap();
+                assert_eq!(
+                    report.conforms,
+                    match local {
+                        "sameTerm" => false,
+                        "sameValue" if profile == ShaclProfile::ED_20261126 => same_value,
+                        _ => operator_answer,
+                    },
+                    "{profile}: sparql:{local} of {operands}"
+                );
+            }
+        }
+    }
+}
+
+/// A triple's unequal subject masks an undecidable object under `=`, but not
+/// under same-value. The same-value failure retains its SPARQL operation.
+#[test]
+fn latest_same_value_reports_an_undecidable_triple_component() {
+    let options = ValidationOptions::default().with_profile(ShaclProfile::ED_20261126);
+    let validation = |local, operands| {
+        let shapes = format!(
+            "{PREFIXES} ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+                sh:expression [ sparql:{local} ( {operands} ) ] ."
+        );
+        validate_graphs_with_options("", &shapes, None, &options, &ShapesImports::new())
+    };
+    let disjoint = r#"true "true""#;
+    for local in ["sameValue", "equals"] {
+        assert!(!validation(local, disjoint).unwrap().conforms);
+    }
+    assert!(validation("not-equals", disjoint).unwrap().conforms);
+    assert!(matches!(
+        validation(
+            "not-equals",
+            r#""iiii"^^ex:romanNumeral "iv"^^ex:romanNumeral"#
+        ),
+        Err(purrdf_shapes::ShapesError::SparqlOperation(_))
+    ));
+    let triples =
+        r#"<<( ex:a ex:p "iiii"^^ex:romanNumeral )>> <<( ex:b ex:p "iv"^^ex:romanNumeral )>>"#;
+    assert!(!validation("equals", triples).unwrap().conforms);
+    let failure = validation("sameValue", triples).expect_err("comparison is undecidable");
+    assert!(matches!(
+        failure,
+        purrdf_shapes::ShapesError::SparqlOperation(_)
+    ));
+    assert_eq!(
+        failure.failure_class(),
+        purrdf_shapes::FailureClass::Evaluation
+    );
+    assert!(failure.to_string().contains("sparql:sameValue"));
 }
 
 /// **RDF 1.2, first class**: `sparql:triple` CONSTRUCTS a triple term, and the

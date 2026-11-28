@@ -228,7 +228,7 @@ pub use eval::{
     eval, evaluate_query,
 };
 pub use execution::PreparedExecution;
-pub use expr::equal_values;
+pub use expr::{ValueComparison, compare_native_values, equal_values};
 // The debug-only escape hatch from `PreparedExecution`'s memo differential oracle,
 // re-exported at the crate root beside the handle it instruments. See
 // [`execution::set_memo_verification_enabled`] for why it exists and how narrow its

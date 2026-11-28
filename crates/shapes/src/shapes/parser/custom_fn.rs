@@ -451,7 +451,9 @@ impl Parser<'_> {
                     func.iri.as_str()
                 )
             })?;
-            check_body_args(func, &body)?;
+            if self.profile() != crate::profile::ShaclProfile::ED_20261126 {
+                check_body_args(func, &body)?;
+            }
             if parsed_bodies
                 .insert(func.iri.as_str().to_owned(), body)
                 .is_some()

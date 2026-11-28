@@ -212,6 +212,41 @@ fn exact_argument_indices_preserve_the_u64_boundary() {
     assert!(too_large.contains("exceeds u64"), "got: {too_large}");
 }
 
+/// The current law admits exact integer keys, even ones that the scope cannot
+/// bind. An absent key returns no output, while an integer subtype is not the
+/// required RDF datatype.
+#[test]
+fn latest_argument_keys_require_exact_datatype_and_read_only_the_scope() {
+    use purrdf_shapes::engine::{ValidationOptions, validate_graphs_with_options};
+    use purrdf_shapes::imports::ShapesImports;
+    use purrdf_shapes::profile::ShaclProfile;
+
+    let options = ValidationOptions::default().with_profile(ShaclProfile::ED_20261126);
+    let imports = ShapesImports::new();
+    let validate = |key, expected| {
+        let shapes = format!(
+            "{PREFIXES}
+             ex:lookup a sh:ListParameterExpressionFunction ;
+               sh:parameter [ sh:path shnex:arg0 ] ;
+               sh:bodyExpression [ shnex:arg {key} ] .
+             ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+               sh:expression [ sparql:sameTerm ( {expected}
+                   [ sparql:bound ( [ ex:lookup ( ex:a ) ] ) ] ) ] ."
+        );
+        validate_graphs_with_options("", &shapes, None, &options, &imports)
+    };
+    assert!(validate("0", "true").unwrap().conforms);
+    for absent in ["-1", "1", "18446744073709551616", "ex:absent"] {
+        assert!(validate(absent, "false").unwrap().conforms, "{absent}");
+    }
+    let error = validate(r#""0"^^xsd:unsignedInt"#, "true").expect_err("arg datatype");
+    assert!(
+        error
+            .to_string()
+            .contains("must be an IRI or an xsd:integer")
+    );
+}
+
 /// §6.2 declares the argument parameters as the contiguous `shnex:arg0 …` block, so
 /// a call with the wrong number of arguments has no reading at all and is refused at
 /// shapes-load rather than quietly binding nothing.
