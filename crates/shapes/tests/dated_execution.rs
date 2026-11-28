@@ -149,6 +149,81 @@ fn validation_conditions_gate_the_focus_without_leaking_results_after_restore() 
 }
 
 #[test]
+fn validation_conditions_survive_mixed_owner_product_admission_and_refuse_an_older_rebind() {
+    let latest = ValidationOptions::default().with_profile(ShaclProfile::ED_20261126);
+    let legacy = ValidationOptions::default();
+    let primary = parsed(
+        "ex:Other sh:targetNode ex:on; sh:class ex:Marker .",
+        &latest,
+    )
+    .unwrap();
+    let secondary = parsed(
+        "ex:S sh:targetNode ex:on, ex:off; sh:condition ex:Gate; sh:class ex:Required .
+         ex:Gate sh:class ex:Marker .",
+        &latest,
+    )
+    .unwrap();
+    let mut mixed = Arc::unwrap_or_clone(primary);
+    mixed
+        .node_shapes
+        .extend(secondary.node_shapes.iter().cloned());
+    let preparation = PreparedShapes::new(Arc::new(mixed));
+    let data = turtle::data(PREFIXES, "ex:on a ex:Marker . ex:off ex:p 1 .");
+    let check = |prepared: &PreparedShapes| {
+        let report = prepared
+            .bind_shared_dataset(Arc::clone(&data))
+            .unwrap()
+            .validate()
+            .unwrap();
+        let [result] = report.results.as_slice() else {
+            panic!(
+                "one reached conditional shape violation: {:?}",
+                report.results
+            );
+        };
+        assert_eq!(result.focus_node.to_string(), "<http://example.org/on>");
+        assert_eq!(result.source_shape.to_string(), "<http://example.org/S>");
+    };
+    check(&preparation);
+
+    let bytes = preparation
+        .to_product(
+            &ShapesProfile::CORE,
+            &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+        )
+        .unwrap();
+    let admit = |options| {
+        ShapesProduct::open(&bytes).unwrap().admit_with_options(
+            &ShapesProfile::CORE,
+            &HostBindings::empty(),
+            options,
+        )
+    };
+    let error = admit(&legacy).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("sh:condition on shapes is not admitted by legacy"),
+        "{error}"
+    );
+
+    let restored = admit(&latest).unwrap();
+    check(&restored);
+    for prepared in [preparation, restored] {
+        let error = prepared
+            .with_validation_options(legacy.clone())
+            .bind_shared_dataset(Arc::clone(&data))
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("sh:condition on shapes is not admitted by legacy"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn validation_conditions_propagate_execution_failure_after_a_false_condition() {
     let text = r#"
         ex:S sh:targetNode ex:n; sh:condition ex:False, ex:Query; sh:class ex:Person .

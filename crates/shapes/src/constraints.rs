@@ -1494,7 +1494,7 @@ fn walk_shape_body<S: ResultSink>(
     {
         return Ok(Flow::Continue);
     }
-    if !validation_conditions_hold(context, focus, plan.shape_conditions())? {
+    if !validation_conditions_hold(context, focus, plan.shape_conditions()?)? {
         return Ok(Flow::Continue);
     }
 
@@ -2214,7 +2214,7 @@ fn eval_property_shape<'a, S: ResultSink>(
     {
         return Ok(Flow::Continue);
     }
-    if !validation_conditions_hold(context, focus, property_plan.conditions(ps))? {
+    if !validation_conditions_hold(context, focus, property_plan.conditions(ps)?)? {
         return Ok(Flow::Continue);
     }
     // The value nodes: the path's, plus `sh:values` / `sh:defaultValue` output

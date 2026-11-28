@@ -197,6 +197,19 @@ impl ShaclProfile {
         matches!(self.0, Identity::EditorsDraft20261126)
     }
 
+    pub(crate) fn admit_validation_conditions(
+        self,
+        has_conditions: bool,
+    ) -> Result<(), crate::ShapesError> {
+        if has_conditions && !self.reads_validation_conditions() {
+            return Err(crate::ShapesError::Invalid(format!(
+                "sh:condition on shapes is not admitted by {}",
+                self.id()
+            )));
+        }
+        Ok(())
+    }
+
     /// The required native XPath law's exact specification.
     ///
     /// The 2017 Recommendation uses XPath 2.0 Second Edition's incorporated errata.

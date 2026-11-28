@@ -1905,6 +1905,8 @@ impl ValidationOptions {
 #[derive(Debug, Clone)]
 pub struct PreparedShapes {
     shapes: Arc<Shapes>,
+    /// Condition presence audited across the entire decoded product model.
+    carried_validation_conditions: bool,
     /// Complete analysis or the original admission refusal. A refused walk never
     /// supplies a placeholder class catalog to binding or product writing.
     classes: Result<Arc<ClassCatalog>, crate::error::PreparationRefusal>,
@@ -2072,7 +2074,7 @@ impl PreparedShapes {
             .as_ref()
             .map(|lowered| Arc::clone(lowered.classes()))
             .map_err(Clone::clone);
-        let prepared = Self::with_carried_analysis(shapes, provenance, classes);
+        let prepared = Self::with_carried_analysis(shapes, provenance, classes, false);
         let _ = prepared.lowered.set(lowered);
         prepared
     }
@@ -2099,9 +2101,11 @@ impl PreparedShapes {
         shapes: Arc<Shapes>,
         provenance: ValidatorProvenance,
         classes: Result<Arc<ClassCatalog>, crate::error::PreparationRefusal>,
+        carried_validation_conditions: bool,
     ) -> Self {
         Self {
             shapes,
+            carried_validation_conditions,
             classes,
             lowered: OnceLock::new(),
             xpath_caches: OnceLock::new(),
@@ -2552,10 +2556,19 @@ impl PreparedValidator {
         );
         let _aggregate_scope = crate::sparql::enter_aggregate_scope(Arc::clone(&shapes.aggregates));
         data.prepare_class_membership();
+        let lowered = prepared.lowered()?;
+        let profile = shapes.validation_options.shacl_profile;
+        if !profile.reads_validation_conditions() {
+            profile.admit_validation_conditions(
+                prepared.carried_validation_conditions
+                    || shapes.owner.conditions.get().is_some()
+                    || lowered.contains_validation_conditions(),
+            )?;
+        }
         let bound = BoundShapes::bind(
             &data,
             &shapes.node_shapes,
-            prepared.lowered()?,
+            lowered,
             prepared.class_catalog()?,
             &shapes.validation_options,
         )?;

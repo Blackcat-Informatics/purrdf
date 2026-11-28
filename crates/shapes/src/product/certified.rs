@@ -119,6 +119,7 @@ impl CertifiedParts {
         mut shapes: Shapes,
         host: &HostBindings<'_>,
         classes: ClassCatalog,
+        has_validation_conditions: bool,
         model: &[u8],
     ) -> Result<Self, CompleteValidationError> {
         install(&mut shapes, host)?;
@@ -142,6 +143,7 @@ impl CertifiedParts {
                     restore: ProductRestore::Admitted,
                 },
                 Ok(classes),
+                has_validation_conditions,
             ),
         })
     }

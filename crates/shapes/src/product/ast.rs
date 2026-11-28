@@ -102,6 +102,10 @@
 //! All index cells and function headers precede their definitions. Model owners
 //! encode tag 0 for absence, tag 1 and an existing owner ordinal, or tag 2 and a
 //! new sequential owner ordinal, an index ordinal and function-header ordinals.
+//! Tag 3 has the same owner fields as tag 2, followed by a nonempty sequence of
+//! (shape term, sequence of condition terms) rows sorted by shape identity.
+//! Each condition sequence is nonempty, sorted and duplicate-free. Every term
+//! names an original definition in the same owner's index.
 //! Computed references encode the original index ordinal. Allocation addresses
 //! are never written. Installation follows complete decoding and admission of
 //! the strong ownership graph; logical IRI calls may remain cyclic.
@@ -434,6 +438,8 @@ pub(crate) fn from_pack(error: PackBitsError) -> ShapesProductError {
 pub(crate) struct AstParts {
     /// The complete original declaration and computed-reference domain.
     pub(crate) owner: Arc<ModelOwner>,
+    /// Whether any retained owner carries validation conditions.
+    pub(crate) has_validation_conditions: bool,
     /// The shapes graph's top-level node shapes, in their encoded order.
     pub(crate) node_shapes: Vec<Shape>,
     /// The global rules, rule sets and rules entailment declaration.
@@ -3136,8 +3142,10 @@ pub(crate) fn decode_ast(bytes: &[u8]) -> Result<AstParts, ShapesProductError> {
             ModelOwner::install_definitions(index, rows)?;
         }
     }
+    let mut has_validation_conditions = false;
     for owner in &reader.owners {
         if let Some(conditions) = owner.conditions.get() {
+            has_validation_conditions = true;
             for (shape, values) in conditions {
                 owner.definition_required(shape)?;
                 for condition in values {
@@ -3156,6 +3164,7 @@ pub(crate) fn decode_ast(bytes: &[u8]) -> Result<AstParts, ShapesProductError> {
     }
     Ok(AstParts {
         owner,
+        has_validation_conditions,
         node_shapes,
         rules,
         box_role_vocab,

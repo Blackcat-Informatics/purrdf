@@ -1331,15 +1331,9 @@ impl<'a> ShapesProductView<'a> {
             )?)
         };
         let parts = ast::decode_ast(self.section(SECTION_AST)?)?;
-        if parts.owner.conditions.get().is_some()
-            && !options.shacl_profile.reads_validation_conditions()
-        {
-            return Err(crate::ShapesError::Invalid(format!(
-                "this product carries sh:condition on shapes, which is not admitted by {}",
-                options.shacl_profile.id()
-            ))
-            .into());
-        }
+        options
+            .shacl_profile
+            .admit_validation_conditions(parts.has_validation_conditions)?;
 
         // The shapes graph's own SPARQL-bodied function declarations, re-derived
         // from the dataset the product carries — the same move the class catalog
@@ -1436,6 +1430,7 @@ impl<'a> ShapesProductView<'a> {
             shapes,
             host,
             parts.classes,
+            parts.has_validation_conditions,
             self.section(SECTION_AST)?,
         )
         .map(CertifiedParts::into_prepared)

@@ -290,6 +290,13 @@ pub(crate) struct LoweredShapes {
 }
 
 impl LoweredShapes {
+    /// Whether any model domain in the plan carries validation conditions.
+    pub(crate) fn contains_validation_conditions(&self) -> bool {
+        self.indexes
+            .iter()
+            .any(|domain| domain.owner.conditions.get().is_some())
+    }
+
     /// The original lowering and resolved dataset row used to discover targets.
     pub(crate) fn target_binding<'a>(
         &'a self,
@@ -1308,32 +1315,36 @@ impl<'a> ShapePlan<'a> {
         self,
         id: &'a Term,
         catalog: Option<u32>,
-    ) -> impl Iterator<Item = Result<Self, crate::error::ShapesError>> + 'a {
-        catalog
-            .filter(|_| {
-                self.binding
-                    .validation_request()
-                    .shacl_profile
-                    .reads_validation_conditions()
-            })
-            .into_iter()
-            .flat_map(move |catalog| {
-                self.owner
-                    .map_or(&[][..], |owner| owner.conditions_of(id))
-                    .iter()
-                    .map(move |condition| {
-                        self.indexed(catalog, condition)?.ok_or_else(|| {
-                            crate::error::ShapesError::internal(
-                                "a validation condition is absent from its lowered catalog",
-                            )
-                        })
+    ) -> Result<
+        impl Iterator<Item = Result<Self, crate::error::ShapesError>> + 'a,
+        crate::error::ShapesError,
+    > {
+        if catalog.is_some() {
+            self.binding
+                .validation_request()
+                .shacl_profile
+                .admit_validation_conditions(true)?;
+        }
+        Ok(catalog.into_iter().flat_map(move |catalog| {
+            self.owner
+                .map_or(&[][..], |owner| owner.conditions_of(id))
+                .iter()
+                .map(move |condition| {
+                    self.indexed(catalog, condition)?.ok_or_else(|| {
+                        crate::error::ShapesError::internal(
+                            "a validation condition is absent from its lowered catalog",
+                        )
                     })
-            })
+                })
+        }))
     }
 
     pub(crate) fn shape_conditions(
         self,
-    ) -> impl Iterator<Item = Result<Self, crate::error::ShapesError>> + 'a {
+    ) -> Result<
+        impl Iterator<Item = Result<Self, crate::error::ShapesError>> + 'a,
+        crate::error::ShapesError,
+    > {
         self.conditions(&self.shape.id, self.lowered.conditions_catalog)
     }
 
@@ -1631,7 +1642,10 @@ impl<'a> PropertyPlan<'a> {
     pub(crate) fn conditions(
         self,
         property: &'a PropertyShape,
-    ) -> impl Iterator<Item = Result<ShapePlan<'a>, crate::error::ShapesError>> + 'a {
+    ) -> Result<
+        impl Iterator<Item = Result<ShapePlan<'a>, crate::error::ShapesError>> + 'a,
+        crate::error::ShapesError,
+    > {
         self.plan
             .conditions(&property.id, self.lowered.conditions_catalog)
     }
