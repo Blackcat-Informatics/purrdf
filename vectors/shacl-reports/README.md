@@ -12,7 +12,7 @@ Working Group lists. **Do not hand-edit.**
 
 - Upstream: <https://github.com/w3c/data-shapes>
   (`data-shapes-test-suite/reports/alltests.ttl`)
-- Pinned commit: `4cd469867a1cc6d2fff80e8a40723b26c695d67a`
+- Pinned commit: `b59a977a336fd7e99a1312318923fc2ceaca7ba8`
 - License: W3C Software and Document License
   (<http://www.w3.org/Consortium/Legal/copyright-software>), per the upstream
   repository's `LICENSE.md`, vendored at `vectors/shacl12/LICENSE.md` from the
@@ -21,7 +21,7 @@ Working Group lists. **Do not hand-edit.**
 
   ```sh
   git -C <data-shapes clone> show \
-    4cd469867a1cc6d2fff80e8a40723b26c695d67a:data-shapes-test-suite/reports/alltests.ttl \
+    b59a977a336fd7e99a1312318923fc2ceaca7ba8:data-shapes-test-suite/reports/alltests.ttl \
     > vectors/shacl-reports/alltests.ttl
   ```
 

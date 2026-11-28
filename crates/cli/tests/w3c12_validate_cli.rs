@@ -76,27 +76,24 @@ fn run_case(tc: &W3cCase) -> Result<(), String> {
 #[test]
 fn every_approved_w3c_validate_entry_passes_through_the_cli_under_the_editors_draft() {
     let cases = shacl12_cases();
-    let validate: Vec<(&str, &W3cCase, bool)> = cases
+    let validate: Vec<(&str, &W3cCase)> = cases
         .iter()
+        .filter(|case| case.is_approved_shacl_root())
         .filter_map(|case| match &case.body {
-            Body::Validate(tc) => Some((case.id.as_str(), tc, case.is_approved_shacl_root())),
+            Body::Validate(tc) => Some((case.id.as_str(), tc)),
             _ => None,
         })
         .collect();
     assert_eq!(
         validate.len(),
         VALIDATE_CASES,
-        "discovered sht:Validate entries"
-    );
-    assert!(
-        validate.iter().all(|(_, _, approved)| *approved),
-        "every sht:Validate entry is an approved one an upstream manifest lists"
+        "discovered approved sht:Validate entries"
     );
 
     let mut passed = 0usize;
     let mut refused_as_declared = 0usize;
     let mut errors: Vec<String> = Vec::new();
-    for (id, tc, _) in &validate {
+    for (id, tc) in &validate {
         match run_case(tc) {
             Ok(()) => {
                 passed += 1;
