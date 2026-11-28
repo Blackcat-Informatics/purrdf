@@ -2557,14 +2557,7 @@ impl PreparedValidator {
         let _aggregate_scope = crate::sparql::enter_aggregate_scope(Arc::clone(&shapes.aggregates));
         data.prepare_class_membership();
         let lowered = prepared.lowered()?;
-        let profile = shapes.validation_options.shacl_profile;
-        if !profile.reads_validation_conditions() {
-            profile.admit_validation_conditions(
-                prepared.carried_validation_conditions
-                    || shapes.owner.conditions.get().is_some()
-                    || lowered.contains_validation_conditions(),
-            )?;
-        }
+        admit_validation_model_law(&shapes, &lowered, prepared.carried_validation_conditions)?;
         let bound = BoundShapes::bind(
             &data,
             &shapes.node_shapes,
@@ -3930,6 +3923,19 @@ fn admit_native_shapes(shapes: &Shapes) -> Result<(), ShapesError> {
     Ok(())
 }
 
+/// Admit the shape model, independently of which targets will be evaluated.
+/// Product admission also accounts for every owner retained in its decoded AST.
+fn admit_validation_model_law(
+    shapes: &Shapes,
+    lowered: &LoweredShapes,
+    carried_validation_conditions: bool,
+) -> Result<(), ShapesError> {
+    lowered.admit_validation_model_law(
+        shapes.validation_options.shacl_profile,
+        carried_validation_conditions || shapes.owner.conditions.get().is_some(),
+    )
+}
+
 /// Validate a DOCUMENT against a fixed oracle shapes graph, reading none of its
 /// `sh:shapesGraph` triples as links.
 ///
@@ -4203,6 +4209,7 @@ where
     F: FnMut(&Shape, &Term) -> bool,
 {
     let lowered = Arc::new(crate::plan::lower_shapes(shapes.node_shapes.iter())?);
+    admit_validation_model_law(shapes, &lowered, false)?;
     let classes = Arc::clone(lowered.classes());
     let bound = BoundShapes::bind_untargeted(data, lowered, classes, &shapes.validation_options);
     validate_with_plan_and_focus_filter(data, shapes, &bound, &mut include_focus)

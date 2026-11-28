@@ -1238,6 +1238,7 @@ impl<'a> OneShotLowering<'a> {
             options.recursion.as_ref().map(|options| options.semantics),
         )?;
         let lowered = crate::plan::lower_shapes(std::iter::once(shape))?;
+        lowered.admit_validation_model_law(options.shacl_profile, false)?;
         let mut binding = lowered.bind(store.core_view(), lowered.classes());
         binding.set_validation_request(&options.clone().into());
         Ok(Self {

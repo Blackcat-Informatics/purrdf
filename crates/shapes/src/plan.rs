@@ -290,11 +290,23 @@ pub(crate) struct LoweredShapes {
 }
 
 impl LoweredShapes {
-    /// Whether any model domain in the plan carries validation conditions.
-    pub(crate) fn contains_validation_conditions(&self) -> bool {
-        self.indexes
-            .iter()
-            .any(|domain| domain.owner.conditions.get().is_some())
+    /// Admit the model domains before selecting focus nodes or a deactivation
+    /// branch. A containing graph or decoded product may carry additional owners.
+    pub(crate) fn admit_validation_model_law(
+        &self,
+        profile: crate::profile::ShaclProfile,
+        other_validation_conditions: bool,
+    ) -> Result<(), crate::error::ShapesError> {
+        if profile.reads_validation_conditions() {
+            return Ok(());
+        }
+        profile.admit_validation_conditions(
+            other_validation_conditions
+                || self
+                    .indexes
+                    .iter()
+                    .any(|domain| domain.owner.conditions.get().is_some()),
+        )
     }
 
     /// The original lowering and resolved dataset row used to discover targets.
