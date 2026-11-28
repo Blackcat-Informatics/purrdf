@@ -1136,8 +1136,8 @@ const SHAPES_GRAPH_DATA: &str = concat!(
 
 const SHAPES_GRAPH_IRI: &str = "http://example.org/sg";
 
-/// Rules read an immutable named base and a growing default graph. The
-/// base/default join also requires shared blank identity and RDF 1.2 rows.
+/// Rules read the original default graph as a named base and keep the growing
+/// default's flattened input. Their join preserves blanks and RDF 1.2 rows.
 #[test]
 fn rules_name_only_original_triples_in_the_selected_base_graph() {
     let dir = purrdf_testkit::temp_dir!().expect("tempdir");
@@ -1180,13 +1180,19 @@ ex:join-statement a sh:SPARQLRule ; sh:layer 1 ;
     let empty = write_file(dir.path(), "empty.ttl", "");
     let original = write_file(
         dir.path(),
-        "original.ttl",
+        "original.trig",
         r"
 @prefix ex: <http://example.org/> .
 @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
 ex:s ex:seed ex:original ; ex:witness _:w .
 _:w rdf:reifies <<( ex:s ex:seed ex:original )>> ; ex:confidence ex:certain .
+ex:otherGraph { ex:s ex:seed ex:namedOnly . }
 ",
+    );
+    let reserved = write_file(
+        dir.path(),
+        "reserved.trig",
+        "<urn:graph:base> { <http://example.org/s> <http://example.org/seed> <http://example.org/namedOnly> . }",
     );
     let execute = |input, extras: &[&str]| {
         let mut args = vec!["rules", "--shapes", &shapes, "--to", "ntriples"];
@@ -1226,6 +1232,7 @@ _:w rdf:reifies <<( ex:s ex:seed ex:original )>> ; ex:confidence ex:certain .
         answers(&execute(&original, &coexist)),
         expected(&[
             ("default", "inferred"),
+            ("default", "namedOnly"),
             ("default", "original"),
             ("seed", "inferred"),
             ("named", "present"),
@@ -1237,6 +1244,7 @@ _:w rdf:reifies <<( ex:s ex:seed ex:original )>> ; ex:confidence ex:certain .
         answers(&execute(&original, &[])),
         expected(&[
             ("default", "inferred"),
+            ("default", "namedOnly"),
             ("default", "original"),
             ("seed", "inferred")
         ]),
@@ -1246,7 +1254,10 @@ _:w rdf:reifies <<( ex:s ex:seed ex:original )>> ; ex:confidence ex:certain .
         &[law[0], law[1], "--shapes-graph", "urn:graph:base"],
     );
     assert_eq!(code(&collision), 1, "{}", stderr(&collision));
-    assert!(stderr(&collision).contains("conflicts with the reserved base graph"));
+    assert!(stderr(&collision).contains("shapes graph <urn:graph:base> conflicts"));
+    let collision = execute(&reserved, &law);
+    assert_eq!(code(&collision), 1, "{}", stderr(&collision));
+    assert!(stderr(&collision).contains("input graph <urn:graph:base> conflicts"));
 }
 
 /// THE FALSIFIABLE CORE: `shacl pack --shapes-graph` records the same absolute IRI

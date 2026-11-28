@@ -313,12 +313,27 @@ pub(crate) fn evaluate_with(
     reexecution: Reexecution,
     stop: Option<&dyn purrdf_core::StopSignal>,
 ) -> Result<Inference, rules::RulesError> {
+    evaluate_from(set, data, shapes, options, reexecution, stop, None)
+}
+
+/// The prepared data supplies the growing default graph. A raw original, when
+/// retained by the caller, is independent of that projection.
+pub(crate) fn evaluate_from(
+    set: &RuleSet<'_>,
+    data: &ShaclData,
+    shapes: &Shapes,
+    options: &rules::RuleOptions,
+    reexecution: Reexecution,
+    stop: Option<&dyn purrdf_core::StopSignal>,
+    original: Option<&RdfDataset>,
+) -> Result<Inference, rules::RulesError> {
     evaluate_shape::<4, RdfDataset, _>(set, shapes, options, reexecution, stop, || {
         let base = data.core_arc()?;
         let triples = rules::base_triples(&base);
         Ok(PreparedRuleSource {
             data: Some(data),
             base: Some(Arc::clone(&base)),
+            original,
             triples,
             finish: move |inferred: &[[Term; 3]],
                           sources: &[[Term; 3]],
@@ -374,6 +389,7 @@ pub(crate) fn evaluate_triples(
             Ok(PreparedRuleSource {
                 data: None,
                 base: None,
+                original: None,
                 triples,
                 finish: move |inferred: &[[Term; 3]],
                               sources: &[[Term; 3]],
@@ -389,6 +405,7 @@ pub(crate) fn evaluate_triples(
 struct PreparedRuleSource<'a, F> {
     data: Option<&'a ShaclData>,
     base: Option<Arc<RdfDataset>>,
+    original: Option<&'a RdfDataset>,
     triples: Vec<[Term; 3]>,
     finish: F,
 }
@@ -480,6 +497,7 @@ where
         let PreparedRuleSource {
             data,
             base,
+            original,
             triples: base_triples,
             finish,
         } = prepare()?;
@@ -503,13 +521,12 @@ where
                     format!("shapes graph <{iri}> conflicts with the reserved base graph").into(),
                 ));
             }
-            if base.as_ref().is_some_and(|base| {
-                base.term_id_by_iri(iri)
-                    .is_some_and(|id| base.named_graphs().any(|graph| graph == id))
-            }) {
-                return Err(rules::RulesError::Shapes(
-                    format!("input graph <{iri}> conflicts with the reserved base graph").into(),
-                ));
+            // A supplied raw original was checked before projection. Other
+            // callers start from the selected Core graph itself.
+            if original.is_none()
+                && let Some(base) = &base
+            {
+                dataset_law.check_base_graph_name(base)?;
             }
         }
         let shapes_graph_iri = shapes_graph_iri.filter(|_| shapes.shapes_dataset.quad_count() > 0);
@@ -518,6 +535,7 @@ where
             codec: Codec::default(),
             guards: lowered.guards,
             base,
+            original,
             originals: FastSet::default(),
             shapes,
             class_supplement: crate::engine::request_subclasses(shapes),
@@ -1020,8 +1038,10 @@ struct Engine<'r, 'a, const N: usize> {
     codec: Codec,
     /// How every guard is evaluated.
     guards: BTreeMap<(usize, GuardSite), GuardImpl<'r, 'a>>,
-    /// The base graph.
+    /// The initial Core graph.
     base: Option<Arc<RdfDataset>>,
+    /// The raw input before projection, when the caller supplied one.
+    original: Option<&'a RdfDataset>,
     /// The base graph's triples.
     originals: FastSet<[Term; 3]>,
     /// The shapes.
@@ -1168,7 +1188,7 @@ where
         let core = builder.freeze().map_err(crate::error::ShapesError::from)?;
         let sparql = rules::build_round_base(
             &core,
-            base,
+            self.original.unwrap_or(base),
             self.shapes,
             self.shapes_graph_iri.as_deref(),
             self.dataset_law,
