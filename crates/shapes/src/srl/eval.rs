@@ -313,12 +313,27 @@ pub(crate) fn evaluate_with(
     reexecution: Reexecution,
     stop: Option<&dyn purrdf_core::StopSignal>,
 ) -> Result<Inference, rules::RulesError> {
+    evaluate_from(set, data, shapes, options, reexecution, stop, None)
+}
+
+/// The prepared data supplies the growing default graph. A raw original, when
+/// retained by the caller, is independent of that projection.
+pub(crate) fn evaluate_from(
+    set: &RuleSet<'_>,
+    data: &ShaclData,
+    shapes: &Shapes,
+    options: &rules::RuleOptions,
+    reexecution: Reexecution,
+    stop: Option<&dyn purrdf_core::StopSignal>,
+    original: Option<&RdfDataset>,
+) -> Result<Inference, rules::RulesError> {
     evaluate_shape::<4, RdfDataset, _>(set, shapes, options, reexecution, stop, || {
         let base = data.core_arc()?;
         let triples = rules::base_triples(&base);
         Ok(PreparedRuleSource {
             data: Some(data),
             base: Some(Arc::clone(&base)),
+            original,
             triples,
             finish: move |inferred: &[[Term; 3]],
                           sources: &[[Term; 3]],
@@ -374,6 +389,7 @@ pub(crate) fn evaluate_triples(
             Ok(PreparedRuleSource {
                 data: None,
                 base: None,
+                original: None,
                 triples,
                 finish: move |inferred: &[[Term; 3]],
                               sources: &[[Term; 3]],
@@ -389,6 +405,7 @@ pub(crate) fn evaluate_triples(
 struct PreparedRuleSource<'a, F> {
     data: Option<&'a ShaclData>,
     base: Option<Arc<RdfDataset>>,
+    original: Option<&'a RdfDataset>,
     triples: Vec<[Term; 3]>,
     finish: F,
 }
@@ -414,7 +431,8 @@ where
     let mut coordinates = crate::sparql::coordinates::snapshot();
     let recording = crate::sparql::coordinates::RecordingScope::enter();
     let outcome = (|| {
-        let program_identity = super::identity::program(set, shapes)?;
+        let dataset_law = options.dataset_law();
+        let program_identity = super::identity::program(set, shapes, dataset_law)?;
         coordinates.program = Some(program_identity);
         recording
             .bind_implementation(program_identity)
@@ -479,6 +497,7 @@ where
         let PreparedRuleSource {
             data,
             base,
+            original,
             triples: base_triples,
             finish,
         } = prepare()?;
@@ -495,17 +514,33 @@ where
         let shapes_graph_iri = data
             .and_then(ShaclData::shapes_graph_iri)
             .map(ToOwned::to_owned)
-            .or_else(|| shapes.shapes_graph.clone())
-            .filter(|_| shapes.shapes_dataset.quad_count() > 0);
+            .or_else(|| shapes.shapes_graph.clone());
+        if let Some(iri) = dataset_law.base_graph_iri() {
+            if shapes_graph_iri.as_deref() == Some(iri) {
+                return Err(rules::RulesError::Shapes(
+                    format!("shapes graph <{iri}> conflicts with the reserved base graph").into(),
+                ));
+            }
+            // A supplied raw original was checked before projection. Other
+            // callers start from the selected Core graph itself.
+            if original.is_none()
+                && let Some(base) = &base
+            {
+                dataset_law.check_base_graph_name(base)?;
+            }
+        }
+        let shapes_graph_iri = shapes_graph_iri.filter(|_| shapes.shapes_dataset.quad_count() > 0);
         let mut engine = Engine::<N> {
             shape: std::marker::PhantomData,
             codec: Codec::default(),
             guards: lowered.guards,
             base,
+            original,
             originals: FastSet::default(),
             shapes,
             class_supplement: crate::engine::request_subclasses(shapes),
             shapes_graph_iri,
+            dataset_law,
             empty,
             view: RefCell::new(None),
             generation: Cell::new(0),
@@ -934,8 +969,8 @@ struct LiveView {
     spent: usize,
     /// The Core graph: the compacted view plus the delta.
     core: MutableDataset,
-    /// The SPARQL dataset (the Core graph plus the shapes graph), when it is a separate
-    /// dataset; `None` when it is the Core graph.
+    /// The SPARQL dataset including any named shapes or base graph; `None` when
+    /// it is the same as the Core graph.
     sparql: Option<MutableDataset>,
     /// The view as SHACL data.
     data: Rc<ShaclData>,
@@ -1003,8 +1038,10 @@ struct Engine<'r, 'a, const N: usize> {
     codec: Codec,
     /// How every guard is evaluated.
     guards: BTreeMap<(usize, GuardSite), GuardImpl<'r, 'a>>,
-    /// The base graph.
+    /// The initial Core graph.
     base: Option<Arc<RdfDataset>>,
+    /// The raw input before projection, when the caller supplied one.
+    original: Option<&'a RdfDataset>,
     /// The base graph's triples.
     originals: FastSet<[Term; 3]>,
     /// The shapes.
@@ -1013,6 +1050,8 @@ struct Engine<'r, 'a, const N: usize> {
     class_supplement: Option<Box<crate::data::ClassSupplement>>,
     /// The shapes graph IRI a SPARQL rule sees as `$shapesGraph`.
     shapes_graph_iri: Option<String>,
+    /// The law for constructing the rule query dataset.
+    dataset_law: rules::RuleDatasetLaw,
     /// The empty dataset a pure expression is evaluated over.
     empty: ShaclData,
     /// The evaluation-graph view last built.
@@ -1147,7 +1186,13 @@ where
             rules::push_fact(&mut builder, triple, &reifiers)?;
         }
         let core = builder.freeze().map_err(crate::error::ShapesError::from)?;
-        let sparql = rules::build_round_base(&core, self.shapes, self.shapes_graph_iri.as_deref())?;
+        let sparql = rules::build_round_base(
+            &core,
+            self.original.unwrap_or(base),
+            self.shapes,
+            self.shapes_graph_iri.as_deref(),
+            self.dataset_law,
+        )?;
         LiveView::compacted(generation, model.row_slots(), core, sparql, self)
     }
 
