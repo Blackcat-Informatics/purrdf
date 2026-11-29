@@ -72,9 +72,19 @@ const MAX_NARROWING_DEPTH: u32 = 8;
 /// The data-graph nodes that declare `shape` as their shape through `sh:shape`,
 /// deduplicated, in first-seen order.
 ///
-/// Empty when the data graph interns neither `sh:shape` nor the shape's term —
+/// The 2017 Recommendation defines target declarations in the shapes graph
+/// (§§2.1.3, 3.2 and 3.4). A data-side `sh:shape` triple is ordinary RDF,
+/// not an explicit target.
+/// Otherwise, empty when the data graph lacks either the predicate or shape —
 /// the ordinary case, answered by two interner lookups.
-pub(crate) fn declared_shape_targets(data: &ShaclData, shape: &Term) -> Vec<TermId> {
+pub(crate) fn declared_shape_targets(
+    data: &ShaclData,
+    shape: &Term,
+    profile: crate::profile::ShaclProfile,
+) -> Vec<TermId> {
+    if !profile.reads_explicit_shape_targets() {
+        return Vec::new();
+    }
     let ds = data.core_view();
     let Some(predicate) = ds.term_id_by_iri(sh::SHAPE) else {
         return Vec::new();
