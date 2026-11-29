@@ -834,6 +834,17 @@ impl std::error::Error for ShapesError {
     }
 }
 
+/// The authored location and RDF terms of a refused Recommendation form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecommendationOccurrence {
+    /// The shape or executable declaration that owns the occurrence.
+    pub shape: crate::term::Term,
+    /// The RDF value in that role.
+    pub value: crate::term::Term,
+    /// An authored location rather than a parser-assigned blank label.
+    pub location: String,
+}
+
 /// A preparation refusal, distinct from malformed shapes and nonconformance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -903,6 +914,28 @@ pub enum PreparationRefusal {
         regime: std::sync::Arc<crate::term::Term>,
         /// The requested validation law.
         profile: crate::profile::ShaclProfile,
+    },
+    /// An active form is ill-formed under the selected Recommendation.
+    InvalidRecommendationForm {
+        /// The exact selected law.
+        profile: crate::profile::ShaclProfile,
+        /// The parameter or expression-head IRI at the occurrence.
+        predicate: &'static str,
+        /// Its owner, authored location and RDF value.
+        occurrence: std::sync::Arc<RecommendationOccurrence>,
+        /// The normative source and section governing the form.
+        section: &'static str,
+        /// The form admitted in that role.
+        expected: &'static str,
+    },
+    /// The requested law executes a contextual form missing from the retained model.
+    MissingContextualExecution {
+        /// The exact selected law.
+        profile: crate::profile::ShaclProfile,
+        /// The original shape or rule whose role is missing.
+        node: std::sync::Arc<crate::term::Term>,
+        /// The IRI naming that role.
+        term: &'static str,
     },
     /// The retained model has different constraint-parameter annotation effects.
     IncompatibleConstraintParameterAnnotations {
@@ -1009,6 +1042,21 @@ impl fmt::Display for PreparationRefusal {
                 Ok(())
             }
             Self::IncompatibleEntailmentSelection { subject, regime, profile } => write!(out, "{subject} sh:entailment {regime} selects different rules under {profile} than in the retained model. Rebuild from the retained shapes graph under the requested profile."),
+            Self::InvalidRecommendationForm { profile, occurrence, section, expected, .. } => {
+                let RecommendationOccurrence { value, location, .. } = occurrence.as_ref();
+                write!(out, "{}: {location} has ", profile.id())?;
+                if matches!(value, crate::term::Term::BlankNode(_)) {
+                    out.write_str("a blank-node value")?;
+                } else {
+                    write!(out, "value {value}")?;
+                }
+                write!(out, "; {section} requires {expected}")
+            }
+            Self::MissingContextualExecution { profile, node, term } => write!(
+                out,
+                "the retained model omits the executable role of <{term}> at {node} under {}; rebuild the prepared product or reparse the shapes graph with the selected profile",
+                profile.id()
+            ),
             Self::IncompatibleConstraintParameterAnnotations { shape, profile } => write!(out, "the retained constraints of {shape} disagree with the annotation law of {}; rebuild the prepared product or reparse the shapes graph with the selected profile", profile.id()),
         }
     }
@@ -1043,6 +1091,14 @@ impl purrdf_hash::error::StructuredError for PreparationRefusal {
         },
         IncompatibleEntailmentSelection { subject, regime, profile } => "shapes-preparation-incompatible-entailment-selection" {
             "subject" => Term(subject.as_ref()), "regime" => Term(regime.as_ref()), "profile" => Record(profile),
+        },
+        InvalidRecommendationForm { profile, predicate, occurrence, section, expected } => "shapes-preparation-invalid-recommendation-form" {
+            "profile" => Record(profile), "shape" => Term(&occurrence.shape), "predicate" => Iri(predicate),
+            "value" => Term(&occurrence.value), "location" => Text(&occurrence.location), "section" => Text(section),
+            "expected" => Text(expected)
+        },
+        MissingContextualExecution { profile, node, term } => "shapes-preparation-missing-contextual-execution" {
+            "profile" => Record(profile), "node" => Term(node.as_ref()), "term" => Iri(term)
         },
         IncompatibleConstraintParameterAnnotations { shape, profile } => "shapes-preparation-incompatible-constraint-parameter-annotations" { "shape" => Term(shape.as_ref()), "profile" => Record(profile) },
     }

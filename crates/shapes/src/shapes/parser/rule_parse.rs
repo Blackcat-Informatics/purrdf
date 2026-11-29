@@ -126,7 +126,17 @@ impl Parser<'_> {
             .collect();
         crate::term::sort_terms_canonical(&mut globals);
         let mut global_rules = Vec::with_capacity(globals.len());
+        let mut instances = ShaclInstances::new(self.data);
+        let triple_rule = self.data.term_id_by_iri(sh::TRIPLE_RULE);
         for node in globals {
+            // AF §8 attaches rules to shapes via sh:rule. A TripleRule
+            // declaration alone is not an executable occurrence in that law.
+            if self.profile() == crate::profile::ShaclProfile::REC_20170720
+                && resolve_id(self.data, &node)
+                    .is_some_and(|id| instances.is_instance(id, triple_rule))
+            {
+                continue;
+            }
             global_rules.push(self.parse_rule(None, &node)?);
         }
         let rule_sets = self.parse_rule_sets()?;
@@ -468,7 +478,12 @@ impl Parser<'_> {
         let prebound_this = shape.is_some();
 
         let body = match kind {
-            RuleKind::Triple => self.parse_triple_rule(rule_node)?,
+            RuleKind::Triple => {
+                let saved_shape = self.current_shape.replace(owner);
+                let body = self.parse_triple_rule(rule_node);
+                self.current_shape = saved_shape;
+                body?
+            }
             RuleKind::Sparql => {
                 let owners: Vec<&Term> = shape
                     .into_iter()

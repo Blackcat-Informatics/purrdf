@@ -50,7 +50,6 @@ use crate::data_view::ShaclRead;
 use crate::error::PreparationRefusal;
 use crate::expression::{FnCall, NodeExpr, ShapeArg};
 use crate::footprint::{Footprint, FootprintWalk, applies_to_current_node};
-use crate::report::ConformanceDisallows;
 use crate::shapes::{
     AnnotatedConstraint, ClosedMode, ComponentValidator, Constraint, ConstraintAnnotation,
     NodeKindValue, Path, PropertyShape, Shape, Target,
@@ -961,12 +960,6 @@ impl DatasetBinding {
 
     pub(crate) fn validation_request(&self) -> &crate::engine::ValidationRequest {
         &self.request
-    }
-
-    /// The conformance-disallow set this binding judges against.
-    #[inline]
-    pub(crate) fn conformance_disallows(&self) -> &ConformanceDisallows {
-        &self.request.conformance_disallows
     }
 
     /// The dataset identity of a planned class, by IRI.
