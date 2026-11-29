@@ -1323,7 +1323,9 @@ impl<'a> ShapesProductView<'a> {
 
         let dataset = dataset::open_dataset(self.section(SECTION_DATASET)?)?;
         let parts = ast::decode_ast(self.section(SECTION_AST)?)?;
-        let admitted_sources = if options.shacl_profile == crate::profile::ShaclProfile::LEGACY {
+        let admitted_sources = if options.shacl_profile == crate::profile::ShaclProfile::LEGACY
+            && !parts.rules.needs_legacy_entailment_replay(&dataset)
+        {
             None
         } else {
             Some(crate::shapes::source_occurrences(

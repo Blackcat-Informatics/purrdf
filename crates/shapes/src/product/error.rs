@@ -281,7 +281,8 @@ impl From<crate::error::PreparationRefusal> for ShapesProductError {
             | crate::error::PreparationRefusal::IncompatibleNodeExpressionGrammar(_)
             | crate::error::PreparationRefusal::MissingValidationConditions(_)
             | crate::error::PreparationRefusal::UnsupportedValidationConditions(_)
-            | crate::error::PreparationRefusal::UnsupportedEntailment { .. } => {
+            | crate::error::PreparationRefusal::UnsupportedEntailment { .. }
+            | crate::error::PreparationRefusal::IncompatibleEntailmentSelection { .. } => {
                 ProductDimension::Profile
             }
             crate::error::PreparationRefusal::UnqualifiedRecursion(_) => {

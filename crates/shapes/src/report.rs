@@ -602,7 +602,8 @@ impl CompleteValidationError {
                 | crate::PreparationRefusal::IncompatibleNodeExpressionGrammar(_)
                 | crate::PreparationRefusal::MissingValidationConditions(_)
                 | crate::PreparationRefusal::UnsupportedValidationConditions(_)
-                | crate::PreparationRefusal::UnsupportedEntailment { .. }),
+                | crate::PreparationRefusal::UnsupportedEntailment { .. }
+                | crate::PreparationRefusal::IncompatibleEntailmentSelection { .. }),
             )) => error.into(),
             error => crate::product::ShapesProductError::new(
                 crate::product::ProductDimension::Malformed,

@@ -445,18 +445,17 @@ impl Request {
         } else {
             requested
         };
-        if options.shacl_profile == ShaclProfile::LEGACY && selection.is_none() {
+        let shapes = prepared.shapes();
+        let needs_sources = options.shacl_profile != ShaclProfile::LEGACY
+            || shapes
+                .rules
+                .needs_legacy_entailment_replay(shapes.dataset());
+        if !needs_sources && selection.is_none() {
             return Ok(None);
         }
-        let sources = if options.shacl_profile == ShaclProfile::LEGACY {
-            None
-        } else {
-            Some(
-                prepared
-                    .shapes()
-                    .report_sources_with_profile(options.shacl_profile)?,
-            )
-        };
+        let sources = needs_sources
+            .then(|| shapes.report_sources_with_profile(options.shacl_profile))
+            .transpose()?;
         let native =
             selection.map(|(profile, limits)| prepared.xpath_configuration(profile, limits));
         if options.shacl_profile != ShaclProfile::LEGACY

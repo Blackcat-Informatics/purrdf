@@ -261,6 +261,43 @@ pub struct RuleGraph {
 }
 
 impl RuleGraph {
+    /// Whether the effective named selection includes the compatibility alias.
+    /// An explicit all-rules selection makes every named selection redundant.
+    pub(crate) fn selects_rules_alias_as_set(&self) -> bool {
+        !self.entailment
+            && self
+                .entailment_rule_sets
+                .iter()
+                .any(|iri| iri.as_str() == sh::RULES)
+    }
+
+    /// Only a retained named alias can gain all-rules meaning under Legacy.
+    /// A programmatic selection with no matching RDF declaration keeps its
+    /// meaning. Ordinary models stop before touching any RDF index.
+    pub(crate) fn needs_legacy_entailment_replay(
+        &self,
+        dataset: &::purrdf_rdf::RdfDataset,
+    ) -> bool {
+        if !self.selects_rules_alias_as_set() {
+            return false;
+        }
+        let (Some(predicate), Some(alias)) = (
+            dataset.term_id_by_iri(sh::ENTAILMENT),
+            dataset.term_id_by_iri(sh::RULES),
+        ) else {
+            return false;
+        };
+        quads_for_pattern_ids(
+            dataset,
+            None,
+            Some(predicate),
+            Some(alias),
+            GraphFilter::AnyGraph,
+        )
+        .next()
+        .is_some()
+    }
+
     /// Check the effective regimes, including ones added without RDF declarations.
     /// Source admission retains actual authored spellings before reaching this check.
     pub(crate) fn admit_entailment(

@@ -448,9 +448,10 @@ impl ShapesError {
                     FailureClass::Evaluation
                 }
             }
-            Self::Preparation(PreparationRefusal::UnsupportedEntailment { .. }) => {
-                FailureClass::Refusal
-            }
+            Self::Preparation(
+                PreparationRefusal::UnsupportedEntailment { .. }
+                | PreparationRefusal::IncompatibleEntailmentSelection { .. },
+            ) => FailureClass::Refusal,
             Self::Storage(_) | Self::Canonical(_) | Self::Processor(_) | Self::Preparation(_) => {
                 FailureClass::Processor
             }
@@ -894,6 +895,15 @@ pub enum PreparationRefusal {
         /// Whether the refused regime is a named rule set.
         named_rule_set: bool,
     },
+    /// The retained model and the requested law select different rule sets.
+    IncompatibleEntailmentSelection {
+        /// Shapes graph declaration subject.
+        subject: std::sync::Arc<crate::term::Term>,
+        /// The authored entailment value whose interpretation changed.
+        regime: std::sync::Arc<crate::term::Term>,
+        /// The requested validation law.
+        profile: crate::profile::ShaclProfile,
+    },
     /// The retained model has different constraint-parameter annotation effects.
     IncompatibleConstraintParameterAnnotations {
         /// The shape whose asserted constraint would execute differently.
@@ -998,6 +1008,7 @@ impl fmt::Display for PreparationRefusal {
                 }
                 Ok(())
             }
+            Self::IncompatibleEntailmentSelection { subject, regime, profile } => write!(out, "{subject} sh:entailment {regime} selects different rules under {profile} than in the retained model. Rebuild from the retained shapes graph under the requested profile."),
             Self::IncompatibleConstraintParameterAnnotations { shape, profile } => write!(out, "the retained constraints of {shape} disagree with the annotation law of {}; rebuild the prepared product or reparse the shapes graph with the selected profile", profile.id()),
         }
     }
@@ -1029,6 +1040,9 @@ impl purrdf_hash::error::StructuredError for PreparationRefusal {
                 |value| purrdf_hash::error::ErrorValue::Term(value))),
             "regime" => Term(regime.as_ref()), "profile" => Record(profile),
             "named_rule_set" => Boolean(*named_rule_set), "section" => Text(ENTAILMENT_SECTION),
+        },
+        IncompatibleEntailmentSelection { subject, regime, profile } => "shapes-preparation-incompatible-entailment-selection" {
+            "subject" => Term(subject.as_ref()), "regime" => Term(regime.as_ref()), "profile" => Record(profile),
         },
         IncompatibleConstraintParameterAnnotations { shape, profile } => "shapes-preparation-incompatible-constraint-parameter-annotations" { "shape" => Term(shape.as_ref()), "profile" => Record(profile) },
     }

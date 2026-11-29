@@ -19,7 +19,7 @@ use terms::integer as int;
 use purrdf_rdf::RdfDataset;
 use purrdf_shapes::data::ShaclData;
 use purrdf_shapes::engine::{self, parse_shapes};
-use purrdf_shapes::product::{HostBindings, ShapesProduct, ShapesProfile};
+use purrdf_shapes::product::{HostBindings, ProductDimension, ShapesProduct, ShapesProfile};
 use purrdf_shapes::report::CompleteValidationError;
 use purrdf_shapes::rules::{RuleOptions, RuleProcessor, RuleSetDeclaration, infer};
 use purrdf_shapes::shapes::Shapes;
@@ -526,6 +526,179 @@ fn validate_entailment(
         .map(|report| report.conforms)
 }
 
+const ALIAS_PROFILES: [ShaclProfile; 4] = [
+    ShaclProfile::REC_20170720,
+    ShaclProfile::WD_20260918,
+    ShaclProfile::ED_20261016,
+    ShaclProfile::LEGACY,
+];
+
+fn entailment_report(
+    prepared: &engine::PreparedShapes,
+    data: &Arc<RdfDataset>,
+) -> Result<String, CompleteValidationError> {
+    Ok(prepared
+        .bind_shared_dataset(Arc::clone(data))?
+        .validate()?
+        .to_ntriples()?)
+}
+
+/// Preserve a typed refusal across both the complete and convenience doors.
+fn entailment_preparation_refusal(error: &CompleteValidationError) -> Option<&PreparationRefusal> {
+    match error {
+        CompleteValidationError::Shapes(ShapesError::Preparation(refusal)) => Some(refusal),
+        CompleteValidationError::Preparation(error) => error.preparation_refusal(),
+        _ => None,
+    }
+}
+
+fn alias_rebuild_refusal(error: &CompleteValidationError, requested: ShaclProfile) -> bool {
+    if let CompleteValidationError::Preparation(product) = error
+        && product.dimension() != ProductDimension::Profile
+    {
+        return false;
+    }
+    matches!(
+        entailment_preparation_refusal(error),
+        Some(PreparationRefusal::IncompatibleEntailmentSelection { subject, regime, profile })
+            if *profile == requested
+                && subject.as_ref() == &iri("G")
+                && matches!(regime.as_ref(), Term::NamedNode(iri)
+                    if iri.as_str() == purrdf_shapes::model::sh::RULES)
+    ) && error
+        .to_string()
+        .contains("Rebuild from the retained shapes graph")
+}
+
+fn agrees_with_fresh_entailment(
+    actual: &Result<String, CompleteValidationError>,
+    fresh: &Result<String, &PreparationRefusal>,
+    requested: ShaclProfile,
+    differs: bool,
+) -> bool {
+    match (actual, fresh) {
+        (Ok(actual), Ok(fresh)) => actual == fresh,
+        (Err(actual), Err(fresh)) => entailment_preparation_refusal(actual) == Some(*fresh),
+        (Err(error), Ok(_)) if differs => alias_rebuild_refusal(error, requested),
+        _ => false,
+    }
+}
+
+fn assert_entailment_alias_matrix(declarations: &str, conforms: [Option<bool>; 4]) {
+    let graph = rule_set_graph(declarations);
+    let text = format!("{PREFIXES}\n{graph}\nsh:Rules a sh:RuleSet ; sh:includesRuleSet ex:Both .");
+    let imports = ShapesImports::new();
+    let data = entailment_data();
+    let direct_data = engine::project_dataset(data.as_ref()).unwrap();
+    let direct_data = ShaclData::new(Arc::clone(&direct_data), direct_data, None);
+    let host = HostBindings::empty();
+    let options = |profile| engine::ValidationOptions::default().with_profile(profile);
+    let fresh = ALIAS_PROFILES.map(|profile| {
+        engine::parse_shapes_with_options(&text, None, None, None, &imports, &options(profile))
+            .map(|shapes| engine::PreparedShapes::new(Arc::new(shapes)))
+    });
+    let mut failures = Vec::new();
+    for (from, original) in fresh.iter().enumerate() {
+        let authored = ALIAS_PROFILES[from];
+        let expected = conforms[from];
+        let original = match original {
+            Ok(original) => {
+                assert_eq!(
+                    Some(validate_entailment(original, &data).unwrap()),
+                    expected
+                );
+                original
+            }
+            Err(error) => {
+                assert_eq!(expected, None);
+                assert!(
+                    matches!(
+                        entailment_preparation_refusal(error),
+                        Some(PreparationRefusal::UnsupportedEntailment { profile, .. }) if *profile == authored
+                    ),
+                    "{authored}: {error}"
+                );
+                continue;
+            }
+        };
+        let bytes = encode_entailment_product(original);
+        let product = || ShapesProduct::open(&bytes).unwrap();
+        for (to, target) in fresh.iter().enumerate() {
+            let requested = ALIAS_PROFILES[to];
+            let rebuilt =
+                product().rebuild_with_options(&ShapesProfile::CORE, &host, &options(requested));
+            let expected = target
+                .as_ref()
+                .map(|prepared| entailment_report(prepared, &data).unwrap())
+                .map_err(|error| entailment_preparation_refusal(error).unwrap());
+            let rebuilt_report = rebuilt.and_then(|p| entailment_report(&p, &data));
+            if !agrees_with_fresh_entailment(&rebuilt_report, &expected, requested, false) {
+                failures.push(format!(
+                    "{authored} -> {requested} rebuild: {rebuilt_report:?}"
+                ));
+            }
+            let rebound = original.clone().with_validation_options(options(requested));
+            let admitted =
+                product().admit_with_options(&ShapesProfile::CORE, &host, &options(requested));
+            let opaque = (requested == ShaclProfile::LEGACY).then(|| {
+                product()
+                    .admit(&ShapesProfile::CORE, &host)
+                    .map_err(Into::into)
+            });
+            let differs = expected.is_ok() && conforms[from] != conforms[to];
+            if differs && (admitted.is_ok() || opaque.as_ref().is_some_and(Result::is_ok)) {
+                failures.push(format!(
+                    "{authored} -> {requested} product exposed an incompatible model"
+                ));
+            }
+            let rebind = entailment_report(&rebound, &data);
+            let mut routes = vec![
+                ("rebind", rebind),
+                (
+                    "product",
+                    admitted.and_then(|p| entailment_report(&p, &data)),
+                ),
+            ];
+            if let Some(opaque) = opaque {
+                routes.push(("opaque", opaque.and_then(|p| entailment_report(&p, &data))));
+                routes.push((
+                    "direct Legacy validation",
+                    engine::validate_with(&direct_data, rebound.shapes())
+                        .and_then(|report| report.to_ntriples())
+                        .map_err(Into::into),
+                ));
+            }
+            for (route, result) in routes {
+                if !agrees_with_fresh_entailment(&result, &expected, requested, differs) {
+                    failures.push(format!("{authored} -> {requested} {route}: {result:?}"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn named_rules_alias_never_changes_the_retained_entailment_selection() {
+    assert_entailment_alias_matrix(
+        "ex:G sh:entailment sh:Rules",
+        [None, None, Some(true), Some(false)],
+    );
+}
+
+#[test]
+fn independently_selected_all_rules_ignore_the_named_rules_alias() {
+    assert_entailment_alias_matrix(
+        "ex:G sh:entailment sh:Rules, sh:RulesEntailment",
+        [None, None, Some(false), Some(false)],
+    );
+    assert_entailment_alias_matrix(
+        "ex:G sh:entailment sh:RulesEntailment",
+        [None, Some(false), Some(false), Some(false)],
+    );
+    assert_entailment_alias_matrix("ex:G rdfs:label \"no regime\"", [Some(false); 4]);
+}
+
 fn assert_entailment_refusal(
     error: CompleteValidationError,
     subject: Option<&Term>,
@@ -613,7 +786,11 @@ fn authored_entailment_retains_its_term_and_subject_across_retargeting() {
         );
         for &law in requested {
             let refusal = |error| {
-                assert_entailment_refusal(error, Some(&iri("G")), &regime, law, named_rule_set);
+                if extra.is_empty() {
+                    assert_entailment_refusal(error, Some(&iri("G")), &regime, law, named_rule_set);
+                } else {
+                    assert!(alias_rebuild_refusal(&error, law), "{error}");
+                }
             };
             let rebound = prepared.clone().with_validation_options(options(law));
             refusal(
