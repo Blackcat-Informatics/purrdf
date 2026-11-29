@@ -352,10 +352,10 @@ fn the_2017_profile_keeps_parameter_reifiers_inert_without_removing_rdf() {
 
 #[test]
 fn the_2017_profile_does_not_check_an_inert_reifier_message_value() {
-    let source = r#"
+    let source = "
         ex:S sh:targetNode ex:a ; sh:nodeKind sh:Literal .
         ex:R rdf:reifies <<( ex:S sh:nodeKind sh:Literal )>> ; sh:message ex:NotALiteral .
-    "#;
+    ";
     let load = |profile| {
         parse_shapes_with_options(
             &format!("{PREFIXES}{source}"),
