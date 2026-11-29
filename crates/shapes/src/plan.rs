@@ -40,6 +40,7 @@
 //! `Err`, never a panic — a panic aborts across the PyO3 and C ABI boundaries where
 //! no host has a frame to catch it.
 
+use std::num::NonZeroU32;
 use std::sync::{Arc, OnceLock};
 
 use ::purrdf_rdf::{FastMap, FastSet, IdSet, TermId};
@@ -595,7 +596,8 @@ struct LoweredIndex {
 /// traversal that could drift from the first.
 #[derive(Debug)]
 pub(crate) struct LoweredShape {
-    conditions_catalog: Option<u32>,
+    /// One-based catalog ordinal, with zero reserved for no conditions.
+    conditions_catalog: Option<NonZeroU32>,
     /// The lowered `sh:deactivated` expressions, one per entry of
     /// [`Shape::deactivated_when`].
     deactivated_when: Box<[LoweredExpr]>,
@@ -616,7 +618,8 @@ pub(crate) struct LoweredShape {
 /// The stage-0 lowering of one property shape.
 #[derive(Debug)]
 pub(crate) struct LoweredProperty {
-    conditions_catalog: Option<u32>,
+    /// One-based catalog ordinal, with zero reserved for no conditions.
+    conditions_catalog: Option<NonZeroU32>,
     /// The lowered property path — every predicate step resolved to a slot.
     path: LoweredPath,
     /// The lowered `sh:values` expression, exactly when the property shape has one.
@@ -1336,7 +1339,7 @@ impl<'a> ShapePlan<'a> {
     pub(crate) fn conditions(
         self,
         id: &'a Term,
-        catalog: Option<u32>,
+        catalog: Option<NonZeroU32>,
     ) -> Result<
         impl Iterator<Item = Result<Self, crate::error::ShapesError>> + 'a,
         crate::error::ShapesError,
@@ -1352,7 +1355,7 @@ impl<'a> ShapePlan<'a> {
                 .map_or(&[][..], |owner| owner.conditions_of(id))
                 .iter()
                 .map(move |condition| {
-                    self.indexed(catalog, condition)?.ok_or_else(|| {
+                    self.indexed(catalog.get() - 1, condition)?.ok_or_else(|| {
                         crate::error::ShapesError::internal(
                             "a validation condition is absent from its lowered catalog",
                         )
@@ -3530,7 +3533,7 @@ fn lower_reference(target: &Term, property: bool, walk: &mut ShapeWalk) -> Lower
 fn lower_conditions(
     conditions: impl FnOnce(&crate::shapes::ModelOwner) -> &[Term],
     walk: &mut ShapeWalk,
-) -> LoweringResult<Option<u32>> {
+) -> LoweringResult<Option<NonZeroU32>> {
     let Some(owner) = walk
         .owner
         .as_ref()
@@ -3539,14 +3542,28 @@ fn lower_conditions(
     else {
         return Ok(None);
     };
+    let operands = conditions(&owner);
+    let overflow = PreparationRefusal::Storage(purrdf_lex::allocation::StorageError::SizeOverflow);
+    // The common reference lookup narrows catalog positions to u32. Refuse
+    // before that can truncate a position needed by a condition.
+    if !operands.is_empty() && u32::try_from(walk.indexes.len()).is_err() {
+        return Err(overflow);
+    }
     let mut catalog = None;
-    for condition in conditions(&owner) {
+    for condition in operands {
         catalog = Some(lower_reference(condition, false, walk)?);
     }
     // Like deactivation, a failing condition must not be skipped by
     // conformance short-circuits over otherwise unordered constraints.
     walk.exhaustive_sources += usize::from(catalog.is_some());
-    Ok(catalog)
+    catalog
+        .map(|position| {
+            position
+                .checked_add(1)
+                .and_then(NonZeroU32::new)
+                .ok_or(overflow)
+        })
+        .transpose()
 }
 
 /// Lower a constraint list, in declaration order.
