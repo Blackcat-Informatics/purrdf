@@ -29,7 +29,7 @@
 //! datatype other than `xsd:string` keeps its `^^<datatype>` suffix.
 
 use crate::data_view::ShaclRead;
-use purrdf_core::{Nested, TermBox, try_fold_nested, visit_nested};
+use purrdf_core::{Nested, try_fold_nested, visit_nested};
 
 use std::cmp::Ordering;
 use std::convert::Infallible;
@@ -1052,45 +1052,72 @@ impl Term {
     /// Convert this native term into a dataset-independent [`TermValue`] — the SPARQL
     /// substitution value and the canonical lookup key.
     ///
-    /// A quoted triple is converted bottom-up over `Self::fold_nested`'s work list.
+    /// A quoted triple is converted bottom-up over the admitted native term walk.
     pub fn to_term_value(&self) -> TermValue {
-        let converted = self.fold_nested(
-            &mut (),
-            |(), term| {
-                Ok::<_, Infallible>(match term {
-                    Self::NamedNode(n) => TermValue::Iri(n.0.clone()),
-                    // [`term_ref_to_native`] scope-qualified the label on the way out
-                    // of the IR; decoding it here is the exact inverse, so a native
-                    // term used as a SPARQL pre-binding denotes the SAME node the
-                    // dataset holds rather than a second, doubly-qualified one.
-                    Self::BlankNode(b) => {
-                        let (label, scope) = ::purrdf_rdf::BlankScope::unqualify_label(b);
-                        TermValue::Blank {
-                            label: label.into_owned(),
-                            scope,
+        use purrdf_lex::allocation::{Memory, Resident};
+        self.try_to_term_value(&mut Memory::new(&mut Resident))
+            .expect("resident native term allocation")
+    }
+
+    /// Copy one operand under the caller's original native admission.
+    pub(crate) fn try_to_term_value<S: purrdf_lex::allocation::Admission + ?Sized>(
+        &self,
+        memory: &mut purrdf_lex::allocation::Memory<'_, S>,
+    ) -> Result<TermValue, purrdf_lex::allocation::StorageError> {
+        use ::purrdf_rdf::blank_label::{LabelAlphabet, decode_blank_label_with_memory};
+        use std::borrow::Cow;
+
+        memory.scope(|memory| {
+            purrdf_core::ir::try_fold_nested_with_memory(
+                TermNode::Term(self),
+                &mut (),
+                |(), node, memory| {
+                    Ok(match node {
+                        TermNode::Term(Self::Triple(t)) => Nested::Triple(
+                            TermNode::Term(&t.subject),
+                            TermNode::Predicate(&t.predicate),
+                            TermNode::Term(&t.object),
+                        ),
+                        TermNode::Predicate(iri) | TermNode::Term(Self::NamedNode(iri)) => {
+                            Nested::Leaf(TermValue::Iri(memory.string_with_progress(iri.as_str())?))
                         }
-                    }
-                    Self::Literal(l) => TermValue::Literal {
-                        lexical_form: l.lexical.clone(),
-                        datatype: l.datatype.clone(),
-                        language: l.language.clone(),
-                        direction: l.direction,
-                    },
-                    Self::Triple(_) => unreachable!("a quoted triple is folded from its parts"),
-                })
-            },
-            |(), predicate| Ok(predicate.to_term_value_iri()),
-            |(), s, p, o| {
-                Ok(TermValue::Triple {
-                    s: TermBox::new(s),
-                    p: TermBox::new(p),
-                    o: TermBox::new(o),
-                })
-            },
-        );
-        match converted {
-            Ok(value) => value,
-        }
+                        // Invert the scope-qualified label emitted by term_ref_to_native.
+                        TermNode::Term(Self::BlankNode(label)) => {
+                            let (label, scope) = decode_blank_label_with_memory(
+                                label,
+                                LabelAlphabet::Unconstrained,
+                                memory,
+                            )?;
+                            let label = match label {
+                                Cow::Borrowed(label) => memory.string_with_progress(label)?,
+                                Cow::Owned(label) => label,
+                            };
+                            Nested::Leaf(TermValue::Blank { label, scope })
+                        }
+                        TermNode::Term(Self::Literal(l)) => Nested::Leaf(TermValue::Literal {
+                            lexical_form: memory.string_with_progress(&l.lexical)?,
+                            datatype: memory.string_with_progress(&l.datatype)?,
+                            language: l
+                                .language
+                                .as_deref()
+                                .map(|text| memory.string_with_progress(text))
+                                .transpose()?,
+                            direction: l.direction,
+                        }),
+                    })
+                },
+                |(), _, s, p, o, memory| {
+                    Ok(TermValue::Triple {
+                        s: memory.boxed(s)?.into(),
+                        p: memory.boxed(p)?.into(),
+                        o: memory.boxed(o)?.into(),
+                    })
+                },
+                |(), answer, _| drop(answer),
+                |error, _| error,
+                memory,
+            )
+        })
     }
 
     /// Fold this term bottom-up over [`try_fold_nested`]'s work list: `leaf` answers
@@ -1209,14 +1236,6 @@ impl Term {
             }
             other => vec![other.to_term_value()],
         }
-    }
-}
-
-impl NamedNode {
-    /// The IRI as a [`TermValue::Iri`].
-    #[inline]
-    fn to_term_value_iri(&self) -> TermValue {
-        TermValue::Iri(self.0.clone())
     }
 }
 
