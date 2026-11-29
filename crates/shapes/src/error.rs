@@ -894,6 +894,13 @@ pub enum PreparationRefusal {
         /// Whether the refused regime is a named rule set.
         named_rule_set: bool,
     },
+    /// The retained model has different constraint-parameter annotation effects.
+    IncompatibleConstraintParameterAnnotations {
+        /// The shape whose asserted constraint would execute differently.
+        shape: std::sync::Arc<crate::term::Term>,
+        /// The requested profile under which the source was read again.
+        profile: crate::profile::ShaclProfile,
+    },
 }
 
 const ENTAILMENT_SECTION: &str = "Relationship between SHACL and RDFS inferencing";
@@ -991,6 +998,7 @@ impl fmt::Display for PreparationRefusal {
                 }
                 Ok(())
             }
+            Self::IncompatibleConstraintParameterAnnotations { shape, profile } => write!(out, "the retained constraints of {shape} disagree with the annotation law of {}; rebuild the prepared product or reparse the shapes graph with the selected profile", profile.id()),
         }
     }
 }
@@ -1022,6 +1030,7 @@ impl purrdf_hash::error::StructuredError for PreparationRefusal {
             "regime" => Term(regime.as_ref()), "profile" => Record(profile),
             "named_rule_set" => Boolean(*named_rule_set), "section" => Text(ENTAILMENT_SECTION),
         },
+        IncompatibleConstraintParameterAnnotations { shape, profile } => "shapes-preparation-incompatible-constraint-parameter-annotations" { "shape" => Term(shape.as_ref()), "profile" => Record(profile) },
     }
 }
 

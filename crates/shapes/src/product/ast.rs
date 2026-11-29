@@ -497,8 +497,12 @@ impl AstWriter {
     /// exactly the same order whatever capacity it began with, which is why the
     /// determinism fixture's pinned artifact length is unmoved by it.
     fn new(fn_index: BTreeMap<usize, u64>) -> Self {
+        Self::with_buffer(fn_index, Vec::with_capacity(WRITE_BUFFER_HINT))
+    }
+
+    fn with_buffer(fn_index: BTreeMap<usize, u64>, out: Vec<u8>) -> Self {
         Self {
-            out: Vec::with_capacity(WRITE_BUFFER_HINT),
+            out,
             depth: 0,
             fn_index,
             index_ids: BTreeMap::new(),
@@ -2823,6 +2827,26 @@ impl ModelWalk<'_> for FnTable {
 // ---------------------------------------------------------------------------
 // The public codec
 // ---------------------------------------------------------------------------
+
+/// Compare source-backed expressions using the same representation as the
+/// model codec. The two local definition tables receive the same ordinal.
+pub(crate) fn node_expressions_agree(
+    left: &[NodeExpr],
+    left_model: &ModelOwner,
+    right: &[NodeExpr],
+    right_model: &ModelOwner,
+) -> Result<bool, ShapesProductError> {
+    if left.len() != right.len() || left.is_empty() {
+        return Ok(left.len() == right.len());
+    }
+    let encode = |expressions: &[NodeExpr], model: &ModelOwner| {
+        let mut writer = AstWriter::with_buffer(BTreeMap::new(), Vec::new());
+        writer.index_ids.insert(Arc::as_ptr(&model.index).addr(), 0);
+        writer.node_exprs(expressions)?;
+        Ok::<_, ShapesProductError>(writer.out)
+    };
+    Ok(encode(left, left_model)? == encode(right, right_model)?)
+}
 
 /// Encode the declarative half of a parsed shapes graph.
 ///
