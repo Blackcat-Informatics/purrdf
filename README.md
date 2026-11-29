@@ -64,8 +64,12 @@ unsupported signature algorithm verifies as `Unverified`. The logic engines,
 document carriers, certified geodesy and operational storage below keep their
 explicit, inspectable contracts.
 
-This checkout holds PurRDF 5.0.0. Registry badges and install commands below
-refer to the versions available from each registry. Read the
+**PurRDF 5.1.0 adds [GTS v2 dataset transport](#gts-v2-graph-transport)** in
+Rust, Python, JavaScript/WebAssembly, C, and the CLI. It also adds the
+November 26 SHACL 1.2 draft profile and exposes bounded recursive SHACL
+validation through more language surfaces. See the
+[5.1.0 release notes](./docs/releases/5.1.0.md) for details. Registry badges
+and install commands refer to the versions available from each registry. Read the
 [5.0 migration guide](./docs/MIGRATION-5.0.md) when moving from 4.x; the
 [4.0 migration guide](./docs/MIGRATION-4.0.md) covers 3.x.
 
@@ -284,13 +288,40 @@ returns its explanation with final storage evidence. Its options and stop-signal
 variants share the query admission rule; a storage failure discards the entire
 explanation, and a stop alone appears in the explanation's governor evidence.
 
-**Graph transport with its payloads.** [GTS](https://github.com/Blackcat-Informatics/gmeow-gts/blob/main/docs/GTS-SPEC.md) is a
-content-addressed, append-only container with deterministic fold, binary
-payloads, chained CBOR segments, COSE signing/encryption and pure-Rust crypto.
-Its container API reaches Rust, Python and C, and the CLI reads it as an input
-format. The npm / JavaScript package does not expose it. Frozen transport
-vectors are shared with the [authoritative GTS project](https://github.com/Blackcat-Informatics/gmeow-gts),
-and a flat byte-freeze guard covers the carried vectors at the top of `vectors/`.
+### GTS v2 graph transport
+
+Graph Transport Substrate (GTS) is a binary container for RDF 1.2 datasets and
+content-addressed payloads. PurRDF's dataset loaders accept GTS v1 and v2.
+The v2 dataset writers emit one committed segment. The dataset APIs return
+the visible RDF after applying suppression records. Use the Rust container
+API when you need the full fold, reference records, blob declarations, or
+read evidence rather than just the dataset.
+
+| Surface | Read GTS v1 or v2 | Write GTS v2 |
+| --- | --- | --- |
+| Rust | `purrdf_rdf::gts::read_gts_dataset` | `purrdf_rdf::gts_write::write_gts_v2` |
+| Python | `RdfDataset.from_gts()` | `RdfDataset.to_gts_v2()` |
+| JavaScript / WebAssembly | `Dataset.fromGts()` | `dataset.toGtsV2()` |
+| C | `purrdf_from_gts` | `purrdf_to_gts_v2` |
+| CLI | `purrdf convert --from gts` | `purrdf convert --to gts` |
+
+```sh
+purrdf convert --to gts input.trig output.gts
+purrdf convert --from gts --to trig --gts-safe-read output.gts restored.trig
+```
+
+Use `--gts-safe-read` to bound input from either generation in the CLI. Rust
+callers can supply their own limits with `purrdf_gts::v2::read_with_limits`.
+The existing C `purrdf_to_gts` entry point still writes v1. See the
+[GTS guide](./docs/book/src/gts.md#generation-2-rdf-graph-transport) and the
+[GTS v2 specification](https://github.com/Blackcat-Informatics/gmeow-gts/tree/main/docs/v2).
+
+### GTS v1 container behavior
+
+The [v1 format](https://github.com/Blackcat-Informatics/gmeow-gts/blob/main/docs/GTS-SPEC.md)
+uses chained CBOR segments with a deterministic fold, binary payloads, and
+COSE signing and encryption. The transport vectors are shared with the
+[authoritative GTS project](https://github.com/Blackcat-Informatics/gmeow-gts).
 `purrdf_gts::writer::StreamWriter` frames a log into a caller's sink one frame at
 a time, byte-identical to `Writer`.
 
@@ -415,9 +446,8 @@ See the [licensing guide](./LICENSING.md) for details.
 cargo add purrdf
 ```
 
-This example uses the published [PurRDF 5.0.1](https://crates.io/crates/purrdf/5.0.1).
-The install command may select a newer release. Cargo records the selected
-version in `Cargo.lock`.
+The install command selects a published [PurRDF release](https://crates.io/crates/purrdf).
+Cargo records the selected version in `Cargo.lock`.
 
 ```rust
 use purrdf::{parse_dataset, serialize_dataset, SerializeGraph};
@@ -663,7 +693,7 @@ published crate for WASM. Release artifacts use stable Rust.
 
 The Cargo suite, Python distributions and npm package share one coordinated
 version and follow semantic versioning. The C ABI is separately versioned;
-its version is **0.20.0**, with signature checks and `purrdf_abi_version` at runtime.
+its version is **0.21.0**, with signature checks and `purrdf_abi_version` at runtime.
 See [contributing](./CONTRIBUTING.md) for the verified commit workflow.
 
 PurRDF is developed by Blackcat Informatics® Inc. and is the library backbone
