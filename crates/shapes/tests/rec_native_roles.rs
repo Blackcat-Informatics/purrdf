@@ -548,3 +548,67 @@ fn rule_set_membership_on_an_attached_af_rule_is_inert_under_rec() {
         assert!(error.contains(sh::HAS_RULE), "{error}");
     }
 }
+
+#[test]
+fn later_native_predicates_do_not_refuse_a_rec_sparql_executable() {
+    let body = r#"
+        ex:S a sh:NodeShape; sh:targetNode ex:item; sh:sparql ex:C .
+        ex:C sh:select "SELECT $this WHERE {}" .
+        ex:Unused a sh:NodeShape .
+    "#;
+    let annotated = format!("{body} ex:C sh:memberShape ex:Unused .");
+    let data = turtle::data(PREFIXES, "");
+    let report = |shapes| {
+        let report = validate_dataset_with_shapes_graph(&data, shapes, None).unwrap();
+        assert_eq!(report.results.len(), 1);
+        report.to_ntriples().unwrap()
+    };
+    let control = parse(REC, body).expect("the neighboring SPARQL constraint parses");
+    let shapes = parse(REC, &annotated).expect("the later predicate remains ordinary RDF");
+    assert_eq!(report(&shapes), report(&control));
+    let native_rule_flag = format!("{body} ex:C sh:runOnce true .");
+    assert_eq!(
+        report(&parse(REC, &native_rule_flag).unwrap()),
+        report(&control)
+    );
+    let draft_refusal = parse(LATEST, &native_rule_flag).unwrap_err().to_string();
+    assert!(draft_refusal.contains(sh::RUN_ONCE), "{draft_refusal}");
+}
+
+#[test]
+fn current_native_role_admission_rechecks_changed_global_rules() {
+    let source = r"
+        ex:G sh:entailment sh:RulesEntailment .
+        ex:R a sh:TripleRule; sh:subject ex:item; sh:predicate ex:p;
+            sh:object ex:derived; sh:runOnce true .
+        ex:S sh:targetNode ex:item; sh:property [ sh:path ex:p; sh:minCount 1 ] .
+    ";
+    let data = turtle::data(PREFIXES, "");
+    let prepared = PreparedShapes::new(Arc::new(parse(LATEST, source).unwrap()));
+    let report = prepared
+        .bind_shared_dataset(Arc::clone(&data))
+        .unwrap()
+        .validate()
+        .unwrap();
+    assert!(report.conforms);
+
+    let mut shapes = prepared.shapes().as_ref().clone();
+    let [global] = shapes.rules.global_rules.as_mut_slice() else {
+        panic!("the fixture carries one global rule");
+    };
+    global.run_once = false;
+    let refused = PreparedShapes::new(Arc::new(shapes))
+        .bind_shared_dataset(data)
+        .expect_err("the cached source must not admit the changed authored role");
+    assert!(
+        matches!(
+            refused,
+            ShapesError::Preparation(PreparationRefusal::IncompatibleNativeRole {
+                profile: LATEST,
+                term: sh::RUN_ONCE,
+                ref node,
+            }) if node.to_string() == "<http://example.org/R>"
+        ),
+        "{refused}"
+    );
+}

@@ -32,6 +32,8 @@ use parser::annotations::Annotated;
 
 pub(crate) mod link;
 mod parser;
+#[cfg(test)]
+mod reciprocal_admission_tests;
 
 pub(crate) use parser::admission::{QueryRefusal, audit_query};
 
@@ -1367,42 +1369,52 @@ impl Shapes {
             .expect("source occurrences warmed"))
     }
 
-    /// Admit restored occurrence evidence under the requested declaration law.
-    /// The source graph and its complete original parse configuration are part of
-    /// reuse; a compatibility or other-law cache cannot confer dated admission.
+    /// Admit or collect source occurrences for the validation request.
     pub(crate) fn report_sources_with_profile(
         &self,
         profile: crate::profile::ShaclProfile,
     ) -> Result<Arc<ConstraintSources>, crate::report::CompleteValidationError> {
-        if profile == crate::profile::ShaclProfile::LEGACY
-            && !self
-                .rules
-                .needs_legacy_entailment_replay(&self.shapes_dataset)
-        {
-            self.report_sources()
-                .map_err(crate::report::CompleteValidationError::Shapes)?;
-            return Ok(Arc::clone(
-                self.sparql_sources
-                    .get()
-                    .expect("source occurrences warmed"),
-            ));
+        if let Some(sources) = self.admitted_sources(profile, SourcePurpose::Validation)? {
+            return Ok(sources);
         }
-        if let Some(sources) = self.sparql_sources.get()
-            && sources.admission.as_ref().is_some_and(|admission| {
-                admission.profile == profile
-                    && admission.named_rules_alias == self.rules.selects_rules_alias_as_set()
-                    && std::ptr::eq(admission.owner.as_ptr(), Arc::as_ptr(&self.owner))
-                    && Arc::ptr_eq(&admission.dataset, &self.shapes_dataset)
-                    && admission.provenance.base() == self.parse_provenance.base()
-                    && admission.provenance.doc_prefixes() == self.parse_provenance.doc_prefixes()
-                    && admission.provenance.box_role_vocab()
-                        == self.parse_provenance.box_role_vocab()
-                    && admission.provenance.shapes_graph() == self.parse_provenance.shapes_graph()
-                    && admission.provenance.included_graphs()
-                        == self.parse_provenance.included_graphs()
-            })
+        self.report_sources()
+            .map_err(crate::report::CompleteValidationError::Shapes)?;
+        Ok(Arc::clone(
+            self.sparql_sources
+                .get()
+                .expect("source occurrences warmed"),
+        ))
+    }
+
+    /// Source evidence is bound to the original owner and borrowed RDF. The
+    /// report cache of a cold restored model can contain a different owner.
+    pub(crate) fn admitted_sources(
+        &self,
+        profile: crate::profile::ShaclProfile,
+        purpose: SourcePurpose,
+    ) -> Result<Option<Arc<ConstraintSources>>, crate::report::CompleteValidationError> {
+        if profile == crate::profile::ShaclProfile::LEGACY
+            && !legacy_replay_candidate(&self.shapes_dataset, &self.rules, purpose)
         {
-            return Ok(Arc::clone(sources));
+            return Ok(None);
+        }
+        let recursion = self
+            .validation_options
+            .recursion
+            .as_ref()
+            .map(|request| request.semantics);
+        let original = self.sparql_sources.get();
+        if let Some(original) = original
+            && let Some(sources) = [Some(original), original.retargeted.get()]
+                .into_iter()
+                .flatten()
+                .find(|sources| {
+                    sources.admission.as_ref().is_some_and(|admission| {
+                        admission.matches(self, profile, recursion, purpose)
+                    })
+                })
+        {
+            return Ok(Some(Arc::clone(sources)));
         }
         let sources = source_occurrences(
             &self.shapes_dataset,
@@ -1410,12 +1422,14 @@ impl Shapes {
             &self.owner,
             &self.rules,
             profile,
-            self.validation_options
-                .recursion
-                .as_ref()
-                .map(|request| request.semantics),
+            recursion,
+            purpose,
         )?;
-        if let Some(retained) = self.sparql_sources.get()
+        if let Some(retained) = original
+            && retained
+                .admission
+                .as_ref()
+                .is_some_and(|admission| admission.same_model(self))
             && let Some(iri) = retained
                 .native_list
                 .symmetric_difference(&sources.native_list)
@@ -1430,17 +1444,25 @@ impl Shapes {
                 .into(),
             );
         }
-        let _ = self.sparql_sources.set(Arc::clone(&sources));
-        Ok(sources)
+        // Keep occurrence evidence from the original parse separate from a
+        // successful retarget. Only a fully checked replay may warm this slot.
+        if let Err(replayed) = self.sparql_sources.set(Arc::clone(&sources)) {
+            let original = self.sparql_sources.get().expect("source slot is occupied");
+            let _ = original.retargeted.set(replayed);
+        }
+        Ok(Some(sources))
     }
 
     /// Attach the resolver's retained import closure without re-reading declarations.
     pub(crate) fn record_included_graphs(&mut self, included: Vec<String>) {
         self.parse_provenance.set_included_graphs(included);
         if let Some(sources) = self.sparql_sources.get_mut()
-            && let Some(admission) = &mut Arc::make_mut(sources).admission
+            && let Some(provenance) = Arc::make_mut(sources)
+                .admission
+                .as_mut()
+                .and_then(|admission| admission.provenance.as_mut())
         {
-            admission.provenance = self.parse_provenance.clone();
+            *provenance = self.parse_provenance.clone();
         }
     }
 
@@ -1592,15 +1614,49 @@ pub(crate) struct ConstraintSources {
     // but the in-memory request setter retains its original function registry.
     native_list: std::collections::BTreeSet<String>,
     admission: Option<SourceAdmission>,
+    retargeted: OnceLock<Arc<Self>>,
 }
 
 #[derive(Debug, Clone)]
 struct SourceAdmission {
     profile: crate::profile::ShaclProfile,
-    named_rules_alias: bool,
+    purpose: SourcePurpose,
+    recursion: Option<crate::recursion::RecursionSemantics>,
+    rules: crate::rules::SourceRuleState,
     owner: std::sync::Weak<ModelOwner>,
     dataset: Arc<RdfDataset>,
-    provenance: ParseProvenance,
+    // A fresh parser's Legacy record takes its provenance from the enclosing
+    // model, where it was created with the same owner and dataset. Replays have
+    // standalone provenance so they cannot confer proof on another context.
+    provenance: Option<ParseProvenance>,
+}
+
+impl SourceAdmission {
+    fn same_model(&self, shapes: &Shapes) -> bool {
+        std::ptr::eq(self.owner.as_ptr(), Arc::as_ptr(&shapes.owner))
+            && Arc::ptr_eq(&self.dataset, &shapes.shapes_dataset)
+            && self.provenance.as_ref().is_none_or(|provenance| {
+                provenance.base() == shapes.parse_provenance.base()
+                    && provenance.doc_prefixes() == shapes.parse_provenance.doc_prefixes()
+                    && provenance.box_role_vocab() == shapes.parse_provenance.box_role_vocab()
+                    && provenance.shapes_graph() == shapes.parse_provenance.shapes_graph()
+                    && provenance.included_graphs() == shapes.parse_provenance.included_graphs()
+            })
+    }
+
+    fn matches(
+        &self,
+        shapes: &Shapes,
+        profile: crate::profile::ShaclProfile,
+        recursion: Option<crate::recursion::RecursionSemantics>,
+        purpose: SourcePurpose,
+    ) -> bool {
+        self.profile == profile
+            && (self.purpose == purpose || self.purpose == SourcePurpose::Validation)
+            && self.recursion == recursion
+            && self.same_model(shapes)
+            && self.rules.matches(&shapes.rules)
+    }
 }
 
 // ── Public entry point ─────────────────────────────────────────────────────────
@@ -1657,6 +1713,25 @@ pub fn from_dataset_with_options(
     Ok(shapes)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SourcePurpose {
+    Validation,
+    Rules,
+}
+
+pub(crate) fn legacy_replay_candidate(
+    dataset: &RdfDataset,
+    rules: &crate::rules::RuleGraph,
+    purpose: SourcePurpose,
+) -> bool {
+    dataset.reifiers().next().is_some()
+        || [sh::DEFAULT_VALUE, sh::TRIPLE_RULE]
+            .into_iter()
+            .chain(crate::profile::LATER_NATIVE_ROLES.iter().copied())
+            .any(|iri| dataset.term_id_by_iri(iri).is_some())
+        || (purpose == SourcePurpose::Validation && rules.needs_legacy_entailment_replay(dataset))
+}
+
 /// The source-context reconstruction home used before current-request memo linking.
 /// This walks declarations and checks the retained condition and entailment models
 /// without rebuilding the class catalog or lowering.
@@ -1667,6 +1742,7 @@ pub(crate) fn source_occurrences(
     retained_rules: &crate::rules::RuleGraph,
     profile: crate::profile::ShaclProfile,
     recursion: Option<crate::recursion::RecursionSemantics>,
+    purpose: SourcePurpose,
 ) -> Result<Arc<ConstraintSources>, crate::report::CompleteValidationError> {
     let mut parser = Parser::new(
         dataset.as_ref(),
@@ -1684,8 +1760,9 @@ pub(crate) fn source_occurrences(
         .map_err(|message| parser.load_complete_error(message))?;
     // Compare effective selections, not declarations. An independent all-rules
     // selection means a named alias cannot change which rules execute.
-    if (retained_rules.entailment && source.rules.selects_rules_alias_as_set()
-        || source.rules.entailment && retained_rules.selects_rules_alias_as_set())
+    if purpose == SourcePurpose::Validation
+        && (retained_rules.entailment && source.rules.selects_rules_alias_as_set()
+            || source.rules.entailment && retained_rules.selects_rules_alias_as_set())
         && let Some((subject, _, regime)) = parser
             .quads_with(None, Some(sh::ENTAILMENT), Some(sh::RULES))
             .into_iter()
@@ -1733,10 +1810,12 @@ pub(crate) fn source_occurrences(
     sources.native_list = std::mem::take(&mut parser.native_list_fns);
     sources.admission = Some(SourceAdmission {
         profile,
-        named_rules_alias: retained_rules.selects_rules_alias_as_set(),
+        purpose,
+        recursion,
+        rules: crate::rules::SourceRuleState::capture(retained_rules),
         owner: Arc::downgrade(owner),
         dataset: Arc::clone(dataset),
-        provenance: provenance.clone(),
+        provenance: Some(provenance.clone()),
     });
     Ok(Arc::new(sources))
 }
@@ -2923,15 +3002,16 @@ impl<'s> Parser<'s> {
         );
         let sources = if preparation != Preparation::SourceOccurrences {
             self.sparql_sources.get_mut().native_list = std::mem::take(&mut self.native_list_fns);
-            if self.profile != crate::profile::ShaclProfile::LEGACY {
-                self.sparql_sources.get_mut().admission = Some(SourceAdmission {
-                    profile: self.profile,
-                    named_rules_alias: rules.selects_rules_alias_as_set(),
-                    owner: Arc::downgrade(&owner),
-                    dataset: Arc::clone(&self.shapes_dataset),
-                    provenance: provenance.clone(),
-                });
-            }
+            self.sparql_sources.get_mut().admission = Some(SourceAdmission {
+                profile: self.profile,
+                purpose: SourcePurpose::Validation,
+                recursion: self.recursion,
+                rules: crate::rules::SourceRuleState::capture(&rules),
+                owner: Arc::downgrade(&owner),
+                dataset: Arc::clone(&self.shapes_dataset),
+                provenance: (self.profile != crate::profile::ShaclProfile::LEGACY)
+                    .then(|| provenance.clone()),
+            });
             OnceLock::from(Arc::new(std::mem::take(self.sparql_sources.get_mut())))
         } else {
             OnceLock::new()
