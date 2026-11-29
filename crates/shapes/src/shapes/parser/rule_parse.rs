@@ -18,11 +18,10 @@
 //!
 //! # Rule nodes against the census
 //!
-//! Every `sh:` predicate of a rule node, of a rule set and of a SPARQL rule template is
-//! looked up in the census ([`crate::spec::census`]): a term the census does not know, a
-//! term it classifies as refused, and a term that belongs on some other kind of node
-//! (a constraint parameter on a rule) are load errors naming the term and the node, never
-//! silently walked past.
+//! Every `sh:` predicate of a rule node, rule set or SPARQL rule template is checked
+//! against the census ([`crate::spec::census`]) unless its native role is inactive
+//! under the selected law. Unknown, refused and misplaced terms are load errors
+//! naming the term and the node.
 
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
 use purrdf_rdf::{FastSet, TermId};
@@ -356,12 +355,12 @@ impl Parser<'_> {
         Ok(out)
     }
 
-    /// Check every `sh:` predicate of `node` against the census: it must be known,
-    /// implemented, and one of `allowed` or a non-validating term.
+    /// Check `node`'s `sh:` predicates with active native roles against the census:
+    /// each must be known, implemented, and one of `allowed` or a non-validating term.
     fn check_census(&self, node: &Term, kind: &str, allowed: &[&str]) -> Result<(), String> {
         for (_, predicate, _) in self.quads_with_subject(node) {
             let p = predicate.as_str();
-            if !census::is_census_namespace(p) {
+            if !census::is_census_namespace(p) || !self.profile.recognizes_native_role(p) {
                 continue;
             }
             let Some(row) = census::classify(p) else {

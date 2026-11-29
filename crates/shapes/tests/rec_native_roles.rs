@@ -263,6 +263,29 @@ fn a_graph_declared_component_keeps_its_colliding_parameter() {
 }
 
 #[test]
+fn a_graph_declared_parameter_can_make_a_rec_root() {
+    let declaration = r#"
+        ex:Component a sh:ConstraintComponent; sh:parameter [ sh:path sh:memberShape ];
+            sh:validator [ a sh:SPARQLAskValidator;
+                sh:ask "ASK { FILTER($value = $memberShape) }" ] .
+    "#;
+    let body = "ex:S sh:memberShape ex:good . ex:Control a sh:NodeShape; sh:memberShape ex:good .";
+    let control = "<http://example.org/Control>";
+    for (component, expected) in [
+        ("", &[control][..]),
+        (declaration, &[control, "<http://example.org/S>"]),
+    ] {
+        let shapes = parse(REC, &format!("{component}{body}")).unwrap();
+        let roots: Vec<_> = shapes
+            .node_shapes
+            .iter()
+            .map(|shape| shape.id.to_string())
+            .collect();
+        assert_eq!(roots, expected);
+    }
+}
+
+#[test]
 fn later_expression_function_classes_do_not_replace_an_af_query() {
     let data = turtle::data(PREFIXES, "");
     let declarations = r#"
@@ -479,4 +502,49 @@ fn later_rule_declarations_and_metadata_leave_attached_af_running() {
     let missing_type = independent.replace("a sh:SPARQLRule; ", "");
     assert!(parse(REC, &missing_type).is_ok());
     assert!(parse(LATEST, &missing_type).is_err());
+}
+
+#[test]
+fn rule_set_membership_on_an_attached_af_rule_is_inert_under_rec() {
+    let body = r"
+        ex:S sh:targetNode ex:item; sh:rule ex:R .
+        ex:R a sh:TripleRule; sh:subject ex:item; sh:predicate ex:marker; sh:object ex:attached .
+    ";
+    let annotated = format!("{body} ex:R sh:hasRule ex:Unused .");
+    let data = turtle::data(PREFIXES, "");
+    let infer = |shapes: &Shapes| {
+        run_rules_with_options(RuleSource::Shapes(shapes), &data, &RuleOptions::default()).unwrap()
+    };
+    let control = infer(&parse(REC, body).unwrap());
+    assert_eq!(control.inferred().len(), 1);
+    assert_eq!(
+        control.inferred()[0][2].to_string(),
+        "<http://example.org/attached>"
+    );
+    let rec = parse(REC, &annotated).expect("inactive membership leaves the AF rule admissible");
+    assert_eq!(infer(&rec).inferred(), control.inferred());
+    let canonical = |dataset| {
+        canonical_flat_nquads(
+            dataset,
+            &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+        )
+        .unwrap()
+    };
+    let asserted = turtle::data(PREFIXES, &annotated);
+    assert_eq!(
+        canonical(rec.dataset().as_ref()).nquads(),
+        canonical(asserted.as_ref()).nquads()
+    );
+    for draft in [ShaclProfile::WD_20260918, ShaclProfile::ED_20261016, LATEST] {
+        assert_eq!(
+            infer(&parse(draft, body).unwrap()).inferred(),
+            control.inferred()
+        );
+        let error = parse(draft, &annotated).unwrap_err().to_string();
+        assert!(
+            error.contains("rule <http://example.org/R> carries"),
+            "{error}"
+        );
+        assert!(error.contains(sh::HAS_RULE), "{error}");
+    }
 }

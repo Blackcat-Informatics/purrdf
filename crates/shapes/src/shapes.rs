@@ -2610,6 +2610,22 @@ impl<'s> Parser<'s> {
             }
         }
 
+        // Custom SHACL-SPARQL constraint components are parsed up-front, and every
+        // SHACL-SPARQL / SHACL-AF declaration is judged against the syntax rules before
+        // any shape is read: an ill-formed declaration refuses the load whether or not
+        // any shape reaches it, and the refusal names every one (SHACL 1.2 Core,
+        // "Handling of Ill-formed Shapes Graphs").
+        self.component_registry =
+            ComponentRegistry::parse_collecting(self.data, &self.prefix_resolver, self.profile)?;
+        let mut ill_formed = std::mem::take(&mut self.component_registry.ill_formed);
+        ill_formed.extend(self.check_sparql_function_declarations());
+        ill_formed.extend(self.check_message_uniqueness());
+        if let Some(refusal) = crate::error::IllFormedShapesGraph::from_violations(ill_formed) {
+            let message = refusal.to_string();
+            *self.ill_formed.borrow_mut() = Some(refusal);
+            return Err(message);
+        }
+
         // 6. Every shape an explicit shape target can name. SHACL 1.2 Core,
         //    "Explicit shape targets": "If s is a shape in a shapes graph and n is
         //    a node in the data graph. If n has value s for sh:shape in the data
@@ -2625,7 +2641,8 @@ impl<'s> Parser<'s> {
         //    of the shapes graph only when the two are one graph — in which case
         //    the `sh:shape` statement is in the shapes graph too. So an IRI shape
         //    is always included, and a blank one only when a `sh:shape` statement
-        //    here names it.
+        //    here names it. Use the populated component registry so a declared
+        //    parameter counts even when its built-in role is inactive.
         {
             let named: FastSet<Term> = self
                 .quads_with(None, Some(sh::SHAPE), None)
@@ -2637,22 +2654,6 @@ impl<'s> Parser<'s> {
                     shape_ids.insert(shape);
                 }
             }
-        }
-
-        // Custom SHACL-SPARQL constraint components are parsed up-front, and every
-        // SHACL-SPARQL / SHACL-AF declaration is judged against the syntax rules before
-        // any shape is read: an ill-formed declaration refuses the load whether or not
-        // any shape reaches it, and the refusal names every one (SHACL 1.2 Core,
-        // "Handling of Ill-formed Shapes Graphs").
-        self.component_registry =
-            ComponentRegistry::parse_collecting(self.data, &self.prefix_resolver, self.profile)?;
-        let mut ill_formed = std::mem::take(&mut self.component_registry.ill_formed);
-        ill_formed.extend(self.check_sparql_function_declarations());
-        ill_formed.extend(self.check_message_uniqueness());
-        if let Some(refusal) = crate::error::IllFormedShapesGraph::from_violations(ill_formed) {
-            let message = refusal.to_string();
-            *self.ill_formed.borrow_mut() = Some(refusal);
-            return Err(message);
         }
 
         // Every shape of the shapes graph, checked against the census before any
