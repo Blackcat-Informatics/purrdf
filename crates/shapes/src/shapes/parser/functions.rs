@@ -170,6 +170,7 @@ impl Parser<'_> {
         )
         .map_err(|error| error.to_string())?;
         owner.install_conditions(conditions)?;
+        owner.install_node_expression_grammar(self.node_expression_grammar)?;
         crate::shapes::link::register_expression_bodied_functions(&unreached, &owner, registry);
         Ok(())
     }

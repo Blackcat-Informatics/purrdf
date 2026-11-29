@@ -19,8 +19,13 @@ mod turtle;
 use std::sync::Arc;
 
 use purrdf_shapes::data::ShaclData;
-use purrdf_shapes::engine::{parse_shapes, validate_graphs};
+use purrdf_shapes::engine::{
+    ValidationOptions, parse_shapes, parse_shapes_with_options, validate_graphs,
+    validate_graphs_with_options,
+};
 use purrdf_shapes::expression::{RecursionGuard, eval_node_expr};
+use purrdf_shapes::imports::ShapesImports;
+use purrdf_shapes::profile::ShaclProfile;
 use purrdf_shapes::term::Term;
 use purrdf_shapes::text_ingest::parse_turtle_to_dataset;
 
@@ -58,6 +63,97 @@ fn outputs(data_ttl: &str, shapes_ttl: &str, focus: &str) -> Vec<String> {
 /// The canonical rendering of `ex:<local>` as the evaluator emits it.
 fn ex(local: &str) -> String {
     format!("<http://example.org/ns#{local}>")
+}
+
+/// A structured expression cannot change the meaning of an IRI atom in the
+/// current law. The explicit focus variable supplies the focus, not the IRI
+/// used by SHACL Advanced Features for that purpose.
+#[test]
+fn latest_iri_atoms_ignore_structure_and_include_sh_this() {
+    let validation = |profile, expected| {
+        let shapes = format!(
+            r#"{PREFIXES}
+            ex:value shnex:var "focusNode" ; sh:limit 1 .
+            ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+              sh:expression [ sparql:sameTerm ( [ sparql:sameTerm (
+                                ex:value [ shnex:limit 1 ; shnex:nodes ( ex:value ) ]
+                              ) ] {expected} ) ],
+                            [ sparql:sameTerm ( [ sparql:sameTerm (
+                                sh:this [ shnex:limit 1 ; shnex:nodes ( sh:this ) ]
+                              ) ] {expected} ) ],
+                            [ sparql:sameTerm ( [ shnex:var "focusNode" ] ex:a ) ] ."#
+        );
+        validate_graphs_with_options(
+            "",
+            &shapes,
+            None,
+            &ValidationOptions::default().with_profile(profile),
+            &ShapesImports::new(),
+        )
+        .unwrap()
+    };
+    assert!(validation(ShaclProfile::ED_20261126, true).conforms);
+    assert!(
+        validation(ShaclProfile::ED_20261106, false).conforms,
+        "both old comparisons must return false, not an empty result"
+    );
+}
+
+/// Current paging accepts exact nonnegative integers, even larger than any
+/// output sequence, but not negative counts or a different RDF datatype.
+#[test]
+fn latest_paging_var_and_list_boundaries_preserve_neighbors() {
+    let options = ValidationOptions::default().with_profile(ShaclProfile::ED_20261126);
+    let imports = ShapesImports::new();
+    let accepted = format!(
+        r#"{PREFIXES}
+            ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+              sh:expression [ sparql:sameTerm ( [ shnex:var "focusNode" ] ex:a ) ],
+                  [ sparql:isIRI ( rdf:nil ) ],
+                  [ sparql:sameTerm ( [ shnex:limit 340282366920938463463374607431768211456 ;
+                                        shnex:nodes ( ex:a ) ] ex:a ) ],
+                  [ sparql:sameTerm ( [ shnex:offset "-0"^^xsd:integer ;
+                                        shnex:nodes ( ex:a ) ] ex:a ) ],
+                  [ sparql:logical-not ( [ sparql:bound (
+                      [ shnex:offset 18446744073709551616 ; shnex:nodes ( ex:a ) ]
+                  ) ] ) ] ."#
+    );
+    assert!(
+        validate_graphs_with_options("", &accepted, None, &options, &imports)
+            .unwrap()
+            .conforms
+    );
+    for (expression, expected) in [
+        (r#"[ shnex:var "focusNode"@en ]"#, "string literal"),
+        (r#"[ shnex:var "" ]"#, "empty string"),
+        (
+            "[ shnex:limit -1 ; shnex:nodes ( ex:a ) ]",
+            "non-negative integer",
+        ),
+        (
+            r#"[ shnex:limit "340282366920938463463374607431768211456x"^^xsd:integer ;
+                  shnex:nodes ( ex:a ) ]"#,
+            "non-negative integer",
+        ),
+        (
+            r#"[ shnex:offset "0"^^xsd:unsignedInt ; shnex:nodes ( ex:a ) ]"#,
+            "non-negative integer",
+        ),
+        ("[ rdf:first ex:a ]", "well-formed SHACL list"),
+        ("[ rdf:rest rdf:nil ]", "unrecognised node expression"),
+        (
+            "[ rdf:first ex:a ; rdf:rest rdf:nil, _:extra ]",
+            "well-formed SHACL list",
+        ),
+    ] {
+        let shapes = format!("{PREFIXES} ex:S a sh:NodeShape ; sh:expression {expression} .");
+        let error = parse_shapes_with_options(&shapes, None, None, None, &imports, &options)
+            .expect_err("ill-formed node-expression operand");
+        assert!(
+            error.to_string().contains(expected),
+            "{expression}: {error}"
+        );
+    }
 }
 
 // ── §3.1.3 Triple term expressions ──────────────────────────────────────────────
