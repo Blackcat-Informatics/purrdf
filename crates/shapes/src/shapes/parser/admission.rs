@@ -934,8 +934,9 @@ mod tests {
             "#;
             let neighbor = template.replace("VALUES ?argument { true }", "FILTER(?argument)");
             if profile == DATED[0] {
+                let expected: &[[crate::term::Term; 3]] = &[];
                 for graph in [template, &neighbor] {
-                    assert_eq!(infer(profile, graph).unwrap().inferred(), []);
+                    assert_eq!(infer(profile, graph).unwrap().inferred(), expected);
                 }
                 continue;
             }
