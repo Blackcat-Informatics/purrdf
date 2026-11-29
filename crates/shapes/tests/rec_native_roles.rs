@@ -548,3 +548,111 @@ fn rule_set_membership_on_an_attached_af_rule_is_inert_under_rec() {
         assert!(error.contains(sh::HAS_RULE), "{error}");
     }
 }
+
+#[test]
+fn later_native_predicates_do_not_refuse_a_rec_sparql_executable() {
+    let body = r#"
+        ex:S a sh:NodeShape; sh:targetNode ex:item; sh:sparql ex:C .
+        ex:C sh:select "SELECT $this WHERE {}" .
+        ex:Unused a sh:NodeShape .
+    "#;
+    let annotated = format!("{body} ex:C sh:memberShape ex:Unused .");
+    let data = turtle::data(PREFIXES, "");
+    let report = |shapes| {
+        let report = validate_dataset_with_shapes_graph(&data, shapes, None).unwrap();
+        assert_eq!(report.results.len(), 1);
+        report.to_ntriples().unwrap()
+    };
+    let control = parse(REC, body).expect("the neighboring SPARQL constraint parses");
+    let shapes = parse(REC, &annotated).expect("the later predicate remains ordinary RDF");
+    assert_eq!(report(&shapes), report(&control));
+    let native_rule_flag = format!("{body} ex:C sh:runOnce true .");
+    assert_eq!(
+        report(&parse(REC, &native_rule_flag).unwrap()),
+        report(&control)
+    );
+    let draft_refusal = parse(LATEST, &native_rule_flag).unwrap_err().to_string();
+    assert!(draft_refusal.contains(sh::RUN_ONCE), "{draft_refusal}");
+}
+
+#[test]
+fn current_native_role_admission_rechecks_changed_global_rules() {
+    let source = r"
+        ex:G sh:entailment sh:RulesEntailment .
+        ex:R a sh:TripleRule; sh:subject ex:item; sh:predicate ex:p;
+            sh:object ex:derived; sh:runOnce true .
+        ex:S sh:targetNode ex:item; sh:property [ sh:path ex:p; sh:minCount 1 ] .
+    ";
+    let data = turtle::data(PREFIXES, "");
+    let prepared = PreparedShapes::new(Arc::new(parse(LATEST, source).unwrap()));
+    let report = prepared
+        .bind_shared_dataset(Arc::clone(&data))
+        .unwrap()
+        .validate()
+        .unwrap();
+    assert!(report.conforms);
+
+    let mut shapes = prepared.shapes().as_ref().clone();
+    let [global] = shapes.rules.global_rules.as_mut_slice() else {
+        panic!("the fixture carries one global rule");
+    };
+    global.run_once = false;
+    let refused = PreparedShapes::new(Arc::new(shapes))
+        .bind_shared_dataset(data)
+        .expect_err("the cached source must not admit the changed authored role");
+    assert!(
+        matches!(
+            refused,
+            ShapesError::Preparation(PreparationRefusal::IncompatibleNativeRole {
+                profile: LATEST,
+                term: sh::RUN_ONCE,
+                ref node,
+            }) if node.to_string() == "<http://example.org/R>"
+        ),
+        "{refused}"
+    );
+}
+
+#[test]
+fn public_srl_evaluation_admits_retained_shacl_rule_conditions() {
+    use purrdf_shapes::data::ShaclData;
+    use purrdf_shapes::rules::{RulesError, shacl_rule_set};
+    use purrdf_shapes::srl::evaluate;
+
+    let body = r"
+        ex:S sh:targetNode ex:item; sh:rule [
+            a sh:TripleRule; sh:condition ex:Guard;
+            sh:subject ex:item; sh:predicate ex:derived; sh:object true
+        ] .
+        ex:Guard a sh:NodeShape; sh:property [
+            sh:path ex:p; sh:values ex:missing; sh:minCount 1
+        ] .
+    ";
+    let dataset = turtle::data(PREFIXES, "");
+    let data = ShaclData::new(Arc::clone(&dataset), dataset, None);
+    let opts = RuleOptions::default();
+    let run = |shapes: &Shapes| {
+        let set = shacl_rule_set(shapes, &opts).unwrap();
+        evaluate(&set, &data, shapes, &opts)
+    };
+    let rec = parse(REC, body).unwrap();
+    let mut legacy = parse(ShaclProfile::LEGACY, body).unwrap();
+    let none: &[[Term; 3]] = &[];
+    assert_eq!(run(&rec).unwrap().inferred(), none);
+    assert_eq!(run(&legacy).unwrap().inferred().len(), 1);
+    legacy.set_validation_options(ValidationOptions::default().with_profile(REC));
+    let refusal = run(&legacy).expect_err("a public SRL call cannot execute stale SHACL values");
+    assert!(
+        matches!(
+            refusal,
+            RulesError::Shapes(ShapesError::Preparation(
+                PreparationRefusal::IncompatibleNativeRole {
+                    profile: REC,
+                    term: sh::VALUES,
+                    ..
+                }
+            ))
+        ),
+        "{refusal}"
+    );
+}

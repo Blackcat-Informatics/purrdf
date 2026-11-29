@@ -159,7 +159,10 @@ impl Parser<'_> {
             predicates.dedup();
             for predicate in &predicates {
                 let p = predicate.as_str();
-                if !census::is_census_namespace(p) || allowed.contains(&p) {
+                if !census::is_census_namespace(p)
+                    || !self.profile.recognizes_native_role(p)
+                    || allowed.contains(&p)
+                {
                     continue;
                 }
                 let Some(row) = census::classify(p) else {

@@ -1753,7 +1753,6 @@ pub(crate) fn source_occurrences(
         provenance.shapes_graph().map(ToOwned::to_owned),
         profile,
     );
-    parser.recursion = recursion;
     parser.track_annotation_replay();
     let (source, _) = parser
         .prepare_with_expressions(&[], &[], Preparation::SourceOccurrences)
@@ -1812,7 +1811,8 @@ pub(crate) fn source_occurrences(
         profile,
         purpose,
         recursion,
-        rules: crate::rules::SourceRuleState::capture(retained_rules),
+        rules: crate::rules::SourceRuleState::capture(retained_rules)
+            .map_err(ShapesError::Storage)?,
         owner: Arc::downgrade(owner),
         dataset: Arc::clone(dataset),
         provenance: Some(provenance.clone()),
@@ -2971,11 +2971,13 @@ impl<'s> Parser<'s> {
         };
         owner.install_conditions(conditions)?;
         owner.install_node_expression_grammar(self.node_expression_grammar)?;
-        let recursion_source = match self.check_shape_recursion(&owner) {
-            Ok(analysis) => analysis,
-            Err(refusal) => {
-                return Err(self.retain_native_refusal(refusal));
-            }
+        // Occurrence replay reconstructs declarations, not the retained model.
+        // Recursion admission belongs to the owner that will actually execute.
+        let recursion_source = if preparation == Preparation::LinkedModel {
+            self.check_shape_recursion(&owner)
+                .map_err(|refusal| self.retain_native_refusal(refusal))?
+        } else {
+            None
         };
         let mut node_shapes = ids
             .iter()
@@ -3006,7 +3008,8 @@ impl<'s> Parser<'s> {
                 profile: self.profile,
                 purpose: SourcePurpose::Validation,
                 recursion: self.recursion,
-                rules: crate::rules::SourceRuleState::capture(&rules),
+                rules: crate::rules::SourceRuleState::capture(&rules)
+                    .map_err(|error| self.retain_native_refusal(ShapesError::Storage(error)))?,
                 owner: Arc::downgrade(&owner),
                 dataset: Arc::clone(&self.shapes_dataset),
                 provenance: (self.profile != crate::profile::ShaclProfile::LEGACY)

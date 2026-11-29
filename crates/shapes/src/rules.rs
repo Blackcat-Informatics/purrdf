@@ -62,6 +62,7 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use ::purrdf_rdf::{FastSet, RdfDataset, RdfDatasetBuilder, RdfQuad, RdfTerm};
+use purrdf_lex::allocation::{Memory, Resident, StorageError};
 use purrdf_sparql_algebra::{Query, SparqlParser};
 
 use crate::constraints::conforms_with_plan;
@@ -281,20 +282,21 @@ pub(crate) struct SourceRuleState {
 }
 
 impl SourceRuleState {
-    pub(crate) fn capture(rules: &RuleGraph) -> Self {
-        Self {
+    pub(crate) fn capture(rules: &RuleGraph) -> Result<Self, StorageError> {
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let copy_iri = |iri: &NamedNode, memory: &mut Memory<'_, Resident>| {
+            memory.string(iri.as_str()).map(NamedNode::new_unchecked)
+        };
+        Ok(Self {
             all: rules.entailment,
-            selected: Self::named_selection(rules).to_vec(),
-            sets: rules.rule_sets.iter().map(|set| set.id.clone()).collect(),
-            global: rules
-                .global_rules
-                .iter()
-                .map(|rule| {
-                    let (id, triple, roles) = Self::global_rule(rule);
-                    (id.clone(), triple, roles)
-                })
-                .collect(),
-        }
+            selected: memory.try_map(Self::named_selection(rules), copy_iri)?,
+            sets: memory.try_map(rules.rule_sets.iter().map(|set| &set.id), copy_iri)?,
+            global: memory.try_map(&rules.global_rules, |rule, _| {
+                let (id, triple, roles) = Self::global_rule(rule);
+                Ok::<_, StorageError>((id.try_clone()?, triple, roles))
+            })?,
+        })
     }
 
     pub(crate) fn matches(&self, rules: &RuleGraph) -> bool {
@@ -1231,16 +1233,7 @@ fn infer_complete_from(
         )
         .map_err(crate::report::CompleteValidationError::execution)
     };
-    if shapes.validation_options.shacl_profile == crate::profile::ShaclProfile::LEGACY
-        && shapes.validation_options.xpath_regex.is_none()
-    {
-        return execute();
-    }
-    let prepared = crate::engine::PreparedShapes::new(Arc::new(shapes.clone()));
-    match crate::profile::Request::admit_rules(&prepared)? {
-        Some(request) => request.run(execute),
-        None => execute(),
-    }
+    crate::profile::Request::run_rules(shapes, execute)
 }
 
 /// The four rule-evaluation limits a host names, each `None` for the engine default.
@@ -2272,7 +2265,6 @@ pub(crate) fn expected_derived_triples(
             continue;
         }
         let model = shape.owner.as_ref().unwrap_or(&shapes.owner);
-        model.admit_node_expression_grammar(profile)?;
         let definition = shape.resolved_in(Some(model))?;
         if definition.deactivated {
             continue;
