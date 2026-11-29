@@ -299,7 +299,7 @@ read evidence rather than just the dataset.
 
 | Surface | Read GTS v1 or v2 | Write GTS v2 |
 | --- | --- | --- |
-| Rust | `purrdf_rdf::gts::read_gts_dataset` | `purrdf_rdf::gts_write::write_gts_v2` |
+| Rust | `purrdf::gts::read_gts_dataset` | `purrdf::gts_write::write_gts_v2` |
 | Python | `RdfDataset.from_gts()` | `RdfDataset.to_gts_v2()` |
 | JavaScript / WebAssembly | `Dataset.fromGts()` | `dataset.toGtsV2()` |
 | C | `purrdf_from_gts` | `purrdf_to_gts_v2` |
@@ -311,7 +311,7 @@ purrdf convert --from gts --to trig --gts-safe-read output.gts restored.trig
 ```
 
 Use `--gts-safe-read` to bound input from either generation in the CLI. Rust
-callers can supply their own limits with `purrdf_gts::v2::read_with_limits`.
+callers can supply their own limits with `purrdf::gts::v2::read_with_limits`.
 The existing C `purrdf_to_gts` entry point still writes v1. See the
 [GTS guide](./docs/book/src/gts.md#generation-2-rdf-graph-transport) and the
 [GTS v2 specification](https://github.com/Blackcat-Informatics/gmeow-gts/tree/main/docs/v2).
