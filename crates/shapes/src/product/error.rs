@@ -275,10 +275,11 @@ impl From<crate::error::PreparationRefusal> for ShapesProductError {
                 ProductDimension::Resource
             }
             crate::error::PreparationRefusal::StackMargin { .. } => ProductDimension::DepthLimit,
-            crate::error::PreparationRefusal::MissingValidationConditions(_)
-            | crate::error::PreparationRefusal::IncompatibleConstraintParameterAnnotations {
+            crate::error::PreparationRefusal::IncompatibleConstraintParameterAnnotations {
                 ..
             }
+            | crate::error::PreparationRefusal::IncompatibleNodeExpressionGrammar(_)
+            | crate::error::PreparationRefusal::MissingValidationConditions(_)
             | crate::error::PreparationRefusal::UnsupportedValidationConditions(_) => {
                 ProductDimension::Profile
             }

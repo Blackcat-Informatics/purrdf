@@ -834,6 +834,8 @@ impl std::error::Error for ShapesError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PreparationRefusal {
+    /// An authored expression was lowered using the other dated grammar.
+    IncompatibleNodeExpressionGrammar(crate::profile::ShaclProfile),
     /// A selected recursive execution lacks a proved original dependency scope.
     UnqualifiedRecursion(crate::recursion::ClosedRecursionRefusal),
     /// The original native workspace admission or allocation refusal.
@@ -914,6 +916,7 @@ impl PreparationRefusal {
 impl fmt::Display for PreparationRefusal {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::IncompatibleNodeExpressionGrammar(profile) => write!(out, "the retained node-expression grammar does not match {profile}; reparse the original shapes with that profile or rebuild a product that carries those sources"),
             Self::UnqualifiedRecursion(refusal) => refusal.fmt(out),
             Self::Storage(error) => error.fmt(out),
             Self::UnknownFunction(iri) => write!(out, "custom function {iri} has no declaration in the retained model; keep the exported model owner with its expression"),
@@ -939,6 +942,7 @@ impl fmt::Display for PreparationRefusal {
 
 impl purrdf_hash::error::StructuredError for PreparationRefusal {
     purrdf_hash::error_visit! {
+        IncompatibleNodeExpressionGrammar(profile) => "shapes-preparation-node-expression-grammar" { "profile" => Text(profile.id()) },
         UnqualifiedRecursion(cause) => "shapes-preparation-unqualified-recursion" { "cause" => Cause(cause) },
         Storage(cause) => "shapes-preparation-storage" { "cause" => Cause(cause) },
         UnknownFunction(iri) => "shapes-preparation-unknown-function" { "iri" => Iri(iri.as_str()) },

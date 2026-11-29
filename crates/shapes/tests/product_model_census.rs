@@ -102,7 +102,7 @@ const DECLARATION_ROOT: &str = "CustomFunction";
 /// Checked for equality against the closure in [`census_closure_is_complete`], so
 /// this list cannot go stale in either direction — a reachable type missing from it
 /// fails, and a row here that the model no longer reaches fails too.
-const CENSUS_TYPES: [&str; 35] = [
+const CENSUS_TYPES: [&str; 36] = [
     "AnnotatedConstraint",
     "ArgKey",
     "BoxRoleVocab",
@@ -118,6 +118,7 @@ const CENSUS_TYPES: [&str; 35] = [
     "ModelOwner",
     "NamedNode",
     "NodeExpr",
+    "NodeExpressionGrammar",
     "NodeKindValue",
     "OrderKey",
     "Path",
@@ -150,9 +151,12 @@ const CENSUS_TYPES: [&str; 35] = [
 /// while leaving every reachable field byte-identical. That is precisely the stale
 /// meaning RULE 2 exists to catch, so the form set is censused and digested.
 ///
+/// The grammar tag is carried through a private `ModelOwner` field. Its set of
+/// variants declares the source lowering a retained model can require.
+///
 /// A row is only admitted here with a reason of that kind. Every other row must
 /// earn its place by being reachable.
-const UNREACHABLE_BY_DESIGN: [&str; 1] = ["SparqlCallForm"];
+const UNREACHABLE_BY_DESIGN: [&str; 2] = ["NodeExpressionGrammar", "SparqlCallForm"];
 
 /// The profile this census describes, mixed into [`stage_id`].
 ///

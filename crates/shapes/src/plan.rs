@@ -298,16 +298,26 @@ impl LoweredShapes {
         profile: crate::profile::ShaclProfile,
         other_validation_conditions: bool,
     ) -> Result<(), crate::error::ShapesError> {
-        if profile.reads_validation_conditions() {
-            return Ok(());
+        if !profile.reads_validation_conditions() {
+            profile.admit_validation_conditions(
+                other_validation_conditions
+                    || self
+                        .indexes
+                        .iter()
+                        .any(|domain| domain.owner.conditions.get().is_some()),
+            )?;
         }
-        profile.admit_validation_conditions(
-            other_validation_conditions
-                || self
-                    .indexes
-                    .iter()
-                    .any(|domain| domain.owner.conditions.get().is_some()),
-        )
+        self.admit_node_expression_grammar(profile)
+    }
+
+    pub(crate) fn admit_node_expression_grammar(
+        &self,
+        profile: crate::profile::ShaclProfile,
+    ) -> Result<(), crate::error::ShapesError> {
+        for domain in &self.indexes {
+            domain.owner.admit_node_expression_grammar(profile)?;
+        }
+        Ok(())
     }
 
     /// The original lowering and resolved dataset row used to discover targets.
@@ -3172,9 +3182,20 @@ pub(crate) struct StandaloneLowering {
 }
 
 impl StandaloneLowering {
-    /// Resolve this lowering against `dataset`.
-    pub(crate) fn bind(&self, dataset: &impl ShaclRead) -> DatasetBinding {
-        self.graph.bind(dataset, &self.graph.classes)
+    /// Admit the retained source grammar before resolving this expression.
+    pub(crate) fn bind(
+        &self,
+        dataset: &impl ShaclRead,
+        request: &crate::engine::ValidationRequest,
+    ) -> Result<DatasetBinding, crate::error::ShapesError> {
+        let profile = request.shacl_profile;
+        if let Some(owner) = &self.root.owner {
+            owner.admit_node_expression_grammar(profile)?;
+        }
+        self.graph.admit_node_expression_grammar(profile)?;
+        let mut binding = self.graph.bind(dataset, &self.graph.classes);
+        binding.set_validation_request(request);
+        Ok(binding)
     }
 
     /// The expression's own lowering.
@@ -3996,6 +4017,11 @@ fn lower_expression(expr: &NodeExpr, walk: &mut ShapeWalk) -> LoweringResult<Low
         }
         NodeExpr::Owned { expr, owner } => {
             let previous = walk.owner.replace(Arc::clone(owner));
+            if owner.node_expression_grammar.get().is_some() {
+                // The expression carries a separate source domain even if it
+                // contains no reference that would otherwise enter its index.
+                walk.index_position(&owner.index, true)?;
+            }
             let lowered = lower_expression(expr, walk)?;
             walk.owner = previous;
             lowered
@@ -4524,7 +4550,8 @@ ex:FlagShape a sh:NodeShape ;
             None,
         )
         .expect("the fixture data parses");
-        let binding = constant.bind(data.as_ref());
+        let request = crate::engine::ValidationRequest::default();
+        let binding = constant.bind(data.as_ref(), &request).unwrap();
         assert!(constant.expr().has_constant_class());
         let resolved = constant
             .expr()
@@ -4542,7 +4569,7 @@ ex:FlagShape a sh:NodeShape ;
             None,
         )
         .unwrap();
-        let computed_binding = computed.bind(data.as_ref());
+        let computed_binding = computed.bind(data.as_ref(), &request).unwrap();
         assert!(
             !computed.expr().has_constant_class(),
             "a computed class operand has no bind-time identity"
@@ -4562,7 +4589,7 @@ ex:FlagShape a sh:NodeShape ;
             None,
         )
         .expect("the fixture data parses");
-        let bare_binding = constant.bind(bare.as_ref());
+        let bare_binding = constant.bind(bare.as_ref(), &request).unwrap();
         assert_eq!(
             constant
                 .expr()

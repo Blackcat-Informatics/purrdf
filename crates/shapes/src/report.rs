@@ -596,11 +596,12 @@ impl CompleteValidationError {
         match self {
             Self::Preparation(error) => error,
             Self::Shapes(ShapesError::Preparation(
-                error @ (crate::PreparationRefusal::UnsupportedValidationConditions(_)
-                | crate::PreparationRefusal::IncompatibleConstraintParameterAnnotations {
+                error @ (crate::PreparationRefusal::IncompatibleConstraintParameterAnnotations {
                     ..
                 }
-                | crate::PreparationRefusal::MissingValidationConditions(_)),
+                | crate::PreparationRefusal::IncompatibleNodeExpressionGrammar(_)
+                | crate::PreparationRefusal::MissingValidationConditions(_)
+                | crate::PreparationRefusal::UnsupportedValidationConditions(_)),
             )) => error.into(),
             error => crate::product::ShapesProductError::new(
                 crate::product::ProductDimension::Malformed,

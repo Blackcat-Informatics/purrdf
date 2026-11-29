@@ -906,11 +906,8 @@ pub fn sparql_ns_lowering(local: &str) -> Result<SparqlCallForm, SparqlCallError
         ("less-than", SparqlCallForm::Infix("<")),
         ("greater-than-or-equal", SparqlCallForm::Infix(">=")),
         ("less-than-or-equal", SparqlCallForm::Infix("<=")),
-        // `sameValue` "replaces RDFterm-equal from SPARQL 1.1" and, in the
-        // specification's own words, "cannot be used directly in a query": `=`
-        // IS its call form, and `RDFterm-equal` is the 1.1 name of the same
-        // operator. Both therefore lower to `=`, which is what the evaluator
-        // already implements for them.
+        // Compatibility lowering for the released dated profiles. The later
+        // SHACL law evaluates sameValue directly, outside the SPARQL grammar.
         ("sameValue", SparqlCallForm::Infix("=")),
         ("RDFterm-equal", SparqlCallForm::Infix("=")),
         // Functional forms.
@@ -1588,6 +1585,24 @@ fn finish_sparql_arguments(
     }
 }
 
+fn paging_bound(
+    bound: u64,
+    length: usize,
+    plan: ShapePlan<'_>,
+    predicate: &str,
+) -> Result<usize, crate::error::ShapesError> {
+    match usize::try_from(bound) {
+        Ok(bound) => Ok(bound),
+        Err(_)
+            if plan.binding().validation_request().shacl_profile
+                == crate::profile::ShaclProfile::ED_20261126 =>
+        {
+            Ok(length)
+        }
+        Err(error) => Err(format!("{predicate} value too large: {error}").into()),
+    }
+}
+
 // ── Evaluator ───────────────────────────────────────────────────────────────────
 
 /// Evaluate a node expression against `store`, from `focus`.
@@ -1832,8 +1847,7 @@ fn eval_unlowered(
     model: Option<&Arc<crate::shapes::ModelOwner>>,
 ) -> Result<Vec<Term>, crate::error::ShapesError> {
     let lowering = crate::plan::lower_standalone_expression(expr, model)?;
-    let mut binding = lowering.bind(store.core_view());
-    binding.set_validation_request(request);
+    let binding = lowering.bind(store.core_view(), request)?;
     eval_planned_node_expr_in_scope(
         store,
         focus,
@@ -2230,6 +2244,30 @@ fn eval_node_expr_at_depth(
                 };
                 arguments.push(Ok(argument));
             }
+            let comparison = if profile == crate::profile::ShaclProfile::ED_20261126 {
+                use purrdf_sparql_eval::ValueComparison;
+                match local {
+                    "sameValue" => Some(("sparql:sameValue", ValueComparison::SameValue)),
+                    "equals" => Some(("sparql:equals", ValueComparison::Equal)),
+                    "not-equals" => Some(("sparql:not-equals", ValueComparison::NotEqual)),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some((name, comparison)) = comparison {
+                let [left, right]: [_; 2] = arguments.try_into().map_err(|_| {
+                    crate::error::ShapesError::internal(format!(
+                        "an admitted {name} has two arguments"
+                    ))
+                })?;
+                let (Some(left), Some(right)) = (left?, right?) else {
+                    return Ok(Vec::new());
+                };
+                return Ok(vec![bool_literal(crate::sparql::compare_values(
+                    name, comparison, &left, &right,
+                )?)]);
+            }
             let query = lowered.scalar_query()?;
             // Only the arguments that produced a node are PARAMETERS of the run; the
             // variable standing for one that produced none stays free in
@@ -2311,8 +2349,7 @@ fn eval_node_expr_at_depth(
         }
         NodeExpr::Offset { of, n } => {
             let out = descend!(of, 0)?;
-            let skip =
-                usize::try_from(*n).map_err(|e| format!("sh:offset value too large: {e}"))?;
+            let skip = paging_bound(*n, out.len(), plan, "sh:offset")?;
             // Ordering is the caller's responsibility (an OrderBy wrapper) — apply
             // the offset to the already-produced sequence. The parser nests these
             // as `Limit(Offset(OrderBy(core)))`, so evaluation composes naturally:
@@ -2321,7 +2358,7 @@ fn eval_node_expr_at_depth(
         }
         NodeExpr::Limit { of, n } => {
             let out = descend!(of, 0)?;
-            let take = usize::try_from(*n).map_err(|e| format!("sh:limit value too large: {e}"))?;
+            let take = paging_bound(*n, out.len(), plan, "sh:limit")?;
             Ok(out.into_iter().take(take).collect())
         }
         // ── SHACL 1.2 Node Expressions ─────────────────────────────────────────
@@ -2891,8 +2928,7 @@ pub fn eval_custom_function_call(
     // Preserve the direct-call boundary's original typed missing-body failure.
     let body = func.body()?;
     let lowering = crate::plan::lower_standalone_expression(body, Some(owner))?;
-    let mut binding = lowering.bind(store.core_view());
-    binding.set_validation_request(&guard.request);
+    let binding = lowering.bind(store.core_view(), &guard.request)?;
     let focus = Term::NamedNode(func.iri.clone());
     let plan = lowering.plan(&binding);
     guard.enter_node_expr()?;
