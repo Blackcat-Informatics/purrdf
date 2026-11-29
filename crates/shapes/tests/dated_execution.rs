@@ -53,6 +53,227 @@ fn parsed(
 }
 
 #[test]
+fn prepared_node_expression_lowering_cannot_cross_its_source_grammar() {
+    let text = r#"
+        @prefix sparql: <http://www.w3.org/ns/sparql#> .
+        ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+            sh:expression [ sparql:sameTerm ( sh:this ex:a ) ] .
+    "#;
+    let data = turtle::data(PREFIXES, "");
+    let old = ValidationOptions::default().with_profile(ShaclProfile::ED_20261106);
+    let latest = ValidationOptions::default().with_profile(ShaclProfile::ED_20261126);
+    let check = |prepared: &PreparedShapes, conforms| {
+        assert_eq!(
+            prepared
+                .bind_shared_dataset(Arc::clone(&data))
+                .expect("bind under a matching grammar")
+                .validate()
+                .expect("validate an expression constraint")
+                .conforms,
+            conforms
+        );
+    };
+    let product = |prepared: &PreparedShapes| {
+        prepared
+            .to_product(
+                &ShapesProfile::CORE,
+                &mut purrdf_core::CanonicalizationControl::new(
+                    purrdf_core::CANON_CORPUS_POLICY,
+                    None,
+                ),
+            )
+            .expect("encode the model")
+    };
+    let assert_refusal = |message: &str| {
+        assert!(
+            message.contains("node-expression grammar") && message.contains("rebuild"),
+            "{message}"
+        );
+    };
+    for (source, request, source_conforms) in [(&old, &latest, true), (&latest, &old, false)] {
+        let shapes = parsed(text, source).expect("an expression exists under both drafts");
+        let prepared = PreparedShapes::new(Arc::clone(&shapes));
+        check(&prepared, source_conforms);
+        let bytes = product(&prepared);
+        let open = || ShapesProduct::open(&bytes).expect("open the current-stage product");
+        let restored = open()
+            .admit_with_options(&ShapesProfile::CORE, &HostBindings::empty(), source)
+            .expect("admit under the original grammar");
+        check(&restored, source_conforms);
+        if source_conforms {
+            check(
+                &open()
+                    .admit(&ShapesProfile::CORE, &HostBindings::empty())
+                    .expect("older-to-older requests use the same expression grammar"),
+                true,
+            );
+        }
+        assert_refusal(
+            &open()
+                .admit_with_options(&ShapesProfile::CORE, &HostBindings::empty(), request)
+                .expect_err("never execute another grammar's lowering")
+                .to_string(),
+        );
+        let rebound = PreparedShapes::new(shapes).with_validation_options(request.clone());
+        assert_refusal(
+            &rebound
+                .bind_shared_dataset(Arc::clone(&data))
+                .expect_err("rebinding cannot execute another grammar's lowering")
+                .to_string(),
+        );
+        let rebuilt = open()
+            .rebuild_with_options(&ShapesProfile::CORE, &HostBindings::empty(), request)
+            .expect("rebuild with the actual requested grammar");
+        check(&rebuilt, !source_conforms);
+    }
+
+    // A secondary owner may use an earlier law without relying on its grammar.
+    // The match's omitted node expression becomes a synthesized focus, not
+    // the authored sh:this expression with different meanings in the two laws.
+    let invariant = parsed(
+        r#"
+            @prefix shnex: <http://www.w3.org/ns/shacl-node-expr#> .
+            ex:Invariant sh:targetNode ex:b ;
+                sh:expression [ shnex:matchAll [ sh:nodeKind sh:IRI ] ] .
+        "#,
+        &old,
+    )
+    .expect("parse a secondary owner containing synthesized focus");
+    let mixed = |secondary: &purrdf_shapes::shapes::Shapes| {
+        let mut mixed = Arc::unwrap_or_clone(
+            parsed(
+                "ex:Primary sh:targetNode ex:p ; sh:nodeKind sh:IRI .",
+                &latest,
+            )
+            .expect("parse the primary owner"),
+        );
+        mixed
+            .node_shapes
+            .extend(secondary.node_shapes.iter().cloned());
+        PreparedShapes::new(Arc::new(mixed))
+    };
+    let prepared = mixed(&invariant);
+    check(&prepared, true);
+    let bytes = product(&prepared);
+    check(
+        &ShapesProduct::open(&bytes)
+            .expect("open the mixed model")
+            .admit_with_options(&ShapesProfile::CORE, &HostBindings::empty(), &latest)
+            .expect("admit the grammar-invariant secondary owner"),
+        true,
+    );
+    let earlier = parsed(text, &old).expect("parse a grammar-dependent secondary owner");
+    let prepared = mixed(&earlier);
+    let bytes = product(&prepared);
+    assert_refusal(
+        &ShapesProduct::open(&bytes)
+            .expect("open the product with a mixed-grammar model")
+            .admit_with_options(&ShapesProfile::CORE, &HostBindings::empty(), &latest)
+            .expect_err("check secondary owners in the carrier")
+            .to_string(),
+    );
+    assert_refusal(
+        &prepared
+            .bind_shared_dataset(data)
+            .expect_err("check secondary owners before target resolution")
+            .to_string(),
+    );
+}
+
+#[test]
+fn raw_rules_use_the_retained_head_grammar() {
+    use purrdf_shapes::rules::{RuleSource, run_rules_with_options};
+
+    let text = r#"
+        ex:S a sh:NodeShape ; sh:targetNode ex:n ; sh:rule ex:R .
+        ex:R a sh:TripleRule ; sh:subject ex:derived ; sh:predicate ex:value ;
+            sh:object sh:this .
+    "#;
+    let old = ValidationOptions::default().with_profile(ShaclProfile::ED_20261106);
+    let latest = ValidationOptions::default().with_profile(ShaclProfile::ED_20261126);
+    let data = turtle::data(PREFIXES, "ex:n ex:p 1 .");
+    let run = |shapes: &purrdf_shapes::shapes::Shapes| {
+        run_rules_with_options(RuleSource::Shapes(shapes), &data, &RuleOptions::default())
+    };
+    let check = |shapes: &purrdf_shapes::shapes::Shapes, object| {
+        let named = |iri| Term::NamedNode(NamedNode::from(iri));
+        assert_eq!(
+            run(shapes).expect("the rule executes").inferred(),
+            &[[
+                named("http://example.org/derived"),
+                named("http://example.org/value"),
+                named(object),
+            ]]
+        );
+    };
+    let mut earlier = Arc::unwrap_or_clone(parsed(text, &old).expect("parse the earlier head"));
+    let current = parsed(text, &latest).expect("parse the current head");
+    check(&earlier, "http://example.org/n");
+    check(&current, "http://www.w3.org/ns/shacl#this");
+    earlier.set_validation_options(latest.clone());
+    let error = run(&earlier).expect_err("a stale rule head must not emit a triple");
+    assert!(
+        error.to_string().contains("node-expression grammar"),
+        "{error}"
+    );
+
+    let mut invariant = Arc::unwrap_or_clone(
+        parsed(&text.replace("sh:this", "ex:n"), &old).expect("parse an invariant head"),
+    );
+    invariant.set_validation_options(latest);
+    check(&invariant, "http://example.org/n");
+}
+
+#[test]
+fn prepared_node_expression_lowering_checks_a_copied_where_target() {
+    use purrdf_shapes::shapes::Target;
+
+    let gate = r#"
+        @prefix sparql: <http://www.w3.org/ns/sparql#> .
+        ex:Gate a sh:NodeShape ;
+            sh:expression [ sparql:sameTerm ( sh:this ex:n ) ] .
+    "#;
+    let latest = ValidationOptions::default().with_profile(ShaclProfile::ED_20261126);
+    let old = ValidationOptions::default().with_profile(ShaclProfile::ED_20261106);
+    let data = turtle::data(PREFIXES, "ex:n ex:p 1 .");
+    let prepare = |grammar: &ValidationOptions| {
+        let gates = parsed(gate, grammar).expect("parse the target operand separately");
+        let root = &gates.node_shapes[0];
+        let owner = root
+            .owner
+            .as_ref()
+            .expect("a parsed root retains its owner");
+        let mut gate = owner
+            .definitions()
+            .find(|definition| definition.id == root.id)
+            .expect("retained target definition")
+            .clone();
+        gate.owner = Some(Arc::clone(owner));
+        let mut shapes = Arc::unwrap_or_clone(
+            parsed("ex:S a sh:NodeShape ; sh:class ex:Required .", &latest)
+                .expect("parse the target's containing graph"),
+        );
+        shapes.node_shapes[0]
+            .targets
+            .push(Target::Where(Box::new(gate)));
+        PreparedShapes::new(Arc::new(shapes))
+    };
+    let error = prepare(&old)
+        .bind_shared_dataset(Arc::clone(&data))
+        .expect_err("a foreign target cannot evaluate a stale expression");
+    assert!(
+        error.to_string().contains("node-expression grammar"),
+        "{error}"
+    );
+    let report = prepare(&latest)
+        .bind_shared_dataset(data)
+        .expect("a foreign target using the selected grammar binds")
+        .validate()
+        .expect("validate the current target");
+    assert!(report.conforms && report.results.is_empty());
+}
+
+#[test]
 fn validation_conditions_gate_the_focus_without_leaking_results_after_restore() {
     let text = r#"
         ex:Owner sh:targetNode ex:active, ex:inactive;

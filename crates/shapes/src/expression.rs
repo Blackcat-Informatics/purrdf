@@ -1847,8 +1847,7 @@ fn eval_unlowered(
     model: Option<&Arc<crate::shapes::ModelOwner>>,
 ) -> Result<Vec<Term>, crate::error::ShapesError> {
     let lowering = crate::plan::lower_standalone_expression(expr, model)?;
-    let mut binding = lowering.bind(store.core_view());
-    binding.set_validation_request(request);
+    let binding = lowering.bind(store.core_view(), request)?;
     eval_planned_node_expr_in_scope(
         store,
         focus,
@@ -2929,8 +2928,7 @@ pub fn eval_custom_function_call(
     // Preserve the direct-call boundary's original typed missing-body failure.
     let body = func.body()?;
     let lowering = crate::plan::lower_standalone_expression(body, Some(owner))?;
-    let mut binding = lowering.bind(store.core_view());
-    binding.set_validation_request(&guard.request);
+    let binding = lowering.bind(store.core_view(), &guard.request)?;
     let focus = Term::NamedNode(func.iri.clone());
     let plan = lowering.plan(&binding);
     guard.enter_node_expr()?;

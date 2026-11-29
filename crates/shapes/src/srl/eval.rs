@@ -414,6 +414,10 @@ where
     let mut coordinates = crate::sparql::coordinates::snapshot();
     let recording = crate::sparql::coordinates::RecordingScope::enter();
     let outcome = (|| {
+        shapes
+            .owner
+            .admit_node_expression_grammar(shapes.validation_options.shacl_profile)
+            .map_err(rules::RulesError::Shapes)?;
         let program_identity = super::identity::program(set, shapes)?;
         coordinates.program = Some(program_identity);
         recording

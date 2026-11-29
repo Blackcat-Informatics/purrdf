@@ -106,6 +106,8 @@
 //! (shape term, sequence of condition terms) rows sorted by shape identity.
 //! Each condition sequence is nonempty, sorted and duplicate-free. Every term
 //! names an original definition in the same owner's index.
+//! Tag 4 has the owner fields of tag 2, a grammar tag (0 for earlier laws,
+//! 1 for the November 26 grammar), and a possibly empty condition table.
 //! Computed references encode the original index ordinal. Allocation addresses
 //! are never written. Installation follows complete decoding and admission of
 //! the strong ownership graph; logical IRI calls may remain cyclic.
@@ -438,6 +440,8 @@ pub(crate) fn from_pack(error: PackBitsError) -> ShapesProductError {
 pub(crate) struct AstParts {
     /// The complete original declaration and computed-reference domain.
     pub(crate) owner: Arc<ModelOwner>,
+    /// Every model owner retained by the decoded declaration stream.
+    pub(crate) owners: Vec<Arc<ModelOwner>>,
     /// Whether any retained owner carries validation conditions.
     pub(crate) has_validation_conditions: bool,
     /// The shapes graph's top-level node shapes, in their encoded order.
@@ -905,7 +909,12 @@ impl AstWriter {
         let id = self.owners.len() as u64;
         self.owners.insert(address, id);
         let conditions = owner.conditions.get();
-        self.tag(if conditions.is_some() { 3 } else { 2 });
+        let grammar = owner.node_expression_grammar.get();
+        self.tag(match (grammar, conditions) {
+            (Some(_), _) => 4,
+            (None, Some(_)) => 3,
+            (None, None) => 2,
+        });
         self.uint(id);
         self.index(&owner.index)?;
         self.count(owner.functions.len());
@@ -915,6 +924,15 @@ impl AstWriter {
                 .get(&Arc::as_ptr(function).addr())
                 .ok_or_else(|| malformed("retained function was not inventoried"))?;
             self.uint(id);
+        }
+        if let Some(grammar) = grammar {
+            self.tag(match grammar {
+                crate::shapes::NodeExpressionGrammar::Earlier => 0,
+                crate::shapes::NodeExpressionGrammar::November26 => 1,
+            });
+            if conditions.is_none() {
+                self.count(0);
+            }
         }
         if let Some(conditions) = conditions {
             let mut rows: Vec<_> = conditions.iter().collect();
@@ -2177,7 +2195,7 @@ impl<'a> AstReader<'a> {
     }
 
     fn owner(&mut self) -> Result<Option<Arc<ModelOwner>>, ShapesProductError> {
-        let tag = self.tag("ModelOwner", 4)?;
+        let tag = self.tag("ModelOwner", 5)?;
         match tag {
             0 => Ok(None),
             1 => {
@@ -2202,9 +2220,18 @@ impl<'a> AstReader<'a> {
                     reader.custom_function(id)
                 })?;
                 let owner = ModelOwner::from_declarations(index, functions)?;
-                if tag == 3 {
+                if tag == 4 {
+                    let grammar = match self.tag("NodeExpressionGrammar", 2)? {
+                        0 => crate::shapes::NodeExpressionGrammar::Earlier,
+                        _ => crate::shapes::NodeExpressionGrammar::November26,
+                    };
+                    owner
+                        .install_node_expression_grammar(Some(grammar))
+                        .map_err(malformed)?;
+                }
+                if tag >= 3 {
                     let count = self.count()?;
-                    if count == 0 {
+                    if tag == 3 && count == 0 {
                         return Err(malformed("empty validation-condition table"));
                     }
                     let mut conditions = crate::shapes::ShapeConditions::default();
@@ -3164,6 +3191,7 @@ pub(crate) fn decode_ast(bytes: &[u8]) -> Result<AstParts, ShapesProductError> {
     }
     Ok(AstParts {
         owner,
+        owners: reader.owners,
         has_validation_conditions,
         node_shapes,
         rules,

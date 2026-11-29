@@ -275,7 +275,8 @@ impl From<crate::error::PreparationRefusal> for ShapesProductError {
                 ProductDimension::Resource
             }
             crate::error::PreparationRefusal::StackMargin { .. } => ProductDimension::DepthLimit,
-            crate::error::PreparationRefusal::MissingValidationConditions(_) => {
+            crate::error::PreparationRefusal::IncompatibleNodeExpressionGrammar(_)
+            | crate::error::PreparationRefusal::MissingValidationConditions(_) => {
                 ProductDimension::Profile
             }
             crate::error::PreparationRefusal::UnqualifiedRecursion(_) => {

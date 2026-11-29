@@ -2542,6 +2542,8 @@ impl PreparedValidator {
         let shapes = Arc::clone(&prepared.shapes);
         admit_native_shapes(&shapes)?;
         check_links(&data, &shapes)?;
+        let lowered = prepared.lowered()?;
+        admit_validation_model_law(&shapes, &lowered, prepared.carried_validation_conditions)?;
         // The rules entailment regime applies to every validation this binding answers.
         let data = match entailed_for_validation(&data, &shapes)? {
             Some(entailed) => entailed,
@@ -2556,8 +2558,6 @@ impl PreparedValidator {
         );
         let _aggregate_scope = crate::sparql::enter_aggregate_scope(Arc::clone(&shapes.aggregates));
         data.prepare_class_membership();
-        let lowered = prepared.lowered()?;
-        admit_validation_model_law(&shapes, &lowered, prepared.carried_validation_conditions)?;
         let bound = BoundShapes::bind(
             &data,
             &shapes.node_shapes,
@@ -3899,11 +3899,15 @@ where
     F: FnMut(&Shape, &Term) -> bool,
 {
     admit_native_shapes(shapes)?;
+    let lowered = Arc::new(crate::plan::lower_shapes(shapes.node_shapes.iter())?);
+    admit_validation_model_law(shapes, &lowered, false)?;
     let entailed = entailed_for_validation(data, shapes)?;
     let data = entailed.as_ref().unwrap_or(data);
     match with_shapes_graph_subclasses(data, shapes)? {
-        Some(supplemented) => validate_data_with_focus_filter(&supplemented, shapes, include_focus),
-        None => validate_data_with_focus_filter(data, shapes, include_focus),
+        Some(supplemented) => {
+            validate_data_with_focus_filter(&supplemented, shapes, lowered, include_focus)
+        }
+        None => validate_data_with_focus_filter(data, shapes, lowered, include_focus),
     }
 }
 
@@ -3930,10 +3934,12 @@ fn admit_validation_model_law(
     lowered: &LoweredShapes,
     carried_validation_conditions: bool,
 ) -> Result<(), ShapesError> {
+    let profile = shapes.validation_options.shacl_profile;
     lowered.admit_validation_model_law(
-        shapes.validation_options.shacl_profile,
+        profile,
         carried_validation_conditions || shapes.owner.conditions.get().is_some(),
-    )
+    )?;
+    shapes.owner.admit_node_expression_grammar(profile)
 }
 
 /// Validate a DOCUMENT against a fixed oracle shapes graph, reading none of its
@@ -4203,13 +4209,12 @@ fn blank_frontiers(
 fn validate_data_with_focus_filter<F>(
     data: &ShaclData,
     shapes: &Shapes,
+    lowered: Arc<LoweredShapes>,
     mut include_focus: F,
 ) -> Result<ValidationReport, ShapesError>
 where
     F: FnMut(&Shape, &Term) -> bool,
 {
-    let lowered = Arc::new(crate::plan::lower_shapes(shapes.node_shapes.iter())?);
-    admit_validation_model_law(shapes, &lowered, false)?;
     let classes = Arc::clone(lowered.classes());
     let bound = BoundShapes::bind_untargeted(data, lowered, classes, &shapes.validation_options);
     validate_with_plan_and_focus_filter(data, shapes, &bound, &mut include_focus)

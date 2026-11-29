@@ -1263,7 +1263,8 @@ impl<'a> ShapesProductView<'a> {
     /// Restore through [`Self::admit`] under the current validation request.
     /// Dated source admission and function reconstruction use this exact bundle;
     /// options are never read from the memo or serialized into it. If the memo
-    /// omits conditions required by this request, use [`Self::rebuild_with_options`].
+    /// omits conditions required by this request or retains a different
+    /// node-expression grammar, use [`Self::rebuild_with_options`].
     /// # Errors
     /// Returns typed product, profile or dated declaration refusals before execution.
     pub fn admit_with_options(
@@ -1336,6 +1337,9 @@ impl<'a> ShapesProductView<'a> {
         options
             .shacl_profile
             .admit_validation_conditions(parts.has_validation_conditions)?;
+        for owner in &parts.owners {
+            owner.admit_node_expression_grammar(options.shacl_profile)?;
+        }
 
         // The shapes graph's own SPARQL-bodied function declarations, re-derived
         // from the dataset the product carries — the same move the class catalog

@@ -1113,9 +1113,8 @@ impl Parser<'_> {
     fn parse_node_expr_wrapped(&mut self, node: &Term) -> Result<NodeExpr, String> {
         let mut expr = self.parse_node_expr_core(node)?;
 
-        if self.profile() == crate::profile::ShaclProfile::ED_20261126
-            && matches!(node, Term::NamedNode(_))
-        {
+        let named = matches!(node, Term::NamedNode(_));
+        if self.profile() == crate::profile::ShaclProfile::ED_20261126 && named {
             return Ok(expr);
         }
 
@@ -1123,6 +1122,9 @@ impl Parser<'_> {
         // expression (evaluated element-as-focus); direction is the separate
         // `sh:desc` boolean flag (default ascending).
         if let Some(key_node) = self.first_object_of(node, sh::ORDERBY) {
+            if named {
+                self.mark_node_expression_grammar();
+            }
             let key = self.parse_node_expr(&key_node)?;
             let descending = self.parse_desc_flag(node, sh::DESC)?;
             expr = NodeExpr::OrderBy {
@@ -1134,6 +1136,9 @@ impl Parser<'_> {
 
         // OFFSET.
         if let Some(off) = self.first_object_of(node, sh::OFFSET) {
+            if named {
+                self.mark_node_expression_grammar();
+            }
             let n = crate::shapes::parse_u64(&off).ok_or_else(|| {
                 format!("sh:offset value is not a non-negative integer on {node}")
             })?;
@@ -1145,6 +1150,9 @@ impl Parser<'_> {
 
         // LIMIT (outermost wrapper).
         if let Some(lim) = self.first_object_of(node, sh::LIMIT) {
+            if named {
+                self.mark_node_expression_grammar();
+            }
             let n = crate::shapes::parse_u64(&lim)
                 .ok_or_else(|| format!("sh:limit value is not a non-negative integer on {node}"))?;
             expr = NodeExpr::Limit {
@@ -1189,9 +1197,23 @@ impl Parser<'_> {
             // The current law treats every IRI as a constant. Earlier
             // laws retain SHACL Advanced Features' explicit focus expression.
             if self.profile() == crate::profile::ShaclProfile::ED_20261126 {
+                if self.node_expression_grammar.is_none()
+                    && (named.as_str() == sh::THIS
+                        || native_quads(self.data, Some(node), None, None, GraphFilter::AnyGraph)
+                            .iter()
+                            .any(|(_, predicate, _)| {
+                                matches!(predicate.as_str(), sh::ORDERBY | sh::LIMIT | sh::OFFSET)
+                                    || primary_keys()
+                                        .iter()
+                                        .any(|(iri, _)| *iri == predicate.as_str())
+                            }))
+                {
+                    self.mark_node_expression_grammar();
+                }
                 return Ok(NodeExpr::Constant(node.clone()));
             }
             if named.as_str() == sh::THIS {
+                self.mark_node_expression_grammar();
                 return Ok(NodeExpr::This);
             }
         }
@@ -1212,6 +1234,9 @@ impl Parser<'_> {
         }
 
         if let Some(&(iri, kind)) = present.first() {
+            if matches!(node, Term::NamedNode(_)) {
+                self.mark_node_expression_grammar();
+            }
             // Prove every OTHER node-expression key on the node is one this kind
             // actually reads, before the arm reads the ones it knows about and
             // leaves the rest on the floor.
@@ -1679,6 +1704,9 @@ impl Parser<'_> {
                     Term::Literal(lit)
                         if !latest || lit.datatype_str() == crate::model::xsd::STRING =>
                     {
+                        if lit.datatype_str() != crate::model::xsd::STRING {
+                            self.mark_node_expression_grammar();
+                        }
                         lit.value().to_owned()
                     }
                     other => {
@@ -1759,6 +1787,11 @@ impl Parser<'_> {
                 let n = n.ok_or_else(|| {
                     format!("{label} value is not a non-negative integer on {node}")
                 })?;
+                if self.profile() == crate::profile::ShaclProfile::ED_20261126
+                    && crate::shapes::parse_u64(&object) != Some(n)
+                {
+                    self.mark_node_expression_grammar();
+                }
                 let of = Box::new(self.parse_shnex_nodes_required(node, &label)?);
                 Ok(if matches!(kind, ExprKind::Limit) {
                     NodeExpr::Limit { of, n }
@@ -1894,9 +1927,15 @@ impl Parser<'_> {
                     // number of supplied arguments. Other integers are absent.
                     match integer_operand(&object) {
                         Some(IntegerOperand::Exact(index)) => {
+                            if let Term::Literal(lit) = &object
+                                && lit.value() != purrdf_lex::terminals::trim_ws(lit.value())
+                            {
+                                self.mark_node_expression_grammar();
+                            }
                             Ok(NodeExpr::Arg(ArgKey::Index(index)))
                         }
                         Some(IntegerOperand::Negative | IntegerOperand::AboveBound) => {
+                            self.mark_node_expression_grammar();
                             Ok(NodeExpr::Empty)
                         }
                         None => Err(format!(
@@ -1916,6 +1955,9 @@ impl Parser<'_> {
                                 .ok_or_else(|| {
                                     format!("shnex:arg index {value} on {node} exceeds u64")
                                 })?;
+                            if lit.datatype_str() != crate::model::xsd::INTEGER {
+                                self.mark_node_expression_grammar();
+                            }
                             Ok(NodeExpr::Arg(ArgKey::Index(index)))
                         }
                         _ => Err(format!(

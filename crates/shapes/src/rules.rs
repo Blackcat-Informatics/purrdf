@@ -2002,6 +2002,8 @@ pub(crate) fn expected_derived_triples(
             continue;
         }
         let model = shape.owner.as_ref().unwrap_or(&shapes.owner);
+        let profile = shapes.validation_options.shacl_profile;
+        model.admit_node_expression_grammar(profile)?;
         let definition = shape.resolved_in(Some(model))?;
         if definition.deactivated {
             continue;
@@ -2017,7 +2019,9 @@ pub(crate) fn expected_derived_triples(
             continue;
         }
         let lowered = crate::plan::lower_shapes_in_model(std::iter::once(definition), Some(model))?;
-        let binding = lowered.bind(data.core_view(), lowered.classes());
+        lowered.admit_node_expression_grammar(profile)?;
+        let mut binding = lowered.bind(data.core_view(), lowered.classes());
+        binding.set_validation_request(&shapes.validation_options);
         let focus_nodes = resolve_focus_nodes(
             data,
             &shape.id,
@@ -2111,6 +2115,7 @@ impl<'a> RulePlan<'a> {
         request: &crate::engine::ValidationRequest,
     ) -> Result<Self, crate::error::ShapesError> {
         let lowered = crate::plan::lower_shapes(std::iter::once(shape).chain(conditions))?;
+        lowered.admit_node_expression_grammar(request.shacl_profile)?;
         let mut binding = lowered.bind(data.core_view(), lowered.classes());
         binding.set_validation_request(request);
         Ok(Self {
@@ -2181,8 +2186,7 @@ impl<'a> ExprPlan<'a> {
         request: &crate::engine::ValidationRequest,
     ) -> Result<Self, crate::error::ShapesError> {
         let lowering = crate::plan::lower_standalone_expression(expr, None)?;
-        let mut binding = lowering.bind(data.core_view());
-        binding.set_validation_request(request);
+        let binding = lowering.bind(data.core_view(), request)?;
         Ok(Self {
             expr,
             lowering,
