@@ -40,6 +40,7 @@
 //! `Err`, never a panic — a panic aborts across the PyO3 and C ABI boundaries where
 //! no host has a frame to catch it.
 
+use std::num::NonZeroU32;
 use std::sync::{Arc, OnceLock};
 
 use ::purrdf_rdf::{FastMap, FastSet, IdSet, TermId};
@@ -284,13 +285,31 @@ pub(crate) struct LoweredShapes {
     /// [`LoweredByTypes::index`] — one per shared index, however many
     /// constraints share it.
     closed_types: Box<[LoweredTypeIndex]>,
-    /// Whether any shape, constraint reifier or `sh:property` reifier of the shapes
-    /// graph states a node-expression `sh:deactivated`. A shape that reaches shapes
-    /// only by name, at evaluation, takes this graph-wide answer as its closure's.
-    any_deactivation: bool,
+    /// Whether any lowered definition has a condition or dynamic deactivation.
+    /// A shape reaching definitions by name takes this graph-wide answer.
+    any_exhaustive_source: bool,
 }
 
 impl LoweredShapes {
+    /// Admit the model domains before selecting focus nodes or a deactivation
+    /// branch. A containing graph or decoded product may carry additional owners.
+    pub(crate) fn admit_validation_model_law(
+        &self,
+        profile: crate::profile::ShaclProfile,
+        other_validation_conditions: bool,
+    ) -> Result<(), crate::error::ShapesError> {
+        if profile.reads_validation_conditions() {
+            return Ok(());
+        }
+        profile.admit_validation_conditions(
+            other_validation_conditions
+                || self
+                    .indexes
+                    .iter()
+                    .any(|domain| domain.owner.conditions.get().is_some()),
+        )
+    }
+
     /// The original lowering and resolved dataset row used to discover targets.
     pub(crate) fn target_binding<'a>(
         &'a self,
@@ -567,6 +586,8 @@ struct LoweredIndex {
 /// traversal that could drift from the first.
 #[derive(Debug)]
 pub(crate) struct LoweredShape {
+    /// One-based catalog ordinal, with zero reserved for no conditions.
+    conditions_catalog: Option<NonZeroU32>,
     /// The lowered `sh:deactivated` expressions, one per entry of
     /// [`Shape::deactivated_when`].
     deactivated_when: Box<[LoweredExpr]>,
@@ -574,9 +595,8 @@ pub(crate) struct LoweredShape {
     /// [`Shape::constraint_annotations`], positionally parallel to it.
     annotation_deactivations: Box<[Box<[LoweredExpr]>]>,
     /// Whether the lowering of this shape, everything it nests included, met a
-    /// node-expression `sh:deactivated`: on a shape, a constraint reifier or a
-    /// `sh:property` reifier. Computed by the one walk, from the tree it just built.
-    deactivates: bool,
+    /// validation condition or node-expression deactivation.
+    requires_exhaustive: bool,
     /// Whether that lowering met a reference it cannot follow to a shape lowered
     /// here: a shape index resolved per value node, or a custom function body,
     /// which is lowered once however many calls name it.
@@ -588,6 +608,8 @@ pub(crate) struct LoweredShape {
 /// The stage-0 lowering of one property shape.
 #[derive(Debug)]
 pub(crate) struct LoweredProperty {
+    /// One-based catalog ordinal, with zero reserved for no conditions.
+    conditions_catalog: Option<NonZeroU32>,
     /// The lowered property path — every predicate step resolved to a slot.
     path: LoweredPath,
     /// The lowered `sh:values` expression, exactly when the property shape has one.
@@ -1277,12 +1299,10 @@ impl<'a> ShapePlan<'a> {
     /// True exactly when the closure (`sh:or`, `sh:and`, `sh:xone`, `sh:not`,
     /// `sh:node`, `sh:property`, `sh:qualifiedValueShape`, filter and
     /// `shnex:conformsToShape` shapes, member and some-value shapes) holds a
-    /// node-expression `sh:deactivated`. Such an expression that is ill-formed at a
-    /// focus node fails the validation, so a short-circuit that skipped it would make
-    /// the verdict depend on member order. A shape that reaches shapes only through
-    /// a name resolved at evaluation, or a function body, takes the graph-wide
-    /// answer. False for every graph without a deactivation expression, so the
-    /// short-circuits there are untouched.
+    /// condition or node-expression `sh:deactivated`. A failure in either fails
+    /// validation, so skipping it could make the verdict depend on member order.
+    /// A shape that reaches shapes only through a name resolved at evaluation,
+    /// or a function body, takes the graph-wide answer.
     ///
     /// The short-circuits it lifts are those over an unordered set of members: the
     /// member loops of `sh:and` and `sh:or`, the `sh:memberShape` loop, the sibling
@@ -1301,7 +1321,46 @@ impl<'a> ShapePlan<'a> {
     /// fail an expression whose value it cannot change.
     #[inline]
     pub(crate) fn exhaustive(&self) -> bool {
-        self.lowered.deactivates || (self.lowered.reaches_opaque && self.graph.any_deactivation)
+        self.lowered.requires_exhaustive
+            || (self.lowered.reaches_opaque && self.graph.any_exhaustive_source)
+    }
+
+    /// Read a validation condition in the same retained model as its owner.
+    pub(crate) fn conditions(
+        self,
+        id: &'a Term,
+        catalog: Option<NonZeroU32>,
+    ) -> Result<
+        impl Iterator<Item = Result<Self, crate::error::ShapesError>> + 'a,
+        crate::error::ShapesError,
+    > {
+        if catalog.is_some() {
+            self.binding
+                .validation_request()
+                .shacl_profile
+                .admit_validation_conditions(true)?;
+        }
+        Ok(catalog.into_iter().flat_map(move |catalog| {
+            self.owner
+                .map_or(&[][..], |owner| owner.conditions_of(id))
+                .iter()
+                .map(move |condition| {
+                    self.indexed(catalog.get() - 1, condition)?.ok_or_else(|| {
+                        crate::error::ShapesError::internal(
+                            "a validation condition is absent from its lowered catalog",
+                        )
+                    })
+                })
+        }))
+    }
+
+    pub(crate) fn shape_conditions(
+        self,
+    ) -> Result<
+        impl Iterator<Item = Result<Self, crate::error::ShapesError>> + 'a,
+        crate::error::ShapesError,
+    > {
+        self.conditions(&self.shape.id, self.lowered.conditions_catalog)
     }
 
     /// This shape's prepared target index.
@@ -1595,6 +1654,17 @@ pub(crate) struct PropertyPlan<'a> {
 }
 
 impl<'a> PropertyPlan<'a> {
+    pub(crate) fn conditions(
+        self,
+        property: &'a PropertyShape,
+    ) -> Result<
+        impl Iterator<Item = Result<ShapePlan<'a>, crate::error::ShapesError>> + 'a,
+        crate::error::ShapesError,
+    > {
+        self.plan
+            .conditions(&property.id, self.lowered.conditions_catalog)
+    }
+
     /// The one prepared property body an identity edge names.
     pub(crate) fn from_reference(
         definition: ShapePlan<'a>,
@@ -2759,9 +2829,9 @@ struct ShapeWalk {
     unique_values: Vec<UniqueSpec>,
     /// Every `sh:closed sh:ByTypes` index lowered so far, in position order.
     closed_types: Vec<LoweredTypeIndex>,
-    /// How many node-expression `sh:deactivated` values the walk has lowered. A
-    /// shape's closure holds one exactly when this grew while it was lowered.
-    deactivations: usize,
+    /// Counts conditions and dynamic deactivations that can fail before validation.
+    /// A shape's closure holds one exactly when this grew while it was lowered.
+    exhaustive_sources: usize,
     /// How many references to a shape or body not lowered inline the walk has met
     /// (see [`LoweredShape::reaches_opaque`]).
     opaque_references: usize,
@@ -2903,7 +2973,7 @@ impl ShapeWalk {
             footprint,
             unique_values: self.unique_values.into_boxed_slice(),
             closed_types: self.closed_types.into_boxed_slice(),
-            any_deactivation: self.deactivations > 0,
+            any_exhaustive_source: self.exhaustive_sources > 0,
         })
     }
 
@@ -3071,9 +3141,10 @@ pub(crate) fn lower_standalone_expression(
             expr: lowered,
             root,
             root_lowered: LoweredShape {
+                conditions_catalog: None,
                 deactivated_when: Box::new([]),
                 annotation_deactivations: Box::new([]),
-                deactivates: false,
+                requires_exhaustive: false,
                 reaches_opaque: false,
                 constraints: Box::new([]),
                 properties: Box::new([]),
@@ -3195,7 +3266,7 @@ fn standalone_root() -> Shape {
 /// shapes.
 fn lower_shape(shape: &Shape, walk: &mut ShapeWalk) -> LoweringResult<LoweredShape> {
     admit_lowering()?;
-    let deactivations = walk.deactivations;
+    let exhaustive_sources = walk.exhaustive_sources;
     let opaque_references = walk.opaque_references;
     let previous_owner = walk.owner.clone();
     if let Some(owner) = &shape.owner {
@@ -3206,6 +3277,9 @@ fn lower_shape(shape: &Shape, walk: &mut ShapeWalk) -> LoweringResult<LoweredSha
         walk.current_catalog = Some(walk.index_position(&owner.index, true)?);
     }
     let scope = walk.footprint.enter_shape();
+    // A property root's wrapper delegates to the property evaluator, which
+    // checks these on the focus before moving to the property's value nodes.
+    let conditions_catalog = lower_conditions(|owner| owner.shape_conditions(shape), walk)?;
     if std::mem::take(&mut walk.root_targets) {
         for target in &shape.targets {
             walk.footprint.record_target(target);
@@ -3233,7 +3307,7 @@ fn lower_shape(shape: &Shape, walk: &mut ShapeWalk) -> LoweringResult<LoweredSha
     let deactivated_when = lower_expressions(&shape.deactivated_when, walk)?;
     let annotation_deactivations =
         lower_annotation_deactivations(&shape.constraint_annotations, walk)?;
-    walk.deactivations += shape.deactivated_when.len()
+    walk.exhaustive_sources += shape.deactivated_when.len()
         + shape
             .constraint_annotations
             .iter()
@@ -3246,9 +3320,10 @@ fn lower_shape(shape: &Shape, walk: &mut ShapeWalk) -> LoweringResult<LoweredSha
         .map(|property| lower_property(property, walk))
         .collect::<LoweringResult<_>>()?;
     let lowered = LoweredShape {
+        conditions_catalog,
         deactivated_when,
         annotation_deactivations,
-        deactivates: walk.deactivations > deactivations,
+        requires_exhaustive: walk.exhaustive_sources > exhaustive_sources,
         reaches_opaque: walk.opaque_references > opaque_references,
         constraints,
         properties,
@@ -3267,6 +3342,7 @@ fn lower_property(
     walk: &mut ShapeWalk,
 ) -> LoweringResult<LoweredProperty> {
     admit_lowering()?;
+    let conditions_catalog = lower_conditions(|owner| owner.property_conditions(property), walk)?;
     let path = lower_path(&property.path, walk)?;
     // `sh:values` and `sh:defaultValue` are evaluated at the FOCUS node — "the
     // output nodes of evalExpr(e, data graph, focus node, {})" — so they are
@@ -3286,7 +3362,7 @@ fn lower_property(
     let deactivated_when = lower_expressions(&property.deactivated_when, walk)?;
     let annotation_deactivations =
         lower_annotation_deactivations(&property.constraint_annotations, walk)?;
-    walk.deactivations += property.deactivated_when.len()
+    walk.exhaustive_sources += property.deactivated_when.len()
         + property
             .constraint_annotations
             .iter()
@@ -3335,6 +3411,7 @@ fn lower_property(
     }
     walk.footprint.leave(scope);
     Ok(LoweredProperty {
+        conditions_catalog,
         path,
         values,
         default_value,
@@ -3430,6 +3507,42 @@ fn lower_reference(target: &Term, property: bool, walk: &mut ShapeWalk) -> Lower
     // preserve the existing exhaustive-deactivation guard for indirect reads.
     walk.opaque_references += 1;
     Ok(catalog)
+}
+
+fn lower_conditions(
+    conditions: impl FnOnce(&crate::shapes::ModelOwner) -> &[Term],
+    walk: &mut ShapeWalk,
+) -> LoweringResult<Option<NonZeroU32>> {
+    let Some(owner) = walk
+        .owner
+        .as_ref()
+        .filter(|owner| owner.conditions.get().is_some())
+        .cloned()
+    else {
+        return Ok(None);
+    };
+    let operands = conditions(&owner);
+    let overflow = PreparationRefusal::Storage(purrdf_lex::allocation::StorageError::SizeOverflow);
+    // The common reference lookup narrows catalog positions to u32. Refuse
+    // before that can truncate a position needed by a condition.
+    if !operands.is_empty() && u32::try_from(walk.indexes.len()).is_err() {
+        return Err(overflow);
+    }
+    let mut catalog = None;
+    for condition in operands {
+        catalog = Some(lower_reference(condition, false, walk)?);
+    }
+    // Like deactivation, a failing condition must not be skipped by
+    // conformance short-circuits over otherwise unordered constraints.
+    walk.exhaustive_sources += usize::from(catalog.is_some());
+    catalog
+        .map(|position| {
+            position
+                .checked_add(1)
+                .and_then(NonZeroU32::new)
+                .ok_or(overflow)
+        })
+        .transpose()
 }
 
 /// Lower a constraint list, in declaration order.
@@ -3674,7 +3787,7 @@ fn lower_property_reference(
         .iter()
         .map(|expression| lower_expression(expression, walk))
         .collect::<LoweringResult<_>>()?;
-    walk.deactivations += edge.deactivated_when.len();
+    walk.exhaustive_sources += edge.deactivated_when.len();
     Ok(LoweredConstraint::PropertyReference {
         catalog,
         deactivated_when,

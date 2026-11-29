@@ -220,8 +220,8 @@ const SPEC: ArtifactSpec = ArtifactSpec::new(MAGIC, FORMAT_VERSION, 3);
 /// the meaning moved underneath both. Here the digest IS the meaning, so it
 /// cannot.
 pub const STAGE_ID: [u8; 32] = [
-    0xc9, 0x1a, 0x4f, 0xee, 0x90, 0xc2, 0x89, 0x21, 0x61, 0x7f, 0x94, 0xfc, 0x30, 0xe2, 0xd8, 0x8d,
-    0xb6, 0xdf, 0xea, 0xf9, 0x6e, 0xc8, 0x3b, 0x0b, 0xb4, 0x08, 0x2f, 0x56, 0x58, 0xd6, 0x72, 0xe3,
+    0xb3, 0x59, 0x1b, 0xa2, 0x0e, 0xe5, 0xb9, 0xf2, 0x5f, 0xc7, 0x0d, 0x3b, 0xbc, 0xf0, 0x4b, 0x44,
+    0x74, 0x44, 0x3c, 0x01, 0xe2, 0x72, 0x9a, 0xf7, 0x71, 0x73, 0xf0, 0xda, 0x84, 0x45, 0xe5, 0x58,
 ];
 
 /// The canonical empty SPARQL function registry a [`HostBindings::empty`] borrows.
@@ -1262,7 +1262,8 @@ impl<'a> ShapesProductView<'a> {
 
     /// Restore through [`Self::admit`] under the current validation request.
     /// Dated source admission and function reconstruction use this exact bundle;
-    /// options are never read from the memo or serialized into it.
+    /// options are never read from the memo or serialized into it. If the memo
+    /// omits conditions required by this request, use [`Self::rebuild_with_options`].
     /// # Errors
     /// Returns typed product, profile or dated declaration refusals before execution.
     pub fn admit_with_options(
@@ -1320,17 +1321,21 @@ impl<'a> ShapesProductView<'a> {
         self.refuse_ungovernable_decode()?;
 
         let dataset = dataset::open_dataset(self.section(SECTION_DATASET)?)?;
+        let parts = ast::decode_ast(self.section(SECTION_AST)?)?;
         let admitted_sources = if options.shacl_profile == crate::profile::ShaclProfile::LEGACY {
             None
         } else {
             Some(crate::shapes::source_occurrences(
                 &dataset,
                 &self.provenance,
+                &parts.owner,
                 options.shacl_profile,
                 options.recursion.as_ref().map(|request| request.semantics),
             )?)
         };
-        let parts = ast::decode_ast(self.section(SECTION_AST)?)?;
+        options
+            .shacl_profile
+            .admit_validation_conditions(parts.has_validation_conditions)?;
 
         // The shapes graph's own SPARQL-bodied function declarations, re-derived
         // from the dataset the product carries — the same move the class catalog
@@ -1427,6 +1432,7 @@ impl<'a> ShapesProductView<'a> {
             shapes,
             host,
             parts.classes,
+            parts.has_validation_conditions,
             self.section(SECTION_AST)?,
         )
         .map(CertifiedParts::into_prepared)

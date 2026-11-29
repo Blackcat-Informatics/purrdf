@@ -553,6 +553,16 @@ fn walk_shape(shape: &Shape, sink: &mut dyn SparqlSink, flight: &mut InFlight) {
     if let Some(model) = &shape.owner {
         flight.model = Some(Arc::clone(model));
     }
+    if let Some(model) = flight
+        .model
+        .as_ref()
+        .filter(|owner| owner.conditions.get().is_some())
+        .cloned()
+    {
+        for condition in model.shape_conditions(shape) {
+            flight.reference(condition, false, sink);
+        }
+    }
     let id = shape.id.to_string();
     for expression in &shape.deactivated_when {
         walk_node_expr(expression, &id, sink, flight);
@@ -598,6 +608,16 @@ fn walk_rule(
 fn walk_property(property: &PropertyShape, sink: &mut dyn SparqlSink, flight: &mut InFlight) {
     if !crate::PreparationRefusal::admit_walk(&mut flight.refusal) {
         return;
+    }
+    if let Some(model) = flight
+        .model
+        .as_ref()
+        .filter(|owner| owner.conditions.get().is_some())
+        .cloned()
+    {
+        for condition in model.property_conditions(property) {
+            flight.reference(condition, false, sink);
+        }
     }
     let id = property.id.to_string();
     for expression in &property.deactivated_when {

@@ -24,8 +24,10 @@
 //! (a constraint parameter on a rule) are load errors naming the term and the node, never
 //! silently walked past.
 
-use purrdf_rdf::FastSet;
+use purrdf_lex::allocation::{Memory, Resident, StorageError};
+use purrdf_rdf::{FastSet, TermId};
 
+use crate::data::{GraphFilter, quads_for_pattern_ids, resolve_id};
 use crate::model::{rdf, sh, xsd};
 use crate::rules::{OrderKey, Rule, RuleBody, RuleGraph, RuleSetDeclaration, check_construct};
 use crate::shapes::Parser;
@@ -202,7 +204,7 @@ impl Parser<'_> {
     /// `sh:includesRuleSet` is not one, since SHACL does no RDFS inference from their
     /// `rdfs:domain`.
     fn is_rule_set(&self, instances: &mut ShaclInstances<'_>, term: &Term) -> bool {
-        crate::data::resolve_id(self.data, term)
+        resolve_id(self.data, term)
             .is_some_and(|node| instances.is_instance(node, self.data.term_id_by_iri(sh::RULE_SET)))
     }
 
@@ -211,15 +213,14 @@ impl Parser<'_> {
     fn rule_typed_nodes(&self) -> Vec<Term> {
         let templates = self.rule_templates();
         let mut instances = ShaclInstances::new(self.data);
-        let classes: Vec<Option<purrdf_rdf::TermId>> =
-            [sh::RULE_CLASS, sh::TRIPLE_RULE, sh::SPARQL_RULE]
-                .iter()
-                .map(|iri| self.data.term_id_by_iri(iri))
-                .collect();
+        let classes: Vec<Option<TermId>> = [sh::RULE_CLASS, sh::TRIPLE_RULE, sh::SPARQL_RULE]
+            .iter()
+            .map(|iri| self.data.term_id_by_iri(iri))
+            .collect();
         let mut out: Vec<Term> = Vec::new();
         for (subject, _, class) in self.quads_with(None, Some(rdf::TYPE), None) {
             let is_rule = templates.contains(&class)
-                || crate::data::resolve_id(self.data, &subject).is_some_and(|node| {
+                || resolve_id(self.data, &subject).is_some_and(|node| {
                     classes
                         .iter()
                         .any(|class| instances.is_instance(node, *class))
@@ -239,7 +240,7 @@ impl Parser<'_> {
         let mut out: Vec<Term> = Vec::new();
         for (subject, _, _) in self.quads_with(None, Some(rdf::TYPE), None) {
             if !out.contains(&subject)
-                && crate::data::resolve_id(self.data, &subject)
+                && resolve_id(self.data, &subject)
                     .is_some_and(|node| instances.is_instance(node, class))
             {
                 out.push(subject);
@@ -374,20 +375,14 @@ impl Parser<'_> {
 
     /// Every triple with `node` as subject.
     fn quads_with_subject(&self, node: &Term) -> Vec<(Term, NamedNode, Term)> {
-        crate::data::native_quads(
-            self.data,
-            Some(node),
-            None,
-            None,
-            crate::data::GraphFilter::AnyGraph,
-        )
+        crate::data::native_quads(self.data, Some(node), None, None, GraphFilter::AnyGraph)
     }
 
     /// The rule type of `rule_node`.
     fn rule_kind(&self, rule_node: &Term) -> Result<RuleKind, String> {
         let templates = self.rule_templates();
         let mut instances = ShaclInstances::new(self.data);
-        let node = crate::data::resolve_id(self.data, rule_node);
+        let node = resolve_id(self.data, rule_node);
         let is = |instances: &mut ShaclInstances<'_>, iri: &str| {
             node.is_some_and(|node| instances.is_instance(node, self.data.term_id_by_iri(iri)))
         };
@@ -624,6 +619,52 @@ impl Parser<'_> {
         Ok(predicates)
     }
 
+    /// Retain Core validation conditions by definition identity without unfolding them.
+    pub(in crate::shapes) fn validation_conditions(
+        &self,
+        definitions: &[crate::shapes::Shape],
+    ) -> Result<crate::shapes::ShapeConditions, String> {
+        let mut result = crate::shapes::ShapeConditions::default();
+        if !self.profile.reads_validation_conditions() {
+            return Ok(result);
+        }
+        let Some(predicate) = self.data.term_id_by_iri(sh::CONDITION) else {
+            return Ok(result);
+        };
+        for definition in definitions {
+            let Some(subject) = resolve_id(self.data, &definition.id) else {
+                continue;
+            };
+            let ids = self.condition_object_ids(subject, predicate)?;
+            let storage = |error: StorageError| self.retain_native_refusal(error.into());
+            let mut resident = Resident;
+            let mut memory = Memory::new(&mut resident);
+            let mut values = Vec::new();
+            memory.reserve(&mut values, ids.len()).map_err(storage)?;
+            for id in ids {
+                values.push(crate::term::try_report_term(self.data, id).map_err(storage)?);
+            }
+            if values.is_empty() {
+                continue;
+            }
+            values.sort_unstable_by(crate::term::canonical_cmp);
+            let mut conditions = Vec::new();
+            for node in values {
+                self.class_shape_closure(node, &mut conditions, &mut memory)?;
+            }
+            conditions.sort_unstable_by(crate::term::canonical_cmp);
+            result
+                .try_reserve(1)
+                .map_err(|_| self.retain_native_refusal(StorageError::AllocationFailed.into()))?;
+            let id = definition
+                .id
+                .try_clone()
+                .map_err(|error| self.retain_native_refusal(error.into()))?;
+            result.insert(id, conditions);
+        }
+        Ok(result)
+    }
+
     /// Resolve every `sh:condition` node of a rule into parsed shapes.
     ///
     /// SHACL 1.2 Inference Rules: "The values of sh:condition at a rule must be well-formed
@@ -648,6 +689,8 @@ impl Parser<'_> {
             return Ok(Vec::new());
         }
         let mut nodes: Vec<Term> = Vec::new();
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
         for node in condition_nodes {
             if !self.node_is_a_shape(&node) {
                 return Err(format!(
@@ -656,7 +699,7 @@ impl Parser<'_> {
                      cannot be evaluated"
                 ));
             }
-            self.class_shape_closure(&node, &mut nodes)?;
+            self.class_shape_closure(node, &mut nodes, &mut memory)?;
         }
         let mut conditions: Vec<crate::shapes::Shape> = Vec::with_capacity(nodes.len());
         let mut outcome = Ok(());
@@ -674,36 +717,78 @@ impl Parser<'_> {
 
     /// Record `node`, and — when it is a SHACL instance of both `sh:NodeShape` and
     /// `rdfs:Class` — its non-deactivated SHACL superclasses that are too, each once.
-    fn class_shape_closure(&self, node: &Term, out: &mut Vec<Term>) -> Result<(), String> {
-        let mut instances = ShaclInstances::new(self.data);
-        let class_shape = |instances: &mut ShaclInstances<'_>, term: &Term| {
-            crate::data::resolve_id(self.data, term)
-                .is_some_and(|id| instances.is_node_shape(id) && instances.is_class(id))
-        };
-        if !out.contains(node) {
-            out.push(node.clone());
+    fn class_shape_closure(
+        &self,
+        node: Term,
+        out: &mut Vec<Term>,
+        out_memory: &mut Memory<'_, Resident>,
+    ) -> Result<(), String> {
+        let storage = |error: StorageError| self.retain_native_refusal(error.into());
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let original = resolve_id(self.data, &node);
+        if !out.contains(&node) {
+            out_memory.push(out, node).map_err(storage)?;
         }
-        if !class_shape(&mut instances, node) {
+        let (Some(original), Some(subclass)) = (
+            original,
+            self.data.term_id_by_iri(crate::model::rdfs::SUB_CLASS_OF),
+        ) else {
+            return Ok(());
+        };
+        let mut instances = ShaclInstances::new(self.data);
+        let class_shape = |instances: &mut ShaclInstances<'_>, id| {
+            instances.is_node_shape(id) && instances.is_class(id)
+        };
+        if !class_shape(&mut instances, original) {
             return Ok(());
         }
-        let mut pending = vec![node.clone()];
-        let mut seen = vec![node.clone()];
+        let mut pending = Vec::new();
+        let mut seen = Vec::new();
+        memory.push(&mut pending, original).map_err(storage)?;
+        memory.push(&mut seen, original).map_err(storage)?;
         while let Some(class) = pending.pop() {
-            for superclass in self.objects_of(&class, crate::model::rdfs::SUB_CLASS_OF) {
+            for superclass in self.condition_object_ids(class, subclass)? {
                 if seen.contains(&superclass) {
                     continue;
                 }
-                seen.push(superclass.clone());
-                pending.push(superclass.clone());
-                if class_shape(&mut instances, &superclass)
-                    && !self.constantly_deactivated(&superclass)?
-                    && !out.contains(&superclass)
-                {
-                    out.push(superclass);
+                memory.push(&mut seen, superclass).map_err(storage)?;
+                memory.push(&mut pending, superclass).map_err(storage)?;
+                if class_shape(&mut instances, superclass) {
+                    let term =
+                        crate::term::try_report_term(self.data, superclass).map_err(storage)?;
+                    if !self.constantly_deactivated(&term)? && !out.contains(&term) {
+                        out_memory.push(out, term).map_err(storage)?;
+                    }
                 }
             }
         }
         Ok(())
+    }
+
+    /// Read distinct condition or superclass objects in the dataset's ID order.
+    fn condition_object_ids(
+        &self,
+        subject: TermId,
+        predicate: TermId,
+    ) -> Result<Vec<TermId>, String> {
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let mut ids = Vec::new();
+        for quad in quads_for_pattern_ids(
+            self.data,
+            Some(subject),
+            Some(predicate),
+            None,
+            GraphFilter::AnyGraph,
+        ) {
+            memory
+                .push(&mut ids, quad.o)
+                .map_err(|error| self.retain_native_refusal(error.into()))?;
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(ids)
     }
 
     /// Whether `node` belongs to the shapes graph's authoritative shape census.

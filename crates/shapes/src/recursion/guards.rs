@@ -64,7 +64,9 @@ fn original<'a>(
     } else {
         shape
     };
-    clean(body, severity).then_some((body, owner))
+    // A nonconforming condition makes the operand conform without its guards.
+    (clean(body, severity) && owner.is_none_or(|model| model.shape_conditions(body).is_empty()))
+        .then_some((body, owner))
 }
 
 fn kinds(shape: &Shape) -> u8 {
@@ -128,6 +130,7 @@ fn required_excluded(
             };
             !view.deactivated()
                 && view.severity() == severity
+                && required_owner.is_none_or(|model| model.property_conditions(property).is_empty())
                 && property.deactivated_when.is_empty()
                 && view
                     .edge

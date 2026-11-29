@@ -947,6 +947,8 @@ impl Shape {
 pub struct ModelOwner {
     pub(crate) index: link::ShapeIndex,
     pub(crate) functions: Box<[Arc<crate::expression::CustomFunction>]>,
+    /// Validation conditions by original shape identity, including inherited class shapes.
+    pub(crate) conditions: OnceLock<ShapeConditions>,
     pub(crate) recursion_admission: crate::recursion::cache::Admission,
     /// Non-owning anchors of installed undocumented list functions. The closures
     /// own this model, so retaining them strongly here would create a cycle.
@@ -955,6 +957,8 @@ pub struct ModelOwner {
 
 pub(crate) type WeakExpressionBody =
     std::sync::Weak<<purrdf_sparql_eval::ExprFnBody as std::ops::Deref>::Target>;
+
+pub(crate) type ShapeConditions = FastMap<Term, Vec<Term>>;
 
 purrdf_hash::debug_non_exhaustive!(ModelOwner {});
 
@@ -975,6 +979,7 @@ impl ModelOwner {
         Self {
             index: Arc::new(OnceLock::from(FastMap::default())),
             functions: Box::new([]),
+            conditions: OnceLock::new(),
             recursion_admission: crate::recursion::cache::Admission::default(),
             list_function_bodies: OnceLock::new(),
         }
@@ -993,6 +998,7 @@ impl ModelOwner {
         Ok(Arc::new(Self {
             index,
             functions: functions.into_boxed_slice(),
+            conditions: OnceLock::new(),
             recursion_admission: crate::recursion::cache::Admission::default(),
             list_function_bodies: OnceLock::new(),
         }))
@@ -1012,6 +1018,44 @@ impl ModelOwner {
 purrdf_hash::default_from_new!(ModelOwner => empty);
 
 impl ModelOwner {
+    pub(crate) fn conditions_of(&self, id: &Term) -> &[Term] {
+        self.conditions
+            .get()
+            .and_then(|entries| entries.get(id))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Conditions belong to definitions, not their handles or caller-edited bodies.
+    pub(crate) fn shape_conditions(&self, shape: &Shape) -> &[Term] {
+        let conditions = self.conditions_of(&shape.id);
+        if conditions.is_empty() || shape.as_property().is_some() {
+            return &[];
+        }
+        self.definition(&shape.id)
+            .filter(|&definition| std::ptr::eq(definition, shape))
+            .map_or(&[], |_| conditions)
+    }
+
+    pub(crate) fn property_conditions(&self, property: &PropertyShape) -> &[Term] {
+        let conditions = self.conditions_of(&property.id);
+        if conditions.is_empty() {
+            return &[];
+        }
+        self.definition(&property.id)
+            .and_then(Shape::as_property)
+            .filter(|&definition| std::ptr::eq(definition, property))
+            .map_or(&[], |_| conditions)
+    }
+
+    pub(crate) fn install_conditions(&self, conditions: ShapeConditions) -> Result<(), String> {
+        if !conditions.is_empty() {
+            self.conditions
+                .set(conditions)
+                .map_err(|_| "validation conditions were already installed".to_owned())?;
+        }
+        Ok(())
+    }
+
     /// Borrow every original bare definition without exporting or cloning it.
     /// Iteration order is not a canonical identity order; consumers that emit an
     /// ordered artifact must select and sort the identities they actually use.
@@ -1293,6 +1337,7 @@ impl Shapes {
         if let Some(sources) = self.sparql_sources.get()
             && sources.admission.as_ref().is_some_and(|admission| {
                 admission.profile == profile
+                    && std::ptr::eq(admission.owner.as_ptr(), Arc::as_ptr(&self.owner))
                     && Arc::ptr_eq(&admission.dataset, &self.shapes_dataset)
                     && admission.provenance.base() == self.parse_provenance.base()
                     && admission.provenance.doc_prefixes() == self.parse_provenance.doc_prefixes()
@@ -1308,6 +1353,7 @@ impl Shapes {
         let sources = source_occurrences(
             &self.shapes_dataset,
             &self.parse_provenance,
+            &self.owner,
             profile,
             self.validation_options
                 .recursion
@@ -1478,6 +1524,7 @@ pub(crate) struct ConstraintSources {
 #[derive(Debug, Clone)]
 struct SourceAdmission {
     profile: crate::profile::ShaclProfile,
+    owner: std::sync::Weak<ModelOwner>,
     dataset: Arc<RdfDataset>,
     provenance: ParseProvenance,
 }
@@ -1537,10 +1584,12 @@ pub fn from_dataset_with_options(
 }
 
 /// The source-context reconstruction home used before current-request memo linking.
-/// This walks declarations only; it rebuilds no class catalog or lowered shape model.
+/// This walks declarations and checks the retained condition model without rebuilding
+/// its class catalog or lowering.
 pub(crate) fn source_occurrences(
     dataset: &Arc<RdfDataset>,
     provenance: &ParseProvenance,
+    owner: &Arc<ModelOwner>,
     profile: crate::profile::ShaclProfile,
     recursion: Option<crate::recursion::RecursionSemantics>,
 ) -> Result<Arc<ConstraintSources>, crate::report::CompleteValidationError> {
@@ -1554,13 +1603,37 @@ pub(crate) fn source_occurrences(
         profile,
     );
     parser.recursion = recursion;
-    if let Err(message) = parser.prepare_with_expressions(&[], &[], Preparation::SourceOccurrences)
-    {
-        return Err(parser.load_complete_error(message));
+    let (source, _) = parser
+        .prepare_with_expressions(&[], &[], Preparation::SourceOccurrences)
+        .map_err(|message| parser.load_complete_error(message))?;
+    if profile.reads_validation_conditions() {
+        let missing_rows = source.owner.conditions.get().is_some_and(|rows| {
+            rows.iter()
+                .any(|(id, conditions)| owner.conditions_of(id) != conditions)
+        });
+        // A condition object can enter the shape census even where its subject
+        // is not a shape. Such definitions need not appear in any condition row.
+        let missing_definitions = || {
+            parser
+                .quads_with(None, Some(sh::CONDITION), None)
+                .into_iter()
+                .any(|(_, _, id)| {
+                    source.owner.definition(&id).is_some() && owner.definition(&id).is_none()
+                })
+        };
+        if missing_rows || missing_definitions() {
+            return Err(
+                ShapesError::from(crate::PreparationRefusal::MissingValidationConditions(
+                    profile,
+                ))
+                .into(),
+            );
+        }
     }
     let mut sources = std::mem::take(parser.sparql_sources.get_mut());
     sources.admission = Some(SourceAdmission {
         profile,
+        owner: Arc::downgrade(owner),
         dataset: Arc::clone(dataset),
         provenance: provenance.clone(),
     });
@@ -2564,6 +2637,7 @@ impl<'s> Parser<'s> {
         // the part no downstream test could observe. See `shapes::link`.
         let declarations: Vec<Arc<crate::expression::CustomFunction>> =
             custom_fns.iter().map(Arc::clone).collect();
+        let conditions = self.validation_conditions(&definitions)?;
         let owner = if preparation != Preparation::SourceOccurrences {
             let owner = link::link_shapes(
                 definitions,
@@ -2586,6 +2660,7 @@ impl<'s> Parser<'s> {
             ModelOwner::from_declarations(Arc::clone(&self.node_shape_index), declarations)
                 .map_err(|error| error.to_string())?
         };
+        owner.install_conditions(conditions)?;
         let recursion_source = match self.check_shape_recursion(&owner) {
             Ok(analysis) => analysis,
             Err(refusal) => {
@@ -2619,6 +2694,7 @@ impl<'s> Parser<'s> {
             if self.profile != crate::profile::ShaclProfile::LEGACY {
                 self.sparql_sources.get_mut().admission = Some(SourceAdmission {
                     profile: self.profile,
+                    owner: Arc::downgrade(&owner),
                     dataset: Arc::clone(&self.shapes_dataset),
                     provenance: provenance.clone(),
                 });

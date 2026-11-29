@@ -102,6 +102,10 @@
 //! All index cells and function headers precede their definitions. Model owners
 //! encode tag 0 for absence, tag 1 and an existing owner ordinal, or tag 2 and a
 //! new sequential owner ordinal, an index ordinal and function-header ordinals.
+//! Tag 3 has the same owner fields as tag 2, followed by a nonempty sequence of
+//! (shape term, sequence of condition terms) rows sorted by shape identity.
+//! Each condition sequence is nonempty, sorted and duplicate-free. Every term
+//! names an original definition in the same owner's index.
 //! Computed references encode the original index ordinal. Allocation addresses
 //! are never written. Installation follows complete decoding and admission of
 //! the strong ownership graph; logical IRI calls may remain cyclic.
@@ -208,7 +212,9 @@ use std::sync::{Arc, OnceLock};
 
 use ::purrdf_rdf::RdfTextDirection;
 use purrdf_core::ir::pack::bits::{PackBitsError, read_varint, write_varint};
+use purrdf_lex::allocation::{Memory, Resident, StorageError};
 
+use crate::PreparationRefusal;
 use crate::expression::{
     ArgKey, CustomFnKind, CustomFunction, FnCall, NodeExpr, ShapeArg, sparql_ns_lowering,
 };
@@ -382,9 +388,8 @@ pub(crate) fn open_level(
     depth: &mut u32,
     refusal: fn() -> ShapesProductError,
 ) -> Result<(), ShapesProductError> {
-    purrdf_stack::check_margin().map_err(|cause| {
-        crate::error::PreparationRefusal::stack_guard("SHACL product model nesting", cause)
-    })?;
+    purrdf_stack::check_margin()
+        .map_err(|cause| PreparationRefusal::stack_guard("SHACL product model nesting", cause))?;
     if *depth >= MAX_DEPTH {
         return Err(refusal());
     }
@@ -434,6 +439,8 @@ pub(crate) fn from_pack(error: PackBitsError) -> ShapesProductError {
 pub(crate) struct AstParts {
     /// The complete original declaration and computed-reference domain.
     pub(crate) owner: Arc<ModelOwner>,
+    /// Whether any retained owner carries validation conditions.
+    pub(crate) has_validation_conditions: bool,
     /// The shapes graph's top-level node shapes, in their encoded order.
     pub(crate) node_shapes: Vec<Shape>,
     /// The global rules, rule sets and rules entailment declaration.
@@ -898,7 +905,8 @@ impl AstWriter {
         }
         let id = self.owners.len() as u64;
         self.owners.insert(address, id);
-        self.tag(2);
+        let conditions = owner.conditions.get();
+        self.tag(if conditions.is_some() { 3 } else { 2 });
         self.uint(id);
         self.index(&owner.index)?;
         self.count(owner.functions.len());
@@ -908,6 +916,22 @@ impl AstWriter {
                 .get(&Arc::as_ptr(function).addr())
                 .ok_or_else(|| malformed("retained function was not inventoried"))?;
             self.uint(id);
+        }
+        if let Some(conditions) = conditions {
+            let mut rows = Vec::new();
+            Memory::new(&mut Resident)
+                .reserve(&mut rows, conditions.len())
+                .map_err(PreparationRefusal::Storage)?;
+            rows.extend(conditions.iter());
+            rows.sort_unstable_by(|(left, _), (right, _)| crate::term::canonical_cmp(left, right));
+            self.count(rows.len());
+            for (shape, conditions) in rows {
+                self.term(shape)?;
+                self.count(conditions.len());
+                for condition in conditions {
+                    self.term(condition)?;
+                }
+            }
         }
         Ok(())
     }
@@ -2158,7 +2182,8 @@ impl<'a> AstReader<'a> {
     }
 
     fn owner(&mut self) -> Result<Option<Arc<ModelOwner>>, ShapesProductError> {
-        match self.tag("ModelOwner", 3)? {
+        let tag = self.tag("ModelOwner", 4)?;
+        match tag {
             0 => Ok(None),
             1 => {
                 let id = self.uint()?;
@@ -2182,6 +2207,39 @@ impl<'a> AstReader<'a> {
                     reader.custom_function(id)
                 })?;
                 let owner = ModelOwner::from_declarations(index, functions)?;
+                if tag == 3 {
+                    let count = self.count()?;
+                    if count == 0 {
+                        return Err(malformed("empty validation-condition table"));
+                    }
+                    let mut conditions = crate::shapes::ShapeConditions::default();
+                    let mut resident = Resident;
+                    let mut memory = Memory::new(&mut resident);
+                    for _ in 0..count {
+                        let shape = self.term()?;
+                        let value_count = self.count()?;
+                        let mut values = Vec::new();
+                        for _ in 0..value_count {
+                            memory
+                                .push(&mut values, self.term()?)
+                                .map_err(PreparationRefusal::Storage)?;
+                        }
+                        if values.is_empty()
+                            || !values
+                                .windows(2)
+                                .all(|pair| crate::term::canonical_cmp(&pair[0], &pair[1]).is_lt())
+                        {
+                            return Err(malformed("invalid validation-condition table"));
+                        }
+                        conditions.try_reserve(1).map_err(|_| {
+                            PreparationRefusal::Storage(StorageError::AllocationFailed)
+                        })?;
+                        if conditions.insert(shape, values).is_some() {
+                            return Err(malformed("invalid validation-condition table"));
+                        }
+                    }
+                    owner.install_conditions(conditions).map_err(malformed)?;
+                }
                 self.owners.push(Arc::clone(&owner));
                 Ok(Some(owner))
             }
@@ -3102,6 +3160,18 @@ pub(crate) fn decode_ast(bytes: &[u8]) -> Result<AstParts, ShapesProductError> {
             ModelOwner::install_definitions(index, rows)?;
         }
     }
+    let mut has_validation_conditions = false;
+    for owner in &reader.owners {
+        if let Some(conditions) = owner.conditions.get() {
+            has_validation_conditions = true;
+            for (shape, values) in conditions {
+                owner.definition_required(shape)?;
+                for condition in values {
+                    owner.definition_required(condition)?;
+                }
+            }
+        }
+    }
     for (function, body) in reader.functions.iter().zip(bodies) {
         if let Some(body) = body {
             function
@@ -3112,6 +3182,7 @@ pub(crate) fn decode_ast(bytes: &[u8]) -> Result<AstParts, ShapesProductError> {
     }
     Ok(AstParts {
         owner,
+        has_validation_conditions,
         node_shapes,
         rules,
         box_role_vocab,
