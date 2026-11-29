@@ -182,13 +182,20 @@ fn list_parameter_function_drives_a_validation_verdict() {
 /// works.
 #[test]
 fn body_reading_an_undeclared_argument_is_a_load_error() {
+    // Pending else branches force the body walk to spill. The first undeclared
+    // key is in the deepest then branch, ahead of every else key.
+    let body = (0..24).fold("[ shnex:arg 3 ]".to_owned(), |body, _| {
+        format!("[ shnex:if true ; shnex:then {body} ; shnex:else [ shnex:arg 4 ] ]")
+    });
     let err = turtle::load_error(
         PREFIXES,
-        r"
+        &format!(
+            "
         ex:f a sh:ListParameterExpressionFunction ;
-          sh:bodyExpression [ shnex:sum [ shnex:arg 3 ] ] ;
+          sh:bodyExpression {body} ;
           sh:parameter [ sh:path shnex:arg0 ] .
         ",
+        ),
     );
     assert!(err.contains("shnex:arg 3"), "got: {err}");
     assert!(err.contains("declared parameters"), "got: {err}");

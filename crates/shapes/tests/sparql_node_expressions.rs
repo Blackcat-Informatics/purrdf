@@ -394,6 +394,15 @@ fn latest_same_value_is_not_operator_equality_or_term_identity() {
     let nan = r#""NaN"^^xsd:double "NaN"^^xsd:float"#;
     let nested_nan = r#"<<( ex:s ex:p "NaN"^^xsd:double )>> <<( ex:s ex:p "NaN"^^xsd:float )>>"#;
     let rounded = "1.000000000000000001 1.0E0";
+    let conforms = |options: &ValidationOptions, local: &str, operands: &str| {
+        let shapes = format!(
+            "{PREFIXES} ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+               sh:expression [ sparql:{local} ( {operands} ) ] ."
+        );
+        validate_graphs_with_options("", &shapes, None, options, &ShapesImports::new())
+            .expect("the comparison produces a validation report")
+            .conforms
+    };
     for profile in [ShaclProfile::ED_20261106, ShaclProfile::ED_20261126] {
         let options = ValidationOptions::default().with_profile(profile);
         for (operands, same_value, operator_answer) in [
@@ -402,20 +411,8 @@ fn latest_same_value_is_not_operator_equality_or_term_identity() {
             (rounded, false, true),
         ] {
             for local in ["sameValue", "equals", "sameTerm", "RDFterm-equal"] {
-                let shapes = format!(
-                    "{PREFIXES} ex:S a sh:NodeShape ; sh:targetNode ex:a ;
-                       sh:expression [ sparql:{local} ( {operands} ) ] ."
-                );
-                let report = validate_graphs_with_options(
-                    "",
-                    &shapes,
-                    None,
-                    &options,
-                    &ShapesImports::new(),
-                )
-                .unwrap();
                 assert_eq!(
-                    report.conforms,
+                    conforms(&options, local, operands),
                     match local {
                         "sameTerm" => false,
                         "sameValue" if profile == ShaclProfile::ED_20261126 => same_value,
@@ -425,6 +422,23 @@ fn latest_same_value_is_not_operator_equality_or_term_identity() {
                 );
             }
         }
+    }
+
+    // Base direction is part of a directional language-string value.
+    // PurRDF's exact numeric bridge equates like-signed infinities across widths.
+    let options = ValidationOptions::default().with_profile(ShaclProfile::ED_20261126);
+    for (operands, expected) in [
+        (r#""word"@en--ltr "word"@EN--ltr"#, true),
+        (r#""word"@en--ltr "word"@en--rtl"#, false),
+        (r#""INF"^^xsd:double "INF"^^xsd:float"#, true),
+        (r#""-INF"^^xsd:float "-INF"^^xsd:double"#, true),
+        (r#""INF"^^xsd:double "-INF"^^xsd:float"#, false),
+    ] {
+        assert_eq!(
+            conforms(&options, "sameValue", operands),
+            expected,
+            "sparql:sameValue of {operands}"
+        );
     }
 }
 
