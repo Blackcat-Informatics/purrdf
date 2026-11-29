@@ -321,17 +321,38 @@ mod tests {
         body: &str,
         options: &crate::rules::RuleOptions,
     ) -> Result<crate::srl::Inference, crate::report::CompleteValidationError> {
-        in_query_scope(profile, body, |shapes| {
-            let data = purrdf_rdf::RdfDatasetBuilder::new().freeze().unwrap();
-            let data = crate::data::ShaclData::new(Arc::clone(&data), data, None);
-            crate::rules::infer(&data, &shapes, options)
-                .map_err(crate::report::CompleteValidationError::execution)
-        })
+        let shapes = parse_rule_request(profile, body)?;
+        let data = purrdf_rdf::RdfDatasetBuilder::new().freeze().unwrap();
+        let data = crate::data::ShaclData::new(Arc::clone(&data), data, None);
+        crate::rules::infer_complete(&data, &shapes, options)
+    }
+
+    fn parse_rule_request(
+        profile: ShaclProfile,
+        body: &str,
+    ) -> Result<Shapes, crate::report::CompleteValidationError> {
+        crate::engine::parse_shapes_with_options(
+            &format!("{PREFIXES}\n{body}"),
+            None,
+            None,
+            None,
+            &crate::imports::ShapesImports::new(),
+            &crate::engine::ValidationOptions::default().with_profile(profile),
+        )
     }
 
     fn rule_refusal(profile: ShaclProfile, body: &str, purpose: QueryPurpose) -> AdmissionRefusal {
+        use crate::report::CompleteValidationError;
+
         let error = infer(profile, body).unwrap_err();
-        let crate::report::CompleteValidationError::Admission(refusal) = error else {
+        let error = match error {
+            CompleteValidationError::RuleExecution { cause, coordinates } => {
+                assert!(coordinates.program_identity().is_some());
+                *cause
+            }
+            other => other,
+        };
+        let CompleteValidationError::Admission(refusal) = error else {
             panic!("expected actual {purpose:?} rule admission, got {error}")
         };
         assert_eq!(refusal.profile(), profile);
@@ -1256,40 +1277,39 @@ mod tests {
 
     #[test]
     fn dated_global_bgp_executes_empty_and_nonempty_data_and_obeys_actual_query_fuel() {
+        use crate::report::CompleteValidationError;
+
         let graph = r#"
             ex:R a sh:SPARQLRule; sh:runOnce true;
                 sh:construct "CONSTRUCT { ?s <http://example.org/q> ?o } WHERE { ?s <http://example.org/p> ?o }" .
         "#;
         for profile in DATED {
-            in_query_scope(profile, graph, |shapes| {
-                for (triples, expected) in [("", 0), ("ex:n ex:p true .", 1)] {
-                    let data = crate::text_ingest::parse_turtle_to_dataset(
-                        &format!("{PREFIXES}{triples}"),
-                        None,
-                    )
-                    .unwrap();
-                    let data = crate::data::ShaclData::new(Arc::clone(&data), data, None);
-                    let options = crate::rules::RuleOptions::default();
-                    let inference = crate::rules::infer(&data, &shapes, &options)
-                        .map_err(crate::report::CompleteValidationError::execution)?;
-                    assert_eq!(inference.inferred().len(), expected);
-                    let state = Arc::new(purrdf_sparql_eval::GovernorState::new(
-                        &purrdf_sparql_eval::QueryGovernors::UNBOUNDED.with_fuel(0),
-                    ));
-                    let _governors = crate::sparql::enter_governor_scope(Arc::clone(&state));
-                    crate::rules::infer(&data, &shapes, &options)
-                        .expect_err("the authored query still consumes the operation's fuel");
-                    assert!(crate::report::CompleteValidationError::resource(&state).is_some());
-                    assert!(
-                        crate::query_law::current()
-                            .unwrap()
-                            .take_failure()
-                            .is_none()
-                    );
-                }
-                Ok(())
-            })
-            .unwrap();
+            let shapes = parse_rule_request(profile, graph).unwrap();
+            for (triples, expected) in [("", 0), ("ex:n ex:p true .", 1)] {
+                let data = crate::text_ingest::parse_turtle_to_dataset(
+                    &format!("{PREFIXES}{triples}"),
+                    None,
+                )
+                .unwrap();
+                let data = crate::data::ShaclData::new(Arc::clone(&data), data, None);
+                let options = crate::rules::RuleOptions::default();
+                let inference = crate::rules::infer_complete(&data, &shapes, &options).unwrap();
+                assert_eq!(inference.inferred().len(), expected);
+                let state = Arc::new(purrdf_sparql_eval::GovernorState::new(
+                    &purrdf_sparql_eval::QueryGovernors::UNBOUNDED.with_fuel(0),
+                ));
+                let _governors = crate::sparql::enter_governor_scope(Arc::clone(&state));
+                let error = crate::rules::infer_complete(&data, &shapes, &options)
+                    .expect_err("the authored query still consumes the operation's fuel");
+                let cause = match &error {
+                    CompleteValidationError::RuleExecution { cause, .. } => cause.as_ref(),
+                    other => other,
+                };
+                let CompleteValidationError::Resource(resource) = cause else {
+                    panic!("expected the typed governor refusal, got {error:?}");
+                };
+                assert_eq!(Some(resource.tripped()), state.tripped());
+            }
         }
     }
 
