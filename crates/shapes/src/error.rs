@@ -913,6 +913,13 @@ pub enum PreparationRefusal {
         /// The IRI naming that role.
         term: &'static str,
     },
+    /// The retained model has different constraint-parameter annotation effects.
+    IncompatibleConstraintParameterAnnotations {
+        /// The shape whose asserted constraint would execute differently.
+        shape: std::sync::Arc<crate::term::Term>,
+        /// The requested profile under which the source was read again.
+        profile: crate::profile::ShaclProfile,
+    },
 }
 
 impl PreparationRefusal {
@@ -976,6 +983,7 @@ impl fmt::Display for PreparationRefusal {
                 "the retained model omits the executable role of <{term}> at {node} under {}; rebuild the prepared product or reparse the shapes graph with the selected profile",
                 profile.id()
             ),
+            Self::IncompatibleConstraintParameterAnnotations { shape, profile } => write!(out, "the retained constraints of {shape} disagree with the annotation law of {}; rebuild the prepared product or reparse the shapes graph with the selected profile", profile.id()),
         }
     }
 }
@@ -1009,6 +1017,7 @@ impl purrdf_hash::error::StructuredError for PreparationRefusal {
         MissingContextualExecution { profile, node, term } => "shapes-preparation-missing-contextual-execution" {
             "profile" => Record(profile), "node" => Term(node.as_ref()), "term" => Iri(term)
         },
+        IncompatibleConstraintParameterAnnotations { shape, profile } => "shapes-preparation-incompatible-constraint-parameter-annotations" { "shape" => Term(shape.as_ref()), "profile" => Record(profile) },
     }
 }
 

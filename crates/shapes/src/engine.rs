@@ -500,7 +500,11 @@ impl PreparedTargets {
         // Explicit shape targets: the data graph's `n sh:shape <shape>` triples.
         prepared
             .explicit_ids
-            .extend(crate::target_eval::declared_shape_targets(data, &shape.id));
+            .extend(crate::target_eval::declared_shape_targets(
+                data,
+                &shape.id,
+                binding.validation_request().shacl_profile,
+            ));
         Ok(prepared)
     }
 
@@ -1255,7 +1259,11 @@ pub(crate) fn resolve_focus_nodes(
     }
 
     // Explicit shape targets: the data graph's `n sh:shape <shape>` triples.
-    for id in crate::target_eval::declared_shape_targets(data, shape) {
+    for id in crate::target_eval::declared_shape_targets(
+        data,
+        shape,
+        binding.validation_request().shacl_profile,
+    ) {
         if seen_ids.insert(id) {
             nodes.push(FocusNode::Interned(id));
         }
