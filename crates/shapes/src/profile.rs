@@ -202,10 +202,7 @@ impl ShaclProfile {
         has_conditions: bool,
     ) -> Result<(), crate::ShapesError> {
         if has_conditions && !self.reads_validation_conditions() {
-            return Err(crate::ShapesError::Invalid(format!(
-                "sh:condition on shapes is not admitted by {}",
-                self.id()
-            )));
+            return Err(crate::PreparationRefusal::UnsupportedValidationConditions(self).into());
         }
         Ok(())
     }

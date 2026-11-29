@@ -507,6 +507,40 @@ fn xone_declines_guards_with_annotations_deactivation_or_other_severities() {
     }
 }
 
+#[test]
+fn xone_exclusivity_requires_unconditional_node_kind_and_cardinality_guards() {
+    use purrdf_shapes::profile::ShaclProfile;
+
+    for body in [
+        "[ sh:nodeKind sh:IRI ; sh:node :S CONDITION ] [ sh:nodeKind sh:Literal ]",
+        "[ sh:closed true ; sh:node :S ; sh:property [ sh:path :p ; sh:minCount 1 CONDITION ] ]
+         [ sh:closed true ]",
+    ] {
+        for semantics in [RecursionSemantics::Lfp, RecursionSemantics::Gfp] {
+            let request = options(semantics).with_profile(ShaclProfile::ED_20261126);
+            let load = |condition| {
+                let body = body.replace("CONDITION", condition);
+                parse_shapes_with_options(
+                    &format!("{PREFIXES} :S sh:xone ( {body} ) . :Gate sh:hasValue :other ."),
+                    None,
+                    None,
+                    None,
+                    &ShapesImports::new(),
+                    &request,
+                )
+            };
+            load("").expect("unconditional exclusivity admits positive recursion");
+            let error = load("; sh:condition :Gate").unwrap_err();
+            assert!(
+                matches!(&error,
+                CompleteValidationError::Shapes(ShapesError::Recursion(refusal))
+                if refusal.reason == RecursionRefusalReason::NonStratified { semantics }),
+                "{body}: {error}"
+            );
+        }
+    }
+}
+
 /// A self-supporting qualified minimum separates the least and greatest fixed
 /// points. Omitting the selection retains complete original cycle evidence.
 #[test]

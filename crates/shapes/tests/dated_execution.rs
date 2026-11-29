@@ -171,10 +171,15 @@ fn validation_conditions_survive_mixed_owner_product_admission_and_refuse_an_old
         .extend(secondary.node_shapes.iter().cloned());
     let preparation = PreparedShapes::new(Arc::new(mixed));
     let data = turtle::data(PREFIXES, "ex:on a ex:Marker . ex:off ex:p 1 .");
-    let assert_legacy_refusal = |message: &str| {
+    let assert_legacy_refusal = |error: ShapesError| {
         assert!(
-            message.contains("sh:condition on shapes is not admitted by legacy"),
-            "{message}"
+            matches!(
+                error,
+                ShapesError::Preparation(PreparationRefusal::UnsupportedValidationConditions(
+                    ShaclProfile::LEGACY
+                ))
+            ),
+            "{error}"
         );
     };
     let check = |prepared: &PreparedShapes| {
@@ -201,7 +206,7 @@ fn validation_conditions_survive_mixed_owner_product_admission_and_refuse_an_old
     assert!(report.conforms && report.results.is_empty());
     direct.set_validation_options(legacy.clone());
     let error = engine::validate_with_focus_filter(&holder, &direct, excluding_all).unwrap_err();
-    assert_legacy_refusal(&error.to_string());
+    assert_legacy_refusal(error);
 
     let mut inactive = secondary
         .node_shapes
@@ -212,7 +217,7 @@ fn validation_conditions_survive_mixed_owner_product_admission_and_refuse_an_old
     inactive.deactivated = true;
     let focus = Term::NamedNode(NamedNode::from("http://example.org/off"));
     let error = purrdf_shapes::constraints::validate_shape(&holder, &focus, &inactive).unwrap_err();
-    assert_legacy_refusal(&error.to_string());
+    assert_legacy_refusal(error);
 
     let bytes = preparation
         .to_product(
@@ -228,7 +233,20 @@ fn validation_conditions_survive_mixed_owner_product_admission_and_refuse_an_old
         )
     };
     let error = admit(&legacy).unwrap_err();
-    assert_legacy_refusal(&error.to_string());
+    let CompleteValidationError::Shapes(error) = error else {
+        panic!("expected the original preparation refusal, got {error}");
+    };
+    assert_legacy_refusal(error);
+    let error = ShapesProduct::open(&bytes)
+        .unwrap()
+        .admit(&ShapesProfile::CORE, &HostBindings::empty())
+        .unwrap_err();
+    assert!(matches!(
+        error.preparation_refusal(),
+        Some(PreparationRefusal::UnsupportedValidationConditions(
+            ShaclProfile::LEGACY
+        ))
+    ));
 
     let restored = admit(&latest).unwrap();
     check(&restored);
@@ -237,7 +255,7 @@ fn validation_conditions_survive_mixed_owner_product_admission_and_refuse_an_old
             .with_validation_options(legacy.clone())
             .bind_shared_dataset(Arc::clone(&data))
             .unwrap_err();
-        assert_legacy_refusal(&error.to_string());
+        assert_legacy_refusal(error);
     }
 }
 

@@ -876,6 +876,8 @@ pub enum PreparationRefusal {
     InitializedIndex,
     /// The retained model omits Core conditions or their definitions under the requested law.
     MissingValidationConditions(crate::profile::ShaclProfile),
+    /// The requested law cannot execute the retained model's Core conditions.
+    UnsupportedValidationConditions(crate::profile::ShaclProfile),
 }
 
 impl PreparationRefusal {
@@ -922,6 +924,7 @@ impl fmt::Display for PreparationRefusal {
             Self::ExpectedProperty(id) => write!(out, "property reference {id} does not name a property-shape definition; provide a shape with its own sh:path"),
             Self::InitializedIndex => out.write_str("model definitions were already installed; link the original model exactly once"),
             Self::MissingValidationConditions(profile) => write!(out, "the retained model omits sh:condition definitions required by {}; rebuild the prepared product or reparse the shapes graph with the selected profile", profile.id()),
+            Self::UnsupportedValidationConditions(profile) => write!(out, "sh:condition on shapes is not admitted by {}", profile.id()),
         }
     }
 }
@@ -945,6 +948,7 @@ impl purrdf_hash::error::StructuredError for PreparationRefusal {
         ExpectedProperty(term) => "shapes-preparation-expected-property" { "term" => Term(term.as_ref()) },
         InitializedIndex => "shapes-preparation-initialized-index" {},
         MissingValidationConditions(profile) => "shapes-preparation-missing-validation-conditions" { "profile" => Record(profile) },
+        UnsupportedValidationConditions(profile) => "shapes-preparation-unsupported-validation-conditions" { "profile" => Record(profile) },
     }
 }
 

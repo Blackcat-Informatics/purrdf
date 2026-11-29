@@ -212,7 +212,9 @@ use std::sync::{Arc, OnceLock};
 
 use ::purrdf_rdf::RdfTextDirection;
 use purrdf_core::ir::pack::bits::{PackBitsError, read_varint, write_varint};
+use purrdf_lex::allocation::{Memory, Resident, StorageError};
 
+use crate::PreparationRefusal;
 use crate::expression::{
     ArgKey, CustomFnKind, CustomFunction, FnCall, NodeExpr, ShapeArg, sparql_ns_lowering,
 };
@@ -386,9 +388,8 @@ pub(crate) fn open_level(
     depth: &mut u32,
     refusal: fn() -> ShapesProductError,
 ) -> Result<(), ShapesProductError> {
-    purrdf_stack::check_margin().map_err(|cause| {
-        crate::error::PreparationRefusal::stack_guard("SHACL product model nesting", cause)
-    })?;
+    purrdf_stack::check_margin()
+        .map_err(|cause| PreparationRefusal::stack_guard("SHACL product model nesting", cause))?;
     if *depth >= MAX_DEPTH {
         return Err(refusal());
     }
@@ -917,7 +918,11 @@ impl AstWriter {
             self.uint(id);
         }
         if let Some(conditions) = conditions {
-            let mut rows: Vec<_> = conditions.iter().collect();
+            let mut rows = Vec::new();
+            Memory::new(&mut Resident)
+                .reserve(&mut rows, conditions.len())
+                .map_err(PreparationRefusal::Storage)?;
+            rows.extend(conditions.iter());
             rows.sort_unstable_by(|(left, _), (right, _)| crate::term::canonical_cmp(left, right));
             self.count(rows.len());
             for (shape, conditions) in rows {
@@ -2208,15 +2213,28 @@ impl<'a> AstReader<'a> {
                         return Err(malformed("empty validation-condition table"));
                     }
                     let mut conditions = crate::shapes::ShapeConditions::default();
+                    let mut resident = Resident;
+                    let mut memory = Memory::new(&mut resident);
                     for _ in 0..count {
                         let shape = self.term()?;
-                        let values = self.seq(Self::term)?;
+                        let value_count = self.count()?;
+                        let mut values = Vec::new();
+                        for _ in 0..value_count {
+                            memory
+                                .push(&mut values, self.term()?)
+                                .map_err(PreparationRefusal::Storage)?;
+                        }
                         if values.is_empty()
                             || !values
                                 .windows(2)
                                 .all(|pair| crate::term::canonical_cmp(&pair[0], &pair[1]).is_lt())
-                            || conditions.insert(shape, values).is_some()
                         {
+                            return Err(malformed("invalid validation-condition table"));
+                        }
+                        conditions.try_reserve(1).map_err(|_| {
+                            PreparationRefusal::Storage(StorageError::AllocationFailed)
+                        })?;
+                        if conditions.insert(shape, values).is_some() {
                             return Err(malformed("invalid validation-condition table"));
                         }
                     }
