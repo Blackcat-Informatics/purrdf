@@ -278,6 +278,77 @@ fn explicit_shape_targets_union_with_declared_targets() {
     assert_eq!(focus_nodes(&report), vec![ex("a"), ex("b")]);
 }
 
+/// The same RDF triple is an ordinary property value in both laws. Only the
+/// current profile uses it to add a focus node for a referenced property shape.
+#[test]
+fn data_shape_targets_follow_the_validation_profile_on_bind_and_rebind() {
+    use purrdf_shapes::data::ShaclData;
+    use purrdf_shapes::engine::{PreparedShapes, ValidationOptions, parse_shapes_with_options};
+    use purrdf_shapes::{ShaclProfile, ShapesImports};
+
+    let text = format!(
+        "{PREFIXES}
+        ex:Parent a sh:NodeShape ; sh:property ex:Declared .
+        ex:Declared sh:path ex:required ; sh:minCount 1 .
+        ex:Control a sh:PropertyShape ; sh:targetNode ex:focus ;
+            sh:path sh:shape ; sh:nodeKind sh:Literal ."
+    );
+    let data = turtle::data(PREFIXES, "ex:focus sh:shape ex:Declared .");
+    let holder = ShaclData::new(Arc::clone(&data), Arc::clone(&data), None);
+    let options = |profile| ValidationOptions::default().with_profile(profile);
+    let parse = |request: &ValidationOptions| {
+        Arc::new(
+            parse_shapes_with_options(&text, None, None, None, &ShapesImports::new(), request)
+                .expect("valid shape declarations"),
+        )
+    };
+    let rec = options(ShaclProfile::REC_20170720);
+    let latest = options(ShaclProfile::ED_20261126);
+    let old_shapes = parse(&rec);
+    let current_shapes = parse(&latest);
+    let check = |report: &ValidationReport, expected: &[String]| {
+        let mut sources: Vec<_> = report
+            .results
+            .iter()
+            .map(|result| {
+                assert_eq!(result.focus_node.to_string(), ex("focus"));
+                result.source_shape.to_string()
+            })
+            .collect();
+        sources.sort_unstable();
+        assert_eq!(sources, expected);
+    };
+    let rec_sources = [ex("Control")];
+    let current_sources = [ex("Control"), ex("Declared")];
+    for (shapes, expected) in [
+        (&old_shapes, rec_sources.as_slice()),
+        (&current_shapes, current_sources.as_slice()),
+    ] {
+        check(
+            &validate_dataset_with_shapes_graph(&data, shapes, None)
+                .expect("ordinary validation runs"),
+            expected,
+        );
+        check(
+            &purrdf_shapes::engine::validate_with_focus_filter(&holder, shapes, |_, _| true)
+                .expect("focus-filter validation runs"),
+            expected,
+        );
+    }
+    for (source, request, expected) in [
+        (current_shapes, rec, rec_sources.as_slice()),
+        (old_shapes, latest, current_sources.as_slice()),
+    ] {
+        let report = PreparedShapes::new(source)
+            .with_validation_options(request)
+            .bind_shared_dataset(Arc::clone(&data))
+            .expect("the retained shape model has the declarations needed in both profiles")
+            .validate()
+            .expect("validation with the new target law runs");
+        check(&report, expected);
+    }
+}
+
 /// A `sh:shape` statement naming a term the shapes graph does not hold as a shape
 /// targets nothing — the rule applies only "If s is a shape in a shapes graph" —
 /// and is not an error. The control names the shape.
