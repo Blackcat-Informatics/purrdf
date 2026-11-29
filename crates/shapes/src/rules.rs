@@ -61,7 +61,8 @@ pub use admission::RuleAdmissionError;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use ::purrdf_rdf::{FastSet, RdfDataset, RdfDatasetBuilder, RdfQuad, RdfTerm};
+use ::purrdf_rdf::{FastSet, QuadIds, RdfDataset, RdfDatasetBuilder, RdfQuad, RdfTerm, TermId};
+use purrdf_core::TermFactory as _;
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
 use purrdf_sparql_algebra::{Query, SparqlParser};
 
@@ -2737,11 +2738,110 @@ pub(crate) fn push_fact(
     push_rule_row(builder, triple, role)
 }
 
+/// Original rule input, with the same scope mapping as the growing Core graph.
+#[derive(Clone, Copy)]
+pub(crate) enum OriginalRuleBase<'a> {
+    Dataset(&'a RdfDataset),
+    View(&'a crate::data_view::ShaclDatasetView),
+}
+
+impl OriginalRuleBase<'_> {
+    pub(crate) fn check_name(self, law: RuleDatasetLaw) -> Result<(), crate::error::ShapesError> {
+        match self {
+            Self::Dataset(dataset) => law.check_base_graph_name(dataset),
+            Self::View(view) => {
+                if let Some(iri) = law.base_graph_iri()
+                    && view.has_rule_base_collision(iri)
+                {
+                    return Err(format!(
+                        "input graph <{iri}> conflicts with the reserved base graph"
+                    )
+                    .into());
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn push_named(
+        self,
+        builder: &mut RdfDatasetBuilder,
+        iri: &str,
+    ) -> Result<(), crate::error::ShapesError> {
+        let graph = builder.intern_iri(iri)?;
+        builder.declare_named_graph(graph)?;
+        match self {
+            Self::Dataset(dataset) => push_named_rule_base(
+                builder,
+                graph,
+                dataset,
+                quads_for_pattern_ids(dataset, None, None, None, GraphFilter::DefaultGraph),
+                dataset.reifier_quads().filter(|row| row.g.is_none()),
+                dataset.annotation_quads().filter(|row| row.g.is_none()),
+            ),
+            Self::View(view) => {
+                let selected = view.rule_base_graph();
+                let graph_matches = |row: &QuadIds| row.g == selected;
+                push_named_rule_base(
+                    builder,
+                    graph,
+                    view,
+                    view.rule_base_quads(),
+                    view.raw_reifiers().filter(graph_matches),
+                    view.raw_annotations().filter(graph_matches),
+                )
+            }
+        }
+    }
+}
+
+fn push_named_rule_base(
+    builder: &mut RdfDatasetBuilder,
+    graph: TermId,
+    source: &impl crate::data_view::ShaclRead,
+    asserted: impl Iterator<Item = QuadIds>,
+    reifiers: impl Iterator<Item = QuadIds>,
+    annotations: impl Iterator<Item = QuadIds>,
+) -> Result<(), crate::error::ShapesError> {
+    use crate::error::ShapesError;
+    let intern = |builder: &mut RdfDatasetBuilder, id| {
+        let value = source.term_value_with_memory(
+            id,
+            &mut Memory::new(&mut Resident),
+            |error| ShapesError::Invalid(error.to_string()),
+            |error, _| ShapesError::Storage(error),
+        )?;
+        builder.intern_value(&value).map_err(ShapesError::from)
+    };
+    let graph = Some(graph);
+    for row in asserted {
+        let (s, p, o) = (
+            intern(builder, row.s)?,
+            intern(builder, row.p)?,
+            intern(builder, row.o)?,
+        );
+        builder.push_quad(s, p, o, graph)?;
+    }
+    for row in reifiers {
+        let (s, o) = (intern(builder, row.s)?, intern(builder, row.o)?);
+        builder.push_reifier_in_graph(s, o, graph)?;
+    }
+    for row in annotations {
+        let (s, p, o) = (
+            intern(builder, row.s)?,
+            intern(builder, row.p)?,
+            intern(builder, row.o)?,
+        );
+        builder.push_annotation_in_graph(s, p, o, graph)?;
+    }
+    Ok(())
+}
+
 /// Build the rule query dataset. The current round remains the default graph;
 /// the shapes and original base graphs, when exposed, are separate named graphs.
 pub(crate) fn build_round_base(
     round: &Arc<RdfDataset>,
-    original: &RdfDataset,
+    original: OriginalRuleBase<'_>,
     shapes: &Shapes,
     graph_iri: Option<&str>,
     dataset_law: RuleDatasetLaw,
@@ -2762,26 +2862,7 @@ pub(crate) fn build_round_base(
         }
     }
     if let Some(iri) = base_graph_iri {
-        let graph_id = builder.intern_iri(iri)?;
-        builder.declare_named_graph(graph_id)?;
-        let graph = RdfTerm::iri(iri);
-        // Keep only the original default graph and retain its scoped labels.
-        // Those blanks must be joinable across the two graph names.
-        for quad in original
-            .owned_quads()
-            .filter(|quad| quad.graph_name.is_none())
-        {
-            builder.push_owned_quad(&quad.in_graph(graph.clone()))?;
-        }
-        for reifier in original.owned_reifiers().filter(|row| row.graph.is_none()) {
-            builder.push_owned_reifier(&reifier.in_graph(Some(graph.clone())))?;
-        }
-        for annotation in original
-            .owned_annotations()
-            .filter(|row| row.graph.is_none())
-        {
-            builder.push_owned_annotation(&annotation.in_graph(Some(graph.clone())))?;
-        }
+        original.push_named(&mut builder, iri)?;
     }
 
     builder.freeze().map_err(crate::error::ShapesError::from)

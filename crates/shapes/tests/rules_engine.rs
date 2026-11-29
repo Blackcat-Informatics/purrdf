@@ -518,6 +518,76 @@ fn rules_entailment_runs_the_rules_before_validation() {
     assert_eq!(inferred.inferred(), expected);
 }
 
+#[test]
+fn rules_entailment_named_base_excludes_named_only_input() {
+    use purrdf_rdf::native_codecs::{NativeRdfFormat, parse_dataset};
+    use purrdf_shapes::engine::{PreparedShapes, ValidationOptions};
+
+    let source = format!(
+        "{PREFIXES}
+         _:focus a ex:Person ; ex:first \"Alice\" .
+         ex:named {{ _:focus ex:first \"Mallory\" . }}"
+    );
+    let original = parse_dataset(source.as_bytes(), NativeRdfFormat::TriG.media_type(), None)
+        .expect("original data parses");
+    let shape_source = format!(
+        "{PREFIXES}
+         ex:shapes sh:entailment sh:RulesEntailment .
+         ex:S a sh:NodeShape ; sh:targetClass ex:Person ; sh:rule ex:name ;
+             sh:property [ sh:path ex:fullName ; sh:hasValue \"Alice\" ; sh:maxCount 1 ] .
+         ex:name a sh:SPARQLRule ; sh:construct
+             \"\"\"CONSTRUCT {{ $this ex:fullName ?n }} WHERE {{
+                 GRAPH <urn:graph:base> {{ $this ex:first ?n }}
+             }}\"\"\" ."
+    );
+    let shapes = Arc::new(
+        engine::parse_shapes_with_options(
+            &shape_source,
+            None,
+            None,
+            None,
+            &ShapesImports::new(),
+            &ValidationOptions::default().with_profile(ShaclProfile::ED_20261126),
+        )
+        .expect("rule entailment shapes parse"),
+    );
+    let raw = engine::validate_dataset(&original, &shapes).expect("raw validation succeeds");
+    assert!(raw.conforms, "{raw:?}");
+    let prepared = PreparedShapes::new(Arc::clone(&shapes));
+    let bound = prepared
+        .bind_dataset(&original)
+        .expect("borrowed dataset binds");
+    let shared = prepared
+        .bind_shared_dataset(Arc::clone(&original))
+        .expect("shared dataset binds");
+    let complete = prepared
+        .bind_complete_shared_dataset(original)
+        .expect("complete shared dataset binds");
+    for bound in [&bound, &shared, complete.legacy_binding()] {
+        let report = bound.validate().expect("bound validation succeeds");
+        assert!(report.conforms, "{report:?}");
+    }
+
+    let reserved = source.replace("ex:named", "<urn:graph:base>");
+    let reserved = parse_dataset(
+        reserved.as_bytes(),
+        NativeRdfFormat::TriG.media_type(),
+        None,
+    )
+    .expect("reserved graph is valid RDF");
+    for result in [
+        engine::validate_dataset(&reserved, &shapes).map(|_| ()),
+        prepared.bind_shared_dataset(reserved).map(|_| ()),
+    ] {
+        let error = result.expect_err("the reserved named graph must be refused");
+        assert!(
+            matches!(error, ShapesError::RulesEntailment(ref cause)
+                if cause.to_string().contains("input graph <urn:graph:base> conflicts")),
+            "{error:?}"
+        );
+    }
+}
+
 /// Shapes graph for the rule-set entailment tests: `ex:Alice` has a first and a last
 /// name; `ex:FullName` derives `ex:fullName`, `ex:Greeting` derives `ex:greeting` from
 /// the full name, `ex:Nickname` derives `ex:nickname` and no rule set holds it. The

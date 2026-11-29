@@ -2048,7 +2048,7 @@ impl PreparedShapes {
                 }
                 error => crate::report::CompleteValidationError::Shapes(error),
             })?;
-        let validator = self.bind_admitted(data_view, request)?;
+        let validator = self.bind_admitted(data_view, request, None)?;
         Ok(CompletePreparedValidator {
             validator,
             context: Arc::new(context),
@@ -2254,8 +2254,16 @@ impl PreparedShapes {
         &self,
         data: ShaclData,
     ) -> Result<PreparedValidator, crate::report::CompleteValidationError> {
+        self.bind_request_from(data, None)
+    }
+
+    fn bind_request_from(
+        &self,
+        data: ShaclData,
+        original: Option<&RdfDataset>,
+    ) -> Result<PreparedValidator, crate::report::CompleteValidationError> {
         let request = crate::profile::Request::admit(self)?;
-        self.bind_admitted(data, request)
+        self.bind_admitted(data, request, original)
     }
 
     /// Consume the current admission once, retaining its exact source occurrence
@@ -2264,9 +2272,10 @@ impl PreparedShapes {
         &self,
         data: ShaclData,
         request: Option<crate::profile::Request>,
+        original: Option<&RdfDataset>,
     ) -> Result<PreparedValidator, crate::report::CompleteValidationError> {
         let bind = || {
-            PreparedValidator::bind(data, self)
+            PreparedValidator::bind(data, self, original)
                 .map_err(crate::report::CompleteValidationError::Shapes)
         };
         let mut validator = match &request {
@@ -2290,9 +2299,8 @@ impl PreparedShapes {
         &self,
         data: &RdfDataset,
     ) -> Result<PreparedValidator, crate::report::CompleteValidationError> {
-        self.bind_projected_dataset_request(
-            project_dataset(data).map_err(crate::report::CompleteValidationError::Shapes)?,
-        )
+        let projected = projected_data(project_dataset(data)?, &self.shapes)?;
+        self.bind_request_from(projected, Some(data))
     }
 
     /// Bind a shared native source through a borrowed SHACL projection.
@@ -2554,7 +2562,11 @@ impl PreparedValidator {
         PreparedShapes::new(shapes).bind(data)
     }
 
-    fn bind(data: ShaclData, prepared: &PreparedShapes) -> Result<Self, ShapesError> {
+    fn bind(
+        data: ShaclData,
+        prepared: &PreparedShapes,
+        original: Option<&RdfDataset>,
+    ) -> Result<Self, ShapesError> {
         let shapes = Arc::clone(&prepared.shapes);
         admit_native_shapes(&shapes)?;
         check_links(&data, &shapes)?;
@@ -2562,7 +2574,7 @@ impl PreparedValidator {
         let admitted =
             admit_validation_model_law(&shapes, &lowered, prepared.carried_validation_conditions)?;
         // The rules entailment regime applies to every validation this binding answers.
-        let data = match entailed_for_validation(&data, admitted)? {
+        let data = match entailed_for_validation(&data, admitted, original)? {
             Some(entailed) => entailed,
             None => data,
         };
@@ -2626,7 +2638,7 @@ impl PreparedValidator {
     /// Returns an error when projection fails or an active SHACL-SPARQL target
     /// cannot be evaluated.
     pub fn from_dataset(data: &RdfDataset, shapes: Arc<Shapes>) -> Result<Self, ShapesError> {
-        Self::from_projected_dataset(project_dataset(data)?, shapes)
+        Self::from_projection(project_dataset(data)?, shapes, Some(data))
     }
 
     /// Prepare an already-SHACL-projected frozen dataset.
@@ -2640,8 +2652,18 @@ impl PreparedValidator {
         projected: Arc<RdfDataset>,
         shapes: Arc<Shapes>,
     ) -> Result<Self, ShapesError> {
+        Self::from_projection(projected, shapes, None)
+    }
+
+    fn from_projection(
+        projected: Arc<RdfDataset>,
+        shapes: Arc<Shapes>,
+        original: Option<&RdfDataset>,
+    ) -> Result<Self, ShapesError> {
         let data = ShaclData::new(Arc::clone(&projected), projected, None);
-        Self::new(data, shapes)
+        PreparedShapes::new(shapes)
+            .bind_request_from(data, original)
+            .map_err(crate::report::CompleteValidationError::into_shapes)
     }
 
     /// Prepare an already-projected dataset with the shapes graph exposed to
@@ -3633,8 +3655,10 @@ pub fn validate_dataset_with_governors(
     governors: &QueryGovernors,
 ) -> Result<GovernedValidation, ShapesError> {
     let projected = project_dataset(data)?;
-    let data = build_projected_data(projected, shapes, shapes_graph_iri)?;
-    validate_with_governors(&data, shapes, governors)
+    let projected = build_projected_data(projected, shapes, shapes_graph_iri)?;
+    governed_validation(governors, || {
+        validate_with_input(&projected, shapes, Some(data), |_, _| true)
+    })
 }
 
 /// WHICH QUESTION a change-path report answered.
@@ -3852,11 +3876,23 @@ pub fn validate_with_focus_filter<F>(
 where
     F: FnMut(&Shape, &Term) -> bool,
 {
+    validate_with_input(data, shapes, None, include_focus)
+}
+
+fn validate_with_input<F>(
+    data: &ShaclData,
+    shapes: &Shapes,
+    original: Option<&RdfDataset>,
+    include_focus: F,
+) -> Result<ValidationReport, ShapesError>
+where
+    F: FnMut(&Shape, &Term) -> bool,
+{
     if shapes.validation_options.shacl_profile != crate::profile::ShaclProfile::LEGACY
         || shapes.validation_options.xpath_regex.is_some()
     {
         return PreparedShapes::new(Arc::new(shapes.clone()))
-            .bind_request(data.retained())
+            .bind_request_from(data.retained(), original)
             .and_then(|validator| validator.validate_request(Some(include_focus)))
             .map_err(crate::report::CompleteValidationError::into_shapes);
     }
@@ -3926,7 +3962,7 @@ where
         );
     }
     let admitted = admit_validation_model_law(shapes, &lowered, false)?;
-    let entailed = entailed_for_validation(data, admitted)?;
+    let entailed = entailed_for_validation(data, admitted, None)?;
     let data = entailed.as_ref().unwrap_or(data);
     match with_shapes_graph_subclasses(data, shapes)? {
         Some(supplemented) => {
@@ -4003,6 +4039,7 @@ pub(crate) fn validate_dataset_as_document(
 fn entailed_for_validation(
     data: &ShaclData,
     admitted: crate::shapes::link::GrammarAdmittedShapes<'_>,
+    original: Option<&RdfDataset>,
 ) -> Result<Option<ShaclData>, ShapesError> {
     let shapes = admitted.shapes();
     shapes
@@ -4024,7 +4061,7 @@ fn entailed_for_validation(
         admitted,
         &options,
         crate::srl::eval::Reexecution::Incremental,
-        None,
+        original,
     )
     .map(|inference| Arc::clone(inference.dataset()))
     .map_err(|error| ShapesError::RulesEntailment(Box::new(error)))?;
@@ -4275,10 +4312,8 @@ pub fn validate_dataset(
     data: &RdfDataset,
     shapes: &Shapes,
 ) -> Result<ValidationReport, ShapesError> {
-    let dataset = project_dataset(data)?;
-    // The engine reads pattern lookups directly from the frozen IR; SHACL-SPARQL
-    // paths run the native SPARQL engine over the same `Arc<RdfDataset>`.
-    validate_projected_dataset(dataset, shapes)
+    let projected = projected_data(project_dataset(data)?, shapes)?;
+    validate_with_input(&projected, shapes, Some(data), |_, _| true)
 }
 
 /// Validate an already-SHACL-projected dataset.
@@ -4521,8 +4556,8 @@ pub fn validate_dataset_with_shapes_graph(
     shapes: &Shapes,
     shapes_graph_iri: Option<&str>,
 ) -> Result<ValidationReport, ShapesError> {
-    let projected = project_dataset(data)?;
-    validate_projected_dataset_with_shapes_graph(projected, shapes, shapes_graph_iri)
+    let projected = build_projected_data(project_dataset(data)?, shapes, shapes_graph_iri)?;
+    validate_with_input(&projected, shapes, Some(data), |_, _| true)
 }
 
 /// Validate an already-projected dataset with a shapes-graph overlay.
