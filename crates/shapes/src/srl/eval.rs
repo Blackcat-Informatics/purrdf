@@ -90,6 +90,7 @@ use crate::data_view::ShaclDatasetView;
 use crate::model::{rdf, sh};
 use crate::rules;
 use crate::shapes::Shapes;
+use crate::shapes::link::GrammarAdmittedShapes;
 use crate::term::{NamedNode, Term, Triple};
 
 /// The explanation of one inferred triple: the rule that derived it and the facts its
@@ -313,7 +314,8 @@ pub(crate) fn evaluate_with(
     reexecution: Reexecution,
     stop: Option<&dyn purrdf_core::StopSignal>,
 ) -> Result<Inference, rules::RulesError> {
-    evaluate_from(set, data, shapes, options, reexecution, stop, None)
+    let admitted = GrammarAdmittedShapes::admit(shapes).map_err(rules::RulesError::Shapes)?;
+    evaluate_from(set, data, admitted, options, reexecution, stop, None)
 }
 
 /// The prepared data supplies the growing default graph. A raw original, when
@@ -321,13 +323,13 @@ pub(crate) fn evaluate_with(
 pub(crate) fn evaluate_from(
     set: &RuleSet<'_>,
     data: &ShaclData,
-    shapes: &Shapes,
+    admitted: GrammarAdmittedShapes<'_>,
     options: &rules::RuleOptions,
     reexecution: Reexecution,
     stop: Option<&dyn purrdf_core::StopSignal>,
     original: Option<&RdfDataset>,
 ) -> Result<Inference, rules::RulesError> {
-    evaluate_shape::<4, RdfDataset, _>(set, shapes, options, reexecution, stop, || {
+    evaluate_shape::<4, RdfDataset, _>(set, admitted, options, reexecution, stop, || {
         let base = data.core_arc()?;
         let triples = rules::base_triples(&base);
         Ok(PreparedRuleSource {
@@ -356,9 +358,11 @@ pub(crate) fn evaluate_triples(
     options: &rules::RuleOptions,
     stop: Option<&dyn purrdf_core::StopSignal>,
 ) -> Result<Inference<TripleDataset>, rules::RulesError> {
+    let shapes = Shapes::default();
+    let admitted = GrammarAdmittedShapes::admit(&shapes).map_err(rules::RulesError::Shapes)?;
     evaluate_shape::<3, TripleDataset, _>(
         set,
-        &Shapes::default(),
+        admitted,
         options,
         Reexecution::Incremental,
         stop,
@@ -413,7 +417,7 @@ struct PreparedRuleSource<'a, F> {
 /// Evaluate the selected physical carrier through the same rule and guard engine.
 fn evaluate_shape<'a, const N: usize, D, F>(
     set: &RuleSet<'_>,
-    shapes: &Shapes,
+    admitted: GrammarAdmittedShapes<'_>,
     options: &rules::RuleOptions,
     reexecution: Reexecution,
     stop: Option<&dyn purrdf_core::StopSignal>,
@@ -427,14 +431,11 @@ where
         &FastSet<Term>,
     ) -> Result<Arc<D>, crate::error::ShapesError>,
 {
+    let shapes = admitted.shapes();
     let _coordinates = options.coordinate_scope();
     let mut coordinates = crate::sparql::coordinates::snapshot();
     let recording = crate::sparql::coordinates::RecordingScope::enter();
     let outcome = (|| {
-        shapes
-            .owner
-            .admit_node_expression_grammar(shapes.validation_options.shacl_profile)
-            .map_err(rules::RulesError::Shapes)?;
         let dataset_law = options.dataset_law();
         let program_identity = super::identity::program(set, shapes, dataset_law)?;
         coordinates.program = Some(program_identity);
@@ -541,7 +542,7 @@ where
             base,
             original,
             originals: FastSet::default(),
-            shapes,
+            shapes: admitted,
             class_supplement: crate::engine::request_subclasses(shapes),
             shapes_graph_iri,
             dataset_law,
@@ -1049,7 +1050,7 @@ struct Engine<'r, 'a, const N: usize> {
     /// The base graph's triples.
     originals: FastSet<[Term; 3]>,
     /// The shapes.
-    shapes: &'a Shapes,
+    shapes: GrammarAdmittedShapes<'a>,
     /// Immutable shapes configuration reused across every actual rule snapshot.
     class_supplement: Option<Box<crate::data::ClassSupplement>>,
     /// The shapes graph IRI a SPARQL rule sees as `$shapesGraph`.
@@ -1193,7 +1194,7 @@ where
         let sparql = rules::build_round_base(
             &core,
             self.original.unwrap_or(base),
-            self.shapes,
+            self.shapes.shapes(),
             self.shapes_graph_iri.as_deref(),
             self.dataset_law,
         )?;
@@ -1345,7 +1346,7 @@ where
                     &view,
                     producer.rule,
                     &producer.shapes,
-                    &self.shapes.validation_options,
+                    &self.shapes.shapes().validation_options,
                     self.shapes_graph_iri.as_deref(),
                     &mut || self.mint(),
                     selection,

@@ -3939,8 +3939,8 @@ fn admit_validation_model_law(
         profile,
         carried_validation_conditions || shapes.owner.conditions.get().is_some(),
     )?;
-    shapes.owner.admit_node_expression_grammar(profile)?;
-    crate::shapes::link::admit_target_grammar(&shapes.node_shapes, profile)
+    crate::shapes::link::GrammarAdmittedShapes::admit(shapes)?;
+    Ok(())
 }
 
 /// Validate a DOCUMENT against a fixed oracle shapes graph, reading none of its

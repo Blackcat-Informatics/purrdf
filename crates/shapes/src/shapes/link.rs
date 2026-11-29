@@ -72,7 +72,7 @@ use crate::rules::{Rule, RuleBody};
 use crate::shapes::parser::functions::{
     NativeListCallee, invoke_expression_function, invoke_native_list_function,
 };
-use crate::shapes::{Constraint, PropertyShape, Shape, Target};
+use crate::shapes::{Constraint, PropertyShape, Shape, Shapes, Target};
 use crate::term::Term;
 
 /// The shapes graph's ONE `sh:nodeByExpression` resolution table.
@@ -930,19 +930,31 @@ impl ModelWalk<'_> for ShapeIndexWalk<'_> {
     }
 }
 
-/// Admit foreign owners carried by target operands even if target evaluation
-/// will be skipped. The enclosing model and lowered domains are admitted by
-/// the caller. Owner checks do not rewalk their definitions or declarations.
-pub(crate) fn admit_target_grammar(
-    roots: &[Shape],
-    profile: crate::profile::ShaclProfile,
-) -> Result<(), crate::error::ShapesError> {
-    let mut walk = TargetGrammarWalk { profile, depth: 0 };
-    for root in roots {
-        walk.targets(&root.targets)
-            .map_err(crate::report::CompleteValidationError::into_shapes)?;
+/// The graph's own and retained target grammar has been admitted before
+/// root selection or deactivation. Lowered domains still admit their owners.
+#[derive(Clone, Copy)]
+pub(crate) struct GrammarAdmittedShapes<'a>(&'a Shapes);
+
+impl<'a> GrammarAdmittedShapes<'a> {
+    pub(crate) fn admit(shapes: &'a Shapes) -> Result<Self, crate::error::ShapesError> {
+        let profile = shapes.validation_options.shacl_profile;
+        shapes.owner.admit_node_expression_grammar(profile)?;
+        let mut walk = TargetGrammarWalk { profile, depth: 0 };
+        for root in &shapes.node_shapes {
+            if let Some(owner) = &root.owner
+                && !Arc::ptr_eq(owner, &shapes.owner)
+            {
+                owner.admit_node_expression_grammar(profile)?;
+            }
+            walk.targets(&root.targets)
+                .map_err(crate::report::CompleteValidationError::into_shapes)?;
+        }
+        Ok(Self(shapes))
     }
-    Ok(())
+
+    pub(crate) const fn shapes(self) -> &'a Shapes {
+        self.0
+    }
 }
 
 struct TargetGrammarWalk {

@@ -57,20 +57,30 @@ fn prepared_node_expression_lowering_cannot_cross_its_source_grammar() {
     let text = r"
         @prefix sparql: <http://www.w3.org/ns/sparql#> .
         ex:S a sh:NodeShape ; sh:targetNode ex:a ;
-            sh:expression [ sparql:sameTerm ( sh:this ex:a ) ] .
+            sh:expression [ sparql:sameTerm (
+                [ sparql:sameTerm ( sh:this ex:a ) ] [ sh:path ex:expected ]
+            ) ] .
     ";
     let data = turtle::data(PREFIXES, "");
     let old = ValidationOptions::default().with_profile(ShaclProfile::ED_20261106);
     let latest = ValidationOptions::default().with_profile(ShaclProfile::ED_20261126);
-    let check = |prepared: &PreparedShapes, conforms| {
-        assert_eq!(
+    let check = |prepared: &PreparedShapes, expected| {
+        let data = turtle::data(
+            PREFIXES,
+            if expected {
+                "ex:a ex:expected true ."
+            } else {
+                "ex:a ex:expected false ."
+            },
+        );
+        assert!(
             prepared
-                .bind_shared_dataset(Arc::clone(&data))
+                .bind_shared_dataset(data)
                 .expect("bind under a matching grammar")
                 .validate()
                 .expect("validate an expression constraint")
                 .conforms,
-            conforms
+            "the comparison must produce {expected}, not an empty result"
         );
     };
     let product = |prepared: &PreparedShapes| {
@@ -90,17 +100,17 @@ fn prepared_node_expression_lowering_cannot_cross_its_source_grammar() {
             "{message}"
         );
     };
-    for (source, request, source_conforms) in [(&old, &latest, true), (&latest, &old, false)] {
+    for (source, request, source_answer) in [(&old, &latest, true), (&latest, &old, false)] {
         let shapes = parsed(text, source).expect("an expression exists under both drafts");
         let prepared = PreparedShapes::new(Arc::clone(&shapes));
-        check(&prepared, source_conforms);
+        check(&prepared, source_answer);
         let bytes = product(&prepared);
         let open = || ShapesProduct::open(&bytes).expect("open the current-stage product");
         let restored = open()
             .admit_with_options(&ShapesProfile::CORE, &HostBindings::empty(), source)
             .expect("admit under the original grammar");
-        check(&restored, source_conforms);
-        if source_conforms {
+        check(&restored, source_answer);
+        if source_answer {
             check(
                 &open()
                     .admit(&ShapesProfile::CORE, &HostBindings::empty())
@@ -135,7 +145,7 @@ fn prepared_node_expression_lowering_cannot_cross_its_source_grammar() {
         let rebuilt = open()
             .rebuild_with_options(&ShapesProfile::CORE, &HostBindings::empty(), request)
             .expect("rebuild with the actual requested grammar");
-        check(&rebuilt, !source_conforms);
+        check(&rebuilt, !source_answer);
     }
 
     // A secondary owner may use an earlier law without relying on its grammar.
