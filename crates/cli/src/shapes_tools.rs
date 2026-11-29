@@ -64,8 +64,8 @@ pub(crate) struct RulesOptions<'a> {
     pub(crate) shapes_base: Option<&'a str>,
     /// `--shapes-graph`: the IRI the shapes graph is exposed under to SPARQL rules.
     pub(crate) shapes_graph: Option<&'a str>,
-    /// The selected SHACL SPARQL rule dataset law.
-    pub(crate) dataset_law: purrdf::shapes::RuleDatasetLaw,
+    /// The explicit override for the SHACL SPARQL rule dataset law.
+    pub(crate) dataset_law: Option<purrdf::shapes::RuleDatasetLaw>,
     /// `--srl`: the SPARQL 1.2 RL rule set, or `-`.
     pub(crate) srl: Option<&'a str>,
     /// `--srl-base`.
@@ -264,9 +264,11 @@ pub(crate) fn run_rules(
         max_stored_facts: options.max_stored_facts,
         max_join_steps: options.max_join_steps,
     };
-    let execution = coordinates
-        .into_rule_options(&limits, cli_limit_knobs())
-        .with_dataset_law(options.dataset_law);
+    let execution = coordinates.into_rule_options(&limits, cli_limit_knobs());
+    let execution = match options.dataset_law {
+        Some(law) => execution.with_dataset_law(law),
+        None => execution,
+    };
     let inference: Inference = match &rule_source {
         RuleSource::Shapes {
             path,

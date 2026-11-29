@@ -158,6 +158,12 @@ impl CensusRow {
         }
     }
 
+    /// Whether the selected Core law admits this term on a shape. The condition
+    /// predicate retains its rule role independently of shape admission.
+    pub(crate) fn on_shape_with_profile(&self, profile: crate::profile::ShaclProfile) -> bool {
+        self.on_shape() || (self.iri == sh::CONDITION && profile.reads_validation_conditions())
+    }
+
     /// The term's class at `site`.
     ///
     /// One term, one meaning, except where the specification gives a term a

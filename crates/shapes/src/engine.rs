@@ -1905,6 +1905,8 @@ impl ValidationOptions {
 #[derive(Debug, Clone)]
 pub struct PreparedShapes {
     shapes: Arc<Shapes>,
+    /// Condition presence audited across the entire decoded product model.
+    carried_validation_conditions: bool,
     /// Complete analysis or the original admission refusal. A refused walk never
     /// supplies a placeholder class catalog to binding or product writing.
     classes: Result<Arc<ClassCatalog>, crate::error::PreparationRefusal>,
@@ -2072,7 +2074,7 @@ impl PreparedShapes {
             .as_ref()
             .map(|lowered| Arc::clone(lowered.classes()))
             .map_err(Clone::clone);
-        let prepared = Self::with_carried_analysis(shapes, provenance, classes);
+        let prepared = Self::with_carried_analysis(shapes, provenance, classes, false);
         let _ = prepared.lowered.set(lowered);
         prepared
     }
@@ -2099,9 +2101,11 @@ impl PreparedShapes {
         shapes: Arc<Shapes>,
         provenance: ValidatorProvenance,
         classes: Result<Arc<ClassCatalog>, crate::error::PreparationRefusal>,
+        carried_validation_conditions: bool,
     ) -> Self {
         Self {
             shapes,
+            carried_validation_conditions,
             classes,
             lowered: OnceLock::new(),
             xpath_caches: OnceLock::new(),
@@ -2538,6 +2542,8 @@ impl PreparedValidator {
         let shapes = Arc::clone(&prepared.shapes);
         admit_native_shapes(&shapes)?;
         check_links(&data, &shapes)?;
+        let lowered = prepared.lowered()?;
+        admit_validation_model_law(&shapes, &lowered, prepared.carried_validation_conditions)?;
         // The rules entailment regime applies to every validation this binding answers.
         let data = match entailed_for_validation(&data, &shapes)? {
             Some(entailed) => entailed,
@@ -2555,7 +2561,7 @@ impl PreparedValidator {
         let bound = BoundShapes::bind(
             &data,
             &shapes.node_shapes,
-            prepared.lowered()?,
+            lowered,
             prepared.class_catalog()?,
             &shapes.validation_options,
         )?;
@@ -3893,11 +3899,15 @@ where
     F: FnMut(&Shape, &Term) -> bool,
 {
     admit_native_shapes(shapes)?;
+    let lowered = Arc::new(crate::plan::lower_shapes(shapes.node_shapes.iter())?);
+    admit_validation_model_law(shapes, &lowered, false)?;
     let entailed = entailed_for_validation(data, shapes)?;
     let data = entailed.as_ref().unwrap_or(data);
     match with_shapes_graph_subclasses(data, shapes)? {
-        Some(supplemented) => validate_data_with_focus_filter(&supplemented, shapes, include_focus),
-        None => validate_data_with_focus_filter(data, shapes, include_focus),
+        Some(supplemented) => {
+            validate_data_with_focus_filter(&supplemented, shapes, lowered, include_focus)
+        }
+        None => validate_data_with_focus_filter(data, shapes, lowered, include_focus),
     }
 }
 
@@ -3915,6 +3925,21 @@ fn admit_native_shapes(shapes: &Shapes) -> Result<(), ShapesError> {
         crate::recursion::model::admit_shape(shape, semantics)?;
     }
     Ok(())
+}
+
+/// Admit the shape model, independently of which targets will be evaluated.
+/// Product admission also accounts for every owner retained in its decoded AST.
+fn admit_validation_model_law(
+    shapes: &Shapes,
+    lowered: &LoweredShapes,
+    carried_validation_conditions: bool,
+) -> Result<(), ShapesError> {
+    let profile = shapes.validation_options.shacl_profile;
+    lowered.admit_validation_model_law(
+        profile,
+        carried_validation_conditions || shapes.owner.conditions.get().is_some(),
+    )?;
+    shapes.owner.admit_node_expression_grammar(profile)
 }
 
 /// Validate a DOCUMENT against a fixed oracle shapes graph, reading none of its
@@ -4184,12 +4209,12 @@ fn blank_frontiers(
 fn validate_data_with_focus_filter<F>(
     data: &ShaclData,
     shapes: &Shapes,
+    lowered: Arc<LoweredShapes>,
     mut include_focus: F,
 ) -> Result<ValidationReport, ShapesError>
 where
     F: FnMut(&Shape, &Term) -> bool,
 {
-    let lowered = Arc::new(crate::plan::lower_shapes(shapes.node_shapes.iter())?);
     let classes = Arc::clone(lowered.classes());
     let bound = BoundShapes::bind_untargeted(data, lowered, classes, &shapes.validation_options);
     validate_with_plan_and_focus_filter(data, shapes, &bound, &mut include_focus)

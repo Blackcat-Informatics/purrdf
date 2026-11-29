@@ -340,8 +340,8 @@ pub struct RuleOptions {
     rule_sets: Option<Vec<NamedNode>>,
     /// Whether to track each inferred triple's rule with `sh:sourceRule`.
     source_rules: bool,
-    /// The rule dataset visible to SHACL SPARQL queries.
-    dataset_law: RuleDatasetLaw,
+    /// The caller's override of the Shapes profile's rule dataset law.
+    dataset_law: Option<RuleDatasetLaw>,
     /// The caller's term-generating round limit ([`Self::with_max_term_generating_rounds`]).
     max_term_generating_rounds: Option<u64>,
     /// The caller's generated-term budget ([`Self::with_max_generated_terms`]).
@@ -360,14 +360,30 @@ impl RuleOptions {
     /// Select the SPARQL dataset law for SHACL inference rules.
     #[must_use]
     pub const fn with_dataset_law(mut self, law: RuleDatasetLaw) -> Self {
-        self.dataset_law = law;
+        self.dataset_law = Some(law);
         self
     }
 
-    /// The selected SPARQL dataset law.
+    /// The explicitly selected SPARQL dataset law, or legacy without a profile.
     #[must_use]
     pub const fn dataset_law(&self) -> RuleDatasetLaw {
-        self.dataset_law
+        match self.dataset_law {
+            Some(law) => law,
+            None => RuleDatasetLaw::Legacy,
+        }
+    }
+
+    /// The rule dataset law for a Shapes request, honoring explicit overrides.
+    pub(crate) fn dataset_law_for(&self, shapes: &Shapes) -> RuleDatasetLaw {
+        match self.dataset_law {
+            Some(law) => law,
+            None if shapes.validation_options.shacl_profile
+                == crate::profile::ShaclProfile::ED_20261126 =>
+            {
+                RuleDatasetLaw::Shacl12Ed20261123
+            }
+            None => RuleDatasetLaw::Legacy,
+        }
     }
 
     /// Use this exact time for every SPARQL request in the rule execution.
@@ -1198,7 +1214,7 @@ pub fn run_rules_with_options(
 ) -> Result<Inference, crate::error::ShapesError> {
     match source {
         RuleSource::Shapes(shapes) => {
-            let law = options.dataset_law();
+            let law = options.dataset_law_for(shapes);
             law.check_base_graph_name(data)?;
             let original = law.base_graph_iri().map(|_| data);
             let projected = crate::engine::project_dataset(data)?;
@@ -2106,6 +2122,8 @@ pub(crate) fn expected_derived_triples(
             continue;
         }
         let model = shape.owner.as_ref().unwrap_or(&shapes.owner);
+        let profile = shapes.validation_options.shacl_profile;
+        model.admit_node_expression_grammar(profile)?;
         let definition = shape.resolved_in(Some(model))?;
         if definition.deactivated {
             continue;
@@ -2121,7 +2139,9 @@ pub(crate) fn expected_derived_triples(
             continue;
         }
         let lowered = crate::plan::lower_shapes_in_model(std::iter::once(definition), Some(model))?;
-        let binding = lowered.bind(data.core_view(), lowered.classes());
+        lowered.admit_node_expression_grammar(profile)?;
+        let mut binding = lowered.bind(data.core_view(), lowered.classes());
+        binding.set_validation_request(&shapes.validation_options);
         let focus_nodes = resolve_focus_nodes(
             data,
             &shape.id,
@@ -2215,6 +2235,7 @@ impl<'a> RulePlan<'a> {
         request: &crate::engine::ValidationRequest,
     ) -> Result<Self, crate::error::ShapesError> {
         let lowered = crate::plan::lower_shapes(std::iter::once(shape).chain(conditions))?;
+        lowered.admit_node_expression_grammar(request.shacl_profile)?;
         let mut binding = lowered.bind(data.core_view(), lowered.classes());
         binding.set_validation_request(request);
         Ok(Self {
@@ -2285,8 +2306,7 @@ impl<'a> ExprPlan<'a> {
         request: &crate::engine::ValidationRequest,
     ) -> Result<Self, crate::error::ShapesError> {
         let lowering = crate::plan::lower_standalone_expression(expr, None)?;
-        let mut binding = lowering.bind(data.core_view());
-        binding.set_validation_request(request);
+        let binding = lowering.bind(data.core_view(), request)?;
         Ok(Self {
             expr,
             lowering,

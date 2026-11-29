@@ -19,7 +19,9 @@ use terms::integer as int;
 use purrdf_rdf::RdfDataset;
 use purrdf_shapes::data::ShaclData;
 use purrdf_shapes::engine::{self, parse_shapes};
-use purrdf_shapes::rules::{RuleOptions, RuleProcessor, infer};
+use purrdf_shapes::rules::{
+    RuleDatasetLaw, RuleOptions, RuleProcessor, RuleSource, infer, run_rules_with_options,
+};
 use purrdf_shapes::shapes::Shapes;
 use purrdf_shapes::srl::{
     self,
@@ -30,6 +32,7 @@ use purrdf_shapes::srl::{
 };
 use purrdf_shapes::term::{Literal, NamedNode, Term};
 use purrdf_shapes::text_ingest::parse_turtle_to_dataset;
+use purrdf_shapes::{ShaclProfile, ShapesImports};
 use purrdf_sparql_algebra::{Args, ArithmeticOperator, Child, Expression, Function, Variable};
 
 const PREFIXES: &str = r"
@@ -390,19 +393,19 @@ fn a_derived_triple_explains_itself() {
 /// entailment regime is still refused at load.
 #[test]
 fn rules_entailment_runs_the_rules_before_validation() {
-    let graph = |entailment: &str| {
+    let graph = |entailment: &str, where_body: &str| {
         format!(
             r#"
             <http://example.org/shapes> {entailment} .
             ex:S a sh:NodeShape ; sh:targetClass ex:Person ; sh:rule ex:name ;
-              sh:property [ sh:path ex:fullName ; sh:minCount 1 ] .
+              sh:property [ sh:path ex:fullName ; sh:hasValue "Alice" ] .
             ex:name a sh:SPARQLRule ; sh:construct
-              "CONSTRUCT {{ $this ex:fullName ?n }} WHERE {{ $this ex:first ?n }}" ."#
+              "CONSTRUCT {{ $this ex:fullName ?n }} WHERE {{ {where_body} }}" ."#
         )
     };
     let data_ttl = r#"ex:alice a ex:Person ; ex:first "Alice" ."#;
     let validate = |entailment: &str| -> Result<bool, String> {
-        let shapes = shapes(&graph(entailment))?;
+        let shapes = shapes(&graph(entailment, "$this ex:first ?n"))?;
         let report =
             engine::validate_with(&data(data_ttl), &shapes).map_err(|error| error.to_string())?;
         Ok(report.conforms)
@@ -415,6 +418,54 @@ fn rules_entailment_runs_the_rules_before_validation() {
         err.contains("sh:RulesEntailment and the rule sets"),
         "{err}"
     );
+
+    let original = parse_turtle_to_dataset(&format!("{PREFIXES}\n{data_ttl}"), None)
+        .expect("original data parses");
+    let projected = data(data_ttl);
+    let parse_named_base = |profile, entailment| {
+        let body = graph(entailment, "GRAPH <urn:graph:base> { $this ex:first ?n }");
+        engine::parse_shapes_with_options(
+            &format!("{PREFIXES}\n{body}"),
+            None,
+            None,
+            None,
+            &ShapesImports::new(),
+            &engine::ValidationOptions::default().with_profile(profile),
+        )
+        .expect("named-base shapes parse")
+    };
+    let rules = "sh:entailment sh:RulesEntailment";
+    let latest = parse_named_base(ShaclProfile::ED_20261126, rules);
+    let conforms = |shapes: &Shapes| {
+        engine::validate_with(&projected, shapes)
+            .expect("validates")
+            .conforms
+    };
+    assert!(conforms(&latest));
+    assert!(!conforms(&parse_named_base(
+        ShaclProfile::ED_20261106,
+        rules
+    )));
+    assert!(!conforms(&parse_named_base(
+        ShaclProfile::ED_20261126,
+        "rdfs:label \"no regime\""
+    )));
+
+    let options = RuleOptions::default();
+    let inferred = run_rules_with_options(RuleSource::Shapes(&latest), &original, &options)
+        .expect("latest rules run");
+    assert_eq!(
+        inferred.inferred(),
+        &[[
+            iri("alice"),
+            iri("fullName"),
+            Term::Literal(Literal::new_simple_literal("Alice"))
+        ]]
+    );
+    let legacy = options.with_dataset_law(RuleDatasetLaw::Legacy);
+    let inferred = run_rules_with_options(RuleSource::Shapes(&latest), &original, &legacy)
+        .expect("explicit legacy rules run");
+    assert!(inferred.inferred().is_empty());
 }
 
 /// Shapes graph for the rule-set entailment tests: `ex:Alice` has a first and a last

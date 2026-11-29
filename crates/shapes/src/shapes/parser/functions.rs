@@ -160,6 +160,7 @@ impl Parser<'_> {
         }
         let mut definitions = Vec::with_capacity(self.catalog_seen.len());
         self.parse_pending_definitions(&mut definitions)?;
+        let conditions = self.validation_conditions(&definitions)?;
         let declarations: Vec<_> = index.iter().map(Arc::clone).collect();
         let owner = crate::shapes::link::link_definitions(
             definitions,
@@ -168,6 +169,8 @@ impl Parser<'_> {
             bodies,
         )
         .map_err(|error| error.to_string())?;
+        owner.install_conditions(conditions)?;
+        owner.install_node_expression_grammar(self.node_expression_grammar)?;
         crate::shapes::link::register_expression_bodied_functions(&unreached, &owner, registry);
         Ok(())
     }

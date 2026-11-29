@@ -195,6 +195,11 @@ Cutover staging:
 
 ## SHACL Node Expressions
 
+The November 26 profile follows the [SHACL 1.2 Node Expressions editor's draft](https://github.com/w3c/data-shapes/blob/b59a977a336fd7e99a1312318923fc2ceaca7ba8/shacl12-node-expr/index.html)
+and its [SPARQL function vocabulary](https://github.com/w3c/data-shapes/blob/b59a977a336fd7e99a1312318923fc2ceaca7ba8/shacl12-vocabularies/shnex-sparql.ttl).
+Shape conditions follow the [SHACL 1.2 Core editor's draft](https://github.com/w3c/data-shapes/blob/b59a977a336fd7e99a1312318923fc2ceaca7ba8/shacl12-core/index.html)
+at the same revision.
+
 The [W3C SPARQL function vocabulary for SHACL Node Expressions](https://github.com/w3c/data-shapes/blob/0ed3f9b4273c2debba0125a7ed5c9dc3cd4b741c/shacl12-vocabularies/shnex-sparql.ttl)
 defines `sparql:encode-for-uri`. PurRDF accepts it alongside `sparql:encode`
 and `sparql:encodeForUri`. All three use SPARQL `ENCODE_FOR_URI`.

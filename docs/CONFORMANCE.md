@@ -910,10 +910,12 @@ way the matrix stays honest:
   The 13 proposed validation cases run and report separately, outside EARL and
   the approved scoreboard.
   The SHACL suite snapshot is `b59a977a336fd7e99a1312318923fc2ceaca7ba8`, graded under the
-  explicit `shacl-ed-2026-11-06` law. That law evaluates list-function arguments
-  in the caller's scope before application, and shared run-once rules execute
-  once per focus node. The October law and compatibility defaults retain their
-  own behavior. Node-expression evaluation failures are graded as declared;
+  explicit `shacl-ed-2026-11-26` law. It evaluates shape conditions, uses
+  the current node-expression syntax and same-value semantics, and exposes
+  the original named base graph to inference rules. It retains caller-scope
+  list arguments and executes shared run-once rules once per focus node.
+  Earlier profiles and compatibility defaults retain their own behavior.
+  Node-expression evaluation failures are graded as declared;
   setup, processor and declaration failures cannot satisfy those expectations.
   The independent SPARQL Rules root remains at `4cd46986`, matching the supported
   2026-09-19 Working Draft; it is outside the SHACL EARL. Every negative Rules

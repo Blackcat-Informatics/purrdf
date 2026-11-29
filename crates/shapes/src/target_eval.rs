@@ -113,6 +113,10 @@ pub(crate) fn where_targets(
     }
     let model = targets.model;
     let lowered = crate::plan::lower_shapes_in_model(std::iter::once(shape), model)?;
+    if let Some(owner) = model {
+        owner.admit_node_expression_grammar(request.shacl_profile)?;
+    }
+    lowered.admit_node_expression_grammar(request.shacl_profile)?;
     let mut binding = lowered.bind(data.core_view(), lowered.classes());
     binding.set_validation_request(request);
     let mut plan = lowered.untargeted_plan(shape, 0, &binding)?;
@@ -128,13 +132,20 @@ fn where_targets_with_plan(
 ) -> Result<Vec<TermId>, crate::error::ShapesError> {
     let request = plan.binding().validation_request();
     data.prepare_class_membership();
-    let narrowed = narrowing(
-        data,
-        plan.shape(),
-        &request.conformance_disallows,
-        plan.model().map(std::sync::Arc::as_ref),
-        0,
-    )?;
+    // A nonconforming condition makes its owner conform, and an evaluation failure
+    // must propagate even if another constraint could exclude this candidate.
+    // The plan already tracks where nested conditions prevent short-circuiting.
+    let narrowed = if request.shacl_profile.reads_validation_conditions() && plan.exhaustive() {
+        None
+    } else {
+        narrowing(
+            data,
+            plan.shape(),
+            &request.conformance_disallows,
+            plan.model().map(std::sync::Arc::as_ref),
+            0,
+        )?
+    };
     let candidates: &[TermId] = match &narrowed {
         Some(ids) => ids,
         None => data.graph_nodes(),

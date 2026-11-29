@@ -34,6 +34,18 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
 - Expose fixed-point SHACL validation through the command line, C and
   WebAssembly, including prepared C and WebAssembly SHACL products. The
   recursive conformance cases distinguish the fixed-point interpretations.
+- Add the explicit SHACL 1.2 profile `shacl-ed-2026-11-26`. Bare IRIs
+  are constants in node expressions, including `sh:this`. Use
+  `[ shnex:var "focusNode" ]` for the current focus. The profile adds
+  exact `sparql:sameValue` for node expressions without adding a function
+  to SPARQL query syntax.
+- Evaluate each `sh:condition` on the original focus. A nonconforming
+  condition skips its owning shape, and a condition failure propagates.
+  The condition's validation results do not enter the outer report.
+- The November 26 profile exposes the original input default graph to
+  inference rules as `urn:graph:base`. The rule default graph still
+  sees the growing SHACL projection. Earlier profiles keep their
+  default behavior, and an explicit rule dataset law takes precedence.
 - Rust callers can govern fallible SELECT and ASK evidence answers with
   `NativeSparqlEngine::query_evidence_answer_governed_fallible_view`.
   Cancellation and deadlines return a typed trip without visiting an answer.
@@ -76,6 +88,9 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
 - The bilingual book shows Chinese token positions and ranked full-text
   results. The playground adds Simplified Chinese controls and a museum
   attribution example.
+- Refresh the four SHACL 1.2 vocabularies and both SHACL suite pins to W3C
+  revision `b59a977a336fd7e99a1312318923fc2ceaca7ba8`. Keep the
+  independent SPARQL Rules pin and the two separate SHACL EARL scopes.
 - The PurRDF 5.1.0 binary ran all 20 WatDiv 10M seed 0 queries on the
   pinned corpus of 10,916,457 triples and returned 434,748 rows. The
   results match the recorded per-query counts.

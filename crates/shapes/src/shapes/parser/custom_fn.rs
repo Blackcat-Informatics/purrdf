@@ -451,7 +451,18 @@ impl Parser<'_> {
                     func.iri.as_str()
                 )
             })?;
-            check_body_args(func, &body)?;
+            if let Some(key) = undeclared_body_arg(func, &body) {
+                if self.profile() == crate::profile::ShaclProfile::ED_20261126 {
+                    self.mark_node_expression_grammar();
+                } else {
+                    return Err(format!(
+                        "custom node-expression function <{}> reads shnex:arg {key}, which is not one of \
+                         its declared parameters ({})",
+                        func.iri.as_str(),
+                        render_params(&func.params)
+                    ));
+                }
+            }
             if parsed_bodies
                 .insert(func.iri.as_str().to_owned(), body)
                 .is_some()
@@ -467,33 +478,23 @@ impl Parser<'_> {
     }
 }
 
-/// Refuse a body that reads an argument key its own declaration does not have.
+/// Find a body argument the earlier grammar rejects as undeclared.
 ///
 /// An unknown key evaluates to the empty list (SHACL 1.2 Node Expressions §6.3's
-/// second case), so without this check a typo — `[ shnex:arg 2 ]` in a two-argument
-/// function, `[ shnex:arg ex:avarage ]` against `ex:average` — would load green and
-/// silently contribute nothing at every call. The declaration and the body are both
-/// in hand at load, so the mismatch is decided there.
-fn check_body_args(
+/// second case). Earlier laws treat a statically absent key as a load error.
+/// Record that distinction when the current grammar retains such a body.
+fn undeclared_body_arg(
     func: &CustomFunction,
     body: &crate::expression::NodeExpr,
-) -> Result<(), String> {
+) -> Option<ArgKey> {
     let mut used: Vec<ArgKey> = Vec::new();
     collect_arg_keys(body, &mut used);
-    for key in used {
+    used.into_iter().find(|key| {
         let undocumented_index = func.kind == CustomFnKind::ListParameter
             && func.params.is_empty()
             && matches!(key, ArgKey::Index(_));
-        if !undocumented_index && !func.params.contains(&key) {
-            return Err(format!(
-                "custom node-expression function <{}> reads shnex:arg {key}, which is not one of \
-                 its declared parameters ({})",
-                func.iri.as_str(),
-                render_params(&func.params)
-            ));
-        }
-    }
-    Ok(())
+        !undocumented_index && !func.params.contains(key)
+    })
 }
 
 /// A human-readable rendering of a declared parameter list, for the arity/key

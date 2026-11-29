@@ -200,6 +200,9 @@ pub(crate) fn analyze(owner: &Arc<ModelOwner>) -> Result<graph::Analysis, Shapes
 }
 
 pub(super) fn flat_terminals(owner: &ModelOwner) -> bool {
+    if owner.conditions.get().is_some() {
+        return false;
+    }
     let Some(definitions) = owner.index.get() else {
         return false;
     };
@@ -422,6 +425,26 @@ impl<'a> Builder<'a> {
             self.context.polarity,
         )
     }
+
+    fn conditions(
+        &mut self,
+        owner: &'a Arc<ModelOwner>,
+        conditions: &'a [crate::term::Term],
+    ) -> Result<(), WalkError> {
+        for condition in conditions {
+            let definition = owner.definition_required(condition)?;
+            self.edge(
+                Node {
+                    kind: Kind::Shape(definition),
+                    owner: Some(owner),
+                },
+                sh::CONDITION,
+                RecursionPolarity::Negative,
+            )?;
+        }
+        Ok(())
+    }
+
     fn drain(&mut self) -> Result<(), WalkError> {
         while let Some(index) = self.pending.pop() {
             let node = self.nodes[index];
@@ -429,8 +452,16 @@ impl<'a> Builder<'a> {
             self.owner = node.owner;
             self.context = Context::default();
             match node.kind {
-                Kind::Shape(shape) => self.walk_shape(shape)?,
+                Kind::Shape(shape) => {
+                    if let Some(owner) = self.owner {
+                        self.conditions(owner, owner.shape_conditions(shape))?;
+                    }
+                    self.walk_shape(shape)?;
+                }
                 Kind::Property(property) => {
+                    if let Some(owner) = self.owner {
+                        self.conditions(owner, owner.property_conditions(property))?;
+                    }
                     self.context.polarity = RecursionPolarity::Both;
                     self.context.parameter = sh::VALUES;
                     self.walk_property_shape(property)?;

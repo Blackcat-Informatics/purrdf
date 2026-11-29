@@ -834,6 +834,8 @@ impl std::error::Error for ShapesError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PreparationRefusal {
+    /// An authored expression was lowered using the other dated grammar.
+    IncompatibleNodeExpressionGrammar(crate::profile::ShaclProfile),
     /// A selected recursive execution lacks a proved original dependency scope.
     UnqualifiedRecursion(crate::recursion::ClosedRecursionRefusal),
     /// The original native workspace admission or allocation refusal.
@@ -874,6 +876,8 @@ pub enum PreparationRefusal {
     ExpectedProperty(std::sync::Arc<crate::term::Term>),
     /// A model's definition cell was installed more than once.
     InitializedIndex,
+    /// The retained model omits Core conditions or their definitions under the requested law.
+    MissingValidationConditions(crate::profile::ShaclProfile),
 }
 
 impl PreparationRefusal {
@@ -903,6 +907,7 @@ impl PreparationRefusal {
 impl fmt::Display for PreparationRefusal {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::IncompatibleNodeExpressionGrammar(profile) => write!(out, "the retained node-expression grammar does not match {profile}; reparse the original shapes with that profile or rebuild a product that carries those sources"),
             Self::UnqualifiedRecursion(refusal) => refusal.fmt(out),
             Self::Storage(error) => error.fmt(out),
             Self::UnknownFunction(iri) => write!(out, "custom function {iri} has no declaration in the retained model; keep the exported model owner with its expression"),
@@ -919,12 +924,14 @@ impl fmt::Display for PreparationRefusal {
             Self::UnknownReference(id) => write!(out, "shape reference {id} has no catalog definition; provide its definition"),
             Self::ExpectedProperty(id) => write!(out, "property reference {id} does not name a property-shape definition; provide a shape with its own sh:path"),
             Self::InitializedIndex => out.write_str("model definitions were already installed; link the original model exactly once"),
+            Self::MissingValidationConditions(profile) => write!(out, "the retained model omits sh:condition definitions required by {}; rebuild the prepared product or reparse the shapes graph with the selected profile", profile.id()),
         }
     }
 }
 
 impl purrdf_hash::error::StructuredError for PreparationRefusal {
     purrdf_hash::error_visit! {
+        IncompatibleNodeExpressionGrammar(profile) => "shapes-preparation-node-expression-grammar" { "profile" => Text(profile.id()) },
         UnqualifiedRecursion(cause) => "shapes-preparation-unqualified-recursion" { "cause" => Cause(cause) },
         Storage(cause) => "shapes-preparation-storage" { "cause" => Cause(cause) },
         UnknownFunction(iri) => "shapes-preparation-unknown-function" { "iri" => Iri(iri.as_str()) },
@@ -941,6 +948,7 @@ impl purrdf_hash::error::StructuredError for PreparationRefusal {
         UnknownReference(term) => "shapes-preparation-unknown-reference" { "term" => Term(term.as_ref()) },
         ExpectedProperty(term) => "shapes-preparation-expected-property" { "term" => Term(term.as_ref()) },
         InitializedIndex => "shapes-preparation-initialized-index" {},
+        MissingValidationConditions(profile) => "shapes-preparation-missing-validation-conditions" { "profile" => Record(profile) },
     }
 }
 

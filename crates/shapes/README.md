@@ -176,6 +176,20 @@ by focus node. The earlier profile and compatibility behavior remain available.
 Standalone Rust callers select it with `free_expression::evaluate_with_profile`;
 the CLI accepts `node-expr --shacl-profile shacl-ed-2026-11-06`.
 
+The `ED_20261126` profile (`shacl-ed-2026-11-26`) selects the draft at
+W3C revision `b59a977a336fd7e99a1312318923fc2ceaca7ba8`. Use
+`[ shnex:var "focusNode" ]` for the current focus in node expressions.
+A bare IRI, including `sh:this`, is a constant. The profile adds
+exact `sparql:sameValue` comparisons in node expressions, evaluates
+`sh:condition` before the owning shape's constraints, and exposes the
+original named base graph to inference rules unless explicitly overridden.
+
+Admission checks the retained model without replacing it. If the requested law
+requires source conditions or node-expression lowering that the retained
+model does not provide, reparse the original shapes or use
+`ShapesProduct::rebuild_with_options` to derive the model under the
+requested profile from the product's carried source.
+
 One vendored file that no upstream manifest includes is graded and reported
 apart from the approved suite, never counted among its passes.
 `sh:reifierShape` and `sh:reificationRequired`
