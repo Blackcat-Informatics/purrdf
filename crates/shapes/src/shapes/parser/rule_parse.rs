@@ -104,8 +104,8 @@ impl Parser<'_> {
     ///
     /// # Errors
     ///
-    /// A malformed global rule, rule set or template; an `sh:entailment` value that is neither
-    /// `sh:RulesEntailment` nor a declared rule set.
+    /// A malformed global rule, rule set or template, or an entailment regime
+    /// the selected profile does not support.
     pub(crate) fn parse_rule_graph(&mut self) -> Result<RuleGraph, String> {
         let (entailment, entailment_rule_sets) = self.parse_entailment()?;
         let linked: FastSet<Term> = self
@@ -142,12 +142,14 @@ impl Parser<'_> {
     }
 
     /// The entailment regimes the shapes graph declares: whether it names
-    /// `sh:RulesEntailment`, and the rule sets it names, in IRI order.
+    /// the all-rules regime, and the rule sets it names, in IRI order.
     ///
     /// SHACL 1.2 Core: "If a shapes graph contains any triple with the predicate
     /// sh:entailment and the object E and the SHACL processor does not support E as an
     /// entailment regime for the given data graph then the processor MUST signal a
-    /// failure." This processor supports `sh:RulesEntailment` and, under the law
+    /// failure." SHACL 2017 §1.5 imposes the same requirement. SHACL 1.2 laws
+    /// support `sh:RulesEntailment`. The compatibility law also reads
+    /// `sh:Rules` (SHACL Advanced Features §8.3). Under the law
     /// that reads the editor's draft's "Entailment using Rule Sets" ([`ShaclProfile::ED_20261016`](crate::profile::ShaclProfile::ED_20261016),
     /// SHACL 1.2 Inference Rules: "Any rule set can be used as a value of
     /// sh:entailment, i.e. any IRI that is a SHACL instance of sh:RuleSet in the shapes
@@ -159,38 +161,41 @@ impl Parser<'_> {
         let mut sets: Vec<NamedNode> = Vec::new();
         let mut instances = ShaclInstances::new(self.data);
         for (subject, _, object) in self.quads_with(None, Some(sh::ENTAILMENT), None) {
-            if object == Term::NamedNode(NamedNode::from(sh::RULES_ENTAILMENT)) {
-                rules = true;
-                continue;
-            }
-            let is_rule_set =
-                matches!(&object, Term::NamedNode(_)) && self.is_rule_set(&mut instances, &object);
-            if is_rule_set && !self.profile.reads_editors_draft_semantics() {
-                return Err(format!(
-                    "the shapes graph declares {subject} sh:entailment {object}, a rule set; \
-                     under {} the only entailment regime this processor supports from \
-                     SHACL 1.2 Inference Rules is sh:RulesEntailment (\"the IRI \
-                     sh:RulesEntailment, which executes all rules of the shapes graph\"), and \
-                     SHACL requires a processor to signal a failure for a regime it does not \
-                     support; rule sets as sh:entailment values are first defined by the \
-                     editor's draft {}",
-                    self.profile,
-                    crate::profile::ShaclProfile::ED_20261016
-                ));
-            }
-            if let Term::NamedNode(iri) = &object
-                && is_rule_set
-            {
-                if !sets.contains(iri) {
-                    sets.push(iri.clone());
+            if let Term::NamedNode(iri) = &object {
+                let all_rules = (iri.as_str() == sh::RULES_ENTAILMENT
+                    && self.profile.reads_rules_entailment())
+                    || (iri.as_str() == sh::RULES
+                        && self.profile == crate::profile::ShaclProfile::LEGACY);
+                if all_rules {
+                    rules = true;
+                    continue;
                 }
-                continue;
+                if self.is_rule_set(&mut instances, &object) {
+                    if !self.profile.reads_editors_draft_semantics() {
+                        return Err(format!(
+                            "the shapes graph declares {subject} sh:entailment {object}, a rule set; \
+                             under {} it is an unsupported entailment regime. SHACL 1.2 defines \
+                             sh:RulesEntailment, but rule sets as sh:entailment values require {} or later",
+                            self.profile,
+                            crate::profile::ShaclProfile::ED_20261016
+                        ));
+                    }
+                    if !sets.contains(iri) {
+                        sets.push(iri.clone());
+                    }
+                    continue;
+                }
             }
+            let rule_set_hint = if self.profile.reads_editors_draft_semantics() {
+                " To use a named rule set as an entailment regime, declare a SHACL instance of sh:RuleSet."
+            } else {
+                ""
+            };
             return Err(format!(
-                "the shapes graph declares {subject} sh:entailment {object}; this processor \
-                 supports the entailment regime sh:RulesEntailment and the rule sets of the \
-                 shapes graph (SHACL instances of sh:RuleSet), and SHACL requires a processor \
-                 to signal a failure for a regime it does not support"
+                "the shapes graph declares {subject} sh:entailment {object}, an unsupported \
+                 entailment regime under {}; SHACL requires a processor to signal a failure \
+                 for a regime it does not support.{rule_set_hint}",
+                self.profile
             ));
         }
         sets.sort_by(|a, b| a.as_str().cmp(b.as_str()));

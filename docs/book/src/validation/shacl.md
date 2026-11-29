@@ -16,13 +16,17 @@ It validates an RDF 1.2 data graph against a SHACL shapes graph with **no
 inference** (parity with pySHACL `inference="none"`); combine with
 [Entailment](../entailment.md) if you want to validate a materialized closure,
 or declare `sh:entailment sh:RulesEntailment` to run the shapes graph's own
-rules first, or name a `sh:RuleSet` of the shapes graph as an `sh:entailment`
-value to run only that rule set's rules (its included rule sets' too); several
-such values run together as one rule set. Any other `sh:entailment` value is
-refused, as SHACL requires of a processor that does not support it. A rule set
-as an `sh:entailment` value is first defined by the SHACL 1.2 editor's draft of
-2026-10-16, so the default law and `shacl-ed-2026-10-16` read it, and
-`shacl-wd-2026-09-18` and `shacl-rec-2017-07-20` refuse it.
+rules first under the SHACL 1.2 profiles and the default compatibility law.
+The compatibility law also accepts the SHACL Advanced Features spelling
+`sh:entailment sh:Rules`. The explicit `shacl-rec-2017-07-20` profile does not
+support either regime.
+
+The compatibility law and SHACL 1.2 editor's drafts from October 16, 2026
+accept a named `sh:RuleSet` as an `sh:entailment` value. This runs only the
+rules in that set and its included sets. Several such values run together as
+one rule set. The working draft and 2017 Recommendation profiles refuse
+named rule sets as entailment regimes. Any entailment value that the
+selected profile does not support is refused.
 
 ## What it covers
 

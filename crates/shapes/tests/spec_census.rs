@@ -183,7 +183,8 @@ fn census_counts_per_class_are_pinned() {
 /// `sh:uniqueValuesFor` among them — so no component parameter is refused.
 /// `sh:ByTypes`, the IRI value of `sh:closed`, is vocabulary, as are `sh:Debug`
 /// and `sh:Trace` (evaluated severities, the spec table's severity rows),
-/// `sh:ShapeClass`, and `sh:RulesGraph` and `sh:RulesEntailment`.
+/// `sh:ShapeClass`, `sh:RulesGraph`, `sh:RulesEntailment`, and the compatibility
+/// spelling `sh:Rules`.
 /// `sh:conformanceDisallows` is report vocabulary: the conformance-disallow set is
 /// a validation option the report echoes. `sh:targetWhere` and `sh:shape` are
 /// targets. `sh:values` and `sh:defaultValue` are a property shape's computed value
@@ -208,7 +209,7 @@ const EXPECTED_COUNTS: [(&str, usize); 12] = [
     ("structural/node-expression", 48),
     ("structural/report", 22),
     ("structural/shape-path-prefix-graph", 20),
-    ("structural/vocabulary", 35),
+    ("structural/vocabulary", 36),
     ("target", 9),
     ("refused", 13),
 ];

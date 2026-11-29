@@ -385,11 +385,39 @@ fn a_derived_triple_explains_itself() {
 
 // ── Rules entailment and rule-node well-formedness ──────────────────────────────
 
+#[test]
+fn rules_entailment_regimes_are_profile_specific() {
+    use purrdf_shapes::{ShaclProfile, ShapesImports};
+
+    let admit = |profile, regime| {
+        engine::parse_shapes_with_options(
+            &format!("{PREFIXES}\nex:shapes sh:entailment {regime} ."),
+            None,
+            None,
+            None,
+            &ShapesImports::new(),
+            &engine::ValidationOptions::default().with_profile(profile),
+        )
+        .map(|shapes| shapes.rules.entailment)
+        .map_err(|error| error.to_string())
+    };
+    let rec = admit(ShaclProfile::REC_20170720, "sh:RulesEntailment");
+    let legacy = admit(ShaclProfile::LEGACY, "sh:Rules");
+    assert!(
+        rec.as_ref().is_err_and(|message| {
+            message.contains("RulesEntailment") && message.contains(ShaclProfile::REC_20170720.id())
+        }) && legacy == Ok(true),
+        "REC sh:RulesEntailment: {rec:?}; Legacy sh:Rules: {legacy:?}"
+    );
+}
+
 /// `sh:entailment sh:RulesEntailment` runs the rules before validating: the treatment
 /// conforms, the identical graph without the declaration does not, and any other
 /// entailment regime is still refused at load.
 #[test]
 fn rules_entailment_runs_the_rules_before_validation() {
+    use purrdf_shapes::{ShaclProfile, ShapesImports};
+
     let graph = |entailment: &str| {
         format!(
             r#"
@@ -401,20 +429,43 @@ fn rules_entailment_runs_the_rules_before_validation() {
         )
     };
     let data_ttl = r#"ex:alice a ex:Person ; ex:first "Alice" ."#;
-    let validate = |entailment: &str| -> Result<bool, String> {
-        let shapes = shapes(&graph(entailment))?;
-        let report =
-            engine::validate_with(&data(data_ttl), &shapes).map_err(|error| error.to_string())?;
-        Ok(report.conforms)
+    let parse = |profile, entailment| {
+        engine::parse_shapes_with_options(
+            &format!("{PREFIXES}\n{}", graph(entailment)),
+            None,
+            None,
+            None,
+            &ShapesImports::new(),
+            &engine::ValidationOptions::default().with_profile(profile),
+        )
     };
-    assert!(validate("sh:entailment sh:RulesEntailment").expect("validates"));
-    assert!(!validate("rdfs:label \"no regime\"").expect("validates"));
-    let err = validate("sh:entailment <http://www.w3.org/ns/entailment/RDFS>")
-        .expect_err("an unsupported regime is refused");
-    assert!(
-        err.contains("sh:RulesEntailment and the rule sets"),
-        "{err}"
-    );
+    let data = data(data_ttl);
+    let canonical = "sh:entailment sh:RulesEntailment";
+    for (profile, declaration) in [
+        (ShaclProfile::LEGACY, "sh:entailment sh:Rules"),
+        (ShaclProfile::LEGACY, canonical),
+        (ShaclProfile::WD_20260918, canonical),
+        (ShaclProfile::ED_20261126, canonical),
+    ] {
+        let shapes = parse(profile, declaration).expect("supported regime loads");
+        assert!(engine::validate_with(&data, &shapes).unwrap().conforms);
+    }
+    let rec = ShaclProfile::REC_20170720;
+    let plain = parse(rec, "rdfs:label \"no regime\"").expect("valid REC shapes");
+    assert!(!engine::validate_with(&data, &plain).unwrap().conforms);
+    let unsupported = "sh:entailment <http://www.w3.org/ns/entailment/RDFS>";
+    let error = parse(ShaclProfile::LEGACY, unsupported).expect_err("unknown regime");
+    assert!(error.to_string().contains("unsupported entailment regime"));
+
+    let retained = parse(ShaclProfile::WD_20260918, canonical).expect("supported source law");
+    let rebound = engine::PreparedShapes::new(Arc::new(retained))
+        .with_validation_options(engine::ValidationOptions::default().with_profile(rec));
+    let error = rebound
+        .bind_shared_dataset(
+            parse_turtle_to_dataset(&format!("{PREFIXES}\n{data_ttl}"), None).unwrap(),
+        )
+        .expect_err("changing the request cannot execute an unsupported retained regime");
+    assert!(error.to_string().contains(rec.id()));
 }
 
 /// Shapes graph for the rule-set entailment tests: `ex:Alice` has a first and a last
@@ -508,7 +559,7 @@ fn rules_entailment_beside_a_rule_set_executes_every_rule() {
 /// entailment regime, the IRI `sh:RulesEntailment`, so a processor "that do[es] not
 /// support" a rule set as a regime "MUST signal a failure"; the 2017 Recommendation
 /// defines no rules entailment at all. Each of those two laws refuses the rule set at
-/// load; the neighbours are `sh:RulesEntailment` (loads and runs under every law) and the
+/// load; the neighbours are `sh:RulesEntailment` (runs under the SHACL 1.2 laws) and the
 /// same rule set declared but not named by `sh:entailment` (loads under every law).
 /// The editor's draft and the compatibility law validate it.
 #[test]

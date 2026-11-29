@@ -243,7 +243,7 @@ pub struct RuleGraph {
     pub global_rules: Vec<Rule>,
     /// Every `sh:RuleSet` of the shapes graph, in IRI order.
     pub rule_sets: Vec<RuleSetDeclaration>,
-    /// Whether the shapes graph declares `sh:entailment sh:RulesEntailment`, so
+    /// Whether the shapes graph declares the all-rules entailment regime, so
     /// validation runs the rules first. SHACL 1.2 Inference Rules: "Validation engines
     /// that do support the SHACL rules entailment regime execute the rules following the
     /// rules execution instructions prior to performing the actual validation."
