@@ -595,6 +595,11 @@ impl CompleteValidationError {
     pub fn into_product(self) -> crate::product::ShapesProductError {
         match self {
             Self::Preparation(error) => error,
+            Self::Shapes(ShapesError::Preparation(
+                error @ (crate::PreparationRefusal::IncompatibleNodeExpressionGrammar(_)
+                | crate::PreparationRefusal::MissingValidationConditions(_)
+                | crate::PreparationRefusal::UnsupportedValidationConditions(_)),
+            )) => error.into(),
             error => crate::product::ShapesProductError::new(
                 crate::product::ProductDimension::Malformed,
                 error.to_string(),
