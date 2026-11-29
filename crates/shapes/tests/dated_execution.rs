@@ -16,7 +16,7 @@ use purrdf_rdf::ir::{MutableDataset, ViewLimits};
 use purrdf_shapes::data::ShaclData;
 use purrdf_shapes::data_view::ShaclDatasetView;
 use purrdf_shapes::engine::{self, PreparedShapes, ValidationOptions};
-use purrdf_shapes::product::{HostBindings, ShapesProduct, ShapesProfile};
+use purrdf_shapes::product::{HostBindings, ProductDimension, ShapesProduct, ShapesProfile};
 use purrdf_shapes::report::CompleteValidationError;
 use purrdf_shapes::rules::{RuleOptions, infer_complete};
 use purrdf_shapes::term::{NamedNode, Term};
@@ -111,10 +111,7 @@ fn prepared_node_expression_lowering_cannot_cross_its_source_grammar() {
             let error = open()
                 .admit(&ShapesProfile::CORE, &HostBindings::empty())
                 .expect_err("the convenience route cannot reuse the current grammar");
-            assert_eq!(
-                error.dimension(),
-                purrdf_shapes::product::ProductDimension::Profile
-            );
+            assert_eq!(error.dimension(), ProductDimension::Profile);
             assert!(matches!(
                 error.preparation_refusal(),
                 Some(PreparationRefusal::IncompatibleNodeExpressionGrammar(
@@ -537,7 +534,7 @@ fn validation_conditions_require_rebuilding_an_older_source_model() {
     let rebound = prepared
         .with_validation_options(latest)
         .bind_complete_shared_dataset(data);
-    let assert_rebuild = |error: CompleteValidationError| {
+    let assert_rebuild = |error: &CompleteValidationError| {
         assert!(matches!(
             error,
             CompleteValidationError::Shapes(ShapesError::Preparation(
@@ -546,8 +543,17 @@ fn validation_conditions_require_rebuilding_an_older_source_model() {
         ));
         assert!(error.to_string().contains("rebuild"), "{error}");
     };
-    assert_rebuild(restored.expect_err("restore must not drop the condition"));
-    assert_rebuild(rebound.expect_err("rebind must not drop the condition"));
+    let restored_error = restored.expect_err("restore must not drop the condition");
+    assert_rebuild(&restored_error);
+    let product_error = restored_error.into_product();
+    assert_eq!(product_error.dimension(), ProductDimension::Profile);
+    assert!(matches!(
+        product_error.preparation_refusal(),
+        Some(PreparationRefusal::MissingValidationConditions(
+            ShaclProfile::ED_20261126
+        ))
+    ));
+    assert_rebuild(&rebound.expect_err("rebind must not drop the condition"));
 }
 
 #[test]
