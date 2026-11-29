@@ -166,6 +166,11 @@ impl ShaclProfile {
         )
     }
 
+    /// Whether a data-graph `sh:shape` triple adds an explicit focus node.
+    pub(crate) const fn reads_explicit_shape_targets(self) -> bool {
+        matches!(self.0, Identity::Legacy) || self.is_shacl12()
+    }
+
     /// Whether the engine reads the semantics first published after the working
     /// draft ([`Self::ED_20261016`]) under this law.
     ///

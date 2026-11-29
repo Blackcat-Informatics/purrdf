@@ -2812,6 +2812,62 @@ mod tests {
     // ── Parsing ────────────────────────────────────────────────────────────────
 
     #[test]
+    fn dated_explicit_shape_targets_agree_in_rules_and_srl() {
+        use crate::engine::{ValidationOptions, parse_shapes_with_options};
+        use crate::profile::ShaclProfile;
+
+        let shapes_text = format!(
+            "{PREFIXES}
+            ex:DataTarget a sh:NodeShape ;
+                sh:rule [ a sh:TripleRule ; sh:subject ex:focus ;
+                          sh:predicate ex:hit ; sh:object ex:DataTarget ] .
+            ex:DeclaredTarget a sh:NodeShape ; sh:targetNode ex:control ;
+                sh:rule [ a sh:TripleRule ; sh:subject ex:control ;
+                          sh:predicate ex:hit ; sh:object ex:DeclaredTarget ] ."
+        );
+        let dataset = crate::text_ingest::parse_turtle_to_dataset(
+            &format!("{PREFIXES} ex:focus sh:shape ex:DataTarget ."),
+            None,
+        )
+        .unwrap();
+        let data = ShaclData::new(Arc::clone(&dataset), Arc::clone(&dataset), None);
+        let declared = [ex("control"), ex("hit"), ex("DeclaredTarget")];
+        let data_target = [ex("focus"), ex("hit"), ex("DataTarget")];
+        let options = RuleOptions::default();
+        for (profile, expected) in [
+            (ShaclProfile::REC_20170720, vec![declared.clone()]),
+            (ShaclProfile::ED_20261126, vec![declared, data_target]),
+        ] {
+            let shapes = parse_shapes_with_options(
+                &shapes_text,
+                None,
+                None,
+                None,
+                &crate::imports::ShapesImports::new(),
+                &ValidationOptions::default().with_profile(profile),
+            )
+            .expect("the attached AF rules are valid");
+            let rules = run_rules_with_options(RuleSource::Shapes(&shapes), &dataset, &options)
+                .expect("rules run");
+            let srl = srl::eval::evaluate(
+                &shacl_rule_set(&shapes, &options).expect("lower attached rules"),
+                &data,
+                &shapes,
+                &options,
+            )
+            .expect("SRL runs");
+            for inferred in [rules.inferred(), srl.inferred()] {
+                let mut triples: Vec<_> = inferred
+                    .iter()
+                    .map(|terms| terms.each_ref().map(ToString::to_string))
+                    .collect();
+                triples.sort_unstable();
+                assert_eq!(triples, expected, "profile {}", profile.id());
+            }
+        }
+    }
+
+    #[test]
     fn derived_values_use_the_graph_owner_for_bare_shape_targets() {
         let mut shapes = parse_shapes(
             "ex:Selection sh:node ex:Named .
