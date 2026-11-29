@@ -284,6 +284,7 @@ fn explicit_shape_targets_union_with_declared_targets() {
 fn data_shape_targets_follow_the_validation_profile_on_bind_and_rebind() {
     use purrdf_shapes::data::ShaclData;
     use purrdf_shapes::engine::{PreparedShapes, ValidationOptions, parse_shapes_with_options};
+    use purrdf_shapes::product::{HostBindings, ShapesProduct, ShapesProfile};
     use purrdf_shapes::{ShaclProfile, ShapesImports};
 
     let text = format!(
@@ -294,6 +295,14 @@ fn data_shape_targets_follow_the_validation_profile_on_bind_and_rebind() {
             sh:path sh:shape ; sh:nodeKind sh:Literal ."
     );
     let data = turtle::data(PREFIXES, "ex:focus sh:shape ex:Declared .");
+    let snapshot = || {
+        purrdf_rdf::try_canonicalize(
+            data.as_ref(),
+            &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+        )
+        .expect("canonicalize the raw data")
+    };
+    let before = snapshot();
     let holder = ShaclData::new(Arc::clone(&data), Arc::clone(&data), None);
     let options = |profile| ValidationOptions::default().with_profile(profile);
     let parse = |request: &ValidationOptions| {
@@ -339,7 +348,30 @@ fn data_shape_targets_follow_the_validation_profile_on_bind_and_rebind() {
         (current_shapes, rec, rec_sources.as_slice()),
         (old_shapes, latest, current_sources.as_slice()),
     ] {
-        let report = PreparedShapes::new(source)
+        let prepared = PreparedShapes::new(source);
+        let bytes = prepared
+            .to_product(
+                &ShapesProfile::CORE,
+                &mut purrdf_core::CanonicalizationControl::new(
+                    purrdf_core::CANON_CORPUS_POLICY,
+                    None,
+                ),
+            )
+            .expect("encode the shape catalog");
+        let open = || ShapesProduct::open(&bytes).expect("open the prepared shapes product");
+        for restored in [
+            open().admit_with_options(&ShapesProfile::CORE, &HostBindings::empty(), &request),
+            open().rebuild_with_options(&ShapesProfile::CORE, &HostBindings::empty(), &request),
+        ] {
+            let report = restored
+                .expect("restore the shape catalog under the requested profile")
+                .bind_shared_dataset(Arc::clone(&data))
+                .expect("bind the restored catalog")
+                .validate()
+                .expect("validate with the restored catalog");
+            check(&report, expected);
+        }
+        let report = prepared
             .with_validation_options(request)
             .bind_shared_dataset(Arc::clone(&data))
             .expect("the retained shape model has the declarations needed in both profiles")
@@ -347,6 +379,7 @@ fn data_shape_targets_follow_the_validation_profile_on_bind_and_rebind() {
             .expect("validation with the new target law runs");
         check(&report, expected);
     }
+    assert_eq!(snapshot().nquads(), before.nquads());
 }
 
 /// A `sh:shape` statement naming a term the shapes graph does not hold as a shape
