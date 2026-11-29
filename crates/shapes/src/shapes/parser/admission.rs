@@ -179,7 +179,7 @@ impl Parser<'_> {
             .iter()
             .map(|(_, constraint)| constraint.clone())
             .collect();
-        let mut instances = ShaclInstances::new(self.data);
+        let mut instances = ShaclInstances::new(self.data, self.profile);
         for (constraint, _, class) in self.quads_with(None, Some(rdf::TYPE), None) {
             if crate::data::resolve_id(self.data, &class)
                 .is_some_and(|class| instances.reaches_iri(class, sh::SPARQL_CONSTRAINT))

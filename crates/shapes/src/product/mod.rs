@@ -1330,6 +1330,7 @@ impl<'a> ShapesProductView<'a> {
                 &dataset,
                 &self.provenance,
                 &parts.owner,
+                &parts.rules,
                 options.shacl_profile,
                 options.recursion.as_ref().map(|request| request.semantics),
             )?)

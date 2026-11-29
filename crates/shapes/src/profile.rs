@@ -166,6 +166,46 @@ impl ShaclProfile {
         )
     }
 
+    /// Whether the native admission path recognizes this IRI in its built-in role.
+    ///
+    /// This does not classify RDF triples. Call only from a native role reader,
+    /// not from the asserted graph or a graph-declared component's parameter lookup.
+    pub(crate) fn recognizes_native_role(self, iri: &str) -> bool {
+        use crate::model::sh;
+
+        self != Self::REC_20170720
+            || !matches!(
+                iri,
+                sh::MEMBER_SHAPE
+                    | sh::MIN_LIST_LENGTH
+                    | sh::MAX_LIST_LENGTH
+                    | sh::UNIQUE_MEMBERS
+                    | sh::REIFIER_SHAPE
+                    | sh::REIFICATION_REQUIRED
+                    | sh::ROOT_CLASS
+                    | sh::SINGLE_LINE
+                    | sh::SOME_VALUE
+                    | sh::SUBSET_OF
+                    | sh::UNIQUE_VALUES_FOR
+                    | sh::NODE_BY_EXPRESSION
+                    | sh::TARGET_WHERE
+                    | sh::VALUES
+                    | sh::SHAPE_CLASS
+                    | sh::LIST_PARAMETER_EXPRESSION_FUNCTION
+                    | sh::NAMED_PARAMETER_EXPRESSION_FUNCTION
+                    | sh::NODE_EXPRESSION_FUNCTION
+                    | sh::BODY_EXPRESSION
+                    | sh::RULE_SET
+                    | sh::HAS_RULE
+                    | sh::INCLUDES_RULE_SET
+                    | sh::RULE_PROCESSOR
+                    | sh::LAYER
+                    | sh::RUN_ONCE
+                    | sh::EXPECTED_PREDICATE
+                    | sh::SPARQL_RULE_TEMPLATE
+            )
+    }
+
     /// Whether the engine reads the semantics first published after the working
     /// draft ([`Self::ED_20261016`]) under this law.
     ///
