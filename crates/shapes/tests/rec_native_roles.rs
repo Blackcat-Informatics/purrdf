@@ -8,6 +8,7 @@ mod turtle;
 
 use std::sync::Arc;
 
+use purrdf_rdf::canonical_flat_nquads;
 use purrdf_shapes::engine::{
     PreparedShapes, ValidationOptions, parse_shapes_with_options,
     validate_dataset_with_shapes_graph,
@@ -29,6 +30,29 @@ const PREFIXES: &str = "
 ";
 const REC: ShaclProfile = ShaclProfile::REC_20170720;
 const LATEST: ShaclProfile = ShaclProfile::ED_20261126;
+
+#[test]
+fn recommendation_admission_preserves_the_asserted_shapes_graph() {
+    let body = r"
+        ex:Class a sh:ShapeClass; sh:targetWhere ex:Condition .
+        ex:Condition sh:property [ sh:path ex:p; sh:values ( ex:v ) ] .
+        ex:Function a sh:ListParameterExpressionFunction; sh:bodyExpression [ ex:metadata ex:v ] .
+        ex:Rules a sh:RuleSet; sh:hasRule ex:Unused .
+    ";
+    let raw = turtle::data(PREFIXES, body);
+    let parsed = parse(REC, body).expect("later roles remain lawful RDF");
+    let canonical = |dataset| {
+        canonical_flat_nquads(
+            dataset,
+            &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+        )
+        .expect("canonicalize the asserted graph")
+    };
+    assert_eq!(
+        canonical(parsed.dataset().as_ref()).nquads(),
+        canonical(raw.as_ref()).nquads()
+    );
+}
 
 #[test]
 fn new_shape_class_and_where_roles_do_not_choose_rec_focus_nodes() {
@@ -122,18 +146,11 @@ fn later_built_in_parameters_are_inert_at_rec_constraint_sites() {
             "[ sh:nodeKind sh:Literal ]",
             "ex:item ex:p ex:entry . ex:stmt rdf:reifies <<(ex:item ex:p ex:entry)>> .",
         ),
-        ("nodeByExpression", "ex:Inner", "ex:item ex:p ex:entry ."),
-        (
-            "uniqueValuesFor",
-            "ex:id",
-            r#"ex:item ex:p ex:entry; ex:id "same" . ex:entry ex:id "same" ."#,
-        ),
     ] {
         let shapes = format!(
             "{PREFIXES}
             ex:Later a sh:PropertyShape; sh:targetNode ex:item;
                 sh:path ex:p; sh:{parameter} {value} .
-            ex:Inner sh:nodeKind sh:Literal .
             ex:Control a sh:PropertyShape; sh:targetNode ex:item;
                 sh:path ex:missing; sh:minCount 1 ."
         );
@@ -159,6 +176,50 @@ fn later_built_in_parameters_are_inert_at_rec_constraint_sites() {
             assert!(report.results.iter().any(|result| {
                 result.source_shape.to_string() == "<http://example.org/Control>"
             }));
+        }
+    }
+}
+
+#[test]
+fn current_role_results_distinguish_colliding_values_and_computed_shapes() {
+    for (parameter, component, violating, conforming) in [
+        (
+            "sh:uniqueValuesFor ex:id",
+            sh::UNIQUE_VALUES_FOR_CONSTRAINT_COMPONENT,
+            r#"ex:item ex:p ex:entry; ex:id "same" . ex:entry ex:id "same" ."#,
+            r#"ex:item ex:p ex:entry; ex:id "same" . ex:entry ex:id "different" ."#,
+        ),
+        (
+            "sh:nodeByExpression ex:Inner",
+            sh::NODE_BY_EXPRESSION_CONSTRAINT_COMPONENT,
+            "ex:item ex:p ex:entry .",
+            "ex:item ex:p ex:entry . ex:entry a ex:Accepted .",
+        ),
+    ] {
+        let body = format!(
+            "ex:S sh:targetNode ex:item; sh:path ex:p; {parameter} .
+             ex:Inner sh:class ex:Accepted ."
+        );
+        for profile in [REC, LATEST] {
+            let parsed = parse(profile, &body).unwrap();
+            for (input, expect_result) in [(violating, profile == LATEST), (conforming, false)] {
+                let data = turtle::data(PREFIXES, input);
+                let report = validate_dataset_with_shapes_graph(&data, &parsed, None).unwrap();
+                assert_eq!(report.conforms, !expect_result, "{profile} {parameter}");
+                if expect_result {
+                    let [result] = report.results.as_slice() else {
+                        panic!("{profile} must report exactly one result for {parameter}");
+                    };
+                    assert_eq!(result.source_constraint_component.as_str(), component);
+                    assert_eq!(result.source_shape.to_string(), "<http://example.org/S>");
+                    assert_eq!(
+                        result.value.as_ref().unwrap().to_string(),
+                        "<http://example.org/entry>"
+                    );
+                } else {
+                    assert!(report.results.is_empty());
+                }
+            }
         }
     }
 }
@@ -204,21 +265,30 @@ fn a_graph_declared_component_keeps_its_colliding_parameter() {
 #[test]
 fn later_expression_function_classes_do_not_replace_an_af_query() {
     let data = turtle::data(PREFIXES, "");
-    let shapes = r#"
+    let declarations = r#"
         ex:f a sh:SPARQLFunction, sh:ListParameterExpressionFunction;
             sh:ask "ASK {}"; sh:bodyExpression false .
         ex:Named a sh:NamedParameterExpressionFunction;
             sh:parameter [ sh:path ex:key; sh:keyParameter true ]; sh:bodyExpression true .
-        ex:S sh:targetNode ex:item; sh:expression [ ex:f () ] .
     "#;
-    for (profile, conforms) in [(REC, true), (LATEST, false)] {
-        let parsed = parse(profile, shapes).expect("the selected function body is well formed");
-        assert_eq!(
-            validate_dataset_with_shapes_graph(&data, &parsed, None)
-                .unwrap()
-                .conforms,
-            conforms
-        );
+    for (constraint, rec_conforms) in [
+        ("sh:expression [ ex:f () ]", true),
+        (
+            r#"sh:sparql [ sh:select "SELECT $this WHERE { FILTER(ex:f()) }" ]"#,
+            false,
+        ),
+    ] {
+        let body = format!("{declarations}\nex:S sh:targetNode ex:item; {constraint} .");
+        for (profile, conforms) in [(REC, rec_conforms), (LATEST, !rec_conforms)] {
+            let parsed = parse(profile, &body).expect("the selected function body is well formed");
+            assert_eq!(
+                validate_dataset_with_shapes_graph(&data, &parsed, None)
+                    .unwrap()
+                    .conforms,
+                conforms,
+                "{profile} {constraint}",
+            );
+        }
     }
 
     let only_af = r#"
@@ -373,6 +443,15 @@ fn later_rule_declarations_and_metadata_leave_attached_af_running() {
             "<http://example.org/attached>",
             "<http://example.org/fromTemplate>"
         ],
+    );
+    let imported = options.with_rule_sets([NamedNode::from("http://example.org/Imported")]);
+    assert_eq!(
+        run(&latest, &imported),
+        ["<http://example.org/fromTemplate>"],
+    );
+    assert!(
+        run_rules_with_options(RuleSource::Shapes(&rec), &data, &imported).is_err(),
+        "selecting an inactive rule set must not silently execute its members",
     );
     let malformed = shapes.replace("sh:layer 2", "sh:layer [], 'not an order'");
     let rec = parse(REC, &malformed).expect("inactive layer data do not select a scheduler");
