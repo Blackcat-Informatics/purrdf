@@ -181,7 +181,7 @@ impl ComponentRegistry {
         let rdf_type = Term::NamedNode(NamedNode::from(rdf::TYPE));
         let mut component_iris: Vec<String> = Vec::new();
         let mut seen: FastSet<String> = FastSet::default();
-        let mut instances = ShaclInstances::new(data);
+        let mut instances = ShaclInstances::new(data, profile);
         let mut builtin_alternatives: Vec<AlternativeValidator> = Vec::new();
         let mut ill_formed: Vec<IllFormedDeclaration> = Vec::new();
         let mut alternative_prebinding: Vec<PrebindingViolation> = Vec::new();

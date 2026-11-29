@@ -851,6 +851,15 @@ pub struct RecommendationOccurrence {
 pub enum PreparationRefusal {
     /// An authored expression was lowered using the other dated grammar.
     IncompatibleNodeExpressionGrammar(crate::profile::ShaclProfile),
+    /// Replay found a source role that does not match the retained execution model.
+    IncompatibleNativeRole {
+        /// The exact requested law.
+        profile: crate::profile::ShaclProfile,
+        /// The source shape, rule, or function that owns the role.
+        node: std::sync::Arc<crate::term::Term>,
+        /// The IRI of the native declaration or parameter.
+        term: &'static str,
+    },
     /// A selected recursive execution lacks a proved original dependency scope.
     UnqualifiedRecursion(crate::recursion::ClosedRecursionRefusal),
     /// The original native workspace admission or allocation refusal.
@@ -991,6 +1000,10 @@ impl fmt::Display for PreparationRefusal {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::IncompatibleNodeExpressionGrammar(profile) => write!(out, "the retained node-expression grammar does not match {profile}; reparse the original shapes with that profile or rebuild a product that carries those sources"),
+            Self::IncompatibleNativeRole { profile, node, term } => write!(
+                out,
+                "the retained native role <{term}> at {node} does not match {profile}; reparse the original shapes or rebuild the product under that profile"
+            ),
             Self::UnqualifiedRecursion(refusal) => refusal.fmt(out),
             Self::Storage(error) => error.fmt(out),
             Self::UnknownFunction(iri) => write!(out, "custom function {iri} has no declaration in the retained model; keep the exported model owner with its expression"),
@@ -1065,6 +1078,9 @@ impl fmt::Display for PreparationRefusal {
 impl purrdf_hash::error::StructuredError for PreparationRefusal {
     purrdf_hash::error_visit! {
         IncompatibleNodeExpressionGrammar(profile) => "shapes-preparation-node-expression-grammar" { "profile" => Text(profile.id()) },
+        IncompatibleNativeRole { profile, node, term } => "shapes-preparation-native-role" {
+            "profile" => Record(profile), "node" => Term(node.as_ref()), "term" => Iri(term)
+        },
         UnqualifiedRecursion(cause) => "shapes-preparation-unqualified-recursion" { "cause" => Cause(cause) },
         Storage(cause) => "shapes-preparation-storage" { "cause" => Cause(cause) },
         UnknownFunction(iri) => "shapes-preparation-unknown-function" { "iri" => Iri(iri.as_str()) },

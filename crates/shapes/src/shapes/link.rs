@@ -938,6 +938,21 @@ pub(crate) struct GrammarAdmittedShapes<'a>(&'a Shapes);
 impl<'a> GrammarAdmittedShapes<'a> {
     pub(crate) fn admit(shapes: &'a Shapes) -> Result<Self, crate::error::ShapesError> {
         let profile = shapes.validation_options.shacl_profile;
+        if profile == crate::profile::ShaclProfile::LEGACY {
+            drop(
+                shapes
+                    .admitted_sources(profile, crate::shapes::SourcePurpose::Rules)
+                    .map_err(crate::report::CompleteValidationError::into_shapes)?,
+            );
+        }
+        Self::admit_after_source(shapes)
+    }
+
+    /// Validation has already applied its own source law, including entailment.
+    pub(crate) fn admit_after_source(
+        shapes: &'a Shapes,
+    ) -> Result<Self, crate::error::ShapesError> {
+        let profile = shapes.validation_options.shacl_profile;
         shapes.owner.admit_node_expression_grammar(profile)?;
         let mut walk = TargetGrammarWalk { profile, depth: 0 };
         for root in &shapes.node_shapes {

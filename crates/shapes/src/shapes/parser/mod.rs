@@ -9,6 +9,7 @@ pub(crate) mod cardinality;
 pub(crate) mod closed_by_types;
 pub(crate) mod custom_fn;
 pub(crate) mod functions;
+mod native_roles;
 pub(crate) mod node_expr;
 pub(crate) mod recursion;
 pub(crate) mod rule_parse;

@@ -283,6 +283,7 @@ inference_dataset!(TripleDataset, TripleDatasetBuilder);
 /// An ill-formed element rule, a rule set that is not stratifiable, a guard or producer
 /// that fails, a rule-evaluation limit passed (naming the host's knob that raises it), or
 /// the fixed term-arena ceiling passed — each named by the rule it concerns.
+/// Refuses an incompatible retained SHACL model before any rule runs.
 pub fn evaluate(
     set: &RuleSet<'_>,
     data: &ShaclData,
@@ -315,7 +316,22 @@ pub(crate) fn evaluate_with(
     stop: Option<&dyn purrdf_core::StopSignal>,
 ) -> Result<Inference, rules::RulesError> {
     let admitted = GrammarAdmittedShapes::admit(shapes).map_err(rules::RulesError::Shapes)?;
-    evaluate_from(set, data, admitted, options, reexecution, stop, None)
+    crate::profile::Request::run_rules(shapes, || {
+        match evaluate_from(set, data, admitted, options, reexecution, stop, None) {
+            // Give dated query and resource errors the original rule coordinates.
+            Err(rules::RulesError::Execution(execution)) => {
+                Err(crate::error::ShapesError::RuleExecution(execution).into())
+            }
+            Err(rules::RulesError::Shapes(error)) => Err(error.into()),
+            result => Ok(result),
+        }
+    })
+    .map_err(|error| match error.into_shapes() {
+        crate::error::ShapesError::RuleExecution(execution) => {
+            rules::RulesError::Execution(execution)
+        }
+        error => rules::RulesError::Shapes(error),
+    })?
 }
 
 /// The prepared data supplies the growing default graph. A raw original, when

@@ -46,9 +46,10 @@ struct MetadataSubjects<'a> {
 }
 
 impl<'a> MetadataSubjects<'a> {
-    fn new(data: &'a RdfDataset) -> Self {
+    fn new(data: &'a RdfDataset, profile: crate::profile::ShaclProfile) -> Self {
         let ids = |iris: &[&str]| {
             iris.iter()
+                .filter(|iri| profile.recognizes_native_role(iri))
                 .filter_map(|iri| data.term_id_by_iri(iri))
                 .collect()
         };
@@ -236,6 +237,7 @@ impl Parser<'_> {
         let singleton_ids: IdSet = singleton_predicates()
             .iter()
             .chain(METADATA_SINGLETONS)
+            .filter(|iri| self.profile.recognizes_native_role(iri))
             .filter_map(|iri| self.data.term_id_by_iri(iri))
             .collect();
         if singleton_ids.is_empty() {
@@ -247,7 +249,7 @@ impl Parser<'_> {
             .iter()
             .filter_map(|iri| self.data.term_id_by_iri(iri))
             .collect();
-        let mut metadata_subjects = MetadataSubjects::new(self.data);
+        let mut metadata_subjects = MetadataSubjects::new(self.data, self.profile);
         let optional_id = self.data.term_id_by_iri(sh::OPTIONAL);
         let mut error: Option<String> = None;
         for quad in quads_for_pattern_ids(self.data, None, None, None, GraphFilter::AnyGraph) {

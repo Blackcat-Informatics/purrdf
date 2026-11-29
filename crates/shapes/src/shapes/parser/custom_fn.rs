@@ -154,7 +154,10 @@ impl Parser<'_> {
     /// keyed by built-in node-expression vocabulary (key clash).
     pub(crate) fn discover_custom_functions(&self) -> Result<LinkedFunctions, String> {
         let mut linked = LinkedFunctions::default();
-        for class in FunctionClass::ALL {
+        for class in FunctionClass::ALL
+            .into_iter()
+            .filter(|class| self.profile.recognizes_native_role(class.iri()))
+        {
             // A graph that never mentions the class IRI declares nothing under it;
             // answering that from the term table costs no allocation, which is what
             // keeps this pass free for the overwhelmingly common graph that declares

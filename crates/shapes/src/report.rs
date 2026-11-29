@@ -600,6 +600,7 @@ impl CompleteValidationError {
                     ..
                 }
                 | crate::PreparationRefusal::IncompatibleNodeExpressionGrammar(_)
+                | crate::PreparationRefusal::IncompatibleNativeRole { .. }
                 | crate::PreparationRefusal::MissingValidationConditions(_)
                 | crate::PreparationRefusal::UnsupportedValidationConditions(_)
                 | crate::PreparationRefusal::UnsupportedEntailment { .. }

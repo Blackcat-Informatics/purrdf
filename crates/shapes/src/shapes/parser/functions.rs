@@ -85,6 +85,7 @@ pub(crate) fn register_declared_sparql_functions(
     if [sh::SPARQL_FUNCTION, sh::FUNCTION]
         .into_iter()
         .chain(crate::spec::FunctionClass::ALL.map(crate::spec::FunctionClass::iri))
+        .filter(|class| profile.recognizes_native_role(class))
         .all(|class| dataset.term_id_by_iri(class).is_none())
     {
         return Ok(BTreeSet::new());
@@ -292,6 +293,7 @@ impl Parser<'_> {
                     sh::NAMED_PARAMETER_EXPRESSION_FUNCTION,
                 ]
                 .into_iter()
+                .filter(|class| self.profile.recognizes_native_role(class))
                 .any(|class| {
                     !self
                         .quads_with(Some(iri.as_str()), Some(rdf::TYPE), Some(class))
@@ -517,7 +519,7 @@ impl Parser<'_> {
         // evaluate, so it is refused rather than loaded green.
         let select = self.first_string_object(id, sh::SELECT);
         let ask = self.first_string_object(id, sh::ASK);
-        let body_expression = self.first_object_of(id, sh::BODY_EXPRESSION);
+        let body_expression = self.native_first_object_of(id, sh::BODY_EXPRESSION);
         // SHACL Advanced Features, "SPARQL-based Functions": "SPARQL-based functions have
         // exactly one value for either sh:ask or sh:select" (`SPARQLFunction-query`).
         const BODY_RULE: Option<&str> = Some("SPARQLFunction-query");

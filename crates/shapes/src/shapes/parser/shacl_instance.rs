@@ -31,8 +31,8 @@
 //! an rdfs:subClassOf of both sh:NodeShape and rdfs:Class." A shapes graph need not
 //! merge the vocabulary to say `ex:Person a sh:ShapeClass` — the section's own
 //! example does exactly that — so those two `rdfs:subClassOf` triples are honoured
-//! here whether or not the shapes graph asserts them: a type that reaches
-//! `sh:ShapeClass` reaches `sh:NodeShape` and `rdfs:Class` too.
+//! by laws that recognize the class whether or not the shapes graph asserts
+//! them. The Recommendation only follows asserted subclass edges.
 
 use ::purrdf_rdf::{FastMap, IdSet, RdfDataset, TermId};
 
@@ -55,12 +55,16 @@ pub(crate) struct ShaclInstances<'s> {
 
 impl<'s> ShaclInstances<'s> {
     /// The relation over `data`, the shapes graph.
-    pub(crate) fn new(data: &'s RdfDataset) -> Self {
+    pub(crate) fn new(data: &'s RdfDataset, profile: crate::profile::ShaclProfile) -> Self {
         Self {
             data,
             rdf_type: data.term_id_by_iri(rdf::TYPE),
             sub_class_of: data.term_id_by_iri(rdfs::SUB_CLASS_OF),
-            shape_class: data.term_id_by_iri(sh::SHAPE_CLASS),
+            shape_class: if profile.recognizes_native_role(sh::SHAPE_CLASS) {
+                data.term_id_by_iri(sh::SHAPE_CLASS)
+            } else {
+                None
+            },
             node_shape: data.term_id_by_iri(sh::NODE_SHAPE),
             property_shape: data.term_id_by_iri(sh::PROPERTY_SHAPE),
             rdfs_class: data.term_id_by_iri(rdfs::CLASS),
