@@ -1459,7 +1459,6 @@ fn finish_report(
     shapes: &Shapes,
     outcome: Option<&crate::recursion::evidence::ReportOutcome>,
 ) -> ValidationReport {
-    let disallows = &shapes.validation_options.conformance_disallows;
     // Deterministic sort key: (focus_node, component, source_shape, path, value,
     // message, severity, result annotations). The message, severity and annotation
     // tiebreakers make the ordering TOTAL: two results that agree on the first five components (e.g. several
@@ -1475,7 +1474,7 @@ fn finish_report(
     //
     // The diagnostics ride beside the results, never among them: a clone of the shapes'
     // list, which allocates nothing for a graph with no empty list.
-    let mut report = ValidationReport::from_results(results, disallows.clone())
+    let mut report = ValidationReport::from_request(results, shapes.validation_options())
         .with_shapes_graph_well_formed(true)
         .with_diagnostics(shapes.mandatory_diagnostics.clone());
     if let Some(outcome) = outcome {
@@ -1791,7 +1790,8 @@ pub struct ValidationOptions {
     /// `sh:Violation`, `sh:Warning`, `sh:Info` ("If the validation report contains
     /// no such triples, sh:Violation, sh:Warning, and sh:Info are set as
     /// defaults"). The report echoes a non-default set as
-    /// `sh:conformanceDisallows` triples; see [`ConformanceDisallows`].
+    /// `sh:conformanceDisallows` triples; see [`ConformanceDisallows`]. The
+    /// 2017 Recommendation ignores this set because every result affects conformance.
     pub conformance_disallows: ConformanceDisallows,
     /// SHACL 1.2 Core §6.3's `subClassOfInShapesGraph`: when `true`, the
     /// `rdfs:subClassOf` triples of the shapes graph are read, in addition to the
@@ -1849,6 +1849,13 @@ impl std::ops::Deref for ValidationRequest {
 }
 
 impl ValidationOptions {
+    /// One truth test for reports and every nested conformance probe.
+    pub(crate) fn severity_blocks_conformance(&self, severity: &crate::report::Severity) -> bool {
+        // REC §3.6.1.1 makes the presence of any result decisive.
+        self.shacl_profile == crate::profile::ShaclProfile::REC_20170720
+            || self.conformance_disallows.contains(severity)
+    }
+
     /// Select recursive semantics and finite work for this request.
     #[must_use]
     pub fn with_recursion(mut self, options: crate::recursion::RecursionOptions) -> Self {

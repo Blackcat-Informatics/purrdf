@@ -1354,6 +1354,7 @@ impl Shapes {
             &self.shapes_dataset,
             &self.parse_provenance,
             &self.owner,
+            &self.rules,
             profile,
             self.validation_options
                 .recursion
@@ -1590,6 +1591,7 @@ pub(crate) fn source_occurrences(
     dataset: &Arc<RdfDataset>,
     provenance: &ParseProvenance,
     owner: &Arc<ModelOwner>,
+    retained_rules: &crate::rules::RuleGraph,
     profile: crate::profile::ShaclProfile,
     recursion: Option<crate::recursion::RecursionSemantics>,
 ) -> Result<Arc<ConstraintSources>, crate::report::CompleteValidationError> {
@@ -1606,6 +1608,7 @@ pub(crate) fn source_occurrences(
     let (source, _) = parser
         .prepare_with_expressions(&[], &[], Preparation::SourceOccurrences)
         .map_err(|message| parser.load_complete_error(message))?;
+    admit_contextual_replay(&source, owner, retained_rules, profile).map_err(ShapesError::from)?;
     if profile.reads_validation_conditions() {
         let missing_rows = source.owner.conditions.get().is_some_and(|rows| {
             rows.iter()
@@ -1638,6 +1641,58 @@ pub(crate) fn source_occurrences(
         provenance: provenance.clone(),
     });
     Ok(Arc::new(sources))
+}
+
+/// An occurrence replay does not repopulate a retained execution model. A
+/// later dated law that activates a role omitted under the Recommendation
+/// needs a fresh build of the model, not just new source evidence.
+fn admit_contextual_replay(
+    source: &Shapes,
+    owner: &ModelOwner,
+    retained_rules: &crate::rules::RuleGraph,
+    profile: crate::profile::ShaclProfile,
+) -> Result<(), crate::PreparationRefusal> {
+    if profile == crate::profile::ShaclProfile::REC_20170720 {
+        return Ok(());
+    }
+    let missing = |node: &Term, term| crate::PreparationRefusal::MissingContextualExecution {
+        profile,
+        node: Arc::new(node.clone()),
+        term,
+    };
+    if let Some(id) = source
+        .owner
+        .definitions()
+        .filter_map(Shape::as_property)
+        .filter(|property| {
+            property.default_value.is_some()
+                && owner
+                    .definition(&property.id)
+                    .and_then(Shape::as_property)
+                    .is_none_or(|retained| retained.default_value.is_none())
+        })
+        .map(|property| &property.id)
+        .min_by(|left, right| crate::term::canonical_cmp(left, right))
+    {
+        return Err(missing(id, sh::DEFAULT_VALUE));
+    }
+    let mut source_triples = source
+        .rules
+        .global_rules
+        .iter()
+        .filter(|rule| matches!(rule.body, crate::rules::RuleBody::Triple { .. }));
+    if source_triples.clone().next().is_some() {
+        let retained: FastSet<_> = retained_rules
+            .global_rules
+            .iter()
+            .filter(|rule| matches!(rule.body, crate::rules::RuleBody::Triple { .. }))
+            .map(|rule| &rule.id)
+            .collect();
+        if let Some(rule) = source_triples.find(|rule| !retained.contains(&rule.id)) {
+            return Err(missing(&rule.id, sh::TRIPLE_RULE));
+        }
+    }
+    Ok(())
 }
 
 /// Product/source reconstruction uses the same parser and actual requested law;
@@ -2380,6 +2435,34 @@ impl<'s> Parser<'s> {
         let message = refusal.to_string();
         self.native_refusal.borrow_mut().get_or_insert(refusal);
         message
+    }
+
+    /// The Recommendation leaves validation of ill-formed shapes undefined
+    /// and recommends a failure (REC §3.4.2). Refuse the active occurrence
+    /// without restricting use of the same RDF terms in unrelated roles.
+    fn require_rec_form(
+        &self,
+        valid: bool,
+        shape: &Term,
+        predicate: &'static str,
+        value: &Term,
+        section: &'static str,
+        expected: &'static str,
+    ) -> Result<(), String> {
+        if valid || self.profile != crate::profile::ShaclProfile::REC_20170720 {
+            return Ok(());
+        }
+        Err(self.retain_native_refusal(
+            crate::PreparationRefusal::InvalidRecommendationForm {
+                profile: self.profile,
+                shape: Arc::new(shape.clone()),
+                predicate,
+                value: Arc::new(value.clone()),
+                section,
+                expected,
+            }
+            .into(),
+        ))
     }
 
     /// Fail immediately while retaining an unreadable floor across textual parser frames.
@@ -3856,6 +3939,11 @@ impl<'s> Parser<'s> {
         path: &Path,
         predicate: &str,
     ) -> Result<Option<NodeExpr>, String> {
+        if predicate == sh::DEFAULT_VALUE
+            && self.profile == crate::profile::ShaclProfile::REC_20170720
+        {
+            return Ok(None);
+        }
         let mut values: Vec<Term> = self.objects_of(ps_node, predicate);
         let local = if predicate == sh::VALUES {
             "sh:values"

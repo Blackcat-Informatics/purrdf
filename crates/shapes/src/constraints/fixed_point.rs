@@ -155,7 +155,7 @@ impl<'a> FixedPoint<'a> {
                 box_role_vocab: None,
                 ..context
             };
-            let mut sink = AnyViolation::new(plan.binding().conformance_disallows(), plan);
+            let mut sink = AnyViolation::new(plan);
             sink.exhaustive = true;
             match body {
                 Body::Shape(_) => {

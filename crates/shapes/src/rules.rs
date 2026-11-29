@@ -1355,6 +1355,11 @@ pub fn shacl_rule_set<'a>(
         }
     }
     for rule in &shapes.rules.global_rules {
+        if shapes.validation_options().shacl_profile == crate::profile::ShaclProfile::REC_20170720
+            && matches!(rule.body, RuleBody::Triple { .. })
+        {
+            continue;
+        }
         if selected(rule) {
             check_rule_processors(rule, options)?;
             if !rule.deactivated {

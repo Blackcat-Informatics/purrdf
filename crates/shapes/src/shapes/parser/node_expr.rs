@@ -1078,6 +1078,19 @@ impl Parser<'_> {
 
     /// Apply the paging/ordering wrappers on top of the core expression.
     fn parse_node_expr_wrapped(&mut self, node: &Term) -> Result<NodeExpr, String> {
+        if self.profile() == crate::profile::ShaclProfile::REC_20170720 {
+            if let Term::NamedNode(iri) = node {
+                // AF §6.1–6.2: IRIs are atoms, not structured expression nodes.
+                return Ok(if iri.as_str() == sh::THIS {
+                    NodeExpr::This
+                } else {
+                    NodeExpr::Constant(node.clone())
+                });
+            }
+            if let Some(expr) = self.parse_rec_af_head(node)? {
+                return Ok(expr);
+            }
+        }
         let mut expr = self.parse_node_expr_core(node)?;
 
         // ORDER BY (innermost wrapper). `sh:orderby` names the sort-key node
@@ -1115,6 +1128,44 @@ impl Parser<'_> {
         }
 
         Ok(expr)
+    }
+
+    /// Later expression heads are not operators in AF. A vocabulary IRI can
+    /// still name an AF function if this occurrence is the positional list call.
+    fn parse_rec_af_head(&mut self, node: &Term) -> Result<Option<NodeExpr>, String> {
+        for predicate in [
+            sh::SELECT,
+            sh::SPARQL_EXPR,
+            shnex::IF,
+            shnex::ARG,
+            shnex::VAR,
+            shnex::LIMIT,
+            shnex::OFFSET,
+        ] {
+            let Some(value) = self.first_object_of(node, predicate) else {
+                continue;
+            };
+            let iri = NamedNode::from(predicate);
+            let function = Term::NamedNode(iri.clone());
+            if (self.has_type(&function, sh::SPARQL_FUNCTION)
+                || self.has_type(&function, sh::FUNCTION))
+                && native_quads(self.data, Some(node), None, None, GraphFilter::AnyGraph)
+                    .iter()
+                    .all(|(_, head, object)| head == &iri && object == &value)
+                && let Ok(items) = self.walk_rdf_list(&value, node)
+            {
+                return self.parse_positional_call(node, iri, items).map(Some);
+            }
+            self.require_rec_form(
+                false,
+                self.current_shape.as_ref().unwrap_or(node),
+                predicate,
+                &value,
+                "SHACL Advanced Features §§6.4 and 7–8",
+                "a single declared function predicate with an RDF argument list, not a later expression operator",
+            )?;
+        }
+        Ok(None)
     }
 
     /// Parse the non-paging *core* of a node expression.
@@ -2115,6 +2166,15 @@ impl Parser<'_> {
         } else {
             vec![args_head]
         };
+        self.parse_positional_call(node, fn_iri, items)
+    }
+
+    fn parse_positional_call(
+        &mut self,
+        node: &Term,
+        fn_iri: NamedNode,
+        items: Vec<Term>,
+    ) -> Result<NodeExpr, String> {
         // A custom function's argument is evaluated where its body reads it, in the
         // empty scope (§6.3), so it is parsed in that scope; every other call's
         // arguments are evaluated in the call site's own scope.

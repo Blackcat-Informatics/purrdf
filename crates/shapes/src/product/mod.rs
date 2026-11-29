@@ -1263,7 +1263,7 @@ impl<'a> ShapesProductView<'a> {
     /// Restore through [`Self::admit`] under the current validation request.
     /// Dated source admission and function reconstruction use this exact bundle;
     /// options are never read from the memo or serialized into it. If the memo
-    /// omits conditions required by this request, use [`Self::rebuild_with_options`].
+    /// omits execution roles required by this request, use [`Self::rebuild_with_options`].
     /// # Errors
     /// Returns typed product, profile or dated declaration refusals before execution.
     pub fn admit_with_options(
@@ -1329,6 +1329,7 @@ impl<'a> ShapesProductView<'a> {
                 &dataset,
                 &self.provenance,
                 &parts.owner,
+                &parts.rules,
                 options.shacl_profile,
                 options.recursion.as_ref().map(|request| request.semantics),
             )?)

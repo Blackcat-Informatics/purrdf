@@ -193,6 +193,13 @@ Cutover staging:
   prerequisites (including the `purrdf-datalog` crates.io bootstrap), and the
   per-layer port order with its seams.
 
+## SHACL Recommendation
+
+The [2017 SHACL Recommendation](https://www.w3.org/TR/2017/REC-shacl-20170720/)
+defines the contextual forms of Core parameters and conformance for the dated
+Recommendation profile. The [Advanced Features Note](https://www.w3.org/TR/2017/NOTE-shacl-af-20170608/)
+defines its positional node-expression calls and shape-attached triple rules.
+
 ## SHACL Node Expressions
 
 The [W3C SPARQL function vocabulary for SHACL Node Expressions](https://github.com/w3c/data-shapes/blob/0ed3f9b4273c2debba0125a7ed5c9dc3cd4b741c/shacl12-vocabularies/shnex-sparql.ttl)

@@ -276,7 +276,9 @@ impl From<crate::error::PreparationRefusal> for ShapesProductError {
             }
             crate::error::PreparationRefusal::StackMargin { .. } => ProductDimension::DepthLimit,
             crate::error::PreparationRefusal::MissingValidationConditions(_)
-            | crate::error::PreparationRefusal::UnsupportedValidationConditions(_) => {
+            | crate::error::PreparationRefusal::UnsupportedValidationConditions(_)
+            | crate::error::PreparationRefusal::InvalidRecommendationForm { .. }
+            | crate::error::PreparationRefusal::MissingContextualExecution { .. } => {
                 ProductDimension::Profile
             }
             crate::error::PreparationRefusal::UnqualifiedRecursion(_) => {
