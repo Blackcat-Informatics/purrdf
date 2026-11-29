@@ -878,6 +878,13 @@ pub enum PreparationRefusal {
     MissingValidationConditions(crate::profile::ShaclProfile),
     /// The requested law cannot execute the retained model's Core conditions.
     UnsupportedValidationConditions(crate::profile::ShaclProfile),
+    /// The retained model has different constraint-parameter annotation effects.
+    IncompatibleConstraintParameterAnnotations {
+        /// The shape whose asserted constraint would execute differently.
+        shape: std::sync::Arc<crate::term::Term>,
+        /// The requested profile under which the source was read again.
+        profile: crate::profile::ShaclProfile,
+    },
 }
 
 impl PreparationRefusal {
@@ -925,6 +932,7 @@ impl fmt::Display for PreparationRefusal {
             Self::InitializedIndex => out.write_str("model definitions were already installed; link the original model exactly once"),
             Self::MissingValidationConditions(profile) => write!(out, "the retained model omits sh:condition definitions required by {}; rebuild the prepared product or reparse the shapes graph with the selected profile", profile.id()),
             Self::UnsupportedValidationConditions(profile) => write!(out, "sh:condition on shapes is not admitted by {}", profile.id()),
+            Self::IncompatibleConstraintParameterAnnotations { shape, profile } => write!(out, "the retained constraints of {shape} disagree with the annotation law of {}; rebuild the prepared product or reparse the shapes graph with the selected profile", profile.id()),
         }
     }
 }
@@ -949,6 +957,7 @@ impl purrdf_hash::error::StructuredError for PreparationRefusal {
         InitializedIndex => "shapes-preparation-initialized-index" {},
         MissingValidationConditions(profile) => "shapes-preparation-missing-validation-conditions" { "profile" => Record(profile) },
         UnsupportedValidationConditions(profile) => "shapes-preparation-unsupported-validation-conditions" { "profile" => Record(profile) },
+        IncompatibleConstraintParameterAnnotations { shape, profile } => "shapes-preparation-incompatible-constraint-parameter-annotations" { "shape" => Term(shape.as_ref()), "profile" => Record(profile) },
     }
 }
 

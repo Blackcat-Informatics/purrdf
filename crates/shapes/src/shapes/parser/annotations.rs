@@ -34,6 +34,8 @@
 //!
 //! # What this module decides
 //!
+//! * The SHACL 2017 Recommendation has no constraint-parameter annotation role.
+//!   Reifiers and their statements remain ordinary RDF in the retained dataset.
 //! * Annotations are read from the SHAPES graph only, and only on reifiers of
 //!   ASSERTED statements. The constraints are read from asserted triples, so an
 //!   annotation on an unasserted triple term annotates no constraint: it creates
@@ -48,14 +50,15 @@
 //!   parser reads through a route that forgot to consult its annotations fails
 //!   loudly instead of validating as if the annotation were absent.
 
-use ::purrdf_rdf::{FastMap, TermId, TermRef};
+use ::purrdf_rdf::{FastMap, FastSet, TermId, TermRef};
 use purrdf_core::SmallVec;
 
-use crate::data::{GraphFilter, native_quads};
+use crate::data::{GraphFilter, native_quads, quads_for_pattern_ids, resolve_id};
 use crate::expression::NodeExpr;
 use crate::model::sh;
+use crate::profile::ShaclProfile;
 use crate::report::Severity;
-use crate::shapes::Parser;
+use crate::shapes::{Constraint, ConstraintAnnotation, ModelOwner, Parser, Shape};
 use crate::term::{Literal, NamedNode, Term};
 
 /// The three per-constraint annotation predicates.
@@ -72,12 +75,18 @@ pub(crate) struct AnnotationIndex {
     reifiers: FastMap<TermId, SmallVec<[TermId; 1]>>,
     /// Each reifier → its annotation rows `(predicate, object)`.
     rows: FastMap<TermId, SmallVec<[(TermId, TermId); 2]>>,
+    /// Shape identities with a potential parameter override, collected only when
+    /// re-reading source for an existing model.
+    replay: Option<FastSet<Term>>,
 }
 
 impl AnnotationIndex {
-    /// Index the reifier and annotation side tables of `data`.
-    pub(crate) fn build(data: &::purrdf_rdf::RdfDataset) -> Self {
+    /// Index the annotation role without changing the retained RDF snapshot.
+    pub(crate) fn build(data: &::purrdf_rdf::RdfDataset, profile: ShaclProfile) -> Self {
         let mut index = Self::default();
+        if profile == ShaclProfile::REC_20170720 {
+            return index;
+        }
         for quad in data.reifier_quads() {
             let reifiers = index.reifiers.entry(quad.o).or_default();
             if !reifiers.contains(&quad.s) {
@@ -201,7 +210,148 @@ impl Annotated {
     }
 }
 
+/// Runtime annotation payloads are stored in the constraint slots and on the
+/// property edges. A true annotation deactivation removes a slot instead.
+fn body_agrees(
+    replayed: &[Constraint],
+    retained: &[Constraint],
+    replayed_annotations: &[ConstraintAnnotation],
+    retained_annotations: &[ConstraintAnnotation],
+) -> bool {
+    replayed.len() == retained.len()
+        && replayed_annotations.len() == retained_annotations.len()
+        && replayed
+            .iter()
+            .zip(retained)
+            .all(|(left, right)| match (left, right) {
+                (Constraint::PropertyReference(left), Constraint::PropertyReference(right)) => {
+                    left.target == right.target
+                        && left.deactivated == right.deactivated
+                        && left.deactivated_when.len() == right.deactivated_when.len()
+                        && left.severity == right.severity
+                        && left.messages == right.messages
+                }
+                _ => std::mem::discriminant(left) == std::mem::discriminant(right),
+            })
+        && replayed_annotations
+            .iter()
+            .zip(retained_annotations)
+            .all(|(left, right)| {
+                left.constraint == right.constraint
+                    && left.severity == right.severity
+                    && left.messages == right.messages
+                    && left.deactivated_when.len() == right.deactivated_when.len()
+            })
+}
+
+fn definition_agrees(replayed: Option<&Shape>, retained: Option<&Shape>) -> bool {
+    let (Some(left), Some(right)) = (replayed, retained) else {
+        return replayed.is_none() && retained.is_none();
+    };
+    match (left.as_property(), right.as_property()) {
+        (Some(left), Some(right)) => {
+            left.reification_required == right.reification_required
+                && left
+                    .reifier_shapes
+                    .iter()
+                    .map(|shape| &shape.id)
+                    .eq(right.reifier_shapes.iter().map(|shape| &shape.id))
+                && body_agrees(
+                    &left.constraints,
+                    &right.constraints,
+                    &left.constraint_annotations,
+                    &right.constraint_annotations,
+                )
+        }
+        (None, None) => body_agrees(
+            &left.constraints,
+            &right.constraints,
+            &left.constraint_annotations,
+            &right.constraint_annotations,
+        ),
+        _ => false,
+    }
+}
+
 impl Parser<'_> {
+    pub(in crate::shapes) fn track_annotation_replay(&mut self) {
+        self.annotation_index.replay = self.data.reifiers().next().map(|_| FastSet::default());
+    }
+
+    pub(in crate::shapes) fn admit_annotation_replay(
+        &self,
+        replayed: &ModelOwner,
+        retained: &ModelOwner,
+    ) -> Result<(), crate::PreparationRefusal> {
+        let changed = self
+            .annotation_index
+            .replay
+            .iter()
+            .flatten()
+            .filter(|id| !definition_agrees(replayed.definition(id), retained.definition(id)))
+            .min_by(|left, right| crate::term::canonical_cmp(left, right));
+        if let Some(shape) = changed {
+            return Err(
+                crate::PreparationRefusal::IncompatibleConstraintParameterAnnotations {
+                    shape: std::sync::Arc::new(shape.clone()),
+                    profile: self.profile,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// Witness only a parsed constraint's own asserted parameter statements.
+    /// An unattached reifier or a false deactivation cannot change the model.
+    fn remember_replayed_annotations(&mut self, shape: &Term, triples: &[(&str, &Term)]) {
+        if self
+            .annotation_index
+            .replay
+            .as_ref()
+            .is_none_or(|seen| seen.contains(shape))
+        {
+            return;
+        }
+        let Some(subject) = resolve_id(self.data, shape) else {
+            return;
+        };
+        let affected = triples.iter().any(|&(predicate, object)| {
+            let (Some(predicate), Some(object)) = (
+                self.data.term_id_by_iri(predicate),
+                resolve_id(self.data, object),
+            ) else {
+                return false;
+            };
+            let Some(target) = self.data.term_id_by_triple(subject, predicate, object) else {
+                return false;
+            };
+            quads_for_pattern_ids(
+                self.data,
+                Some(subject),
+                Some(predicate),
+                Some(object),
+                GraphFilter::AnyGraph,
+            )
+            .next()
+            .is_some()
+                && self.data.reifiers_of(target).any(|reifier| {
+                    self.data.annotations_of(reifier).any(|(key, value)| {
+                        match self.data.resolve(key) {
+                            TermRef::Iri(sh::SEVERITY | sh::MESSAGE) => true,
+                            TermRef::Iri(sh::DEACTIVATED) => {
+                                let value = crate::term::term_id_to_native(self.data, value);
+                                super::node_expr::boolean_value(&value) != Some(false)
+                            }
+                            _ => false,
+                        }
+                    })
+                })
+        });
+        if affected && let Some(seen) = self.annotation_index.replay.as_mut() {
+            seen.insert(shape.clone());
+        }
+    }
+
     /// The annotation rows `(predicate, object)` on every reifier of the ASSERTED
     /// statement `(shape, predicate, object)`, reifier by reifier. Empty when the
     /// statement is not asserted, has no reifier, or its reifiers carry nothing.
@@ -215,9 +365,9 @@ impl Parser<'_> {
             return Vec::new();
         }
         let (Some(s), Some(p), Some(o)) = (
-            crate::data::resolve_id(self.data, shape),
+            resolve_id(self.data, shape),
             self.data.term_id_by_iri(predicate),
-            crate::data::resolve_id(self.data, object),
+            resolve_id(self.data, object),
         ) else {
             return Vec::new();
         };
@@ -301,15 +451,7 @@ impl Parser<'_> {
                         // has shape subject and a parameter as predicate. If
                         // evalExpr(expr, data graph, focus node, {}) produces true as
                         // its only output node, the constraints that use the triple
-                        // are called deactivated constraints." The 2017 Recommendation
-                        // allows `true` and `false` alone.
-                        if self.profile == crate::profile::ShaclProfile::REC_20170720 {
-                            return Err(format!(
-                                "sh:deactivated on {} is a node expression, but SHACL REC \
-                                 2017-07-20 allows only the xsd:boolean literals true and false",
-                                where_()
-                            ));
-                        }
+                        // are called deactivated constraints."
                         out.present = true;
                         states_deactivated = true;
                         expression_valued = true;
@@ -418,6 +560,7 @@ impl Parser<'_> {
         shape: &Term,
         triples: &[(&str, &Term)],
     ) -> Result<Annotated, String> {
+        self.remember_replayed_annotations(shape, triples);
         if self.annotation_index.is_empty() {
             return Ok(Annotated::Plain);
         }

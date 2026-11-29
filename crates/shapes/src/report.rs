@@ -597,6 +597,9 @@ impl CompleteValidationError {
             Self::Preparation(error) => error,
             Self::Shapes(ShapesError::Preparation(
                 error @ (crate::PreparationRefusal::UnsupportedValidationConditions(_)
+                | crate::PreparationRefusal::IncompatibleConstraintParameterAnnotations {
+                    ..
+                }
                 | crate::PreparationRefusal::MissingValidationConditions(_)),
             )) => error.into(),
             error => crate::product::ShapesProductError::new(
