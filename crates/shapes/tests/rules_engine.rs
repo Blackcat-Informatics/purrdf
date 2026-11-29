@@ -601,7 +601,14 @@ fn refuses_entailment_at_admission(
 
 fn assert_entailment_alias_matrix(declarations: &str, conforms: [Option<bool>; 4]) {
     let graph = rule_set_graph(declarations);
-    let text = format!("{PREFIXES}\n{graph}\nsh:Rules a sh:RuleSet ; sh:includesRuleSet ex:Both .");
+    assert_entailment_matrix(
+        &format!("{graph}\nsh:Rules a sh:RuleSet ; sh:includesRuleSet ex:Both ."),
+        conforms,
+    );
+}
+
+fn assert_entailment_matrix(graph: &str, conforms: [Option<bool>; 4]) {
+    let text = format!("{PREFIXES}\n{graph}");
     let imports = ShapesImports::new();
     let data = entailment_data();
     let direct_data = engine::project_dataset(data.as_ref()).unwrap();
@@ -717,7 +724,10 @@ fn independently_selected_all_rules_ignore_the_named_rules_alias() {
         "ex:G sh:entailment sh:RulesEntailment",
         [None, Some(false), Some(false), Some(false)],
     );
-    assert_entailment_alias_matrix("ex:G rdfs:label \"no regime\"", [Some(false); 4]);
+    assert_entailment_matrix(
+        &rules_graph("ex:G rdfs:label \"no regime\""),
+        [Some(false); 4],
+    );
 }
 
 fn assert_entailment_refusal(
