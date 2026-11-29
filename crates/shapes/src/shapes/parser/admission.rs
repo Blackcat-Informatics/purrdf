@@ -935,7 +935,7 @@ mod tests {
             let neighbor = template.replace("VALUES ?argument { true }", "FILTER(?argument)");
             if profile == DATED[0] {
                 for graph in [template, &neighbor] {
-                    assert!(infer(profile, graph).unwrap().inferred().is_empty());
+                    assert_eq!(infer(profile, graph).unwrap().inferred(), []);
                 }
                 continue;
             }
