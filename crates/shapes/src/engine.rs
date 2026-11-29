@@ -3916,6 +3916,16 @@ where
     admit_native_shapes(shapes)?;
     let lowered = Arc::new(crate::plan::lower_shapes(shapes.node_shapes.iter())?);
     admit_validation_model_law(shapes, &lowered, false)?;
+    let profile = shapes.validation_options.shacl_profile;
+    if profile == crate::profile::ShaclProfile::LEGACY
+        && shapes
+            .rules
+            .needs_legacy_entailment_replay(shapes.dataset())
+    {
+        shapes
+            .report_sources_with_profile(profile)
+            .map_err(crate::report::CompleteValidationError::into_shapes)?;
+    }
     let entailed = entailed_for_validation(data, shapes)?;
     let data = entailed.as_ref().unwrap_or(data);
     match with_shapes_graph_subclasses(data, shapes)? {
@@ -3995,6 +4005,9 @@ fn entailed_for_validation(
     data: &ShaclData,
     shapes: &Shapes,
 ) -> Result<Option<ShaclData>, ShapesError> {
+    shapes
+        .rules
+        .admit_entailment(shapes.validation_options.shacl_profile)?;
     // `sh:RulesEntailment` executes the default rule set, which holds every rule of the
     // shapes graph, so a rule set named beside it adds nothing; rule sets alone execute
     // together as a single rule set.

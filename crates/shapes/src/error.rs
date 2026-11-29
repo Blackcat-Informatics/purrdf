@@ -448,6 +448,10 @@ impl ShapesError {
                     FailureClass::Evaluation
                 }
             }
+            Self::Preparation(
+                PreparationRefusal::UnsupportedEntailment { .. }
+                | PreparationRefusal::IncompatibleEntailmentSelection { .. },
+            ) => FailureClass::Refusal,
             Self::Storage(_) | Self::Canonical(_) | Self::Processor(_) | Self::Preparation(_) => {
                 FailureClass::Processor
             }
@@ -891,6 +895,26 @@ pub enum PreparationRefusal {
     MissingValidationConditions(crate::profile::ShaclProfile),
     /// The requested law cannot execute the retained model's Core conditions.
     UnsupportedValidationConditions(crate::profile::ShaclProfile),
+    /// The requested law does not support an authored or programmatic entailment regime.
+    UnsupportedEntailment {
+        /// Shapes graph declaration subject, when the regime came from RDF.
+        subject: Option<std::sync::Arc<crate::term::Term>>,
+        /// The declared entailment value, or the regime selected in a programmatic model.
+        regime: std::sync::Arc<crate::term::Term>,
+        /// The requested validation law.
+        profile: crate::profile::ShaclProfile,
+        /// Whether the refused regime is a named rule set.
+        named_rule_set: bool,
+    },
+    /// The retained model and the requested law select different rule sets.
+    IncompatibleEntailmentSelection {
+        /// Shapes graph declaration subject.
+        subject: std::sync::Arc<crate::term::Term>,
+        /// The authored entailment value whose interpretation changed.
+        regime: std::sync::Arc<crate::term::Term>,
+        /// The requested validation law.
+        profile: crate::profile::ShaclProfile,
+    },
     /// An active form is ill-formed under the selected Recommendation.
     InvalidRecommendationForm {
         /// The exact selected law.
@@ -922,7 +946,24 @@ pub enum PreparationRefusal {
     },
 }
 
+const ENTAILMENT_SECTION: &str = "Relationship between SHACL and RDFS inferencing";
+
 impl PreparationRefusal {
+    pub(crate) fn unsupported_entailment(
+        subject: Option<crate::term::Term>,
+        regime: crate::term::Term,
+        profile: crate::profile::ShaclProfile,
+        named_rule_set: bool,
+    ) -> ShapesError {
+        Self::UnsupportedEntailment {
+            subject: subject.map(std::sync::Arc::new),
+            regime: std::sync::Arc::new(regime),
+            profile,
+            named_rule_set,
+        }
+        .into()
+    }
+
     pub(crate) const fn stack_guard(
         construct: &'static str,
         refusal: purrdf_stack::MarginRefusal,
@@ -968,6 +1009,39 @@ impl fmt::Display for PreparationRefusal {
             Self::InitializedIndex => out.write_str("model definitions were already installed; link the original model exactly once"),
             Self::MissingValidationConditions(profile) => write!(out, "the retained model omits sh:condition definitions required by {}; rebuild the prepared product or reparse the shapes graph with the selected profile", profile.id()),
             Self::UnsupportedValidationConditions(profile) => write!(out, "sh:condition on shapes is not admitted by {}", profile.id()),
+            Self::UnsupportedEntailment { subject, regime, profile, named_rule_set } => {
+                if let Some(subject) = subject {
+                    write!(out, "{subject} ")?;
+                }
+                write!(
+                    out,
+                    "sh:entailment {regime} is an unsupported entailment regime under {profile}. \
+                     SHACL Core ({ENTAILMENT_SECTION}) requires a failure for an unsupported regime."
+                )?;
+                if *named_rule_set {
+                    write!(
+                        out,
+                        " SHACL 1.2 defines sh:RulesEntailment, but named rule sets as \
+                         sh:entailment values require {} or later, or the compatibility law.",
+                        crate::profile::ShaclProfile::ED_20261016
+                    )?;
+                } else if profile.is_shacl12()
+                    && matches!(regime.as_ref(), crate::term::Term::NamedNode(iri)
+                        if iri.as_str() == crate::model::sh::RULES)
+                {
+                    out.write_str(
+                        " The compatibility alias selects all rules only under the compatibility law. \
+                         Use sh:RulesEntailment to select all rules in SHACL 1.2."
+                    )?;
+                } else if profile.reads_editors_draft_semantics() {
+                    out.write_str(
+                        " To use a named rule set as an entailment regime, \
+                         declare a SHACL instance of sh:RuleSet."
+                    )?;
+                }
+                Ok(())
+            }
+            Self::IncompatibleEntailmentSelection { subject, regime, profile } => write!(out, "{subject} sh:entailment {regime} selects different rules under {profile} than in the retained model. Rebuild from the retained shapes graph under the requested profile."),
             Self::InvalidRecommendationForm { profile, occurrence, section, expected, .. } => {
                 let RecommendationOccurrence { value, location, .. } = occurrence.as_ref();
                 write!(out, "{}: {location} has ", profile.id())?;
@@ -1009,6 +1083,15 @@ impl purrdf_hash::error::StructuredError for PreparationRefusal {
         InitializedIndex => "shapes-preparation-initialized-index" {},
         MissingValidationConditions(profile) => "shapes-preparation-missing-validation-conditions" { "profile" => Record(profile) },
         UnsupportedValidationConditions(profile) => "shapes-preparation-unsupported-validation-conditions" { "profile" => Record(profile) },
+        UnsupportedEntailment { subject, regime, profile, named_rule_set } => "shapes-preparation-unsupported-entailment" {
+            "subject" => Value(subject.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent,
+                |value| purrdf_hash::error::ErrorValue::Term(value))),
+            "regime" => Term(regime.as_ref()), "profile" => Record(profile),
+            "named_rule_set" => Boolean(*named_rule_set), "section" => Text(ENTAILMENT_SECTION),
+        },
+        IncompatibleEntailmentSelection { subject, regime, profile } => "shapes-preparation-incompatible-entailment-selection" {
+            "subject" => Term(subject.as_ref()), "regime" => Term(regime.as_ref()), "profile" => Record(profile),
+        },
         InvalidRecommendationForm { profile, predicate, occurrence, section, expected } => "shapes-preparation-invalid-recommendation-form" {
             "profile" => Record(profile), "shape" => Term(&occurrence.shape), "predicate" => Iri(predicate),
             "value" => Term(&occurrence.value), "location" => Text(&occurrence.location), "section" => Text(section),

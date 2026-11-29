@@ -602,6 +602,8 @@ impl CompleteValidationError {
                 | crate::PreparationRefusal::IncompatibleNodeExpressionGrammar(_)
                 | crate::PreparationRefusal::MissingValidationConditions(_)
                 | crate::PreparationRefusal::UnsupportedValidationConditions(_)
+                | crate::PreparationRefusal::UnsupportedEntailment { .. }
+                | crate::PreparationRefusal::IncompatibleEntailmentSelection { .. }
                 | crate::PreparationRefusal::InvalidRecommendationForm { .. }
                 | crate::PreparationRefusal::MissingContextualExecution { .. }),
             )) => error.into(),

@@ -244,20 +244,84 @@ pub struct RuleGraph {
     pub global_rules: Vec<Rule>,
     /// Every `sh:RuleSet` of the shapes graph, in IRI order.
     pub rule_sets: Vec<RuleSetDeclaration>,
-    /// Whether the shapes graph declares `sh:entailment sh:RulesEntailment`, so
+    /// Whether the shapes graph declares the all-rules entailment regime, so
     /// validation runs the rules first. SHACL 1.2 Inference Rules: "Validation engines
     /// that do support the SHACL rules entailment regime execute the rules following the
     /// rules execution instructions prior to performing the actual validation."
     pub entailment: bool,
     /// The rule sets the shapes graph names as values of `sh:entailment`, in IRI order.
-    /// Empty under a law that does not define them: the working draft (which refuses
-    /// the declaration at load) and the 2017 Recommendation. The editor's draft
+    /// The working draft and 2017 Recommendation refuse a nonempty selection.
+    /// The editor's draft
     /// (`shacl-ed-2026-10-16`) of SHACL 1.2 Inference Rules, "Entailment using Rule
     /// Sets", defines them: "If the shapes graph has
     /// more than one such value for sh:entailment, or also has the value
     /// sh:RulesEntailment, then the rules of all of them are executed together as a
     /// single rule set."
     pub entailment_rule_sets: Vec<NamedNode>,
+}
+
+impl RuleGraph {
+    /// Whether the effective named selection includes the compatibility alias.
+    /// An explicit all-rules selection makes every named selection redundant.
+    pub(crate) fn selects_rules_alias_as_set(&self) -> bool {
+        !self.entailment
+            && self
+                .entailment_rule_sets
+                .iter()
+                .any(|iri| iri.as_str() == sh::RULES)
+    }
+
+    /// Only a retained named alias can gain all-rules meaning under Legacy.
+    /// A programmatic selection with no matching RDF declaration keeps its
+    /// meaning. Ordinary models stop before touching any RDF index.
+    pub(crate) fn needs_legacy_entailment_replay(
+        &self,
+        dataset: &::purrdf_rdf::RdfDataset,
+    ) -> bool {
+        if !self.selects_rules_alias_as_set() {
+            return false;
+        }
+        let (Some(predicate), Some(alias)) = (
+            dataset.term_id_by_iri(sh::ENTAILMENT),
+            dataset.term_id_by_iri(sh::RULES),
+        ) else {
+            return false;
+        };
+        quads_for_pattern_ids(
+            dataset,
+            None,
+            Some(predicate),
+            Some(alias),
+            GraphFilter::AnyGraph,
+        )
+        .next()
+        .is_some()
+    }
+
+    /// Check the effective regimes, including ones added without RDF declarations.
+    /// Source admission retains actual authored spellings before reaching this check.
+    pub(crate) fn admit_entailment(
+        &self,
+        profile: crate::ShaclProfile,
+    ) -> Result<(), crate::ShapesError> {
+        let refuse = |iri, named_rule_set| {
+            crate::PreparationRefusal::unsupported_entailment(
+                None,
+                Term::NamedNode(iri),
+                profile,
+                named_rule_set,
+            )
+        };
+        if self.entailment && !profile.reads_all_rules_entailment(sh::RULES_ENTAILMENT) {
+            return Err(refuse(NamedNode::from(sh::RULES_ENTAILMENT), false));
+        }
+        if let Some(iri) = self.entailment_rule_sets.first()
+            && !profile.reads_editors_draft_semantics()
+        {
+            return Err(refuse(iri.clone(), true));
+        }
+        Ok(())
+    }
 }
 
 /// What a host declares a `sh:ruleProcessor` value to mean.

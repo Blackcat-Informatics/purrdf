@@ -233,6 +233,14 @@ and `sparql:encodeForUri`. All three use SPARQL `ENCODE_FOR_URI`.
 
 ## SHACL Inference Rules
 
+[SHACL 2017 §1.5](https://www.w3.org/TR/2017/REC-shacl-20170720/#shacl-rdfs)
+requires a failure for an unsupported `sh:entailment` value.
+[SHACL Advanced Features §8.3](https://www.w3.org/TR/2017/NOTE-shacl-af-20170608/#h-rules-1)
+names the all-rules regime `sh:Rules`.
+[SHACL 1.2 Inference Rules](https://github.com/w3c/data-shapes/blob/b59a977a336fd7e99a1312318923fc2ceaca7ba8/shacl12-inference-rules/index.html#L1094-L1113)
+names it `sh:RulesEntailment`. Both supported spellings run the rules before
+validation.
+
 The [November 23 editor's draft](https://github.com/w3c/data-shapes/blob/eacdef4528d66ee116f0ac9118d968c5717c7233/shacl12-inference-rules/index.html)
 defines `urn:graph:base` as the original data graph without inferred triples.
 The selected rule dataset law exposes it to SPARQL queries without changing

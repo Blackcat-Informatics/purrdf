@@ -1374,7 +1374,11 @@ impl Shapes {
         &self,
         profile: crate::profile::ShaclProfile,
     ) -> Result<Arc<ConstraintSources>, crate::report::CompleteValidationError> {
-        if profile == crate::profile::ShaclProfile::LEGACY {
+        if profile == crate::profile::ShaclProfile::LEGACY
+            && !self
+                .rules
+                .needs_legacy_entailment_replay(&self.shapes_dataset)
+        {
             self.report_sources()
                 .map_err(crate::report::CompleteValidationError::Shapes)?;
             return Ok(Arc::clone(
@@ -1386,6 +1390,7 @@ impl Shapes {
         if let Some(sources) = self.sparql_sources.get()
             && sources.admission.as_ref().is_some_and(|admission| {
                 admission.profile == profile
+                    && admission.named_rules_alias == self.rules.selects_rules_alias_as_set()
                     && std::ptr::eq(admission.owner.as_ptr(), Arc::as_ptr(&self.owner))
                     && Arc::ptr_eq(&admission.dataset, &self.shapes_dataset)
                     && admission.provenance.base() == self.parse_provenance.base()
@@ -1574,6 +1579,7 @@ pub(crate) struct ConstraintSources {
 #[derive(Debug, Clone)]
 struct SourceAdmission {
     profile: crate::profile::ShaclProfile,
+    named_rules_alias: bool,
     owner: std::sync::Weak<ModelOwner>,
     dataset: Arc<RdfDataset>,
     provenance: ParseProvenance,
@@ -1634,8 +1640,8 @@ pub fn from_dataset_with_options(
 }
 
 /// The source-context reconstruction home used before current-request memo linking.
-/// This walks declarations and checks the retained condition model without rebuilding
-/// its class catalog or lowering.
+/// This walks declarations and checks the retained condition and entailment models
+/// without rebuilding the class catalog or lowering.
 pub(crate) fn source_occurrences(
     dataset: &Arc<RdfDataset>,
     provenance: &ParseProvenance,
@@ -1658,6 +1664,24 @@ pub(crate) fn source_occurrences(
     let (source, _) = parser
         .prepare_with_expressions(&[], &[], Preparation::SourceOccurrences)
         .map_err(|message| parser.load_complete_error(message))?;
+    // Compare effective selections, not declarations. An independent all-rules
+    // selection means a named alias cannot change which rules execute.
+    if (retained_rules.entailment && source.rules.selects_rules_alias_as_set()
+        || source.rules.entailment && retained_rules.selects_rules_alias_as_set())
+        && let Some((subject, _, regime)) = parser
+            .quads_with(None, Some(sh::ENTAILMENT), Some(sh::RULES))
+            .into_iter()
+            .next()
+    {
+        return Err(ShapesError::from(
+            crate::PreparationRefusal::IncompatibleEntailmentSelection {
+                subject: Arc::new(subject),
+                regime: Arc::new(regime),
+                profile,
+            },
+        )
+        .into());
+    }
     admit_contextual_replay(&source, owner, retained_rules, profile).map_err(ShapesError::from)?;
     parser.admit_annotation_replay(&source.owner, owner)?;
     if profile.reads_validation_conditions() {
@@ -1687,6 +1711,7 @@ pub(crate) fn source_occurrences(
     let mut sources = std::mem::take(parser.sparql_sources.get_mut());
     sources.admission = Some(SourceAdmission {
         profile,
+        named_rules_alias: retained_rules.selects_rules_alias_as_set(),
         owner: Arc::downgrade(owner),
         dataset: Arc::clone(dataset),
         provenance: provenance.clone(),
@@ -2875,6 +2900,7 @@ impl<'s> Parser<'s> {
             if self.profile != crate::profile::ShaclProfile::LEGACY {
                 self.sparql_sources.get_mut().admission = Some(SourceAdmission {
                     profile: self.profile,
+                    named_rules_alias: rules.selects_rules_alias_as_set(),
                     owner: Arc::downgrade(&owner),
                     dataset: Arc::clone(&self.shapes_dataset),
                     provenance: provenance.clone(),
