@@ -13,12 +13,16 @@ mod support;
 use std::sync::Arc;
 
 use purrdf_core::{
-    RdfDataset, RdfDatasetBuilder, RdfLiteral, SparqlRequest, SparqlResult, TermValue,
+    RdfDataset, RdfDatasetBuilder, RdfLiteral, SparqlRequest, SparqlResult, TermBox, TermValue,
     TrippedGovernor,
 };
-use purrdf_sparql_eval::{GovernedOutcome, NativeSparqlEngine, QueryGovernors, QueryOptions};
+use purrdf_sparql_eval::{
+    EvalError, GovernedOutcome, LanguageStringEquality, NativeSparqlEngine, QueryGovernors,
+    QueryOptions, ValueComparison, compare_native_values, equal_values,
+};
 use purrdf_testkit::exact::{Direction, Rational as Oracle};
 use purrdf_testkit::rng::splitmix64_next;
+use purrdf_xsd::datatype::XSD_INTEGER as XINT;
 use purrdf_xsd::exact::DivisionPolicy;
 use support::{empty_dataset as empty, squaring_chain};
 
@@ -27,6 +31,210 @@ const EX: &str = "http://example.org/";
 
 /// `2^127`, one past `i128::MAX`.
 const PAST_I128: &str = "170141183460469231731687303715884105728";
+
+/// The value operation distinguishes operator NaN and triple error masking
+/// while preserving known, unknown and ill-typed literal comparisons.
+#[test]
+fn latest_native_value_comparison_preserves_identity_and_propagates_triple_component_errors() {
+    use purrdf_xsd::datatype::{XSD_BOOLEAN, XSD_DECIMAL, XSD_DOUBLE, XSD_FLOAT};
+
+    let workspace = purrdf_sparql_eval::WorkspaceCapability::resident();
+    let same_values = |a: &TermValue, b: &TermValue| {
+        compare_native_values(a, b, ValueComparison::SameValue, None)
+    };
+    let double_nan = TermValue::typed_literal("NaN", XSD_DOUBLE);
+    let float_nan = TermValue::typed_literal("NaN", XSD_FLOAT);
+    let finite = TermValue::typed_literal("7", XINT);
+    let invalid = TermValue::typed_literal("not an integer", XINT);
+    let unknown = TermValue::typed_literal("iiii", "http://example.org/romanNumeral");
+    let unknown_other = TermValue::typed_literal("iv", "http://example.org/romanNumeral");
+    let tagged = TermValue::lang_literal("word", "en");
+    let iri = TermValue::iri("http://example.org/a");
+    let rounded = TermValue::typed_literal("1.0E0", XSD_DOUBLE);
+    let precise = TermValue::typed_literal("1.000000000000000001", XSD_DECIMAL);
+    let boolean = TermValue::typed_literal("true", XSD_BOOLEAN);
+    for (left, right, expected) in [
+        (&double_nan, &float_nan, Some(true)),
+        (&double_nan, &finite, Some(false)),
+        (
+            &TermValue::typed_literal("-0", XSD_FLOAT),
+            &TermValue::typed_literal("+0", XSD_DOUBLE),
+            Some(true),
+        ),
+        (
+            &finite,
+            &TermValue::typed_literal("7.0", XSD_DECIMAL),
+            Some(true),
+        ),
+        (&rounded, &precise, Some(false)),
+        (&boolean, &TermValue::simple_literal("true"), Some(false)),
+        (
+            &boolean,
+            &TermValue::typed_literal("1", XSD_BOOLEAN),
+            Some(true),
+        ),
+        (&tagged, &TermValue::lang_literal("word", "EN"), Some(true)),
+        (&tagged, &TermValue::lang_literal("word", "fr"), Some(false)),
+        (&invalid, &invalid, Some(true)),
+        (&invalid, &finite, None),
+        (&invalid, &iri, Some(false)),
+        (&unknown, &unknown, Some(true)),
+        (&unknown, &unknown_other, None),
+    ] {
+        assert_eq!(
+            same_values(left, right).unwrap(),
+            expected,
+            "{left:?}, {right:?}"
+        );
+    }
+    assert_eq!(
+        equal_values(&rounded, &precise, LanguageStringEquality::Core, &workspace).unwrap(),
+        Some(true)
+    );
+    assert_eq!(
+        compare_native_values(
+            &boolean,
+            &TermValue::simple_literal("true"),
+            ValueComparison::Equal,
+            None
+        )
+        .unwrap(),
+        Some(false),
+    );
+    let triple = |subject, object| TermValue::Triple {
+        s: TermBox::new(TermValue::iri(subject)),
+        p: TermBox::new(TermValue::iri("http://example.org/p")),
+        o: TermBox::new(object),
+    };
+    let a = "http://example.org/a";
+    let b = "http://example.org/b";
+    for (left, right, expected) in [
+        (triple(a, double_nan), triple(a, float_nan), Some(true)),
+        (triple(a, unknown), triple(b, unknown_other), None),
+    ] {
+        assert_eq!(same_values(&left, &right).unwrap(), expected);
+        assert_eq!(
+            equal_values(&left, &right, LanguageStringEquality::Core, &workspace).unwrap(),
+            Some(false)
+        );
+    }
+}
+
+/// Exact work and triple components count against the native request's
+/// budgets through either equality mode.
+#[test]
+fn latest_native_value_comparison_admits_operand_sized_exact_work() {
+    use purrdf_core::ResourceDimension;
+    use purrdf_sparql_eval::GovernorState;
+    use purrdf_xsd::datatype::XSD_DOUBLE;
+
+    let small = TermValue::typed_literal("7", XINT);
+    let large = TermValue::typed_literal("9".repeat(1024), XINT);
+    let iri = TermValue::iri("http://example.org/a");
+    let triple = TermValue::Triple {
+        s: TermBox::new(iri.clone()),
+        p: TermBox::new(TermValue::iri("http://example.org/p")),
+        o: TermBox::new(iri.clone()),
+    };
+    // Native callers can carry nested subject values. Following the subject
+    // retains the pending predicate and object pairs at each level.
+    let deep = (0..8).fold(iri.clone(), |subject, _| TermValue::Triple {
+        s: TermBox::new(subject),
+        p: TermBox::new(iri.clone()),
+        o: TermBox::new(iri.clone()),
+    });
+    let row_fuel = purrdf_sparql_eval::ChargePoint::RowExpressionEvaluation.cost();
+    for comparison in [ValueComparison::SameValue, ValueComparison::Equal] {
+        let governor = GovernorState::new(&QueryGovernors::UNBOUNDED.with_fuel(row_fuel));
+        assert_eq!(
+            compare_native_values(&iri, &iri, comparison, Some(&governor)).unwrap(),
+            Some(true)
+        );
+        let governor = GovernorState::new(&QueryGovernors::UNBOUNDED.with_fuel(row_fuel));
+        assert!(matches!(
+            compare_native_values(&triple, &triple, comparison, Some(&governor)),
+            Err(EvalError::WorkspaceStopped)
+        ));
+        assert!(matches!(
+            governor.tripped(),
+            Some(TrippedGovernor::Budget {
+                dimension: ResourceDimension::Fuel,
+                ..
+            })
+        ));
+        let governor = GovernorState::new(&QueryGovernors::UNBOUNDED.with_fuel(4 * row_fuel));
+        assert_eq!(
+            compare_native_values(&triple, &triple, comparison, Some(&governor)).unwrap(),
+            Some(true)
+        );
+        let governor = GovernorState::new(&QueryGovernors::UNBOUNDED.with_max_scratch_bytes(0));
+        assert_eq!(
+            compare_native_values(&triple, &triple, comparison, Some(&governor)).unwrap(),
+            Some(true)
+        );
+        assert!(matches!(
+            compare_native_values(&deep, &deep, comparison, Some(&governor)),
+            Err(EvalError::WorkspaceStopped)
+        ));
+        assert!(matches!(
+            governor.tripped(),
+            Some(TrippedGovernor::Budget {
+                dimension: ResourceDimension::ScratchBytes,
+                ..
+            })
+        ));
+        for (limits, dimension) in [
+            (
+                QueryGovernors::UNBOUNDED.with_fuel(row_fuel),
+                ResourceDimension::Fuel,
+            ),
+            (
+                QueryGovernors::UNBOUNDED.with_max_scratch_bytes(0),
+                ResourceDimension::ScratchBytes,
+            ),
+        ] {
+            let governor = GovernorState::new(&limits);
+            assert_eq!(
+                compare_native_values(&small, &small, comparison, Some(&governor)).unwrap(),
+                Some(true)
+            );
+            let governor = GovernorState::new(&limits);
+            assert!(matches!(
+                compare_native_values(&small, &large, comparison, Some(&governor)),
+                Err(EvalError::WorkspaceStopped)
+            ));
+            assert!(matches!(
+                governor.tripped(),
+                Some(TrippedGovernor::Budget { dimension: actual, .. }) if actual == dimension
+            ));
+        }
+    }
+    // Both operands fit their machine representations. The exact cross
+    // product nevertheless needs scratch, unlike operator promotion.
+    let integer = TermValue::typed_literal("10000000000000000000000000000", XINT);
+    let dyadic = TermValue::typed_literal("1.0000000000000002e-15", XSD_DOUBLE);
+    let governor = GovernorState::new(&QueryGovernors::UNBOUNDED.with_max_scratch_bytes(0));
+    assert_eq!(
+        compare_native_values(&integer, &dyadic, ValueComparison::Equal, Some(&governor)).unwrap(),
+        Some(false)
+    );
+    assert!(matches!(
+        compare_native_values(
+            &integer,
+            &dyadic,
+            ValueComparison::SameValue,
+            Some(&governor)
+        ),
+        Err(EvalError::WorkspaceStopped)
+    ));
+    assert!(matches!(
+        governor.tripped(),
+        Some(TrippedGovernor::Budget {
+            dimension: ResourceDimension::ScratchBytes,
+            ..
+        })
+    ));
+}
 
 /// A dataset of `ex:s{i} ex:v "{value}"^^xsd:{datatype}` for each value.
 fn values(values: &[(&str, &str)]) -> Arc<RdfDataset> {

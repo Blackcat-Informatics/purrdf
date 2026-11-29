@@ -220,8 +220,8 @@ const SPEC: ArtifactSpec = ArtifactSpec::new(MAGIC, FORMAT_VERSION, 3);
 /// the meaning moved underneath both. Here the digest IS the meaning, so it
 /// cannot.
 pub const STAGE_ID: [u8; 32] = [
-    0xb3, 0x59, 0x1b, 0xa2, 0x0e, 0xe5, 0xb9, 0xf2, 0x5f, 0xc7, 0x0d, 0x3b, 0xbc, 0xf0, 0x4b, 0x44,
-    0x74, 0x44, 0x3c, 0x01, 0xe2, 0x72, 0x9a, 0xf7, 0x71, 0x73, 0xf0, 0xda, 0x84, 0x45, 0xe5, 0x58,
+    0x81, 0xa5, 0x53, 0xa9, 0x2a, 0xee, 0x73, 0x8a, 0xbe, 0x01, 0x67, 0xd1, 0x7c, 0x9d, 0xae, 0xc4,
+    0x2e, 0x0c, 0x6b, 0xf7, 0x91, 0xb8, 0x66, 0x39, 0x84, 0x79, 0xe0, 0xc8, 0xe9, 0xf6, 0x4d, 0x42,
 ];
 
 /// The canonical empty SPARQL function registry a [`HostBindings::empty`] borrows.
@@ -1263,7 +1263,8 @@ impl<'a> ShapesProductView<'a> {
     /// Restore through [`Self::admit`] under the current validation request.
     /// Dated source admission and function reconstruction use this exact bundle;
     /// options are never read from the memo or serialized into it. If the memo
-    /// omits execution roles required by this request, use [`Self::rebuild_with_options`].
+    /// omits execution roles required by this request or retains a different
+    /// node-expression grammar, use [`Self::rebuild_with_options`].
     /// # Errors
     /// Returns typed product, profile or dated declaration refusals before execution.
     pub fn admit_with_options(
@@ -1337,6 +1338,9 @@ impl<'a> ShapesProductView<'a> {
         options
             .shacl_profile
             .admit_validation_conditions(parts.has_validation_conditions)?;
+        for owner in &parts.owners {
+            owner.admit_node_expression_grammar(options.shacl_profile)?;
+        }
 
         // The shapes graph's own SPARQL-bodied function declarations, re-derived
         // from the dataset the product carries — the same move the class catalog

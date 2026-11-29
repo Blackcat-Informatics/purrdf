@@ -1850,21 +1850,13 @@ fn float_order(a: &XsdValue, b: &XsdValue) -> Option<Ordering> {
     wide(a)?.partial_cmp(&wide(b)?)
 }
 
-/// `a = b` over two evaluated operands, under SPARQL RDF-term equality (SPARQL 1.2 §17.4.2.2
-/// `sameValue`, which "replaces `RDFterm-equal` from SPARQL 1.1" — same
-/// question, current name): both operands resolve to a term, identical terms
-/// are equal, value-comparable literals compare in the XSD value space
-/// ([`sparql_value_eq`], under which a numeric NaN equals nothing, itself
-/// included), distinct terms where at least one is a
-/// non-literal (IRI/blank) are **unequal** (`false`, NOT a type error). Distinct known
-/// language values are unequal; an unknown or ill-typed literal comparison is a
-/// type error (`None`). This is the equality companion to
-/// the ordering [`compare_terms`]; using it for `=` would wrongly turn a distinct
-/// IRI pair into an error. Note that `sameValue` "cannot be used directly in
-/// expressions" (its own spec text) — it names the semantics `=` embeds, not a
-/// callable SPARQL function, so there is no `Function::SameValue` parser/algebra
-/// arm to add; see `crate::basic_profile`'s module docs for where that
-/// distinction is recorded against the Basic-profile survey.
+/// SPARQL `a = b` over two evaluated operands (SPARQL 1.2 §17.3).
+///
+/// Operator mapping compares numeric values and triple components under `=`.
+/// The general RDF-value fallback distinguishes known inequality, such as a
+/// distinct IRI or a known language value, from an undecidable comparison.
+/// The fallback operation is independently exposed by [`compare_native_values`],
+/// not as a callable function in the SPARQL grammar.
 pub(crate) fn equal_terms<D: DatasetView + Sync>(
     ctx: &mut EvalCtx<'_, D>,
     ta: Option<SolutionTerm<D::Id>>,
@@ -2007,8 +1999,7 @@ pub(crate) fn literal_shape(value: &TermValue) -> Option<purrdf_xsd::exact::cost
 /// subject, predicate then object at every level, so a term nested to any depth costs
 /// no machine stack.
 ///
-/// The core `sameValue` answer: [`rdf_equal_in`] without the disjoint-value-space
-/// extension.
+/// The native `=` answer without the disjoint language-value extension.
 #[cfg(test)]
 fn rdf_equal(a: &TermValue, b: &TermValue) -> Option<bool> {
     rdf_equal_in(a, b, LanguageStringEquality::Core)
@@ -2049,8 +2040,246 @@ pub fn equal_values(
     language_strings: LanguageStringEquality,
     workspace: &crate::WorkspaceCapability,
 ) -> Result<Option<bool>, EvalError> {
-    let mut frame = crate::workspace::LexicalFrame::new(workspace);
-    let mut memory = purrdf_lex::allocation::Memory::new(&mut frame);
+    compare_value_terms(
+        a,
+        b,
+        TermEquality::Operator(language_strings),
+        ValueComparisonContext {
+            workspace,
+            governor: None,
+            held_scratch_bytes: 0,
+        },
+    )
+}
+
+/// The current SPARQL 1.2 value equality modes for native callers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ValueComparison {
+    /// Operator mapping with the same-value fallback. A false triple component
+    /// masks an expression error according to SPARQL conjunction.
+    Equal,
+    /// Negate a decided operator equality. Comparison errors are unchanged.
+    NotEqual,
+    /// RDF same-value comparison, without the operator table. This mode is not
+    /// a callable function in the SPARQL query grammar.
+    SameValue,
+}
+
+/// Compare native terms under the current SPARQL 1.2 value law.
+///
+/// `Ok(None)` is an undecidable comparison, not known inequality. An active
+/// governor admits exact numeric work, temporary storage and the native
+/// comparison using its original workspace.
+///
+/// # Errors
+/// Returns physical failure unchanged or `WorkspaceStopped` with the original
+/// typed trip latched on the supplied governor.
+pub fn compare_native_values(
+    a: &TermValue,
+    b: &TermValue,
+    comparison: ValueComparison,
+    governor: Option<&crate::GovernorState>,
+) -> Result<Option<bool>, EvalError> {
+    let resident = crate::WorkspaceCapability::resident();
+    let context = ValueComparisonContext::new(governor, &resident);
+    context.charge(purrdf_xsd::exact::Cost::new(1, 0))?;
+    compare_charged_values(a, b, comparison, context)
+}
+
+/// Construct foreign native operands under the original request's allocation
+/// and progress controls, then compare them without copying them again.
+///
+/// The producer uses the supplied memory for both operands, releases any
+/// construction scratch, and returns both values with their original grants.
+/// # Errors
+/// Returns physical failure unchanged or `WorkspaceStopped` with the original
+/// typed trip latched on the supplied governor.
+pub fn compare_authored_values(
+    comparison: ValueComparison,
+    governor: Option<&crate::GovernorState>,
+    produce: impl FnOnce(
+        &mut purrdf_lex::allocation::Memory<'_, dyn purrdf_lex::allocation::Admission + '_>,
+    ) -> Result<(TermValue, TermValue), purrdf_lex::allocation::StorageError>,
+) -> Result<Option<bool>, EvalError> {
+    use purrdf_lex::allocation::{Admission, Memory};
+
+    let resident = crate::WorkspaceCapability::resident();
+    let context = ValueComparisonContext::new(governor, &resident);
+    context.charge(purrdf_xsd::exact::Cost::new(1, 0))?;
+    let mut admission = ValueComparisonAdmission::new(context);
+    let (a, b) = produce(&mut Memory::new(&mut admission as &mut dyn Admission))
+        .map_err(|error| admission.storage_error(error, "native value comparison operands"))?;
+    let context = context.with_live_scratch(admission.frame.admitted_bytes())?;
+    compare_charged_values(&a, &b, comparison, context)
+}
+
+fn compare_charged_values(
+    a: &TermValue,
+    b: &TermValue,
+    comparison: ValueComparison,
+    context: ValueComparisonContext<'_>,
+) -> Result<Option<bool>, EvalError> {
+    let law = match comparison {
+        ValueComparison::Equal | ValueComparison::NotEqual => {
+            TermEquality::OperatorWithSameValueFallback
+        }
+        ValueComparison::SameValue => TermEquality::SameValue,
+    };
+    let answer = compare_value_terms(a, b, law, context)?;
+    Ok(if comparison == ValueComparison::NotEqual {
+        answer.map(|answer| !answer)
+    } else {
+        answer
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TermEquality {
+    Operator(LanguageStringEquality),
+    OperatorWithSameValueFallback,
+    SameValue,
+}
+
+#[derive(Clone, Copy)]
+struct ValueComparisonContext<'a> {
+    workspace: &'a crate::WorkspaceCapability,
+    governor: Option<&'a crate::GovernorState>,
+    held_scratch_bytes: u64,
+}
+
+impl<'a> ValueComparisonContext<'a> {
+    fn new(
+        governor: Option<&'a crate::GovernorState>,
+        resident: &'a crate::WorkspaceCapability,
+    ) -> Self {
+        Self {
+            workspace: governor.map_or(resident, crate::GovernorState::workspace_capability),
+            governor,
+            held_scratch_bytes: 0,
+        }
+    }
+
+    fn with_live_scratch(mut self, bytes: usize) -> Result<Self, EvalError> {
+        let bytes = u64::try_from(bytes).map_err(|_| EvalError::WorkspaceBoundOverflow)?;
+        self.held_scratch_bytes = self.held_scratch_bytes.saturating_add(bytes);
+        Ok(self)
+    }
+
+    fn charge(self, cost: purrdf_xsd::exact::Cost) -> Result<(), EvalError> {
+        use purrdf_core::ResourceDimension::{Fuel, ScratchBytes};
+
+        let Some(governor) = self.governor else {
+            return Ok(());
+        };
+        if governor.poll_stop().is_some() || governor.tripped().is_some() {
+            return Err(EvalError::WorkspaceStopped);
+        }
+        let point = crate::ChargePoint::RowExpressionEvaluation;
+        if cost.work() != 0 {
+            governor
+                .charge_if_engaged(Fuel, cost.work().saturating_mul(point.cost()))
+                .map_err(|_| EvalError::WorkspaceStopped)?;
+        }
+        if cost.bytes() != 0 && governor.is_engaged_in(ScratchBytes) {
+            governor
+                .admit_transient(
+                    ScratchBytes,
+                    self.held_scratch_bytes.saturating_add(cost.bytes()),
+                )
+                .map_err(|_| EvalError::WorkspaceStopped)?;
+        }
+        Ok(())
+    }
+
+    fn parse_literal(
+        self,
+        value: &TermValue,
+    ) -> Result<Option<crate::parsed_value::ParsedValue>, EvalError> {
+        let TermValue::Literal {
+            lexical_form,
+            datatype,
+            ..
+        } = value
+        else {
+            return Ok(None);
+        };
+        if self.governor.is_some()
+            && !machine_word_lexical(value)
+            && literal_shape(value).is_some_and(|shape| {
+                // Excess leading zeros can make a bounded value expensive to read.
+                // Forty bytes cover a machine coefficient, sign and decimal point.
+                !shape.is_bounded() || lexical_form.len() > 40
+            })
+        {
+            let bytes =
+                u64::try_from(lexical_form.len()).map_err(|_| EvalError::WorkspaceBoundOverflow)?;
+            self.charge(purrdf_xsd::exact::cost::parse(bytes))?;
+        }
+        parse_owned_xsd(lexical_form, datatype, self.workspace)
+    }
+}
+
+struct ValueComparisonAdmission<'a> {
+    context: ValueComparisonContext<'a>,
+    frame: crate::workspace::LexicalFrame,
+}
+
+impl<'a> ValueComparisonAdmission<'a> {
+    fn new(context: ValueComparisonContext<'a>) -> Self {
+        Self {
+            context,
+            frame: crate::workspace::LexicalFrame::new(context.workspace),
+        }
+    }
+
+    fn storage_error(
+        &mut self,
+        error: purrdf_lex::allocation::StorageError,
+        construct: &'static str,
+    ) -> EvalError {
+        use purrdf_lex::allocation::StorageError;
+
+        if error == StorageError::AdmissionFailed {
+            self.frame.storage_error(error, construct)
+        } else {
+            self.context.workspace.storage_error(error, construct)
+        }
+    }
+}
+
+impl purrdf_lex::allocation::Admission for ValueComparisonAdmission<'_> {
+    fn progress_enabled(&self) -> bool {
+        self.context.governor.is_some()
+    }
+
+    fn checkpoint(&mut self, units: u64) -> Result<(), purrdf_lex::allocation::StorageError> {
+        self.context
+            .charge(purrdf_xsd::exact::Cost::new(units, 0))
+            .map_err(|_| purrdf_lex::allocation::StorageError::AdmissionFailed)
+    }
+
+    fn resize(&mut self, live_bytes: usize) -> Result<(), purrdf_lex::allocation::StorageError> {
+        use purrdf_lex::allocation::StorageError;
+
+        if live_bytes > self.frame.admitted_bytes() {
+            let bytes = u64::try_from(live_bytes).map_err(|_| StorageError::SizeOverflow)?;
+            self.context
+                .charge(purrdf_xsd::exact::Cost::new(0, bytes))
+                .map_err(|_| StorageError::AdmissionFailed)?;
+        }
+        self.frame.resize(live_bytes)
+    }
+}
+
+fn compare_value_terms(
+    a: &TermValue,
+    b: &TermValue,
+    law: TermEquality,
+    context: ValueComparisonContext<'_>,
+) -> Result<Option<bool>, EvalError> {
+    let mut admission = ValueComparisonAdmission::new(context);
+    let mut memory = purrdf_lex::allocation::Memory::new(&mut admission);
     let mut pending: purrdf_lex::walk::WorkList<(&TermValue, &TermValue), 8> =
         purrdf_lex::walk::WorkList::new();
     pending
@@ -2061,6 +2290,7 @@ pub fn equal_values(
                 .storage_error(error, "term equality walk")
         })?;
     let mut errored = false;
+    let mut equal = true;
     while let Some((a, b)) = pending.pop() {
         // A triple-term pair is compared by its components, before the XSD/literal
         // path so it never falls through to the "distinct non-literal kind ⇒ unequal"
@@ -2081,6 +2311,7 @@ pub fn equal_values(
         ) = (a, b)
         {
             for pair in [(&**o1, &**o2), (&**p1, &**p2), (&**s1, &**s2)] {
+                context.charge(purrdf_xsd::exact::Cost::new(1, 0))?;
                 pending
                     .try_push_admitted(pair, &mut memory)
                     .map_err(|error| {
@@ -2091,22 +2322,43 @@ pub fn equal_values(
             }
             continue;
         }
-        match leaf_equal_admitted(a, b, language_strings, workspace)? {
-            Some(false) => return Ok(Some(false)),
+        let leaf = context.with_live_scratch(memory.admitted_bytes())?;
+        match leaf_equal_admitted(a, b, law, leaf)? {
+            Some(false) if law != TermEquality::SameValue => return Ok(Some(false)),
+            Some(false) => equal = false,
+            // In sameValue one undecidable component makes the entire answer
+            // an expression error, even if another component is unequal.
+            None if law == TermEquality::SameValue => return Ok(None),
             None => errored = true,
             Some(true) => {}
         }
     }
-    Ok(if errored { None } else { Some(true) })
+    Ok((!errored).then_some(equal))
 }
 
-/// [`rdf_equal_in`] for a pair of which at most one is a triple term.
+/// Compare a pair of which at most one is a triple term.
 fn leaf_equal_admitted(
     a: &TermValue,
     b: &TermValue,
-    language_strings: LanguageStringEquality,
-    workspace: &crate::WorkspaceCapability,
+    law: TermEquality,
+    context: ValueComparisonContext<'_>,
 ) -> Result<Option<bool>, EvalError> {
+    let workspace = context.workspace;
+    let same_value = law == TermEquality::SameValue;
+    let current_fallback = !matches!(law, TermEquality::Operator(_));
+    if current_fallback && (!is_literal(a) || !is_literal(b)) {
+        // Triple pairs were decomposed by the caller. For every other
+        // non-literal pair both sameTerm and the fallback reduce to identity.
+        return if std::mem::discriminant(a) != std::mem::discriminant(b) {
+            Ok(Some(false))
+        } else {
+            workspace.terms_equal(a, b).map(Some)
+        };
+    }
+    // Identity succeeds even for an ill-typed or unknown literal.
+    if same_value && workspace.terms_equal(a, b)? {
+        return Ok(Some(true));
+    }
     // SEP-0009 composite equality, for the value-space paths that reach this
     // function rather than [`equal_terms`]: `IN` (§17.4.1.9) and the componentwise
     // triple-term comparison. The same diversion, on the same rule, so a
@@ -2114,26 +2366,32 @@ fn leaf_equal_admitted(
     if crate::cdt_fn::is_composite_typed(a) || crate::cdt_fn::is_composite_typed(b) {
         return crate::cdt_fn::compare_admitted(crate::cdt_fn::CdtRelation::Equal, a, b, workspace);
     }
-    let parsed = |value: &TermValue| match value {
-        TermValue::Literal {
-            lexical_form,
-            datatype,
-            ..
-        } => parse_owned_xsd(lexical_form, datatype, workspace),
-        _ => Ok(None),
-    };
-    let ax = parsed(a)?;
-    let bx = parsed(b)?;
+    let ax = context.parse_literal(a)?;
+    let bx = context.parse_literal(b)?;
+    if context.governor.is_some()
+        && let (Some(ax), Some(bx)) = (ax.as_deref(), bx.as_deref())
+    {
+        context.charge(numeric_cost(ax, bx, CostOp::Compare))?;
+    }
     Ok(match (ax.as_deref(), bx.as_deref()) {
-        (Some(ax), Some(bx)) => sparql_value_eq_admitted(ax, bx, workspace)?,
+        (Some(ax), Some(bx)) if same_value && ax.is_numeric() && bx.is_numeric() => {
+            same_numeric_value(ax, bx, context)?
+        }
+        (Some(ax), Some(bx)) => {
+            let equal = sparql_value_eq_admitted(ax, bx, workspace)?;
+            // The typed comparator already handles shared derived spaces such
+            // as the duration family. If it has no answer between known,
+            // distinct primitives (XSD 1.1 §2.2.2), equality is false.
+            equal.or_else(|| (current_fallback && ax.datatype() != bx.datatype()).then_some(false))
+        }
         _ => {
-            if workspace.terms_equal(a, b)? {
+            if !same_value && workspace.terms_equal(a, b)? {
                 Some(true)
             } else if is_literal(a) && is_literal(b) {
                 let a_language = has_language_value(a);
                 let b_language = has_language_value(b);
                 let known = (ax.is_some() || a_language) && (bx.is_some() || b_language);
-                let extended = language_strings == LanguageStringEquality::Disjoint
+                let extended = law == TermEquality::Operator(LanguageStringEquality::Disjoint)
                     && (a_language || b_language);
                 (known || extended).then_some(false)
             } else {
@@ -2142,6 +2400,38 @@ fn leaf_equal_admitted(
             }
         }
     })
+}
+
+/// Compare the numeric values themselves, without `=` operator promotion.
+fn same_numeric_value(
+    ax: &XsdValue,
+    bx: &XsdValue,
+    context: ValueComparisonContext<'_>,
+) -> Result<Option<bool>, EvalError> {
+    use purrdf_xsd::{bigint::LimbScratchError, exact::Cost};
+
+    let a_nan = is_xsd_nan(ax);
+    let b_nan = is_xsd_nan(bx);
+    if a_nan || b_nan {
+        return Ok(Some(a_nan && b_nan));
+    }
+    let mut frame = crate::native_numeric::NumericFrame::new(context.workspace);
+    let mut governor_refusal = None;
+    let compared = purrdf_xsd::numeric::numeric_total_cmp_admitted(ax, bx, &mut |layout| {
+        let bytes =
+            u64::try_from(layout.required_bytes()).map_err(|_| LimbScratchError::SizeOverflow)?;
+        if bytes != 0
+            && let Err(error) = context.charge(Cost::new(0, bytes))
+        {
+            governor_refusal = Some(error);
+            return Err(LimbScratchError::AllocationFailed);
+        }
+        frame.admit(layout)
+    });
+    if let Some(error) = governor_refusal {
+        return Err(error);
+    }
+    frame.finish_scalar(compared.map(|order| order.map(|order| order == Ordering::Equal)))
 }
 
 /// Whether `x` is the `xsd:double`/`xsd:float` NaN value.
@@ -2165,7 +2455,7 @@ fn term_is_nan<D: DatasetView + Sync>(
 
 /// Whether `term` is a NaN, or a triple term with a NaN component at any depth: the
 /// terms `=` answers `false` against themselves, because a triple term compares
-/// componentwise under `op:numeric-equal` ([`rdf_equal`]).
+/// componentwise under `op:numeric-equal` ([`equal_values`]).
 ///
 /// Out of line for the reason [`term_is_nan`] is; the triple-term walk materializes
 /// the term only when it IS a triple term.

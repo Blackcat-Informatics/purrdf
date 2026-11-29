@@ -22,6 +22,7 @@ pub struct OperationError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Operation {
     Aggregate(String),
+    ValueComparison(&'static str),
     Environment,
     Binding,
 }
@@ -39,6 +40,10 @@ impl OperationError {
 
     pub(super) fn environment(cause: EvalError) -> ShapesError {
         Self::evaluation(Operation::Environment, cause)
+    }
+
+    pub(super) fn value_comparison(name: &'static str, cause: EvalError) -> ShapesError {
+        Self::evaluation(Operation::ValueComparison(name), cause)
     }
 
     fn evaluation(operation: Operation, cause: EvalError) -> ShapesError {
@@ -82,6 +87,7 @@ impl std::fmt::Display for OperationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.operation {
             Operation::Aggregate(name) => write!(f, "aggregate {name} evaluation error: ")?,
+            Operation::ValueComparison(name) => write!(f, "{name} evaluation error: ")?,
             Operation::Environment => f.write_str("extension environment: ")?,
             Operation::Binding => {}
         }
@@ -109,6 +115,10 @@ impl StructuredError for OperationError {
                 visitor.value(Some("aggregate"), ErrorValue::Text(name));
             }
             Operation::Environment => visitor.variant("shapes-sparql-environment"),
+            Operation::ValueComparison(name) => {
+                visitor.variant("shapes-sparql-value-comparison");
+                visitor.value(Some("function"), ErrorValue::Text(name));
+            }
             Operation::Binding => visitor.variant("shapes-sparql-function-binding"),
         }
         visitor.value(

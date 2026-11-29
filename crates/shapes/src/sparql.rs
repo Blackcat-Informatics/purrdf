@@ -1151,6 +1151,42 @@ pub(crate) fn poll_between_evaluations(
     }
 }
 
+/// Evaluate the current SPARQL value law without adding a sameValue keyword.
+pub(crate) fn compare_values(
+    name: &'static str,
+    comparison: purrdf_sparql_eval::ValueComparison,
+    left: &Term,
+    right: &Term,
+) -> Result<bool, crate::error::ShapesError> {
+    let governors = current_governors();
+    poll_between_evaluations(governors.as_deref())?;
+    purrdf_sparql_eval::compare_authored_values(comparison, governors.as_deref(), |memory| {
+        memory.scope(|memory| {
+            Ok((
+                left.try_to_term_value(memory)?,
+                right.try_to_term_value(memory)?,
+            ))
+        })
+    })
+    .map_err(|error| {
+        governors
+            .as_deref()
+            .and_then(GovernorState::tripped)
+            .map_or_else(
+                || OperationError::value_comparison(name, error),
+                |trip| crate::error::ProcessorFailure::Governor(trip).into(),
+            )
+    })?
+    .ok_or_else(|| {
+        OperationError::value_comparison(
+            name,
+            purrdf_sparql_eval::EvalError::Function(
+                "the RDF values cannot be compared for equality".to_owned(),
+            ),
+        )
+    })
+}
+
 /// Run one SHACL-driven SPARQL query against `dataset`, under this validation's governors
 /// when one is installed.
 ///

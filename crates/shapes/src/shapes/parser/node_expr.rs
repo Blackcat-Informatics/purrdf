@@ -24,6 +24,39 @@ use crate::shapes::{
 
 use super::annotations::Annotated;
 
+enum IntegerOperand {
+    Negative,
+    Exact(u64),
+    AboveBound,
+}
+
+/// Classify an XSD integer against the sequence/index bound. Its entire
+/// lexical form must be valid, but we never need to materialize a magnitude
+/// it is impossible to use in a sequence of native nodes.
+fn integer_operand(operand: &Term) -> Option<IntegerOperand> {
+    use purrdf_xsd::XsdDatatype;
+    use purrdf_xsd::numeric::{NumericReadError, read_integer_typed};
+
+    let Term::Literal(lit) = operand else {
+        return None;
+    };
+    if lit.datatype_str() != crate::model::xsd::INTEGER {
+        return None;
+    }
+    let lexical = purrdf_lex::terminals::trim_ws(lit.value());
+    match read_integer_typed(lexical, XsdDatatype::Integer) {
+        Ok(value) if value < 0 => Some(IntegerOperand::Negative),
+        Ok(value) => {
+            Some(u64::try_from(value).map_or(IntegerOperand::AboveBound, IntegerOperand::Exact))
+        }
+        Err(NumericReadError::OutOfRange(_)) if lexical.starts_with('-') => {
+            Some(IntegerOperand::Negative)
+        }
+        Err(NumericReadError::OutOfRange(_)) => Some(IntegerOperand::AboveBound),
+        Err(NumericReadError::Invalid) => None,
+    }
+}
+
 impl Parser<'_> {
     /// Run `parse` with `names` added to the variables a node expression's context
     /// binds when it runs ([`Parser::node_expr_scope`]), and remove them after,
@@ -1081,11 +1114,10 @@ impl Parser<'_> {
         if self.profile() == crate::profile::ShaclProfile::REC_20170720 {
             if let Term::NamedNode(iri) = node {
                 // AF §6.1–6.2: IRIs are atoms, not structured expression nodes.
-                return Ok(if iri.as_str() == sh::THIS {
-                    NodeExpr::This
-                } else {
-                    NodeExpr::Constant(node.clone())
-                });
+                if iri.as_str() == sh::THIS {
+                    return self.parse_node_expr_core(node);
+                }
+                return Ok(NodeExpr::Constant(node.clone()));
             }
             if let Some(expr) = self.parse_rec_af_head(node)? {
                 return Ok(expr);
@@ -1093,10 +1125,18 @@ impl Parser<'_> {
         }
         let mut expr = self.parse_node_expr_core(node)?;
 
+        let named = matches!(node, Term::NamedNode(_));
+        if self.profile() == crate::profile::ShaclProfile::ED_20261126 && named {
+            return Ok(expr);
+        }
+
         // ORDER BY (innermost wrapper). `sh:orderby` names the sort-key node
         // expression (evaluated element-as-focus); direction is the separate
         // `sh:desc` boolean flag (default ascending).
         if let Some(key_node) = self.first_object_of(node, sh::ORDERBY) {
+            if named {
+                self.mark_node_expression_grammar();
+            }
             let key = self.parse_node_expr(&key_node)?;
             let descending = self.parse_desc_flag(node, sh::DESC)?;
             expr = NodeExpr::OrderBy {
@@ -1108,6 +1148,9 @@ impl Parser<'_> {
 
         // OFFSET.
         if let Some(off) = self.first_object_of(node, sh::OFFSET) {
+            if named {
+                self.mark_node_expression_grammar();
+            }
             let n = crate::shapes::parse_u64(&off).ok_or_else(|| {
                 format!("sh:offset value is not a non-negative integer on {node}")
             })?;
@@ -1119,6 +1162,9 @@ impl Parser<'_> {
 
         // LIMIT (outermost wrapper).
         if let Some(lim) = self.first_object_of(node, sh::LIMIT) {
+            if named {
+                self.mark_node_expression_grammar();
+            }
             let n = crate::shapes::parse_u64(&lim)
                 .ok_or_else(|| format!("sh:limit value is not a non-negative integer on {node}"))?;
             expr = NodeExpr::Limit {
@@ -1197,11 +1243,29 @@ impl Parser<'_> {
         if matches!(node, Term::Triple(_)) {
             return Ok(NodeExpr::Constant(node.clone()));
         }
-        // The focus-node expression `sh:this`.
-        if let Term::NamedNode(n) = node
-            && n.as_str() == sh::THIS
-        {
-            return Ok(NodeExpr::This);
+        if let Term::NamedNode(named) = node {
+            // The current law treats every IRI as a constant. Earlier
+            // laws retain SHACL Advanced Features' explicit focus expression.
+            if self.profile() == crate::profile::ShaclProfile::ED_20261126 {
+                if self.node_expression_grammar.is_none()
+                    && (named.as_str() == sh::THIS
+                        || native_quads(self.data, Some(node), None, None, GraphFilter::AnyGraph)
+                            .iter()
+                            .any(|(_, predicate, _)| {
+                                matches!(predicate.as_str(), sh::ORDERBY | sh::LIMIT | sh::OFFSET)
+                                    || primary_keys()
+                                        .iter()
+                                        .any(|(iri, _)| *iri == predicate.as_str())
+                            }))
+                {
+                    self.mark_node_expression_grammar();
+                }
+                return Ok(NodeExpr::Constant(node.clone()));
+            }
+            if named.as_str() == sh::THIS {
+                self.mark_node_expression_grammar();
+                return Ok(NodeExpr::This);
+            }
         }
 
         // Which mutually-exclusive structural key does the node carry? Both the
@@ -1220,6 +1284,9 @@ impl Parser<'_> {
         }
 
         if let Some(&(iri, kind)) = present.first() {
+            if matches!(node, Term::NamedNode(_)) {
+                self.mark_node_expression_grammar();
+            }
             // Prove every OTHER node-expression key on the node is one this kind
             // actually reads, before the arm reads the ones it knows about and
             // leaves the rest on the floor.
@@ -1682,8 +1749,16 @@ impl Parser<'_> {
             // §4.1.2 Var expression. The name must be a non-empty string literal
             // (`sh:datatype xsd:string`, `sh:minLength 1`).
             ExprKind::Var => {
+                let latest = self.profile() == crate::profile::ShaclProfile::ED_20261126;
                 let name = match object {
-                    Term::Literal(lit) => lit.value().to_owned(),
+                    Term::Literal(lit)
+                        if !latest || lit.datatype_str() == crate::model::xsd::STRING =>
+                    {
+                        if lit.datatype_str() != crate::model::xsd::STRING {
+                            self.mark_node_expression_grammar();
+                        }
+                        lit.value().to_owned()
+                    }
                     other => {
                         return Err(format!(
                             "shnex:var on {node} must be a string literal, got {other}"
@@ -1749,9 +1824,24 @@ impl Parser<'_> {
             // Both spellings still lower to the same `NodeExpr` arm.
             ExprKind::Limit | ExprKind::Offset => {
                 let label = Self::shnex_label(iri);
-                let n = crate::shapes::parse_u64(&object).ok_or_else(|| {
+                let n = if self.profile() == crate::profile::ShaclProfile::ED_20261126 {
+                    match integer_operand(&object) {
+                        Some(IntegerOperand::Exact(n)) => Some(n),
+                        // No sequence can contain more than u64::MAX nodes.
+                        Some(IntegerOperand::AboveBound) => Some(u64::MAX),
+                        Some(IntegerOperand::Negative) | None => None,
+                    }
+                } else {
+                    crate::shapes::parse_u64(&object)
+                };
+                let n = n.ok_or_else(|| {
                     format!("{label} value is not a non-negative integer on {node}")
                 })?;
+                if self.profile() == crate::profile::ShaclProfile::ED_20261126
+                    && crate::shapes::parse_u64(&object) != Some(n)
+                {
+                    self.mark_node_expression_grammar();
+                }
                 let of = Box::new(self.parse_shnex_nodes_required(node, &label)?);
                 Ok(if matches!(kind, ExprKind::Limit) {
                     NodeExpr::Limit { of, n }
@@ -1878,11 +1968,31 @@ impl Parser<'_> {
             // §6.3 Arg expression. The key is `sh:or ( [ sh:nodeKind sh:IRI ]
             // [ sh:datatype xsd:integer ] )`: an IRI names a custom NAMED parameter
             // function's parameter (§6.1), an integer a custom LIST parameter
-            // function's zero-based argument (§6.2). Anything else names no
-            // argument at all and is refused here rather than silently resolving
-            // to nothing at every call.
+            // function's zero-based argument (§6.2). The later law reads every
+            // exact xsd:integer key and produces no nodes for an absent key.
             ExprKind::Arg => match &object {
                 Term::NamedNode(name) => Ok(NodeExpr::Arg(ArgKey::Named(name.as_str().to_owned()))),
+                _ if self.profile() == crate::profile::ShaclProfile::ED_20261126 => {
+                    // Positional keys are zero-based and cannot exceed the
+                    // number of supplied arguments. Other integers are absent.
+                    match integer_operand(&object) {
+                        Some(IntegerOperand::Exact(index)) => {
+                            if let Term::Literal(lit) = &object
+                                && lit.value() != purrdf_lex::terminals::trim_ws(lit.value())
+                            {
+                                self.mark_node_expression_grammar();
+                            }
+                            Ok(NodeExpr::Arg(ArgKey::Index(index)))
+                        }
+                        Some(IntegerOperand::Negative | IntegerOperand::AboveBound) => {
+                            self.mark_node_expression_grammar();
+                            Ok(NodeExpr::Empty)
+                        }
+                        None => Err(format!(
+                            "shnex:arg on {node} must be an IRI or an xsd:integer, got {object}"
+                        )),
+                    }
+                }
                 Term::Literal(lit) => {
                     match purrdf_xsd::parse_by_iri(lit.value(), lit.datatype_str()) {
                         Ok(Some(purrdf_xsd::XsdValue::Integer { value, .. }))
@@ -1895,6 +2005,9 @@ impl Parser<'_> {
                                 .ok_or_else(|| {
                                     format!("shnex:arg index {value} on {node} exceeds u64")
                                 })?;
+                            if lit.datatype_str() != crate::model::xsd::INTEGER {
+                                self.mark_node_expression_grammar();
+                            }
                             Ok(NodeExpr::Arg(ArgKey::Index(index)))
                         }
                         _ => Err(format!(

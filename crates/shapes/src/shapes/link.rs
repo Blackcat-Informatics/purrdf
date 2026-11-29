@@ -72,7 +72,7 @@ use crate::rules::{Rule, RuleBody};
 use crate::shapes::parser::functions::{
     NativeListCallee, invoke_expression_function, invoke_native_list_function,
 };
-use crate::shapes::{Constraint, PropertyShape, Shape, Target};
+use crate::shapes::{Constraint, PropertyShape, Shape, Shapes, Target};
 use crate::term::Term;
 
 /// The shapes graph's ONE `sh:nodeByExpression` resolution table.
@@ -927,6 +927,81 @@ impl ModelWalk<'_> for ShapeIndexWalk<'_> {
              every clone permanently empty — the constraint would then resolve no shape at all \
              while the shapes graph loaded green and reported nothing",
         ))
+    }
+}
+
+/// The graph's own and retained target grammar has been admitted before
+/// root selection or deactivation. Lowered domains still admit their owners.
+#[derive(Clone, Copy)]
+pub(crate) struct GrammarAdmittedShapes<'a>(&'a Shapes);
+
+impl<'a> GrammarAdmittedShapes<'a> {
+    pub(crate) fn admit(shapes: &'a Shapes) -> Result<Self, crate::error::ShapesError> {
+        let profile = shapes.validation_options.shacl_profile;
+        shapes.owner.admit_node_expression_grammar(profile)?;
+        let mut walk = TargetGrammarWalk { profile, depth: 0 };
+        for root in &shapes.node_shapes {
+            if let Some(owner) = &root.owner
+                && !Arc::ptr_eq(owner, &shapes.owner)
+            {
+                owner.admit_node_expression_grammar(profile)?;
+            }
+            walk.targets(&root.targets)
+                .map_err(crate::report::CompleteValidationError::into_shapes)?;
+        }
+        Ok(Self(shapes))
+    }
+
+    pub(crate) const fn shapes(self) -> &'a Shapes {
+        self.0
+    }
+}
+
+struct TargetGrammarWalk {
+    profile: crate::profile::ShaclProfile,
+    depth: u32,
+}
+
+impl ModelWalk<'_, crate::report::CompleteValidationError> for TargetGrammarWalk {
+    fn depth(&mut self) -> &mut u32 {
+        &mut self.depth
+    }
+
+    fn enter(&mut self) -> Result<(), crate::report::CompleteValidationError> {
+        use crate::error::{PreparationRefusal, ShapesError};
+
+        purrdf_stack::check_margin().map_err(|cause| {
+            ShapesError::from(PreparationRefusal::stack_guard(
+                "SHACL target grammar admission",
+                cause,
+            ))
+        })?;
+        self.depth = self.depth.checked_add(1).ok_or(ShapesError::Storage(
+            purrdf_lex::allocation::StorageError::SizeOverflow,
+        ))?;
+        Ok(())
+    }
+
+    fn first_owner(
+        &mut self,
+        owner: &Arc<crate::shapes::ModelOwner>,
+    ) -> Result<bool, crate::report::CompleteValidationError> {
+        owner.admit_node_expression_grammar(self.profile)?;
+        Ok(false)
+    }
+
+    fn first_declaration(
+        &mut self,
+        _: &Arc<CustomFunction>,
+    ) -> Result<bool, crate::report::CompleteValidationError> {
+        Ok(false)
+    }
+
+    fn shape_index(
+        &mut self,
+        _: &ShapeIndexRef,
+    ) -> Result<(), crate::report::CompleteValidationError> {
+        Ok(())
     }
 }
 

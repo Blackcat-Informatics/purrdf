@@ -190,7 +190,7 @@ fn rec_active_af_expressions_do_not_acquire_later_structural_operators() {
     "#;
     let earlier_call = parse(REC, earlier_call).unwrap();
     assert!(
-        engine::validate_complete_dataset(data, Arc::new(earlier_call))
+        engine::validate_complete_dataset(Arc::clone(&data), Arc::new(earlier_call))
             .unwrap()
             .legacy()
             .conforms
@@ -202,6 +202,15 @@ fn rec_active_af_expressions_do_not_acquire_later_structural_operators() {
         )
         .is_ok()
     );
+    let earlier_focus = parse(REC, "ex:S sh:targetNode ex:n; sh:expression sh:this .").unwrap();
+    let rebound =
+        PreparedShapes::new(Arc::new(earlier_focus)).with_validation_options(options(LATEST));
+    assert!(matches!(
+        rebound.bind_shared_dataset(data),
+        Err(ShapesError::Preparation(
+            PreparationRefusal::IncompatibleNodeExpressionGrammar(LATEST)
+        ))
+    ));
 }
 
 #[test]
