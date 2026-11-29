@@ -505,9 +505,9 @@ fn undeclared_body_arg<'a>(
         let mut push = |child: &'a NodeExpr| pending.try_push_admitted(child, &mut memory);
         match expr {
             NodeExpr::Arg(key) => {
-                if !(allows_undocumented_index && matches!(key, ArgKey::Index(_)))
-                    && !func.params.contains(key)
-                {
+                let known = (allows_undocumented_index && matches!(key, ArgKey::Index(_)))
+                    || func.params.contains(key);
+                if !known {
                     return Ok(Some(key));
                 }
             }

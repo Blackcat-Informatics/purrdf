@@ -1160,12 +1160,14 @@ pub(crate) fn compare_values(
 ) -> Result<bool, crate::error::ShapesError> {
     let governors = current_governors();
     poll_between_evaluations(governors.as_deref())?;
-    purrdf_sparql_eval::compare_native_values(
-        &left.to_term_value(),
-        &right.to_term_value(),
-        comparison,
-        governors.as_deref(),
-    )
+    purrdf_sparql_eval::compare_authored_values(comparison, governors.as_deref(), |memory| {
+        memory.scope(|memory| {
+            Ok((
+                left.try_to_term_value(memory)?,
+                right.try_to_term_value(memory)?,
+            ))
+        })
+    })
     .map_err(|error| {
         governors
             .as_deref()

@@ -120,8 +120,8 @@ fn latest_native_value_comparison_preserves_identity_and_propagates_triple_compo
     }
 }
 
-/// Operand-sized exact work cannot evade the native request's fuel or
-/// temporary storage limit through either equality mode.
+/// Exact work and triple components count against the native request's
+/// budgets through either equality mode.
 #[test]
 fn latest_native_value_comparison_admits_operand_sized_exact_work() {
     use purrdf_core::ResourceDimension;
@@ -130,8 +130,59 @@ fn latest_native_value_comparison_admits_operand_sized_exact_work() {
 
     let small = TermValue::typed_literal("7", XINT);
     let large = TermValue::typed_literal("9".repeat(1024), XINT);
+    let iri = TermValue::iri("http://example.org/a");
+    let triple = TermValue::Triple {
+        s: TermBox::new(iri.clone()),
+        p: TermBox::new(TermValue::iri("http://example.org/p")),
+        o: TermBox::new(iri.clone()),
+    };
+    // Native callers can carry nested subject values. Following the subject
+    // retains the pending predicate and object pairs at each level.
+    let deep = (0..8).fold(iri.clone(), |subject, _| TermValue::Triple {
+        s: TermBox::new(subject),
+        p: TermBox::new(iri.clone()),
+        o: TermBox::new(iri.clone()),
+    });
     let row_fuel = purrdf_sparql_eval::ChargePoint::RowExpressionEvaluation.cost();
     for comparison in [ValueComparison::SameValue, ValueComparison::Equal] {
+        let governor = GovernorState::new(&QueryGovernors::UNBOUNDED.with_fuel(row_fuel));
+        assert_eq!(
+            compare_native_values(&iri, &iri, comparison, Some(&governor)).unwrap(),
+            Some(true)
+        );
+        let governor = GovernorState::new(&QueryGovernors::UNBOUNDED.with_fuel(row_fuel));
+        assert!(matches!(
+            compare_native_values(&triple, &triple, comparison, Some(&governor)),
+            Err(EvalError::WorkspaceStopped)
+        ));
+        assert!(matches!(
+            governor.tripped(),
+            Some(TrippedGovernor::Budget {
+                dimension: ResourceDimension::Fuel,
+                ..
+            })
+        ));
+        let governor = GovernorState::new(&QueryGovernors::UNBOUNDED.with_fuel(4 * row_fuel));
+        assert_eq!(
+            compare_native_values(&triple, &triple, comparison, Some(&governor)).unwrap(),
+            Some(true)
+        );
+        let governor = GovernorState::new(&QueryGovernors::UNBOUNDED.with_max_scratch_bytes(0));
+        assert_eq!(
+            compare_native_values(&triple, &triple, comparison, Some(&governor)).unwrap(),
+            Some(true)
+        );
+        assert!(matches!(
+            compare_native_values(&deep, &deep, comparison, Some(&governor)),
+            Err(EvalError::WorkspaceStopped)
+        ));
+        assert!(matches!(
+            governor.tripped(),
+            Some(TrippedGovernor::Budget {
+                dimension: ResourceDimension::ScratchBytes,
+                ..
+            })
+        ));
         for (limits, dimension) in [
             (
                 QueryGovernors::UNBOUNDED.with_fuel(row_fuel),

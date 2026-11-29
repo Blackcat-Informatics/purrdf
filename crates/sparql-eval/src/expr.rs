@@ -2047,6 +2047,7 @@ pub fn equal_values(
         ValueComparisonContext {
             workspace,
             governor: None,
+            held_scratch_bytes: 0,
         },
     )
 }
@@ -2080,18 +2081,51 @@ pub fn compare_native_values(
     comparison: ValueComparison,
     governor: Option<&crate::GovernorState>,
 ) -> Result<Option<bool>, EvalError> {
+    let resident = crate::WorkspaceCapability::resident();
+    let context = ValueComparisonContext::new(governor, &resident);
+    context.charge(purrdf_xsd::exact::Cost::new(1, 0))?;
+    compare_charged_values(a, b, comparison, context)
+}
+
+/// Construct foreign native operands under the original request's allocation
+/// and progress controls, then compare them without copying them again.
+///
+/// The producer uses the supplied memory for both operands, releases any
+/// construction scratch, and returns both values with their original grants.
+/// # Errors
+/// Returns physical failure unchanged or `WorkspaceStopped` with the original
+/// typed trip latched on the supplied governor.
+pub fn compare_authored_values(
+    comparison: ValueComparison,
+    governor: Option<&crate::GovernorState>,
+    produce: impl FnOnce(
+        &mut purrdf_lex::allocation::Memory<'_, dyn purrdf_lex::allocation::Admission + '_>,
+    ) -> Result<(TermValue, TermValue), purrdf_lex::allocation::StorageError>,
+) -> Result<Option<bool>, EvalError> {
+    use purrdf_lex::allocation::{Admission, Memory};
+
+    let resident = crate::WorkspaceCapability::resident();
+    let context = ValueComparisonContext::new(governor, &resident);
+    context.charge(purrdf_xsd::exact::Cost::new(1, 0))?;
+    let mut admission = ValueComparisonAdmission::new(context);
+    let (a, b) = produce(&mut Memory::new(&mut admission as &mut dyn Admission))
+        .map_err(|error| admission.storage_error(error, "native value comparison operands"))?;
+    let context = context.with_live_scratch(admission.frame.admitted_bytes())?;
+    compare_charged_values(&a, &b, comparison, context)
+}
+
+fn compare_charged_values(
+    a: &TermValue,
+    b: &TermValue,
+    comparison: ValueComparison,
+    context: ValueComparisonContext<'_>,
+) -> Result<Option<bool>, EvalError> {
     let law = match comparison {
         ValueComparison::Equal | ValueComparison::NotEqual => {
             TermEquality::OperatorWithSameValueFallback
         }
         ValueComparison::SameValue => TermEquality::SameValue,
     };
-    let resident = crate::WorkspaceCapability::resident();
-    let context = ValueComparisonContext {
-        workspace: governor.map_or(&resident, crate::GovernorState::workspace_capability),
-        governor,
-    };
-    context.charge(purrdf_xsd::exact::Cost::new(1, 0))?;
     let answer = compare_value_terms(a, b, law, context)?;
     Ok(if comparison == ValueComparison::NotEqual {
         answer.map(|answer| !answer)
@@ -2111,9 +2145,27 @@ enum TermEquality {
 struct ValueComparisonContext<'a> {
     workspace: &'a crate::WorkspaceCapability,
     governor: Option<&'a crate::GovernorState>,
+    held_scratch_bytes: u64,
 }
 
-impl ValueComparisonContext<'_> {
+impl<'a> ValueComparisonContext<'a> {
+    fn new(
+        governor: Option<&'a crate::GovernorState>,
+        resident: &'a crate::WorkspaceCapability,
+    ) -> Self {
+        Self {
+            workspace: governor.map_or(resident, crate::GovernorState::workspace_capability),
+            governor,
+            held_scratch_bytes: 0,
+        }
+    }
+
+    fn with_live_scratch(mut self, bytes: usize) -> Result<Self, EvalError> {
+        let bytes = u64::try_from(bytes).map_err(|_| EvalError::WorkspaceBoundOverflow)?;
+        self.held_scratch_bytes = self.held_scratch_bytes.saturating_add(bytes);
+        Ok(self)
+    }
+
     fn charge(self, cost: purrdf_xsd::exact::Cost) -> Result<(), EvalError> {
         use purrdf_core::ResourceDimension::{Fuel, ScratchBytes};
 
@@ -2131,7 +2183,10 @@ impl ValueComparisonContext<'_> {
         }
         if cost.bytes() != 0 && governor.is_engaged_in(ScratchBytes) {
             governor
-                .admit_transient(ScratchBytes, cost.bytes())
+                .admit_transient(
+                    ScratchBytes,
+                    self.held_scratch_bytes.saturating_add(cost.bytes()),
+                )
                 .map_err(|_| EvalError::WorkspaceStopped)?;
         }
         Ok(())
@@ -2165,14 +2220,66 @@ impl ValueComparisonContext<'_> {
     }
 }
 
+struct ValueComparisonAdmission<'a> {
+    context: ValueComparisonContext<'a>,
+    frame: crate::workspace::LexicalFrame,
+}
+
+impl<'a> ValueComparisonAdmission<'a> {
+    fn new(context: ValueComparisonContext<'a>) -> Self {
+        Self {
+            context,
+            frame: crate::workspace::LexicalFrame::new(context.workspace),
+        }
+    }
+
+    fn storage_error(
+        &mut self,
+        error: purrdf_lex::allocation::StorageError,
+        construct: &'static str,
+    ) -> EvalError {
+        use purrdf_lex::allocation::StorageError;
+
+        if error == StorageError::AdmissionFailed {
+            self.frame.storage_error(error, construct)
+        } else {
+            self.context.workspace.storage_error(error, construct)
+        }
+    }
+}
+
+impl purrdf_lex::allocation::Admission for ValueComparisonAdmission<'_> {
+    fn progress_enabled(&self) -> bool {
+        self.context.governor.is_some()
+    }
+
+    fn checkpoint(&mut self, units: u64) -> Result<(), purrdf_lex::allocation::StorageError> {
+        self.context
+            .charge(purrdf_xsd::exact::Cost::new(units, 0))
+            .map_err(|_| purrdf_lex::allocation::StorageError::AdmissionFailed)
+    }
+
+    fn resize(&mut self, live_bytes: usize) -> Result<(), purrdf_lex::allocation::StorageError> {
+        use purrdf_lex::allocation::StorageError;
+
+        if live_bytes > self.frame.admitted_bytes() {
+            let bytes = u64::try_from(live_bytes).map_err(|_| StorageError::SizeOverflow)?;
+            self.context
+                .charge(purrdf_xsd::exact::Cost::new(0, bytes))
+                .map_err(|_| StorageError::AdmissionFailed)?;
+        }
+        self.frame.resize(live_bytes)
+    }
+}
+
 fn compare_value_terms(
     a: &TermValue,
     b: &TermValue,
     law: TermEquality,
     context: ValueComparisonContext<'_>,
 ) -> Result<Option<bool>, EvalError> {
-    let mut frame = crate::workspace::LexicalFrame::new(context.workspace);
-    let mut memory = purrdf_lex::allocation::Memory::new(&mut frame);
+    let mut admission = ValueComparisonAdmission::new(context);
+    let mut memory = purrdf_lex::allocation::Memory::new(&mut admission);
     let mut pending: purrdf_lex::walk::WorkList<(&TermValue, &TermValue), 8> =
         purrdf_lex::walk::WorkList::new();
     pending
@@ -2204,6 +2311,7 @@ fn compare_value_terms(
         ) = (a, b)
         {
             for pair in [(&**o1, &**o2), (&**p1, &**p2), (&**s1, &**s2)] {
+                context.charge(purrdf_xsd::exact::Cost::new(1, 0))?;
                 pending
                     .try_push_admitted(pair, &mut memory)
                     .map_err(|error| {
@@ -2214,7 +2322,8 @@ fn compare_value_terms(
             }
             continue;
         }
-        match leaf_equal_admitted(a, b, law, context)? {
+        let leaf = context.with_live_scratch(memory.admitted_bytes())?;
+        match leaf_equal_admitted(a, b, law, leaf)? {
             Some(false) if law != TermEquality::SameValue => return Ok(Some(false)),
             Some(false) => equal = false,
             // In sameValue one undecidable component makes the entire answer

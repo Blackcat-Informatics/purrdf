@@ -930,5 +930,68 @@ impl ModelWalk<'_> for ShapeIndexWalk<'_> {
     }
 }
 
+/// Admit foreign owners carried by target operands even if target evaluation
+/// will be skipped. The enclosing model and lowered domains are admitted by
+/// the caller. Owner checks do not rewalk their definitions or declarations.
+pub(crate) fn admit_target_grammar(
+    roots: &[Shape],
+    profile: crate::profile::ShaclProfile,
+) -> Result<(), crate::error::ShapesError> {
+    let mut walk = TargetGrammarWalk { profile, depth: 0 };
+    for root in roots {
+        walk.targets(&root.targets)
+            .map_err(crate::report::CompleteValidationError::into_shapes)?;
+    }
+    Ok(())
+}
+
+struct TargetGrammarWalk {
+    profile: crate::profile::ShaclProfile,
+    depth: u32,
+}
+
+impl ModelWalk<'_, crate::report::CompleteValidationError> for TargetGrammarWalk {
+    fn depth(&mut self) -> &mut u32 {
+        &mut self.depth
+    }
+
+    fn enter(&mut self) -> Result<(), crate::report::CompleteValidationError> {
+        use crate::error::{PreparationRefusal, ShapesError};
+
+        purrdf_stack::check_margin().map_err(|cause| {
+            ShapesError::from(PreparationRefusal::stack_guard(
+                "SHACL target grammar admission",
+                cause,
+            ))
+        })?;
+        self.depth = self.depth.checked_add(1).ok_or(ShapesError::Storage(
+            purrdf_lex::allocation::StorageError::SizeOverflow,
+        ))?;
+        Ok(())
+    }
+
+    fn first_owner(
+        &mut self,
+        owner: &Arc<crate::shapes::ModelOwner>,
+    ) -> Result<bool, crate::report::CompleteValidationError> {
+        owner.admit_node_expression_grammar(self.profile)?;
+        Ok(false)
+    }
+
+    fn first_declaration(
+        &mut self,
+        _: &Arc<CustomFunction>,
+    ) -> Result<bool, crate::report::CompleteValidationError> {
+        Ok(false)
+    }
+
+    fn shape_index(
+        &mut self,
+        _: &ShapeIndexRef,
+    ) -> Result<(), crate::report::CompleteValidationError> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests;
