@@ -1652,9 +1652,11 @@ pub(crate) fn source_occurrences(
         profile,
     );
     parser.recursion = recursion;
+    parser.track_annotation_replay();
     let (source, _) = parser
         .prepare_with_expressions(&[], &[], Preparation::SourceOccurrences)
         .map_err(|message| parser.load_complete_error(message))?;
+    parser.admit_annotation_replay(&source.owner, owner)?;
     if profile.reads_validation_conditions() {
         let missing_rows = source.owner.conditions.get().is_some_and(|rows| {
             rows.iter()
@@ -2390,7 +2392,7 @@ impl<'s> Parser<'s> {
             node_expr_scope: Vec::new(),
             node_expr_optional: Vec::new(),
             closed_type_index: None,
-            annotation_index: parser::annotations::AnnotationIndex::build(data),
+            annotation_index: parser::annotations::AnnotationIndex::build(data, profile),
             annotations_applied: FastSet::default(),
         }
     }

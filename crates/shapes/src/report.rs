@@ -596,7 +596,10 @@ impl CompleteValidationError {
         match self {
             Self::Preparation(error) => error,
             Self::Shapes(ShapesError::Preparation(
-                error @ (crate::PreparationRefusal::IncompatibleNodeExpressionGrammar(_)
+                error @ (crate::PreparationRefusal::IncompatibleConstraintParameterAnnotations {
+                    ..
+                }
+                | crate::PreparationRefusal::IncompatibleNodeExpressionGrammar(_)
                 | crate::PreparationRefusal::MissingValidationConditions(_)
                 | crate::PreparationRefusal::UnsupportedValidationConditions(_)),
             )) => error.into(),

@@ -436,7 +436,8 @@ fn reported_under(
 /// Where each law reads a node expression as the value of `sh:deactivated`.
 ///
 /// * SHACL REC 2017-07-20, "Deactivating Shapes": "The value of `sh:deactivated` in a
-///   shape must be either `true` or `false`." Refused wherever it is written.
+///   shape must be either `true` or `false`." Refused in direct deactivation
+///   declarations. A parameter reifier does not deactivate the constraint.
 /// * The working draft (`shacl-wd-2026-09-18`): Core defines a node expression on a
 ///   shape and on a constraint's reifier; SPARQL Extensions, "Syntax of SPARQL-based
 ///   Constraints", says of a SPARQL-based constraint that "this value is either true
@@ -473,20 +474,35 @@ fn each_law_reads_a_node_expression_sh_deactivated_where_its_text_defines_one() 
              ex:P sh:path rdf:type ; sh:datatype xsd:integer ."
         )
     };
-    // (position, writer, whether the working draft's text defines an expression there)
-    let written_at: [(&str, Writer, bool); 6] = [
-        ("a shape", node_shape, true),
-        ("a property shape", property_shape, true),
-        ("an sh:property reifier", property_reifier, true),
-        ("a SPARQL-based constraint", sparql_constraint, false),
-        ("an sh:expression constraint", expression_constraint, false),
-        ("a reifier", reifier, true),
+    // (position, writer, whether WD defines it, whether the statement uses a reifier)
+    let written_at: [(&str, Writer, bool, bool); 6] = [
+        ("a shape", node_shape, true, false),
+        ("a property shape", property_shape, true, false),
+        ("an sh:property reifier", property_reifier, true, true),
+        ("a SPARQL-based constraint", sparql_constraint, false, false),
+        (
+            "an sh:expression constraint",
+            expression_constraint,
+            false,
+            false,
+        ),
+        ("a reifier", reifier, true, true),
     ];
-    for (what, shapes, defined_by_the_working_draft) in written_at {
+    let data = data_of(&["a", "b"]);
+    for (what, shapes, defined_by_the_working_draft, reified) in written_at {
         let expression = shapes("[ sh:path ex:muted ]");
-        let error = load(&expression, ShaclProfile::REC_20170720)
-            .expect_err("the 2017 law allows only true and false");
-        assert!(error.contains("SHACL REC 2017-07-20"), "{what}: {error}");
+        if reified {
+            let rec = reported_under(ShaclProfile::REC_20170720, &data, &expression)
+                .expect("REC keeps the reified statement's constraint active");
+            let latest = reported_under(ShaclProfile::ED_20261126, &data, &expression)
+                .expect("the current draft evaluates the annotation");
+            assert_eq!(rec, [iri("a"), iri("b")], "{what}");
+            assert_eq!(latest, [iri("b")], "{what}");
+        } else {
+            let error = load(&expression, ShaclProfile::REC_20170720)
+                .expect_err("the 2017 law allows only true and false");
+            assert!(error.contains("SHACL REC 2017-07-20"), "{what}: {error}");
+        }
 
         for law in [ShaclProfile::ED_20261016, ShaclProfile::LEGACY] {
             load(&expression, law)
