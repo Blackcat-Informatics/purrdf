@@ -351,7 +351,10 @@ pub(crate) fn evaluate_from(
         Ok(PreparedRuleSource {
             data: Some(data),
             base: Some(Arc::clone(&base)),
-            original,
+            original: Some(original.map_or_else(
+                || rules::OriginalRuleBase::View(data.core_view()),
+                rules::OriginalRuleBase::Dataset,
+            )),
             triples,
             finish: move |inferred: &[[Term; 3]],
                           sources: &[[Term; 3]],
@@ -425,7 +428,7 @@ pub(crate) fn evaluate_triples(
 struct PreparedRuleSource<'a, F> {
     data: Option<&'a ShaclData>,
     base: Option<Arc<RdfDataset>>,
-    original: Option<&'a RdfDataset>,
+    original: Option<rules::OriginalRuleBase<'a>>,
     triples: Vec<[Term; 3]>,
     finish: F,
 }
@@ -452,7 +455,7 @@ where
     let mut coordinates = crate::sparql::coordinates::snapshot();
     let recording = crate::sparql::coordinates::RecordingScope::enter();
     let outcome = (|| {
-        let dataset_law = options.dataset_law();
+        let dataset_law = options.dataset_law_for(shapes);
         let program_identity = super::identity::program(set, shapes, dataset_law)?;
         coordinates.program = Some(program_identity);
         recording
@@ -542,12 +545,8 @@ where
                     format!("shapes graph <{iri}> conflicts with the reserved base graph").into(),
                 ));
             }
-            // A supplied raw original was checked before projection. Other
-            // callers start from the selected Core graph itself.
-            if original.is_none()
-                && let Some(base) = &base
-            {
-                dataset_law.check_base_graph_name(base)?;
+            if let Some(original) = original {
+                original.check_name(dataset_law)?;
             }
         }
         let shapes_graph_iri = shapes_graph_iri.filter(|_| shapes.shapes_dataset.quad_count() > 0);
@@ -1062,7 +1061,7 @@ struct Engine<'r, 'a, const N: usize> {
     /// The initial Core graph.
     base: Option<Arc<RdfDataset>>,
     /// The raw input before projection, when the caller supplied one.
-    original: Option<&'a RdfDataset>,
+    original: Option<rules::OriginalRuleBase<'a>>,
     /// The base graph's triples.
     originals: FastSet<[Term; 3]>,
     /// The shapes.
@@ -1209,7 +1208,8 @@ where
         let core = builder.freeze().map_err(crate::error::ShapesError::from)?;
         let sparql = rules::build_round_base(
             &core,
-            self.original.unwrap_or(base),
+            self.original
+                .unwrap_or(rules::OriginalRuleBase::Dataset(base)),
             self.shapes.shapes(),
             self.shapes_graph_iri.as_deref(),
             self.dataset_law,

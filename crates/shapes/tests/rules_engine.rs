@@ -21,7 +21,10 @@ use purrdf_shapes::data::ShaclData;
 use purrdf_shapes::engine::{self, parse_shapes};
 use purrdf_shapes::product::{HostBindings, ProductDimension, ShapesProduct, ShapesProfile};
 use purrdf_shapes::report::CompleteValidationError;
-use purrdf_shapes::rules::{RuleOptions, RuleProcessor, RuleSetDeclaration, infer};
+use purrdf_shapes::rules::{
+    RuleDatasetLaw, RuleOptions, RuleProcessor, RuleSetDeclaration, RuleSource, infer,
+    run_rules_with_options,
+};
 use purrdf_shapes::shapes::Shapes;
 use purrdf_shapes::srl::{
     self,
@@ -417,20 +420,20 @@ fn rules_entailment_regimes_are_profile_specific() {
 /// entailment regime is still refused at load.
 #[test]
 fn rules_entailment_runs_the_rules_before_validation() {
-    let graph = |entailment: &str| {
+    let graph = |entailment: &str, where_body: &str| {
         format!(
             r#"
             <http://example.org/shapes> {entailment} .
             ex:S a sh:NodeShape ; sh:targetClass ex:Person ; sh:rule ex:name ;
-              sh:property [ sh:path ex:fullName ; sh:minCount 1 ] .
+              sh:property [ sh:path ex:fullName ; sh:hasValue "Alice" ] .
             ex:name a sh:SPARQLRule ; sh:construct
-              "CONSTRUCT {{ $this ex:fullName ?n }} WHERE {{ $this ex:first ?n }}" ."#
+              "CONSTRUCT {{ $this ex:fullName ?n }} WHERE {{ {where_body} }}" ."#
         )
     };
     let data_ttl = r#"ex:alice a ex:Person ; ex:first "Alice" ."#;
     let parse = |profile, entailment| {
         engine::parse_shapes_with_options(
-            &format!("{PREFIXES}\n{}", graph(entailment)),
+            &format!("{PREFIXES}\n{}", graph(entailment, "$this ex:first ?n")),
             None,
             None,
             None,
@@ -438,7 +441,7 @@ fn rules_entailment_runs_the_rules_before_validation() {
             &engine::ValidationOptions::default().with_profile(profile),
         )
     };
-    let data = data(data_ttl);
+    let projected = data(data_ttl);
     let canonical = "sh:entailment sh:RulesEntailment";
     for (profile, declaration) in [
         (ShaclProfile::LEGACY, "sh:entailment sh:Rules"),
@@ -447,11 +450,11 @@ fn rules_entailment_runs_the_rules_before_validation() {
         (ShaclProfile::ED_20261126, canonical),
     ] {
         let shapes = parse(profile, declaration).expect("supported regime loads");
-        assert!(engine::validate_with(&data, &shapes).unwrap().conforms);
+        assert!(engine::validate_with(&projected, &shapes).unwrap().conforms);
     }
     let rec = ShaclProfile::REC_20170720;
     let plain = parse(rec, "rdfs:label \"no regime\"").expect("valid REC shapes");
-    assert!(!engine::validate_with(&data, &plain).unwrap().conforms);
+    assert!(!engine::validate_with(&projected, &plain).unwrap().conforms);
     let unsupported = "sh:entailment <http://www.w3.org/ns/entailment/RDFS>";
     let error = parse(ShaclProfile::LEGACY, unsupported).expect_err("unknown regime");
     assert!(error.to_string().contains("unsupported entailment regime"));
@@ -465,6 +468,124 @@ fn rules_entailment_runs_the_rules_before_validation() {
         )
         .expect_err("changing the request cannot execute an unsupported retained regime");
     assert!(error.to_string().contains(rec.id()));
+
+    let original = parse_turtle_to_dataset(&format!("{PREFIXES}\n{data_ttl}"), None)
+        .expect("original data parses");
+    let parse_named_base = |profile, entailment| {
+        let body = graph(entailment, "GRAPH <urn:graph:base> { $this ex:first ?n }");
+        engine::parse_shapes_with_options(
+            &format!("{PREFIXES}\n{body}"),
+            None,
+            None,
+            None,
+            &ShapesImports::new(),
+            &engine::ValidationOptions::default().with_profile(profile),
+        )
+        .expect("named-base shapes parse")
+    };
+    let rules = "sh:entailment sh:RulesEntailment";
+    let latest = parse_named_base(ShaclProfile::ED_20261126, rules);
+    let conforms = |shapes: &Shapes| {
+        engine::validate_with(&projected, shapes)
+            .expect("validates")
+            .conforms
+    };
+    assert!(conforms(&latest));
+    assert!(!conforms(&parse_named_base(
+        ShaclProfile::ED_20261106,
+        rules
+    )));
+    assert!(!conforms(&parse_named_base(
+        ShaclProfile::ED_20261126,
+        "rdfs:label \"no regime\""
+    )));
+
+    let options = RuleOptions::default();
+    let inferred = run_rules_with_options(RuleSource::Shapes(&latest), &original, &options)
+        .expect("latest rules run");
+    assert_eq!(
+        inferred.inferred(),
+        &[[
+            iri("alice"),
+            iri("fullName"),
+            Term::Literal(Literal::new_simple_literal("Alice"))
+        ]]
+    );
+    let legacy = options.with_dataset_law(RuleDatasetLaw::Legacy);
+    let inferred = run_rules_with_options(RuleSource::Shapes(&latest), &original, &legacy)
+        .expect("explicit legacy rules run");
+    let expected: &[[Term; 3]] = &[];
+    assert_eq!(inferred.inferred(), expected);
+}
+
+#[test]
+fn rules_entailment_named_base_excludes_named_only_input() {
+    use purrdf_rdf::native_codecs::{NativeRdfFormat, parse_dataset};
+    use purrdf_shapes::engine::{PreparedShapes, ValidationOptions};
+
+    let source = format!(
+        "{PREFIXES}
+         _:focus a ex:Person ; ex:first \"Alice\" .
+         ex:named {{ _:focus ex:first \"Mallory\" . }}"
+    );
+    let original = parse_dataset(source.as_bytes(), NativeRdfFormat::TriG.media_type(), None)
+        .expect("original data parses");
+    let shape_source = format!(
+        "{PREFIXES}
+         ex:shapes sh:entailment sh:RulesEntailment .
+         ex:S a sh:NodeShape ; sh:targetClass ex:Person ; sh:rule ex:name ;
+             sh:property [ sh:path ex:fullName ; sh:hasValue \"Alice\" ; sh:maxCount 1 ] .
+         ex:name a sh:SPARQLRule ; sh:construct
+             \"\"\"CONSTRUCT {{ $this ex:fullName ?n }} WHERE {{
+                 GRAPH <urn:graph:base> {{ $this ex:first ?n }}
+             }}\"\"\" ."
+    );
+    let shapes = Arc::new(
+        engine::parse_shapes_with_options(
+            &shape_source,
+            None,
+            None,
+            None,
+            &ShapesImports::new(),
+            &ValidationOptions::default().with_profile(ShaclProfile::ED_20261126),
+        )
+        .expect("rule entailment shapes parse"),
+    );
+    let raw = engine::validate_dataset(&original, &shapes).expect("raw validation succeeds");
+    assert!(raw.conforms, "{raw:?}");
+    let prepared = PreparedShapes::new(Arc::clone(&shapes));
+    let bound = prepared
+        .bind_dataset(&original)
+        .expect("borrowed dataset binds");
+    let shared = prepared
+        .bind_shared_dataset(Arc::clone(&original))
+        .expect("shared dataset binds");
+    let complete = prepared
+        .bind_complete_shared_dataset(original)
+        .expect("complete shared dataset binds");
+    for bound in [&bound, &shared, complete.legacy_binding()] {
+        let report = bound.validate().expect("bound validation succeeds");
+        assert!(report.conforms, "{report:?}");
+    }
+
+    let reserved = source.replace("ex:named", "<urn:graph:base>");
+    let reserved = parse_dataset(
+        reserved.as_bytes(),
+        NativeRdfFormat::TriG.media_type(),
+        None,
+    )
+    .expect("reserved graph is valid RDF");
+    for result in [
+        engine::validate_dataset(&reserved, &shapes).map(|_| ()),
+        prepared.bind_shared_dataset(reserved).map(|_| ()),
+    ] {
+        let error = result.expect_err("the reserved named graph must be refused");
+        assert!(
+            matches!(error, ShapesError::RulesEntailment(ref cause)
+                if cause.to_string().contains("input graph <urn:graph:base> conflicts")),
+            "{error:?}"
+        );
+    }
 }
 
 /// Shapes graph for the rule-set entailment tests: `ex:Alice` has a first and a last

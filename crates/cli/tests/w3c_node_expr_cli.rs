@@ -50,7 +50,7 @@ fn run_case(entry_iri: &str, tc: &NodeExprCase) -> Result<(), String> {
     command.args([
         "node-expr",
         "--shacl-profile",
-        "shacl-ed-2026-11-06",
+        "shacl-ed-2026-11-26",
         "--shapes",
         file,
         "--shapes-base",
@@ -76,7 +76,7 @@ fn run_case(entry_iri: &str, tc: &NodeExprCase) -> Result<(), String> {
         // Exit 1 alone also covers I/O, setup and processor failures. Require
         // the same typed evaluation failure from the shared engine and its
         // diagnostic from the production binary, with no successful output.
-        let Err(error) = evaluate_case(tc, purrdf_shapes::ShaclProfile::ED_20261106)? else {
+        let Err(error) = evaluate_case(tc, purrdf_shapes::ShaclProfile::ED_20261126)? else {
             return Err("the engine did not produce the declared evaluation failure".to_owned());
         };
         return if error.failure_class() == FailureClass::Evaluation

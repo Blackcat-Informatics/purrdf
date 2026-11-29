@@ -202,6 +202,11 @@ defines its positional node-expression calls and shape-attached triple rules.
 
 ## SHACL Node Expressions
 
+The November 26 profile follows the [SHACL 1.2 Node Expressions editor's draft](https://github.com/w3c/data-shapes/blob/b59a977a336fd7e99a1312318923fc2ceaca7ba8/shacl12-node-expr/index.html)
+and its [SPARQL function vocabulary](https://github.com/w3c/data-shapes/blob/b59a977a336fd7e99a1312318923fc2ceaca7ba8/shacl12-vocabularies/shnex-sparql.ttl).
+Shape conditions follow the [SHACL 1.2 Core editor's draft](https://github.com/w3c/data-shapes/blob/b59a977a336fd7e99a1312318923fc2ceaca7ba8/shacl12-core/index.html)
+at the same revision.
+
 The [November 26 SHACL SPARQL function evaluation](https://github.com/w3c/data-shapes/blob/b59a977a336fd7e99a1312318923fc2ceaca7ba8/shacl12-node-expr/index.html#sparql-function-evaluation)
 uses the [SPARQL 1.2 Working Draft's `sameValue`](https://www.w3.org/TR/2026/WD-sparql12-query-20261119/#func-sameValue).
 RDF term identity is checked before ill-typed-literal rejection, so identical

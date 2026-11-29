@@ -67,7 +67,7 @@
     },
     "SHACL 1.2 (Core, SPARQL, node expressions, rules, SPARQL RL)": {
       "ledgered": 0,
-      "note": "No ledgered gaps. The 801 entries across every test type in the two scored lanes include 592 approved SHACL cases at b59a977a336fd7e99a1312318923fc2ceaca7ba8, graded under shacl-ed-2026-11-06, and 209 in the independent SPARQL Rules root at 4cd469867a1cc6d2fff80e8a40723b26c695d67a, graded under the supported 2026-09-19 Working Draft. The Rules root and 13 proposed SHACL cases are outside SHACL EARL. Each negative Rules entry must fail at the stage its type names. The one unlisted inference fixture is graded separately."
+      "note": "No ledgered gaps. The 801 entries across every test type in the two scored lanes include 592 approved SHACL cases at b59a977a336fd7e99a1312318923fc2ceaca7ba8, graded under shacl-ed-2026-11-26, and 209 in the independent SPARQL Rules root at 4cd469867a1cc6d2fff80e8a40723b26c695d67a, graded under the supported 2026-09-19 Working Draft. The Rules root and 13 proposed SHACL cases are outside SHACL EARL. Each negative Rules entry must fail at the stage its type names. The one unlisted inference fixture is graded separately."
     },
     "SHACL 1.2 unlisted vendored files": {
       "ledgered": 0,

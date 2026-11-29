@@ -739,7 +739,7 @@ SPARQL 1.2 RL syntax, well-formedness, stratification and evaluation tests.
 The approved and Rules lanes grade 801 cases and 801 pass with no ledgered
 failures. The 13 proposed cases are reported separately. The remaining 1 entry
 belongs to a vendored file that no manifest includes and is reported separately.
-The SHACL root is pinned to `b59a977a` and runs under `shacl-ed-2026-11-06`; SPARQL Rules stays at its
+The SHACL root is pinned to `b59a977a` and runs under `shacl-ed-2026-11-26`; SPARQL Rules stays at its
 independent `4cd46986` pin for the supported 2026-09-19 Working Draft. A negative
 SPARQL Rules test must fail at the stage its test type names, not at an earlier one.
 Reproduce it with:
@@ -749,7 +749,7 @@ cargo test -p purrdf-shapes --test w3c12_conformance -- --nocapture
 ```
 
 The 274 approved `sht:Validate` tests also run through the built `purrdf validate
---shacl-profile shacl-ed-2026-11-06` binary, graded against the approved results by
+--shacl-profile shacl-ed-2026-11-26` binary, graded against the approved results by
 the same grader, so the result holds on a shipped surface:
 
 ```bash

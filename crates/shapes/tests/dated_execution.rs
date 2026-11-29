@@ -571,6 +571,11 @@ fn validation_conditions_require_rebuilding_an_older_source_model() {
     assert!(!check(&prepared), "the old law has no native condition");
     assert!(check(&PreparedShapes::new(parsed(text, &latest).unwrap())));
 
+    let mut direct = prepared.shapes().as_ref().clone();
+    direct.set_validation_options(latest.clone());
+    let direct_refusal =
+        engine::validate_dataset(&data, &direct).map_err(CompleteValidationError::Shapes);
+
     let bytes = prepared
         .to_product(
             &ShapesProfile::CORE,
@@ -608,6 +613,7 @@ fn validation_conditions_require_rebuilding_an_older_source_model() {
         ))
     ));
     assert_rebuild(&rebound.expect_err("rebind must not drop the condition"));
+    assert_rebuild(&direct_refusal.expect_err("direct validation must not drop the condition"));
 }
 
 #[test]

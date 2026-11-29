@@ -250,7 +250,7 @@ fn run_validate(id: &str, listed: bool, tc: &W3cCase) -> Result<(), String> {
 
 /// Grade one `sht:EvalNodeExpr` entry through the standalone production evaluator.
 fn run_node_expr(tc: &NodeExprCase) -> Result<(), String> {
-    let produced = no_panic(|| evaluate_case(tc, ShaclProfile::ED_20261106))?;
+    let produced = no_panic(|| evaluate_case(tc, ShaclProfile::ED_20261126))?;
     grade_evaluation(produced, &tc.expected, tc.ignore_order)
 }
 
@@ -268,7 +268,7 @@ fn node_expression_failures_are_graded_by_their_semantic_class() {
             _ => None,
         })
         .expect("an approved evaluation-failure fixture");
-    let failure = evaluate_case(tc, ShaclProfile::ED_20261106).expect("fixture setup");
+    let failure = evaluate_case(tc, ShaclProfile::ED_20261126).expect("fixture setup");
     assert!(failure.is_err(), "the fixture must actually fail");
     assert!(grade_evaluation(failure, &tc.expected, tc.ignore_order).is_ok());
     assert!(grade_evaluation(Ok(Vec::new()), &tc.expected, false).is_err());
@@ -288,7 +288,7 @@ fn node_expression_failures_are_graded_by_their_semantic_class() {
 
 /// Run the rules; `Ok((inferred graph, projected base))`.
 fn infer(tc: &InferCase) -> Result<(Arc<RdfDataset>, Arc<RdfDataset>), String> {
-    infer_with_profile(tc, ShaclProfile::ED_20261106)
+    infer_with_profile(tc, ShaclProfile::ED_20261126)
 }
 
 fn infer_with_profile(
@@ -627,7 +627,7 @@ const SUITE: w3c_earl::Suite = w3c_earl::Suite {
     file_name: "purrdf-shacl12-earl.ttl",
     commit: W3C12_SUITE_COMMIT,
     profile: "shacl-1.2",
-    law: ShaclProfile::ED_20261106.id(),
+    law: ShaclProfile::ED_20261126.id(),
 };
 
 /// The EARL-scope scoreboard line's label and the name its failed count carries.
@@ -713,7 +713,7 @@ struct Scoreboard {
     types: BTreeMap<String, Tally>,
     total: Tally,
     unlisted: usize,
-    proposed_passed: usize,
+    proposed_passed: Vec<String>,
     proposed_failed: Vec<String>,
     /// Each in-scope entry id, and whether it passed.
     scope: BTreeMap<String, bool>,
@@ -749,7 +749,7 @@ fn scoreboard_of(graded: &[Graded]) -> Scoreboard {
         }
         if g.status == Some(Status12::Proposed) {
             match &g.result {
-                Ok(()) => board.proposed_passed += 1,
+                Ok(()) => board.proposed_passed.push(g.id.clone()),
                 Err(error) => board.proposed_failed.push(format!("{}: {error}", g.id)),
             }
             continue;
@@ -849,14 +849,17 @@ fn w3c_shacl12_conformance() {
     for line in scope_lines() {
         println!("  {line}");
     }
-    let proposed = board.proposed_passed + board.proposed_failed.len();
+    let proposed = board.proposed_passed.len() + board.proposed_failed.len();
     println!(
         "  W3C12 PROPOSED: passed {}, failed {}, total {proposed}",
-        board.proposed_passed,
+        board.proposed_passed.len(),
         board.proposed_failed.len()
     );
+    for id in &board.proposed_passed {
+        println!("    PASS {id}");
+    }
     for finding in &board.proposed_failed {
-        println!("    {finding}");
+        println!("    FAIL {finding}");
     }
 
     assert!(
@@ -984,7 +987,7 @@ fn the_entries_resting_on_post_wd_text_need_the_editors_draft_law() {
         let Body::Validate(mut tc) = case.body else {
             panic!("{} is an sht:Validate test", case.id);
         };
-        assert_eq!(tc.profile, ShaclProfile::ED_20261106, "{}", case.id);
+        assert_eq!(tc.profile, ShaclProfile::ED_20261126, "{}", case.id);
         grade_against(&tc, &tc.expected)
             .unwrap_or_else(|error| panic!("{} fails under the editor's draft: {error}", case.id));
         tc.profile = ShaclProfile::WD_20260918;
@@ -2272,7 +2275,7 @@ fn w3c12_earl_subject_and_assertor_are_exact() {
         &w3c_earl::sample_bytes(&SUITE, &scope_entries(graded())),
         w3c_earl::SAMPLE_COMMIT,
         "b59a977a336fd7e99a1312318923fc2ceaca7ba8",
-        "shacl-ed-2026-11-06",
+        "shacl-ed-2026-11-26",
     )
     .unwrap_or_else(|error| panic!("{error}"));
 }

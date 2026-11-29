@@ -747,7 +747,37 @@ impl ShaclDatasetView {
             Source::Delta(dense) => Either::Right(dense_overlay_probe(dense, s, p, o, g)),
         }
     }
-    fn raw_reifiers(&self) -> impl Iterator<Item = QuadIds> + '_ {
+    // Named-base rules read the original graph before union and statement projection.
+    // When a caller supplied one selected graph, that selection is its logical default.
+    pub(crate) const fn rule_base_graph(&self) -> Option<TermId> {
+        self.selected_graph
+    }
+
+    pub(crate) fn rule_base_quads(&self) -> impl Iterator<Item = QuadIds> + '_ {
+        let graph = self
+            .selected_graph
+            .map_or(GraphMatch::Default, GraphMatch::Named);
+        self.raw_probe(
+            RdfDataset::probe_plan(false, false, false, graph),
+            None,
+            None,
+            None,
+            graph,
+        )
+    }
+
+    pub(crate) fn has_rule_base_collision(&self, iri: &str) -> bool {
+        self.selected_graph.is_none()
+            && self
+                .term_id_by_iri(iri)
+                .is_some_and(|id| match &self.source {
+                    Source::Native(source) => source.has_named_graph(id),
+                    Source::Composite(dense) => dense.source.has_named_graph(dense.source_id(id)),
+                    Source::Delta(dense) => dense.source.has_named_graph(dense.source_id(id)),
+                })
+    }
+
+    pub(crate) fn raw_reifiers(&self) -> impl Iterator<Item = QuadIds> + '_ {
         match &self.source {
             Source::Native(source) => Either::Left(source.reifier_quads()),
             Source::Composite(dense) => {
@@ -758,7 +788,7 @@ impl ShaclDatasetView {
             }
         }
     }
-    fn raw_annotations(&self) -> impl Iterator<Item = QuadIds> + '_ {
+    pub(crate) fn raw_annotations(&self) -> impl Iterator<Item = QuadIds> + '_ {
         match &self.source {
             Source::Native(source) => Either::Left(source.annotation_quads()),
             Source::Composite(dense) => Either::Right(boxed(
