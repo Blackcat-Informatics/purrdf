@@ -738,17 +738,17 @@ impl DetailResults {
 struct AnyViolation<'d> {
     seen: bool,
     exhaustive: bool,
-    disallows: &'d ConformanceDisallows,
+    options: &'d crate::engine::ValidationOptions,
 }
 
 impl<'d> AnyViolation<'d> {
-    /// A probe that judges results against `disallows`, over the closure of `plan`.
+    /// A probe that judges results under the request law, over the closure of `plan`.
     #[inline]
-    fn new(disallows: &'d ConformanceDisallows, plan: ShapePlan<'_>) -> Self {
+    fn new(plan: ShapePlan<'d>) -> Self {
         Self {
             seen: false,
             exhaustive: plan.exhaustive(),
-            disallows,
+            options: plan.binding().validation_request(),
         }
     }
 
@@ -774,7 +774,7 @@ impl ResultSink for AnyViolation<'_> {
 
     #[inline]
     fn violation(&mut self, severity: &Severity, _build: impl FnOnce() -> ResultRecord) -> Flow {
-        if self.disallows.contains(severity) {
+        if self.options.severity_blocks_conformance(severity) {
             self.seen = true;
             if self.exhaustive {
                 Flow::Continue
@@ -1086,7 +1086,7 @@ fn conforms_memoized<'a>(
     {
         return Ok(recorded);
     }
-    let mut probe = AnyViolation::new(context.plan.binding().conformance_disallows(), plan);
+    let mut probe = AnyViolation::new(plan);
     walk_shape(context.inner(plan), focus, &mut probe)?;
     let verdict = probe.conforms();
     if let Some(key) = key {
@@ -1306,8 +1306,8 @@ fn validate_shape_with_depth(
             conforms,
             results.iter().any(|result| {
                 plan.binding()
-                    .conformance_disallows()
-                    .contains(&result.severity)
+                    .validation_request()
+                    .severity_blocks_conformance(&result.severity)
             }),
         )?;
     }
@@ -1400,8 +1400,8 @@ pub(crate) fn validate_shape_with_evidence_at<'a>(
             conforms,
             sink.results.iter().any(|result| {
                 plan.binding()
-                    .conformance_disallows()
-                    .contains(&result.value.severity)
+                    .validation_request()
+                    .severity_blocks_conformance(&result.value.severity)
             }),
         )?;
     }
@@ -1980,7 +1980,7 @@ pub(crate) fn conforms_with_id_depth(
     if let Some(fixed) = fixed_point::FixedPoint::for_plan(plan)? {
         return fixed.solve(context, focus);
     }
-    let mut probe = AnyViolation::new(context.plan.binding().conformance_disallows(), plan);
+    let mut probe = AnyViolation::new(plan);
     walk_shape(context, focus, &mut probe)?;
     Ok(probe.conforms())
 }
@@ -2427,7 +2427,13 @@ fn property_value_nodes(
         }
     };
     let values = property_plan.values(ps)?;
-    let default_value = property_plan.default_value(ps)?;
+    let default_value = if binding.validation_request().shacl_profile
+        == crate::profile::ShaclProfile::REC_20170720
+    {
+        None
+    } else {
+        property_plan.default_value(ps)?
+    };
     if values.is_none() && default_value.is_none() {
         return Ok(value_nodes);
     }
@@ -2626,7 +2632,7 @@ fn eval_reifier_shapes<S: ResultSink>(
         context.report_profile(),
         property_plan.edge(),
     );
-    let disallows = context.plan.binding().conformance_disallows();
+    let options = context.plan.binding().validation_request();
     // The reifier identities of ONE value node's statement, in canonical term
     // order. Inline for the sizes a statement layer actually carries — a handful
     // of reifiers per statement — so the common case keeps the whole arm free of
@@ -2721,7 +2727,7 @@ fn eval_reifier_shapes<S: ResultSink>(
                     let conforms = if let Some(fixed) = context.fixed {
                         fixed.ask_shape(reifier_plan, &reifier_focus)?
                     } else {
-                        let mut probe = AnyViolation::new(disallows, reifier_plan);
+                        let mut probe = AnyViolation::new(reifier_plan);
                         walk_shape(reifier_context, &reifier_focus, &mut probe)?;
                         probe.conforms()
                     };
@@ -2756,7 +2762,7 @@ fn eval_reifier_shapes<S: ResultSink>(
                 // however many inner results made it so: "For each reifier t that
                 // does not conform to $reifierShape, there is a validation result".
                 let inner = collect_details::<S>(reifier_context, &reifier_focus, |inner| {
-                    disallows.contains(&inner.severity)
+                    options.severity_blocks_conformance(&inner.severity)
                 })?;
                 if inner.values.is_empty() {
                     continue;
