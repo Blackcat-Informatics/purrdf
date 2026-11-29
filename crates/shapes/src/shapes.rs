@@ -1337,6 +1337,7 @@ impl Shapes {
         if let Some(sources) = self.sparql_sources.get()
             && sources.admission.as_ref().is_some_and(|admission| {
                 admission.profile == profile
+                    && std::ptr::eq(admission.owner.as_ptr(), Arc::as_ptr(&self.owner))
                     && Arc::ptr_eq(&admission.dataset, &self.shapes_dataset)
                     && admission.provenance.base() == self.parse_provenance.base()
                     && admission.provenance.doc_prefixes() == self.parse_provenance.doc_prefixes()
@@ -1352,6 +1353,7 @@ impl Shapes {
         let sources = source_occurrences(
             &self.shapes_dataset,
             &self.parse_provenance,
+            &self.owner,
             profile,
             self.validation_options
                 .recursion
@@ -1522,6 +1524,7 @@ pub(crate) struct ConstraintSources {
 #[derive(Debug, Clone)]
 struct SourceAdmission {
     profile: crate::profile::ShaclProfile,
+    owner: std::sync::Weak<ModelOwner>,
     dataset: Arc<RdfDataset>,
     provenance: ParseProvenance,
 }
@@ -1581,10 +1584,12 @@ pub fn from_dataset_with_options(
 }
 
 /// The source-context reconstruction home used before current-request memo linking.
-/// This walks declarations only; it rebuilds no class catalog or lowered shape model.
+/// This walks declarations and checks the retained condition model without rebuilding
+/// its class catalog or lowering.
 pub(crate) fn source_occurrences(
     dataset: &Arc<RdfDataset>,
     provenance: &ParseProvenance,
+    owner: &Arc<ModelOwner>,
     profile: crate::profile::ShaclProfile,
     recursion: Option<crate::recursion::RecursionSemantics>,
 ) -> Result<Arc<ConstraintSources>, crate::report::CompleteValidationError> {
@@ -1598,13 +1603,37 @@ pub(crate) fn source_occurrences(
         profile,
     );
     parser.recursion = recursion;
-    if let Err(message) = parser.prepare_with_expressions(&[], &[], Preparation::SourceOccurrences)
-    {
-        return Err(parser.load_complete_error(message));
+    let (source, _) = parser
+        .prepare_with_expressions(&[], &[], Preparation::SourceOccurrences)
+        .map_err(|message| parser.load_complete_error(message))?;
+    if profile.reads_validation_conditions() {
+        let missing_rows = source.owner.conditions.get().is_some_and(|rows| {
+            rows.iter()
+                .any(|(id, conditions)| owner.conditions_of(id) != conditions)
+        });
+        // A condition object can enter the shape census even where its subject
+        // is not a shape. Such definitions need not appear in any condition row.
+        let missing_definitions = || {
+            parser
+                .quads_with(None, Some(sh::CONDITION), None)
+                .into_iter()
+                .any(|(_, _, id)| {
+                    source.owner.definition(&id).is_some() && owner.definition(&id).is_none()
+                })
+        };
+        if missing_rows || missing_definitions() {
+            return Err(
+                ShapesError::from(crate::PreparationRefusal::MissingValidationConditions(
+                    profile,
+                ))
+                .into(),
+            );
+        }
     }
     let mut sources = std::mem::take(parser.sparql_sources.get_mut());
     sources.admission = Some(SourceAdmission {
         profile,
+        owner: Arc::downgrade(owner),
         dataset: Arc::clone(dataset),
         provenance: provenance.clone(),
     });
@@ -2665,6 +2694,7 @@ impl<'s> Parser<'s> {
             if self.profile != crate::profile::ShaclProfile::LEGACY {
                 self.sparql_sources.get_mut().admission = Some(SourceAdmission {
                     profile: self.profile,
+                    owner: Arc::downgrade(&owner),
                     dataset: Arc::clone(&self.shapes_dataset),
                     provenance: provenance.clone(),
                 });
