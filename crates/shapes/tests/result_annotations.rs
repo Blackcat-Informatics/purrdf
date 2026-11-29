@@ -22,10 +22,14 @@ mod turtle;
 use std::sync::Arc;
 
 use purrdf_rdf::RdfDataset;
-use purrdf_shapes::engine::{PreparedShapes, parse_shapes, validate_dataset_with_shapes_graph};
+use purrdf_shapes::engine::{
+    PreparedShapes, ValidationOptions, parse_shapes, parse_shapes_with_options,
+    validate_dataset_with_shapes_graph,
+};
 use purrdf_shapes::product::{HostBindings, ShapesProduct, ShapesProfile};
 use purrdf_shapes::report::ValidationReport;
 use purrdf_shapes::text_ingest::parse_turtle_to_dataset;
+use purrdf_shapes::{ShaclProfile, ShapesImports};
 
 const PREFIXES: &str = "
 @prefix ex:    <http://example.org/ns#> .
@@ -81,16 +85,28 @@ fn sparql_constraint(annotation: &str) -> String {
 
 #[test]
 fn a_sparql_constraint_copies_the_bound_variable_and_the_control_carries_nothing() {
-    let annotated = validate(&sparql_constraint(
+    let source = sparql_constraint(
         "sh:resultAnnotation [ a sh:ResultAnnotation ; sh:annotationProperty ex:label ; \
          sh:annotationVarName \"tag\" ] ;",
-    ));
+    );
+    let annotated = validate(&source);
     let control = validate(&sparql_constraint(""));
     assert_eq!(
         annotations(&annotated),
         vec![vec![(ex("label"), "\"urgent\"".to_owned())]]
     );
     assert_eq!(annotations(&control), vec![Vec::<(String, String)>::new()]);
+    let rec = parse_shapes_with_options(
+        &format!("{PREFIXES}{source}"),
+        None,
+        None,
+        None,
+        &ShapesImports::new(),
+        &ValidationOptions::default().with_profile(ShaclProfile::REC_20170720),
+    )
+    .expect("REC keeps the intentional Advanced Features result annotation");
+    let rec = validate_dataset_with_shapes_graph(&data(), &rec, None).expect("REC validation runs");
+    assert_eq!(annotations(&rec), annotations(&annotated));
     // The report graph carries the triple; the control's does not.
     let nt = annotated.to_ntriples().expect("report serializes");
     assert!(

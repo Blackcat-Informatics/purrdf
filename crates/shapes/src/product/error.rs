@@ -275,10 +275,17 @@ impl From<crate::error::PreparationRefusal> for ShapesProductError {
                 ProductDimension::Resource
             }
             crate::error::PreparationRefusal::StackMargin { .. } => ProductDimension::DepthLimit,
-            crate::error::PreparationRefusal::IncompatibleNodeExpressionGrammar(_)
+            crate::error::PreparationRefusal::IncompatibleConstraintParameterAnnotations {
+                ..
+            }
+            | crate::error::PreparationRefusal::IncompatibleNodeExpressionGrammar(_)
             | crate::error::PreparationRefusal::IncompatibleNativeRole { .. }
             | crate::error::PreparationRefusal::MissingValidationConditions(_)
-            | crate::error::PreparationRefusal::UnsupportedValidationConditions(_) => {
+            | crate::error::PreparationRefusal::UnsupportedValidationConditions(_)
+            | crate::error::PreparationRefusal::UnsupportedEntailment { .. }
+            | crate::error::PreparationRefusal::IncompatibleEntailmentSelection { .. }
+            | crate::error::PreparationRefusal::InvalidRecommendationForm { .. }
+            | crate::error::PreparationRefusal::MissingContextualExecution { .. } => {
                 ProductDimension::Profile
             }
             crate::error::PreparationRefusal::UnqualifiedRecursion(_) => {

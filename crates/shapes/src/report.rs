@@ -596,10 +596,17 @@ impl CompleteValidationError {
         match self {
             Self::Preparation(error) => error,
             Self::Shapes(ShapesError::Preparation(
-                error @ (crate::PreparationRefusal::IncompatibleNodeExpressionGrammar(_)
+                error @ (crate::PreparationRefusal::IncompatibleConstraintParameterAnnotations {
+                    ..
+                }
+                | crate::PreparationRefusal::IncompatibleNodeExpressionGrammar(_)
                 | crate::PreparationRefusal::IncompatibleNativeRole { .. }
                 | crate::PreparationRefusal::MissingValidationConditions(_)
-                | crate::PreparationRefusal::UnsupportedValidationConditions(_)),
+                | crate::PreparationRefusal::UnsupportedValidationConditions(_)
+                | crate::PreparationRefusal::UnsupportedEntailment { .. }
+                | crate::PreparationRefusal::IncompatibleEntailmentSelection { .. }
+                | crate::PreparationRefusal::InvalidRecommendationForm { .. }
+                | crate::PreparationRefusal::MissingContextualExecution { .. }),
             )) => error.into(),
             error => crate::product::ShapesProductError::new(
                 crate::product::ProductDimension::Malformed,
@@ -702,12 +709,9 @@ impl CompleteValidationReport {
             .into_iter()
             .map(|record| (record.value, record.evidence))
             .unzip();
-        let legacy = ValidationReport::from_results(
-            results,
-            shapes.validation_options().conformance_disallows.clone(),
-        )
-        .with_shapes_graph_well_formed(true)
-        .with_diagnostics(shapes.mandatory_diagnostics().to_vec());
+        let legacy = ValidationReport::from_request(results, shapes.validation_options())
+            .with_shapes_graph_well_formed(true)
+            .with_diagnostics(shapes.mandatory_diagnostics().to_vec());
         Self {
             legacy,
             evidence: evidence.into_boxed_slice(),
@@ -1725,18 +1729,19 @@ fn dedup_roles(roles: &[NamedNode]) -> Vec<NamedNode> {
 /// A SHACL validation report (`sh:ValidationReport`).
 #[derive(Debug, Clone)]
 pub struct ValidationReport {
-    /// Whether the data graph conforms to the shapes graph: no result's severity
-    /// is in [`Self::conformance_disallows`] (and no failure was reported, which
-    /// is an `Err` rather than a report). Under an explicitly selected recursive
+    /// Whether the data graph conforms to the shapes graph. Under the 2017
+    /// Recommendation any result prevents conformance. Otherwise only a result
+    /// in [`Self::conformance_disallows`] prevents conformance. Validation failure
+    /// is an `Err` rather than a report. Under an explicitly selected recursive
     /// law the settled pair relation also determines conformance. A false LFP
     /// cycle can have no finite leaf result; complete reports retain its separate
     /// native cycle certificate in [`CompleteValidationReport::cycles`].
     pub conforms: bool,
     /// Individual violation/warning/info/debug/trace results.
     pub results: Vec<ValidationResult>,
-    /// The conformance-disallow set `conforms` was judged against, which the
-    /// report graph echoes as `sh:conformanceDisallows` (see
-    /// [`Self::to_dataset`]).
+    /// The conformance-disallow set for laws that use one. The report graph
+    /// echoes a non-default set as `sh:conformanceDisallows` (see
+    /// [`Self::to_dataset`]). The 2017 Recommendation does not use this set.
     pub conformance_disallows: ConformanceDisallows,
     /// What the processor determined about the shapes graph's well-formedness, which
     /// the report graph states as `sh:shapesGraphWellFormed` (see [`Self::to_dataset`]).
@@ -1924,6 +1929,30 @@ impl ValidationReport {
         let conforms = !results
             .iter()
             .any(|result| disallows.contains(&result.severity));
+        Self::with_verdict(results, disallows, conforms)
+    }
+
+    pub(crate) fn from_request(
+        results: Vec<ValidationResult>,
+        options: &crate::engine::ValidationOptions,
+    ) -> Self {
+        let conforms = !results
+            .iter()
+            .any(|result| options.severity_blocks_conformance(&result.severity));
+        let disallows = if options.shacl_profile == crate::profile::ShaclProfile::REC_20170720 {
+            // The Recommendation does not publish a conformance-disallow set.
+            ConformanceDisallows::default()
+        } else {
+            options.conformance_disallows.clone()
+        };
+        Self::with_verdict(results, disallows, conforms)
+    }
+
+    fn with_verdict(
+        results: Vec<ValidationResult>,
+        disallows: ConformanceDisallows,
+        conforms: bool,
+    ) -> Self {
         Self {
             conforms,
             results,

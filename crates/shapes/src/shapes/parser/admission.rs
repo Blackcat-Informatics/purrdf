@@ -773,27 +773,54 @@ mod tests {
 
     #[test]
     fn reached_select_and_scalar_expressions_use_the_same_dated_audit() {
-        for (key, body, purpose, neighbor) in [
+        use crate::error::{PreparationRefusal, ShapesError};
+        use crate::model::sh;
+        use crate::term::{NamedNode, Term};
+
+        let [rec, wd, ed] = DATED;
+        let owner = Term::NamedNode(NamedNode::from("http://example.org/S"));
+        for (predicate, body, purpose, neighbor) in [
             (
-                "sh:select",
+                sh::SELECT,
                 "SELECT ?result WHERE { VALUES $this { <http://example.org/n> } BIND(true AS ?result) }",
                 QueryPurpose::SelectExpression,
                 "SELECT ?result WHERE { FILTER(BOUND($this)) BIND(true AS ?result) }",
             ),
             (
-                "sh:sparqlExpr",
+                sh::SPARQL_EXPR,
                 "EXISTS { VALUES $this { <http://example.org/n> } }",
                 QueryPurpose::ScalarExpression,
                 "BOUND($this)",
             ),
         ] {
             let selected = format!(
-                "ex:S a sh:NodeShape; sh:targetNode ex:n; sh:expression [ {key} '{body}' ] ."
+                "ex:S a sh:NodeShape; sh:targetNode ex:n; sh:expression [ <{predicate}> '{body}' ] ."
             );
-            for profile in DATED {
+            let neighboring = selected.replace(body, neighbor);
+            // Neither query belongs to an earlier AF expression form.
+            for (authored, query) in [(&selected, body), (&neighboring, neighbor)] {
+                let failure = parse(rec, authored).expect_err("REC refuses this expression head");
+                let ShapesError::Preparation(PreparationRefusal::InvalidRecommendationForm {
+                    profile,
+                    predicate: actual,
+                    occurrence,
+                    section,
+                    ..
+                }) = failure.error.as_ref()
+                else {
+                    panic!("expected a typed expression form refusal, got {failure:?}");
+                };
+                assert!(failure.admission.is_none());
+                assert_eq!(*profile, rec);
+                assert_eq!(*actual, predicate);
+                assert_eq!(occurrence.shape, owner);
+                assert!(matches!(&occurrence.value, Term::Literal(lit) if lit.value() == query));
+                assert_eq!(*section, "SHACL Advanced Features §§6.4 and 7–8");
+            }
+            for profile in [wd, ed] {
                 let rejected = execution_refusal(profile, &selected, purpose);
                 assert_eq!(rejected.reason(), AdmissionReason::Values);
-                validate(profile, &selected.replace(body, neighbor))
+                validate(profile, &neighboring)
                     .expect("a reached expression executes with its focus binding");
             }
         }

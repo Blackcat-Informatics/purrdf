@@ -311,10 +311,11 @@ static EXPLICIT: &[CensusRow] = &[
     // engine does not read them from the data graph.
     structural(sh_iri!("incomplete"), Role::Graph),
     structural(sh_iri!("incompleteURIStart"), Role::Graph),
-    // "The IRI sh:RulesEntailment represents the SHACL rules entailment regime" — with the
-    // shapes graph's rule sets, the regimes this processor supports; any other
-    // `sh:entailment` value is refused at load.
+    // SHACL 1.2 Inference Rules names the regime sh:RulesEntailment. SHACL
+    // Advanced Features §8.3 names it sh:Rules. Profile admission is decided
+    // where the graph's sh:entailment declarations are read.
     structural(sh::ENTAILMENT, Role::Graph),
+    vocabulary(sh::RULES),
     vocabulary(sh::RULES_ENTAILMENT),
     // ── Validation reports (§3.6) ──
     structural(sh::VALIDATION_REPORT, Role::Report),

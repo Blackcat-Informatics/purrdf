@@ -491,6 +491,16 @@ impl Parser<'_> {
             {
                 continue;
             }
+            if self.profile == crate::profile::ShaclProfile::REC_20170720 {
+                // REC §2.3.2.4 leaves default values to user interfaces and
+                // other tools. Their RDF values are not validation syntax.
+                if p == sh::DEFAULT_VALUE {
+                    continue;
+                }
+                if !is_parameter {
+                    self.check_rec_shape_form(shape, p, object)?;
+                }
+            }
             self.check_statement_annotations(shape, predicate, object, is_parameter)?;
             if is_component_declaration && COMPONENT_DECLARATION_TERMS.contains(&p) {
                 continue;
@@ -586,6 +596,53 @@ impl Parser<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Check the earlier forms of parameters whose later grammar is broader.
+    fn check_rec_shape_form(
+        &self,
+        shape: &Term,
+        predicate: &str,
+        value: &Term,
+    ) -> Result<(), String> {
+        let is_iri = matches!(value, Term::NamedNode(_));
+        let (valid, predicate, section, expected) = match predicate {
+            sh::TARGET_NODE => (
+                is_iri || matches!(value, Term::Literal(_)),
+                sh::TARGET_NODE,
+                "REC §2.1.3.1",
+                "an IRI or literal",
+            ),
+            sh::CLOSED => (
+                super::node_expr::boolean_value(value).is_some(),
+                sh::CLOSED,
+                "REC §4.8.1",
+                "an xsd:boolean literal",
+            ),
+            sh::CLASS => (is_iri, sh::CLASS, "REC §4.1.1", "a class IRI"),
+            sh::DATATYPE => (is_iri, sh::DATATYPE, "REC §4.1.2", "a datatype IRI"),
+            sh::NODE_KIND => (
+                matches!(value, Term::NamedNode(iri) if matches!(
+                    iri.as_str(),
+                    sh::BLANK_NODE | sh::IRI | sh::LITERAL | sh::BLANK_NODE_OR_IRI
+                        | sh::BLANK_NODE_OR_LITERAL | sh::IRI_OR_LITERAL
+                )),
+                sh::NODE_KIND,
+                "REC §4.1.3",
+                "one of the six Recommendation node-kind IRIs",
+            ),
+            sh::EQUALS => (is_iri, sh::EQUALS, "REC §4.5.1", "a predicate IRI"),
+            sh::DISJOINT => (is_iri, sh::DISJOINT, "REC §4.5.2", "a predicate IRI"),
+            sh::LESS_THAN => (is_iri, sh::LESS_THAN, "REC §4.5.3", "a predicate IRI"),
+            sh::LESS_THAN_OR_EQUALS => (
+                is_iri,
+                sh::LESS_THAN_OR_EQUALS,
+                "REC §4.5.4",
+                "a predicate IRI",
+            ),
+            _ => return Ok(()),
+        };
+        self.require_rec_form(valid, shape, predicate, value, section, expected)
     }
 
     /// Where `sh:values` / `sh:defaultValue` may appear: on a property shape whose
