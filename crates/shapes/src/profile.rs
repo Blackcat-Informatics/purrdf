@@ -35,6 +35,41 @@ enum Identity {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ShaclProfile(Identity);
 
+/// The native roles added after the Recommendation. This list also bounds the
+/// retained-source witness, without classifying or filtering the graph itself.
+pub(crate) const LATER_NATIVE_ROLES: &[&str] = &{
+    use crate::model::sh;
+    [
+        sh::MEMBER_SHAPE,
+        sh::MIN_LIST_LENGTH,
+        sh::MAX_LIST_LENGTH,
+        sh::UNIQUE_MEMBERS,
+        sh::REIFIER_SHAPE,
+        sh::REIFICATION_REQUIRED,
+        sh::ROOT_CLASS,
+        sh::SINGLE_LINE,
+        sh::SOME_VALUE,
+        sh::SUBSET_OF,
+        sh::UNIQUE_VALUES_FOR,
+        sh::NODE_BY_EXPRESSION,
+        sh::TARGET_WHERE,
+        sh::VALUES,
+        sh::SHAPE_CLASS,
+        sh::LIST_PARAMETER_EXPRESSION_FUNCTION,
+        sh::NAMED_PARAMETER_EXPRESSION_FUNCTION,
+        sh::NODE_EXPRESSION_FUNCTION,
+        sh::BODY_EXPRESSION,
+        sh::RULE_SET,
+        sh::HAS_RULE,
+        sh::INCLUDES_RULE_SET,
+        sh::RULE_PROCESSOR,
+        sh::LAYER,
+        sh::RUN_ONCE,
+        sh::EXPECTED_PREDICATE,
+        sh::SPARQL_RULE_TEMPLATE,
+    ]
+};
+
 impl purrdf_hash::error::StructuredError for ShaclProfile {
     fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
         visitor.variant(match self {
@@ -171,39 +206,7 @@ impl ShaclProfile {
     /// This does not classify RDF triples. Call only from a native role reader,
     /// not from the asserted graph or a graph-declared component's parameter lookup.
     pub(crate) fn recognizes_native_role(self, iri: &str) -> bool {
-        use crate::model::sh;
-
-        self != Self::REC_20170720
-            || !matches!(
-                iri,
-                sh::MEMBER_SHAPE
-                    | sh::MIN_LIST_LENGTH
-                    | sh::MAX_LIST_LENGTH
-                    | sh::UNIQUE_MEMBERS
-                    | sh::REIFIER_SHAPE
-                    | sh::REIFICATION_REQUIRED
-                    | sh::ROOT_CLASS
-                    | sh::SINGLE_LINE
-                    | sh::SOME_VALUE
-                    | sh::SUBSET_OF
-                    | sh::UNIQUE_VALUES_FOR
-                    | sh::NODE_BY_EXPRESSION
-                    | sh::TARGET_WHERE
-                    | sh::VALUES
-                    | sh::SHAPE_CLASS
-                    | sh::LIST_PARAMETER_EXPRESSION_FUNCTION
-                    | sh::NAMED_PARAMETER_EXPRESSION_FUNCTION
-                    | sh::NODE_EXPRESSION_FUNCTION
-                    | sh::BODY_EXPRESSION
-                    | sh::RULE_SET
-                    | sh::HAS_RULE
-                    | sh::INCLUDES_RULE_SET
-                    | sh::RULE_PROCESSOR
-                    | sh::LAYER
-                    | sh::RUN_ONCE
-                    | sh::EXPECTED_PREDICATE
-                    | sh::SPARQL_RULE_TEMPLATE
-            )
+        self != Self::REC_20170720 || !LATER_NATIVE_ROLES.contains(&iri)
     }
 
     /// Whether this spelling selects the all-rules entailment regime.
@@ -470,6 +473,21 @@ impl Request {
     pub(crate) fn admit(
         prepared: &crate::engine::PreparedShapes,
     ) -> Result<Option<Self>, crate::report::CompleteValidationError> {
+        Self::admit_for(prepared, crate::shapes::SourcePurpose::Validation)
+    }
+
+    /// Standalone rules carry the Legacy source check in their admitted grammar.
+    /// Dated query prebinding still needs source occurrences for the rule request.
+    pub(crate) fn admit_rules(
+        prepared: &crate::engine::PreparedShapes,
+    ) -> Result<Option<Self>, crate::report::CompleteValidationError> {
+        Self::admit_for(prepared, crate::shapes::SourcePurpose::Rules)
+    }
+
+    fn admit_for(
+        prepared: &crate::engine::PreparedShapes,
+        purpose: crate::shapes::SourcePurpose,
+    ) -> Result<Option<Self>, crate::report::CompleteValidationError> {
         let options = &prepared.shapes().validation_options;
         let requested = options
             .shacl_profile
@@ -485,17 +503,18 @@ impl Request {
         } else {
             requested
         };
-        let shapes = prepared.shapes();
-        let needs_sources = options.shacl_profile != ShaclProfile::LEGACY
-            || shapes
-                .rules
-                .needs_legacy_entailment_replay(shapes.dataset());
-        if !needs_sources && selection.is_none() {
+        let sources = if options.shacl_profile == ShaclProfile::LEGACY
+            && purpose == crate::shapes::SourcePurpose::Rules
+        {
+            None
+        } else {
+            prepared
+                .shapes()
+                .admitted_sources(options.shacl_profile, purpose)?
+        };
+        if selection.is_none() && sources.is_none() {
             return Ok(None);
         }
-        let sources = needs_sources
-            .then(|| shapes.report_sources_with_profile(options.shacl_profile))
-            .transpose()?;
         let native =
             selection.map(|(profile, limits)| prepared.xpath_configuration(profile, limits));
         if options.shacl_profile != ShaclProfile::LEGACY

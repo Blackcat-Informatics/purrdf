@@ -1324,8 +1324,11 @@ impl<'a> ShapesProductView<'a> {
         let dataset = dataset::open_dataset(self.section(SECTION_DATASET)?)?;
         let parts = ast::decode_ast(self.section(SECTION_AST)?)?;
         let admitted_sources = if options.shacl_profile == crate::profile::ShaclProfile::LEGACY
-            && !parts.rules.needs_legacy_entailment_replay(&dataset)
-        {
+            && !crate::shapes::legacy_replay_candidate(
+                &dataset,
+                &parts.rules,
+                crate::shapes::SourcePurpose::Validation,
+            ) {
             None
         } else {
             Some(crate::shapes::source_occurrences(
@@ -1335,6 +1338,7 @@ impl<'a> ShapesProductView<'a> {
                 &parts.rules,
                 options.shacl_profile,
                 options.recursion.as_ref().map(|request| request.semantics),
+                crate::shapes::SourcePurpose::Validation,
             )?)
         };
         parts.rules.admit_entailment(options.shacl_profile)?;

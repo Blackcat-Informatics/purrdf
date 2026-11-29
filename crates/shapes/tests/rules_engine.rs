@@ -514,7 +514,8 @@ fn rules_entailment_runs_the_rules_before_validation() {
     let legacy = options.with_dataset_law(RuleDatasetLaw::Legacy);
     let inferred = run_rules_with_options(RuleSource::Shapes(&latest), &original, &legacy)
         .expect("explicit legacy rules run");
-    assert!(inferred.inferred().is_empty());
+    let expected: &[[Term; 3]] = &[];
+    assert_eq!(inferred.inferred(), expected);
 }
 
 /// Shapes graph for the rule-set entailment tests: `ex:Alice` has a first and a last

@@ -2037,8 +2037,9 @@ impl PreparedShapes {
             .and_then(crate::profile::Request::sources)
             .is_none()
         {
-            self.shapes
-                .report_sources_with_profile(self.shapes.validation_options.shacl_profile)?;
+            // A dated law and a Legacy replay candidate both return occurrences
+            // in the admitted request. Only the cold Legacy report needs warming.
+            self.shapes.report_sources()?;
         }
         let (data_view, context) = complete_data(data, &self.shapes, project, shapes_graph_iri)
             .map_err(|error| match error {
@@ -2558,9 +2559,10 @@ impl PreparedValidator {
         admit_native_shapes(&shapes)?;
         check_links(&data, &shapes)?;
         let lowered = prepared.lowered()?;
-        admit_validation_model_law(&shapes, &lowered, prepared.carried_validation_conditions)?;
+        let admitted =
+            admit_validation_model_law(&shapes, &lowered, prepared.carried_validation_conditions)?;
         // The rules entailment regime applies to every validation this binding answers.
-        let data = match entailed_for_validation(&data, &shapes)? {
+        let data = match entailed_for_validation(&data, admitted)? {
             Some(entailed) => entailed,
             None => data,
         };
@@ -3915,18 +3917,16 @@ where
 {
     admit_native_shapes(shapes)?;
     let lowered = Arc::new(crate::plan::lower_shapes(shapes.node_shapes.iter())?);
-    admit_validation_model_law(shapes, &lowered, false)?;
     let profile = shapes.validation_options.shacl_profile;
-    if profile == crate::profile::ShaclProfile::LEGACY
-        && shapes
-            .rules
-            .needs_legacy_entailment_replay(shapes.dataset())
-    {
-        shapes
-            .report_sources_with_profile(profile)
-            .map_err(crate::report::CompleteValidationError::into_shapes)?;
+    if profile == crate::profile::ShaclProfile::LEGACY {
+        drop(
+            shapes
+                .admitted_sources(profile, crate::shapes::SourcePurpose::Validation)
+                .map_err(crate::report::CompleteValidationError::into_shapes)?,
+        );
     }
-    let entailed = entailed_for_validation(data, shapes)?;
+    let admitted = admit_validation_model_law(shapes, &lowered, false)?;
+    let entailed = entailed_for_validation(data, admitted)?;
     let data = entailed.as_ref().unwrap_or(data);
     match with_shapes_graph_subclasses(data, shapes)? {
         Some(supplemented) => {
@@ -3954,18 +3954,17 @@ fn admit_native_shapes(shapes: &Shapes) -> Result<(), ShapesError> {
 
 /// Admit the shape model, independently of which targets will be evaluated.
 /// Product admission also accounts for every owner retained in its decoded AST.
-fn admit_validation_model_law(
-    shapes: &Shapes,
+fn admit_validation_model_law<'a>(
+    shapes: &'a Shapes,
     lowered: &LoweredShapes,
     carried_validation_conditions: bool,
-) -> Result<(), ShapesError> {
+) -> Result<crate::shapes::link::GrammarAdmittedShapes<'a>, ShapesError> {
     let profile = shapes.validation_options.shacl_profile;
     lowered.admit_validation_model_law(
         profile,
         carried_validation_conditions || shapes.owner.conditions.get().is_some(),
     )?;
-    crate::shapes::link::GrammarAdmittedShapes::admit(shapes)?;
-    Ok(())
+    crate::shapes::link::GrammarAdmittedShapes::admit_after_source(shapes)
 }
 
 /// Validate a DOCUMENT against a fixed oracle shapes graph, reading none of its
@@ -4003,8 +4002,9 @@ pub(crate) fn validate_dataset_as_document(
 /// has no answer.
 fn entailed_for_validation(
     data: &ShaclData,
-    shapes: &Shapes,
+    admitted: crate::shapes::link::GrammarAdmittedShapes<'_>,
 ) -> Result<Option<ShaclData>, ShapesError> {
+    let shapes = admitted.shapes();
     shapes
         .rules
         .admit_entailment(shapes.validation_options.shacl_profile)?;
@@ -4019,11 +4019,12 @@ fn entailed_for_validation(
         crate::rules::RuleOptions::default()
             .with_rule_sets(shapes.rules.entailment_rule_sets.iter().cloned())
     };
-    let entailed = crate::rules::infer_with(
+    let entailed = crate::rules::infer_from(
         data,
-        shapes,
+        admitted,
         &options,
         crate::srl::eval::Reexecution::Incremental,
+        None,
     )
     .map(|inference| Arc::clone(inference.dataset()))
     .map_err(|error| ShapesError::RulesEntailment(Box::new(error)))?;

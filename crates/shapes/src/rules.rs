@@ -205,6 +205,15 @@ pub struct Rule {
 }
 
 impl Rule {
+    pub(crate) fn native_replay_roles(&self) -> [(bool, &'static str); 4] {
+        [
+            (self.layer.is_some(), sh::LAYER),
+            (self.run_once, sh::RUN_ONCE),
+            (!self.processors.is_empty(), sh::RULE_PROCESSOR),
+            (!self.expected_predicates.is_empty(), sh::EXPECTED_PREDICATE),
+        ]
+    }
+
     /// The effective layer (declared `sh:layer`, or 0).
     #[must_use]
     pub fn layer_value(&self) -> OrderKey {
@@ -258,6 +267,65 @@ pub struct RuleGraph {
     /// sh:RulesEntailment, then the rules of all of them are executed together as a
     /// single rule set."
     pub entailment_rule_sets: Vec<NamedNode>,
+}
+
+/// The public rule fields read by source replay. The replay reads authored
+/// attached rules from the model owner. Query prebinding checks the active
+/// rule's body and parameters against the occurrence when it uses them.
+#[derive(Clone, Debug)]
+pub(crate) struct SourceRuleState {
+    all: bool,
+    selected: Vec<NamedNode>,
+    sets: Vec<NamedNode>,
+    global: Vec<(Term, bool, [bool; 4])>,
+}
+
+impl SourceRuleState {
+    pub(crate) fn capture(rules: &RuleGraph) -> Self {
+        Self {
+            all: rules.entailment,
+            selected: Self::named_selection(rules).to_vec(),
+            sets: rules.rule_sets.iter().map(|set| set.id.clone()).collect(),
+            global: rules
+                .global_rules
+                .iter()
+                .map(|rule| {
+                    let (id, triple, roles) = Self::global_rule(rule);
+                    (id.clone(), triple, roles)
+                })
+                .collect(),
+        }
+    }
+
+    pub(crate) fn matches(&self, rules: &RuleGraph) -> bool {
+        self.all == rules.entailment
+            && self.selected == Self::named_selection(rules)
+            && self
+                .sets
+                .iter()
+                .eq(rules.rule_sets.iter().map(|set| &set.id))
+            && self
+                .global
+                .iter()
+                .map(|(id, triple, roles)| (id, *triple, *roles))
+                .eq(rules.global_rules.iter().map(Self::global_rule))
+    }
+
+    fn named_selection(rules: &RuleGraph) -> &[NamedNode] {
+        if rules.entailment {
+            &[]
+        } else {
+            &rules.entailment_rule_sets
+        }
+    }
+
+    fn global_rule(rule: &Rule) -> (&Term, bool, [bool; 4]) {
+        (
+            &rule.id,
+            matches!(rule.body, RuleBody::Triple { .. }),
+            rule.native_replay_roles().map(|(active, _)| active),
+        )
+    }
 }
 
 impl RuleGraph {
@@ -1169,7 +1237,7 @@ fn infer_complete_from(
         return execute();
     }
     let prepared = crate::engine::PreparedShapes::new(Arc::new(shapes.clone()));
-    match crate::profile::Request::admit(&prepared)? {
+    match crate::profile::Request::admit_rules(&prepared)? {
         Some(request) => request.run(execute),
         None => execute(),
     }
@@ -1308,6 +1376,7 @@ pub fn run_rules_with_options(
 }
 
 /// [`infer`], re-executing iterating shape rules as `reexecution` says.
+#[cfg(test)]
 pub(crate) fn infer_with(
     data: &ShaclData,
     shapes: &Shapes,
@@ -1325,7 +1394,7 @@ pub(crate) fn infer_with(
 
 /// The projected data drives rule execution. When a raw dataset is supplied,
 /// its original default graph alone is the named base.
-fn infer_from(
+pub(crate) fn infer_from(
     data: &ShaclData,
     admitted: GrammarAdmittedShapes<'_>,
     options: &RuleOptions,
@@ -2203,7 +2272,6 @@ pub(crate) fn expected_derived_triples(
             continue;
         }
         let model = shape.owner.as_ref().unwrap_or(&shapes.owner);
-        let profile = shapes.validation_options.shacl_profile;
         model.admit_node_expression_grammar(profile)?;
         let definition = shape.resolved_in(Some(model))?;
         if definition.deactivated {

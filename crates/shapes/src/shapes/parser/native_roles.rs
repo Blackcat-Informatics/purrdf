@@ -105,23 +105,18 @@ impl Parser<'_> {
     }
 
     fn record_native_rule_roles(&self, roles: &mut Roles, rule: &Rule, templates: &FastSet<Term>) {
-        for (active, role) in [
-            (rule.layer.is_some(), sh::LAYER),
-            (rule.run_once, sh::RUN_ONCE),
-            (!rule.processors.is_empty(), sh::RULE_PROCESSOR),
-            (!rule.expected_predicates.is_empty(), sh::EXPECTED_PREDICATE),
-            (
-                !templates.is_empty()
-                    && self
-                        .objects_of(&rule.id, rdf::TYPE)
-                        .iter()
-                        .any(|ty| templates.contains(ty)),
-                sh::SPARQL_RULE_TEMPLATE,
-            ),
-        ] {
+        for (active, role) in rule.native_replay_roles() {
             if active {
                 record(roles, &rule.id, role);
             }
+        }
+        if !templates.is_empty()
+            && self
+                .objects_of(&rule.id, rdf::TYPE)
+                .iter()
+                .any(|ty| templates.contains(ty))
+        {
+            record(roles, &rule.id, sh::SPARQL_RULE_TEMPLATE);
         }
     }
 }
