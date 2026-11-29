@@ -2074,6 +2074,10 @@ pub(crate) struct RulesArgs {
     /// has no shapes graph, so the flag requires `--shapes`.
     #[arg(long = "shapes-graph", value_name = "IRI", requires = "shapes")]
     pub shapes_graph: Option<String>,
+    /// Select the dataset visible to SHACL SPARQL rules. The editor's draft law
+    /// adds a named graph containing the original input without inferred triples.
+    #[arg(long, value_enum, value_name = "LAW", requires = "shapes")]
+    pub rule_dataset_law: Option<CliRuleDatasetLaw>,
     /// The SPARQL 1.2 RL rule-set `FILE`, or `-` for stdin.
     #[arg(long, value_name = "FILE")]
     pub srl: Option<String>,
@@ -2815,6 +2819,25 @@ pub(crate) enum CliSrlCheckLevel {
     WellFormed,
     /// `well-formed`, and the combined rule set can be stratified.
     Stratified,
+}
+
+/// Explicit selection of the SHACL rule query dataset.
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub(crate) enum CliRuleDatasetLaw {
+    /// Preserve the compatibility dataset.
+    Legacy,
+    /// Make the original base graph available as `urn:graph:base`.
+    #[value(name = "shacl12-ed-2026-11-23")]
+    Shacl12Ed20261123,
+}
+
+impl CliRuleDatasetLaw {
+    pub(crate) const fn law(self) -> purrdf::shapes::RuleDatasetLaw {
+        match self {
+            Self::Legacy => purrdf::shapes::RuleDatasetLaw::Legacy,
+            Self::Shacl12Ed20261123 => purrdf::shapes::RuleDatasetLaw::Shacl12Ed20261123,
+        }
+    }
 }
 
 impl CliSrlCheckLevel {

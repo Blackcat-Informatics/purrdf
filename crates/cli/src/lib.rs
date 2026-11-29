@@ -1026,6 +1026,7 @@ fn dispatch_with_request(
             shapes_from,
             shapes_base,
             shapes_graph,
+            rule_dataset_law,
             srl,
             srl_base,
             import,
@@ -1052,6 +1053,10 @@ fn dispatch_with_request(
                 shapes_from: *shapes_from,
                 shapes_base: shapes_base.as_deref(),
                 shapes_graph: shapes_graph.as_deref(),
+                dataset_law: rule_dataset_law.map_or(
+                    purrdf::shapes::RuleDatasetLaw::Legacy,
+                    cli::CliRuleDatasetLaw::law,
+                ),
                 srl: srl.as_deref(),
                 srl_base: srl_base.as_deref(),
                 imports: import,
