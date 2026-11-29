@@ -597,7 +597,8 @@ impl CompleteValidationError {
             Self::Preparation(error) => error,
             Self::Shapes(ShapesError::Preparation(
                 error @ (crate::PreparationRefusal::UnsupportedValidationConditions(_)
-                | crate::PreparationRefusal::MissingValidationConditions(_)),
+                | crate::PreparationRefusal::MissingValidationConditions(_)
+                | crate::PreparationRefusal::UnsupportedEntailment { .. }),
             )) => error.into(),
             error => crate::product::ShapesProductError::new(
                 crate::product::ProductDimension::Malformed,

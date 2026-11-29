@@ -1329,10 +1329,12 @@ impl<'a> ShapesProductView<'a> {
                 &dataset,
                 &self.provenance,
                 &parts.owner,
+                &parts.rules,
                 options.shacl_profile,
                 options.recursion.as_ref().map(|request| request.semantics),
             )?)
         };
+        parts.rules.admit_entailment(options.shacl_profile)?;
         options
             .shacl_profile
             .admit_validation_conditions(parts.has_validation_conditions)?;

@@ -1354,6 +1354,7 @@ impl Shapes {
             &self.shapes_dataset,
             &self.parse_provenance,
             &self.owner,
+            &self.rules,
             profile,
             self.validation_options
                 .recursion
@@ -1584,12 +1585,13 @@ pub fn from_dataset_with_options(
 }
 
 /// The source-context reconstruction home used before current-request memo linking.
-/// This walks declarations and checks the retained condition model without rebuilding
-/// its class catalog or lowering.
+/// This walks declarations and checks the retained condition and entailment models
+/// without rebuilding the class catalog or lowering.
 pub(crate) fn source_occurrences(
     dataset: &Arc<RdfDataset>,
     provenance: &ParseProvenance,
     owner: &Arc<ModelOwner>,
+    retained_rules: &crate::rules::RuleGraph,
     profile: crate::profile::ShaclProfile,
     recursion: Option<crate::recursion::RecursionSemantics>,
 ) -> Result<Arc<ConstraintSources>, crate::report::CompleteValidationError> {
@@ -1606,6 +1608,31 @@ pub(crate) fn source_occurrences(
     let (source, _) = parser
         .prepare_with_expressions(&[], &[], Preparation::SourceOccurrences)
         .map_err(|message| parser.load_complete_error(message))?;
+    // A modern law can read the legacy alias as a named rule set when the IRI
+    // is itself declared as one. That does not authorize executing the
+    // retained all-rules operation. A rebuild may rederive the named operation.
+    let names_legacy_alias = |rules: &crate::rules::RuleGraph| {
+        rules
+            .entailment_rule_sets
+            .iter()
+            .any(|iri| iri.as_str() == sh::RULES)
+    };
+    if retained_rules.entailment
+        && names_legacy_alias(&source.rules)
+        && !names_legacy_alias(retained_rules)
+        && let Some((subject, _, regime)) = parser
+            .quads_with(None, Some(sh::ENTAILMENT), Some(sh::RULES))
+            .into_iter()
+            .next()
+    {
+        return Err(crate::PreparationRefusal::unsupported_entailment(
+            Some(subject),
+            regime,
+            profile,
+            false,
+        )
+        .into());
+    }
     if profile.reads_validation_conditions() {
         let missing_rows = source.owner.conditions.get().is_some_and(|rows| {
             rows.iter()

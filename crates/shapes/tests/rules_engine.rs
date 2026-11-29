@@ -19,7 +19,9 @@ use terms::integer as int;
 use purrdf_rdf::RdfDataset;
 use purrdf_shapes::data::ShaclData;
 use purrdf_shapes::engine::{self, parse_shapes};
-use purrdf_shapes::rules::{RuleOptions, RuleProcessor, infer};
+use purrdf_shapes::product::{HostBindings, ShapesProduct, ShapesProfile};
+use purrdf_shapes::report::CompleteValidationError;
+use purrdf_shapes::rules::{RuleOptions, RuleProcessor, RuleSetDeclaration, infer};
 use purrdf_shapes::shapes::Shapes;
 use purrdf_shapes::srl::{
     self,
@@ -30,6 +32,7 @@ use purrdf_shapes::srl::{
 };
 use purrdf_shapes::term::{Literal, NamedNode, Term};
 use purrdf_shapes::text_ingest::parse_turtle_to_dataset;
+use purrdf_shapes::{PreparationRefusal, ShaclProfile, ShapesError, ShapesImports};
 use purrdf_sparql_algebra::{Args, ArithmeticOperator, Child, Expression, Function, Variable};
 
 const PREFIXES: &str = r"
@@ -387,8 +390,6 @@ fn a_derived_triple_explains_itself() {
 
 #[test]
 fn rules_entailment_regimes_are_profile_specific() {
-    use purrdf_shapes::{ShaclProfile, ShapesImports};
-
     let admit = |profile, regime| {
         engine::parse_shapes_with_options(
             &format!("{PREFIXES}\nex:shapes sh:entailment {regime} ."),
@@ -416,8 +417,6 @@ fn rules_entailment_regimes_are_profile_specific() {
 /// entailment regime is still refused at load.
 #[test]
 fn rules_entailment_runs_the_rules_before_validation() {
-    use purrdf_shapes::{ShaclProfile, ShapesImports};
-
     let graph = |entailment: &str| {
         format!(
             r#"
@@ -474,12 +473,18 @@ fn rules_entailment_runs_the_rules_before_validation() {
 /// shape requires a full name and a greeting and forbids a nickname, so a validation
 /// conforms exactly when the first two rules ran and the third did not.
 fn rule_set_graph(declarations: &str) -> String {
+    rules_graph(&format!(
+        "{declarations} .\n\
+         ex:Names a sh:RuleSet ; sh:hasRule ex:FullName .\n\
+         ex:Greetings a sh:RuleSet ; sh:hasRule ex:Greeting .\n\
+         ex:Both a sh:RuleSet ; sh:includesRuleSet ex:Names, ex:Greetings"
+    ))
+}
+
+fn rules_graph(declarations: &str) -> String {
     format!(
         r#"
         {declarations} .
-        ex:Names a sh:RuleSet ; sh:hasRule ex:FullName .
-        ex:Greetings a sh:RuleSet ; sh:hasRule ex:Greeting .
-        ex:Both a sh:RuleSet ; sh:includesRuleSet ex:Names, ex:Greetings .
         ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
           sh:rule ex:FullName, ex:Greeting, ex:Nickname ;
           sh:property [ sh:path ex:fullName ; sh:minCount 1 ] ;
@@ -492,6 +497,203 @@ fn rule_set_graph(declarations: &str) -> String {
         ex:Nickname a sh:SPARQLRule ; sh:construct
           "CONSTRUCT {{ $this ex:nickname ?f }} WHERE {{ $this ex:first ?f }}" ."#
     )
+}
+
+fn encode_entailment_product(prepared: &engine::PreparedShapes) -> Vec<u8> {
+    prepared
+        .to_product(
+            &ShapesProfile::CORE,
+            &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+        )
+        .unwrap()
+}
+
+fn entailment_data() -> Arc<RdfDataset> {
+    parse_turtle_to_dataset(
+        &format!(r#"{PREFIXES} ex:Alice a ex:Person ; ex:first "Alice" ; ex:last "Smith" ."#),
+        None,
+    )
+    .unwrap()
+}
+
+fn validate_entailment(
+    prepared: &engine::PreparedShapes,
+    data: &Arc<RdfDataset>,
+) -> Result<bool, CompleteValidationError> {
+    prepared
+        .bind_shared_dataset(Arc::clone(data))?
+        .validate()
+        .map(|report| report.conforms)
+}
+
+fn assert_entailment_refusal(
+    error: CompleteValidationError,
+    subject: Option<&Term>,
+    regime: &Term,
+    profile: ShaclProfile,
+    named_rule_set: bool,
+) {
+    let CompleteValidationError::Shapes(ShapesError::Preparation(
+        PreparationRefusal::UnsupportedEntailment {
+            subject: actual_subject,
+            regime: actual_regime,
+            profile: actual_profile,
+            named_rule_set: actual_named_rule_set,
+        },
+    )) = error
+    else {
+        panic!("expected a typed entailment refusal, got {error:?}");
+    };
+    assert_eq!(actual_subject.as_deref(), subject);
+    assert_eq!(actual_regime.as_ref(), regime);
+    assert_eq!(actual_profile, profile);
+    assert_eq!(actual_named_rule_set, named_rule_set);
+}
+
+/// Source replay rejects unsupported authored regimes, including a legacy alias
+/// in the retained import closure. A modern law can read the same IRI as a named
+/// set if it is declared as one, but that does not authorize a memo carrying the
+/// legacy all-rules operation to run it.
+#[test]
+fn authored_entailment_retains_its_term_and_subject_across_retargeting() {
+    const IMPORT_ROOT: &str = "@prefix owl: <http://www.w3.org/2002/07/owl#> . \
+                               <http://example.org/root> a owl:Ontology ; \
+                               owl:imports <http://example.org/imported> .";
+    let data = entailment_data();
+    let host = HostBindings::empty();
+    let options = |profile| engine::ValidationOptions::default().with_profile(profile);
+    let alias = Term::NamedNode(NamedNode::from(purrdf_shapes::model::sh::RULES));
+    for (declaration, regime, authored, requested, named_rule_set, extra) in [
+        (
+            "ex:Both",
+            iri("Both"),
+            ShaclProfile::ED_20261126,
+            &[ShaclProfile::REC_20170720, ShaclProfile::WD_20260918][..],
+            true,
+            "",
+        ),
+        (
+            "sh:Rules",
+            alias.clone(),
+            ShaclProfile::LEGACY,
+            &[ShaclProfile::WD_20260918, ShaclProfile::ED_20261126],
+            false,
+            "",
+        ),
+        (
+            "sh:Rules",
+            alias,
+            ShaclProfile::LEGACY,
+            &[ShaclProfile::ED_20261126],
+            false,
+            "sh:Rules a sh:RuleSet ; sh:includesRuleSet ex:Both .",
+        ),
+    ] {
+        let graph = rule_set_graph(&format!("ex:G sh:entailment {declaration}"));
+        let graph = format!("{PREFIXES}\n{graph}\n{extra}");
+        let mut imports = ShapesImports::new();
+        let root = if named_rule_set {
+            graph.as_str()
+        } else {
+            imports
+                .insert_turtle("http://example.org/imported", &graph)
+                .unwrap();
+            IMPORT_ROOT
+        };
+        let parse = |law| {
+            engine::parse_shapes_with_options(root, None, None, None, &imports, &options(law))
+                .map(|shapes| engine::PreparedShapes::new(Arc::new(shapes)))
+        };
+        let prepared = parse(authored).unwrap();
+        let bytes = encode_entailment_product(&prepared);
+        let open = || ShapesProduct::open(&bytes).unwrap();
+        assert_eq!(
+            validate_entailment(&prepared, &data).unwrap(),
+            named_rule_set
+        );
+        for &law in requested {
+            let refusal = |error| {
+                assert_entailment_refusal(error, Some(&iri("G")), &regime, law, named_rule_set);
+            };
+            let rebound = prepared.clone().with_validation_options(options(law));
+            refusal(
+                rebound
+                    .bind_shared_dataset(Arc::clone(&data))
+                    .unwrap_err()
+                    .into(),
+            );
+            refusal(
+                open()
+                    .admit_with_options(&ShapesProfile::CORE, &host, &options(law))
+                    .unwrap_err(),
+            );
+
+            let source = parse(law);
+            let rebuilt = open().rebuild_with_options(&ShapesProfile::CORE, &host, &options(law));
+            if extra.is_empty() {
+                refusal(source.unwrap_err());
+                refusal(rebuilt.unwrap_err());
+            } else {
+                assert!(validate_entailment(&source.unwrap(), &data).unwrap());
+                assert!(validate_entailment(&rebuilt.unwrap(), &data).unwrap());
+            }
+        }
+    }
+}
+
+/// Without an RDF `sh:entailment` triple, admission still checks the effective
+/// RuleGraph. A rebuild starts from RDF and therefore has no such regime.
+#[test]
+fn programmatic_entailment_is_admitted_before_binding_or_restoring() {
+    let data = entailment_data();
+    let host = HostBindings::empty();
+    let options = |profile| engine::ValidationOptions::default().with_profile(profile);
+    let supported = ShaclProfile::ED_20261126;
+    let mut shapes = engine::parse_shapes_with_options(
+        &format!("{PREFIXES}\n{}", rules_graph("ex:G rdfs:label \"none\"")),
+        None,
+        None,
+        None,
+        &ShapesImports::new(),
+        &options(supported),
+    )
+    .unwrap();
+    let both = NamedNode::from(format!("{EX}Both").as_str());
+    shapes.rules.rule_sets.push(RuleSetDeclaration {
+        id: both.clone(),
+        rules: vec![iri("FullName"), iri("Greeting")],
+        includes: Vec::new(),
+        processors: Vec::new(),
+    });
+    shapes.rules.entailment_rule_sets.push(both.clone());
+    let prepared = engine::PreparedShapes::new(Arc::new(shapes));
+    let bytes = encode_entailment_product(&prepared);
+    let open = || ShapesProduct::open(&bytes).unwrap();
+    let admitted = open()
+        .admit_with_options(&ShapesProfile::CORE, &host, &options(supported))
+        .unwrap();
+    assert!(validate_entailment(&prepared, &data).unwrap());
+    assert!(validate_entailment(&admitted, &data).unwrap());
+
+    let regime = Term::NamedNode(both);
+    for law in [ShaclProfile::REC_20170720, ShaclProfile::WD_20260918] {
+        let rebound = prepared.clone().with_validation_options(options(law));
+        for err in [
+            rebound
+                .bind_shared_dataset(Arc::clone(&data))
+                .unwrap_err()
+                .into(),
+            open()
+                .admit_with_options(&ShapesProfile::CORE, &host, &options(law))
+                .unwrap_err(),
+        ] {
+            assert_entailment_refusal(err, None, &regime, law, true);
+        }
+        let rebuilt = open()
+            .rebuild_with_options(&ShapesProfile::CORE, &host, &options(law))
+            .unwrap();
+        assert!(!validate_entailment(&rebuilt, &data).unwrap());
+    }
 }
 
 /// What validating `ex:Alice` yields under the given `sh:entailment` declaration, over
@@ -565,7 +767,6 @@ fn rules_entailment_beside_a_rule_set_executes_every_rule() {
 #[test]
 fn a_rule_set_as_an_entailment_value_is_read_by_the_editors_draft_alone() {
     use purrdf_shapes::engine::{ValidationOptions, validate_graphs_with_options};
-    use purrdf_shapes::{ShaclProfile, ShapesImports};
 
     let graph = |declaration: &str| format!("{PREFIXES}\n{}", rule_set_graph(declaration));
     let alice = "<http://example.org/ns#Alice> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/ns#Person> .\n\

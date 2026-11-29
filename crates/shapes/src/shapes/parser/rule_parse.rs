@@ -161,41 +161,29 @@ impl Parser<'_> {
         let mut sets: Vec<NamedNode> = Vec::new();
         let mut instances = ShaclInstances::new(self.data);
         for (subject, _, object) in self.quads_with(None, Some(sh::ENTAILMENT), None) {
-            if let Term::NamedNode(iri) = &object {
-                let all_rules = (iri.as_str() == sh::RULES_ENTAILMENT
-                    && self.profile.reads_rules_entailment())
-                    || (iri.as_str() == sh::RULES
-                        && self.profile == crate::profile::ShaclProfile::LEGACY);
-                if all_rules {
+            let named_rule_set = if let Term::NamedNode(iri) = &object {
+                if self.profile.reads_all_rules_entailment(iri.as_str()) {
                     rules = true;
                     continue;
                 }
-                if self.is_rule_set(&mut instances, &object) {
-                    if !self.profile.reads_editors_draft_semantics() {
-                        return Err(format!(
-                            "the shapes graph declares {subject} sh:entailment {object}, a rule set; \
-                             under {} it is an unsupported entailment regime. SHACL 1.2 defines \
-                             sh:RulesEntailment, but rule sets as sh:entailment values require {} or later",
-                            self.profile,
-                            crate::profile::ShaclProfile::ED_20261016
-                        ));
-                    }
+                let named_rule_set = self.is_rule_set(&mut instances, &object);
+                if named_rule_set && self.profile.reads_editors_draft_semantics() {
                     if !sets.contains(iri) {
                         sets.push(iri.clone());
                     }
                     continue;
                 }
-            }
-            let rule_set_hint = if self.profile.reads_editors_draft_semantics() {
-                " To use a named rule set as an entailment regime, declare a SHACL instance of sh:RuleSet."
+                named_rule_set
             } else {
-                ""
+                false
             };
-            return Err(format!(
-                "the shapes graph declares {subject} sh:entailment {object}, an unsupported \
-                 entailment regime under {}; SHACL requires a processor to signal a failure \
-                 for a regime it does not support.{rule_set_hint}",
-                self.profile
+            return Err(self.retain_native_refusal(
+                crate::PreparationRefusal::unsupported_entailment(
+                    Some(subject),
+                    object,
+                    self.profile,
+                    named_rule_set,
+                ),
             ));
         }
         sets.sort_by(|a, b| a.as_str().cmp(b.as_str()));

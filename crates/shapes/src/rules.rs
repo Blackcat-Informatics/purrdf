@@ -249,14 +249,41 @@ pub struct RuleGraph {
     /// rules execution instructions prior to performing the actual validation."
     pub entailment: bool,
     /// The rule sets the shapes graph names as values of `sh:entailment`, in IRI order.
-    /// Empty under a law that does not define them: the working draft (which refuses
-    /// the declaration at load) and the 2017 Recommendation. The editor's draft
+    /// The working draft and 2017 Recommendation refuse a nonempty selection.
+    /// The editor's draft
     /// (`shacl-ed-2026-10-16`) of SHACL 1.2 Inference Rules, "Entailment using Rule
     /// Sets", defines them: "If the shapes graph has
     /// more than one such value for sh:entailment, or also has the value
     /// sh:RulesEntailment, then the rules of all of them are executed together as a
     /// single rule set."
     pub entailment_rule_sets: Vec<NamedNode>,
+}
+
+impl RuleGraph {
+    /// Check the effective regimes, including ones added without RDF declarations.
+    /// Source admission retains actual authored spellings before reaching this check.
+    pub(crate) fn admit_entailment(
+        &self,
+        profile: crate::ShaclProfile,
+    ) -> Result<(), crate::ShapesError> {
+        let refuse = |iri, named_rule_set| {
+            crate::PreparationRefusal::unsupported_entailment(
+                None,
+                Term::NamedNode(iri),
+                profile,
+                named_rule_set,
+            )
+        };
+        if self.entailment && !profile.reads_all_rules_entailment(sh::RULES_ENTAILMENT) {
+            return Err(refuse(NamedNode::from(sh::RULES_ENTAILMENT), false));
+        }
+        if let Some(iri) = self.entailment_rule_sets.first()
+            && !profile.reads_editors_draft_semantics()
+        {
+            return Err(refuse(iri.clone(), true));
+        }
+        Ok(())
+    }
 }
 
 /// What a host declares a `sh:ruleProcessor` value to mean.

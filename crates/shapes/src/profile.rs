@@ -166,9 +166,15 @@ impl ShaclProfile {
         )
     }
 
-    /// Whether validation supports the SHACL 1.2 all-rules entailment regime.
-    pub(crate) const fn reads_rules_entailment(self) -> bool {
-        self.is_shacl12() || matches!(self.0, Identity::Legacy)
+    /// Whether this spelling selects the all-rules entailment regime.
+    pub(crate) fn reads_all_rules_entailment(self, iri: &str) -> bool {
+        use crate::model::sh;
+
+        match iri {
+            sh::RULES_ENTAILMENT => self.is_shacl12() || self == Self::LEGACY,
+            sh::RULES => self == Self::LEGACY,
+            _ => false,
+        }
     }
 
     /// Whether the engine reads the semantics first published after the working

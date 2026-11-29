@@ -3973,17 +3973,13 @@ fn entailed_for_validation(
     data: &ShaclData,
     shapes: &Shapes,
 ) -> Result<Option<ShaclData>, ShapesError> {
+    shapes
+        .rules
+        .admit_entailment(shapes.validation_options.shacl_profile)?;
     // `sh:RulesEntailment` executes the default rule set, which holds every rule of the
     // shapes graph, so a rule set named beside it adds nothing; rule sets alone execute
     // together as a single rule set.
     let options = if shapes.rules.entailment {
-        let profile = shapes.validation_options.shacl_profile;
-        if !profile.reads_rules_entailment() {
-            return Err(format!(
-                "the retained shapes graph declares an all-rules entailment regime, which is unsupported under {profile}; reparse the shapes graph without that regime"
-            )
-            .into());
-        }
         crate::rules::RuleOptions::default()
     } else if shapes.rules.entailment_rule_sets.is_empty() {
         return Ok(None);
