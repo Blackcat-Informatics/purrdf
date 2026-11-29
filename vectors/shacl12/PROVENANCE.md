@@ -21,7 +21,7 @@ fails the build. A deliberate re-vendor regenerates that manifest with
 - Upstream: <https://github.com/w3c/data-shapes> — the W3C Data Shapes Working Group's
   repository for SHACL 1.2 (Core, the node-expression extension `shnex`, the
   SPARQL bindings, and the conformance test suite).
-- Pinned commit: `40231dfb97c5b606d22ae733947c0d14b4f45c07` for the vocabularies and SHACL manifest tree.
+- Pinned commit: `b59a977a336fd7e99a1312318923fc2ceaca7ba8` for the vocabularies and SHACL manifest tree.
 - Separate SPARQL 1.2 RL pin: `4cd469867a1cc6d2fff80e8a40723b26c695d67a` for `tests/sparql-rl/`.
   That independent root tests the supported 2026-09-19 Working Draft. Later
   editor's-draft GROUP syntax is outside both that law and the SHACL EARL.
@@ -31,7 +31,7 @@ fails the build. A deliberate re-vendor regenerates that manifest with
   this tree as `LICENSE.md`.
 - Retrieval: `scripts/vendor-shacl12.py` fetches the pinned commit's full
   source trees as tarballs from the GitHub REST API
-  (`GET https://api.github.com/repos/w3c/data-shapes/tarball/40231dfb97c5b606d22ae733947c0d14b4f45c07`, which redirects
+  (`GET https://api.github.com/repos/w3c/data-shapes/tarball/b59a977a336fd7e99a1312318923fc2ceaca7ba8`, which redirects
   to a `codeload.github.com` archive of that exact commit) and extracts the
   `shacl12-vocabularies/` and `shacl12-test-suite/tests/` subtrees verbatim —
   SPARQL RL is extracted separately at its recorded pin; no source clone is needed.
@@ -44,13 +44,13 @@ fails the build. A deliberate re-vendor regenerates that manifest with
     `tests/node-expr/README.md` and `tests/sparql-rl/README.md` (kept
     verbatim — distinct from this file).
 
-## Spec facts: the `sparql:plus` / `sparql:encode` spellings
+## SPARQL function spellings
 
 `shnex-sparql.ttl` declares the SPARQL-function node-expression bindings
-`sparql:plus` and `sparql:encode`. The SPARQL Working Group's own
+`sparql:plus` and `sparql:encode-for-uri`. The SPARQL Working Group's own
 `sparql-ns.ttl` names the same two functions `sparql:add` and
-`sparql:encodeForUri`. Both spellings name the same built-in function; an
-engine implementing SHACL 1.2 node expressions accepts both.
+`sparql:encodeForUri`. PurRDF accepts both names for each operation and
+retains the earlier SHACL spelling `sparql:encode`.
 
 ## Runtime copy
 

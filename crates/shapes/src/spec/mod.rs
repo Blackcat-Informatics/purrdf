@@ -224,8 +224,7 @@ pub(crate) fn sparql_alias(local: &str) -> Option<SparqlCallForm> {
 }
 
 /// Every IRI that selects a node-expression kind, with the kind it selects:
-/// every native function's dispatching key, every AF primary alias, and the
-/// argument reference.
+/// every native function's dispatching key and every AF primary alias.
 ///
 /// Both spec surfaces appear here, so the parser's single "exactly one key" check
 /// rejects a node carrying two DIFFERENT kinds and a node carrying two spellings
@@ -243,7 +242,6 @@ pub(crate) fn primary_keys() -> &'static [(&'static str, ExprKind)] {
                 keys.push((key, kind));
             }
         }
-        keys.push(table::ARGUMENT_REFERENCE);
         keys
     });
     &KEYS
@@ -254,8 +252,7 @@ pub(crate) fn primary_keys() -> &'static [(&'static str, ExprKind)] {
 /// named-parameter function.
 ///
 /// The union of every native function's parameters (list-parameter functions
-/// contribute their own IRI, which is their call key), every AF alias, and the
-/// argument reference.
+/// contribute their own IRI, which is their call key) and every AF alias.
 pub(crate) fn non_function_keys() -> &'static [&'static str] {
     static KEYS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
         let mut keys: BTreeSet<&'static str> = BTreeSet::new();
@@ -266,7 +263,6 @@ pub(crate) fn non_function_keys() -> &'static [&'static str] {
             }
         }
         keys.extend(table::KEY_ALIASES.iter().map(|alias| alias.iri));
-        keys.insert(table::ARGUMENT_REFERENCE.0);
         keys.into_iter().collect()
     });
     &KEYS

@@ -247,6 +247,19 @@ pub(crate) const JS: &str = "SHACL JavaScript Extensions are not part of SHACL 1
 /// a term SHACL 1.2 Core, Node Expressions, SPARQL Extensions or Rules, SHACL
 /// Advanced Features or SHACL-JS DEFINES; PurRDF mints none of them.
 static EXPLICIT: &[CensusRow] = &[
+    // Documented custom list-function argument paths. These names appear as
+    // objects of `sh:path`, not as node-expression or shape predicates. The
+    // parser accepts the complete positional sequence, not only these examples.
+    vocabulary(table::shnex_iri!("arg0")),
+    vocabulary(table::shnex_iri!("arg1")),
+    vocabulary(table::shnex_iri!("arg2")),
+    vocabulary(table::shnex_iri!("arg3")),
+    vocabulary(table::shnex_iri!("arg4")),
+    vocabulary(table::shnex_iri!("arg5")),
+    vocabulary(table::shnex_iri!("arg6")),
+    vocabulary(table::shnex_iri!("arg7")),
+    vocabulary(table::shnex_iri!("arg8")),
+    vocabulary(table::shnex_iri!("arg9")),
     // ── Shapes (SHACL 1.2 Core §2) ──
     vocabulary(sh_iri!("Shape")),
     vocabulary(sh::NODE_SHAPE),
@@ -500,10 +513,6 @@ fn build() -> Vec<CensusRow> {
     for alias in table::KEY_ALIASES {
         push(structural(alias.iri, Role::NodeExpression));
     }
-    push(structural(
-        table::ARGUMENT_REFERENCE.0,
-        Role::NodeExpression,
-    ));
     for target in table::TARGETS {
         push(row(target.predicate, TermClass::Target));
     }

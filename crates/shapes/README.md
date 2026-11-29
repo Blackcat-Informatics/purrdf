@@ -157,12 +157,13 @@ validators" (SHACL 1.2 SPARQL Extensions), so a graph that attaches one is
 ill-formed and fails the load with `ShapesError::IllFormed`, naming the rule,
 whether or not a shape uses the component.
 
-**Conformance.** The pinned W3C `shacl12-test-suite` (801 tests: 274
-`sht:Validate`, 276 `sht:EvalNodeExpr`, 42 `sht:Infer` and 209 SPARQL 1.2 RL
-tests) runs, and of the 800 an upstream manifest lists, 800 pass as approved,
-with an empty expected-failure ledger. The SHACL root is pinned to `40231dfb`;
+**Conformance.** The pinned W3C `shacl12-test-suite` (815 tests: 287
+`sht:Validate`, 276 `sht:EvalNodeExpr`, 43 `sht:Infer` and 209 SPARQL 1.2 RL
+tests) runs. The approved and Rules lanes grade 801 cases and 801 pass,
+with an empty expected-failure ledger. The SHACL root is pinned to `b59a977a`;
 the separate SPARQL Rules root remains at `4cd46986` for its supported Working
-Draft. The SHACL EARL covers the 591 approved SHACL-root entries.
+Draft. The SHACL EARL covers the 592 approved SHACL-root entries. The harness
+reports the 13 proposed validation cases separately.
 
 ```bash
 cargo test -p purrdf-shapes --test w3c12_conformance -- --nocapture

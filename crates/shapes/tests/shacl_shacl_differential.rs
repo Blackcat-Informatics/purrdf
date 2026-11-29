@@ -205,7 +205,8 @@ fn inputs() -> Vec<Input> {
         }
     }
     for case in shacl12_cases() {
-        if let Body::Validate(validate) = &case.body
+        if case.is_approved_shacl_root()
+            && let Body::Validate(validate) = &case.body
             && seen.insert(validate.shapes_path.clone())
         {
             let (dataset, prefixes) = parse(&validate.shapes_path);

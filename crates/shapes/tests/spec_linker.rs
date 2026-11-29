@@ -181,26 +181,35 @@ fn every_declared_function_binds_with_its_declared_signature() {
             row.iri()
         );
     }
-    // The sparql: declarations are bound by the SPARQL lowering, not by table rows;
-    // the two alias spellings the vocabulary uses are among them.
+    // The lowering binds the current SPARQL declarations. The retained spelling
+    // of the previous encoding declaration still runs but is not in this count.
     let sparql_declared: BTreeSet<&str> = vocab
         .functions
         .keys()
         .filter_map(|iri| iri.strip_prefix(SPARQL_NS))
         .collect();
     for alias in table.sparql_aliases() {
+        if alias.local == "encode" {
+            assert!(!sparql_declared.contains(alias.local));
+            assert!(
+                table
+                    .function(&format!("{SPARQL_NS}{}", alias.local))
+                    .is_some()
+            );
+            continue;
+        }
         assert!(
             sparql_declared.contains(alias.local),
             "the alias sparql:{} is not a spelling the vocabulary declares",
             alias.local
         );
     }
-    // Pinned from the files: 2 sh: + 22 shnex: named + shnex:conformsToShape +
+    // Pinned from the files: 5 sh: + 23 shnex: named + shnex:conformsToShape +
     // shnex:EmptyExpression + 77 sparql:.
     assert_eq!(table.functions().len() + sparql_declared.len(), counted);
     assert_eq!(
-        counted, 103,
-        "the vendored vocabularies declare 103 functions"
+        counted, 107,
+        "the vendored vocabularies declare 107 functions"
     );
 }
 
@@ -266,7 +275,7 @@ fn the_table_renders_every_row_deterministically() {
         assert!(text.contains(row.iri()), "{} missing", row.iri());
     }
     assert!(text.contains("sparql-alias plus = add"));
-    assert!(text.contains("sparql-alias encode = encodeForUri"));
+    assert!(text.contains("sparql-legacy-alias encode = encodeForUri"));
 }
 
 // ── 2. The linker: kept refusals, each beside a valid neighbour ──────────────

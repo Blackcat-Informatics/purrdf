@@ -3219,18 +3219,16 @@ _SHACL12_UNLISTED_ROW = "SHACL 1.2 unlisted vendored files"
 
 
 def load_shacl12_category_pins() -> dict[str, int]:
-    """The SHACL 1.2 harness's own pins for the categories the matrix reports apart:
-    entries of unlisted
-    vendored files (``W3C12_UNLISTED_ENTRIES``) and those graded with a delta
-    (``UNLISTED_FILE_DELTAS_COUNT``). The harness asserts each against what it
-    grades, so prose that restates the split is checked against the numbers the
-    run itself enforces.
+    """The harness's pins for proposed, unlisted and spec-contradicted cases.
+
+    The harness asserts these numbers against the actual discovered entries.
     """
     pins: dict[str, int] = {}
     for key, name, path in (
         ("unlisted", "W3C12_UNLISTED_ENTRIES", _SHACL12_HARNESS),
         ("delta", "UNLISTED_FILE_DELTAS_COUNT", _SHACL12_HARNESS),
         ("spec", "SPEC_CONTRADICTED_COUNT", _SHACL12_CORPUS),
+        ("proposed", "W3C12_SHACL_ROOT_PROPOSED", _SHACL12_CORPUS),
     ):
         text = _read(path)
         rel = path.relative_to(_REPO)
@@ -3247,7 +3245,7 @@ def shacl12_claims(matrix: dict[str, tuple[int, int]]) -> list[Claim]:
     The pass figure and the approved-suite total (pass + XFail/Skip) come from the
     generated matrix row; the unlisted files' figure from their own row; the
     per-family sizes from the harness's discovery pins. The sources are
-    cross-checked — approved plus unlisted must be the discovered total, and the
+    cross-checked — scored, proposed and unlisted must sum to the total, and the
     XFail/Skip column must equal the pinned SPEC_CONTRADICTED count (the XFAIL
     ledger is empty) — so they cannot
     drift apart behind prose that quotes one of them.
@@ -3263,10 +3261,10 @@ def shacl12_claims(matrix: dict[str, tuple[int, int]]) -> list[Claim]:
         "crates/shacl-conformance/src/shacl12.rs"
     )
     catsrc = f"the category pins in {_SHACL12_HARNESS.relative_to(_REPO)}"
-    if counts["total"] != listed + cats["unlisted"]:
+    if counts["total"] != listed + cats["unlisted"] + cats["proposed"]:
         raise SystemExit(
             f"check-doc-claims: the matrix row {_SHACL12_ROW!r} totals {listed} and the "
-            f"harness pins {cats['unlisted']} unlisted entries, but {pins} pin "
+            f"harness pins {cats['unlisted']} unlisted and {cats['proposed']} proposed, but {pins} pin "
             f"{counts['total']} discovered tests"
         )
     if xskip != cats["spec"]:
@@ -3284,7 +3282,7 @@ def shacl12_claims(matrix: dict[str, tuple[int, int]]) -> list[Claim]:
         Claim(
             "the W3C SHACL 1.2 count in the book's SHACL chapter",
             _BOOK_SHACL,
-            _flow(r"1\.2 suite passes as approved \((?P<passed>\d+)/(?P<total>\d+)[,)]"),
+            _flow(r"1\.2 and Rules lanes pass \((?P<passed>\d+)/(?P<total>\d+)[,)]"),
             {"passed": passed, "total": listed},
             mat,
         ),
@@ -3303,11 +3301,11 @@ def shacl12_claims(matrix: dict[str, tuple[int, int]]) -> list[Claim]:
             "the SHACL 1.2 category split in the book's SHACL chapter",
             _BOOK_SHACL,
             _flow(
-                r"upstream manifest lists (?P<listed>\d+) of them\. Of those, "
-                r"(?P<passed>\d+) pass as approved and the expected-failure ledger is "
-                r"empty\. The remaining (?P<unlisted>\d+) entry belongs to a vendored file"
+                r"lanes grade (?P<listed>\d+) cases and (?P<passed>\d+) pass with no ledgered failures\. "
+                r"The (?P<proposed>\d+) proposed cases are reported separately\. "
+                r"The remaining (?P<unlisted>\d+) entry belongs to a vendored file"
             ),
-            {"listed": listed, "passed": passed, "unlisted": cats["unlisted"]},
+            {"listed": listed, "passed": passed, "proposed": cats["proposed"], "unlisted": cats["unlisted"]},
             f"{mat}; {catsrc}",
         ),
         Claim(
@@ -3337,9 +3335,9 @@ def shacl12_claims(matrix: dict[str, tuple[int, int]]) -> list[Claim]:
             _flow(
                 r"\((?P<total>\d+) tests: (?P<validate>\d+) `sht:Validate`, "
                 r"(?P<evalnodeexpr>\d+) `sht:EvalNodeExpr`, (?P<infer>\d+) `sht:Infer` "
-                r"and (?P<srl>\d+) SPARQL 1.2 RL tests\) runs, and of the "
-                r"(?P<listed>\d+) an upstream manifest lists, (?P<passed>\d+) pass as "
-                r"approved,\s+with an empty expected-failure ledger"
+                r"and (?P<srl>\d+) SPARQL 1.2 RL tests\) runs\. The approved and Rules "
+                r"lanes grade (?P<listed>\d+) cases and (?P<passed>\d+) pass, "
+                r"with an empty expected-failure ledger"
             ),
             {
                 "total": counts["total"],
@@ -3385,10 +3383,10 @@ def shacl12_claims(matrix: dict[str, tuple[int, int]]) -> list[Claim]:
             "the SHACL 1.2 per-engine scoreboard row",
             _CONFORMANCE,
             r"\| SHACL 1\.2 \| W3C `shacl12-test-suite`, `vectors/shacl12/tests/` \| "
-            r"\*\*(?P<passed>\d+) / (?P<total>\d+)\*\* pass as approved · "
+            r"\*\*(?P<passed>\d+) / (?P<total>\d+)\*\* pass · "
             r"(?P<ledgered>\d+) "
-            r"ledgered expected failures, (?P<spec>\d+) spec-contradicted, "
-            r"of the (?P<listed>\d+) an upstream manifest lists; "
+            r"ledgered expected failures, (?P<spec>\d+) spec-contradicted; "
+            r"(?P<listed>\d+) graded in the approved SHACL and Rules lanes; "
             r"(?P<discovered>\d+) discovered: "
             r"(?P<validate>\d+) `sht:Validate`, (?P<evalnodeexpr>\d+) `sht:EvalNodeExpr`, "
             r"(?P<infer>\d+) `sht:Infer`, (?P<srl>\d+) SPARQL 1\.2 RL \|",
@@ -3425,9 +3423,9 @@ def shacl12_claims(matrix: dict[str, tuple[int, int]]) -> list[Claim]:
             _CONFORMANCE,
             _flow(
                 r"the harness discovers all \*\*(?P<total>\d+)\*\* entries of the "
-                r"vendored W3C `shacl12-test-suite`\. Of the \*\*(?P<listed>\d+)\*\* an "
-                r"upstream manifest lists, it passes \*\*(?P<passed>\d+) / "
-                r"(?P<listed2>\d+)\*\* as approved, with an empty "
+                r"vendored W3C `shacl12-test-suite`\. The approved and Rules lanes grade "
+                r"\*\*(?P<listed>\d+)\*\* entries and \*\*(?P<passed>\d+) / "
+                r"(?P<listed2>\d+)\*\* pass with an empty "
                 r"expected-failure ledger\. The (?P<total2>\d+) are "
                 r"(?P<validate>\d+) `sht:Validate`"
             ),

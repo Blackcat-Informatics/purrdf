@@ -25,8 +25,7 @@ pub enum FunctionClass {
     /// `sh:ListParameterExpressionFunction` (§6.2): the function's own IRI is its
     /// list parameter property.
     ListParameter,
-    /// `sh:NodeExpressionFunction` and nothing more specific — `shnex:EmptyExpression`,
-    /// which has no parameter at all.
+    /// `sh:NodeExpressionFunction` without a named or list parameter.
     Plain,
 }
 
@@ -174,6 +173,8 @@ pub(crate) enum Implementation {
     /// The empty expression: a blank node that is the subject of no triple
     /// (SHACL 1.2 Node Expressions §4.1.1). No key selects it.
     Empty,
+    /// An IRI, literal or triple term evaluates to itself as `NodeExpr::Constant`.
+    Atom,
 }
 
 /// One built-in node-expression function row.
@@ -380,8 +381,8 @@ pub enum AliasSource {
     /// The SHACL Advanced Features 1.0 node-expression vocabulary in the `sh:`
     /// namespace, which SHACL 1.2 Node Expressions re-spells under `shnex:`.
     ShaclAdvancedFeatures,
-    /// The W3C `shnex-sparql.ttl` vocabulary, which spells two SPARQL functions
-    /// differently from the SPARQL Working Group's `sparql-ns.ttl`.
+    /// A spelling declared by the W3C `shnex-sparql.ttl` vocabulary, including
+    /// a spelling retained from an earlier revision.
     ShnexSparqlVocabulary,
 }
 
@@ -519,13 +520,13 @@ const fn native(
     }
 }
 
-/// `shnex:` function-class IRIs, which `crate::model` does not name because
-/// nothing but this table reads them.
+/// `shnex:` declaration IRIs used by the table and vocabulary census.
 macro_rules! shnex_iri {
     ($local:literal) => {
         concat!("http://www.w3.org/ns/shacl-node-expr#", $local)
     };
 }
+pub(super) use shnex_iri;
 
 // ── The rows ──────────────────────────────────────────────────────────────────
 
@@ -534,6 +535,24 @@ macro_rules! shnex_iri {
 /// when `crate::expression::sparql_ns_lowering` resolves `NAME`, which answers
 /// from the SPARQL parser's own keyword table.
 pub(crate) static FUNCTIONS: &[FunctionRow] = &[
+    FunctionRow {
+        iri: sh::IRI_EXPRESSION,
+        class: FunctionClass::Plain,
+        params: &[],
+        implementation: Implementation::Atom,
+    },
+    FunctionRow {
+        iri: sh::LITERAL_EXPRESSION,
+        class: FunctionClass::Plain,
+        params: &[],
+        implementation: Implementation::Atom,
+    },
+    FunctionRow {
+        iri: sh::TRIPLE_TERM_EXPRESSION,
+        class: FunctionClass::Plain,
+        params: &[],
+        implementation: Implementation::Atom,
+    },
     // SHACL 1.2 SPARQL Extensions §6.1 / §6.2.
     named(
         sh::SELECT_EXPRESSION,
@@ -702,6 +721,12 @@ pub(crate) static FUNCTIONS: &[FunctionRow] = &[
             kind: ExprKind::ConformsToShape,
         },
     },
+    named(
+        shnex::ARG_EXPRESSION,
+        &[key(shnex::ARG)],
+        shnex::ARG,
+        ExprKind::Arg,
+    ),
 ];
 
 /// The parameters whose optionality the SPECIFICATION TEXT decides differently
@@ -1018,19 +1043,17 @@ const fn af(iri: &'static str, role: AliasRole) -> KeyAlias {
     }
 }
 
-/// The argument reference of a custom function body (SHACL 1.2 Node Expressions
-/// §6.3): a node-expression key that no function declaration declares, because it
-/// is read only inside a declared body.
-pub(crate) const ARGUMENT_REFERENCE: (&str, ExprKind) = (shnex::ARG, ExprKind::Arg);
+/// The spelling retired from the current W3C vocabulary and retained for
+/// callers of its earlier revision. It is not a current declaration.
+const LEGACY_ENCODE_ALIAS: SparqlAlias = SparqlAlias {
+    local: "encode",
+    sparql_ns_name: "encodeForUri",
+    form: SparqlCallForm::Call("ENCODE_FOR_URI"),
+    source: AliasSource::ShnexSparqlVocabulary,
+};
 
-/// The SPARQL function names `shnex-sparql.ttl` spells differently from the
-/// SPARQL Working Group's `sparql-ns.ttl`.
-///
-/// As a matter of the two specifications' text: `shnex-sparql.ttl` declares
-/// `sparql:plus` (with `shnex-sparql:infixOperator "+"`) and `sparql:encode`,
-/// while `sparql-ns.ttl` names the same two functions `sparql:add` and
-/// `sparql:encodeForUri`. Both spellings are accepted; each alias lowers to the
-/// same SPARQL surface form as the name it aliases.
+/// Vocabulary aliases not handled by the standard SPARQL call-name lowering.
+/// The current vocabulary's `encode-for-uri` also resolves via that lowering.
 pub(crate) static SPARQL_ALIASES: &[SparqlAlias] = &[
     SparqlAlias {
         local: "plus",
@@ -1038,12 +1061,7 @@ pub(crate) static SPARQL_ALIASES: &[SparqlAlias] = &[
         form: SparqlCallForm::Infix("+"),
         source: AliasSource::ShnexSparqlVocabulary,
     },
-    SparqlAlias {
-        local: "encode",
-        sparql_ns_name: "encodeForUri",
-        form: SparqlCallForm::Call("ENCODE_FOR_URI"),
-        source: AliasSource::ShnexSparqlVocabulary,
-    },
+    LEGACY_ENCODE_ALIAS,
 ];
 
 /// The severities the engine recognises as built-in: the five SHACL 1.2 Core
@@ -1088,6 +1106,7 @@ pub(crate) fn canonical_lines() -> Vec<String> {
         let implementation = match row.implementation {
             Implementation::Keyed { key, kind } => format!("keyed {key} -> {}", kind.label()),
             Implementation::Empty => "empty".to_owned(),
+            Implementation::Atom => "rdf-atom".to_owned(),
         };
         out.push(format!(
             "function {} {} {implementation}",
@@ -1132,14 +1151,14 @@ pub(crate) fn canonical_lines() -> Vec<String> {
             alias.source.label()
         ));
     }
-    out.push(format!(
-        "argument-reference {} -> {}",
-        ARGUMENT_REFERENCE.0,
-        ARGUMENT_REFERENCE.1.label()
-    ));
     for alias in SPARQL_ALIASES {
+        let role = if alias.local == LEGACY_ENCODE_ALIAS.local {
+            "sparql-legacy-alias"
+        } else {
+            "sparql-alias"
+        };
         out.push(format!(
-            "sparql-alias {} = {} {:?} {}",
+            "{role} {} = {} {:?} {}",
             alias.local,
             alias.sparql_ns_name,
             alias.form,

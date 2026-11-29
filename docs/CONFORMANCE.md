@@ -61,7 +61,7 @@ change with `python3 scripts/conformance-matrix.py --write-doc`:
 | Entailment (OWL 2 DL consistency) | W3C OWL 2 test suite | 262 | 0 | 0 | 0 | GREEN |
 | Entailment (OWL 2 RL, W3C entailment tests) | W3C OWL 2 entailment tests | 50 | 0 | 0 | 0 | GREEN |
 | SHACL Core + SHACL-SPARQL | W3C data-shapes | 129 | 0 | 0 | 0 | GREEN |
-| SHACL 1.2 (Core, SPARQL, node expressions, rules, SPARQL RL) | W3C `shacl12-test-suite` | 800 | 0 | 0 | 0 | GREEN |
+| SHACL 1.2 (Core, SPARQL, node expressions, rules, SPARQL RL) | W3C `shacl12-test-suite` | 801 | 0 | 0 | 0 | GREEN |
 | SHACL 1.2 unlisted vendored files | W3C `shacl12-test-suite` files no manifest includes | 1 | 0 | 0 | 0 | GREEN |
 | SHACL (first-party corpus) | first-party frozen reports | 73 | 0 | 0 | 0 | GREEN |
 | Community SHACL dated profiles (REC 2017 / WD 2026) | community-proposed corpus, agent-reviewed | 115 | 0 | 0 | 0 | GREEN |
@@ -125,7 +125,7 @@ number, never a silent skip (see [Ledger discipline](#ledger-discipline) and
 | ShEx negative syntax | shexTest v2.1.0, `negativeSyntax/` | **99 / 99** rejected |
 | ShEx negative structure | shexTest v2.1.0, `negativeStructure/` | **14 / 14** rejected |
 | SHACL | W3C data-shapes `core/` + `sparql/` (120), `af/` (6 vendored DASH + 3 first-party) | **129 / 129** pass as approved · 0 ledgered |
-| SHACL 1.2 | W3C `shacl12-test-suite`, `vectors/shacl12/tests/` | **800 / 800** pass as approved · 0 ledgered expected failures, 0 spec-contradicted, of the 800 an upstream manifest lists; 801 discovered: 274 `sht:Validate`, 276 `sht:EvalNodeExpr`, 42 `sht:Infer`, 209 SPARQL 1.2 RL |
+| SHACL 1.2 | W3C `shacl12-test-suite`, `vectors/shacl12/tests/` | **801 / 801** pass · 0 ledgered expected failures, 0 spec-contradicted; 801 graded in the approved SHACL and Rules lanes; 815 discovered: 287 `sht:Validate`, 276 `sht:EvalNodeExpr`, 43 `sht:Infer`, 209 SPARQL 1.2 RL |
 | SHACL 1.2 unlisted vendored files | the 1 file of `vectors/shacl12/tests/` no upstream manifest includes | **1 / 1** graded apart from the approved suite: 1 exactly as written · 0 with a proven delta |
 | SHACL (first-party corpus) | `crates/shapes/corpus/` | **73 / 73** frozen expected reports |
 | Community SHACL dated profiles | `corpora/community/shacl/` (64 cases) | **115 / 115** applicable dated executions (REC 2017: 57, WD 2026: 58) over 535 route observations · 0 unsupported · 0 ledgered |
@@ -900,14 +900,16 @@ way the matrix stays honest:
   (`sh:ExpressionConstraintComponent`), and SHACL Rules (`sh:TripleRule` /
   `sh:SPARQLRule`, AND rule sets).
 
-- **SHACL 1.2** — the harness discovers all **801** entries of the vendored W3C
-  `shacl12-test-suite`. Of the **800** an upstream manifest lists, it passes **800 / 800** as
-  approved, with an empty expected-failure ledger. The 801 are 274
+- **SHACL 1.2** — the harness discovers all **815** entries of the vendored W3C
+  `shacl12-test-suite`. The approved and Rules lanes grade **801** entries and **801 / 801**
+  pass with an empty expected-failure ledger. The 815 are 287
   `sht:Validate`, 276 `sht:EvalNodeExpr` (output compared term for term, or a typed evaluation
-  failure as declared), 42 `sht:Infer` (inferred graph compared by graph
+  failure as declared), 43 `sht:Infer` (inferred graph compared by graph
   isomorphism) and 209 SPARQL 1.2 RL tests.
-  The SHACL EARL covers the 591 approved entries reached from the SHACL root.
-  Its snapshot is `40231dfb97c5b606d22ae733947c0d14b4f45c07`, graded under the
+  The SHACL EARL covers the 592 approved entries reached from the SHACL root.
+  The 13 proposed validation cases run and report separately, outside EARL and
+  the approved scoreboard.
+  The SHACL suite snapshot is `b59a977a336fd7e99a1312318923fc2ceaca7ba8`, graded under the
   explicit `shacl-ed-2026-11-06` law. That law evaluates list-function arguments
   in the caller's scope before application, and shared run-once rules execute
   once per focus node. The October law and compatibility defaults retain their
