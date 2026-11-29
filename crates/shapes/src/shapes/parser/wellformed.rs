@@ -104,7 +104,7 @@ impl Parser<'_> {
             .into_iter()
             .map(|(_, _, object)| object)
             .collect();
-        let mut instances = ShaclInstances::new(self.data);
+        let mut instances = ShaclInstances::new(self.data, self.profile);
         let shapes = self.spec_shapes();
         for shape in &shapes {
             let is_parameter = parameter_declarations.contains(shape);
@@ -306,7 +306,7 @@ impl Parser<'_> {
             .into_iter()
             .map(|(_, _, object)| object)
             .collect();
-        let mut instances = ShaclInstances::new(self.data);
+        let mut instances = ShaclInstances::new(self.data, self.profile);
         let parameter_class = self.data.term_id_by_iri(sh::PARAMETER);
         if let Some(rdf_type) = self.data.term_id_by_iri(rdf::TYPE) {
             let typed: Vec<::purrdf_rdf::TermId> =
@@ -330,7 +330,7 @@ impl Parser<'_> {
         let mut shapes: FastSet<Term> = FastSet::default();
         // "s is a SHACL instance of sh:NodeShape or sh:PropertyShape" — through
         // `rdfs:subClassOf*` and `sh:ShapeClass` (see `shacl_instance`).
-        let mut instances = ShaclInstances::new(self.data);
+        let mut instances = ShaclInstances::new(self.data, self.profile);
         let mut typed = ::purrdf_rdf::IdSet::default();
         if let Some(rdf_type) = self.data.term_id_by_iri(rdf::TYPE) {
             for quad in
@@ -363,7 +363,13 @@ impl Parser<'_> {
                 subject_predicates.push(p.path);
             }
         }
-        for predicate in subject_predicates {
+        for predicate in subject_predicates.into_iter().filter(|predicate| {
+            self.profile.recognizes_native_role(predicate)
+                || self
+                    .component_registry
+                    .by_parameter_path
+                    .contains_key(*predicate)
+        }) {
             for (subject, _, _) in self.quads_with(None, Some(predicate), None) {
                 if !skip(&subject) {
                     shapes.insert(subject);
@@ -371,9 +377,11 @@ impl Parser<'_> {
             }
         }
         // "Each value of sh:targetWhere in a shape is a well-formed shape."
-        for (subject, _, object) in self.quads_with(None, Some(sh::TARGET_WHERE), None) {
-            if matches!(object, Term::NamedNode(_) | Term::BlankNode(_)) && !skip(&subject) {
-                shapes.insert(object);
+        if self.profile.recognizes_native_role(sh::TARGET_WHERE) {
+            for (subject, _, object) in self.quads_with(None, Some(sh::TARGET_WHERE), None) {
+                if matches!(object, Term::NamedNode(_) | Term::BlankNode(_)) && !skip(&subject) {
+                    shapes.insert(object);
+                }
             }
         }
         if self.profile.reads_validation_conditions() {
@@ -385,6 +393,9 @@ impl Parser<'_> {
         }
         for component in crate::spec::implemented().components() {
             for p in component.params() {
+                if !self.profile.recognizes_native_role(p.path) {
+                    continue;
+                }
                 match p.value {
                     ValueRule::Shape => {
                         for (subject, _, object) in self.quads_with(None, Some(p.path), None) {
@@ -475,6 +486,21 @@ impl Parser<'_> {
         statements.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
         for (predicate, object) in &statements {
             let p = predicate.as_str();
+            if !self.profile.recognizes_native_role(p)
+                && !self.component_registry.by_parameter_path.contains_key(p)
+            {
+                continue;
+            }
+            if self.profile == crate::profile::ShaclProfile::REC_20170720 {
+                // REC §2.3.2.4 leaves default values to user interfaces and
+                // other tools. Their RDF values are not validation syntax.
+                if p == sh::DEFAULT_VALUE {
+                    continue;
+                }
+                if !is_parameter {
+                    self.check_rec_shape_form(shape, p, object)?;
+                }
+            }
             self.check_statement_annotations(shape, predicate, object, is_parameter)?;
             if is_component_declaration && COMPONENT_DECLARATION_TERMS.contains(&p) {
                 continue;
@@ -570,6 +596,53 @@ impl Parser<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Check the earlier forms of parameters whose later grammar is broader.
+    fn check_rec_shape_form(
+        &self,
+        shape: &Term,
+        predicate: &str,
+        value: &Term,
+    ) -> Result<(), String> {
+        let is_iri = matches!(value, Term::NamedNode(_));
+        let (valid, predicate, section, expected) = match predicate {
+            sh::TARGET_NODE => (
+                is_iri || matches!(value, Term::Literal(_)),
+                sh::TARGET_NODE,
+                "REC §2.1.3.1",
+                "an IRI or literal",
+            ),
+            sh::CLOSED => (
+                super::node_expr::boolean_value(value).is_some(),
+                sh::CLOSED,
+                "REC §4.8.1",
+                "an xsd:boolean literal",
+            ),
+            sh::CLASS => (is_iri, sh::CLASS, "REC §4.1.1", "a class IRI"),
+            sh::DATATYPE => (is_iri, sh::DATATYPE, "REC §4.1.2", "a datatype IRI"),
+            sh::NODE_KIND => (
+                matches!(value, Term::NamedNode(iri) if matches!(
+                    iri.as_str(),
+                    sh::BLANK_NODE | sh::IRI | sh::LITERAL | sh::BLANK_NODE_OR_IRI
+                        | sh::BLANK_NODE_OR_LITERAL | sh::IRI_OR_LITERAL
+                )),
+                sh::NODE_KIND,
+                "REC §4.1.3",
+                "one of the six Recommendation node-kind IRIs",
+            ),
+            sh::EQUALS => (is_iri, sh::EQUALS, "REC §4.5.1", "a predicate IRI"),
+            sh::DISJOINT => (is_iri, sh::DISJOINT, "REC §4.5.2", "a predicate IRI"),
+            sh::LESS_THAN => (is_iri, sh::LESS_THAN, "REC §4.5.3", "a predicate IRI"),
+            sh::LESS_THAN_OR_EQUALS => (
+                is_iri,
+                sh::LESS_THAN_OR_EQUALS,
+                "REC §4.5.4",
+                "a predicate IRI",
+            ),
+            _ => return Ok(()),
+        };
+        self.require_rec_form(valid, shape, predicate, value, section, expected)
     }
 
     /// Where `sh:values` / `sh:defaultValue` may appear: on a property shape whose

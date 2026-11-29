@@ -413,7 +413,7 @@ impl Parser<'_> {
 
         // The SHACL 1.2 Core list components (§4.9). Each value node must be a
         // SHACL list; the arms in `crate::constraints` report one that is not.
-        for t in self.objects_of(id, sh::MIN_LIST_LENGTH) {
+        for t in self.native_objects_of(id, sh::MIN_LIST_LENGTH) {
             let n = crate::shapes::parse_u64(&t).ok_or_else(|| {
                 format!(
                     "sh:minListLength on shape {id} must be a non-negative xsd:integer, got {t}"
@@ -422,7 +422,7 @@ impl Parser<'_> {
             let annotated = self.constraint_annotation(id, &[(sh::MIN_LIST_LENGTH, &t)])?;
             out.push(Constraint::MinListLength(n), annotated);
         }
-        for t in self.objects_of(id, sh::MAX_LIST_LENGTH) {
+        for t in self.native_objects_of(id, sh::MAX_LIST_LENGTH) {
             let n = crate::shapes::parse_u64(&t).ok_or_else(|| {
                 format!(
                     "sh:maxListLength on shape {id} must be a non-negative xsd:integer, got {t}"
@@ -431,14 +431,14 @@ impl Parser<'_> {
             let annotated = self.constraint_annotation(id, &[(sh::MAX_LIST_LENGTH, &t)])?;
             out.push(Constraint::MaxListLength(n), annotated);
         }
-        for t in self.objects_of(id, sh::UNIQUE_MEMBERS) {
+        for t in self.native_objects_of(id, sh::UNIQUE_MEMBERS) {
             let flag = boolean_value(&t).ok_or_else(|| {
                 format!("sh:uniqueMembers on shape {id} must be an xsd:boolean literal, got {t}")
             })?;
             let annotated = self.constraint_annotation(id, &[(sh::UNIQUE_MEMBERS, &t)])?;
             out.push(Constraint::UniqueMembers(flag), annotated);
         }
-        let mut member_shapes: Vec<Term> = self.objects_of(id, sh::MEMBER_SHAPE);
+        let mut member_shapes: Vec<Term> = self.native_objects_of(id, sh::MEMBER_SHAPE);
         crate::term::sort_terms_canonical(&mut member_shapes);
         for member_ref in member_shapes {
             // SHACL 1.2 Core §4.9.1: "The values of sh:memberShape must be
@@ -458,7 +458,7 @@ impl Parser<'_> {
         // sh:singleLine — SHACL 1.2 Core §7.4.4: "The values of sh:singleLine in a
         // shape are literals with datatype xsd:boolean. A shape has at most one
         // value for sh:singleLine" (the cardinality check has enforced the second).
-        for t in self.objects_of(id, sh::SINGLE_LINE) {
+        for t in self.native_objects_of(id, sh::SINGLE_LINE) {
             let flag = boolean_value(&t).ok_or_else(|| {
                 format!("sh:singleLine on shape {id} must be an xsd:boolean literal, got {t}")
             })?;
@@ -471,7 +471,7 @@ impl Parser<'_> {
         // where all members are IRIs." Each value is one constraint, sorted for
         // determinism.
         let mut root_classes: Vec<(Vec<NamedNode>, Term)> = Vec::new();
-        for value in self.objects_of(id, sh::ROOT_CLASS) {
+        for value in self.native_objects_of(id, sh::ROOT_CLASS) {
             root_classes.push((self.iri_or_iri_list(&value, id, sh::ROOT_CLASS)?, value));
         }
         root_classes.sort_by(|a, b| iri_list_key(&a.0).cmp(&iri_list_key(&b.0)));
@@ -488,7 +488,7 @@ impl Parser<'_> {
         // which is what they are however the evaluation arrives here. Each value
         // is one constraint, sorted for determinism.
         let mut unique_values_for: Vec<(Vec<NamedNode>, Term)> = Vec::new();
-        for value in self.objects_of(id, sh::UNIQUE_VALUES_FOR) {
+        for value in self.native_objects_of(id, sh::UNIQUE_VALUES_FOR) {
             let mut properties = self.iri_or_iri_list(&value, id, sh::UNIQUE_VALUES_FOR)?;
             properties.sort_by(|a, b| a.as_str().cmp(b.as_str()));
             properties.dedup();
@@ -514,7 +514,7 @@ impl Parser<'_> {
         // sh:someValue — SHACL 1.2 Core §7.8.3: "The values of sh:someValue in a
         // shape must be well-formed shapes." Parsed as `sh:node` is: an argument
         // carrying `sh:path` is an inline property shape.
-        let mut some_value_refs: Vec<Term> = self.objects_of(id, sh::SOME_VALUE);
+        let mut some_value_refs: Vec<Term> = self.native_objects_of(id, sh::SOME_VALUE);
         crate::term::sort_terms_canonical(&mut some_value_refs);
         for some_value_ref in some_value_refs {
             let annotated = self.constraint_annotation(id, &[(sh::SOME_VALUE, &some_value_ref)])?;
@@ -666,7 +666,7 @@ impl Parser<'_> {
         // computes the NODE SHAPES every value node must conform to, so the
         // constraint also carries the shared top-level-shape index that resolves
         // those shape IRIs at validation time.
-        let mut node_by_expr_nodes: Vec<Term> = self.objects_of(id, sh::NODE_BY_EXPRESSION);
+        let mut node_by_expr_nodes: Vec<Term> = self.native_objects_of(id, sh::NODE_BY_EXPRESSION);
         crate::term::sort_terms_canonical(&mut node_by_expr_nodes);
         for expr_node in node_by_expr_nodes {
             let expr = self.parse_node_expr(&expr_node)?;
@@ -710,7 +710,7 @@ impl Parser<'_> {
             ),
         ] {
             let mut paths: Vec<(Path, Term)> = Vec::new();
-            for value in self.objects_of(id, pred) {
+            for value in self.native_objects_of(id, pred) {
                 let path = self
                     .parse_path(&value, id, &mut FastSet::default())
                     .map_err(|e| {
@@ -1111,6 +1111,18 @@ impl Parser<'_> {
 
     /// Apply the paging/ordering wrappers on top of the core expression.
     fn parse_node_expr_wrapped(&mut self, node: &Term) -> Result<NodeExpr, String> {
+        if self.profile() == crate::profile::ShaclProfile::REC_20170720 {
+            if let Term::NamedNode(iri) = node {
+                // AF §6.1–6.2: IRIs are atoms, not structured expression nodes.
+                if iri.as_str() == sh::THIS {
+                    return self.parse_node_expr_core(node);
+                }
+                return Ok(NodeExpr::Constant(node.clone()));
+            }
+            if let Some(expr) = self.parse_rec_af_head(node)? {
+                return Ok(expr);
+            }
+        }
         let mut expr = self.parse_node_expr_core(node)?;
 
         let named = matches!(node, Term::NamedNode(_));
@@ -1162,6 +1174,44 @@ impl Parser<'_> {
         }
 
         Ok(expr)
+    }
+
+    /// Later expression heads are not operators in AF. A vocabulary IRI can
+    /// still name an AF function if this occurrence is the positional list call.
+    fn parse_rec_af_head(&mut self, node: &Term) -> Result<Option<NodeExpr>, String> {
+        for predicate in [
+            sh::SELECT,
+            sh::SPARQL_EXPR,
+            shnex::IF,
+            shnex::ARG,
+            shnex::VAR,
+            shnex::LIMIT,
+            shnex::OFFSET,
+        ] {
+            let Some(value) = self.first_object_of(node, predicate) else {
+                continue;
+            };
+            let iri = NamedNode::from(predicate);
+            let function = Term::NamedNode(iri.clone());
+            if (self.has_type(&function, sh::SPARQL_FUNCTION)
+                || self.has_type(&function, sh::FUNCTION))
+                && native_quads(self.data, Some(node), None, None, GraphFilter::AnyGraph)
+                    .iter()
+                    .all(|(_, head, object)| head == &iri && object == &value)
+                && let Ok(items) = self.walk_rdf_list(&value, node)
+            {
+                return self.parse_positional_call(node, iri, items).map(Some);
+            }
+            self.require_rec_form(
+                false,
+                self.current_shape.as_ref().unwrap_or(node),
+                predicate,
+                &value,
+                "SHACL Advanced Features §§6.4 and 7–8",
+                "a single declared function predicate with an RDF argument list, not a later expression operator",
+            )?;
+        }
+        Ok(None)
     }
 
     /// Parse the non-paging *core* of a node expression.
@@ -2229,6 +2279,15 @@ impl Parser<'_> {
         } else {
             vec![args_head]
         };
+        self.parse_positional_call(node, fn_iri, items)
+    }
+
+    fn parse_positional_call(
+        &mut self,
+        node: &Term,
+        fn_iri: NamedNode,
+        items: Vec<Term>,
+    ) -> Result<NodeExpr, String> {
         // A custom function's argument is evaluated where its body reads it, in the
         // empty scope (§6.3), so it is parsed in that scope; every other call's
         // arguments are evaluated in the call site's own scope.

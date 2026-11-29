@@ -70,6 +70,7 @@ use crate::data_view::ShaclRead as _;
 use crate::engine::resolve_focus_nodes;
 use crate::expression::{NodeExpr, RecursionGuard, eval_planned_node_expr};
 use crate::model::{rdf, sh};
+use crate::shapes::link::GrammarAdmittedShapes;
 use crate::shapes::{Path, Shape, Shapes, Target};
 use crate::srl::reads::{Anchor, ReadPattern};
 use crate::srl::{self, Inference};
@@ -243,20 +244,84 @@ pub struct RuleGraph {
     pub global_rules: Vec<Rule>,
     /// Every `sh:RuleSet` of the shapes graph, in IRI order.
     pub rule_sets: Vec<RuleSetDeclaration>,
-    /// Whether the shapes graph declares `sh:entailment sh:RulesEntailment`, so
+    /// Whether the shapes graph declares the all-rules entailment regime, so
     /// validation runs the rules first. SHACL 1.2 Inference Rules: "Validation engines
     /// that do support the SHACL rules entailment regime execute the rules following the
     /// rules execution instructions prior to performing the actual validation."
     pub entailment: bool,
     /// The rule sets the shapes graph names as values of `sh:entailment`, in IRI order.
-    /// Empty under a law that does not define them: the working draft (which refuses
-    /// the declaration at load) and the 2017 Recommendation. The editor's draft
+    /// The working draft and 2017 Recommendation refuse a nonempty selection.
+    /// The editor's draft
     /// (`shacl-ed-2026-10-16`) of SHACL 1.2 Inference Rules, "Entailment using Rule
     /// Sets", defines them: "If the shapes graph has
     /// more than one such value for sh:entailment, or also has the value
     /// sh:RulesEntailment, then the rules of all of them are executed together as a
     /// single rule set."
     pub entailment_rule_sets: Vec<NamedNode>,
+}
+
+impl RuleGraph {
+    /// Whether the effective named selection includes the compatibility alias.
+    /// An explicit all-rules selection makes every named selection redundant.
+    pub(crate) fn selects_rules_alias_as_set(&self) -> bool {
+        !self.entailment
+            && self
+                .entailment_rule_sets
+                .iter()
+                .any(|iri| iri.as_str() == sh::RULES)
+    }
+
+    /// Only a retained named alias can gain all-rules meaning under Legacy.
+    /// A programmatic selection with no matching RDF declaration keeps its
+    /// meaning. Ordinary models stop before touching any RDF index.
+    pub(crate) fn needs_legacy_entailment_replay(
+        &self,
+        dataset: &::purrdf_rdf::RdfDataset,
+    ) -> bool {
+        if !self.selects_rules_alias_as_set() {
+            return false;
+        }
+        let (Some(predicate), Some(alias)) = (
+            dataset.term_id_by_iri(sh::ENTAILMENT),
+            dataset.term_id_by_iri(sh::RULES),
+        ) else {
+            return false;
+        };
+        quads_for_pattern_ids(
+            dataset,
+            None,
+            Some(predicate),
+            Some(alias),
+            GraphFilter::AnyGraph,
+        )
+        .next()
+        .is_some()
+    }
+
+    /// Check the effective regimes, including ones added without RDF declarations.
+    /// Source admission retains actual authored spellings before reaching this check.
+    pub(crate) fn admit_entailment(
+        &self,
+        profile: crate::ShaclProfile,
+    ) -> Result<(), crate::ShapesError> {
+        let refuse = |iri, named_rule_set| {
+            crate::PreparationRefusal::unsupported_entailment(
+                None,
+                Term::NamedNode(iri),
+                profile,
+                named_rule_set,
+            )
+        };
+        if self.entailment && !profile.reads_all_rules_entailment(sh::RULES_ENTAILMENT) {
+            return Err(refuse(NamedNode::from(sh::RULES_ENTAILMENT), false));
+        }
+        if let Some(iri) = self.entailment_rule_sets.first()
+            && !profile.reads_editors_draft_semantics()
+        {
+            return Err(refuse(iri.clone(), true));
+        }
+        Ok(())
+    }
 }
 
 /// What a host declares a `sh:ruleProcessor` value to mean.
@@ -1078,19 +1143,20 @@ pub fn infer_complete(
     shapes: &Shapes,
     options: &RuleOptions,
 ) -> Result<Inference, crate::report::CompleteValidationError> {
-    infer_complete_from(data, shapes, options, None)
+    infer_complete_from(data, GrammarAdmittedShapes::admit(shapes)?, options, None)
 }
 
 fn infer_complete_from(
     data: &ShaclData,
-    shapes: &Shapes,
+    admitted: GrammarAdmittedShapes<'_>,
     options: &RuleOptions,
     original: Option<&RdfDataset>,
 ) -> Result<Inference, crate::report::CompleteValidationError> {
+    let shapes = admitted.shapes();
     let execute = || {
         infer_from(
             data,
-            shapes,
+            admitted,
             options,
             srl::eval::Reexecution::Incremental,
             original,
@@ -1214,12 +1280,13 @@ pub fn run_rules_with_options(
 ) -> Result<Inference, crate::error::ShapesError> {
     match source {
         RuleSource::Shapes(shapes) => {
+            let admitted = GrammarAdmittedShapes::admit(shapes)?;
             let law = options.dataset_law_for(shapes);
             law.check_base_graph_name(data)?;
             let original = law.base_graph_iri().map(|_| data);
             let projected = crate::engine::project_dataset(data)?;
             let holder = ShaclData::new(Arc::clone(&projected), projected, None);
-            infer_complete_from(&holder, shapes, options, original)
+            infer_complete_from(&holder, admitted, options, original)
                 .map_err(crate::report::CompleteValidationError::into_shapes)
         }
         RuleSource::Srl(_) if options.dataset_law() != RuleDatasetLaw::Legacy => Err(format!(
@@ -1247,18 +1314,25 @@ pub(crate) fn infer_with(
     options: &RuleOptions,
     reexecution: srl::eval::Reexecution,
 ) -> Result<Inference, crate::error::ShapesError> {
-    infer_from(data, shapes, options, reexecution, None)
+    infer_from(
+        data,
+        GrammarAdmittedShapes::admit(shapes)?,
+        options,
+        reexecution,
+        None,
+    )
 }
 
 /// The projected data drives rule execution. When a raw dataset is supplied,
 /// its original default graph alone is the named base.
 fn infer_from(
     data: &ShaclData,
-    shapes: &Shapes,
+    admitted: GrammarAdmittedShapes<'_>,
     options: &RuleOptions,
     reexecution: srl::eval::Reexecution,
     original: Option<&RdfDataset>,
 ) -> Result<Inference, crate::error::ShapesError> {
+    let shapes = admitted.shapes();
     // Declared SHACL-AF functions, and any caller-injected custom aggregates, are in
     // scope for node expressions and CONSTRUCT bodies for the whole run; the guards
     // restore the previous tables on drop.
@@ -1271,7 +1345,7 @@ fn infer_from(
     srl::eval::evaluate_from(
         &rule_set,
         data,
-        shapes,
+        admitted,
         options,
         reexecution,
         None,
@@ -1371,6 +1445,11 @@ pub fn shacl_rule_set<'a>(
         }
     }
     for rule in &shapes.rules.global_rules {
+        if shapes.validation_options().shacl_profile == crate::profile::ShaclProfile::REC_20170720
+            && matches!(rule.body, RuleBody::Triple { .. })
+        {
+            continue;
+        }
         if selected(rule) {
             check_rule_processors(rule, options)?;
             if !rule.deactivated {
@@ -2113,9 +2192,11 @@ fn derives_expected(view: crate::shapes::PropertyView<'_>, expected: &FastSet<&s
 /// Returns an error when target resolution or an expression evaluation fails.
 pub(crate) fn expected_derived_triples(
     data: &ShaclData,
-    shapes: &Shapes,
+    admitted: GrammarAdmittedShapes<'_>,
     expected: &FastSet<&str>,
 ) -> Result<Vec<[Term; 3]>, crate::error::ShapesError> {
+    let shapes = admitted.shapes();
+    let profile = shapes.validation_options.shacl_profile;
     let mut out: Vec<[Term; 3]> = Vec::new();
     for shape in &shapes.node_shapes {
         if shape.deactivated {
@@ -2818,6 +2899,62 @@ mod tests {
     // ── Parsing ────────────────────────────────────────────────────────────────
 
     #[test]
+    fn dated_explicit_shape_targets_agree_in_rules_and_srl() {
+        use crate::engine::{ValidationOptions, parse_shapes_with_options};
+        use crate::profile::ShaclProfile;
+
+        let shapes_text = format!(
+            "{PREFIXES}
+            ex:DataTarget a sh:NodeShape ;
+                sh:rule [ a sh:TripleRule ; sh:subject ex:focus ;
+                          sh:predicate ex:hit ; sh:object ex:DataTarget ] .
+            ex:DeclaredTarget a sh:NodeShape ; sh:targetNode ex:control ;
+                sh:rule [ a sh:TripleRule ; sh:subject ex:control ;
+                          sh:predicate ex:hit ; sh:object ex:DeclaredTarget ] ."
+        );
+        let dataset = crate::text_ingest::parse_turtle_to_dataset(
+            &format!("{PREFIXES} ex:focus sh:shape ex:DataTarget ."),
+            None,
+        )
+        .unwrap();
+        let data = ShaclData::new(Arc::clone(&dataset), Arc::clone(&dataset), None);
+        let declared = [ex("control"), ex("hit"), ex("DeclaredTarget")];
+        let data_target = [ex("focus"), ex("hit"), ex("DataTarget")];
+        let options = RuleOptions::default();
+        for (profile, expected) in [
+            (ShaclProfile::REC_20170720, vec![declared.clone()]),
+            (ShaclProfile::ED_20261126, vec![declared, data_target]),
+        ] {
+            let shapes = parse_shapes_with_options(
+                &shapes_text,
+                None,
+                None,
+                None,
+                &crate::imports::ShapesImports::new(),
+                &ValidationOptions::default().with_profile(profile),
+            )
+            .expect("the attached AF rules are valid");
+            let rules = run_rules_with_options(RuleSource::Shapes(&shapes), &dataset, &options)
+                .expect("rules run");
+            let srl = srl::eval::evaluate(
+                &shacl_rule_set(&shapes, &options).expect("lower attached rules"),
+                &data,
+                &shapes,
+                &options,
+            )
+            .expect("SRL runs");
+            for inferred in [rules.inferred(), srl.inferred()] {
+                let mut triples: Vec<_> = inferred
+                    .iter()
+                    .map(|terms| terms.each_ref().map(ToString::to_string))
+                    .collect();
+                triples.sort_unstable();
+                assert_eq!(triples, expected, "profile {}", profile.id());
+            }
+        }
+    }
+
+    #[test]
     fn derived_values_use_the_graph_owner_for_bare_shape_targets() {
         let mut shapes = parse_shapes(
             "ex:Selection sh:node ex:Named .
@@ -2839,10 +2976,96 @@ mod tests {
         .unwrap();
         let data = ShaclData::new(Arc::clone(&dataset), dataset, None);
         let expected = FastSet::from_iter(["http://example.org/ns#derived"]);
-        let triples = expected_derived_triples(&data, &shapes, &expected).unwrap();
+        let admitted = GrammarAdmittedShapes::admit(&shapes).unwrap();
+        let triples = expected_derived_triples(&data, admitted, &expected).unwrap();
         assert!(triples.iter().any(|[s, p, o]| s.to_string() == ex("a")
             && p.to_string() == ex("derived")
             && o.to_string() == ex("value")));
+    }
+
+    #[test]
+    fn rules_admit_copied_target_grammar_before_deactivation() {
+        use crate::engine::{ValidationOptions, parse_shapes_with_options};
+        use crate::error::{PreparationRefusal, ShapesError};
+        use crate::profile::ShaclProfile;
+        use crate::shapes::Target;
+
+        let parse = |body, profile| {
+            parse_shapes_with_options(
+                &format!("{PREFIXES} @prefix sparql: <http://www.w3.org/ns/sparql#> . {body}"),
+                None,
+                None,
+                None,
+                &crate::imports::ShapesImports::new(),
+                &ValidationOptions::default().with_profile(profile),
+            )
+            .unwrap()
+        };
+        let latest = ShaclProfile::ED_20261126;
+        let containing = parse(
+            "ex:S a sh:NodeShape ; sh:property [ sh:path ex:derived ; sh:values ex:value ] .",
+            latest,
+        );
+        let dataset = crate::text_ingest::parse_turtle_to_dataset("", None).unwrap();
+        let data = ShaclData::new(Arc::clone(&dataset), Arc::clone(&dataset), None);
+        let expected = FastSet::from_iter(["http://example.org/ns#derived"]);
+        for profile in [latest, ShaclProfile::ED_20261106] {
+            let source = parse(
+                "ex:Gate a sh:NodeShape ; sh:targetNode [ sparql:sameTerm ( sh:this ex:n ) ] .",
+                profile,
+            );
+            let gate = &source.node_shapes[0];
+            let [Target::NodeExpression(expression)] = gate.targets.as_slice() else {
+                panic!("the source model has one structured target");
+            };
+            for target in [
+                Target::Where(Box::new(gate.clone())),
+                Target::NodeExpression(NodeExpr::Owned {
+                    expr: Box::new(expression.clone()),
+                    owner: Arc::clone(gate.owner.as_ref().unwrap()),
+                }),
+            ] {
+                let mut shapes = containing.clone();
+                let root = &mut shapes.node_shapes[0];
+                root.targets.push(target);
+                root.deactivated = true;
+                let options = RuleOptions::default();
+                let rules = run_rules_with_options(RuleSource::Shapes(&shapes), &dataset, &options)
+                    .map(|inference| inference.inferred().is_empty());
+                let srl = srl::eval::evaluate(
+                    &shacl_rule_set(&shapes, &options).unwrap(),
+                    &data,
+                    &shapes,
+                    &options,
+                )
+                .map(|inference| inference.inferred().is_empty());
+                let derived = GrammarAdmittedShapes::admit(&shapes)
+                    .and_then(|admitted| expected_derived_triples(&data, admitted, &expected))
+                    .map(|triples| triples.is_empty());
+                if profile == latest {
+                    assert!(matches!(rules, Ok(true)));
+                    assert!(matches!(srl, Ok(true)));
+                    assert!(matches!(derived, Ok(true)));
+                } else {
+                    let is_stale = |error: &ShapesError| {
+                        matches!(
+                            error,
+                            ShapesError::Preparation(
+                                PreparationRefusal::IncompatibleNodeExpressionGrammar(
+                                    ShaclProfile::ED_20261126
+                                )
+                            )
+                        )
+                    };
+                    assert!(
+                        rules.as_ref().err().is_some_and(is_stale)
+                            && matches!(&srl, Err(RulesError::Shapes(error)) if is_stale(error))
+                            && derived.as_ref().err().is_some_and(is_stale),
+                        "stale grammar was not refused: rules={rules:?}, SRL={srl:?}, derived={derived:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

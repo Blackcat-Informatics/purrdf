@@ -18,11 +18,10 @@
 //!
 //! # Rule nodes against the census
 //!
-//! Every `sh:` predicate of a rule node, of a rule set and of a SPARQL rule template is
-//! looked up in the census ([`crate::spec::census`]): a term the census does not know, a
-//! term it classifies as refused, and a term that belongs on some other kind of node
-//! (a constraint parameter on a rule) are load errors naming the term and the node, never
-//! silently walked past.
+//! Every `sh:` predicate of a rule node, rule set or SPARQL rule template is checked
+//! against the census ([`crate::spec::census`]) unless its native role is inactive
+//! under the selected law. Unknown, refused and misplaced terms are load errors
+//! naming the term and the node.
 
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
 use purrdf_rdf::{FastSet, TermId};
@@ -104,8 +103,8 @@ impl Parser<'_> {
     ///
     /// # Errors
     ///
-    /// A malformed global rule, rule set or template; an `sh:entailment` value that is neither
-    /// `sh:RulesEntailment` nor a declared rule set.
+    /// A malformed global rule, rule set or template, or an entailment regime
+    /// the selected profile does not support.
     pub(crate) fn parse_rule_graph(&mut self) -> Result<RuleGraph, String> {
         let (entailment, entailment_rule_sets) = self.parse_entailment()?;
         let linked: FastSet<Term> = self
@@ -117,8 +116,10 @@ impl Parser<'_> {
         for node in self.rule_typed_nodes() {
             candidates.insert(node);
         }
-        for (_, _, member) in self.quads_with(None, Some(sh::HAS_RULE), None) {
-            candidates.insert(member);
+        if self.profile.recognizes_native_role(sh::HAS_RULE) {
+            for (_, _, member) in self.quads_with(None, Some(sh::HAS_RULE), None) {
+                candidates.insert(member);
+            }
         }
         let mut globals: Vec<Term> = candidates
             .into_iter()
@@ -126,7 +127,17 @@ impl Parser<'_> {
             .collect();
         crate::term::sort_terms_canonical(&mut globals);
         let mut global_rules = Vec::with_capacity(globals.len());
+        let mut instances = ShaclInstances::new(self.data, self.profile);
+        let triple_rule = self.data.term_id_by_iri(sh::TRIPLE_RULE);
         for node in globals {
+            // AF §8 attaches rules to shapes via sh:rule. A TripleRule
+            // declaration alone is not an executable occurrence in that law.
+            if self.profile() == crate::profile::ShaclProfile::REC_20170720
+                && resolve_id(self.data, &node)
+                    .is_some_and(|id| instances.is_instance(id, triple_rule))
+            {
+                continue;
+            }
             global_rules.push(self.parse_rule(None, &node)?);
         }
         let rule_sets = self.parse_rule_sets()?;
@@ -142,12 +153,14 @@ impl Parser<'_> {
     }
 
     /// The entailment regimes the shapes graph declares: whether it names
-    /// `sh:RulesEntailment`, and the rule sets it names, in IRI order.
+    /// the all-rules regime, and the rule sets it names, in IRI order.
     ///
     /// SHACL 1.2 Core: "If a shapes graph contains any triple with the predicate
     /// sh:entailment and the object E and the SHACL processor does not support E as an
     /// entailment regime for the given data graph then the processor MUST signal a
-    /// failure." This processor supports `sh:RulesEntailment` and, under the law
+    /// failure." SHACL 2017 §1.5 imposes the same requirement. SHACL 1.2 laws
+    /// support `sh:RulesEntailment`. The compatibility law also reads
+    /// `sh:Rules` (SHACL Advanced Features §8.3). Under the law
     /// that reads the editor's draft's "Entailment using Rule Sets" ([`ShaclProfile::ED_20261016`](crate::profile::ShaclProfile::ED_20261016),
     /// SHACL 1.2 Inference Rules: "Any rule set can be used as a value of
     /// sh:entailment, i.e. any IRI that is a SHACL instance of sh:RuleSet in the shapes
@@ -157,40 +170,31 @@ impl Parser<'_> {
     fn parse_entailment(&self) -> Result<(bool, Vec<NamedNode>), String> {
         let mut rules = false;
         let mut sets: Vec<NamedNode> = Vec::new();
-        let mut instances = ShaclInstances::new(self.data);
+        let mut instances = ShaclInstances::new(self.data, self.profile);
         for (subject, _, object) in self.quads_with(None, Some(sh::ENTAILMENT), None) {
-            if object == Term::NamedNode(NamedNode::from(sh::RULES_ENTAILMENT)) {
-                rules = true;
-                continue;
-            }
-            let is_rule_set =
-                matches!(&object, Term::NamedNode(_)) && self.is_rule_set(&mut instances, &object);
-            if is_rule_set && !self.profile.reads_editors_draft_semantics() {
-                return Err(format!(
-                    "the shapes graph declares {subject} sh:entailment {object}, a rule set; \
-                     under {} the only entailment regime this processor supports from \
-                     SHACL 1.2 Inference Rules is sh:RulesEntailment (\"the IRI \
-                     sh:RulesEntailment, which executes all rules of the shapes graph\"), and \
-                     SHACL requires a processor to signal a failure for a regime it does not \
-                     support; rule sets as sh:entailment values are first defined by the \
-                     editor's draft {}",
-                    self.profile,
-                    crate::profile::ShaclProfile::ED_20261016
-                ));
-            }
-            if let Term::NamedNode(iri) = &object
-                && is_rule_set
-            {
-                if !sets.contains(iri) {
-                    sets.push(iri.clone());
+            let named_rule_set = if let Term::NamedNode(iri) = &object {
+                if self.profile.reads_all_rules_entailment(iri.as_str()) {
+                    rules = true;
+                    continue;
                 }
-                continue;
-            }
-            return Err(format!(
-                "the shapes graph declares {subject} sh:entailment {object}; this processor \
-                 supports the entailment regime sh:RulesEntailment and the rule sets of the \
-                 shapes graph (SHACL instances of sh:RuleSet), and SHACL requires a processor \
-                 to signal a failure for a regime it does not support"
+                let named_rule_set = self.is_rule_set(&mut instances, &object);
+                if named_rule_set && self.profile.reads_editors_draft_semantics() {
+                    if !sets.contains(iri) {
+                        sets.push(iri.clone());
+                    }
+                    continue;
+                }
+                named_rule_set
+            } else {
+                false
+            };
+            return Err(self.retain_native_refusal(
+                crate::PreparationRefusal::unsupported_entailment(
+                    Some(subject),
+                    object,
+                    self.profile,
+                    named_rule_set,
+                ),
             ));
         }
         sets.sort_by(|a, b| a.as_str().cmp(b.as_str()));
@@ -212,7 +216,7 @@ impl Parser<'_> {
     /// `sh:SPARQLRule`, or an instance of a SPARQL rule template, in canonical order.
     fn rule_typed_nodes(&self) -> Vec<Term> {
         let templates = self.rule_templates();
-        let mut instances = ShaclInstances::new(self.data);
+        let mut instances = ShaclInstances::new(self.data, self.profile);
         let classes: Vec<Option<TermId>> = [sh::RULE_CLASS, sh::TRIPLE_RULE, sh::SPARQL_RULE]
             .iter()
             .map(|iri| self.data.term_id_by_iri(iri))
@@ -235,13 +239,26 @@ impl Parser<'_> {
 
     /// Every SPARQL rule template: the SHACL instances of `sh:SPARQLRuleTemplate`.
     fn rule_templates(&self) -> Vec<Term> {
-        let mut instances = ShaclInstances::new(self.data);
-        let class = self.data.term_id_by_iri(sh::SPARQL_RULE_TEMPLATE);
+        if !self
+            .profile
+            .recognizes_native_role(sh::SPARQL_RULE_TEMPLATE)
+        {
+            return Vec::new();
+        }
+        self.declared_rule_templates()
+    }
+
+    /// Asserted template declarations, without selecting their executable role.
+    pub(super) fn declared_rule_templates(&self) -> Vec<Term> {
+        let Some(class) = self.data.term_id_by_iri(sh::SPARQL_RULE_TEMPLATE) else {
+            return Vec::new();
+        };
+        let mut instances = ShaclInstances::new(self.data, self.profile);
         let mut out: Vec<Term> = Vec::new();
         for (subject, _, _) in self.quads_with(None, Some(rdf::TYPE), None) {
             if !out.contains(&subject)
                 && resolve_id(self.data, &subject)
-                    .is_some_and(|node| instances.is_instance(node, class))
+                    .is_some_and(|node| instances.is_instance(node, Some(class)))
             {
                 out.push(subject);
             }
@@ -263,8 +280,11 @@ impl Parser<'_> {
     /// declared rule set is refused here, at load, whichever regimes the shapes graph
     /// names; include cycles are allowed, the closure being a set.
     fn parse_rule_sets(&self) -> Result<Vec<RuleSetDeclaration>, String> {
+        if !self.profile.recognizes_native_role(sh::RULE_SET) {
+            return Ok(Vec::new());
+        }
         let mut nodes: Vec<Term> = Vec::new();
-        let mut instances = ShaclInstances::new(self.data);
+        let mut instances = ShaclInstances::new(self.data, self.profile);
         for (subject, _, _) in self.quads_with(None, Some(rdf::TYPE), None) {
             if self.is_rule_set(&mut instances, &subject) {
                 nodes.push(subject);
@@ -281,10 +301,10 @@ impl Parser<'_> {
                      instances of sh:RuleSet have an IRI\""
                 ));
             };
-            let mut rules = self.objects_of(&node, sh::HAS_RULE);
+            let mut rules = self.native_objects_of(&node, sh::HAS_RULE);
             crate::term::sort_terms_canonical(&mut rules);
             let mut includes: Vec<NamedNode> = Vec::new();
-            for value in self.objects_of(&node, sh::INCLUDES_RULE_SET) {
+            for value in self.native_objects_of(&node, sh::INCLUDES_RULE_SET) {
                 let Term::NamedNode(iri) = value else {
                     return Err(format!(
                         "sh:includesRuleSet on rule set {node} must be an IRI, got {value}"
@@ -320,7 +340,7 @@ impl Parser<'_> {
     /// The `sh:ruleProcessor` values of `node`: "The values of sh:ruleProcessor are
     /// IRIs, or literals with datatype xsd:string."
     fn processors_of(&self, node: &Term) -> Result<Vec<Term>, String> {
-        let mut out = self.objects_of(node, sh::RULE_PROCESSOR);
+        let mut out = self.native_objects_of(node, sh::RULE_PROCESSOR);
         for value in &out {
             let ok = match value {
                 Term::NamedNode(_) => true,
@@ -338,12 +358,12 @@ impl Parser<'_> {
         Ok(out)
     }
 
-    /// Check every `sh:` predicate of `node` against the census: it must be known,
-    /// implemented, and one of `allowed` or a non-validating term.
+    /// Check `node`'s `sh:` predicates with active native roles against the census:
+    /// each must be known, implemented, and one of `allowed` or a non-validating term.
     fn check_census(&self, node: &Term, kind: &str, allowed: &[&str]) -> Result<(), String> {
         for (_, predicate, _) in self.quads_with_subject(node) {
             let p = predicate.as_str();
-            if !census::is_census_namespace(p) {
+            if !census::is_census_namespace(p) || !self.profile.recognizes_native_role(p) {
                 continue;
             }
             let Some(row) = census::classify(p) else {
@@ -381,7 +401,7 @@ impl Parser<'_> {
     /// The rule type of `rule_node`.
     fn rule_kind(&self, rule_node: &Term) -> Result<RuleKind, String> {
         let templates = self.rule_templates();
-        let mut instances = ShaclInstances::new(self.data);
+        let mut instances = ShaclInstances::new(self.data, self.profile);
         let node = resolve_id(self.data, rule_node);
         let is = |instances: &mut ShaclInstances<'_>, iri: &str| {
             node.is_some_and(|node| instances.is_instance(node, self.data.term_id_by_iri(iri)))
@@ -458,7 +478,7 @@ impl Parser<'_> {
         let deactivated = self.deactivated_of(rule_node)?;
         let layer = self.numeric_of(rule_node, sh::LAYER)?;
         let order = self.numeric_of(rule_node, sh::ORDER)?;
-        let run_once = match self.first_object_of(rule_node, sh::RUN_ONCE) {
+        let run_once = match self.native_first_object_of(rule_node, sh::RUN_ONCE) {
             None => false,
             Some(value) => crate::shapes::parser_boolean(&value).ok_or_else(|| {
                 format!(
@@ -475,7 +495,12 @@ impl Parser<'_> {
         let prebound_this = shape.is_some();
 
         let body = match kind {
-            RuleKind::Triple => self.parse_triple_rule(rule_node)?,
+            RuleKind::Triple => {
+                let saved_shape = self.current_shape.replace(owner);
+                let body = self.parse_triple_rule(rule_node);
+                self.current_shape = saved_shape;
+                body?
+            }
             RuleKind::Sparql => {
                 let owners: Vec<&Term> = shape
                     .into_iter()
@@ -550,7 +575,7 @@ impl Parser<'_> {
     /// one value for the property" `sh:deactivated`, `sh:layer`, `sh:order`, `sh:runOnce`.
     fn at_most_one(&self, node: &Term, predicates: &[&str]) -> Result<(), String> {
         for predicate in predicates {
-            if self.objects_of(node, predicate).len() > 1 {
+            if self.native_objects_of(node, predicate).len() > 1 {
                 return Err(format!(
                     "rule {node} has more than one value for <{predicate}>; SHACL 1.2 Inference \
                      Rules: \"Each rule may have at most one value\" for it"
@@ -564,7 +589,7 @@ impl Parser<'_> {
     /// xsd:decimal". A finite value only: the value partitions execution, and `NaN` or an
     /// infinity has no position.
     fn numeric_of(&self, node: &Term, predicate: &str) -> Result<Option<OrderKey>, String> {
-        let Some(value) = self.first_object_of(node, predicate) else {
+        let Some(value) = self.native_first_object_of(node, predicate) else {
             return Ok(None);
         };
         let parsed = match &value {
@@ -605,7 +630,7 @@ impl Parser<'_> {
     /// value that is not an IRI names no derived triple and is refused.
     fn expected_predicates_of(&self, rule_node: &Term) -> Result<Vec<NamedNode>, String> {
         let mut predicates: Vec<NamedNode> = Vec::new();
-        for value in self.objects_of(rule_node, sh::EXPECTED_PREDICATE) {
+        for value in self.native_objects_of(rule_node, sh::EXPECTED_PREDICATE) {
             let Term::NamedNode(predicate) = value else {
                 return Err(format!(
                     "sh:expectedPredicate on rule {rule_node} must be an IRI (a predicate), got \
@@ -736,7 +761,7 @@ impl Parser<'_> {
         ) else {
             return Ok(());
         };
-        let mut instances = ShaclInstances::new(self.data);
+        let mut instances = ShaclInstances::new(self.data, self.profile);
         let class_shape = |instances: &mut ShaclInstances<'_>, id| {
             instances.is_node_shape(id) && instances.is_class(id)
         };

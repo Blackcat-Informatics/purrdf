@@ -58,9 +58,9 @@ use crate::constraints::conforms_with_id_depth;
 use crate::data::{GraphFilter, ShaclData, quads_for_pattern_ids, resolve_id};
 use crate::data_view::ShaclRead;
 use crate::engine::FocusNode;
+use crate::engine::ValidationOptions;
 use crate::expression::NodeExpr;
 use crate::model::sh;
-use crate::report::ConformanceDisallows;
 use crate::shapes::{Constraint, Path, Shape};
 use crate::term::{NamedNode, Term};
 
@@ -72,9 +72,19 @@ const MAX_NARROWING_DEPTH: u32 = 8;
 /// The data-graph nodes that declare `shape` as their shape through `sh:shape`,
 /// deduplicated, in first-seen order.
 ///
-/// Empty when the data graph interns neither `sh:shape` nor the shape's term —
+/// The 2017 Recommendation defines target declarations in the shapes graph
+/// (§§2.1.3, 3.2 and 3.4). A data-side `sh:shape` triple is ordinary RDF,
+/// not an explicit target.
+/// Otherwise, empty when the data graph lacks either the predicate or shape —
 /// the ordinary case, answered by two interner lookups.
-pub(crate) fn declared_shape_targets(data: &ShaclData, shape: &Term) -> Vec<TermId> {
+pub(crate) fn declared_shape_targets(
+    data: &ShaclData,
+    shape: &Term,
+    profile: crate::profile::ShaclProfile,
+) -> Vec<TermId> {
+    if !profile.reads_explicit_shape_targets() {
+        return Vec::new();
+    }
     let ds = data.core_view();
     let Some(predicate) = ds.term_id_by_iri(sh::SHAPE) else {
         return Vec::new();
@@ -96,7 +106,7 @@ pub(crate) fn declared_shape_targets(data: &ShaclData, shape: &Term) -> Vec<Term
 }
 
 /// The nodes of the data graph that conform to `shape`, the value of one
-/// `sh:targetWhere`, judged under the run's `disallows` (see the module docs).
+/// `sh:targetWhere`, judged under the request's conformance law.
 ///
 /// # Errors
 ///
@@ -141,7 +151,7 @@ fn where_targets_with_plan(
         narrowing(
             data,
             plan.shape(),
-            &request.conformance_disallows,
+            request,
             plan.model().map(std::sync::Arc::as_ref),
             0,
         )?
@@ -214,14 +224,14 @@ pub(crate) fn node_expression_targets(
 fn narrowing(
     data: &ShaclData,
     shape: &Shape,
-    disallows: &ConformanceDisallows,
+    options: &ValidationOptions,
     model: Option<&crate::shapes::ModelOwner>,
     depth: u32,
 ) -> Result<Option<Vec<TermId>>, crate::PreparationRefusal> {
     if depth > MAX_NARROWING_DEPTH
         || shape.deactivated
         || !shape.deactivated_when.is_empty()
-        || !disallows.contains(&shape.severity)
+        || !options.severity_blocks_conformance(&shape.severity)
         || !shape.constraint_annotations.is_empty()
     {
         return Ok(None);
@@ -242,7 +252,7 @@ fn narrowing(
                 let definition = model
                     .ok_or(crate::PreparationRefusal::UnboundReference)?
                     .definition_required(target)?;
-                if let Some(ids) = narrowing(data, definition, disallows, model, depth + 1)? {
+                if let Some(ids) = narrowing(data, definition, options, model, depth + 1)? {
                     offer(ids);
                 }
             }
@@ -251,13 +261,13 @@ fn narrowing(
             Constraint::In(members) => offer(graph_nodes_among(data, members.iter())),
             Constraint::And(operands) => {
                 for operand in operands {
-                    if let Some(ids) = narrowing(data, operand, disallows, model, depth + 1)? {
+                    if let Some(ids) = narrowing(data, operand, options, model, depth + 1)? {
                         offer(ids);
                     }
                 }
             }
             Constraint::Node(operand) => {
-                if let Some(ids) = narrowing(data, operand, disallows, model, depth + 1)? {
+                if let Some(ids) = narrowing(data, operand, options, model, depth + 1)? {
                     offer(ids);
                 }
             }
@@ -265,7 +275,7 @@ fn narrowing(
         }
     }
     for property in shape.properties_in(model) {
-        if let Some(ids) = property_narrowing(data, property?, disallows) {
+        if let Some(ids) = property_narrowing(data, property?, options) {
             offer(ids);
         }
     }
@@ -278,7 +288,7 @@ fn narrowing(
 fn property_narrowing(
     data: &ShaclData,
     view: crate::shapes::PropertyView<'_>,
-    disallows: &ConformanceDisallows,
+    options: &ValidationOptions,
 ) -> Option<Vec<TermId>> {
     let property = view.property;
     // A computed value node (`sh:values`, `sh:defaultValue`) satisfies
@@ -289,7 +299,7 @@ fn property_narrowing(
             .edge
             .is_some_and(|edge| !edge.deactivated_when.is_empty())
         || !property.deactivated_when.is_empty()
-        || !disallows.contains(view.severity())
+        || !options.severity_blocks_conformance(view.severity())
         || !property.constraint_annotations.is_empty()
         || property.values.is_some()
         || property.default_value.is_some()

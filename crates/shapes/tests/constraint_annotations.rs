@@ -22,14 +22,17 @@ mod turtle;
 use std::sync::Arc;
 
 use purrdf_shapes::engine::{
-    PreparedShapes, ValidationOptions, validate_dataset_with_shapes_graph,
+    PreparedShapes, ValidationOptions, parse_shapes_with_options,
+    validate_dataset_with_shapes_graph,
 };
-use purrdf_shapes::product::{HostBindings, ShapesProduct, ShapesProfile};
+use purrdf_shapes::product::{HostBindings, ProductDimension, ShapesProduct, ShapesProfile};
 use purrdf_shapes::report::{
-    ConformanceDisallows, Severity, ValidationReport, conformance_disallows_from_dataset,
+    CompleteValidationError, ConformanceDisallows, Severity, ValidationReport,
+    conformance_disallows_from_dataset,
 };
 use purrdf_shapes::shapes::Shapes;
 use purrdf_shapes::term::{Literal, NamedNode, Term};
+use purrdf_shapes::{PreparationRefusal, ShaclProfile, ShapesError, ShapesImports};
 
 const PREFIXES: &str = "
 @prefix ex:   <http://example.org/ns#> .
@@ -288,6 +291,233 @@ fn a_reifier_severity_and_message_beat_the_shapes() {
             ),
         ]
     );
+}
+
+#[test]
+fn the_2017_profile_keeps_parameter_reifiers_inert_without_removing_rdf() {
+    let source = r#"
+        ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:severity sh:Info ;
+            sh:message "shape message" ; sh:hasValue ex:required ; sh:property ex:P, ex:Q .
+        ex:P sh:path ex:p ; sh:minCount 1 ; sh:severity sh:Info ; sh:message "shape message" .
+        ex:Q sh:path ex:q ; sh:pattern "^z$" ; sh:severity sh:Info ; sh:message "shape message" .
+        ex:disabled rdf:reifies <<( ex:S sh:hasValue ex:required )>> ; sh:deactivated true .
+        ex:graded rdf:reifies <<( ex:S sh:property ex:P )>> ; sh:severity sh:Warning .
+        ex:described rdf:reifies <<( ex:S sh:property ex:Q )>> ; sh:message "reifier message" .
+    "#;
+    let data_ttl = r#"ex:a ex:q "x" ."#;
+    let data = turtle::data(PREFIXES, data_ttl);
+    let shape_message = ["\"shape message\""];
+    let reifier_message = ["\"reifier message\""];
+    let rec = [
+        row("HasValueConstraintComponent", "Info", &shape_message),
+        row("MinCountConstraintComponent", "Info", &shape_message),
+        row("PatternConstraintComponent", "Info", &shape_message),
+    ];
+    let annotated = [
+        row("MinCountConstraintComponent", "Warning", &shape_message),
+        row("PatternConstraintComponent", "Info", &reifier_message),
+    ];
+    for (profile, expected) in [
+        (ShaclProfile::REC_20170720, rec.as_slice()),
+        (ShaclProfile::ED_20261126, annotated.as_slice()),
+        (ShaclProfile::LEGACY, annotated.as_slice()),
+    ] {
+        let shapes = Arc::new(
+            parse_shapes_with_options(
+                &format!("{PREFIXES}{source}"),
+                None,
+                None,
+                None,
+                &ShapesImports::new(),
+                &ValidationOptions::default().with_profile(profile),
+            )
+            .expect("the shapes graph loads"),
+        );
+        assert_eq!(shapes.dataset().reifier_quads().count(), 3, "{profile}");
+        assert_eq!(shapes.dataset().annotation_quads().count(), 3, "{profile}");
+        let retained = PreparedShapes::new(Arc::clone(&shapes));
+        assert_eq!(
+            rows(&validate_with(&shapes, data_ttl)),
+            expected,
+            "{profile}"
+        );
+        let report = retained
+            .bind_complete_shared_dataset(Arc::clone(&data))
+            .expect("a retained model binds under its original law")
+            .validate()
+            .expect("retained validation runs");
+        assert_eq!(rows(report.legacy()), expected, "{profile}");
+    }
+}
+
+#[test]
+fn the_2017_profile_does_not_check_an_inert_reifier_message_value() {
+    let source = "
+        ex:S sh:targetNode ex:a ; sh:nodeKind sh:Literal .
+        ex:R rdf:reifies <<( ex:S sh:nodeKind sh:Literal )>> ; sh:message ex:NotALiteral .
+    ";
+    let load = |profile| {
+        parse_shapes_with_options(
+            &format!("{PREFIXES}{source}"),
+            None,
+            None,
+            None,
+            &ShapesImports::new(),
+            &ValidationOptions::default().with_profile(profile),
+        )
+    };
+    let rec = ShaclProfile::REC_20170720;
+    let shapes = load(rec).expect("the reifier's message is ordinary RDF under REC");
+    assert_eq!(
+        rows(&validate_with(&shapes, "")),
+        [row("NodeKindConstraintComponent", "Violation", &[])]
+    );
+    let error = load(ShaclProfile::ED_20261126).expect_err("active reifier messages are checked");
+    assert!(
+        error.to_string().contains("sh:message on the reifiers"),
+        "{error}"
+    );
+}
+
+#[test]
+fn changing_the_annotation_law_requires_rebuilding_only_a_changed_model() {
+    let rec = ShaclProfile::REC_20170720;
+    let latest = ShaclProfile::ED_20261126;
+    let data = turtle::data(PREFIXES, "");
+    for (compiled, requested) in [(rec, latest), (latest, rec)] {
+        let options = ValidationOptions::default().with_profile(requested);
+        for deactivated in [false, true] {
+            let source = format!(
+                "{PREFIXES} ex:S sh:targetNode ex:a ; sh:hasValue ex:required
+                     {{| sh:deactivated {deactivated} |}} .
+                 ex:unused rdf:reifies <<( ex:S sh:hasValue ex:unasserted )>> ;
+                     sh:deactivated true ."
+            );
+            let shapes = parse_shapes_with_options(
+                &source,
+                None,
+                None,
+                None,
+                &ShapesImports::new(),
+                &ValidationOptions::default().with_profile(compiled),
+            )
+            .expect("the source compiles under either law");
+            let prepared = PreparedShapes::new(Arc::new(shapes));
+            let product = prepared
+                .to_product(
+                    &ShapesProfile::CORE,
+                    &mut purrdf_core::CanonicalizationControl::new(
+                        purrdf_core::CANON_CORPUS_POLICY,
+                        None,
+                    ),
+                )
+                .expect("the model and source pack");
+            let rebound = prepared
+                .with_validation_options(options.clone())
+                .bind_complete_shared_dataset(Arc::clone(&data));
+            let open = || ShapesProduct::open(&product).expect("the product opens");
+            let restored =
+                open().admit_with_options(&ShapesProfile::CORE, &HostBindings::empty(), &options);
+            if !deactivated {
+                // Neither a false annotation nor an unasserted statement changes
+                // the compiled model, so there is no reason to make it reload.
+                let report = rebound.unwrap().validate().unwrap();
+                assert_eq!(report.results().len(), 1);
+                let restore = restored.expect("the unchanged model is reusable");
+                let report = restore
+                    .bind_shared_dataset(Arc::clone(&data))
+                    .unwrap()
+                    .validate()
+                    .unwrap();
+                assert_eq!(report.results.len(), 1);
+                continue;
+            }
+            let refused = |error: &CompleteValidationError| {
+                assert!(
+                    matches!(
+                        error,
+                        CompleteValidationError::Shapes(ShapesError::Preparation(
+                            PreparationRefusal::IncompatibleConstraintParameterAnnotations { profile, .. }
+                        )) if *profile == requested
+                    ),
+                    "{error}"
+                );
+            };
+            refused(&rebound.expect_err("the retained model cannot change annotation law"));
+            let error = restored.expect_err("memo admission cannot change annotation law");
+            refused(&error);
+            assert_eq!(error.into_product().dimension(), ProductDimension::Profile);
+
+            let rebuilt = open()
+                .rebuild_with_options(&ShapesProfile::CORE, &HostBindings::empty(), &options)
+                .expect("source rebuild can change annotation law");
+            let report = rebuilt
+                .bind_shared_dataset(Arc::clone(&data))
+                .unwrap()
+                .validate()
+                .unwrap();
+            if requested == rec {
+                assert_eq!(
+                    rows(&report),
+                    [row("HasValueConstraintComponent", "Violation", &[])]
+                );
+            } else {
+                assert!(report.conforms && report.results.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn replay_refuses_changed_condition_paths_even_when_counts_match() {
+    let profile = ShaclProfile::ED_20261126;
+    let parse = |leaf: &str, edge: &str| {
+        parse_shapes_with_options(
+            &format!(
+                "{PREFIXES} ex:S sh:targetNode ex:a ;
+                   sh:hasValue ex:required {{| sh:deactivated [ sh:path ex:{leaf} ] |}} ;
+                   sh:property ex:P {{| sh:deactivated [ sh:path ex:{edge} ] |}} .
+                 ex:P sh:path ex:value ; sh:minCount 1 ."
+            ),
+            None,
+            None,
+            None,
+            &ShapesImports::new(),
+            &ValidationOptions::default().with_profile(profile),
+        )
+        .expect("the shapes graph loads")
+    };
+    let data = turtle::data(PREFIXES, "ex:a ex:suppress true ; ex:keep false .");
+    for (leaf, edge) in [
+        ("suppress", "suppress"),
+        ("keep", "suppress"),
+        ("suppress", "keep"),
+    ] {
+        let mut source = parse("suppress", "suppress");
+        let retained = parse(leaf, edge);
+        source.owner = retained.owner;
+        source.node_shapes = retained.node_shapes;
+        let result =
+            PreparedShapes::new(Arc::new(source)).bind_complete_shared_dataset(Arc::clone(&data));
+        if leaf == edge {
+            let report = result
+                .expect("matching terms in a distinct model can bind")
+                .validate()
+                .expect("validation runs");
+            assert_eq!(report.results().len(), 0);
+        } else {
+            let error = result.expect_err("a changed annotation path requires a rebuild");
+            assert!(
+                matches!(
+                    error,
+                    CompleteValidationError::Shapes(ShapesError::Preparation(
+                        PreparationRefusal::IncompatibleConstraintParameterAnnotations { .. }
+                    ))
+                ),
+                "{error}"
+            );
+        }
+    }
 }
 
 /// A severity on the `sh:qualifiedMaxCount` statement grades the max bound only:

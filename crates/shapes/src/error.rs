@@ -448,6 +448,10 @@ impl ShapesError {
                     FailureClass::Evaluation
                 }
             }
+            Self::Preparation(
+                PreparationRefusal::UnsupportedEntailment { .. }
+                | PreparationRefusal::IncompatibleEntailmentSelection { .. },
+            ) => FailureClass::Refusal,
             Self::Storage(_) | Self::Canonical(_) | Self::Processor(_) | Self::Preparation(_) => {
                 FailureClass::Processor
             }
@@ -830,12 +834,32 @@ impl std::error::Error for ShapesError {
     }
 }
 
+/// The authored location and RDF terms of a refused Recommendation form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecommendationOccurrence {
+    /// The shape or executable declaration that owns the occurrence.
+    pub shape: crate::term::Term,
+    /// The RDF value in that role.
+    pub value: crate::term::Term,
+    /// An authored location rather than a parser-assigned blank label.
+    pub location: String,
+}
+
 /// A preparation refusal, distinct from malformed shapes and nonconformance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PreparationRefusal {
     /// An authored expression was lowered using the other dated grammar.
     IncompatibleNodeExpressionGrammar(crate::profile::ShaclProfile),
+    /// Replay found a source role that does not match the retained execution model.
+    IncompatibleNativeRole {
+        /// The exact requested law.
+        profile: crate::profile::ShaclProfile,
+        /// The source shape, rule, or function that owns the role.
+        node: std::sync::Arc<crate::term::Term>,
+        /// The IRI of the native declaration or parameter.
+        term: &'static str,
+    },
     /// A selected recursive execution lacks a proved original dependency scope.
     UnqualifiedRecursion(crate::recursion::ClosedRecursionRefusal),
     /// The original native workspace admission or allocation refusal.
@@ -880,9 +904,75 @@ pub enum PreparationRefusal {
     MissingValidationConditions(crate::profile::ShaclProfile),
     /// The requested law cannot execute the retained model's Core conditions.
     UnsupportedValidationConditions(crate::profile::ShaclProfile),
+    /// The requested law does not support an authored or programmatic entailment regime.
+    UnsupportedEntailment {
+        /// Shapes graph declaration subject, when the regime came from RDF.
+        subject: Option<std::sync::Arc<crate::term::Term>>,
+        /// The declared entailment value, or the regime selected in a programmatic model.
+        regime: std::sync::Arc<crate::term::Term>,
+        /// The requested validation law.
+        profile: crate::profile::ShaclProfile,
+        /// Whether the refused regime is a named rule set.
+        named_rule_set: bool,
+    },
+    /// The retained model and the requested law select different rule sets.
+    IncompatibleEntailmentSelection {
+        /// Shapes graph declaration subject.
+        subject: std::sync::Arc<crate::term::Term>,
+        /// The authored entailment value whose interpretation changed.
+        regime: std::sync::Arc<crate::term::Term>,
+        /// The requested validation law.
+        profile: crate::profile::ShaclProfile,
+    },
+    /// An active form is ill-formed under the selected Recommendation.
+    InvalidRecommendationForm {
+        /// The exact selected law.
+        profile: crate::profile::ShaclProfile,
+        /// The parameter or expression-head IRI at the occurrence.
+        predicate: &'static str,
+        /// Its owner, authored location and RDF value.
+        occurrence: std::sync::Arc<RecommendationOccurrence>,
+        /// The normative source and section governing the form.
+        section: &'static str,
+        /// The form admitted in that role.
+        expected: &'static str,
+    },
+    /// The requested law executes a contextual form missing from the retained model.
+    MissingContextualExecution {
+        /// The exact selected law.
+        profile: crate::profile::ShaclProfile,
+        /// The original shape or rule whose role is missing.
+        node: std::sync::Arc<crate::term::Term>,
+        /// The IRI naming that role.
+        term: &'static str,
+    },
+    /// The retained model has different constraint-parameter annotation effects.
+    IncompatibleConstraintParameterAnnotations {
+        /// The shape whose asserted constraint would execute differently.
+        shape: std::sync::Arc<crate::term::Term>,
+        /// The requested profile under which the source was read again.
+        profile: crate::profile::ShaclProfile,
+    },
 }
 
+const ENTAILMENT_SECTION: &str = "Relationship between SHACL and RDFS inferencing";
+
 impl PreparationRefusal {
+    pub(crate) fn unsupported_entailment(
+        subject: Option<crate::term::Term>,
+        regime: crate::term::Term,
+        profile: crate::profile::ShaclProfile,
+        named_rule_set: bool,
+    ) -> ShapesError {
+        Self::UnsupportedEntailment {
+            subject: subject.map(std::sync::Arc::new),
+            regime: std::sync::Arc::new(regime),
+            profile,
+            named_rule_set,
+        }
+        .into()
+    }
+
     pub(crate) const fn stack_guard(
         construct: &'static str,
         refusal: purrdf_stack::MarginRefusal,
@@ -910,6 +1000,10 @@ impl fmt::Display for PreparationRefusal {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::IncompatibleNodeExpressionGrammar(profile) => write!(out, "the retained node-expression grammar does not match {profile}; reparse the original shapes with that profile or rebuild a product that carries those sources"),
+            Self::IncompatibleNativeRole { profile, node, term } => write!(
+                out,
+                "the retained native role <{term}> at {node} does not match {profile}; reparse the original shapes or rebuild the product under that profile"
+            ),
             Self::UnqualifiedRecursion(refusal) => refusal.fmt(out),
             Self::Storage(error) => error.fmt(out),
             Self::UnknownFunction(iri) => write!(out, "custom function {iri} has no declaration in the retained model; keep the exported model owner with its expression"),
@@ -928,6 +1022,55 @@ impl fmt::Display for PreparationRefusal {
             Self::InitializedIndex => out.write_str("model definitions were already installed; link the original model exactly once"),
             Self::MissingValidationConditions(profile) => write!(out, "the retained model omits sh:condition definitions required by {}; rebuild the prepared product or reparse the shapes graph with the selected profile", profile.id()),
             Self::UnsupportedValidationConditions(profile) => write!(out, "sh:condition on shapes is not admitted by {}", profile.id()),
+            Self::UnsupportedEntailment { subject, regime, profile, named_rule_set } => {
+                if let Some(subject) = subject {
+                    write!(out, "{subject} ")?;
+                }
+                write!(
+                    out,
+                    "sh:entailment {regime} is an unsupported entailment regime under {profile}. \
+                     SHACL Core ({ENTAILMENT_SECTION}) requires a failure for an unsupported regime."
+                )?;
+                if *named_rule_set {
+                    write!(
+                        out,
+                        " SHACL 1.2 defines sh:RulesEntailment, but named rule sets as \
+                         sh:entailment values require {} or later, or the compatibility law.",
+                        crate::profile::ShaclProfile::ED_20261016
+                    )?;
+                } else if profile.is_shacl12()
+                    && matches!(regime.as_ref(), crate::term::Term::NamedNode(iri)
+                        if iri.as_str() == crate::model::sh::RULES)
+                {
+                    out.write_str(
+                        " The compatibility alias selects all rules only under the compatibility law. \
+                         Use sh:RulesEntailment to select all rules in SHACL 1.2."
+                    )?;
+                } else if profile.reads_editors_draft_semantics() {
+                    out.write_str(
+                        " To use a named rule set as an entailment regime, \
+                         declare a SHACL instance of sh:RuleSet."
+                    )?;
+                }
+                Ok(())
+            }
+            Self::IncompatibleEntailmentSelection { subject, regime, profile } => write!(out, "{subject} sh:entailment {regime} selects different rules under {profile} than in the retained model. Rebuild from the retained shapes graph under the requested profile."),
+            Self::InvalidRecommendationForm { profile, occurrence, section, expected, .. } => {
+                let RecommendationOccurrence { value, location, .. } = occurrence.as_ref();
+                write!(out, "{}: {location} has ", profile.id())?;
+                if matches!(value, crate::term::Term::BlankNode(_)) {
+                    out.write_str("a blank-node value")?;
+                } else {
+                    write!(out, "value {value}")?;
+                }
+                write!(out, "; {section} requires {expected}")
+            }
+            Self::MissingContextualExecution { profile, node, term } => write!(
+                out,
+                "the retained model omits the executable role of <{term}> at {node} under {}; rebuild the prepared product or reparse the shapes graph with the selected profile",
+                profile.id()
+            ),
+            Self::IncompatibleConstraintParameterAnnotations { shape, profile } => write!(out, "the retained constraints of {shape} disagree with the annotation law of {}; rebuild the prepared product or reparse the shapes graph with the selected profile", profile.id()),
         }
     }
 }
@@ -935,6 +1078,9 @@ impl fmt::Display for PreparationRefusal {
 impl purrdf_hash::error::StructuredError for PreparationRefusal {
     purrdf_hash::error_visit! {
         IncompatibleNodeExpressionGrammar(profile) => "shapes-preparation-node-expression-grammar" { "profile" => Text(profile.id()) },
+        IncompatibleNativeRole { profile, node, term } => "shapes-preparation-native-role" {
+            "profile" => Record(profile), "node" => Term(node.as_ref()), "term" => Iri(term)
+        },
         UnqualifiedRecursion(cause) => "shapes-preparation-unqualified-recursion" { "cause" => Cause(cause) },
         Storage(cause) => "shapes-preparation-storage" { "cause" => Cause(cause) },
         UnknownFunction(iri) => "shapes-preparation-unknown-function" { "iri" => Iri(iri.as_str()) },
@@ -953,6 +1099,24 @@ impl purrdf_hash::error::StructuredError for PreparationRefusal {
         InitializedIndex => "shapes-preparation-initialized-index" {},
         MissingValidationConditions(profile) => "shapes-preparation-missing-validation-conditions" { "profile" => Record(profile) },
         UnsupportedValidationConditions(profile) => "shapes-preparation-unsupported-validation-conditions" { "profile" => Record(profile) },
+        UnsupportedEntailment { subject, regime, profile, named_rule_set } => "shapes-preparation-unsupported-entailment" {
+            "subject" => Value(subject.as_deref().map_or(purrdf_hash::error::ErrorValue::Absent,
+                |value| purrdf_hash::error::ErrorValue::Term(value))),
+            "regime" => Term(regime.as_ref()), "profile" => Record(profile),
+            "named_rule_set" => Boolean(*named_rule_set), "section" => Text(ENTAILMENT_SECTION),
+        },
+        IncompatibleEntailmentSelection { subject, regime, profile } => "shapes-preparation-incompatible-entailment-selection" {
+            "subject" => Term(subject.as_ref()), "regime" => Term(regime.as_ref()), "profile" => Record(profile),
+        },
+        InvalidRecommendationForm { profile, predicate, occurrence, section, expected } => "shapes-preparation-invalid-recommendation-form" {
+            "profile" => Record(profile), "shape" => Term(&occurrence.shape), "predicate" => Iri(predicate),
+            "value" => Term(&occurrence.value), "location" => Text(&occurrence.location), "section" => Text(section),
+            "expected" => Text(expected)
+        },
+        MissingContextualExecution { profile, node, term } => "shapes-preparation-missing-contextual-execution" {
+            "profile" => Record(profile), "node" => Term(node.as_ref()), "term" => Iri(term)
+        },
+        IncompatibleConstraintParameterAnnotations { shape, profile } => "shapes-preparation-incompatible-constraint-parameter-annotations" { "shape" => Term(shape.as_ref()), "profile" => Record(profile) },
     }
 }
 

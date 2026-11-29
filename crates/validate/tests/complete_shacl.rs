@@ -237,11 +237,32 @@ fn dated_some_value_discards_ordinary_query_failures_but_retains_resource_refusa
         "<http://example.org/missingFunction>($this)",
         "REGEX(STR($this), \"bad\", \"i\")",
     );
-    for profile in [
-        ShaclProfile::REC_20170720,
-        ShaclProfile::WD_20260918,
-        ShaclProfile::ED_20261016,
-    ] {
+    let recommendation = ShaclProfile::REC_20170720;
+    let rec = ValidationOptions::default().with_profile(recommendation);
+    let low_rec = rec.clone().with_xpath_regex(
+        recommendation.xpath_profile().unwrap(),
+        Limits::new().with(Resource::MatchSteps, 0),
+    );
+    // The Recommendation never executes sh:someValue, regardless of which
+    // value nodes or execution limits the caller supplies.
+    for (input, values) in [(first, "without a Duck"), (data.as_str(), "with a Duck")] {
+        for (fixture, options, probe) in [
+            (shapes, &rec, "missing function"),
+            (resource_shapes.as_str(), &rec, "normal match budget"),
+            (resource_shapes.as_str(), &low_rec, "zero match budget"),
+        ] {
+            let outcome = validate_complete_documents(fixture, None, input, options, &[]);
+            assert_eq!(
+                complete_validation_status(&outcome),
+                CompleteValidationStatus::Conforms,
+                "REC {values}, {probe}: sh:someValue must not execute",
+            );
+            let report = outcome.unwrap();
+            assert!(report.results().next().is_none());
+            assert_eq!(report.legacy().diagnostics.as_slice(), &[]);
+        }
+    }
+    for profile in [ShaclProfile::WD_20260918, ShaclProfile::ED_20261016] {
         let options = ValidationOptions::default().with_profile(profile);
         let discarded = validate_complete_documents(shapes, None, &data, &options, &[]);
         assert_eq!(

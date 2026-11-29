@@ -1374,7 +1374,11 @@ impl Shapes {
         &self,
         profile: crate::profile::ShaclProfile,
     ) -> Result<Arc<ConstraintSources>, crate::report::CompleteValidationError> {
-        if profile == crate::profile::ShaclProfile::LEGACY {
+        if profile == crate::profile::ShaclProfile::LEGACY
+            && !self
+                .rules
+                .needs_legacy_entailment_replay(&self.shapes_dataset)
+        {
             self.report_sources()
                 .map_err(crate::report::CompleteValidationError::Shapes)?;
             return Ok(Arc::clone(
@@ -1386,6 +1390,7 @@ impl Shapes {
         if let Some(sources) = self.sparql_sources.get()
             && sources.admission.as_ref().is_some_and(|admission| {
                 admission.profile == profile
+                    && admission.named_rules_alias == self.rules.selects_rules_alias_as_set()
                     && std::ptr::eq(admission.owner.as_ptr(), Arc::as_ptr(&self.owner))
                     && Arc::ptr_eq(&admission.dataset, &self.shapes_dataset)
                     && admission.provenance.base() == self.parse_provenance.base()
@@ -1403,12 +1408,28 @@ impl Shapes {
             &self.shapes_dataset,
             &self.parse_provenance,
             &self.owner,
+            &self.rules,
             profile,
             self.validation_options
                 .recursion
                 .as_ref()
                 .map(|request| request.semantics),
         )?;
+        if let Some(retained) = self.sparql_sources.get()
+            && let Some(iri) = retained
+                .native_list
+                .symmetric_difference(&sources.native_list)
+                .next()
+        {
+            return Err(
+                ShapesError::from(crate::PreparationRefusal::IncompatibleNativeRole {
+                    profile,
+                    node: Arc::new(Term::NamedNode(NamedNode::from(iri.as_str()))),
+                    term: sh::LIST_PARAMETER_EXPRESSION_FUNCTION,
+                })
+                .into(),
+            );
+        }
         let _ = self.sparql_sources.set(Arc::clone(&sources));
         Ok(sources)
     }
@@ -1567,12 +1588,16 @@ pub(crate) struct ConstraintSources {
     pub(crate) constraints: FastMap<Term, FastMap<(bool, usize), ConstraintOccurrence>>,
     pub(crate) targets: FastMap<Term, FastMap<usize, TargetOccurrence>>,
     pub(crate) rules: FastMap<Term, RuleOccurrences>,
+    // These declaration-backed native calls are re-derived on product restore,
+    // but the in-memory request setter retains its original function registry.
+    native_list: std::collections::BTreeSet<String>,
     admission: Option<SourceAdmission>,
 }
 
 #[derive(Debug, Clone)]
 struct SourceAdmission {
     profile: crate::profile::ShaclProfile,
+    named_rules_alias: bool,
     owner: std::sync::Weak<ModelOwner>,
     dataset: Arc<RdfDataset>,
     provenance: ParseProvenance,
@@ -1633,12 +1658,13 @@ pub fn from_dataset_with_options(
 }
 
 /// The source-context reconstruction home used before current-request memo linking.
-/// This walks declarations and checks the retained condition model without rebuilding
-/// its class catalog or lowering.
+/// This walks declarations and checks the retained condition and entailment models
+/// without rebuilding the class catalog or lowering.
 pub(crate) fn source_occurrences(
     dataset: &Arc<RdfDataset>,
     provenance: &ParseProvenance,
     owner: &Arc<ModelOwner>,
+    retained_rules: &crate::rules::RuleGraph,
     profile: crate::profile::ShaclProfile,
     recursion: Option<crate::recursion::RecursionSemantics>,
 ) -> Result<Arc<ConstraintSources>, crate::report::CompleteValidationError> {
@@ -1652,9 +1678,33 @@ pub(crate) fn source_occurrences(
         profile,
     );
     parser.recursion = recursion;
+    parser.track_annotation_replay();
     let (source, _) = parser
         .prepare_with_expressions(&[], &[], Preparation::SourceOccurrences)
         .map_err(|message| parser.load_complete_error(message))?;
+    // Compare effective selections, not declarations. An independent all-rules
+    // selection means a named alias cannot change which rules execute.
+    if (retained_rules.entailment && source.rules.selects_rules_alias_as_set()
+        || source.rules.entailment && retained_rules.selects_rules_alias_as_set())
+        && let Some((subject, _, regime)) = parser
+            .quads_with(None, Some(sh::ENTAILMENT), Some(sh::RULES))
+            .into_iter()
+            .next()
+    {
+        return Err(ShapesError::from(
+            crate::PreparationRefusal::IncompatibleEntailmentSelection {
+                subject: Arc::new(subject),
+                regime: Arc::new(regime),
+                profile,
+            },
+        )
+        .into());
+    }
+    admit_contextual_replay(&source, owner, retained_rules, profile).map_err(ShapesError::from)?;
+    parser
+        .admit_native_replay(&source, owner, retained_rules)
+        .map_err(ShapesError::from)?;
+    parser.admit_annotation_replay(&source.owner, owner)?;
     if profile.reads_validation_conditions() {
         let missing_rows = source.owner.conditions.get().is_some_and(|rows| {
             rows.iter()
@@ -1680,13 +1730,67 @@ pub(crate) fn source_occurrences(
         }
     }
     let mut sources = std::mem::take(parser.sparql_sources.get_mut());
+    sources.native_list = std::mem::take(&mut parser.native_list_fns);
     sources.admission = Some(SourceAdmission {
         profile,
+        named_rules_alias: retained_rules.selects_rules_alias_as_set(),
         owner: Arc::downgrade(owner),
         dataset: Arc::clone(dataset),
         provenance: provenance.clone(),
     });
     Ok(Arc::new(sources))
+}
+
+/// An occurrence replay does not repopulate a retained execution model. A
+/// later dated law that activates a role omitted under the Recommendation
+/// needs a fresh build of the model, not just new source evidence.
+fn admit_contextual_replay(
+    source: &Shapes,
+    owner: &ModelOwner,
+    retained_rules: &crate::rules::RuleGraph,
+    profile: crate::profile::ShaclProfile,
+) -> Result<(), crate::PreparationRefusal> {
+    if profile == crate::profile::ShaclProfile::REC_20170720 {
+        return Ok(());
+    }
+    let missing = |node: &Term, term| crate::PreparationRefusal::MissingContextualExecution {
+        profile,
+        node: Arc::new(node.clone()),
+        term,
+    };
+    if let Some(id) = source
+        .owner
+        .definitions()
+        .filter_map(Shape::as_property)
+        .filter(|property| {
+            property.default_value.is_some()
+                && owner
+                    .definition(&property.id)
+                    .and_then(Shape::as_property)
+                    .is_none_or(|retained| retained.default_value.is_none())
+        })
+        .map(|property| &property.id)
+        .min_by(|left, right| crate::term::canonical_cmp(left, right))
+    {
+        return Err(missing(id, sh::DEFAULT_VALUE));
+    }
+    let mut source_triples = source
+        .rules
+        .global_rules
+        .iter()
+        .filter(|rule| matches!(rule.body, crate::rules::RuleBody::Triple { .. }));
+    if source_triples.clone().next().is_some() {
+        let retained: FastSet<_> = retained_rules
+            .global_rules
+            .iter()
+            .filter(|rule| matches!(rule.body, crate::rules::RuleBody::Triple { .. }))
+            .map(|rule| &rule.id)
+            .collect();
+        if let Some(rule) = source_triples.find(|rule| !retained.contains(&rule.id)) {
+            return Err(missing(&rule.id, sh::TRIPLE_RULE));
+        }
+    }
+    Ok(())
 }
 
 /// Product/source reconstruction uses the same parser and actual requested law;
@@ -1732,7 +1836,7 @@ pub(crate) fn restored_recursion_source(
     if let Some(request) = &options.recursion {
         owner.admit_recursion(Some(request.semantics))?;
     }
-    if parser::recursion::source_rank_proves_acyclic(dataset, owner) {
+    if parser::recursion::source_rank_proves_acyclic(dataset, owner, options.shacl_profile) {
         return Ok(None);
     }
     let mut parser = Parser::new(
@@ -2390,7 +2494,7 @@ impl<'s> Parser<'s> {
             node_expr_scope: Vec::new(),
             node_expr_optional: Vec::new(),
             closed_type_index: None,
-            annotation_index: parser::annotations::AnnotationIndex::build(data),
+            annotation_index: parser::annotations::AnnotationIndex::build(data, profile),
             annotations_applied: FastSet::default(),
         }
     }
@@ -2436,6 +2540,73 @@ impl<'s> Parser<'s> {
         let message = refusal.to_string();
         self.native_refusal.borrow_mut().get_or_insert(refusal);
         message
+    }
+
+    /// The Recommendation leaves validation of ill-formed shapes undefined
+    /// and recommends a failure (REC §3.4.2). Refuse the active occurrence
+    /// without restricting use of the same RDF terms in unrelated roles.
+    fn require_rec_form(
+        &self,
+        valid: bool,
+        shape: &Term,
+        predicate: &'static str,
+        value: &Term,
+        section: &'static str,
+        expected: &'static str,
+    ) -> Result<(), String> {
+        if valid || self.profile != crate::profile::ShaclProfile::REC_20170720 {
+            return Ok(());
+        }
+        Err(self.retain_native_refusal(
+            crate::PreparationRefusal::InvalidRecommendationForm {
+                profile: self.profile,
+                predicate,
+                occurrence: Arc::new(crate::error::RecommendationOccurrence {
+                    shape: shape.clone(),
+                    value: value.clone(),
+                    location: self.rec_form_location(shape, predicate),
+                }),
+                section,
+                expected,
+            }
+            .into(),
+        ))
+    }
+
+    /// Give a named shape or a directly owning named shape when the occurrence
+    /// is in an inline shape. Never use an internal blank label as a locator.
+    fn rec_form_location(&self, shape: &Term, predicate: &str) -> String {
+        if !matches!(shape, Term::BlankNode(_)) {
+            return format!("{shape} / <{predicate}>");
+        }
+        let anchor = native_quads(self.data, None, None, Some(shape), GraphFilter::AnyGraph)
+            .into_iter()
+            .filter_map(|(subject, edge, _)| {
+                let Term::NamedNode(owner) = subject else {
+                    return None;
+                };
+                matches!(
+                    edge.as_str(),
+                    sh::PROPERTY | sh::NODE | sh::NOT | sh::QUALIFIED_VALUE_SHAPE
+                )
+                .then_some((owner, edge))
+            })
+            .min_by(|(left_owner, left_edge), (right_owner, right_edge)| {
+                left_owner
+                    .as_str()
+                    .cmp(right_owner.as_str())
+                    .then_with(|| left_edge.as_str().cmp(right_edge.as_str()))
+            });
+        if let Some((owner, edge)) = anchor {
+            return format!("<{}> / <{}> / <{predicate}>", owner.as_str(), edge.as_str());
+        }
+        if let Some(Term::NamedNode(path)) = self.first_object_of(shape, sh::PATH) {
+            return format!(
+                "anonymous property shape with sh:path <{}> / <{predicate}>",
+                path.as_str()
+            );
+        }
+        format!("anonymous shape or declaration / <{predicate}>")
     }
 
     /// Fail immediately while retaining an unreadable floor across textual parser frames.
@@ -2513,7 +2684,7 @@ impl<'s> Parser<'s> {
         //    counts, and so does `sh:ShapeClass`, which SHACL 1.2 Core makes "an
         //    rdfs:subClassOf of both sh:NodeShape and rdfs:Class".
         {
-            let mut instances = ShaclInstances::new(self.data);
+            let mut instances = ShaclInstances::new(self.data, self.profile);
             let mut typed: Vec<::purrdf_rdf::TermId> = Vec::new();
             let mut seen = ::purrdf_rdf::IdSet::default();
             if let Some(rdf_type) = self.data.term_id_by_iri(rdf::TYPE) {
@@ -2550,7 +2721,9 @@ impl<'s> Parser<'s> {
 
         // 3. Subjects of Core target predicates and SHACL-AF sh:target — the
         //    target rows of the spec symbol table.
-        for pred in crate::spec::target_predicates() {
+        for pred in crate::spec::target_predicates()
+            .filter(|pred| self.profile.recognizes_native_role(pred))
+        {
             for (subject, _, _) in self.quads_with(None, Some(pred), None) {
                 shape_ids.insert(subject);
             }
@@ -2584,6 +2757,22 @@ impl<'s> Parser<'s> {
             }
         }
 
+        // Custom SHACL-SPARQL constraint components are parsed up-front, and every
+        // SHACL-SPARQL / SHACL-AF declaration is judged against the syntax rules before
+        // any shape is read: an ill-formed declaration refuses the load whether or not
+        // any shape reaches it, and the refusal names every one (SHACL 1.2 Core,
+        // "Handling of Ill-formed Shapes Graphs").
+        self.component_registry =
+            ComponentRegistry::parse_collecting(self.data, &self.prefix_resolver, self.profile)?;
+        let mut ill_formed = std::mem::take(&mut self.component_registry.ill_formed);
+        ill_formed.extend(self.check_sparql_function_declarations());
+        ill_formed.extend(self.check_message_uniqueness());
+        if let Some(refusal) = crate::error::IllFormedShapesGraph::from_violations(ill_formed) {
+            let message = refusal.to_string();
+            *self.ill_formed.borrow_mut() = Some(refusal);
+            return Err(message);
+        }
+
         // 6. Every shape an explicit shape target can name. SHACL 1.2 Core,
         //    "Explicit shape targets": "If s is a shape in a shapes graph and n is
         //    a node in the data graph. If n has value s for sh:shape in the data
@@ -2599,7 +2788,8 @@ impl<'s> Parser<'s> {
         //    of the shapes graph only when the two are one graph — in which case
         //    the `sh:shape` statement is in the shapes graph too. So an IRI shape
         //    is always included, and a blank one only when a `sh:shape` statement
-        //    here names it.
+        //    here names it. Use the populated component registry so a declared
+        //    parameter counts even when its built-in role is inactive.
         {
             let named: FastSet<Term> = self
                 .quads_with(None, Some(sh::SHAPE), None)
@@ -2611,22 +2801,6 @@ impl<'s> Parser<'s> {
                     shape_ids.insert(shape);
                 }
             }
-        }
-
-        // Custom SHACL-SPARQL constraint components are parsed up-front, and every
-        // SHACL-SPARQL / SHACL-AF declaration is judged against the syntax rules before
-        // any shape is read: an ill-formed declaration refuses the load whether or not
-        // any shape reaches it, and the refusal names every one (SHACL 1.2 Core,
-        // "Handling of Ill-formed Shapes Graphs").
-        self.component_registry =
-            ComponentRegistry::parse_collecting(self.data, &self.prefix_resolver, self.profile)?;
-        let mut ill_formed = std::mem::take(&mut self.component_registry.ill_formed);
-        ill_formed.extend(self.check_sparql_function_declarations());
-        ill_formed.extend(self.check_message_uniqueness());
-        if let Some(refusal) = crate::error::IllFormedShapesGraph::from_violations(ill_formed) {
-            let message = refusal.to_string();
-            *self.ill_formed.borrow_mut() = Some(refusal);
-            return Err(message);
         }
 
         // Every shape of the shapes graph, checked against the census before any
@@ -2748,9 +2922,11 @@ impl<'s> Parser<'s> {
             self.shapes_graph.clone(),
         );
         let sources = if preparation != Preparation::SourceOccurrences {
+            self.sparql_sources.get_mut().native_list = std::mem::take(&mut self.native_list_fns);
             if self.profile != crate::profile::ShaclProfile::LEGACY {
                 self.sparql_sources.get_mut().admission = Some(SourceAdmission {
                     profile: self.profile,
+                    named_rules_alias: rules.selects_rules_alias_as_set(),
                     owner: Arc::downgrade(&owner),
                     dataset: Arc::clone(&self.shapes_dataset),
                     provenance: provenance.clone(),
@@ -2995,7 +3171,9 @@ impl<'s> Parser<'s> {
     /// `sh:targetSubjectsOf`, `sh:targetObjectsOf`, `sh:targetNode`,
     /// `sh:targetWhere`, SHACL-AF `sh:target`, or an implicit class target).
     fn has_own_targets(&self, id: &Term) -> bool {
-        for pred in crate::spec::target_predicates() {
+        for pred in crate::spec::target_predicates()
+            .filter(|pred| self.profile.recognizes_native_role(pred))
+        {
             if self.first_object_of(id, pred).is_some() {
                 return true;
             }
@@ -3008,8 +3186,9 @@ impl<'s> Parser<'s> {
     /// in the shapes graph, which every SHACL instance of `sh:ShapeClass` is (see
     /// [`parser::shacl_instance`]).
     fn has_implicit_class_target(&self, id: &Term) -> bool {
-        crate::data::resolve_id(self.data, id)
-            .is_some_and(|node| ShaclInstances::new(self.data).has_implicit_class_target(node))
+        crate::data::resolve_id(self.data, id).is_some_and(|node| {
+            ShaclInstances::new(self.data, self.profile).has_implicit_class_target(node)
+        })
     }
 
     /// Parse a TOP-LEVEL property shape (a node with `sh:path` and its own
@@ -3076,6 +3255,24 @@ impl<'s> Parser<'s> {
     /// The distinct objects of `(subject, predicate, ?)` in any graph.
     fn objects_of(&self, subject: &Term, predicate: &str) -> Vec<Term> {
         objects_of(self.data, subject, predicate)
+    }
+
+    /// Read a predicate only in its built-in SHACL role.
+    fn native_objects_of(&self, subject: &Term, predicate: &str) -> Vec<Term> {
+        if self.profile.recognizes_native_role(predicate) {
+            self.objects_of(subject, predicate)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Read the first object only in its built-in SHACL role.
+    fn native_first_object_of(&self, subject: &Term, predicate: &str) -> Option<Term> {
+        if self.profile.recognizes_native_role(predicate) {
+            self.first_object_of(subject, predicate)
+        } else {
+            None
+        }
     }
 
     /// Return the first object for `(subject, predicate, ?)`, if any.
@@ -3453,7 +3650,7 @@ impl<'s> Parser<'s> {
         // set of nodes in a data graph DG that conform to w is a target from DG for
         // s in SG." The value is parsed the way `sh:node`'s is: one carrying
         // `sh:path` is a property shape, not a node shape whose path is discarded.
-        let mut wheres: Vec<Term> = self.objects_of(id, sh::TARGET_WHERE);
+        let mut wheres: Vec<Term> = self.native_objects_of(id, sh::TARGET_WHERE);
         crate::term::sort_terms_canonical(&mut wheres);
         for w in wheres {
             if !matches!(w, Term::NamedNode(_) | Term::BlankNode(_)) {
@@ -3805,7 +4002,8 @@ impl<'s> Parser<'s> {
         );
 
         let box_roles = self.box_roles_of(ps_node)?;
-        let reification_required_term = self.first_object_of(ps_node, sh::REIFICATION_REQUIRED);
+        let reification_required_term =
+            self.native_first_object_of(ps_node, sh::REIFICATION_REQUIRED);
         let mut reification_required = match &reification_required_term {
             None => false,
             Some(value) => parser::node_expr::boolean_value(value).ok_or_else(|| {
@@ -3816,7 +4014,7 @@ impl<'s> Parser<'s> {
             })?,
         };
 
-        let mut reifier_shape_nodes: Vec<Term> = self.objects_of(ps_node, sh::REIFIER_SHAPE);
+        let mut reifier_shape_nodes: Vec<Term> = self.native_objects_of(ps_node, sh::REIFIER_SHAPE);
         crate::term::sort_terms_canonical(&mut reifier_shape_nodes);
         if (!reifier_shape_nodes.is_empty() || reification_required)
             && !matches!(path, Path::Predicate(_))
@@ -3913,7 +4111,12 @@ impl<'s> Parser<'s> {
         path: &Path,
         predicate: &str,
     ) -> Result<Option<NodeExpr>, String> {
-        let mut values: Vec<Term> = self.objects_of(ps_node, predicate);
+        if predicate == sh::DEFAULT_VALUE
+            && self.profile == crate::profile::ShaclProfile::REC_20170720
+        {
+            return Ok(None);
+        }
+        let mut values: Vec<Term> = self.native_objects_of(ps_node, predicate);
         let local = if predicate == sh::VALUES {
             "sh:values"
         } else {

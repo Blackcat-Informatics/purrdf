@@ -1006,7 +1006,10 @@ pub mod sh {
     /// `sh:ruleProcessor` — a non-standard processor a rule or rule set requires.
     pub const RULE_PROCESSOR: &str = "http://www.w3.org/ns/shacl#ruleProcessor";
 
-    /// `sh:RulesEntailment` — the SHACL rules entailment regime.
+    /// `sh:Rules` — the SHACL Advanced Features rules entailment regime.
+    pub const RULES: &str = "http://www.w3.org/ns/shacl#Rules";
+
+    /// `sh:RulesEntailment` — the SHACL 1.2 rules entailment regime.
     pub const RULES_ENTAILMENT: &str = "http://www.w3.org/ns/shacl#RulesEntailment";
 
     /// `sh:RuleSet` — the class of rule sets.

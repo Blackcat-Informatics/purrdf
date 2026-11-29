@@ -22,6 +22,7 @@ use crate::term::Term;
 pub(crate) fn source_rank_proves_acyclic(
     dataset: &purrdf_rdf::RdfDataset,
     owner: &Arc<ModelOwner>,
+    profile: crate::profile::ShaclProfile,
 ) -> bool {
     if !owner.functions.is_empty() || owner.conditions.get().is_some() {
         return false;
@@ -54,7 +55,8 @@ pub(crate) fn source_rank_proves_acyclic(
     };
     for component in crate::spec::implemented().components() {
         for parameter in component.params() {
-            if matches!(parameter.value, ValueRule::Shape | ValueRule::ShapeList)
+            if profile.recognizes_native_role(parameter.path)
+                && matches!(parameter.value, ValueRule::Shape | ValueRule::ShapeList)
                 && !ordered(
                     parameter.path,
                     matches!(parameter.value, ValueRule::ShapeList),
@@ -64,7 +66,7 @@ pub(crate) fn source_rank_proves_acyclic(
             }
         }
     }
-    ordered(sh::TARGET_WHERE, false)
+    !profile.recognizes_native_role(sh::TARGET_WHERE) || ordered(sh::TARGET_WHERE, false)
 }
 
 #[derive(Default)]
@@ -140,14 +142,17 @@ impl Parser<'_> {
         let mut parameters = Vec::new();
         for component in crate::spec::implemented().components() {
             for parameter in component.params() {
-                if matches!(parameter.value, ValueRule::Shape | ValueRule::ShapeList)
+                if self.profile.recognizes_native_role(parameter.path)
+                    && matches!(parameter.value, ValueRule::Shape | ValueRule::ShapeList)
                     && !parameters.iter().any(|&(path, _)| path == parameter.path)
                 {
                     memory.push(&mut parameters, (parameter.path, parameter.value))?;
                 }
             }
         }
-        memory.push(&mut parameters, (sh::TARGET_WHERE, ValueRule::Shape))?;
+        if self.profile.recognizes_native_role(sh::TARGET_WHERE) {
+            memory.push(&mut parameters, (sh::TARGET_WHERE, ValueRule::Shape))?;
+        }
         for (source, shape) in shapes.iter().enumerate() {
             for condition in owner.conditions_of(shape) {
                 let target = destination(condition)?;

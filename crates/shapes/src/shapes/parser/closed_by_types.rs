@@ -66,7 +66,7 @@ impl Parser<'_> {
             target_class: data.term_id_by_iri(sh::TARGET_CLASS),
             node: data.term_id_by_iri(sh::NODE),
         };
-        let mut instances = ShaclInstances::new(data);
+        let mut instances = ShaclInstances::new(data, self.profile);
 
         // The nodes `collectProperties` can collect anything from: the subjects of
         // `sh:property`, and the SHACL instances of `rdfs:Class` and of

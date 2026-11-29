@@ -70,19 +70,19 @@ fn ex(local: &str) -> String {
 /// used by SHACL Advanced Features for that purpose.
 #[test]
 fn latest_iri_atoms_ignore_structure_and_include_sh_this() {
-    let shapes = format!(
-        r#"{PREFIXES}
+    let validation = |profile, expected| {
+        let shapes = format!(
+            r#"{PREFIXES}
             ex:value shnex:var "focusNode" ; sh:limit 1 .
             ex:S a sh:NodeShape ; sh:targetNode ex:a ;
-              sh:expression [ sparql:sameTerm (
+              sh:expression [ sparql:sameTerm ( [ sparql:sameTerm (
                                 ex:value [ shnex:limit 1 ; shnex:nodes ( ex:value ) ]
-                              ) ],
-                            [ sparql:sameTerm (
+                              ) ] {expected} ) ],
+                            [ sparql:sameTerm ( [ sparql:sameTerm (
                                 sh:this [ shnex:limit 1 ; shnex:nodes ( sh:this ) ]
-                              ) ],
+                              ) ] {expected} ) ],
                             [ sparql:sameTerm ( [ shnex:var "focusNode" ] ex:a ) ] ."#
-    );
-    let validation = |profile| {
+        );
         validate_graphs_with_options(
             "",
             &shapes,
@@ -92,13 +92,10 @@ fn latest_iri_atoms_ignore_structure_and_include_sh_this() {
         )
         .unwrap()
     };
-    assert!(validation(ShaclProfile::ED_20261126).conforms);
-    let earlier = validation(ShaclProfile::ED_20261106);
-    assert!(!earlier.conforms);
-    assert_eq!(
-        earlier.results.len(),
-        2,
-        "old named expression and sh:this both resolve to the focus"
+    assert!(validation(ShaclProfile::ED_20261126, true).conforms);
+    assert!(
+        validation(ShaclProfile::ED_20261106, false).conforms,
+        "both old comparisons must return false, not an empty result"
     );
 }
 

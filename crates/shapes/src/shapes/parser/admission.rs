@@ -179,7 +179,7 @@ impl Parser<'_> {
             .iter()
             .map(|(_, constraint)| constraint.clone())
             .collect();
-        let mut instances = ShaclInstances::new(self.data);
+        let mut instances = ShaclInstances::new(self.data, self.profile);
         for (constraint, _, class) in self.quads_with(None, Some(rdf::TYPE), None) {
             if crate::data::resolve_id(self.data, &class)
                 .is_some_and(|class| instances.reaches_iri(class, sh::SPARQL_CONSTRAINT))
@@ -313,10 +313,18 @@ mod tests {
         profile: ShaclProfile,
         body: &str,
     ) -> Result<crate::srl::Inference, crate::report::CompleteValidationError> {
+        infer_with_options(profile, body, &crate::rules::RuleOptions::default())
+    }
+
+    fn infer_with_options(
+        profile: ShaclProfile,
+        body: &str,
+        options: &crate::rules::RuleOptions,
+    ) -> Result<crate::srl::Inference, crate::report::CompleteValidationError> {
         in_query_scope(profile, body, |shapes| {
             let data = purrdf_rdf::RdfDatasetBuilder::new().freeze().unwrap();
             let data = crate::data::ShaclData::new(Arc::clone(&data), data, None);
-            crate::rules::infer(&data, &shapes, &crate::rules::RuleOptions::default())
+            crate::rules::infer(&data, &shapes, options)
                 .map_err(crate::report::CompleteValidationError::execution)
         })
     }
@@ -370,6 +378,8 @@ mod tests {
 
     #[test]
     fn occurrence_metadata_keeps_source_roles_and_absent_optional_declarations() {
+        use crate::error::ShapesError;
+
         let graph = r#"
             ex:T a sh:SPARQLTargetType; sh:parameter [ sh:path ex:optional; sh:optional true ];
                 sh:select "SELECT ?this WHERE { BIND(<http://example.org/n> AS ?this) }" .
@@ -380,10 +390,24 @@ mod tests {
                 sh:parameter [ sh:path ex:optional; sh:optional true ];
                 sh:construct "CONSTRUCT { <http://example.org/s> <http://example.org/p> <http://example.org/o> } WHERE {}" .
             ex:global a ex:Template . ex:linked a ex:Template .
-            ex:S a sh:NodeShape; sh:target ex:plain, ex:typed; sh:rule ex:linked .
+            ex:S a sh:NodeShape; sh:target ex:plain, ex:typed .
         "#;
+        let linked = format!("{graph} ex:S sh:rule ex:linked .");
+        let rec = DATED[0];
+        let failure = parse(rec, &linked).unwrap_err();
+        assert!(failure.admission.is_none());
+        let ShapesError::Invalid(message) = *failure.error else {
+            panic!(
+                "expected the REC to refuse the unrecognized rule: {}",
+                failure.error
+            );
+        };
+        assert!(
+            message.contains("rule <http://example.org/linked> is not a recognised SHACL rule"),
+            "{message}"
+        );
         for profile in DATED {
-            let shapes = parse(profile, graph).unwrap();
+            let shapes = parse(profile, if profile == rec { graph } else { &linked }).unwrap();
             let sources = shapes.report_sources_with_profile(profile).unwrap();
             let shape = shapes
                 .node_shapes
@@ -427,6 +451,10 @@ mod tests {
                     ),
                 ]
             );
+            if profile == rec {
+                assert!(sources.rules.is_empty());
+                continue;
+            }
             assert_eq!(sources.rules.len(), 2);
             for (rule, uses) in &sources.rules {
                 for (owner, occurrence) in uses
@@ -745,27 +773,54 @@ mod tests {
 
     #[test]
     fn reached_select_and_scalar_expressions_use_the_same_dated_audit() {
-        for (key, body, purpose, neighbor) in [
+        use crate::error::{PreparationRefusal, ShapesError};
+        use crate::model::sh;
+        use crate::term::{NamedNode, Term};
+
+        let [rec, wd, ed] = DATED;
+        let owner = Term::NamedNode(NamedNode::from("http://example.org/S"));
+        for (predicate, body, purpose, neighbor) in [
             (
-                "sh:select",
+                sh::SELECT,
                 "SELECT ?result WHERE { VALUES $this { <http://example.org/n> } BIND(true AS ?result) }",
                 QueryPurpose::SelectExpression,
                 "SELECT ?result WHERE { FILTER(BOUND($this)) BIND(true AS ?result) }",
             ),
             (
-                "sh:sparqlExpr",
+                sh::SPARQL_EXPR,
                 "EXISTS { VALUES $this { <http://example.org/n> } }",
                 QueryPurpose::ScalarExpression,
                 "BOUND($this)",
             ),
         ] {
             let selected = format!(
-                "ex:S a sh:NodeShape; sh:targetNode ex:n; sh:expression [ {key} '{body}' ] ."
+                "ex:S a sh:NodeShape; sh:targetNode ex:n; sh:expression [ <{predicate}> '{body}' ] ."
             );
-            for profile in DATED {
+            let neighboring = selected.replace(body, neighbor);
+            // Neither query belongs to an earlier AF expression form.
+            for (authored, query) in [(&selected, body), (&neighboring, neighbor)] {
+                let failure = parse(rec, authored).expect_err("REC refuses this expression head");
+                let ShapesError::Preparation(PreparationRefusal::InvalidRecommendationForm {
+                    profile,
+                    predicate: actual,
+                    occurrence,
+                    section,
+                    ..
+                }) = failure.error.as_ref()
+                else {
+                    panic!("expected a typed expression form refusal, got {failure:?}");
+                };
+                assert!(failure.admission.is_none());
+                assert_eq!(*profile, rec);
+                assert_eq!(*actual, predicate);
+                assert_eq!(occurrence.shape, owner);
+                assert!(matches!(&occurrence.value, Term::Literal(lit) if lit.value() == query));
+                assert_eq!(*section, "SHACL Advanced Features §§6.4 and 7–8");
+            }
+            for profile in [wd, ed] {
                 let rejected = execution_refusal(profile, &selected, purpose);
                 assert_eq!(rejected.reason(), AdmissionReason::Values);
-                validate(profile, &selected.replace(body, neighbor))
+                validate(profile, &neighboring)
                     .expect("a reached expression executes with its focus binding");
             }
         }
@@ -877,13 +932,18 @@ mod tests {
                     } WHERE { VALUES ?argument { true } }""" .
                 ex:R a ex:T; ex:argument true .
             "#;
+            let neighbor = template.replace("VALUES ?argument { true }", "FILTER(?argument)");
+            if profile == DATED[0] {
+                for graph in [template, &neighbor] {
+                    assert!(infer(profile, graph).unwrap().inferred().is_empty());
+                }
+                continue;
+            }
             let rejected = rule_refusal(profile, template, QueryPurpose::GlobalConstructRule);
             assert_eq!(rejected.reason(), AdmissionReason::Values);
-            infer(
-                profile,
-                &template.replace("VALUES ?argument { true }", "FILTER(?argument)"),
-            )
-            .expect("a global template executes with its admitted parameters");
+            let result = infer(profile, &neighbor)
+                .expect("a global template executes with its admitted parameters");
+            assert_eq!(result.inferred().len(), 1);
         }
     }
 
@@ -986,8 +1046,11 @@ mod tests {
     #[test]
     fn a_legacy_warm_or_restored_rule_keeps_dated_admission_before_an_empty_join() {
         use crate::engine::PreparedShapes;
+        use crate::error::ShapesError;
         use crate::product::{HostBindings, ShapesProduct, ShapesProfile};
+        use crate::report::CompleteValidationError;
         use crate::srl::ir::IrRuleBody;
+        use crate::term::{NamedNode, Term};
 
         let declaration = r#"
             ex:T a sh:SPARQLRuleTemplate;
@@ -1013,9 +1076,27 @@ mod tests {
             .unwrap()
             .admit(&ShapesProfile::CORE, &HostBindings::empty())
             .unwrap();
+        let [rec, wd, ed] = DATED;
         for prepared in [&prepared, &restored] {
             let classes = prepared.class_catalog().unwrap();
-            for profile in DATED {
+            let error = prepared
+                .shapes()
+                .report_sources_with_profile(rec)
+                .unwrap_err();
+            let CompleteValidationError::Shapes(ShapesError::Preparation(refusal)) = error else {
+                panic!("expected the REC to refuse the retained template role, got {error}");
+            };
+            assert_eq!(
+                refusal,
+                crate::PreparationRefusal::IncompatibleNativeRole {
+                    profile: rec,
+                    node: Arc::new(Term::NamedNode(NamedNode::new_unchecked(
+                        "http://example.org/R"
+                    ))),
+                    term: crate::model::sh::SPARQL_RULE_TEMPLATE,
+                }
+            );
+            for profile in [wd, ed] {
                 let sources = prepared
                     .shapes()
                     .report_sources_with_profile(profile)
@@ -1069,6 +1150,10 @@ mod tests {
 
     #[test]
     fn dated_rules_preserve_selected_firing_conditions_layers_and_run_once() {
+        use crate::error::ShapesError;
+        use crate::report::CompleteValidationError;
+        use crate::rules::{RuleLimit, RuleOptions, RulesError};
+
         let conditional = r#"
             ex:S a sh:NodeShape; sh:targetNode ex:n; sh:rule ex:R .
             ex:R a sh:SPARQLRule; sh:layer 1; sh:runOnce true;
@@ -1103,12 +1188,34 @@ mod tests {
                 ex:Once a sh:SPARQLRule; sh:runOnce true;
                     sh:construct "CONSTRUCT { <http://example.org/s> <http://example.org/p> [] } WHERE {}" .
             "#;
-            assert_eq!(infer(profile, mint_once).unwrap().inferred().len(), 1);
+            if profile == DATED[0] {
+                let options = RuleOptions::default().with_max_term_generating_rounds(2);
+                let error = infer_with_options(profile, mint_once, &options).unwrap_err();
+                let CompleteValidationError::Shapes(ShapesError::RuleExecution(execution)) = error
+                else {
+                    panic!("expected the rule to keep minting under the REC, got {error}");
+                };
+                let RulesError::LimitExceeded(limit) = execution.into_cause() else {
+                    panic!("expected the rule to hit the generation governor under the REC");
+                };
+                assert_eq!(limit.limit(), RuleLimit::TermGeneratingRounds);
+                assert_eq!(limit.permitted(), 2);
+            } else {
+                assert_eq!(infer(profile, mint_once).unwrap().inferred().len(), 1);
+            }
         }
     }
 
     #[test]
     fn a_dated_unselected_global_rule_has_no_execution_refusal() {
+        use purrdf_hash::error::ErrorValue;
+        use purrdf_testkit::error_capture::Capture;
+
+        use crate::error::ShapesError;
+        use crate::report::CompleteValidationError;
+        use crate::rules::RuleOptions;
+        use crate::term::{Literal, NamedNode, Term};
+
         let graph = r#"
             ex:T a sh:SPARQLRuleTemplate;
                 sh:parameter [ sh:path ex:optional; sh:optional true ];
@@ -1118,17 +1225,29 @@ mod tests {
                 sh:construct "CONSTRUCT { <http://example.org/s> <http://example.org/p> true } WHERE {}" .
             ex:Chosen a sh:RuleSet; sh:hasRule ex:Good .
         "#;
-        for profile in DATED {
-            let result = in_query_scope(profile, graph, |shapes| {
-                let data = purrdf_rdf::RdfDatasetBuilder::new().freeze().unwrap();
-                let data = crate::data::ShaclData::new(Arc::clone(&data), data, None);
-                let options = crate::rules::RuleOptions::default().with_rule_set(
-                    crate::term::NamedNode::new_unchecked("http://example.org/Chosen"),
-                );
-                crate::rules::infer(&data, &shapes, &options)
-                    .map_err(crate::report::CompleteValidationError::execution)
-            })
-            .unwrap();
+        let [rec, wd, ed] = DATED;
+        let chosen = "http://example.org/Chosen";
+        let options = RuleOptions::default().with_rule_set(NamedNode::new_unchecked(chosen));
+        let error = infer_with_options(rec, graph, &options).unwrap_err();
+        let CompleteValidationError::Shapes(ShapesError::RuleAdmission(refusal)) = error else {
+            panic!("expected the REC to refuse selection of the unrecognized set, got {error}");
+        };
+        let refusal = Capture::read(&refusal);
+        assert_eq!(refusal.code, "shacl-rule-set-missing");
+        assert!(matches!(refusal.field("iri"), ErrorValue::Iri(iri) if iri == chosen));
+        assert_eq!(
+            infer(rec, graph).unwrap().inferred(),
+            [[
+                Term::NamedNode(NamedNode::new_unchecked("http://example.org/s")),
+                Term::NamedNode(NamedNode::new_unchecked("http://example.org/p")),
+                Term::Literal(Literal::new_typed_literal(
+                    "true",
+                    NamedNode::new_unchecked(crate::model::xsd::BOOLEAN),
+                )),
+            ]]
+        );
+        for profile in [wd, ed] {
+            let result = infer_with_options(profile, graph, &options).unwrap();
             assert_eq!(result.inferred().len(), 1);
             rule_refusal(profile, graph, QueryPurpose::GlobalConstructRule);
         }

@@ -394,14 +394,18 @@ fn latest_same_value_is_not_operator_equality_or_term_identity() {
     let nan = r#""NaN"^^xsd:double "NaN"^^xsd:float"#;
     let nested_nan = r#"<<( ex:s ex:p "NaN"^^xsd:double )>> <<( ex:s ex:p "NaN"^^xsd:float )>>"#;
     let rounded = "1.000000000000000001 1.0E0";
-    let conforms = |options: &ValidationOptions, local: &str, operands: &str| {
+    let answers = |options: &ValidationOptions, local: &str, operands: &str, expected: bool| {
         let shapes = format!(
             "{PREFIXES} ex:S a sh:NodeShape ; sh:targetNode ex:a ;
-               sh:expression [ sparql:{local} ( {operands} ) ] ."
+               sh:expression [ sparql:sameTerm ( [ sparql:{local} ( {operands} ) ] {expected} ) ] ."
         );
-        validate_graphs_with_options("", &shapes, None, options, &ShapesImports::new())
-            .expect("the comparison produces a validation report")
-            .conforms
+        assert!(
+            validate_graphs_with_options("", &shapes, None, options, &ShapesImports::new())
+                .expect("the comparison produces a validation report")
+                .conforms,
+            "{profile}: sparql:{local} of {operands} must return {expected}",
+            profile = options.shacl_profile,
+        );
     };
     for profile in [ShaclProfile::ED_20261106, ShaclProfile::ED_20261126] {
         let options = ValidationOptions::default().with_profile(profile);
@@ -411,14 +415,15 @@ fn latest_same_value_is_not_operator_equality_or_term_identity() {
             (rounded, false, true),
         ] {
             for local in ["sameValue", "equals", "sameTerm", "RDFterm-equal"] {
-                assert_eq!(
-                    conforms(&options, local, operands),
+                answers(
+                    &options,
+                    local,
+                    operands,
                     match local {
                         "sameTerm" => false,
                         "sameValue" if profile == ShaclProfile::ED_20261126 => same_value,
                         _ => operator_answer,
                     },
-                    "{profile}: sparql:{local} of {operands}"
                 );
             }
         }
@@ -434,11 +439,7 @@ fn latest_same_value_is_not_operator_equality_or_term_identity() {
         (r#""-INF"^^xsd:float "-INF"^^xsd:double"#, true),
         (r#""INF"^^xsd:double "-INF"^^xsd:float"#, false),
     ] {
-        assert_eq!(
-            conforms(&options, "sameValue", operands),
-            expected,
-            "sparql:sameValue of {operands}"
-        );
+        answers(&options, "sameValue", operands, expected);
     }
 }
 
@@ -447,29 +448,40 @@ fn latest_same_value_is_not_operator_equality_or_term_identity() {
 #[test]
 fn latest_same_value_reports_an_undecidable_triple_component() {
     let options = ValidationOptions::default().with_profile(ShaclProfile::ED_20261126);
-    let validation = |local, operands| {
+    let validation = |expression: &str| {
         let shapes = format!(
-            "{PREFIXES} ex:S a sh:NodeShape ; sh:targetNode ex:a ;
-                sh:expression [ sparql:{local} ( {operands} ) ] ."
+            "{PREFIXES} ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:expression {expression} ."
         );
         validate_graphs_with_options("", &shapes, None, &options, &ShapesImports::new())
     };
     let disjoint = r#"true "true""#;
-    for local in ["sameValue", "equals"] {
-        assert!(!validation(local, disjoint).unwrap().conforms);
+    for (local, expected) in [
+        ("sameValue", false),
+        ("equals", false),
+        ("not-equals", true),
+    ] {
+        let expression =
+            format!("[ sparql:sameTerm ( [ sparql:{local} ( {disjoint} ) ] {expected} ) ]");
+        assert!(
+            validation(&expression).unwrap().conforms,
+            "sparql:{local} of {disjoint} must return {expected}"
+        );
     }
-    assert!(validation("not-equals", disjoint).unwrap().conforms);
     assert!(matches!(
-        validation(
-            "not-equals",
-            r#""iiii"^^ex:romanNumeral "iv"^^ex:romanNumeral"#
-        ),
+        validation(r#"[ sparql:not-equals ( "iiii"^^ex:romanNumeral "iv"^^ex:romanNumeral ) ]"#),
         Err(purrdf_shapes::ShapesError::SparqlOperation(_))
     ));
     let triples =
         r#"<<( ex:a ex:p "iiii"^^ex:romanNumeral )>> <<( ex:b ex:p "iv"^^ex:romanNumeral )>>"#;
-    assert!(!validation("equals", triples).unwrap().conforms);
-    let failure = validation("sameValue", triples).expect_err("comparison is undecidable");
+    assert!(
+        validation(&format!(
+            "[ sparql:sameTerm ( [ sparql:equals ( {triples} ) ] false ) ]"
+        ))
+        .unwrap()
+        .conforms
+    );
+    let failure = validation(&format!("[ sparql:sameValue ( {triples} ) ]"))
+        .expect_err("comparison is undecidable");
     assert!(matches!(
         failure,
         purrdf_shapes::ShapesError::SparqlOperation(_)
@@ -479,6 +491,48 @@ fn latest_same_value_reports_an_undecidable_triple_component() {
         purrdf_shapes::FailureClass::Evaluation
     );
     assert!(failure.to_string().contains("sparql:sameValue"));
+}
+
+/// Owned operands remain subject to the validation's scratch ceiling before
+/// equality can return a boolean, including when both triple terms are equal.
+#[test]
+fn latest_same_value_admits_owned_operands_with_validation_scratch() {
+    use purrdf_core::ResourceDimension;
+    use purrdf_shapes::engine::{
+        parse_shapes_with_options, validate_complete_dataset_with_governors,
+    };
+    use purrdf_shapes::report::CompleteValidationError;
+    use purrdf_sparql_eval::{QueryGovernors, TrippedGovernor};
+
+    let options = ValidationOptions::default().with_profile(ShaclProfile::ED_20261126);
+    let shapes = format!(
+        "{PREFIXES} ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+           sh:expression [ sparql:sameValue ( <<( ex:s ex:p ex:o )>> <<( ex:s ex:p ex:o )>> ) ] ."
+    );
+    let shapes = Arc::new(
+        parse_shapes_with_options(&shapes, None, None, None, &ShapesImports::new(), &options)
+            .unwrap(),
+    );
+    let data = turtle::data(PREFIXES, "");
+    let run = |scratch| {
+        validate_complete_dataset_with_governors(
+            Arc::clone(&data),
+            Arc::clone(&shapes),
+            &QueryGovernors::UNBOUNDED.with_max_scratch_bytes(scratch),
+        )
+    };
+    let CompleteValidationError::Resource(refusal) = run(0).unwrap_err() else {
+        panic!("comparison must retain the request's scratch refusal");
+    };
+    assert!(matches!(
+        refusal.tripped(),
+        TrippedGovernor::Budget {
+            dimension: ResourceDimension::ScratchBytes,
+            limit: 0,
+            ..
+        }
+    ));
+    assert!(run(4096).unwrap().legacy().conforms);
 }
 
 /// **RDF 1.2, first class**: `sparql:triple` CONSTRUCTS a triple term, and the

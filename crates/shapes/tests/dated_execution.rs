@@ -54,23 +54,33 @@ fn parsed(
 
 #[test]
 fn prepared_node_expression_lowering_cannot_cross_its_source_grammar() {
-    let text = r#"
+    let text = r"
         @prefix sparql: <http://www.w3.org/ns/sparql#> .
         ex:S a sh:NodeShape ; sh:targetNode ex:a ;
-            sh:expression [ sparql:sameTerm ( sh:this ex:a ) ] .
-    "#;
+            sh:expression [ sparql:sameTerm (
+                [ sparql:sameTerm ( sh:this ex:a ) ] [ sh:path ex:expected ]
+            ) ] .
+    ";
     let data = turtle::data(PREFIXES, "");
     let old = ValidationOptions::default().with_profile(ShaclProfile::ED_20261106);
     let latest = ValidationOptions::default().with_profile(ShaclProfile::ED_20261126);
-    let check = |prepared: &PreparedShapes, conforms| {
-        assert_eq!(
+    let check = |prepared: &PreparedShapes, expected| {
+        let data = turtle::data(
+            PREFIXES,
+            if expected {
+                "ex:a ex:expected true ."
+            } else {
+                "ex:a ex:expected false ."
+            },
+        );
+        assert!(
             prepared
-                .bind_shared_dataset(Arc::clone(&data))
+                .bind_shared_dataset(data)
                 .expect("bind under a matching grammar")
                 .validate()
                 .expect("validate an expression constraint")
                 .conforms,
-            conforms
+            "the comparison must produce {expected}, not an empty result"
         );
     };
     let product = |prepared: &PreparedShapes| {
@@ -90,17 +100,17 @@ fn prepared_node_expression_lowering_cannot_cross_its_source_grammar() {
             "{message}"
         );
     };
-    for (source, request, source_conforms) in [(&old, &latest, true), (&latest, &old, false)] {
+    for (source, request, source_answer) in [(&old, &latest, true), (&latest, &old, false)] {
         let shapes = parsed(text, source).expect("an expression exists under both drafts");
         let prepared = PreparedShapes::new(Arc::clone(&shapes));
-        check(&prepared, source_conforms);
+        check(&prepared, source_answer);
         let bytes = product(&prepared);
         let open = || ShapesProduct::open(&bytes).expect("open the current-stage product");
         let restored = open()
             .admit_with_options(&ShapesProfile::CORE, &HostBindings::empty(), source)
             .expect("admit under the original grammar");
-        check(&restored, source_conforms);
-        if source_conforms {
+        check(&restored, source_answer);
+        if source_answer {
             check(
                 &open()
                     .admit(&ShapesProfile::CORE, &HostBindings::empty())
@@ -135,18 +145,18 @@ fn prepared_node_expression_lowering_cannot_cross_its_source_grammar() {
         let rebuilt = open()
             .rebuild_with_options(&ShapesProfile::CORE, &HostBindings::empty(), request)
             .expect("rebuild with the actual requested grammar");
-        check(&rebuilt, !source_conforms);
+        check(&rebuilt, !source_answer);
     }
 
     // A secondary owner may use an earlier law without relying on its grammar.
     // The match's omitted node expression becomes a synthesized focus, not
     // the authored sh:this expression with different meanings in the two laws.
     let invariant = parsed(
-        r#"
+        r"
             @prefix shnex: <http://www.w3.org/ns/shacl-node-expr#> .
             ex:Invariant sh:targetNode ex:b ;
                 sh:expression [ shnex:matchAll [ sh:nodeKind sh:IRI ] ] .
-        "#,
+        ",
         &old,
     )
     .expect("parse a secondary owner containing synthesized focus");
@@ -195,11 +205,11 @@ fn prepared_node_expression_lowering_cannot_cross_its_source_grammar() {
 fn raw_rules_use_the_retained_head_grammar() {
     use purrdf_shapes::rules::{RuleSource, run_rules_with_options};
 
-    let text = r#"
+    let text = r"
         ex:S a sh:NodeShape ; sh:targetNode ex:n ; sh:rule ex:R .
         ex:R a sh:TripleRule ; sh:subject ex:derived ; sh:predicate ex:value ;
             sh:object sh:this .
-    "#;
+    ";
     let old = ValidationOptions::default().with_profile(ShaclProfile::ED_20261106);
     let latest = ValidationOptions::default().with_profile(ShaclProfile::ED_20261126);
     let data = turtle::data(PREFIXES, "ex:n ex:p 1 .");
@@ -237,17 +247,18 @@ fn raw_rules_use_the_retained_head_grammar() {
 
 #[test]
 fn prepared_node_expression_lowering_checks_a_copied_where_target() {
+    use purrdf_shapes::expression::NodeExpr;
     use purrdf_shapes::shapes::Target;
 
-    let gate = r#"
+    let gate = r"
         @prefix sparql: <http://www.w3.org/ns/sparql#> .
-        ex:Gate a sh:NodeShape ;
+        ex:Gate a sh:NodeShape ; sh:targetNode [ sparql:sameTerm ( sh:this ex:n ) ] ;
             sh:expression [ sparql:sameTerm ( sh:this ex:n ) ] .
-    "#;
+    ";
     let latest = ValidationOptions::default().with_profile(ShaclProfile::ED_20261126);
     let old = ValidationOptions::default().with_profile(ShaclProfile::ED_20261106);
     let data = turtle::data(PREFIXES, "ex:n ex:p 1 .");
-    let prepare = |grammar: &ValidationOptions| {
+    let shapes_with_target = |grammar: &ValidationOptions, deactivated, expression_target| {
         let gates = parsed(gate, grammar).expect("parse the target operand separately");
         let root = &gates.node_shapes[0];
         let owner = root
@@ -264,11 +275,22 @@ fn prepared_node_expression_lowering_checks_a_copied_where_target() {
             parsed("ex:S a sh:NodeShape ; sh:class ex:Required .", &latest)
                 .expect("parse the target's containing graph"),
         );
-        shapes.node_shapes[0]
-            .targets
-            .push(Target::Where(Box::new(gate)));
-        PreparedShapes::new(Arc::new(shapes))
+        let target = if expression_target {
+            let [Target::NodeExpression(expr)] = root.targets.as_slice() else {
+                panic!("the operand fixture has one structured target");
+            };
+            Target::NodeExpression(NodeExpr::Owned {
+                expr: Box::new(expr.clone()),
+                owner: Arc::clone(owner),
+            })
+        } else {
+            Target::Where(Box::new(gate))
+        };
+        shapes.node_shapes[0].targets.push(target);
+        shapes.node_shapes[0].deactivated = deactivated;
+        Arc::new(shapes)
     };
+    let prepare = |grammar| PreparedShapes::new(shapes_with_target(grammar, false, false));
     let error = prepare(&old)
         .bind_shared_dataset(Arc::clone(&data))
         .expect_err("a foreign target cannot evaluate a stale expression");
@@ -277,11 +299,43 @@ fn prepared_node_expression_lowering_checks_a_copied_where_target() {
         "{error}"
     );
     let report = prepare(&latest)
-        .bind_shared_dataset(data)
+        .bind_shared_dataset(Arc::clone(&data))
         .expect("a foreign target using the selected grammar binds")
         .validate()
         .expect("validate the current target");
     assert!(report.conforms && report.results.is_empty());
+
+    let assert_incompatible = |err| {
+        assert!(matches!(
+            err,
+            ShapesError::Preparation(PreparationRefusal::IncompatibleNodeExpressionGrammar(
+                ShaclProfile::ED_20261126
+            ))
+        ));
+    };
+    let holder = ShaclData::new(Arc::clone(&data), Arc::clone(&data), None);
+    let excluding_all = |_: &purrdf_shapes::shapes::Shape, _: &Term| false;
+    for expression_target in [false, true] {
+        let stale = shapes_with_target(&old, true, expression_target);
+        assert_incompatible(
+            PreparedShapes::new(Arc::clone(&stale))
+                .bind_shared_dataset(Arc::clone(&data))
+                .expect_err("deactivation cannot hide a foreign target's stale grammar"),
+        );
+        assert_incompatible(
+            engine::validate_with_focus_filter(&holder, &stale, excluding_all)
+                .expect_err("a focus filter cannot hide the stale grammar"),
+        );
+        let current = shapes_with_target(&latest, true, expression_target);
+        let report = PreparedShapes::new(Arc::clone(&current))
+            .bind_shared_dataset(Arc::clone(&data))
+            .expect("the matching foreign target binds without evaluation")
+            .validate()
+            .unwrap();
+        assert!(report.conforms && report.results.is_empty());
+        let report = engine::validate_with_focus_filter(&holder, &current, excluding_all).unwrap();
+        assert!(report.conforms && report.results.is_empty());
+    }
 }
 
 #[test]
