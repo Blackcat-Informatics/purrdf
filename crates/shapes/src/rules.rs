@@ -1215,16 +1215,7 @@ fn infer_complete_from(
         )
         .map_err(crate::report::CompleteValidationError::execution)
     };
-    if shapes.validation_options.shacl_profile == crate::profile::ShaclProfile::LEGACY
-        && shapes.validation_options.xpath_regex.is_none()
-    {
-        return execute();
-    }
-    let prepared = crate::engine::PreparedShapes::new(Arc::new(shapes.clone()));
-    match crate::profile::Request::admit_rules(&prepared)? {
-        Some(request) => request.run(execute),
-        None => execute(),
-    }
+    crate::profile::Request::run_rules(shapes, execute)
 }
 
 /// The four rule-evaluation limits a host names, each `None` for the engine default.

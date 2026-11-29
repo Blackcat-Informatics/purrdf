@@ -476,12 +476,22 @@ impl Request {
         Self::admit_for(prepared, crate::shapes::SourcePurpose::Validation)
     }
 
-    /// Standalone rules carry the Legacy source check in their admitted grammar.
-    /// Dated query prebinding still needs source occurrences for the rule request.
-    pub(crate) fn admit_rules(
-        prepared: &crate::engine::PreparedShapes,
-    ) -> Result<Option<Self>, crate::report::CompleteValidationError> {
-        Self::admit_for(prepared, crate::shapes::SourcePurpose::Rules)
+    /// Govern a standalone rules operation whose model grammar is already
+    /// admitted. Legacy source replay is carried by that grammar capability.
+    pub(crate) fn run_rules<T>(
+        shapes: &crate::shapes::Shapes,
+        operation: impl FnOnce() -> Result<T, crate::report::CompleteValidationError>,
+    ) -> Result<T, crate::report::CompleteValidationError> {
+        if shapes.validation_options.shacl_profile == ShaclProfile::LEGACY
+            && shapes.validation_options.xpath_regex.is_none()
+        {
+            return operation();
+        }
+        let prepared = crate::engine::PreparedShapes::new(std::sync::Arc::new(shapes.clone()));
+        match Self::admit_for(&prepared, crate::shapes::SourcePurpose::Rules)? {
+            Some(request) => request.run(operation),
+            None => operation(),
+        }
     }
 
     fn admit_for(

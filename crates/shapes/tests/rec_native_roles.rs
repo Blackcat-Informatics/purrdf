@@ -612,3 +612,47 @@ fn current_native_role_admission_rechecks_changed_global_rules() {
         "{refused}"
     );
 }
+
+#[test]
+fn public_srl_evaluation_admits_retained_shacl_rule_conditions() {
+    use purrdf_shapes::data::ShaclData;
+    use purrdf_shapes::rules::{RulesError, shacl_rule_set};
+    use purrdf_shapes::srl::evaluate;
+
+    let body = r"
+        ex:S sh:targetNode ex:item; sh:rule [
+            a sh:TripleRule; sh:condition ex:Guard;
+            sh:subject ex:item; sh:predicate ex:derived; sh:object true
+        ] .
+        ex:Guard a sh:NodeShape; sh:property [
+            sh:path ex:p; sh:values ex:missing; sh:minCount 1
+        ] .
+    ";
+    let dataset = turtle::data(PREFIXES, "");
+    let data = ShaclData::new(Arc::clone(&dataset), dataset, None);
+    let opts = RuleOptions::default();
+    let run = |shapes: &Shapes| {
+        let set = shacl_rule_set(shapes, &opts).unwrap();
+        evaluate(&set, &data, shapes, &opts)
+    };
+    let rec = parse(REC, body).unwrap();
+    let mut legacy = parse(ShaclProfile::LEGACY, body).unwrap();
+    let none: &[[Term; 3]] = &[];
+    assert_eq!(run(&rec).unwrap().inferred(), none);
+    assert_eq!(run(&legacy).unwrap().inferred().len(), 1);
+    legacy.set_validation_options(ValidationOptions::default().with_profile(REC));
+    let refusal = run(&legacy).expect_err("a public SRL call cannot execute stale SHACL values");
+    assert!(
+        matches!(
+            refusal,
+            RulesError::Shapes(ShapesError::Preparation(
+                PreparationRefusal::IncompatibleNativeRole {
+                    profile: REC,
+                    term: sh::VALUES,
+                    ..
+                }
+            ))
+        ),
+        "{refusal}"
+    );
+}
