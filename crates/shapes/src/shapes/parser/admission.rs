@@ -745,6 +745,8 @@ mod tests {
 
     #[test]
     fn reached_select_and_scalar_expressions_use_the_same_dated_audit() {
+        // The Recommendation refuses these heads before query admission.
+        let [_, wd, ed] = DATED;
         for (key, body, purpose, neighbor) in [
             (
                 "sh:select",
@@ -762,7 +764,7 @@ mod tests {
             let selected = format!(
                 "ex:S a sh:NodeShape; sh:targetNode ex:n; sh:expression [ {key} '{body}' ] ."
             );
-            for profile in DATED {
+            for profile in [wd, ed] {
                 let rejected = execution_refusal(profile, &selected, purpose);
                 assert_eq!(rejected.reason(), AdmissionReason::Values);
                 validate(profile, &selected.replace(body, neighbor))
