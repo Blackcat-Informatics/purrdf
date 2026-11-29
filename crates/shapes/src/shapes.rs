@@ -2511,14 +2511,53 @@ impl<'s> Parser<'s> {
         Err(self.retain_native_refusal(
             crate::PreparationRefusal::InvalidRecommendationForm {
                 profile: self.profile,
-                shape: Arc::new(shape.clone()),
                 predicate,
-                value: Arc::new(value.clone()),
+                occurrence: Arc::new(crate::error::RecommendationOccurrence {
+                    shape: shape.clone(),
+                    value: value.clone(),
+                    location: self.rec_form_location(shape, predicate),
+                }),
                 section,
                 expected,
             }
             .into(),
         ))
+    }
+
+    /// Give a named shape or a directly owning named shape when the occurrence
+    /// is in an inline shape. Never use an internal blank label as a locator.
+    fn rec_form_location(&self, shape: &Term, predicate: &str) -> String {
+        if !matches!(shape, Term::BlankNode(_)) {
+            return format!("{shape} / <{predicate}>");
+        }
+        let anchor = native_quads(self.data, None, None, Some(shape), GraphFilter::AnyGraph)
+            .into_iter()
+            .filter_map(|(subject, edge, _)| {
+                let Term::NamedNode(owner) = subject else {
+                    return None;
+                };
+                matches!(
+                    edge.as_str(),
+                    sh::PROPERTY | sh::NODE | sh::NOT | sh::QUALIFIED_VALUE_SHAPE
+                )
+                .then_some((owner, edge))
+            })
+            .min_by(|(left_owner, left_edge), (right_owner, right_edge)| {
+                left_owner
+                    .as_str()
+                    .cmp(right_owner.as_str())
+                    .then_with(|| left_edge.as_str().cmp(right_edge.as_str()))
+            });
+        if let Some((owner, edge)) = anchor {
+            return format!("<{}> / <{}> / <{predicate}>", owner.as_str(), edge.as_str());
+        }
+        if let Some(Term::NamedNode(path)) = self.first_object_of(shape, sh::PATH) {
+            return format!(
+                "anonymous property shape with sh:path <{}> / <{predicate}>",
+                path.as_str()
+            );
+        }
+        format!("anonymous shape or declaration / <{predicate}>")
     }
 
     /// Fail immediately while retaining an unreadable floor across textual parser frames.

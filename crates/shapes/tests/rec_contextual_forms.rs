@@ -45,7 +45,7 @@ fn assert_rec_refusal(shapes: &str, iri: &str, rule: &str) {
     let CompleteValidationError::Shapes(ShapesError::Preparation(
         PreparationRefusal::InvalidRecommendationForm {
             profile,
-            shape,
+            occurrence,
             predicate,
             section,
             ..
@@ -55,7 +55,7 @@ fn assert_rec_refusal(shapes: &str, iri: &str, rule: &str) {
         panic!("expected a typed REC form refusal, got {refusal}");
     };
     assert_eq!(profile, REC);
-    assert_eq!(shape.to_string(), "<http://example.org/S>");
+    assert_eq!(occurrence.shape.to_string(), "<http://example.org/S>");
     assert_eq!(predicate, iri);
     assert_eq!(section, rule);
 }
@@ -93,6 +93,43 @@ fn rebuild_for_latest(prepared: &PreparedShapes, node: &str, term: &str) -> Prep
     product()
         .rebuild_with_options(&ShapesProfile::CORE, &host, &latest)
         .unwrap()
+}
+
+#[test]
+fn rec_retarget_refuses_the_later_form_at_its_authored_path() {
+    let shapes = "
+        ex:S sh:targetNode ex:n; sh:property [
+            sh:path ex:p; sh:class ( ex:C ex:D )
+        ] .
+    ";
+    let data = parse_turtle_to_dataset("", None).unwrap();
+    let later = PreparedShapes::new(Arc::new(parse(LATEST, shapes).unwrap()));
+    assert!(later.bind_shared_dataset(Arc::clone(&data)).is_ok());
+    let Err(error) = later
+        .with_validation_options(options(REC))
+        .bind_shared_dataset(data)
+    else {
+        panic!("rebinding must not run the later parameter form");
+    };
+    let ShapesError::Preparation(PreparationRefusal::InvalidRecommendationForm {
+        profile,
+        predicate,
+        occurrence,
+        ..
+    }) = &error
+    else {
+        panic!("expected a typed REC form refusal, got {error}");
+    };
+    assert_eq!(*profile, REC);
+    assert_eq!(*predicate, sh::CLASS);
+    assert_eq!(
+        occurrence.location,
+        "<http://example.org/S> / <http://www.w3.org/ns/shacl#property> / <http://www.w3.org/ns/shacl#class>"
+    );
+    let diagnostic = error.to_string();
+    assert!(diagnostic.contains(&occurrence.location));
+    assert!(diagnostic.contains("has a blank-node value"));
+    assert!(!diagnostic.contains("_:"));
 }
 
 #[test]

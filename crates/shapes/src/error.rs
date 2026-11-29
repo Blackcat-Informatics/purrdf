@@ -830,6 +830,17 @@ impl std::error::Error for ShapesError {
     }
 }
 
+/// The authored location and RDF terms of a refused Recommendation form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecommendationOccurrence {
+    /// The shape or executable declaration that owns the occurrence.
+    pub shape: crate::term::Term,
+    /// The RDF value in that role.
+    pub value: crate::term::Term,
+    /// An authored location rather than a parser-assigned blank label.
+    pub location: String,
+}
+
 /// A preparation refusal, distinct from malformed shapes and nonconformance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -884,12 +895,10 @@ pub enum PreparationRefusal {
     InvalidRecommendationForm {
         /// The exact selected law.
         profile: crate::profile::ShaclProfile,
-        /// The shape or executable declaration that owns the occurrence.
-        shape: std::sync::Arc<crate::term::Term>,
         /// The parameter or expression-head IRI at the occurrence.
         predicate: &'static str,
-        /// The RDF value in that role.
-        value: std::sync::Arc<crate::term::Term>,
+        /// Its owner, authored location and RDF value.
+        occurrence: std::sync::Arc<RecommendationOccurrence>,
         /// The normative source and section governing the form.
         section: &'static str,
         /// The form admitted in that role.
@@ -952,11 +961,16 @@ impl fmt::Display for PreparationRefusal {
             Self::InitializedIndex => out.write_str("model definitions were already installed; link the original model exactly once"),
             Self::MissingValidationConditions(profile) => write!(out, "the retained model omits sh:condition definitions required by {}; rebuild the prepared product or reparse the shapes graph with the selected profile", profile.id()),
             Self::UnsupportedValidationConditions(profile) => write!(out, "sh:condition on shapes is not admitted by {}", profile.id()),
-            Self::InvalidRecommendationForm { profile, shape, predicate, value, section, expected } => write!(
-                out,
-                "{}: <{predicate}> on shape or declaration {shape} has value {value}; {section} requires {expected}",
-                profile.id()
-            ),
+            Self::InvalidRecommendationForm { profile, occurrence, section, expected, .. } => {
+                let RecommendationOccurrence { value, location, .. } = occurrence.as_ref();
+                write!(out, "{}: {location} has ", profile.id())?;
+                if matches!(value, crate::term::Term::BlankNode(_)) {
+                    out.write_str("a blank-node value")?;
+                } else {
+                    write!(out, "value {value}")?;
+                }
+                write!(out, "; {section} requires {expected}")
+            }
             Self::MissingContextualExecution { profile, node, term } => write!(
                 out,
                 "the retained model omits the executable role of <{term}> at {node} under {}; rebuild the prepared product or reparse the shapes graph with the selected profile",
@@ -987,9 +1001,10 @@ impl purrdf_hash::error::StructuredError for PreparationRefusal {
         InitializedIndex => "shapes-preparation-initialized-index" {},
         MissingValidationConditions(profile) => "shapes-preparation-missing-validation-conditions" { "profile" => Record(profile) },
         UnsupportedValidationConditions(profile) => "shapes-preparation-unsupported-validation-conditions" { "profile" => Record(profile) },
-        InvalidRecommendationForm { profile, shape, predicate, value, section, expected } => "shapes-preparation-invalid-recommendation-form" {
-            "profile" => Record(profile), "shape" => Term(shape.as_ref()), "predicate" => Iri(predicate),
-            "value" => Term(value.as_ref()), "section" => Text(section), "expected" => Text(expected)
+        InvalidRecommendationForm { profile, predicate, occurrence, section, expected } => "shapes-preparation-invalid-recommendation-form" {
+            "profile" => Record(profile), "shape" => Term(&occurrence.shape), "predicate" => Iri(predicate),
+            "value" => Term(&occurrence.value), "location" => Text(&occurrence.location), "section" => Text(section),
+            "expected" => Text(expected)
         },
         MissingContextualExecution { profile, node, term } => "shapes-preparation-missing-contextual-execution" {
             "profile" => Record(profile), "node" => Term(node.as_ref()), "term" => Iri(term)
