@@ -47,7 +47,7 @@ use purrdf_shapes::text_ingest::{
     parse_ntriples_to_dataset, parse_turtle_document, parse_turtle_to_dataset,
 };
 
-use shacl_corpora::shacl12::{Body, shacl12_cases};
+use shacl_corpora::shacl12::{Body, Case12, shacl12_cases};
 use shacl_corpora::{
     Expected, file_iri, first_party_box_role_vocab, first_party_cases, parse_turtle_file, w3c_cases,
 };
@@ -193,6 +193,7 @@ fn inputs() -> Vec<Input> {
         .map(|case| (format!("w3c/{}", case.id), case));
     let w3c12 = shacl12_cases()
         .into_iter()
+        .filter(Case12::is_approved_shacl_root)
         .filter_map(|case| match case.body {
             Body::Validate(validate) => Some((format!("w3c12/{}", validate.id), validate)),
             _ => None,

@@ -10,7 +10,7 @@ edit fails the build. A deliberate re-vendor regenerates that manifest with
 
 - Upstream: <https://github.com/w3c/data-shapes>
   (`data-shapes-test-suite/tests/`)
-- Commit: `08adb3776709a014bc3062ede793c36275b22446`
+- Commit: `b59a977a336fd7e99a1312318923fc2ceaca7ba8`
 - License: W3C Software and Document License
   (<http://www.w3.org/Consortium/Legal/copyright-software>)
 - Vendored subset: `core/` (SHACL Core tests), `sparql/`

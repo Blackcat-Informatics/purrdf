@@ -84,8 +84,8 @@ use shacl_corpora::report_grading::{grade, grade_against, no_panic, produce};
 use shacl_corpora::shacl12::{
     Body, Case12, InferCase, InferExpected, NodeExprCase, Root12, SPEC_CONTRADICTED,
     SPEC_CONTRADICTED_COUNT, SrlCase, SrlKind, Status12, W3C12_CLAIMED_CLASSES,
-    W3C12_SHACL_ROOT_APPROVED, W3C12_SUITE_COMMIT, W3C12_TOTAL_CASES, default_conformance_class,
-    in_earl_scope, shacl12_cases,
+    W3C12_SHACL_ROOT_APPROVED, W3C12_SHACL_ROOT_PROPOSED, W3C12_SUITE_COMMIT, W3C12_TOTAL_CASES,
+    default_conformance_class, in_earl_scope, shacl12_cases,
 };
 use shacl_corpora::{Expected, Multiset, Tuple, W3cCase, file_iri, parse_turtle_file};
 
@@ -713,6 +713,8 @@ struct Scoreboard {
     types: BTreeMap<String, Tally>,
     total: Tally,
     unlisted: usize,
+    proposed_passed: usize,
+    proposed_failed: Vec<String>,
     /// Each in-scope entry id, and whether it passed.
     scope: BTreeMap<String, bool>,
     /// Each claimed class: entries passed, entries in the class.
@@ -743,6 +745,13 @@ fn scoreboard_of(graded: &[Graded]) -> Scoreboard {
         if !g.root.is_listed() {
             // Graded and reported by `w3c_shacl12_unlisted_vendored_files`.
             board.unlisted += 1;
+            continue;
+        }
+        if g.status == Some(Status12::Proposed) {
+            match &g.result {
+                Ok(()) => board.proposed_passed += 1,
+                Err(error) => board.proposed_failed.push(format!("{}: {error}", g.id)),
+            }
             continue;
         }
         let class = w3c_earl::classify(
@@ -821,10 +830,7 @@ fn w3c_shacl12_conformance() {
     let total = board.total;
 
     println!(
-        "W3C SHACL 1.2 conformance scoreboard ({} approved tests; {} entries of \
-         unlisted vendored files reported apart):",
-        graded.len() - board.unlisted,
-        board.unlisted
+        "W3C SHACL 1.2 conformance scoreboard ({W3C12_SHACL_ROOT_APPROVED} approved SHACL and {SRL_TOTAL} SPARQL Rules tests):"
     );
     for (section, tally) in &board.sections {
         println!("  {section:<36} {}", tally.line());
@@ -842,6 +848,15 @@ fn w3c_shacl12_conformance() {
     );
     for line in scope_lines() {
         println!("  {line}");
+    }
+    let proposed = board.proposed_passed + board.proposed_failed.len();
+    println!(
+        "  W3C12 PROPOSED: passed {}, failed {}, total {proposed}",
+        board.proposed_passed,
+        board.proposed_failed.len()
+    );
+    for finding in &board.proposed_failed {
+        println!("    {finding}");
     }
 
     assert!(
@@ -864,9 +879,13 @@ fn w3c_shacl12_conformance() {
         "entries of unlisted vendored files"
     );
     assert_eq!(
+        proposed, W3C12_SHACL_ROOT_PROPOSED,
+        "every proposed case is reported separately"
+    );
+    assert_eq!(
         total.passed + total.spec_contradicted + total.xfailed,
-        W3C12_TOTAL_CASES - W3C12_UNLISTED_ENTRIES,
-        "every approved test must be a pass, a spec-contradicted entry or a ledgered xfail"
+        W3C12_SHACL_ROOT_APPROVED + SRL_TOTAL,
+        "every approved SHACL or SPARQL Rules case has a conformance grade"
     );
 }
 
@@ -1043,7 +1062,8 @@ fn a_listed_entry_is_never_amended() {
 // ── Roots, status and conformance classes ─────────────────────────────────────
 
 /// The approved entries reachable from the SHACL root are exactly
-/// [`W3C12_SHACL_ROOT_APPROVED`], every SHACL-root entry is approved, the SPARQL
+/// [`W3C12_SHACL_ROOT_APPROVED`], the SHACL root lists its proposed validations
+/// separately, the SPARQL
 /// 1.2 RL root holds exactly the `srlt:*` entries (which state no `mf:status`),
 /// and the unlisted entries are the ones of `W3C12_UNINCLUDED_MANIFESTS`.
 #[test]
@@ -1058,13 +1078,6 @@ fn the_shacl_root_scope_is_pinned() {
         W3C12_SHACL_ROOT_APPROVED,
         "approved entries reachable from the SHACL root"
     );
-    assert!(
-        cases
-            .iter()
-            .filter(|c| c.root == Root12::Shacl)
-            .all(|c| c.status == Some(Status12::Approved) && !matches!(c.body, Body::Srl(_))),
-        "every SHACL-root entry is an approved, non-SPARQL-RL one"
-    );
     for case in &cases {
         match case.root {
             Root12::SparqlRl => assert!(
@@ -1075,25 +1088,34 @@ fn the_shacl_root_scope_is_pinned() {
                 "{}: a SPARQL 1.2 RL root entry is an srlt:* test with no status or class",
                 case.id
             ),
-            Root12::Shacl | Root12::Unlisted => assert!(
-                !matches!(case.body, Body::Srl(_)) && case.status.is_some(),
-                "{}: a SHACL-root or unlisted entry is an sht:* test with a status",
+            Root12::Shacl => match case.status {
+                Some(Status12::Approved) => {
+                    assert!(!matches!(case.body, Body::Srl(_)), "{}", case.id);
+                }
+                Some(Status12::Proposed) => {
+                    assert!(matches!(case.body, Body::Validate(_)), "{}", case.id);
+                }
+                None => panic!("{}: a SHACL-root case needs an explicit status", case.id),
+            },
+            Root12::Unlisted => assert!(
+                !matches!(case.body, Body::Srl(_)) && case.status == Some(Status12::Approved),
+                "{}: an unlisted entry is an approved sht:* test",
                 case.id
             ),
         }
     }
+    let proposed = cases
+        .iter()
+        .filter(|c| c.status == Some(Status12::Proposed))
+        .count();
     assert_eq!(
-        cases
-            .iter()
-            .filter(|c| c.status == Some(Status12::Proposed))
-            .count(),
-        0,
-        "no vendored entry is proposed"
+        proposed, W3C12_SHACL_ROOT_PROPOSED,
+        "proposed SHACL validations"
     );
     assert_eq!(
         cases.len() - approved.len(),
-        W3C12_UNLISTED_ENTRIES + SRL_TOTAL,
-        "everything outside the approved SHACL root is an unlisted entry or SPARQL 1.2 RL"
+        proposed + W3C12_UNLISTED_ENTRIES + SRL_TOTAL,
+        "proposed SHACL, unrelated SPARQL Rules and unlisted entries stay separate"
     );
 }
 
@@ -1260,7 +1282,7 @@ const INVENTORY: &[&str] = &[
     "inference-rules/rules-entailment-validation",
     // Node expressions.
     "node-expr/shnex-sparql/plus-example",
-    "node-expr/shnex-sparql/encode-example",
+    "node-expr/shnex-sparql/encode-for-uri-example",
     "node-expr/shnex-sparql/bound-example",
     "node-expr/shnex-sparql/coalesce-example",
     "node-expr/shnex/filterShape-integers",
@@ -1294,6 +1316,7 @@ const INFER_INVENTORY: &[&str] = &[
     "inference-rules/TripleRule-failure",
     "inference-rules/TripleRule-global",
     "inference-rules/TripleRule-skips-ill-formed",
+    "inference-rules/base-graph",
     "inference-rules/condition-shape-class-superclass",
     "inference-rules/deactivated-shape",
     "inference-rules/expectedPredicate-also-inferred",
@@ -2248,7 +2271,7 @@ fn w3c12_earl_subject_and_assertor_are_exact() {
     w3c_earl::check_descriptions(
         &w3c_earl::sample_bytes(&SUITE, &scope_entries(graded())),
         w3c_earl::SAMPLE_COMMIT,
-        "40231dfb97c5b606d22ae733947c0d14b4f45c07",
+        "b59a977a336fd7e99a1312318923fc2ceaca7ba8",
         "shacl-ed-2026-11-06",
     )
     .unwrap_or_else(|error| panic!("{error}"));
