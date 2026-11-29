@@ -1656,9 +1656,7 @@ pub(crate) fn source_occurrences(
     let (source, _) = parser
         .prepare_with_expressions(&[], &[], Preparation::SourceOccurrences)
         .map_err(|message| parser.load_complete_error(message))?;
-    parser
-        .admit_annotation_replay(&source.owner, owner)
-        .map_err(ShapesError::from)?;
+    parser.admit_annotation_replay(&source.owner, owner)?;
     if profile.reads_validation_conditions() {
         let missing_rows = source.owner.conditions.get().is_some_and(|rows| {
             rows.iter()

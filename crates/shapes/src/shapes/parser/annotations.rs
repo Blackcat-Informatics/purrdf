@@ -34,8 +34,12 @@
 //!
 //! # What this module decides
 //!
-//! * The SHACL 2017 Recommendation has no constraint-parameter annotation role.
-//!   Reifiers and their statements remain ordinary RDF in the retained dataset.
+//! * The SHACL 2017 Recommendation reads direct shape characteristics
+//!   ([§§2.1.4–2.1.6][rec-shape]), runs the declared constraints unless the
+//!   shape is deactivated ([§3.4][rec-validation]), and derives result
+//!   [messages (§3.6.2.7)][rec-message] and [severity (§3.6.2.8)][rec-severity]
+//!   without parameter-reifier overrides. Reifiers and their statements
+//!   remain ordinary RDF in the retained dataset.
 //! * Annotations are read from the SHAPES graph only, and only on reifiers of
 //!   ASSERTED statements. The constraints are read from asserted triples, so an
 //!   annotation on an unasserted triple term annotates no constraint: it creates
@@ -49,6 +53,11 @@
 //!   load error (see [`Parser::check_annotations_applied`]) — so a parameter the
 //!   parser reads through a route that forgot to consult its annotations fails
 //!   loudly instead of validating as if the annotation were absent.
+//!
+//! [rec-shape]: https://www.w3.org/TR/2017/REC-shacl-20170720/#severity
+//! [rec-validation]: https://www.w3.org/TR/2017/REC-shacl-20170720/#validation-definition
+//! [rec-message]: https://www.w3.org/TR/2017/REC-shacl-20170720/#results-message
+//! [rec-severity]: https://www.w3.org/TR/2017/REC-shacl-20170720/#results-severity
 
 use ::purrdf_rdf::{FastMap, FastSet, TermId, TermRef};
 use purrdf_core::SmallVec;
@@ -56,8 +65,9 @@ use purrdf_core::SmallVec;
 use crate::data::{GraphFilter, native_quads, quads_for_pattern_ids, resolve_id};
 use crate::expression::NodeExpr;
 use crate::model::sh;
+use crate::product::ShapesProductError;
 use crate::profile::ShaclProfile;
-use crate::report::Severity;
+use crate::report::{CompleteValidationError, Severity};
 use crate::shapes::{Constraint, ConstraintAnnotation, ModelOwner, Parser, Shape};
 use crate::term::{Literal, NamedNode, Term};
 
@@ -217,59 +227,74 @@ fn body_agrees(
     retained: &[Constraint],
     replayed_annotations: &[ConstraintAnnotation],
     retained_annotations: &[ConstraintAnnotation],
-) -> bool {
-    replayed.len() == retained.len()
-        && replayed_annotations.len() == retained_annotations.len()
-        && replayed
-            .iter()
-            .zip(retained)
-            .all(|(left, right)| match (left, right) {
-                (Constraint::PropertyReference(left), Constraint::PropertyReference(right)) => {
-                    left.target == right.target
-                        && left.deactivated == right.deactivated
-                        && left.deactivated_when.len() == right.deactivated_when.len()
-                        && left.severity == right.severity
-                        && left.messages == right.messages
-                }
-                _ => std::mem::discriminant(left) == std::mem::discriminant(right),
-            })
-        && replayed_annotations
-            .iter()
-            .zip(retained_annotations)
-            .all(|(left, right)| {
-                left.constraint == right.constraint
+    compare: &impl Fn(&[NodeExpr], &[NodeExpr]) -> Result<bool, ShapesProductError>,
+) -> Result<bool, ShapesProductError> {
+    if replayed.len() != retained.len() || replayed_annotations.len() != retained_annotations.len()
+    {
+        return Ok(false);
+    }
+    for (left, right) in replayed.iter().zip(retained) {
+        let agrees = match (left, right) {
+            (Constraint::PropertyReference(left), Constraint::PropertyReference(right)) => {
+                left.target == right.target
+                    && left.deactivated == right.deactivated
                     && left.severity == right.severity
                     && left.messages == right.messages
-                    && left.deactivated_when.len() == right.deactivated_when.len()
-            })
+                    && compare(&left.deactivated_when, &right.deactivated_when)?
+            }
+            _ => std::mem::discriminant(left) == std::mem::discriminant(right),
+        };
+        if !agrees {
+            return Ok(false);
+        }
+    }
+    for (left, right) in replayed_annotations.iter().zip(retained_annotations) {
+        if left.constraint != right.constraint
+            || left.severity != right.severity
+            || left.messages != right.messages
+            || !compare(&left.deactivated_when, &right.deactivated_when)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
-fn definition_agrees(replayed: Option<&Shape>, retained: Option<&Shape>) -> bool {
+fn definition_agrees(
+    replayed: Option<&Shape>,
+    retained: Option<&Shape>,
+    compare: &impl Fn(&[NodeExpr], &[NodeExpr]) -> Result<bool, ShapesProductError>,
+) -> Result<bool, ShapesProductError> {
     let (Some(left), Some(right)) = (replayed, retained) else {
-        return replayed.is_none() && retained.is_none();
+        return Ok(replayed.is_none() && retained.is_none());
     };
     match (left.as_property(), right.as_property()) {
         (Some(left), Some(right)) => {
-            left.reification_required == right.reification_required
-                && left
+            if left.reification_required != right.reification_required
+                || !left
                     .reifier_shapes
                     .iter()
                     .map(|shape| &shape.id)
                     .eq(right.reifier_shapes.iter().map(|shape| &shape.id))
-                && body_agrees(
-                    &left.constraints,
-                    &right.constraints,
-                    &left.constraint_annotations,
-                    &right.constraint_annotations,
-                )
+            {
+                return Ok(false);
+            }
+            body_agrees(
+                &left.constraints,
+                &right.constraints,
+                &left.constraint_annotations,
+                &right.constraint_annotations,
+                compare,
+            )
         }
         (None, None) => body_agrees(
             &left.constraints,
             &right.constraints,
             &left.constraint_annotations,
             &right.constraint_annotations,
+            compare,
         ),
-        _ => false,
+        _ => Ok(false),
     }
 }
 
@@ -282,21 +307,26 @@ impl Parser<'_> {
         &self,
         replayed: &ModelOwner,
         retained: &ModelOwner,
-    ) -> Result<(), crate::PreparationRefusal> {
-        let changed = self
-            .annotation_index
-            .replay
-            .iter()
-            .flatten()
-            .filter(|id| !definition_agrees(replayed.definition(id), retained.definition(id)))
-            .min_by(|left, right| crate::term::canonical_cmp(left, right));
-        if let Some(shape) = changed {
-            return Err(
-                crate::PreparationRefusal::IncompatibleConstraintParameterAnnotations {
-                    shape: std::sync::Arc::new(shape.clone()),
-                    profile: self.profile,
-                },
-            );
+    ) -> Result<(), CompleteValidationError> {
+        let compare = |left: &[NodeExpr], right: &[NodeExpr]| {
+            crate::product::ast::node_expressions_agree(left, replayed, right, retained)
+        };
+        let mut affected: Vec<_> = self.annotation_index.replay.iter().flatten().collect();
+        affected.sort_unstable_by(|left, right| crate::term::canonical_cmp(left, right));
+        for shape in affected {
+            if !definition_agrees(
+                replayed.definition(shape),
+                retained.definition(shape),
+                &compare,
+            )? {
+                return Err(crate::ShapesError::from(
+                    crate::PreparationRefusal::IncompatibleConstraintParameterAnnotations {
+                        shape: std::sync::Arc::new(shape.clone()),
+                        profile: self.profile,
+                    },
+                )
+                .into());
+            }
         }
         Ok(())
     }

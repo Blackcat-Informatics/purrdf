@@ -468,6 +468,58 @@ fn changing_the_annotation_law_requires_rebuilding_only_a_changed_model() {
     }
 }
 
+#[test]
+fn replay_refuses_changed_condition_paths_even_when_counts_match() {
+    let profile = ShaclProfile::ED_20261126;
+    let parse = |leaf: &str, edge: &str| {
+        parse_shapes_with_options(
+            &format!(
+                "{PREFIXES} ex:S sh:targetNode ex:a ;
+                   sh:hasValue ex:required {{| sh:deactivated [ sh:path ex:{leaf} ] |}} ;
+                   sh:property ex:P {{| sh:deactivated [ sh:path ex:{edge} ] |}} .
+                 ex:P sh:path ex:value ; sh:minCount 1 ."
+            ),
+            None,
+            None,
+            None,
+            &ShapesImports::new(),
+            &ValidationOptions::default().with_profile(profile),
+        )
+        .expect("the shapes graph loads")
+    };
+    let data = turtle::data(PREFIXES, "ex:a ex:suppress true ; ex:keep false .");
+    for (leaf, edge) in [
+        ("suppress", "suppress"),
+        ("keep", "suppress"),
+        ("suppress", "keep"),
+    ] {
+        let mut source = parse("suppress", "suppress");
+        let retained = parse(leaf, edge);
+        source.owner = retained.owner;
+        source.node_shapes = retained.node_shapes;
+        let result =
+            PreparedShapes::new(Arc::new(source)).bind_complete_shared_dataset(Arc::clone(&data));
+        if leaf == edge {
+            let report = result
+                .expect("matching terms in a distinct model can bind")
+                .validate()
+                .expect("validation runs");
+            assert_eq!(report.results().len(), 0);
+        } else {
+            let error = result.expect_err("a changed annotation path requires a rebuild");
+            assert!(
+                matches!(
+                    error,
+                    CompleteValidationError::Shapes(ShapesError::Preparation(
+                        PreparationRefusal::IncompatibleConstraintParameterAnnotations { .. }
+                    ))
+                ),
+                "{error}"
+            );
+        }
+    }
+}
+
 /// A severity on the `sh:qualifiedMaxCount` statement grades the max bound only:
 /// the qualified min and max are two constraints sharing the
 /// `sh:qualifiedValueShape` statement, and each has its own T.
