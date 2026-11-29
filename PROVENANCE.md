@@ -195,6 +195,31 @@ Cutover staging:
 
 ## SHACL Node Expressions
 
+The [November 26 SHACL SPARQL function evaluation](https://github.com/w3c/data-shapes/blob/b59a977a336fd7e99a1312318923fc2ceaca7ba8/shacl12-node-expr/index.html#sparql-function-evaluation)
+uses the [SPARQL 1.2 Working Draft's `sameValue`](https://www.w3.org/TR/2026/WD-sparql12-query-20261119/#func-sameValue).
+RDF term identity is checked before ill-typed-literal rejection, so identical
+ill-typed terms compare equal. SPARQL explicitly equates float and double NaN and
+identifies positive, negative and unsigned zero as equal.
+[RDF 1.2 literal values](https://www.w3.org/TR/2026/CRD-rdf12-concepts-20261116/#literal-value)
+make base direction part of a directional language string, and
+[literal term equality](https://www.w3.org/TR/2026/CRD-rdf12-concepts-20261116/#dfn-literal-term-equality)
+compares language tags case-insensitively.
+
+Where SPARQL delegates knowledge of equal and unequal values to the processor,
+PurRDF compares the exact represented numeric values, avoiding the lossy
+promotion of [SPARQL operator equality](https://www.w3.org/TR/2026/WD-sparql12-query-20261119/#OperatorMapping).
+[XSD integer](https://www.w3.org/TR/2012/REC-xmlschema11-2-20120405/#integer)
+derives from decimal, so integer `7` equals decimal `7.0`. Double `1.0E0` differs from decimal
+`1.000000000000000001`. The value-space definitions for
+[XSD float](https://www.w3.org/TR/2012/REC-xmlschema11-2-20120405/#sec-vs-float)
+and [XSD double](https://www.w3.org/TR/2012/REC-xmlschema11-2-20120405/#sec-vs-double)
+distinguish signed infinities. PurRDF treats infinities of the same sign as equal
+across the two widths. Recognized disjoint primitive values, such as a boolean
+and a string, compare unequal, consistent with
+[XSD equality](https://www.w3.org/TR/2012/REC-xmlschema11-2-20120405/#equality).
+The [approved SHACL case](https://github.com/w3c/data-shapes/blob/b59a977a336fd7e99a1312318923fc2ceaca7ba8/shacl12-test-suite/tests/node-expr/shnex-sparql/sameValue.ttl)
+compares identical integer terms. The cross-type cases are checked separately.
+
 The [W3C SPARQL function vocabulary for SHACL Node Expressions](https://github.com/w3c/data-shapes/blob/0ed3f9b4273c2debba0125a7ed5c9dc3cd4b741c/shacl12-vocabularies/shnex-sparql.ttl)
 defines `sparql:encode-for-uri`. PurRDF accepts it alongside `sparql:encode`
 and `sparql:encodeForUri`. All three use SPARQL `ENCODE_FOR_URI`.

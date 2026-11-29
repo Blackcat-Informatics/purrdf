@@ -949,6 +949,8 @@ pub struct ModelOwner {
     pub(crate) functions: Box<[Arc<crate::expression::CustomFunction>]>,
     /// Validation conditions by original shape identity, including inherited class shapes.
     pub(crate) conditions: OnceLock<ShapeConditions>,
+    /// Present only when source parsing made a dated node-expression choice.
+    pub(crate) node_expression_grammar: OnceLock<NodeExpressionGrammar>,
     pub(crate) recursion_admission: crate::recursion::cache::Admission,
     /// Non-owning anchors of installed undocumented list functions. The closures
     /// own this model, so retaining them strongly here would create a cycle.
@@ -959,6 +961,23 @@ pub(crate) type WeakExpressionBody =
     std::sync::Weak<<purrdf_sparql_eval::ExprFnBody as std::ops::Deref>::Target>;
 
 pub(crate) type ShapeConditions = FastMap<Term, Vec<Term>>;
+
+/// The two source grammars whose lowering can differ on an authored expression.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NodeExpressionGrammar {
+    Earlier,
+    November26,
+}
+
+impl NodeExpressionGrammar {
+    fn for_profile(profile: crate::profile::ShaclProfile) -> Self {
+        if profile == crate::profile::ShaclProfile::ED_20261126 {
+            Self::November26
+        } else {
+            Self::Earlier
+        }
+    }
+}
 
 purrdf_hash::debug_non_exhaustive!(ModelOwner {});
 
@@ -980,6 +999,7 @@ impl ModelOwner {
             index: Arc::new(OnceLock::from(FastMap::default())),
             functions: Box::new([]),
             conditions: OnceLock::new(),
+            node_expression_grammar: OnceLock::new(),
             recursion_admission: crate::recursion::cache::Admission::default(),
             list_function_bodies: OnceLock::new(),
         }
@@ -999,6 +1019,7 @@ impl ModelOwner {
             index,
             functions: functions.into_boxed_slice(),
             conditions: OnceLock::new(),
+            node_expression_grammar: OnceLock::new(),
             recursion_admission: crate::recursion::cache::Admission::default(),
             list_function_bodies: OnceLock::new(),
         }))
@@ -1052,6 +1073,34 @@ impl ModelOwner {
             self.conditions
                 .set(conditions)
                 .map_err(|_| "validation conditions were already installed".to_owned())?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn install_node_expression_grammar(
+        &self,
+        grammar: Option<NodeExpressionGrammar>,
+    ) -> Result<(), String> {
+        if let Some(grammar) = grammar {
+            self.node_expression_grammar
+                .set(grammar)
+                .map_err(|_| "node-expression grammar was already installed".to_owned())?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn admit_node_expression_grammar(
+        &self,
+        profile: crate::profile::ShaclProfile,
+    ) -> Result<(), ShapesError> {
+        if self
+            .node_expression_grammar
+            .get()
+            .is_some_and(|&grammar| grammar != NodeExpressionGrammar::for_profile(profile))
+        {
+            return Err(
+                crate::PreparationRefusal::IncompatibleNodeExpressionGrammar(profile).into(),
+            );
         }
         Ok(())
     }
@@ -2096,6 +2145,8 @@ pub(crate) struct Parser<'s> {
     data: &'s RdfDataset,
     /// One immutable policy and declaration applicability law for this parse.
     profile: crate::profile::ShaclProfile,
+    /// Source lowering or acceptance that differs across node-expression grammars.
+    node_expression_grammar: Option<NodeExpressionGrammar>,
     /// The explicit semantics supplied by this parse request, if any.
     recursion: Option<crate::recursion::RecursionSemantics>,
     /// An actual dated refusal, never inferred from an error's display text.
@@ -2307,6 +2358,7 @@ impl<'s> Parser<'s> {
         Self {
             data,
             profile,
+            node_expression_grammar: None,
             recursion: None,
             admission_refusal: std::cell::RefCell::default(),
             shacl_js: std::cell::RefCell::new(None),
@@ -2341,6 +2393,10 @@ impl<'s> Parser<'s> {
             annotation_index: parser::annotations::AnnotationIndex::build(data),
             annotations_applied: FastSet::default(),
         }
+    }
+
+    fn mark_node_expression_grammar(&mut self) {
+        self.node_expression_grammar = Some(NodeExpressionGrammar::for_profile(self.profile));
     }
 
     fn parse(&mut self) -> Result<Shapes, ShapesError> {
@@ -2661,6 +2717,7 @@ impl<'s> Parser<'s> {
                 .map_err(|error| error.to_string())?
         };
         owner.install_conditions(conditions)?;
+        owner.install_node_expression_grammar(self.node_expression_grammar)?;
         let recursion_source = match self.check_shape_recursion(&owner) {
             Ok(analysis) => analysis,
             Err(refusal) => {

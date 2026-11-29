@@ -121,6 +121,10 @@ pub(crate) fn where_targets(
     }
     let model = targets.model;
     let lowered = crate::plan::lower_shapes_in_model(std::iter::once(shape), model)?;
+    if let Some(owner) = model {
+        owner.admit_node_expression_grammar(request.shacl_profile)?;
+    }
+    lowered.admit_node_expression_grammar(request.shacl_profile)?;
     let mut binding = lowered.bind(data.core_view(), lowered.classes());
     binding.set_validation_request(request);
     let mut plan = lowered.untargeted_plan(shape, 0, &binding)?;

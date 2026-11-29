@@ -31,7 +31,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
-use crate::expression::{ArgKey, CustomFnKind, CustomFunction};
+use purrdf_lex::allocation::{Memory, Resident, StorageError};
+use purrdf_lex::walk::WorkList;
+
+use crate::expression::{ArgKey, CustomFnKind, CustomFunction, FnCall, NodeExpr, ShapeArg};
 use crate::model::{rdf, sh, shnex};
 use crate::shapes::{InFlight, Parser};
 use crate::spec::FunctionClass;
@@ -414,7 +417,7 @@ impl Parser<'_> {
     pub(crate) fn parse_custom_function_bodies(
         &mut self,
         index: &CustomFnIndex,
-    ) -> Result<BTreeMap<String, crate::expression::NodeExpr>, String> {
+    ) -> Result<BTreeMap<String, NodeExpr>, String> {
         let mut parsed_bodies = BTreeMap::new();
         for func in index.iter() {
             let id = Term::NamedNode(func.iri.clone());
@@ -451,7 +454,21 @@ impl Parser<'_> {
                     func.iri.as_str()
                 )
             })?;
-            check_body_args(func, &body)?;
+            let undeclared = undeclared_body_arg(func, &body).map_err(|cause| {
+                self.retain_native_refusal(crate::error::ShapesError::Storage(cause))
+            })?;
+            if let Some(key) = undeclared {
+                if self.profile() == crate::profile::ShaclProfile::ED_20261126 {
+                    self.mark_node_expression_grammar();
+                } else {
+                    return Err(format!(
+                        "custom node-expression function <{}> reads shnex:arg {key}, which is not one of \
+                         its declared parameters ({})",
+                        func.iri.as_str(),
+                        render_params(&func.params)
+                    ));
+                }
+            }
             if parsed_bodies
                 .insert(func.iri.as_str().to_owned(), body)
                 .is_some()
@@ -467,33 +484,99 @@ impl Parser<'_> {
     }
 }
 
-/// Refuse a body that reads an argument key its own declaration does not have.
+/// Find a body argument the earlier grammar rejects as undeclared.
 ///
 /// An unknown key evaluates to the empty list (SHACL 1.2 Node Expressions §6.3's
-/// second case), so without this check a typo — `[ shnex:arg 2 ]` in a two-argument
-/// function, `[ shnex:arg ex:avarage ]` against `ex:average` — would load green and
-/// silently contribute nothing at every call. The declaration and the body are both
-/// in hand at load, so the mismatch is decided there.
-fn check_body_args(
+/// second case). Earlier laws treat a statically absent key as a load error.
+/// Record that distinction when the current grammar retains such a body.
+///
+/// Follow caller operands in their original order, not nested callees' bodies
+/// or shape definitions, which have their own context.
+fn undeclared_body_arg<'a>(
     func: &CustomFunction,
-    body: &crate::expression::NodeExpr,
-) -> Result<(), String> {
-    let mut used: Vec<ArgKey> = Vec::new();
-    collect_arg_keys(body, &mut used);
-    for key in used {
-        let undocumented_index = func.kind == CustomFnKind::ListParameter
-            && func.params.is_empty()
-            && matches!(key, ArgKey::Index(_));
-        if !undocumented_index && !func.params.contains(&key) {
-            return Err(format!(
-                "custom node-expression function <{}> reads shnex:arg {key}, which is not one of \
-                 its declared parameters ({})",
-                func.iri.as_str(),
-                render_params(&func.params)
-            ));
+    body: &'a NodeExpr,
+) -> Result<Option<&'a ArgKey>, StorageError> {
+    let allows_undocumented_index =
+        func.kind == CustomFnKind::ListParameter && func.params.is_empty();
+    let mut pending = WorkList::<_, 16>::with(body);
+    let mut resident = Resident;
+    let mut memory = Memory::new(&mut resident);
+    while let Some(expr) = pending.pop() {
+        let mut push = |child: &'a NodeExpr| pending.try_push_admitted(child, &mut memory);
+        match expr {
+            NodeExpr::Arg(key) => {
+                let known = (allows_undocumented_index && matches!(key, ArgKey::Index(_)))
+                    || func.params.contains(key);
+                if !known {
+                    return Ok(Some(key));
+                }
+            }
+            NodeExpr::CustomCall { args, .. } => {
+                for (_, arg) in args.iter().rev() {
+                    push(arg)?;
+                }
+            }
+            NodeExpr::Union(items)
+            | NodeExpr::Intersection(items)
+            | NodeExpr::Concat(items)
+            | NodeExpr::Call(
+                FnCall::Builtin { args: items, .. }
+                | FnCall::UserDefined { args: items, .. }
+                | FnCall::Sparql { args: items, .. },
+            ) => {
+                for item in items.iter().rev() {
+                    push(item)?;
+                }
+            }
+            NodeExpr::If { cond, then, els } => {
+                push(els)?;
+                push(then)?;
+                push(cond)?;
+            }
+            NodeExpr::Remove {
+                nodes,
+                remove: tail,
+            }
+            | NodeExpr::FlatMap { nodes, map: tail }
+            | NodeExpr::OrderBy {
+                of: nodes,
+                key: tail,
+                ..
+            } => {
+                push(tail)?;
+                push(nodes)?;
+            }
+            NodeExpr::ConformsToShape { node, shape } => {
+                if let ShapeArg::Computed { expr, .. } = shape {
+                    push(expr)?;
+                }
+                push(node)?;
+            }
+            NodeExpr::Owned { expr, .. }
+            | NodeExpr::Filter { nodes: expr, .. }
+            | NodeExpr::FindFirst { nodes: expr, .. }
+            | NodeExpr::MatchAll { nodes: expr, .. }
+            | NodeExpr::PathValues { focus: expr, .. }
+            | NodeExpr::Count { of: expr, .. }
+            | NodeExpr::Limit { of: expr, .. }
+            | NodeExpr::Offset { of: expr, .. }
+            | NodeExpr::Distinct(expr)
+            | NodeExpr::InstancesOf(expr)
+            | NodeExpr::Min(expr)
+            | NodeExpr::Max(expr)
+            | NodeExpr::Sum(expr)
+            | NodeExpr::Exists(expr) => push(expr)?,
+            NodeExpr::Constant(_)
+            | NodeExpr::This
+            | NodeExpr::Path(_)
+            | NodeExpr::Empty
+            | NodeExpr::Var(_)
+            | NodeExpr::List(_)
+            | NodeExpr::NodesMatching(_)
+            | NodeExpr::Select { .. } => {}
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// A human-readable rendering of a declared parameter list, for the arity/key
@@ -507,87 +590,4 @@ fn render_params(params: &[ArgKey]) -> String {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-/// Every `shnex:arg` key `expr` reads, EXCLUDING those inside a nested custom
-/// function call.
-///
-/// The exclusion is the point: a nested call replaces the argument scope outright
-/// (`evalExpr(body, focusGraph, focusNode, argScope)`), so the keys its own body
-/// reads are that callee's business and are checked against that callee's
-/// declaration. The nested call's ARGUMENT expressions, however, are evaluated in
-/// the caller's scope, so they are walked.
-fn collect_arg_keys(expr: &crate::expression::NodeExpr, out: &mut Vec<ArgKey>) {
-    use crate::expression::{FnCall, NodeExpr};
-    match expr {
-        NodeExpr::Owned { expr, .. } => collect_arg_keys(expr, out),
-        NodeExpr::Arg(key) => out.push(key.clone()),
-        NodeExpr::CustomCall { args, .. } => {
-            for (_, arg) in args {
-                collect_arg_keys(arg, out);
-            }
-        }
-        NodeExpr::Union(items) | NodeExpr::Intersection(items) | NodeExpr::Concat(items) => {
-            for item in items {
-                collect_arg_keys(item, out);
-            }
-        }
-        NodeExpr::Call(
-            FnCall::Builtin { args, .. }
-            | FnCall::UserDefined { args, .. }
-            | FnCall::Sparql { args, .. },
-        ) => {
-            for arg in args {
-                collect_arg_keys(arg, out);
-            }
-        }
-        NodeExpr::If { cond, then, els } => {
-            collect_arg_keys(cond, out);
-            collect_arg_keys(then, out);
-            collect_arg_keys(els, out);
-        }
-        NodeExpr::Remove { nodes, remove } => {
-            collect_arg_keys(nodes, out);
-            collect_arg_keys(remove, out);
-        }
-        NodeExpr::FlatMap { nodes, map } => {
-            collect_arg_keys(nodes, out);
-            collect_arg_keys(map, out);
-        }
-        NodeExpr::OrderBy { of, key, .. } => {
-            collect_arg_keys(of, out);
-            collect_arg_keys(key, out);
-        }
-        NodeExpr::Filter { nodes, .. }
-        | NodeExpr::FindFirst { nodes, .. }
-        | NodeExpr::MatchAll { nodes, .. } => collect_arg_keys(nodes, out),
-        NodeExpr::ConformsToShape { node, shape } => {
-            collect_arg_keys(node, out);
-            // A COMPUTED shape argument is a node expression evaluated in the same
-            // scope as the node argument (§4.5.3), so an argument it reads is read
-            // by this body.
-            if let crate::expression::ShapeArg::Computed { expr, .. } = shape {
-                collect_arg_keys(expr, out);
-            }
-        }
-        NodeExpr::PathValues { focus, .. } => collect_arg_keys(focus, out),
-        NodeExpr::Count { of, .. } | NodeExpr::Limit { of, .. } | NodeExpr::Offset { of, .. } => {
-            collect_arg_keys(of, out);
-        }
-        NodeExpr::Distinct(inner)
-        | NodeExpr::InstancesOf(inner)
-        | NodeExpr::Min(inner)
-        | NodeExpr::Max(inner)
-        | NodeExpr::Sum(inner)
-        | NodeExpr::Exists(inner) => collect_arg_keys(inner, out),
-        // Leaves: they carry no sub-expression, so there is nothing to walk.
-        NodeExpr::Constant(_)
-        | NodeExpr::This
-        | NodeExpr::Path(_)
-        | NodeExpr::Empty
-        | NodeExpr::Var(_)
-        | NodeExpr::List(_)
-        | NodeExpr::NodesMatching(_)
-        | NodeExpr::Select { .. } => {}
-    }
 }
