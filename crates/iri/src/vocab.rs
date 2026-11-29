@@ -839,8 +839,17 @@ pub mod sh {
         "http://www.w3.org/ns/shacl#NodeConstraintComponent";
 
     /// `sh:NodeExpressionFunction` — the class of node-expression functions that
-    /// are neither list- nor named-parameter functions (`shnex:EmptyExpression`).
+    /// are neither list- nor named-parameter functions.
     pub const NODE_EXPRESSION_FUNCTION: &str = "http://www.w3.org/ns/shacl#NodeExpressionFunction";
+
+    /// `sh:IRIExpression` — evaluates a constant IRI to itself.
+    pub const IRI_EXPRESSION: &str = "http://www.w3.org/ns/shacl#IRIExpression";
+
+    /// `sh:LiteralExpression` — evaluates a constant literal to itself.
+    pub const LITERAL_EXPRESSION: &str = "http://www.w3.org/ns/shacl#LiteralExpression";
+
+    /// `sh:TripleTermExpression` — evaluates a constant triple term to itself.
+    pub const TRIPLE_TERM_EXPRESSION: &str = "http://www.w3.org/ns/shacl#TripleTermExpression";
 
     /// `sh:nodeKind` — value nodes must match the given node kind.
     pub const NODE_KIND: &str = "http://www.w3.org/ns/shacl#nodeKind";
@@ -1237,6 +1246,9 @@ pub mod shnex {
     /// `sh:parameter [ sh:path shnex:arg0 ]`, `shnex:arg1`, … (§6.2); those IRIs
     /// are this constant with the zero-based index appended.
     pub const ARG: &str = "http://www.w3.org/ns/shacl-node-expr#arg";
+
+    /// `shnex:ArgExpression` — returns the bound argument of a custom function.
+    pub const ARG_EXPRESSION: &str = "http://www.w3.org/ns/shacl-node-expr#ArgExpression";
 
     /// `shnex:concat` — the member list of a concat expression (§4.2.3).
     pub const CONCAT: &str = "http://www.w3.org/ns/shacl-node-expr#concat";

@@ -114,7 +114,7 @@ use purrdf_shapes::product::{
 };
 use purrdf_shapes::shapes::Shapes;
 
-use shacl_corpora::shacl12::{Body, shacl12_cases};
+use shacl_corpora::shacl12::{Body, Case12, shacl12_cases};
 use shacl_corpora::{
     Expected, FIRST_PARTY_TOTAL_CASES, W3C_TOTAL_CASES, file_iri, first_party_box_role_vocab,
     first_party_cases, w3c_cases,
@@ -569,7 +569,10 @@ fn product_corpus_equivalence() {
             loaded: load_first_party(&case),
         });
     }
-    for case in shacl12_cases() {
+    for case in shacl12_cases()
+        .into_iter()
+        .filter(Case12::is_approved_shacl_root)
+    {
         let Body::Validate(case) = case.body else {
             continue;
         };

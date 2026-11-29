@@ -73,7 +73,7 @@ pub const VECTORS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../vector
 
 /// The commit of `w3c/data-shapes` the vendored SHACL 1.0 suite was taken from
 /// (`vectors/shacl/README.md`). Bump only on a deliberate re-vendor.
-pub const W3C_SUITE_COMMIT: &str = "08adb3776709a014bc3062ede793c36275b22446";
+pub const W3C_SUITE_COMMIT: &str = "b59a977a336fd7e99a1312318923fc2ceaca7ba8";
 
 /// Exact number of vendored W3C entries (`core/` and `sparql/`) among the
 /// [`W3C_TOTAL_CASES`], the scope of a SHACL 2017 EARL report; the rest are the
