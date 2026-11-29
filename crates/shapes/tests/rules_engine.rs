@@ -576,12 +576,27 @@ fn agrees_with_fresh_entailment(
     requested: ShaclProfile,
     differs: bool,
 ) -> bool {
+    if differs {
+        return actual
+            .as_ref()
+            .is_err_and(|error| alias_rebuild_refusal(error, requested));
+    }
     match (actual, fresh) {
         (Ok(actual), Ok(fresh)) => actual == fresh,
         (Err(actual), Err(fresh)) => entailment_preparation_refusal(actual) == Some(*fresh),
-        (Err(error), Ok(_)) if differs => alias_rebuild_refusal(error, requested),
         _ => false,
     }
+}
+
+fn refuses_entailment_at_admission(
+    result: &Result<engine::PreparedShapes, CompleteValidationError>,
+    fresh: &Result<String, &PreparationRefusal>,
+    requested: ShaclProfile,
+) -> bool {
+    result.as_ref().is_err_and(|error| match fresh {
+        Err(expected) => entailment_preparation_refusal(error) == Some(*expected),
+        Ok(_) => alias_rebuild_refusal(error, requested),
+    })
 }
 
 fn assert_entailment_alias_matrix(declarations: &str, conforms: [Option<bool>; 4]) {
@@ -646,10 +661,16 @@ fn assert_entailment_alias_matrix(declarations: &str, conforms: [Option<bool>; 4
                     .map_err(Into::into)
             });
             let differs = expected.is_ok() && conforms[from] != conforms[to];
-            if differs && (admitted.is_ok() || opaque.as_ref().is_some_and(Result::is_ok)) {
-                failures.push(format!(
-                    "{authored} -> {requested} product exposed an incompatible model"
-                ));
+            if differs || expected.is_err() {
+                for (route, result) in std::iter::once(("product", &admitted))
+                    .chain(opaque.as_ref().map(|result| ("opaque", result)))
+                {
+                    if !refuses_entailment_at_admission(result, &expected, requested) {
+                        failures.push(format!(
+                            "{authored} -> {requested} {route} did not refuse at admission: {result:?}"
+                        ));
+                    }
+                }
             }
             let rebind = entailment_report(&rebound, &data);
             let mut routes = vec![
@@ -869,7 +890,22 @@ fn programmatic_entailment_is_admitted_before_binding_or_restoring() {
         let rebuilt = open()
             .rebuild_with_options(&ShapesProfile::CORE, &host, &options(law))
             .unwrap();
-        assert!(!validate_entailment(&rebuilt, &data).unwrap());
+        let report = rebuilt
+            .bind_shared_dataset(Arc::clone(&data))
+            .unwrap()
+            .validate()
+            .unwrap();
+        assert!(!report.conforms);
+        assert_eq!(report.results.len(), 2);
+        for path in [iri("fullName"), iri("greeting")] {
+            assert!(
+                report
+                    .results
+                    .iter()
+                    .any(|result| result.result_path.as_ref() == Some(&path)),
+                "rebuild without a source entailment declaration must report missing {path}"
+            );
+        }
     }
 }
 
