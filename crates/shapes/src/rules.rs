@@ -278,6 +278,55 @@ pub enum RuleProcessor {
     Standard,
 }
 
+/// The SPARQL dataset law for SHACL inference rules.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RuleDatasetLaw {
+    /// Keep the existing default graph and optional named shapes graph.
+    #[default]
+    Legacy,
+    /// Expose the original input as `urn:graph:base` under the November 23
+    /// editor's draft of SHACL 1.2 Inference Rules. This law selects the rule
+    /// dataset only, not a SHACL validation, query, or regular-expression profile.
+    /// With raw dataset input, only the original default graph goes into the
+    /// named base. With already-projected input, the supplied graph is the base.
+    Shacl12Ed20261123,
+}
+
+impl RuleDatasetLaw {
+    /// The stable identity of this rule dataset law.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Legacy => "legacy",
+            Self::Shacl12Ed20261123 => "shacl12-ed-2026-11-23",
+        }
+    }
+
+    pub(crate) const fn base_graph_iri(self) -> Option<&'static str> {
+        match self {
+            Self::Legacy => None,
+            Self::Shacl12Ed20261123 => Some("urn:graph:base"),
+        }
+    }
+
+    /// The caller may not supply a named graph that claims the reserved name.
+    pub(crate) fn check_base_graph_name(
+        self,
+        original: &RdfDataset,
+    ) -> Result<(), crate::error::ShapesError> {
+        if let Some(iri) = self.base_graph_iri()
+            && let Some(id) = original.term_id_by_iri(iri)
+            && original.named_graphs().any(|graph| graph == id)
+        {
+            return Err(
+                format!("input graph <{iri}> conflicts with the reserved base graph").into(),
+            );
+        }
+        Ok(())
+    }
+}
+
 /// A host's rule-execution request.
 #[derive(Debug, Clone, Default)]
 pub struct RuleOptions {
@@ -291,6 +340,8 @@ pub struct RuleOptions {
     rule_sets: Option<Vec<NamedNode>>,
     /// Whether to track each inferred triple's rule with `sh:sourceRule`.
     source_rules: bool,
+    /// The rule dataset visible to SHACL SPARQL queries.
+    dataset_law: RuleDatasetLaw,
     /// The caller's term-generating round limit ([`Self::with_max_term_generating_rounds`]).
     max_term_generating_rounds: Option<u64>,
     /// The caller's generated-term budget ([`Self::with_max_generated_terms`]).
@@ -306,6 +357,19 @@ pub struct RuleOptions {
 }
 
 impl RuleOptions {
+    /// Select the SPARQL dataset law for SHACL inference rules.
+    #[must_use]
+    pub const fn with_dataset_law(mut self, law: RuleDatasetLaw) -> Self {
+        self.dataset_law = law;
+        self
+    }
+
+    /// The selected SPARQL dataset law.
+    #[must_use]
+    pub const fn dataset_law(&self) -> RuleDatasetLaw {
+        self.dataset_law
+    }
+
     /// Use this exact time for every SPARQL request in the rule execution.
     /// The request configuration owns the value; each query admits its own native
     /// coefficient before evaluation. Cloning the options shares the input.
@@ -998,9 +1062,24 @@ pub fn infer_complete(
     shapes: &Shapes,
     options: &RuleOptions,
 ) -> Result<Inference, crate::report::CompleteValidationError> {
+    infer_complete_from(data, shapes, options, None)
+}
+
+fn infer_complete_from(
+    data: &ShaclData,
+    shapes: &Shapes,
+    options: &RuleOptions,
+    original: Option<&RdfDataset>,
+) -> Result<Inference, crate::report::CompleteValidationError> {
     let execute = || {
-        infer_with(data, shapes, options, srl::eval::Reexecution::Incremental)
-            .map_err(crate::report::CompleteValidationError::execution)
+        infer_from(
+            data,
+            shapes,
+            options,
+            srl::eval::Reexecution::Incremental,
+            original,
+        )
+        .map_err(crate::report::CompleteValidationError::execution)
     };
     if shapes.validation_options.shacl_profile == crate::profile::ShaclProfile::LEGACY
         && shapes.validation_options.xpath_regex.is_none()
@@ -1106,6 +1185,8 @@ pub fn run_rules(
 ///
 /// This is the shared dispatch used by [`run_rules`], retaining its projection,
 /// static checks and refusal behavior while honoring supplied time and entropy.
+/// When the named base is selected, it reads the original RDF default graph,
+/// before the growing default graph's SHACL projection flattens named input.
 /// Existing program identities and proof text do not become execution identities.
 ///
 /// # Errors
@@ -1117,10 +1198,19 @@ pub fn run_rules_with_options(
 ) -> Result<Inference, crate::error::ShapesError> {
     match source {
         RuleSource::Shapes(shapes) => {
+            let law = options.dataset_law();
+            law.check_base_graph_name(data)?;
+            let original = law.base_graph_iri().map(|_| data);
             let projected = crate::engine::project_dataset(data)?;
             let holder = ShaclData::new(Arc::clone(&projected), projected, None);
-            infer(&holder, shapes, options)
+            infer_complete_from(&holder, shapes, options, original)
+                .map_err(crate::report::CompleteValidationError::into_shapes)
         }
+        RuleSource::Srl(_) if options.dataset_law() != RuleDatasetLaw::Legacy => Err(format!(
+            "rule dataset law {} requires a SHACL shapes graph, not a SPARQL 1.2 RL rule set",
+            options.dataset_law().id()
+        )
+        .into()),
         RuleSource::Srl(document) => srl::infer(
             document,
             data,
@@ -1141,6 +1231,18 @@ pub(crate) fn infer_with(
     options: &RuleOptions,
     reexecution: srl::eval::Reexecution,
 ) -> Result<Inference, crate::error::ShapesError> {
+    infer_from(data, shapes, options, reexecution, None)
+}
+
+/// The projected data drives rule execution. When a raw dataset is supplied,
+/// its original default graph alone is the named base.
+fn infer_from(
+    data: &ShaclData,
+    shapes: &Shapes,
+    options: &RuleOptions,
+    reexecution: srl::eval::Reexecution,
+    original: Option<&RdfDataset>,
+) -> Result<Inference, crate::error::ShapesError> {
     // Declared SHACL-AF functions, and any caller-injected custom aggregates, are in
     // scope for node expressions and CONSTRUCT bodies for the whole run; the guards
     // restore the previous tables on drop.
@@ -1150,15 +1252,20 @@ pub(crate) fn infer_with(
     )?);
     let _aggregate_scope = crate::sparql::enter_aggregate_scope(Arc::clone(&shapes.aggregates));
     let rule_set = shacl_rule_set(shapes, options)?;
-    srl::eval::evaluate_with(&rule_set, data, shapes, options, reexecution, None).map_err(|error| {
-        match error {
-            RulesError::Execution(error) => crate::error::ShapesError::RuleExecution(error),
-            RulesError::Shapes(error) => error,
-            RulesError::WellFormedness(error) => {
-                crate::error::ShapesError::RuleWellFormedness(error)
-            }
-            error => crate::error::ShapesError::Invalid(error.to_string()),
-        }
+    srl::eval::evaluate_from(
+        &rule_set,
+        data,
+        shapes,
+        options,
+        reexecution,
+        None,
+        original,
+    )
+    .map_err(|error| match error {
+        RulesError::Execution(error) => crate::error::ShapesError::RuleExecution(error),
+        RulesError::Shapes(error) => error,
+        RulesError::WellFormedness(error) => crate::error::ShapesError::RuleWellFormedness(error),
+        error => crate::error::ShapesError::Invalid(error.to_string()),
     })
 }
 
@@ -1174,11 +1281,8 @@ pub fn entail_dataset(
     data: &RdfDataset,
     shapes: &Shapes,
 ) -> Result<Arc<RdfDataset>, crate::error::ShapesError> {
-    let projected = crate::engine::project_dataset(data)?;
-    // Core lookups and the SHACL-SPARQL / CONSTRUCT paths run over the same
-    // flattened projection.
-    let holder = ShaclData::new(Arc::clone(&projected), projected, None);
-    apply_rules(&holder, shapes)
+    run_rules_with_options(RuleSource::Shapes(shapes), data, &RuleOptions::default())
+        .map(|inference| Arc::clone(inference.dataset()))
 }
 
 /// Lower the shapes graph's rules — the default rule set, or the one `options` names —
@@ -2476,29 +2580,51 @@ pub(crate) fn push_fact(
     push_rule_row(builder, triple, role)
 }
 
-/// Build the evaluation dataset's SPARQL half: the projected data (default graph) plus
-/// the shapes graph exposed as a named graph under `graph_iri`, when known — so a SPARQL
-/// rule's CONSTRUCT sees the shapes graph under `$shapesGraph`. SHACL 1.2 Inference
-/// Rules: "At no time are inferred triples visible to the shapes graph".
+/// Build the rule query dataset. The current round remains the default graph;
+/// the shapes and original base graphs, when exposed, are separate named graphs.
 pub(crate) fn build_round_base(
-    base: &Arc<RdfDataset>,
+    round: &Arc<RdfDataset>,
+    original: &RdfDataset,
     shapes: &Shapes,
     graph_iri: Option<&str>,
+    dataset_law: RuleDatasetLaw,
 ) -> Result<Arc<RdfDataset>, crate::error::ShapesError> {
-    let Some(graph_iri) = graph_iri else {
-        return Ok(Arc::clone(base));
-    };
+    let base_graph_iri = dataset_law.base_graph_iri();
+    if graph_iri.is_none() && base_graph_iri.is_none() {
+        return Ok(Arc::clone(round));
+    }
 
     let mut builder = RdfDatasetBuilder::new();
-    push_projection(&mut builder, base.as_ref())?;
-
-    // The shapes document's blanks are standardized apart from the data's (a fixed
-    // non-default scope — deterministic, and disjoint from the DEFAULT scope the base and
-    // the inferred triples share): two documents' same-label blanks must never co-refer.
-    let graph_term = RdfTerm::iri(graph_iri);
-    for mut quad in shapes.shapes_dataset.owned_quads() {
-        quad.graph_name = Some(graph_term.clone());
-        builder.push_owned_quad_scoped(&quad, SHAPES_BLANK_SCOPE)?;
+    push_projection(&mut builder, round.as_ref())?;
+    if let Some(iri) = graph_iri {
+        // The shapes document is separate from the data. Its blanks must not
+        // co-refer with same-label blanks in either data graph.
+        let graph = RdfTerm::iri(iri);
+        for quad in shapes.shapes_dataset.owned_quads() {
+            builder.push_owned_quad_scoped(&quad.in_graph(graph.clone()), SHAPES_BLANK_SCOPE)?;
+        }
+    }
+    if let Some(iri) = base_graph_iri {
+        let graph_id = builder.intern_iri(iri)?;
+        builder.declare_named_graph(graph_id)?;
+        let graph = RdfTerm::iri(iri);
+        // Keep only the original default graph and retain its scoped labels.
+        // Those blanks must be joinable across the two graph names.
+        for quad in original
+            .owned_quads()
+            .filter(|quad| quad.graph_name.is_none())
+        {
+            builder.push_owned_quad(&quad.in_graph(graph.clone()))?;
+        }
+        for reifier in original.owned_reifiers().filter(|row| row.graph.is_none()) {
+            builder.push_owned_reifier(&reifier.in_graph(Some(graph.clone())))?;
+        }
+        for annotation in original
+            .owned_annotations()
+            .filter(|row| row.graph.is_none())
+        {
+            builder.push_owned_annotation(&annotation.in_graph(Some(graph.clone())))?;
+        }
     }
 
     builder.freeze().map_err(crate::error::ShapesError::from)

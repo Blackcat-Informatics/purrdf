@@ -224,6 +224,16 @@ The [W3C SPARQL function vocabulary for SHACL Node Expressions](https://github.c
 defines `sparql:encode-for-uri`. PurRDF accepts it alongside `sparql:encode`
 and `sparql:encodeForUri`. All three use SPARQL `ENCODE_FOR_URI`.
 
+## SHACL Inference Rules
+
+The [November 23 editor's draft](https://github.com/w3c/data-shapes/blob/eacdef4528d66ee116f0ac9118d968c5717c7233/shacl12-inference-rules/index.html)
+defines `urn:graph:base` as the original data graph without inferred triples.
+The selected rule dataset law exposes it to SPARQL queries without changing
+the default evaluation graph. Dataset inputs contribute only their original
+default graph to the named base, while the growing default graph still reads
+the flattened SHACL projection. A caller that has already selected a SHACL
+data graph supplies that graph as the named base.
+
 ## Rust CI cache
 
 The native test, Python test, and conformance jobs share a cache using
