@@ -21,7 +21,9 @@ use purrdf_shapes::report::CompleteValidationError;
 use purrdf_shapes::rules::{RuleOptions, infer_complete};
 use purrdf_shapes::term::{NamedNode, Term};
 use purrdf_shapes::xpath::XPathValidationError;
-use purrdf_shapes::{AdmissionReason, QueryPurpose, ShaclProfile, ShapesImports};
+use purrdf_shapes::{
+    AdmissionReason, PreparationRefusal, QueryPurpose, ShaclProfile, ShapesError, ShapesImports,
+};
 
 const PREFIXES: &str =
     "@prefix ex: <http://example.org/> . @prefix sh: <http://www.w3.org/ns/shacl#> .";
@@ -240,14 +242,142 @@ fn validation_conditions_survive_mixed_owner_product_admission_and_refuse_an_old
 }
 
 #[test]
-fn validation_conditions_propagate_execution_failure_after_a_false_condition() {
+fn validation_conditions_require_rebuilding_an_older_source_model() {
+    // A custom parameter made this predicate admissible before it was a Core
+    // condition. The older parse therefore succeeds without the native gate.
     let text = r#"
+        ex:Component a sh:ConstraintComponent;
+            sh:parameter [ sh:path sh:condition ];
+            sh:validator [ a sh:SPARQLAskValidator; sh:ask "ASK {}" ] .
+        ex:S sh:targetNode ex:n; sh:condition ex:Gate; sh:class ex:Eligible .
+        ex:Gate sh:hasValue ex:other .
+    "#;
+    let older = ValidationOptions::default().with_profile(ShaclProfile::ED_20261106);
+    let latest = ValidationOptions::default().with_profile(ShaclProfile::ED_20261126);
+    let data = turtle::data(PREFIXES, "ex:n ex:p 1 .");
+    let prepared = PreparedShapes::new(parsed(text, &older).unwrap());
+    let check = |prepared: &PreparedShapes| {
+        prepared
+            .bind_shared_dataset(Arc::clone(&data))
+            .unwrap()
+            .validate()
+            .unwrap()
+            .conforms
+    };
+    assert!(!check(&prepared), "the old law has no native condition");
+    assert!(check(&PreparedShapes::new(parsed(text, &latest).unwrap())));
+
+    let bytes = prepared
+        .to_product(
+            &ShapesProfile::CORE,
+            &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+        )
+        .unwrap();
+    let product = || ShapesProduct::open(&bytes).unwrap();
+    let host = HostBindings::empty();
+    let rebuilt = product()
+        .rebuild_with_options(&ShapesProfile::CORE, &host, &latest)
+        .unwrap();
+    assert!(check(&rebuilt));
+
+    let restored = product().admit_with_options(&ShapesProfile::CORE, &host, &latest);
+    let rebound = prepared
+        .with_validation_options(latest)
+        .bind_complete_shared_dataset(data);
+    let assert_rebuild = |error: CompleteValidationError| {
+        assert!(matches!(
+            error,
+            CompleteValidationError::Shapes(ShapesError::Preparation(
+                PreparationRefusal::MissingValidationConditions(ShaclProfile::ED_20261126)
+            ))
+        ));
+        assert!(error.to_string().contains("rebuild"), "{error}");
+    };
+    assert_rebuild(restored.expect_err("restore must not drop the condition"));
+    assert_rebuild(rebound.expect_err("rebind must not drop the condition"));
+}
+
+#[test]
+fn validation_conditions_require_condition_discovered_definitions() {
+    // The metadata subject is not a shape, so there is no condition row. Only
+    // the latest census includes Gate and lets an explicit target name it.
+    let text = "
+        ex:Metadata sh:condition ex:Gate .
+        ex:Gate sh:deactivated [ sh:path ex:state ] .
+    ";
+    let older = ValidationOptions::default().with_profile(ShaclProfile::ED_20261106);
+    let latest = ValidationOptions::default().with_profile(ShaclProfile::ED_20261126);
+    let data = turtle::data(PREFIXES, "ex:n sh:shape ex:Gate; ex:state 1 .");
+    let old_shapes = parsed(text, &older).unwrap();
+    assert!(
+        engine::validate_dataset(&data, &old_shapes)
+            .unwrap()
+            .conforms
+    );
+    let latest_shapes = parsed(text, &latest).unwrap();
+    let failure = engine::validate_dataset(&data, &latest_shapes).unwrap_err();
+    assert!(failure.to_string().contains("is no xsd:boolean literal"));
+
+    let prepared = PreparedShapes::new(old_shapes).with_validation_options(latest);
+    let rebound = prepared.bind_shared_dataset(data);
+    assert!(matches!(
+        rebound,
+        Err(ShapesError::Preparation(
+            PreparationRefusal::MissingValidationConditions(ShaclProfile::ED_20261126)
+        ))
+    ));
+}
+
+#[test]
+fn validation_conditions_keep_where_target_candidates() {
+    let text = "
+        ex:ClassOwner sh:targetWhere ex:ClassGate; sh:class ex:Required .
+        ex:ClassGate sh:class ex:Eligible; sh:condition ex:Gate .
+        ex:PropertyOwner sh:targetWhere ex:PropertyGate; sh:class ex:Required .
+        ex:PropertyGate sh:property [
+            sh:path ex:missing; sh:minCount 1; sh:condition ex:Gate
+        ] .
+        ex:Gate sh:hasValue ex:other .
+    ";
+    let latest = ValidationOptions::default().with_profile(ShaclProfile::ED_20261126);
+    let data = turtle::data(PREFIXES, "ex:n ex:p ex:n .");
+    let results = |text: &str| {
+        let prepared = PreparedShapes::new(parsed(text, &latest).unwrap());
+        let report = prepared
+            .bind_shared_dataset(Arc::clone(&data))
+            .unwrap()
+            .validate()
+            .unwrap();
+        let mut shapes: Vec<_> = report
+            .results
+            .iter()
+            .map(|result| result.source_shape.to_string())
+            .collect();
+        shapes.sort();
+        shapes
+    };
+    assert_eq!(
+        results(&text.replace("; sh:condition ex:Gate", "")),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        results(text),
+        [
+            "<http://example.org/ClassOwner>",
+            "<http://example.org/PropertyOwner>",
+        ]
+    );
+}
+
+#[test]
+fn validation_conditions_propagate_execution_failure_after_a_false_condition() {
+    let text = r"
         ex:S sh:targetNode ex:n; sh:condition ex:False, ex:Query; sh:class ex:Person .
         ex:False sh:class ex:Unrelated .
         ex:Query sh:sparql [ sh:select '''
             SELECT $this WHERE { $this ?p ?o MINUS { $this ?p 7 } }
         ''' ] .
-    "#;
+    ";
     let options = ValidationOptions::default().with_profile(ShaclProfile::ED_20261126);
     let shapes = parsed(text, &options).expect("the condition query's failure is deferred");
     let data = turtle::data(PREFIXES, "ex:n a ex:Person .");

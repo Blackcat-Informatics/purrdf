@@ -128,13 +128,20 @@ fn where_targets_with_plan(
 ) -> Result<Vec<TermId>, crate::error::ShapesError> {
     let request = plan.binding().validation_request();
     data.prepare_class_membership();
-    let narrowed = narrowing(
-        data,
-        plan.shape(),
-        &request.conformance_disallows,
-        plan.model().map(std::sync::Arc::as_ref),
-        0,
-    )?;
+    // A nonconforming condition makes its owner conform, and an evaluation failure
+    // must propagate even if another constraint could exclude this candidate.
+    // The plan already tracks where nested conditions prevent short-circuiting.
+    let narrowed = if request.shacl_profile.reads_validation_conditions() && plan.exhaustive() {
+        None
+    } else {
+        narrowing(
+            data,
+            plan.shape(),
+            &request.conformance_disallows,
+            plan.model().map(std::sync::Arc::as_ref),
+            0,
+        )?
+    };
     let candidates: &[TermId] = match &narrowed {
         Some(ids) => ids,
         None => data.graph_nodes(),

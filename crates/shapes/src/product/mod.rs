@@ -1262,7 +1262,8 @@ impl<'a> ShapesProductView<'a> {
 
     /// Restore through [`Self::admit`] under the current validation request.
     /// Dated source admission and function reconstruction use this exact bundle;
-    /// options are never read from the memo or serialized into it.
+    /// options are never read from the memo or serialized into it. If the memo
+    /// omits conditions required by this request, use [`Self::rebuild_with_options`].
     /// # Errors
     /// Returns typed product, profile or dated declaration refusals before execution.
     pub fn admit_with_options(
@@ -1320,17 +1321,18 @@ impl<'a> ShapesProductView<'a> {
         self.refuse_ungovernable_decode()?;
 
         let dataset = dataset::open_dataset(self.section(SECTION_DATASET)?)?;
+        let parts = ast::decode_ast(self.section(SECTION_AST)?)?;
         let admitted_sources = if options.shacl_profile == crate::profile::ShaclProfile::LEGACY {
             None
         } else {
             Some(crate::shapes::source_occurrences(
                 &dataset,
                 &self.provenance,
+                &parts.owner,
                 options.shacl_profile,
                 options.recursion.as_ref().map(|request| request.semantics),
             )?)
         };
-        let parts = ast::decode_ast(self.section(SECTION_AST)?)?;
         options
             .shacl_profile
             .admit_validation_conditions(parts.has_validation_conditions)?;

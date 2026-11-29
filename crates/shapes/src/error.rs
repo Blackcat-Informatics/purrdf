@@ -874,6 +874,8 @@ pub enum PreparationRefusal {
     ExpectedProperty(std::sync::Arc<crate::term::Term>),
     /// A model's definition cell was installed more than once.
     InitializedIndex,
+    /// The retained model omits Core conditions or their definitions under the requested law.
+    MissingValidationConditions(crate::profile::ShaclProfile),
 }
 
 impl PreparationRefusal {
@@ -919,6 +921,7 @@ impl fmt::Display for PreparationRefusal {
             Self::UnknownReference(id) => write!(out, "shape reference {id} has no catalog definition; provide its definition"),
             Self::ExpectedProperty(id) => write!(out, "property reference {id} does not name a property-shape definition; provide a shape with its own sh:path"),
             Self::InitializedIndex => out.write_str("model definitions were already installed; link the original model exactly once"),
+            Self::MissingValidationConditions(profile) => write!(out, "the retained model omits sh:condition definitions required by {}; rebuild the prepared product or reparse the shapes graph with the selected profile", profile.id()),
         }
     }
 }
@@ -941,6 +944,7 @@ impl purrdf_hash::error::StructuredError for PreparationRefusal {
         UnknownReference(term) => "shapes-preparation-unknown-reference" { "term" => Term(term.as_ref()) },
         ExpectedProperty(term) => "shapes-preparation-expected-property" { "term" => Term(term.as_ref()) },
         InitializedIndex => "shapes-preparation-initialized-index" {},
+        MissingValidationConditions(profile) => "shapes-preparation-missing-validation-conditions" { "profile" => Record(profile) },
     }
 }
 
