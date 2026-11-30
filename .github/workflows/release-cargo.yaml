@@ -425,8 +425,14 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ needs.source.outputs.sha }}
+      - name: Check out the workflow's verified release tooling
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: workflow-tooling
+          persist-credentials: false
       - name: Install the verified Rust publisher runtime
-        uses: ./.github/actions/verified-rust-publisher
+        uses: ./workflow-tooling/.github/actions/verified-rust-publisher
       - name: Download and verify the audited distribution
         env:
           GH_TOKEN: ${{ github.token }}

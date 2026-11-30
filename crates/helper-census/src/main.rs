@@ -313,7 +313,8 @@ fn run(arguments: &Arguments) -> Result<ExitCode, String> {
             return policy::python_binding_tests(&arguments.workspace_root());
         }
         Mode::WorkflowSecurity => {
-            return workflow_security::run(&arguments.workspace_root());
+            return workflow_security::run(&arguments.workspace_root())
+                .map_err(|error| error.to_string());
         }
         Mode::NonRustRatchet => {
             let (Some(base), Some(target)) = (&arguments.base, &arguments.target) else {

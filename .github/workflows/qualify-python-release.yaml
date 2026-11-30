@@ -104,9 +104,16 @@ jobs:
           ref: ${{ needs.targets.outputs.release_sha }}
           persist-credentials: false
 
-      - uses: ./.github/actions/verified-python-publisher
+      - name: Check out the workflow's verified release tooling
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: workflow-tooling
+          persist-credentials: false
 
-      - uses: ./.github/actions/verified-rust-publisher
+      - uses: ./workflow-tooling/.github/actions/verified-python-publisher
+
+      - uses: ./workflow-tooling/.github/actions/verified-rust-publisher
 
       - name: Install the hash-locked build and publisher tools
         run: |
@@ -114,12 +121,12 @@ jobs:
           uv venv --python 3.13.17 "$publisher_env"
           # release-download: python-publisher-qualification-build
           uv pip sync --python "$publisher_env/bin/python" --require-hashes --only-binary :all: \
-            scripts/python-publisher-requirements.txt
+            workflow-tooling/scripts/python-publisher-requirements.txt
           build_env="$(mktemp -d "$RUNNER_TEMP/purrdf-python-build.XXXXXX")"
           uv venv --python 3.13.17 "$build_env"
           # release-download: python-build-backends
           uv pip sync --python "$build_env/bin/python" --require-hashes --only-binary :all: \
-            scripts/python-build-requirements.txt
+            workflow-tooling/scripts/python-build-requirements.txt
           printf 'PURRDF_RELEASE_TOOLS=%s\n' "$publisher_env" >> "$GITHUB_ENV"
           printf 'PURRDF_BUILD_TOOLS=%s\n' "$build_env" >> "$GITHUB_ENV"
 

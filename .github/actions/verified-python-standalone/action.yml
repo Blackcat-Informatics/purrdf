@@ -57,7 +57,7 @@ runs:
             runtime="$RUNNER_TEMP/python-${{ inputs.version }}"
             installer=("$source"/python-*.exe)
             test "${#installer[@]}" -eq 1
-            "${installer[0]}" /quiet InstallAllUsers=0 TargetDir="$(cygpath -w "$runtime")" \
+            MSYS_NO_PATHCONV=1 "${installer[0]}" /quiet InstallAllUsers=0 TargetDir="$(cygpath -w "$runtime")" \
               Include_pip=0 Include_test=0 PrependPath=0
             python_path="$runtime/python.exe"
             ;;

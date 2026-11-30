@@ -3,7 +3,10 @@
 
 //! Supply-chain policy for GitHub Actions workflows and release downloads.
 
+use std::error::Error;
+use std::fmt;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -14,8 +17,33 @@ use purrdf_lex::{
 
 const INVENTORY: &str = ".github/release-downloads.tsv";
 
+#[derive(Debug)]
+pub(crate) struct WorkflowSecurityError {
+    path: PathBuf,
+    source: io::Error,
+}
+
+impl fmt::Display for WorkflowSecurityError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}: {}", self.path.display(), self.source)
+    }
+}
+
+impl Error for WorkflowSecurityError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+fn io_error(path: &Path, source: io::Error) -> WorkflowSecurityError {
+    WorkflowSecurityError {
+        path: path.to_owned(),
+        source,
+    }
+}
+
 /// Check the repository's workflow and release-download policy.
-pub(crate) fn run(root: &Path) -> Result<ExitCode, String> {
+pub(crate) fn run(root: &Path) -> Result<ExitCode, WorkflowSecurityError> {
     let findings = findings(root)?;
     if findings.is_empty() {
         println!(
@@ -34,7 +62,7 @@ pub(crate) fn run(root: &Path) -> Result<ExitCode, String> {
     }
 }
 
-fn findings(root: &Path) -> Result<Vec<String>, String> {
+fn findings(root: &Path) -> Result<Vec<String>, WorkflowSecurityError> {
     let workflows = yaml_files(&root.join(".github/workflows"))?;
     let actions = yaml_files(&root.join(".github/actions"))?;
     let mut findings = Vec::new();
@@ -57,10 +85,7 @@ fn findings(root: &Path) -> Result<Vec<String>, String> {
         check_action_pins(root, path, &text, &mut findings);
         check_package_selectors(root, path, &text, &mut findings);
         let source_path = display(root, path).to_string_lossy();
-        if actions.contains(path)
-            || is_release_workflow(path)
-            || records.iter().any(|record| record.source == source_path)
-        {
+        if should_scan_acquisitions(path, actions.contains(path), &source_path, &records, &text) {
             check_acquisition_inventory(root, path, &text, &records, &mut findings);
         }
         if actions.contains(path) || is_release_workflow(path) {
@@ -76,6 +101,19 @@ fn findings(root: &Path) -> Result<Vec<String>, String> {
     }
     findings.sort();
     Ok(findings)
+}
+
+fn should_scan_acquisitions(
+    path: &Path,
+    is_action: bool,
+    source_path: &str,
+    records: &[InventoryRecord<'_>],
+    text: &str,
+) -> bool {
+    is_action
+        || is_release_workflow(path)
+        || records.iter().any(|record| record.source == source_path)
+        || workflow_has_privilege(text)
 }
 
 #[derive(Clone, Copy)]
@@ -220,8 +258,7 @@ fn digest_proof_before_use(commands: &[(usize, String)], acquisition: usize, dig
     };
     for (offset, (_, command)) in commands[acquisition + 1..].iter().enumerate() {
         let index = acquisition + offset + 1;
-        if (executes_tool(command, "sha256sum")
-            || (executes_tool(command, "openssl") && command.contains("dgst -sha256")))
+        if enforces_sha256(command, artifact)
             && command.contains(artifact)
             && (command.contains(digest)
                 || proof_variable(commands, acquisition, index, command, digest)
@@ -232,11 +269,28 @@ fn digest_proof_before_use(commands: &[(usize, String)], acquisition: usize, dig
         {
             return true;
         }
-        if executes_download(command) {
+        if executes_download(command) || writes_path(command, artifact) {
             return false;
         }
     }
     false
+}
+
+fn enforces_sha256(command: &str, artifact: &str) -> bool {
+    let sha256sum_check = executes_tool(command, "sha256sum")
+        && command.contains(artifact)
+        && command.split_ascii_whitespace().any(|token| {
+            matches!(
+                token.trim_matches(['\'', '"']),
+                "--check" | "--check=strict" | "-c" | "-c-"
+            )
+        });
+    let openssl_comparison = executes_tool(command, "openssl")
+        && command.contains("dgst -sha256")
+        && command.contains(artifact)
+        && (command.trim_start().starts_with("test ") || command.trim_start().starts_with("[[ "))
+        && (command.contains(" = ") || command.contains(" == "));
+    sha256sum_check || openssl_comparison
 }
 
 fn sri_proof_before_use(commands: &[(usize, String)], acquisition: usize, digest: &str) -> bool {
@@ -285,6 +339,33 @@ fn acquisition_artifact(command: &str) -> Option<&str> {
         .filter(|artifact| !artifact.is_empty())
 }
 
+fn writes_path(command: &str, path: &str) -> bool {
+    if acquisition_artifact(command).is_some_and(|artifact| artifact == path) {
+        return true;
+    }
+    let tokens: Vec<_> = command
+        .split_ascii_whitespace()
+        .map(|token| token.trim_matches(['\'', '"']))
+        .collect();
+    if tokens
+        .first()
+        .is_some_and(|tool| matches!(*tool, "cp" | "mv"))
+        && tokens
+            .last()
+            .is_some_and(|destination| *destination == path)
+    {
+        return true;
+    }
+    tokens.iter().any(|token| {
+        token
+            .strip_prefix('>')
+            .is_some_and(|destination| destination.trim_matches(['\'', '"']) == path)
+    }) || tokens
+        .windows(2)
+        .any(|pair| matches!(pair[0], ">" | "1>") && pair[1] == path)
+        || (executes_tool(command, "tee") && tokens.last().is_some_and(|value| *value == path))
+}
+
 fn proof_variable(
     commands: &[(usize, String)],
     start: usize,
@@ -329,12 +410,29 @@ fn lockfile_proof(commands: &[(usize, String)], acquisition: usize, lockfile: &s
                 || candidate.trim_start().starts_with("test -r "))
             && (candidate.contains(lockfile) || candidate.contains(name))
     });
+    if command.contains("cargo package") {
+        let workspace_lock = commands[..acquisition]
+            .iter()
+            .any(|(_, candidate)| exact_file_test(candidate, "Cargo.lock"));
+        return lockfile == "Cargo.lock" && workspace_lock && command.contains("--locked");
+    }
     command.contains(lockfile)
         || (reviewed
             && (command.contains("--locked")
-                || (command.contains("npm ") && command.contains(" ci "))
+                || npm_ci(command)
                 || command.contains("make wasm-pkg")
                 || command.contains("scripts/publish-release-crates.sh")))
+}
+
+fn exact_file_test(command: &str, path: &str) -> bool {
+    let tokens: Vec<_> = command
+        .split_ascii_whitespace()
+        .map(|token| token.trim_matches(['\'', '"']))
+        .collect();
+    tokens.first().is_some_and(|tool| *tool == "test")
+        && tokens
+            .windows(2)
+            .any(|pair| matches!(pair[0], "-f" | "-r") && pair[1] == path)
 }
 
 fn digest_lock_proof(
@@ -343,11 +441,15 @@ fn digest_lock_proof(
     lockfile: &str,
     selector: &str,
 ) -> bool {
+    let argument = format!("--arg image \"{selector}\"");
     commands[..acquisition].iter().any(|(_, candidate)| {
         executes_tool(candidate, "jq")
             && candidate.contains(lockfile)
             && candidate.contains(selector)
             && candidate.contains("@sha256:[a-f0-9]{64}")
+            && candidate.contains(&argument)
+            && candidate.contains(".include")
+            && candidate.contains(".image == $image")
     })
 }
 
@@ -392,6 +494,14 @@ fn source_lock_proof(commands: &[(usize, String)], acquisition: usize, verificat
 
 fn is_comment(command: &str) -> bool {
     command.trim_start().starts_with('#')
+}
+
+fn npm_ci(command: &str) -> bool {
+    let normalized = command
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    normalized.contains("npm ") && (normalized.contains(" ci ") || normalized.ends_with(" ci"))
 }
 
 fn executes_tool(command: &str, tool: &str) -> bool {
@@ -487,7 +597,7 @@ fn acquires_code(line: &str) -> bool {
     ]
     .iter()
     .any(|needle| line.contains(needle))
-        || (line.contains("npm ") && line.contains(" ci "))
+        || npm_ci(line)
         || (executes_tool(line, "go") && line.contains("go install"))
         || (line.contains("uv build")
             && (!line.contains("--offline")
@@ -507,14 +617,11 @@ fn acquires_code(line: &str) -> bool {
                 .any(|needle| line.contains(needle)))
 }
 
-fn yaml_files(directory: &Path) -> Result<Vec<PathBuf>, String> {
+fn yaml_files(directory: &Path) -> Result<Vec<PathBuf>, WorkflowSecurityError> {
     let mut files = Vec::new();
-    let entries =
-        fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
+    let entries = fs::read_dir(directory).map_err(|error| io_error(directory, error))?;
     for entry in entries {
-        let path = entry
-            .map_err(|error| format!("{}: {error}", directory.display()))?
-            .path();
+        let path = entry.map_err(|error| io_error(directory, error))?.path();
         if path.is_dir() {
             files.extend(yaml_files(&path)?);
         } else if matches!(
@@ -528,8 +635,8 @@ fn yaml_files(directory: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(files)
 }
 
-fn read(path: &Path) -> Result<String, String> {
-    fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
+fn read(path: &Path) -> Result<String, WorkflowSecurityError> {
+    fs::read_to_string(path).map_err(|error| io_error(path, error))
 }
 
 fn display<'a>(root: &'a Path, path: &'a Path) -> &'a Path {
@@ -685,6 +792,9 @@ fn check_package_selectors(root: &Path, path: &Path, text: &str, findings: &mut 
     };
     for script in values_named(&document, "run").into_iter().flatten() {
         for (line, command) in logical_lines(script) {
+            if is_comment(&command) {
+                continue;
+            }
             if let Some(reason) = moving_selector(&command, script) {
                 findings.push(format!(
                     "{}:{line}: workflow code uses {reason}",
@@ -755,7 +865,8 @@ fn check_privileged_runtime_selectors(
     let Ok(document) = yaml::read(text) else {
         return;
     };
-    let workflow_privileged = object_value(&document, "permissions").is_some_and(privileged_value);
+    let workflow_privileged = object_value(&document, "permissions").is_some_and(privileged_value)
+        || object_value(&document, "env").is_some_and(contains_secret_reference);
     let Some(jobs) = object_value(&document, "jobs").and_then(Value::as_object) else {
         return;
     };
@@ -764,6 +875,31 @@ fn check_privileged_runtime_selectors(
             check_runtime_value(root, path, job, text, findings);
         }
     }
+}
+
+fn workflow_has_privilege(text: &str) -> bool {
+    let Ok(document) = yaml::read(text) else {
+        return false;
+    };
+    object_value(&document, "permissions").is_some_and(privileged_value)
+        || object_value(&document, "env").is_some_and(contains_secret_reference)
+        || object_value(&document, "jobs")
+            .and_then(Value::as_object)
+            .is_some_and(|jobs| jobs.iter().any(|(_, job)| privileged_value(job)))
+}
+
+fn contains_secret_reference(value: &Value) -> bool {
+    if let Some(string) = value.as_str() {
+        return string.to_ascii_lowercase().contains("${{ secrets.");
+    }
+    if let Some(object) = value.as_object() {
+        return object
+            .iter()
+            .any(|(_, child)| contains_secret_reference(child));
+    }
+    value
+        .as_array()
+        .is_some_and(|items| items.iter().any(contains_secret_reference))
 }
 
 fn check_runtime_selectors(root: &Path, path: &Path, text: &str, findings: &mut Vec<String>) {
@@ -782,6 +918,14 @@ fn check_runtime_value(
 ) {
     if let Some(object) = value.as_object() {
         let members: Vec<_> = object.iter().collect();
+        if let Some(container) = object_value(value, "container") {
+            check_runner_image(root, path, container, source_text, "container", findings);
+        }
+        if let Some(services) = object_value(value, "services").and_then(Value::as_object) {
+            for (name, service) in services.iter() {
+                check_runner_image(root, path, service, source_text, name.as_str(), findings);
+            }
+        }
         if let Some(action) = object_value(value, "uses").and_then(Value::as_str)
             && [
                 "actions/setup-node@",
@@ -832,6 +976,33 @@ fn check_runtime_value(
         for child in items {
             check_runtime_value(root, path, child, source_text, findings);
         }
+    }
+}
+
+fn check_runner_image(
+    root: &Path,
+    path: &Path,
+    value: &Value,
+    source_text: &str,
+    owner: &str,
+    findings: &mut Vec<String>,
+) {
+    let image = value
+        .as_str()
+        .or_else(|| object_value(value, "image").and_then(Value::as_str));
+    let Some(image) = image else {
+        findings.push(format!(
+            "{}: release or privileged `{owner}` image is not a string",
+            display(root, path).display()
+        ));
+        return;
+    };
+    if !exact_digest_image(image) {
+        findings.push(format!(
+            "{}:{}: release or privileged `{owner}` image `{image}` is not pinned to an exact digest",
+            display(root, path).display(),
+            source_line(source_text, image)
+        ));
     }
 }
 
@@ -1140,7 +1311,10 @@ fn verified_local_archive(source: &str, archive: &str, installed: &str, install:
         return false;
     };
     if archive == installed {
-        return proof < install_index;
+        return proof < install_index
+            && !before[proof + 1..]
+                .iter()
+                .any(|(_, command)| writes_path(command, archive));
     }
     before
         .iter()
@@ -1149,7 +1323,12 @@ fn verified_local_archive(source: &str, archive: &str, installed: &str, install:
                 && command.contains(installed)
                 && (command.contains("tar ") || command.contains("unzip "))
         })
-        .is_some_and(|extraction| proof < extraction)
+        .is_some_and(|extraction| {
+            proof < extraction
+                && !before[proof + 1..extraction]
+                    .iter()
+                    .any(|(_, command)| writes_path(command, archive))
+        })
 }
 
 fn parse_inventory<'a>(inventory: &'a str, findings: &mut Vec<String>) -> Vec<InventoryRecord<'a>> {
@@ -1194,9 +1373,9 @@ fn parse_inventory<'a>(inventory: &'a str, findings: &mut Vec<String>) -> Vec<In
 
 fn check_inventory_records(
     records: &[InventoryRecord<'_>],
-    mut lookup: impl FnMut(&str) -> Result<Option<String>, String>,
+    mut lookup: impl FnMut(&str) -> Result<Option<String>, WorkflowSecurityError>,
     findings: &mut Vec<String>,
-) -> Result<(), String> {
+) -> Result<(), WorkflowSecurityError> {
     for record in records {
         let InventoryRecord {
             line,
@@ -1377,6 +1556,21 @@ fn privileged_runtime_fixture_findings(source: &str) -> Vec<String> {
     findings
 }
 
+fn conditional_acquisition_fixture_findings(path: &str, source: &str) -> Vec<String> {
+    let mut findings = Vec::new();
+    let records = Vec::new();
+    if should_scan_acquisitions(Path::new(path), false, path, &records, source) {
+        check_acquisition_inventory(
+            Path::new("."),
+            Path::new(path),
+            source,
+            &records,
+            &mut findings,
+        );
+    }
+    findings
+}
+
 fn inventory_fixture_findings(inventory: &str, files: &[(&str, &str)]) -> Vec<String> {
     let mut findings = Vec::new();
     let records = parse_inventory(inventory, &mut findings);
@@ -1390,7 +1584,7 @@ fn inventory_fixture_findings(inventory: &str, files: &[(&str, &str)]) -> Vec<St
         &mut findings,
     );
     if let Err(error) = result {
-        findings.push(error);
+        findings.push(error.to_string());
     }
     findings
 }
@@ -1420,7 +1614,7 @@ fn acquisition_fixture_findings_with_files(
         &mut findings,
     );
     if let Err(error) = result {
-        findings.push(error);
+        findings.push(error.to_string());
     }
     check_acquisition_inventory(
         Path::new("."),
@@ -1466,6 +1660,10 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
     let late_local_npm = package_fixture_findings(
         ".github/workflows/fixture.yaml",
         "run: |\n  archive=\"$RUNNER_TEMP/npm-1.2.3.tgz\"\n  integrity='sha512-012345678901234567890'\n  curl https://example.org/npm-1.2.3.tgz -o \"$archive\"\n  npm install -g file:$archive\n  printf '%s' \"${integrity#sha512-}\" | base64 --decode > \"$expected\"\n  openssl dgst -sha512 -binary -out \"$actual\" \"$archive\"\n  cmp \"$expected\" \"$actual\"\n",
+    );
+    let overwritten_local_npm = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: |\n  archive=\"$RUNNER_TEMP/npm-1.2.3.tgz\"\n  curl https://example.org/npm-1.2.3.tgz -o \"$archive\"\n  echo \"$digest  $archive\" | sha256sum --strict --check -\n  cp \"$replacement\" \"$archive\"\n  npm install -g file:$archive\n",
     );
     let variable_npm_identity = package_fixture_findings(
         ".github/workflows/fixture.yaml",
@@ -1592,6 +1790,22 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
     );
     let privileged_flow_runtime_valid = privileged_runtime_fixture_findings(
         "jobs: {release: {permissions: {packages : write}, steps: [{with: {node-version : 24.22.3}}]}}\n",
+    );
+    let inherited_secret_runtime = privileged_runtime_fixture_findings(
+        "env: {TOKEN: '${{ secrets.RELEASE_TOKEN }}'}\njobs: {build: {steps: [{with: {node-version: 24}}]}}\n",
+    );
+    let inherited_secret_runtime_valid = privileged_runtime_fixture_findings(
+        "env: {TOKEN: '${{ secrets.RELEASE_TOKEN }}'}\njobs: {build: {steps: [{with: {node-version: 24.22.3}}]}}\n",
+    );
+    let moving_container = runtime_fixture_findings(
+        ".github/workflows/release-fixture.yaml",
+        "jobs: {release: {container: example.org/build:latest, services: {db: {image: example.org/db:1.0.0}}}}\n",
+    );
+    let pinned_container = runtime_fixture_findings(
+        ".github/workflows/release-fixture.yaml",
+        &format!(
+            "jobs:\n  release:\n    container: example.org/build@sha256:{DIGEST}\n    services:\n      db:\n        image: example.org/db@sha256:{DIGEST}\n"
+        ),
     );
     let unvalidated_output = runtime_fixture_findings(
         ".github/workflows/release-cargo.yaml",
@@ -1722,6 +1936,12 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
             "run: |\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o tool\n  echo \"sha256sum {DIGEST} tool\"\n  tar -xf tool\n"
         ),
     );
+    let non_enforcing_digest = acquisition_fixture_findings(
+        &acquisition_inventory,
+        &format!(
+            "run: |\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o tool\n  sha256sum tool\n  echo '{DIGEST}'\n  tar -xf tool\n"
+        ),
+    );
     let paired_selector_comment = acquisition_fixture_findings(
         &acquisition_inventory,
         &format!(
@@ -1747,9 +1967,28 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
         lock_inventory,
         "run: |\n  # workflow.yaml\n  # release-download: tool-package\n  cargo package --locked\n",
     );
-    let valid_lock_proof = acquisition_fixture_findings(
+    let unrelated_lock_proof = acquisition_fixture_findings(
         lock_inventory,
         "run: |\n  test -f workflow.yaml\n  # release-download: tool-package\n  cargo package --locked\n",
+    );
+    let cargo_lock_inventory =
+        "tool\ttool-package\tworkflow.yaml\tcargo package --locked\tlockfile\tCargo.lock\n";
+    let valid_lock_proof = acquisition_fixture_findings_with_files(
+        cargo_lock_inventory,
+        "run: |\n  test -f Cargo.lock\n  # release-download: tool-package\n  cargo package --locked\n",
+        &[("Cargo.lock", "reviewed")],
+    );
+    let nested_cargo_lock_proof = acquisition_fixture_findings_with_files(
+        cargo_lock_inventory,
+        "run: |\n  test -f nested/Cargo.lock\n  # release-download: tool-package\n  cargo package --locked\n",
+        &[("Cargo.lock", "reviewed")],
+    );
+    let bare_npm_inventory =
+        "npm\tnpm-dependencies\tworkflow.yaml\tnpm ci\tlockfile\tpackage-lock.json\n";
+    let bare_npm_ci = acquisition_fixture_findings_with_files(
+        bare_npm_inventory,
+        "run: |\n  test -f package-lock.json\n  # release-download: npm-dependencies\n  npm ci\n",
+        &[("package-lock.json", "reviewed")],
     );
     let alternate_python_acquisition = acquisition_fixture_findings(
         &acquisition_inventory,
@@ -1785,6 +2024,11 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
         &[("images.json", &image_lock)],
     );
     let bound_policy_image = acquisition_fixture_findings_with_files(
+        image_inventory,
+        "run: |\n  jq -e --arg image \"$POLICY_IMAGE\" '.include | any(.image == $image and (.image | test(\"@sha256:[a-f0-9]{64}$\")))' images.json\n  # release-download: policy-image\n  docker run $POLICY_IMAGE\n",
+        &[("images.json", &image_lock)],
+    );
+    let decoy_policy_image = acquisition_fixture_findings_with_files(
         image_inventory,
         "run: |\n  jq -e --arg image \"$POLICY_IMAGE\" 'select(test(\"@sha256:[a-f0-9]{64}$\"))' images.json\n  # release-download: policy-image\n  docker run $POLICY_IMAGE\n",
         &[("images.json", &image_lock)],
@@ -1835,6 +2079,26 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
             "run: |\n  # release-download: tool-download\n  curl https://example.org/other -o other\n  echo '{DIGEST}  other' | sha256sum --strict --check -\n  echo tool-v1\n"
         ),
     );
+    let privileged_arbitrary_workflow = conditional_acquisition_fixture_findings(
+        ".github/workflows/audit.yaml",
+        "jobs:\n  audit:\n    permissions: {contents: write}\n    steps:\n      - run: curl https://example.org/tool -o tool\n",
+    );
+    let unprivileged_arbitrary_workflow = conditional_acquisition_fixture_findings(
+        ".github/workflows/audit.yaml",
+        "jobs:\n  audit:\n    permissions: {contents: read}\n    steps:\n      - run: curl https://example.org/tool -o tool\n",
+    );
+    let comment_selector = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: |\n  # npm install package@latest\n  npm install package@1.2.3\n",
+    );
+    let typed_io = io_error(
+        Path::new("fixture"),
+        io::Error::new(io::ErrorKind::PermissionDenied, "denied"),
+    );
+    let preserves_io_source = typed_io
+        .source()
+        .and_then(|source| source.downcast_ref::<io::Error>())
+        .is_some_and(|source| source.kind() == io::ErrorKind::PermissionDenied);
     vec![
         (
             "workflow security rejects a mutable action reference",
@@ -1883,6 +2147,10 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
         (
             "workflow security rejects npm proof after local archive installation",
             late_local_npm.len() == 1,
+        ),
+        (
+            "workflow security rejects a local npm archive replaced after verification",
+            overwritten_local_npm.len() == 1,
         ),
         (
             "workflow security rejects a variable npm package identity",
@@ -2013,6 +2281,22 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
             privileged_flow_runtime_valid.is_empty(),
         ),
         (
+            "workflow security applies inherited workflow secret privilege to every job",
+            inherited_secret_runtime.len() == 1,
+        ),
+        (
+            "workflow security accepts an exact runtime under inherited secret privilege",
+            inherited_secret_runtime_valid.is_empty(),
+        ),
+        (
+            "workflow security rejects moving container and service images",
+            moving_container.len() == 2,
+        ),
+        (
+            "workflow security accepts adjacent digest-pinned container and service images",
+            pinned_container.is_empty(),
+        ),
+        (
             "workflow security rejects an output selector without its exact-value proof",
             unvalidated_output.len() == 1,
         ),
@@ -2105,6 +2389,10 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
             echo_digest_decoy.len() == 1,
         ),
         (
+            "workflow security rejects a digest calculation that does not enforce comparison",
+            non_enforcing_digest.len() == 1,
+        ),
+        (
             "workflow security rejects a paired selector present only in a comment",
             paired_selector_comment.len() == 1,
         ),
@@ -2121,8 +2409,20 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
             comment_lock_proof.len() == 1,
         ),
         (
-            "workflow security accepts the adjacent executable lockfile proof",
+            "workflow security rejects Cargo packaging bound to an unrelated lockfile",
+            unrelated_lock_proof.len() == 1,
+        ),
+        (
+            "workflow security accepts Cargo packaging bound to the workspace lockfile",
             valid_lock_proof.is_empty(),
+        ),
+        (
+            "workflow security rejects Cargo packaging bound to a different checkout lock",
+            nested_cargo_lock_proof.len() == 1,
+        ),
+        (
+            "workflow security inventories a bare npm ci command",
+            bare_npm_ci.is_empty(),
         ),
         (
             "workflow security rejects an uninventoryed Python URL acquisition",
@@ -2149,6 +2449,10 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
             bound_policy_image.is_empty(),
         ),
         (
+            "workflow security rejects a digest regex that does not prove lock membership",
+            decoy_policy_image.len() == 1,
+        ),
+        (
             "workflow security rejects a moving image in a digest lock",
             moving_image_lock.len() == 1,
         ),
@@ -2171,6 +2475,22 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
         (
             "workflow security rejects an unrelated selector elsewhere in the step",
             unrelated_acquisition_selector.len() == 1,
+        ),
+        (
+            "workflow security inventories acquisitions in privileged arbitrary workflows",
+            privileged_arbitrary_workflow.len() == 1,
+        ),
+        (
+            "workflow security does not expand acquisition policy to an unprivileged arbitrary workflow",
+            unprivileged_arbitrary_workflow.is_empty(),
+        ),
+        (
+            "workflow security ignores full-line selector comments",
+            comment_selector.is_empty(),
+        ),
+        (
+            "workflow security preserves the typed I/O source at the command boundary",
+            preserves_io_source,
         ),
     ]
 }
