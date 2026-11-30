@@ -139,6 +139,7 @@ fn check_acquisition_inventory(
     let Ok(document) = yaml::read(text) else {
         return;
     };
+    check_cargo_package_directories(root, path, &document, findings);
     for script in values_named(&document, "run").into_iter().flatten() {
         let logical = logical_lines(script);
         for (index, (line, command)) in logical.iter().enumerate() {
@@ -194,6 +195,42 @@ fn check_acquisition_inventory(
     }
 }
 
+fn check_cargo_package_directories(
+    root: &Path,
+    path: &Path,
+    document: &Value,
+    findings: &mut Vec<String>,
+) {
+    let mut pending = vec![document];
+    while let Some(value) = pending.pop() {
+        if let Some(object) = value.as_object() {
+            let run = object
+                .iter()
+                .find_map(|(name, child)| (name.as_str() == "run").then_some(child))
+                .and_then(Value::as_str);
+            let directory = object
+                .iter()
+                .find_map(|(name, child)| (name.as_str() == "working-directory").then_some(child))
+                .and_then(Value::as_str);
+            if run.is_some_and(|script| {
+                logical_lines(script)
+                    .iter()
+                    .any(|(_, command)| cargo_package_command(shell_code(command)))
+            }) && directory
+                .is_some_and(|directory| !matches!(directory, "." | "${{ github.workspace }}"))
+            {
+                findings.push(format!(
+                    "{}: Cargo packaging must run from the repository root",
+                    display(root, path).display()
+                ));
+            }
+            pending.extend(object.iter().map(|(_, child)| child));
+        } else if let Some(items) = value.as_array() {
+            pending.extend(items);
+        }
+    }
+}
+
 fn record_is_bound(
     record: &InventoryRecord<'_>,
     commands: &[(usize, String)],
@@ -204,7 +241,11 @@ fn record_is_bound(
         let code = shell_code(candidate);
         !code.is_empty() && code.contains(record.selector) && code.contains(record.verification)
     });
-    if !command.contains(record.selector)
+    let selector_bound = command.contains(record.selector)
+        || (record.kind == "lockfile"
+            && record.selector == "cargo package --locked"
+            && cargo_package_command(command));
+    if !selector_bound
         && !((command.contains("$file")
             || command.contains("$artifact")
             || command.contains("$rust_artifact")
@@ -239,11 +280,11 @@ fn record_is_bound(
                 })
                 && commands[acquisition + 1..].iter().any(|(_, candidate)| {
                     executes_tool(candidate, "sha256sum")
-                        && candidate.contains(artifact)
+                        && candidate.contains(artifact.as_str())
                         && candidate.contains("$checksum")
                 })
                 && commands[acquisition + 1..].iter().any(|(_, candidate)| {
-                    candidate.contains(artifact)
+                    candidate.contains(artifact.as_str())
                         && executes_tool(candidate, "gh")
                         && proof[2..]
                             .iter()
@@ -271,11 +312,8 @@ fn digest_proof_before_use(
         if code.is_empty() {
             continue;
         }
-        if writes_path(code, artifact) {
-            verified = false;
-            continue;
-        }
-        if enforces_sha256(code, artifact)
+        if enforces_sha256(code, &artifact)
+            && path_reference_count(code, &artifact) == 1
             && (code.contains(digest)
                 || proof_variable(commands, acquisition, index, code, digest)
                 || paired_digest_variable(commands, acquisition, code, paired_selector))
@@ -284,11 +322,17 @@ fn digest_proof_before_use(
             saw_proof = true;
             continue;
         }
-        if uses_path(code, artifact) && !verified {
-            return false;
+        if references_path(code, &artifact) {
+            if uses_path(code, &artifact) {
+                if !verified {
+                    return false;
+                }
+            } else {
+                verified = false;
+            }
         }
     }
-    saw_proof
+    saw_proof && verified
 }
 
 fn paired_digest_variable(
@@ -339,134 +383,128 @@ fn sri_proof_before_use(commands: &[(usize, String)], acquisition: usize, digest
         if code.is_empty() {
             continue;
         }
-        if writes_path(code, artifact) {
-            decoded = false;
-            hashed = false;
-            verified = false;
-            continue;
-        }
-        decoded |= executes_tool(code, "base64")
+        let path_references = path_reference_count(code, &artifact);
+        let decoded_step = path_references == 0
+            && executes_tool(code, "base64")
             && code.contains("--decode")
             && (code.contains(digest)
                 || proof_variable(commands, acquisition, index, code, digest));
-        hashed |= executes_tool(code, "openssl")
+        decoded |= decoded_step;
+        let hashed_step = path_references == 1
+            && executes_tool(code, "openssl")
             && code.contains("dgst -sha512")
-            && code.contains(artifact);
+            && contains_exact_shell_word(code, &artifact);
+        hashed |= hashed_step;
         if decoded
             && hashed
             && executes_tool(code, "cmp")
             && code.contains("\"$expected\" \"$actual\"")
+            && path_references == 0
         {
             verified = true;
             saw_proof = true;
             continue;
         }
-        if uses_path(code, artifact) && !verified {
-            return false;
+        if decoded_step || hashed_step {
+            continue;
+        }
+        if references_path(code, &artifact) {
+            if uses_path(code, &artifact) {
+                if !verified {
+                    return false;
+                }
+            } else {
+                decoded = false;
+                hashed = false;
+                verified = false;
+            }
         }
     }
-    saw_proof
+    saw_proof && verified
 }
 
-fn acquisition_artifact(command: &str) -> Option<&str> {
+fn acquisition_artifact(command: &str) -> Option<String> {
     let code = shell_code(command);
-    let tokens: Vec<_> = code.split_ascii_whitespace().collect();
+    let tokens = shell_tokens(code);
     tokens
         .windows(2)
         .find_map(|pair| {
-            matches!(pair[0], "-o" | "--output").then(|| pair[1].trim_matches(['\'', '"']))
+            matches!(pair[0].as_str(), "-o" | "--output")
+                .then(|| pair[1].trim_matches(['\'', '"']).to_owned())
         })
         .or_else(|| {
             tokens.iter().find_map(|token| {
                 token
                     .strip_prefix("--output=")
-                    .map(|value| value.trim_matches(['\'', '"']))
+                    .map(|value| value.trim_matches(['\'', '"']).to_owned())
             })
         })
         .filter(|artifact| !artifact.is_empty())
 }
 
-fn writes_path(command: &str, path: &str) -> bool {
-    let code = shell_code(command);
-    if code.is_empty() {
-        return false;
-    }
-    if acquisition_artifact(code).is_some_and(|artifact| artifact == path) {
-        return true;
-    }
-    let tokens: Vec<_> = code.split_ascii_whitespace().collect();
-    if tokens.split(shell_separator).any(|invocation| {
-        shell_program(invocation).is_some_and(|program| {
-            matches!(program, "cp" | "mv" | "install")
-                && invocation
-                    .last()
-                    .is_some_and(|destination| shell_word(destination) == path)
+fn references_path(command: &str, path: &str) -> bool {
+    path_reference_count(command, path) != 0
+}
+
+fn path_reference_count(command: &str, path: &str) -> usize {
+    let file_path = format!("file:{path}");
+    shell_tokens(command)
+        .iter()
+        .map(|token| {
+            let words = token
+                .split_ascii_whitespace()
+                .filter(
+                    |word| matches!(shell_word(word), value if value == path || value == file_path),
+                )
+                .count();
+            words
+                + usize::from(
+                    words == 0
+                        && shell_word(token)
+                            .rsplit_once('=')
+                            .is_some_and(|(_, value)| value == path),
+                )
         })
-    }) {
-        return true;
-    }
-    tokens.iter().any(|token| {
-        token
-            .strip_prefix('>')
-            .is_some_and(|destination| shell_word(destination) == path)
-    }) || tokens
-        .windows(2)
-        .any(|pair| matches!(pair[0], ">" | "1>") && shell_word(pair[1]) == path)
-        || tokens.split(shell_separator).any(|invocation| {
-            shell_program(invocation).is_some_and(|program| {
-                program == "dd"
-                    && invocation.iter().any(|token| {
-                        token
-                            .strip_prefix("of=")
-                            .is_some_and(|destination| shell_word(destination) == path)
-                    })
-            })
-        })
-        || tokens.split(shell_separator).any(|invocation| {
-            shell_program(invocation).is_some_and(|program| {
-                program == "tee"
-                    && invocation
-                        .iter()
-                        .skip(1)
-                        .any(|destination| shell_word(destination) == path)
-            })
-        })
+        .sum()
 }
 
 fn uses_path(command: &str, path: &str) -> bool {
-    if !contains_exact_shell_word(command, path)
-        && !contains_exact_shell_word(command, &format!("file:{path}"))
-    {
+    if !references_path(command, path) {
         return false;
     }
     if executes_download(command) {
         return true;
     }
-    let tokens: Vec<_> = command
-        .split_ascii_whitespace()
-        .map(|token| token.trim_matches(['\'', '"']))
-        .collect();
-    tokens.first().is_some_and(|program| *program == path)
-        || ["bash", "sh", "python", "python3", "node"]
-            .iter()
-            .any(|program| executes_tool(command, program))
+    shell_tokens(command)
+        .split(|token| shell_separator(token))
+        .any(|invocation| {
+            shell_program(invocation).is_some_and(|program| {
+                program == path || matches!(program, "bash" | "sh" | "python" | "python3" | "node")
+            })
+        })
 }
 
 fn contains_exact_shell_word(command: &str, expected: &str) -> bool {
-    command
-        .split_ascii_whitespace()
-        .any(|token| shell_word(token) == expected)
+    shell_tokens(command).iter().any(|token| {
+        token
+            .split_ascii_whitespace()
+            .any(|word| shell_word(word) == expected)
+    })
 }
 
 fn shell_word(token: &str) -> &str {
-    token.trim_matches(['\'', '"', '(', ')', ';'])
+    token.trim_matches(['(', ')'])
 }
 
-fn shell_separator(token: &&str) -> bool {
-    matches!(*token, "&&" | "||" | "|" | ";")
+fn shell_separator(token: &str) -> bool {
+    matches!(token, "&&" | "||" | "|" | ";")
 }
 
-fn shell_program<'a>(invocation: &'a [&str]) -> Option<&'a str> {
+fn shell_program(invocation: &[String]) -> Option<&str> {
+    shell_program_with_index(invocation).map(|(program, _)| program)
+}
+
+fn shell_program_with_index(invocation: &[String]) -> Option<(&str, usize)> {
     let mut index = 0;
     loop {
         while invocation.get(index).is_some_and(|token| {
@@ -494,7 +532,7 @@ fn shell_program<'a>(invocation: &'a [&str]) -> Option<&'a str> {
                     .get(index)
                     .is_some_and(|token| shell_word(token).starts_with('-'))
                 {
-                    let option = shell_word(invocation[index]);
+                    let option = shell_word(&invocation[index]);
                     index += 1;
                     if matches!(option, "-u" | "--user" | "-g" | "--group") {
                         index += 1;
@@ -511,17 +549,77 @@ fn shell_program<'a>(invocation: &'a [&str]) -> Option<&'a str> {
                 }
                 index += 1;
             }
-            _ => return program.rsplit('/').next(),
+            _ => return program.rsplit('/').next().map(|program| (program, index)),
         }
     }
 }
 
 fn command_has_program(command: &str, wanted: &str) -> bool {
-    command
-        .split_ascii_whitespace()
-        .collect::<Vec<_>>()
-        .split(shell_separator)
+    shell_tokens(command)
+        .split(|token| shell_separator(token))
         .any(|invocation| shell_program(invocation) == Some(wanted))
+}
+
+fn shell_tokens(command: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quote = None;
+    let mut characters = command.chars().peekable();
+    while let Some(character) = characters.next() {
+        if let Some(delimiter) = quote {
+            if character == delimiter {
+                quote = None;
+            } else if character == '\\' && delimiter == '"' {
+                if let Some(escaped) = characters.next() {
+                    current.push(escaped);
+                }
+            } else {
+                current.push(character);
+            }
+            continue;
+        }
+        match character {
+            '\'' | '"' => quote = Some(character),
+            '\\' => {
+                if let Some(escaped) = characters.next() {
+                    current.push(escaped);
+                }
+            }
+            character if character.is_whitespace() => push_shell_token(&mut tokens, &mut current),
+            ';' | '|' | '&' => {
+                push_shell_token(&mut tokens, &mut current);
+                let mut operator = character.to_string();
+                if characters.peek().is_some_and(|next| *next == character) {
+                    operator.push(character);
+                    characters.next();
+                }
+                tokens.push(operator);
+            }
+            '>' => {
+                let prefix = if current.bytes().all(|byte| byte.is_ascii_digit()) {
+                    std::mem::take(&mut current)
+                } else {
+                    String::new()
+                };
+                push_shell_token(&mut tokens, &mut current);
+                let mut operator = format!("{prefix}>");
+                if characters.peek().is_some_and(|next| *next == '>') {
+                    operator.push('>');
+                    characters.next();
+                }
+                tokens.push(operator);
+            }
+            _ => current.push(character),
+        }
+    }
+    push_shell_token(&mut tokens, &mut current);
+    tokens
+}
+
+fn push_shell_token(tokens: &mut Vec<String>, current: &mut String) {
+    if !current.is_empty() {
+        tokens.push(std::mem::take(current));
+    }
 }
 
 fn proof_variable(
@@ -570,18 +668,28 @@ fn lockfile_proof(commands: &[(usize, String)], acquisition: usize, lockfile: &s
                 || candidate.trim_start().starts_with("test -r "))
             && (candidate.contains(lockfile) || candidate.contains(name))
     });
-    if command.contains("cargo package") {
-        if command_has_program(command, "cd") {
+    if let Some(invocation) = cargo_package_invocation(command) {
+        if command_has_program(command, "cd")
+            || commands[..acquisition]
+                .iter()
+                .any(|(_, candidate)| command_has_program(shell_code(candidate), "cd"))
+        {
             return false;
         }
-        let manifest = option_value(command, "--manifest-path");
-        if manifest.is_some_and(|path| !matches!(path, "Cargo.toml" | "./Cargo.toml")) {
-            return false;
-        }
+        let root_manifest = option_value_from_tokens(&invocation, "--manifest-path")
+            .is_some_and(|path| matches!(path.as_str(), "Cargo.toml" | "./Cargo.toml"))
+            || commands[..acquisition]
+                .iter()
+                .any(|(_, candidate)| root_manifest_argument(candidate));
         let workspace_lock = commands[..acquisition]
             .iter()
             .any(|(_, candidate)| exact_file_test(candidate, "Cargo.lock"));
-        return lockfile == "Cargo.lock" && workspace_lock && command.contains("--locked");
+        return lockfile == "Cargo.lock"
+            && workspace_lock
+            && root_manifest
+            && invocation
+                .iter()
+                .any(|token| shell_word(token) == "--locked");
     }
     command.contains(lockfile)
         || (reviewed
@@ -591,17 +699,47 @@ fn lockfile_proof(commands: &[(usize, String)], acquisition: usize, lockfile: &s
                 || command.contains("scripts/publish-release-crates.sh")))
 }
 
-fn option_value<'a>(command: &'a str, option: &str) -> Option<&'a str> {
-    let tokens: Vec<_> = command.split_ascii_whitespace().collect();
+fn cargo_package_command(command: &str) -> bool {
+    cargo_package_invocation(command).is_some()
+}
+
+fn cargo_package_invocation(command: &str) -> Option<Vec<String>> {
+    shell_tokens(command)
+        .split(|token| shell_separator(token))
+        .find(|invocation| {
+            shell_program_with_index(invocation).is_some_and(|(program, index)| {
+                program == "cargo"
+                    && invocation
+                        .get(index + 1)
+                        .is_some_and(|argument| shell_word(argument) == "package")
+            })
+        })
+        .map(<[String]>::to_vec)
+}
+
+fn root_manifest_argument(command: &str) -> bool {
+    shell_code(command)
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        == "package_args=(\"--manifest-path\" \"Cargo.toml\")"
+}
+
+fn option_value(command: &str, option: &str) -> Option<String> {
+    let tokens = shell_tokens(command);
+    option_value_from_tokens(&tokens, option)
+}
+
+fn option_value_from_tokens(tokens: &[String], option: &str) -> Option<String> {
     tokens
         .windows(2)
-        .find_map(|pair| (pair[0] == option).then(|| pair[1].trim_matches(['\'', '"'])))
+        .find_map(|pair| (shell_word(&pair[0]) == option).then(|| shell_word(&pair[1]).to_owned()))
         .or_else(|| {
             tokens.iter().find_map(|token| {
-                token
+                shell_word(token)
                     .strip_prefix(option)
                     .and_then(|value| value.strip_prefix('='))
-                    .map(|value| value.trim_matches(['\'', '"']))
+                    .map(ToOwned::to_owned)
             })
         })
 }
@@ -958,9 +1096,8 @@ fn check_selected_source_actions(root: &Path, path: &Path, text: &str, findings:
                 }
                 continue;
             }
-            if object_value(step, "working-directory")
-                .and_then(Value::as_str)
-                .is_none_or(|directory| matches!(directory, "." | "${{ github.workspace }}"))
+            let working_directory = object_value(step, "working-directory").and_then(Value::as_str);
+            if working_directory.is_none_or(directory_targets_repository_source)
                 && object_value(step, "run")
                     .and_then(Value::as_str)
                     .is_some_and(|script| {
@@ -992,7 +1129,19 @@ fn git_mutates_root_source(command: &str) -> bool {
             .iter()
             .any(|subcommand| contains_exact_shell_word(code, subcommand))
         && option_value(code, "-C")
-            .is_none_or(|directory| matches!(directory, "." | "$GITHUB_WORKSPACE"))
+            .as_deref()
+            .is_none_or(directory_targets_repository_source)
+}
+
+fn directory_targets_repository_source(directory: &str) -> bool {
+    let directory = directory.trim_end_matches('/');
+    !matches!(
+        directory,
+        "workflow-tooling" | "./workflow-tooling" | "$RUNNER_TEMP" | "${{ runner.temp }}"
+    ) && !directory.starts_with("workflow-tooling/")
+        && !directory.starts_with("./workflow-tooling/")
+        && !directory.starts_with("$RUNNER_TEMP/")
+        && !directory.starts_with("${{ runner.temp }}/")
 }
 
 fn uses_values(document: &Value) -> Vec<Option<&str>> {
@@ -1573,30 +1722,33 @@ fn verified_local_archive(source: &str, archive: &str, installed: &str, install:
         if code.is_empty() {
             continue;
         }
-        if writes_path(code, archive) {
-            verified = false;
-            decoded = false;
-            hashed = false;
-            continue;
-        }
-        if enforces_sha256(code, archive) {
+        if enforces_sha256(code, archive) && path_reference_count(code, archive) == 1 {
             verified = true;
             continue;
         }
-        decoded |= pinned_sri
+        let path_references = path_reference_count(code, archive);
+        let decoded_step = path_references == 0
+            && pinned_sri
             && code.contains("${integrity#sha512-}")
             && executes_tool(code, "base64")
             && code.contains("--decode")
             && code.contains("$expected");
-        hashed |= executes_tool(code, "openssl")
+        decoded |= decoded_step;
+        let hashed_step = path_references == 1
+            && executes_tool(code, "openssl")
             && code.contains("dgst -sha512")
-            && code.contains(archive);
+            && contains_exact_shell_word(code, archive);
+        hashed |= hashed_step;
         if decoded
             && hashed
             && executes_tool(code, "cmp")
             && code.contains("\"$expected\" \"$actual\"")
+            && path_references == 0
         {
             verified = true;
+            continue;
+        }
+        if decoded_step || hashed_step {
             continue;
         }
         let uses_archive = if archive == installed {
@@ -1611,6 +1763,10 @@ fn verified_local_archive(source: &str, archive: &str, installed: &str, install:
                 return false;
             }
             used = true;
+        } else if references_path(code, archive) {
+            verified = false;
+            decoded = false;
+            hashed = false;
         }
     }
     used
@@ -1677,7 +1833,21 @@ fn check_inventory_records(
             ));
             continue;
         };
-        if !source_text.contains(selector) {
+        let selector_present = source_text.contains(selector)
+            || (kind == "lockfile"
+                && selector == "cargo package --locked"
+                && yaml::read(&source_text).is_ok_and(|document| {
+                    values_named(&document, "run")
+                        .into_iter()
+                        .flatten()
+                        .flat_map(logical_lines)
+                        .any(|(_, command)| {
+                            let code = shell_code(&command);
+                            cargo_package_command(code)
+                                && contains_exact_shell_word(code, "--locked")
+                        })
+                }));
+        if !selector_present {
             findings.push(format!(
                 "{INVENTORY}:{line}: {name} selector `{selector}` is absent from {source}"
             ));
@@ -1959,6 +2129,12 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
     let run_checkout_tooling_action = selected_source_action_fixture_findings(
         "jobs:\n  build:\n    steps:\n      - run: git checkout selected-source\n      - uses: ./workflow-tooling/.github/actions/verified-syft\n",
     );
+    let subdirectory_checkout_source_action = selected_source_action_fixture_findings(
+        "jobs:\n  build:\n    steps:\n      - working-directory: crates/rdf\n        run: git checkout selected-source\n      - uses: ./.github/actions/verified-syft\n",
+    );
+    let tooling_checkout_source_action = selected_source_action_fixture_findings(
+        "jobs:\n  build:\n    steps:\n      - working-directory: workflow-tooling\n        run: git checkout selected-source\n      - uses: ./.github/actions/verified-syft\n",
+    );
     let variable_npm = package_fixture_findings(
         ".github/workflows/fixture.yaml",
         "run: npm install -g \"$PACKAGE\"\n",
@@ -1997,7 +2173,7 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
     );
     let harmless_cp_word_local_npm = package_fixture_findings(
         ".github/workflows/fixture.yaml",
-        "run: |\n  archive=\"$RUNNER_TEMP/npm-1.2.3.tgz\"\n  curl https://example.org/npm-1.2.3.tgz -o \"$archive\"\n  echo \"$digest  $archive\" | sha256sum --strict --check -\n  echo cp \"$replacement\" \"$archive\"\n  npm install -g file:$archive\n",
+        "run: |\n  archive=\"$RUNNER_TEMP/npm-1.2.3.tgz\"\n  curl https://example.org/npm-1.2.3.tgz -o \"$archive\"\n  echo \"$digest  $archive\" | sha256sum --strict --check -\n  echo cp \"$replacement\" \"$other_archive\"\n  npm install -g file:$archive\n",
     );
     let variable_npm_identity = package_fixture_findings(
         ".github/workflows/fixture.yaml",
@@ -2322,13 +2498,43 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
     let valid_sri_completion = acquisition_fixture_findings(
         &sri_inventory,
         &format!(
-            "run: |\n  archive=tool\n  integrity='{SRI}'\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o \"$archive\"\n  printf '%s' \"${{integrity#sha512-}}\" | base64 --decode > \"$expected\"\n  openssl dgst -sha512 -binary -out \"$actual\" \"$archive\"\n  cmp \"$expected\" \"$actual\"\n"
+            "run: |\n  archive=tool\n  integrity='{SRI}'\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o \"$archive\"\n  printf '%s' \"${{integrity#sha512-}}\" | base64 --decode > \"$expected\"\n  openssl dgst -sha512 -binary -out \"$actual\" \"$archive\"\n  cmp \"$expected\" \"$actual\"\n  npm install -g file:$archive\n"
+        ),
+    );
+    let substring_artifact_sri = acquisition_fixture_findings(
+        &sri_inventory,
+        &format!(
+            "run: |\n  archive=tool\n  integrity='{SRI}'\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o \"$archive\"\n  printf '%s' \"${{integrity#sha512-}}\" | base64 --decode > \"$expected\"\n  openssl dgst -sha512 -binary -out \"$actual\" \"$archive.untrusted\"\n  cmp \"$expected\" \"$actual\"\n  npm install -g file:$archive\n"
         ),
     );
     let overwritten_sri_completion = acquisition_fixture_findings(
         &sri_inventory,
         &format!(
             "run: |\n  archive=tool\n  integrity='{SRI}'\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o \"$archive\"\n  printf '%s' \"${{integrity#sha512-}}\" | base64 --decode > \"$expected\"\n  openssl dgst -sha512 -binary -out \"$actual\" \"$archive\"\n  cmp \"$expected\" \"$actual\"\n  cp replacement \"$archive\"\n  npm install -g file:$archive\n"
+        ),
+    );
+    let attached_output_sri_completion = acquisition_fixture_findings(
+        &sri_inventory,
+        &format!(
+            "run: |\n  archive=tool\n  integrity='{SRI}'\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o \"$archive\"\n  printf '%s' \"${{integrity#sha512-}}\" | base64 --decode > \"$expected\"\n  openssl dgst -sha512 -binary -out \"$actual\" \"$archive\"\n  cmp \"$expected\" \"$actual\"\n  printf replacement 1>\"$archive\"\n  npm install -g file:$archive\n"
+        ),
+    );
+    let appended_sri_completion = acquisition_fixture_findings(
+        &sri_inventory,
+        &format!(
+            "run: |\n  archive=tool\n  integrity='{SRI}'\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o \"$archive\"\n  printf '%s' \"${{integrity#sha512-}}\" | base64 --decode > \"$expected\"\n  openssl dgst -sha512 -binary -out \"$actual\" \"$archive\"\n  cmp \"$expected\" \"$actual\"\n  printf replacement >>\"$archive\"\n  npm install -g file:$archive\n"
+        ),
+    );
+    let attached_separator_sri_completion = acquisition_fixture_findings(
+        &sri_inventory,
+        &format!(
+            "run: |\n  archive=tool\n  integrity='{SRI}'\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o \"$archive\"\n  printf '%s' \"${{integrity#sha512-}}\" | base64 --decode > \"$expected\"\n  openssl dgst -sha512 -binary -out \"$actual\" \"$archive\"\n  cmp \"$expected\" \"$actual\"\n  echo safe;cp replacement \"$archive\"\n  npm install -g file:$archive\n"
+        ),
+    );
+    let reverified_sri_completion = acquisition_fixture_findings(
+        &sri_inventory,
+        &format!(
+            "run: |\n  archive=tool\n  integrity='{SRI}'\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o \"$archive\"\n  printf '%s' \"${{integrity#sha512-}}\" | base64 --decode > \"$expected\"\n  openssl dgst -sha512 -binary -out \"$actual\" \"$archive\"\n  cmp \"$expected\" \"$actual\"\n  echo safe;cp replacement \"$archive\"\n  printf '%s' \"${{integrity#sha512-}}\" | base64 --decode > \"$expected\"\n  openssl dgst -sha512 -binary -out \"$actual\" \"$archive\"\n  cmp \"$expected\" \"$actual\"\n  npm install -g file:$archive\n"
         ),
     );
     let lock_inventory =
@@ -2345,7 +2551,17 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
         "tool\ttool-package\tworkflow.yaml\tcargo package --locked\tlockfile\tCargo.lock\n";
     let valid_lock_proof = acquisition_fixture_findings_with_files(
         cargo_lock_inventory,
+        "run: |\n  test -f Cargo.lock\n  # release-download: tool-package\n  cargo package --manifest-path Cargo.toml --locked\n",
+        &[("Cargo.lock", "reviewed")],
+    );
+    let implicit_manifest_lock_proof = acquisition_fixture_findings_with_files(
+        cargo_lock_inventory,
         "run: |\n  test -f Cargo.lock\n  # release-download: tool-package\n  cargo package --locked\n",
+        &[("Cargo.lock", "reviewed")],
+    );
+    let spaced_package_lock_proof = acquisition_fixture_findings_with_files(
+        cargo_lock_inventory,
+        "run: |\n  test -f Cargo.lock\n  # release-download: tool-package\n  cargo  package --manifest-path Cargo.toml --locked\n",
         &[("Cargo.lock", "reviewed")],
     );
     let nested_cargo_lock_proof = acquisition_fixture_findings_with_files(
@@ -2365,12 +2581,27 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
     );
     let changed_directory_lock_proof = acquisition_fixture_findings_with_files(
         cargo_lock_inventory,
-        "run: |\n  test -f Cargo.lock\n  # release-download: tool-package\n  cd nested && cargo package --locked\n",
+        "run: |\n  test -f Cargo.lock\n  # release-download: tool-package\n  cd nested && cargo package --manifest-path Cargo.toml --locked\n",
+        &[("Cargo.lock", "reviewed")],
+    );
+    let prior_changed_directory_lock_proof = acquisition_fixture_findings_with_files(
+        cargo_lock_inventory,
+        "run: |\n  test -f Cargo.lock\n  cd nested\n  # release-download: tool-package\n  cargo package --manifest-path Cargo.toml --locked\n",
         &[("Cargo.lock", "reviewed")],
     );
     let harmless_cd_word_lock_proof = acquisition_fixture_findings_with_files(
         cargo_lock_inventory,
-        "run: |\n  test -f Cargo.lock\n  # release-download: tool-package\n  echo cd nested && cargo package --locked\n",
+        "run: |\n  test -f Cargo.lock\n  # release-download: tool-package\n  echo cd nested && cargo package --manifest-path Cargo.toml --locked\n",
+        &[("Cargo.lock", "reviewed")],
+    );
+    let nested_working_directory_lock_proof = acquisition_fixture_findings_with_files(
+        cargo_lock_inventory,
+        "steps:\n  - working-directory: nested\n    run: |\n      test -f Cargo.lock\n      # release-download: tool-package\n      cargo package --manifest-path Cargo.toml --locked\n",
+        &[("Cargo.lock", "reviewed")],
+    );
+    let root_working_directory_lock_proof = acquisition_fixture_findings_with_files(
+        cargo_lock_inventory,
+        "steps:\n  - working-directory: .\n    run: |\n      test -f Cargo.lock\n      # release-download: tool-package\n      cargo package --manifest-path Cargo.toml --locked\n",
         &[("Cargo.lock", "reviewed")],
     );
     let bare_npm_inventory =
@@ -2552,6 +2783,14 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
             run_checkout_tooling_action.is_empty(),
         ),
         (
+            "workflow security rejects a root local action after an in-repository subdirectory checkout",
+            subdirectory_checkout_source_action.len() == 1,
+        ),
+        (
+            "workflow security accepts a root local action after an isolated tooling checkout",
+            tooling_checkout_source_action.is_empty(),
+        ),
+        (
             "workflow security rejects an npm package selected through an arbitrary variable",
             variable_npm.len() == 1,
         ),
@@ -2588,7 +2827,7 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
             install_overwritten_local_npm.len() == 1,
         ),
         (
-            "workflow security accepts an echoed cp word without treating it as a write",
+            "workflow security accepts an echoed cp word for another path",
             harmless_cp_word_local_npm.is_empty(),
         ),
         (
@@ -2864,8 +3103,28 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
             valid_sri_completion.is_empty(),
         ),
         (
+            "workflow security rejects SRI hashing for an artifact with a longer name",
+            substring_artifact_sri.len() == 1,
+        ),
+        (
             "workflow security rejects SRI-bound use after a post-proof replacement",
             overwritten_sri_completion.len() == 1,
+        ),
+        (
+            "workflow security rejects SRI-bound use after an attached output replacement",
+            attached_output_sri_completion.len() == 1,
+        ),
+        (
+            "workflow security rejects SRI-bound use after an appended replacement",
+            appended_sri_completion.len() == 1,
+        ),
+        (
+            "workflow security rejects SRI-bound use after an attached separator replacement",
+            attached_separator_sri_completion.len() == 1,
+        ),
+        (
+            "workflow security accepts SRI-bound use after the final replacement is reverified",
+            reverified_sri_completion.is_empty(),
         ),
         (
             "workflow security rejects a comment-only lockfile proof",
@@ -2878,6 +3137,14 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
         (
             "workflow security accepts Cargo packaging bound to the workspace lockfile",
             valid_lock_proof.is_empty(),
+        ),
+        (
+            "workflow security rejects Cargo packaging without an explicit root manifest",
+            implicit_manifest_lock_proof.len() == 1,
+        ),
+        (
+            "workflow security structurally recognizes spaced Cargo packaging",
+            spaced_package_lock_proof.is_empty(),
         ),
         (
             "workflow security rejects Cargo packaging bound to a different checkout lock",
@@ -2896,8 +3163,20 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
             changed_directory_lock_proof.len() == 1,
         ),
         (
+            "workflow security rejects root-lock packaging after a prior directory change",
+            prior_changed_directory_lock_proof.len() == 1,
+        ),
+        (
             "workflow security accepts an echoed cd word before root packaging",
             harmless_cd_word_lock_proof.is_empty(),
+        ),
+        (
+            "workflow security rejects root-lock packaging from a nested step directory",
+            !nested_working_directory_lock_proof.is_empty(),
+        ),
+        (
+            "workflow security accepts root-lock packaging from an explicit root step directory",
+            root_working_directory_lock_proof.is_empty(),
         ),
         (
             "workflow security inventories a bare npm ci command",
