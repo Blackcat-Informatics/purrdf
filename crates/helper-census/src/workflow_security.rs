@@ -310,7 +310,7 @@ fn enforces_sha256(command: &str, artifact: &str) -> bool {
         return false;
     }
     let sha256sum_check = executes_tool(command, "sha256sum")
-        && command.contains(artifact)
+        && contains_exact_shell_word(command, artifact)
         && command.split_ascii_whitespace().any(|token| {
             matches!(
                 token.trim_matches(['\'', '"']),
@@ -319,7 +319,7 @@ fn enforces_sha256(command: &str, artifact: &str) -> bool {
         });
     let openssl_comparison = executes_tool(command, "openssl")
         && command.contains("dgst -sha256")
-        && command.contains(artifact)
+        && contains_exact_shell_word(command, artifact)
         && (command.trim_start().starts_with("test ") || command.trim_start().starts_with("[[ "))
         && (command.contains(" = ") || command.contains(" == "));
     sha256sum_check || openssl_comparison
@@ -394,34 +394,49 @@ fn writes_path(command: &str, path: &str) -> bool {
     if acquisition_artifact(code).is_some_and(|artifact| artifact == path) {
         return true;
     }
-    let tokens: Vec<_> = code
-        .split_ascii_whitespace()
-        .map(|token| token.trim_matches(['\'', '"']))
-        .collect();
-    if tokens.iter().any(|tool| matches!(*tool, "cp" | "mv"))
-        && tokens
-            .last()
-            .is_some_and(|destination| *destination == path)
-    {
+    let tokens: Vec<_> = code.split_ascii_whitespace().collect();
+    if tokens.split(shell_separator).any(|invocation| {
+        shell_program(invocation).is_some_and(|program| {
+            matches!(program, "cp" | "mv" | "install")
+                && invocation
+                    .last()
+                    .is_some_and(|destination| shell_word(destination) == path)
+        })
+    }) {
         return true;
     }
     tokens.iter().any(|token| {
         token
             .strip_prefix('>')
-            .is_some_and(|destination| destination.trim_matches(['\'', '"']) == path)
+            .is_some_and(|destination| shell_word(destination) == path)
     }) || tokens
         .windows(2)
-        .any(|pair| matches!(pair[0], ">" | "1>") && pair[1] == path)
-        || tokens.iter().any(|token| {
-            token
-                .strip_prefix("of=")
-                .is_some_and(|destination| destination.trim_matches(['\'', '"']) == path)
+        .any(|pair| matches!(pair[0], ">" | "1>") && shell_word(pair[1]) == path)
+        || tokens.split(shell_separator).any(|invocation| {
+            shell_program(invocation).is_some_and(|program| {
+                program == "dd"
+                    && invocation.iter().any(|token| {
+                        token
+                            .strip_prefix("of=")
+                            .is_some_and(|destination| shell_word(destination) == path)
+                    })
+            })
         })
-        || (executes_tool(code, "tee") && tokens.last().is_some_and(|value| *value == path))
+        || tokens.split(shell_separator).any(|invocation| {
+            shell_program(invocation).is_some_and(|program| {
+                program == "tee"
+                    && invocation
+                        .iter()
+                        .skip(1)
+                        .any(|destination| shell_word(destination) == path)
+            })
+        })
 }
 
 fn uses_path(command: &str, path: &str) -> bool {
-    if !command.contains(path) {
+    if !contains_exact_shell_word(command, path)
+        && !contains_exact_shell_word(command, &format!("file:{path}"))
+    {
         return false;
     }
     if executes_download(command) {
@@ -435,6 +450,78 @@ fn uses_path(command: &str, path: &str) -> bool {
         || ["bash", "sh", "python", "python3", "node"]
             .iter()
             .any(|program| executes_tool(command, program))
+}
+
+fn contains_exact_shell_word(command: &str, expected: &str) -> bool {
+    command
+        .split_ascii_whitespace()
+        .any(|token| shell_word(token) == expected)
+}
+
+fn shell_word(token: &str) -> &str {
+    token.trim_matches(['\'', '"', '(', ')', ';'])
+}
+
+fn shell_separator(token: &&str) -> bool {
+    matches!(*token, "&&" | "||" | "|" | ";")
+}
+
+fn shell_program<'a>(invocation: &'a [&str]) -> Option<&'a str> {
+    let mut index = 0;
+    loop {
+        while invocation.get(index).is_some_and(|token| {
+            shell_word(token)
+                .split_once('=')
+                .is_some_and(|(name, _)| !name.is_empty())
+        }) {
+            index += 1;
+        }
+        let program = shell_word(invocation.get(index)?);
+        match program.rsplit('/').next().unwrap_or(program) {
+            "command" => index += 1,
+            "env" => {
+                index += 1;
+                while invocation
+                    .get(index)
+                    .is_some_and(|token| shell_word(token).starts_with('-'))
+                {
+                    index += 1;
+                }
+            }
+            "sudo" => {
+                index += 1;
+                while invocation
+                    .get(index)
+                    .is_some_and(|token| shell_word(token).starts_with('-'))
+                {
+                    let option = shell_word(invocation[index]);
+                    index += 1;
+                    if matches!(option, "-u" | "--user" | "-g" | "--group") {
+                        index += 1;
+                    }
+                }
+            }
+            "timeout" => {
+                index += 1;
+                while invocation
+                    .get(index)
+                    .is_some_and(|token| shell_word(token).starts_with('-'))
+                {
+                    index += 1;
+                }
+                index += 1;
+            }
+            _ => return program.rsplit('/').next(),
+        }
+    }
+}
+
+fn command_has_program(command: &str, wanted: &str) -> bool {
+    command
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>()
+        .split(shell_separator)
+        .any(|invocation| shell_program(invocation) == Some(wanted))
 }
 
 fn proof_variable(
@@ -484,6 +571,9 @@ fn lockfile_proof(commands: &[(usize, String)], acquisition: usize, lockfile: &s
             && (candidate.contains(lockfile) || candidate.contains(name))
     });
     if command.contains("cargo package") {
+        if command_has_program(command, "cd") {
+            return false;
+        }
         let manifest = option_value(command, "--manifest-path");
         if manifest.is_some_and(|path| !matches!(path, "Cargo.toml" | "./Cargo.toml")) {
             return false;
@@ -851,18 +941,35 @@ fn check_selected_source_actions(root: &Path, path: &Path, text: &str, findings:
             let uses = object_value(step, "uses").and_then(Value::as_str);
             if uses.is_some_and(|action| action.starts_with("actions/checkout@")) {
                 let with = object_value(step, "with");
-                let selected_ref = with
+                let reference = with
                     .and_then(|value| object_value(value, "ref"))
-                    .and_then(Value::as_str)
-                    .is_some_and(|reference| {
-                        !matches!(
-                            reference,
-                            "${{ github.sha }}" | "${{ github.workflow_sha }}"
-                        )
-                    });
+                    .and_then(Value::as_str);
+                let repository = with
+                    .and_then(|value| object_value(value, "repository"))
+                    .and_then(Value::as_str);
                 let root_checkout = with.and_then(|value| object_value(value, "path")).is_none();
-                selected_source |= selected_ref && root_checkout;
+                let source_safe = repository
+                    .is_none_or(|value| value == "${{ github.repository }}")
+                    && reference.is_none_or(|value| {
+                        matches!(value, "${{ github.sha }}" | "${{ github.workflow_sha }}")
+                    });
+                if root_checkout {
+                    selected_source = !source_safe;
+                }
                 continue;
+            }
+            if object_value(step, "working-directory")
+                .and_then(Value::as_str)
+                .is_none_or(|directory| matches!(directory, "." | "${{ github.workspace }}"))
+                && object_value(step, "run")
+                    .and_then(Value::as_str)
+                    .is_some_and(|script| {
+                        logical_lines(script)
+                            .iter()
+                            .any(|(_, command)| git_mutates_root_source(command))
+                    })
+            {
+                selected_source = true;
             }
             let Some(action) = uses else {
                 continue;
@@ -876,6 +983,16 @@ fn check_selected_source_actions(root: &Path, path: &Path, text: &str, findings:
             }
         }
     }
+}
+
+fn git_mutates_root_source(command: &str) -> bool {
+    let code = shell_code(command);
+    command_has_program(code, "git")
+        && ["checkout", "switch", "reset"]
+            .iter()
+            .any(|subcommand| contains_exact_shell_word(code, subcommand))
+        && option_value(code, "-C")
+            .is_none_or(|directory| matches!(directory, "." | "$GITHUB_WORKSPACE"))
 }
 
 fn uses_values(document: &Value) -> Vec<Option<&str>> {
@@ -1830,6 +1947,18 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
     let selected_source_tooling_action = selected_source_action_fixture_findings(&format!(
         "jobs:\n  build:\n    steps:\n      - uses: actions/checkout@{SHA}\n        with: {{ref: '${{{{ needs.source.outputs.sha }}}}'}}\n      - uses: actions/checkout@{SHA}\n        with: {{ref: '${{{{ github.workflow_sha }}}}', path: workflow-tooling}}\n      - uses: ./workflow-tooling/.github/actions/verified-syft\n"
     ));
+    let external_default_source_action = selected_source_action_fixture_findings(&format!(
+        "jobs:\n  build:\n    steps:\n      - uses: actions/checkout@{SHA}\n        with: {{repository: example/tooling}}\n      - uses: ./.github/actions/verified-syft\n"
+    ));
+    let default_source_action = selected_source_action_fixture_findings(&format!(
+        "jobs:\n  build:\n    steps:\n      - uses: actions/checkout@{SHA}\n      - uses: ./.github/actions/verified-syft\n"
+    ));
+    let run_checkout_source_action = selected_source_action_fixture_findings(
+        "jobs:\n  build:\n    steps:\n      - run: git checkout selected-source\n      - uses: ./.github/actions/verified-syft\n",
+    );
+    let run_checkout_tooling_action = selected_source_action_fixture_findings(
+        "jobs:\n  build:\n    steps:\n      - run: git checkout selected-source\n      - uses: ./workflow-tooling/.github/actions/verified-syft\n",
+    );
     let variable_npm = package_fixture_findings(
         ".github/workflows/fixture.yaml",
         "run: npm install -g \"$PACKAGE\"\n",
@@ -1861,6 +1990,14 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
     let reverified_local_npm = package_fixture_findings(
         ".github/workflows/fixture.yaml",
         "run: |\n  archive=\"$RUNNER_TEMP/npm-1.2.3.tgz\"\n  curl https://example.org/npm-1.2.3.tgz -o \"$archive\"\n  echo \"$digest  $archive\" | sha256sum --strict --check -\n  sudo cp \"$replacement\" \"$archive\"\n  echo \"$digest  $archive\" | sha256sum --strict --check -\n  npm install -g file:$archive\n",
+    );
+    let install_overwritten_local_npm = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: |\n  archive=\"$RUNNER_TEMP/npm-1.2.3.tgz\"\n  curl https://example.org/npm-1.2.3.tgz -o \"$archive\"\n  echo \"$digest  $archive\" | sha256sum --strict --check -\n  install \"$replacement\" \"$archive\"\n  npm install -g file:$archive\n",
+    );
+    let harmless_cp_word_local_npm = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: |\n  archive=\"$RUNNER_TEMP/npm-1.2.3.tgz\"\n  curl https://example.org/npm-1.2.3.tgz -o \"$archive\"\n  echo \"$digest  $archive\" | sha256sum --strict --check -\n  echo cp \"$replacement\" \"$archive\"\n  npm install -g file:$archive\n",
     );
     let variable_npm_identity = package_fixture_findings(
         ".github/workflows/fixture.yaml",
@@ -2145,6 +2282,12 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
             "run: |\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o tool\n  echo '$bogus  other' | sha256sum --strict --check - # {DIGEST} tool\n  tar -xf tool\n"
         ),
     );
+    let substring_artifact_digest = acquisition_fixture_findings(
+        &acquisition_inventory,
+        &format!(
+            "run: |\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o tool\n  echo '{DIGEST}  tool.untrusted' | sha256sum --strict --check -\n  tar -xf tool\n"
+        ),
+    );
     let overwritten_acquisition = acquisition_fixture_findings(
         &acquisition_inventory,
         &format!(
@@ -2218,6 +2361,16 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
     let root_manifest_lock_proof = acquisition_fixture_findings_with_files(
         cargo_lock_inventory,
         "run: |\n  test -f Cargo.lock\n  # release-download: tool-package\n  cargo package --locked --manifest-path Cargo.toml\n",
+        &[("Cargo.lock", "reviewed")],
+    );
+    let changed_directory_lock_proof = acquisition_fixture_findings_with_files(
+        cargo_lock_inventory,
+        "run: |\n  test -f Cargo.lock\n  # release-download: tool-package\n  cd nested && cargo package --locked\n",
+        &[("Cargo.lock", "reviewed")],
+    );
+    let harmless_cd_word_lock_proof = acquisition_fixture_findings_with_files(
+        cargo_lock_inventory,
+        "run: |\n  test -f Cargo.lock\n  # release-download: tool-package\n  echo cd nested && cargo package --locked\n",
         &[("Cargo.lock", "reviewed")],
     );
     let bare_npm_inventory =
@@ -2383,6 +2536,22 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
             selected_source_tooling_action.is_empty(),
         ),
         (
+            "workflow security rejects a root local action after an external default checkout",
+            external_default_source_action.len() == 1,
+        ),
+        (
+            "workflow security accepts a root local action after the source-safe default checkout",
+            default_source_action.is_empty(),
+        ),
+        (
+            "workflow security rejects a root local action after a run-step checkout",
+            run_checkout_source_action.len() == 1,
+        ),
+        (
+            "workflow security accepts workflow tooling after a run-step checkout",
+            run_checkout_tooling_action.is_empty(),
+        ),
+        (
             "workflow security rejects an npm package selected through an arbitrary variable",
             variable_npm.len() == 1,
         ),
@@ -2413,6 +2582,14 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
         (
             "workflow security accepts an archive reverified after its final replacement",
             reverified_local_npm.is_empty(),
+        ),
+        (
+            "workflow security rejects an install-command archive replacement",
+            install_overwritten_local_npm.len() == 1,
+        ),
+        (
+            "workflow security accepts an echoed cp word without treating it as a write",
+            harmless_cp_word_local_npm.is_empty(),
         ),
         (
             "workflow security rejects a variable npm package identity",
@@ -2659,6 +2836,10 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
             comment_bound_digest.len() == 1,
         ),
         (
+            "workflow security rejects a checksum for an artifact with a longer name",
+            substring_artifact_digest.len() == 1,
+        ),
+        (
             "workflow security rejects artifact use after a post-proof replacement",
             overwritten_acquisition.len() == 1,
         ),
@@ -2709,6 +2890,14 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
         (
             "workflow security accepts the adjacent explicit root Cargo manifest",
             root_manifest_lock_proof.is_empty(),
+        ),
+        (
+            "workflow security rejects root-lock packaging after changing directories",
+            changed_directory_lock_proof.len() == 1,
+        ),
+        (
+            "workflow security accepts an echoed cd word before root packaging",
+            harmless_cd_word_lock_proof.is_empty(),
         ),
         (
             "workflow security inventories a bare npm ci command",
