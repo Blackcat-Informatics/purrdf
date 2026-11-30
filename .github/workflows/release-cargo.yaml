@@ -268,10 +268,12 @@ jobs:
           # several host-only helpers intentionally have path-only dependencies.
           # Package the exact release set, not the development workspace.
           source scripts/release-crates.sh
-          package_args=("--manifest-path" "Cargo.toml")
+          package_args=()
           for crate in "${PURRDF_RELEASE_CRATES[@]}"; do
             package_args+=("-p" "$crate")
           done
+          package_args=("--manifest-path" "Cargo.toml" "${package_args[@]}")
+          cd "${{ github.workspace }}"
           test -f Cargo.lock
           # release-download: cargo-packaging
           cargo package --locked --no-verify "${package_args[@]}"
