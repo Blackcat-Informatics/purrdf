@@ -15,6 +15,14 @@ use purrdf_lex::{
     yaml,
 };
 
+mod proof_grammar;
+
+use proof_grammar::{
+    CasePaths, DigestProofState, ProofEnvironment, SriProofState, case_branch, case_end,
+    case_start, errexit_transition, merge_sri_states, persistent_shell_state_change,
+    proof_environment_at, run_steps,
+};
+
 const INVENTORY: &str = ".github/release-downloads.tsv";
 
 #[derive(Debug)]
@@ -139,8 +147,8 @@ fn check_acquisition_inventory(
     let Ok(document) = yaml::read(text) else {
         return;
     };
-    for script in values_named(&document, "run").into_iter().flatten() {
-        let logical = logical_lines(script);
+    for step in run_steps(&document) {
+        let logical = logical_lines(step.script);
         for (index, (line, command)) in logical.iter().enumerate() {
             if !acquires_code(command) {
                 continue;
@@ -167,7 +175,7 @@ fn check_acquisition_inventory(
                 continue;
             }
             for record in matching {
-                if !record_is_bound(record, &logical, index) {
+                if !record_is_bound(record, &logical, index, step.shell) {
                     findings.push(format!(
                         "{}:{line}: acquisition marker `{key}` does not bind `{}` and its verification before use",
                         display(root, path).display(), record.name
@@ -176,8 +184,8 @@ fn check_acquisition_inventory(
             }
         }
     }
-    for script in values_named(&document, "run").into_iter().flatten() {
-        for (line, command) in logical_lines(script) {
+    for step in run_steps(&document) {
+        for (line, command) in logical_lines(step.script) {
             let Some(key) = acquisition_marker(&command) else {
                 continue;
             };
@@ -198,6 +206,7 @@ fn record_is_bound(
     record: &InventoryRecord<'_>,
     commands: &[(usize, String)],
     acquisition: usize,
+    shell: Option<&str>,
 ) -> bool {
     let command = shell_code(&commands[acquisition].1);
     let paired_selector = commands[..acquisition].iter().any(|(_, candidate)| {
@@ -221,11 +230,12 @@ fn record_is_bound(
         "sha256" => digest_proof_before_use(
             commands,
             acquisition,
+            shell,
             record.selector,
             record.verification,
             paired_selector,
         ),
-        "sha512-sri" => sri_proof_before_use(commands, acquisition, record.verification),
+        "sha512-sri" => sri_proof_before_use(commands, acquisition, shell, record.verification),
         "lockfile" => lockfile_proof(commands, acquisition, record.verification),
         "digest-lock" => {
             digest_lock_proof(commands, acquisition, record.verification, record.selector)
@@ -265,6 +275,7 @@ fn record_is_bound(
 fn digest_proof_before_use(
     commands: &[(usize, String)],
     acquisition: usize,
+    shell: Option<&str>,
     selector: &str,
     digest: &str,
     paired_selector: bool,
@@ -272,7 +283,12 @@ fn digest_proof_before_use(
     let Some(artifact) = acquisition_artifact(&commands[acquisition].1) else {
         return false;
     };
-    let mut state = DigestProofState { verified: false };
+    let environment = proof_environment_at(shell, commands, acquisition);
+    let mut state = DigestProofState {
+        verified: false,
+        fail_stop: environment.fail_stop,
+        environment_sealed: environment.sealed,
+    };
     let mut saw_proof = false;
     let mut saw_use = false;
     let mut case = None;
@@ -288,7 +304,7 @@ fn digest_proof_before_use(
             case = Some(CasePaths::new(state));
             continue;
         }
-        if case_branch(code) {
+        if case.as_ref().is_some_and(CasePaths::expects_branch) && case_branch(code) {
             let Some(paths) = case.as_mut() else {
                 return false;
             };
@@ -308,24 +324,38 @@ fn digest_proof_before_use(
             };
             state = paths.finish(state, |states| DigestProofState {
                 verified: states.iter().all(|branch| branch.verified),
+                fail_stop: states.iter().all(|branch| branch.fail_stop),
+                environment_sealed: states.iter().all(|branch| branch.environment_sealed),
             });
             continue;
         }
-        if enforces_sha256(
-            commands,
-            acquisition,
-            code,
-            &artifact,
-            selector,
-            digest,
-            paired_selector,
-        ) {
+        if let Some(enabled) = errexit_transition(code) {
+            state.fail_stop = enabled;
+            continue;
+        }
+        if persistent_shell_state_change(code) {
+            state.environment_sealed = false;
+            state.verified = false;
+            continue;
+        }
+        if state.fail_stop
+            && state.environment_sealed
+            && enforces_sha256(
+                commands,
+                acquisition,
+                code,
+                &artifact,
+                selector,
+                digest,
+                paired_selector,
+            )
+        {
             state.verified = true;
             saw_proof = true;
             continue;
         }
         if canonical_artifact_use(code, &artifact) {
-            if !state.verified {
+            if !state.verified || !state.environment_sealed {
                 return false;
             }
             saw_use = true;
@@ -342,59 +372,6 @@ fn digest_proof_before_use(
         return false;
     }
     case.is_none() && saw_proof && (state.verified || saw_use)
-}
-
-#[derive(Clone, Copy)]
-struct DigestProofState {
-    verified: bool,
-}
-
-struct CasePaths<T: Copy> {
-    entry: T,
-    branches: Vec<T>,
-    active: bool,
-    has_default: bool,
-}
-
-impl<T: Copy> CasePaths<T> {
-    fn new(entry: T) -> Self {
-        Self {
-            entry,
-            branches: Vec::new(),
-            active: false,
-            has_default: false,
-        }
-    }
-
-    fn begin_branch(&mut self, current: T, command: &str) -> T {
-        if self.active {
-            self.branches.push(current);
-        }
-        self.has_default |= command.trim_start().starts_with("*)");
-        self.active = !canonical_case_failure_branch(command);
-        self.entry
-    }
-
-    fn close_branch(&mut self, current: T) {
-        if self.active {
-            self.branches.push(current);
-            self.active = false;
-        }
-    }
-
-    fn finish(mut self, current: T, merge: impl FnOnce(&[T]) -> T) -> T {
-        if self.active {
-            self.branches.push(current);
-        }
-        if !self.has_default {
-            self.branches.push(self.entry);
-        }
-        if self.branches.is_empty() {
-            self.entry
-        } else {
-            merge(&self.branches)
-        }
-    }
 }
 
 fn enforces_sha256(
@@ -633,7 +610,12 @@ fn paired_variable_assignment(command: &str, name: &str, selector: &str, expecte
         })
 }
 
-fn sri_proof_before_use(commands: &[(usize, String)], acquisition: usize, digest: &str) -> bool {
+fn sri_proof_before_use(
+    commands: &[(usize, String)],
+    acquisition: usize,
+    shell: Option<&str>,
+    digest: &str,
+) -> bool {
     let Some(artifact) = acquisition_artifact(&commands[acquisition].1) else {
         return false;
     };
@@ -641,11 +623,17 @@ fn sri_proof_before_use(commands: &[(usize, String)], acquisition: usize, digest
         latest_assignment(commands, acquisition, "integrity").is_some_and(|(assignment, value)| {
             value == digest && binding_is_fresh(commands, assignment, acquisition)
         });
+    let ProofEnvironment {
+        fail_stop,
+        sealed: environment_sealed,
+    } = proof_environment_at(shell, commands, acquisition);
     let mut state = SriProofState {
         decoded: false,
         hashed: false,
         verified: false,
         integrity_approved,
+        fail_stop,
+        environment_sealed,
     };
     let mut saw_proof = false;
     let mut saw_use = false;
@@ -662,7 +650,7 @@ fn sri_proof_before_use(commands: &[(usize, String)], acquisition: usize, digest
             case = Some(CasePaths::new(state));
             continue;
         }
-        if case_branch(code) {
+        if case.as_ref().is_some_and(CasePaths::expects_branch) && case_branch(code) {
             let Some(paths) = case.as_mut() else {
                 return false;
             };
@@ -690,11 +678,27 @@ fn sri_proof_before_use(commands: &[(usize, String)], acquisition: usize, digest
             state.verified = false;
             continue;
         }
+        if let Some(enabled) = errexit_transition(code) {
+            state.fail_stop = enabled;
+            continue;
+        }
+        if persistent_shell_state_change(code) {
+            state.environment_sealed = false;
+            state.decoded = false;
+            state.hashed = false;
+            state.verified = false;
+            continue;
+        }
         let decoded_step = canonical_sri_decode(code) && state.integrity_approved;
         state.decoded |= decoded_step;
         let hashed_step = canonical_sri_hash(code, &artifact);
         state.hashed |= hashed_step;
-        if state.decoded && state.hashed && canonical_sri_comparison(code) {
+        if state.decoded
+            && state.hashed
+            && state.fail_stop
+            && state.environment_sealed
+            && canonical_sri_comparison(code)
+        {
             state.verified = true;
             saw_proof = true;
             continue;
@@ -703,7 +707,7 @@ fn sri_proof_before_use(commands: &[(usize, String)], acquisition: usize, digest
             continue;
         }
         if canonical_artifact_use(code, &artifact) {
-            if !state.verified {
+            if !state.verified || !state.environment_sealed {
                 return false;
             }
             saw_use = true;
@@ -722,25 +726,6 @@ fn sri_proof_before_use(commands: &[(usize, String)], acquisition: usize, digest
         return false;
     }
     case.is_none() && saw_proof && (state.verified || saw_use)
-}
-
-#[derive(Clone, Copy)]
-// These independent facts are intersected when mutually exclusive shell paths rejoin.
-#[allow(clippy::struct_excessive_bools)]
-struct SriProofState {
-    decoded: bool,
-    hashed: bool,
-    verified: bool,
-    integrity_approved: bool,
-}
-
-fn merge_sri_states(states: &[SriProofState]) -> SriProofState {
-    SriProofState {
-        decoded: states.iter().all(|branch| branch.decoded),
-        hashed: states.iter().all(|branch| branch.hashed),
-        verified: states.iter().all(|branch| branch.verified),
-        integrity_approved: states.iter().all(|branch| branch.integrity_approved),
-    }
 }
 
 fn exact_assignment(command: &str, name: &str) -> Option<String> {
@@ -1224,38 +1209,6 @@ fn redirection_writes_artifact(invocation: &[String], artifact: &str) -> bool {
         .any(|pair| pair[0].ends_with('>') && shell_word(&pair[1]) == artifact)
 }
 
-fn case_start(command: &str) -> bool {
-    let command = command.trim();
-    command.starts_with("case ") && command.ends_with(" in")
-}
-
-fn case_branch(command: &str) -> bool {
-    let command = command.trim();
-    (!command.contains(char::is_whitespace) && command.ends_with(')'))
-        || canonical_case_failure_branch(command)
-}
-
-fn canonical_case_failure_branch(command: &str) -> bool {
-    let Some(body) = command.strip_prefix("*) ") else {
-        return false;
-    };
-    let mut commands = body
-        .split(';')
-        .map(str::trim)
-        .filter(|part| !part.is_empty());
-    let Some(first) = commands.next() else {
-        return false;
-    };
-    (first == "exit 1" && commands.next().is_none())
-        || ((first.starts_with("echo ") || first.starts_with("printf "))
-            && commands.next() == Some("exit 1")
-            && commands.next().is_none())
-}
-
-fn case_end(command: &str) -> bool {
-    command.trim() == "esac"
-}
-
 fn canonical_epoch_transition(command: &str, artifact: &str) -> bool {
     let parsed = ParsedShell::new(command);
     if command.contains('`') || parsed.invocations.is_empty() {
@@ -1268,6 +1221,9 @@ fn canonical_epoch_transition(command: &str, artifact: &str) -> bool {
         return true;
     }
     if nested_shell_execution(command) {
+        return false;
+    }
+    if persistent_shell_state_change(command) {
         return false;
     }
     if acquires_code(command)
@@ -3007,6 +2963,8 @@ fn verified_local_archive(source: &str, archive: &str, installed: &str, install:
         hashed: false,
         verified: false,
         integrity_approved,
+        fail_stop: true,
+        environment_sealed: true,
     };
     let mut case = None;
     let mut used = false;
@@ -3027,7 +2985,7 @@ fn verified_local_archive(source: &str, archive: &str, installed: &str, install:
             case = Some(CasePaths::new(state));
             continue;
         }
-        if case_branch(code) {
+        if case_branch(code) && case.as_ref().is_some_and(CasePaths::expects_branch) {
             let Some(paths) = case.as_mut() else {
                 return false;
             };
@@ -3048,6 +3006,20 @@ fn verified_local_archive(source: &str, archive: &str, installed: &str, install:
             state = paths.finish(state, merge_sri_states);
             continue;
         }
+        if let Some(enabled) = errexit_transition(code) {
+            state.fail_stop = enabled;
+            if !enabled {
+                state.verified = false;
+            }
+            continue;
+        }
+        if persistent_shell_state_change(code) {
+            state.environment_sealed = false;
+            state.verified = false;
+            state.decoded = false;
+            state.hashed = false;
+            continue;
+        }
         if let Some(value) = exact_assignment(code, "integrity") {
             state.integrity_approved = value.starts_with("sha512-") && value.len() > 20;
             state.decoded = false;
@@ -3065,7 +3037,12 @@ fn verified_local_archive(source: &str, archive: &str, installed: &str, install:
         state.decoded |= decoded_step;
         let hashed_step = canonical_sri_hash(code, archive);
         state.hashed |= hashed_step;
-        if state.decoded && state.hashed && canonical_sri_comparison(code) {
+        if state.decoded
+            && state.hashed
+            && state.fail_stop
+            && state.environment_sealed
+            && canonical_sri_comparison(code)
+        {
             state.verified = true;
             continue;
         }
@@ -3080,7 +3057,7 @@ fn verified_local_archive(source: &str, archive: &str, installed: &str, install:
                 && (executes_tool(code, "tar") || executes_tool(code, "unzip"))
         };
         if uses_archive {
-            if !state.verified {
+            if !state.verified || !state.environment_sealed {
                 return false;
             }
             used = true;
@@ -4317,8 +4294,8 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
             !sri_epoch("  source mutate.sh\n", "printf '%s' \"${integrity#sha512-}\" | base64 --decode > \"$expected\"\nopenssl dgst -sha512 -binary -out \"$actual\" \"$archive\"\ncmp \"$expected\" \"$actual\"\ntar -xf \"$archive\"").is_empty(),
         ),
         (
-            "workflow security accepts an approved SRI assignment after a sourced helper",
-            sri_epoch("  source inspect.sh\n  integrity='sha512-012345678901234567890'\n", "printf '%s' \"${integrity#sha512-}\" | base64 --decode > \"$expected\"\nopenssl dgst -sha512 -binary -out \"$actual\" \"$archive\"\ncmp \"$expected\" \"$actual\"\ntar -xf \"$archive\"").is_empty(),
+            "workflow security keeps sourced shell-state taint after later assignments",
+            !sri_epoch("  source inspect.sh\n  integrity='sha512-012345678901234567890'\n", "printf '%s' \"${integrity#sha512-}\" | base64 --decode > \"$expected\"\nopenssl dgst -sha512 -binary -out \"$actual\" \"$archive\"\ncmp \"$expected\" \"$actual\"\ntar -xf \"$archive\"").is_empty(),
         ),
     ];
     let mut cases = vec![
@@ -4992,5 +4969,6 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
         ),
     ];
     cases.extend(review_seven_cases);
+    cases.extend(proof_grammar::self_test_cases());
     cases
 }

@@ -4293,3 +4293,13 @@ kind = "body"
 criterion = "b"
 anchor = "purrdf_core::ContentIdentified"
 reason = "Each impl seals its own type's identity law (a composite binds its sources, scopes and placement; a mutation snapshot binds its base, delta and suppressed rows) through the one shared sealing helper; only the delegation shape coincides."
+
+[[distinct]]
+members = [
+    "helper_census::workflow_security::valid_acquisition_key",
+    "purrdf_testkit::vectors::is_header_key",
+]
+kind = "body"
+criterion = "b"
+anchor = "purrdf_testkit::vectors::is_header_key"
+reason = "Release acquisition markers and test-vector metadata are independent wire grammars that currently admit the same ASCII spelling. Keeping their private validators separate prevents a future extension of either protocol from silently widening the other security boundary."
