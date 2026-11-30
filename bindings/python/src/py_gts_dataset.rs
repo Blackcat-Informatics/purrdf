@@ -15,6 +15,7 @@
 //! concrete-IR path.
 
 use purrdf_core::DatasetHandle;
+use purrdf_lex::allocation::{Memory, Resident};
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -23,7 +24,7 @@ use pyo3::types::{PyBytes, PyDict, PyString};
 use crate::gts::{
     AuthenticatedGtsEvidenceV1, AuthenticatedGtsKeyAlgorithmV1, AuthenticatedGtsKeyV1,
     AuthenticatedGtsPolicyV1, AuthenticatedGtsSignaturePolicyV1, GtsDatasetReadError,
-    authenticated_import_gts_v1, read_gts_dataset,
+    authenticated_gts_read_limits_v1, authenticated_import_gts_v1, read_gts_dataset,
 };
 use crate::py_gts::rdf_format;
 use crate::py_gts_view::PyGtsReadLimits;
@@ -41,7 +42,7 @@ pub struct PyRdfDataset {
 
 /// One caller-pinned GTS public key.
 #[pyclass(name = "GtsTrustedKeyV1", frozen)]
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct PyGtsTrustedKeyV1 {
     inner: AuthenticatedGtsKeyV1,
 }
@@ -49,7 +50,7 @@ pub struct PyGtsTrustedKeyV1 {
 #[pymethods]
 impl PyGtsTrustedKeyV1 {
     #[new]
-    fn new(key_id: &[u8], algorithm: &str, public_key: &[u8]) -> PyResult<Self> {
+    fn new(py: Python<'_>, key_id: &[u8], algorithm: &str, public_key: &[u8]) -> PyResult<Self> {
         let algorithm = match algorithm {
             "ed25519" => AuthenticatedGtsKeyAlgorithmV1::Ed25519,
             "composite" => AuthenticatedGtsKeyAlgorithmV1::Composite,
@@ -60,7 +61,8 @@ impl PyGtsTrustedKeyV1 {
             }
         };
         Ok(Self {
-            inner: AuthenticatedGtsKeyV1::new(key_id, algorithm, public_key),
+            inner: AuthenticatedGtsKeyV1::try_from_slices(key_id, algorithm, public_key)
+                .map_err(|diagnostic| native_error(py, &diagnostic))?,
         })
     }
 }
@@ -167,6 +169,7 @@ impl PyRdfDataset {
     /// Authenticate a GTS v1 or v2 container before publishing its dataset.
     #[staticmethod]
     #[pyo3(signature = (data, trusted_keys, *, signature_policy, expected_head, read_limits=None))]
+    #[allow(clippy::needless_pass_by_value)] // binding ABI receives the Python list by value
     fn from_gts_authenticated_v1(
         py: Python<'_>,
         data: &[u8],
@@ -183,19 +186,16 @@ impl PyRdfDataset {
                 ));
             }
         };
-        let mut limits = purrdf_gts::v2::ReadLimits::default();
-        if let Some(read_limits) = read_limits {
-            limits.first_generation = read_limits.inner;
-            let total = read_limits.inner.total_decoded_bytes as u64;
-            limits.second_generation.payload.decoded_bytes_per_read = total;
-            limits.second_generation.formed_bytes = total;
-            limits.second_generation.rebuilt_bytes = total;
-            limits.second_generation.items = read_limits.inner.items as u64;
-        }
-        let keys = trusted_keys
-            .iter()
-            .map(|key| key.inner.clone())
-            .collect::<Vec<_>>();
+        let limits = authenticated_gts_read_limits_v1(
+            read_limits.map_or(purrdf_gts::reader::GtsReadLimits::DEFAULT, |limits| {
+                limits.inner
+            }),
+        );
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let keys = memory
+            .try_map(trusted_keys.iter(), |key, _| key.inner.try_clone())
+            .map_err(|diagnostic| native_error(py, &diagnostic))?;
         let expected_head = expected_head
             .try_into()
             .map_err(|_| PyValueError::new_err("expected_head must contain exactly 32 bytes"))?;

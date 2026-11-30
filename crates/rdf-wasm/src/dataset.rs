@@ -30,6 +30,7 @@ use purrdf::{
     serialize_dataset_with, try_canonicalize_checked_view,
 };
 use purrdf_core::DatasetHandle;
+use purrdf_lex::allocation::{Memory, Resident};
 use purrdf_lex::json::{self, Value};
 use wasm_bindgen::prelude::*;
 
@@ -663,7 +664,12 @@ impl Dataset {
         }
         let mut key_id_offset = 0usize;
         let mut public_key_offset = 0usize;
-        let mut keys = Vec::with_capacity(algorithms.len());
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let mut keys = Vec::new();
+        memory
+            .reserve(&mut keys, algorithms.len())
+            .map_err(|cause| crate::operation::native_diagnostic_to_js(cause.into()))?;
         for index in 0..algorithms.len() {
             let key_id_end = key_id_offset
                 .checked_add(key_id_lengths[index] as usize)
@@ -682,7 +688,11 @@ impl Dataset {
                 2 => AuthenticatedGtsKeyAlgorithmV1::Composite,
                 _ => return Err(JsError::new("GTS trusted-key algorithm must be 1 or 2").into()),
             };
-            keys.push(AuthenticatedGtsKeyV1::new(key_id, algorithm, public_key));
+            let key = AuthenticatedGtsKeyV1::try_from_slices(key_id, algorithm, public_key)
+                .map_err(crate::operation::native_diagnostic_to_js)?;
+            memory
+                .push(&mut keys, key)
+                .map_err(|cause| crate::operation::native_diagnostic_to_js(cause.into()))?;
             key_id_offset = key_id_end;
             public_key_offset = public_key_end;
         }
@@ -706,10 +716,13 @@ impl Dataset {
         let imported = authenticated_import_gts_v1(bytes, &policy)
             .map_err(crate::operation::native_diagnostic_to_js)?;
         let (dataset, evidence) = imported.into_parts();
+        let observed_head = memory
+            .collect(evidence.observed_head().iter().copied())
+            .map_err(|cause| crate::operation::native_diagnostic_to_js(cause.into()))?;
         Ok(AuthenticatedGtsImportV1 {
             dataset: Some(Self::from_frozen(dataset.into())?),
             generation: evidence.generation().label(),
-            observed_head: evidence.observed_head().to_vec(),
+            observed_head,
             signatures: evidence.signatures(),
             authenticated_segments: evidence.authenticated_segments(),
             trusted_keys_supplied: evidence.trusted_keys_supplied(),

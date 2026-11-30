@@ -241,6 +241,45 @@ fn authenticated_gts_flags_publish_matching_evidence_only_after_acceptance() {
     assert!(!result.status.success());
     assert!(stderr(&result).contains("must be finite"));
     assert!(!Path::new(&unbounded_output).exists());
+
+    let encoded_output = path(dir, "encoded-admitted.nq");
+    let exact_encoded = format!("encoded-input-bytes={}", bytes.len());
+    let result = run(&[
+        "--gts-safe-read",
+        "--gts-read-limit",
+        &exact_encoded,
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "convert",
+        &gts,
+        &encoded_output,
+    ]);
+    assert!(result.status.success(), "{}", stderr(&result));
+    assert!(Path::new(&encoded_output).is_file());
+
+    let refused_work_output = path(dir, "work-refused.nq");
+    let finite_work = format!("work={}", usize::MAX - 1);
+    let result = run(&[
+        "--gts-safe-read",
+        "--gts-read-limit",
+        &finite_work,
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "convert",
+        &gts,
+        &refused_work_output,
+    ]);
+    assert!(!result.status.success());
+    assert!(stderr(&result).contains("requires generation 1"));
+    assert!(!Path::new(&refused_work_output).exists());
 }
 
 /// A transport wrapper is bounded while it inflates, before the decoded GTS

@@ -108,7 +108,7 @@
 //! `--base` escape hatch a library error cannot know about.
 
 use std::borrow::Cow;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::sync::Arc;
 
 use purrdf::gts::reader::GtsReadLimits;
@@ -671,35 +671,36 @@ pub(crate) fn load_gts(
         read_bytes_with_transport(path, policy)?
     };
     let source = display_path(path);
+    let is_v2 = has_gts_v2_opener(&bytes);
+    if is_v2 && limits.requires_generation_one {
+        return Err(CliError::Runtime(format!(
+            "{source}: a GTS read limit override requires generation 1. For generation 2, use encoded-input-bytes, items or total-decoded-bytes."
+        )));
+    }
     if let Some(authentication) = authentication {
         let imported = purrdf::gts::authenticated_import_gts_v1(&bytes, authentication)
             .map_err(|cause| CliError::gts_input(source, cause))?;
         let (dataset, evidence) = imported.into_parts();
-        let generation = evidence.generation().label();
-        eprintln!(
-            "{{\"contract\":\"authenticated-gts-v1\",\"generation\":\"{generation}\",\"observed_head\":\"{}\",\"signatures\":{},\"authenticated_segments\":{},\"trusted_keys_supplied\":{}}}",
+        let mut stderr = std::io::stderr().lock();
+        writeln!(
+            stderr,
+            "{{\"contract\":\"authenticated-gts-v1\",\"generation\":\"{}\",\"observed_head\":\"{}\",\"signatures\":{},\"authenticated_segments\":{},\"trusted_keys_supplied\":{}}}",
+            evidence.generation().label(),
             purrdf_hash::hex::encode(evidence.observed_head()),
             evidence.signatures(),
             evidence.authenticated_segments(),
-            evidence.trusted_keys_supplied(),
-        );
+            evidence.trusted_keys_supplied()
+        )
+        .and_then(|()| stderr.flush())
+        .map_err(CliError::OutputIo)?;
         return Ok((dataset, LossLedger::new()));
     }
-    if has_gts_v2_opener(&bytes) {
-        if limits.requires_generation_one {
-            return Err(CliError::Runtime(format!(
-                "{source}: a GTS read limit override requires generation 1. For generation 2, use --gts-safe-read or override encoded-input-bytes."
-            )));
-        }
-        let mut graph_limits = ReadLimits::default();
-        if bounded {
-            let total = limits.legacy.total_decoded_bytes as u64;
-            let capacity = &mut graph_limits.second_generation;
-            capacity.payload.decoded_bytes_per_read = total;
-            capacity.formed_bytes = total;
-            capacity.rebuilt_bytes = total;
-            capacity.items = limits.legacy.items as u64;
-        }
+    if is_v2 {
+        let graph_limits = if bounded {
+            purrdf::gts::authenticated_gts_read_limits_v1(limits.legacy)
+        } else {
+            ReadLimits::default()
+        };
         let read = purrdf::gts::v2::read_with_limits(&bytes, graph_limits)
             .map_err(|cause| CliError::gts_input(source, cause))?;
         let ReadGraph::Second(graph) = read else {

@@ -257,7 +257,9 @@ impl purrdf_hash::error::StructuredError for GtsReadLimitError {
 }
 
 impl GtsReadLimitError {
-    pub(super) fn input(actual: usize, limits: GtsReadLimits) -> Self {
+    /// Refuse a complete encoded input before generation-specific parsing.
+    #[must_use]
+    pub fn input(actual: usize, limits: GtsReadLimits) -> Self {
         Self {
             resource: GtsReadResource::EncodedInputBytes,
             required: actual,

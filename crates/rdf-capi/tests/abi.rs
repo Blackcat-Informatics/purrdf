@@ -3553,6 +3553,66 @@ fn authenticated_gts_c_abi_publishes_evidence_or_withholds_every_output() {
             purrdf_gts_read_limits_init(&raw mut limits),
             PurrdfStatus::Ok as i32
         );
+
+        limits.encoded_input_bytes = signed.len() as u64;
+        dataset = std::ptr::null_mut();
+        evidence = sentinel;
+        error = std::ptr::null_mut();
+        assert_eq!(
+            purrdf_from_gts_authenticated_v1(
+                signed.as_ptr(),
+                signed.len(),
+                &raw const key,
+                1,
+                1,
+                expected_head.as_ptr(),
+                expected_head.len(),
+                &raw const limits,
+                &raw mut dataset,
+                &raw mut evidence,
+                &raw mut error,
+            ),
+            PurrdfStatus::Ok as i32
+        );
+        assert!(!dataset.is_null());
+        assert!(error.is_null());
+        purrdf_dataset_free(dataset);
+
+        limits.encoded_input_bytes -= 1;
+        evidence = sentinel;
+        let limit_sentinel_dataset = parse("application/n-triples", THREE_QUADS);
+        dataset = limit_sentinel_dataset;
+        assert_eq!(
+            purrdf_from_gts_authenticated_v1(
+                signed.as_ptr(),
+                signed.len(),
+                &raw const key,
+                1,
+                1,
+                expected_head.as_ptr(),
+                expected_head.len(),
+                &raw const limits,
+                &raw mut dataset,
+                &raw mut evidence,
+                &raw mut error,
+            ),
+            PurrdfStatus::GtsError as i32
+        );
+        assert_eq!(dataset, limit_sentinel_dataset);
+        assert_eq!(evidence, sentinel);
+        assert!(!error.is_null());
+        let native = purrdf::error::purrdf_error_native_cause_json(error);
+        assert!(!native.is_null());
+        let native = std::ffi::CStr::from_ptr(native).to_str().unwrap();
+        assert!(native.contains("gts-read-limit"));
+        assert!(native.contains("encoded-input-bytes"));
+        purrdf_error_free(error);
+        purrdf_dataset_free(limit_sentinel_dataset);
+
+        assert_eq!(
+            purrdf_gts_read_limits_init(&raw mut limits),
+            PurrdfStatus::Ok as i32
+        );
         limits.work = u64::MAX;
         evidence = sentinel;
         let finite_sentinel_dataset = parse("application/n-triples", THREE_QUADS);

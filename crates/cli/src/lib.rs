@@ -281,7 +281,10 @@ fn cli_gts_read_limits(cli: &Cli) -> Result<source::GtsInputLimits, CliError> {
                 )));
             }
         }
-        requires_generation_one |= resource != "encoded-input-bytes";
+        requires_generation_one |= !matches!(
+            resource,
+            "encoded-input-bytes" | "items" | "total-decoded-bytes"
+        );
         seen.push(resource);
     }
     Ok(source::GtsInputLimits {
@@ -296,7 +299,7 @@ fn cli_gts_authentication(
 ) -> Result<Option<purrdf::gts::AuthenticatedGtsPolicyV1>, CliError> {
     use purrdf::gts::{
         AuthenticatedGtsKeyAlgorithmV1, AuthenticatedGtsKeyV1, AuthenticatedGtsPolicyV1,
-        AuthenticatedGtsSignaturePolicyV1,
+        AuthenticatedGtsSignaturePolicyV1, authenticated_gts_read_limits_v1,
     };
 
     let selected = !cli.gts_trusted_key.is_empty()
@@ -330,15 +333,29 @@ fn cli_gts_authentication(
     let expected_head = cli.gts_expected_head.as_deref().ok_or_else(|| {
         CliError::Usage("authenticated GTS input requires --gts-expected-head".to_owned())
     })?;
-    let expected_head = purrdf_hash::hex::decode_canonical(expected_head).map_err(|error| {
+    let expected_head_len = purrdf_hash::hex::decoded_len(expected_head).map_err(|error| {
         CliError::Usage(format!(
             "--gts-expected-head must be canonical lowercase hex: {error}"
         ))
     })?;
-    let expected_head = expected_head.try_into().map_err(|_| {
-        CliError::Usage("--gts-expected-head must contain exactly 32 bytes".to_owned())
-    })?;
-    let mut keys = Vec::with_capacity(cli.gts_trusted_key.len());
+    if expected_head_len != 32 {
+        return Err(CliError::Usage(
+            "--gts-expected-head must contain exactly 32 bytes".to_owned(),
+        ));
+    }
+    let mut decoded_expected_head = [0; 32];
+    purrdf_hash::hex::decode_canonical_to_slice(expected_head, &mut decoded_expected_head)
+        .map_err(|error| {
+            CliError::Usage(format!(
+                "--gts-expected-head must be canonical lowercase hex: {error}"
+            ))
+        })?;
+    let mut resident = purrdf_lex::allocation::Resident;
+    let mut memory = purrdf_lex::allocation::Memory::new(&mut resident);
+    let mut keys = Vec::new();
+    memory
+        .reserve(&mut keys, cli.gts_trusted_key.len())
+        .map_err(purrdf_core::RdfDiagnostic::from)?;
     for encoded in &cli.gts_trusted_key {
         let mut fields = encoded.split(':');
         let (Some(key_id), Some(algorithm), Some(public_key), None) =
@@ -357,29 +374,37 @@ fn cli_gts_authentication(
                 )));
             }
         };
-        let decode = |name: &str, value: &str| {
-            purrdf_hash::hex::decode_canonical(value).map_err(|error| {
+        let decode = |name: &str,
+                      value: &str,
+                      memory: &mut purrdf_lex::allocation::Memory<'_, _>| {
+            let decoded_len = purrdf_hash::hex::decoded_len(value).map_err(|error| {
                 CliError::Usage(format!(
                     "--gts-trusted-key {name} must be canonical lowercase hex: {error}"
                 ))
-            })
+            })?;
+            let mut decoded = memory
+                .collect(std::iter::repeat_n(0, decoded_len))
+                .map_err(purrdf_core::RdfDiagnostic::from)?;
+            purrdf_hash::hex::decode_canonical_to_slice(value, &mut decoded).map_err(|error| {
+                CliError::Usage(format!(
+                    "--gts-trusted-key {name} must be canonical lowercase hex: {error}"
+                ))
+            })?;
+            Ok::<_, CliError>(decoded)
         };
-        keys.push(AuthenticatedGtsKeyV1::new(
-            decode("key identifier", key_id)?,
+        let key = AuthenticatedGtsKeyV1::new(
+            decode("key identifier", key_id, &mut memory)?,
             algorithm,
-            decode("public key", public_key)?,
-        ));
+            decode("public key", public_key, &mut memory)?,
+        );
+        memory
+            .push(&mut keys, key)
+            .map_err(purrdf_core::RdfDiagnostic::from)?;
     }
-    let mut read_limits = purrdf::gts::v2::ReadLimits::default();
-    read_limits.first_generation = limits.legacy;
-    let total = limits.legacy.total_decoded_bytes as u64;
-    read_limits.second_generation.payload.decoded_bytes_per_read = total;
-    read_limits.second_generation.formed_bytes = total;
-    read_limits.second_generation.rebuilt_bytes = total;
-    read_limits.second_generation.items = limits.legacy.items as u64;
+    let read_limits = authenticated_gts_read_limits_v1(limits.legacy);
     AuthenticatedGtsPolicyV1::new(
         keys,
-        expected_head,
+        decoded_expected_head,
         AuthenticatedGtsSignaturePolicyV1::RequireAllTrusted,
         read_limits,
     )

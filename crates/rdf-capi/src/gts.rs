@@ -10,8 +10,8 @@ use purrdf_core::RdfLookaside;
 use purrdf_lex::allocation::{Memory, Resident};
 use purrdf_rs::gts::{
     AuthenticatedGtsKeyAlgorithmV1, AuthenticatedGtsKeyV1, AuthenticatedGtsPolicyV1,
-    AuthenticatedGtsSignaturePolicyV1, GtsDatasetReadError, authenticated_import_gts_v1,
-    has_gts_v2_opener, read_gts_dataset as read_dataset_by_generation,
+    AuthenticatedGtsSignaturePolicyV1, GtsDatasetReadError, authenticated_gts_read_limits_v1,
+    authenticated_import_gts_v1, has_gts_v2_opener, read_gts_dataset as read_dataset_by_generation,
 };
 use purrdf_rs::gts::{read_graph, read_graph_with_limits, reader::GtsReadLimits};
 use purrdf_rs::gts_write::{to_gts, to_gts_v2};
@@ -271,12 +271,6 @@ pub unsafe extern "C" fn purrdf_from_gts_authenticated_v1(
                 .map(native_limits)
                 .transpose()?
                 .unwrap_or(GtsReadLimits::DEFAULT);
-            if len > limits.encoded_input_bytes {
-                return Err(PurrdfError::new(
-                    PurrdfStatus::GtsError,
-                    "GTS encoded input exceeds the authenticated read limit",
-                ));
-            }
             if expected_head_len != 32 {
                 return Err(PurrdfError::new(
                     PurrdfStatus::InvalidArgument,
@@ -291,7 +285,12 @@ pub unsafe extern "C" fn purrdf_from_gts_authenticated_v1(
                         "GTS expected head must contain exactly 32 bytes",
                     )
                 })?;
-            let mut trusted = Vec::with_capacity(key_count);
+            let mut resident = Resident;
+            let mut memory = Memory::new(&mut resident);
+            let mut trusted = Vec::new();
+            memory.reserve(&mut trusted, key_count).map_err(|cause| {
+                PurrdfError::from_owned_diagnostic(PurrdfStatus::StorageError, cause.into())
+            })?;
             for key in std::slice::from_raw_parts(keys, key_count) {
                 if key.key_id.is_null() || key.public_key.is_null() {
                     return Err(PurrdfError::new(
@@ -309,28 +308,26 @@ pub unsafe extern "C" fn purrdf_from_gts_authenticated_v1(
                         ));
                     }
                 };
-                trusted.push(AuthenticatedGtsKeyV1::new(
+                let key = AuthenticatedGtsKeyV1::try_from_slices(
                     std::slice::from_raw_parts(key.key_id, key.key_id_len),
                     algorithm,
                     std::slice::from_raw_parts(key.public_key, key.public_key_len),
-                ));
+                )
+                .map_err(|diagnostic| {
+                    PurrdfError::from_owned_diagnostic(PurrdfStatus::StorageError, diagnostic)
+                })?;
+                memory.push(&mut trusted, key).map_err(|cause| {
+                    PurrdfError::from_owned_diagnostic(PurrdfStatus::StorageError, cause.into())
+                })?;
             }
-            let mut read_limits = purrdf_rs::gts::v2::ReadLimits::default();
-            read_limits.first_generation = limits;
-            let total = limits.total_decoded_bytes as u64;
-            read_limits.second_generation.payload.decoded_bytes_per_read = total;
-            read_limits.second_generation.formed_bytes = total;
-            read_limits.second_generation.rebuilt_bytes = total;
-            read_limits.second_generation.items = limits.items as u64;
+            let read_limits = authenticated_gts_read_limits_v1(limits);
             let policy = AuthenticatedGtsPolicyV1::new(
                 trusted,
                 expected_head,
                 AuthenticatedGtsSignaturePolicyV1::RequireAllTrusted,
                 read_limits,
             )
-            .map_err(|diagnostic| {
-                PurrdfError::from_owned_diagnostic(PurrdfStatus::InvalidArgument, diagnostic)
-            })?;
+            .map_err(authenticated_policy_error)?;
             let imported = authenticated_import_gts_v1(bytes, &policy).map_err(|diagnostic| {
                 PurrdfError::from_owned_diagnostic(PurrdfStatus::GtsError, diagnostic)
             })?;
@@ -355,6 +352,18 @@ pub unsafe extern "C" fn purrdf_from_gts_authenticated_v1(
             Ok(PurrdfStatus::Ok)
         })
     }
+}
+
+fn authenticated_policy_error(diagnostic: purrdf_core::RdfDiagnostic) -> PurrdfError {
+    let status = if matches!(
+        diagnostic.code.as_str(),
+        "rdf-storage-refused" | "rdf-capacity-exhausted"
+    ) {
+        PurrdfStatus::StorageError
+    } else {
+        PurrdfStatus::InvalidArgument
+    };
+    PurrdfError::from_owned_diagnostic(status, diagnostic)
 }
 
 fn read_gts_dataset(
