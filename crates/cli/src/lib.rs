@@ -396,7 +396,7 @@ fn cli_gts_authentication(
         read_limits,
     )
     .map(Some)
-    .map_err(|diagnostic| CliError::Usage(format!("authenticated GTS V1 policy: {diagnostic}")))
+    .map_err(CliError::AuthenticatedGtsPolicy)
 }
 
 fn dispatch_with_request(
@@ -1274,5 +1274,74 @@ fn dispatch_with_request(
             ),
         }
         .map(|()| CliOutcome::Complete),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error as _;
+
+    use purrdf_hash::error::ErrorValue;
+    use purrdf_testkit::error_capture::Capture;
+
+    use super::*;
+
+    const VALID_AUTHENTICATED_GTS_KEY: &str = "d519e4273f46432028dcc1e5368194b2928c393f3ea5e9bea846df682976440f:ed25519:a6d2455ea3a5771aba9fcb037924114c92f9f325049f6b4269e739d9048bb869";
+
+    fn authentication_cli(key: String) -> Cli {
+        Cli::try_parse_from([
+            "purrdf".to_owned(),
+            "--gts-safe-read".to_owned(),
+            "--gts-trusted-key".to_owned(),
+            key,
+            "--gts-expected-head".to_owned(),
+            "00".repeat(32),
+            "--gts-signature-policy=v1-all-trusted".to_owned(),
+            "--gts-authentication-evidence".to_owned(),
+            "convert".to_owned(),
+            "input.gts".to_owned(),
+            "output.nq".to_owned(),
+        ])
+        .expect("complete authentication arguments parse")
+    }
+
+    #[test]
+    fn policy_usage_refusal_retains_structured_cause_and_valid_neighbor() {
+        let malformed = format!("{}:ed25519:{}", "01".repeat(32), "ff".repeat(32));
+        let cli = authentication_cli(malformed);
+        let limits = cli_gts_read_limits(&cli).expect("safe read selects finite limits");
+        let error = cli_gts_authentication(&cli, limits)
+            .expect_err("an invalid Ed25519 point is a policy usage refusal");
+        assert_eq!(error.exit_code(), 2);
+        assert!(
+            error
+                .to_string()
+                .starts_with("authenticated GTS V1 policy: error gts-authenticated-invalid-key:")
+        );
+
+        let diagnostic = error
+            .source()
+            .and_then(|cause| cause.downcast_ref::<purrdf_core::RdfDiagnostic>())
+            .expect("the CLI refusal owns the original RDF diagnostic");
+        let captured = Capture::read(diagnostic);
+        assert_eq!(captured.code, "rdf-diagnostic");
+        assert!(matches!(
+            captured.field("code"),
+            ErrorValue::Code("gts-authenticated-invalid-key")
+        ));
+        assert!(matches!(captured.field("detail"), ErrorValue::Text(_)));
+        let native = Capture::read(
+            diagnostic
+                .native_cause()
+                .expect("the RDF diagnostic retains the Ed25519 parser cause"),
+        );
+        assert_eq!(native.code, "ed25519-invalid-public-key");
+
+        let cli = authentication_cli(VALID_AUTHENTICATED_GTS_KEY.to_owned());
+        let limits = cli_gts_read_limits(&cli).expect("safe read selects finite limits");
+        let policy = cli_gts_authentication(&cli, limits)
+            .expect("the adjacent valid policy remains accepted")
+            .expect("authentication is selected");
+        assert_eq!(policy.trusted_keys().len(), 1);
     }
 }

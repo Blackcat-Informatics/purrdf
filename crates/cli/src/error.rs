@@ -163,6 +163,8 @@ pub enum CliError {
     Fingerprint(crate::fingerprint::Failure),
     /// An argument / usage error (exit code 2).
     Usage(String),
+    /// Original authenticated GTS policy refusal discovered at the argument boundary.
+    AuthenticatedGtsPolicy(RdfDiagnostic),
     /// Any other runtime failure — parse, serialize, pack integrity, or I/O
     /// (exit code 1).
     Runtime(String),
@@ -219,6 +221,7 @@ impl CliError {
         match self {
             Self::WordId(error) if matches!(&**error, crate::WordIdFailure::Usage(_)) => 2,
             Self::Usage(_)
+            | Self::AuthenticatedGtsPolicy(_)
             | Self::ShaclProfileRequest { .. }
             | Self::ShaclRecursionRequest(_)
             | Self::ContentIdentityRefused(_) => 2,
@@ -273,6 +276,9 @@ impl fmt::Display for CliError {
             ),
             Self::ShaclRecursion { message, .. } => f.write_str(message),
             Self::Usage(msg) | Self::Runtime(msg) => f.write_str(msg),
+            Self::AuthenticatedGtsPolicy(cause) => {
+                write!(f, "authenticated GTS V1 policy: {cause}")
+            }
             Self::Canonical { message, .. } => f.write_str(message),
             Self::OutputPublication { original, failure } => {
                 write!(f, "{original}; output publication failed: {failure}")
@@ -324,6 +330,7 @@ impl std::error::Error for CliError {
             Self::PartialOutputRemoved { original, .. } => Some(&**original),
             Self::FileIdentity(error) => Some(error),
             Self::WordId(error) => Some(&**error),
+            Self::AuthenticatedGtsPolicy(cause) => Some(cause),
             Self::Canonical { cause, .. } => Some(cause.as_ref()),
             Self::OutputPublication { original, .. } => Some(&**original),
             Self::ReceiptPublication {
