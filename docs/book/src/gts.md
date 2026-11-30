@@ -58,8 +58,27 @@ suppression entries in otherwise folded frames.
 Use `purrdf convert --to gts input.trig output.gts` to write a file from the
 CLI. Python `RdfDataset` exposes `from_gts` and `to_gts_v2`. JavaScript's
 WebAssembly `Dataset` exposes `fromGts` and `toGtsV2`. The corresponding C
-functions are `purrdf_from_gts` and `purrdf_to_gts_v2`. The dataset loaders
-accept both generations.
+functions are `purrdf_from_gts` and `purrdf_to_gts_v2`. These compatibility
+dataset loaders accept both generations but do not authenticate signer identity.
+
+Use `authenticated_import_gts_v1` in Rust, `RdfDataset.from_gts_authenticated_v1` in
+Python, `Dataset.fromGtsAuthenticatedV1` in WebAssembly, or
+`purrdf_from_gts_authenticated_v1` in C when signer identity is a security
+requirement. Each surface requires caller-pinned key identifiers and public-key
+material, the explicit V1 `v1-all-trusted` signature law, finite ceilings in
+every read-limit dimension, and an exact 32-byte caller-pinned expected head.
+For generation 1, a valid caller-pinned signature must cover the final chained
+frame of every visible segment. The
+dataset and authentication evidence become available together only after every
+policy check passes. File-embedded keys are transport metadata and never become
+caller trust.
+
+The CLI selects the same contract with repeatable
+`--gts-trusted-key KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX`,
+`--gts-signature-policy=v1-all-trusted`, `--gts-expected-head HEX`,
+`--gts-safe-read`, and
+`--gts-authentication-evidence`. Successful authenticated reads write one
+evidence JSON record to standard error.
 
 Use `--gts-safe-read` for untrusted CLI inputs in either generation. This
 mode bounds raw transport bytes and decompressed input before parsing.

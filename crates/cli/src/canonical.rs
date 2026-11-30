@@ -15,6 +15,7 @@ pub(crate) struct Request {
     control: Option<CanonicalizationControl<'static>>,
     destination: Option<PathBuf>,
     gts_read_limits: GtsInputLimits,
+    gts_authentication: Option<purrdf::gts::AuthenticatedGtsPolicyV1>,
     demanded: bool,
     pending_reports: std::cell::RefCell<Vec<(crate::cli::ReportTarget, String)>>,
     published_runs: std::cell::Cell<Option<usize>>,
@@ -27,6 +28,7 @@ impl Request {
                 control: None,
                 destination: None,
                 gts_read_limits: GtsInputLimits::default(),
+                gts_authentication: None,
                 demanded: false,
                 pending_reports: std::cell::RefCell::new(Vec::new()),
                 published_runs: std::cell::Cell::new(None),
@@ -38,6 +40,7 @@ impl Request {
                     control: Some(CanonicalizationControl::new(policy, None)),
                     destination: Some(destination.to_owned()),
                     gts_read_limits: GtsInputLimits::default(),
+                    gts_authentication: None,
                     demanded: false,
                     pending_reports: std::cell::RefCell::new(Vec::new()),
                     published_runs: std::cell::Cell::new(None),
@@ -58,6 +61,21 @@ impl Request {
     /// Return the GTS input contract selected for this command invocation.
     pub(crate) const fn gts_read_limits(&self) -> GtsInputLimits {
         self.gts_read_limits
+    }
+
+    /// Select caller-pinned authentication for every GTS input of this command.
+    pub(crate) fn set_gts_authentication(
+        &mut self,
+        policy: Option<purrdf::gts::AuthenticatedGtsPolicyV1>,
+    ) {
+        self.gts_authentication = policy;
+    }
+
+    /// Caller-pinned GTS policy, when explicitly supplied.
+    pub(crate) const fn gts_authentication(
+        &self,
+    ) -> Option<&purrdf::gts::AuthenticatedGtsPolicyV1> {
+        self.gts_authentication.as_ref()
     }
 
     pub(crate) fn control(&mut self) -> Result<&mut CanonicalizationControl<'static>, CliError> {

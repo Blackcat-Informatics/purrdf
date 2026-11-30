@@ -83,6 +83,14 @@ impl DetectionCapacity {
     pub const fn recovery_work(bytes: usize) -> usize {
         bytes.saturating_mul(Self::RECOVERY_WORK_PER_BYTE)
     }
+
+    /// Whether opener detection has finite ceilings in every dimension.
+    #[must_use]
+    pub const fn is_finite(self) -> bool {
+        self.encoded_opener_bytes != usize::MAX
+            && self.nesting_depth != usize::MAX
+            && self.work != usize::MAX
+    }
 }
 
 impl Default for DetectionCapacity {
@@ -106,6 +114,17 @@ pub struct ReadCapacity {
     pub rebuilt_bytes: u64,
     /// Maximum number of CBOR items delimited.
     pub items: u64,
+}
+
+impl ReadCapacity {
+    /// Whether graph materialization has finite ceilings in every dimension.
+    #[must_use]
+    pub const fn is_finite(self) -> bool {
+        self.payload.is_finite()
+            && self.formed_bytes != u64::MAX
+            && self.rebuilt_bytes != u64::MAX
+            && self.items != u64::MAX
+    }
 }
 
 impl Default for ReadCapacity {
@@ -152,6 +171,21 @@ impl Default for ReadLimits {
     }
 }
 
+impl ReadLimits {
+    /// Whether generation detection and every selected reader have finite ceilings.
+    #[must_use]
+    pub const fn is_finite(self) -> bool {
+        self.detection.is_finite()
+            && self.first_generation.is_finite()
+            && self.second_generation.is_finite()
+            && self.second_generation_nesting_depth != usize::MAX
+            && match self.labelling {
+                Some(limits) => limits.is_finite(),
+                None => true,
+            }
+    }
+}
+
 /// Labelling limits for an evidence-bearing generation 2 whole read.
 #[derive(Clone, Copy, Debug)]
 pub struct ReadLabellingLimits {
@@ -170,6 +204,16 @@ impl Default for ReadLabellingLimits {
             bytes_per_read: 1 << 37,
             work: Limit::new(0),
         }
+    }
+}
+
+impl ReadLabellingLimits {
+    /// Whether every requested labelling dimension has a finite ceiling.
+    #[must_use]
+    pub const fn is_finite(self) -> bool {
+        self.lines_per_fold != u64::MAX
+            && self.bytes_per_read != u64::MAX
+            && self.work.get() != u64::MAX
     }
 }
 
@@ -2326,7 +2370,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             .map_err(read_error)?;
         super::fields::push(
             &mut self.graph.segment_authentication,
-            segment.authentication.summary(segment.file_ordinal),
+            segment
+                .authentication
+                .summary(segment.file_ordinal, *segment.verifier.head()),
         )
         .map_err(read_error)?;
         super::fields::push(&mut self.graph.segment_durability, segment.durability)

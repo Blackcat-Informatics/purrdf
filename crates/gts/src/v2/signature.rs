@@ -30,6 +30,16 @@ pub struct HeldKey<'a> {
     pub public_key: &'a [u8],
 }
 
+impl HeldKey<'_> {
+    /// Whether this generation 2 identifier is derived from the claimed
+    /// algorithm and public-key bytes.
+    #[must_use]
+    pub fn identifier_matches_material(&self) -> bool {
+        matches!(self.algorithm, ED25519 | COMPOSITE)
+            && key_identifier(self.algorithm, self.public_key) == self.key_id
+    }
+}
+
 /// Caller-held keys and caller trust, in deterministic record order.
 #[derive(Debug, Default)]
 pub struct SignatureInputs<'a> {
@@ -97,10 +107,9 @@ impl<'a> SignatureInputs<'a> {
         if named.peek().is_none() {
             return Ok(Status::Unverified(SignatureUnverified::KeyNotHeld));
         }
-        let Some(key) = named.find(|key| {
-            key.algorithm == record.algorithm
-                && key_identifier(key.algorithm, key.public_key) == key.key_id
-        }) else {
+        let Some(key) = named
+            .find(|key| key.algorithm == record.algorithm && key.identifier_matches_material())
+        else {
             return Ok(Status::Invalid(SignatureInvalid::KeyMismatch));
         };
         let (key_length, value_length) = if record.algorithm == ED25519 {
@@ -249,6 +258,8 @@ pub struct SegmentAuthentication {
     pub authenticated_frames: u64,
     /// Authenticity across the counted frames.
     pub authenticity: Authenticity,
+    /// Checked head after the segment's final retained ordinary frame.
+    pub head: [u8; DIGEST_LENGTH],
 }
 
 #[derive(Default)]
@@ -324,7 +335,11 @@ impl AuthenticationProgress {
         self.suppression.linked - self.suppression.authenticated
     }
 
-    pub(super) const fn summary(&self, segment: u64) -> SegmentAuthentication {
+    pub(super) const fn summary(
+        &self,
+        segment: u64,
+        head: [u8; DIGEST_LENGTH],
+    ) -> SegmentAuthentication {
         let authenticated_frames = self.ordinary.authenticated;
         let authenticity = if authenticated_frames == 0 {
             Authenticity::Unauthenticated
@@ -337,6 +352,7 @@ impl AuthenticationProgress {
             segment,
             authenticated_frames,
             authenticity,
+            head,
         }
     }
 }
@@ -395,4 +411,40 @@ fn hash_bytes(hash: &mut Hasher, bytes: &[u8]) {
 
 fn hash_head(hash: &mut Hasher, major: u8, value: u64) {
     head::with_encoded_head(major, value, |encoded| hash.update(encoded));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{COMPOSITE, ED25519, HeldKey, key_identifier};
+
+    #[test]
+    fn held_key_binding_accepts_derived_ids_and_refuses_one_bit_mutations() {
+        let ed25519 = [7; purrdf_ed25519::PUBLIC_KEY_LENGTH];
+        let composite = [11; crate::cose::composite::PUBLIC_KEY_LENGTH];
+        for (algorithm, public_key) in [
+            (ED25519, ed25519.as_slice()),
+            (COMPOSITE, composite.as_slice()),
+        ] {
+            let key_id = key_identifier(algorithm, public_key);
+            assert!(
+                HeldKey {
+                    key_id,
+                    algorithm,
+                    public_key,
+                }
+                .identifier_matches_material()
+            );
+
+            let mut mutated = key_id;
+            mutated[0] ^= 1;
+            assert!(
+                !HeldKey {
+                    key_id: mutated,
+                    algorithm,
+                    public_key,
+                }
+                .identifier_matches_material()
+            );
+        }
+    }
 }

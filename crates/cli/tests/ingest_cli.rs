@@ -49,6 +49,11 @@ const SEED_THIRD_TRIG: &str = concat!(
     "<http://example.org/g> { <http://example.org/gs> <http://example.org/gp> \"g\" . }\n",
 );
 
+const AUTHENTICATED_GTS_HEX: &str = "87010201018101810181018b0209f5f4825820aed9c3796c4d24e1e9f62276ec6d12f473f7b556d4ce8c7722eb5bc91f69a511810118195820bf7c77ab6065e6df5cac5256b37a5f0b2072d6265d76819adbd25a4315a76af18101581961757468656e7469636174656420524446206361727269657258206a677f9e0065b7d4e626c5851133cbc4d2f1861ac7d5da1c0f4117a53c8163cf808b020ef4f482015820f733a13df0147a3b287b67766b9bffd703ffe388bdb11a51928507e429d677710058203509b2354ccb23077193aa8d11f579a6d31f8490068cb9663d801d4492379251810140582073a855b48ee9eceedb836f2f507ac31741bc9ffe8a795eeb36822a77d63b97908183015820d519e4273f46432028dcc1e5368194b2928c393f3ea5e9bea846df682976440f584072a5c12bf3715c6df5e3fb71f618335f8505beccaa95caac330e992e91a7c409fc63ddfc376072a72340c5e5b5c82957f9e7174f605461a3386b9eed94712305";
+const AUTHENTICATED_GTS_HEAD: &str =
+    "73a855b48ee9eceedb836f2f507ac31741bc9ffe8a795eeb36822a77d63b9790";
+const AUTHENTICATED_GTS_KEY: &str = "d519e4273f46432028dcc1e5368194b2928c393f3ea5e9bea846df682976440f:ed25519:a6d2455ea3a5771aba9fcb037924114c92f9f325049f6b4269e739d9048bb869";
+
 /// Write raw `bytes` to `dir/name`, returning the path.
 fn write_bytes(dir: &Path, name: &str, bytes: &[u8]) -> String {
     let p = path(dir, name);
@@ -170,6 +175,72 @@ fn gts_input_is_admitted_and_inferred_from_its_extension() {
         4,
         "both segments' quads must survive: {text}"
     );
+}
+
+/// The CLI exposes the shared pinned-head law and never creates output after refusal.
+#[test]
+fn authenticated_gts_flags_publish_matching_evidence_only_after_acceptance() {
+    let dir = purrdf_testkit::temp_dir!().expect("tempdir");
+    let dir = dir.path();
+    let bytes = purrdf_hash::hex::decode_canonical(AUTHENTICATED_GTS_HEX).unwrap();
+    let gts = write_bytes(dir, "signed.gts", &bytes);
+    let accepted = path(dir, "accepted.nq");
+    let result = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "convert",
+        &gts,
+        &accepted,
+    ]);
+    assert!(result.status.success(), "{}", stderr(&result));
+    assert!(Path::new(&accepted).is_file());
+    assert!(stderr(&result).contains(AUTHENTICATED_GTS_HEAD));
+    assert!(stderr(&result).contains("\"generation\":\"v2\""));
+    assert!(stderr(&result).contains("\"contract\":\"authenticated-gts-v1\""));
+    assert!(stderr(&result).contains("\"signatures\":1"));
+    assert!(stderr(&result).contains("\"trusted_keys_supplied\":1"));
+
+    let refused = path(dir, "refused.nq");
+    let result = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        &"00".repeat(32),
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "convert",
+        &gts,
+        &refused,
+    ]);
+    assert!(!result.status.success());
+    assert!(stderr(&result).contains("differs from the caller-pinned head"));
+    assert!(!Path::new(&refused).exists());
+
+    let unbounded_output = path(dir, "unbounded.nq");
+    let unbounded = format!("work={}", usize::MAX);
+    let result = run(&[
+        "--gts-safe-read",
+        "--gts-read-limit",
+        &unbounded,
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "convert",
+        &gts,
+        &unbounded_output,
+    ]);
+    assert!(!result.status.success());
+    assert!(stderr(&result).contains("must be finite"));
+    assert!(!Path::new(&unbounded_output).exists());
 }
 
 /// A transport wrapper is bounded while it inflates, before the decoded GTS

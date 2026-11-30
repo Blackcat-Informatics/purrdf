@@ -1,0 +1,974 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! Caller-pinned authenticated GTS import.
+
+use std::sync::Arc;
+
+use purrdf_gts::cose::composite;
+use purrdf_gts::reader::{self, ReadOptions};
+use purrdf_gts::v2::{
+    Authenticity, FileEnd, HeldKey, ReadGraph, ReadLimits, SignatureInputs, SignatureStatus,
+    Visibility, read_with_limits_and_signature_inputs,
+};
+use purrdf_gts::verify::{Keyring, VerificationKey, verify_file_with_keyring_and_limits_v1};
+
+use crate::{RdfDataset, RdfDiagnostic};
+
+use super::{dataset_from_gts_v2_fold, has_gts_v2_opener};
+
+/// Public-key algorithm accepted by authenticated GTS import.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AuthenticatedGtsKeyAlgorithmV1 {
+    /// Ed25519 public-key bytes.
+    Ed25519,
+    /// ML-DSA-65 plus Ed25519 composite public-key bytes.
+    Composite,
+}
+
+impl AuthenticatedGtsKeyAlgorithmV1 {
+    const fn v2_code(self) -> u64 {
+        match self {
+            Self::Ed25519 => 1,
+            Self::Composite => 2,
+        }
+    }
+}
+
+/// Caller-pinned public key, independent of either GTS generation's wire shape.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthenticatedGtsKeyV1 {
+    key_id: Vec<u8>,
+    algorithm: AuthenticatedGtsKeyAlgorithmV1,
+    public_key: Vec<u8>,
+}
+
+impl AuthenticatedGtsKeyV1 {
+    /// Construct a pinned key from its exact identifier and encoded public material.
+    #[must_use]
+    pub fn new(
+        key_id: impl Into<Vec<u8>>,
+        algorithm: AuthenticatedGtsKeyAlgorithmV1,
+        public_key: impl Into<Vec<u8>>,
+    ) -> Self {
+        Self {
+            key_id: key_id.into(),
+            algorithm,
+            public_key: public_key.into(),
+        }
+    }
+
+    /// Exact identifier resolved by signature records.
+    #[must_use]
+    pub fn key_id(&self) -> &[u8] {
+        &self.key_id
+    }
+
+    /// Public-key algorithm.
+    #[must_use]
+    pub const fn algorithm(&self) -> AuthenticatedGtsKeyAlgorithmV1 {
+        self.algorithm
+    }
+
+    /// Encoded public-key bytes.
+    #[must_use]
+    pub fn public_key(&self) -> &[u8] {
+        &self.public_key
+    }
+}
+
+/// Signature acceptance law for authenticated import.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AuthenticatedGtsSignaturePolicyV1 {
+    /// Every signature must resolve to caller-pinned key material and verify;
+    /// every visible segment must be fully authenticated.
+    RequireAllTrusted,
+}
+
+/// Complete caller policy for authenticated GTS import.
+#[derive(Clone, Debug)]
+pub struct AuthenticatedGtsPolicyV1 {
+    trusted_keys: Vec<AuthenticatedGtsKeyV1>,
+    verification_keys: Vec<VerificationKey>,
+    expected_head: [u8; 32],
+    signature_policy: AuthenticatedGtsSignaturePolicyV1,
+    limits: ReadLimits,
+}
+
+impl AuthenticatedGtsPolicyV1 {
+    /// Construct and admit an explicit V1 import policy.
+    ///
+    /// # Errors
+    /// Rejects empty or duplicate key identifiers, malformed public material,
+    /// and any unbounded resource dimension.
+    pub fn new(
+        trusted_keys: Vec<AuthenticatedGtsKeyV1>,
+        expected_head: [u8; 32],
+        signature_policy: AuthenticatedGtsSignaturePolicyV1,
+        limits: ReadLimits,
+    ) -> Result<Self, RdfDiagnostic> {
+        if trusted_keys.is_empty() {
+            return Err(policy_error(
+                "gts-authenticated-no-trusted-keys",
+                "authenticated GTS import requires at least one caller-pinned key",
+            ));
+        }
+        if !limits.is_finite() {
+            return Err(policy_error(
+                "gts-authenticated-unbounded-limits",
+                "authenticated GTS import V1 requires finite ceilings in every read-limit dimension",
+            ));
+        }
+        let mut verification_keys = Vec::with_capacity(trusted_keys.len());
+        for (index, key) in trusted_keys.iter().enumerate() {
+            if key.key_id.is_empty() {
+                return Err(invalid_key(index, "key identifier must not be empty"));
+            }
+            if trusted_keys[..index]
+                .iter()
+                .any(|earlier| earlier.key_id == key.key_id)
+            {
+                return Err(invalid_key(
+                    index,
+                    "key identifier duplicates an earlier caller-pinned key",
+                ));
+            }
+            verification_keys.push(admit_verification_key_v1(key, index)?);
+        }
+        Ok(Self {
+            trusted_keys,
+            verification_keys,
+            expected_head,
+            signature_policy,
+            limits,
+        })
+    }
+
+    /// Caller-pinned key set.
+    #[must_use]
+    pub fn trusted_keys(&self) -> &[AuthenticatedGtsKeyV1] {
+        &self.trusted_keys
+    }
+
+    /// Required final chain head.
+    #[must_use]
+    pub const fn expected_head(&self) -> &[u8; 32] {
+        &self.expected_head
+    }
+
+    /// Required signature law.
+    #[must_use]
+    pub const fn signature_policy(&self) -> AuthenticatedGtsSignaturePolicyV1 {
+        self.signature_policy
+    }
+
+    /// Finite whole-read limits for generation detection and the selected reader.
+    #[must_use]
+    pub const fn limits(&self) -> ReadLimits {
+        self.limits
+    }
+}
+
+/// GTS generation selected by the authenticated reader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AuthenticatedGtsGenerationV1 {
+    /// Map-based GTS v1.
+    One,
+    /// Segmented GTS v2.
+    Two,
+}
+
+impl AuthenticatedGtsGenerationV1 {
+    /// Stable lowercase GTS wire-generation label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::One => "v1",
+            Self::Two => "v2",
+        }
+    }
+
+    /// Stable numeric GTS wire-generation code.
+    #[must_use]
+    pub const fn code(self) -> u32 {
+        match self {
+            Self::One => 1,
+            Self::Two => 2,
+        }
+    }
+}
+
+/// Authentication evidence established before a dataset is published.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthenticatedGtsEvidenceV1 {
+    generation: AuthenticatedGtsGenerationV1,
+    observed_head: Vec<u8>,
+    signatures: usize,
+    authenticated_segments: usize,
+    trusted_keys_supplied: usize,
+}
+
+impl AuthenticatedGtsEvidenceV1 {
+    /// Selected wire generation.
+    #[must_use]
+    pub const fn generation(&self) -> AuthenticatedGtsGenerationV1 {
+        self.generation
+    }
+
+    /// Final checked chain head.
+    #[must_use]
+    pub fn observed_head(&self) -> &[u8] {
+        &self.observed_head
+    }
+
+    /// Signatures verified under caller-pinned key material.
+    #[must_use]
+    pub const fn signatures(&self) -> usize {
+        self.signatures
+    }
+
+    /// Fully authenticated segments.
+    #[must_use]
+    pub const fn authenticated_segments(&self) -> usize {
+        self.authenticated_segments
+    }
+
+    /// Caller key entries supplied to the verification engine.
+    #[must_use]
+    pub const fn trusted_keys_supplied(&self) -> usize {
+        self.trusted_keys_supplied
+    }
+}
+
+/// Dataset and evidence produced atomically by authenticated import.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct AuthenticatedGtsImportV1 {
+    dataset: Arc<RdfDataset>,
+    evidence: AuthenticatedGtsEvidenceV1,
+}
+
+impl AuthenticatedGtsImportV1 {
+    /// Frozen dataset, available only after every V1 policy check passes.
+    #[must_use]
+    pub const fn dataset(&self) -> &Arc<RdfDataset> {
+        &self.dataset
+    }
+
+    /// Authentication evidence established for the accepted bytes.
+    #[must_use]
+    pub const fn evidence(&self) -> &AuthenticatedGtsEvidenceV1 {
+        &self.evidence
+    }
+
+    /// Consume the carrier into its dataset and evidence.
+    #[must_use]
+    pub fn into_parts(self) -> (Arc<RdfDataset>, AuthenticatedGtsEvidenceV1) {
+        (self.dataset, self.evidence)
+    }
+}
+
+/// Authenticate and import a GTS v1 or v2 artifact under one caller policy.
+///
+/// Embedded keys are never consulted. Every signature is resolved only against
+/// `policy.trusted_keys`, and RDF projection happens only after signature,
+/// expected-state, completeness and read-limit checks succeed.
+///
+/// # Errors
+/// Returns a typed native diagnostic for malformed key material, missing or
+/// untrusted signatures, incomplete input, state mismatch, resource refusal or
+/// RDF admission failure. No dataset is returned on any failure.
+pub fn authenticated_import_gts_v1(
+    bytes: &[u8],
+    policy: &AuthenticatedGtsPolicyV1,
+) -> Result<AuthenticatedGtsImportV1, RdfDiagnostic> {
+    match policy.signature_policy {
+        AuthenticatedGtsSignaturePolicyV1::RequireAllTrusted => {}
+    }
+    if has_gts_v2_opener(bytes) {
+        import_v2(bytes, policy)
+    } else {
+        import_v1(bytes, policy)
+    }
+}
+
+fn import_v1(
+    bytes: &[u8],
+    policy: &AuthenticatedGtsPolicyV1,
+) -> Result<AuthenticatedGtsImportV1, RdfDiagnostic> {
+    let expected_head = &policy.expected_head;
+    let mut keyring = Keyring::default();
+    for (key, verification_key) in policy.trusted_keys.iter().zip(&policy.verification_keys) {
+        keyring.insert(&key.key_id, verification_key.clone());
+    }
+    let covered =
+        verify_file_with_keyring_and_limits_v1(bytes, &keyring, policy.limits.first_generation)
+            .map_err(|cause| {
+                policy_error_detail(
+                    "gts-authenticated-read-limit",
+                    "GTS v1 authentication exceeded its read limits",
+                    cause.to_string(),
+                )
+            })?;
+    let verification = covered.verification();
+    if !verification.ok || verification.signed == 0 || verification.valid != verification.signed {
+        return Err(policy_error_detail(
+            "gts-authenticated-signature-policy",
+            "GTS v1 signatures do not satisfy the caller-pinned policy",
+            verification
+                .errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; "),
+        ));
+    }
+    if covered.visible_segment_heads().is_empty()
+        || covered.authenticated_segment_heads() != covered.visible_segment_heads()
+    {
+        return Err(policy_error(
+            "gts-authenticated-segment-policy",
+            "every visible GTS v1 segment head must carry a valid caller-pinned signature",
+        ));
+    }
+    let graph = reader::read_with_limits(
+        bytes,
+        ReadOptions::new(true, Some(expected_head)),
+        policy.limits.first_generation,
+    )
+    .map_err(|cause| {
+        policy_error_detail(
+            "gts-authenticated-read-limit",
+            "GTS v1 expected-head replay exceeded its read limits",
+            cause.to_string(),
+        )
+    })?;
+    if !graph.diagnostics.is_empty() {
+        return Err(policy_error_detail(
+            "gts-authenticated-state",
+            "GTS v1 expected-head replay failed",
+            graph
+                .diagnostics
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; "),
+        ));
+    }
+    let observed_head = graph.segment_heads.last().cloned().ok_or_else(|| {
+        policy_error(
+            "gts-authenticated-missing-head",
+            "GTS v1 input has no checked segment head",
+        )
+    })?;
+    if observed_head.as_slice() != expected_head {
+        return Err(policy_error(
+            "gts-authenticated-head-mismatch",
+            "GTS v1 final head differs from the caller-pinned head",
+        ));
+    }
+    let authenticated_segments = covered.authenticated_segment_heads().len();
+    let bundle = crate::import_gts_graph(graph)?;
+    Ok(AuthenticatedGtsImportV1 {
+        dataset: bundle.dataset,
+        evidence: AuthenticatedGtsEvidenceV1 {
+            generation: AuthenticatedGtsGenerationV1::One,
+            observed_head,
+            signatures: verification.valid,
+            authenticated_segments,
+            trusted_keys_supplied: policy.trusted_keys.len(),
+        },
+    })
+}
+
+fn admit_verification_key_v1(
+    key: &AuthenticatedGtsKeyV1,
+    index: usize,
+) -> Result<VerificationKey, RdfDiagnostic> {
+    match key.algorithm {
+        AuthenticatedGtsKeyAlgorithmV1::Ed25519 => {
+            let bytes: &[u8; purrdf_ed25519::PUBLIC_KEY_LENGTH] = key
+                .public_key
+                .as_slice()
+                .try_into()
+                .map_err(|_| invalid_key(index, "Ed25519 public key must contain 32 bytes"))?;
+            purrdf_ed25519::VerifyingKey::from_bytes(bytes)
+                .map(VerificationKey::Ed25519)
+                .map_err(|cause| invalid_key(index, &cause.to_string()))
+        }
+        AuthenticatedGtsKeyAlgorithmV1::Composite => {
+            composite::VerifyingKey::from_bytes(&key.public_key)
+                .map(|key| VerificationKey::Composite(Box::new(key)))
+                .map_err(|cause| invalid_key(index, &cause.to_string()))
+        }
+    }
+}
+
+fn import_v2(
+    bytes: &[u8],
+    policy: &AuthenticatedGtsPolicyV1,
+) -> Result<AuthenticatedGtsImportV1, RdfDiagnostic> {
+    let mut trusted = Vec::with_capacity(policy.trusted_keys.len());
+    let mut held = Vec::with_capacity(policy.trusted_keys.len());
+    for (index, key) in policy.trusted_keys.iter().enumerate() {
+        let key_id: [u8; 32] = key
+            .key_id
+            .as_slice()
+            .try_into()
+            .map_err(|_| invalid_key(index, "GTS v2 key identifier must contain 32 bytes"))?;
+        let held_key = HeldKey {
+            key_id,
+            algorithm: key.algorithm.v2_code(),
+            public_key: &key.public_key,
+        };
+        if !held_key.identifier_matches_material() {
+            return Err(invalid_key(
+                index,
+                "GTS v2 key identifier does not match its algorithm and public key",
+            ));
+        }
+        trusted.push(key_id);
+        held.push(held_key);
+    }
+    let inputs = SignatureInputs::new(trusted, held);
+    let ReadGraph::Second(graph) =
+        read_with_limits_and_signature_inputs(bytes, policy.limits, &inputs).map_err(|cause| {
+            policy_error_detail(
+                "gts-authenticated-read",
+                "GTS v2 authenticated read failed",
+                cause.to_string(),
+            )
+        })?
+    else {
+        return Err(policy_error(
+            "gts-authenticated-generation",
+            "GTS v2 dispatch selected a generation 1 graph",
+        ));
+    };
+    if graph.end != FileEnd::AtAuthenticatedCommit {
+        return Err(policy_error_detail(
+            "gts-authenticated-state",
+            "GTS v2 input must end exactly at an authenticated commit",
+            format!("observed end state: {:?}", graph.end),
+        ));
+    }
+    if !graph.lineage_findings.is_empty() {
+        return Err(policy_error(
+            "gts-authenticated-lineage",
+            "GTS v2 segment lineage does not form one checked chain",
+        ));
+    }
+    let signatures = graph
+        .signatures
+        .iter()
+        .flat_map(|frame| &frame.checks)
+        .collect::<Vec<_>>();
+    if signatures.is_empty()
+        || signatures
+            .iter()
+            .any(|check| check.status != SignatureStatus::Valid || !check.authenticated)
+    {
+        return Err(policy_error(
+            "gts-authenticated-signature-policy",
+            "every GTS v2 signature must verify under caller-pinned trust",
+        ));
+    }
+    if graph.segment_authentication.is_empty()
+        || graph
+            .segment_authentication
+            .iter()
+            .any(|segment| segment.authenticity != Authenticity::Authenticated)
+    {
+        return Err(policy_error(
+            "gts-authenticated-segment-policy",
+            "every readable GTS v2 segment must be fully authenticated",
+        ));
+    }
+    if !matches!(
+        graph.visibility,
+        Visibility::Complete {
+            unauthenticated_suppress: 0
+        }
+    ) {
+        return Err(policy_error(
+            "gts-authenticated-visibility",
+            "GTS v2 visibility must be complete and authenticated",
+        ));
+    }
+    let observed_head = graph
+        .segment_authentication
+        .last()
+        .map(|segment| segment.head.to_vec())
+        .ok_or_else(|| {
+            policy_error(
+                "gts-authenticated-missing-head",
+                "GTS v2 input has no checked segment head",
+            )
+        })?;
+    if observed_head != policy.expected_head {
+        return Err(policy_error(
+            "gts-authenticated-head-mismatch",
+            "GTS v2 final head differs from the caller-pinned head",
+        ));
+    }
+    let signature_count = signatures.len();
+    let authenticated_segments = graph.segment_authentication.len();
+    let fold = graph.into_complete_rdf().map_err(|cause| {
+        policy_error_detail(
+            "gts-authenticated-incomplete",
+            "GTS v2 input cannot publish a complete RDF fold",
+            cause.to_string(),
+        )
+    })?;
+    let dataset = dataset_from_gts_v2_fold(&fold)?;
+    Ok(AuthenticatedGtsImportV1 {
+        dataset,
+        evidence: AuthenticatedGtsEvidenceV1 {
+            generation: AuthenticatedGtsGenerationV1::Two,
+            observed_head,
+            signatures: signature_count,
+            authenticated_segments,
+            trusted_keys_supplied: policy.trusted_keys.len(),
+        },
+    })
+}
+
+fn invalid_key(index: usize, detail: &str) -> RdfDiagnostic {
+    policy_error_detail(
+        "gts-authenticated-invalid-key",
+        "caller-pinned GTS public key is invalid",
+        format!("key {index}: {detail}"),
+    )
+}
+
+fn policy_error(code: &'static str, message: &'static str) -> RdfDiagnostic {
+    RdfDiagnostic::error(code, message)
+}
+
+fn policy_error_detail(code: &'static str, message: &'static str, detail: String) -> RdfDiagnostic {
+    RdfDiagnostic::error(code, message).with_detail(detail)
+}
+
+#[cfg(test)]
+mod tests {
+    use purrdf_core::canonical_labelling::Limit;
+    use purrdf_ed25519::SigningKey;
+    use purrdf_gts::cose::SigningKeyRef;
+    use purrdf_gts::openpgp::{parse_secret_signing_key, parse_transport_key};
+    use purrdf_gts::v2::{ReadCapacity, ReadLabellingLimits, SegmentWriter, read};
+    use purrdf_gts::writer::Writer;
+    use purrdf_lex::cbor::Value;
+
+    use super::*;
+
+    const V1_KEY_ID: &str = "did:example:authenticated-import";
+
+    fn policy(
+        keys: Vec<AuthenticatedGtsKeyV1>,
+        expected_head: [u8; 32],
+    ) -> AuthenticatedGtsPolicyV1 {
+        AuthenticatedGtsPolicyV1::new(
+            keys,
+            expected_head,
+            AuthenticatedGtsSignaturePolicyV1::RequireAllTrusted,
+            ReadLimits::default(),
+        )
+        .expect("the test policy is finite and has valid distinct keys")
+    }
+
+    fn v2_key(signer: &SigningKey) -> AuthenticatedGtsKeyV1 {
+        let (bytes, _) = v2_signed(&[SigningKeyRef::Ed25519(signer)]);
+        let ReadGraph::Second(graph) = read(&bytes, ReadCapacity::default()).unwrap() else {
+            panic!("the fixture is generation 2");
+        };
+        AuthenticatedGtsKeyV1::new(
+            graph.signatures[0].checks[0].key_id,
+            AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+            signer.verifying_key().to_bytes(),
+        )
+    }
+
+    fn v2_signed(signers: &[SigningKeyRef<'_>]) -> (Vec<u8>, [u8; 32]) {
+        let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+        writer.add_blob(b"authenticated RDF carrier", None).unwrap();
+        let head = writer.add_signed_commit(signers).unwrap();
+        (writer.into_inner(), head)
+    }
+
+    #[test]
+    fn v2_pins_rotation_and_refuses_mixed_or_missing_trust() {
+        let first = SigningKey::from_bytes(&[17; 32]);
+        let second = SigningKey::from_bytes(&[29; 32]);
+        let (bytes, head) = v2_signed(&[
+            SigningKeyRef::Ed25519(&first),
+            SigningKeyRef::Ed25519(&second),
+        ]);
+        let keys = vec![v2_key(&first), v2_key(&second)];
+
+        let accepted = authenticated_import_gts_v1(&bytes, &policy(keys.clone(), head))
+            .expect("adjacent pinned rotation is accepted");
+        assert_eq!(accepted.evidence().signatures(), 2);
+        assert_eq!(accepted.evidence().observed_head(), head);
+
+        let unused_bad_id = AuthenticatedGtsKeyV1::new(
+            [1],
+            AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+            first.verifying_key().to_bytes(),
+        );
+        let malformed_id = authenticated_import_gts_v1(
+            &bytes,
+            &policy(vec![keys[0].clone(), keys[1].clone(), unused_bad_id], head),
+        )
+        .expect_err("every supplied v2 key identifier is admitted even when unused");
+        assert_eq!(malformed_id.code, "gts-authenticated-invalid-key");
+
+        let mixed = authenticated_import_gts_v1(&bytes, &policy(vec![keys[0].clone()], head))
+            .expect_err("a valid signature from an untrusted co-signer is refused");
+        assert_eq!(mixed.code, "gts-authenticated-signature-policy");
+
+        let attacker = SigningKey::from_bytes(&[41; 32]);
+        let attacker_key = v2_key(&attacker);
+        let unpinned =
+            authenticated_import_gts_v1(&bytes, &policy(vec![attacker_key, keys[1].clone()], head))
+                .expect_err("signer-controlled key material cannot replace a pinned key");
+        assert_eq!(unpinned.code, "gts-authenticated-signature-policy");
+
+        let mut unsigned = SegmentWriter::new(Vec::new()).unwrap();
+        unsigned.add_blob(b"unsigned", None).unwrap();
+        unsigned.add_commit().unwrap();
+        let unsigned = unsigned.into_inner();
+        let missing = authenticated_import_gts_v1(&unsigned, &policy(keys, head))
+            .expect_err("a missing signature is refused");
+        assert_eq!(missing.code, "gts-authenticated-state");
+    }
+
+    #[test]
+    fn v2_refuses_stale_and_torn_input_beside_valid_pinned_input() {
+        let signer = SigningKey::from_bytes(&[53; 32]);
+        let mut old_writer = SegmentWriter::new(Vec::new()).unwrap();
+        old_writer
+            .add_blob(b"older authenticated RDF carrier", None)
+            .unwrap();
+        let old_head = old_writer
+            .add_signed_commit(&[SigningKeyRef::Ed25519(&signer)])
+            .unwrap();
+        let old_bytes = old_writer.into_inner();
+        let (bytes, head) = v2_signed(&[SigningKeyRef::Ed25519(&signer)]);
+        assert_ne!(old_head, head);
+        let keys = vec![v2_key(&signer)];
+        authenticated_import_gts_v1(&bytes, &policy(keys.clone(), head))
+            .expect("an intact artifact at the caller-pinned head is accepted");
+
+        let stale = authenticated_import_gts_v1(&old_bytes, &policy(keys.clone(), head))
+            .expect_err(
+                "an older valid signed artifact is refused against the current pinned head",
+            );
+        assert_eq!(stale.code, "gts-authenticated-head-mismatch");
+
+        let torn = authenticated_import_gts_v1(&bytes[..bytes.len() - 1], &policy(keys, head))
+            .expect_err("a torn authenticated commit is refused");
+        assert!(matches!(
+            torn.code.as_str(),
+            "gts-authenticated-read" | "gts-authenticated-state"
+        ));
+
+        let mut limits = ReadLimits::default();
+        limits.second_generation.items = 1;
+        let limited = AuthenticatedGtsPolicyV1::new(
+            vec![v2_key(&signer)],
+            head,
+            AuthenticatedGtsSignaturePolicyV1::RequireAllTrusted,
+            limits,
+        )
+        .unwrap();
+        let refused = authenticated_import_gts_v1(&bytes, &limited)
+            .expect_err("the finite item ceiling refuses before dataset publication");
+        assert!(matches!(
+            refused.code.as_str(),
+            "gts-authenticated-read" | "gts-authenticated-state"
+        ));
+    }
+
+    #[test]
+    fn v2_validates_every_pin_binding_before_reading() {
+        let signer = SigningKey::from_bytes(&[59; 32]);
+        let unused = SigningKey::from_bytes(&[61; 32]);
+        let (bytes, head) = v2_signed(&[SigningKeyRef::Ed25519(&signer)]);
+        let signer_key = v2_key(&signer);
+        let unused_key = v2_key(&unused);
+
+        let accepted = authenticated_import_gts_v1(
+            &bytes,
+            &policy(vec![signer_key.clone(), unused_key.clone()], head),
+        )
+        .expect("an unused pin remains admissible when its derived identifier is correct");
+        assert_eq!(accepted.evidence().trusted_keys_supplied(), 2);
+
+        let mut wrong_id = unused_key.key_id().to_vec();
+        wrong_id[0] ^= 1;
+        let wrong_unused =
+            AuthenticatedGtsKeyV1::new(wrong_id, unused_key.algorithm(), unused_key.public_key());
+        let wrong_policy = policy(vec![signer_key.clone(), wrong_unused], head);
+        let refused = authenticated_import_gts_v1(&bytes, &wrong_policy)
+            .expect_err("every unused v2 pin must bind its identifier to its material");
+        assert_eq!(refused.code, "gts-authenticated-invalid-key");
+
+        let malformed = &bytes[..3];
+        assert!(has_gts_v2_opener(malformed));
+        let binding_first = authenticated_import_gts_v1(malformed, &wrong_policy)
+            .expect_err("v2 pin binding is checked before malformed input reaches the reader");
+        assert_eq!(binding_first.code, "gts-authenticated-invalid-key");
+        let reader_error =
+            authenticated_import_gts_v1(malformed, &policy(vec![signer_key, unused_key], head))
+                .expect_err("correctly bound pins allow malformed input to reach the v2 reader");
+        assert_eq!(reader_error.code, "gts-authenticated-read");
+    }
+
+    fn secret_armor() -> String {
+        std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../vectors/openpgp/test_key.sec.asc"
+        ))
+        .unwrap()
+    }
+
+    fn public_armor() -> String {
+        std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../vectors/openpgp/test_key.pub.asc"
+        ))
+        .unwrap()
+    }
+
+    fn v1_signed() -> (Vec<u8>, [u8; 32], [u8; 32]) {
+        let public = public_armor();
+        let raw_public = parse_transport_key(&public).unwrap().raw_public;
+        let (signing_key, key_id) = parse_secret_signing_key(&secret_armor(), Some(V1_KEY_ID))
+            .unwrap()
+            .into_parts();
+        let mut writer = Writer::new("purrdf.gts");
+        writer.sign_with(signing_key, &key_id);
+        writer.add_meta(Value::Map(vec![(
+            Value::Text("gts:transportKey".to_owned()),
+            Value::Map(vec![
+                (Value::Text("kid".to_owned()), Value::Text(key_id)),
+                (Value::Text("gpg".to_owned()), Value::Text(public)),
+            ]),
+        )]));
+        writer.add_blob(b"v1 authenticated carrier", None, None);
+        let bytes = writer.to_bytes();
+        let head = writer.head().try_into().unwrap();
+        (bytes, head, raw_public)
+    }
+
+    fn v1_segment(signer: SigningKey, key_id: &[u8], payload: &[u8]) -> (Vec<u8>, [u8; 32]) {
+        let mut writer = Writer::new("purrdf.gts");
+        writer.sign_ed25519_with(signer, key_id);
+        writer.add_blob(payload, None, None);
+        let head = writer.head().try_into().unwrap();
+        (writer.into_bytes(), head)
+    }
+
+    fn v1_key(key_id: &[u8], signer: &SigningKey) -> AuthenticatedGtsKeyV1 {
+        AuthenticatedGtsKeyV1::new(
+            key_id,
+            AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+            signer.verifying_key().to_bytes(),
+        )
+    }
+
+    #[test]
+    fn v1_requires_actual_signature_coverage_for_every_segment_head() {
+        let first = SigningKey::from_bytes(&[73; 32]);
+        let second = SigningKey::from_bytes(&[79; 32]);
+        let first_key = v1_key(b"first", &first);
+        let second_key = v1_key(b"second", &second);
+        let (mut rotated, _) = v1_segment(first, b"first", b"first signed segment");
+        let (second_segment, rotated_head) =
+            v1_segment(second, b"second", b"second signed segment");
+        rotated.extend_from_slice(&second_segment);
+        let accepted = authenticated_import_gts_v1(
+            &rotated,
+            &policy(vec![first_key, second_key], rotated_head),
+        )
+        .expect("distinct pinned keys may cover successive visible segment heads");
+        assert_eq!(accepted.evidence().authenticated_segments(), 2);
+
+        let signer = SigningKey::from_bytes(&[83; 32]);
+        let key = v1_key(b"tail", &signer);
+        let (mut partially_signed, signed_head) = v1_segment(signer, b"tail", b"signed prefix");
+        authenticated_import_gts_v1(&partially_signed, &policy(vec![key.clone()], signed_head))
+            .expect("the adjacent artifact whose final frame is signed remains accepted");
+        let mut unsigned_tail = Writer::appending(&partially_signed).unwrap();
+        unsigned_tail.add_blob(b"unsigned tail", None, None);
+        let tail_head = unsigned_tail.head().try_into().unwrap();
+        partially_signed.extend_from_slice(&unsigned_tail.into_bytes());
+        let refused = authenticated_import_gts_v1(&partially_signed, &policy(vec![key], tail_head))
+            .expect_err(
+                "a valid signature on a non-final frame cannot authenticate an unsigned tail",
+            );
+        assert_eq!(refused.code, "gts-authenticated-segment-policy");
+    }
+
+    #[test]
+    fn policy_v1_rejects_duplicate_or_unadmitted_keys_and_every_unbounded_dimension() {
+        let first = SigningKey::from_bytes(&[89; 32]);
+        let second = SigningKey::from_bytes(&[97; 32]);
+        let public_key = first.verifying_key().to_bytes();
+        let empty_identifier = AuthenticatedGtsPolicyV1::new(
+            vec![AuthenticatedGtsKeyV1::new(
+                [],
+                AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+                public_key,
+            )],
+            [0; 32],
+            AuthenticatedGtsSignaturePolicyV1::RequireAllTrusted,
+            ReadLimits::default(),
+        )
+        .expect_err("an empty key identifier cannot select a caller pin");
+        assert_eq!(empty_identifier.code, "gts-authenticated-invalid-key");
+        AuthenticatedGtsPolicyV1::new(
+            vec![AuthenticatedGtsKeyV1::new(
+                b"arbitrary-v1-identifier",
+                AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+                public_key,
+            )],
+            [0; 32],
+            AuthenticatedGtsSignaturePolicyV1::RequireAllTrusted,
+            ReadLimits::default(),
+        )
+        .expect("the same material remains valid under a nonempty arbitrary v1 identifier");
+        let exact = v1_key(b"exact", &first);
+        let exact_duplicate = AuthenticatedGtsPolicyV1::new(
+            vec![exact.clone(), exact],
+            [0; 32],
+            AuthenticatedGtsSignaturePolicyV1::RequireAllTrusted,
+            ReadLimits::default(),
+        )
+        .expect_err("an exact duplicate identifier and key is ambiguous");
+        assert_eq!(exact_duplicate.code, "gts-authenticated-invalid-key");
+        let duplicate = AuthenticatedGtsPolicyV1::new(
+            vec![v1_key(b"same", &first), v1_key(b"same", &second)],
+            [0; 32],
+            AuthenticatedGtsSignaturePolicyV1::RequireAllTrusted,
+            ReadLimits::default(),
+        )
+        .expect_err("a repeated identifier is ambiguous even when its material differs");
+        assert_eq!(duplicate.code, "gts-authenticated-invalid-key");
+
+        let malformed_unused = AuthenticatedGtsPolicyV1::new(
+            vec![
+                v2_key(&first),
+                AuthenticatedGtsKeyV1::new(
+                    [101; 32],
+                    AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+                    [1, 2, 3],
+                ),
+            ],
+            [0; 32],
+            AuthenticatedGtsSignaturePolicyV1::RequireAllTrusted,
+            ReadLimits::default(),
+        )
+        .expect_err("unused malformed key material is refused at shared admission");
+        assert_eq!(malformed_unused.code, "gts-authenticated-invalid-key");
+
+        let valid_key = v2_key(&first);
+        let rejects = |set: fn(&mut ReadLimits)| {
+            let mut limits = ReadLimits::default();
+            set(&mut limits);
+            let refused = AuthenticatedGtsPolicyV1::new(
+                vec![valid_key.clone()],
+                [0; 32],
+                AuthenticatedGtsSignaturePolicyV1::RequireAllTrusted,
+                limits,
+            )
+            .expect_err("each maximum-valued dimension is unbounded");
+            assert_eq!(refused.code, "gts-authenticated-unbounded-limits");
+        };
+        rejects(|limits| limits.detection.encoded_opener_bytes = usize::MAX);
+        rejects(|limits| limits.detection.nesting_depth = usize::MAX);
+        rejects(|limits| limits.detection.work = usize::MAX);
+        rejects(|limits| limits.first_generation.encoded_input_bytes = usize::MAX);
+        rejects(|limits| limits.first_generation.items = usize::MAX);
+        rejects(|limits| limits.first_generation.encoded_frame_bytes = usize::MAX);
+        rejects(|limits| limits.first_generation.decoded_frame_bytes = usize::MAX);
+        rejects(|limits| limits.first_generation.decoded_blob_bytes = usize::MAX);
+        rejects(|limits| limits.first_generation.total_decoded_bytes = usize::MAX);
+        rejects(|limits| limits.first_generation.terms = usize::MAX);
+        rejects(|limits| limits.first_generation.rows = usize::MAX);
+        rejects(|limits| limits.first_generation.metadata_entries = usize::MAX);
+        rejects(|limits| limits.first_generation.diagnostics = usize::MAX);
+        rejects(|limits| limits.first_generation.work = usize::MAX);
+        rejects(|limits| limits.second_generation.payload.stored_bytes_per_frame = u64::MAX);
+        rejects(|limits| limits.second_generation.payload.decoded_bytes_per_frame = u64::MAX);
+        rejects(|limits| limits.second_generation.payload.decoded_bytes_per_read = u64::MAX);
+        rejects(|limits| limits.second_generation.formed_bytes = u64::MAX);
+        rejects(|limits| limits.second_generation.rebuilt_bytes = u64::MAX);
+        rejects(|limits| limits.second_generation.items = u64::MAX);
+        rejects(|limits| limits.second_generation_nesting_depth = usize::MAX);
+        rejects(|limits| {
+            limits.labelling = Some(ReadLabellingLimits {
+                lines_per_fold: u64::MAX,
+                ..ReadLabellingLimits::default()
+            });
+        });
+        rejects(|limits| {
+            limits.labelling = Some(ReadLabellingLimits {
+                bytes_per_read: u64::MAX,
+                ..ReadLabellingLimits::default()
+            });
+        });
+        rejects(|limits| {
+            limits.labelling = Some(ReadLabellingLimits {
+                work: Limit::new(u64::MAX),
+                ..ReadLabellingLimits::default()
+            });
+        });
+        AuthenticatedGtsPolicyV1::new(
+            vec![valid_key],
+            [0; 32],
+            AuthenticatedGtsSignaturePolicyV1::RequireAllTrusted,
+            ReadLimits::default(),
+        )
+        .expect("the adjacent finite default policy remains admitted");
+    }
+
+    #[test]
+    fn v1_ignores_attacker_embedded_key_and_accepts_adjacent_pin() {
+        let (bytes, head, public) = v1_signed();
+        let accepted = authenticated_import_gts_v1(
+            &bytes,
+            &policy(
+                vec![AuthenticatedGtsKeyV1::new(
+                    V1_KEY_ID.as_bytes(),
+                    AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+                    public,
+                )],
+                head,
+            ),
+        )
+        .expect("the caller-pinned v1 signer and head are accepted");
+        assert_eq!(
+            accepted.evidence().generation(),
+            AuthenticatedGtsGenerationV1::One
+        );
+
+        let attacker = SigningKey::from_bytes(&[67; 32]);
+        let refused = authenticated_import_gts_v1(
+            &bytes,
+            &policy(
+                vec![AuthenticatedGtsKeyV1::new(
+                    V1_KEY_ID.as_bytes(),
+                    AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+                    attacker.verifying_key().to_bytes(),
+                )],
+                head,
+            ),
+        )
+        .expect_err("embedded key metadata cannot override the caller pin");
+        assert_eq!(refused.code, "gts-authenticated-signature-policy");
+    }
+}

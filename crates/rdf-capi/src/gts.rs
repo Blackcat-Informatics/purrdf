@@ -3,12 +3,15 @@
 
 //! GTS container read and write through the shared Rust RDF engine.
 
+use std::mem::size_of;
 use std::os::raw::c_char;
 
 use purrdf_core::RdfLookaside;
 use purrdf_lex::allocation::{Memory, Resident};
 use purrdf_rs::gts::{
-    GtsDatasetReadError, has_gts_v2_opener, read_gts_dataset as read_dataset_by_generation,
+    AuthenticatedGtsKeyAlgorithmV1, AuthenticatedGtsKeyV1, AuthenticatedGtsPolicyV1,
+    AuthenticatedGtsSignaturePolicyV1, GtsDatasetReadError, authenticated_import_gts_v1,
+    has_gts_v2_opener, read_gts_dataset as read_dataset_by_generation,
 };
 use purrdf_rs::gts::{read_graph, read_graph_with_limits, reader::GtsReadLimits};
 use purrdf_rs::gts_write::{to_gts, to_gts_v2};
@@ -49,6 +52,40 @@ pub struct PurrdfGtsReadLimits {
     pub work: u64,
 }
 
+/// Borrowed caller-pinned public key for authenticated GTS import.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct PurrdfGtsTrustedKeyV1 {
+    /// Exact signature key identifier bytes.
+    pub key_id: *const u8,
+    /// Length of `key_id`.
+    pub key_id_len: usize,
+    /// 1 for Ed25519 or 2 for the composite algorithm.
+    pub algorithm: u32,
+    /// Encoded public-key bytes.
+    pub public_key: *const u8,
+    /// Length of `public_key`.
+    pub public_key_len: usize,
+}
+
+/// Authentication evidence written by [`purrdf_from_gts_authenticated_v1`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PurrdfGtsAuthenticationEvidenceV1 {
+    /// 1 for GTS v1 or 2 for GTS v2.
+    pub generation: u32,
+    /// Final checked head bytes.
+    pub observed_head: [u8; 32],
+    /// Significant bytes in `observed_head`.
+    pub observed_head_len: usize,
+    /// Signatures verified under caller-pinned trust.
+    pub signatures: usize,
+    /// Fully authenticated segments.
+    pub authenticated_segments: usize,
+    /// Caller-pinned keys admitted before generation dispatch.
+    pub trusted_keys_supplied: usize,
+}
+
 impl PurrdfGtsReadLimits {
     const DEFAULT: Self = Self {
         encoded_input_bytes: GtsReadLimits::DEFAULT.encoded_input_bytes as u64,
@@ -63,6 +100,29 @@ impl PurrdfGtsReadLimits {
         diagnostics: GtsReadLimits::DEFAULT.diagnostics as u64,
         work: GtsReadLimits::DEFAULT.work as u64,
     };
+}
+
+fn authenticated_outputs_alias_v1(
+    dataset: *mut *mut PurrdfDataset,
+    evidence: *mut PurrdfGtsAuthenticationEvidenceV1,
+    error: *mut *mut PurrdfError,
+) -> bool {
+    let outputs = [
+        (dataset.addr(), size_of::<*mut PurrdfDataset>()),
+        (
+            evidence.addr(),
+            size_of::<PurrdfGtsAuthenticationEvidenceV1>(),
+        ),
+        (error.addr(), size_of::<*mut PurrdfError>()),
+    ];
+    outputs.iter().enumerate().any(|(index, &(start, length))| {
+        start != 0
+            && outputs[..index].iter().any(|&(other_start, other_length)| {
+                other_start != 0
+                    && start < other_start.saturating_add(other_length)
+                    && other_start < start.saturating_add(length)
+            })
+    })
 }
 
 /// Initialize `*out` with the finite limits for hostile input.
@@ -82,12 +142,15 @@ pub unsafe extern "C" fn purrdf_gts_read_limits_init(out: *mut PurrdfGtsReadLimi
     }
 }
 
-/// Read a GTS v1 or v2 container into a fresh frozen dataset.
+/// Read a GTS v1 or v2 container into a fresh frozen dataset without
+/// authenticating its signer.
 /// Release `*out_dataset` with `purrdf_dataset_free`.
 ///
 /// This returns the complete RDF 1.2 dataset with native RDF set semantics.
 /// Unreadable v2 content or framing fails with diagnostic evidence. Transport
-/// metadata and language tag spelling are outside the dataset projection.
+/// metadata and language tag spelling are outside the dataset projection. This
+/// is the unauthenticated compatibility entry point; use
+/// [`purrdf_from_gts_authenticated_v1`] for caller-pinned trust.
 ///
 /// # Safety
 /// `bytes` must be valid for `len` bytes; the out-params must be writable.
@@ -145,6 +208,150 @@ pub unsafe extern "C" fn purrdf_from_gts_with_limits(
                 .transpose()?
                 .unwrap_or(GtsReadLimits::DEFAULT);
             *out_dataset = into_handle(read_gts_dataset(slice, Some(limits))?);
+            Ok(PurrdfStatus::Ok)
+        })
+    }
+}
+
+/// Authenticate and read a GTS generation 1 or 2 container under contract V1.
+///
+/// V1 `signature_policy` must be 1 (every signature and visible segment must
+/// authenticate). `expected_head` pins the exact 32-byte final chain state.
+/// `limits == NULL` selects finite defaults for both generations.
+///
+/// # Safety
+/// Byte spans and key spans must be readable for their stated lengths; the
+/// out-params must be writable and occupy disjoint storage. `keys` must name
+/// `key_count` records. Aliased output slots are refused before any output write.
+/// That refusal returns `InvalidArgument` without changing any output slot,
+/// including `out_error`.
+#[unsafe(no_mangle)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the additive C ABI spells every authenticated-import policy component explicitly"
+)]
+pub unsafe extern "C" fn purrdf_from_gts_authenticated_v1(
+    bytes: *const u8,
+    len: usize,
+    keys: *const PurrdfGtsTrustedKeyV1,
+    key_count: usize,
+    signature_policy: u32,
+    expected_head: *const u8,
+    expected_head_len: usize,
+    limits: *const PurrdfGtsReadLimits,
+    out_dataset: *mut *mut PurrdfDataset,
+    out_evidence: *mut PurrdfGtsAuthenticationEvidenceV1,
+    out_error: *mut *mut PurrdfError,
+) -> i32 {
+    if authenticated_outputs_alias_v1(out_dataset, out_evidence, out_error) {
+        return PurrdfStatus::InvalidArgument as i32;
+    }
+    unsafe {
+        ffi_try!(out_error, {
+            if bytes.is_null()
+                || keys.is_null()
+                || expected_head.is_null()
+                || out_dataset.is_null()
+                || out_evidence.is_null()
+            {
+                return Err(PurrdfError::new(
+                    PurrdfStatus::NullPointer,
+                    "null pointer argument to purrdf_from_gts_authenticated_v1",
+                ));
+            }
+            if signature_policy != 1 {
+                return Err(PurrdfError::new(
+                    PurrdfStatus::InvalidArgument,
+                    "GTS signature policy must be 1 (all trusted)",
+                ));
+            }
+            let bytes = std::slice::from_raw_parts(bytes, len);
+            let limits = limits
+                .as_ref()
+                .map(native_limits)
+                .transpose()?
+                .unwrap_or(GtsReadLimits::DEFAULT);
+            if len > limits.encoded_input_bytes {
+                return Err(PurrdfError::new(
+                    PurrdfStatus::GtsError,
+                    "GTS encoded input exceeds the authenticated read limit",
+                ));
+            }
+            if expected_head_len != 32 {
+                return Err(PurrdfError::new(
+                    PurrdfStatus::InvalidArgument,
+                    "GTS expected head must contain exactly 32 bytes",
+                ));
+            }
+            let expected_head = std::slice::from_raw_parts(expected_head, expected_head_len)
+                .try_into()
+                .map_err(|_| {
+                    PurrdfError::new(
+                        PurrdfStatus::InvalidArgument,
+                        "GTS expected head must contain exactly 32 bytes",
+                    )
+                })?;
+            let mut trusted = Vec::with_capacity(key_count);
+            for key in std::slice::from_raw_parts(keys, key_count) {
+                if key.key_id.is_null() || key.public_key.is_null() {
+                    return Err(PurrdfError::new(
+                        PurrdfStatus::NullPointer,
+                        "null byte span in GTS trusted key",
+                    ));
+                }
+                let algorithm = match key.algorithm {
+                    1 => AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+                    2 => AuthenticatedGtsKeyAlgorithmV1::Composite,
+                    _ => {
+                        return Err(PurrdfError::new(
+                            PurrdfStatus::InvalidArgument,
+                            "GTS trusted-key algorithm must be 1 or 2",
+                        ));
+                    }
+                };
+                trusted.push(AuthenticatedGtsKeyV1::new(
+                    std::slice::from_raw_parts(key.key_id, key.key_id_len),
+                    algorithm,
+                    std::slice::from_raw_parts(key.public_key, key.public_key_len),
+                ));
+            }
+            let mut read_limits = purrdf_rs::gts::v2::ReadLimits::default();
+            read_limits.first_generation = limits;
+            let total = limits.total_decoded_bytes as u64;
+            read_limits.second_generation.payload.decoded_bytes_per_read = total;
+            read_limits.second_generation.formed_bytes = total;
+            read_limits.second_generation.rebuilt_bytes = total;
+            read_limits.second_generation.items = limits.items as u64;
+            let policy = AuthenticatedGtsPolicyV1::new(
+                trusted,
+                expected_head,
+                AuthenticatedGtsSignaturePolicyV1::RequireAllTrusted,
+                read_limits,
+            )
+            .map_err(|diagnostic| {
+                PurrdfError::from_owned_diagnostic(PurrdfStatus::InvalidArgument, diagnostic)
+            })?;
+            let imported = authenticated_import_gts_v1(bytes, &policy).map_err(|diagnostic| {
+                PurrdfError::from_owned_diagnostic(PurrdfStatus::GtsError, diagnostic)
+            })?;
+            let (dataset, evidence) = imported.into_parts();
+            let observed_head: [u8; 32] = evidence.observed_head().try_into().map_err(|_| {
+                PurrdfError::new(
+                    PurrdfStatus::GtsError,
+                    "authenticated GTS head does not fit the C evidence record",
+                )
+            })?;
+            let published_evidence = PurrdfGtsAuthenticationEvidenceV1 {
+                generation: evidence.generation().code(),
+                observed_head,
+                observed_head_len: 32,
+                signatures: evidence.signatures(),
+                authenticated_segments: evidence.authenticated_segments(),
+                trusted_keys_supplied: evidence.trusted_keys_supplied(),
+            };
+            let published_dataset = into_handle(PurrdfDataset::new(dataset));
+            *out_evidence = published_evidence;
+            *out_dataset = published_dataset;
             Ok(PurrdfStatus::Ok)
         })
     }

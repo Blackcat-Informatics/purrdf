@@ -29,6 +29,16 @@ pub struct PayloadCapacity {
     pub decoded_bytes_per_read: u64,
 }
 
+impl PayloadCapacity {
+    /// Whether every payload dimension has a finite ceiling.
+    #[must_use]
+    pub const fn is_finite(self) -> bool {
+        self.stored_bytes_per_frame != u64::MAX
+            && self.decoded_bytes_per_frame != u64::MAX
+            && self.decoded_bytes_per_read != u64::MAX
+    }
+}
+
 /// Shared decoded-length accounting across all frames of a read.
 #[derive(Clone, Debug)]
 pub struct PayloadBudget {

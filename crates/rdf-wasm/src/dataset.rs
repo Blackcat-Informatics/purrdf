@@ -16,7 +16,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use purrdf::dataset_view::{DatasetMut, GraphMatchValue};
-use purrdf::gts::{GtsDatasetReadError, read_gts_dataset};
+use purrdf::gts::{
+    AuthenticatedGtsKeyAlgorithmV1, AuthenticatedGtsKeyV1, AuthenticatedGtsPolicyV1,
+    AuthenticatedGtsSignaturePolicyV1, GtsDatasetReadError, authenticated_import_gts_v1,
+    read_gts_dataset,
+};
 use purrdf::ir::{GraphExistenceMode, MutableDataset};
 use purrdf::{
     JsonLdSerializeOptions, RdfDataset, RdfDatasetBuilder, RdfDiagnostic, SerializeGraph,
@@ -400,6 +404,59 @@ pub struct Dataset {
     update_in_flight: Rc<Cell<bool>>,
 }
 
+/// Dataset plus the evidence established by caller-pinned GTS authentication.
+#[wasm_bindgen(js_name = AuthenticatedGtsImportV1)]
+#[derive(Debug)]
+pub struct AuthenticatedGtsImportV1 {
+    dataset: Option<Dataset>,
+    generation: &'static str,
+    observed_head: Vec<u8>,
+    signatures: usize,
+    authenticated_segments: usize,
+    trusted_keys_supplied: usize,
+}
+
+#[wasm_bindgen(js_class = AuthenticatedGtsImportV1)]
+impl AuthenticatedGtsImportV1 {
+    /// Move the authenticated dataset out of this evidence carrier.
+    #[wasm_bindgen(js_name = intoDataset)]
+    pub fn into_dataset(mut self) -> Result<Dataset, JsValue> {
+        self.dataset
+            .take()
+            .ok_or_else(|| JsError::new("the authenticated dataset was already taken").into())
+    }
+
+    /// Selected GTS generation (`v1` or `v2`).
+    #[wasm_bindgen(getter)]
+    pub fn generation(&self) -> String {
+        self.generation.to_owned()
+    }
+
+    /// Final checked chain head.
+    #[wasm_bindgen(getter, js_name = observedHead)]
+    pub fn observed_head(&self) -> Vec<u8> {
+        self.observed_head.clone()
+    }
+
+    /// Signatures verified under caller-pinned trust.
+    #[wasm_bindgen(getter)]
+    pub fn signatures(&self) -> usize {
+        self.signatures
+    }
+
+    /// Fully authenticated segments.
+    #[wasm_bindgen(getter, js_name = authenticatedSegments)]
+    pub fn authenticated_segments(&self) -> usize {
+        self.authenticated_segments
+    }
+
+    /// Number of caller-pinned keys admitted by the V1 policy.
+    #[wasm_bindgen(getter, js_name = trustedKeysSupplied)]
+    pub fn trusted_keys_supplied(&self) -> usize {
+        self.trusted_keys_supplied
+    }
+}
+
 /// An asynchronous update's claim on its dataset, released when dropped.
 #[derive(Debug)]
 pub(crate) struct UpdateClaim(Rc<Cell<bool>>);
@@ -562,7 +619,10 @@ impl Dataset {
         Self::from_frozen_in(dataset.into(), Self::mode_of(remember_empty_graphs))
     }
 
-    /// Load a complete RDF dataset from GTS v1 or v2 bytes.
+    /// Load a complete RDF dataset without authenticating its signer.
+    ///
+    /// This is the unauthenticated compatibility import. Use
+    /// `fromGtsAuthenticatedV1` for caller-pinned trust.
     #[wasm_bindgen(js_name = fromGts)]
     pub fn from_gts(bytes: &[u8]) -> Result<Self, JsValue> {
         let dataset = read_gts_dataset(bytes).map_err(|error| match error {
@@ -573,6 +633,87 @@ impl Dataset {
             error => JsError::new(&error.to_string()).into(),
         })?;
         Self::from_frozen(dataset.into())
+    }
+
+    /// Authenticate GTS bytes before publishing their dataset.
+    ///
+    /// Key identifiers and public keys are concatenated byte strings split by
+    /// their corresponding length arrays. `algorithms` uses 1 for Ed25519 and
+    /// 2 for the composite algorithm. `expectedHead` pins the exact 32-byte final chain
+    /// state. The shared engine's finite default read limits apply to both generations.
+    #[wasm_bindgen(js_name = fromGtsAuthenticatedV1)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the flat wasm ABI carries one typed key table without JS reflection"
+    )]
+    pub fn from_gts_authenticated_v1(
+        bytes: &[u8],
+        key_ids: &[u8],
+        key_id_lengths: &[u32],
+        algorithms: &[u8],
+        public_keys: &[u8],
+        public_key_lengths: &[u32],
+        signature_policy: &str,
+        expected_head: Vec<u8>,
+    ) -> Result<AuthenticatedGtsImportV1, JsValue> {
+        if key_id_lengths.len() != algorithms.len()
+            || key_id_lengths.len() != public_key_lengths.len()
+        {
+            return Err(JsError::new("GTS trusted-key columns have different lengths").into());
+        }
+        let mut key_id_offset = 0usize;
+        let mut public_key_offset = 0usize;
+        let mut keys = Vec::with_capacity(algorithms.len());
+        for index in 0..algorithms.len() {
+            let key_id_end = key_id_offset
+                .checked_add(key_id_lengths[index] as usize)
+                .ok_or_else(|| JsError::new("GTS key identifier length overflow"))?;
+            let public_key_end = public_key_offset
+                .checked_add(public_key_lengths[index] as usize)
+                .ok_or_else(|| JsError::new("GTS public-key length overflow"))?;
+            let key_id = key_ids
+                .get(key_id_offset..key_id_end)
+                .ok_or_else(|| JsError::new("GTS key identifier bytes are truncated"))?;
+            let public_key = public_keys
+                .get(public_key_offset..public_key_end)
+                .ok_or_else(|| JsError::new("GTS public-key bytes are truncated"))?;
+            let algorithm = match algorithms[index] {
+                1 => AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+                2 => AuthenticatedGtsKeyAlgorithmV1::Composite,
+                _ => return Err(JsError::new("GTS trusted-key algorithm must be 1 or 2").into()),
+            };
+            keys.push(AuthenticatedGtsKeyV1::new(key_id, algorithm, public_key));
+            key_id_offset = key_id_end;
+            public_key_offset = public_key_end;
+        }
+        if key_id_offset != key_ids.len() || public_key_offset != public_keys.len() {
+            return Err(JsError::new("GTS trusted-key lengths leave trailing bytes").into());
+        }
+        let signature_policy = match signature_policy {
+            "v1-all-trusted" => AuthenticatedGtsSignaturePolicyV1::RequireAllTrusted,
+            _ => return Err(JsError::new("signaturePolicy must be 'v1-all-trusted'").into()),
+        };
+        let expected_head = expected_head
+            .try_into()
+            .map_err(|_| JsError::new("expectedHead must contain exactly 32 bytes"))?;
+        let policy = AuthenticatedGtsPolicyV1::new(
+            keys,
+            expected_head,
+            signature_policy,
+            purrdf::gts::v2::ReadLimits::default(),
+        )
+        .map_err(crate::operation::native_diagnostic_to_js)?;
+        let imported = authenticated_import_gts_v1(bytes, &policy)
+            .map_err(crate::operation::native_diagnostic_to_js)?;
+        let (dataset, evidence) = imported.into_parts();
+        Ok(AuthenticatedGtsImportV1 {
+            dataset: Some(Self::from_frozen(dataset.into())?),
+            generation: evidence.generation().label(),
+            observed_head: evidence.observed_head().to_vec(),
+            signatures: evidence.signatures(),
+            authenticated_segments: evidence.authenticated_segments(),
+            trusted_keys_supplied: evidence.trusted_keys_supplied(),
+        })
     }
 
     /// Encode this dataset as one committed GTS v2 segment in arrival order.

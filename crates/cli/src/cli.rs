@@ -225,6 +225,23 @@ pub(crate) struct Cli {
     /// `terms`, `rows`, `metadata-entries`, `diagnostics`, and `work`.
     #[arg(long, global = true, value_name = "RESOURCE=MAX")]
     pub(crate) gts_read_limit: Vec<String>,
+    /// Caller-pinned GTS key as `KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX`.
+    /// Repeat for key rotation. `ALGORITHM` is `ed25519` or `composite`.
+    #[arg(
+        long,
+        global = true,
+        value_name = "KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX"
+    )]
+    pub(crate) gts_trusted_key: Vec<String>,
+    /// Exact expected final GTS chain head as canonical lowercase hex.
+    #[arg(long, global = true)]
+    pub(crate) gts_expected_head: Option<String>,
+    /// Authenticated GTS signature law. The supported V1 value is `v1-all-trusted`.
+    #[arg(long, global = true, value_name = "POLICY")]
+    pub(crate) gts_signature_policy: Option<String>,
+    /// Write authenticated GTS evidence as one JSON record to standard error.
+    #[arg(long, global = true)]
+    pub(crate) gts_authentication_evidence: bool,
 
     /// Surface the conversion/projection loss ledger: bare writes it to stderr,
     /// `--loss-ledger=PATH` writes it to PATH.

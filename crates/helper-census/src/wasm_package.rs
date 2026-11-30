@@ -10,7 +10,7 @@ use purrdf_lex::xml::Document;
 const CASES: &[(&str, &[&str])] = &[
     (
         "gts-dataset.test.mjs",
-        &["GTS dataset methods transfer owned bytes and a native read cause"],
+        &["GTS dataset methods authenticate before publishing owned datasets"],
     ),
     (
         "reasoning-positive-host.test.mjs",

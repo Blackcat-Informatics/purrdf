@@ -652,7 +652,7 @@ impl Default for GtsInputLimits {
     }
 }
 
-/// Fold a GTS source into its dataset AND the ledger of what the read dropped: the
+/// Fold a GTS source without signer authentication into its dataset AND the ledger of what the read dropped: the
 /// envelope material and every language tag the dataset folded to lower case.
 ///
 /// Both generation readers preserve per-segment blank-node scope. The generation 2
@@ -662,6 +662,7 @@ pub(crate) fn load_gts(
     path: &str,
     policy: TransportPolicy,
     limits: GtsInputLimits,
+    authentication: Option<&purrdf::gts::AuthenticatedGtsPolicyV1>,
 ) -> Result<(Arc<RdfDataset>, LossLedger), CliError> {
     let bounded = limits.legacy != GtsReadLimits::UNBOUNDED;
     let bytes = if bounded {
@@ -670,6 +671,20 @@ pub(crate) fn load_gts(
         read_bytes_with_transport(path, policy)?
     };
     let source = display_path(path);
+    if let Some(authentication) = authentication {
+        let imported = purrdf::gts::authenticated_import_gts_v1(&bytes, authentication)
+            .map_err(|cause| CliError::gts_input(source, cause))?;
+        let (dataset, evidence) = imported.into_parts();
+        let generation = evidence.generation().label();
+        eprintln!(
+            "{{\"contract\":\"authenticated-gts-v1\",\"generation\":\"{generation}\",\"observed_head\":\"{}\",\"signatures\":{},\"authenticated_segments\":{},\"trusted_keys_supplied\":{}}}",
+            purrdf_hash::hex::encode(evidence.observed_head()),
+            evidence.signatures(),
+            evidence.authenticated_segments(),
+            evidence.trusted_keys_supplied(),
+        );
+        return Ok((dataset, LossLedger::new()));
+    }
     if has_gts_v2_opener(&bytes) {
         if limits.requires_generation_one {
             return Err(CliError::Runtime(format!(
@@ -1053,7 +1068,12 @@ pub(crate) fn run_over_input_with_transport<Op: ViewOp>(
             op.run(&view, canonical)
         }
         SourceFormat::Gts => {
-            let (dataset, _envelope_ledger) = load_gts(path, policy, canonical.gts_read_limits())?;
+            let (dataset, _envelope_ledger) = load_gts(
+                path,
+                policy,
+                canonical.gts_read_limits(),
+                canonical.gts_authentication(),
+            )?;
             op.run(&*dataset, canonical)
         }
         _ => Err(crate::format::unsupported_format(
@@ -1117,7 +1137,12 @@ pub(crate) fn load_dataset_reporting(
             let view = PackView::from_bytes(input.as_bytes())?;
             Ok((dataset_from_view(&view)?, LossLedger::new()))
         }
-        SourceFormat::Gts => load_gts(path, policy, canonical.gts_read_limits()),
+        SourceFormat::Gts => load_gts(
+            path,
+            policy,
+            canonical.gts_read_limits(),
+            canonical.gts_authentication(),
+        ),
         _ => Err(crate::format::unsupported_format(
             format,
             "the input source",

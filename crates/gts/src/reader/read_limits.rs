@@ -78,6 +78,22 @@ impl GtsReadLimits {
         diagnostics: usize::MAX,
         work: usize::MAX,
     };
+
+    /// Whether every resource dimension has a finite ceiling.
+    #[must_use]
+    pub const fn is_finite(self) -> bool {
+        self.encoded_input_bytes != usize::MAX
+            && self.items != usize::MAX
+            && self.encoded_frame_bytes != usize::MAX
+            && self.decoded_frame_bytes != usize::MAX
+            && self.decoded_blob_bytes != usize::MAX
+            && self.total_decoded_bytes != usize::MAX
+            && self.terms != usize::MAX
+            && self.rows != usize::MAX
+            && self.metadata_entries != usize::MAX
+            && self.diagnostics != usize::MAX
+            && self.work != usize::MAX
+    }
 }
 
 impl Default for GtsReadLimits {

@@ -57,6 +57,7 @@
 // those `bigint` — a shape change, not a decision.
 
 import init, {
+  AuthenticatedGtsImportV1,
   asyncStackRegionBytes,
   AsyncJob,
   AsyncJobOptions,
@@ -1714,6 +1715,7 @@ export async function streamToDataset(quadStream) {
 }
 
 export {
+  AuthenticatedGtsImportV1,
   asyncStackRegionBytes,
   CancellationToken,
   CanonicalCause,

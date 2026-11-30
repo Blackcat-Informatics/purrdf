@@ -206,6 +206,38 @@ pub struct VerificationResult {
     pub profile_findings: Vec<ProfileFinding>,
 }
 
+/// Signature verification plus actual generation 1 segment-head coverage.
+///
+/// This V1 law treats a segment as authenticated only when at least one valid
+/// caller-resolved signature covers that segment's final chained frame id.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct KeyringVerificationV1 {
+    verification: VerificationResult,
+    visible_segment_heads: Vec<Vec<u8>>,
+    authenticated_segment_heads: Vec<Vec<u8>>,
+}
+
+impl KeyringVerificationV1 {
+    /// Cryptographic and integrity verification of every observed signature.
+    #[must_use]
+    pub const fn verification(&self) -> &VerificationResult {
+        &self.verification
+    }
+
+    /// Ordered final frame ids of every visible generation 1 segment.
+    #[must_use]
+    pub fn visible_segment_heads(&self) -> &[Vec<u8>] {
+        &self.visible_segment_heads
+    }
+
+    /// Ordered visible segment heads covered by valid caller-resolved signatures.
+    #[must_use]
+    pub fn authenticated_segment_heads(&self) -> &[Vec<u8>] {
+        &self.authenticated_segment_heads
+    }
+}
+
 /// Return an OpenPGP fingerprint grouped for human comparison.
 pub fn format_fingerprint(fingerprint: &str) -> String {
     let compact: String = fingerprint.chars().filter(|c| !c.is_whitespace()).collect();
@@ -395,12 +427,50 @@ pub fn verify_file_with_keyring_and_limits<K: SignatureKeyring + ?Sized>(
     Ok(verify_file_with_keyring(data, keyring))
 }
 
+/// Verify every signature and report actual generation 1 segment-head coverage.
+///
+/// # Errors
+/// Returns the first resource refusal without a partial verification or
+/// coverage result.
+pub fn verify_file_with_keyring_and_limits_v1<K: SignatureKeyring + ?Sized>(
+    data: &[u8],
+    keyring: &K,
+    limits: crate::reader::GtsReadLimits,
+) -> Result<KeyringVerificationV1, crate::reader::GtsReadLimitError> {
+    crate::reader::check_read_limits(data, crate::reader::ReadOptions::new(true, None), limits)?;
+    let mut graph = read(data, true, None);
+    let result = verify_against_keyring(&mut graph, keyring, &VerifyOptions::default());
+    let visible_segment_heads = graph.segment_heads.clone();
+    let authenticated_segment_heads = visible_segment_heads
+        .iter()
+        .filter(|head| {
+            graph.signatures.iter().any(|signature| {
+                signature.status == "valid" && signature.frame_id.as_slice() == head.as_slice()
+            })
+        })
+        .cloned()
+        .collect();
+    let verification = verification_result(result, graph.diagnostics);
+    Ok(KeyringVerificationV1 {
+        verification,
+        visible_segment_heads,
+        authenticated_segment_heads,
+    })
+}
+
 fn verify_graph_with_keyring<K: SignatureKeyring + ?Sized>(
     mut graph: Graph,
     keyring: &K,
     options: &VerifyOptions,
 ) -> VerificationResult {
     let result = verify_against_keyring(&mut graph, keyring, options);
+    verification_result(result, graph.diagnostics)
+}
+
+fn verification_result(
+    result: KeyringVerification,
+    diagnostics: Vec<Diagnostic>,
+) -> VerificationResult {
     VerificationResult {
         ok: result.ok,
         kid: None,
@@ -415,7 +485,7 @@ fn verify_graph_with_keyring<K: SignatureKeyring + ?Sized>(
         invalid: result.invalid,
         unverified: result.unverified,
         errors: result.errors,
-        diagnostics: graph.diagnostics,
+        diagnostics,
         profile_findings: result.profile_findings,
     }
 }

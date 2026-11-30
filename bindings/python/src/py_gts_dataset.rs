@@ -20,8 +20,13 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyString};
 
-use crate::gts::{GtsDatasetReadError, read_gts_dataset};
+use crate::gts::{
+    AuthenticatedGtsEvidenceV1, AuthenticatedGtsKeyAlgorithmV1, AuthenticatedGtsKeyV1,
+    AuthenticatedGtsPolicyV1, AuthenticatedGtsSignaturePolicyV1, GtsDatasetReadError,
+    authenticated_import_gts_v1, read_gts_dataset,
+};
 use crate::py_gts::rdf_format;
+use crate::py_gts_view::PyGtsReadLimits;
 use crate::py_jsonld::{PyCompiledJsonLdContext, options_from_inputs, serialize_frozen};
 use crate::py_store::PyRdfFormat;
 use crate::py_store::presentation::native_error;
@@ -32,6 +37,67 @@ use crate::{RdfLookaside, canonical_flat_nquads, gts_write};
 #[derive(Debug)]
 pub struct PyRdfDataset {
     inner: DatasetHandle,
+}
+
+/// One caller-pinned GTS public key.
+#[pyclass(name = "GtsTrustedKeyV1", frozen)]
+#[derive(Clone, Debug)]
+pub struct PyGtsTrustedKeyV1 {
+    inner: AuthenticatedGtsKeyV1,
+}
+
+#[pymethods]
+impl PyGtsTrustedKeyV1 {
+    #[new]
+    fn new(key_id: &[u8], algorithm: &str, public_key: &[u8]) -> PyResult<Self> {
+        let algorithm = match algorithm {
+            "ed25519" => AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+            "composite" => AuthenticatedGtsKeyAlgorithmV1::Composite,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "algorithm must be 'ed25519' or 'composite'",
+                ));
+            }
+        };
+        Ok(Self {
+            inner: AuthenticatedGtsKeyV1::new(key_id, algorithm, public_key),
+        })
+    }
+}
+
+/// Evidence returned with an authenticated GTS dataset.
+#[pyclass(name = "GtsAuthenticationEvidenceV1", frozen)]
+#[derive(Clone, Debug)]
+pub struct PyGtsAuthenticationEvidenceV1 {
+    inner: AuthenticatedGtsEvidenceV1,
+}
+
+#[pymethods]
+impl PyGtsAuthenticationEvidenceV1 {
+    #[getter]
+    fn generation(&self) -> &'static str {
+        self.inner.generation().label()
+    }
+
+    #[getter]
+    fn observed_head<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, self.inner.observed_head())
+    }
+
+    #[getter]
+    const fn signatures(&self) -> usize {
+        self.inner.signatures()
+    }
+
+    #[getter]
+    const fn authenticated_segments(&self) -> usize {
+        self.inner.authenticated_segments()
+    }
+
+    #[getter]
+    const fn trusted_keys_supplied(&self) -> usize {
+        self.inner.trusted_keys_supplied()
+    }
 }
 
 purrdf_lex::constructors! {
@@ -82,7 +148,10 @@ impl PyRdfDataset {
         })
     }
 
-    /// Load a complete RDF dataset from a GTS v1 or v2 container.
+    /// Load a complete RDF dataset without authenticating its signer.
+    ///
+    /// This is the unauthenticated compatibility import. Use
+    /// `from_gts_authenticated_v1` for caller-pinned trust.
     #[staticmethod]
     fn from_gts(py: Python<'_>, data: &[u8]) -> PyResult<Self> {
         let dataset = py
@@ -93,6 +162,53 @@ impl PyRdfDataset {
                 error => PyValueError::new_err(error.to_string()),
             })?;
         Ok(Self::from_frozen(dataset))
+    }
+
+    /// Authenticate a GTS v1 or v2 container before publishing its dataset.
+    #[staticmethod]
+    #[pyo3(signature = (data, trusted_keys, *, signature_policy, expected_head, read_limits=None))]
+    fn from_gts_authenticated_v1(
+        py: Python<'_>,
+        data: &[u8],
+        trusted_keys: Vec<PyRef<'_, PyGtsTrustedKeyV1>>,
+        signature_policy: &str,
+        expected_head: &[u8],
+        read_limits: Option<PyRef<'_, PyGtsReadLimits>>,
+    ) -> PyResult<(Self, PyGtsAuthenticationEvidenceV1)> {
+        let signature_policy = match signature_policy {
+            "v1-all-trusted" => AuthenticatedGtsSignaturePolicyV1::RequireAllTrusted,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "signature_policy must be 'v1-all-trusted'",
+                ));
+            }
+        };
+        let mut limits = purrdf_gts::v2::ReadLimits::default();
+        if let Some(read_limits) = read_limits {
+            limits.first_generation = read_limits.inner;
+            let total = read_limits.inner.total_decoded_bytes as u64;
+            limits.second_generation.payload.decoded_bytes_per_read = total;
+            limits.second_generation.formed_bytes = total;
+            limits.second_generation.rebuilt_bytes = total;
+            limits.second_generation.items = read_limits.inner.items as u64;
+        }
+        let keys = trusted_keys
+            .iter()
+            .map(|key| key.inner.clone())
+            .collect::<Vec<_>>();
+        let expected_head = expected_head
+            .try_into()
+            .map_err(|_| PyValueError::new_err("expected_head must contain exactly 32 bytes"))?;
+        let policy = AuthenticatedGtsPolicyV1::new(keys, expected_head, signature_policy, limits)
+            .map_err(|diagnostic| native_error(py, &diagnostic))?;
+        let imported = py
+            .detach(|| authenticated_import_gts_v1(data, &policy))
+            .map_err(|diagnostic| native_error(py, &diagnostic))?;
+        let (dataset, evidence) = imported.into_parts();
+        Ok((
+            Self::from_frozen(dataset),
+            PyGtsAuthenticationEvidenceV1 { inner: evidence },
+        ))
     }
 
     /// The number of deduplicated quads.
@@ -223,5 +339,7 @@ fn read_bytes(data: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
 // beyond the class add, which `register` performs.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyRdfDataset>()?;
+    m.add_class::<PyGtsTrustedKeyV1>()?;
+    m.add_class::<PyGtsAuthenticationEvidenceV1>()?;
     Ok(())
 }
