@@ -130,7 +130,7 @@ test("the resolveService recipe joins the remote rows, and reports a network fai
   try {
     console.log = (...args) => printed.push(args.join(" "));
     recipe = await importSource(
-      `${localized(source)}\nexport { resolveService, engine, dataset };\n`,
+      `${localized(source)}\nexport { resolveService, engine, dataset, catalog };\n`,
     );
   } finally {
     console.log = originalLog;
@@ -146,8 +146,8 @@ test("the resolveService recipe joins the remote rows, and reports a network fai
     assert.equal(sent[0].accept, "application/sparql-results+json");
     assert.match(sent[0].body, /<https:\/\/example\.org\/q>/);
 
-    const { resolveService, engine, dataset } = recipe;
-    const joined = (await engine.selectAsync(dataset, QUERY, { resolveService })).rows
+    const { resolveService, engine, dataset, catalog } = recipe;
+    const joined = (await engine.selectAsync(dataset, QUERY, { catalog, resolveService })).rows
       .toArray()
       .map((row) => [row.s.value, row.x?.value]);
     assert.deepEqual(joined, [["https://example.org/a", "joined"]]);
@@ -171,7 +171,7 @@ test("the resolveService recipe joins the remote rows, and reports a network fai
     assert.match(failure.message, /the network is down/);
 
     // … which fails a plain SERVICE …
-    await assert.rejects(engine.selectAsync(dataset, QUERY, { resolveService }), (error) => {
+    await assert.rejects(engine.selectAsync(dataset, QUERY, { catalog, resolveService }), (error) => {
       assert.ok(error instanceof Error);
       assert.match(error.message, /the network is down/);
       return true;
@@ -179,7 +179,7 @@ test("the resolveService recipe joins the remote rows, and reports a network fai
 
     // … and is the join identity under SERVICE SILENT: the local row, unextended — which
     // differs from the joined row above, so a swallowed success cannot pass for it.
-    const silent = (await engine.selectAsync(dataset, SILENT_QUERY, { resolveService })).rows
+    const silent = (await engine.selectAsync(dataset, SILENT_QUERY, { catalog, resolveService })).rows
       .toArray()
       .map((row) => [row.s.value, row.x?.value]);
     assert.deepEqual(silent, [["https://example.org/a", undefined]]);

@@ -593,7 +593,18 @@ impl ServiceCatalog {
     /// The explicit opt-out of deny-by-default, spelled as its own call so a catalog that
     /// grants unknown services says so in one readable line.
     #[must_use]
-    pub fn with_fallback(mut self, profile: ServiceProfile) -> Self {
+    pub fn with_fallback(self, profile: ServiceProfile) -> Self {
+        self.allow_unlisted(profile)
+    }
+
+    /// Allow every service with no entry of its own under `profile`.
+    ///
+    /// This is the security-sensitive spelling for the fallback decision. Prefer it in
+    /// new network-policy code so an unlisted destination cannot become reachable as a
+    /// side effect of configuring an ordinary listed service. [`Self::with_fallback`]
+    /// remains the v4 spelling of the same catalog operation.
+    #[must_use]
+    pub fn allow_unlisted(mut self, profile: ServiceProfile) -> Self {
         self.fallback = Some(profile);
         self
     }
@@ -1075,8 +1086,8 @@ mod tests {
     }
 
     #[test]
-    fn a_fallback_profile_is_the_explicit_opt_out_of_deny_by_default() {
-        let catalog = ServiceCatalog::default().with_fallback(ServiceProfile::new(
+    fn allow_unlisted_is_the_explicit_opt_out_of_deny_by_default() {
+        let catalog = ServiceCatalog::default().allow_unlisted(ServiceProfile::new(
             ServiceCapabilities::granting([ServiceCapability::Query]),
         ));
         catalog

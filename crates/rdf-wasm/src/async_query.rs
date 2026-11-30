@@ -115,6 +115,25 @@
 //! ([`crate::operation::JobError`]), and the host reads its code
 //! ([`AsyncJob::error_code`]) beside its message.
 //!
+//! # Host network profile
+//!
+//! A job that installs `resolveService` or `resolveLoad` uses the versioned
+//! `secure-v1` profile by default and must supply a deny-by-default `catalog`. The
+//! catalog authorizes every `SERVICE`, `LOAD`, and visible redirect target before an
+//! effect reaches JavaScript. `networkProfile: "v4-unrestricted"` is the explicit
+//! compatibility decision that preserves the earlier unrestricted host behavior.
+//! `ServiceCatalog.allowUnlisted` is a separate decision for secure-v1 deployments that
+//! deliberately grant a profile to destinations not listed by name.
+//!
+//! The JavaScript resolver remains responsible for resolved-address policy and resource
+//! bounds: resolve and pin DNS immediately before connecting; reject loopback,
+//! link-local, private-range and cloud-metadata addresses; disable automatic redirects
+//! so each visible location returns for authorization; never forward one origin's
+//! profile or credential headers to another; enforce the request timeout through body
+//! reading; and cap the response before buffering it into WASM. These checks must be
+//! applied to every resolved address, not only to the URL spelling, so DNS rebinding
+//! cannot replace an allowed public address with a forbidden one.
+//!
 //! # The failure taxonomy, and the inherited `SILENT` table
 //!
 //! A host answers a `SERVICE` effect's exchange with bindings, `{kind: "transport"}` or
@@ -257,9 +276,10 @@ use purrdf_sparql_eval::protocol::FailureCode;
 use purrdf_sparql_eval::{
     CancellationFlag, GovernorState, GraphResolver, HttpExchange, HttpExchangeRequest, HttpFailure,
     HttpGraphResolver, HttpOutcome, HttpRemoteQuerySource, HttpResponse, HttpStatus,
-    InProcessServiceResolver, QueryGovernors, RemoteError, ResolvedBindings, ServiceCapabilities,
-    ServiceCapability, ServiceCatalog as NativeServiceCatalog, ServiceCredential, ServiceProfile,
-    ServiceRequest, ServiceResolver, StopCause, StopSignal, TrippedGovernor, WallDeadline,
+    InProcessServiceResolver, QueryGovernors, RemoteError, ResolvedBindings,
+    SecureHostNetworkProfileV1, ServiceCapabilities, ServiceCapability,
+    ServiceCatalog as NativeServiceCatalog, ServiceCredential, ServiceProfile, ServiceRequest,
+    ServiceResolver, StopCause, StopSignal, TrippedGovernor, WallDeadline,
 };
 use purrdf_sparql_results::ProvenanceNamespace;
 use wasm_bindgen::convert::TryFromJsValue;
@@ -292,6 +312,28 @@ use crate::shadow_stack::STACK_ALIGN;
 
 /// Polls between yields when the caller names no `yieldEveryPolls`.
 const DEFAULT_YIELD_EVERY_POLLS: u32 = 65_536;
+
+/// The host-network policy selected for one asynchronous job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum HostNetworkProfile {
+    /// Deny by default through a required catalog.
+    #[default]
+    SecureV1,
+    /// Preserve the unrestricted v4 host behavior.
+    CompatibilityV4Unrestricted,
+}
+
+impl HostNetworkProfile {
+    fn parse(value: &str) -> Result<Self, OptionsError> {
+        match value {
+            "secure-v1" => Ok(Self::SecureV1),
+            "v4-unrestricted" => Ok(Self::CompatibilityV4Unrestricted),
+            _ => Err(OptionsError::refused(format!(
+                "query option networkProfile must be \"secure-v1\" or \"v4-unrestricted\", got {value:?}"
+            ))),
+        }
+    }
+}
 
 /// Work between clock reads for the wall deadline, counted as polls are (see
 /// [`JspiStopWatch::poll_after_work`]).
@@ -2090,17 +2132,21 @@ type LoadDecoder = fn(&[u8], &str, &str) -> Result<Arc<RdfDataset>, String>;
 fn load_resolver(
     watch: &Arc<JspiStopWatch>,
     catalog: Option<&NativeServiceCatalog>,
+    network_profile: HostNetworkProfile,
 ) -> HttpGraphResolver<JspiLoadExchange, LoadDecoder> {
-    let resolver = HttpGraphResolver::new(
+    let resolver = HttpGraphResolver::compatibility_v4_unrestricted(
         JspiLoadExchange {
             watch: Arc::clone(watch),
         },
         parse_load_document as LoadDecoder,
         load_accept(),
     );
-    match catalog {
-        Some(catalog) => resolver.with_catalog(catalog.clone()),
-        None => resolver,
+    match (network_profile, catalog) {
+        (HostNetworkProfile::SecureV1, Some(catalog)) => {
+            resolver.with_secure_network_profile(SecureHostNetworkProfileV1::new(catalog.clone()))
+        }
+        (HostNetworkProfile::CompatibilityV4Unrestricted, None) => resolver,
+        _ => unreachable!("validated host-network profile"),
     }
 }
 
@@ -2475,6 +2521,7 @@ struct JobInner {
     /// The identity of the host's `resolveService` handler, when it supplied one.
     service_handler: Option<u32>,
     load_handler: bool,
+    network_profile: HostNetworkProfile,
     /// How the typed results this job hands out convert a blank node's scope: the mode
     /// of the engine that began it, at the moment it began.
     blank_scope: BlankScopeMode,
@@ -2639,11 +2686,15 @@ impl JobInner {
                 handler,
                 memo: Mutex::new(BTreeMap::new()),
             };
-            let source = match &self.catalog {
-                Some(catalog) => {
-                    HttpRemoteQuerySource::new(transport).with_catalog(catalog.clone())
+            let source = match (self.network_profile, &self.catalog) {
+                (HostNetworkProfile::SecureV1, Some(catalog)) => HttpRemoteQuerySource::secure_v1(
+                    transport,
+                    SecureHostNetworkProfileV1::new(catalog.clone()),
+                ),
+                (HostNetworkProfile::CompatibilityV4Unrestricted, None) => {
+                    HttpRemoteQuerySource::compatibility_v4_unrestricted(transport)
                 }
-                None => HttpRemoteQuerySource::new(transport),
+                _ => unreachable!("validated host-network profile"),
             };
             HostServiceSource {
                 slots: Arc::clone(&self.watch.slots),
@@ -2655,8 +2706,11 @@ impl JobInner {
                 Arc::new(JobServiceSource { local, host }) as Arc<dyn ServiceResolver + Send + Sync>
             });
         let load = self.load_handler.then(|| {
-            Arc::new(load_resolver(&self.watch, self.catalog.as_ref()))
-                as Arc<dyn GraphResolver + Send + Sync>
+            Arc::new(load_resolver(
+                &self.watch,
+                self.catalog.as_ref(),
+                self.network_profile,
+            )) as Arc<dyn GraphResolver + Send + Sync>
         });
         let stop: Arc<dyn StopSignal> = Arc::clone(&self.watch) as Arc<dyn StopSignal>;
         JobRun {
@@ -3518,7 +3572,7 @@ enum OptionShape {
 }
 
 /// Every option key an asynchronous operation reads, and its shape.
-const OPTION_SHAPES: [(&str, OptionShape); 32] = [
+const OPTION_SHAPES: [(&str, OptionShape); 33] = [
     ("now", OptionShape::Text),
     ("entropySeed", OptionShape::Limit),
     ("base", OptionShape::Text),
@@ -3545,6 +3599,7 @@ const OPTION_SHAPES: [(&str, OptionShape); 32] = [
     ("unlimitedUdfDepth", OptionShape::Boolean),
     ("yieldEveryPolls", OptionShape::Count),
     ("catalog", OptionShape::Catalog),
+    ("networkProfile", OptionShape::Text),
     ("importIris", OptionShape::TextList),
     ("importDocuments", OptionShape::TextList),
     ("premiseIris", OptionShape::TextList),
@@ -3565,7 +3620,12 @@ fn option_shape(key: &str) -> Option<OptionShape> {
 }
 
 /// The keys every asynchronous operation accepts beside its own: the job's host options.
-const HOST_KEYS: [&str; 3] = ["yieldEveryPolls", "catalog", "localServices"];
+const HOST_KEYS: [&str; 4] = [
+    "yieldEveryPolls",
+    "catalog",
+    "networkProfile",
+    "localServices",
+];
 
 /// The keys the package root reads itself and never passes on: the host's handlers and
 /// its signal. Named in a refusal's list of accepted keys.
@@ -3836,6 +3896,8 @@ pub struct AsyncJobOptions {
     ceilings: GovernorArgs,
     quantum: u32,
     catalog: Option<NativeServiceCatalog>,
+    network_profile: HostNetworkProfile,
+    network_profile_explicit: bool,
     local_services: Vec<(String, Arc<RdfDataset>)>,
     service_handler: Option<u32>,
     load_handler: bool,
@@ -4244,6 +4306,10 @@ impl AsyncJobOptions {
                     options.provenance = Some((prefix, iri));
                 }
                 ("catalog", OptionValue::Catalog(catalog)) => options.catalog = Some(catalog),
+                ("networkProfile", OptionValue::Text(profile)) => {
+                    options.network_profile = HostNetworkProfile::parse(&profile)?;
+                    options.network_profile_explicit = true;
+                }
                 ("localServices", OptionValue::LocalServices(services)) => {
                     for (endpoint, frozen) in services {
                         options
@@ -4335,12 +4401,40 @@ impl AsyncJobOptions {
                  JSON-LD graph serialization",
             ));
         }
-        if self.catalog.is_some() && self.service_handler.is_none() && !self.load_handler {
+        let has_network_handler = self.service_handler.is_some() || self.load_handler;
+        if self.catalog.is_some() && !has_network_handler {
             return Err(OptionsError::refused(
                 "a service catalog governs host-resolved SERVICE and LOAD requests, and neither \
                  a resolveService nor a resolveLoad handler was supplied; it would govern \
                  nothing",
             ));
+        }
+        if self.network_profile_explicit && !has_network_handler {
+            return Err(OptionsError::refused(
+                "a networkProfile needs a resolveService or resolveLoad handler; without one it \
+                 would govern nothing",
+            ));
+        }
+        match (
+            self.network_profile,
+            self.catalog.is_some(),
+            has_network_handler,
+        ) {
+            (HostNetworkProfile::SecureV1, false, true) => {
+                return Err(OptionsError::refused(
+                    "the secure-v1 network profile requires a deny-by-default service catalog \
+                     when resolveService or resolveLoad is supplied; use networkProfile \
+                     \"v4-unrestricted\" only for the explicit v4 compatibility behavior",
+                ));
+            }
+            (HostNetworkProfile::CompatibilityV4Unrestricted, true, _) => {
+                return Err(OptionsError::refused(
+                    "networkProfile \"v4-unrestricted\" cannot be combined with a service \
+                     catalog; use secure-v1 and ServiceCatalog.allowUnlisted for an explicit \
+                     unlisted-destination policy",
+                ));
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -4562,6 +4656,13 @@ impl ServiceCatalog {
             .map_err(|message| coded_error(&message, OPTIONS_CODE))
     }
 
+    /// Apply `profileJson` to every service with no entry of its own. This is the
+    /// security-sensitive spelling of the explicit unlisted-destination decision.
+    #[wasm_bindgen(js_name = allowUnlisted)]
+    pub fn allow_unlisted(&mut self, profile_json: &str) -> Result<(), JsValue> {
+        self.set_fallback(profile_json)
+    }
+
     /// An independent copy of this catalog: later changes to either leave the other as
     /// it is. An asynchronous operation's options take a copy of the catalog they name,
     /// so the caller's own stays usable for later operations.
@@ -4718,6 +4819,7 @@ fn register_operation(
             operation: RefCell::new(Some(operation)),
             service_handler: options.service_handler,
             load_handler: options.load_handler,
+            network_profile: options.network_profile,
             blank_scope,
             catalog: options.catalog.clone(),
             local_services: options.local_services.clone(),
@@ -4948,6 +5050,12 @@ mod tests {
         fn handlers(mut self, service: bool, load: bool) -> Self {
             self.service_handler = service.then_some(1);
             self.load_handler = load;
+            if service || load {
+                self.entries.push((
+                    "networkProfile".to_owned(),
+                    OptionValue::Text("v4-unrestricted".to_owned()),
+                ));
+            }
             self
         }
 
@@ -5151,12 +5259,48 @@ mod tests {
         assert_eq!(default.quantum, DEFAULT_YIELD_EVERY_POLLS);
     }
 
+    #[test]
+    fn secure_v1_requires_a_catalog_and_v4_unrestricted_is_explicit() {
+        let unused = options()
+            .text("networkProfile", "secure-v1")
+            .validate(AsyncOperationKind::Query)
+            .expect_err("an explicit profile without a handler would govern nothing");
+        assert!(unused.contains("needs a resolveService or resolveLoad handler"));
+
+        let mut missing = options();
+        missing.service_handler = Some(1);
+        let refusal = missing
+            .validate(AsyncOperationKind::Query)
+            .expect_err("secure-v1 refuses a network handler without a catalog");
+        assert!(refusal.contains("requires a deny-by-default service catalog"));
+
+        let mut secure = options();
+        secure.service_handler = Some(1);
+        secure.set("catalog", OptionValue::Catalog(catalog(&[]).inner));
+        secure
+            .validate(AsyncOperationKind::Query)
+            .expect("an empty catalog is a valid deny-all secure profile");
+
+        options()
+            .handlers(true, false)
+            .validate(AsyncOperationKind::Query)
+            .expect("the explicit v4 compatibility profile preserves unrestricted behavior");
+    }
+
     /// The region is not an option: the host keys are the yield quantum and the two
     /// `SERVICE`/`LOAD` sources, nothing sizes a stack, and a count under any other name
     /// is refused by name as a key no operation reads.
     #[test]
     fn the_stack_region_is_not_an_option() {
-        assert_eq!(HOST_KEYS, ["yieldEveryPolls", "catalog", "localServices"]);
+        assert_eq!(
+            HOST_KEYS,
+            [
+                "yieldEveryPolls",
+                "catalog",
+                "networkProfile",
+                "localServices"
+            ]
+        );
         assert!(option_shape("regionBytes").is_none());
         let error = options()
             .count("regionBytes", 2_097_152.0)

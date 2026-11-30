@@ -171,7 +171,7 @@ identity, and the evidence's `silenced` records the endpoint and the failure's
 only: an empty answer is not the handler's to invent.
 
 ```js resolve-service-recipe
-import { ready, Dataset, QueryEngine } from "@blackcatinformatics/purrdf";
+import { ready, Dataset, QueryEngine, ServiceCatalog } from "@blackcatinformatics/purrdf";
 
 await ready();
 
@@ -199,6 +199,8 @@ async function resolveService(request, { signal }) {
 }
 
 const engine = new QueryEngine();
+const catalog = new ServiceCatalog();
+catalog.addService("https://remote.example.org/sparql", JSON.stringify({ capabilities: ["query", "network"] }));
 const dataset = Dataset.parse(
   "<https://example.org/a> <https://example.org/p> <https://example.org/o1> .\n",
   "nquads",
@@ -209,16 +211,25 @@ const { rows } = await engine.selectAsync(
      ?s <https://example.org/p> ?o
      SERVICE <https://remote.example.org/sparql> { ?o <https://example.org/q> ?x }
    }`,
-  { resolveService },
+  { catalog, resolveService },
 );
 for (const row of rows) console.log(row.s.value, row.x.value);
 ```
 
-A `ServiceCatalog` passed as `catalog` authorizes every request — every
+A `ServiceCatalog` passed as `catalog` is required by the default `secure-v1` network
+profile and authorizes every request — every
 `SERVICE`, every `LOAD` source and every location a `LOAD` is redirected to —
 before the handler is called (deny by default, one profile per endpoint, an
-optional fallback), and its profile's `timeoutMs` bounds each request; a denial
+optional unlisted profile enabled only by `allowUnlisted`), and its profile's
+`timeoutMs` bounds each request; a denial
 fails the query, and under `SERVICE SILENT` is the join identity.
+`networkProfile: "v4-unrestricted"` preserves the unrestricted v4 host behavior as an
+explicit compatibility decision and cannot be combined with a catalog. The handler must
+resolve and pin DNS immediately before connecting; reject loopback, link-local,
+private-range and cloud-metadata addresses; expose redirects for fresh authorization;
+keep credential headers on their catalogued origin; enforce the timeout through body
+reading; and cap each response before buffering it. Apply address policy to every DNS
+answer to prevent rebinding.
 `localServices` answers named endpoints in process from a `Dataset`.
 `resolveLoad` answers one hop of a `LOAD` the same way, with a document and its
 media type, a `Response`, a `Dataset`, `{ kind: "redirect", location }` (the job

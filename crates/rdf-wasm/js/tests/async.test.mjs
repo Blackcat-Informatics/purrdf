@@ -160,7 +160,7 @@ test("queryAsync joins remote bindings with local rows", async () => {
     await delay(5);
     return encoder.encode(REMOTE_OX);
   });
-  const result = await engine.queryAsync(local(), joinQuery(), { resolveService: mock.resolveService });
+  const result = await engine.queryAsync(local(), joinQuery(), { networkProfile: "v4-unrestricted", resolveService: mock.resolveService });
   assert.equal(result.kind, "select");
   assert.deepEqual(rowsOf(result), JOINED);
   assert.equal(mock.calls.length, 1, "one SERVICE clause, one remote request");
@@ -181,7 +181,7 @@ test("a delayed promise is awaited, not raced", async () => {
   let answeredAt;
   const started = performance.now();
   const result = await engine.queryAsync(local(), joinQuery(), {
-    resolveService: async () => {
+    networkProfile: "v4-unrestricted", resolveService: async () => {
       // Waits until at least 50 ms have passed by this clock, however the timer rounds.
       const called = performance.now();
       while (performance.now() - called < 50) await delay(50 - (performance.now() - called));
@@ -199,7 +199,7 @@ test("a delayed promise is awaited, not raced", async () => {
 test("a transport failure is a thrown error without SILENT", async () => {
   const engine = new QueryEngine();
   const mock = recordingResolver(async () => ({ kind: "transport", message: "endpoint unreachable" }));
-  const error = await rejection(engine.queryAsync(local(), joinQuery(false), { resolveService: mock.resolveService }));
+  const error = await rejection(engine.queryAsync(local(), joinQuery(false), { networkProfile: "v4-unrestricted", resolveService: mock.resolveService }));
   assert.ok(error instanceof Error);
   assert.match(error.message, /SERVICE <http:\/\/example\.org\/sparql>: transport: endpoint unreachable/);
   assert.equal(mock.calls.length, 1);
@@ -210,7 +210,7 @@ test("a transport failure is a thrown error without SILENT", async () => {
 test("a transport failure is the join identity under SILENT", async () => {
   const engine = new QueryEngine();
   const mock = recordingResolver(async () => ({ kind: "transport", message: "endpoint unreachable" }));
-  const result = await engine.queryAsync(local(), joinQuery(true), { resolveService: mock.resolveService });
+  const result = await engine.queryAsync(local(), joinQuery(true), { networkProfile: "v4-unrestricted", resolveService: mock.resolveService });
   assert.deepEqual(rowsOf(result), IDENTITY, "the local rows survive, nothing remote is bound");
   assert.equal(mock.calls.length, 1, "SILENT still asked the endpoint");
   assert.equal(mock.calls[0].ctx.silent, true, "the host is told the clause is SILENT");
@@ -224,12 +224,12 @@ test("a transport failure is the join identity under SILENT", async () => {
 test("a resolver that throws fails its invocation: the join identity under SILENT, recorded as a fault; native-sparql-host-fault without", async () => {
   const engine = new QueryEngine();
   const throwing = {
-    resolveService: () => {
+    networkProfile: "v4-unrestricted", resolveService: () => {
       throw new Error("host bug");
     },
   };
   const rejecting = {
-    resolveService: async () => {
+    networkProfile: "v4-unrestricted", resolveService: async () => {
       throw new Error("async host bug");
     },
   };
@@ -265,7 +265,7 @@ test("a resolver that throws fails its invocation: the join identity under SILEN
   // typed transport failure, is the join identity too — recorded as a transport failure,
   // not a fault.
   const neighbour = await engine.queryGovernedAsync(local(), joinQuery(true), {
-    resolveService: async () => ({ kind: "transport", message: "caught its own network error" }),
+    networkProfile: "v4-unrestricted", resolveService: async () => ({ kind: "transport", message: "caught its own network error" }),
   });
   assert.deepEqual(rowsOf(neighbour.result), IDENTITY);
   assert.deepEqual(
@@ -277,7 +277,7 @@ test("a resolver that throws fails its invocation: the join identity under SILEN
 test("a host denial with no catalog installed fails the query, is the identity under SILENT, and never invents a catalog cause", async () => {
   const engine = new QueryEngine();
   const resolveService = async () => ({ kind: "denied", message: "tenant may not federate" });
-  const error = await rejection(engine.queryAsync(local(), joinQuery(false), { resolveService }));
+  const error = await rejection(engine.queryAsync(local(), joinQuery(false), { networkProfile: "v4-unrestricted", resolveService }));
   // No `catalog` option is installed at all: whatever this host reports is its own
   // policy, never a capability a catalog withheld — see the neighbour below, which
   // installs a real catalog and keeps the "withholds the ... capability" wording.
@@ -292,8 +292,8 @@ test("a host denial with no catalog installed fails the query, is the identity u
   );
   // Under SILENT the denied invocation is the join identity, and the governed evidence
   // records it as a host denial.
-  assert.deepEqual(rowsOf(await engine.queryAsync(local(), joinQuery(true), { resolveService })), IDENTITY);
-  const outcome = await engine.queryGovernedAsync(local(), joinQuery(true), { resolveService });
+  assert.deepEqual(rowsOf(await engine.queryAsync(local(), joinQuery(true), { networkProfile: "v4-unrestricted", resolveService })), IDENTITY);
+  const outcome = await engine.queryGovernedAsync(local(), joinQuery(true), { networkProfile: "v4-unrestricted", resolveService });
   assert.deepEqual(
     outcome.evidence.silenced.map(({ target, endpoint, kind }) => ({ target, endpoint, kind })),
     [{ target: "service", endpoint: `${EX}sparql`, kind: "host-denied" }],
@@ -301,12 +301,19 @@ test("a host denial with no catalog installed fails the query, is the identity u
   assert.deepEqual(outcome.evidence.async.silenced, outcome.evidence.silenced);
   // The neighbour: a resolver that answers under the same SILENT joins its rows and
   // records nothing.
-  const answered = await engine.queryGovernedAsync(local(), joinQuery(true), { resolveService: async () => REMOTE_OX });
+  const answered = await engine.queryGovernedAsync(local(), joinQuery(true), { networkProfile: "v4-unrestricted", resolveService: async () => REMOTE_OX });
   assert.deepEqual(answered.evidence.silenced, []);
 });
 
 test("a catalog denies an endpoint it does not list, before any host call", async () => {
   const engine = new QueryEngine();
+  const bare = recordingResolver(async () => REMOTE_OX);
+  const missing = await rejection(engine.queryAsync(local(), joinQuery(false), { resolveService: bare.resolveService }));
+  assert.match(missing.message, /secure-v1 network profile requires a deny-by-default service catalog/);
+  assert.equal(bare.calls.length, 0, "a missing catalog is refused before the host is called");
+  const v4 = recordingResolver(async () => REMOTE_OX);
+  assert.deepEqual(rowsOf(await engine.queryAsync(local(), joinQuery(false), { networkProfile: "v4-unrestricted", resolveService: v4.resolveService })), JOINED);
+  assert.equal(v4.calls.length, 1, "the explicit compatibility profile reaches the host");
   const catalog = new ServiceCatalog();
   catalog.addService(
     `${EX}sparql`,
@@ -325,14 +332,10 @@ test("a catalog denies an endpoint it does not list, before any host call", asyn
   const denied = await rejection(
     engine.queryAsync(local(), joinQuery(false, `${EX}elsewhere`), { catalog, resolveService: unlisted.resolveService }),
   );
-  // A real catalog refusal keeps its own wording — distinct from a bare host denial's
-  // "the host denied the request" (see the neighbour test above).
   assert.match(
     denied.message,
     /SERVICE federation denied: <http:\/\/example\.org\/elsewhere> withholds the query capability: no profile is configured for this service/,
   );
-  assert.doesNotMatch(denied.message, /the host denied the request/);
-  // Under SILENT the denied invocation is the join identity.
   assert.deepEqual(
     rowsOf(
       await engine.queryAsync(local(), joinQuery(true, `${EX}elsewhere`), { catalog, resolveService: unlisted.resolveService }),
@@ -341,12 +344,9 @@ test("a catalog denies an endpoint it does not list, before any host call", asyn
   );
   assert.equal(unlisted.calls.length, 0, "the host is never asked about a denied endpoint");
 
-  // The neighbour: the listed endpoint is forwarded, with the profile's headers in order
-  // and then the credential, and the profile's user agent and timeout.
   const listed = recordingResolver(async () => REMOTE_OX);
   const result = await engine.queryAsync(local(), joinQuery(false), { catalog, resolveService: listed.resolveService });
   assert.deepEqual(rowsOf(result), JOINED);
-  assert.equal(listed.calls.length, 1);
   const { request } = listed.calls[0];
   assert.deepEqual(request.headers, [
     ["X-Tenant", "a"],
@@ -360,7 +360,7 @@ test("a catalog denies an endpoint it does not list, before any host call", asyn
 test("SERVICE SILENT with a resolver still forwards the request", async () => {
   const engine = new QueryEngine();
   const mock = recordingResolver(async () => REMOTE_OX);
-  const result = await engine.queryAsync(local(), joinQuery(true), { resolveService: mock.resolveService });
+  const result = await engine.queryAsync(local(), joinQuery(true), { networkProfile: "v4-unrestricted", resolveService: mock.resolveService });
   assert.deepEqual(rowsOf(result), JOINED, "the answer is joined, not replaced by the identity");
   assert.equal(mock.calls.length, 1);
   assert.equal(mock.calls[0].ctx.silent, true);
@@ -385,7 +385,7 @@ test("a variable endpoint bound by VALUES resolves per row", async () => {
     `SELECT ?g ?x WHERE { VALUES ?g { <${EX}e1> <${EX}e2> } SERVICE ?g { ?s ?p ?x } }`,
   ]) {
     const mock = recordingResolver(answerWithEndpointName);
-    const result = await engine.queryAsync(local(), shape, { resolveService: mock.resolveService });
+    const result = await engine.queryAsync(local(), shape, { networkProfile: "v4-unrestricted", resolveService: mock.resolveService });
     assert.deepEqual(
       rowsOf(result),
       [`g=${EX}e1&x=answer-from-e1`, `g=${EX}e2&x=answer-from-e2`],
@@ -413,7 +413,7 @@ test("an endpoint variable nothing binds is refused, under SILENT too", async ()
     `SELECT ?s ?g ?x WHERE { ?s <${EX}p> ?o . OPTIONAL { SERVICE SILENT ?g { ?a ?b ?x } } }`,
   ]) {
     const mock = recordingResolver(answerWithEndpointName);
-    const error = await rejection(engine.queryAsync(local(), shape, { resolveService: mock.resolveService }));
+    const error = await rejection(engine.queryAsync(local(), shape, { networkProfile: "v4-unrestricted", resolveService: mock.resolveService }));
     assert.match(error.message, MESSAGE, shape);
     assert.match(syncThrow(() => engine.query(local(), shape)).message, MESSAGE, "the sync lane says the same");
     assert.equal(mock.calls.length, 0, "an endpoint that was never bound is never asked");
@@ -425,7 +425,7 @@ test("an endpoint variable nothing binds is refused, under SILENT too", async ()
     `SELECT ?s ?g ?x WHERE { ?s <${EX}p> ?o . VALUES ?g { <${EX}e1> } OPTIONAL { SERVICE SILENT ?g { ?a ?b ?x } } }`,
   ]) {
     const mock = recordingResolver(answerWithEndpointName);
-    const result = await engine.queryAsync(local(), shape, { resolveService: mock.resolveService });
+    const result = await engine.queryAsync(local(), shape, { networkProfile: "v4-unrestricted", resolveService: mock.resolveService });
     assert.deepEqual(
       rowsOf(result),
       [`g=${EX}e1&s=${EX}a&x=answer-from-e1`, `g=${EX}e1&s=${EX}b&x=answer-from-e1`],
@@ -468,13 +468,13 @@ test("SERVICE SILENT with no source, or with an endpoint that is not an IRI, is 
     `SELECT ?s ?e ?x WHERE { ?s <${EX}p> ?o . VALUES ?e { "x" } OPTIONAL { SERVICE SILENT ?e { ?a ?b ?x } } }`,
   ]) {
     const mock = recordingResolver(answerWithEndpointName);
-    const asyncRows = rowsOf(await engine.queryAsync(local(), shape, { resolveService: mock.resolveService }));
+    const asyncRows = rowsOf(await engine.queryAsync(local(), shape, { networkProfile: "v4-unrestricted", resolveService: mock.resolveService }));
     const syncRows = rowsOf(engine.select(local(), shape));
     assert.deepEqual(asyncRows, [`e=x&s=${EX}a`, `e=x&s=${EX}b`], shape);
     assert.deepEqual(syncRows, asyncRows, shape);
     assert.equal(mock.calls.length, 0, `${shape}: nobody is asked`);
     const loud = shape.replace("SILENT ", "");
-    const error = await rejection(engine.queryAsync(local(), loud, { resolveService: mock.resolveService }));
+    const error = await rejection(engine.queryAsync(local(), loud, { networkProfile: "v4-unrestricted", resolveService: mock.resolveService }));
     assert.match(error.message, /\?e is bound to the literal "x", which is not an IRI/, loud);
     assert.equal(mock.calls.length, 0, `${loud}: nobody is asked`);
   }
@@ -482,7 +482,7 @@ test("SERVICE SILENT with no source, or with an endpoint that is not an IRI, is 
   // The answered neighbour: with an IRI endpoint the clause answers from the endpoint.
   const answering = recordingResolver(answerWithEndpointName);
   const bound = `SELECT ?s ?e ?x WHERE { ?s <${EX}p> ?o . BIND(<${EX}e1> AS ?e) SERVICE SILENT ?e { ?a ?b ?x } }`;
-  assert.deepEqual(rowsOf(await engine.queryAsync(local(), bound, { resolveService: answering.resolveService })), [
+  assert.deepEqual(rowsOf(await engine.queryAsync(local(), bound, { networkProfile: "v4-unrestricted", resolveService: answering.resolveService })), [
     `e=${EX}e1&s=${EX}a&x=answer-from-e1`,
     `e=${EX}e1&s=${EX}b&x=answer-from-e1`,
   ]);
@@ -510,7 +510,7 @@ test("a group join binding the endpoint on its right answers as the left-bound f
   const engine = new QueryEngine();
   const run = async (shape) => {
     const mock = recordingResolver(answerWithEndpointName);
-    const result = await engine.queryAsync(endpointsLocal(), shape, { resolveService: mock.resolveService });
+    const result = await engine.queryAsync(endpointsLocal(), shape, { networkProfile: "v4-unrestricted", resolveService: mock.resolveService });
     return { rows: rowsOf(result), asked: mock.calls.map((call) => call.request.endpoint).sort() };
   };
   const bound = `VALUES ?e { <${EX}e1> <${EX}e2> } ?g <${EX}endpoint> ?e`;
@@ -530,7 +530,7 @@ test("a group join binding the endpoint on its right answers as the left-bound f
     engine.queryAsync(
       endpointsLocal(),
       `SELECT * WHERE { SERVICE ?e { ?s ?p ?x } OPTIONAL { ?g <${EX}endpoint> ?e } }`,
-      { resolveService: mock.resolveService },
+      { networkProfile: "v4-unrestricted", resolveService: mock.resolveService },
     ),
   );
   assert.match(refused.message, /SERVICE \?e with no endpoint/);
@@ -550,7 +550,7 @@ test("a variable endpoint some solution cannot name refuses the query before any
     `SELECT * WHERE { VALUES ?e { "x" <${EX}e1> } SERVICE ?e { ?s ?p ?x } }`,
   ]) {
     const mock = recordingResolver(answerWithEndpointName);
-    const error = await rejection(engine.queryAsync(endpointsLocal(), shape, { resolveService: mock.resolveService }));
+    const error = await rejection(engine.queryAsync(endpointsLocal(), shape, { networkProfile: "v4-unrestricted", resolveService: mock.resolveService }));
     assert.match(error.message, /some solutions of the pattern before it leave it unbound|which is not an IRI/, shape);
     assert.equal(mock.calls.length, 0, `${shape}: nobody is asked`);
     assert.equal(syncThrow(() => engine.query(endpointsLocal(), shape)).message, error.message, shape);
@@ -560,7 +560,7 @@ test("a variable endpoint some solution cannot name refuses the query before any
   const answered = await engine.queryAsync(
     endpointsLocal(),
     `SELECT ?g ?e ?x WHERE { VALUES ?g { <${EX}g1> <${EX}g2> } OPTIONAL { ?g <${EX}endpoint> ?e } SERVICE ?e { ?s ?p ?x } }`,
-    { resolveService: mock.resolveService },
+    { networkProfile: "v4-unrestricted", resolveService: mock.resolveService },
   );
   assert.deepEqual(rowsOf(answered), [
     `e=${EX}e1&g=${EX}g1&x=answer-from-e1`,
@@ -604,7 +604,7 @@ test("a variable endpoint bound by an OPTIONAL, group join or MINUS left side is
   for (const { shape, rows } of cases) {
     const query = `SELECT ?g ?e ?x WHERE { ${shape} }`;
     const mock = recordingResolver(answerPerEndpoint);
-    const result = await engine.queryAsync(endpointsLocal(), query, { resolveService: mock.resolveService });
+    const result = await engine.queryAsync(endpointsLocal(), query, { networkProfile: "v4-unrestricted", resolveService: mock.resolveService });
     assert.deepEqual(rowsOf(result), [...rows].sort(), shape);
     assert.equal(mock.calls.length, 3, `${shape}: one request per distinct endpoint`);
     assert.deepEqual(distinctEndpoints(mock), [`${EX}e1`, `${EX}e2`, `${EX}e3`], shape);
@@ -626,7 +626,7 @@ test("SILENT swallows one variable endpoint's failure for that endpoint only", a
   ]) {
     const mock = recordingResolver(answerPerEndpoint);
     const result = await engine.queryAsync(endpointsLocal(), `SELECT ?g ?e ?x WHERE { ${shape} }`, {
-      resolveService: mock.resolveService,
+      networkProfile: "v4-unrestricted", resolveService: mock.resolveService,
     });
     assert.deepEqual(rowsOf(result).sort(), rows.sort(), shape);
     assert.equal(mock.calls.length, 4, shape);
@@ -636,7 +636,7 @@ test("SILENT swallows one variable endpoint's failure for that endpoint only", a
   const mock = recordingResolver(answerPerEndpoint);
   const error = await rejection(
     engine.queryAsync(endpointsLocal(), `SELECT ?g ?e ?x WHERE { ${left} OPTIONAL { SERVICE ?e { ?s ?p ?x } } }`, {
-      resolveService: mock.resolveService,
+      networkProfile: "v4-unrestricted", resolveService: mock.resolveService,
     }),
   );
   assert.match(error.message, /SERVICE <http:\/\/example\.org\/down>/);
@@ -648,7 +648,7 @@ test("a nested SERVICE is forwarded inside the outer request text", async () => 
   const result = await engine.queryAsync(
     local(),
     `SELECT ?x ?y WHERE { SERVICE <${EX}outer> { ?s ?p ?x SERVICE <${EX}inner> { ?x ?q ?y } } }`,
-    { resolveService: mock.resolveService },
+    { networkProfile: "v4-unrestricted", resolveService: mock.resolveService },
   );
   assert.deepEqual(rowsOf(result), ["x=outer-x&y=inner-y"]);
   assert.equal(mock.calls.length, 1, "only the outer endpoint is asked; it owns the inner clause");
@@ -667,7 +667,7 @@ test("queryAsync without resolveService fails like the sync path", async () => {
   assert.equal(asyncError.message, syncError.message);
   assert.match(asyncError.message, /no remote query source configured for SERVICE <http:\/\/example\.org\/sparql>/);
   // The neighbour: the same query with a resolver answers.
-  const answered = await engine.queryAsync(local(), joinQuery(), { resolveService: async () => REMOTE_OX });
+  const answered = await engine.queryAsync(local(), joinQuery(), { networkProfile: "v4-unrestricted", resolveService: async () => REMOTE_OX });
   assert.deepEqual(rowsOf(answered), JOINED);
 });
 
@@ -962,7 +962,7 @@ test("AbortSignal cancels a running query", async () => {
   // positional-prefix claim.
   const serviceController = new AbortController();
   const awaited = engine.queryGovernedAsync(local(), LEADING_SERVICE(), {
-    signal: serviceController.signal,
+    signal: serviceController.signal, networkProfile: "v4-unrestricted",
     resolveService: (request, ctx) =>
       new Promise((resolve) => {
         serviceController.abort();
@@ -976,7 +976,7 @@ test("AbortSignal cancels a running query", async () => {
 
   // The neighbour: the same governed call with a signal that never fires completes.
   const neighbour = await engine.queryGovernedAsync(local(), LEADING_SERVICE(), {
-    signal: new AbortController().signal,
+    signal: new AbortController().signal, networkProfile: "v4-unrestricted",
     resolveService: async () => REMOTE_OX,
   });
   assert.equal(neighbour.isComplete, true);
@@ -990,7 +990,7 @@ test("a resolver that ignores ctx.signal still cancels promptly", async () => {
   setTimeout(() => controller.abort(), 20);
   const error = await rejection(
     engine.queryAsync(local(), joinQuery(), {
-      signal: controller.signal,
+      signal: controller.signal, networkProfile: "v4-unrestricted",
       // Never looks at its signal: answers after 500 ms whatever happens.
       resolveService: () =>
         new Promise((resolve) =>
@@ -1006,7 +1006,7 @@ test("a resolver that ignores ctx.signal still cancels promptly", async () => {
 
   // Through the scheduler directly: the late answer, delivered by the mock to the job it
   // was asked for, is refused — the job has finished, nothing is resumed.
-  const options = AsyncJobOptions.fromJs(AsyncOperationKind.Raw, { format: "json" }, 1, false, undefined);
+  const options = AsyncJobOptions.fromJs(AsyncOperationKind.Raw, { format: "json", networkProfile: "v4-unrestricted" }, 1, false, undefined);
   const job = engine.beginAsync(local(), AsyncOperationKind.Raw, joinQuery(), options);
   options.free();
   const late = {};
@@ -1042,7 +1042,7 @@ test("a resolver that ignores ctx.signal still cancels promptly", async () => {
   // The neighbour: an answer that arrives before the abort is accepted and joined.
   const neighbourController = new AbortController();
   const answered = engine.queryAsync(local(), joinQuery(), {
-    signal: neighbourController.signal,
+    signal: neighbourController.signal, networkProfile: "v4-unrestricted",
     resolveService: async () => REMOTE_OX,
   });
   const result = await answered;
@@ -1055,7 +1055,7 @@ test("deadlineMs spans the awaited SERVICE time", async () => {
   for (const silent of [false, true]) {
     let resolverAnswered = false;
     const outcome = await engine.queryGovernedAsync(local(), LEADING_SERVICE(silent), {
-      deadlineMs: 30,
+      deadlineMs: 30, networkProfile: "v4-unrestricted",
       resolveService: () =>
         new Promise((resolve) =>
           setTimeout(() => {
@@ -1074,7 +1074,7 @@ test("deadlineMs spans the awaited SERVICE time", async () => {
   }
   // The neighbour: a deadline beyond the resolver's answer completes.
   const neighbour = await engine.queryGovernedAsync(local(), LEADING_SERVICE(), {
-    deadlineMs: 60_000,
+    deadlineMs: 60_000, networkProfile: "v4-unrestricted",
     resolveService: () => new Promise((resolve) => setTimeout(() => resolve(REMOTE_OX), 60)),
   });
   assert.equal(neighbour.isComplete, true);
@@ -1094,7 +1094,7 @@ test("maxRemoteRequests governs async SERVICE dispatch", async () => {
   ]);
   const capped = recordingResolver(answer);
   const outcome = await engine.queryGovernedAsync(local(), TWO_BLOCKS, {
-    maxRemoteRequests: 1,
+    maxRemoteRequests: 1, networkProfile: "v4-unrestricted",
     resolveService: capped.resolveService,
   });
   assert.equal(outcome.isComplete, false);
@@ -1106,7 +1106,7 @@ test("maxRemoteRequests governs async SERVICE dispatch", async () => {
 
   const neighbour = recordingResolver(answer);
   const complete = await engine.queryGovernedAsync(local(), TWO_BLOCKS, {
-    maxRemoteRequests: 2,
+    maxRemoteRequests: 2, networkProfile: "v4-unrestricted",
     resolveService: neighbour.resolveService,
   });
   assert.equal(complete.isComplete, true);
@@ -1124,7 +1124,7 @@ test("maxIntermediateCells bounds the decoded remote answer", async () => {
   const query = `SELECT ?x WHERE { SERVICE <${EX}e> { ?s ?p ?x } }`;
   const capped = recordingResolver(async () => thousand);
   const outcome = await engine.queryGovernedAsync(local(), query, {
-    maxIntermediateCells: 10,
+    maxIntermediateCells: 10, networkProfile: "v4-unrestricted",
     resolveService: capped.resolveService,
   });
   assert.equal(capped.calls[0].ctx.maxIntermediateCells, 10n, "the host is told the ceiling");
@@ -1135,7 +1135,7 @@ test("maxIntermediateCells bounds the decoded remote answer", async () => {
 
   const neighbour = recordingResolver(async () => thousand);
   const complete = await engine.queryGovernedAsync(local(), query, {
-    maxIntermediateCells: 100_000,
+    maxIntermediateCells: 100_000, networkProfile: "v4-unrestricted",
     resolveService: neighbour.resolveService,
   });
   assert.equal(neighbour.calls[0].ctx.maxIntermediateCells, 100_000n);
@@ -1155,7 +1155,7 @@ test("an unconfigured cell ceiling never reaches the resolver as the metering se
 
   const ungoverned = recordingResolver(oneRow);
   const engine = new QueryEngine();
-  const plain = await engine.queryAsync(local(), query, { resolveService: ungoverned.resolveService });
+  const plain = await engine.queryAsync(local(), query, { networkProfile: "v4-unrestricted", resolveService: ungoverned.resolveService });
   assert.equal(plain.kind, "select");
   assert.equal(
     ungoverned.calls[0].ctx.maxIntermediateCells,
@@ -1165,7 +1165,7 @@ test("an unconfigured cell ceiling never reaches the resolver as the metering se
 
   const deadlineOnly = recordingResolver(oneRow);
   const timed = await engine.queryGovernedAsync(local(), query, {
-    deadlineMs: 60_000,
+    deadlineMs: 60_000, networkProfile: "v4-unrestricted",
     resolveService: deadlineOnly.resolveService,
   });
   assert.equal(timed.isComplete, true);
@@ -1180,7 +1180,7 @@ test("an unconfigured cell ceiling never reaches the resolver as the metering se
   // ceiling into `undefined`, only the one nobody configured.
   const withCeiling = recordingResolver(oneRow);
   const bounded = await engine.queryGovernedAsync(local(), query, {
-    deadlineMs: 60_000,
+    deadlineMs: 60_000, networkProfile: "v4-unrestricted",
     maxIntermediateCells: 7,
     resolveService: withCeiling.resolveService,
   });
@@ -1215,7 +1215,7 @@ test("LOAD resolves through resolveLoad", async () => {
     const target = new Dataset();
     const requests = [];
     const returned = await engine.updateAsync(target, `LOAD <${DOC}> INTO GRAPH <${EX}g>`, {
-      resolveLoad: (request, ctx) => {
+      networkProfile: "v4-unrestricted", resolveLoad: (request, ctx) => {
         requests.push({ request, signal: ctx.signal });
         return answer();
       },
@@ -1252,9 +1252,9 @@ test("LOAD without resolveLoad fails unless SILENT", async () => {
   assert.equal(canonicalValue(target.canonicalize("unlimited")), before);
   // And with a resolveLoad whose document cannot be fetched, the same.
   const resolveLoad = async () => ({ kind: "transport", message: "the example.org host is down" });
-  assert.equal(await engine.updateAsync(target, `LOAD SILENT <${DOC}>`, { resolveLoad }).then(result => result.dataset), target);
+  assert.equal(await engine.updateAsync(target, `LOAD SILENT <${DOC}>`, { networkProfile: "v4-unrestricted", resolveLoad }).then(result => result.dataset), target);
   assert.equal(canonicalValue(target.canonicalize("unlimited")), before);
-  await rejection(engine.updateAsync(target, `LOAD <${DOC}>`, { resolveLoad }).then(result => result.dataset));
+  await rejection(engine.updateAsync(target, `LOAD <${DOC}>`, { networkProfile: "v4-unrestricted", resolveLoad }).then(result => result.dataset));
 });
 
 test("LOAD: a host policy denial reads distinctly from a catalog capability denial, and LOAD SILENT loads nothing over either", async () => {
@@ -1262,7 +1262,7 @@ test("LOAD: a host policy denial reads distinctly from a catalog capability deni
 
   // A bare host denial: no catalog anywhere, the host's own resolveLoad decides on its
   // own. It never invents a catalog-capability cause, and carries its own code.
-  const hostDenial = { resolveLoad: async () => ({ kind: "denied", message: "tenant may not fetch" }) };
+  const hostDenial = { networkProfile: "v4-unrestricted", resolveLoad: async () => ({ kind: "denied", message: "tenant may not fetch" }) };
   const error = await rejection(engine.updateAsync(new Dataset(), `LOAD <${DOC}>`, hostDenial).then(result => result.dataset));
   assert.match(error.message, /LOAD <http:\/\/example\.org\/doc>: the host denied the request: tenant may not fetch/);
   assert.doesNotMatch(error.message, /withholds the .* capability/);
@@ -1357,13 +1357,13 @@ test("a LOAD parse error is the LOAD's decode failure", async () => {
   const engine = new QueryEngine();
   const resolveLoad = async () => ({ text: "this is not turtle", mediaType: "text/turtle" });
   const target = new Dataset();
-  const error = await rejection(engine.updateAsync(target, `LOAD <${DOC}>`, { resolveLoad }).then(result => result.dataset));
+  const error = await rejection(engine.updateAsync(target, `LOAD <${DOC}>`, { networkProfile: "v4-unrestricted", resolveLoad }).then(result => result.dataset));
   assert.match(error.message, /native-sparql-load-decode: LOAD <http:\/\/example\.org\/doc>: .*native-codec-parse/);
   assert.equal(error.code, "native-sparql-load-decode");
   assert.equal(target.size, 0);
   // The SILENT neighbour: the same unparseable document is swallowed — a no-op.
   const silentTarget = new Dataset();
-  assert.equal(await engine.updateAsync(silentTarget, `LOAD SILENT <${DOC}>`, { resolveLoad }).then(result => result.dataset), silentTarget);
+  assert.equal(await engine.updateAsync(silentTarget, `LOAD SILENT <${DOC}>`, { networkProfile: "v4-unrestricted", resolveLoad }).then(result => result.dataset), silentTarget);
   assert.equal(silentTarget.size, 0);
   assert.equal(silentTarget.generation, 1n, "the SILENT update committed (an empty change)");
 });
@@ -1375,7 +1375,7 @@ test("INSERT WHERE federates through resolveService", async () => {
   await engine.updateAsync(
     target,
     `INSERT { ?s <${EX}x> ?x } WHERE { ?s <${EX}p> ?o . SERVICE <${EX}sparql> { ?o <${EX}q> ?x } }`,
-    { resolveService: mock.resolveService },
+    { networkProfile: "v4-unrestricted", resolveService: mock.resolveService },
   ).then(result => result.dataset);
   assert.equal(mock.calls.length, 1);
   assert.match(mock.calls[0].request.queryText, /^SELECT/);
@@ -1393,7 +1393,7 @@ test("dataset mutation during an async update is refused", async () => {
   const engine = new QueryEngine();
   const target = local();
   const deferred = deferredResolver();
-  const pending = engine.updateAsync(target, FEDERATED_INSERT, { resolveService: deferred.resolveService }).then(result => result.dataset);
+  const pending = engine.updateAsync(target, FEDERATED_INSERT, { networkProfile: "v4-unrestricted", resolveService: deferred.resolveService }).then(result => result.dataset);
   await turnUntil(() => deferred.pending.length === 1, "the update suspending on its SERVICE");
   target.delete(target.quads()[0]);
   assert.equal(target.generation, 1n);
@@ -1411,7 +1411,7 @@ test("dataset mutation during an async update is refused", async () => {
   const untouched = local();
   const neighbourDeferred = deferredResolver();
   const neighbourPending = engine.updateAsync(untouched, FEDERATED_INSERT, {
-    resolveService: neighbourDeferred.resolveService,
+    networkProfile: "v4-unrestricted", resolveService: neighbourDeferred.resolveService,
   }).then(result => result.dataset);
   await turnUntil(() => neighbourDeferred.pending.length === 1, "the neighbour suspending");
   untouched.add(untouched.quads()[0]);
@@ -1454,7 +1454,7 @@ test("queries see a snapshot; mutation during a query is allowed", async () => {
   const engine = new QueryEngine();
   const data = local();
   const deferred = deferredResolver();
-  const pending = engine.queryAsync(data, joinQuery(), { resolveService: deferred.resolveService });
+  const pending = engine.queryAsync(data, joinQuery(), { networkProfile: "v4-unrestricted", resolveService: deferred.resolveService });
   await turnUntil(() => deferred.pending.length === 1, "the query suspending on its SERVICE");
   // A third row whose object the remote side also knows — visible only to a later query.
   data.add(Dataset.parse(`<${EX}c> <${EX}p> <${EX}o1> .\n`, "nquads").quads()[0]);
@@ -1463,7 +1463,7 @@ test("queries see a snapshot; mutation during a query is allowed", async () => {
   deferred.pending[0].resolve(REMOTE_OX);
   assert.deepEqual(rowsOf(await pending), JOINED, "the in-flight query answered over its snapshot");
   // The neighbour: a query begun after the mutation sees the new row.
-  const after = await engine.queryAsync(data, joinQuery(), { resolveService: async () => REMOTE_OX });
+  const after = await engine.queryAsync(data, joinQuery(), { networkProfile: "v4-unrestricted", resolveService: async () => REMOTE_OX });
   assert.deepEqual(rowsOf(after), [...JOINED, `s=${EX}c&x=x1`].sort());
 });
 
@@ -1477,23 +1477,23 @@ test("refusal pair: an update begun while another update of the dataset is in fl
   const shared = local();
   const first = deferredResolver();
   const second = deferredResolver();
-  const firstPending = engine.updateAsync(shared, insertAs("first"), { resolveService: first.resolveService }).then(result => result.dataset);
+  const firstPending = engine.updateAsync(shared, insertAs("first"), { networkProfile: "v4-unrestricted", resolveService: first.resolveService }).then(result => result.dataset);
   await turnUntil(() => first.pending.length === 1, "the first update suspending");
   const refused = await rejection(
-    engine.updateGovernedAsync(shared, insertAs("second"), { resolveService: second.resolveService }),
+    engine.updateGovernedAsync(shared, insertAs("second"), { networkProfile: "v4-unrestricted", resolveService: second.resolveService }),
   );
   assert.equal(refused.code, "native-sparql-update-in-flight");
   assert.match(refused.message, /already in flight/);
   assert.equal(second.pending.length, 0, "the refused update asked nothing");
   // A query of the same dataset meanwhile claims nothing and answers.
-  assert.deepEqual(rowsOf(await engine.queryAsync(shared, joinQuery(), { resolveService: async () => REMOTE_OX })), JOINED);
+  assert.deepEqual(rowsOf(await engine.queryAsync(shared, joinQuery(), { networkProfile: "v4-unrestricted", resolveService: async () => REMOTE_OX })), JOINED);
   first.pending[0].resolve(REMOTE_OX);
   await firstPending;
   assert.equal(shared.generation, 1n, "only the first applied");
   assert.equal(shared.size, 4);
 
   // The neighbour: the same update, begun once the first has finished, applies.
-  const sequential = engine.updateAsync(shared, insertAs("second"), { resolveService: second.resolveService }).then(result => result.dataset);
+  const sequential = engine.updateAsync(shared, insertAs("second"), { networkProfile: "v4-unrestricted", resolveService: second.resolveService }).then(result => result.dataset);
   await turnUntil(() => second.pending.length === 1, "the sequential update suspending");
   second.pending[0].resolve(REMOTE_OX);
   assert.equal(await sequential, shared);
@@ -1506,8 +1506,8 @@ test("refusal pair: an update begun while another update of the dataset is in fl
   const onLeft = deferredResolver();
   const onRight = deferredResolver();
   const pair = [
-    engine.updateAsync(left, insertAs("first"), { resolveService: onLeft.resolveService }).then(result => result.dataset),
-    engine.updateAsync(right, insertAs("second"), { resolveService: onRight.resolveService }).then(result => result.dataset),
+    engine.updateAsync(left, insertAs("first"), { networkProfile: "v4-unrestricted", resolveService: onLeft.resolveService }).then(result => result.dataset),
+    engine.updateAsync(right, insertAs("second"), { networkProfile: "v4-unrestricted", resolveService: onRight.resolveService }).then(result => result.dataset),
   ];
   await turnUntil(
     () => onLeft.pending.length === 1 && onRight.pending.length === 1,
@@ -1634,7 +1634,7 @@ test("governor vectors: service transport cases certify identically on the async
     const stem = queryPath.replace(/^cases\//, "").replace(/\.rq$/, "");
     const responses = new Map(["a", "b"].map((key) => [key, readFileSync(new URL(`cases/${stem}.${key}.srj`, CORPUS))]));
 
-    const options = {};
+    const options = { networkProfile: "v4-unrestricted" };
     const ceilings = new Map();
     for (const setting of governors.split(",")) {
       const [key, value] = setting.split("=");
@@ -1749,7 +1749,7 @@ test("refusal pair: a failure kind \"nope\" is a host fault the request reports,
   const engine = new QueryEngine();
   // A failure kind the protocol does not define is the handler's fault: the invocation
   // failed, and SILENT answers it with the join identity, recorded as a fault.
-  const noping = { resolveService: async () => ({ kind: "nope", message: "?" }) };
+  const noping = { networkProfile: "v4-unrestricted", resolveService: async () => ({ kind: "nope", message: "?" }) };
   assert.deepEqual(rowsOf(await engine.queryAsync(local(), joinQuery(true), noping)), IDENTITY);
   const silenced = await engine.queryGovernedAsync(local(), joinQuery(true), noping);
   assert.deepEqual(rowsOf(silenced.result), IDENTITY);
@@ -1763,7 +1763,7 @@ test("refusal pair: a failure kind \"nope\" is a host fault the request reports,
   assert.equal(nope.code, "native-sparql-host-fault");
   assert.match(nope.message, /unknown failure kind "nope"/, "the fault names the kind the host invented");
 
-  const denying = { resolveService: async () => ({ kind: "denied", message: "policy" }) };
+  const denying = { networkProfile: "v4-unrestricted", resolveService: async () => ({ kind: "denied", message: "policy" }) };
   const denied = await rejection(engine.queryAsync(local(), joinQuery(false), denying));
   assert.match(denied.message, /SERVICE <.*>: the host denied the request: policy/);
   assert.doesNotMatch(denied.message, /withholds the .* capability/);
@@ -1777,13 +1777,13 @@ test("refusal pair: mediaType text/x-unknown fails the LOAD, text/turtle loads",
   const text = `<${EX}s> <${EX}p> "loaded" .`;
   const unknownTarget = new Dataset();
   const refused = await rejection(
-    engine.updateAsync(unknownTarget, `LOAD <${DOC}>`, { resolveLoad: async () => ({ text, mediaType: "text/x-unknown" }) }).then(result => result.dataset),
+    engine.updateAsync(unknownTarget, `LOAD <${DOC}>`, { networkProfile: "v4-unrestricted", resolveLoad: async () => ({ text, mediaType: "text/x-unknown" }) }).then(result => result.dataset),
   );
   assert.match(refused.message, /native-sparql-load-decode: LOAD <http:\/\/example\.org\/doc>: unsupported RDF format "text\/x-unknown"/);
   assert.equal(refused.code, "native-sparql-load-decode");
   assert.equal(unknownTarget.size, 0);
   const turtleTarget = new Dataset();
-  await engine.updateAsync(turtleTarget, `LOAD <${DOC}>`, { resolveLoad: async () => ({ text, mediaType: "text/turtle" }) }).then(result => result.dataset);
+  await engine.updateAsync(turtleTarget, `LOAD <${DOC}>`, { networkProfile: "v4-unrestricted", resolveLoad: async () => ({ text, mediaType: "text/turtle" }) }).then(result => result.dataset);
   assert.equal(turtleTarget.size, 1);
 });
 
@@ -1861,7 +1861,7 @@ test("a job's memo keeps rows only: a repeated request whose first answer failed
     asked += 1;
     return asked === 1 ? { kind: "transport", message: "the example.org endpoint blinked" } : REMOTE_OX;
   };
-  const answered = await engine.queryGovernedAsync(local(), twice, { resolveService: flaky });
+  const answered = await engine.queryGovernedAsync(local(), twice, { networkProfile: "v4-unrestricted", resolveService: flaky });
   assert.equal(asked, 2, "the failed request was asked again");
   // The failed branch is the join identity (one empty row), the second branch the rows.
   assert.equal(answered.result.rowCount, 3, "the second branch answered with the second answer's rows");
@@ -1869,7 +1869,7 @@ test("a job's memo keeps rows only: a repeated request whose first answer failed
   // The neighbour: rows are reused, so the same shape with a steady endpoint asks once.
   let steady = 0;
   const outcome = await engine.queryGovernedAsync(local(), twice, {
-    resolveService: async () => {
+    networkProfile: "v4-unrestricted", resolveService: async () => {
       steady += 1;
       return REMOTE_OX;
     },

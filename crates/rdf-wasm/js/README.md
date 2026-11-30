@@ -686,7 +686,7 @@ invent, and the failure it reports decides what `SILENT` does with it.
 This handler sends each request with `fetch`:
 
 ```js resolve-service-recipe
-import { ready, Dataset, QueryEngine } from "@blackcatinformatics/purrdf";
+import { ready, Dataset, QueryEngine, ServiceCatalog } from "@blackcatinformatics/purrdf";
 
 await ready();
 
@@ -714,6 +714,8 @@ async function resolveService(request, { signal }) {
 }
 
 const engine = new QueryEngine();
+const catalog = new ServiceCatalog();
+catalog.addService("https://remote.example.org/sparql", JSON.stringify({ capabilities: ["query", "network"] }));
 const dataset = Dataset.parse(
   "<https://example.org/a> <https://example.org/p> <https://example.org/o1> .\n",
   "nquads",
@@ -724,22 +726,33 @@ const { rows } = await engine.selectAsync(
      ?s <https://example.org/p> ?o
      SERVICE <https://remote.example.org/sparql> { ?o <https://example.org/q> ?x }
    }`,
-  { resolveService },
+  { catalog, resolveService },
 );
 for (const row of rows) console.log(row.s.value, row.x.value);
 ```
 
-A `ServiceCatalog` passed as `catalog` authorizes every request — every `SERVICE`, and
+A `ServiceCatalog` passed as `catalog` is required by the default `secure-v1` network
+profile and authorizes every request — every `SERVICE`, and
 every `LOAD` source and redirect — before the handler is called. It denies by default,
-holds one profile per endpoint and an optional fallback, and a profile grants the
+holds one profile per endpoint and an optional unlisted profile, enabled only by
+`allowUnlisted`, and a profile grants the
 capabilities `query`, `network` and `credentials` and may add headers, a credential
 header, a `User-Agent` and a `timeoutMs` (at most 2 147 483 647, the longest delay a
 JavaScript timer honours): the job abandons a request still unanswered at that timeout,
 as a transport failure, or at its deadline when that falls first. A denied request fails
 the query, and under `SERVICE SILENT` is the join identity recorded as `"denied"`. The
 catalog is copied, so it stays usable for later operations.
+`networkProfile: "v4-unrestricted"` preserves the unrestricted v4 host behavior as an
+explicit compatibility decision and cannot be combined with a catalog.
 `localServices: { [endpoint]: dataset }` answers the
 named endpoints in process from a snapshot of a `Dataset`, without calling the handler.
+
+The handler must enforce the network boundary the catalog cannot observe. Resolve and
+pin DNS immediately before connecting, reject loopback, link-local, private-range and
+cloud-metadata addresses, and apply the decision to every resolved address to prevent
+DNS rebinding. Disable automatic redirects so each location returns to the job for fresh
+authorization. Never forward a profile's credential headers to another origin. Enforce
+`timeoutMs` through body reading and cap the response before buffering it into WASM.
 
 In a browser, the remote endpoint's CORS policy governs whether `fetch` can read its
 answer: a cross-origin endpoint that does not allow the page's origin surfaces as a

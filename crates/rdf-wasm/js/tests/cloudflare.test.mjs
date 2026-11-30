@@ -995,10 +995,10 @@ test("a LOAD response without a Content-Type is a transport failure; with one it
     fetch: async () => new Response(TTL, { headers: { "Content-Type": "text/turtle" } }),
   });
   const target = new Dataset();
-  await new QueryEngine().updateAsync(target, `LOAD <${DOC}>`, { resolveLoad }).then(result => result.dataset);
+  await new QueryEngine().updateAsync(target, `LOAD <${DOC}>`, { networkProfile: "v4-unrestricted", resolveLoad }).then(result => result.dataset);
   assert.equal(target.size, 1);
   const missing = await rejection(
-    new QueryEngine().updateAsync(new Dataset(), `LOAD <${DOC}>`, { resolveLoad: bare }).then(result => result.dataset),
+    new QueryEngine().updateAsync(new Dataset(), `LOAD <${DOC}>`, { networkProfile: "v4-unrestricted", resolveLoad: bare }).then(result => result.dataset),
   );
   assert.match(missing.message, /no Content-Type/);
 });

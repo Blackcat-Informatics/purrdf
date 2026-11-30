@@ -1048,7 +1048,7 @@ function shaclRefusalFailure(job, signal) {
  * constructor that declares the entry's argument list, `settle` drains the finished job
  * into what the entry returns. The twin's arguments are the constructor's, then the host
  * options (`resolveService`, `resolveLoad`, `signal`, `yieldEveryPolls`, `catalog`,
- * `localServices`) and, for every entry that evaluates patterns — each validation,
+ * `networkProfile`, `localServices`) and, for every entry that evaluates patterns — each validation,
  * entailment, rules and node-expression entry — `xpathRegex`: the dated XPath law its
  * synchronous twin takes as its trailing argument, carried in the options object so the
  * options keep their position.
