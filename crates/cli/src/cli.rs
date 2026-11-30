@@ -824,7 +824,7 @@ impl Command {
                 | Self::Validate(_)
                 | Self::Shex(_)
                 | Self::Describe(_)
-                | Self::Rules(_)
+                | Self::Rules(RulesArgs { check: None, .. })
                 | Self::NodeExpr(_)
                 | Self::Shapes { .. }
                 | Self::Shacl {

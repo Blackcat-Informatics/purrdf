@@ -146,14 +146,19 @@ impl Request {
 
     /// Refuse unused supplied controls before any raw output, then publish all finalized runs.
     pub(crate) fn before_output(&self) -> Result<(), CliError> {
-        self.validate_output_policy()?;
+        self.validate_authentication_use()?;
+        self.validate_receipt_use()?;
         self.publish_outputs()
     }
 
-    fn validate_output_policy(&self) -> Result<(), CliError> {
+    fn validate_authentication_use(&self) -> Result<(), CliError> {
         if self.gts_authentication.is_some() && !self.resolved_gts_input.get() {
             return Err(unused_gts_authentication());
         }
+        Ok(())
+    }
+
+    fn validate_receipt_use(&self) -> Result<(), CliError> {
         if self.destination.is_some() && !self.demanded {
             return Err(CliError::Usage("the selected path performs no canonicalization; remove --canonical-search and --canonicalization-receipts".to_owned()));
         }
@@ -228,16 +233,19 @@ impl Request {
         Ok(())
     }
 
-    /// Validate every output guard before publishing success or failure artifacts.
-    /// Publication failures never replace the original native refusal owner.
+    /// Validate authentication use before publishing success or failure artifacts.
+    /// An undemanded receipt is a success-path usage error; on failure it withholds
+    /// artifacts without replacing the original native refusal owner.
     pub(crate) fn finish<T>(&self, result: Result<T, CliError>) -> Result<T, CliError> {
-        self.validate_output_policy()?;
+        self.validate_authentication_use()?;
         match result {
             Ok(value) => {
+                self.validate_receipt_use()?;
                 self.publish_outputs()?;
                 Ok(value)
             }
             Err(error @ CliError::ReceiptPublication { .. }) => Err(error),
+            Err(original) if self.validate_receipt_use().is_err() => Err(original),
             Err(original) => match self.publish_outputs() {
                 Ok(()) => Err(original),
                 Err(CliError::ReceiptPublication {

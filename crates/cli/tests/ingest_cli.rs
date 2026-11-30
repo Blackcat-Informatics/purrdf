@@ -559,6 +559,127 @@ fn unused_authenticated_gts_policy_withholds_canonical_receipts() {
     assert!(!Path::new(&refused_receipt).exists());
 }
 
+/// Check-only rules refuse unused authentication before stdout; evaluated rules consume it.
+#[test]
+fn rules_check_refuses_authentication_before_stdout_and_rules_run_accepts_gts() {
+    let dir = purrdf_testkit::temp_dir!().expect("tempdir");
+    let dir = dir.path();
+    let rules = write_file(
+        dir,
+        "tag.srl",
+        concat!(
+            "PREFIX ex: <https://example.org/>\n",
+            "RULE { ?x ex:tagged true } WHERE { ?x ex:p ?o }\n",
+        ),
+    );
+
+    let ordinary = run(&["rules", "--srl", &rules, "--check"]);
+    assert!(ordinary.status.success(), "{}", stderr(&ordinary));
+    assert_ne!(ordinary.stdout, Vec::<u8>::new());
+
+    let refused = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "rules",
+        "--srl",
+        &rules,
+        "--check",
+    ]);
+    assert!(!refused.status.success());
+    assert!(stderr(&refused).contains("requires at least one resolved GTS input"));
+    assert_eq!(refused.stdout, Vec::<u8>::new());
+
+    let (bytes, key, head) = authenticated_v2_rows_fixture();
+    let gts = write_bytes(dir, "rules.gts", &bytes);
+    let output = path(dir, "inferred.nt");
+    let accepted = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        &key,
+        "--gts-expected-head",
+        &head,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "rules",
+        "--srl",
+        &rules,
+        "--to",
+        "ntriples",
+        &gts,
+        &output,
+    ]);
+    assert!(accepted.status.success(), "{}", stderr(&accepted));
+    let inferred = std::fs::read_to_string(output).expect("read inferred graph");
+    assert!(
+        inferred.contains("<https://example.org/tagged>"),
+        "{inferred}"
+    );
+}
+
+/// A genuine GTS head refusal outranks unrelated undemanded receipt controls.
+#[test]
+fn gts_head_failure_precedes_undemanded_receipt_validation() {
+    let dir = purrdf_testkit::temp_dir!().expect("tempdir");
+    let dir = dir.path();
+    let bytes = purrdf_hash::hex::decode_canonical(AUTHENTICATED_GTS_HEX).unwrap();
+    let gts = write_bytes(dir, "signed.gts", &bytes);
+
+    let refused_receipt = path(dir, "wrong-head-receipts.json");
+    let wrong_head = "00".repeat(32);
+    let refused = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        &wrong_head,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "--canonical-search",
+        "unlimited",
+        "--canonicalization-receipts",
+        &refused_receipt,
+        "consistency",
+        &gts,
+    ]);
+    let diagnostic = stderr(&refused);
+    assert!(!refused.status.success());
+    assert!(
+        diagnostic.contains("differs from the caller-pinned head"),
+        "{diagnostic}"
+    );
+    assert!(
+        !diagnostic.contains("performs no canonicalization"),
+        "{diagnostic}"
+    );
+    assert_eq!(refused.stdout, Vec::<u8>::new());
+    assert!(!Path::new(&refused_receipt).exists());
+
+    let valid_receipt = path(dir, "accepted-receipts.json");
+    let accepted = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "--canonical-search",
+        "unlimited",
+        "--canonicalization-receipts",
+        &valid_receipt,
+        "consistency",
+        &gts,
+    ]);
+    assert!(accepted.status.success(), "{}", stderr(&accepted));
+    assert_ne!(accepted.stdout, Vec::<u8>::new());
+    assert!(Path::new(&valid_receipt).is_file());
+}
+
 /// A selected GTS authentication policy must apply to at least one resolved source;
 /// native and pack sources remain valid neighbours when an authenticated GTS is present.
 #[test]
