@@ -272,55 +272,68 @@ fn digest_proof_before_use(
     let Some(artifact) = acquisition_artifact(&commands[acquisition].1) else {
         return false;
     };
-    let mut verified = false;
+    let mut state = DigestProofState { verified: false };
     let mut saw_proof = false;
     let mut saw_use = false;
-    let mut case_proof = None;
-    for (offset, (_, command)) in commands[acquisition + 1..].iter().enumerate() {
-        let index = acquisition + offset + 1;
+    let mut case = None;
+    for (_, command) in &commands[acquisition + 1..] {
         let code = shell_code(command);
         if code.is_empty() {
             continue;
         }
         if case_start(code) {
-            case_proof = Some(verified);
+            if case.is_some() {
+                return false;
+            }
+            case = Some(CasePaths::new(state));
             continue;
         }
         if case_branch(code) {
-            if let Some(proof) = case_proof {
-                verified = proof;
-            }
+            let Some(paths) = case.as_mut() else {
+                return false;
+            };
+            state = paths.begin_branch(state, code);
+            continue;
+        }
+        if code.trim() == ";;" {
+            let Some(paths) = case.as_mut() else {
+                return false;
+            };
+            paths.close_branch(state);
             continue;
         }
         if case_end(code) {
-            case_proof = None;
-            verified = false;
+            let Some(paths) = case.take() else {
+                return false;
+            };
+            state = paths.finish(state, |states| DigestProofState {
+                verified: states.iter().all(|branch| branch.verified),
+            });
             continue;
         }
         if enforces_sha256(
             commands,
             acquisition,
-            index,
             code,
             &artifact,
             selector,
             digest,
             paired_selector,
         ) {
-            verified = true;
+            state.verified = true;
             saw_proof = true;
             continue;
         }
         if canonical_artifact_use(code, &artifact) {
-            if !verified {
+            if !state.verified {
                 return false;
             }
             saw_use = true;
-            verified = false;
+            state.verified = false;
             continue;
         }
         if canonical_artifact_mutation(code, &artifact) {
-            verified = false;
+            state.verified = false;
             continue;
         }
         if canonical_epoch_transition(code, &artifact) {
@@ -328,14 +341,65 @@ fn digest_proof_before_use(
         }
         return false;
     }
-    saw_proof && (verified || saw_use)
+    case.is_none() && saw_proof && (state.verified || saw_use)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+struct DigestProofState {
+    verified: bool,
+}
+
+struct CasePaths<T: Copy> {
+    entry: T,
+    branches: Vec<T>,
+    active: bool,
+    has_default: bool,
+}
+
+impl<T: Copy> CasePaths<T> {
+    fn new(entry: T) -> Self {
+        Self {
+            entry,
+            branches: Vec::new(),
+            active: false,
+            has_default: false,
+        }
+    }
+
+    fn begin_branch(&mut self, current: T, command: &str) -> T {
+        if self.active {
+            self.branches.push(current);
+        }
+        self.has_default |= command.trim_start().starts_with("*)");
+        self.active = !canonical_case_failure_branch(command);
+        self.entry
+    }
+
+    fn close_branch(&mut self, current: T) {
+        if self.active {
+            self.branches.push(current);
+            self.active = false;
+        }
+    }
+
+    fn finish(mut self, current: T, merge: impl FnOnce(&[T]) -> T) -> T {
+        if self.active {
+            self.branches.push(current);
+        }
+        if !self.has_default {
+            self.branches.push(self.entry);
+        }
+        if self.branches.is_empty() {
+            self.entry
+        } else {
+            merge(&self.branches)
+        }
+    }
+}
+
 fn enforces_sha256(
     commands: &[(usize, String)],
     acquisition: usize,
-    proof: usize,
     command: &str,
     artifact: &str,
     selector: &str,
@@ -349,7 +413,6 @@ fn enforces_sha256(
                 && digest_operand_matches(
                     commands,
                     acquisition,
-                    proof,
                     &digest_operand,
                     selector,
                     digest,
@@ -376,7 +439,6 @@ fn enforces_sha256(
                     digest_operand_matches(
                         commands,
                         acquisition,
-                        proof,
                         operand,
                         selector,
                         digest,
@@ -441,47 +503,37 @@ fn checksum_record(record: &str) -> Option<(String, String)> {
 
 fn canonical_local_sha256_proof(
     commands: &[(usize, String)],
-    proof: usize,
+    acquisition: usize,
     command: &str,
     artifact: &str,
 ) -> bool {
     let parsed = ParsedShell::new(command);
     sha256_record_operands(&parsed).is_some_and(|(digest, candidate)| {
         candidate == artifact
-            && local_sha256_operand(commands, proof, &digest)
+            && local_sha256_operand(commands, acquisition, &digest)
             && canonical_sha256sum_verifier(&parsed.invocations[1])
     })
 }
 
-fn local_sha256_operand(commands: &[(usize, String)], proof: usize, operand: &str) -> bool {
+fn local_sha256_operand(commands: &[(usize, String)], acquisition: usize, operand: &str) -> bool {
     if sha256_digest(operand) {
         return true;
     }
     let Some(name) = shell_variable_name(operand) else {
         return false;
     };
-    latest_assignment(commands, proof, name).is_some_and(|(_, value)| sha256_digest(&value))
-        || commands[..proof].iter().any(|(_, command)| {
-            ParsedShell::new(shell_code(command))
-                .invocations
-                .iter()
-                .flatten()
-                .any(|token| {
-                    assignment(token)
-                        .is_some_and(|(candidate, value)| candidate == name && sha256_digest(value))
-                })
-        })
+    latest_assignment(commands, acquisition, name).is_some_and(|(assignment, value)| {
+        sha256_digest(&value) && binding_is_fresh(commands, assignment, acquisition)
+    })
 }
 
 fn sha256_digest(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn digest_operand_matches(
     commands: &[(usize, String)],
     acquisition: usize,
-    proof: usize,
     operand: &str,
     selector: &str,
     expected: &str,
@@ -494,15 +546,20 @@ fn digest_operand_matches(
     let Some(name) = shell_variable_name(operand) else {
         return false;
     };
-    if let Some((assignment, value)) = latest_assignment(commands, proof, name)
-        && (assignment >= acquisition || value == expected)
+    if let Some((assignment, value)) = latest_assignment(commands, acquisition, name)
+        && value == expected
+        && binding_is_fresh(commands, assignment, acquisition)
     {
         return value == expected;
     }
     if paired_selector
         && commands[..acquisition]
             .iter()
-            .any(|(_, candidate)| paired_variable_assignment(candidate, name, selector, expected))
+            .enumerate()
+            .any(|(assignment, (_, candidate))| {
+                paired_variable_assignment(candidate, name, selector, expected)
+                    && binding_is_fresh(commands, assignment, acquisition)
+            })
     {
         return true;
     }
@@ -511,6 +568,50 @@ fn digest_operand_matches(
         && commands[..acquisition].iter().any(|(_, candidate)| {
             let code = shell_code(candidate);
             code.contains("read -r file digest") && code.contains("$component")
+        })
+}
+
+fn binding_is_fresh(commands: &[(usize, String)], assignment: usize, acquisition: usize) -> bool {
+    commands[assignment + 1..acquisition]
+        .iter()
+        .all(|(_, command)| canonical_binding_transition(shell_code(command)))
+}
+
+fn canonical_binding_transition(command: &str) -> bool {
+    if command.is_empty()
+        || case_start(command)
+        || case_branch(command)
+        || case_end(command)
+        || command.trim() == ";;"
+    {
+        return true;
+    }
+    if canonical_version_assignment(command, "") {
+        return true;
+    }
+    let parsed = ParsedShell::new(command);
+    if nested_shell_execution(command) {
+        return false;
+    }
+    if canonical_case_assignments(command, "") || canonical_test_failure(command, "") {
+        return true;
+    }
+    if !parsed.separators.is_empty() {
+        return canonical_assignment_sequence(&parsed);
+    }
+    parsed.invocations.len() == 1
+        && (matches!(shell_program(&parsed.invocations[0]), Some("set" | "test"))
+            || parsed.invocations[0]
+                .iter()
+                .all(|token| assignment(token).is_some())
+            || shell_program(&parsed.invocations[0]).is_some_and(|program| program == "mkdir"))
+}
+
+fn canonical_assignment_sequence(parsed: &ParsedShell) -> bool {
+    !parsed.separators.is_empty()
+        && parsed.separators.iter().all(|separator| separator == ";")
+        && parsed.invocations.iter().all(|invocation| {
+            !invocation.is_empty() && invocation.iter().all(|token| assignment(token).is_some())
         })
 }
 
@@ -536,41 +637,65 @@ fn sri_proof_before_use(commands: &[(usize, String)], acquisition: usize, digest
     let Some(artifact) = acquisition_artifact(&commands[acquisition].1) else {
         return false;
     };
-    let mut decoded = false;
-    let mut hashed = false;
-    let mut verified = false;
+    let integrity_approved =
+        latest_assignment(commands, acquisition, "integrity").is_some_and(|(assignment, value)| {
+            value == digest && binding_is_fresh(commands, assignment, acquisition)
+        });
+    let mut state = SriProofState {
+        decoded: false,
+        hashed: false,
+        verified: false,
+        integrity_approved,
+    };
     let mut saw_proof = false;
     let mut saw_use = false;
-    let mut case_proof = None;
-    for (offset, (_, command)) in commands[acquisition + 1..].iter().enumerate() {
-        let index = acquisition + offset + 1;
+    let mut case = None;
+    for (_, command) in &commands[acquisition + 1..] {
         let code = shell_code(command);
         if code.is_empty() {
             continue;
         }
         if case_start(code) {
-            case_proof = Some(verified);
+            if case.is_some() {
+                return false;
+            }
+            case = Some(CasePaths::new(state));
             continue;
         }
         if case_branch(code) {
-            if let Some(proof) = case_proof {
-                verified = proof;
-            }
+            let Some(paths) = case.as_mut() else {
+                return false;
+            };
+            state = paths.begin_branch(state, code);
+            continue;
+        }
+        if code.trim() == ";;" {
+            let Some(paths) = case.as_mut() else {
+                return false;
+            };
+            paths.close_branch(state);
             continue;
         }
         if case_end(code) {
-            case_proof = None;
-            verified = false;
+            let Some(paths) = case.take() else {
+                return false;
+            };
+            state = paths.finish(state, merge_sri_states);
             continue;
         }
-        let decoded_step = canonical_sri_decode(code)
-            && latest_assignment(commands, index, "integrity")
-                .is_some_and(|(_, value)| value == digest);
-        decoded |= decoded_step;
+        if let Some(value) = exact_assignment(code, "integrity") {
+            state.integrity_approved = value == digest;
+            state.decoded = false;
+            state.hashed = false;
+            state.verified = false;
+            continue;
+        }
+        let decoded_step = canonical_sri_decode(code) && state.integrity_approved;
+        state.decoded |= decoded_step;
         let hashed_step = canonical_sri_hash(code, &artifact);
-        hashed |= hashed_step;
-        if decoded && hashed && canonical_sri_comparison(code) {
-            verified = true;
+        state.hashed |= hashed_step;
+        if state.decoded && state.hashed && canonical_sri_comparison(code) {
+            state.verified = true;
             saw_proof = true;
             continue;
         }
@@ -578,17 +703,17 @@ fn sri_proof_before_use(commands: &[(usize, String)], acquisition: usize, digest
             continue;
         }
         if canonical_artifact_use(code, &artifact) {
-            if !verified {
+            if !state.verified {
                 return false;
             }
             saw_use = true;
-            verified = false;
+            state.verified = false;
             continue;
         }
         if canonical_artifact_mutation(code, &artifact) {
-            decoded = false;
-            hashed = false;
-            verified = false;
+            state.decoded = false;
+            state.hashed = false;
+            state.verified = false;
             continue;
         }
         if canonical_epoch_transition(code, &artifact) {
@@ -596,7 +721,39 @@ fn sri_proof_before_use(commands: &[(usize, String)], acquisition: usize, digest
         }
         return false;
     }
-    saw_proof && (verified || saw_use)
+    case.is_none() && saw_proof && (state.verified || saw_use)
+}
+
+#[derive(Clone, Copy)]
+// These independent facts are intersected when mutually exclusive shell paths rejoin.
+#[allow(clippy::struct_excessive_bools)]
+struct SriProofState {
+    decoded: bool,
+    hashed: bool,
+    verified: bool,
+    integrity_approved: bool,
+}
+
+fn merge_sri_states(states: &[SriProofState]) -> SriProofState {
+    SriProofState {
+        decoded: states.iter().all(|branch| branch.decoded),
+        hashed: states.iter().all(|branch| branch.hashed),
+        verified: states.iter().all(|branch| branch.verified),
+        integrity_approved: states.iter().all(|branch| branch.integrity_approved),
+    }
+}
+
+fn exact_assignment(command: &str, name: &str) -> Option<String> {
+    let parsed = ParsedShell::new(command);
+    if !parsed.separators.is_empty()
+        || parsed.invocations.len() != 1
+        || parsed.invocations[0].len() != 1
+    {
+        return None;
+    }
+    assignment(&parsed.invocations[0][0])
+        .filter(|(candidate, _)| *candidate == name)
+        .map(|(_, value)| value.to_owned())
 }
 
 fn acquisition_artifact(command: &str) -> Option<String> {
@@ -708,6 +865,9 @@ fn canonical_sri_comparison(command: &str) -> bool {
 }
 
 fn canonical_artifact_use(command: &str, artifact: &str) -> bool {
+    if nested_shell_execution(command) {
+        return false;
+    }
     let parsed = ParsedShell::new(command);
     if parsed.separators.iter().any(|separator| separator != "|") {
         return false;
@@ -716,25 +876,44 @@ fn canonical_artifact_use(command: &str, artifact: &str) -> bool {
         return false;
     };
     canonical_artifact_invocation(first, artifact)
-        && parsed.invocations[1..].iter().all(|invocation| {
-            shell_program(invocation)
-                .is_some_and(|program| matches!(program, "awk" | "grep" | "head"))
-        })
+        && match parsed.invocations.as_slice() {
+            [_] => true,
+            [_, tail] => canonical_head_tail(tail),
+            _ => false,
+        }
+}
+
+fn canonical_head_tail(invocation: &[String]) -> bool {
+    shell_program_with_index(invocation).is_some_and(|(program, index)| {
+        index == 0
+            && program == "head"
+            && invocation[index + 1..]
+                .iter()
+                .map(|token| shell_word(token))
+                .eq(["-n", "1"])
+    })
 }
 
 fn canonical_artifact_invocation(invocation: &[String], artifact: &str) -> bool {
     let Some((program, index)) = shell_program_with_index(invocation) else {
         return false;
     };
+    if index != 0 {
+        return false;
+    }
     let arguments: Vec<_> = invocation[index + 1..]
         .iter()
         .map(|token| shell_word(token))
         .collect();
     match program {
         direct if direct == artifact => !invocation_has_redirection(invocation),
-        "bash" | "sh" | "node" => arguments.first().is_some_and(|value| *value == artifact),
-        "python" | "python3" => {
+        "bash" | "sh" | "node" => {
             arguments.first().is_some_and(|value| *value == artifact)
+                && !invocation_has_redirection(invocation)
+        }
+        "python" | "python3" => {
+            (arguments.first().is_some_and(|value| *value == artifact)
+                && !invocation_has_redirection(invocation))
                 || arguments
                     .strip_prefix(&["-m", "pip", "install"])
                     .is_some_and(|arguments| pip_install_reads(arguments, artifact))
@@ -752,42 +931,79 @@ fn canonical_artifact_invocation(invocation: &[String], artifact: &str) -> bool 
 }
 
 fn tar_reads_artifact(arguments: &[&str], artifact: &str) -> bool {
-    let mut reads = false;
+    let mut mode = None;
     let mut file = None;
+    let mut compression = None;
+    let mut to_stdout = false;
+    let mut positional = false;
     let mut index = 0;
     while let Some(argument) = arguments.get(index).copied() {
-        if matches!(
-            argument,
-            "--create" | "--append" | "--update" | "--concatenate" | "--delete"
-        ) {
-            return false;
-        }
-        if matches!(argument, "--extract" | "--get" | "--list") {
-            reads = true;
-        } else if argument == "--file" {
-            index += 1;
-            file = arguments.get(index).copied();
-        } else if let Some(value) = argument.strip_prefix("--file=") {
-            file = Some(value);
-        } else if let Some(options) = argument
-            .strip_prefix('-')
-            .filter(|options| !options.starts_with('-'))
-        {
-            if options
-                .chars()
-                .any(|option| matches!(option, 'c' | 'r' | 'u' | 'A' | 'd'))
-            {
-                return false;
-            }
-            reads |= options.chars().any(|option| matches!(option, 'x' | 't'));
-            if options.contains('f') {
+        match argument {
+            "--" => positional = true,
+            "--extract" | "--get" if !positional && mode.replace('x').is_none() => {}
+            "--list" if !positional && mode.replace('t').is_none() => {}
+            "--file" if !positional => {
                 index += 1;
+                if file.is_some() {
+                    return false;
+                }
                 file = arguments.get(index).copied();
             }
+            "-C" if !positional => {
+                index += 1;
+                if arguments.get(index).is_none() {
+                    return false;
+                }
+            }
+            value if !positional && value.starts_with("--file=") => {
+                if file.is_some() {
+                    return false;
+                }
+                file = value.strip_prefix("--file=");
+            }
+            value if !positional && valid_strip_components(value) => {}
+            value if !positional && value.starts_with("--") => return false,
+            value if !positional && value.starts_with('-') => {
+                let options = &value[1..];
+                if options.is_empty()
+                    || options.matches('f').count() > 1
+                    || options
+                        .chars()
+                        .any(|option| !matches!(option, 'x' | 't' | 'z' | 'J' | 'O' | 'f'))
+                {
+                    return false;
+                }
+                for option in options.chars() {
+                    match option {
+                        'x' | 't' if mode.replace(option).is_none() => {}
+                        'z' | 'J' if compression.replace(option).is_none() => {}
+                        'O' if !to_stdout => to_stdout = true,
+                        'f' => {}
+                        _ => return false,
+                    }
+                }
+                if options.contains('f') {
+                    index += 1;
+                    if file.is_some() {
+                        return false;
+                    }
+                    file = arguments.get(index).copied();
+                }
+            }
+            _ => positional = true,
         }
         index += 1;
     }
-    reads && file == Some(artifact)
+    matches!(mode, Some('x' | 't'))
+        && (!to_stdout || mode == Some('x'))
+        && (compression.is_none() || mode == Some('x'))
+        && file == Some(artifact)
+}
+
+fn valid_strip_components(argument: &str) -> bool {
+    argument
+        .strip_prefix("--strip-components=")
+        .is_some_and(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 fn tar_file_argument<'a>(arguments: &'a [&str]) -> Option<&'a str> {
@@ -812,21 +1028,41 @@ fn tar_file_argument<'a>(arguments: &'a [&str]) -> Option<&'a str> {
 }
 
 fn unzip_reads_artifact(arguments: &[&str], artifact: &str) -> bool {
-    let mut positional = arguments
-        .iter()
-        .copied()
-        .take_while(|argument| *argument != "-d")
-        .filter(|argument| !argument.starts_with('-'));
-    positional.next() == Some(artifact) && positional.all(|argument| argument != artifact)
+    matches!(
+        arguments,
+        [candidate, "-d", _] | ["-q", candidate, "-d", _] if *candidate == artifact
+    )
 }
 
 fn install_reads_artifact(arguments: &[&str], artifact: &str) -> bool {
-    let positional: Vec<_> = arguments
-        .iter()
-        .copied()
-        .filter(|argument| !argument.starts_with('-'))
-        .collect();
-    positional.len() == 2 && positional[0] == artifact
+    install_operands(arguments).is_some_and(|(source, _)| source == artifact)
+}
+
+fn install_operands<'a>(arguments: &'a [&str]) -> Option<(&'a str, &'a str)> {
+    let mut positional = Vec::new();
+    let mut index = 0;
+    while let Some(argument) = arguments.get(index).copied() {
+        match argument {
+            "-D" => {}
+            "-m" => {
+                index += 1;
+                if arguments.get(index).is_none_or(|mode| {
+                    mode.is_empty() || !mode.bytes().all(|byte| byte.is_ascii_digit())
+                }) {
+                    return None;
+                }
+            }
+            value if value.starts_with("-Dm") => {
+                if value.len() == 3 || !value[3..].bytes().all(|byte| byte.is_ascii_digit()) {
+                    return None;
+                }
+            }
+            value if value.starts_with('-') => return None,
+            value => positional.push(value),
+        }
+        index += 1;
+    }
+    (positional.len() == 2).then(|| (positional[0], positional[1]))
 }
 
 fn npm_reads_artifact(arguments: &[&str], artifact: &str) -> bool {
@@ -1025,7 +1261,20 @@ fn canonical_epoch_transition(command: &str, artifact: &str) -> bool {
     if command.contains('`') || parsed.invocations.is_empty() {
         return false;
     }
-    if acquires_code(command) && !command.contains(artifact) {
+    if canonical_version_assignment(command, artifact)
+        || canonical_version_assertion(command, artifact)
+        || canonical_windows_installer(command, artifact)
+    {
+        return true;
+    }
+    if nested_shell_execution(command) {
+        return false;
+    }
+    if acquires_code(command)
+        && !command.contains(artifact)
+        && parsed.separators.is_empty()
+        && parsed.invocations.len() == 1
+    {
         return true;
     }
     if canonical_independent_artifact_transition(command, artifact) {
@@ -1043,7 +1292,7 @@ fn canonical_epoch_transition(command: &str, artifact: &str) -> bool {
     }
     if parsed.separators.is_empty() && parsed.invocations.len() == 1 {
         let invocation = &parsed.invocations[0];
-        if invocation.iter().all(|token| assignment(token).is_some()) && !command.contains("$(") {
+        if invocation.iter().all(|token| assignment(token).is_some()) {
             return true;
         }
         if shell_program(invocation).is_some_and(|program| {
@@ -1064,7 +1313,6 @@ fn canonical_epoch_transition(command: &str, artifact: &str) -> bool {
         }
     }
     canonical_safe_pipeline(&parsed, artifact)
-        || canonical_version_assignment(command, artifact)
         || canonical_test_failure(command, artifact)
         || canonical_wasm_opt_probe(command, artifact)
         || canonical_repository_build_transition(command, artifact)
@@ -1108,8 +1356,19 @@ fn canonical_derived_execution(invocation: &[String], artifact: &str) -> bool {
         return false;
     }
     shell_program_with_index(invocation).is_some_and(|(program, index)| {
+        let prefix = &invocation[..index];
+        let prefix_safe = prefix.is_empty()
+            || prefix == ["sudo"]
+            || prefix.iter().all(|token| assignment(token).is_some())
+            || (prefix.first().is_some_and(|token| token == "env")
+                && prefix[1..]
+                    .iter()
+                    .all(|token| assignment(token).is_some()));
+        if !prefix_safe {
+            return false;
+        }
         let raw_program = shell_word(&invocation[index]);
-        [
+        let derived_program = [
             "$runtime/",
             "${runtime}/",
             "$source/",
@@ -1127,8 +1386,30 @@ fn canonical_derived_execution(invocation: &[String], artifact: &str) -> bool {
             "${installer[0]}",
         ]
         .iter()
-        .any(|prefix| raw_program.starts_with(prefix))
-            || program == "installer"
+        .any(|prefix| raw_program.starts_with(prefix));
+        let arguments: Vec<_> = invocation[index + 1..]
+            .iter()
+            .map(|token| shell_word(token))
+            .collect();
+        (derived_program
+            && matches!(
+                arguments.as_slice(),
+                ["--version" | "version"]
+                    | ["--prefix=$runtime" | "--prefix=$rust_runtime", "--disable-ldconfig"]
+                    | ["venv", "--python", _, _]
+                    | [
+                        "pip",
+                        "sync",
+                        "--python",
+                        "$build_tools/bin/python",
+                        "--require-hashes",
+                        "--only-binary",
+                        ":all:",
+                        "scripts/python-build-requirements.txt"
+                    ]
+            ))
+            || (program == "installer"
+                && matches!(arguments.as_slice(), ["-pkg", package, "-target", "/"] if derived_path(package)))
             || derived_package_command(invocation, program, index)
     })
 }
@@ -1139,32 +1420,16 @@ fn derived_package_command(invocation: &[String], program: &str, index: usize) -
         .map(|token| shell_word(token))
         .collect();
     match program {
-        "cargo" => {
-            (arguments.first().copied() == Some("install")
-                && option_value(&arguments, "--path").is_some_and(derived_path))
-                || (arguments.first().copied() == Some("fetch")
-                    && option_value(&arguments, "--manifest-path").is_some_and(derived_path))
-        }
-        "install" => arguments
-            .iter()
-            .copied()
-            .find(|argument| !argument.starts_with('-'))
-            .is_some_and(derived_path),
+        "cargo" => match arguments.as_slice() {
+            ["install", "--path", path, "--locked"]
+            | ["install", "--locked", "--path", path]
+            | ["install", "--offline", "--path", path, "--locked"]
+            | ["fetch", "--locked", "--manifest-path", path] => derived_path(path),
+            _ => false,
+        },
+        "install" => install_operands(&arguments).is_some_and(|(source, _)| derived_path(source)),
         _ => false,
     }
-}
-
-fn option_value<'a>(arguments: &'a [&str], option: &str) -> Option<&'a str> {
-    arguments
-        .windows(2)
-        .find_map(|pair| (pair[0] == option).then_some(pair[1]))
-        .or_else(|| {
-            arguments.iter().find_map(|argument| {
-                argument
-                    .strip_prefix(option)
-                    .and_then(|value| value.strip_prefix('='))
-            })
-        })
 }
 
 fn derived_path(path: &str) -> bool {
@@ -1188,44 +1453,142 @@ fn derived_path(path: &str) -> bool {
 }
 
 fn canonical_safe_pipeline(parsed: &ParsedShell, artifact: &str) -> bool {
-    if parsed.separators.is_empty()
-        || parsed.separators.iter().any(|separator| separator != "|")
-        || parsed
-            .invocations
-            .iter()
-            .any(|invocation| invocation_contains_path(invocation, artifact))
-    {
+    if parsed.separators.as_slice() != ["|"] || parsed.invocations.len() != 2 {
         return false;
     }
-    let Some(first) = parsed.invocations.first() else {
-        return false;
-    };
-    let first_safe = canonical_derived_execution(first, artifact)
-        || shell_program(first).is_some_and(|program| program == "printf");
-    first_safe
-        && parsed.invocations[1..].iter().all(|invocation| {
-            shell_program(invocation)
-                .is_some_and(|program| matches!(program, "grep" | "awk" | "head" | "wasm-opt"))
+    let first = &parsed.invocations[0];
+    let tail = &parsed.invocations[1];
+    canonical_derived_execution(first, artifact)
+        && shell_program_with_index(tail).is_some_and(|(program, index)| {
+            program == "grep"
+                && matches!(
+                    tail[index + 1..]
+                        .iter()
+                        .map(|token| shell_word(token))
+                        .collect::<Vec<_>>()
+                        .as_slice(),
+                    ["-F" | "-Fx" | "-E", _]
+                )
         })
 }
 
 fn canonical_version_assignment(command: &str, artifact: &str) -> bool {
-    if !command.contains("$(")
-        || command.contains(artifact)
-        || !matches!(
-            command.split_once('=').map(|(name, _)| name.trim()),
-            Some("found" | "installed" | "ver" | "version")
-        )
-    {
+    if (!artifact.is_empty() && command.contains(artifact)) || command.contains('`') {
         return false;
     }
-    ["--version", "cargo install --list", "grep ", "wasm-opt "]
-        .iter()
-        .any(|required| command.contains(required))
+    let Some((name, value)) = command.split_once('=') else {
+        return false;
+    };
+    if !matches!(name.trim(), "found" | "installed" | "ver" | "version") {
+        return false;
+    }
+    let value = value.trim().trim_matches('"');
+    let Some(inner) = value
+        .strip_prefix("$(")
+        .and_then(|inner| inner.strip_suffix(')'))
+    else {
+        return false;
+    };
+    if nested_shell_execution(inner) {
+        return false;
+    }
+    let parsed = ParsedShell::new(inner);
+    match parsed.invocations.as_slice() {
+        [invocation] => canonical_version_source(invocation),
+        [source, filter] if parsed.separators.as_slice() == ["|"] => {
+            canonical_version_source(source) && canonical_version_filter(filter)
+        }
+        [source, filter, head] if parsed.separators.as_slice() == ["|", "|"] => {
+            canonical_version_source(source)
+                && canonical_version_filter(filter)
+                && shell_program_with_index(head).is_some_and(|(program, index)| {
+                    program == "head"
+                        && head[index + 1..]
+                            .iter()
+                            .map(|token| shell_word(token))
+                            .eq(["-1"])
+                })
+        }
+        _ => false,
+    }
+}
+
+fn canonical_version_source(invocation: &[String]) -> bool {
+    shell_program_with_index(invocation).is_some_and(|(program, index)| {
+        if index != 0 {
+            return false;
+        }
+        let arguments: Vec<_> = invocation[index + 1..]
+            .iter()
+            .map(|token| shell_word(token))
+            .collect();
+        matches!(
+            (program, arguments.as_slice()),
+            ("cargo", ["install", "--list"])
+                | ("grep", ["-oP", _, "Makefile"])
+                | ("wasm-opt" | "wasm-bindgen", ["--version"])
+        )
+    })
+}
+
+fn canonical_version_filter(invocation: &[String]) -> bool {
+    shell_program_with_index(invocation).is_some_and(|(program, index)| {
+        if index != 0 {
+            return false;
+        }
+        let arguments: Vec<_> = invocation[index + 1..]
+            .iter()
+            .map(|token| shell_word(token))
+            .collect();
+        matches!(
+            (program, arguments.as_slice()),
+            ("grep", ["-oE", "[0-9]+"]) | ("awk", ["{print $2}"])
+        )
+    })
+}
+
+fn canonical_windows_installer(command: &str, artifact: &str) -> bool {
+    if command.contains(artifact) || command.contains('`') {
+        return false;
+    }
+    let parsed = ParsedShell::new(command);
+    parsed.separators.is_empty()
+        && parsed.invocations.len() == 1
+        && shell_program_with_index(&parsed.invocations[0]).is_some_and(|(_, index)| {
+            parsed.invocations[0][..index] == ["MSYS_NO_PATHCONV=1"]
+                && shell_word(&parsed.invocations[0][index]) == "${installer[0]}"
+                && parsed.invocations[0][index + 1..]
+                    .iter()
+                    .map(String::as_str)
+                    .eq([
+                        "/quiet",
+                        "InstallAllUsers=0",
+                        "TargetDir=$(cygpath -w $runtime)",
+                        "Include_pip=0",
+                        "Include_test=0",
+                        "PrependPath=0",
+                    ])
+        })
+}
+
+fn canonical_version_assertion(command: &str, artifact: &str) -> bool {
+    if (!artifact.is_empty() && command.contains(artifact)) || command.contains('`') {
+        return false;
+    }
+    let parsed = ParsedShell::new(command);
+    parsed.separators.is_empty()
+        && parsed.invocations.len() == 1
+        && shell_program_with_index(&parsed.invocations[0]).is_some_and(|(program, index)| {
+            program == "test"
+                && parsed.invocations[0][index + 1..]
+                    .iter()
+                    .map(String::as_str)
+                    .eq(["$(npm --version)", "=", "$NPM_VERSION"])
+        })
 }
 
 fn canonical_test_failure(command: &str, artifact: &str) -> bool {
-    if command.contains(artifact) {
+    if (!artifact.is_empty() && command.contains(artifact)) || command.contains("$(") {
         return false;
     }
     let parsed = ParsedShell::new(command);
@@ -1245,12 +1608,19 @@ fn canonical_test_failure(command: &str, artifact: &str) -> bool {
 }
 
 fn canonical_case_assignments(command: &str, artifact: &str) -> bool {
-    if command.contains(artifact) || !command.trim_end().ends_with(";;") {
+    if (!artifact.is_empty() && command.contains(artifact)) || !command.trim_end().ends_with(";;") {
         return false;
     }
-    command
-        .trim_end_matches(';')
-        .split(';')
+    let body = command.trim_end_matches(';');
+    let body = if let Some((pattern, assignments)) = body.split_once(')') {
+        if pattern.is_empty() || pattern.contains(char::is_whitespace) {
+            return false;
+        }
+        assignments
+    } else {
+        body
+    };
+    body.split(';')
         .filter(|segment| !segment.trim().is_empty())
         .all(|segment| {
             segment
@@ -1261,22 +1631,25 @@ fn canonical_case_assignments(command: &str, artifact: &str) -> bool {
 
 fn canonical_wasm_opt_probe(command: &str, artifact: &str) -> bool {
     !command.contains(artifact)
-        && command.starts_with("printf '(module)\\n' | wasm-opt ")
-        && command.contains("--enable-simd")
-        && command.contains("-o /dev/null -")
-        && command.contains("|| { echo ")
-        && command.contains("; exit 1; }")
+        && command
+            .split_ascii_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            == "printf '(module)\\n' | wasm-opt --enable-simd -o /dev/null - || { echo \"FAIL: installed wasm-opt lacks --enable-simd support\"; exit 1; }"
 }
 
 fn canonical_repository_build_transition(command: &str, artifact: &str) -> bool {
-    if command.contains(artifact) {
+    let parsed = ParsedShell::new(command);
+    if command.contains(artifact) || !parsed.separators.is_empty() || parsed.invocations.len() != 1
+    {
         return false;
     }
+    let words: Vec<_> = parsed.invocations[0]
+        .iter()
+        .map(|token| shell_word(token))
+        .collect();
     matches!(
-        command
-            .split_ascii_whitespace()
-            .collect::<Vec<_>>()
-            .as_slice(),
+        words.as_slice(),
         ["make", "capi-bundle"]
             | ["python3", "scripts/package-text-lexicons.py"]
             | ["make", "w3c-earl", _]
@@ -1289,7 +1662,17 @@ fn canonical_repository_build_transition(command: &str, artifact: &str) -> bool 
                 "--project",
                 "package"
             ]
-    ) || command.starts_with("bash scripts/build-python-release-wheel.sh ")
+            | [
+                "bash",
+                "scripts/build-python-release-wheel.sh",
+                _,
+                _,
+                _,
+                _,
+                _,
+                _
+            ]
+    )
 }
 
 fn contains_exact_shell_word(command: &str, expected: &str) -> bool {
@@ -1306,6 +1689,13 @@ fn shell_word(token: &str) -> &str {
 
 fn shell_separator(token: &str) -> bool {
     matches!(token, "&&" | "||" | "|" | ";" | "&")
+}
+
+fn nested_shell_execution(command: &str) -> bool {
+    command.contains("$(")
+        || command.contains("<(")
+        || command.contains(">(")
+        || command.contains('`')
 }
 
 fn shell_program(invocation: &[String]) -> Option<&str> {
@@ -2606,9 +2996,19 @@ fn verified_local_archive(source: &str, archive: &str, installed: &str, install:
     }) else {
         return false;
     };
-    let mut verified = false;
-    let mut decoded = false;
-    let mut hashed = false;
+    let integrity_approved =
+        latest_assignment(&commands, acquired, "integrity").is_some_and(|(assignment, value)| {
+            value.starts_with("sha512-")
+                && value.len() > 20
+                && binding_is_fresh(&commands, assignment, acquired)
+        });
+    let mut state = SriProofState {
+        decoded: false,
+        hashed: false,
+        verified: false,
+        integrity_approved,
+    };
+    let mut case = None;
     let mut used = false;
     for (index, (_, command)) in commands
         .iter()
@@ -2620,19 +3020,53 @@ fn verified_local_archive(source: &str, archive: &str, installed: &str, install:
         if code.is_empty() {
             continue;
         }
-        if canonical_local_sha256_proof(&commands, index, code, archive) {
-            verified = true;
+        if case_start(code) {
+            if case.is_some() {
+                return false;
+            }
+            case = Some(CasePaths::new(state));
+            continue;
+        }
+        if case_branch(code) {
+            let Some(paths) = case.as_mut() else {
+                return false;
+            };
+            state = paths.begin_branch(state, code);
+            continue;
+        }
+        if code.trim() == ";;" {
+            let Some(paths) = case.as_mut() else {
+                return false;
+            };
+            paths.close_branch(state);
+            continue;
+        }
+        if case_end(code) {
+            let Some(paths) = case.take() else {
+                return false;
+            };
+            state = paths.finish(state, merge_sri_states);
+            continue;
+        }
+        if let Some(value) = exact_assignment(code, "integrity") {
+            state.integrity_approved = value.starts_with("sha512-") && value.len() > 20;
+            state.decoded = false;
+            state.hashed = false;
+            state.verified = false;
+            continue;
+        }
+        if canonical_local_sha256_proof(&commands, acquired, code, archive) {
+            state.verified = true;
             continue;
         }
         let decoded_step = code.contains("${integrity#sha512-}")
             && canonical_sri_decode(code)
-            && latest_assignment(&commands, index, "integrity")
-                .is_some_and(|(_, value)| value.starts_with("sha512-") && value.len() > 20);
-        decoded |= decoded_step;
+            && state.integrity_approved;
+        state.decoded |= decoded_step;
         let hashed_step = canonical_sri_hash(code, archive);
-        hashed |= hashed_step;
-        if decoded && hashed && canonical_sri_comparison(code) {
-            verified = true;
+        state.hashed |= hashed_step;
+        if state.decoded && state.hashed && canonical_sri_comparison(code) {
+            state.verified = true;
             continue;
         }
         if decoded_step || hashed_step {
@@ -2646,17 +3080,18 @@ fn verified_local_archive(source: &str, archive: &str, installed: &str, install:
                 && (executes_tool(code, "tar") || executes_tool(code, "unzip"))
         };
         if uses_archive {
-            if !verified {
+            if !state.verified {
                 return false;
             }
             used = true;
-        } else if !(verified && canonical_epoch_transition(code, archive)) {
-            verified = false;
-            decoded = false;
-            hashed = false;
+            state.verified = false;
+        } else if !(state.verified && canonical_epoch_transition(code, archive)) {
+            state.verified = false;
+            state.decoded = false;
+            state.hashed = false;
         }
     }
-    used
+    case.is_none() && used
 }
 
 fn parse_inventory<'a>(inventory: &'a str, findings: &mut Vec<String>) -> Vec<InventoryRecord<'a>> {
@@ -3792,7 +4227,101 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
         .source()
         .and_then(|source| source.downcast_ref::<io::Error>())
         .is_some_and(|source| source.kind() == io::ErrorKind::PermissionDenied);
-    vec![
+    let sha_epoch = |body: &str| {
+        acquisition_fixture_findings(
+            &acquisition_inventory,
+            &format!(
+                "run: |\n  artifact=tool\n  target=tool\n  runtime=/verified\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o \"$artifact\"\n  echo '{DIGEST}  $artifact' | sha256sum --strict --check -\n  {}",
+                body.replace('\n', "\n  ")
+            ),
+        )
+    };
+    let sri_epoch = |prefix: &str, body: &str| {
+        acquisition_fixture_findings(
+            &sri_inventory,
+            &format!(
+                "run: |\n  archive=tool\n  integrity='{SRI}'\n  {}  # release-download: tool-download\n  curl https://example.org/tool-v1 -o \"$archive\"\n  {}",
+                prefix.replace('\n', "\n  "),
+                body.replace('\n', "\n  ")
+            ),
+        )
+    };
+    let sha_unproved_epoch = |body: &str| {
+        acquisition_fixture_findings(
+            &acquisition_inventory,
+            &format!(
+                "run: |\n  artifact=tool\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o \"$artifact\"\n  {}",
+                body.replace('\n', "\n  ")
+            ),
+        )
+    };
+    let review_seven_cases = [
+        (
+            "workflow security rejects command-capable artifact pipeline tails",
+            !sha_epoch("tar -xOf \"$artifact\" payload | awk 'BEGIN { system(\"cp replacement tool\") }'").is_empty(),
+        ),
+        (
+            "workflow security accepts an exact read-only artifact pipeline tail",
+            sha_epoch("tar -xOf \"$artifact\" payload | head -n 1").is_empty(),
+        ),
+        (
+            "workflow security rejects tar execution callback options",
+            !sha_epoch("tar -xf \"$artifact\" --to-command='cp replacement tool'").is_empty(),
+        ),
+        (
+            "workflow security accepts tar extraction without callback options",
+            sha_epoch("tar -xf \"$artifact\"").is_empty(),
+        ),
+        (
+            "workflow security rejects nested execution in a safe transition",
+            !sha_epoch("echo $(cp replacement \"$target\")\ntar -xf \"$artifact\"").is_empty(),
+        ),
+        (
+            "workflow security accepts the adjacent literal safe transition",
+            sha_epoch("echo verified\ntar -xf \"$artifact\"").is_empty(),
+        ),
+        (
+            "workflow security rejects compound version assignments",
+            !sha_epoch("found=\"$(printf '%s' --version; cp replacement \"$target\")\"\ntar -xf \"$artifact\"").is_empty(),
+        ),
+        (
+            "workflow security accepts the exact version assignment pipeline",
+            sha_epoch("found=\"$(wasm-opt --version | grep -oE '[0-9]+' | head -1)\"\ntar -xf \"$artifact\"").is_empty(),
+        ),
+        (
+            "workflow security rejects command-capable safe pipeline tails",
+            !sha_epoch("printf '%s\\n' x | awk 'BEGIN { system(\"cp replacement tool\") }'\ntar -xf \"$artifact\"").is_empty(),
+        ),
+        (
+            "workflow security accepts an exact derived version pipeline",
+            sha_epoch("\"$runtime/tool\" --version | grep -Fx v1\ntar -xf \"$artifact\"").is_empty(),
+        ),
+        (
+            "workflow security rejects SRI proof split across case arms",
+            !sri_epoch("", "case \"$MODE\" in\ndecode)\nprintf '%s' \"${integrity#sha512-}\" | base64 --decode > \"$expected\"\n;;\nuse)\nopenssl dgst -sha512 -binary -out \"$actual\" \"$archive\"\ncmp \"$expected\" \"$actual\"\ntar -xf \"$archive\"\n;;\nesac").is_empty(),
+        ),
+        (
+            "workflow security accepts complete SRI proof in one case arm",
+            sri_epoch("", "case \"$MODE\" in\nuse)\nprintf '%s' \"${integrity#sha512-}\" | base64 --decode > \"$expected\"\nopenssl dgst -sha512 -binary -out \"$actual\" \"$archive\"\ncmp \"$expected\" \"$actual\"\ntar -xf \"$archive\"\n;;\n*) exit 1 ;;\nesac").is_empty(),
+        ),
+        (
+            "workflow security rejects a digest assignment from another case arm",
+            !sha_unproved_epoch("case \"$MODE\" in\napproved)\ndigest=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n;;\nuse)\necho \"$digest  $artifact\" | sha256sum --strict --check -\ntar -xf \"$artifact\"\n;;\nesac").is_empty(),
+        ),
+        (
+            "workflow security accepts a literal digest proof inside one case arm",
+            sha_unproved_epoch("case \"$MODE\" in\nuse)\necho '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  $artifact' | sha256sum --strict --check -\ntar -xf \"$artifact\"\n;;\n*) exit 1 ;;\nesac").is_empty(),
+        ),
+        (
+            "workflow security rejects an SRI assignment before a sourced helper",
+            !sri_epoch("  source mutate.sh\n", "printf '%s' \"${integrity#sha512-}\" | base64 --decode > \"$expected\"\nopenssl dgst -sha512 -binary -out \"$actual\" \"$archive\"\ncmp \"$expected\" \"$actual\"\ntar -xf \"$archive\"").is_empty(),
+        ),
+        (
+            "workflow security accepts an approved SRI assignment after a sourced helper",
+            sri_epoch("  source inspect.sh\n  integrity='sha512-012345678901234567890'\n", "printf '%s' \"${integrity#sha512-}\" | base64 --decode > \"$expected\"\nopenssl dgst -sha512 -binary -out \"$actual\" \"$archive\"\ncmp \"$expected\" \"$actual\"\ntar -xf \"$archive\"").is_empty(),
+        ),
+    ];
+    let mut cases = vec![
         (
             "workflow security rejects a mutable action reference",
             invalid_action.len() == 1,
@@ -4461,5 +4990,7 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
             "workflow security preserves the typed I/O source at the command boundary",
             preserves_io_source,
         ),
-    ]
+    ];
+    cases.extend(review_seven_cases);
+    cases
 }
