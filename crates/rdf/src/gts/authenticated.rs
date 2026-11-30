@@ -10,7 +10,7 @@ use purrdf_gts::cose::{Algorithm, VerifyingKeyRef, composite};
 use purrdf_gts::reader::{self, GtsReadLimitError, GtsReadLimits, ReadOptions};
 use purrdf_gts::v2::{
     Authenticity, FileEnd, HeldKey, ReadGraph, ReadLimits, SignatureInputs, SignatureStatus,
-    Visibility, read_with_limits_and_signature_inputs,
+    Visibility, detect_generation_with_capacity, read_with_limits_and_signature_inputs,
 };
 use purrdf_gts::verify::{
     SignatureKeyring, VerificationKey, verify_file_with_keyring_and_limits_v1,
@@ -81,7 +81,11 @@ impl AuthenticatedGtsKeyV1 {
         )
     }
 
-    fn try_from_slices_with<S: Admission + ?Sized>(
+    /// Copy borrowed key spans through the caller's storage account.
+    ///
+    /// # Errors
+    /// Returns the typed storage refusal before publishing a partial key.
+    pub fn try_from_slices_with<S: Admission + ?Sized>(
         key_id: &[u8],
         algorithm: AuthenticatedGtsKeyAlgorithmV1,
         public_key: &[u8],
@@ -251,8 +255,9 @@ impl AuthenticatedGtsPolicyV1 {
 /// Translate the generation-one host limit record into the shared authenticated policy.
 ///
 /// The complete encoded-input ceiling is enforced before dispatch. Aggregate decoded
-/// bytes and items bind the generation-two materializer. The remaining fields retain
-/// their exact generation-one meanings.
+/// bytes and items bind the generation-two materializer, and `rows` bounds its visible
+/// resolved RDF rows before dataset publication. The remaining fields retain their exact
+/// generation-one meanings.
 #[must_use]
 pub fn authenticated_gts_read_limits_v1(first_generation: GtsReadLimits) -> ReadLimits {
     let mut limits = ReadLimits::default();
@@ -401,6 +406,14 @@ fn authenticated_import_gts_v1_with_memory<S: Admission + ?Sized>(
     if has_gts_v2_opener(bytes) {
         import_v2(bytes, policy, memory)
     } else {
+        detect_generation_with_capacity(bytes, policy.limits.detection).map_err(|cause| {
+            policy_error_cause(
+                memory,
+                "gts-authenticated-read-limit",
+                "GTS generation detection exceeded its read limits",
+                cause,
+            )
+        })?;
         import_v1(bytes, policy, memory)
     }
 }
@@ -719,6 +732,15 @@ fn import_v2<S: Admission + ?Sized>(
             cause,
         )
     })?;
+    let rows = fold.lines().count();
+    if rows > policy.limits.first_generation.rows {
+        return Err(policy_error_cause(
+            memory,
+            "gts-authenticated-read-limit",
+            "GTS v2 RDF rows exceed the caller's row ceiling",
+            GtsReadLimitError::rows(rows, policy.limits.first_generation),
+        ));
+    }
     let dataset = dataset_from_gts_v2_fold(&fold)?;
     Ok(AuthenticatedGtsImportV1 {
         dataset,
@@ -818,7 +840,9 @@ mod tests {
     use purrdf_ed25519::SigningKey;
     use purrdf_gts::cose::SigningKeyRef;
     use purrdf_gts::openpgp::{parse_secret_signing_key, parse_transport_key};
-    use purrdf_gts::v2::{ReadCapacity, ReadLabellingLimits, SegmentWriter, read};
+    use purrdf_gts::v2::{
+        Line, RdfFold, ReadCapacity, ReadLabellingLimits, SegmentWriter, Term, read,
+    };
     use purrdf_gts::writer::Writer;
     use purrdf_hash::error::ErrorValue;
     use purrdf_lex::allocation::Ceiling;
@@ -923,6 +947,70 @@ mod tests {
         writer.add_blob(b"authenticated RDF carrier", None).unwrap();
         let head = writer.add_signed_commit(signers).unwrap();
         (writer.into_inner(), head)
+    }
+
+    fn v2_signed_rows(signer: &SigningKey) -> (Vec<u8>, [u8; 32]) {
+        let mut fold = RdfFold::default();
+        let subject = fold
+            .intern_term(Term::Iri("https://example.org/subject".into()))
+            .unwrap();
+        let predicate = fold
+            .intern_term(Term::Iri("https://example.org/predicate".into()))
+            .unwrap();
+        for value in ["first", "second"] {
+            let object = fold
+                .intern_term(Term::Iri(format!("https://example.org/{value}").into()))
+                .unwrap();
+            fold.add_line(Line::Quad([subject, predicate, object], None))
+                .unwrap();
+        }
+        let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+        writer.add_rdf(&fold).unwrap();
+        let head = writer
+            .add_signed_commit(&[SigningKeyRef::Ed25519(signer)])
+            .unwrap();
+        (writer.into_inner(), head)
+    }
+
+    #[test]
+    fn v2_applies_the_host_row_ceiling_before_dataset_publication() {
+        let signer = SigningKey::from_bytes(&[31; 32]);
+        let (bytes, head) = v2_signed_rows(&signer);
+        let key = v2_key(&signer);
+
+        let mut refused_limits = authenticated_gts_read_limits_v1(GtsReadLimits::DEFAULT);
+        refused_limits.first_generation.rows = 1;
+        let refused_policy = AuthenticatedGtsPolicyV1::new(
+            vec![clone_key(&key)],
+            head,
+            AuthenticatedGtsSignaturePolicyV1::RequireAllTrusted,
+            refused_limits,
+        )
+        .unwrap();
+        let refused = authenticated_import_gts_v1(&bytes, &refused_policy)
+            .expect_err("two generation 2 rows exceed a one-row host ceiling");
+        assert_eq!(refused.code, "gts-authenticated-read-limit");
+        let cause = Capture::read(
+            refused
+                .native_cause()
+                .expect("the row refusal retains its typed read-limit cause"),
+        );
+        assert_eq!(cause.code, "gts-read-limit");
+        assert!(matches!(cause.field("required"), ErrorValue::Unsigned(2)));
+        assert!(matches!(cause.field("limit"), ErrorValue::Unsigned(1)));
+
+        let mut accepted_limits = refused_limits;
+        accepted_limits.first_generation.rows = 2;
+        let accepted_policy = AuthenticatedGtsPolicyV1::new(
+            vec![key],
+            head,
+            AuthenticatedGtsSignaturePolicyV1::RequireAllTrusted,
+            accepted_limits,
+        )
+        .unwrap();
+        let accepted = authenticated_import_gts_v1(&bytes, &accepted_policy)
+            .expect("the adjacent exact two-row ceiling remains valid");
+        assert_eq!(accepted.dataset().quad_count(), 2);
     }
 
     #[test]
@@ -1203,10 +1291,36 @@ mod tests {
         rotated.extend_from_slice(&second_segment);
         let accepted = authenticated_import_gts_v1(
             &rotated,
-            &policy(vec![first_key, second_key], rotated_head),
+            &policy(
+                vec![clone_key(&first_key), clone_key(&second_key)],
+                rotated_head,
+            ),
         )
         .expect("distinct pinned keys may cover successive visible segment heads");
         assert_eq!(accepted.evidence().authenticated_segments(), 2);
+
+        let mut detection_limits = ReadLimits::default();
+        detection_limits.detection.encoded_opener_bytes = 0;
+        let detection_policy = AuthenticatedGtsPolicyV1::new(
+            vec![first_key, second_key],
+            rotated_head,
+            AuthenticatedGtsSignaturePolicyV1::RequireAllTrusted,
+            detection_limits,
+        )
+        .unwrap();
+        let detection_refused = authenticated_import_gts_v1(&rotated, &detection_policy)
+            .expect_err("generation 1 must obey the shared opener-detection ceiling");
+        assert_eq!(detection_refused.code, "gts-authenticated-read-limit");
+        let detection_cause = Capture::read(
+            detection_refused
+                .native_cause()
+                .expect("the detection refusal retains its native reader cause"),
+        );
+        assert_eq!(detection_cause.code, "gts-v2-read-error");
+        assert_eq!(
+            detection_cause.child("failure").code,
+            "gts-read-detection-bytes"
+        );
 
         let signer = SigningKey::from_bytes(&[83; 32]);
         let key = v1_key(b"tail", &signer);

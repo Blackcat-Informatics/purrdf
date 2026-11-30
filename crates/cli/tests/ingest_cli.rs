@@ -185,6 +185,8 @@ fn authenticated_gts_flags_publish_matching_evidence_only_after_acceptance() {
     let bytes = purrdf_hash::hex::decode_canonical(AUTHENTICATED_GTS_HEX).unwrap();
     let gts = write_bytes(dir, "signed.gts", &bytes);
     let accepted = path(dir, "accepted.nq");
+    let loss_ledger = path(dir, "authenticated-losses.json");
+    let loss_ledger_flag = format!("--loss-ledger={loss_ledger}");
     let result = run(&[
         "--gts-safe-read",
         "--gts-trusted-key",
@@ -193,6 +195,7 @@ fn authenticated_gts_flags_publish_matching_evidence_only_after_acceptance() {
         AUTHENTICATED_GTS_HEAD,
         "--gts-signature-policy=v1-all-trusted",
         "--gts-authentication-evidence",
+        &loss_ledger_flag,
         "convert",
         &gts,
         &accepted,
@@ -204,6 +207,9 @@ fn authenticated_gts_flags_publish_matching_evidence_only_after_acceptance() {
     assert!(stderr(&result).contains("\"contract\":\"authenticated-gts-v1\""));
     assert!(stderr(&result).contains("\"signatures\":1"));
     assert!(stderr(&result).contains("\"trusted_keys_supplied\":1"));
+    let losses = std::fs::read_to_string(loss_ledger).expect("read authenticated loss ledger");
+    assert!(losses.contains("gts-segment-ledger-dropped"), "{losses}");
+    assert!(losses.contains("gts-signature-records-dropped"), "{losses}");
 
     let refused = path(dir, "refused.nq");
     let result = run(&[

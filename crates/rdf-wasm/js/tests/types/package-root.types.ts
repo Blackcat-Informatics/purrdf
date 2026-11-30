@@ -18,7 +18,7 @@ import {
   CancellationToken,
   CompiledJsonLdContext,
   DataFactory,
-  Dataset,
+  Dataset, GtsReadLimits,
   liftProjection,
   type LiftProfile,
   type ProjectionProfile,
@@ -78,7 +78,7 @@ const directional: Literal = factory.literal("مرحبا", direction);
 const quoted: RdfTerm = factory.quotedTriple(subject, predicate, typed);
 const quad: Quad = factory.quad(quoted, predicate, directional);
 
-const dataset = new Dataset();
+const dataset = new Dataset(); const gtsLimits = GtsReadLimits.defaults(); gtsLimits.free();
 const chained: Dataset = dataset.add(quad).delete(quad).add(quad);
 const rebuilt: Dataset = Dataset.from(chained);
 const rebuiltFromNull: Dataset = Dataset.from(null);

@@ -271,6 +271,20 @@ impl GtsReadLimitError {
         }
     }
 
+    /// Refuse accepted RDF rows after generation-neutral materialization.
+    #[must_use]
+    pub fn rows(actual: usize, limits: GtsReadLimits) -> Self {
+        Self {
+            resource: GtsReadResource::Rows,
+            required: actual,
+            limit: limits.rows,
+            usage: GtsReadUsage {
+                rows: actual,
+                ..GtsReadUsage::default()
+            },
+        }
+    }
+
     pub(super) fn diagnostic(&self) -> Diagnostic {
         Diagnostic {
             code: "ResourceLimit".to_owned(),

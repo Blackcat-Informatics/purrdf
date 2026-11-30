@@ -920,6 +920,7 @@ export class AuthenticatedGtsImportV1 {
 }
 
 export class GtsReadLimits {
+  free(): void;
   constructor(
     encodedInputBytes: number,
     items: number,

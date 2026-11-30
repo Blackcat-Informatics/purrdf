@@ -982,6 +982,23 @@ pub fn read_with_limits_and_signature_inputs<'a>(
     Ok(result)
 }
 
+/// Identify the opening generation under the caller's detection ceilings.
+///
+/// This delimits only the first item. It does not materialize either generation's
+/// graph or apply a generation-specific read contract.
+///
+/// # Errors
+/// Returns the typed detection refusal when the opener exceeds its byte, depth or
+/// work ceiling, or when its CBOR framing is malformed.
+pub fn detect_generation_with_capacity(
+    bytes: &[u8],
+    capacity: DetectionCapacity,
+) -> Result<Option<Generation>, ReadError> {
+    let mut work = 0;
+    detect_opener(bytes, capacity, &mut work)
+        .map(|detected| detected.map(|(_opener, generation)| generation))
+}
+
 fn read_whole_graph<'a>(
     bytes: &'a [u8],
     limits: ReadLimits,

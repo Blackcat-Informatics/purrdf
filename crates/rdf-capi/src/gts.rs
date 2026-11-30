@@ -24,7 +24,11 @@ use crate::handles::PurrdfDataset;
 use crate::handles::{into_handle, publish_handle};
 use crate::status::PurrdfStatus;
 
-/// C-ABI whole-read limits for hostile GTS v1 input.
+/// C-ABI whole-read limits for hostile GTS input.
+///
+/// Authenticated GTS v2 reads apply `encoded_input_bytes`, `items`,
+/// `total_decoded_bytes`, and `rows`. The remaining fields retain their GTS v1
+/// meanings; in particular, setting `work` to zero does not set a v2 work budget.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PurrdfGtsReadLimits {
@@ -271,6 +275,14 @@ pub unsafe extern "C" fn purrdf_from_gts_authenticated_v1(
     clippy::too_many_arguments,
     reason = "the helper is the allocation-injectable implementation of the additive C ABI"
 )]
+/// Allocation-injectable implementation of the authenticated C entry point.
+///
+/// # Safety
+/// Every non-null input pointer must be correctly aligned and readable as an
+/// initialized value for its stated extent. Both output pointers must be correctly
+/// aligned, writable, and byte-disjoint from each other. The pointed-to storage must
+/// remain live for the call. These are the public entry point's C caller obligations;
+/// direct Rust tests invoking this helper must establish the same conditions.
 unsafe fn authenticated_import_from_c_with_memory<S: purrdf_lex::allocation::Admission + ?Sized>(
     bytes: *const u8,
     len: usize,
@@ -303,7 +315,11 @@ unsafe fn authenticated_import_from_c_with_memory<S: purrdf_lex::allocation::Adm
                 "GTS signature policy must be 1 (all trusted)",
             ));
         }
+        // SAFETY: the helper contract requires an initialized byte span valid for `len`;
+        // `u8` has alignment one, and the span is read only until the import completes.
         let bytes = std::slice::from_raw_parts(bytes, len);
+        // SAFETY: the helper contract requires one initialized, correctly aligned limits
+        // record that remains readable for this call.
         let limits = native_limits(&*limits)?;
         if expected_head_len != 32 {
             return Err(PurrdfError::new(
@@ -311,6 +327,8 @@ unsafe fn authenticated_import_from_c_with_memory<S: purrdf_lex::allocation::Adm
                 "GTS expected head must contain exactly 32 bytes",
             ));
         }
+        // SAFETY: the helper contract requires an initialized byte span valid for
+        // `expected_head_len`; the preceding length check establishes the 32-byte extent.
         let expected_head = std::slice::from_raw_parts(expected_head, expected_head_len)
             .try_into()
             .map_err(|_| {
@@ -346,11 +364,25 @@ unsafe fn authenticated_import_from_c_with_memory<S: purrdf_lex::allocation::Adm
             authenticated_segments: evidence.authenticated_segments(),
             trusted_keys_supplied: evidence.trusted_keys_supplied(),
         };
-        let published_dataset = into_handle(PurrdfDataset::new(dataset));
+        let published_dataset =
+            admit_authenticated_dataset_handle(PurrdfDataset::new(dataset), memory)?;
+        // SAFETY: the helper contract requires disjoint, correctly aligned writable output
+        // records. The public entry point checks their byte ranges before calling here, and
+        // direct Rust callers carry the same obligation. Both writes occur only after every
+        // fallible allocation and conversion above has succeeded.
         *out_evidence = published_evidence;
-        *out_dataset = published_dataset;
+        *out_dataset = publish_handle(published_dataset);
         Ok(PurrdfStatus::Ok)
     }
+}
+
+fn admit_authenticated_dataset_handle<S: purrdf_lex::allocation::Admission + ?Sized>(
+    dataset: PurrdfDataset,
+    memory: &mut Memory<'_, S>,
+) -> Result<Box<PurrdfDataset>, PurrdfError> {
+    memory.boxed(dataset).map_err(|cause| {
+        PurrdfError::from_owned_diagnostic(PurrdfStatus::StorageError, cause.into())
+    })
 }
 
 fn authenticated_policy_error(diagnostic: purrdf_core::RdfDiagnostic) -> PurrdfError {
@@ -365,6 +397,12 @@ fn authenticated_policy_error(diagnostic: purrdf_core::RdfDiagnostic) -> PurrdfE
     PurrdfError::from_owned_diagnostic(status, diagnostic)
 }
 
+/// Copy a C trusted-key table through one caller-supplied storage account.
+///
+/// # Safety
+/// `keys` must be correctly aligned and readable as `key_count` initialized
+/// records. Every non-null byte span in those records must be readable for its
+/// stated length and remain live until this function returns.
 unsafe fn authenticated_keys_from_c<S: purrdf_lex::allocation::Admission + ?Sized>(
     keys: *const PurrdfGtsTrustedKeyV1,
     key_count: usize,
@@ -375,6 +413,8 @@ unsafe fn authenticated_keys_from_c<S: purrdf_lex::allocation::Admission + ?Size
         memory.reserve(&mut trusted, key_count).map_err(|cause| {
             PurrdfError::from_owned_diagnostic(PurrdfStatus::StorageError, cause.into())
         })?;
+        // SAFETY: the helper contract requires `keys` to name `key_count` initialized,
+        // correctly aligned records that remain readable for this call.
         for key in std::slice::from_raw_parts(keys, key_count) {
             if key.key_id.is_null() || key.public_key.is_null() {
                 return Err(PurrdfError::new(
@@ -392,14 +432,16 @@ unsafe fn authenticated_keys_from_c<S: purrdf_lex::allocation::Admission + ?Size
                     ));
                 }
             };
-            let key = AuthenticatedGtsKeyV1::try_from_slices(
-                std::slice::from_raw_parts(key.key_id, key.key_id_len),
-                algorithm,
-                std::slice::from_raw_parts(key.public_key, key.public_key_len),
-            )
-            .map_err(|diagnostic| {
-                PurrdfError::from_owned_diagnostic(PurrdfStatus::StorageError, diagnostic)
-            })?;
+            // SAFETY: the helper contract requires every initialized key record to name
+            // readable byte spans of the stated lengths. Byte spans need no stronger
+            // alignment and are copied before the caller can mutate them.
+            let key_id = std::slice::from_raw_parts(key.key_id, key.key_id_len);
+            let public_key = std::slice::from_raw_parts(key.public_key, key.public_key_len);
+            let key =
+                AuthenticatedGtsKeyV1::try_from_slices_with(key_id, algorithm, public_key, memory)
+                    .map_err(|diagnostic| {
+                        PurrdfError::from_owned_diagnostic(PurrdfStatus::StorageError, diagnostic)
+                    })?;
             memory.push(&mut trusted, key).map_err(|cause| {
                 PurrdfError::from_owned_diagnostic(PurrdfStatus::StorageError, cause.into())
             })?;
@@ -541,12 +583,13 @@ mod authenticated_storage_tests {
     use std::mem::size_of;
     use std::ptr;
 
+    use purrdf_core::RdfDatasetBuilder;
     use purrdf_lex::allocation::{Ceiling, Memory};
 
     use super::{
         AuthenticatedGtsKeyV1, PurrdfDataset, PurrdfGtsAuthenticationEvidenceV1,
-        PurrdfGtsReadLimits, PurrdfGtsTrustedKeyV1, authenticated_import_from_c_with_memory,
-        authenticated_keys_from_c,
+        PurrdfGtsReadLimits, PurrdfGtsTrustedKeyV1, admit_authenticated_dataset_handle,
+        authenticated_import_from_c_with_memory, authenticated_keys_from_c,
     };
 
     #[test]
@@ -570,16 +613,48 @@ mod authenticated_storage_tests {
             super::PurrdfStatus::StorageError
         );
 
-        let admitted = unsafe {
+        let table_only = unsafe {
             authenticated_keys_from_c(
                 &raw const key,
                 1,
                 &mut Memory::new(&mut Ceiling(size_of::<AuthenticatedGtsKeyV1>())),
             )
+        };
+        assert_eq!(
+            table_only
+                .expect_err("the table alone cannot admit either owned key span")
+                .code,
+            super::PurrdfStatus::StorageError
+        );
+
+        let exact = size_of::<AuthenticatedGtsKeyV1>() + key_id.len() + public_key.len();
+        let admitted = unsafe {
+            authenticated_keys_from_c(&raw const key, 1, &mut Memory::new(&mut Ceiling(exact)))
         }
-        .expect("the exact C key-table storage remains valid");
+        .expect("the table and both key spans fit their exact C storage account");
         assert_eq!(admitted[0].key_id(), key_id);
         assert_eq!(admitted[0].public_key(), public_key);
+    }
+
+    #[test]
+    fn c_dataset_handle_allocation_is_fallible_before_publication() {
+        let dataset = || {
+            PurrdfDataset::new(
+                RdfDatasetBuilder::new()
+                    .freeze()
+                    .expect("the empty test dataset freezes"),
+            )
+        };
+        let refused =
+            admit_authenticated_dataset_handle(dataset(), &mut Memory::new(&mut Ceiling(0)))
+                .expect_err("an unadmitted authenticated dataset handle is refused");
+        assert_eq!(refused.code, super::PurrdfStatus::StorageError);
+
+        admit_authenticated_dataset_handle(
+            dataset(),
+            &mut Memory::new(&mut Ceiling(size_of::<PurrdfDataset>())),
+        )
+        .expect("the exact dataset-handle allocation remains valid");
     }
 
     #[test]
@@ -624,7 +699,12 @@ mod authenticated_storage_tests {
             )
         };
 
-        assert!(refused.is_err());
+        assert_eq!(
+            refused
+                .expect_err("zero storage refuses the C key table before input parsing")
+                .code,
+            super::PurrdfStatus::StorageError
+        );
         assert_eq!(dataset, dataset_sentinel);
         assert_eq!(evidence, evidence_sentinel);
     }

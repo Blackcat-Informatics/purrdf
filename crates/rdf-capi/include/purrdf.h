@@ -1267,7 +1267,11 @@ typedef struct {
 } PurrdfQueryGovernors;
 
 /**
- * C-ABI whole-read limits for hostile GTS v1 input.
+ * C-ABI whole-read limits for hostile GTS input.
+ *
+ * Authenticated GTS v2 reads apply `encoded_input_bytes`, `items`,
+ * `total_decoded_bytes`, and `rows`. The remaining fields retain their GTS v1
+ * meanings; in particular, setting `work` to zero does not set a v2 work budget.
  */
 typedef struct {
     /**

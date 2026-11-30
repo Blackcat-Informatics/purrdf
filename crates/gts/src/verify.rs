@@ -448,13 +448,20 @@ pub fn verify_file_with_keyring_and_limits_v1<K: SignatureKeyring + ?Sized>(
     let mut graph = read(data, true, None);
     let result = verify_against_keyring(&mut graph, keyring, &VerifyOptions::default());
     let visible_segments = graph.segment_heads.len();
+    graph
+        .signatures
+        .retain(|signature| signature.status == "valid");
+    graph
+        .signatures
+        .sort_unstable_by(|left, right| left.frame_id.cmp(&right.frame_id));
     let authenticated_segments = graph
         .segment_heads
         .iter()
         .filter(|head| {
-            graph.signatures.iter().any(|signature| {
-                signature.status == "valid" && signature.frame_id.as_slice() == head.as_slice()
-            })
+            graph
+                .signatures
+                .binary_search_by(|signature| signature.frame_id.as_slice().cmp(head.as_slice()))
+                .is_ok()
         })
         .count();
     let complete_segment_coverage = visible_segments == authenticated_segments;

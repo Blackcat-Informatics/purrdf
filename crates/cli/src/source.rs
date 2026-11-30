@@ -681,6 +681,7 @@ pub(crate) fn load_gts(
         let imported = purrdf::gts::authenticated_import_gts_v1(&bytes, authentication)
             .map_err(|cause| CliError::gts_input(source, cause))?;
         let (dataset, evidence) = imported.into_parts();
+        let (_, ledger) = load_gts_projection(&bytes, is_v2, limits, bounded, source)?;
         let mut stderr = std::io::stderr().lock();
         write_authentication_evidence(
             &mut stderr,
@@ -691,15 +692,25 @@ pub(crate) fn load_gts(
             evidence.trusted_keys_supplied(),
         )
         .map_err(CliError::OutputIo)?;
-        return Ok((dataset, LossLedger::new()));
+        return Ok((dataset, ledger));
     }
+    load_gts_projection(&bytes, is_v2, limits, bounded, source)
+}
+
+fn load_gts_projection(
+    bytes: &[u8],
+    is_v2: bool,
+    limits: GtsInputLimits,
+    bounded: bool,
+    source: &str,
+) -> Result<(Arc<RdfDataset>, LossLedger), CliError> {
     if is_v2 {
         let graph_limits = if bounded {
             purrdf::gts::authenticated_gts_read_limits_v1(limits.legacy)
         } else {
             ReadLimits::default()
         };
-        let read = purrdf::gts::v2::read_with_limits(&bytes, graph_limits)
+        let read = purrdf::gts::v2::read_with_limits(bytes, graph_limits)
             .map_err(|cause| CliError::gts_input(source, cause))?;
         let ReadGraph::Second(graph) = read else {
             return Err(CliError::Runtime(format!(
@@ -717,7 +728,7 @@ pub(crate) fn load_gts(
         }
         return Ok((dataset, ledger));
     }
-    let bundle = import_gts_events_with_limits(&bytes, limits.legacy)
+    let bundle = import_gts_events_with_limits(bytes, limits.legacy)
         .map_err(|diagnostic| CliError::Runtime(format!("{source}: {diagnostic}")))?;
     let mut ledger = gts_envelope_ledger(&bundle.envelope.lookaside, source);
     for entry in bundle.envelope.losses.entries() {
