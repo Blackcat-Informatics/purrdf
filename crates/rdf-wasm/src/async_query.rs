@@ -117,11 +117,12 @@
 //!
 //! # Host network profile
 //!
-//! A job that installs `resolveService` or `resolveLoad` uses the versioned
-//! `secure-v1` profile by default and must supply a deny-by-default `catalog`. The
-//! catalog authorizes every `SERVICE`, `LOAD`, and visible redirect target before an
-//! effect reaches JavaScript. `networkProfile: "v4-unrestricted"` is the explicit
-//! compatibility decision that preserves the earlier unrestricted host behavior.
+//! A job with a `catalog` and no named profile selects the versioned `secure-v1`
+//! profile. Naming `secure-v1` requires a deny-by-default catalog. For v4
+//! compatibility, a handler without a catalog or named profile remains unrestricted;
+//! `networkProfile: "v4-unrestricted"` makes that decision explicit. A secure catalog
+//! authorizes every `SERVICE`, `LOAD`, and visible redirect target before an effect
+//! reaches JavaScript.
 //! `ServiceCatalog.allowUnlisted` is a separate decision for secure-v1 deployments that
 //! deliberately grant a profile to destinations not listed by name.
 //!
