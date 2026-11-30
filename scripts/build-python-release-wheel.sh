@@ -11,6 +11,7 @@ minimum=$4
 shift 3
 output=${PURRDF_RELEASE_ARTIFACTS:-.}
 source_dir=${PURRDF_RELEASE_SOURCE:-.}
+: "${PURRDF_BUILD_PYTHON:?set PURRDF_BUILD_PYTHON to the hash-locked build environment}"
 output=$(cd -- "$output" && pwd)
 if [[ -n "${EXPECTED_RUST:-}" ]]; then
   read -r _ installed_rust _ <<< "$(rustc --version)"
@@ -43,7 +44,8 @@ build_source=(--project "$source_dir/bindings/python")
 if [[ -n "${PURRDF_WHEEL_SDIST:-}" ]]; then
   build_source=("$PURRDF_WHEEL_SDIST")
 fi
-uv build --python "$minimum" --no-create-gitignore --wheel "${build_source[@]}" \
+uv build --offline --no-python-downloads --no-build-isolation \
+  --python "$PURRDF_BUILD_PYTHON" --no-create-gitignore --wheel "${build_source[@]}" \
   --out-dir "$output/release-wheel" --config-setting "maturin.build-args=$build_args"
 wheel=("$output"/release-wheel/*.whl)
 if [[ ${#wheel[@]} != 1 || ${wheel[0]##*/} != "purrdf-$version-cp313-abi3-$platform.whl" ]]; then

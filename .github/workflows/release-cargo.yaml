@@ -37,14 +37,12 @@ concurrency:
 permissions:
   contents: read
 
-# Release artifacts are built on STABLE, not on the nightly channel that
-# `rust-toolchain.toml` pins for development and CI gates. This env var is load
-# bearing: the `dtolnay/rust-toolchain` action selects with `rustup default`,
-# which ranks BELOW `rust-toolchain.toml` in rustup's precedence order, so
-# without `RUSTUP_TOOLCHAIN` every cargo invocation here would silently use the
-# nightly channel no matter what the install step says.
+# Release artifacts are built with the repository's digest-verified stable
+# runtime, not the nightly channel that `rust-toolchain.toml` selects for
+# development and CI gates. The environment selector makes every Cargo process
+# reject an ambient default with a different version.
 env:
-  RUSTUP_TOOLCHAIN: stable
+  RUSTUP_TOOLCHAIN: 1.100.1
   # The publication wait checks this exact registry transport before dependents.
   CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
 
@@ -61,19 +59,14 @@ jobs:
       tag: ${{ steps.source.outputs.tag }}
       sha: ${{ steps.source.outputs.sha }}
       artifact_run: ${{ steps.source.outputs.artifact_run }}
-      toolchain: ${{ steps.source.outputs.toolchain }}
     steps:
-      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
-        if: github.event_name == 'push'
-        with:
-          toolchain: stable
       - name: Verify release source
         id: source
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           ARTIFACT_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.source_run || github.run_id }}
-          TOOLCHAIN: ${{ github.event_name == 'workflow_dispatch' && inputs.toolchain || 'stable' }}
+          TOOLCHAIN: ${{ github.event_name == 'workflow_dispatch' && inputs.toolchain || '1.100.1' }}
         run: |
           set -euo pipefail
           if [[ ! "$TAG" =~ ^rust-v[0-9]+\.[0-9]+\.[0-9]+$ || ! "$ARTIFACT_RUN" =~ ^[1-9][0-9]*$ ]]; then
@@ -82,8 +75,8 @@ jobs:
           fi
           release_sha=$GITHUB_SHA
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            if [[ ! "$TOOLCHAIN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "::error::Supply the exact stable Rust version from the tagged run."
+            if [[ "$TOOLCHAIN" != 1.100.1 ]]; then
+              echo "::error::Supply the reviewed stable Rust version from the tagged run."
               exit 1
             fi
             release_sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ARTIFACT_RUN" |
@@ -105,14 +98,14 @@ jobs:
                   any(.steps[]; .name == "Authenticate to crates.io (trusted publishing / OIDC)"
                     and .conclusion == "success"))'
           else
-            TOOLCHAIN=$(rustc -Vv | awk '$1 == "release:" {print $2}')
+            TOOLCHAIN=1.100.1
           fi
           ref="refs/tags/$TAG"
           refs=$(git ls-remote "https://github.com/$GITHUB_REPOSITORY.git" "$ref" "$ref^{}")
           remote_sha=$(awk -v ref="$ref" '$2 == ref {direct=$1} $2 == ref "^{}" {peeled=$1}
             END {print peeled ? peeled : direct}' <<< "$refs")
           if [[ ! "$release_sha" =~ ^[a-f0-9]{40}$ || "$remote_sha" != "$release_sha" ||
-            ! "$TOOLCHAIN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            "$TOOLCHAIN" != 1.100.1 ]]; then
             echo "::error::The release tag differs from the tagged workflow source."
             exit 1
           fi
@@ -126,7 +119,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
-      RUSTUP_TOOLCHAIN: ${{ needs.source.outputs.toolchain }}
+      RUSTUP_TOOLCHAIN: 1.100.1
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -134,13 +127,18 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
 
-      # Compile and restore cache entries with this run's exact stable version.
-      - name: Install resolved stable Rust
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt
+      - name: Install the verified Rust publisher runtime
+        uses: ./.github/actions/verified-rust-publisher
       - name: Cache native compilation
         uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
         with:
           key: cargo-release-native
+      - name: Fetch the reviewed native dependency graph
+        run: |
+          test -f Cargo.lock
+          # release-download: cargo-native-dependencies
+          cargo fetch --locked
+          printf 'CARGO_NET_OFFLINE=true\n' >> "$GITHUB_ENV"
 
       - name: Verify tag matches workspace crate versions
         run: |
@@ -201,18 +199,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
-      RUSTUP_TOOLCHAIN: ${{ needs.source.outputs.toolchain }}
+      RUSTUP_TOOLCHAIN: 1.100.1
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
-      - name: Install resolved stable Rust and WebAssembly target
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+      - name: Install the verified Rust publisher runtime
+        uses: ./.github/actions/verified-rust-publisher
       - name: Cache WebAssembly compilation
         uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
         with:
           key: cargo-release-wasm
+      - name: Fetch the reviewed WebAssembly dependency graph
+        run: |
+          test -f Cargo.lock
+          # release-download: cargo-wasm-dependencies
+          cargo fetch --locked --target wasm32-unknown-unknown
+          printf 'CARGO_NET_OFFLINE=true\n' >> "$GITHUB_ENV"
       - name: Verify release crates on WebAssembly
         run: |
           # The wasm gate covers exactly the crates that get published — read
@@ -235,18 +239,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
-      RUSTUP_TOOLCHAIN: ${{ needs.source.outputs.toolchain }}
+      RUSTUP_TOOLCHAIN: 1.100.1
     permissions:
       contents: read
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
-      - name: Install resolved stable Rust
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Install the verified Rust publisher runtime
+        uses: ./.github/actions/verified-rust-publisher
+      - name: Fetch the reviewed packaging dependency graph
+        run: |
+          test -f Cargo.lock
+          # release-download: cargo-prepare-dependencies
+          cargo fetch --locked
+          printf 'CARGO_NET_OFFLINE=true\n' >> "$GITHUB_ENV"
       - name: Package release crates
         run: &package-release |
           set -euo pipefail
@@ -264,6 +272,8 @@ jobs:
           for crate in "${PURRDF_RELEASE_CRATES[@]}"; do
             package_args+=("-p" "$crate")
           done
+          test -f Cargo.lock
+          # release-download: cargo-packaging
           cargo package --locked --no-verify "${package_args[@]}"
 
       - name: Audit actual crate archives
@@ -274,7 +284,20 @@ jobs:
 
       - name: Build C distribution through the pinned cargo-c
         run: |
-          cargo install cargo-c --version 0.10.23 --locked
+          cargo_c_version='0.10.23+cargo-0.97.1'
+          cargo_c_archive="$RUNNER_TEMP/cargo-c-${cargo_c_version}.crate"
+          cargo_c_source="$RUNNER_TEMP/cargo-c-${cargo_c_version}"
+          # release-download: cargo-c
+          timeout 180 curl --fail --location --proto '=https' --tlsv1.2 \
+            --output "$cargo_c_archive" \
+            "https://crates.io/api/v1/crates/cargo-c/${cargo_c_version}/download"
+          echo "765f70795ad88866c93a6d2e0bed10131ff87596a228891337b9a2d9ceab8b10  $cargo_c_archive" \
+            | sha256sum --strict --check -
+          mkdir -p "$cargo_c_source"
+          tar -xzf "$cargo_c_archive" -C "$cargo_c_source" --strip-components=1
+          # release-download: cargo-c-dependencies
+          CARGO_NET_OFFLINE=false cargo fetch --locked --manifest-path "$cargo_c_source/Cargo.toml"
+          cargo install --offline --path "$cargo_c_source" --locked
           make capi-bundle
           python3 scripts/package-text-lexicons.py
           make w3c-earl W3C_EARL_DIR=target/dist
@@ -289,17 +312,6 @@ jobs:
           version=${RELEASE_TAG#rust-v}
           bash scripts/package-release-source.sh build "$RELEASE_SHA" "$version" target/dist
           python3 scripts/check-release-notes.py --version "$version" --checksum-output target/dist/SHA256SUMS
-
-      - name: Attest build provenance for release assets and the source license receipt
-        uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
-        with:
-          subject-path: |
-            target/dist/purrdf-capi-*.tar.gz
-            target/dist/purrdf-text-lexicons-*.tar.gz
-            target/dist/purrdf-source-*.tar.gz
-            target/dist/purrdf-source-*.license-receipt.json
-            target/dist/purrdf-shacl-earl.ttl
-            target/dist/purrdf-shacl12-earl.ttl
 
       - name: Upload artifact license evidence
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -317,30 +329,10 @@ jobs:
             target/dist/purrdf-shacl-earl.ttl
             target/dist/purrdf-shacl12-earl.ttl
 
-      - name: Attest build provenance for crates
-        uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
-        with:
-          subject-path: target/package/*.crate
-
+      - name: Install the verified Syft runtime
+        uses: ./.github/actions/verified-syft
       - name: Generate SBOM
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
-        with:
-          path: .
-          format: spdx-json
-          output-file: sbom-purrdf-crates.spdx.json
-          upload-artifact: false
-
-      - name: Attest SBOM for crates
-        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0
-        with:
-          subject-path: target/package/*.crate
-          sbom-path: sbom-purrdf-crates.spdx.json
-
-      - name: Attest SBOM for C distribution
-        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0
-        with:
-          subject-path: target/dist/purrdf-capi-*.tar.gz
-          sbom-path: sbom-purrdf-crates.spdx.json
+        run: syft scan . --output spdx-json=sbom-purrdf-crates.spdx.json
 
       - name: Upload SBOM artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -350,14 +342,73 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+      - name: Upload audited crate archives for attestation
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: audited-crate-archives
+          path: target/package/*.crate
+          if-no-files-found: error
+          overwrite: true
+
+  attest:
+    name: Attest audited artifacts
+    needs: [source, prepare]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      attestations: write
+      contents: read
+      id-token: write
+    steps:
+      - name: Download audited release assets
+        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          name: license-evidence-cargo-c
+          path: target
+      - name: Download audited crate archives
+        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          name: audited-crate-archives
+          path: target/package
+      - name: Download the audited SBOM
+        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          name: sbom-purrdf-crates
+      - name: Attest build provenance for release assets and the source license receipt
+        uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
+        with:
+          subject-path: |
+            target/dist/purrdf-capi-*.tar.gz
+            target/dist/purrdf-text-lexicons-*.tar.gz
+            target/dist/purrdf-source-*.tar.gz
+            target/dist/purrdf-source-*.license-receipt.json
+            target/dist/purrdf-shacl-earl.ttl
+            target/dist/purrdf-shacl12-earl.ttl
+      - name: Attest build provenance for crates
+        uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
+        with:
+          subject-path: target/package/*.crate
+      - name: Attest SBOM for crates
+        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0
+        with:
+          subject-path: target/package/*.crate
+          sbom-path: sbom-purrdf-crates.spdx.json
+      - name: Attest SBOM for C distribution
+        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0
+        with:
+          subject-path: target/dist/purrdf-capi-*.tar.gz
+          sbom-path: sbom-purrdf-crates.spdx.json
+
   publish:
     name: Publish audited release
-    needs: [source, native, wasm, prepare]
+    needs: [source, native, wasm, prepare, attest]
     if: >-
       !cancelled() && needs.source.result == 'success' &&
       (github.event_name == 'workflow_dispatch' ||
        (needs.native.result == 'success' && needs.wasm.result == 'success' &&
-        needs.prepare.result == 'success'))
+        needs.prepare.result == 'success' && needs.attest.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -368,14 +419,14 @@ jobs:
     env:
       RELEASE_TAG: ${{ needs.source.outputs.tag }}
       RELEASE_SHA: ${{ needs.source.outputs.sha }}
-      RUSTUP_TOOLCHAIN: ${{ needs.source.outputs.toolchain }}
+      RUSTUP_TOOLCHAIN: 1.100.1
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
           ref: ${{ needs.source.outputs.sha }}
-      - name: Install resolved stable Rust
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Install the verified Rust publisher runtime
+        uses: ./.github/actions/verified-rust-publisher
       - name: Download and verify the audited distribution
         env:
           GH_TOKEN: ${{ github.token }}
@@ -520,6 +571,8 @@ jobs:
           set -euo pipefail
           # One definition of the release set, sourced by the script:
           # scripts/release-crates.sh (see also the wasm gate above).
+          test -f Cargo.lock
+          # release-download: cargo-publish-verification
           bash scripts/publish-release-crates.sh "${RELEASE_TAG#rust-v}"
 
       - name: Require complete crates.io publication before creating the release
@@ -556,4 +609,4 @@ jobs:
     with:
       release_tag: ${{ needs.source.outputs.tag }}
       release_sha: ${{ needs.source.outputs.sha }}
-      toolchain: ${{ needs.source.outputs.toolchain }}
+      toolchain: 1.100.1

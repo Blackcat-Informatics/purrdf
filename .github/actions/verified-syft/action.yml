@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+name: Install the verified Syft release runtime
+description: Install repository-digest-pinned Syft 1.42.3 for release SBOM generation.
+runs:
+  using: composite
+  steps:
+    - name: Download and verify Syft 1.42.3
+      shell: bash
+      run: |
+        set -euo pipefail
+        artifact=syft_1.42.3_linux_amd64.tar.gz; digest=0d6be741479eddd2c8644a288990c04f3df0d609bbc1599a005532a9dff63509
+        archive="$RUNNER_TEMP/$artifact"
+        runtime="$RUNNER_TEMP/syft-1.42.3"
+        # release-download: syft-runtime
+        curl --fail --location --proto '=https' --tlsv1.2 --max-time 180 \
+          --output "$archive" "https://github.com/anchore/syft/releases/download/v1.42.3/$artifact"
+        test "$(openssl dgst -sha256 -r "$archive" | awk '{print $1}')" = "$digest"
+        mkdir -p "$runtime"
+        tar -xzf "$archive" -C "$runtime" syft
+        "$runtime/syft" version | grep -E '^Version:[[:space:]]+1\.42\.3$'
+        printf '%s\n' "$runtime" >> "$GITHUB_PATH"

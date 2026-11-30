@@ -1,0 +1,2176 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! Supply-chain policy for GitHub Actions workflows and release downloads.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use purrdf_lex::{
+    json::{self, Value},
+    yaml,
+};
+
+const INVENTORY: &str = ".github/release-downloads.tsv";
+
+/// Check the repository's workflow and release-download policy.
+pub(crate) fn run(root: &Path) -> Result<ExitCode, String> {
+    let findings = findings(root)?;
+    if findings.is_empty() {
+        println!(
+            "OK: workflow actions, privileged package selectors, and release downloads are pinned"
+        );
+        Ok(ExitCode::SUCCESS)
+    } else {
+        eprintln!(
+            "helper-census --workflow-security: {} finding(s)",
+            findings.len()
+        );
+        for finding in findings {
+            eprintln!("  {finding}");
+        }
+        Ok(ExitCode::FAILURE)
+    }
+}
+
+fn findings(root: &Path) -> Result<Vec<String>, String> {
+    let workflows = yaml_files(&root.join(".github/workflows"))?;
+    let actions = yaml_files(&root.join(".github/actions"))?;
+    let mut findings = Vec::new();
+    let inventory = read(&root.join(INVENTORY))?;
+    let records = parse_inventory(&inventory, &mut findings);
+    check_inventory_records(
+        &records,
+        |path| {
+            let path = root.join(path);
+            if path.is_file() {
+                read(&path).map(Some)
+            } else {
+                Ok(None)
+            }
+        },
+        &mut findings,
+    )?;
+    for path in workflows.iter().chain(&actions) {
+        let text = read(path)?;
+        check_action_pins(root, path, &text, &mut findings);
+        check_package_selectors(root, path, &text, &mut findings);
+        let source_path = display(root, path).to_string_lossy();
+        if actions.contains(path)
+            || is_release_workflow(path)
+            || records.iter().any(|record| record.source == source_path)
+        {
+            check_acquisition_inventory(root, path, &text, &records, &mut findings);
+        }
+        if actions.contains(path) || is_release_workflow(path) {
+            check_runtime_selectors(root, path, &text, &mut findings);
+        }
+    }
+    for path in &workflows {
+        if is_release_workflow(path) {
+            continue;
+        }
+        let text = read(path)?;
+        check_privileged_runtime_selectors(root, path, &text, &mut findings);
+    }
+    findings.sort();
+    Ok(findings)
+}
+
+#[derive(Clone, Copy)]
+struct InventoryRecord<'a> {
+    line: usize,
+    name: &'a str,
+    key: &'a str,
+    source: &'a str,
+    selector: &'a str,
+    kind: &'a str,
+    verification: &'a str,
+}
+
+fn check_acquisition_inventory(
+    root: &Path,
+    path: &Path,
+    text: &str,
+    records: &[InventoryRecord<'_>],
+    findings: &mut Vec<String>,
+) {
+    let source = display(root, path).to_string_lossy();
+    let Ok(document) = yaml::read(text) else {
+        return;
+    };
+    for script in values_named(&document, "run").into_iter().flatten() {
+        let logical = logical_lines(script);
+        for (index, (line, command)) in logical.iter().enumerate() {
+            if !acquires_code(command) {
+                continue;
+            }
+            let marker = index
+                .checked_sub(1)
+                .and_then(|previous| acquisition_marker(&logical[previous].1));
+            let Some(key) = marker else {
+                findings.push(format!(
+                    "{}:{line}: code acquisition has no immediately preceding `# release-download: KEY` marker",
+                    display(root, path).display()
+                ));
+                continue;
+            };
+            let matching: Vec<_> = records
+                .iter()
+                .filter(|record| record.source == source && record.key == key)
+                .collect();
+            if matching.is_empty() {
+                findings.push(format!(
+                    "{}:{line}: acquisition marker `{key}` has no release-download inventory record",
+                    display(root, path).display()
+                ));
+                continue;
+            }
+            for record in matching {
+                if !record_is_bound(record, &logical, index) {
+                    findings.push(format!(
+                        "{}:{line}: acquisition marker `{key}` does not bind `{}` and its verification before use",
+                        display(root, path).display(), record.name
+                    ));
+                }
+            }
+        }
+    }
+    for script in values_named(&document, "run").into_iter().flatten() {
+        for (line, command) in logical_lines(script) {
+            let Some(key) = acquisition_marker(&command) else {
+                continue;
+            };
+            if !records
+                .iter()
+                .any(|record| record.source == source && record.key == key)
+            {
+                findings.push(format!(
+                    "{}:{line}: release-download marker `{key}` has no inventory record",
+                    display(root, path).display()
+                ));
+            }
+        }
+    }
+}
+
+fn record_is_bound(
+    record: &InventoryRecord<'_>,
+    commands: &[(usize, String)],
+    acquisition: usize,
+) -> bool {
+    let command = &commands[acquisition].1;
+    let paired_selector = commands[..acquisition].iter().any(|(_, candidate)| {
+        !is_comment(candidate)
+            && candidate.contains(record.selector)
+            && candidate.contains(record.verification)
+    });
+    if !command.contains(record.selector)
+        && !((command.contains("$file")
+            || command.contains("$artifact")
+            || command.contains("$rust_artifact")
+            || command.contains("$uv_url"))
+            && paired_selector)
+    {
+        return false;
+    }
+    match record.kind {
+        "sha256" => digest_proof_before_use(commands, acquisition, record.verification),
+        "sha512-sri" => sri_proof_before_use(commands, acquisition, record.verification),
+        "lockfile" => lockfile_proof(commands, acquisition, record.verification),
+        "digest-lock" => {
+            digest_lock_proof(commands, acquisition, record.verification, record.selector)
+        }
+        "archive-lock" => archive_lock_proof(commands, acquisition, record.verification),
+        "source-lock" => source_lock_proof(commands, acquisition, record.verification),
+        "registry-attestation" => {
+            let proof: Vec<_> = record.verification.split('|').collect();
+            let Some(artifact) = acquisition_artifact(command) else {
+                return false;
+            };
+            proof.len() >= 4
+                && proof[..2].iter().all(|required| {
+                    commands[..acquisition].iter().any(|(_, candidate)| {
+                        !is_comment(candidate)
+                            && candidate.contains("$(")
+                            && candidate.contains(required)
+                    })
+                })
+                && commands[acquisition + 1..].iter().any(|(_, candidate)| {
+                    executes_tool(candidate, "sha256sum")
+                        && candidate.contains(artifact)
+                        && candidate.contains("$checksum")
+                })
+                && commands[acquisition + 1..].iter().any(|(_, candidate)| {
+                    candidate.contains(artifact)
+                        && executes_tool(candidate, "gh")
+                        && proof[2..]
+                            .iter()
+                            .all(|required| candidate.contains(required))
+                })
+        }
+        _ => false,
+    }
+}
+
+fn digest_proof_before_use(commands: &[(usize, String)], acquisition: usize, digest: &str) -> bool {
+    let Some(artifact) = acquisition_artifact(&commands[acquisition].1) else {
+        return false;
+    };
+    for (offset, (_, command)) in commands[acquisition + 1..].iter().enumerate() {
+        let index = acquisition + offset + 1;
+        if (executes_tool(command, "sha256sum")
+            || (executes_tool(command, "openssl") && command.contains("dgst -sha256")))
+            && command.contains(artifact)
+            && (command.contains(digest)
+                || proof_variable(commands, acquisition, index, command, digest)
+                || (command.contains("$digest")
+                    && commands[..acquisition]
+                        .iter()
+                        .any(|(_, candidate)| candidate.contains(digest))))
+        {
+            return true;
+        }
+        if executes_download(command) {
+            return false;
+        }
+    }
+    false
+}
+
+fn sri_proof_before_use(commands: &[(usize, String)], acquisition: usize, digest: &str) -> bool {
+    let Some(artifact) = acquisition_artifact(&commands[acquisition].1) else {
+        return false;
+    };
+    let mut decoded = false;
+    let mut hashed = false;
+    for (offset, (_, command)) in commands[acquisition + 1..].iter().enumerate() {
+        let index = acquisition + offset + 1;
+        decoded |= executes_tool(command, "base64")
+            && command.contains("--decode")
+            && (command.contains(digest)
+                || proof_variable(commands, acquisition, index, command, digest));
+        hashed |= executes_tool(command, "openssl")
+            && command.contains("dgst -sha512")
+            && command.contains(artifact);
+        if decoded
+            && hashed
+            && executes_tool(command, "cmp")
+            && command.contains("\"$expected\" \"$actual\"")
+        {
+            return true;
+        }
+        if executes_download(command) {
+            return false;
+        }
+    }
+    false
+}
+
+fn acquisition_artifact(command: &str) -> Option<&str> {
+    let tokens: Vec<_> = command.split_ascii_whitespace().collect();
+    tokens
+        .windows(2)
+        .find_map(|pair| {
+            matches!(pair[0], "-o" | "--output").then(|| pair[1].trim_matches(['\'', '"']))
+        })
+        .or_else(|| {
+            tokens.iter().find_map(|token| {
+                token
+                    .strip_prefix("--output=")
+                    .map(|value| value.trim_matches(['\'', '"']))
+            })
+        })
+        .filter(|artifact| !artifact.is_empty())
+}
+
+fn proof_variable(
+    commands: &[(usize, String)],
+    start: usize,
+    end: usize,
+    proof: &str,
+    expected: &str,
+) -> bool {
+    commands[..=end]
+        .iter()
+        .take(end + 1)
+        .filter(|(_, command)| !is_comment(command))
+        .any(|(_, command)| {
+            command.split_ascii_whitespace().any(|token| {
+                let Some((name, value)) = token.split_once('=') else {
+                    return false;
+                };
+                let value = value.trim_matches(['\'', '"']);
+                !name.is_empty()
+                    && value == expected
+                    && commands[start..=end]
+                        .iter()
+                        .filter(|(_, candidate)| !is_comment(candidate))
+                        .any(|(_, candidate)| {
+                            candidate.contains(&format!("${name}"))
+                                || candidate.contains(&format!("${{{name}"))
+                        })
+                    && (proof.contains(&format!("${name}"))
+                        || proof.contains(&format!("${{{name}")))
+            })
+        })
+}
+
+fn lockfile_proof(commands: &[(usize, String)], acquisition: usize, lockfile: &str) -> bool {
+    let command = &commands[acquisition].1;
+    let name = Path::new(lockfile)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or(lockfile);
+    let reviewed = commands[..acquisition].iter().any(|(_, candidate)| {
+        !is_comment(candidate)
+            && (candidate.trim_start().starts_with("test -f ")
+                || candidate.trim_start().starts_with("test -r "))
+            && (candidate.contains(lockfile) || candidate.contains(name))
+    });
+    command.contains(lockfile)
+        || (reviewed
+            && (command.contains("--locked")
+                || (command.contains("npm ") && command.contains(" ci "))
+                || command.contains("make wasm-pkg")
+                || command.contains("scripts/publish-release-crates.sh")))
+}
+
+fn digest_lock_proof(
+    commands: &[(usize, String)],
+    acquisition: usize,
+    lockfile: &str,
+    selector: &str,
+) -> bool {
+    commands[..acquisition].iter().any(|(_, candidate)| {
+        executes_tool(candidate, "jq")
+            && candidate.contains(lockfile)
+            && candidate.contains(selector)
+            && candidate.contains("@sha256:[a-f0-9]{64}")
+    })
+}
+
+fn archive_lock_proof(
+    commands: &[(usize, String)],
+    acquisition: usize,
+    verification: &str,
+) -> bool {
+    let proof: Vec<_> = verification.split('|').collect();
+    if proof.len() != 3 {
+        return false;
+    }
+    let digest = proof[0];
+    let archive = proof[1];
+    let source = proof[2];
+    let checksum = commands[..acquisition].iter().any(|(_, command)| {
+        executes_tool(command, "sha256sum") && command.contains(digest) && command.contains(archive)
+    });
+    let extracted = commands[..acquisition].iter().any(|(_, command)| {
+        command.contains("tar ") && command.contains(archive) && command.contains(source)
+    });
+    let command = &commands[acquisition].1;
+    checksum
+        && extracted
+        && command.contains("--locked")
+        && command.contains(&format!("{source}/Cargo.toml"))
+}
+
+fn source_lock_proof(commands: &[(usize, String)], acquisition: usize, verification: &str) -> bool {
+    let Some((lockfile, source)) = verification.split_once('|') else {
+        return false;
+    };
+    let reviewed = commands[..acquisition].iter().any(|(_, candidate)| {
+        !is_comment(candidate)
+            && (candidate.trim_start().starts_with("test -f ")
+                || candidate.trim_start().starts_with("test -r "))
+            && candidate.contains(&format!("{source}/{lockfile}"))
+    });
+    let command = &commands[acquisition].1;
+    reviewed && command.contains("--locked") && command.contains(&format!("{source}/Cargo.toml"))
+}
+
+fn is_comment(command: &str) -> bool {
+    command.trim_start().starts_with('#')
+}
+
+fn executes_tool(command: &str, tool: &str) -> bool {
+    if is_comment(command) {
+        return false;
+    }
+    let command = command.trim_start();
+    command.starts_with(&format!("{tool} "))
+        || command.contains(&format!("| {tool} "))
+        || command.contains(&format!("&& {tool} "))
+        || command.contains(&format!("; {tool} "))
+        || command.contains(&format!("$({tool} "))
+        || (command.starts_with("timeout ")
+            && command
+                .split_ascii_whitespace()
+                .nth(2)
+                .is_some_and(|candidate| candidate == tool))
+}
+
+fn executes_download(command: &str) -> bool {
+    let normalized = command
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let command = normalized.as_str();
+    command.trim_start().starts_with("install ")
+        || [
+            "tar ",
+            "unzip ",
+            "chmod +x",
+            " install ",
+            "install.sh",
+            "npm install",
+            "pip install",
+            "cargo install",
+        ]
+        .iter()
+        .any(|needle| command.contains(needle))
+}
+
+fn acquisition_marker(line: &str) -> Option<&str> {
+    let key = line.trim().strip_prefix("# release-download:")?.trim();
+    valid_acquisition_key(key).then_some(key)
+}
+
+fn valid_acquisition_key(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+fn acquires_code(line: &str) -> bool {
+    let normalized = line
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    let line = normalized.trim();
+    if line.starts_with('#') || line.contains("cargo install --list") {
+        return false;
+    }
+    if line.contains("npm install")
+        && !line.contains("file:${runner_temp}/")
+        && !line.contains("file:$archive")
+    {
+        return true;
+    }
+    if line.contains("cargo install") && !line.contains(" --path ") {
+        return true;
+    }
+    if line.contains("pip install")
+        && !line.contains("$wheel_tools/")
+        && !line.contains("$wheel_tools\"/")
+        && !line.contains("$uv_wheel")
+    {
+        return true;
+    }
+    [
+        "curl ",
+        "wget ",
+        "gh release download",
+        "git clone",
+        "pip download",
+        "cargo package",
+        "cargo fetch",
+        "docker run",
+        "invoke-webrequest",
+        "invoke-restmethod",
+        "uv pip sync",
+        "make wasm-pkg",
+        "bash scripts/publish-release-crates.sh",
+    ]
+    .iter()
+    .any(|needle| line.contains(needle))
+        || (line.contains("npm ") && line.contains(" ci "))
+        || (executes_tool(line, "go") && line.contains("go install"))
+        || (line.contains("uv build")
+            && (!line.contains("--offline")
+                || !line.contains("--no-python-downloads")
+                || !line.contains("--no-build-isolation")))
+        || ((line.contains("python -c") || line.contains("python3 -c"))
+            && ["urlopen", "urllib", "requests", "http://", "https://"]
+                .iter()
+                .any(|needle| line.contains(needle)))
+        || (line.contains("node -e")
+            && ["fetch(", "https.get", "http.get"]
+                .iter()
+                .any(|needle| line.contains(needle)))
+        || (line.contains("ruby -e")
+            && ["open-uri", "uri.open"]
+                .iter()
+                .any(|needle| line.contains(needle)))
+}
+
+fn yaml_files(directory: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut files = Vec::new();
+    let entries =
+        fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
+    for entry in entries {
+        let path = entry
+            .map_err(|error| format!("{}: {error}", directory.display()))?
+            .path();
+        if path.is_dir() {
+            files.extend(yaml_files(&path)?);
+        } else if matches!(
+            path.extension().and_then(|value| value.to_str()),
+            Some("yml" | "yaml")
+        ) {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn read(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn display<'a>(root: &'a Path, path: &'a Path) -> &'a Path {
+    path.strip_prefix(root).unwrap_or(path)
+}
+
+fn check_action_pins(root: &Path, path: &Path, text: &str, findings: &mut Vec<String>) {
+    let document = match yaml::read(text) {
+        Ok(document) => document,
+        Err(error) => {
+            findings.push(format!(
+                "{}:{}: workflow YAML cannot be parsed: {error}",
+                display(root, path).display(),
+                error.line()
+            ));
+            return;
+        }
+    };
+    let uses = uses_values(&document);
+    let mut cursors: Vec<(&str, usize)> = Vec::new();
+    for value in uses {
+        let Some(action) = value else {
+            findings.push(format!(
+                "{}: a `uses` mapping value is not a string",
+                display(root, path).display()
+            ));
+            continue;
+        };
+        let cursor = if let Some((_, cursor)) = cursors
+            .iter_mut()
+            .find(|(candidate, _)| *candidate == action)
+        {
+            cursor
+        } else {
+            cursors.push((action, 0));
+            &mut cursors.last_mut().expect("just appended").1
+        };
+        let Some((line, suffix, next)) = locate_action(text, action, *cursor) else {
+            findings.push(format!(
+                "{}: cannot locate parsed action `{action}` in the YAML source",
+                display(root, path).display()
+            ));
+            continue;
+        };
+        *cursor = next;
+        if action.starts_with("./") {
+            continue;
+        }
+        if !action.contains('@') {
+            findings.push(format!(
+                "{}:{}: third-party action has no revision",
+                display(root, path).display(),
+                line
+            ));
+            continue;
+        }
+        if !action_is_pinned(action) {
+            findings.push(format!(
+                "{}:{}: third-party action `{action}` is not pinned to a full commit SHA",
+                display(root, path).display(),
+                line
+            ));
+        }
+        if !readable_version_comment(suffix) {
+            findings.push(format!(
+                "{}:{}: third-party action `{action}` needs a `# vN[.N...]` version comment",
+                display(root, path).display(),
+                line
+            ));
+        }
+    }
+}
+
+fn uses_values(document: &Value) -> Vec<Option<&str>> {
+    let mut values = Vec::new();
+    let mut pending = vec![document];
+    while let Some(value) = pending.pop() {
+        if let Some(object) = value.as_object() {
+            let members: Vec<_> = object.iter().collect();
+            for (name, child) in &members {
+                if name.as_str() == "uses" {
+                    values.push(child.as_str());
+                }
+            }
+            pending.extend(members.into_iter().rev().map(|(_, child)| child));
+        } else if let Some(items) = value.as_array() {
+            pending.extend(items.iter().rev());
+        }
+    }
+    values
+}
+
+fn locate_action<'a>(
+    source: &'a str,
+    action: &str,
+    mut from: usize,
+) -> Option<(usize, &'a str, usize)> {
+    loop {
+        let relative = source.get(from..)?.find(action)?;
+        let start = from + relative;
+        let end = start + action.len();
+        let line_start = source[..start].rfind('\n').map_or(0, |index| index + 1);
+        let prefix = &source[line_start..start];
+        if !prefix.trim_start().starts_with('#') && has_uses_key(prefix) {
+            let line = source[..start]
+                .bytes()
+                .filter(|byte| *byte == b'\n')
+                .count()
+                + 1;
+            let line_end = source[end..]
+                .find('\n')
+                .map_or(source.len(), |relative| end + relative);
+            return Some((line, &source[end..line_end], end));
+        }
+        from = end;
+    }
+}
+
+fn has_uses_key(prefix: &str) -> bool {
+    prefix.match_indices("uses").any(|(index, _)| {
+        let boundary = index == 0
+            || prefix[..index]
+                .chars()
+                .next_back()
+                .is_some_and(|character| !character.is_ascii_alphanumeric() && character != '_');
+        let rest = prefix[index + "uses".len()..]
+            .trim_start_matches(['\'', '"'])
+            .trim_start();
+        boundary && rest.starts_with(':')
+    })
+}
+
+fn readable_version_comment(suffix: &str) -> bool {
+    let Some(comment) = suffix.split_once('#').map(|(_, comment)| comment.trim()) else {
+        return false;
+    };
+    let Some(version) = comment.split_ascii_whitespace().next() else {
+        return false;
+    };
+    let Some(numeric) = version.strip_prefix('v') else {
+        return false;
+    };
+    let parts: Vec<_> = numeric.split('.').collect();
+    (1..=3).contains(&parts.len())
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn check_package_selectors(root: &Path, path: &Path, text: &str, findings: &mut Vec<String>) {
+    let Ok(document) = yaml::read(text) else {
+        return;
+    };
+    for script in values_named(&document, "run").into_iter().flatten() {
+        for (line, command) in logical_lines(script) {
+            if let Some(reason) = moving_selector(&command, script) {
+                findings.push(format!(
+                    "{}:{line}: workflow code uses {reason}",
+                    display(root, path).display()
+                ));
+            }
+        }
+    }
+}
+
+fn values_named<'a>(document: &'a Value, wanted: &str) -> Vec<Option<&'a str>> {
+    let mut values = Vec::new();
+    let mut pending = vec![document];
+    while let Some(value) = pending.pop() {
+        if let Some(object) = value.as_object() {
+            let members: Vec<_> = object.iter().collect();
+            for (name, child) in &members {
+                if name.as_str() == wanted {
+                    values.push(child.as_str());
+                }
+            }
+            pending.extend(members.into_iter().rev().map(|(_, child)| child));
+        } else if let Some(items) = value.as_array() {
+            pending.extend(items.iter().rev());
+        }
+    }
+    values
+}
+
+fn logical_lines(text: &str) -> Vec<(usize, String)> {
+    let mut logical = Vec::new();
+    let mut start = 0;
+    let mut command = String::new();
+    for (index, line) in text.lines().enumerate() {
+        if command.is_empty() {
+            start = index + 1;
+        } else {
+            command.push(' ');
+        }
+        let trimmed = line.trim();
+        command.push_str(trimmed.strip_suffix('\\').unwrap_or(trimmed));
+        if !trimmed.ends_with('\\') {
+            logical.push((start, std::mem::take(&mut command)));
+        }
+    }
+    if !command.is_empty() {
+        logical.push((start, command));
+    }
+    logical
+}
+
+fn is_release_workflow(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            name.starts_with("release-")
+                || name.starts_with("qualify-")
+                || name.starts_with("published-")
+        })
+}
+
+fn check_privileged_runtime_selectors(
+    root: &Path,
+    path: &Path,
+    text: &str,
+    findings: &mut Vec<String>,
+) {
+    let Ok(document) = yaml::read(text) else {
+        return;
+    };
+    let workflow_privileged = object_value(&document, "permissions").is_some_and(privileged_value);
+    let Some(jobs) = object_value(&document, "jobs").and_then(Value::as_object) else {
+        return;
+    };
+    for (_, job) in jobs.iter() {
+        if workflow_privileged || privileged_value(job) {
+            check_runtime_value(root, path, job, text, findings);
+        }
+    }
+}
+
+fn check_runtime_selectors(root: &Path, path: &Path, text: &str, findings: &mut Vec<String>) {
+    let Ok(document) = yaml::read(text) else {
+        return;
+    };
+    check_runtime_value(root, path, &document, text, findings);
+}
+
+fn check_runtime_value(
+    root: &Path,
+    path: &Path,
+    value: &Value,
+    source_text: &str,
+    findings: &mut Vec<String>,
+) {
+    if let Some(object) = value.as_object() {
+        let members: Vec<_> = object.iter().collect();
+        if let Some(action) = object_value(value, "uses").and_then(Value::as_str)
+            && [
+                "actions/setup-node@",
+                "actions/setup-python@",
+                "actions-rs/toolchain@",
+                "anchore/sbom-action@",
+                "astral-sh/setup-uv@",
+                "dtolnay/rust-toolchain@",
+            ]
+            .iter()
+            .any(|prefix| action.starts_with(prefix))
+        {
+            findings.push(format!(
+                "{}:{}: release or privileged job delegates runtime acquisition to `{action}` instead of a repository-digest-verified artifact",
+                display(root, path).display(),
+                source_line(source_text, action)
+            ));
+        }
+        for (key, child) in &members {
+            if matches!(
+                key.as_str(),
+                "node-version" | "python-version" | "toolchain" | "RUSTUP_TOOLCHAIN"
+            ) {
+                let Some(selector) = child.as_str() else {
+                    if child.as_object().is_some() || child.as_array().is_some() {
+                        continue;
+                    }
+                    findings.push(format!(
+                        "{}: runtime selector `{}` is not a string",
+                        display(root, path).display(),
+                        key.as_str()
+                    ));
+                    continue;
+                };
+                if !exact_version(selector) {
+                    findings.push(format!(
+                        "{}:{}: release or privileged job uses moving runtime selector `{selector}`",
+                        display(root, path).display(),
+                        source_line(source_text, selector)
+                    ));
+                }
+            }
+        }
+        for (_, child) in members {
+            check_runtime_value(root, path, child, source_text, findings);
+        }
+    } else if let Some(items) = value.as_array() {
+        for child in items {
+            check_runtime_value(root, path, child, source_text, findings);
+        }
+    }
+}
+
+fn exact_version(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn object_value<'a>(value: &'a Value, wanted: &str) -> Option<&'a Value> {
+    value
+        .as_object()?
+        .iter()
+        .find_map(|(name, child)| (name.as_str() == wanted).then_some(child))
+}
+
+fn source_line(source: &str, needle: &str) -> usize {
+    source
+        .lines()
+        .position(|line| line.contains(needle))
+        .map_or(1, |index| index + 1)
+}
+
+fn privileged_value(value: &Value) -> bool {
+    if let Some(string) = value.as_str() {
+        let lower = string.to_ascii_lowercase();
+        return lower == "write-all"
+            || lower == "write"
+            || lower.contains("${{ secrets.")
+            || [
+                "npm publish",
+                "cargo publish",
+                "maturin publish",
+                "twine upload",
+                "gh release create",
+            ]
+            .iter()
+            .any(|needle| lower.contains(needle));
+    }
+    if let Some(object) = value.as_object() {
+        return object.iter().any(|(name, child)| {
+            name.as_str() == "environment"
+                || (name.as_str() == "permissions" && privileged_value(child))
+                || privileged_value(child)
+        });
+    }
+    value
+        .as_array()
+        .is_some_and(|items| items.iter().any(privileged_value))
+}
+
+fn moving_selector(line: &str, source: &str) -> Option<&'static str> {
+    let lower = line.to_ascii_lowercase();
+    let normalized = lower.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+    let lower = normalized.as_str();
+    if ["@latest", ":latest", "@main", "@master"]
+        .iter()
+        .any(|selector| lower.contains(selector))
+    {
+        return Some("a moving package selector");
+    }
+    if let Some(command) = lower
+        .split("npm install ")
+        .nth(1)
+        .or_else(|| lower.split("npm i ").nth(1))
+    {
+        let mut packages = Vec::new();
+        let mut skip_value = false;
+        for token in command.split_ascii_whitespace() {
+            let token = token.trim_matches(['\'', '"']);
+            if skip_value {
+                skip_value = false;
+                continue;
+            }
+            if matches!(token, "--prefix" | "--cache") {
+                skip_value = true;
+            } else if !token.starts_with('-') {
+                packages.push(token);
+            }
+        }
+        if packages.is_empty()
+            || packages
+                .iter()
+                .any(|package| !exact_npm_package(package, source))
+        {
+            return Some("an unpinned npm package");
+        }
+    }
+    if lower.contains("cargo install ") && !lower.contains("cargo install --list") {
+        let command = lower.split("cargo install ").nth(1).unwrap_or_default();
+        let tokens: Vec<_> = command
+            .split_ascii_whitespace()
+            .map(|token| token.trim_matches(['\'', '"']))
+            .collect();
+        let version = tokens
+            .windows(2)
+            .find_map(|pair| (pair[0] == "--version").then_some(pair[1]))
+            .or_else(|| {
+                tokens
+                    .iter()
+                    .find_map(|token| token.strip_prefix("--version="))
+            });
+        let package = tokens
+            .iter()
+            .take_while(|token| !token.starts_with('-'))
+            .next()
+            .copied();
+        let exact_registry = package.is_some_and(exact_cargo_identity)
+            && version.is_some_and(exact_package_version)
+            && tokens.contains(&"--locked");
+        let exact_local = [
+            ("$cargo_c_archive", "$cargo_c_source"),
+            ("$archive", "$source"),
+        ]
+        .iter()
+        .any(|(archive, extracted)| {
+            lower.contains(&format!(" --path \"{extracted}\""))
+                && lower.contains(" --locked")
+                && verified_local_archive(source, archive, extracted, line)
+        });
+        let exact = exact_registry || exact_local;
+        if !exact {
+            return Some("a cargo install without an exact version and lockfile");
+        }
+    }
+    if let Some(command) = lower.split("pip install ").nth(1) {
+        let tokens: Vec<_> = command.split_ascii_whitespace().collect();
+        let hash_lock = tokens.contains(&"--require-hashes") && requirement_lock(&tokens);
+        let verified_wheel = lower.contains("\"$uv_wheel\"")
+            && verified_local_archive(source, "$uv_wheel", "$uv_wheel", "pip install");
+        let mut packages = Vec::new();
+        let mut skip_value = false;
+        for token in tokens {
+            let token = token.trim_matches(['\'', '"']);
+            if skip_value {
+                skip_value = false;
+                continue;
+            }
+            if matches!(
+                token,
+                "-r" | "--requirement"
+                    | "-c"
+                    | "--constraint"
+                    | "--index-url"
+                    | "--extra-index-url"
+                    | "--only-binary"
+                    | "--python"
+            ) {
+                skip_value = true;
+            } else if !token.starts_with('-') {
+                packages.push(token);
+            }
+        }
+        let exact_packages = !packages.is_empty()
+            && packages.iter().all(|package| {
+                package.split_once("==").is_some_and(|(name, version)| {
+                    exact_pip_identity(name) && exact_package_version(version)
+                })
+            });
+        let exact = hash_lock || verified_wheel || exact_packages;
+        if !exact {
+            return Some("a pip install without an exact version or hash lock");
+        }
+    }
+    None
+}
+
+fn requirement_lock(tokens: &[&str]) -> bool {
+    tokens
+        .windows(2)
+        .find_map(|pair| matches!(pair[0], "-r" | "--requirement").then_some(pair[1]))
+        .or_else(|| {
+            tokens
+                .iter()
+                .find_map(|token| token.strip_prefix("--requirement="))
+        })
+        .is_some_and(|path| {
+            let path = path.trim_matches(['\'', '"']);
+            !path.is_empty()
+                && !path
+                    .chars()
+                    .any(|character| matches!(character, '$' | '*' | '?' | '[' | ']'))
+                && matches!(
+                    Path::new(path).extension().and_then(|value| value.to_str()),
+                    Some("txt" | "lock")
+                )
+        })
+}
+
+fn exact_package_version(version: &str) -> bool {
+    let (without_build, build) = version
+        .split_once('+')
+        .map_or((version, None), |(base, suffix)| (base, Some(suffix)));
+    let (core, prerelease) = without_build
+        .split_once('-')
+        .map_or((without_build, None), |(base, suffix)| (base, Some(suffix)));
+    exact_version(core) && prerelease.is_none_or(version_suffix) && build.is_none_or(version_suffix)
+}
+
+fn version_suffix(suffix: &str) -> bool {
+    !suffix.is_empty()
+        && suffix.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+}
+
+fn exact_cargo_identity(name: &str) -> bool {
+    exact_unscoped_identity(name, &['-', '_'])
+}
+
+fn exact_pip_identity(name: &str) -> bool {
+    exact_unscoped_identity(name, &['-', '_', '.'])
+}
+
+fn exact_unscoped_identity(name: &str, punctuation: &[char]) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .next()
+            .is_some_and(|character| character.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || punctuation.contains(&character))
+}
+
+fn exact_npm_package(package: &str, source: &str) -> bool {
+    if package == "file:$archive" {
+        return verified_local_archive(source, "$archive", "$archive", "npm install");
+    }
+    package
+        .rsplit_once('@')
+        .is_some_and(|(name, version)| exact_npm_identity(name) && exact_version(version))
+}
+
+fn exact_npm_identity(name: &str) -> bool {
+    if let Some(scoped) = name.strip_prefix('@') {
+        return scoped.split_once('/').is_some_and(|(scope, package)| {
+            exact_unscoped_identity(scope, &['-', '_'])
+                && exact_unscoped_identity(package, &['-', '_'])
+        });
+    }
+    exact_unscoped_identity(name, &['-', '_'])
+}
+
+fn verified_local_archive(source: &str, archive: &str, installed: &str, install: &str) -> bool {
+    let commands = logical_lines(source);
+    let Some(install_index) = commands
+        .iter()
+        .position(|(_, command)| command.contains(install) && command.contains(installed))
+    else {
+        return false;
+    };
+    let before = &commands[..install_index];
+    let Some(acquired) = before
+        .iter()
+        .position(|(_, command)| acquires_code(command) && command.contains(archive))
+    else {
+        return false;
+    };
+    let sha256 = before[acquired + 1..]
+        .iter()
+        .position(|(_, command)| {
+            executes_tool(command, "sha256sum")
+                && command.contains("--strict --check")
+                && command.contains(archive)
+        })
+        .map(|offset| acquired + offset + 1);
+    let sha512 = before[acquired + 1..]
+        .iter()
+        .position(|(_, command)| {
+            executes_tool(command, "openssl")
+                && command.contains("dgst -sha512")
+                && command.contains(archive)
+        })
+        .map(|offset| acquired + offset + 1);
+    let sri = sha512.and_then(|hash| {
+        let decoded = before[acquired + 1..hash].iter().any(|(_, command)| {
+            command.contains("${integrity#sha512-}")
+                && executes_tool(command, "base64")
+                && command.contains("--decode")
+                && command.contains("$expected")
+        });
+        let pinned = before[..hash].iter().any(|(_, command)| {
+            command.split_ascii_whitespace().any(|token| {
+                token
+                    .strip_prefix("integrity=")
+                    .map(|value| value.trim_matches(['\'', '"']))
+                    .is_some_and(|value| value.starts_with("sha512-") && value.len() > 20)
+            })
+        });
+        (decoded && pinned).then(|| {
+            before[hash + 1..]
+                .iter()
+                .position(|(_, command)| {
+                    executes_tool(command, "cmp") && command.contains("\"$expected\" \"$actual\"")
+                })
+                .map(|offset| hash + offset + 1)
+        })?
+    });
+    let Some(proof) = sha256.into_iter().chain(sri).min() else {
+        return false;
+    };
+    if archive == installed {
+        return proof < install_index;
+    }
+    before
+        .iter()
+        .position(|(_, command)| {
+            command.contains(archive)
+                && command.contains(installed)
+                && (command.contains("tar ") || command.contains("unzip "))
+        })
+        .is_some_and(|extraction| proof < extraction)
+}
+
+fn parse_inventory<'a>(inventory: &'a str, findings: &mut Vec<String>) -> Vec<InventoryRecord<'a>> {
+    let mut records = Vec::new();
+    for (index, line) in inventory.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.len() != 6 {
+            findings.push(format!(
+                "{INVENTORY}:{}: expected six tab-separated fields",
+                index + 1
+            ));
+            continue;
+        }
+        let [name, key, source, selector, kind, verification] = fields.as_slice() else {
+            unreachable!("field count checked")
+        };
+        if !valid_acquisition_key(key) {
+            findings.push(format!(
+                "{INVENTORY}:{}: {name} has invalid acquisition key `{key}`",
+                index + 1
+            ));
+        }
+        records.push(InventoryRecord {
+            line: index + 1,
+            name,
+            key,
+            source,
+            selector,
+            kind,
+            verification,
+        });
+    }
+    if records.is_empty() {
+        findings.push(format!("{INVENTORY}: release-download inventory is empty"));
+    }
+    records
+}
+
+fn check_inventory_records(
+    records: &[InventoryRecord<'_>],
+    mut lookup: impl FnMut(&str) -> Result<Option<String>, String>,
+    findings: &mut Vec<String>,
+) -> Result<(), String> {
+    for record in records {
+        let InventoryRecord {
+            line,
+            name,
+            key: _,
+            source,
+            selector,
+            kind,
+            verification,
+        } = *record;
+        let Some(source_text) = lookup(source)? else {
+            findings.push(format!(
+                "{INVENTORY}:{line}: {name} source `{source}` is missing"
+            ));
+            continue;
+        };
+        if !source_text.contains(selector) {
+            findings.push(format!(
+                "{INVENTORY}:{line}: {name} selector `{selector}` is absent from {source}"
+            ));
+        }
+        match kind {
+            "sha256" => {
+                let digest_is_valid = verification.len() == 64
+                    && verification.bytes().all(|byte| byte.is_ascii_hexdigit());
+                if !digest_is_valid || !source_text.contains(verification) {
+                    findings.push(format!(
+                        "{INVENTORY}:{line}: {name} has no matching pinned SHA-256 in {source}"
+                    ));
+                }
+            }
+            "sha512-sri" => {
+                if !verification.starts_with("sha512-") || !source_text.contains(verification) {
+                    findings.push(format!(
+                        "{INVENTORY}:{line}: {name} has no matching pinned SHA-512 SRI in {source}"
+                    ));
+                }
+            }
+            "lockfile" => {
+                if lookup(verification)?.is_none() {
+                    findings.push(format!(
+                        "{INVENTORY}:{line}: {name} lockfile `{verification}` is missing"
+                    ));
+                }
+            }
+            "digest-lock" => {
+                let valid = lookup(verification)?
+                    .and_then(|contents| json::read(&contents).ok())
+                    .is_some_and(|lock| {
+                        object_value(&lock, "include")
+                            .and_then(Value::as_array)
+                            .is_some_and(|items| {
+                                let images: Vec<_> = items
+                                    .iter()
+                                    .filter_map(|item| {
+                                        object_value(item, "image").and_then(Value::as_str)
+                                    })
+                                    .collect();
+                                !images.is_empty()
+                                    && images.iter().all(|image| exact_digest_image(image))
+                            })
+                    });
+                if !valid {
+                    findings.push(format!(
+                        "{INVENTORY}:{line}: {name} digest lock `{verification}` is missing or contains a moving image"
+                    ));
+                }
+            }
+            "archive-lock" => {
+                let proof: Vec<_> = verification.split('|').collect();
+                let valid = proof.len() == 3
+                    && proof[0].len() == 64
+                    && proof[0].bytes().all(|byte| byte.is_ascii_hexdigit())
+                    && proof.iter().all(|required| source_text.contains(required));
+                if !valid {
+                    findings.push(format!(
+                        "{INVENTORY}:{line}: {name} lacks a digest-bound extracted lock in {source}"
+                    ));
+                }
+            }
+            "source-lock" => {
+                let valid = if let Some((lockfile, source_root)) = verification.split_once('|') {
+                    lookup(lockfile)?.is_some()
+                        && !source_root.is_empty()
+                        && source_text.contains(source_root)
+                } else {
+                    false
+                };
+                if !valid {
+                    findings.push(format!(
+                        "{INVENTORY}:{line}: {name} lacks a selected source lock in {source}"
+                    ));
+                }
+            }
+            "registry-attestation" => {
+                let proof: Vec<&str> = verification.split('|').collect();
+                if proof.len() < 4 || proof.iter().any(|required| !source_text.contains(required)) {
+                    findings.push(format!(
+                        "{INVENTORY}:{line}: {name} lacks the independent registry and attestation proof in {source}"
+                    ));
+                }
+            }
+            other => findings.push(format!(
+                "{INVENTORY}:{line}: {name} has unknown verification kind `{other}`"
+            )),
+        }
+    }
+    for (index, record) in records.iter().enumerate() {
+        if records[..index]
+            .iter()
+            .any(|seen| seen.source == record.source && seen.key == record.key)
+        {
+            continue;
+        }
+        let Some(source_text) = lookup(record.source)? else {
+            continue;
+        };
+        let marker = format!("# release-download: {}", record.key);
+        let markers = source_text
+            .lines()
+            .filter(|line| line.trim() == marker)
+            .count();
+        if markers != 1 {
+            findings.push(format!(
+                "{INVENTORY}:{}: acquisition key `{}` must have exactly one marker in {}; found {markers}",
+                record.line, record.key, record.source
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn exact_digest_image(image: &str) -> bool {
+    image.rsplit_once("@sha256:").is_some_and(|(name, digest)| {
+        !name.is_empty()
+            && digest.len() == 64
+            && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
+fn action_is_pinned(action: &str) -> bool {
+    action.rsplit_once('@').is_some_and(|(_, revision)| {
+        revision.len() == 40 && revision.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
+fn package_fixture_findings(path: &str, source: &str) -> Vec<String> {
+    let mut findings = Vec::new();
+    check_package_selectors(Path::new("."), Path::new(path), source, &mut findings);
+    findings
+}
+
+fn action_fixture_findings(source: &str) -> Vec<String> {
+    let mut findings = Vec::new();
+    check_action_pins(
+        Path::new("."),
+        Path::new(".github/workflows/fixture.yaml"),
+        source,
+        &mut findings,
+    );
+    findings
+}
+
+fn runtime_fixture_findings(path: &str, source: &str) -> Vec<String> {
+    let mut findings = Vec::new();
+    check_runtime_selectors(Path::new("."), Path::new(path), source, &mut findings);
+    findings
+}
+
+fn privileged_runtime_fixture_findings(source: &str) -> Vec<String> {
+    let mut findings = Vec::new();
+    check_privileged_runtime_selectors(
+        Path::new("."),
+        Path::new(".github/workflows/fixture.yaml"),
+        source,
+        &mut findings,
+    );
+    findings
+}
+
+fn inventory_fixture_findings(inventory: &str, files: &[(&str, &str)]) -> Vec<String> {
+    let mut findings = Vec::new();
+    let records = parse_inventory(inventory, &mut findings);
+    let result = check_inventory_records(
+        &records,
+        |path| {
+            Ok(files
+                .iter()
+                .find_map(|(name, contents)| (*name == path).then(|| (*contents).to_owned())))
+        },
+        &mut findings,
+    );
+    if let Err(error) = result {
+        findings.push(error);
+    }
+    findings
+}
+
+fn acquisition_fixture_findings(inventory: &str, source: &str) -> Vec<String> {
+    acquisition_fixture_findings_with_files(inventory, source, &[])
+}
+
+fn acquisition_fixture_findings_with_files(
+    inventory: &str,
+    source: &str,
+    files: &[(&str, &str)],
+) -> Vec<String> {
+    let mut findings = Vec::new();
+    let records = parse_inventory(inventory, &mut findings);
+    let result = check_inventory_records(
+        &records,
+        |path| {
+            Ok(if path == "workflow.yaml" {
+                Some(source.to_owned())
+            } else {
+                files
+                    .iter()
+                    .find_map(|(name, contents)| (*name == path).then(|| (*contents).to_owned()))
+            })
+        },
+        &mut findings,
+    );
+    if let Err(error) = result {
+        findings.push(error);
+    }
+    check_acquisition_inventory(
+        Path::new("."),
+        Path::new("workflow.yaml"),
+        source,
+        &records,
+        &mut findings,
+    );
+    findings
+}
+
+pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+    const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const SRI: &str = "sha512-012345678901234567890";
+    let invalid_action = action_fixture_findings("steps:\n  - uses: actions/checkout@v4 # v4\n");
+    let valid_action =
+        action_fixture_findings(&format!("steps:\n  - uses: actions/checkout@{SHA} # v4\n"));
+    let uncommented_action =
+        action_fixture_findings(&format!("steps:\n  - uses: actions/checkout@{SHA}\n"));
+    let unreadable_action = action_fixture_findings(&format!(
+        "steps:\n  - uses: actions/checkout@{SHA} # pinned\n"
+    ));
+    let comment_decoy_action = action_fixture_findings(&format!(
+        "# uses: actions/checkout@{SHA} # v4\nsteps:\n  - uses: actions/checkout@{SHA}\n"
+    ));
+    let spaced_action = action_fixture_findings("steps:\n  - uses : actions/checkout@v4 # v4\n");
+    let flow_action = action_fixture_findings("steps: [{uses: actions/checkout@v4}] # v4\n");
+    let valid_flow_action =
+        action_fixture_findings(&format!("steps: [{{uses: actions/checkout@{SHA}}}] # v4\n"));
+    let variable_npm = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: npm install -g \"$PACKAGE\"\n",
+    );
+    let local_npm = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: |\n  archive=\"$RUNNER_TEMP/npm-1.2.3.tgz\"\n  integrity='sha512-012345678901234567890'\n  curl https://example.org/npm-1.2.3.tgz -o \"$archive\"\n  printf '%s' \"${integrity#sha512-}\" | base64 --decode > \"$expected\"\n  openssl dgst -sha512 -binary -out \"$actual\" \"$archive\"\n  cmp \"$expected\" \"$actual\"\n  npm install -g file:$archive\n",
+    );
+    let unbound_local_npm = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: |\n  archive=\"$RUNNER_TEMP/npm-1.2.3.tgz\"\n  integrity='sha512-012345678901234567890'\n  curl https://example.org/npm-1.2.3.tgz -o \"$archive\"\n  printf '%s' \"${integrity#sha512-}\" | base64 --decode > \"$expected\"\n  openssl dgst -sha512 -binary -out \"$actual\" \"$other\"\n  cmp \"$expected\" \"$actual\"\n  npm install -g file:$archive\n",
+    );
+    let late_local_npm = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: |\n  archive=\"$RUNNER_TEMP/npm-1.2.3.tgz\"\n  integrity='sha512-012345678901234567890'\n  curl https://example.org/npm-1.2.3.tgz -o \"$archive\"\n  npm install -g file:$archive\n  printf '%s' \"${integrity#sha512-}\" | base64 --decode > \"$expected\"\n  openssl dgst -sha512 -binary -out \"$actual\" \"$archive\"\n  cmp \"$expected\" \"$actual\"\n",
+    );
+    let variable_npm_identity = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: npm install \"$PACKAGE@1.2.3\"\n",
+    );
+    let literal_npm_identity = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: npm install @example/package@1.2.3\n",
+    );
+    let spaced_variable_npm_identity = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: npm  install \"$PACKAGE@1.2.3\"\n",
+    );
+    let invalid_cargo = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: cargo install cargo-c\n",
+    );
+    let valid_cargo = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: cargo install cargo-c --version 0.10.23+cargo-0.97.1 --locked\n",
+    );
+    let moving_cargo_version = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: cargo install cargo-c --version latest --locked\n",
+    );
+    let wildcard_cargo_version = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: cargo install cargo-c --version '*' --locked\n",
+    );
+    let variable_cargo_version = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: cargo install cargo-c --version \"$VERSION\" --locked\n",
+    );
+    let variable_cargo_identity = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: cargo install \"$CRATE\" --version 1.2.3 --locked\n",
+    );
+    let literal_cargo_identity = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: cargo install cargo-example --version 1.2.3 --locked\n",
+    );
+    let spaced_variable_cargo_identity = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: cargo  install \"$CRATE\" --version 1.2.3 --locked\n",
+    );
+    let local_cargo = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: |\n  archive=$RUNNER_TEMP/tool.crate\n  source=$RUNNER_TEMP/tool\n  curl https://example.org/tool.crate -o \"$archive\"\n  echo \"$digest  $archive\" | sha256sum --strict --check -\n  mkdir -p \"$source\"\n  tar -xzf \"$archive\" -C \"$source\"\n  cargo install --path \"$source\" --locked\n",
+    );
+    let late_local_cargo = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: |\n  archive=$RUNNER_TEMP/tool.crate\n  source=$RUNNER_TEMP/tool\n  curl https://example.org/tool.crate -o \"$archive\"\n  mkdir -p \"$source\"\n  tar -xzf \"$archive\" -C \"$source\"\n  echo \"$digest  $archive\" | sha256sum --strict --check -\n  cargo install --path \"$source\" --locked\n",
+    );
+    let invalid_pip = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: python -m pip install publisher\n",
+    );
+    let valid_pip = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: python -m pip install --require-hashes -r requirements.txt\n",
+    );
+    let empty_hash_pip = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: python -m pip install --require-hashes publisher\n",
+    );
+    let variable_hash_pip = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: python -m pip install --require-hashes -r \"$REQUIREMENTS\"\n",
+    );
+    let wildcard_pip = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: python -m pip install 'publisher==*'\n",
+    );
+    let variable_pip = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: python -m pip install \"publisher==$VERSION\"\n",
+    );
+    let exact_pip = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: python -m pip install publisher==1.2.3\n",
+    );
+    let variable_pip_identity = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: python -m pip install \"$PACKAGE==1.2.3\"\n",
+    );
+    let spaced_variable_pip_identity = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: python -m pip  install \"$PACKAGE==1.2.3\"\n",
+    );
+    let local_pip = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: |\n  uv_wheel=$RUNNER_TEMP/uv.whl\n  curl https://example.org/uv.whl -o \"$uv_wheel\"\n  echo \"$digest  $uv_wheel\" | sha256sum --strict --check -\n  python -m pip install \"$uv_wheel\"\n",
+    );
+    let unbound_local_pip = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: |\n  uv_wheel=$RUNNER_TEMP/uv.whl\n  curl https://example.org/uv.whl -o \"$uv_wheel\"\n  echo \"$digest  $other\" | sha256sum --strict --check -\n  python -m pip install \"$uv_wheel\"\n",
+    );
+    let late_local_pip = package_fixture_findings(
+        ".github/workflows/fixture.yaml",
+        "run: |\n  uv_wheel=$RUNNER_TEMP/uv.whl\n  curl https://example.org/uv.whl -o \"$uv_wheel\"\n  python -m pip install \"$uv_wheel\"\n  echo \"$digest  $uv_wheel\" | sha256sum --strict --check -\n",
+    );
+    let composite_moving = package_fixture_findings(
+        ".github/actions/fixture/action.yml",
+        "runs:\n  using: composite\n  steps:\n    - shell: bash\n      run: npm install -g npm@latest\n",
+    );
+    let moving_runtime = runtime_fixture_findings(
+        ".github/workflows/release-fixture.yaml",
+        "steps:\n  - with:\n      node-version: 24\n",
+    );
+    let exact_runtime = runtime_fixture_findings(
+        ".github/workflows/release-fixture.yaml",
+        "steps:\n  - with:\n      node-version: 24.22.3\n",
+    );
+    let flow_runtime = runtime_fixture_findings(
+        ".github/workflows/release-fixture.yaml",
+        "jobs: {release: {steps: [{with: {node-version : 24}}]}}\n",
+    );
+    let exact_flow_runtime = runtime_fixture_findings(
+        ".github/workflows/release-fixture.yaml",
+        "jobs: {release: {steps: [{with: {node-version : 24.22.3}}]}}\n",
+    );
+    let privileged_flow_runtime = privileged_runtime_fixture_findings(
+        "jobs: {release: {permissions: {packages : write}, steps: [{with: {node-version : 24}}]}}\n",
+    );
+    let privileged_flow_runtime_valid = privileged_runtime_fixture_findings(
+        "jobs: {release: {permissions: {packages : write}, steps: [{with: {node-version : 24.22.3}}]}}\n",
+    );
+    let unvalidated_output = runtime_fixture_findings(
+        ".github/workflows/release-cargo.yaml",
+        "steps:\n  - with:\n      toolchain: ${{ needs.source.outputs.toolchain }}\n",
+    );
+    let moving_uv = runtime_fixture_findings(
+        ".github/workflows/release-fixture.yaml",
+        &format!("steps:\n  - uses: astral-sh/setup-uv@{SHA} # v10.4.0\n"),
+    );
+    let exact_uv = runtime_fixture_findings(
+        ".github/workflows/release-fixture.yaml",
+        &format!(
+            "steps:\n  - uses: astral-sh/setup-uv@{SHA} # v10.4.0\n    with:\n      version: \"0.13.10\"\n      require-checksums: true\n"
+        ),
+    );
+    let flow_uv = runtime_fixture_findings(
+        ".github/workflows/release-fixture.yaml",
+        &format!(
+            "steps: [{{uses : astral-sh/setup-uv@{SHA}, with: {{version : latest, require-checksums : true}}}}]\n"
+        ),
+    );
+    let exact_flow_uv = runtime_fixture_findings(
+        ".github/workflows/release-fixture.yaml",
+        &format!(
+            "steps: [{{uses : astral-sh/setup-uv@{SHA}, with: {{version : 0.13.10, require-checksums : true}}}}]\n"
+        ),
+    );
+    let local_runtime_action = runtime_fixture_findings(
+        ".github/workflows/release-fixture.yaml",
+        "steps: [{uses : ./.github/actions/verified-uv-standalone, with: {target: x86_64-apple-darwin}}]\n",
+    );
+    let delegated_python = runtime_fixture_findings(
+        ".github/workflows/release-fixture.yaml",
+        &format!(
+            "steps: [{{uses : actions/setup-python@{SHA}, with: {{python-version : 3.13.17}}}}]\n"
+        ),
+    );
+    let delegated_sbom = runtime_fixture_findings(
+        ".github/workflows/release-fixture.yaml",
+        &format!("steps: [{{uses : anchore/sbom-action@{SHA}}}]\n"),
+    );
+    let local_syft = runtime_fixture_findings(
+        ".github/workflows/release-fixture.yaml",
+        "steps: [{uses : ./.github/actions/verified-syft}]\n",
+    );
+    let malformed_inventory = inventory_fixture_findings("broken\trow\n", &[]);
+    let missing_digest_inventory = inventory_fixture_findings(
+        &format!("tool\ttool-download\tworkflow.yaml\ttool-v1\tsha256\t{DIGEST}\n"),
+        &[(
+            "workflow.yaml",
+            "# release-download: tool-download\ndownload tool-v1\n",
+        )],
+    );
+    let valid_digest_inventory = inventory_fixture_findings(
+        &format!("tool\ttool-download\tworkflow.yaml\ttool-v1\tsha256\t{DIGEST}\n"),
+        &[(
+            "workflow.yaml",
+            &format!("# release-download: tool-download\ndownload tool-v1\nverify {DIGEST}\n"),
+        )],
+    );
+    let weak_registry_inventory = inventory_fixture_findings(
+        "crate\tcrate-download\tworkflow.yaml\tdownload\tregistry-attestation\tchecksum|index|attestation|source-digest\n",
+        &[(
+            "workflow.yaml",
+            "# release-download: crate-download\ndownload\nindex\nattestation\n",
+        )],
+    );
+    let valid_registry_inventory = inventory_fixture_findings(
+        "crate\tcrate-download\tworkflow.yaml\tdownload\tregistry-attestation\tchecksum|index|attestation|source-digest\n",
+        &[(
+            "workflow.yaml",
+            "# release-download: crate-download\ndownload\nchecksum\nindex\nattestation\nsource-digest\n",
+        )],
+    );
+    let acquisition_inventory =
+        format!("tool\ttool-download\tworkflow.yaml\ttool-v1\tsha256\t{DIGEST}\n");
+    let uninventoryed_acquisition = acquisition_fixture_findings(
+        &acquisition_inventory,
+        &format!(
+            "run: |\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o tool\n  echo '{DIGEST}  tool' | sha256sum --strict --check -\n  curl https://example.org/other -o other\n"
+        ),
+    );
+    let inventoried_acquisition = acquisition_fixture_findings(
+        &acquisition_inventory,
+        &format!(
+            "run: |\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o tool\n  echo '{DIGEST}  tool' | sha256sum --strict --check -\n"
+        ),
+    );
+    let reused_acquisition_key = acquisition_fixture_findings(
+        &acquisition_inventory,
+        &format!(
+            "run: |\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o tool\n  echo '{DIGEST}  tool' | sha256sum --strict --check -\n  # release-download: tool-download\n  curl https://example.org/other -o other\n"
+        ),
+    );
+    let late_acquisition_proof = acquisition_fixture_findings(
+        &acquisition_inventory,
+        &format!(
+            "run: |\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o tool\n  tar -xf tool\n  echo '{DIGEST}  tool' | sha256sum --strict --check -\n"
+        ),
+    );
+    let spaced_late_acquisition_proof = acquisition_fixture_findings(
+        &acquisition_inventory,
+        &format!(
+            "run: |\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o tool\n  tar  -xf tool\n  echo '{DIGEST}  tool' | sha256sum --strict --check -\n"
+        ),
+    );
+    let unrelated_acquisition_proof = acquisition_fixture_findings(
+        &acquisition_inventory,
+        &format!(
+            "run: |\n  # {DIGEST}\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o tool\n  tar -xf tool\n"
+        ),
+    );
+    let unrelated_acquisition_artifact = acquisition_fixture_findings(
+        &acquisition_inventory,
+        &format!(
+            "run: |\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o tool\n  echo '{DIGEST}  other' | sha256sum --strict --check -\n  tar -xf tool\n"
+        ),
+    );
+    let comment_digest_proof = acquisition_fixture_findings(
+        &acquisition_inventory,
+        &format!(
+            "run: |\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o tool\n  # echo '{DIGEST}  tool' | sha256sum --strict --check -\n  tar -xf tool\n"
+        ),
+    );
+    let echo_digest_decoy = acquisition_fixture_findings(
+        &acquisition_inventory,
+        &format!(
+            "run: |\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o tool\n  echo \"sha256sum {DIGEST} tool\"\n  tar -xf tool\n"
+        ),
+    );
+    let paired_selector_comment = acquisition_fixture_findings(
+        &acquisition_inventory,
+        &format!(
+            "run: |\n  # artifact=tool-v1 digest={DIGEST}\n  artifact=other\n  # release-download: tool-download\n  curl https://example.org/$artifact -o tool\n  echo '{DIGEST}  tool' | sha256sum --strict --check -\n"
+        ),
+    );
+    let sri_inventory = format!("tool\ttool-download\tworkflow.yaml\ttool-v1\tsha512-sri\t{SRI}\n");
+    let comment_sri_completion = acquisition_fixture_findings(
+        &sri_inventory,
+        &format!(
+            "run: |\n  archive=tool\n  integrity='{SRI}'\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o \"$archive\"\n  printf '%s' \"${{integrity#sha512-}}\" | base64 --decode > \"$expected\"\n  openssl dgst -sha512 -binary -out \"$actual\" \"$archive\"\n  # cmp \"$expected\" \"$actual\"\n  npm install -g file:$archive\n"
+        ),
+    );
+    let valid_sri_completion = acquisition_fixture_findings(
+        &sri_inventory,
+        &format!(
+            "run: |\n  archive=tool\n  integrity='{SRI}'\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o \"$archive\"\n  printf '%s' \"${{integrity#sha512-}}\" | base64 --decode > \"$expected\"\n  openssl dgst -sha512 -binary -out \"$actual\" \"$archive\"\n  cmp \"$expected\" \"$actual\"\n"
+        ),
+    );
+    let lock_inventory =
+        "tool\ttool-package\tworkflow.yaml\tcargo package --locked\tlockfile\tworkflow.yaml\n";
+    let comment_lock_proof = acquisition_fixture_findings(
+        lock_inventory,
+        "run: |\n  # workflow.yaml\n  # release-download: tool-package\n  cargo package --locked\n",
+    );
+    let valid_lock_proof = acquisition_fixture_findings(
+        lock_inventory,
+        "run: |\n  test -f workflow.yaml\n  # release-download: tool-package\n  cargo package --locked\n",
+    );
+    let alternate_python_acquisition = acquisition_fixture_findings(
+        &acquisition_inventory,
+        &format!(
+            "run: |\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o tool\n  echo '{DIGEST}  tool' | sha256sum --strict --check -\n  python3 -c \"import urllib.request; urllib.request.urlopen('https://example.org/other')\"\n"
+        ),
+    );
+    let powershell_acquisition = acquisition_fixture_findings(
+        &acquisition_inventory,
+        &format!(
+            "run: |\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o tool\n  echo '{DIGEST}  tool' | sha256sum --strict --check -\n  Invoke-WebRequest https://example.org/other -OutFile other\n"
+        ),
+    );
+    let isolated_uv_build = acquisition_fixture_findings(
+        &acquisition_inventory,
+        &format!(
+            "run: |\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o tool\n  echo '{DIGEST}  tool' | sha256sum --strict --check -\n  uv build --project package\n"
+        ),
+    );
+    let offline_uv_build = acquisition_fixture_findings(
+        &acquisition_inventory,
+        &format!(
+            "run: |\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o tool\n  echo '{DIGEST}  tool' | sha256sum --strict --check -\n  uv build --offline --no-python-downloads --no-build-isolation --project package\n"
+        ),
+    );
+    let image_inventory =
+        "image\tpolicy-image\tworkflow.yaml\t$POLICY_IMAGE\tdigest-lock\timages.json\n";
+    let image_lock =
+        format!("{{\"include\":[{{\"image\":\"example.org/policy@sha256:{DIGEST}\"}}]}}");
+    let unbound_policy_image = acquisition_fixture_findings_with_files(
+        image_inventory,
+        "run: |\n  test -f images.json\n  # release-download: policy-image\n  docker run $POLICY_IMAGE\n",
+        &[("images.json", &image_lock)],
+    );
+    let bound_policy_image = acquisition_fixture_findings_with_files(
+        image_inventory,
+        "run: |\n  jq -e --arg image \"$POLICY_IMAGE\" 'select(test(\"@sha256:[a-f0-9]{64}$\"))' images.json\n  # release-download: policy-image\n  docker run $POLICY_IMAGE\n",
+        &[("images.json", &image_lock)],
+    );
+    let moving_image_lock = inventory_fixture_findings(
+        image_inventory,
+        &[
+            (
+                "workflow.yaml",
+                "# release-download: policy-image\ndocker run $POLICY_IMAGE\n",
+            ),
+            (
+                "images.json",
+                "{\"include\":[{\"image\":\"example.org/policy:latest\"}]}",
+            ),
+        ],
+    );
+    let archive_lock_inventory = format!(
+        "tool\ttool-download\tworkflow.yaml\ttool-v1\tsha256\t{DIGEST}\n\
+         deps\ttool-dependencies\tworkflow.yaml\tcargo fetch --locked --manifest-path \"$source/Cargo.toml\"\tarchive-lock\t{DIGEST}|$archive|$source\n"
+    );
+    let bound_archive_lock = acquisition_fixture_findings(
+        &archive_lock_inventory,
+        &format!(
+            "run: |\n  archive=tool.crate\n  source=tool-source\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o \"$archive\"\n  echo \"{DIGEST}  $archive\" | sha256sum --strict --check -\n  tar -xzf \"$archive\" -C \"$source\"\n  # release-download: tool-dependencies\n  cargo fetch --locked --manifest-path \"$source/Cargo.toml\"\n"
+        ),
+    );
+    let unbound_archive_lock = acquisition_fixture_findings(
+        &archive_lock_inventory,
+        &format!(
+            "run: |\n  archive=tool.crate\n  source=tool-source\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o \"$archive\"\n  echo \"{DIGEST}  $archive\" | sha256sum --strict --check -\n  tar -xzf \"$other\" -C \"$source\"\n  # release-download: tool-dependencies\n  cargo fetch --locked --manifest-path \"$source/Cargo.toml\"\n"
+        ),
+    );
+    let source_lock_inventory = "deps\tselected-dependencies\tworkflow.yaml\tcargo fetch --locked --manifest-path \"$SOURCE/Cargo.toml\"\tsource-lock\tCargo.lock|$SOURCE\n";
+    let bound_source_lock = acquisition_fixture_findings_with_files(
+        source_lock_inventory,
+        "run: |\n  test -f \"$SOURCE/Cargo.lock\"\n  # release-download: selected-dependencies\n  cargo fetch --locked --manifest-path \"$SOURCE/Cargo.toml\"\n",
+        &[("Cargo.lock", "reviewed")],
+    );
+    let unbound_source_lock = acquisition_fixture_findings_with_files(
+        source_lock_inventory,
+        "run: |\n  test -f Cargo.lock\n  # release-download: selected-dependencies\n  cargo fetch --locked --manifest-path \"$SOURCE/Cargo.toml\"\n",
+        &[("Cargo.lock", "reviewed")],
+    );
+    let unrelated_acquisition_selector = acquisition_fixture_findings(
+        &acquisition_inventory,
+        &format!(
+            "run: |\n  # release-download: tool-download\n  curl https://example.org/other -o other\n  echo '{DIGEST}  other' | sha256sum --strict --check -\n  echo tool-v1\n"
+        ),
+    );
+    vec![
+        (
+            "workflow security rejects a mutable action reference",
+            invalid_action.len() == 1,
+        ),
+        (
+            "workflow security accepts the adjacent full action SHA with version comment",
+            valid_action.is_empty(),
+        ),
+        (
+            "workflow security rejects a pinned action without a readable version comment",
+            uncommented_action.len() == 1,
+        ),
+        (
+            "workflow security rejects a non-version action comment",
+            unreadable_action.len() == 1,
+        ),
+        (
+            "workflow security ignores an action-comment decoy",
+            comment_decoy_action.len() == 1,
+        ),
+        (
+            "workflow security finds a spaced mutable uses key",
+            spaced_action.len() == 1,
+        ),
+        (
+            "workflow security finds a flow-mapping mutable uses key",
+            flow_action.len() == 1,
+        ),
+        (
+            "workflow security accepts the adjacent pinned flow-mapping action",
+            valid_flow_action.is_empty(),
+        ),
+        (
+            "workflow security rejects an npm package selected through an arbitrary variable",
+            variable_npm.len() == 1,
+        ),
+        (
+            "workflow security accepts the adjacent verified local npm archive",
+            local_npm.is_empty(),
+        ),
+        (
+            "workflow security rejects npm proof for a different local archive",
+            unbound_local_npm.len() == 1,
+        ),
+        (
+            "workflow security rejects npm proof after local archive installation",
+            late_local_npm.len() == 1,
+        ),
+        (
+            "workflow security rejects a variable npm package identity",
+            variable_npm_identity.len() == 1,
+        ),
+        (
+            "workflow security accepts the adjacent literal npm package identity",
+            literal_npm_identity.is_empty(),
+        ),
+        (
+            "workflow security rejects a spaced variable npm package identity",
+            spaced_variable_npm_identity.len() == 1,
+        ),
+        (
+            "workflow security rejects an unpinned Cargo install",
+            invalid_cargo.len() == 1,
+        ),
+        (
+            "workflow security accepts the adjacent exact locked Cargo install",
+            valid_cargo.is_empty(),
+        ),
+        (
+            "workflow security rejects a moving Cargo version value",
+            moving_cargo_version.len() == 1,
+        ),
+        (
+            "workflow security rejects a wildcard Cargo version value",
+            wildcard_cargo_version.len() == 1,
+        ),
+        (
+            "workflow security rejects a variable Cargo version value",
+            variable_cargo_version.len() == 1,
+        ),
+        (
+            "workflow security rejects a variable Cargo package identity",
+            variable_cargo_identity.len() == 1,
+        ),
+        (
+            "workflow security accepts the adjacent literal Cargo package identity",
+            literal_cargo_identity.is_empty(),
+        ),
+        (
+            "workflow security rejects a spaced variable Cargo package identity",
+            spaced_variable_cargo_identity.len() == 1,
+        ),
+        (
+            "workflow security accepts a digest-bound local Cargo archive",
+            local_cargo.is_empty(),
+        ),
+        (
+            "workflow security rejects local Cargo proof after archive extraction",
+            late_local_cargo.len() == 1,
+        ),
+        (
+            "workflow security rejects an unpinned pip install",
+            invalid_pip.len() == 1,
+        ),
+        (
+            "workflow security accepts the adjacent hash-locked pip install",
+            valid_pip.is_empty(),
+        ),
+        (
+            "workflow security rejects require-hashes without a requirements lock",
+            empty_hash_pip.len() == 1,
+        ),
+        (
+            "workflow security rejects require-hashes with a variable requirements path",
+            variable_hash_pip.len() == 1,
+        ),
+        (
+            "workflow security rejects a wildcard pip version",
+            wildcard_pip.len() == 1,
+        ),
+        (
+            "workflow security rejects a variable pip version",
+            variable_pip.len() == 1,
+        ),
+        (
+            "workflow security accepts the adjacent exact pip version",
+            exact_pip.is_empty(),
+        ),
+        (
+            "workflow security rejects a variable pip package identity",
+            variable_pip_identity.len() == 1,
+        ),
+        (
+            "workflow security rejects a spaced variable pip package identity",
+            spaced_variable_pip_identity.len() == 1,
+        ),
+        (
+            "workflow security accepts a digest-bound local pip wheel",
+            local_pip.is_empty(),
+        ),
+        (
+            "workflow security rejects pip proof for a different local wheel",
+            unbound_local_pip.len() == 1,
+        ),
+        (
+            "workflow security rejects pip proof after local wheel installation",
+            late_local_pip.len() == 1,
+        ),
+        (
+            "workflow security rejects a moving selector inside a composite action",
+            composite_moving.len() == 1,
+        ),
+        (
+            "workflow security rejects a moving runtime selector",
+            moving_runtime.len() == 1,
+        ),
+        (
+            "workflow security accepts the adjacent exact runtime selector",
+            exact_runtime.is_empty(),
+        ),
+        (
+            "workflow security rejects a moving runtime in a flow mapping",
+            flow_runtime.len() == 1,
+        ),
+        (
+            "workflow security accepts the adjacent exact runtime in a flow mapping",
+            exact_flow_runtime.is_empty(),
+        ),
+        (
+            "workflow security structurally identifies a privileged flow-mapping job",
+            privileged_flow_runtime.len() == 1,
+        ),
+        (
+            "workflow security accepts an exact runtime in a privileged flow-mapping job",
+            privileged_flow_runtime_valid.is_empty(),
+        ),
+        (
+            "workflow security rejects an output selector without its exact-value proof",
+            unvalidated_output.len() == 1,
+        ),
+        (
+            "workflow security rejects setup-uv without an exact checksum-verified version",
+            moving_uv.len() == 1,
+        ),
+        (
+            "workflow security rejects setup-uv runtime indirection even with exact inputs",
+            exact_uv.len() == 1,
+        ),
+        (
+            "workflow security rejects moving setup-uv input in a flow mapping",
+            flow_uv.len() == 1,
+        ),
+        (
+            "workflow security rejects exact setup-uv indirection in a flow mapping",
+            exact_flow_uv.len() == 1,
+        ),
+        (
+            "workflow security accepts the adjacent local digest-verified runtime action",
+            local_runtime_action.is_empty(),
+        ),
+        (
+            "workflow security rejects setup-python indirection in a flow mapping",
+            delegated_python.len() == 1,
+        ),
+        (
+            "workflow security rejects SBOM action runtime indirection",
+            delegated_sbom.len() == 1,
+        ),
+        (
+            "workflow security accepts the adjacent local verified Syft action",
+            local_syft.is_empty(),
+        ),
+        (
+            "workflow security rejects a malformed inventory row",
+            malformed_inventory.len() == 2,
+        ),
+        (
+            "workflow security rejects an inventory digest absent from its source",
+            missing_digest_inventory.len() == 1,
+        ),
+        (
+            "workflow security accepts the adjacent source-pinned inventory digest",
+            valid_digest_inventory.is_empty(),
+        ),
+        (
+            "workflow security rejects incomplete registry and attestation evidence",
+            weak_registry_inventory.len() == 1,
+        ),
+        (
+            "workflow security accepts complete registry and attestation evidence",
+            valid_registry_inventory.is_empty(),
+        ),
+        (
+            "workflow security rejects an uninventoryed code acquisition",
+            uninventoryed_acquisition.len() == 1,
+        ),
+        (
+            "workflow security accepts the adjacent inventoried code acquisition",
+            inventoried_acquisition.is_empty(),
+        ),
+        (
+            "workflow security rejects reusing an acquisition key for another download",
+            !reused_acquisition_key.is_empty(),
+        ),
+        (
+            "workflow security rejects verification after archive execution",
+            late_acquisition_proof.len() == 1,
+        ),
+        (
+            "workflow security rejects verification after a spaced archive execution",
+            spaced_late_acquisition_proof.len() == 1,
+        ),
+        (
+            "workflow security rejects an unrelated digest comment",
+            unrelated_acquisition_proof.len() == 1,
+        ),
+        (
+            "workflow security rejects a digest proof for another artifact",
+            unrelated_acquisition_artifact.len() == 1,
+        ),
+        (
+            "workflow security rejects a commented digest proof",
+            comment_digest_proof.len() == 1,
+        ),
+        (
+            "workflow security rejects an echoed digest-proof decoy",
+            echo_digest_decoy.len() == 1,
+        ),
+        (
+            "workflow security rejects a paired selector present only in a comment",
+            paired_selector_comment.len() == 1,
+        ),
+        (
+            "workflow security rejects commented SRI comparison completion",
+            comment_sri_completion.len() == 1,
+        ),
+        (
+            "workflow security accepts the adjacent executed SRI comparison",
+            valid_sri_completion.is_empty(),
+        ),
+        (
+            "workflow security rejects a comment-only lockfile proof",
+            comment_lock_proof.len() == 1,
+        ),
+        (
+            "workflow security accepts the adjacent executable lockfile proof",
+            valid_lock_proof.is_empty(),
+        ),
+        (
+            "workflow security rejects an uninventoryed Python URL acquisition",
+            alternate_python_acquisition.len() == 1,
+        ),
+        (
+            "workflow security rejects a mixed-case PowerShell acquisition",
+            powershell_acquisition.len() == 1,
+        ),
+        (
+            "workflow security rejects an isolated uv build acquisition",
+            isolated_uv_build.len() == 1,
+        ),
+        (
+            "workflow security accepts an offline non-isolated uv build",
+            offline_uv_build.is_empty(),
+        ),
+        (
+            "workflow security rejects an executed image not bound to its digest lock",
+            unbound_policy_image.len() == 1,
+        ),
+        (
+            "workflow security accepts the adjacent digest-lock-bound image",
+            bound_policy_image.is_empty(),
+        ),
+        (
+            "workflow security rejects a moving image in a digest lock",
+            moving_image_lock.len() == 1,
+        ),
+        (
+            "workflow security accepts dependencies from a digest-bound extracted lock",
+            bound_archive_lock.is_empty(),
+        ),
+        (
+            "workflow security rejects dependencies from an unbound extracted lock",
+            unbound_archive_lock.len() == 1,
+        ),
+        (
+            "workflow security accepts dependencies from the selected source lock",
+            bound_source_lock.is_empty(),
+        ),
+        (
+            "workflow security rejects a lock from another source checkout",
+            unbound_source_lock.len() == 1,
+        ),
+        (
+            "workflow security rejects an unrelated selector elsewhere in the step",
+            unrelated_acquisition_selector.len() == 1,
+        ),
+    ]
+}

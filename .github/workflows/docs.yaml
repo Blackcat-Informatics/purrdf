@@ -58,17 +58,20 @@ jobs:
     name: Build The PurRDF Book
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 
       - name: Install mdBook ${{ env.MDBOOK_VERSION }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          digest=dfb86d8e20a3fed91bf549aa450b9d7f46a275b700292e050cdfd3171732e7fd
           archive="$RUNNER_TEMP/mdbook.tar.gz"
           mkdir -p "$HOME/.local/bin"
+          # release-download: mdbook
           timeout 180 gh release download "v${MDBOOK_VERSION}" --repo rust-lang/mdBook \
             --pattern "mdbook-v${MDBOOK_VERSION}-x86_64-unknown-linux-musl.tar.gz" --output "$archive" --clobber
+          echo "$digest  $archive" | sha256sum --strict --check -
           tar -xzf "$archive" -C "$HOME/.local/bin"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
@@ -88,11 +91,20 @@ jobs:
       - name: Install mdbook-i18n-helpers (pinned in the Makefile)
         run: |
           set -euo pipefail
+          digest=82a64b6c27dc99a20968cc85a89dcfe0d36f82e2c9bc3b4342a2ffc55158822f
           ver="$(grep -oP '^MDBOOK_I18N_HELPERS_VERSION := \K[0-9.]+' Makefile)"
           test -n "$ver" || { echo "could not read MDBOOK_I18N_HELPERS_VERSION from Makefile"; exit 1; }
+          archive="$RUNNER_TEMP/mdbook-i18n-helpers-${ver}.crate"
+          source="$RUNNER_TEMP/mdbook-i18n-helpers-${ver}"
+          # release-download: mdbook-i18n
+          timeout 180 curl --fail --location --proto '=https' --tlsv1.2 \
+            --output "$archive" "https://crates.io/api/v1/crates/mdbook-i18n-helpers/${ver}/download"
+          echo "$digest  $archive" | sha256sum --strict --check -
+          mkdir -p "$source"
+          tar -xzf "$archive" -C "$source" --strip-components=1
           # Idempotent: an already-installed matching version is skipped, so a
           # restored ~/.cargo/bin costs nothing and a cold runner builds it once.
-          cargo install mdbook-i18n-helpers --version "$ver" --locked
+          cargo install --path "$source" --locked
           cargo install --list | grep -qx "mdbook-i18n-helpers v${ver}:" \
             || { echo "mdbook-i18n-helpers ${ver} is not what cargo reports installed"; cargo install --list; exit 1; }
           echo "mdbook-i18n-helpers ${ver} installed"
@@ -160,7 +172,7 @@ jobs:
 
       - name: Upload Pages artifact
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: docs/book/book
 
@@ -177,7 +189,7 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Configure Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
         with:
           # Enables GitHub Pages for the repo on first run (build type:
           # workflow). Remove `enablement` once Pages is provisioned.
@@ -185,4 +197,4 @@ jobs:
 
       - name: Deploy
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

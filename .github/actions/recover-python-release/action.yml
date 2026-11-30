@@ -10,19 +10,14 @@ runs:
       env:
         GH_TOKEN: ${{ github.token }}
       run: bash scripts/recover-python-release.sh "$RUNNER_TEMP/purrdf-recovered"
-    - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-      with:
-        python-version: "3.13"
-        architecture: x64
-    - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
-      with:
-        enable-cache: false
+    - uses: ./.github/actions/verified-python-publisher
     - name: Verify both projects against the live PyPI inventories
       shell: bash
       run: |
         publisher_env="$(mktemp -d "$RUNNER_TEMP/purrdf-python-publisher.XXXXXX")"
-        uv venv --python 3.13 "$publisher_env"
+        uv venv --python 3.13.17 "$publisher_env"
         python="$publisher_env/bin/python"
+        # release-download: python-publisher-recovery
         uv pip sync --python "$python" --require-hashes --only-binary :all: \
           scripts/python-publisher-requirements.txt
         bash scripts/publish-python-release.sh purrdf 5.0.1 \

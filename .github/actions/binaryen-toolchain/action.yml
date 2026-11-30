@@ -11,16 +11,19 @@ runs:
         GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
+        digest=0a18362361ad05465118cd8eeb72edaeec89de6894bc283576ef4e07aa3babcc
         ver="$(grep -oP '^BINARYEN_VERSION := \K[0-9]+' Makefile)"
         base="binaryen-version_${ver}-x86_64-linux"
+        archive="$RUNNER_TEMP/${base}.tar.gz"
+        install_dir="$RUNNER_TEMP/binaryen"
+        # release-download: binaryen
         timeout 180 gh release download "version_${ver}" --repo WebAssembly/binaryen \
-          --pattern "${base}.tar.gz" --output /tmp/bn.tar.gz --clobber
-        timeout 180 gh release download "version_${ver}" --repo WebAssembly/binaryen \
-          --pattern "${base}.tar.gz.sha256" --output /tmp/bn.sha256 --clobber
-        echo "$(awk '{print $1}' /tmp/bn.sha256)  /tmp/bn.tar.gz" | sha256sum -c -
-        mkdir -p /tmp/binaryen && tar -xzf /tmp/bn.tar.gz -C /tmp/binaryen --strip-components=1
-        echo "/tmp/binaryen/bin" >> "$GITHUB_PATH"
-        export PATH="/tmp/binaryen/bin:$PATH"
+          --pattern "${base}.tar.gz" --output "$archive" --clobber
+        echo "$digest  $archive" | sha256sum --strict --check -
+        mkdir -p "$install_dir"
+        tar -xzf "$archive" -C "$install_dir" --strip-components=1
+        echo "$install_dir/bin" >> "$GITHUB_PATH"
+        export PATH="$install_dir/bin:$PATH"
         found="$(wasm-opt --version | grep -oE '[0-9]+' | head -1)"
         test "$found" = "$ver" || { echo "binaryen version mismatch: got $found, expected $ver"; exit 1; }
         printf '(module)\n' | wasm-opt --enable-simd -o /dev/null - \

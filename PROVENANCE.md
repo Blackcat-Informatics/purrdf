@@ -457,6 +457,19 @@ The standalone Cargo lockfile binds the same registry crate checksum.
 [GitHub attestation verification](https://cli.github.com/manual/gh_attestation_verify) ·
 [Cargo lockfile guide](https://doc.rust-lang.org/cargo/guide/cargo-toml-vs-cargo-lock.html)
 
+## Release runtime artifacts
+
+Release workflows select Rust components from the signed-version release
+manifest and record each component digest in the download inventory. Native
+Python qualification uses the exact archives published by
+`actions/python-versions`; uv and Syft use their exact upstream release
+archives. The workflows verify repository-recorded SHA-256 values before
+extracting or executing any archive.
+[Rust 1.100.1 release manifest](https://static.rust-lang.org/dist/2026-11-27/channel-rust-1.100.1.toml) ·
+[Python versions manifest](https://github.com/actions/python-versions/blob/main/versions-manifest.json) ·
+[uv 0.13.10 release](https://github.com/astral-sh/uv/releases/tag/0.13.10) ·
+[Syft 1.42.3 release](https://github.com/anchore/syft/releases/tag/v1.42.3)
+
 ## C ABI verification tool
 
 The Ubuntu C ABI job uses the upstream cargo-c 0.10.23 Linux x86-64

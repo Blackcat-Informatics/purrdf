@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+name: Install the verified Node release runtime
+description: Install the repository-pinned Node runtime without a moving selector.
+runs:
+  using: composite
+  steps:
+    - name: Download and verify Node 24.22.3
+      shell: bash
+      run: |
+        set -euo pipefail
+        archive="$RUNNER_TEMP/node-v24.22.3-linux-x64.tar.xz"
+        runtime="$RUNNER_TEMP/node-v24.22.3-linux-x64"
+        # release-download: node-runtime
+        timeout 180 curl --fail --location --proto '=https' --tlsv1.2 \
+          --output "$archive" \
+          https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.xz
+        printf '%s  %s\n' \
+          4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb \
+          "$archive" | sha256sum --strict --check -
+        mkdir -p "$runtime"
+        tar -xJf "$archive" --strip-components=1 -C "$runtime"
+        "$runtime/bin/node" --version | grep -Fx v24.22.3
+        printf '%s\n' "$runtime/bin" >> "$GITHUB_PATH"

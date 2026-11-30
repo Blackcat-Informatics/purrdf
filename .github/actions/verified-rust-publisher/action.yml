@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+name: Install the verified Rust release runtime
+description: Install repository-pinned Cargo, rustc, and standard library components.
+runs:
+  using: composite
+  steps:
+    - name: Download and verify Rust 1.100.1 publisher components
+      shell: bash
+      run: |
+        set -euo pipefail
+        runtime="$RUNNER_TEMP/rust-1.100.1"
+        mkdir -p "$runtime"
+        components=(
+          'cargo-1.100.1-x86_64-unknown-linux-gnu.tar.xz f0a81f7ea2e3238e85fadb3b9f5bc03111ed368697a04dd350567f6ed836d638'
+          'rustc-1.100.1-x86_64-unknown-linux-gnu.tar.xz e8e8f0a79da23a7526aea34f2da59e96ea8f51e4ef5e5a3831f71f41e63a495e'
+          'rust-std-1.100.1-x86_64-unknown-linux-gnu.tar.xz 27c6ff8ce7d6a968dc98c74e0c214a92a1e7b61d7c2b027189040bc649a4bdc1'
+          'rust-std-1.100.1-wasm32-unknown-unknown.tar.xz 8021de8ffd8f11cd1f745fc9ea3cb3f48f6f4de453684aea7fd6e6d75c37a1f1'
+          'rustfmt-1.100.1-x86_64-unknown-linux-gnu.tar.xz 26c96dbf9253c9be9c340233d91ca9e385095335fd8a97a2698373e188620461'
+        )
+        for component in "${components[@]}"; do
+          read -r file digest <<< "$component"
+          archive="$RUNNER_TEMP/$file"
+          extracted="$RUNNER_TEMP/${file%.tar.xz}"
+          # release-download: rust-runtime
+          timeout 180 curl --fail --location --proto '=https' --tlsv1.2 \
+            --output "$archive" "https://static.rust-lang.org/dist/2026-11-27/$file"
+          printf '%s  %s\n' "$digest" "$archive" | sha256sum --strict --check -
+          tar -xJf "$archive" -C "$RUNNER_TEMP"
+          "$extracted/install.sh" --prefix="$runtime" --disable-ldconfig
+        done
+        "$runtime/bin/rustc" --version | grep -F 'rustc 1.100.1 '
+        "$runtime/bin/cargo" --version | grep -F 'cargo 1.100.1 '
+        printf '%s\n' "$runtime/bin" >> "$GITHUB_PATH"

@@ -68,6 +68,13 @@ if ! cargo run -q --locked -p helper-census -- --root "$snapshot" \
     failed=1
 fi
 
+if ! cargo run -q --locked -p helper-census -- --root "$snapshot" \
+    --workflow-security >"$logs/workflow-security" 2>&1; then
+    echo "pre-commit: workflow supply-chain policy failed:" >&2
+    sed 's/^/  /' "$logs/workflow-security" >&2
+    failed=1
+fi
+
 # Formatting, for the staged Rust sources only.
 mapfile -t rust < <(grep -E '\.rs$' <<<"$staged" || true)
 if [ "${#rust[@]}" -gt 0 ]; then

@@ -89,6 +89,9 @@ jobs:
       - name: Enforce no Cargo features
         run: cargo run -q --locked -p helper-census -- --no-features
 
+      - name: Enforce workflow supply-chain policy
+        run: cargo run -q --locked -p helper-census -- --workflow-security
+
       - name: Install the Cargo source policy checker
         run: |
           version=$(sed -n 's/^override CARGO_DENY_VERSION := //p' Makefile)

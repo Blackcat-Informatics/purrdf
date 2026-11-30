@@ -26,27 +26,28 @@ concurrency:
 
 permissions:
   contents: read
-  id-token: write
-  attestations: write
 
-# Release artifacts are built on STABLE, not on the nightly channel that
-# `rust-toolchain.toml` pins for development and CI gates. This env var is load
-# bearing: the `dtolnay/rust-toolchain` action selects with `rustup default`,
-# which ranks BELOW `rust-toolchain.toml` in rustup's precedence order, so
-# without `RUSTUP_TOOLCHAIN` every cargo invocation here would silently use the
-# nightly channel no matter what the install step says.
+# Release artifacts are built with the repository's digest-verified stable
+# runtime, not the nightly channel that `rust-toolchain.toml` selects for
+# development and CI gates.
 env:
-  RUSTUP_TOOLCHAIN: stable
+  RUSTUP_TOOLCHAIN: 1.100.1
+  NPM_VERSION: 11.6.4
 
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
+
+      - name: Set up the verified Node.js runtime
+        uses: ./.github/actions/verified-node
 
       - name: Validate tag matches package version
         working-directory: crates/rdf-wasm/js
@@ -61,11 +62,8 @@ jobs:
       # Stable, not the nightly in rust-toolchain.toml: this step builds
       # the wasm artifact that ships to npm consumers. See the workflow-level
       # `env` above for why RUSTUP_TOOLCHAIN, not this input, selects it.
-      - name: Install Rust (stable)
-        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
-        with:
-          toolchain: stable
-          targets: wasm32-unknown-unknown
+      - name: Install the verified Rust release runtime
+        uses: ./.github/actions/verified-rust-publisher
 
       - name: Set up the pinned wasm toolchain (wasm-bindgen + binaryen) and cache
         # Single source of truth shared with the CI wasm job: pinned, checksum-
@@ -77,21 +75,17 @@ jobs:
 
       - name: Build the wasm package
         # build + wasm-opt -Oz + SIMD guard. Same target CI runs.
-        run: make wasm-pkg
-
-      - name: Set up Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
-        with:
-          node-version: 24
-
-      - name: Upgrade npm (trusted publishing needs npm >= 11.5.1)
-        run: npm install -g npm@latest
+        run: |
+          test -f Cargo.lock
+          # release-download: rust-dependencies
+          make wasm-pkg
 
       - name: Run npm package gates
-        working-directory: crates/rdf-wasm/js
         run: |
-          npm ci --ignore-scripts --no-audit --no-fund
-          npm run check
+          test -f crates/rdf-wasm/js/package-lock.json
+          # release-download: npm-dependencies
+          npm --prefix crates/rdf-wasm/js ci --ignore-scripts --no-audit --no-fund
+          npm --prefix crates/rdf-wasm/js run check
 
       - name: Check exact tarball publication guards (offline)
         run: python3 scripts/publish-npm.py --self-test
@@ -114,24 +108,10 @@ jobs:
           name: license-evidence-npm
           path: license-evidence-npm.json
 
-      - name: Attest build provenance for the tarball
-        uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
-        with:
-          subject-path: crates/rdf-wasm/js/*.tgz
-
+      - name: Install the verified Syft runtime
+        uses: ./.github/actions/verified-syft
       - name: Generate SBOM
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
-        with:
-          path: crates/rdf-wasm/js
-          format: spdx-json
-          output-file: sbom-npm-purrdf.spdx.json
-          upload-artifact: false
-
-      - name: Attest SBOM for npm tarball
-        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0
-        with:
-          subject-path: crates/rdf-wasm/js/*.tgz
-          sbom-path: sbom-npm-purrdf.spdx.json
+        run: syft scan crates/rdf-wasm/js --output spdx-json=sbom-npm-purrdf.spdx.json
 
       - name: Upload SBOM artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -144,6 +124,66 @@ jobs:
         with:
           name: dist-npm-purrdf
           path: crates/rdf-wasm/js/*.tgz
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Set up the verified Node.js runtime
+        uses: ./.github/actions/verified-node
+
+      - name: Install the reviewed npm CLI
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/npm-${NPM_VERSION}.tgz"
+          expected="$RUNNER_TEMP/npm.sha512"
+          actual="$RUNNER_TEMP/npm.actual.sha512"
+          integrity='sha512-ERjKtGoFpQrua/9bG0+h3xiv/4nVdGViCjUYA1AmlV24fFvfnSB7B7dIfZnySQ1FDLd0ZVrWPsLLp78dCtJdRQ=='
+          # release-download: npm-cli
+          timeout 180 curl --fail --location --proto '=https' --tlsv1.2 \
+            --output "$archive" "https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz"
+          printf '%s' "${integrity#sha512-}" | base64 --decode > "$expected"
+          openssl dgst -sha512 -binary -out "$actual" "$archive"
+          cmp "$expected" "$actual"
+          npm install -g "file:$archive" --ignore-scripts
+          test "$(npm --version)" = "$NPM_VERSION"
+
+      - name: Download packed tarball
+        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          name: dist-npm-purrdf
+          path: crates/rdf-wasm/js
+
+      - name: Download npm artifact license evidence
+        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          name: license-evidence-npm
+
+      - name: Download SBOM
+        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          name: sbom-npm-purrdf
+
+      - name: Attest build provenance for the tarball
+        uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
+        with:
+          subject-path: crates/rdf-wasm/js/*.tgz
+
+      - name: Attest SBOM for npm tarball
+        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0
+        with:
+          subject-path: crates/rdf-wasm/js/*.tgz
+          sbom-path: sbom-npm-purrdf.spdx.json
 
       - name: Publish to npm
         env:
