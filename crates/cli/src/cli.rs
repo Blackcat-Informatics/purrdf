@@ -218,8 +218,9 @@ pub(crate) struct Cli {
     pub(crate) gts_safe_read: bool,
     /// Override a bounded GTS read ceiling as `RESOURCE=MAX`. Repeat for
     /// multiple resources; supplying any override selects bounded reading.
-    /// `encoded-input-bytes` applies to both generations. Other overrides are
-    /// for generation 1.
+    /// `encoded-input-bytes`, `items`, and `total-decoded-bytes` apply to both
+    /// generations. `rows` also applies to authenticated generation 2 reads;
+    /// other overrides are for generation 1.
     /// Resources are `encoded-input-bytes`, `items`, `encoded-frame-bytes`,
     /// `decoded-frame-bytes`, `decoded-blob-bytes`, `total-decoded-bytes`,
     /// `terms`, `rows`, `metadata-entries`, `diagnostics`, and `work`.

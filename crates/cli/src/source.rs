@@ -641,6 +641,7 @@ pub(crate) fn verified_pack_input(
 pub(crate) struct GtsInputLimits {
     pub(crate) legacy: GtsReadLimits,
     pub(crate) requires_generation_one: bool,
+    pub(crate) rows_override: bool,
 }
 
 impl Default for GtsInputLimits {
@@ -648,6 +649,7 @@ impl Default for GtsInputLimits {
         Self {
             legacy: GtsReadLimits::UNBOUNDED,
             requires_generation_one: false,
+            rows_override: false,
         }
     }
 }
@@ -674,7 +676,12 @@ pub(crate) fn load_gts(
     let is_v2 = has_gts_v2_opener(&bytes);
     if is_v2 && limits.requires_generation_one {
         return Err(CliError::Runtime(format!(
-            "{source}: a GTS read limit override requires generation 1. For generation 2, use encoded-input-bytes, items or total-decoded-bytes."
+            "{source}: a GTS read limit override requires generation 1. For generation 2, use encoded-input-bytes, items or total-decoded-bytes; authenticated reads also accept rows."
+        )));
+    }
+    if is_v2 && limits.rows_override && authentication.is_none() {
+        return Err(CliError::Runtime(format!(
+            "{source}: a rows limit for generation 2 requires authenticated GTS input"
         )));
     }
     if let Some(authentication) = authentication {

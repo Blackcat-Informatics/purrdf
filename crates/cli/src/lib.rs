@@ -236,6 +236,7 @@ fn cli_gts_read_limits(cli: &Cli) -> Result<source::GtsInputLimits, CliError> {
     }
     let mut limits = GtsReadLimits::DEFAULT;
     let mut requires_generation_one = false;
+    let mut rows_override = false;
     let mut seen = Vec::with_capacity(cli.gts_read_limit.len());
     for setting in &cli.gts_read_limit {
         let Some((resource, raw_maximum)) = setting.split_once('=') else {
@@ -271,7 +272,10 @@ fn cli_gts_read_limits(cli: &Cli) -> Result<source::GtsInputLimits, CliError> {
             "decoded-blob-bytes" => limits.decoded_blob_bytes = maximum,
             "total-decoded-bytes" => limits.total_decoded_bytes = maximum,
             "terms" => limits.terms = maximum,
-            "rows" => limits.rows = maximum,
+            "rows" => {
+                limits.rows = maximum;
+                rows_override = true;
+            }
             "metadata-entries" => limits.metadata_entries = maximum,
             "diagnostics" => limits.diagnostics = maximum,
             "work" => limits.work = maximum,
@@ -283,13 +287,14 @@ fn cli_gts_read_limits(cli: &Cli) -> Result<source::GtsInputLimits, CliError> {
         }
         requires_generation_one |= !matches!(
             resource,
-            "encoded-input-bytes" | "items" | "total-decoded-bytes"
+            "encoded-input-bytes" | "items" | "total-decoded-bytes" | "rows"
         );
         seen.push(resource);
     }
     Ok(source::GtsInputLimits {
         legacy: limits,
         requires_generation_one,
+        rows_override,
     })
 }
 

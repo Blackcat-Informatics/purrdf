@@ -54,6 +54,46 @@ const AUTHENTICATED_GTS_HEAD: &str =
     "73a855b48ee9eceedb836f2f507ac31741bc9ffe8a795eeb36822a77d63b9790";
 const AUTHENTICATED_GTS_KEY: &str = "d519e4273f46432028dcc1e5368194b2928c393f3ea5e9bea846df682976440f:ed25519:a6d2455ea3a5771aba9fcb037924114c92f9f325049f6b4269e739d9048bb869";
 
+fn authenticated_v2_rows_fixture() -> (Vec<u8>, String, String) {
+    use purrdf_gts::cose::{SigningKeyRef, composite::SigningKey};
+    use purrdf_gts::v2::{Line, RdfFold, ReadCapacity, ReadGraph, SegmentWriter, Term};
+    use purrdf_hash::hex::Lower;
+
+    let mut fold = RdfFold::default();
+    let predicate = fold
+        .intern_term(Term::Iri("https://example.org/p".into()))
+        .unwrap();
+    for suffix in ["one", "two"] {
+        let subject = fold
+            .intern_term(Term::Iri(format!("https://example.org/{suffix}").into()))
+            .unwrap();
+        let object = fold
+            .intern_term(Term::Iri(format!("https://example.org/o-{suffix}").into()))
+            .unwrap();
+        fold.add_line(Line::Quad([subject, predicate, object], None))
+            .unwrap();
+    }
+
+    let signing_key = SigningKey::from_bytes(&[31; 64]).unwrap();
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_rdf(&fold).unwrap();
+    let head = writer
+        .add_signed_commit(&[SigningKeyRef::Composite(&signing_key)])
+        .unwrap();
+    let bytes = writer.into_inner();
+    let ReadGraph::Second(graph) = purrdf_gts::v2::read(&bytes, ReadCapacity::default()).unwrap()
+    else {
+        panic!("the fixture uses GTS generation 2");
+    };
+    let key_id = graph.signatures[0].checks[0].key_id;
+    let key = format!(
+        "{}:composite:{}",
+        Lower(&key_id),
+        Lower(&signing_key.verifying_key().to_bytes())
+    );
+    (bytes, key, Lower(&head).to_string())
+}
+
 /// Write raw `bytes` to `dir/name`, returning the path.
 fn write_bytes(dir: &Path, name: &str, bytes: &[u8]) -> String {
     let p = path(dir, name);
@@ -286,6 +326,57 @@ fn authenticated_gts_flags_publish_matching_evidence_only_after_acceptance() {
     assert!(!result.status.success());
     assert!(stderr(&result).contains("requires generation 1"));
     assert!(!Path::new(&refused_work_output).exists());
+}
+
+/// Authenticated generation 2 imports enforce the CLI's explicit row ceiling before output.
+#[test]
+fn authenticated_generation_two_rows_override_refuses_and_accepts_its_boundary() {
+    let dir = purrdf_testkit::temp_dir!().expect("tempdir");
+    let dir = dir.path();
+    let (bytes, key, head) = authenticated_v2_rows_fixture();
+    let gts = write_bytes(dir, "two-rows.gts", &bytes);
+
+    let refused = path(dir, "rows-refused.nq");
+    let result = run(&[
+        "--gts-safe-read",
+        "--gts-read-limit",
+        "rows=1",
+        "--gts-trusted-key",
+        &key,
+        "--gts-expected-head",
+        &head,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "convert",
+        &gts,
+        &refused,
+    ]);
+    assert!(!result.status.success());
+    let error = stderr(&result);
+    assert!(
+        error.contains("GTS read rows requires 2, limit 1"),
+        "{error}"
+    );
+    assert!(!Path::new(&refused).exists());
+
+    let accepted = path(dir, "rows-accepted.nq");
+    let result = run(&[
+        "--gts-safe-read",
+        "--gts-read-limit",
+        "rows=2",
+        "--gts-trusted-key",
+        &key,
+        "--gts-expected-head",
+        &head,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "convert",
+        &gts,
+        &accepted,
+    ]);
+    assert!(result.status.success(), "{}", stderr(&result));
+    let output = std::fs::read_to_string(accepted).expect("read admitted RDF rows");
+    assert_eq!(output.lines().count(), 2, "{output}");
 }
 
 /// A selected GTS authentication policy must apply to at least one resolved source;

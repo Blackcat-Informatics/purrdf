@@ -911,6 +911,7 @@ export class Dataset implements Iterable<Quad> {
 }
 
 export class AuthenticatedGtsImportV1 {
+  free(): void;
   intoDataset(): Dataset;
   readonly generation: 1 | 2;
   observedHeadByte(index: number): number | undefined;
