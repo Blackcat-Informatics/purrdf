@@ -292,8 +292,9 @@ impl CoverageCount {
     }
 }
 
-#[derive(Default)]
 pub(super) struct AuthenticationProgress {
+    /// Last counted non-index head; the live verifier can advance through a closing index.
+    head: Digest,
     pub(super) run_start: u64,
     counted: u64,
     ordinary: CoverageCount,
@@ -301,14 +302,25 @@ pub(super) struct AuthenticationProgress {
 }
 
 impl AuthenticationProgress {
+    pub(super) fn new(head: Digest) -> Self {
+        Self {
+            head,
+            run_start: 0,
+            counted: 0,
+            ordinary: CoverageCount::default(),
+            suppression: CoverageCount::default(),
+        }
+    }
+
     pub(super) const fn begin_run(&mut self, first: u64) {
         self.run_start = first;
         self.ordinary.begin_run();
         self.suppression.begin_run();
     }
 
-    pub(super) const fn count_frame(&mut self, link_holds: bool) {
+    pub(super) const fn count_frame(&mut self, head: Digest, link_holds: bool) {
         // Every counted frame already fits the range's ordinary count.
+        self.head = head;
         self.counted += 1;
         if link_holds {
             self.ordinary.count_linked();
@@ -335,11 +347,7 @@ impl AuthenticationProgress {
         self.suppression.linked - self.suppression.authenticated
     }
 
-    pub(super) const fn summary(
-        &self,
-        segment: u64,
-        head: [u8; DIGEST_LENGTH],
-    ) -> SegmentAuthentication {
+    pub(super) const fn summary(&self, segment: u64) -> SegmentAuthentication {
         let authenticated_frames = self.ordinary.authenticated;
         let authenticity = if authenticated_frames == 0 {
             Authenticity::Unauthenticated
@@ -352,7 +360,7 @@ impl AuthenticationProgress {
             segment,
             authenticated_frames,
             authenticity,
-            head,
+            head: self.head,
         }
     }
 }

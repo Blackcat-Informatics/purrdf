@@ -2387,9 +2387,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             .map_err(read_error)?;
         super::fields::push(
             &mut self.graph.segment_authentication,
-            segment
-                .authentication
-                .summary(segment.file_ordinal, *segment.verifier.head()),
+            segment.authentication.summary(segment.file_ordinal),
         )
         .map_err(read_error)?;
         super::fields::push(&mut self.graph.segment_durability, segment.durability)
@@ -2886,7 +2884,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         let covered = checked.frame.link.effective_identifier.is_some();
         let counted = covered && kind != Some(FrameType::Index);
         if counted {
-            segment.authentication.count_frame(!broken);
+            segment
+                .authentication
+                .count_frame(*segment.verifier.head(), !broken);
         }
         if authenticates {
             segment.authentication.authenticate(committed);
@@ -3424,7 +3424,7 @@ fn segment_from_header(
         dictionary: SegmentDictionary::new(file_ordinal),
         file_ordinal,
         header_identifier: identifier,
-        authentication: AuthenticationProgress::default(),
+        authentication: AuthenticationProgress::new(identifier),
         durability: SegmentDurability {
             segment: file_ordinal,
             committed_frames: 0,
