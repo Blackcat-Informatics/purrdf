@@ -130,9 +130,11 @@ YAML-LD empty-stream semantics. Run only this named case for that host obligatio
 
 The packaged case `a catalog denies an endpoint it does not list, before any host call`
 in `async.test.mjs` exercises the network-profile decision across wasm-bindgen and JSPI.
-A handler without a catalog is refused under `secure-v1` before JavaScript runs; the
-listed neighbour with a catalog crosses the host boundary once with its ordered profile
-headers, credential, User-Agent and timeout. Native `http_exchange` coverage owns the
+A handler with an explicit `secure-v1` profile but no catalog is refused before
+JavaScript runs; profile omission without a catalog preserves the v4 host behavior. The
+listed neighbour with a catalog selects secure-v1 and crosses the host boundary once
+with its ordered profile headers, credential, User-Agent and timeout. Native
+`http_exchange` coverage owns the
 fixed and variable `SERVICE`, `LOAD`, and visible-redirect authorization semantics. Run
 only this named package case for the WASM host obligation.
 

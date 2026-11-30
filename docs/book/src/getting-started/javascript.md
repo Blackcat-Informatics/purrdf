@@ -188,6 +188,7 @@ async function resolveService(request, { signal }) {
         ...request.headers, // the catalog profile's headers, in sending order
       ],
       body: request.queryText,
+      redirect: "error", // every redirect needs a fresh catalog decision
       // Fires at the request's timeout, the job's deadline or its cancellation.
       signal,
     });
@@ -216,15 +217,17 @@ const { rows } = await engine.selectAsync(
 for (const row of rows) console.log(row.s.value, row.x.value);
 ```
 
-A `ServiceCatalog` passed as `catalog` is required by the default `secure-v1` network
-profile and authorizes every request — every
+A `ServiceCatalog` passed as `catalog` selects the `secure-v1` network profile when
+`networkProfile` is omitted and authorizes every request — every
 `SERVICE`, every `LOAD` source and every location a `LOAD` is redirected to —
 before the handler is called (deny by default, one profile per endpoint, an
 optional unlisted profile enabled only by `allowUnlisted`), and its profile's
 `timeoutMs` bounds each request; a denial
 fails the query, and under `SERVICE SILENT` is the join identity.
-`networkProfile: "v4-unrestricted"` preserves the unrestricted v4 host behavior as an
-explicit compatibility decision and cannot be combined with a catalog. The handler must
+An explicit `networkProfile: "secure-v1"` requires a catalog. Omitting both the profile
+and catalog preserves the unrestricted v4 handler behavior for compatibility;
+`networkProfile: "v4-unrestricted"` names that decision explicitly and cannot be
+combined with a catalog. The handler must
 resolve and pin DNS immediately before connecting; reject loopback, link-local,
 private-range and cloud-metadata addresses; expose redirects for fresh authorization;
 keep credential headers on their catalogued origin; enforce the timeout through body

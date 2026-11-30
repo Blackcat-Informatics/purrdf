@@ -85,7 +85,7 @@ function recorded(input, init) {
     method: init?.method,
     contentType: headers.get("Content-Type"),
     accept: headers.get("Accept"),
-    body: init?.body,
+    body: init?.body, redirect: init?.redirect,
   };
 }
 
@@ -112,16 +112,16 @@ test("the book's recipes are the README's, byte for byte", () => {
   }
 });
 
-test("the resolveService recipe joins the remote rows, and reports a network failure as transport", async () => {
+test("the resolveService recipe joins 2xx rows and refuses a redirect without following it", async () => {
   const source = readmeFence("resolve-service-recipe");
   const sent = [];
-  let network = "up";
+  let network = "2xx";
   const printed = [];
   const originalFetch = globalThis.fetch;
   const originalLog = console.log;
   globalThis.fetch = async (input, init) => {
     sent.push(recorded(input, init));
-    if (network === "down") throw new TypeError("fetch failed: the network is down");
+    if (network === "redirect") throw new TypeError("fetch refused an automatic redirect");
     return new Response(remoteAnswer(), {
       headers: { "Content-Type": "application/sparql-results+json" },
     });
@@ -152,8 +152,7 @@ test("the resolveService recipe joins the remote rows, and reports a network fai
       .map((row) => [row.s.value, row.x?.value]);
     assert.deepEqual(joined, [["https://example.org/a", "joined"]]);
 
-    // A network rejection comes back from the handler as a typed transport failure …
-    network = "down";
+    network = "redirect"; // refuse rather than follow past the catalog decision
     const failure = await resolveService(
       {
         kind: "service",
@@ -167,13 +166,14 @@ test("the resolveService recipe joins the remote rows, and reports a network fai
       },
       { signal: new AbortController().signal, silent: false },
     );
-    assert.equal(failure.kind, "transport");
-    assert.match(failure.message, /the network is down/);
+    assert.equal(failure.kind, "transport"); assert.match(failure.message, /automatic redirect/);
+    assert.equal(sent.length, 3, "no follow-up fetch is sent");
+    assert.deepEqual({ url: sent[2].url, redirect: sent[2].redirect }, { url: REMOTE, redirect: "error" });
 
     // … which fails a plain SERVICE …
     await assert.rejects(engine.selectAsync(dataset, QUERY, { catalog, resolveService }), (error) => {
       assert.ok(error instanceof Error);
-      assert.match(error.message, /the network is down/);
+      assert.match(error.message, /automatic redirect/);
       return true;
     });
 

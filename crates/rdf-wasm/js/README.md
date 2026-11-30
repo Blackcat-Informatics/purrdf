@@ -703,6 +703,7 @@ async function resolveService(request, { signal }) {
         ...request.headers, // the catalog profile's headers, in sending order
       ],
       body: request.queryText,
+      redirect: "error", // every redirect needs a fresh catalog decision
       // Fires at the request's timeout, the job's deadline or its cancellation.
       signal,
     });
@@ -731,8 +732,8 @@ const { rows } = await engine.selectAsync(
 for (const row of rows) console.log(row.s.value, row.x.value);
 ```
 
-A `ServiceCatalog` passed as `catalog` is required by the default `secure-v1` network
-profile and authorizes every request — every `SERVICE`, and
+A `ServiceCatalog` passed as `catalog` selects the `secure-v1` network profile when
+`networkProfile` is omitted and authorizes every request — every `SERVICE`, and
 every `LOAD` source and redirect — before the handler is called. It denies by default,
 holds one profile per endpoint and an optional unlisted profile, enabled only by
 `allowUnlisted`, and a profile grants the
@@ -742,8 +743,10 @@ JavaScript timer honours): the job abandons a request still unanswered at that t
 as a transport failure, or at its deadline when that falls first. A denied request fails
 the query, and under `SERVICE SILENT` is the join identity recorded as `"denied"`. The
 catalog is copied, so it stays usable for later operations.
-`networkProfile: "v4-unrestricted"` preserves the unrestricted v4 host behavior as an
-explicit compatibility decision and cannot be combined with a catalog.
+An explicit `networkProfile: "secure-v1"` requires a catalog. Omitting both the profile
+and catalog preserves the unrestricted v4 handler behavior for compatibility;
+`networkProfile: "v4-unrestricted"` names that decision explicitly and cannot be
+combined with a catalog.
 `localServices: { [endpoint]: dataset }` answers the
 named endpoints in process from a snapshot of a `Dataset`, without calling the handler.
 

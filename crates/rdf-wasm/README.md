@@ -231,15 +231,17 @@ the parsing, the evaluation, the joins, the `SILENT` semantics and the result en
   faulted, and a fault fails the job even under `SILENT`. `ctx.silent` is for information only; an empty answer is not the
   handler's to invent. `resolveLoad` answers each hop of a `LOAD` the same way, with a
   document and its media type, or a redirect the job follows itself. A `ServiceCatalog`
-  is required by the default `secure-v1` network profile and authorizes every request —
+  selects the `secure-v1` network profile when `networkProfile` is omitted and
+  authorizes every request —
   every `LOAD` source and redirect included — before the handler is called (deny by
   default) and bounds each by its profile's `timeoutMs`. `allowUnlisted` is the separate
-  decision to grant otherwise-unlisted destinations; `networkProfile:
-  "v4-unrestricted"` is the explicit unrestricted compatibility path. The host still
-  resolves and pins DNS, rejects loopback/link-local/private/cloud-metadata addresses,
-  exposes redirects, confines credentials to their catalogued origin, enforces timeouts
-  and caps response bodies. `localServices` answers named endpoints in process from a
-  `Dataset`. In a browser, the
+  decision to grant otherwise-unlisted destinations. Explicit `secure-v1` requires a
+  catalog. Omitting both options preserves the unrestricted v4 handler behavior;
+  `networkProfile: "v4-unrestricted"` names that compatibility path explicitly. The
+  host still resolves and pins DNS, rejects loopback/link-local/private/cloud-metadata
+  addresses, exposes redirects, confines credentials to their catalogued origin,
+  enforces timeouts and caps response bodies. `localServices` answers named endpoints
+  in process from a `Dataset`. In a browser, the
   remote endpoint's CORS policy governs whether `fetch` can read an answer. Every error
   carries its stable code as `error.code`.
 - **Scheduling** — `signal: AbortSignal` cancels a job at its next yield or effect; one

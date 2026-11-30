@@ -2056,9 +2056,11 @@ export interface AsyncHostOptions {
   /** The policy host-resolved `SERVICE` requests and `LOAD` fetches are authorized against. Needs a handler to govern. */
   readonly catalog?: ServiceCatalog | null;
   /**
-   * Host network policy. `secure-v1` is the default and requires `catalog` whenever a
-   * resolver is installed. `v4-unrestricted` is the explicit compatibility decision and
-   * cannot be combined with a catalog; use `ServiceCatalog.allowUnlisted` to grant
+   * Host network policy. With this option omitted, `catalog` selects `secure-v1`, while
+   * a resolver without a catalog retains unrestricted v4 behavior for compatibility.
+   * Explicit `secure-v1` requires a catalog. `v4-unrestricted` names the compatibility
+   * decision explicitly and cannot be combined with a catalog; use
+   * `ServiceCatalog.allowUnlisted` to grant
    * otherwise-unlisted destinations under the secure profile. The resolver must reject
    * loopback, link-local, private-range and cloud-metadata addresses after DNS resolution,
    * pin the resolved address against rebinding, expose redirects for fresh authorization,

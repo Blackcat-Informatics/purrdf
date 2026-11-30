@@ -307,13 +307,13 @@ test("a host denial with no catalog installed fails the query, is the identity u
 
 test("a catalog denies an endpoint it does not list, before any host call", async () => {
   const engine = new QueryEngine();
-  const bare = recordingResolver(async () => REMOTE_OX);
-  const missing = await rejection(engine.queryAsync(local(), joinQuery(false), { resolveService: bare.resolveService }));
+  const legacy = recordingResolver(async () => REMOTE_OX);
+  assert.deepEqual(rowsOf(await engine.queryAsync(local(), joinQuery(false), { resolveService: legacy.resolveService })), JOINED);
+  assert.equal(legacy.calls.length, 1, "profile omission preserves the handler-only v4 behavior");
+  const secure = recordingResolver(async () => REMOTE_OX);
+  const missing = await rejection(engine.queryAsync(local(), joinQuery(false), { networkProfile: "secure-v1", resolveService: secure.resolveService }));
   assert.match(missing.message, /secure-v1 network profile requires a deny-by-default service catalog/);
-  assert.equal(bare.calls.length, 0, "a missing catalog is refused before the host is called");
-  const v4 = recordingResolver(async () => REMOTE_OX);
-  assert.deepEqual(rowsOf(await engine.queryAsync(local(), joinQuery(false), { networkProfile: "v4-unrestricted", resolveService: v4.resolveService })), JOINED);
-  assert.equal(v4.calls.length, 1, "the explicit compatibility profile reaches the host");
+  assert.equal(secure.calls.length, 0, "explicit secure-v1 refuses before the host is called");
   const catalog = new ServiceCatalog();
   catalog.addService(
     `${EX}sparql`,

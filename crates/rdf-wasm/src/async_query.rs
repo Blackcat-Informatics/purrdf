@@ -314,10 +314,9 @@ use crate::shadow_stack::STACK_ALIGN;
 const DEFAULT_YIELD_EVERY_POLLS: u32 = 65_536;
 
 /// The host-network policy selected for one asynchronous job.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HostNetworkProfile {
     /// Deny by default through a required catalog.
-    #[default]
     SecureV1,
     /// Preserve the unrestricted v4 host behavior.
     CompatibilityV4Unrestricted,
@@ -3896,8 +3895,7 @@ pub struct AsyncJobOptions {
     ceilings: GovernorArgs,
     quantum: u32,
     catalog: Option<NativeServiceCatalog>,
-    network_profile: HostNetworkProfile,
-    network_profile_explicit: bool,
+    network_profile: Option<HostNetworkProfile>,
     local_services: Vec<(String, Arc<RdfDataset>)>,
     service_handler: Option<u32>,
     load_handler: bool,
@@ -4307,8 +4305,7 @@ impl AsyncJobOptions {
                 }
                 ("catalog", OptionValue::Catalog(catalog)) => options.catalog = Some(catalog),
                 ("networkProfile", OptionValue::Text(profile)) => {
-                    options.network_profile = HostNetworkProfile::parse(&profile)?;
-                    options.network_profile_explicit = true;
+                    options.network_profile = Some(HostNetworkProfile::parse(&profile)?);
                 }
                 ("localServices", OptionValue::LocalServices(services)) => {
                     for (endpoint, frozen) in services {
@@ -4409,14 +4406,14 @@ impl AsyncJobOptions {
                  nothing",
             ));
         }
-        if self.network_profile_explicit && !has_network_handler {
+        if self.network_profile.is_some() && !has_network_handler {
             return Err(OptionsError::refused(
                 "a networkProfile needs a resolveService or resolveLoad handler; without one it \
                  would govern nothing",
             ));
         }
         match (
-            self.network_profile,
+            self.selected_network_profile(),
             self.catalog.is_some(),
             has_network_handler,
         ) {
@@ -4437,6 +4434,18 @@ impl AsyncJobOptions {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Resolve omission under the v4 compatibility contract. A catalog is the caller's
+    /// secure-policy decision; a handler without one retains the unrestricted v4 path.
+    fn selected_network_profile(&self) -> HostNetworkProfile {
+        self.network_profile.unwrap_or_else(|| {
+            if self.catalog.is_some() {
+                HostNetworkProfile::SecureV1
+            } else {
+                HostNetworkProfile::CompatibilityV4Unrestricted
+            }
+        })
     }
 
     /// The kind these options were validated for; refused for another.
@@ -4819,7 +4828,7 @@ fn register_operation(
             operation: RefCell::new(Some(operation)),
             service_handler: options.service_handler,
             load_handler: options.load_handler,
-            network_profile: options.network_profile,
+            network_profile: options.selected_network_profile(),
             blank_scope,
             catalog: options.catalog.clone(),
             local_services: options.local_services.clone(),
@@ -5050,12 +5059,6 @@ mod tests {
         fn handlers(mut self, service: bool, load: bool) -> Self {
             self.service_handler = service.then_some(1);
             self.load_handler = load;
-            if service || load {
-                self.entries.push((
-                    "networkProfile".to_owned(),
-                    OptionValue::Text("v4-unrestricted".to_owned()),
-                ));
-            }
             self
         }
 
@@ -5260,29 +5263,47 @@ mod tests {
     }
 
     #[test]
-    fn secure_v1_requires_a_catalog_and_v4_unrestricted_is_explicit() {
+    fn omitted_profile_preserves_v4_without_a_catalog_and_selects_secure_with_one() {
         let unused = options()
             .text("networkProfile", "secure-v1")
             .validate(AsyncOperationKind::Query)
             .expect_err("an explicit profile without a handler would govern nothing");
         assert!(unused.contains("needs a resolveService or resolveLoad handler"));
 
-        let mut missing = options();
-        missing.service_handler = Some(1);
-        let refusal = missing
+        for (service, load, kind) in [
+            (true, false, AsyncOperationKind::Query),
+            (false, true, AsyncOperationKind::Update),
+        ] {
+            let omitted = options()
+                .handlers(service, load)
+                .validate(kind)
+                .expect("an omitted profile preserves handler-only v4 behavior");
+            assert_eq!(
+                omitted.selected_network_profile(),
+                HostNetworkProfile::CompatibilityV4Unrestricted
+            );
+        }
+
+        let refusal = options()
+            .handlers(true, false)
+            .text("networkProfile", "secure-v1")
             .validate(AsyncOperationKind::Query)
-            .expect_err("secure-v1 refuses a network handler without a catalog");
+            .expect_err("an explicit secure-v1 profile is never downgraded");
         assert!(refusal.contains("requires a deny-by-default service catalog"));
 
-        let mut secure = options();
-        secure.service_handler = Some(1);
-        secure.set("catalog", OptionValue::Catalog(catalog(&[]).inner));
-        secure
+        let secure = options()
+            .handlers(true, false)
+            .with("catalog", OptionValue::Catalog(catalog(&[]).inner))
             .validate(AsyncOperationKind::Query)
             .expect("an empty catalog is a valid deny-all secure profile");
+        assert_eq!(
+            secure.selected_network_profile(),
+            HostNetworkProfile::SecureV1
+        );
 
         options()
             .handlers(true, false)
+            .text("networkProfile", "v4-unrestricted")
             .validate(AsyncOperationKind::Query)
             .expect("the explicit v4 compatibility profile preserves unrestricted behavior");
     }
