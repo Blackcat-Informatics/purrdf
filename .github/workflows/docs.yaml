@@ -105,8 +105,9 @@ jobs:
           # Idempotent: an already-installed matching version is skipped, so a
           # restored ~/.cargo/bin costs nothing and a cold runner builds it once.
           cargo install --path "$source" --locked
-          cargo install --list | grep -qx "mdbook-i18n-helpers v${ver}:" \
-            || { echo "mdbook-i18n-helpers ${ver} is not what cargo reports installed"; cargo install --list; exit 1; }
+          installed="$(cargo install --list)"
+          grep -Fqx "mdbook-i18n-helpers v${ver} ($source):" <<< "$installed" \
+            || { echo "mdbook-i18n-helpers ${ver} is not what cargo reports installed"; printf '%s\n' "$installed"; exit 1; }
           echo "mdbook-i18n-helpers ${ver} installed"
 
       - name: Build book
