@@ -127,7 +127,7 @@ test("UPDATE low-level coordinates survive suspension freed options and interlea
       const data = new Dataset();
       const other = new Dataset();
       const replay = new Dataset();
-      const controls = { ...INPUTS };
+      const controls = { ...INPUTS, networkProfile: "v4-unrestricted" };
       const options = AsyncJobOptions.fromJs(kind, controls, 1_000_000, false, undefined);
       const job = engine.beginAsync(data, kind, SUSPENDING, options);
       options.free();
@@ -139,11 +139,11 @@ test("UPDATE low-level coordinates survive suspension freed options and interlea
       try {
         await suspended;
         assert.equal(data.size, 0, "suspended updates have not published their first operation");
-        await engine.updateAsync(other, SUSPENDING, { ...controls, resolveService: async () => ANSWER }).then(result => result.dataset);
+        await engine.updateAsync(other, SUSPENDING, { ...controls, networkProfile: "v4-unrestricted", resolveService: async () => ANSWER }).then(result => result.dataset);
         release(ANSWER);
         assert.equal(await pending, RunStatus.Outcome);
         job.commitUpdate(data);
-        await engine.updateGovernedAsync(replay, SUSPENDING, { ...INPUTS, resolveService: async () => ANSWER });
+        await engine.updateGovernedAsync(replay, SUSPENDING, { ...INPUTS, networkProfile: "v4-unrestricted", resolveService: async () => ANSWER });
         assert.deepEqual(snapshot(data), snapshot(replay));
         assert.notDeepEqual(snapshot(data), snapshot(other));
       } finally {
@@ -163,7 +163,7 @@ test("UPDATE supplied coordinates preserve asynchronous abort atomicity and reus
   let entered, release;
   const suspended = new Promise((resolve) => { entered = resolve; });
   const pending = engine.updateAsync(data, SUSPENDING, { ...INPUTS, signal: controller.signal,
-    resolveService: () => new Promise((resolve) => { release = resolve; entered(); }),
+    networkProfile: "v4-unrestricted", resolveService: () => new Promise((resolve) => { release = resolve; entered(); }),
   }).then(result => result.dataset);
   const rejected = assert.rejects(pending, (error) => error.cause === reason);
   try {

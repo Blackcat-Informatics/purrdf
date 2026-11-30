@@ -100,7 +100,7 @@ test("three interleaved async queries resume out of order and all answer correct
   const runs = Object.fromEntries(
     Object.entries(hosts).map(([tag, host]) => [
       tag,
-      engine.queryAsync(data, JOIN, { resolveService: host.resolveService, yieldEveryPolls: 0 }),
+      engine.queryAsync(data, JOIN, { networkProfile: "v4-unrestricted", resolveService: host.resolveService, yieldEveryPolls: 0 }),
     ]),
   );
   await turnUntil(() => Object.values(hosts).every((host) => host.asked === 1), "all three jobs suspending");
@@ -126,7 +126,7 @@ test("a deep sync query during a suspension is answered", async () => {
   assert.equal(expected, 200);
 
   const host = deferred();
-  const suspended = engine.queryAsync(local(), JOIN, { resolveService: host.resolveService });
+  const suspended = engine.queryAsync(local(), JOIN, { networkProfile: "v4-unrestricted", resolveService: host.resolveService });
   await turnUntil(() => host.asked === 1, "the job suspending");
   // 64 nested OPTIONALs, synchronously, while the job's frames sit in its region.
   const deep = engine.select(chain, nestedOptional(64));
@@ -227,7 +227,7 @@ test("an async job started from inside a sync callback runs and returns", async 
       if (started === undefined) {
         // Inside a wasm→JS call: the main stack pointer is below its idle value here.
         pointerInsideCallback = stackPointer();
-        started = engine.queryAsync(data, JOIN, { resolveService: host.resolveService, yieldEveryPolls: 0 });
+        started = engine.queryAsync(data, JOIN, { networkProfile: "v4-unrestricted", resolveService: host.resolveService, yieldEveryPolls: 0 });
       }
       chunks.push(chunk.slice());
     },
@@ -590,11 +590,11 @@ test("beginAsync beyond maxConcurrentJobs is refused", async () => {
   const admitted = async (limit) => {
     configureAsync({ maxConcurrentJobs: limit });
     const hosts = Array.from({ length: 16 }, () => deferred());
-    const runs = hosts.map((host) => engine.queryAsync(data, JOIN, { resolveService: host.resolveService }));
+    const runs = hosts.map((host) => engine.queryAsync(data, JOIN, { networkProfile: "v4-unrestricted", resolveService: host.resolveService }));
     await turnUntil(() => hosts.every((host) => host.asked === 1), "sixteen jobs suspending");
     const extra = deferred();
     let refused;
-    const run = engine.queryAsync(data, JOIN, { resolveService: extra.resolveService }).then(
+    const run = engine.queryAsync(data, JOIN, { networkProfile: "v4-unrestricted", resolveService: extra.resolveService }).then(
       (answer) => ({ rows: rowsOf(answer) }),
       (error) => {
         refused = { error: error.message };

@@ -16,7 +16,7 @@ const dataset = new Dataset();
 for (const silent of [false, true]) {
   const result = await engine.queryAsync(dataset,
     `SELECT ?x WHERE { SERVICE ${silent ? "SILENT " : ""}<${EX}sparql> { ?s ?p ?x } }`,
-    { resolveService: () => body });
+    { networkProfile: "v4-unrestricted", resolveService: () => body });
   const term = result.rows.toArray()[0].x;
   const copy = factory.fromTerm(term);
   assert.ok(term.equals(copy));

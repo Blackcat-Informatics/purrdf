@@ -41,6 +41,27 @@
 //! for a decision the caller's own governor already made. The single clock read on the
 //! governor path lives in [`crate::governor::WallDeadline`] and nowhere else, which is
 //! what keeps these adapters deterministic and portable.
+//!
+//! # Host network boundary
+//!
+//! [`SecureHostNetworkProfileV1`] authorizes the exact request URL before every
+//! `SERVICE`, `LOAD`, and visible `LOAD` redirect hop. It does not make DNS or HTTP a
+//! capability of this portable crate. The host still owns the network boundary:
+//!
+//! - resolve every hostname and reject every disallowed resolved address, including
+//!   loopback, link-local, private-range and cloud-metadata destinations, immediately
+//!   before connecting; pin that decision to the connection so a DNS rebinding answer
+//!   cannot replace the authorized address;
+//! - disable automatic redirects, or expose an equivalent redirect outcome, so the
+//!   resolver can authorize the next URL before another exchange. An opaque redirect is
+//!   refused rather than followed;
+//! - send profile and credential headers only to the exact catalogued origin whose
+//!   profile supplied them. A redirect is a new authorization and never inherits the
+//!   previous hop's credentials;
+//! - enforce [`HttpExchangeRequest::timeout`] while connecting, reading headers and
+//!   reading the body, and impose a deployment response-size limit before buffering.
+//!   This crate cannot enforce a byte limit after an unbounded host allocation has
+//!   already happened.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -61,6 +82,53 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 /// mirror, small enough that a redirect loop fails fast. A redirect past it fails the
 /// `LOAD` as a transport failure.
 pub const MAX_LOAD_REDIRECTS: u32 = 5;
+
+/// The stable identifier of [`SecureHostNetworkProfileV1`].
+pub const SECURE_HOST_NETWORK_PROFILE_V1: &str = "purrdf-secure-host-network-v1";
+
+/// Version 1 of the secure policy for host-backed SPARQL network effects.
+///
+/// The profile always carries a [`ServiceCatalog`]. The catalog is deny by default;
+/// callers must list each reachable destination, or make the separate
+/// [`Self::allow_unlisted`] decision. It deliberately does not classify IP addresses:
+/// the [`HttpExchange`] host must enforce the resolved-address boundary documented on
+/// this module, at connection time.
+#[derive(Debug, Clone, Default)]
+pub struct SecureHostNetworkProfileV1 {
+    catalog: ServiceCatalog,
+}
+
+impl SecureHostNetworkProfileV1 {
+    /// This profile's stable identifier.
+    pub const ID: &'static str = SECURE_HOST_NETWORK_PROFILE_V1;
+
+    /// Secure version 1 over `catalog`.
+    #[must_use]
+    pub const fn new(catalog: ServiceCatalog) -> Self {
+        Self { catalog }
+    }
+
+    /// Allow unlisted destinations under `profile`.
+    ///
+    /// This is intentionally separate from [`Self::new`]: constructing a secure profile
+    /// from an empty catalog denies every destination, and adding listed destinations
+    /// never widens it to unknown ones.
+    #[must_use]
+    pub fn allow_unlisted(mut self, profile: ServiceProfile) -> Self {
+        self.catalog = self.catalog.allow_unlisted(profile);
+        self
+    }
+
+    /// The catalog every network effect is authorized against.
+    #[must_use]
+    pub const fn catalog(&self) -> &ServiceCatalog {
+        &self.catalog
+    }
+
+    fn into_catalog(self) -> ServiceCatalog {
+        self.catalog
+    }
+}
 
 /// The default User-Agent a federated `SERVICE` request identifies itself with.
 ///
@@ -615,6 +683,20 @@ impl<E, D> HttpGraphResolver<E, D> {
     /// User-Agent of its own, and applies no per-service policy.
     #[must_use]
     pub fn new(exchange: E, decoder: D, accept: impl Into<String>) -> Self {
+        Self::compatibility_v4_unrestricted(exchange, decoder, accept)
+    }
+
+    /// The v4-compatible unrestricted resolver.
+    ///
+    /// This preserves [`Self::new`]'s behavior for existing callers. It is unsafe for an
+    /// untrusted `LOAD` source unless the exchange applies an equivalent policy itself;
+    /// new host-backed code should use [`Self::secure_v1`].
+    #[must_use]
+    pub fn compatibility_v4_unrestricted(
+        exchange: E,
+        decoder: D,
+        accept: impl Into<String>,
+    ) -> Self {
         Self {
             exchange,
             decoder,
@@ -623,6 +705,18 @@ impl<E, D> HttpGraphResolver<E, D> {
             user_agent: None,
             catalog: None,
         }
+    }
+
+    /// A resolver governed by the version 1 secure host-network profile.
+    #[must_use]
+    pub fn secure_v1(
+        exchange: E,
+        decoder: D,
+        accept: impl Into<String>,
+        profile: SecureHostNetworkProfileV1,
+    ) -> Self {
+        Self::compatibility_v4_unrestricted(exchange, decoder, accept)
+            .with_secure_network_profile(profile)
     }
 
     /// Override the per-request timeout. A per-service [`ServiceProfile::with_timeout`]
@@ -644,8 +738,15 @@ impl<E, D> HttpGraphResolver<E, D> {
     /// Gate every hop through `catalog`, and take each hop's headers, credential,
     /// timeout and User-Agent from the profile it authorizes.
     #[must_use]
-    pub fn with_catalog(mut self, catalog: ServiceCatalog) -> Self {
-        self.catalog = Some(catalog);
+    pub fn with_catalog(self, catalog: ServiceCatalog) -> Self {
+        self.with_secure_network_profile(SecureHostNetworkProfileV1::new(catalog))
+    }
+
+    /// Apply the version 1 secure host-network profile to every fetch and visible
+    /// redirect hop.
+    #[must_use]
+    pub fn with_secure_network_profile(mut self, profile: SecureHostNetworkProfileV1) -> Self {
+        self.catalog = Some(profile.into_catalog());
         self
     }
 
@@ -1049,11 +1150,12 @@ impl<T: HttpExchange> HttpRemoteQuerySource<T> {
 /// an injected [`HttpExchange`]. Reusable across endpoints because the endpoint URL
 /// is per-call.
 ///
-/// # Capability gating is opt-in, and adds no byte until it is opted into
+/// # The v4 compatibility path is unrestricted
 ///
-/// With no [`ServiceCatalog`] this source contacts whatever endpoint it is handed, with
-/// the timeout and User-Agent it was built with and no extra headers — exactly as it did
-/// before catalogs existed, byte for byte. [`Self::with_catalog`] turns on per-service
+/// [`Self::new`] retains its v4 behavior and delegates to the explicitly named
+/// [`Self::compatibility_v4_unrestricted`] constructor: it contacts whatever endpoint it
+/// is handed. New host-backed code should use [`Self::secure_v1`].
+/// [`Self::with_catalog`] turns on per-service
 /// policy: every request must then be authorized for
 /// [`ServiceCapability::Query`] **and** [`ServiceCapability::Network`] — the second
 /// because this source is precisely the one that opens a socket — and the authorized
@@ -1070,12 +1172,28 @@ impl<T> HttpRemoteQuerySource<T> {
     /// A source with the default 30s timeout and no per-service policy.
     #[must_use]
     pub fn new(exchange: T) -> Self {
+        Self::compatibility_v4_unrestricted(exchange)
+    }
+
+    /// The v4-compatible unrestricted source.
+    ///
+    /// It contacts any endpoint supplied by the query. Keep it only where the caller has
+    /// made that compatibility decision; new host-backed code should use
+    /// [`Self::secure_v1`].
+    #[must_use]
+    pub fn compatibility_v4_unrestricted(exchange: T) -> Self {
         Self {
             exchange,
             timeout: DEFAULT_TIMEOUT,
             user_agent: DEFAULT_USER_AGENT.to_owned(),
             catalog: None,
         }
+    }
+
+    /// A source governed by the version 1 secure host-network profile.
+    #[must_use]
+    pub fn secure_v1(exchange: T, profile: SecureHostNetworkProfileV1) -> Self {
+        Self::compatibility_v4_unrestricted(exchange).with_secure_network_profile(profile)
     }
 
     /// Override the per-request timeout. A per-service
@@ -1089,8 +1207,14 @@ impl<T> HttpRemoteQuerySource<T> {
     /// Gate every request through `catalog`, and take each request's headers,
     /// credential, timeout and User-Agent from the profile it authorizes.
     #[must_use]
-    pub fn with_catalog(mut self, catalog: ServiceCatalog) -> Self {
-        self.catalog = Some(catalog);
+    pub fn with_catalog(self, catalog: ServiceCatalog) -> Self {
+        self.with_secure_network_profile(SecureHostNetworkProfileV1::new(catalog))
+    }
+
+    /// Apply the version 1 secure host-network profile to every request.
+    #[must_use]
+    pub fn with_secure_network_profile(mut self, profile: SecureHostNetworkProfileV1) -> Self {
+        self.catalog = Some(profile.into_catalog());
         self
     }
 

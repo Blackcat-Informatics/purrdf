@@ -102,7 +102,7 @@ test("async coordinate owners survive real suspension and interleaved jobs", asy
   const data = new Dataset();
   const query = "SELECT ?before ?after ?t ?u WHERE { BIND(RAND() AS ?before) SERVICE <https://example.org/service> { ?x ?p ?o } BIND(RAND() AS ?after) BIND(NOW() AS ?t) BIND(UUID() AS ?u) }";
   const answer = JSON.stringify({ head: { vars: [] }, results: { bindings: [{}] } });
-  const controls = { ...INPUTS };
+  const controls = { ...INPUTS, networkProfile: "v4-unrestricted" };
   // Low-level callers own resolver identities; do not alias the package's first handler.
   const options = AsyncJobOptions.fromJs(AsyncOperationKind.Raw, controls, 1_000_000, false, undefined);
   const job = engine.beginAsync(data, AsyncOperationKind.Raw, query, options);
@@ -115,12 +115,12 @@ test("async coordinate owners survive real suspension and interleaved jobs", asy
   const pending = runJob(job, { resolveService: () => new Promise((resolve) => { release = resolve; entered(); }) });
   try {
     await suspended;
-    const other = rawCells(await engine.queryRawAsync(data, query, { ...controls, resolveService: async () => answer }).then(result => result.body));
+    const other = rawCells(await engine.queryRawAsync(data, query, { ...controls, networkProfile: "v4-unrestricted", resolveService: async () => answer }).then(result => result.body));
     assert.equal(other.t, controls.now);
     release(answer);
     assert.equal(await pending, RunStatus.Outcome);
     const raw = job.takeRawResult(); const result = rawCells(raw.body); assert.equal(JSON.parse(raw.executionReceiptJson).state, "started"); raw.free();
-    const replay = rawCells(await engine.queryRawAsync(data, query, { ...INPUTS, resolveService: async () => answer }).then(result => result.body));
+    const replay = rawCells(await engine.queryRawAsync(data, query, { ...INPUTS, networkProfile: "v4-unrestricted", resolveService: async () => answer }).then(result => result.body));
     assert.deepEqual(result, replay);
     assert.equal(result.t, NOW);
     assert.notEqual(result.before, result.after);

@@ -65,7 +65,7 @@ const asked = new Promise((resolve) => {
 });
 const inFlight = settle(() =>
   engine.queryAsync(data, SERVICE_QUERY, {
-    resolveService: () => {
+    networkProfile: "v4-unrestricted", resolveService: () => {
       serviceAsked();
       return new Promise(() => {});
     },

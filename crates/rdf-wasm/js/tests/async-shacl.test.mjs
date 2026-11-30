@@ -406,14 +406,14 @@ test("a SERVICE in a SHACL-SPARQL target is refused on both lanes and no host ha
     const shapes = serviceShapes(silent);
     const refused = syncThrow(() => shaclValidateToSarif(shapes, ALICE_AND_BOB));
     assert.match(refused.message, SERVICE_REFUSAL);
-    for (const options of [undefined, { resolveService: resolver.resolveService }]) {
+    for (const options of [undefined, { networkProfile: "v4-unrestricted", resolveService: resolver.resolveService }]) {
       const rejected = await rejection(validateAsync(shapes, ALICE_AND_BOB, null, options));
       assert.equal(rejected.message, refused.message);
       assert.equal(typeof rejected.evidence.async.polls, "number");
     }
     const changed = await rejection(
       shaclValidateChangesToSarifAsync(shapes, ALICE_AND_BOB, null, null, null, undefined, undefined, undefined, {
-        resolveService: resolver.resolveService,
+        networkProfile: "v4-unrestricted", resolveService: resolver.resolveService,
       }),
     );
     assert.match(changed.message, SERVICE_REFUSAL);
@@ -538,7 +538,7 @@ test("a signal stops a SHACL validation: its reason, a timeout, and an already-a
     throw new Error("no job ran");
   });
   assert.equal(
-    await rejection(validateAsync(LOCAL_TARGET_SHAPES, banning("alice"), null, { signal: early.signal, resolveService: never.resolveService })),
+    await rejection(validateAsync(LOCAL_TARGET_SHAPES, banning("alice"), null, { signal: early.signal, networkProfile: "v4-unrestricted", resolveService: never.resolveService })),
     reason,
   );
   assert.equal(
