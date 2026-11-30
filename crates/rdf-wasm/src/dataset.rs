@@ -513,9 +513,14 @@ impl GtsReadLimits {
 }
 
 fn wasm_limit(value: f64) -> Result<usize, JsValue> {
-    if !value.is_finite() || value < 0.0 || value.fract() != 0.0 || value > f64::from(u32::MAX) {
+    const MAX_FINITE_WASM_LIMIT: u32 = u32::MAX - 1;
+    if !value.is_finite()
+        || value < 0.0
+        || value.fract() != 0.0
+        || value > f64::from(MAX_FINITE_WASM_LIMIT)
+    {
         return Err(JsError::new(
-            "GTS read limits must be finite nonnegative integers no greater than 4294967295",
+            "GTS read limits must be finite nonnegative integers no greater than 4294967294",
         )
         .into());
     }
