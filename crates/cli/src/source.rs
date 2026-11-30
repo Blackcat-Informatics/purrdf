@@ -682,16 +682,14 @@ pub(crate) fn load_gts(
             .map_err(|cause| CliError::gts_input(source, cause))?;
         let (dataset, evidence) = imported.into_parts();
         let mut stderr = std::io::stderr().lock();
-        writeln!(
-            stderr,
-            "{{\"contract\":\"authenticated-gts-v1\",\"generation\":\"{}\",\"observed_head\":\"{}\",\"signatures\":{},\"authenticated_segments\":{},\"trusted_keys_supplied\":{}}}",
+        write_authentication_evidence(
+            &mut stderr,
             evidence.generation().label(),
-            purrdf_hash::hex::encode(evidence.observed_head()),
+            evidence.observed_head(),
             evidence.signatures(),
             evidence.authenticated_segments(),
-            evidence.trusted_keys_supplied()
+            evidence.trusted_keys_supplied(),
         )
-        .and_then(|()| stderr.flush())
         .map_err(CliError::OutputIo)?;
         return Ok((dataset, LossLedger::new()));
     }
@@ -726,6 +724,22 @@ pub(crate) fn load_gts(
         ledger.record(entry.clone());
     }
     Ok((bundle.dataset, ledger))
+}
+
+fn write_authentication_evidence(
+    output: &mut impl Write,
+    generation: &str,
+    observed_head: &[u8],
+    signatures: usize,
+    authenticated_segments: usize,
+    trusted_keys_supplied: usize,
+) -> std::io::Result<()> {
+    writeln!(
+        output,
+        "{{\"contract\":\"authenticated-gts-v1\",\"generation\":\"{generation}\",\"observed_head\":\"{}\",\"signatures\":{signatures},\"authenticated_segments\":{authenticated_segments},\"trusted_keys_supplied\":{trusted_keys_supplied}}}",
+        purrdf_hash::hex::Lower(observed_head),
+    )?;
+    output.flush()
 }
 
 fn gts_v2_loss_ledger(graph: &RdfGraph<'_>, source: &str) -> LossLedger {
@@ -1290,5 +1304,73 @@ mod transport_limit_tests {
             captured.field("maximum"),
             ErrorValue::ByteCount(3)
         ));
+    }
+}
+
+#[cfg(test)]
+mod authentication_evidence_tests {
+    use std::io::{self, Write};
+
+    use super::write_authentication_evidence;
+
+    struct RefusingWriter {
+        refuse_flush: bool,
+    }
+
+    impl Write for RefusingWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.refuse_flush {
+                Ok(bytes.len())
+            } else {
+                Err(io::Error::other("evidence write refused"))
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if self.refuse_flush {
+                Err(io::Error::other("evidence flush refused"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn authentication_evidence_requires_complete_output_protocol_success() {
+        let head = [0xab; 32];
+        let mut output = Vec::new();
+        write_authentication_evidence(&mut output, "v2", &head, 3, 2, 4)
+            .expect("the exact evidence protocol remains writable");
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            format!(
+                "{{\"contract\":\"authenticated-gts-v1\",\"generation\":\"v2\",\"observed_head\":\"{}\",\"signatures\":3,\"authenticated_segments\":2,\"trusted_keys_supplied\":4}}\n",
+                "ab".repeat(32)
+            )
+        );
+
+        let write = write_authentication_evidence(
+            &mut RefusingWriter {
+                refuse_flush: false,
+            },
+            "v2",
+            &head,
+            3,
+            2,
+            4,
+        )
+        .expect_err("a refused evidence write prevents success");
+        assert_eq!(write.kind(), io::ErrorKind::Other);
+
+        let flush = write_authentication_evidence(
+            &mut RefusingWriter { refuse_flush: true },
+            "v2",
+            &head,
+            3,
+            2,
+            4,
+        )
+        .expect_err("a refused evidence flush prevents success");
+        assert_eq!(flush.kind(), io::ErrorKind::Other);
     }
 }

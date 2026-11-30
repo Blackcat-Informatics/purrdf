@@ -30,9 +30,9 @@ def test_dataset_loader_keeps_the_profiled_v1_reader() -> None:
 
 
 def test_authenticated_v2_boundary_returns_evidence_and_refuses_wrong_head() -> None:
-    dataset, evidence = RdfDataset.from_gts_authenticated_v1(SIGNED, [KEY], signature_policy="v1-all-trusted", expected_head=HEAD)
+    dataset, evidence = RdfDataset.from_gts_authenticated_v1(SIGNED, [KEY], signature_policy="v1-all-trusted", expected_head=HEAD, read_limits=GtsReadLimits())
     assert dataset.quad_count() == 0
     assert (evidence.generation, evidence.observed_head) == ("v2", HEAD)
     assert (evidence.signatures, evidence.authenticated_segments, evidence.trusted_keys_supplied) == (1, 1, 1)
-    with pytest.raises(ValueError, match="differs from the caller-pinned head"): RdfDataset.from_gts_authenticated_v1(SIGNED, [KEY], signature_policy="v1-all-trusted", expected_head=bytes(32))
+    with pytest.raises(ValueError, match="differs from the caller-pinned head"): RdfDataset.from_gts_authenticated_v1(SIGNED, [KEY], signature_policy="v1-all-trusted", expected_head=bytes(32), read_limits=GtsReadLimits())
     with pytest.raises(ValueError, match="finite ceilings"): RdfDataset.from_gts_authenticated_v1(SIGNED, [KEY], signature_policy="v1-all-trusted", expected_head=HEAD, read_limits=GtsReadLimits.unbounded())

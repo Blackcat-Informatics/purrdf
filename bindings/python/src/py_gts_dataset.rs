@@ -60,8 +60,10 @@ impl PyGtsTrustedKeyV1 {
                 ));
             }
         };
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
         Ok(Self {
-            inner: AuthenticatedGtsKeyV1::try_from_slices(key_id, algorithm, public_key)
+            inner: copy_authenticated_key(key_id, algorithm, public_key, &mut memory)
                 .map_err(|diagnostic| native_error(py, &diagnostic))?,
         })
     }
@@ -82,8 +84,11 @@ impl PyGtsAuthenticationEvidenceV1 {
     }
 
     #[getter]
-    fn observed_head<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
-        PyBytes::new(py, self.inner.observed_head())
+    fn observed_head<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        PyBytes::new_with(py, self.inner.observed_head().len(), |output| {
+            output.copy_from_slice(self.inner.observed_head());
+            Ok(())
+        })
     }
 
     #[getter]
@@ -168,7 +173,7 @@ impl PyRdfDataset {
 
     /// Authenticate a GTS v1 or v2 container before publishing its dataset.
     #[staticmethod]
-    #[pyo3(signature = (data, trusted_keys, *, signature_policy, expected_head, read_limits=None))]
+    #[pyo3(signature = (data, trusted_keys, *, signature_policy, expected_head, read_limits))]
     #[allow(clippy::needless_pass_by_value)] // binding ABI receives the Python list by value
     fn from_gts_authenticated_v1(
         py: Python<'_>,
@@ -176,7 +181,7 @@ impl PyRdfDataset {
         trusted_keys: Vec<PyRef<'_, PyGtsTrustedKeyV1>>,
         signature_policy: &str,
         expected_head: &[u8],
-        read_limits: Option<PyRef<'_, PyGtsReadLimits>>,
+        read_limits: PyRef<'_, PyGtsReadLimits>,
     ) -> PyResult<(Self, PyGtsAuthenticationEvidenceV1)> {
         let signature_policy = match signature_policy {
             "v1-all-trusted" => AuthenticatedGtsSignaturePolicyV1::RequireAllTrusted,
@@ -186,15 +191,18 @@ impl PyRdfDataset {
                 ));
             }
         };
-        let limits = authenticated_gts_read_limits_v1(
-            read_limits.map_or(purrdf_gts::reader::GtsReadLimits::DEFAULT, |limits| {
-                limits.inner
-            }),
-        );
+        let limits = authenticated_gts_read_limits_v1(read_limits.inner);
         let mut resident = Resident;
         let mut memory = Memory::new(&mut resident);
         let keys = memory
-            .try_map(trusted_keys.iter(), |key, _| key.inner.try_clone())
+            .try_map(trusted_keys.iter(), |key, memory| {
+                copy_authenticated_key(
+                    key.inner.key_id(),
+                    key.inner.algorithm(),
+                    key.inner.public_key(),
+                    memory,
+                )
+            })
             .map_err(|diagnostic| native_error(py, &diagnostic))?;
         let expected_head = expected_head
             .try_into()
@@ -323,6 +331,19 @@ impl PyRdfDataset {
         })?;
         Ok(result.unbind())
     }
+}
+
+fn copy_authenticated_key<S: purrdf_lex::allocation::Admission + ?Sized>(
+    key_id: &[u8],
+    algorithm: AuthenticatedGtsKeyAlgorithmV1,
+    public_key: &[u8],
+    memory: &mut Memory<'_, S>,
+) -> Result<AuthenticatedGtsKeyV1, purrdf_core::RdfDiagnostic> {
+    Ok(AuthenticatedGtsKeyV1::new(
+        memory.collect(key_id.iter().copied())?,
+        algorithm,
+        memory.collect(public_key.iter().copied())?,
+    ))
 }
 
 fn read_bytes(data: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {

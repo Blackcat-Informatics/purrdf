@@ -410,8 +410,8 @@ pub struct Dataset {
 #[derive(Debug)]
 pub struct AuthenticatedGtsImportV1 {
     dataset: Option<Dataset>,
-    generation: &'static str,
-    observed_head: Vec<u8>,
+    generation: u32,
+    observed_head: [u8; 32],
     signatures: usize,
     authenticated_segments: usize,
     trusted_keys_supplied: usize,
@@ -427,16 +427,16 @@ impl AuthenticatedGtsImportV1 {
             .ok_or_else(|| JsError::new("the authenticated dataset was already taken").into())
     }
 
-    /// Selected GTS generation (`v1` or `v2`).
+    /// Selected GTS generation (1 or 2).
     #[wasm_bindgen(getter)]
-    pub fn generation(&self) -> String {
-        self.generation.to_owned()
+    pub fn generation(&self) -> u32 {
+        self.generation
     }
 
-    /// Final checked chain head.
-    #[wasm_bindgen(getter, js_name = observedHead)]
-    pub fn observed_head(&self) -> Vec<u8> {
-        self.observed_head.clone()
+    /// One byte of the final checked chain head, without allocating another copy.
+    #[wasm_bindgen(js_name = observedHeadByte)]
+    pub fn observed_head_byte(&self, index: usize) -> Option<u8> {
+        self.observed_head.get(index).copied()
     }
 
     /// Signatures verified under caller-pinned trust.
@@ -456,6 +456,73 @@ impl AuthenticatedGtsImportV1 {
     pub fn trusted_keys_supplied(&self) -> usize {
         self.trusted_keys_supplied
     }
+}
+
+/// Explicit finite read ceilings for authenticated GTS imports.
+#[wasm_bindgen]
+#[derive(Clone, Copy, Debug)]
+pub struct GtsReadLimits {
+    inner: purrdf::gts::reader::GtsReadLimits,
+}
+
+#[wasm_bindgen]
+impl GtsReadLimits {
+    /// Construct an explicit finite policy. Zero is a valid inclusive ceiling.
+    #[wasm_bindgen(constructor)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the wasm policy spells every GTS resource ceiling explicitly"
+    )]
+    pub fn new(
+        encoded_input_bytes: u32,
+        items: u32,
+        encoded_frame_bytes: u32,
+        decoded_frame_bytes: u32,
+        decoded_blob_bytes: u32,
+        total_decoded_bytes: u32,
+        terms: u32,
+        rows: u32,
+        metadata_entries: u32,
+        diagnostics: u32,
+        work: u32,
+    ) -> Self {
+        Self {
+            inner: purrdf::gts::reader::GtsReadLimits {
+                encoded_input_bytes: encoded_input_bytes as usize,
+                items: items as usize,
+                encoded_frame_bytes: encoded_frame_bytes as usize,
+                decoded_frame_bytes: decoded_frame_bytes as usize,
+                decoded_blob_bytes: decoded_blob_bytes as usize,
+                total_decoded_bytes: total_decoded_bytes as usize,
+                terms: terms as usize,
+                rows: rows as usize,
+                metadata_entries: metadata_entries as usize,
+                diagnostics: diagnostics as usize,
+                work: work as usize,
+            },
+        }
+    }
+
+    /// Explicitly select the engine's finite hostile-input profile.
+    #[wasm_bindgen(js_name = defaults)]
+    pub fn defaults() -> Self {
+        Self {
+            inner: purrdf::gts::reader::GtsReadLimits::DEFAULT,
+        }
+    }
+}
+
+fn copy_authenticated_key<S: purrdf_lex::allocation::Admission + ?Sized>(
+    key_id: &[u8],
+    algorithm: AuthenticatedGtsKeyAlgorithmV1,
+    public_key: &[u8],
+    memory: &mut Memory<'_, S>,
+) -> Result<AuthenticatedGtsKeyV1, RdfDiagnostic> {
+    Ok(AuthenticatedGtsKeyV1::new(
+        memory.collect(key_id.iter().copied())?,
+        algorithm,
+        memory.collect(public_key.iter().copied())?,
+    ))
 }
 
 /// An asynchronous update's claim on its dataset, released when dropped.
@@ -641,7 +708,7 @@ impl Dataset {
     /// Key identifiers and public keys are concatenated byte strings split by
     /// their corresponding length arrays. `algorithms` uses 1 for Ed25519 and
     /// 2 for the composite algorithm. `expectedHead` pins the exact 32-byte final chain
-    /// state. The shared engine's finite default read limits apply to both generations.
+    /// state. `readLimits` supplies every finite resource ceiling explicitly.
     #[wasm_bindgen(js_name = fromGtsAuthenticatedV1)]
     #[allow(
         clippy::too_many_arguments,
@@ -655,7 +722,8 @@ impl Dataset {
         public_keys: &[u8],
         public_key_lengths: &[u32],
         signature_policy: &str,
-        expected_head: Vec<u8>,
+        expected_head: &[u8],
+        read_limits: &GtsReadLimits,
     ) -> Result<AuthenticatedGtsImportV1, JsValue> {
         if key_id_lengths.len() != algorithms.len()
             || key_id_lengths.len() != public_key_lengths.len()
@@ -688,7 +756,7 @@ impl Dataset {
                 2 => AuthenticatedGtsKeyAlgorithmV1::Composite,
                 _ => return Err(JsError::new("GTS trusted-key algorithm must be 1 or 2").into()),
             };
-            let key = AuthenticatedGtsKeyV1::try_from_slices(key_id, algorithm, public_key)
+            let key = copy_authenticated_key(key_id, algorithm, public_key, &mut memory)
                 .map_err(crate::operation::native_diagnostic_to_js)?;
             memory
                 .push(&mut keys, key)
@@ -710,18 +778,19 @@ impl Dataset {
             keys,
             expected_head,
             signature_policy,
-            purrdf::gts::v2::ReadLimits::default(),
+            purrdf::gts::authenticated_gts_read_limits_v1(read_limits.inner),
         )
         .map_err(crate::operation::native_diagnostic_to_js)?;
         let imported = authenticated_import_gts_v1(bytes, &policy)
             .map_err(crate::operation::native_diagnostic_to_js)?;
         let (dataset, evidence) = imported.into_parts();
-        let observed_head = memory
-            .collect(evidence.observed_head().iter().copied())
-            .map_err(|cause| crate::operation::native_diagnostic_to_js(cause.into()))?;
+        let observed_head = evidence
+            .observed_head()
+            .try_into()
+            .map_err(|_| JsError::new("authenticated GTS head must contain exactly 32 bytes"))?;
         Ok(AuthenticatedGtsImportV1 {
             dataset: Some(Self::from_frozen(dataset.into())?),
-            generation: evidence.generation().label(),
+            generation: evidence.generation().code(),
             observed_head,
             signatures: evidence.signatures(),
             authenticated_segments: evidence.authenticated_segments(),
@@ -1357,7 +1426,43 @@ pub use identity_fixture::__purrdf_test_large_dataset_identity;
 
 #[cfg(test)]
 mod tests {
+    use purrdf_lex::allocation::Ceiling;
+
     use super::*;
+
+    #[test]
+    fn wasm_key_spans_and_fixed_evidence_need_no_unadmitted_copy() {
+        let key_id = [7; 4];
+        let public_key = [9; 32];
+        let refused = copy_authenticated_key(
+            &key_id,
+            AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+            &public_key,
+            &mut Memory::new(&mut Ceiling(0)),
+        )
+        .expect_err("the wasm adapter refuses an unadmitted key span");
+        assert!(refused.storage_error().is_some());
+
+        let admitted = copy_authenticated_key(
+            &key_id,
+            AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+            &public_key,
+            &mut Memory::new(&mut Ceiling(key_id.len() + public_key.len())),
+        )
+        .expect("the exact wasm key-span storage remains valid");
+        assert_eq!(admitted.key_id(), key_id);
+
+        let evidence = AuthenticatedGtsImportV1 {
+            dataset: None,
+            generation: 2,
+            observed_head: [0xab; 32],
+            signatures: 1,
+            authenticated_segments: 1,
+            trusted_keys_supplied: 1,
+        };
+        assert_eq!(evidence.observed_head_byte(31), Some(0xab));
+        assert_eq!(evidence.observed_head_byte(32), None);
+    }
 
     fn named(iri: &str) -> Term {
         Term::from_inner(TermInner::Named(iri.to_owned()))

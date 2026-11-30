@@ -214,8 +214,9 @@ pub struct VerificationResult {
 #[non_exhaustive]
 pub struct KeyringVerificationV1 {
     verification: VerificationResult,
-    visible_segment_heads: Vec<Vec<u8>>,
-    authenticated_segment_heads: Vec<Vec<u8>>,
+    visible_segments: usize,
+    authenticated_segments: usize,
+    complete_segment_coverage: bool,
 }
 
 impl KeyringVerificationV1 {
@@ -225,16 +226,22 @@ impl KeyringVerificationV1 {
         &self.verification
     }
 
-    /// Ordered final frame ids of every visible generation 1 segment.
+    /// Number of visible generation 1 segments.
     #[must_use]
-    pub fn visible_segment_heads(&self) -> &[Vec<u8>] {
-        &self.visible_segment_heads
+    pub const fn visible_segments(&self) -> usize {
+        self.visible_segments
     }
 
-    /// Ordered visible segment heads covered by valid caller-resolved signatures.
+    /// Number of visible segment heads covered by valid caller-resolved signatures.
     #[must_use]
-    pub fn authenticated_segment_heads(&self) -> &[Vec<u8>] {
-        &self.authenticated_segment_heads
+    pub const fn authenticated_segments(&self) -> usize {
+        self.authenticated_segments
+    }
+
+    /// Whether every visible segment head has caller-resolved signature coverage.
+    #[must_use]
+    pub const fn has_complete_segment_coverage(&self) -> bool {
+        self.complete_segment_coverage
     }
 }
 
@@ -440,21 +447,23 @@ pub fn verify_file_with_keyring_and_limits_v1<K: SignatureKeyring + ?Sized>(
     crate::reader::check_read_limits(data, crate::reader::ReadOptions::new(true, None), limits)?;
     let mut graph = read(data, true, None);
     let result = verify_against_keyring(&mut graph, keyring, &VerifyOptions::default());
-    let visible_segment_heads = graph.segment_heads.clone();
-    let authenticated_segment_heads = visible_segment_heads
+    let visible_segments = graph.segment_heads.len();
+    let authenticated_segments = graph
+        .segment_heads
         .iter()
         .filter(|head| {
             graph.signatures.iter().any(|signature| {
                 signature.status == "valid" && signature.frame_id.as_slice() == head.as_slice()
             })
         })
-        .cloned()
-        .collect();
+        .count();
+    let complete_segment_coverage = visible_segments == authenticated_segments;
     let verification = verification_result(result, graph.diagnostics);
     Ok(KeyringVerificationV1 {
         verification,
-        visible_segment_heads,
-        authenticated_segment_heads,
+        visible_segments,
+        authenticated_segments,
+        complete_segment_coverage,
     })
 }
 

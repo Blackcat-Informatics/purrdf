@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Dataset, ready } from "../index.mjs";
+import { Dataset, GtsReadLimits, ready } from "../index.mjs";
 
 await ready();
 
@@ -23,12 +23,12 @@ test("GTS dataset methods authenticate before publishing owned datasets", () => 
     restored.free();
   }
   assert.throws(() => Dataset.fromGts(bytes.subarray(0, -1)), error => { assert.ok(error instanceof Error); try { assert.match(error.nativeCauseJson, /gts-v2-torn-tail/); assert.equal(error.nativeCause.json, error.nativeCauseJson); return true; } finally { error.nativeCause?.free(); } });
-  const authenticated = Dataset.fromGtsAuthenticatedV1(SIGNED, KID, new Uint32Array([32]), new Uint8Array([1]), PUBLIC, new Uint32Array([32]), "v1-all-trusted", HEAD);
-  assert.equal(authenticated.generation, "v2");
-  assert.deepEqual(authenticated.observedHead, HEAD);
+  const authenticated = Dataset.fromGtsAuthenticatedV1(SIGNED, KID, new Uint32Array([32]), new Uint8Array([1]), PUBLIC, new Uint32Array([32]), "v1-all-trusted", HEAD, GtsReadLimits.defaults());
+  assert.equal(authenticated.generation, 2);
+  assert.deepEqual(Uint8Array.from({ length: 32 }, (_, index) => authenticated.observedHeadByte(index)), HEAD);
   assert.deepEqual([authenticated.signatures, authenticated.authenticatedSegments, authenticated.trustedKeysSupplied], [1, 1, 1]);
   const pinned = authenticated.intoDataset();
   assert.equal(pinned.size, 0);
   pinned.free();
-  assert.throws(() => Dataset.fromGtsAuthenticatedV1(SIGNED, KID, new Uint32Array([32]), new Uint8Array([1]), PUBLIC, new Uint32Array([32]), "v1-all-trusted", new Uint8Array(32)), /differs from the caller-pinned head/);
+  assert.throws(() => Dataset.fromGtsAuthenticatedV1(SIGNED, KID, new Uint32Array([32]), new Uint8Array([1]), PUBLIC, new Uint32Array([32]), "v1-all-trusted", HEAD), /GtsReadLimits/); assert.throws(() => Dataset.fromGtsAuthenticatedV1(SIGNED, KID, new Uint32Array([32]), new Uint8Array([1]), PUBLIC, new Uint32Array([32]), "v1-all-trusted", new Uint8Array(32), GtsReadLimits.defaults()), /differs from the caller-pinned head/);
 });

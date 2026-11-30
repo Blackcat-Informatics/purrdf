@@ -3457,6 +3457,23 @@ fn authenticated_gts_c_abi_publishes_evidence_or_withholds_every_output() {
             public_key: public_key.as_ptr(),
             public_key_len: public_key.len(),
         };
+        let mut limits = PurrdfGtsReadLimits {
+            encoded_input_bytes: 0,
+            items: 0,
+            encoded_frame_bytes: 0,
+            decoded_frame_bytes: 0,
+            decoded_blob_bytes: 0,
+            total_decoded_bytes: 0,
+            terms: 0,
+            rows: 0,
+            metadata_entries: 0,
+            diagnostics: 0,
+            work: 0,
+        };
+        assert_eq!(
+            purrdf_gts_read_limits_init(&raw mut limits),
+            PurrdfStatus::Ok as i32
+        );
         let mut evidence = PurrdfGtsAuthenticationEvidenceV1 {
             generation: 0,
             observed_head: [0; 32],
@@ -3476,7 +3493,7 @@ fn authenticated_gts_c_abi_publishes_evidence_or_withholds_every_output() {
                 1,
                 expected_head.as_ptr(),
                 expected_head.len(),
-                std::ptr::null(),
+                &raw const limits,
                 &raw mut dataset,
                 &raw mut evidence,
                 &raw mut error,
@@ -3512,6 +3529,32 @@ fn authenticated_gts_c_abi_publishes_evidence_or_withholds_every_output() {
             trusted_keys_supplied: 29,
         };
         evidence = sentinel;
+        let null_limits_dataset = parse("application/n-triples", THREE_QUADS);
+        dataset = null_limits_dataset;
+        error = std::ptr::null_mut();
+        assert_eq!(
+            purrdf_from_gts_authenticated_v1(
+                signed.as_ptr(),
+                signed.len(),
+                &raw const key,
+                1,
+                1,
+                expected_head.as_ptr(),
+                expected_head.len(),
+                std::ptr::null(),
+                &raw mut dataset,
+                &raw mut evidence,
+                &raw mut error,
+            ),
+            PurrdfStatus::NullPointer as i32
+        );
+        assert_eq!(dataset, null_limits_dataset);
+        assert_eq!(evidence, sentinel);
+        assert!(!error.is_null());
+        purrdf_error_free(error);
+        purrdf_dataset_free(null_limits_dataset);
+
+        evidence = sentinel;
         let sentinel_dataset = parse("application/n-triples", THREE_QUADS);
         dataset = sentinel_dataset;
         assert_eq!(
@@ -3523,7 +3566,7 @@ fn authenticated_gts_c_abi_publishes_evidence_or_withholds_every_output() {
                 1,
                 expected_head.as_ptr(),
                 expected_head.len(),
-                std::ptr::null(),
+                &raw const limits,
                 &raw mut dataset,
                 &raw mut evidence,
                 &raw mut error,
@@ -3535,24 +3578,6 @@ fn authenticated_gts_c_abi_publishes_evidence_or_withholds_every_output() {
         assert!(!error.is_null());
         purrdf_error_free(error);
         purrdf_dataset_free(sentinel_dataset);
-
-        let mut limits = PurrdfGtsReadLimits {
-            encoded_input_bytes: 0,
-            items: 0,
-            encoded_frame_bytes: 0,
-            decoded_frame_bytes: 0,
-            decoded_blob_bytes: 0,
-            total_decoded_bytes: 0,
-            terms: 0,
-            rows: 0,
-            metadata_entries: 0,
-            diagnostics: 0,
-            work: 0,
-        };
-        assert_eq!(
-            purrdf_gts_read_limits_init(&raw mut limits),
-            PurrdfStatus::Ok as i32
-        );
 
         limits.encoded_input_bytes = signed.len() as u64;
         dataset = std::ptr::null_mut();

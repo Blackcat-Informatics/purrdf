@@ -2926,7 +2926,7 @@ int32_t purrdf_from_gts_with_limits(const uint8_t *bytes,
  *
  * V1 `signature_policy` must be 1 (every signature and visible segment must
  * authenticate). `expected_head` pins the exact 32-byte final chain state.
- * `limits == NULL` selects finite defaults for both generations.
+ * `limits` is required and every ceiling must be finite.
  *
  * # Safety
  * Byte spans and key spans must be readable for their stated lengths; the

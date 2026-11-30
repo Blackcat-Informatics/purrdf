@@ -757,6 +757,7 @@ export class Dataset implements Iterable<Quad> {
     publicKeyLengths: Uint32Array,
     signaturePolicy: "v1-all-trusted",
     expectedHead: Uint8Array,
+    readLimits: GtsReadLimits,
   ): AuthenticatedGtsImportV1;
   /** Encode one committed GTS v2 segment in arrival order. */
   toGtsV2(): Uint8Array;
@@ -911,11 +912,28 @@ export class Dataset implements Iterable<Quad> {
 
 export class AuthenticatedGtsImportV1 {
   intoDataset(): Dataset;
-  readonly generation: "v1" | "v2";
-  readonly observedHead: Uint8Array;
+  readonly generation: 1 | 2;
+  observedHeadByte(index: number): number | undefined;
   readonly signatures: number;
   readonly authenticatedSegments: number;
   readonly trustedKeysSupplied: number;
+}
+
+export class GtsReadLimits {
+  constructor(
+    encodedInputBytes: number,
+    items: number,
+    encodedFrameBytes: number,
+    decodedFrameBytes: number,
+    decodedBlobBytes: number,
+    totalDecodedBytes: number,
+    terms: number,
+    rows: number,
+    metadataEntries: number,
+    diagnostics: number,
+    work: number,
+  );
+  static defaults(): GtsReadLimits;
 }
 
 /**
