@@ -474,33 +474,33 @@ impl GtsReadLimits {
         reason = "the wasm policy spells every GTS resource ceiling explicitly"
     )]
     pub fn new(
-        encoded_input_bytes: u32,
-        items: u32,
-        encoded_frame_bytes: u32,
-        decoded_frame_bytes: u32,
-        decoded_blob_bytes: u32,
-        total_decoded_bytes: u32,
-        terms: u32,
-        rows: u32,
-        metadata_entries: u32,
-        diagnostics: u32,
-        work: u32,
-    ) -> Self {
-        Self {
+        encoded_input_bytes: f64,
+        items: f64,
+        encoded_frame_bytes: f64,
+        decoded_frame_bytes: f64,
+        decoded_blob_bytes: f64,
+        total_decoded_bytes: f64,
+        terms: f64,
+        rows: f64,
+        metadata_entries: f64,
+        diagnostics: f64,
+        work: f64,
+    ) -> Result<Self, JsValue> {
+        Ok(Self {
             inner: purrdf::gts::reader::GtsReadLimits {
-                encoded_input_bytes: encoded_input_bytes as usize,
-                items: items as usize,
-                encoded_frame_bytes: encoded_frame_bytes as usize,
-                decoded_frame_bytes: decoded_frame_bytes as usize,
-                decoded_blob_bytes: decoded_blob_bytes as usize,
-                total_decoded_bytes: total_decoded_bytes as usize,
-                terms: terms as usize,
-                rows: rows as usize,
-                metadata_entries: metadata_entries as usize,
-                diagnostics: diagnostics as usize,
-                work: work as usize,
+                encoded_input_bytes: wasm_limit(encoded_input_bytes)?,
+                items: wasm_limit(items)?,
+                encoded_frame_bytes: wasm_limit(encoded_frame_bytes)?,
+                decoded_frame_bytes: wasm_limit(decoded_frame_bytes)?,
+                decoded_blob_bytes: wasm_limit(decoded_blob_bytes)?,
+                total_decoded_bytes: wasm_limit(total_decoded_bytes)?,
+                terms: wasm_limit(terms)?,
+                rows: wasm_limit(rows)?,
+                metadata_entries: wasm_limit(metadata_entries)?,
+                diagnostics: wasm_limit(diagnostics)?,
+                work: wasm_limit(work)?,
             },
-        }
+        })
     }
 
     /// Explicitly select the engine's finite hostile-input profile.
@@ -512,17 +512,104 @@ impl GtsReadLimits {
     }
 }
 
-fn copy_authenticated_key<S: purrdf_lex::allocation::Admission + ?Sized>(
-    key_id: &[u8],
-    algorithm: AuthenticatedGtsKeyAlgorithmV1,
-    public_key: &[u8],
+fn wasm_limit(value: f64) -> Result<usize, JsValue> {
+    if !value.is_finite() || value < 0.0 || value.fract() != 0.0 || value > f64::from(u32::MAX) {
+        return Err(JsError::new(
+            "GTS read limits must be finite nonnegative integers no greater than 4294967295",
+        )
+        .into());
+    }
+    Ok(value as usize)
+}
+
+#[derive(Debug)]
+enum AuthenticatedKeyTableError {
+    Message(&'static str),
+    Diagnostic(RdfDiagnostic),
+}
+
+impl From<RdfDiagnostic> for AuthenticatedKeyTableError {
+    fn from(diagnostic: RdfDiagnostic) -> Self {
+        Self::Diagnostic(diagnostic)
+    }
+}
+
+fn authenticated_key_table_error(error: AuthenticatedKeyTableError) -> JsValue {
+    match error {
+        AuthenticatedKeyTableError::Message(message) => JsError::new(message).into(),
+        AuthenticatedKeyTableError::Diagnostic(diagnostic) => {
+            crate::operation::native_diagnostic_to_js(diagnostic)
+        }
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the flat wasm ABI carries one typed key table without JS reflection"
+)]
+fn authenticated_keys_from_columns<S: purrdf_lex::allocation::Admission + ?Sized>(
+    key_ids: &[u8],
+    key_id_lengths: &[u32],
+    algorithms: &[u8],
+    public_keys: &[u8],
+    public_key_lengths: &[u32],
     memory: &mut Memory<'_, S>,
-) -> Result<AuthenticatedGtsKeyV1, RdfDiagnostic> {
-    Ok(AuthenticatedGtsKeyV1::new(
-        memory.collect(key_id.iter().copied())?,
-        algorithm,
-        memory.collect(public_key.iter().copied())?,
-    ))
+) -> Result<Vec<AuthenticatedGtsKeyV1>, AuthenticatedKeyTableError> {
+    if key_id_lengths.len() != algorithms.len() || key_id_lengths.len() != public_key_lengths.len()
+    {
+        return Err(AuthenticatedKeyTableError::Message(
+            "GTS trusted-key columns have different lengths",
+        ));
+    }
+    let mut key_id_offset = 0usize;
+    let mut public_key_offset = 0usize;
+    let mut keys = Vec::new();
+    memory
+        .reserve(&mut keys, algorithms.len())
+        .map_err(|cause| AuthenticatedKeyTableError::Diagnostic(cause.into()))?;
+    for index in 0..algorithms.len() {
+        let key_id_end = key_id_offset
+            .checked_add(key_id_lengths[index] as usize)
+            .ok_or(AuthenticatedKeyTableError::Message(
+                "GTS key identifier length overflow",
+            ))?;
+        let public_key_end = public_key_offset
+            .checked_add(public_key_lengths[index] as usize)
+            .ok_or(AuthenticatedKeyTableError::Message(
+                "GTS public-key length overflow",
+            ))?;
+        let key_id =
+            key_ids
+                .get(key_id_offset..key_id_end)
+                .ok_or(AuthenticatedKeyTableError::Message(
+                    "GTS key identifier bytes are truncated",
+                ))?;
+        let public_key = public_keys.get(public_key_offset..public_key_end).ok_or(
+            AuthenticatedKeyTableError::Message("GTS public-key bytes are truncated"),
+        )?;
+        let algorithm = match algorithms[index] {
+            1 => AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+            2 => AuthenticatedGtsKeyAlgorithmV1::Composite,
+            _ => {
+                return Err(AuthenticatedKeyTableError::Message(
+                    "GTS trusted-key algorithm must be 1 or 2",
+                ));
+            }
+        };
+        let key = AuthenticatedGtsKeyV1::try_from_slices(key_id, algorithm, public_key)
+            .map_err(AuthenticatedKeyTableError::Diagnostic)?;
+        memory
+            .push(&mut keys, key)
+            .map_err(|cause| AuthenticatedKeyTableError::Diagnostic(cause.into()))?;
+        key_id_offset = key_id_end;
+        public_key_offset = public_key_end;
+    }
+    if key_id_offset != key_ids.len() || public_key_offset != public_keys.len() {
+        return Err(AuthenticatedKeyTableError::Message(
+            "GTS trusted-key lengths leave trailing bytes",
+        ));
+    }
+    Ok(keys)
 }
 
 /// An asynchronous update's claim on its dataset, released when dropped.
@@ -725,48 +812,17 @@ impl Dataset {
         expected_head: &[u8],
         read_limits: &GtsReadLimits,
     ) -> Result<AuthenticatedGtsImportV1, JsValue> {
-        if key_id_lengths.len() != algorithms.len()
-            || key_id_lengths.len() != public_key_lengths.len()
-        {
-            return Err(JsError::new("GTS trusted-key columns have different lengths").into());
-        }
-        let mut key_id_offset = 0usize;
-        let mut public_key_offset = 0usize;
         let mut resident = Resident;
         let mut memory = Memory::new(&mut resident);
-        let mut keys = Vec::new();
-        memory
-            .reserve(&mut keys, algorithms.len())
-            .map_err(|cause| crate::operation::native_diagnostic_to_js(cause.into()))?;
-        for index in 0..algorithms.len() {
-            let key_id_end = key_id_offset
-                .checked_add(key_id_lengths[index] as usize)
-                .ok_or_else(|| JsError::new("GTS key identifier length overflow"))?;
-            let public_key_end = public_key_offset
-                .checked_add(public_key_lengths[index] as usize)
-                .ok_or_else(|| JsError::new("GTS public-key length overflow"))?;
-            let key_id = key_ids
-                .get(key_id_offset..key_id_end)
-                .ok_or_else(|| JsError::new("GTS key identifier bytes are truncated"))?;
-            let public_key = public_keys
-                .get(public_key_offset..public_key_end)
-                .ok_or_else(|| JsError::new("GTS public-key bytes are truncated"))?;
-            let algorithm = match algorithms[index] {
-                1 => AuthenticatedGtsKeyAlgorithmV1::Ed25519,
-                2 => AuthenticatedGtsKeyAlgorithmV1::Composite,
-                _ => return Err(JsError::new("GTS trusted-key algorithm must be 1 or 2").into()),
-            };
-            let key = copy_authenticated_key(key_id, algorithm, public_key, &mut memory)
-                .map_err(crate::operation::native_diagnostic_to_js)?;
-            memory
-                .push(&mut keys, key)
-                .map_err(|cause| crate::operation::native_diagnostic_to_js(cause.into()))?;
-            key_id_offset = key_id_end;
-            public_key_offset = public_key_end;
-        }
-        if key_id_offset != key_ids.len() || public_key_offset != public_keys.len() {
-            return Err(JsError::new("GTS trusted-key lengths leave trailing bytes").into());
-        }
+        let keys = authenticated_keys_from_columns(
+            key_ids,
+            key_id_lengths,
+            algorithms,
+            public_keys,
+            public_key_lengths,
+            &mut memory,
+        )
+        .map_err(authenticated_key_table_error)?;
         let signature_policy = match signature_policy {
             "v1-all-trusted" => AuthenticatedGtsSignaturePolicyV1::RequireAllTrusted,
             _ => return Err(JsError::new("signaturePolicy must be 'v1-all-trusted'").into()),
@@ -1426,31 +1482,40 @@ pub use identity_fixture::__purrdf_test_large_dataset_identity;
 
 #[cfg(test)]
 mod tests {
+    use std::mem::size_of;
+
     use purrdf_lex::allocation::Ceiling;
 
     use super::*;
 
     #[test]
-    fn wasm_key_spans_and_fixed_evidence_need_no_unadmitted_copy() {
+    fn wasm_key_table_and_fixed_evidence_obey_host_admission() {
         let key_id = [7; 4];
         let public_key = [9; 32];
-        let refused = copy_authenticated_key(
+        let refused = authenticated_keys_from_columns(
             &key_id,
-            AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+            &[4],
+            &[1],
             &public_key,
+            &[32],
             &mut Memory::new(&mut Ceiling(0)),
         )
-        .expect_err("the wasm adapter refuses an unadmitted key span");
+        .expect_err("the wasm adapter refuses an unadmitted key table");
+        let AuthenticatedKeyTableError::Diagnostic(refused) = refused else {
+            panic!("storage refusal remains a typed diagnostic");
+        };
         assert!(refused.storage_error().is_some());
 
-        let admitted = copy_authenticated_key(
+        let admitted = authenticated_keys_from_columns(
             &key_id,
-            AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+            &[4],
+            &[1],
             &public_key,
-            &mut Memory::new(&mut Ceiling(key_id.len() + public_key.len())),
+            &[32],
+            &mut Memory::new(&mut Ceiling(size_of::<AuthenticatedGtsKeyV1>())),
         )
-        .expect("the exact wasm key-span storage remains valid");
-        assert_eq!(admitted.key_id(), key_id);
+        .expect("the exact wasm key-table storage remains valid");
+        assert_eq!(admitted[0].key_id(), key_id);
 
         let evidence = AuthenticatedGtsImportV1 {
             dataset: None,

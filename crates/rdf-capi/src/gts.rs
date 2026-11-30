@@ -319,40 +319,7 @@ unsafe fn authenticated_import_from_c_with_memory<S: purrdf_lex::allocation::Adm
                     "GTS expected head must contain exactly 32 bytes",
                 )
             })?;
-        let mut trusted = Vec::new();
-        memory.reserve(&mut trusted, key_count).map_err(|cause| {
-            PurrdfError::from_owned_diagnostic(PurrdfStatus::StorageError, cause.into())
-        })?;
-        for key in std::slice::from_raw_parts(keys, key_count) {
-            if key.key_id.is_null() || key.public_key.is_null() {
-                return Err(PurrdfError::new(
-                    PurrdfStatus::NullPointer,
-                    "null byte span in GTS trusted key",
-                ));
-            }
-            let algorithm = match key.algorithm {
-                1 => AuthenticatedGtsKeyAlgorithmV1::Ed25519,
-                2 => AuthenticatedGtsKeyAlgorithmV1::Composite,
-                _ => {
-                    return Err(PurrdfError::new(
-                        PurrdfStatus::InvalidArgument,
-                        "GTS trusted-key algorithm must be 1 or 2",
-                    ));
-                }
-            };
-            let key = copy_authenticated_key(
-                std::slice::from_raw_parts(key.key_id, key.key_id_len),
-                algorithm,
-                std::slice::from_raw_parts(key.public_key, key.public_key_len),
-                memory,
-            )
-            .map_err(|diagnostic| {
-                PurrdfError::from_owned_diagnostic(PurrdfStatus::StorageError, diagnostic)
-            })?;
-            memory.push(&mut trusted, key).map_err(|cause| {
-                PurrdfError::from_owned_diagnostic(PurrdfStatus::StorageError, cause.into())
-            })?;
-        }
+        let trusted = authenticated_keys_from_c(keys, key_count, memory)?;
         let read_limits = authenticated_gts_read_limits_v1(limits);
         let policy = AuthenticatedGtsPolicyV1::new(
             trusted,
@@ -398,17 +365,47 @@ fn authenticated_policy_error(diagnostic: purrdf_core::RdfDiagnostic) -> PurrdfE
     PurrdfError::from_owned_diagnostic(status, diagnostic)
 }
 
-fn copy_authenticated_key<S: purrdf_lex::allocation::Admission + ?Sized>(
-    key_id: &[u8],
-    algorithm: AuthenticatedGtsKeyAlgorithmV1,
-    public_key: &[u8],
+unsafe fn authenticated_keys_from_c<S: purrdf_lex::allocation::Admission + ?Sized>(
+    keys: *const PurrdfGtsTrustedKeyV1,
+    key_count: usize,
     memory: &mut Memory<'_, S>,
-) -> Result<AuthenticatedGtsKeyV1, purrdf_core::RdfDiagnostic> {
-    Ok(AuthenticatedGtsKeyV1::new(
-        memory.collect(key_id.iter().copied())?,
-        algorithm,
-        memory.collect(public_key.iter().copied())?,
-    ))
+) -> Result<Vec<AuthenticatedGtsKeyV1>, PurrdfError> {
+    unsafe {
+        let mut trusted = Vec::new();
+        memory.reserve(&mut trusted, key_count).map_err(|cause| {
+            PurrdfError::from_owned_diagnostic(PurrdfStatus::StorageError, cause.into())
+        })?;
+        for key in std::slice::from_raw_parts(keys, key_count) {
+            if key.key_id.is_null() || key.public_key.is_null() {
+                return Err(PurrdfError::new(
+                    PurrdfStatus::NullPointer,
+                    "null byte span in GTS trusted key",
+                ));
+            }
+            let algorithm = match key.algorithm {
+                1 => AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+                2 => AuthenticatedGtsKeyAlgorithmV1::Composite,
+                _ => {
+                    return Err(PurrdfError::new(
+                        PurrdfStatus::InvalidArgument,
+                        "GTS trusted-key algorithm must be 1 or 2",
+                    ));
+                }
+            };
+            let key = AuthenticatedGtsKeyV1::try_from_slices(
+                std::slice::from_raw_parts(key.key_id, key.key_id_len),
+                algorithm,
+                std::slice::from_raw_parts(key.public_key, key.public_key_len),
+            )
+            .map_err(|diagnostic| {
+                PurrdfError::from_owned_diagnostic(PurrdfStatus::StorageError, diagnostic)
+            })?;
+            memory.push(&mut trusted, key).map_err(|cause| {
+                PurrdfError::from_owned_diagnostic(PurrdfStatus::StorageError, cause.into())
+            })?;
+        }
+        Ok(trusted)
+    }
 }
 
 fn read_gts_dataset(
@@ -541,38 +538,48 @@ pub unsafe extern "C" fn purrdf_to_gts_v2(
 
 #[cfg(test)]
 mod authenticated_storage_tests {
+    use std::mem::size_of;
     use std::ptr;
 
     use purrdf_lex::allocation::{Ceiling, Memory};
 
     use super::{
-        AuthenticatedGtsKeyAlgorithmV1, PurrdfDataset, PurrdfGtsAuthenticationEvidenceV1,
+        AuthenticatedGtsKeyV1, PurrdfDataset, PurrdfGtsAuthenticationEvidenceV1,
         PurrdfGtsReadLimits, PurrdfGtsTrustedKeyV1, authenticated_import_from_c_with_memory,
-        copy_authenticated_key,
+        authenticated_keys_from_c,
     };
 
     #[test]
-    fn c_key_span_copy_refuses_before_partial_publication_and_accepts_exact_storage() {
+    fn c_key_table_refuses_before_partial_publication_and_accepts_exact_storage() {
         let key_id = [7; 4];
         let public_key = [9; 32];
-        let refused = copy_authenticated_key(
-            &key_id,
-            AuthenticatedGtsKeyAlgorithmV1::Ed25519,
-            &public_key,
-            &mut Memory::new(&mut Ceiling(0)),
-        )
-        .expect_err("the C adapter refuses an unadmitted key span");
-        assert!(refused.storage_error().is_some());
+        let key = PurrdfGtsTrustedKeyV1 {
+            key_id: key_id.as_ptr(),
+            key_id_len: key_id.len(),
+            algorithm: 1,
+            public_key: public_key.as_ptr(),
+            public_key_len: public_key.len(),
+        };
+        let refused = unsafe {
+            authenticated_keys_from_c(&raw const key, 1, &mut Memory::new(&mut Ceiling(0)))
+        };
+        assert_eq!(
+            refused
+                .expect_err("the C key table refuses unadmitted storage")
+                .code,
+            super::PurrdfStatus::StorageError
+        );
 
-        let admitted = copy_authenticated_key(
-            &key_id,
-            AuthenticatedGtsKeyAlgorithmV1::Ed25519,
-            &public_key,
-            &mut Memory::new(&mut Ceiling(key_id.len() + public_key.len())),
-        )
-        .expect("the exact C key-span storage remains valid");
-        assert_eq!(admitted.key_id(), key_id);
-        assert_eq!(admitted.public_key(), public_key);
+        let admitted = unsafe {
+            authenticated_keys_from_c(
+                &raw const key,
+                1,
+                &mut Memory::new(&mut Ceiling(size_of::<AuthenticatedGtsKeyV1>())),
+            )
+        }
+        .expect("the exact C key-table storage remains valid");
+        assert_eq!(admitted[0].key_id(), key_id);
+        assert_eq!(admitted[0].public_key(), public_key);
     }
 
     #[test]

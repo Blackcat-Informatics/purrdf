@@ -60,10 +60,8 @@ impl PyGtsTrustedKeyV1 {
                 ));
             }
         };
-        let mut resident = Resident;
-        let mut memory = Memory::new(&mut resident);
         Ok(Self {
-            inner: copy_authenticated_key(key_id, algorithm, public_key, &mut memory)
+            inner: AuthenticatedGtsKeyV1::try_from_slices(key_id, algorithm, public_key)
                 .map_err(|diagnostic| native_error(py, &diagnostic))?,
         })
     }
@@ -195,14 +193,7 @@ impl PyRdfDataset {
         let mut resident = Resident;
         let mut memory = Memory::new(&mut resident);
         let keys = memory
-            .try_map(trusted_keys.iter(), |key, memory| {
-                copy_authenticated_key(
-                    key.inner.key_id(),
-                    key.inner.algorithm(),
-                    key.inner.public_key(),
-                    memory,
-                )
-            })
+            .try_map(trusted_keys.iter(), |key, _| key.inner.try_clone())
             .map_err(|diagnostic| native_error(py, &diagnostic))?;
         let expected_head = expected_head
             .try_into()
@@ -331,19 +322,6 @@ impl PyRdfDataset {
         })?;
         Ok(result.unbind())
     }
-}
-
-fn copy_authenticated_key<S: purrdf_lex::allocation::Admission + ?Sized>(
-    key_id: &[u8],
-    algorithm: AuthenticatedGtsKeyAlgorithmV1,
-    public_key: &[u8],
-    memory: &mut Memory<'_, S>,
-) -> Result<AuthenticatedGtsKeyV1, purrdf_core::RdfDiagnostic> {
-    Ok(AuthenticatedGtsKeyV1::new(
-        memory.collect(key_id.iter().copied())?,
-        algorithm,
-        memory.collect(public_key.iter().copied())?,
-    ))
 }
 
 fn read_bytes(data: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {

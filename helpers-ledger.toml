@@ -2119,13 +2119,24 @@ reason = "Default-limit entry points of two grammars, JSON and YAML 1.2, each fo
 
 [[distinct]]
 members = [
+    "purrdf_rdf::gts::authenticated::AuthenticatedGtsKeyV1::new",
     "purrdf_shapes::error::IllFormedDeclaration::new",
     "purrdf_sparql_eval::service::ServiceDenial::new",
 ]
 kind = "shim"
 criterion = "b"
 anchor = "helper_census::normalize::shim_form"
-reason = "Field-wise constructors of two unrelated types, a SHACL declaration syntax violation and a SERVICE capability denial, each moving its own three fields into place."
+reason = "Field-wise constructors of three unrelated types, a pinned authentication key, a SHACL declaration syntax violation and a SERVICE capability denial, each moving its own three fields into place."
+
+[[distinct]]
+members = [
+    "purrdf_native::py_geo::register",
+    "purrdf_native::py_gts_dataset::register",
+]
+kind = "body"
+criterion = "b"
+anchor = "helper_census::normalize::body_print"
+reason = "The two Python module registrars publish distinct concrete class triples whose PyO3 generic types must remain explicit at their module boundaries."
 
 [[distinct]]
 members = [
