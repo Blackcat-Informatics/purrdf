@@ -16,7 +16,7 @@ pub(crate) struct Request {
     destination: Option<PathBuf>,
     gts_read_limits: GtsInputLimits,
     gts_authentication: Option<purrdf::gts::AuthenticatedGtsPolicyV1>,
-    gts_authentication_applied: std::cell::Cell<bool>,
+    resolved_gts_input: std::cell::Cell<bool>,
     demanded: bool,
     pending_reports: std::cell::RefCell<Vec<(crate::cli::ReportTarget, String)>>,
     published_runs: std::cell::Cell<Option<usize>>,
@@ -30,7 +30,7 @@ impl Request {
                 destination: None,
                 gts_read_limits: GtsInputLimits::default(),
                 gts_authentication: None,
-                gts_authentication_applied: std::cell::Cell::new(false),
+                resolved_gts_input: std::cell::Cell::new(false),
                 demanded: false,
                 pending_reports: std::cell::RefCell::new(Vec::new()),
                 published_runs: std::cell::Cell::new(None),
@@ -43,7 +43,7 @@ impl Request {
                     destination: Some(destination.to_owned()),
                     gts_read_limits: GtsInputLimits::default(),
                     gts_authentication: None,
-                    gts_authentication_applied: std::cell::Cell::new(false),
+                    resolved_gts_input: std::cell::Cell::new(false),
                     demanded: false,
                     pending_reports: std::cell::RefCell::new(Vec::new()),
                     published_runs: std::cell::Cell::new(None),
@@ -94,20 +94,20 @@ impl Request {
         &self,
         formats: impl IntoIterator<Item = purrdf_rdf::SourceFormat>,
     ) -> Result<(), CliError> {
-        if self.gts_authentication.is_some()
-            && !formats
-                .into_iter()
-                .any(|format| format == purrdf_rdf::SourceFormat::Gts)
-        {
+        let has_gts = formats
+            .into_iter()
+            .any(|format| format == purrdf_rdf::SourceFormat::Gts);
+        if self.gts_authentication.is_some() && !has_gts {
             return Err(unused_gts_authentication());
         }
+        self.note_gts_input(has_gts);
         Ok(())
     }
 
-    /// Record that one GTS source passed the selected authentication policy.
-    pub(crate) fn note_gts_authentication_applied(&self) {
-        if self.gts_authentication.is_some() {
-            self.gts_authentication_applied.set(true);
+    /// Record that one resolved GTS source consumes the selected authentication policy.
+    pub(crate) fn note_gts_input(&self, is_gts: bool) {
+        if self.gts_authentication.is_some() && is_gts {
+            self.resolved_gts_input.set(true);
         }
     }
 
@@ -146,14 +146,18 @@ impl Request {
 
     /// Refuse unused supplied controls before any raw output, then publish all finalized runs.
     pub(crate) fn before_output(&self) -> Result<(), CliError> {
-        if self.gts_authentication.is_some() && !self.gts_authentication_applied.get() {
+        self.validate_output_policy()?;
+        self.publish_outputs()
+    }
+
+    fn validate_output_policy(&self) -> Result<(), CliError> {
+        if self.gts_authentication.is_some() && !self.resolved_gts_input.get() {
             return Err(unused_gts_authentication());
         }
         if self.destination.is_some() && !self.demanded {
             return Err(CliError::Usage("the selected path performs no canonicalization; remove --canonical-search and --canonicalization-receipts".to_owned()));
         }
-        self.publish()?;
-        self.flush_reports()
+        Ok(())
     }
 
     pub(crate) fn defer_report(
@@ -181,6 +185,11 @@ impl Request {
             crate::report::publish_rendered(&target, &rendered)?;
         }
         Ok(())
+    }
+
+    fn publish_outputs(&self) -> Result<(), CliError> {
+        self.publish()?;
+        self.flush_reports()
     }
 
     fn publish(&self) -> Result<(), CliError> {
@@ -219,15 +228,17 @@ impl Request {
         Ok(())
     }
 
-    /// Refusal publication never replaces the original native refusal owner.
+    /// Validate every output guard before publishing success or failure artifacts.
+    /// Publication failures never replace the original native refusal owner.
     pub(crate) fn finish<T>(&self, result: Result<T, CliError>) -> Result<T, CliError> {
+        self.validate_output_policy()?;
         match result {
             Ok(value) => {
-                self.before_output()?;
+                self.publish_outputs()?;
                 Ok(value)
             }
             Err(error @ CliError::ReceiptPublication { .. }) => Err(error),
-            Err(original) => match self.publish().and_then(|()| self.flush_reports()) {
+            Err(original) => match self.publish_outputs() {
                 Ok(()) => Err(original),
                 Err(CliError::ReceiptPublication {
                     destination, cause, ..

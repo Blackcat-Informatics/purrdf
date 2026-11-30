@@ -459,6 +459,106 @@ fn authenticated_gts_policy_applies_to_resolved_premise_imports() {
     );
 }
 
+/// An unused authentication policy withholds both the reasoned dataset and its report.
+#[test]
+fn unused_authenticated_gts_policy_withholds_reasoning_report() {
+    let dir = purrdf_testkit::temp_dir!().expect("tempdir");
+    let dir = dir.path();
+    let input = write_file(
+        dir,
+        "native.ttl",
+        concat!(
+            "@prefix ex: <http://example.org/> .\n",
+            "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n",
+            "ex:Dog rdfs:subClassOf ex:Animal .\n",
+            "ex:rex a ex:Dog .\n",
+        ),
+    );
+
+    let valid_output = path(dir, "ordinary-reason.nq");
+    let valid_report = path(dir, "ordinary-reason.report");
+    let valid_report_flag = format!("--report={valid_report}");
+    let valid = run(&[
+        "reason",
+        "--regime",
+        "rdfs",
+        &valid_report_flag,
+        &input,
+        &valid_output,
+    ]);
+    assert!(valid.status.success(), "{}", stderr(&valid));
+    assert!(Path::new(&valid_output).is_file());
+    assert!(Path::new(&valid_report).is_file());
+
+    let refused_output = path(dir, "authenticated-reason.nq");
+    let refused_report = path(dir, "authenticated-reason.report");
+    let refused_report_flag = format!("--report={refused_report}");
+    let refused = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "reason",
+        "--regime",
+        "rdfs",
+        &refused_report_flag,
+        &input,
+        &refused_output,
+    ]);
+    assert!(!refused.status.success());
+    assert!(stderr(&refused).contains("requires at least one resolved GTS input"));
+    assert!(!Path::new(&refused_output).exists());
+    assert!(!Path::new(&refused_report).exists());
+}
+
+/// An unused authentication policy withholds canonical receipts as well as stdout.
+#[test]
+fn unused_authenticated_gts_policy_withholds_canonical_receipts() {
+    let dir = purrdf_testkit::temp_dir!().expect("tempdir");
+    let dir = dir.path();
+    let input = write_file(
+        dir,
+        "consistent.ttl",
+        "<http://example.org/s> <http://example.org/p> <http://example.org/o> .\n",
+    );
+
+    let valid_receipt = path(dir, "ordinary-receipts.json");
+    let valid = run(&[
+        "--canonical-search",
+        "unlimited",
+        "--canonicalization-receipts",
+        &valid_receipt,
+        "consistency",
+        &input,
+    ]);
+    assert!(valid.status.success(), "{}", stderr(&valid));
+    assert!(Path::new(&valid_receipt).is_file());
+
+    let refused_receipt = path(dir, "authenticated-receipts.json");
+    let refused = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "--canonical-search",
+        "unlimited",
+        "--canonicalization-receipts",
+        &refused_receipt,
+        "consistency",
+        &input,
+    ]);
+    assert!(!refused.status.success());
+    assert!(stderr(&refused).contains("requires at least one resolved GTS input"));
+    assert_eq!(refused.stdout, Vec::<u8>::new());
+    assert!(!Path::new(&refused_receipt).exists());
+}
+
 /// A selected GTS authentication policy must apply to at least one resolved source;
 /// native and pack sources remain valid neighbours when an authenticated GTS is present.
 #[test]

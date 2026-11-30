@@ -1122,6 +1122,7 @@ pub(crate) fn run_over_input_with_transport<Op: ViewOp>(
     op: Op,
     canonical: &mut crate::canonical::Request,
 ) -> Result<Op::Output, CliError> {
+    canonical.note_gts_input(format == SourceFormat::Gts);
     refuse_container_input_options(format, input_options)?;
     match format {
         SourceFormat::Native(rdf_format) => {
@@ -1140,7 +1141,6 @@ pub(crate) fn run_over_input_with_transport<Op: ViewOp>(
                 canonical.gts_read_limits(),
                 canonical.gts_authentication(),
             )?;
-            canonical.note_gts_authentication_applied();
             op.run(&*dataset, canonical)
         }
         _ => Err(crate::format::unsupported_format(
@@ -1193,6 +1193,7 @@ pub(crate) fn load_dataset_reporting(
     input_options: Option<&[u8]>,
     canonical: &mut crate::canonical::Request,
 ) -> Result<(Arc<RdfDataset>, LossLedger), CliError> {
+    canonical.note_gts_input(format == SourceFormat::Gts);
     refuse_container_input_options(format, input_options)?;
     match format {
         SourceFormat::Native(rdf_format) => Ok((
@@ -1211,7 +1212,6 @@ pub(crate) fn load_dataset_reporting(
                 canonical.gts_read_limits(),
                 canonical.gts_authentication(),
             )?;
-            canonical.note_gts_authentication_applied();
             Ok(loaded)
         }
         _ => Err(crate::format::unsupported_format(
