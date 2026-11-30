@@ -154,6 +154,7 @@ pub(crate) fn run(
     // fails before the first two are read. `--base` is decided later, once the target is
     // resolved too: whether it can be spent depends on both legs.
     let formats = sources.resolve_formats()?;
+    canonical.require_gts_input(&formats)?;
     let import_plan = crate::rdf_imports::RdfImportPlan::prepare(
         if options.entailment.is_some() {
             options.imports

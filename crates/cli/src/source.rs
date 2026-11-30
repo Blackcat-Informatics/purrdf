@@ -1089,6 +1089,7 @@ pub(crate) fn run_over_input_with_transport<Op: ViewOp>(
                 canonical.gts_read_limits(),
                 canonical.gts_authentication(),
             )?;
+            canonical.note_gts_authentication_applied();
             op.run(&*dataset, canonical)
         }
         _ => Err(crate::format::unsupported_format(
@@ -1152,12 +1153,16 @@ pub(crate) fn load_dataset_reporting(
             let view = PackView::from_bytes(input.as_bytes())?;
             Ok((dataset_from_view(&view)?, LossLedger::new()))
         }
-        SourceFormat::Gts => load_gts(
-            path,
-            policy,
-            canonical.gts_read_limits(),
-            canonical.gts_authentication(),
-        ),
+        SourceFormat::Gts => {
+            let loaded = load_gts(
+                path,
+                policy,
+                canonical.gts_read_limits(),
+                canonical.gts_authentication(),
+            )?;
+            canonical.note_gts_authentication_applied();
+            Ok(loaded)
+        }
         _ => Err(crate::format::unsupported_format(
             format,
             "the input source",

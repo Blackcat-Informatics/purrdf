@@ -282,6 +282,99 @@ fn authenticated_gts_flags_publish_matching_evidence_only_after_acceptance() {
     assert!(!Path::new(&refused_work_output).exists());
 }
 
+/// A selected GTS authentication policy must apply to at least one resolved source;
+/// native and pack sources remain valid neighbours when an authenticated GTS is present.
+#[test]
+fn authenticated_gts_policy_refuses_noop_sources_and_accepts_a_mixed_gts_list() {
+    let dir = purrdf_testkit::temp_dir!().expect("tempdir");
+    let dir = dir.path();
+    let native = write_file(
+        dir,
+        "native.nt",
+        "<http://example.org/native> <http://example.org/p> <http://example.org/o> .\n",
+    );
+
+    let native_output = path(dir, "native-refused.nq");
+    let result = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "convert",
+        &native,
+        &native_output,
+    ]);
+    assert!(!result.status.success());
+    assert!(stderr(&result).contains("requires at least one resolved GTS input"));
+    assert!(!Path::new(&native_output).exists());
+
+    let pack = path(dir, "native.purrpck");
+    let pack_receipt = path(dir, "pack-receipt.json");
+    let seed = run(&[
+        "convert",
+        "--to",
+        "pack",
+        &native,
+        &pack,
+        "--canonical-search",
+        "unlimited",
+        "--canonicalization-receipts",
+        &pack_receipt,
+    ]);
+    assert!(seed.status.success(), "pack seed failed: {}", stderr(&seed));
+    let pack_output = path(dir, "pack-refused.nq");
+    let result = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "convert",
+        &pack,
+        &pack_output,
+    ]);
+    assert!(!result.status.success());
+    assert!(stderr(&result).contains("requires at least one resolved GTS input"));
+    assert!(!Path::new(&pack_output).exists());
+
+    let bytes = purrdf_hash::hex::decode_canonical(AUTHENTICATED_GTS_HEX).unwrap();
+    let gts = write_bytes(dir, "signed-mixed.gts", &bytes);
+    let mixed_output = path(dir, "mixed.nq");
+    let result = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "convert",
+        "--input",
+        &native,
+        &gts,
+        &mixed_output,
+    ]);
+    assert!(
+        result.status.success(),
+        "mixed input failed: {}",
+        stderr(&result)
+    );
+    assert_eq!(
+        stderr(&result)
+            .matches("\"contract\":\"authenticated-gts-v1\"")
+            .count(),
+        1,
+        "evidence remains one record for the one authenticated GTS source"
+    );
+    let mixed = std::fs::read_to_string(&mixed_output).expect("read mixed output");
+    assert!(mixed.contains("http://example.org/native"));
+}
+
 /// A transport wrapper is bounded while it inflates, before the decoded GTS
 /// payload is retained or handed to the container reader.
 #[test]

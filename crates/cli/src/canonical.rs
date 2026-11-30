@@ -16,6 +16,7 @@ pub(crate) struct Request {
     destination: Option<PathBuf>,
     gts_read_limits: GtsInputLimits,
     gts_authentication: Option<purrdf::gts::AuthenticatedGtsPolicyV1>,
+    gts_authentication_applied: std::cell::Cell<bool>,
     demanded: bool,
     pending_reports: std::cell::RefCell<Vec<(crate::cli::ReportTarget, String)>>,
     published_runs: std::cell::Cell<Option<usize>>,
@@ -29,6 +30,7 @@ impl Request {
                 destination: None,
                 gts_read_limits: GtsInputLimits::default(),
                 gts_authentication: None,
+                gts_authentication_applied: std::cell::Cell::new(false),
                 demanded: false,
                 pending_reports: std::cell::RefCell::new(Vec::new()),
                 published_runs: std::cell::Cell::new(None),
@@ -41,6 +43,7 @@ impl Request {
                     destination: Some(destination.to_owned()),
                     gts_read_limits: GtsInputLimits::default(),
                     gts_authentication: None,
+                    gts_authentication_applied: std::cell::Cell::new(false),
                     demanded: false,
                     pending_reports: std::cell::RefCell::new(Vec::new()),
                     published_runs: std::cell::Cell::new(None),
@@ -78,6 +81,26 @@ impl Request {
         self.gts_authentication.as_ref()
     }
 
+    /// Refuse an authenticated policy after format resolution when no input is GTS.
+    pub(crate) fn require_gts_input(
+        &self,
+        formats: &[purrdf_rdf::SourceFormat],
+    ) -> Result<(), CliError> {
+        if self.gts_authentication.is_some() && !formats.contains(&purrdf_rdf::SourceFormat::Gts) {
+            return Err(CliError::Usage(
+                "authenticated GTS policy requires at least one resolved GTS input".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Record that one GTS source passed the selected authentication policy.
+    pub(crate) fn note_gts_authentication_applied(&self) {
+        if self.gts_authentication.is_some() {
+            self.gts_authentication_applied.set(true);
+        }
+    }
+
     pub(crate) fn control(&mut self) -> Result<&mut CanonicalizationControl<'static>, CliError> {
         if self.published_runs.get().is_some() {
             return Err(CliError::Runtime("canonical request invariant: a canonical run was requested after receipt publication; prepare every canonical result before publishing output".to_owned()));
@@ -113,6 +136,11 @@ impl Request {
 
     /// Refuse unused supplied controls before any raw output, then publish all finalized runs.
     pub(crate) fn before_output(&self) -> Result<(), CliError> {
+        if self.gts_authentication.is_some() && !self.gts_authentication_applied.get() {
+            return Err(CliError::Usage(
+                "authenticated GTS policy requires at least one resolved GTS input".to_owned(),
+            ));
+        }
         if self.destination.is_some() && !self.demanded {
             return Err(CliError::Usage("the selected path performs no canonicalization; remove --canonical-search and --canonicalization-receipts".to_owned()));
         }
