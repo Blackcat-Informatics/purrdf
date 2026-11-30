@@ -18,9 +18,10 @@ use purrdf_lex::{
 mod proof_grammar;
 
 use proof_grammar::{
-    CasePaths, DigestProofState, ProofEnvironment, SriProofState, case_branch, case_end,
-    case_start, errexit_transition, merge_sri_states, persistent_shell_state_change,
-    proof_environment_at, run_steps,
+    CasePaths, DigestProofState, InterpreterHooks, ProofEnvironment, RunStep, SriProofState,
+    artifact_use_environment_is_data, case_branch, case_end, case_start, errexit_transition,
+    merge_sri_states, nested_shell_execution, persistent_shell_state_change, proof_environment_at,
+    run_steps, update_interpreter_hooks,
 };
 
 const INVENTORY: &str = ".github/release-downloads.tsv";
@@ -147,7 +148,8 @@ fn check_acquisition_inventory(
     let Ok(document) = yaml::read(text) else {
         return;
     };
-    for step in run_steps(&document) {
+    let steps = run_steps(&document);
+    for step in &steps {
         let logical = logical_lines(step.script);
         for (index, (line, command)) in logical.iter().enumerate() {
             if !acquires_code(command) {
@@ -175,7 +177,7 @@ fn check_acquisition_inventory(
                 continue;
             }
             for record in matching {
-                if !record_is_bound(record, &logical, index, step.shell) {
+                if !record_is_bound(record, &logical, index, step) {
                     findings.push(format!(
                         "{}:{line}: acquisition marker `{key}` does not bind `{}` and its verification before use",
                         display(root, path).display(), record.name
@@ -184,7 +186,7 @@ fn check_acquisition_inventory(
             }
         }
     }
-    for step in run_steps(&document) {
+    for step in &steps {
         for (line, command) in logical_lines(step.script) {
             let Some(key) = acquisition_marker(&command) else {
                 continue;
@@ -206,7 +208,7 @@ fn record_is_bound(
     record: &InventoryRecord<'_>,
     commands: &[(usize, String)],
     acquisition: usize,
-    shell: Option<&str>,
+    step: &RunStep<'_>,
 ) -> bool {
     let command = shell_code(&commands[acquisition].1);
     let paired_selector = commands[..acquisition].iter().any(|(_, candidate)| {
@@ -230,12 +232,12 @@ fn record_is_bound(
         "sha256" => digest_proof_before_use(
             commands,
             acquisition,
-            shell,
+            step,
             record.selector,
             record.verification,
             paired_selector,
         ),
-        "sha512-sri" => sri_proof_before_use(commands, acquisition, shell, record.verification),
+        "sha512-sri" => sri_proof_before_use(commands, acquisition, step, record.verification),
         "lockfile" => lockfile_proof(commands, acquisition, record.verification),
         "digest-lock" => {
             digest_lock_proof(commands, acquisition, record.verification, record.selector)
@@ -275,7 +277,7 @@ fn record_is_bound(
 fn digest_proof_before_use(
     commands: &[(usize, String)],
     acquisition: usize,
-    shell: Option<&str>,
+    step: &RunStep<'_>,
     selector: &str,
     digest: &str,
     paired_selector: bool,
@@ -283,11 +285,12 @@ fn digest_proof_before_use(
     let Some(artifact) = acquisition_artifact(&commands[acquisition].1) else {
         return false;
     };
-    let environment = proof_environment_at(shell, commands, acquisition);
+    let environment = proof_environment_at(step, commands, acquisition);
     let mut state = DigestProofState {
         verified: false,
         fail_stop: environment.fail_stop,
         environment_sealed: environment.sealed,
+        interpreter_hooks: environment.interpreter_hooks,
     };
     let mut saw_proof = false;
     let mut saw_use = false;
@@ -326,6 +329,11 @@ fn digest_proof_before_use(
                 verified: states.iter().all(|branch| branch.verified),
                 fail_stop: states.iter().all(|branch| branch.fail_stop),
                 environment_sealed: states.iter().all(|branch| branch.environment_sealed),
+                interpreter_hooks: InterpreterHooks {
+                    node: states.iter().all(|branch| branch.interpreter_hooks.node),
+                    python: states.iter().all(|branch| branch.interpreter_hooks.python),
+                    rust: states.iter().all(|branch| branch.interpreter_hooks.rust),
+                },
             });
             continue;
         }
@@ -338,6 +346,7 @@ fn digest_proof_before_use(
             state.verified = false;
             continue;
         }
+        update_interpreter_hooks(code, &mut state.interpreter_hooks);
         if state.fail_stop
             && state.environment_sealed
             && enforces_sha256(
@@ -355,7 +364,10 @@ fn digest_proof_before_use(
             continue;
         }
         if canonical_artifact_use(code, &artifact) {
-            if !state.verified || !state.environment_sealed {
+            if !state.verified
+                || !state.environment_sealed
+                || !artifact_use_environment_is_data(state.interpreter_hooks, code)
+            {
                 return false;
             }
             saw_use = true;
@@ -613,7 +625,7 @@ fn paired_variable_assignment(command: &str, name: &str, selector: &str, expecte
 fn sri_proof_before_use(
     commands: &[(usize, String)],
     acquisition: usize,
-    shell: Option<&str>,
+    step: &RunStep<'_>,
     digest: &str,
 ) -> bool {
     let Some(artifact) = acquisition_artifact(&commands[acquisition].1) else {
@@ -626,7 +638,8 @@ fn sri_proof_before_use(
     let ProofEnvironment {
         fail_stop,
         sealed: environment_sealed,
-    } = proof_environment_at(shell, commands, acquisition);
+        interpreter_hooks,
+    } = proof_environment_at(step, commands, acquisition);
     let mut state = SriProofState {
         decoded: false,
         hashed: false,
@@ -634,6 +647,7 @@ fn sri_proof_before_use(
         integrity_approved,
         fail_stop,
         environment_sealed,
+        interpreter_hooks,
     };
     let mut saw_proof = false;
     let mut saw_use = false;
@@ -689,6 +703,7 @@ fn sri_proof_before_use(
             state.verified = false;
             continue;
         }
+        update_interpreter_hooks(code, &mut state.interpreter_hooks);
         let decoded_step = canonical_sri_decode(code) && state.integrity_approved;
         state.decoded |= decoded_step;
         let hashed_step = canonical_sri_hash(code, &artifact);
@@ -707,7 +722,10 @@ fn sri_proof_before_use(
             continue;
         }
         if canonical_artifact_use(code, &artifact) {
-            if !state.verified || !state.environment_sealed {
+            if !state.verified
+                || !state.environment_sealed
+                || !artifact_use_environment_is_data(state.interpreter_hooks, code)
+            {
                 return false;
             }
             saw_use = true;
@@ -1645,13 +1663,6 @@ fn shell_word(token: &str) -> &str {
 
 fn shell_separator(token: &str) -> bool {
     matches!(token, "&&" | "||" | "|" | ";" | "&")
-}
-
-fn nested_shell_execution(command: &str) -> bool {
-    command.contains("$(")
-        || command.contains("<(")
-        || command.contains(">(")
-        || command.contains('`')
 }
 
 fn shell_program(invocation: &[String]) -> Option<&str> {
@@ -2965,6 +2976,7 @@ fn verified_local_archive(source: &str, archive: &str, installed: &str, install:
         integrity_approved,
         fail_stop: true,
         environment_sealed: true,
+        interpreter_hooks: InterpreterHooks::sealed(),
     };
     let mut case = None;
     let mut used = false;
@@ -3020,6 +3032,7 @@ fn verified_local_archive(source: &str, archive: &str, installed: &str, install:
             state.hashed = false;
             continue;
         }
+        update_interpreter_hooks(code, &mut state.interpreter_hooks);
         if let Some(value) = exact_assignment(code, "integrity") {
             state.integrity_approved = value.starts_with("sha512-") && value.len() > 20;
             state.decoded = false;
@@ -3057,7 +3070,11 @@ fn verified_local_archive(source: &str, archive: &str, installed: &str, install:
                 && (executes_tool(code, "tar") || executes_tool(code, "unzip"))
         };
         if uses_archive {
-            if !state.verified || !state.environment_sealed {
+            if !state.verified
+                || !state.environment_sealed
+                || (archive == installed
+                    && !artifact_use_environment_is_data(state.interpreter_hooks, code))
+            {
                 return false;
             }
             used = true;

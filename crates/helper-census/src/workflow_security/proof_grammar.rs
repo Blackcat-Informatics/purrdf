@@ -3,17 +3,93 @@
 
 //! Shell control state admitted by the workflow proof language.
 
-use super::{
-    ParsedShell, assignment, nested_shell_execution, shell_code, shell_program_with_index,
-    shell_word,
-};
+use super::{ParsedShell, shell_code, shell_program, shell_program_with_index, shell_word};
 use purrdf_lex::json::Value;
+
+pub(super) fn nested_shell_execution(command: &str) -> bool {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Quote {
+        Unquoted,
+        Single,
+        Double,
+    }
+
+    let bytes = command.as_bytes();
+    let mut quote = Quote::Unquoted;
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' if quote != Quote::Single => index = index.saturating_add(2),
+            b'\'' if quote != Quote::Double => {
+                quote = if quote == Quote::Single {
+                    Quote::Unquoted
+                } else {
+                    Quote::Single
+                };
+                index += 1;
+            }
+            b'"' if quote != Quote::Single => {
+                quote = if quote == Quote::Double {
+                    Quote::Unquoted
+                } else {
+                    Quote::Double
+                };
+                index += 1;
+            }
+            b'`' if quote != Quote::Single => return true,
+            b'<' | b'>' if quote != Quote::Single && bytes.get(index + 1) == Some(&b'(') => {
+                return true;
+            }
+            b'$' if quote != Quote::Single => {
+                let Some(next) = bytes.get(index + 1) else {
+                    index += 1;
+                    continue;
+                };
+                if matches!(next, b'(' | b'[') {
+                    return true;
+                }
+                if *next == b'{' {
+                    let Some(end) = parameter_expansion_end(command, index + 2) else {
+                        return true;
+                    };
+                    let body = &command[index + 2..end];
+                    if !parameter_expansion_is_data(body) {
+                        return true;
+                    }
+                }
+                index += 1;
+            }
+            _ => index += 1,
+        }
+    }
+    false
+}
+
+fn parameter_expansion_is_data(body: &str) -> bool {
+    if body.starts_with('{') {
+        return true;
+    }
+    body.match_indices('@').all(|(index, _)| {
+        body.as_bytes().get(index.wrapping_sub(1)) == Some(&b'[')
+            && body.as_bytes().get(index + 1) == Some(&b']')
+    })
+}
+
+fn parameter_expansion_end(command: &str, start: usize) -> Option<usize> {
+    if command.as_bytes().get(start) == Some(&b'{') {
+        return command[start + 1..]
+            .find("}}")
+            .map(|offset| start + 1 + offset);
+    }
+    command[start..].find('}').map(|offset| start + offset)
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct DigestProofState {
     pub(super) verified: bool,
     pub(super) fail_stop: bool,
     pub(super) environment_sealed: bool,
+    pub(super) interpreter_hooks: InterpreterHooks,
 }
 
 #[derive(Clone, Copy)]
@@ -26,6 +102,7 @@ pub(super) struct SriProofState {
     pub(super) integrity_approved: bool,
     pub(super) fail_stop: bool,
     pub(super) environment_sealed: bool,
+    pub(super) interpreter_hooks: InterpreterHooks,
 }
 
 pub(super) fn merge_sri_states(states: &[SriProofState]) -> SriProofState {
@@ -36,16 +113,204 @@ pub(super) fn merge_sri_states(states: &[SriProofState]) -> SriProofState {
         integrity_approved: states.iter().all(|branch| branch.integrity_approved),
         fail_stop: states.iter().all(|branch| branch.fail_stop),
         environment_sealed: states.iter().all(|branch| branch.environment_sealed),
+        interpreter_hooks: InterpreterHooks {
+            node: states.iter().all(|branch| branch.interpreter_hooks.node),
+            python: states.iter().all(|branch| branch.interpreter_hooks.python),
+            rust: states.iter().all(|branch| branch.interpreter_hooks.rust),
+        },
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct RunStep<'a> {
     pub(super) script: &'a str,
     pub(super) shell: Option<&'a str>,
+    shell_known: bool,
+    environment_known: bool,
+    environment: Vec<EnvironmentBinding<'a>>,
 }
 
 pub(super) fn run_steps(document: &Value) -> Vec<RunStep<'_>> {
+    if super::object_value(document, "run").is_some() {
+        return direct_step(document);
+    }
+    if let Some(jobs) = super::object_value(document, "jobs") {
+        return workflow_steps(document, jobs);
+    }
+    if let Some(runs) = super::object_value(document, "runs")
+        && let Some(steps) = super::object_value(runs, "steps")
+    {
+        return composite_steps(steps);
+    }
+    opaque_run_steps(document)
+}
+
+#[derive(Clone, Copy)]
+struct EnvironmentBinding<'a> {
+    name: &'a str,
+    value: &'a Value,
+}
+
+#[derive(Clone)]
+struct StepContext<'a> {
+    shell: Option<&'a str>,
+    shell_known: bool,
+    environment_known: bool,
+    environment: Vec<EnvironmentBinding<'a>>,
+}
+
+impl StepContext<'_> {
+    fn default_runner() -> Self {
+        Self {
+            shell: None,
+            shell_known: true,
+            environment_known: true,
+            environment: Vec::new(),
+        }
+    }
+
+    fn unknown_runner() -> Self {
+        Self {
+            shell: None,
+            shell_known: false,
+            environment_known: true,
+            environment: Vec::new(),
+        }
+    }
+}
+
+fn direct_step(document: &Value) -> Vec<RunStep<'_>> {
+    let mut context = StepContext::default_runner();
+    apply_step_shell(document, &mut context);
+    apply_environment(document, &mut context);
+    step_from_value(document, context).into_iter().collect()
+}
+
+fn workflow_steps<'a>(document: &'a Value, jobs: &'a Value) -> Vec<RunStep<'a>> {
+    let Some(jobs) = jobs.as_object() else {
+        return opaque_run_steps(document);
+    };
+    let mut workflow = StepContext::default_runner();
+    apply_default_shell(document, &mut workflow);
+    apply_environment(document, &mut workflow);
+    let mut steps = Vec::new();
+    for (_, job) in jobs.iter() {
+        let Some(job_object) = job.as_object() else {
+            steps.extend(opaque_run_steps(job));
+            continue;
+        };
+        let mut job_context = workflow.clone();
+        apply_default_shell(job, &mut job_context);
+        apply_environment(job, &mut job_context);
+        let Some(job_steps) = job_object
+            .iter()
+            .find_map(|(name, value)| (name.as_str() == "steps").then_some(value))
+        else {
+            continue;
+        };
+        let Some(job_steps) = job_steps.as_array() else {
+            steps.extend(opaque_run_steps(job_steps));
+            continue;
+        };
+        for step in job_steps {
+            let mut context = job_context.clone();
+            apply_step_shell(step, &mut context);
+            apply_environment(step, &mut context);
+            if let Some(step) = step_from_value(step, context) {
+                steps.push(step);
+            }
+        }
+    }
+    steps
+}
+
+fn composite_steps(steps: &Value) -> Vec<RunStep<'_>> {
+    let Some(steps) = steps.as_array() else {
+        return opaque_run_steps(steps);
+    };
+    let mut found = Vec::new();
+    for step in steps {
+        let mut context = StepContext::unknown_runner();
+        apply_step_shell(step, &mut context);
+        apply_environment(step, &mut context);
+        if let Some(step) = step_from_value(step, context) {
+            found.push(step);
+        }
+    }
+    found
+}
+
+fn step_from_value<'a>(value: &'a Value, context: StepContext<'a>) -> Option<RunStep<'a>> {
+    let script = super::object_value(value, "run")?.as_str()?;
+    Some(RunStep {
+        script,
+        shell: context.shell,
+        shell_known: context.shell_known,
+        environment_known: context.environment_known,
+        environment: context.environment,
+    })
+}
+
+fn apply_default_shell<'a>(value: &'a Value, context: &mut StepContext<'a>) {
+    let Some(defaults) = super::object_value(value, "defaults") else {
+        return;
+    };
+    let Some(run) = super::object_value(defaults, "run") else {
+        context.shell_known &= defaults.as_object().is_some();
+        return;
+    };
+    let Some(shell) = super::object_value(run, "shell") else {
+        context.shell_known &= run.as_object().is_some();
+        return;
+    };
+    if let Some(shell) = shell.as_str() {
+        context.shell = Some(shell);
+    } else {
+        context.shell_known = false;
+    }
+}
+
+fn apply_step_shell<'a>(value: &'a Value, context: &mut StepContext<'a>) {
+    let Some(shell) = super::object_value(value, "shell") else {
+        context.shell_known &= value.as_object().is_some();
+        return;
+    };
+    if let Some(shell) = shell.as_str() {
+        context.shell = Some(shell);
+        context.shell_known = true;
+    } else {
+        context.shell_known = false;
+    }
+}
+
+fn apply_environment<'a>(value: &'a Value, context: &mut StepContext<'a>) {
+    let Some(environment) = super::object_value(value, "env") else {
+        context.environment_known &= value.as_object().is_some();
+        return;
+    };
+    let Some(environment) = environment.as_object() else {
+        context.environment_known = false;
+        return;
+    };
+    for (name, value) in environment.iter() {
+        let name = name.as_str();
+        context.environment_known &= shell_identifier(name);
+        if value.as_object().is_some() || value.as_array().is_some() {
+            context.environment_known = false;
+        }
+        if let Some(binding) = context
+            .environment
+            .iter_mut()
+            .find(|binding| binding.name == name)
+        {
+            binding.value = value;
+        } else {
+            context.environment.push(EnvironmentBinding { name, value });
+        }
+    }
+}
+
+fn opaque_run_steps(document: &Value) -> Vec<RunStep<'_>> {
     let mut steps = Vec::new();
     let mut pending = vec![document];
     while let Some(value) = pending.pop() {
@@ -54,10 +319,13 @@ pub(super) fn run_steps(document: &Value) -> Vec<RunStep<'_>> {
             if let Some(script) = members.iter().find_map(|(name, value)| {
                 (name.as_str() == "run").then(|| value.as_str()).flatten()
             }) {
-                let shell = members.iter().find_map(|(name, value)| {
-                    (name.as_str() == "shell").then(|| value.as_str()).flatten()
+                steps.push(RunStep {
+                    script,
+                    shell: None,
+                    shell_known: false,
+                    environment_known: false,
+                    environment: Vec::new(),
                 });
-                steps.push(RunStep { script, shell });
             }
             pending.extend(members.into_iter().rev().map(|(_, child)| child));
         } else if let Some(items) = value.as_array() {
@@ -71,25 +339,64 @@ pub(super) fn run_steps(document: &Value) -> Vec<RunStep<'_>> {
 pub(super) struct ProofEnvironment {
     pub(super) fail_stop: bool,
     pub(super) sealed: bool,
+    pub(super) interpreter_hooks: InterpreterHooks,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct InterpreterHooks {
+    pub(super) node: bool,
+    pub(super) python: bool,
+    pub(super) rust: bool,
+}
+
+impl InterpreterHooks {
+    pub(super) const fn sealed() -> Self {
+        Self {
+            node: true,
+            python: true,
+            rust: true,
+        }
+    }
 }
 
 pub(super) fn proof_environment_at(
-    shell: Option<&str>,
+    step: &RunStep<'_>,
     commands: &[(usize, String)],
     acquisition: usize,
 ) -> ProofEnvironment {
     let mut environment = ProofEnvironment {
-        fail_stop: shell_template_is_fail_stop(shell),
-        sealed: true,
+        fail_stop: step.shell_known && shell_template_is_fail_stop(step.shell),
+        sealed: step.shell_known
+            && step.environment_known
+            && step
+                .environment
+                .iter()
+                .all(environment_binding_preserves_proof),
+        interpreter_hooks: InterpreterHooks {
+            node: step.environment_known
+                && step.environment.iter().all(|binding| {
+                    binding.value.as_str() == Some("") || !node_environment_hook(binding.name)
+                }),
+            python: step.environment_known
+                && step.environment.iter().all(|binding| {
+                    binding.value.as_str() == Some("") || !python_environment_hook(binding.name)
+                }),
+            rust: step.environment_known
+                && step.environment.iter().all(|binding| {
+                    binding.value.as_str() == Some("") || !rust_environment_hook(binding.name)
+                }),
+        },
     };
     for (_, command) in &commands[..acquisition] {
         let code = shell_code(command);
         if let Some(enabled) = errexit_transition(code) {
             environment.fail_stop = enabled;
+            continue;
         }
         if persistent_shell_state_change(code) {
             environment.sealed = false;
         }
+        update_interpreter_hooks(code, &mut environment.interpreter_hooks);
     }
     environment
 }
@@ -261,15 +568,17 @@ pub(super) fn persistent_shell_state_change(command: &str) -> bool {
         if invocation.is_empty() {
             return false;
         }
-        if invocation.iter().all(|token| assignment(token).is_some()) {
-            return invocation.iter().any(|token| {
-                assignment(token).is_some_and(|(name, _)| protected_shell_variable(name))
-            });
+        if invocation
+            .iter()
+            .all(|token| shell_word(token).contains('='))
+        {
+            return invocation.iter().any(|token| assignment_taints(token));
         }
         shell_program_with_index(invocation).is_some_and(|(mut program, mut index)| {
-            if invocation[..index].iter().any(|token| {
-                assignment(token).is_some_and(|(name, _)| protected_shell_variable(name))
-            }) {
+            if invocation[..index]
+                .iter()
+                .any(|token| assignment_taints(token))
+            {
                 return true;
             }
             if program == "builtin" {
@@ -280,15 +589,16 @@ pub(super) fn persistent_shell_state_change(command: &str) -> bool {
                 index += 1;
             }
             match program {
-                "." | "source" | "eval" | "trap" | "alias" | "unalias" | "enable" | "hash" => true,
+                "." | "source" | "eval" | "trap" | "alias" | "unalias" | "enable" | "hash"
+                | "set" | "shopt" | "exec" => true,
                 "unset" => invocation[index + 1..].iter().any(|token| {
-                    shell_word(token) == "-f" || protected_shell_variable(shell_word(token))
+                    shell_word(token) == "-f" || proof_environment_hook(shell_word(token))
                 }),
                 "export" | "readonly" | "declare" | "typeset" => {
                     invocation[index + 1..].iter().any(|token| {
                         shell_word(token) == "-f"
-                            || assignment(token)
-                                .is_some_and(|(name, _)| protected_shell_variable(name))
+                            || assignment_taints(token)
+                            || proof_environment_hook(shell_word(token))
                     })
                 }
                 _ => false,
@@ -318,11 +628,147 @@ fn shell_function_definition(command: &str) -> bool {
             .all(|character| character == '_' || character.is_ascii_alphanumeric())
 }
 
-fn protected_shell_variable(name: &str) -> bool {
+fn assignment_taints(token: &str) -> bool {
+    let token = shell_word(token);
+    let Some((name, _)) = token.split_once('=') else {
+        return false;
+    };
+    if shell_identifier(name) {
+        return shell_environment_hook(name) || loader_environment_hook(name);
+    }
+    name.chars()
+        .next()
+        .is_some_and(|character| character == '_' || character.is_ascii_alphabetic())
+}
+
+fn environment_binding_preserves_proof(binding: &EnvironmentBinding<'_>) -> bool {
+    binding.value.as_str() == Some("")
+        || (!shell_environment_hook(binding.name) && !loader_environment_hook(binding.name))
+}
+
+fn proof_environment_hook(name: &str) -> bool {
+    shell_environment_hook(name) || loader_environment_hook(name)
+}
+
+pub(super) fn artifact_use_environment_is_data(hooks: InterpreterHooks, command: &str) -> bool {
+    let parsed = ParsedShell::new(command);
+    let Some(invocation) = parsed.invocations.first() else {
+        return false;
+    };
+    match shell_program(invocation) {
+        Some("node" | "npm") => hooks.node,
+        Some("python" | "python3" | "pip") => hooks.python,
+        Some("cargo") => hooks.rust,
+        _ => true,
+    }
+}
+
+pub(super) fn update_interpreter_hooks(command: &str, hooks: &mut InterpreterHooks) {
+    let parsed = ParsedShell::new(command);
+    for invocation in &parsed.invocations {
+        let Some((program, index)) = shell_program_with_index(invocation) else {
+            for token in invocation {
+                mark_interpreter_hook(token, hooks);
+            }
+            continue;
+        };
+        for token in &invocation[..index] {
+            mark_interpreter_hook(token, hooks);
+        }
+        if matches!(program, "export" | "readonly" | "declare" | "typeset") {
+            for token in &invocation[index + 1..] {
+                mark_interpreter_hook(token, hooks);
+            }
+        }
+    }
+}
+
+fn mark_interpreter_hook(token: &str, hooks: &mut InterpreterHooks) {
+    let token = shell_word(token);
+    let name = token.split_once('=').map_or(token, |(name, _)| name);
+    if !shell_identifier(name) {
+        return;
+    }
+    hooks.node &= !node_environment_hook(name);
+    hooks.python &= !python_environment_hook(name);
+    hooks.rust &= !rust_environment_hook(name);
+}
+
+fn shell_environment_hook(name: &str) -> bool {
     matches!(
         name,
-        "BASH_ENV" | "ENV" | "PATH" | "SHELLOPTS" | "BASHOPTS" | "IFS" | "CDPATH" | "GLOBIGNORE"
-    )
+        "ENV"
+            | "PATH"
+            | "BASH_ENV"
+            | "SHELLOPTS"
+            | "BASHOPTS"
+            | "BASH_CMDS"
+            | "IFS"
+            | "CDPATH"
+            | "GLOBIGNORE"
+    ) || name.starts_with("BASH_FUNC_")
+}
+
+fn loader_environment_hook(name: &str) -> bool {
+    matches!(name, "LD_PRELOAD" | "LD_LIBRARY_PATH" | "LD_AUDIT") || name.starts_with("DYLD_")
+}
+
+fn node_environment_hook(name: &str) -> bool {
+    matches!(name, "NODE_OPTIONS" | "NODE_PATH")
+        || name
+            .get(..11)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("NPM_CONFIG_"))
+}
+
+fn python_environment_hook(name: &str) -> bool {
+    matches!(
+        name,
+        "PYTHONPATH"
+            | "PYTHONHOME"
+            | "PYTHONSTARTUP"
+            | "PYTHONINSPECT"
+            | "PYTHONUSERBASE"
+            | "PYTHONBREAKPOINT"
+            | "PYTHONWARNINGS"
+            | "PIP_CONFIG_FILE"
+    ) || name.starts_with("PIP_")
+}
+
+fn rust_environment_hook(name: &str) -> bool {
+    matches!(
+        name,
+        "RUSTC"
+            | "RUSTDOC"
+            | "RUSTFLAGS"
+            | "RUSTDOCFLAGS"
+            | "RUSTC_WRAPPER"
+            | "RUSTC_WORKSPACE_WRAPPER"
+            | "CARGO_HOME"
+            | "CARGO_ENCODED_RUSTFLAGS"
+    ) || (name.starts_with("CARGO_TARGET_")
+        && ["_LINKER", "_RUNNER", "_RUSTFLAGS"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix)))
+        || matches!(
+            name,
+            "CARGO_BUILD_RUSTC"
+                | "CARGO_BUILD_RUSTDOC"
+                | "CARGO_BUILD_RUSTC_WRAPPER"
+                | "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"
+                | "CARGO_BUILD_RUSTFLAGS"
+                | "CARGO_BUILD_RUSTDOCFLAGS"
+        )
+}
+
+fn shell_identifier(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .next()
+            .is_some_and(|character| character == '_' || character.is_ascii_alphabetic())
+        && name
+            .chars()
+            .all(|character| character == '_' || character.is_ascii_alphanumeric())
 }
 
 pub(super) struct CasePaths<T: Copy> {
@@ -451,7 +897,67 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
     };
     let use_tar = "tar -xf \"$artifact\"";
     let sri_proof = "printf '%s' \"${integrity#sha512-}\" | base64 --decode > \"$expected\"\nopenssl dgst -sha512 -binary -out \"$actual\" \"$archive\"\ncmp \"$expected\" \"$actual\"\ntar -xf \"$archive\"";
+    let inherited_shell = super::acquisition_fixture_findings(
+        &sha_inventory,
+        &format!(
+            "name: inherited shell\non: workflow_dispatch\npermissions:\n  id-token: write\ndefaults:\n  run:\n    shell: bash {{0}}\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          artifact=tool\n          # release-download: tool-download\n          curl https://example.org/tool-v1 -o \"$artifact\"\n          echo '{DIGEST}  $artifact' | sha256sum --strict --check -\n          tar -xf \"$artifact\"",
+        ),
+    );
+    let inherited_environment = super::acquisition_fixture_findings(
+        &sha_inventory,
+        &format!(
+            "name: inherited environment\non: workflow_dispatch\npermissions:\n  id-token: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          BASH_ENV: mutate.sh\n        run: |\n          artifact=tool\n          # release-download: tool-download\n          curl https://example.org/tool-v1 -o \"$artifact\"\n          echo '{DIGEST}  $artifact' | sha256sum --strict --check -\n          tar -xf \"$artifact\"",
+        ),
+    );
+    let sealed_inheritance = super::acquisition_fixture_findings(
+        &sha_inventory,
+        &format!(
+            "name: sealed inheritance\non: workflow_dispatch\npermissions:\n  id-token: write\ndefaults:\n  run:\n    shell: bash {{0}}\nenv:\n  SAFE_WORKFLOW_DATA: release\njobs:\n  release:\n    runs-on: ubuntu-latest\n    env:\n      SAFE_JOB_DATA: package\n    steps:\n      - shell: bash\n        env:\n          SAFE_STEP_DATA: artifact\n        run: |\n          artifact=tool\n          # release-download: tool-download\n          curl https://example.org/tool-v1 -o \"$artifact\"\n          echo '{DIGEST}  $artifact' | sha256sum --strict --check -\n          tar -xf \"$artifact\"",
+        ),
+    );
+    let ambiguous_inheritance = super::acquisition_fixture_findings(
+        &sha_inventory,
+        &format!(
+            "name: ambiguous inheritance\non: workflow_dispatch\npermissions:\n  id-token: write\ndefaults: inherited\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          artifact=tool\n          # release-download: tool-download\n          curl https://example.org/tool-v1 -o \"$artifact\"\n          echo '{DIGEST}  $artifact' | sha256sum --strict --check -\n          tar -xf \"$artifact\"",
+        ),
+    );
     vec![
+        (
+            "workflow security rejects an inherited non-failing shell",
+            !inherited_shell.is_empty(),
+        ),
+        (
+            "workflow security rejects an inherited interpreter environment hook",
+            !inherited_environment.is_empty(),
+        ),
+        (
+            "workflow security rejects a compound shell-state transition",
+            !sha("", "set +e; true\n  ", use_tar).is_empty(),
+        ),
+        (
+            "workflow security rejects a special command-table assignment",
+            !sha("", "BASH_CMDS[sha256sum]=/bin/true\n  ", use_tar).is_empty(),
+        ),
+        (
+            "workflow security rejects an interpreter preload before artifact use",
+            !sha("", "", "export NODE_OPTIONS=--require=mutate.js\nnode \"$artifact\"").is_empty(),
+        ),
+        (
+            "workflow security rejects prompt re-expansion in an allowlisted command",
+            !sha("", "payload='$(cp replacement \"$artifact\")'\n  ", "printf '%s' \"${payload@P}\"\ntar -xf \"$artifact\"").is_empty(),
+        ),
+        (
+            "workflow security rejects prompt re-expansion in a case pattern",
+            !sha("", "payload='$(cp replacement \"$artifact\")'\n  ", "case \"$MODE\" in\n${payload@P})\ntar -xf \"$artifact\"\n;;\n*) exit 1 ;;\nesac").is_empty(),
+        ),
+        (
+            "workflow security accepts explicit shell override and literal inherited data",
+            sealed_inheritance.is_empty(),
+        ),
+        (
+            "workflow security rejects ambiguous inherited execution context",
+            !ambiguous_inheritance.is_empty(),
+        ),
         (
             "workflow security rejects a proof under a non-failing Bash template",
             !sha("shell: bash {0}\n", "", use_tar).is_empty(),

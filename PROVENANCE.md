@@ -470,6 +470,20 @@ extracting or executing any archive.
 [uv 0.13.10 release](https://github.com/astral-sh/uv/releases/tag/0.13.10) ·
 [Syft 1.42.3 release](https://github.com/anchore/syft/releases/tag/v1.42.3)
 
+## Workflow proof grammar
+
+The workflow security gate derives effective shell and environment state from
+GitHub Actions scope precedence. Its shell expansion model follows Bash prompt
+transformation semantics, and its interpreter environment classification
+follows the documented Node.js, npm, Python and Cargo startup controls.
+[GitHub Actions workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax) ·
+[Bash parameter expansion](https://www.gnu.org/software/bash/manual/bash.html#Shell-Parameter-Expansion) ·
+[Node.js command-line environment](https://nodejs.org/api/cli.html#environment-variables) ·
+[Node.js module search paths](https://nodejs.org/api/modules.html#loading-from-the-global-folders) ·
+[npm configuration environment](https://docs.npmjs.com/using-npm/config/#environment-variables) ·
+[Python command-line environment](https://docs.python.org/3/using/cmdline.html#environment-variables) ·
+[Cargo environment variables](https://doc.rust-lang.org/cargo/reference/environment-variables.html)
+
 ## C ABI verification tool
 
 The Ubuntu C ABI job uses the upstream cargo-c 0.10.23 Linux x86-64
