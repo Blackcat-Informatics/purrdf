@@ -115,6 +115,9 @@ jobs:
 
       - uses: ./workflow-tooling/.github/actions/verified-rust-publisher
 
+      # Bootstrap actions and tool dependency locks resolve from the workflow
+      # revision. Build, version, and license commands remain version-coupled
+      # to the selected release source they inspect and package below.
       - name: Install the hash-locked build and publisher tools
         run: |
           publisher_env="$(mktemp -d "$RUNNER_TEMP/purrdf-python-publisher.XXXXXX")"
@@ -195,7 +198,7 @@ jobs:
           path: license-receipt-${{ matrix.project }}.json
 
       - name: Install the verified Syft runtime
-        uses: ./.github/actions/verified-syft
+        uses: ./workflow-tooling/.github/actions/verified-syft
       - name: Generate SBOM
         run: >-
           syft scan '${{ matrix.directory }}'
