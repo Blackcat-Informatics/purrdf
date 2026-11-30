@@ -800,7 +800,9 @@ impl Dataset {
     /// Key identifiers and public keys are concatenated byte strings split by
     /// their corresponding length arrays. `algorithms` uses 1 for Ed25519 and
     /// 2 for the composite algorithm. `expectedHead` pins the exact 32-byte final chain
-    /// state. `readLimits` supplies every finite resource ceiling explicitly.
+    /// state. Generation 1 accepts exactly one visible segment because independent
+    /// segment heads do not bind membership or order. `readLimits` supplies every
+    /// finite resource ceiling explicitly.
     #[wasm_bindgen(js_name = fromGtsAuthenticatedV1)]
     #[allow(
         clippy::too_many_arguments,

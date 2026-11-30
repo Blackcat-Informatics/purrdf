@@ -170,6 +170,9 @@ impl PyRdfDataset {
     }
 
     /// Authenticate a GTS v1 or v2 container before publishing its dataset.
+    ///
+    /// Generation 1 accepts exactly one visible segment because independent
+    /// segment heads do not bind a multi-segment file's membership or order.
     #[staticmethod]
     #[pyo3(signature = (data, trusted_keys, *, signature_policy, expected_head, read_limits))]
     #[allow(clippy::needless_pass_by_value)] // binding ABI receives the Python list by value

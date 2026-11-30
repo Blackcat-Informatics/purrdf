@@ -9,8 +9,9 @@ use std::sync::Arc;
 use purrdf_gts::cose::{Algorithm, VerifyingKeyRef, composite};
 use purrdf_gts::reader::{self, GtsReadLimitError, GtsReadLimits, ReadOptions};
 use purrdf_gts::v2::{
-    Authenticity, FileEnd, HeldKey, ReadGraph, ReadLimits, SignatureInputs, SignatureStatus,
-    Visibility, detect_generation_with_capacity, read_with_limits_and_signature_inputs,
+    Authenticity, FileEnd, HeldKey, Line, RdfGraph, ReadGraph, ReadLimits, SignatureInputs,
+    SignatureStatus, Visibility, detect_generation_with_capacity,
+    read_with_limits_and_signature_inputs,
 };
 use purrdf_gts::verify::{
     SignatureKeyring, VerificationKey, verify_file_with_keyring_and_limits_v1,
@@ -18,9 +19,9 @@ use purrdf_gts::verify::{
 use purrdf_hash::error::NativeError;
 use purrdf_lex::allocation::{Admission, Memory, Resident, retain_native_cause};
 
-use crate::{RdfDataset, RdfDiagnostic};
+use crate::{RdfDataset, RdfDiagnostic, RdfEnvelope};
 
-use super::{dataset_from_gts_v2_fold, has_gts_v2_opener};
+use super::{dataset_from_gts_v2_fold_with_losses, has_gts_v2_opener};
 
 /// Public-key algorithm accepted by authenticated GTS import.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,11 +92,13 @@ impl AuthenticatedGtsKeyV1 {
         public_key: &[u8],
         memory: &mut Memory<'_, S>,
     ) -> Result<Self, RdfDiagnostic> {
-        Ok(Self::new(
-            memory.collect(key_id.iter().copied())?,
-            algorithm,
-            memory.collect(public_key.iter().copied())?,
-        ))
+        memory.try_scope(|memory| {
+            Ok(Self::new(
+                memory.collect(key_id.iter().copied())?,
+                algorithm,
+                memory.collect(public_key.iter().copied())?,
+            ))
+        })
     }
 
     /// Fallibly copy one admitted key for an owning host policy.
@@ -137,7 +140,9 @@ impl AuthenticatedGtsKeyV1 {
 #[non_exhaustive]
 pub enum AuthenticatedGtsSignaturePolicyV1 {
     /// Every signature must resolve to caller-pinned key material and verify;
-    /// every visible segment must be fully authenticated.
+    /// every visible segment must be fully authenticated. Generation 1 accepts
+    /// exactly one segment because its independent segment heads do not bind a
+    /// multi-segment file's membership or order.
     RequireAllTrusted,
 }
 
@@ -233,7 +238,7 @@ impl AuthenticatedGtsPolicyV1 {
         &self.trusted_keys
     }
 
-    /// Required final chain head.
+    /// Required final chain head. Generation 1 accepts exactly one visible segment.
     #[must_use]
     pub const fn expected_head(&self) -> &[u8; 32] {
         &self.expected_head
@@ -310,6 +315,83 @@ pub struct AuthenticatedGtsEvidenceV1 {
     trusted_keys_supplied: usize,
 }
 
+/// Generation 2 transport records omitted by RDF projection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AuthenticatedGtsV2LossSummaryV1 {
+    segments: usize,
+    blobs: usize,
+    signatures: usize,
+    typed_values: usize,
+    bindings: usize,
+    suppressions: usize,
+    annotation_multiplicities: usize,
+}
+
+impl AuthenticatedGtsV2LossSummaryV1 {
+    /// Segment framing and authentication summaries.
+    #[must_use]
+    pub const fn segments(&self) -> usize {
+        self.segments
+    }
+
+    /// Inline and external blob declarations.
+    #[must_use]
+    pub const fn blobs(&self) -> usize {
+        self.blobs
+    }
+
+    /// Retained signature-check records.
+    #[must_use]
+    pub const fn signatures(&self) -> usize {
+        self.signatures
+    }
+
+    /// Typed value definitions.
+    #[must_use]
+    pub const fn typed_values(&self) -> usize {
+        self.typed_values
+    }
+
+    /// Transport bindings.
+    #[must_use]
+    pub const fn bindings(&self) -> usize {
+        self.bindings
+    }
+
+    /// Suppression records applied to visible RDF.
+    #[must_use]
+    pub const fn suppressions(&self) -> usize {
+        self.suppressions
+    }
+
+    /// Annotation rows whose multiplicity exceeds RDF set semantics.
+    #[must_use]
+    pub const fn annotation_multiplicities(&self) -> usize {
+        self.annotation_multiplicities
+    }
+}
+
+/// Projection losses retained by the authenticated engine pass.
+#[derive(Debug)]
+pub struct AuthenticatedGtsLossesV1 {
+    envelope: RdfEnvelope,
+    second_generation: Option<AuthenticatedGtsV2LossSummaryV1>,
+}
+
+impl AuthenticatedGtsLossesV1 {
+    /// Existing generation 1 envelope and either generation's RDF projection losses.
+    #[must_use]
+    pub const fn envelope(&self) -> &RdfEnvelope {
+        &self.envelope
+    }
+
+    /// Generation 2 transport-loss counts, absent for generation 1.
+    #[must_use]
+    pub const fn second_generation(&self) -> Option<AuthenticatedGtsV2LossSummaryV1> {
+        self.second_generation
+    }
+}
+
 impl AuthenticatedGtsEvidenceV1 {
     /// Selected wire generation.
     #[must_use]
@@ -348,6 +430,7 @@ impl AuthenticatedGtsEvidenceV1 {
 pub struct AuthenticatedGtsImportV1 {
     dataset: Arc<RdfDataset>,
     evidence: AuthenticatedGtsEvidenceV1,
+    losses: AuthenticatedGtsLossesV1,
 }
 
 impl AuthenticatedGtsImportV1 {
@@ -363,10 +446,28 @@ impl AuthenticatedGtsImportV1 {
         &self.evidence
     }
 
+    /// Loss information produced by the same authenticated projection.
+    #[must_use]
+    pub const fn losses(&self) -> &AuthenticatedGtsLossesV1 {
+        &self.losses
+    }
+
     /// Consume the carrier into its dataset and evidence.
     #[must_use]
     pub fn into_parts(self) -> (Arc<RdfDataset>, AuthenticatedGtsEvidenceV1) {
         (self.dataset, self.evidence)
+    }
+
+    /// Consume the carrier without discarding its authenticated projection losses.
+    #[must_use]
+    pub fn into_parts_with_losses(
+        self,
+    ) -> (
+        Arc<RdfDataset>,
+        AuthenticatedGtsEvidenceV1,
+        AuthenticatedGtsLossesV1,
+    ) {
+        (self.dataset, self.evidence, self.losses)
     }
 }
 
@@ -454,6 +555,13 @@ fn import_v1<S: Admission + ?Sized>(
             "every visible GTS v1 segment head must carry a valid caller-pinned signature",
         ));
     }
+    if covered.visible_segments() != 1 {
+        return Err(policy_error(
+            memory,
+            "gts-authenticated-snapshot-policy",
+            "authenticated GTS v1 input must contain exactly one visible segment because independent segment heads do not bind membership or order",
+        ));
+    }
     let graph = reader::read_with_limits(
         bytes,
         ReadOptions::new(true, Some(expected_head)),
@@ -511,6 +619,10 @@ fn import_v1<S: Admission + ?Sized>(
             signatures: verification.valid,
             authenticated_segments,
             trusted_keys_supplied: policy.trusted_keys.len(),
+        },
+        losses: AuthenticatedGtsLossesV1 {
+            envelope: bundle.envelope,
+            second_generation: None,
         },
     })
 }
@@ -724,6 +836,7 @@ fn import_v2<S: Admission + ?Sized>(
         ));
     }
     let authenticated_segments = graph.segment_authentication.len();
+    let loss_summary = v2_loss_summary(&graph);
     let fold = graph.into_complete_rdf().map_err(|cause| {
         policy_error_cause(
             memory,
@@ -741,7 +854,7 @@ fn import_v2<S: Admission + ?Sized>(
             GtsReadLimitError::rows(rows, policy.limits.first_generation),
         ));
     }
-    let dataset = dataset_from_gts_v2_fold(&fold)?;
+    let (dataset, projection_losses) = dataset_from_gts_v2_fold_with_losses(&fold)?;
     Ok(AuthenticatedGtsImportV1 {
         dataset,
         evidence: AuthenticatedGtsEvidenceV1 {
@@ -751,7 +864,35 @@ fn import_v2<S: Admission + ?Sized>(
             authenticated_segments,
             trusted_keys_supplied: policy.trusted_keys.len(),
         },
+        losses: AuthenticatedGtsLossesV1 {
+            envelope: RdfEnvelope::default().with_losses(projection_losses),
+            second_generation: Some(loss_summary),
+        },
     })
+}
+
+fn v2_loss_summary(graph: &RdfGraph<'_>) -> AuthenticatedGtsV2LossSummaryV1 {
+    let annotation_multiplicities = graph
+        .rdf
+        .lines()
+        .filter(|&line| {
+            matches!(line, Line::Annotation(_, count, _) if count.get() > 1)
+                && !graph.references.visible.hides_line(line)
+        })
+        .count();
+    AuthenticatedGtsV2LossSummaryV1 {
+        segments: graph.segment_authentication.len(),
+        blobs: graph.blobs.len() + graph.external_blobs.len(),
+        signatures: graph
+            .signatures
+            .iter()
+            .map(|frame| frame.checks.len())
+            .sum(),
+        typed_values: graph.rdf.values().len(),
+        bindings: graph.references.bindings.len(),
+        suppressions: graph.references.suppressions.len(),
+        annotation_multiplicities,
+    }
 }
 
 fn invalid_key<S: Admission + ?Sized>(
@@ -903,6 +1044,22 @@ mod tests {
             &mut Memory::new(&mut Ceiling(key_id.len() + public_key.len())),
         )
         .expect("the exact key-copy storage remains valid");
+        let mut reusable_account = Ceiling(33);
+        let mut reusable_memory = Memory::new(&mut reusable_account);
+        AuthenticatedGtsKeyV1::try_from_slices_with(
+            &key_id,
+            AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+            &public_key,
+            &mut reusable_memory,
+        )
+        .expect_err("the second span exceeds the reusable account");
+        AuthenticatedGtsKeyV1::try_from_slices_with(
+            &[3],
+            AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+            &public_key,
+            &mut reusable_memory,
+        )
+        .expect("a failed multi-span construction refunds both copies");
 
         let limits = ReadLimits::default();
         let refused_policy = AuthenticatedGtsPolicyV1::new_with_memory(
@@ -940,6 +1097,13 @@ mod tests {
         )
         .expect("the exact v2 key/evidence storage remains valid");
         assert_eq!(accepted.evidence().observed_head(), head);
+        let summary = accepted
+            .losses()
+            .second_generation()
+            .expect("generation 2 retains its transport-loss summary");
+        assert_eq!(summary.segments(), 1);
+        assert_eq!(summary.blobs(), 1);
+        assert_eq!(summary.signatures(), 1);
     }
 
     fn v2_signed(signers: &[SigningKeyRef<'_>]) -> (Vec<u8>, [u8; 32]) {
@@ -1280,7 +1444,7 @@ mod tests {
     }
 
     #[test]
-    fn v1_requires_actual_signature_coverage_for_every_segment_head() {
+    fn v1_refuses_independent_segment_sequences_and_unsigned_tails() {
         let first = SigningKey::from_bytes(&[73; 32]);
         let second = SigningKey::from_bytes(&[79; 32]);
         let first_key = v1_key(b"first", &first);
@@ -1289,15 +1453,25 @@ mod tests {
         let (second_segment, rotated_head) =
             v1_segment(second, b"second", b"second signed segment");
         rotated.extend_from_slice(&second_segment);
-        let accepted = authenticated_import_gts_v1(
+        let refused_sequence = authenticated_import_gts_v1(
             &rotated,
             &policy(
                 vec![clone_key(&first_key), clone_key(&second_key)],
                 rotated_head,
             ),
         )
-        .expect("distinct pinned keys may cover successive visible segment heads");
-        assert_eq!(accepted.evidence().authenticated_segments(), 2);
+        .expect_err("an independent final segment head cannot pin earlier membership or order");
+        assert_eq!(refused_sequence.code, "gts-authenticated-snapshot-policy");
+
+        let (single, single_head) = v1_segment(
+            SigningKey::from_bytes(&[73; 32]),
+            b"first",
+            b"one signed segment",
+        );
+        let single =
+            authenticated_import_gts_v1(&single, &policy(vec![clone_key(&first_key)], single_head))
+                .expect("one signed segment is fully bound by its pinned final head");
+        assert_eq!(single.evidence().authenticated_segments(), 1);
 
         let mut detection_limits = ReadLimits::default();
         detection_limits.detection.encoded_opener_bytes = 0;

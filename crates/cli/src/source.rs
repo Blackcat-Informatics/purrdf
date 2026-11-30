@@ -687,8 +687,8 @@ pub(crate) fn load_gts(
     if let Some(authentication) = authentication {
         let imported = purrdf::gts::authenticated_import_gts_v1(&bytes, authentication)
             .map_err(|cause| CliError::gts_input(source, cause))?;
-        let (dataset, evidence) = imported.into_parts();
-        let (_, ledger) = load_gts_projection(&bytes, is_v2, limits, bounded, source)?;
+        let (dataset, evidence, losses) = imported.into_parts_with_losses();
+        let ledger = authenticated_gts_loss_ledger(&losses, source);
         let mut stderr = std::io::stderr().lock();
         write_authentication_evidence(
             &mut stderr,
@@ -774,45 +774,78 @@ fn gts_v2_loss_ledger(graph: &RdfGraph<'_>, source: &str) -> LossLedger {
         .iter()
         .map(|frame| frame.checks.len())
         .sum();
-    let counts = [
+    gts_v2_loss_ledger_from_counts(
+        [
+            graph.segment_authentication.len(),
+            graph.blobs.len() + graph.external_blobs.len(),
+            signature_records,
+            graph.rdf.values().len(),
+            graph.references.bindings.len(),
+            graph.references.suppressions.len(),
+            annotation_rows,
+        ],
+        source,
+    )
+}
+
+fn authenticated_gts_loss_ledger(
+    losses: &purrdf::gts::AuthenticatedGtsLossesV1,
+    source: &str,
+) -> LossLedger {
+    let mut ledger = match losses.second_generation() {
+        Some(summary) => gts_v2_loss_ledger_from_counts(
+            [
+                summary.segments(),
+                summary.blobs(),
+                summary.signatures(),
+                summary.typed_values(),
+                summary.bindings(),
+                summary.suppressions(),
+                summary.annotation_multiplicities(),
+            ],
+            source,
+        ),
+        None => gts_envelope_ledger(&losses.envelope().lookaside, source),
+    };
+    for entry in losses.envelope().losses.entries() {
+        ledger.record(entry.clone());
+    }
+    ledger
+}
+
+fn gts_v2_loss_ledger_from_counts(counts: [usize; 7], source: &str) -> LossLedger {
+    let descriptions = [
         (
             GTS_LOSS_CODES[0].0,
             "GTS segment framing and authentication summaries are omitted from the RDF dataset.",
-            graph.segment_authentication.len(),
         ),
         (
             GTS_LOSS_CODES[3].0,
             "GTS inline and external blob declarations are omitted from the RDF dataset.",
-            graph.blobs.len() + graph.external_blobs.len(),
         ),
         (
             GTS_LOSS_CODES[6].0,
             "The retained GTS signature check records are omitted from the RDF dataset.",
-            signature_records,
         ),
         (
             "gts-v2-typed-values-dropped",
             "GTS typed value definitions are omitted. RDF literal lexical forms are preserved.",
-            graph.rdf.values().len(),
         ),
         (
             "gts-v2-bindings-dropped",
             "GTS transport bindings are omitted from the RDF dataset.",
-            graph.references.bindings.len(),
         ),
         (
             "gts-v2-suppression-record-dropped",
             "GTS suppression records determine the visible RDF lines and are omitted from the RDF dataset.",
-            graph.references.suppressions.len(),
         ),
         (
             "gts-v2-annotation-multiplicity-dropped",
             "RDF projection represents each annotation with set semantics.",
-            annotation_rows,
         ),
     ];
     let mut ledger = LossLedger::new();
-    for (code, note, count) in counts {
+    for ((code, note), count) in descriptions.into_iter().zip(counts) {
         if count != 0 {
             ledger.record(gts_loss_entry(
                 code,

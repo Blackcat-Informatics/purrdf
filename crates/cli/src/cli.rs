@@ -235,6 +235,7 @@ pub(crate) struct Cli {
     )]
     pub(crate) gts_trusted_key: Vec<String>,
     /// Exact expected final GTS chain head as canonical lowercase hex.
+    /// Authenticated generation 1 accepts exactly one visible segment.
     #[arg(long, global = true)]
     pub(crate) gts_expected_head: Option<String>,
     /// Authenticated GTS signature law. The supported V1 value is `v1-all-trusted`.
@@ -806,6 +807,31 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: ShapesCommand,
     },
+}
+
+impl Command {
+    /// Whether this command has a production path that can resolve a GTS source.
+    pub(crate) const fn accepts_gts_input(&self) -> bool {
+        matches!(
+            self,
+            Self::Convert(_)
+                | Self::Query(_)
+                | Self::Update(_)
+                | Self::Reason(_)
+                | Self::Entails { .. }
+                | Self::Consistency(_)
+                | Self::Project(_)
+                | Self::Validate(_)
+                | Self::Shex(_)
+                | Self::Describe(_)
+                | Self::Rules(_)
+                | Self::NodeExpr(_)
+                | Self::Shapes { .. }
+                | Self::Shacl {
+                    command: ShaclCommand::Pack { .. }
+                }
+        )
+    }
 }
 
 // The arguments of the `DocumentExpand` subcommand, kept out of the enum so the

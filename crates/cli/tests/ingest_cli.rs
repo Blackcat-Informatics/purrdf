@@ -379,6 +379,86 @@ fn authenticated_generation_two_rows_override_refuses_and_accepts_its_boundary()
     assert_eq!(output.lines().count(), 2, "{output}");
 }
 
+/// Authentication controls refuse non-GTS commands before their ordinary output is created.
+#[test]
+fn authenticated_gts_policy_refuses_word_id_before_output() {
+    let dir = purrdf_testkit::temp_dir!().expect("tempdir");
+    let dir = dir.path();
+    let input = write_file(dir, "digest.hex", &"00".repeat(32));
+    let adjacent = path(dir, "ordinary.words");
+    let result = run(&[
+        "word-id", "encode", "--from", "hex", "--input", &input, "--output", &adjacent,
+    ]);
+    assert!(result.status.success(), "{}", stderr(&result));
+    assert!(Path::new(&adjacent).is_file());
+
+    let refused = path(dir, "authenticated.words");
+    let result = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "word-id",
+        "encode",
+        "--from",
+        "hex",
+        "--input",
+        &input,
+        "--output",
+        &refused,
+    ]);
+    assert!(!result.status.success());
+    assert!(stderr(&result).contains("requires at least one resolved GTS input"));
+    assert!(!Path::new(&refused).exists());
+}
+
+/// A resolved GTS premise import satisfies and consumes the selected authentication policy.
+#[test]
+fn authenticated_gts_policy_applies_to_resolved_premise_imports() {
+    let dir = purrdf_testkit::temp_dir!().expect("tempdir");
+    let dir = dir.path();
+    let premise = write_file(
+        dir,
+        "premise.ttl",
+        concat!(
+            "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n",
+            "<https://example.org/premise> a owl:Ontology; ",
+            "owl:imports <https://example.org/import> .\n",
+        ),
+    );
+    let bytes = purrdf_hash::hex::decode_canonical(AUTHENTICATED_GTS_HEX).unwrap();
+    let imported = write_bytes(dir, "import.gts", &bytes);
+    let import = format!("https://example.org/import={imported}");
+    let output = path(dir, "closed.nq");
+    let result = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "convert",
+        "--entailment",
+        "rdfs",
+        "--import",
+        &import,
+        &premise,
+        &output,
+    ]);
+    assert!(result.status.success(), "{}", stderr(&result));
+    assert!(Path::new(&output).is_file());
+    assert_eq!(
+        stderr(&result)
+            .matches("\"contract\":\"authenticated-gts-v1\"")
+            .count(),
+        1
+    );
+}
+
 /// A selected GTS authentication policy must apply to at least one resolved source;
 /// native and pack sources remain valid neighbours when an authenticated GTS is present.
 #[test]

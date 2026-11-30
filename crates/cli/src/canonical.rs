@@ -81,15 +81,25 @@ impl Request {
         self.gts_authentication.as_ref()
     }
 
+    /// Refuse a selected authentication policy before a command that cannot read GTS runs.
+    pub(crate) fn require_gts_capable_command(&self, capable: bool) -> Result<(), CliError> {
+        if self.gts_authentication.is_some() && !capable {
+            return Err(unused_gts_authentication());
+        }
+        Ok(())
+    }
+
     /// Refuse an authenticated policy after format resolution when no input is GTS.
     pub(crate) fn require_gts_input(
         &self,
-        formats: &[purrdf_rdf::SourceFormat],
+        formats: impl IntoIterator<Item = purrdf_rdf::SourceFormat>,
     ) -> Result<(), CliError> {
-        if self.gts_authentication.is_some() && !formats.contains(&purrdf_rdf::SourceFormat::Gts) {
-            return Err(CliError::Usage(
-                "authenticated GTS policy requires at least one resolved GTS input".to_owned(),
-            ));
+        if self.gts_authentication.is_some()
+            && !formats
+                .into_iter()
+                .any(|format| format == purrdf_rdf::SourceFormat::Gts)
+        {
+            return Err(unused_gts_authentication());
         }
         Ok(())
     }
@@ -137,9 +147,7 @@ impl Request {
     /// Refuse unused supplied controls before any raw output, then publish all finalized runs.
     pub(crate) fn before_output(&self) -> Result<(), CliError> {
         if self.gts_authentication.is_some() && !self.gts_authentication_applied.get() {
-            return Err(CliError::Usage(
-                "authenticated GTS policy requires at least one resolved GTS input".to_owned(),
-            ));
+            return Err(unused_gts_authentication());
         }
         if self.destination.is_some() && !self.demanded {
             return Err(CliError::Usage("the selected path performs no canonicalization; remove --canonical-search and --canonicalization-receipts".to_owned()));
@@ -235,6 +243,10 @@ impl Request {
             },
         }
     }
+}
+
+fn unused_gts_authentication() -> CliError {
+    CliError::Usage("authenticated GTS policy requires at least one resolved GTS input".to_owned())
 }
 
 /// Resolve existing symlinks and a new output's existing parent, without guessing on I/O refusal.

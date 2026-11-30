@@ -110,7 +110,9 @@ executes that example against the generated shared library and committed header.
 ABI `0.22.0` adds `purrdf_from_gts_authenticated_v1`, which admits either GTS
 generation only after caller-pinned keys, the explicit V1 all-trusted signature policy,
 an exact expected head and finite read limits pass. It returns authentication evidence
-beside the dataset. `purrdf_from_gts` and `purrdf_from_gts_with_limits` remain
+beside the dataset. Authenticated generation 1 accepts exactly one visible segment,
+because independent segment heads do not bind a multi-segment file's membership or
+order. `purrdf_from_gts` and `purrdf_from_gts_with_limits` remain
 unauthenticated compatibility imports.
 
 ABI `0.21.0` adds `purrdf_to_gts_v2` for a committed v2 segment in arrival

@@ -220,7 +220,9 @@ pub unsafe extern "C" fn purrdf_from_gts_with_limits(
 /// Authenticate and read a GTS generation 1 or 2 container under contract V1.
 ///
 /// V1 `signature_policy` must be 1 (every signature and visible segment must
-/// authenticate). `expected_head` pins the exact 32-byte final chain state.
+/// authenticate). `expected_head` pins the exact 32-byte final chain state;
+/// generation 1 accepts exactly one visible segment because its segments are
+/// independently chained.
 /// `limits` is required and every ceiling must be finite.
 ///
 /// # Safety

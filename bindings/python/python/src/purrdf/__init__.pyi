@@ -1780,6 +1780,7 @@ class RdfDataset:
     # signer identity and expected state are security requirements.
     def from_gts(data: bytes) -> RdfDataset: ...
     @staticmethod
+    # Authenticated generation 1 accepts exactly one visible segment.
     def from_gts_authenticated_v1(
         data: bytes,
         trusted_keys: list[GtsTrustedKeyV1],

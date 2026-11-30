@@ -67,8 +67,9 @@ Python, `Dataset.fromGtsAuthenticatedV1` in WebAssembly, or
 requirement. Each surface requires caller-pinned key identifiers and public-key
 material, the explicit V1 `v1-all-trusted` signature law, finite ceilings in
 every read-limit dimension, and an exact 32-byte caller-pinned expected head.
-For generation 1, a valid caller-pinned signature must cover the final chained
-frame of every visible segment. The
+Generation 1 accepts exactly one visible segment: its final signed chain head
+binds every frame in that segment, while independent segment heads do not bind
+a multi-segment file's membership or order. The
 dataset and authentication evidence become available together only after every
 policy check passes. File-embedded keys are transport metadata and never become
 caller trust.

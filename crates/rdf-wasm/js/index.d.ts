@@ -747,7 +747,9 @@ export class Dataset implements Iterable<Quad> {
   static parse(input: string, format: string, base?: string | null, rememberEmptyGraphs?: boolean, inputOptions?: string | null): Dataset;
   /** Unauthenticated compatibility import. Use `fromGtsAuthenticatedV1` for pinned trust. */
   static fromGts(bytes: Uint8Array): Dataset;
-  /** Authenticate GTS bytes under the finite shared reader contract before dataset publication. */
+  /** Authenticate GTS bytes under the finite shared reader contract before dataset publication.
+   * Authenticated generation 1 accepts exactly one visible segment.
+   */
   static fromGtsAuthenticatedV1(
     bytes: Uint8Array,
     keyIds: Uint8Array,

@@ -203,6 +203,7 @@ fn dispatch(cli: &Cli) -> Result<CliOutcome, CliError> {
     let gts_read_limits = cli_gts_read_limits(cli)?;
     canonical.set_gts_read_limits(gts_read_limits);
     canonical.set_gts_authentication(cli_gts_authentication(cli, gts_read_limits)?);
+    canonical.require_gts_capable_command(cli.cmd.accepts_gts_input())?;
     if cli.canonical_search.is_some()
         && matches!(
             &cli.cmd,
