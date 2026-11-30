@@ -693,7 +693,7 @@ published crate for WASM. Release artifacts use stable Rust.
 
 The Cargo suite, Python distributions and npm package share one coordinated
 version and follow semantic versioning. The C ABI is separately versioned;
-its version is **0.21.0**, with signature checks and `purrdf_abi_version` at runtime.
+its version is **0.22.0**, with signature checks and `purrdf_abi_version` at runtime.
 See [contributing](./CONTRIBUTING.md) for the verified commit workflow.
 
 PurRDF is developed by Blackcat Informatics® Inc. and is the library backbone
