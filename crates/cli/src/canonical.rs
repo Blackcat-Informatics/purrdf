@@ -89,6 +89,17 @@ impl Request {
         Ok(())
     }
 
+    /// Refuse selected receipt controls before a command mode that cannot canonicalize runs.
+    pub(crate) fn require_canonicalization_capable_command(
+        &self,
+        capable: bool,
+    ) -> Result<(), CliError> {
+        if self.destination.is_some() && !capable {
+            return Err(unused_canonicalization());
+        }
+        Ok(())
+    }
+
     /// Refuse an authenticated policy after format resolution when no input is GTS.
     pub(crate) fn require_gts_input(
         &self,
@@ -160,7 +171,7 @@ impl Request {
 
     fn validate_receipt_use(&self) -> Result<(), CliError> {
         if self.destination.is_some() && !self.demanded {
-            return Err(CliError::Usage("the selected path performs no canonicalization; remove --canonical-search and --canonicalization-receipts".to_owned()));
+            return Err(unused_canonicalization());
         }
         Ok(())
     }
@@ -266,6 +277,13 @@ impl Request {
 
 fn unused_gts_authentication() -> CliError {
     CliError::Usage("authenticated GTS policy requires at least one resolved GTS input".to_owned())
+}
+
+fn unused_canonicalization() -> CliError {
+    CliError::Usage(
+        "the selected path performs no canonicalization; remove --canonical-search and --canonicalization-receipts"
+            .to_owned(),
+    )
 }
 
 /// Resolve existing symlinks and a new output's existing parent, without guessing on I/O refusal.

@@ -559,9 +559,9 @@ fn unused_authenticated_gts_policy_withholds_canonical_receipts() {
     assert!(!Path::new(&refused_receipt).exists());
 }
 
-/// Check-only rules refuse unused authentication before stdout; evaluated rules consume it.
+/// Check-only rules refuse unused policies before stdout; evaluated rules consume both.
 #[test]
-fn rules_check_refuses_authentication_before_stdout_and_rules_run_accepts_gts() {
+fn rules_check_refuses_policies_before_stdout_and_rules_run_accepts_controls() {
     let dir = purrdf_testkit::temp_dir!().expect("tempdir");
     let dir = dir.path();
     let rules = write_file(
@@ -594,9 +594,26 @@ fn rules_check_refuses_authentication_before_stdout_and_rules_run_accepts_gts() 
     assert!(stderr(&refused).contains("requires at least one resolved GTS input"));
     assert_eq!(refused.stdout, Vec::<u8>::new());
 
+    let unused_receipt = path(dir, "check-receipts.json");
+    let refused = run(&[
+        "--canonical-search",
+        "unlimited",
+        "--canonicalization-receipts",
+        &unused_receipt,
+        "rules",
+        "--srl",
+        &rules,
+        "--check",
+    ]);
+    assert!(!refused.status.success());
+    assert!(stderr(&refused).contains("performs no canonicalization"));
+    assert_eq!(refused.stdout, Vec::<u8>::new());
+    assert!(!Path::new(&unused_receipt).exists());
+
     let (bytes, key, head) = authenticated_v2_rows_fixture();
     let gts = write_bytes(dir, "rules.gts", &bytes);
-    let output = path(dir, "inferred.nt");
+    let output = path(dir, "inferred.pack");
+    let receipt = path(dir, "rules-receipts.json");
     let accepted = run(&[
         "--gts-safe-read",
         "--gts-trusted-key",
@@ -605,20 +622,24 @@ fn rules_check_refuses_authentication_before_stdout_and_rules_run_accepts_gts() 
         &head,
         "--gts-signature-policy=v1-all-trusted",
         "--gts-authentication-evidence",
+        "--canonical-search",
+        "unlimited",
+        "--canonicalization-receipts",
+        &receipt,
         "rules",
         "--srl",
         &rules,
         "--to",
-        "ntriples",
+        "pack",
         &gts,
         &output,
     ]);
     assert!(accepted.status.success(), "{}", stderr(&accepted));
-    let inferred = std::fs::read_to_string(output).expect("read inferred graph");
-    assert!(
-        inferred.contains("<https://example.org/tagged>"),
-        "{inferred}"
+    assert_ne!(
+        std::fs::read(output).expect("read inferred pack"),
+        Vec::<u8>::new()
     );
+    assert!(Path::new(&receipt).is_file());
 }
 
 /// A genuine GTS head refusal outranks unrelated undemanded receipt controls.

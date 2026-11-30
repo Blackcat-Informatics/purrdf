@@ -204,26 +204,7 @@ fn dispatch(cli: &Cli) -> Result<CliOutcome, CliError> {
     canonical.set_gts_read_limits(gts_read_limits);
     canonical.set_gts_authentication(cli_gts_authentication(cli, gts_read_limits)?);
     canonical.require_gts_capable_command(cli.cmd.accepts_gts_input())?;
-    if cli.canonical_search.is_some()
-        && matches!(
-            &cli.cmd,
-            Command::GlobRdf(_)
-                | Command::GlobFilesRdf(_)
-                | Command::GlobDescriptionRdf(_)
-                | Command::DocumentExpand(DocumentExpandArgs { .. })
-                | Command::DocumentCompact(DocumentCompactArgs { .. })
-                | Command::DocumentFlatten(DocumentFlattenArgs { .. })
-                | Command::DocumentFrame(DocumentFrameArgs { .. })
-                | Command::YamlSource { .. }
-                | Command::WordId { .. }
-                | Command::Glob(GlobArgs { .. })
-                | Command::GlobSet(GlobSetArgs { .. })
-                | Command::Geo(GeoArgs { .. })
-                | Command::Lift(LiftArgs { .. })
-        )
-    {
-        return Err(CliError::Usage("the selected command performs no canonicalization; remove --canonical-search and --canonicalization-receipts".to_owned()));
-    }
+    canonical.require_canonicalization_capable_command(cli.cmd.accepts_canonicalization())?;
     canonical.protect(&cli.canonical_paths())?;
     let result = dispatch_with_request(cli, &mut canonical);
     canonical.finish(result)

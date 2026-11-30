@@ -832,6 +832,19 @@ impl Command {
                 }
         )
     }
+
+    /// Whether this command mode can perform a canonical run.
+    pub(crate) const fn accepts_canonicalization(&self) -> bool {
+        self.accepts_gts_input()
+            || matches!(
+                self,
+                Self::Pack {
+                    command: PackCommand::Verify { .. }
+                } | Self::Shacl {
+                    command: ShaclCommand::Verify { .. }
+                }
+            )
+    }
 }
 
 // The arguments of the `DocumentExpand` subcommand, kept out of the enum so the
