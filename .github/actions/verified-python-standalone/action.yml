@@ -1,0 +1,67 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+name: Install a verified Python qualification runtime
+description: Install one repository-digest-pinned Python runtime for a native wheel build.
+inputs:
+  version:
+    description: Exact Python version.
+    required: true
+  target:
+    description: Exact Rust-style host target used to select the matching Python artifact.
+    required: true
+outputs:
+  python-path:
+    description: Absolute path to the verified Python executable.
+    value: ${{ steps.install.outputs.python-path }}
+runs:
+  using: composite
+  steps:
+    - id: install
+      name: Download and verify Python ${{ inputs.version }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        selector="${{ inputs.version }}:${{ inputs.target }}"
+        case "$selector" in
+          3.13.17:x86_64-apple-darwin) artifact=python-3.13.17-darwin-x64.tar.gz; release=3.13.17-39711892467; digest=c295dedca816c7aed4a980591b6d5ff81cd7f22ba3cb4a871c2d2fbc26dba050 ;;
+          3.13.17:aarch64-apple-darwin) artifact=python-3.13.17-darwin-arm64.tar.gz; release=3.13.17-39711892467; digest=ab98eea7ceede204219dc05b405b52d81746f83bb1dc54a260ebca2693f5d2ea ;;
+          3.13.17:x86_64-pc-windows-msvc) artifact=python-3.13.17-win32-x64.zip; release=3.13.17-39711892467; digest=06b07d3df1dd2634c2b08005e5a768bde4918ea0f36cd6bba21ae19136c9174e ;;
+          3.13.17:aarch64-pc-windows-msvc) artifact=python-3.13.17-win32-arm64.zip; release=3.13.17-39711892467; digest=6de0a35591e1bfcfa9ee74d4dd27827189da756486d753ea560d5d6ee4efc407 ;;
+          3.14.10:x86_64-apple-darwin) artifact=python-3.14.10-darwin-x64.tar.gz; release=3.14.10-40336797752; digest=82d456f964cb3138ff3914a4004b1c551e9793f07e0d4deeae407c0d121bbaed ;;
+          3.14.10:aarch64-apple-darwin) artifact=python-3.14.10-darwin-arm64.tar.gz; release=3.14.10-40336797752; digest=f5ab71ed2cab0749b0368ef8f24e4ca577f0b541c3821659402a65f1b00409c5 ;;
+          3.14.10:x86_64-pc-windows-msvc) artifact=python-3.14.10-win32-x64.zip; release=3.14.10-40336797752; digest=6cc56cec3d548538f418dfe2d8e18fdfcc6d2565616c82ebbde7a82ae1bb2692 ;;
+          3.14.10:aarch64-pc-windows-msvc) artifact=python-3.14.10-win32-arm64.zip; release=3.14.10-40336797752; digest=a7f66ce5501fa7845a3751d585e387cde9d09b65feb6623dcc637c4c3550cde1 ;;
+          3.15.2:x86_64-apple-darwin) artifact=python-3.15.2-darwin-x64.tar.gz; release=3.15.2-40340363276; digest=3598759050401152244152503382874410ef8071fb1156544a3bd233ddcf148f ;;
+          3.15.2:aarch64-apple-darwin) artifact=python-3.15.2-darwin-arm64.tar.gz; release=3.15.2-40340363276; digest=43e924c37f9987e722439ad4cf63b1d90617a96b1655f0999118a33eb7cc2b3e ;;
+          3.15.2:x86_64-pc-windows-msvc) artifact=python-3.15.2-win32-x64.zip; release=3.15.2-40340363276; digest=f907cc89f1cdadd15488190b487da6aa59cffe1df23de9670fe014a75204592c ;;
+          3.15.2:aarch64-pc-windows-msvc) artifact=python-3.15.2-win32-arm64.zip; release=3.15.2-40340363276; digest=6af13bbb6984d392c8a2d8a37f43b724d28ad530b49743f5de42e13ca76c2726 ;;
+          *) printf 'unsupported Python qualification runtime: %s\n' "$selector" >&2; exit 1 ;;
+        esac
+        archive="$RUNNER_TEMP/$artifact"
+        source="$RUNNER_TEMP/${artifact%.*}"
+        # release-download: python-qualification-runtime
+        curl --fail --location --proto '=https' --tlsv1.2 --max-time 180 \
+          --output "$archive" "https://github.com/actions/python-versions/releases/download/$release/$artifact"
+        test "$(openssl dgst -sha256 -r "$archive" | awk '{print $1}')" = "$digest"
+        mkdir -p "$source"
+        case "$artifact" in
+          *.tar.gz)
+            tar -xzf "$archive" -C "$source"
+            minor="${{ inputs.version }}"
+            minor="${minor%.*}"
+            sudo installer -pkg "$source/python-${{ inputs.version }}-macos11.pkg" -target /
+            python_path="/Library/Frameworks/Python.framework/Versions/$minor/bin/python3"
+            ;;
+          *.zip)
+            unzip -q "$archive" -d "$source"
+            runtime="$RUNNER_TEMP/python-${{ inputs.version }}"
+            installer=("$source"/python-*.exe)
+            test "${#installer[@]}" -eq 1
+            MSYS_NO_PATHCONV=1 "${installer[0]}" /quiet InstallAllUsers=0 TargetDir="$(cygpath -w "$runtime")" \
+              Include_pip=0 Include_test=0 PrependPath=0
+            python_path="$runtime/python.exe"
+            ;;
+          *) exit 1 ;;
+        esac
+        "$python_path" --version | grep -Fx 'Python ${{ inputs.version }}'
+        printf 'python-path=%s\n' "$python_path" >> "$GITHUB_OUTPUT"

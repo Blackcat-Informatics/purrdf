@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+name: Install a verified Rust standalone runtime
+description: Install a repository-pinned Rust standalone archive for the current release runner.
+inputs:
+  target:
+    description: Exact Rust host target for this runner
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Download and verify Rust 1.100.1
+      shell: bash
+      run: |
+        set -euo pipefail
+        target='${{ inputs.target }}'
+        case "$target" in
+          x86_64-unknown-linux-gnu) artifact=rust-1.100.1-x86_64-unknown-linux-gnu.tar.xz digest=cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea ;;
+          aarch64-unknown-linux-gnu) artifact=rust-1.100.1-aarch64-unknown-linux-gnu.tar.xz digest=480fe52727ce7372f0b2597c24e462bb3f25d1dc534a05c3e003cf7254e69153 ;;
+          x86_64-unknown-linux-musl) artifact=rust-1.100.1-x86_64-unknown-linux-musl.tar.xz digest=cbc3c78ee08680fd0132d1cee0554e89a8f0160ca10a264c5286317538087029 ;;
+          aarch64-unknown-linux-musl) artifact=rust-1.100.1-aarch64-unknown-linux-musl.tar.xz digest=10afd714464f6d80c5bafb3e2fb18baffb5bfbf49735956d4d6e1114436a9659 ;;
+          x86_64-apple-darwin) artifact=rust-1.100.1-x86_64-apple-darwin.tar.xz digest=fcc73fde72f0b89120cf4a163cd0632da8c1b244a962af74c37ae7c330180de4 ;;
+          aarch64-apple-darwin) artifact=rust-1.100.1-aarch64-apple-darwin.tar.xz digest=d3ef86b9c27587497485824d8d485146c6759041c6f343e81f962213b3ea6752 ;;
+          x86_64-pc-windows-msvc) artifact=rust-1.100.1-x86_64-pc-windows-msvc.tar.xz digest=655946d9919c6795f555c9e80086d77128ba27348794875bda22d5afe46f75a9 ;;
+          aarch64-pc-windows-msvc) artifact=rust-1.100.1-aarch64-pc-windows-msvc.tar.xz digest=4d321c58c387ad06b3a142820172b34ce6693fc3905265cb70a1dcee79ecc6ee ;;
+          *) echo "unsupported Rust standalone target: $target" >&2; exit 1 ;;
+        esac
+        archive="$RUNNER_TEMP/$artifact"
+        source="$RUNNER_TEMP/${artifact%.tar.xz}"
+        runtime="$RUNNER_TEMP/rust-1.100.1"
+        # release-download: rust-standalone-runtime
+        curl --fail --location --proto '=https' --tlsv1.2 --max-time 180 \
+          --output "$archive" "https://static.rust-lang.org/dist/2026-11-27/$artifact"
+        test "$(openssl dgst -sha256 -r "$archive" | awk '{print $1}')" = "$digest"
+        tar -xJf "$archive" -C "$RUNNER_TEMP"
+        "$source/install.sh" --prefix="$runtime" --disable-ldconfig
+        "$runtime/bin/rustc" --version | grep -F 'rustc 1.100.1 '
+        "$runtime/bin/cargo" --version | grep -F 'cargo 1.100.1 '
+        printf '%s\n' "$runtime/bin" >> "$GITHUB_PATH"

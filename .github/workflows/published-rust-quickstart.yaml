@@ -53,11 +53,11 @@ jobs:
           case "$CALLER_WORKFLOW" in
             "$GITHUB_REPOSITORY/.github/workflows/release-cargo.yaml@"*)
               if [[ ! "$EXPECTED_SHA" =~ ^[a-f0-9]{40}$ ||
-                    ! "$EXPECTED_TOOLCHAIN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                    "$EXPECTED_TOOLCHAIN" != 1.100.1 ]]; then
                 echo "::error::The release check requires the verified commit and exact stable compiler."
                 exit 1
               fi
-              toolchain=$EXPECTED_TOOLCHAIN
+              toolchain=1.100.1
               ;;
             "$GITHUB_REPOSITORY/.github/workflows/published-rust-quickstart.yaml@refs/heads/main")
               if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || -n "$EXPECTED_SHA" ||
@@ -65,7 +65,7 @@ jobs:
                 echo "::error::A historical quickstart check must be dispatched from main."
                 exit 1
               fi
-              toolchain=stable
+              toolchain=1.100.1
               ;;
             *)
               echo "::error::The published quickstart check requires a Cargo release or a manual dispatch from main."
@@ -100,6 +100,10 @@ jobs:
           ref: ${{ github.workflow_sha }}
           path: checker
           persist-credentials: false
+      - name: Install the verified Rust standalone runtime
+        uses: ./checker/.github/actions/verified-rust-standalone
+        with:
+          target: x86_64-unknown-linux-gnu
       - name: Verify the registry crate and its build provenance
         id: registry
         env:
@@ -126,6 +130,7 @@ jobs:
             exit 1
           fi
           archive="$RUNNER_TEMP/purrdf-$version.crate"
+          # release-download: published-crate
           curl --fail --silent --show-error --location --retry 3 --max-time 120 \
             --user-agent "$agent" --output "$archive" "https://crates.io/api/v1/crates/purrdf/$version/download"
           printf '%s  %s\n' "$checksum" "$archive" | sha256sum --strict --check -
@@ -170,7 +175,7 @@ jobs:
       - name: Run both README examples on stable
         env:
           RELEASE_TAG: ${{ steps.source.outputs.tag }}
-          RUSTUP_TOOLCHAIN: ${{ steps.source.outputs.toolchain }}
+          RUSTUP_TOOLCHAIN: 1.100.1
           CHECKSUM: ${{ steps.registry.outputs.checksum }}
         run: |
           set -euo pipefail
@@ -178,14 +183,13 @@ jobs:
           evidence="$RUNNER_TEMP/rust-quickstart-evidence"
           consumer="$RUNNER_TEMP/rust-quickstart"
           cd "$RUNNER_TEMP"
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-          rustup run "$RUSTUP_TOOLCHAIN" rustc -Vv > "$evidence/compiler.txt"
+          rustc -Vv > "$evidence/compiler.txt"
           compiler=$(awk '$1 == "release:" {print $2}' "$evidence/compiler.txt")
           [[ "$compiler" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          [[ "$RUSTUP_TOOLCHAIN" == stable || "$compiler" == "$RUSTUP_TOOLCHAIN" ]]
-          rustup run "$RUSTUP_TOOLCHAIN" cargo -Vv > "$evidence/cargo.txt"
+          [[ "$compiler" == "$RUSTUP_TOOLCHAIN" ]]
+          cargo -Vv > "$evidence/cargo.txt"
           extractor="$RUNNER_TEMP/extract-rust-quickstarts"
-          rustup run "$RUSTUP_TOOLCHAIN" rustc --edition 2024 -D warnings \
+          rustc --edition 2024 -D warnings \
             "$GITHUB_WORKSPACE/checker/.github/extract-rust-quickstarts.rs" -o "$extractor"
           "$extractor" "$RUNNER_TEMP/rust-quickstart-readmes" "$consumer" "$RELEASE_TAG"
           cp "$consumer/Cargo.toml" "$consumer"/src/*.rs "$evidence/"
@@ -193,13 +197,13 @@ jobs:
           export CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
           mkdir "$CARGO_HOME"
           cd "$consumer"
-          rustup run "$RUSTUP_TOOLCHAIN" cargo generate-lockfile > "$evidence/resolve.log" 2>&1
+          cargo generate-lockfile > "$evidence/resolve.log" 2>&1
           cp Cargo.lock "$evidence/"
           "$extractor" --verify-lock Cargo.lock "$RELEASE_TAG" "$CHECKSUM"
           result=0
           for example in readme-en readme-zh; do
             status=0
-            rustup run "$RUSTUP_TOOLCHAIN" cargo run --locked --bin "$example" \
+            cargo run --locked --bin "$example" \
               > "$evidence/$example.log" 2>&1 || status=$?
             printf '%s\n' "$status" > "$evidence/$example.exit"
             if ((status != 0)); then

@@ -17,7 +17,7 @@ on:
 permissions: {}
 
 env:
-  RUSTUP_TOOLCHAIN: stable
+  RUSTUP_TOOLCHAIN: 1.100.1
 
 jobs:
   targets:
@@ -27,7 +27,6 @@ jobs:
       actions: write
     outputs:
       matrix: ${{ steps.targets.outputs.matrix }}
-      rust: ${{ steps.targets.outputs.rust }}
       release_tag: ${{ steps.targets.outputs.release_tag }}
       release_sha: ${{ steps.targets.outputs.release_sha }}
       version: ${{ steps.targets.outputs.version }}
@@ -35,9 +34,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
-        with:
-          toolchain: stable
+      - uses: ./.github/actions/verified-rust-publisher
       - id: targets
         run: |
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
@@ -63,7 +60,6 @@ jobs:
           printf 'matrix=%s\n' "$(jq -c . .github/python-wheel-targets.json)" >> "$GITHUB_OUTPUT"
           read -r _ rust _ <<< "$(rustc --version)"
           [[ "$rust" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          printf 'rust=%s\n' "$rust" >> "$GITHUB_OUTPUT"
       - name: Fetch the pinned published distributions
         if: github.event_name == 'workflow_dispatch'
         run: bash scripts/fetch-python-backfill-baseline.sh historical
@@ -98,10 +94,8 @@ jobs:
     permissions:
       contents: read
       actions: write
-      id-token: write
-      attestations: write
     env:
-      EXPECTED_RUST: ${{ needs.targets.outputs.rust }}
+      EXPECTED_RUST: 1.100.1
       RELEASE_VERSION: ${{ needs.targets.outputs.version }}
       RELEASE_SHA: ${{ needs.targets.outputs.release_sha }}
     steps:
@@ -110,15 +104,34 @@ jobs:
           ref: ${{ needs.targets.outputs.release_sha }}
           persist-credentials: false
 
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      - name: Check out the workflow's verified release tooling
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
-          python-version: "3.13"
-          architecture: x64
+          ref: ${{ github.workflow_sha }}
+          path: workflow-tooling
+          persist-credentials: false
 
-      - name: Install the release plan's stable Rust version
+      - uses: ./workflow-tooling/.github/actions/verified-python-publisher
+
+      - uses: ./workflow-tooling/.github/actions/verified-rust-publisher
+
+      # Bootstrap actions and tool dependency locks resolve from the workflow
+      # revision. Build, version, and license commands remain version-coupled
+      # to the selected release source they inspect and package below.
+      - name: Install the hash-locked build and publisher tools
         run: |
-          rustup toolchain install "$EXPECTED_RUST" --profile minimal
-          printf 'RUSTUP_TOOLCHAIN=%s\n' "$EXPECTED_RUST" >> "$GITHUB_ENV"
+          publisher_env="$(mktemp -d "$RUNNER_TEMP/purrdf-python-publisher.XXXXXX")"
+          uv venv --python 3.13.17 "$publisher_env"
+          # release-download: python-publisher-qualification-build
+          uv pip sync --python "$publisher_env/bin/python" --require-hashes --only-binary :all: \
+            workflow-tooling/scripts/python-publisher-requirements.txt
+          build_env="$(mktemp -d "$RUNNER_TEMP/purrdf-python-build.XXXXXX")"
+          uv venv --python 3.13.17 "$build_env"
+          # release-download: python-build-backends
+          uv pip sync --python "$build_env/bin/python" --require-hashes --only-binary :all: \
+            workflow-tooling/scripts/python-build-requirements.txt
+          printf 'PURRDF_RELEASE_TOOLS=%s\n' "$publisher_env" >> "$GITHUB_ENV"
+          printf 'PURRDF_BUILD_TOOLS=%s\n' "$build_env" >> "$GITHUB_ENV"
 
       - id: version
         name: Verify tag matches both Python distributions and all suite versions
@@ -131,10 +144,6 @@ jobs:
           test "$RELEASE_VERSION" = "$python_version"
           echo "version=${python_version}" >> "$GITHUB_OUTPUT"
 
-      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
-        with:
-          enable-cache: false
-
       - name: Verify recipient notices before building
         run: |
           python3 scripts/fetch-locked-deps.py
@@ -142,11 +151,17 @@ jobs:
 
       - name: Build the native source distribution
         if: matrix.project == 'purrdf'
-        run: uv build --no-create-gitignore --sdist --project bindings/python --out-dir bindings/python/dist
+        run: >-
+          uv build --offline --no-python-downloads --no-build-isolation --no-create-gitignore --sdist
+          --python "$PURRDF_BUILD_TOOLS/bin/python"
+          --project bindings/python --out-dir bindings/python/dist
 
       - name: Build rdflib shadow wheel and sdist
         if: matrix.project == 'purrdf-rdflib'
-        run: uv build --no-create-gitignore --project bindings/python-rdflib-shadow --out-dir bindings/python-rdflib-shadow/dist
+        run: >-
+          uv build --offline --no-python-downloads --no-build-isolation --no-create-gitignore
+          --python "$PURRDF_BUILD_TOOLS/bin/python"
+          --project bindings/python-rdflib-shadow --out-dir bindings/python-rdflib-shadow/dist
 
       - name: Qualify native distribution license metadata
         if: matrix.project == 'purrdf'
@@ -160,12 +175,8 @@ jobs:
 
       - name: Validate distributions with the locked publisher tooling
         run: |
-          publisher_env="$(mktemp -d "$RUNNER_TEMP/purrdf-python-publisher.XXXXXX")"
-          uv venv --python 3.13 "$publisher_env"
-          uv pip sync --python "$publisher_env/bin/python" --require-hashes --only-binary :all: \
-            scripts/python-publisher-requirements.txt
-          "$publisher_env/bin/python" -I scripts/publish-python.py --self-test
-          "$publisher_env/bin/python" -I scripts/publish-python.py check \
+          "$PURRDF_RELEASE_TOOLS/bin/python" -I scripts/publish-python.py --self-test
+          "$PURRDF_RELEASE_TOOLS/bin/python" -I scripts/publish-python.py check \
             --project '${{ matrix.project }}' --version '${{ steps.version.outputs.version }}' \
             --dist-dir '${{ matrix.directory }}/dist'
 
@@ -186,31 +197,12 @@ jobs:
           name: license-evidence-pypi-${{ matrix.project }}
           path: license-receipt-${{ matrix.project }}.json
 
-      - name: Attest build provenance
-        id: attest
-        uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
-        with:
-          subject-path: ${{ matrix.directory }}/dist/*
-
+      - name: Install the verified Syft runtime
+        uses: ./workflow-tooling/.github/actions/verified-syft
       - name: Generate SBOM
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
-        with:
-          path: ${{ matrix.directory }}
-          format: spdx-json
-          output-file: sbom-pypi-${{ matrix.project }}.spdx.json
-          upload-artifact: false
-
-      - name: Attest SBOM for Python distributions
-        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0
-        with:
-          subject-path: ${{ matrix.directory }}/dist/*
-          sbom-path: sbom-pypi-${{ matrix.project }}.spdx.json
-
-      - name: Upload attestation bundle
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: attestation-pypi-${{ matrix.project }}
-          path: ${{ steps.attest.outputs.bundle-path }}
+        run: >-
+          syft scan '${{ matrix.directory }}'
+          --output 'spdx-json=sbom-pypi-${{ matrix.project }}.spdx.json'
 
       - name: Upload SBOM artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -224,8 +216,45 @@ jobs:
           path: ${{ matrix.directory }}/dist/*
           overwrite: true
 
-  wheels:
+  attest-build:
     needs: [targets, build]
+    strategy:
+      matrix:
+        include:
+          - project: purrdf
+          - project: purrdf-rdflib
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          name: dist-pypi-${{ matrix.project }}
+          path: dist
+      - uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          name: sbom-pypi-${{ matrix.project }}
+      - name: Attest build provenance
+        id: attest
+        uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
+        with:
+          subject-path: dist/*
+      - name: Attest SBOM for Python distributions
+        uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0
+        with:
+          subject-path: dist/*
+          sbom-path: sbom-pypi-${{ matrix.project }}.spdx.json
+      - name: Upload attestation bundle
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: attestation-pypi-${{ matrix.project }}
+          path: ${{ steps.attest.outputs.bundle-path }}
+
+  wheels:
+    needs: [targets, build, attest-build]
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
@@ -236,10 +265,8 @@ jobs:
     permissions:
       contents: read
       actions: read
-      id-token: write
-      attestations: write
     env:
-      EXPECTED_RUST: ${{ needs.targets.outputs.rust }}
+      EXPECTED_RUST: 1.100.1
       RUST_TARGET: ${{ matrix.target }}
       WHEEL_PLATFORM: ${{ matrix.platform }}
       RELEASE_VERSION: ${{ needs.targets.outputs.version }}
@@ -278,6 +305,10 @@ jobs:
           POLICY_IMAGE: ${{ matrix.image }}
           PURRDF_WHEEL_SDIST: ${{ github.event_name != 'workflow_dispatch' && matrix.name == 'manylinux-x86_64' && format('release-input/native/purrdf-{0}.tar.gz', needs.targets.outputs.version) || '' }}
         run: |
+          jq -e --arg image "$POLICY_IMAGE" \
+            '.include | any(.image == $image and (.image | test("@sha256:[a-f0-9]{64}$")))' \
+            .github/python-wheel-targets.json
+          # release-download: python-policy-image
           docker run --rm --user "$(id -u):$(id -g)" \
             --mount "type=bind,source=$PWD,target=/release" --workdir /release \
             --env RUST_TARGET \
@@ -291,43 +322,126 @@ jobs:
               newer=/opt/python/cp314-cp314/bin/python
               current=/opt/python/cp315-cp315/bin/python
               "$minimum" -m venv "$wheel_tools/tools"
-              "$wheel_tools/tools/bin/python" -m pip install --no-cache-dir --only-binary :all: uv==0.11.28
-              curl --proto "=https" --tlsv1.2 -fsSL https://sh.rustup.rs -o "$wheel_tools/rustup.sh"
-              sh "$wheel_tools/rustup.sh" -y --profile minimal --default-toolchain "$EXPECTED_RUST" --no-modify-path
-              export PATH="$CARGO_HOME/bin:$wheel_tools/tools/bin:$PATH"
-              export RUSTUP_TOOLCHAIN="$EXPECTED_RUST"
-              rustup target add "$RUST_TARGET"
+              case "$WHEEL_PLATFORM" in
+                manylinux_*_x86_64)
+                  uv_name=uv-0.13.10-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl; \
+                  uv_url=https://files.pythonhosted.org/packages/8b/99/fad906311e48fce22e4db71ee4c3df29bdb17b29eb36878f52b8dcd79237/$uv_name; \
+                  uv_sha256=7cc9c41b43d583e34c781fd3446405b06e9c5fa2db468ce2a534d353db6429e5
+                  ;;
+                musllinux_*_x86_64)
+                  uv_name=uv-0.13.10-py3-none-musllinux_1_1_x86_64.whl; \
+                  uv_url=https://files.pythonhosted.org/packages/84/23/e5cef4e193cc203afaa4e034a6537cc1d63c3a4fdceb17986da0704aabb7/$uv_name; \
+                  uv_sha256=ee403b6bbcfda1bc7db269be5c40c1624df27b3b838d3f8a416648e00e2de5d4
+                  ;;
+                *_aarch64)
+                  uv_name=uv-0.13.10-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.musllinux_1_1_aarch64.whl; \
+                  uv_url=https://files.pythonhosted.org/packages/97/4b/12a9e73be39829da3ece358385c3c019ecdea91a5fc704381d584ad9a387/$uv_name; \
+                  uv_sha256=e89dd26ea831dde70639ba0a798fa04a4c7c0226fd2b241da86218bfa370e495
+                  ;;
+                *) echo "unsupported wheel platform: $WHEEL_PLATFORM" >&2; exit 1 ;;
+              esac
+              uv_wheel="$wheel_tools/$uv_name"
+              # release-download: uv-policy-wheel
+              curl --proto "=https" --tlsv1.2 -fsSL "$uv_url" -o "$uv_wheel"
+              echo "$uv_sha256  $uv_wheel" | sha256sum --strict --check -
+              "$wheel_tools/tools/bin/python" -m pip install --no-cache-dir --only-binary :all: \
+                "$uv_wheel"
+              build_tools="$wheel_tools/build-tools"
+              "$wheel_tools/tools/bin/uv" venv --python "$minimum" "$build_tools"
+              # release-download: python-linux-wheel-build-backends
+              "$wheel_tools/tools/bin/uv" pip sync --python "$build_tools/bin/python" \
+                --require-hashes --only-binary :all: scripts/python-build-requirements.txt
+              export PURRDF_BUILD_PYTHON="$build_tools/bin/python"
+              case "$RUST_TARGET" in
+                x86_64-unknown-linux-gnu)
+                  rust_artifact=rust-1.100.1-x86_64-unknown-linux-gnu.tar.xz; \
+                  rust_sha256=cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea ;;
+                aarch64-unknown-linux-gnu)
+                  rust_artifact=rust-1.100.1-aarch64-unknown-linux-gnu.tar.xz; \
+                  rust_sha256=480fe52727ce7372f0b2597c24e462bb3f25d1dc534a05c3e003cf7254e69153 ;;
+                x86_64-unknown-linux-musl)
+                  rust_artifact=rust-1.100.1-x86_64-unknown-linux-musl.tar.xz; \
+                  rust_sha256=cbc3c78ee08680fd0132d1cee0554e89a8f0160ca10a264c5286317538087029 ;;
+                aarch64-unknown-linux-musl)
+                  rust_artifact=rust-1.100.1-aarch64-unknown-linux-musl.tar.xz; \
+                  rust_sha256=10afd714464f6d80c5bafb3e2fb18baffb5bfbf49735956d4d6e1114436a9659 ;;
+                *) echo "unsupported Rust policy runtime: $RUST_TARGET" >&2; exit 1 ;;
+              esac
+              rust_archive="$wheel_tools/$rust_artifact"
+              rust_source="$wheel_tools/rust-${EXPECTED_RUST}-${RUST_TARGET}"
+              rust_runtime="$wheel_tools/rust-runtime"
+              # release-download: rust-policy-runtime
+              curl --proto "=https" --tlsv1.2 -fsSL \
+                "https://static.rust-lang.org/dist/2026-11-27/$rust_artifact" \
+                -o "$rust_archive"
+              echo "$rust_sha256  $rust_archive" | sha256sum --strict --check -
+              tar -xJf "$rust_archive" -C "$wheel_tools"
+              "$rust_source/install.sh" --prefix="$rust_runtime" --disable-ldconfig
+              export PATH="$rust_runtime/bin:$wheel_tools/tools/bin:$PATH"
+              test -f "$PURRDF_RELEASE_SOURCE/Cargo.lock"
+              # release-download: python-linux-wheel-cargo-dependencies
+              cargo fetch --locked --target "$RUST_TARGET" \
+                --manifest-path "$PURRDF_RELEASE_SOURCE/Cargo.toml"
+              export CARGO_NET_OFFLINE=true
               bash scripts/build-python-release-wheel.sh "$RUST_TARGET" "$WHEEL_PLATFORM" \
                 "$RELEASE_VERSION" "$minimum" "$newer" "$current"
             '
       - if: matrix.image == ''
-        name: Install the release plan's stable Rust version
+        name: Install the verified Rust standalone runtime
+        uses: ./.github/actions/verified-rust-standalone
+        with:
+          target: ${{ matrix.target }}
+      - if: matrix.image == ''
+        name: Fetch the reviewed native wheel dependency graph
         shell: bash
         run: |
-          rustup toolchain install "$EXPECTED_RUST" --profile minimal --target "$RUST_TARGET"
-          printf 'RUSTUP_TOOLCHAIN=%s\n' "$EXPECTED_RUST" >> "$GITHUB_ENV"
+          test -f "$PURRDF_RELEASE_SOURCE/Cargo.lock"
+          # release-download: python-native-wheel-cargo-dependencies
+          cargo fetch --locked --target "$RUST_TARGET" \
+            --manifest-path "$PURRDF_RELEASE_SOURCE/Cargo.toml"
+          printf 'CARGO_NET_OFFLINE=true\n' >> "$GITHUB_ENV"
       - if: matrix.image == ''
-        uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
+        name: Install the verified uv qualification runtime
+        uses: ./.github/actions/verified-uv-standalone
         with:
-          enable-cache: false
+          target: ${{ matrix.target }}
       - if: matrix.image == ''
         id: current
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        name: Install verified Python 3.15.2
+        uses: ./.github/actions/verified-python-standalone
         with:
-          python-version: "3.15"
-          architecture: ${{ matrix.arch }}
+          version: "3.15.2"
+          target: ${{ matrix.target }}
       - if: matrix.image == ''
         id: newer
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        name: Install verified Python 3.14.10
+        uses: ./.github/actions/verified-python-standalone
         with:
-          python-version: "3.14"
-          architecture: ${{ matrix.arch }}
+          version: "3.14.10"
+          target: ${{ matrix.target }}
       - if: matrix.image == ''
         id: minimum
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        name: Install verified Python 3.13.17
+        uses: ./.github/actions/verified-python-standalone
         with:
-          python-version: "3.13"
-          architecture: ${{ matrix.arch }}
+          version: "3.13.17"
+          target: ${{ matrix.target }}
+      - if: matrix.image == ''
+        name: Install the hash-locked wheel build backend
+        shell: bash
+        env:
+          MINIMUM_PYTHON: ${{ steps.minimum.outputs.python-path }}
+        run: |
+          build_tools="$(mktemp -d "$RUNNER_TEMP/purrdf-python-wheel-build.XXXXXX")"
+          uv venv --python "$MINIMUM_PYTHON" "$build_tools"
+          build_python="$build_tools/bin/python"
+          if [[ -f "$build_tools/Scripts/python.exe" ]]; then
+            build_python="$build_tools/Scripts/python.exe"
+          fi
+          # release-download: python-native-wheel-build-backends
+          uv pip sync --python "$build_python" --require-hashes --only-binary :all: \
+            scripts/python-build-requirements.txt
+          printf 'PURRDF_BUILD_PYTHON=%s\n' "$build_python" >> "$GITHUB_ENV"
       - name: Build and install on the native macOS or Windows runner
         if: matrix.image == ''
         shell: bash
@@ -339,13 +453,6 @@ jobs:
         run: >
           bash scripts/build-python-release-wheel.sh "$RUST_TARGET" "$WHEEL_PLATFORM"
           "$RELEASE_VERSION" "$MINIMUM_PYTHON" "$NEWER_PYTHON" "$CURRENT_PYTHON"
-      - uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
-        with:
-          subject-path: release-wheel/*.whl
-      - uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0
-        with:
-          subject-path: release-wheel/*.whl
-          sbom-path: release-wheel-sbom.json
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: wheel-pypi-${{ matrix.name }}
@@ -361,8 +468,36 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  attest-wheels:
+    needs: [targets, wheels]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
+    name: Attest wheel (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          name: wheel-pypi-${{ matrix.name }}
+          path: release-wheel
+      - uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          name: license-evidence-pypi-${{ matrix.name }}
+      - uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
+        with:
+          subject-path: release-wheel/*.whl
+      - uses: actions/attest@59d89421af93a897026c735860bf21b6eb4f7b26 # v4.1.0
+        with:
+          subject-path: release-wheel/*.whl
+          sbom-path: release-wheel-sbom.json
+
   assemble:
-    needs: [targets, build, wheels]
+    needs: [targets, build, wheels, attest-build, attest-wheels]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -437,18 +572,14 @@ jobs:
       - uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
         with:
           subject-path: release-source.json
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        with:
-          python-version: "3.13"
-      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
-        with:
-          enable-cache: false
+      - uses: ./.github/actions/verified-python-publisher
       - name: Compare both candidate projects with the live PyPI inventory
         env:
           RELEASE_VERSION: ${{ needs.targets.outputs.version }}
         run: |
           publisher_env="$(mktemp -d "$RUNNER_TEMP/purrdf-python-publisher.XXXXXX")"
-          uv venv --python 3.13 "$publisher_env"
+          uv venv --python 3.13.17 "$publisher_env"
+          # release-download: python-publisher-qualification-assemble
           uv pip sync --python "$publisher_env/bin/python" --require-hashes --only-binary :all: \
             scripts/python-publisher-requirements.txt
           bash scripts/publish-python-release.sh purrdf "$RELEASE_VERSION" release-dist \

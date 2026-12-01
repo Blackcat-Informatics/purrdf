@@ -457,6 +457,33 @@ The standalone Cargo lockfile binds the same registry crate checksum.
 [GitHub attestation verification](https://cli.github.com/manual/gh_attestation_verify) ·
 [Cargo lockfile guide](https://doc.rust-lang.org/cargo/guide/cargo-toml-vs-cargo-lock.html)
 
+## Release runtime artifacts
+
+Release workflows select Rust components from the signed-version release
+manifest and record each component digest in the download inventory. Native
+Python qualification uses the exact archives published by
+`actions/python-versions`; uv and Syft use their exact upstream release
+archives. The workflows verify repository-recorded SHA-256 values before
+extracting or executing any archive.
+[Rust 1.100.1 release manifest](https://static.rust-lang.org/dist/2026-11-27/channel-rust-1.100.1.toml) ·
+[Python versions manifest](https://github.com/actions/python-versions/blob/main/versions-manifest.json) ·
+[uv 0.13.10 release](https://github.com/astral-sh/uv/releases/tag/0.13.10) ·
+[Syft 1.42.3 release](https://github.com/anchore/syft/releases/tag/v1.42.3)
+
+## Workflow proof grammar
+
+The workflow security gate derives effective shell and environment state from
+GitHub Actions scope precedence. Its shell expansion model follows Bash prompt
+transformation semantics, and its interpreter environment classification
+follows the documented Node.js, npm, Python and Cargo startup controls.
+[GitHub Actions workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax) ·
+[Bash parameter expansion](https://www.gnu.org/software/bash/manual/bash.html#Shell-Parameter-Expansion) ·
+[Node.js command-line environment](https://nodejs.org/api/cli.html#environment-variables) ·
+[Node.js module search paths](https://nodejs.org/api/modules.html#loading-from-the-global-folders) ·
+[npm configuration environment](https://docs.npmjs.com/using-npm/config/#environment-variables) ·
+[Python command-line environment](https://docs.python.org/3/using/cmdline.html#environment-variables) ·
+[Cargo environment variables](https://doc.rust-lang.org/cargo/reference/environment-variables.html)
+
 ## C ABI verification tool
 
 The Ubuntu C ABI job uses the upstream cargo-c 0.10.23 Linux x86-64

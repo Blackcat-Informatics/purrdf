@@ -2,21 +2,18 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 name: wasm-toolchain
 description: >-
-  Install the pinned wasm build toolchain and a Rust build cache: the
-  wasm32-unknown-unknown target, wasm-bindgen-cli matched to the workspace
+  Install the pinned wasm build toolchain and a Rust build cache:
+  wasm-bindgen-cli matched to the workspace
   wasm-bindgen pin (Cargo.toml) — which also generates the Node bindings the
   wasm32 test runner executes — and binaryen (wasm-opt/wasm-dis) matched to the
   Makefile BINARYEN_VERSION. Both binaries are installed from pinned, checksum-
   verified prebuilt release archives — no per-PR source builds — and both pins
   are read from their single source of truth so CI and the npm release never
-  drift. Requires a prior Rust toolchain install and a checked-out repo.
+  drift. Requires a prior Rust toolchain install that already contains the
+  wasm32-unknown-unknown standard library, and a checked-out repo.
 runs:
   using: composite
   steps:
-    - name: Add the wasm32 target
-      shell: bash
-      run: rustup target add wasm32-unknown-unknown
-
     - name: Cache the Rust build
       uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
       with:
@@ -40,15 +37,18 @@ runs:
         GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
+        digest=9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f
         ver="${{ steps.pins.outputs.wasm_bindgen }}"
         base="wasm-bindgen-${ver}-x86_64-unknown-linux-musl"
+        archive="$RUNNER_TEMP/${base}.tar.gz"
+        install_dir="$RUNNER_TEMP/wasm-bindgen-cli"
+        # release-download: wasm-bindgen-cli
         timeout 180 gh release download "$ver" --repo wasm-bindgen/wasm-bindgen \
-          --pattern "${base}.tar.gz" --output /tmp/wb.tar.gz --clobber
-        timeout 180 gh release download "$ver" --repo wasm-bindgen/wasm-bindgen \
-          --pattern "${base}.tar.gz.sha256sum" --output /tmp/wb.sha256 --clobber
-        echo "$(awk '{print $1}' /tmp/wb.sha256)  /tmp/wb.tar.gz" | sha256sum -c -
-        mkdir -p /tmp/wb && tar -xzf /tmp/wb.tar.gz -C /tmp/wb --strip-components=1
-        install -Dm0755 /tmp/wb/wasm-bindgen "$HOME/.cargo/bin/wasm-bindgen"
+          --pattern "${base}.tar.gz" --output "$archive" --clobber
+        echo "$digest  $archive" | sha256sum --strict --check -
+        mkdir -p "$install_dir"
+        tar -xzf "$archive" -C "$install_dir" --strip-components=1
+        install -Dm0755 "$install_dir/wasm-bindgen" "$HOME/.cargo/bin/wasm-bindgen"
         found="$(wasm-bindgen --version | awk '{print $2}')"
         test "$found" = "$ver" || { echo "wasm-bindgen version mismatch: got $found, expected $ver"; exit 1; }
         echo "wasm-bindgen $found installed"

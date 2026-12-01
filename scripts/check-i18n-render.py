@@ -163,7 +163,7 @@ def require_tools() -> str:
     listed = subprocess.run(
         ["cargo", "install", "--list"], check=True, capture_output=True, text=True
     ).stdout
-    found = re.search(r"^mdbook-i18n-helpers v(\S+):$", listed, re.M)
+    found = re.search(r"^mdbook-i18n-helpers v([^\s:(]+)(?: \([^\n)]+\))?:$", listed, re.M)
     if found is None:
         raise SystemExit(
             f"check-i18n-render: `cargo install --list` does not report "

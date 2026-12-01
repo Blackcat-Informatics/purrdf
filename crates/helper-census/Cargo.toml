@@ -43,7 +43,9 @@ syn = { workspace = true }
 proc-macro2 = { workspace = true }
 # Forbidden-name patterns in the ledger are regular expressions.
 regex = { workspace = true }
-# The baseline and the machine-readable index are JSON documents.
+# The baseline and machine-readable index are JSON documents; workflow policy
+# traverses the workspace YAML reader so alternate mapping spellings cannot
+# hide a GitHub Actions `uses` key.
 purrdf-lex = { workspace = true }
 # The glossary gate uses the workspace's one bounded ECMA pattern evaluator.
 purrdf-jsonschema = { workspace = true }
