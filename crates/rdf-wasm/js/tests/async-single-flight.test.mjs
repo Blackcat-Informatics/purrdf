@@ -88,8 +88,8 @@ async function rejection(promise) {
 test("two concurrent jobs issuing the same request without deadlines share one host call", async () => {
   const engine = new QueryEngine();
   const host = handAnswered();
-  const first = engine.queryAsync(local(), join(), { resolveService: host.resolveService });
-  const second = engine.queryAsync(local(), join(), { resolveService: host.resolveService });
+  const first = engine.queryAsync(local(), join(), { networkProfile: "v4-unrestricted", resolveService: host.resolveService });
+  const second = engine.queryAsync(local(), join(), { networkProfile: "v4-unrestricted", resolveService: host.resolveService });
   assert.equal(host.calls.length, 1, "the second job joined the first job's call");
   assert.equal(host.calls[0].ctx.remainingDeadlineMs, undefined);
   host.calls[0].answer(remote("shared"));
@@ -104,8 +104,8 @@ test("a job stopped while it waits abandons only itself; the host's signal waits
   const host = handAnswered();
   const stopFirst = new AbortController();
   const stopSecond = new AbortController();
-  const first = engine.queryAsync(local(), join(), { resolveService: host.resolveService, signal: stopFirst.signal });
-  const second = engine.queryAsync(local(), join(), { resolveService: host.resolveService, signal: stopSecond.signal });
+  const first = engine.queryAsync(local(), join(), { networkProfile: "v4-unrestricted", resolveService: host.resolveService, signal: stopFirst.signal });
+  const second = engine.queryAsync(local(), join(), { networkProfile: "v4-unrestricted", resolveService: host.resolveService, signal: stopSecond.signal });
   assert.equal(host.calls.length, 1);
   const hostSignal = host.calls[0].ctx.signal;
 
@@ -126,8 +126,8 @@ test("the host's signal aborts once every job waiting on the call has been stopp
   const host = handAnswered();
   const stopFirst = new AbortController();
   const stopSecond = new AbortController();
-  const first = engine.queryAsync(local(), join(), { resolveService: host.resolveService, signal: stopFirst.signal });
-  const second = engine.queryAsync(local(), join(), { resolveService: host.resolveService, signal: stopSecond.signal });
+  const first = engine.queryAsync(local(), join(), { networkProfile: "v4-unrestricted", resolveService: host.resolveService, signal: stopFirst.signal });
+  const second = engine.queryAsync(local(), join(), { networkProfile: "v4-unrestricted", resolveService: host.resolveService, signal: stopSecond.signal });
   assert.equal(host.calls.length, 1);
   const hostSignal = host.calls[0].ctx.signal;
 
@@ -150,8 +150,8 @@ test("the host's signal aborts once every job waiting on the call has been stopp
 test("the same request under SERVICE and SERVICE SILENT is two host calls, each told its own silent", async () => {
   const engine = new QueryEngine();
   const host = handAnswered();
-  const plain = engine.queryAsync(local(), join(false), { resolveService: host.resolveService });
-  const silent = engine.queryAsync(local(), join(true), { resolveService: host.resolveService });
+  const plain = engine.queryAsync(local(), join(false), { networkProfile: "v4-unrestricted", resolveService: host.resolveService });
+  const silent = engine.queryAsync(local(), join(true), { networkProfile: "v4-unrestricted", resolveService: host.resolveService });
   assert.equal(host.calls.length, 2);
   assert.equal(host.calls[0].request.queryText, host.calls[1].request.queryText, "the requests are identical");
   assert.equal(host.calls[0].ctx.silent, false);
@@ -166,12 +166,12 @@ test("a different cell ceiling is its own host call; the same ceiling is shared"
   const engine = new QueryEngine();
   const host = handAnswered();
   const capped = engine.queryGovernedAsync(local(), join(), {
-    resolveService: host.resolveService,
+    networkProfile: "v4-unrestricted", resolveService: host.resolveService,
     maxIntermediateCells: 100_000,
   });
-  const uncapped = engine.queryGovernedAsync(local(), join(), { resolveService: host.resolveService });
+  const uncapped = engine.queryGovernedAsync(local(), join(), { networkProfile: "v4-unrestricted", resolveService: host.resolveService });
   const sameCap = engine.queryGovernedAsync(local(), join(), {
-    resolveService: host.resolveService,
+    networkProfile: "v4-unrestricted", resolveService: host.resolveService,
     maxIntermediateCells: 100_000,
   });
   assert.equal(host.calls.length, 2, "the uncapped job has its own call; the second capped job shares the first's");
@@ -192,9 +192,9 @@ test("a different cell ceiling is its own host call; the same ceiling is shared"
 test("a job whose deadline is later than the in-flight call's is its own call; an earlier one shares it", async () => {
   const engine = new QueryEngine();
   const host = handAnswered();
-  const short = engine.queryGovernedAsync(local(), join(), { resolveService: host.resolveService, deadlineMs: 20_000 });
-  const long = engine.queryGovernedAsync(local(), join(), { resolveService: host.resolveService, deadlineMs: 60_000 });
-  const shorter = engine.queryGovernedAsync(local(), join(), { resolveService: host.resolveService, deadlineMs: 10_000 });
+  const short = engine.queryGovernedAsync(local(), join(), { networkProfile: "v4-unrestricted", resolveService: host.resolveService, deadlineMs: 20_000 });
+  const long = engine.queryGovernedAsync(local(), join(), { networkProfile: "v4-unrestricted", resolveService: host.resolveService, deadlineMs: 60_000 });
+  const shorter = engine.queryGovernedAsync(local(), join(), { networkProfile: "v4-unrestricted", resolveService: host.resolveService, deadlineMs: 10_000 });
   assert.equal(host.calls.length, 2, "the 60 s job was not bound by the 20 s call; the 10 s job was");
   const [shortCall, longCall] = host.calls;
   assert.ok(shortCall.ctx.remainingDeadlineMs <= 20_000, `told ${shortCall.ctx.remainingDeadlineMs}`);
@@ -216,10 +216,10 @@ test("a job whose deadline is later than the in-flight call's is its own call; a
 test("a job without a deadline never joins a call bounded by one; a job with one joins an unbounded call", async () => {
   const engine = new QueryEngine();
   const host = handAnswered();
-  const bounded = engine.queryGovernedAsync(local(), join(), { resolveService: host.resolveService, deadlineMs: 60_000 });
-  const unbounded = engine.queryGovernedAsync(local(), join(), { resolveService: host.resolveService });
+  const bounded = engine.queryGovernedAsync(local(), join(), { networkProfile: "v4-unrestricted", resolveService: host.resolveService, deadlineMs: 60_000 });
+  const unbounded = engine.queryGovernedAsync(local(), join(), { networkProfile: "v4-unrestricted", resolveService: host.resolveService });
   const boundedLater = engine.queryGovernedAsync(local(), join(), {
-    resolveService: host.resolveService,
+    networkProfile: "v4-unrestricted", resolveService: host.resolveService,
     deadlineMs: 90_000,
   });
   assert.equal(host.calls.length, 2);
@@ -249,8 +249,8 @@ test("a short-deadline job's timed-out call is never a SILENT failure for a job 
     }
     return Promise.resolve(remote("full"));
   };
-  const short = engine.queryGovernedAsync(local(), join(true), { resolveService, deadlineMs: 5_000 });
-  const long = engine.queryGovernedAsync(local(), join(true), { resolveService, deadlineMs: 60_000 });
+  const short = engine.queryGovernedAsync(local(), join(true), { networkProfile: "v4-unrestricted", resolveService, deadlineMs: 5_000 });
+  const long = engine.queryGovernedAsync(local(), join(true), { networkProfile: "v4-unrestricted", resolveService, deadlineMs: 60_000 });
   assert.equal(calls.length, 2, "the 60 s job asked the host itself");
   assert.equal(calls[0].ctx.silent, true);
   assert.equal(calls[1].ctx.silent, true);
@@ -276,10 +276,10 @@ test("one job asks the host once for a request it repeats; sequential jobs each 
     asked += 1;
     return remote("m");
   };
-  const first = await engine.queryAsync(local(), TWICE, { resolveService });
+  const first = await engine.queryAsync(local(), TWICE, { networkProfile: "v4-unrestricted", resolveService });
   assert.equal(asked, 1, "the second SERVICE of the same job was answered from the job's memo");
   assert.deepEqual(rowsOf(first), [...ONCE, ...ONCE].sort(), "both branches joined the answer");
-  const second = await engine.queryAsync(local(), TWICE, { resolveService });
+  const second = await engine.queryAsync(local(), TWICE, { networkProfile: "v4-unrestricted", resolveService });
   assert.equal(asked, 2, "a later job does not reuse an earlier job's answer");
   assert.deepEqual(rowsOf(second), [...ONCE, ...ONCE].sort());
 });

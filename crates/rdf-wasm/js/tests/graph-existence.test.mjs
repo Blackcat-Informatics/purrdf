@@ -69,7 +69,7 @@ for (const mode of modes) {
       let loads = 0;
       const options = {
         signal: controller.signal,
-        resolveLoad: () => {
+        networkProfile: "v4-unrestricted", resolveLoad: () => {
           loads += 1;
           controller.abort();
           return new Promise(() => {});

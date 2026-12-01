@@ -153,7 +153,7 @@ test("explainQueryAsync explains a SERVICE join over the host's answer; the sync
 
   // The asynchronous lane explains it, over the resolver's answer.
   const explainMock = recordingResolver(async () => REMOTE_OX);
-  const explained = await engine.explainQueryAsync(local(), query, { resolveService: explainMock.resolveService }).then(result => result.body);
+  const explained = await engine.explainQueryAsync(local(), query, { networkProfile: "v4-unrestricted", resolveService: explainMock.resolveService }).then(result => result.body);
   assert.equal(explainMock.calls.length, 1, "one SERVICE clause, one remote request");
   const [{ request, ctx }] = explainMock.calls;
   assert.equal(request.kind, "service");
@@ -165,7 +165,7 @@ test("explainQueryAsync explains a SERVICE join over the host's answer; the sync
   // The measured run is the evaluation `queryAsync` performs: the same forwarded text,
   // and a projection whose row count is the number of rows `queryAsync` answers.
   const queryMock = recordingResolver(async () => REMOTE_OX);
-  const result = await engine.queryAsync(local(), query, { resolveService: queryMock.resolveService });
+  const result = await engine.queryAsync(local(), query, { networkProfile: "v4-unrestricted", resolveService: queryMock.resolveService });
   assert.equal(queryMock.calls[0].request.queryText, request.queryText);
   const answered = result.rows.toArray().length;
   assert.equal(answered, 2);
@@ -181,12 +181,12 @@ test("SERVICE SILENT under explainQueryAsync: a failing resolver is the join ide
   const failing = () => recordingResolver(async () => ({ kind: "transport", message: "endpoint unreachable" }));
 
   const explainMock = failing();
-  const explained = await engine.explainQueryAsync(local(), query, { resolveService: explainMock.resolveService }).then(result => result.body);
+  const explained = await engine.explainQueryAsync(local(), query, { networkProfile: "v4-unrestricted", resolveService: explainMock.resolveService }).then(result => result.body);
   assert.equal(explainMock.calls.length, 1, "SILENT still asked the endpoint");
   assert.equal(explainMock.calls[0].ctx.silent, true);
 
   const queryMock = failing();
-  const result = await engine.queryAsync(local(), query, { resolveService: queryMock.resolveService });
+  const result = await engine.queryAsync(local(), query, { networkProfile: "v4-unrestricted", resolveService: queryMock.resolveService });
   const identityRows = result.rows.toArray();
   assert.equal(identityRows.length, 2);
   assert.ok(identityRows.every((row) => row.x === undefined), "nothing remote is bound");
@@ -196,7 +196,7 @@ test("SERVICE SILENT under explainQueryAsync: a failing resolver is the join ide
 
   // The non-SILENT neighbour of the same failure rejects, with the transport's words.
   const loud = await rejection(
-    engine.explainQueryAsync(local(), joinQuery(false), { resolveService: failing().resolveService }).then(result => result.body),
+    engine.explainQueryAsync(local(), joinQuery(false), { networkProfile: "v4-unrestricted", resolveService: failing().resolveService }).then(result => result.body),
   );
   assert.match(loud.message, /SERVICE <http:\/\/example\.org\/sparql>: transport: endpoint unreachable/);
 });

@@ -77,7 +77,7 @@ test("no-ceiling execution preserves cancellation and refuses ignored options", 
   ]) {
     const controller = new AbortController();
     const stop = () => { controller.abort(); return new Promise(() => {}); };
-    const stopped = await call({ noCeiling: true, signal: controller.signal, resolveService: stop, resolveLoad: stop });
+    const stopped = await call({ noCeiling: true, signal: controller.signal, networkProfile: "v4-unrestricted", resolveService: stop, resolveLoad: stop });
     assert.equal(stopped.tripped.cause, "cancelled");
   }
   for (const noCeiling of [true, false]) {

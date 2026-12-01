@@ -128,6 +128,16 @@ Error` in `roundtrip.test.mjs` exercises the format resolver's wasm-only
 It uses an unregistered media type; native Rust owns format classification and
 YAML-LD empty-stream semantics. Run only this named case for that host obligation.
 
+The packaged case `a catalog denies an endpoint it does not list, before any host call`
+in `async.test.mjs` exercises the network-profile decision across wasm-bindgen and JSPI.
+A handler with an explicit `secure-v1` profile but no catalog is refused before
+JavaScript runs; profile omission without a catalog preserves the v4 host behavior. The
+listed neighbour with a catalog selects secure-v1 and crosses the host boundary once
+with its ordered profile headers, credential, User-Agent and timeout. Native
+`http_exchange` coverage owns the
+fixed and variable `SERVICE`, `LOAD`, and visible-redirect authorization semantics. Run
+only this named package case for the WASM host obligation.
+
 The packaged case `wasm_shacl_apply_rules: maxStoredFacts reaches the evaluator
 and names the host control` checks BigInt argument transport, a JavaScript Error
 and its host-specific control name, and returned string ownership. Its fixture

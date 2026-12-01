@@ -1660,7 +1660,7 @@ export class QueryEngine {
 export type ServiceCapabilityName = "query" | "network" | "credentials";
 
 /**
- * One service's profile, as `ServiceCatalog.addService`/`setFallback` take it
+ * One service's profile, as `ServiceCatalog.addService`/`allowUnlisted` take it
  * (`JSON.stringify` it). A host-resolved request needs `query` and `network`; a
  * `credential` also needs `credentials`. `headers` are `[name, value]` pairs because order
  * and repeated names are significant. Unknown keys and capability names are refused.
@@ -1696,6 +1696,8 @@ export class ServiceCatalog {
   addService(endpoint: string, profileJson: string): void;
   /** Apply `profileJson` to every service with no entry of its own. */
   setFallback(profileJson: string): void;
+  /** Explicitly allow every unlisted destination under `profileJson`. */
+  allowUnlisted(profileJson: string): void;
   /** An independent copy of this catalog: later changes to either leave the other as it is. */
   copy(): ServiceCatalog;
   free(): void;
@@ -2038,6 +2040,9 @@ export type AsyncLoadResolver = (
   ctx: AsyncLoadContext,
 ) => AsyncLoadAnswer | Promise<AsyncLoadAnswer>;
 
+/** The network policy applied when an asynchronous job installs a host resolver. */
+export type HostNetworkProfile = "secure-v1" | "v4-unrestricted";
+
 /** The options every asynchronous twin accepts beside its operation's own. */
 export interface AsyncHostOptions {
   /** Answers each `SERVICE` effect. Without it a `SERVICE` fails as it does synchronously: an error, and under `SILENT` the join identity. */
@@ -2050,6 +2055,19 @@ export interface AsyncHostOptions {
   readonly yieldEveryPolls?: number | null;
   /** The policy host-resolved `SERVICE` requests and `LOAD` fetches are authorized against. Needs a handler to govern. */
   readonly catalog?: ServiceCatalog | null;
+  /**
+   * Host network policy. With this option omitted, `catalog` selects `secure-v1`, while
+   * a resolver without a catalog retains unrestricted v4 behavior for compatibility.
+   * Explicit `secure-v1` requires a catalog. `v4-unrestricted` names the compatibility
+   * decision explicitly and cannot be combined with a catalog; use
+   * `ServiceCatalog.allowUnlisted` to grant
+   * otherwise-unlisted destinations under the secure profile. The resolver must reject
+   * loopback, link-local, private-range and cloud-metadata addresses after DNS resolution,
+   * pin the resolved address against rebinding, expose redirects for fresh authorization,
+   * keep credentials on their catalogued origin, enforce the request timeout through body
+   * reading, and cap each response before buffering it.
+   */
+  readonly networkProfile?: HostNetworkProfile | null;
   /** Endpoints answered in process from a snapshot of a dataset, with no host call. */
   readonly localServices?: Readonly<Record<string, Dataset>> | null;
   /** Not accepted: cancel an asynchronous twin through `signal`. */

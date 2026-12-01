@@ -40,7 +40,7 @@ report.asyncBefore = await settle(() => engine.queryAsync(data, SHALLOW));
 // under the host-fault code without the handler's words) and one whose host reports a
 // typed transport failure: both are errors of their own job, never a poisoning.
 const faultedRun = engine.queryAsync(data, SERVICE_QUERY, {
-  resolveService: () => Promise.reject(new Error("the example.org endpoint refused")),
+  networkProfile: "v4-unrestricted", resolveService: () => Promise.reject(new Error("the example.org endpoint refused")),
 });
 faultedRun.catch((error) => {
   report.faultedCode = error.code;
@@ -48,7 +48,7 @@ faultedRun.catch((error) => {
 report.faulted = await settle(() => faultedRun);
 report.typedFailure = await settle(() =>
   engine.queryAsync(data, SERVICE_QUERY, {
-    resolveService: () => ({ kind: "transport", message: "the example.org endpoint is unreachable" }),
+    networkProfile: "v4-unrestricted", resolveService: () => ({ kind: "transport", message: "the example.org endpoint is unreachable" }),
   }),
 );
 // After them, every lane still answers exactly, on the objects that ran the jobs and on
@@ -66,7 +66,7 @@ const asked = new Promise((resolve) => {
 });
 const inFlight = settle(() =>
   engine.queryAsync(data, SERVICE_QUERY, {
-    resolveService: () => {
+    networkProfile: "v4-unrestricted", resolveService: () => {
       serviceAsked();
       return new Promise(() => {});
     },
@@ -76,7 +76,7 @@ await asked;
 
 // A distinct endpoint prevents sharing the independently parked job's exchange.
 report.trapped = await settle(() => engine.queryAsync(data, SERVICE_QUERY.replace("sparql>", "trap>"), {
-  resolveService: () => {
+  networkProfile: "v4-unrestricted", resolveService: () => {
     globalThis.__purrdfArmTestTrap = true;
     return raw.__purrdf_test_trap();
   },

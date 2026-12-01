@@ -22,8 +22,8 @@ use purrdf_sparql_eval::{
     CancellationFlag, GraphResolveRequest, GraphResolver, HttpExchange, HttpExchangeRequest,
     HttpFailure, HttpGraphResolver, HttpMethod, HttpOutcome, HttpRemoteQuerySource, HttpResponse,
     HttpStatus, LoadError, NativeSparqlEngine, QueryGovernors, QueryOptions, RemoteError,
-    ServiceCapabilities, ServiceCapability, ServiceCatalog, ServiceProfile, ServiceRequest,
-    ServiceResolver, StopSignal,
+    SecureHostNetworkProfileV1, ServiceCapabilities, ServiceCapability, ServiceCatalog,
+    ServiceProfile, ServiceRequest, ServiceResolver, StopSignal,
 };
 
 const PREDICATE: &str = "http://example.org/body";
@@ -292,8 +292,8 @@ fn service_and_load_share_one_exchange_with_their_own_request_shapes() {
     );
 }
 
-/// A catalog refusal happens before the exchange, for `SERVICE`, for `LOAD`, and for a
-/// `LOAD` redirect into a refused origin, while the allowed neighbour is fetched.
+/// The secure-v1 profile refuses fixed and variable `SERVICE` targets, `LOAD`, and a
+/// `LOAD` redirect before their exchange, while adjacent catalogued targets are fetched.
 #[test]
 fn a_catalog_denial_never_reaches_the_host_beside_an_allowed_neighbour() {
     let host = Host::new(vec![
@@ -318,8 +318,14 @@ fn a_catalog_denial_never_reaches_the_host_beside_an_allowed_neighbour() {
             Route::Redirect(302, Some("https://closed.example/doc")),
         ),
     ]);
-    let source = HttpRemoteQuerySource::new(&host).with_catalog(open_catalog());
-    let graphs = resolver(&host).with_catalog(open_catalog());
+    let source =
+        HttpRemoteQuerySource::secure_v1(&host, SecureHostNetworkProfileV1::new(open_catalog()));
+    let graphs = HttpGraphResolver::secure_v1(
+        &host,
+        decode as Decoder,
+        "text/plain",
+        SecureHostNetworkProfileV1::new(open_catalog()),
+    );
 
     assert!(matches!(
         service(&source, "https://closed.example/sparql"),
@@ -329,6 +335,27 @@ fn a_catalog_denial_never_reaches_the_host_beside_an_allowed_neighbour() {
         load(&graphs, "https://closed.example/doc"),
         Err(LoadError::Denied(_))
     ));
+    let empty = RdfDatasetBuilder::new().freeze().expect("empty dataset");
+    let variable = NativeSparqlEngine::new()
+        .query_governed_with_source(
+            &empty,
+            SparqlRequest {
+                query: "SELECT ?n WHERE { VALUES ?g { <https://closed.example/sparql> } \
+                        SERVICE ?g { ?s ?p ?n } }",
+                base_iri: None,
+                substitutions: &[],
+            },
+            &source,
+            &QueryOptions::EMPTY,
+            &QueryGovernors::UNBOUNDED,
+        )
+        .expect_err("the bound variable endpoint is denied");
+    assert!(
+        variable
+            .to_string()
+            .contains("no profile is configured for this service"),
+        "{variable}"
+    );
     assert!(host.targets().is_empty(), "a denial issues no request");
 
     assert_eq!(service(&source, "https://open.example/sparql"), Ok(1));
