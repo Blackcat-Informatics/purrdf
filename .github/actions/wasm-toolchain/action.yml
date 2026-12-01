@@ -35,10 +35,11 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
+        VERIFIED_WASM_BINDGEN_VERSION: ${{ steps.pins.outputs.wasm_bindgen }}
       run: |
         set -euo pipefail
         digest=9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f
-        ver="${{ steps.pins.outputs.wasm_bindgen }}"
+        ver="$VERIFIED_WASM_BINDGEN_VERSION"
         base="wasm-bindgen-${ver}-x86_64-unknown-linux-musl"
         archive="$RUNNER_TEMP/${base}.tar.gz"
         install_dir="$RUNNER_TEMP/wasm-bindgen-cli"
