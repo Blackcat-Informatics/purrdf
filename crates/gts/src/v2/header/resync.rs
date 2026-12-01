@@ -165,6 +165,12 @@ impl<'a> ResyncScan<'a> {
             if prefix.place != offset as u64 {
                 continue;
             }
+            budget
+                .charge_resync(RESYNC_MAX_BYTES as u64)
+                .map_err(|requested_total| ResyncRefusal {
+                    offset,
+                    requested_total,
+                })?;
             let item = match Item::first_with_depth(bytes, self.max_depth) {
                 Ok(Some(item)) => item,
                 Err(error) if matches!(error.kind(), DecodeErrorKind::Depth { .. }) => {
@@ -176,12 +182,6 @@ impl<'a> ResyncScan<'a> {
                 Ok(None) | Err(_) => continue,
             };
             let bytes = item.bytes();
-            budget
-                .charge_resync(RESYNC_MAX_BYTES as u64)
-                .map_err(|requested_total| ResyncRefusal {
-                    offset,
-                    requested_total,
-                })?;
             if let Ok((header, stored, len)) = prefix.read_tail(bytes)
                 && header.identifier.as_ref().is_some_and(|id| stored == id)
             {

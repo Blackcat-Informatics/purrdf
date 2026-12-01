@@ -3279,6 +3279,30 @@ fn scanned_openers_preserve_the_difference_between_torn_and_undelimitable_prefix
 }
 
 #[test]
+fn resync_charges_a_true_place_before_reading_a_truncated_candidate_tail() {
+    let bytes = include_bytes!("fixtures/v2/P1/resync-first-byte-foreign.whole.bin");
+    let start = 2;
+    let end = start + Item::first(&bytes[start..]).unwrap().unwrap().bytes().len();
+    let truncated = &bytes[..end - 1];
+    let mut capacity = ReadCapacity::default();
+    capacity.payload.decoded_bytes_per_read = 4_095;
+    let refusal = read(truncated, capacity).unwrap_err();
+    assert_eq!(refusal.offset, start);
+    assert!(matches!(
+        refusal.failure,
+        ReadFailure::PayloadRefusal(PayloadRefusal::TotalDecoded(4_096))
+    ));
+
+    capacity.payload.decoded_bytes_per_read = 4_096;
+    let error = read(truncated, capacity).unwrap_err();
+    assert!(matches!(error.failure, ReadFailure::Framing(_)));
+    let graph = second_at_capacity(&bytes[..end], capacity);
+    assert_eq!(graph.resynchronizations.len(), 1);
+    assert_eq!(graph.resynchronizations[0].offset, start);
+    assert!(graph.recovery_refusal.is_none());
+}
+
+#[test]
 fn a_resync_opener_in_a_damaged_prefix_respects_the_read_limits() {
     let bytes = include_bytes!("fixtures/v2/P1/resync-first-byte-foreign.whole.bin");
     let mut limits = ReadLimits::default();
