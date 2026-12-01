@@ -214,7 +214,15 @@ fn record_is_bound(
     step: &RunStep<'_>,
 ) -> bool {
     let command = shell_code(&commands[acquisition].1);
-    if nested_shell_execution(command) || persistent_shell_state_change(command) {
+    let parsed = ParsedShell::new(command);
+    if !parsed.separators.is_empty()
+        || parsed
+            .invocations
+            .iter()
+            .any(|invocation| shell_program_with_context(invocation, None).is_err())
+        || nested_shell_execution(command)
+        || persistent_shell_state_change(command)
+    {
         return false;
     }
     let paired_selector = commands[..acquisition].iter().any(|(_, candidate)| {
@@ -798,7 +806,7 @@ impl ParsedShell {
         let mut fixed_operands = vec![Vec::new()];
         let mut separators = Vec::new();
         for token in shell_tokens_with_context(command) {
-            if shell_separator(&token.value) {
+            if token.separator {
                 separators.push(token.value);
                 invocations.push(Vec::new());
                 runtime_expansions.push(Vec::new());
@@ -1711,9 +1719,11 @@ struct ShellOptionSpec {
 }
 
 #[derive(Clone, Copy)]
-struct ShellOptionScan {
+struct ShellOptionScan<'a> {
     next: usize,
     query_only: bool,
+    changes_directory: bool,
+    entrypoint: Option<&'a str>,
 }
 
 const fn shell_option(
@@ -1954,6 +1964,9 @@ fn shell_program_with_context<'a>(
                         true,
                         None,
                     )?;
+                    if expansions.is_none() && scan.changes_directory {
+                        return Err(());
+                    }
                     if scan.query_only {
                         return Ok(None);
                     }
@@ -1975,6 +1988,9 @@ fn shell_program_with_context<'a>(
                     true,
                     None,
                 )?;
+                if expansions.is_none() && scan.changes_directory {
+                    return Err(());
+                }
                 if scan.query_only {
                     return Ok(None);
                 }
@@ -2010,14 +2026,14 @@ fn shell_program_with_context<'a>(
     }
 }
 
-fn scan_shell_options(
-    invocation: &[String],
+fn scan_shell_options<'a>(
+    invocation: &'a [String],
     expansions: Option<&[bool]>,
     mut index: usize,
     specs: &[ShellOptionSpec],
     reject_expanded_boundary: bool,
     fixed_operands: Option<&[bool]>,
-) -> Result<ShellOptionScan, ()> {
+) -> Result<ShellOptionScan<'a>, ()> {
     let missing_or_variable = |index, spec: &ShellOptionSpec| {
         invocation.get(index).is_none()
             || expansions.is_some_and(|values| values.get(index).copied().unwrap_or(true))
@@ -2026,11 +2042,15 @@ fn scan_shell_options(
                         .is_some_and(|values| values.get(index).copied().unwrap_or(false)))
     };
     let mut query_only = false;
+    let mut changes_directory = false;
+    let mut entrypoint = None;
     while let Some(token) = invocation.get(index).map(|token| shell_word(token)) {
         if token == "--" {
             return Ok(ShellOptionScan {
                 next: index + 1,
                 query_only,
+                changes_directory,
+                entrypoint,
             });
         }
         if query_only && (!token.starts_with('-') || token == "-") {
@@ -2049,24 +2069,34 @@ fn scan_shell_options(
             return Err(());
         }
         if token.starts_with("--") {
-            let (name, attached) = token
+            let (name, operand) = token
                 .split_once('=')
-                .map_or((token, false), |(name, _)| (name, true));
+                .map_or((token, None), |(name, operand)| (name, Some(operand)));
             let spec = specs
                 .iter()
                 .find(|spec| spec.long == Some(name))
                 .ok_or(())?;
             match spec.mode {
-                ShellOptionMode::Flag | ShellOptionMode::Query if attached => return Err(()),
-                ShellOptionMode::Value if !attached => {
-                    index += 1;
-                    if missing_or_variable(index, spec) {
-                        return Err(());
-                    }
+                ShellOptionMode::Flag | ShellOptionMode::Query if operand.is_some() => {
+                    return Err(());
                 }
                 ShellOptionMode::OptionalAttached | ShellOptionMode::Flag => {}
                 ShellOptionMode::Query => query_only = true,
-                ShellOptionMode::Value => {}
+                ShellOptionMode::Value => {
+                    let operand = if let Some(operand) = operand {
+                        operand
+                    } else {
+                        index += 1;
+                        if missing_or_variable(index, spec) {
+                            return Err(());
+                        }
+                        invocation[index].as_str()
+                    };
+                    changes_directory |= matches!(name, "--chdir" | "--chroot");
+                    if name == "--entrypoint" {
+                        entrypoint = Some(operand);
+                    }
+                }
             }
             index += 1;
             continue;
@@ -2082,6 +2112,7 @@ fn scan_shell_options(
                 ShellOptionMode::Query => query_only = true,
                 ShellOptionMode::OptionalAttached => return Err(()),
                 ShellOptionMode::Value => {
+                    changes_directory |= matches!(spec.long, Some("--chdir" | "--chroot"));
                     if characters.peek().is_none() {
                         index += 1;
                         if missing_or_variable(index, spec) {
@@ -2097,6 +2128,8 @@ fn scan_shell_options(
     Ok(ShellOptionScan {
         next: index,
         query_only,
+        changes_directory,
+        entrypoint,
     })
 }
 
@@ -2104,6 +2137,39 @@ struct ShellToken {
     value: String,
     runtime_expansion: bool,
     variable_arity: bool,
+    separator: bool,
+}
+
+#[derive(Default)]
+struct ShellWord {
+    value: String,
+    runtime_expansion: bool,
+    variable_arity: bool,
+    quoted_or_escaped: bool,
+}
+
+impl ShellWord {
+    fn flush(&mut self, tokens: &mut Vec<ShellToken>) {
+        if self.quoted_or_escaped || !self.value.is_empty() {
+            tokens.push(ShellToken {
+                value: std::mem::take(&mut self.value),
+                runtime_expansion: self.runtime_expansion,
+                variable_arity: self.variable_arity,
+                separator: false,
+            });
+        }
+        self.runtime_expansion = false;
+        self.variable_arity = false;
+        self.quoted_or_escaped = false;
+    }
+
+    fn take_redirection_prefix(&mut self) -> String {
+        if !self.quoted_or_escaped && self.value.bytes().all(|byte| byte.is_ascii_digit()) {
+            std::mem::take(&mut self.value)
+        } else {
+            String::new()
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2122,9 +2188,7 @@ fn shell_tokens(command: &str) -> Vec<String> {
 
 fn shell_tokens_with_context(command: &str) -> Vec<ShellToken> {
     let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut runtime_expansion = false;
-    let mut variable_arity = false;
+    let mut word = ShellWord::default();
     let mut quote = None;
     let mut characters = command.chars().peekable();
     while let Some(character) = characters.next() {
@@ -2138,28 +2202,28 @@ fn shell_tokens_with_context(command: &str) -> Vec<ShellToken> {
             } else if character == '\\' && delimiter != Quote::Single {
                 if let Some(escaped) = characters.next() {
                     if delimiter == Quote::AnsiC {
-                        if !push_ansi_c_quoted_escape(escaped, &mut characters, &mut current) {
-                            runtime_expansion = true;
-                            variable_arity = true;
-                            current.push('$');
+                        if !push_ansi_c_quoted_escape(escaped, &mut characters, &mut word.value) {
+                            word.runtime_expansion = true;
+                            word.variable_arity = true;
+                            word.value.push('$');
                         }
                     } else {
-                        push_double_quoted_escape(escaped, &mut current);
+                        push_double_quoted_escape(escaped, &mut word.value);
                     }
                 } else {
-                    current.push('\\');
+                    word.value.push('\\');
                 }
             } else {
                 if delimiter == Quote::Double && matches!(character, '$' | '`') {
-                    runtime_expansion = true;
+                    word.runtime_expansion = true;
                     // Admit simple quoted scalar substitutions as one argument.
                     // Other substitutions may splice words and are not proved here.
-                    variable_arity |= character != '$'
+                    word.variable_arity |= character != '$'
                         || !characters
                             .peek()
                             .is_some_and(|next| next.is_ascii_alphabetic() || *next == '_');
                 }
-                current.push(character);
+                word.value.push(character);
             }
             continue;
         }
@@ -2167,80 +2231,64 @@ fn shell_tokens_with_context(command: &str) -> Vec<ShellToken> {
             '$' if characters.peek() == Some(&'\'') => {
                 characters.next();
                 quote = Some(Quote::AnsiC);
+                word.quoted_or_escaped = true;
             }
-            '\'' => quote = Some(Quote::Single),
-            '"' => quote = Some(Quote::Double),
+            '\'' | '"' => {
+                quote = Some(if character == '\'' {
+                    Quote::Single
+                } else {
+                    Quote::Double
+                });
+                word.quoted_or_escaped = true;
+            }
             '\\' => {
                 if let Some(escaped) = characters.next()
                     && escaped != '\n'
                 {
-                    current.push(escaped);
+                    word.value.push(escaped);
+                    word.quoted_or_escaped = true;
                 }
             }
             character if character.is_whitespace() => {
-                push_shell_token(
-                    &mut tokens,
-                    &mut current,
-                    &mut runtime_expansion,
-                    &mut variable_arity,
-                );
+                word.flush(&mut tokens);
             }
             ';' | '|' | '&' => {
-                push_shell_token(
-                    &mut tokens,
-                    &mut current,
-                    &mut runtime_expansion,
-                    &mut variable_arity,
-                );
+                word.flush(&mut tokens);
                 let mut operator = character.to_string();
                 if characters.peek().is_some_and(|next| *next == character) {
                     operator.push(character);
                     characters.next();
                 }
                 tokens.push(ShellToken {
+                    separator: shell_separator(&operator),
                     value: operator,
                     runtime_expansion: false,
                     variable_arity: false,
                 });
             }
             '>' => {
-                let prefix = if current.bytes().all(|byte| byte.is_ascii_digit()) {
-                    runtime_expansion = false;
-                    variable_arity = false;
-                    std::mem::take(&mut current)
-                } else {
-                    String::new()
-                };
-                push_shell_token(
-                    &mut tokens,
-                    &mut current,
-                    &mut runtime_expansion,
-                    &mut variable_arity,
-                );
+                let prefix = word.take_redirection_prefix();
+                word.flush(&mut tokens);
                 let mut operator = format!("{prefix}>");
                 if characters.peek().is_some_and(|next| *next == '>') {
                     operator.push('>');
                     characters.next();
                 }
                 tokens.push(ShellToken {
+                    separator: false,
                     value: operator,
                     runtime_expansion: false,
                     variable_arity: false,
                 });
             }
             _ => {
-                runtime_expansion |= matches!(character, '$' | '`');
-                variable_arity |= matches!(character, '$' | '`' | '*' | '?' | '[' | '{');
-                current.push(character);
+                word.runtime_expansion |= matches!(character, '$' | '`');
+                word.variable_arity |= matches!(character, '$' | '`' | '*' | '?' | '[' | '{');
+                word.value.push(character);
             }
         }
     }
-    push_shell_token(
-        &mut tokens,
-        &mut current,
-        &mut runtime_expansion,
-        &mut variable_arity,
-    );
+    word.flush(&mut tokens);
     tokens
 }
 
@@ -2407,21 +2455,6 @@ fn ansi_c_digits(
         value = Some(value.unwrap_or(0) * radix + digit);
     }
     value
-}
-
-fn push_shell_token(
-    tokens: &mut Vec<ShellToken>,
-    current: &mut String,
-    runtime_expansion: &mut bool,
-    variable_arity: &mut bool,
-) {
-    if !current.is_empty() {
-        tokens.push(ShellToken {
-            value: std::mem::take(current),
-            runtime_expansion: std::mem::take(runtime_expansion),
-            variable_arity: std::mem::take(variable_arity),
-        });
-    }
 }
 
 fn shell_variable_name(value: &str) -> Option<&str> {
@@ -3426,11 +3459,11 @@ fn split_nested_shell_scripts(command: &str) -> Result<(String, Vec<String>), ()
         .zip(&parsed.fixed_operands)
         .enumerate()
     {
-        let Some(shell_index) = nested_shell_program_index(invocation, expansions, fixed_operands)?
+        let Some(arguments) = nested_shell_arguments(invocation, expansions, fixed_operands)?
         else {
             continue;
         };
-        let script_index = shell_script_index(invocation, expansions, shell_index)?;
+        let script_index = shell_script_index(invocation, expansions, arguments)?;
         if let Some(script_index) = script_index
             && let Some(script) = invocation.get(script_index)
         {
@@ -3460,7 +3493,7 @@ fn split_nested_shell_scripts(command: &str) -> Result<(String, Vec<String>), ()
     Ok((outer, scripts))
 }
 
-fn nested_shell_program_index(
+fn nested_shell_arguments(
     invocation: &[String],
     expansions: &[bool],
     fixed_operands: &[bool],
@@ -3469,7 +3502,7 @@ fn nested_shell_program_index(
         return Ok(None);
     };
     if matches!(program, "bash" | "sh") {
-        return Ok(Some(index));
+        return Ok(Some(index + 1));
     }
     if program != "docker" {
         return Ok(None);
@@ -3499,24 +3532,6 @@ fn nested_shell_program_index(
     } else {
         return Ok(None);
     };
-    let Some(command) = docker_run_command_index(invocation, expansions, fixed_operands, run)?
-    else {
-        return Ok(None);
-    };
-    let Some((program, nested_index)) =
-        shell_program_with_context(&invocation[command..], Some(&expansions[command..]))?
-    else {
-        return Ok(None);
-    };
-    Ok(matches!(program, "bash" | "sh").then_some(command + nested_index))
-}
-
-fn docker_run_command_index(
-    invocation: &[String],
-    expansions: &[bool],
-    fixed_operands: &[bool],
-    run: usize,
-) -> Result<Option<usize>, ()> {
     let options = scan_shell_options(
         invocation,
         Some(expansions),
@@ -3540,15 +3555,35 @@ fn docker_run_command_index(
     {
         return Err(());
     }
-    Ok((image + 1 < invocation.len()).then_some(image + 1))
+    let command = image + 1;
+    if let Some(entrypoint) = options.entrypoint.filter(|value| !value.is_empty()) {
+        let actual: Vec<_> = std::iter::once(entrypoint.to_owned())
+            .chain(invocation[command..].iter().cloned())
+            .collect();
+        let actual_expansions: Vec<_> = std::iter::once(false)
+            .chain(expansions[command..].iter().copied())
+            .collect();
+        return shell_program_with_context(&actual, Some(&actual_expansions)).map(|shell| {
+            shell.and_then(|(program, index)| is_shell_program(program).then_some(command + index))
+        });
+    }
+    let Some((program, nested_index)) =
+        shell_program_with_context(&invocation[command..], Some(&expansions[command..]))?
+    else {
+        return Ok(None);
+    };
+    Ok(is_shell_program(program).then_some(command + nested_index + 1))
+}
+
+fn is_shell_program(program: &str) -> bool {
+    matches!(program.rsplit('/').next(), Some("bash" | "sh"))
 }
 
 fn shell_script_index(
     invocation: &[String],
     expansions: &[bool],
-    shell: usize,
+    mut cursor: usize,
 ) -> Result<Option<usize>, ()> {
-    let mut cursor = shell + 1;
     loop {
         let Some(option) = invocation.get(cursor).map(|token| shell_word(token)) else {
             return Ok(None);

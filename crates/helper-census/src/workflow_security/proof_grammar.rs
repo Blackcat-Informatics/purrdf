@@ -105,6 +105,9 @@ fn parameter_expansion_is_data(body: &str) -> bool {
 }
 
 fn parameter_context_is_data(body: &str) -> bool {
+    if body == "#" {
+        return true;
+    }
     let reference = body.strip_prefix('#').unwrap_or(body);
     let Some(name_end) = parameter_name_end(reference) else {
         return false;
@@ -1487,7 +1490,7 @@ tar -xf "$artifact""#,
             sha(
                 "",
                 "data=literal\n  ",
-                "printf 'value:$data'\ntar -xf \"$artifact\"",
+                "printf \"value:$data\"\ntar -xf \"$artifact\"",
             )
             .is_empty(),
         ),

@@ -6,10 +6,11 @@
 use std::{error::Error, io, path::Path};
 
 use super::{
-    canonical_artifact_use, check_acquisition_inventory, check_action_pins,
-    check_inventory_records, check_package_selectors, check_privileged_runtime_selectors,
-    check_runtime_selectors, check_selected_source_actions, io_error, logical_lines,
-    parse_inventory, proof_grammar, should_scan_acquisitions,
+    canonical_artifact_use, canonical_sha256sum_verifier, check_acquisition_inventory,
+    check_action_pins, check_inventory_records, check_package_selectors,
+    check_privileged_runtime_selectors, check_runtime_selectors, check_selected_source_actions,
+    io_error, logical_lines, parse_inventory, proof_grammar, shell_tokens,
+    should_scan_acquisitions, split_nested_shell_scripts,
 };
 
 fn package_fixture_findings(path: &str, source: &str) -> Vec<String> {
@@ -140,6 +141,20 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
   docker run --rm --user "$runner_uid:$runner_gid" --mount "type=bind,source=$PWD,target=/release" "$POLICY_IMAGE" bash -c 'printf "%s" "$RUST_TARGET"'
 "#,
     );
+    let empty_shell_script = split_nested_shell_scripts("bash -c '' \"$LABEL\"");
+    let docker_shell_entrypoints = [
+        "docker run --entrypoint=/bin/sh example/image -c 'printf %s ready'",
+        "docker run --entrypoint env example/image sh -c 'printf %s ready'",
+    ]
+    .into_iter()
+    .all(|command| {
+        split_nested_shell_scripts(command).is_ok_and(|(_, scripts)| scripts == ["printf %s ready"])
+    });
+    let same_directory_verifier =
+        canonical_sha256sum_verifier(&shell_tokens("env --debug sha256sum --strict --check -"));
+    let other_directory_verifier = canonical_sha256sum_verifier(&shell_tokens(
+        "env --chdir checks sha256sum --strict --check -",
+    ));
     let invalid_action = action_fixture_findings("steps:\n  - uses: actions/checkout@v4 # v4\n");
     let valid_action =
         action_fixture_findings(&format!("steps:\n  - uses: actions/checkout@{SHA} # v4\n"));
@@ -1149,11 +1164,17 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
         acquisition_fixture_findings(
             &acquisition_inventory,
             &format!(
-                "run: |\n  artifact=tool\n  target=tool\n  runtime=/verified\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o \"$artifact\"\n  echo '{DIGEST}  $artifact' | sha256sum --strict --check -\n  {}",
+                "run: |\n  artifact=tool\n  target=tool\n  runtime=/verified\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o \"$artifact\"\n  echo \"{DIGEST}  $artifact\" | sha256sum --strict --check -\n  {}",
                 body.replace('\n', "\n  ")
             ),
         )
     };
+    let compound_acquisition = acquisition_fixture_findings(
+        &acquisition_inventory,
+        &format!(
+            "run: |\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o tool && printf ready\n  echo '{DIGEST}  tool' | sha256sum --strict --check -\n  tar -xf tool\n"
+        ),
+    );
     let sri_epoch = |prefix: &str, body: &str| {
         acquisition_fixture_findings(
             &sri_inventory,
@@ -2050,6 +2071,26 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
         (
             "workflow security accepts fixed-arity Docker qualification arguments",
             docker_qualification_arguments.is_empty(),
+        ),
+        (
+            "workflow security preserves an empty shell script before positional data",
+            empty_shell_script.is_ok_and(|(_, scripts)| scripts == [""]),
+        ),
+        (
+            "workflow security reads script arguments from a Docker shell entrypoint",
+            docker_shell_entrypoints,
+        ),
+        (
+            "workflow security requires a checksum verifier in the acquisition directory",
+            same_directory_verifier && !other_directory_verifier,
+        ),
+        (
+            "workflow security preserves checksum proof across quoted operator and count data",
+            sha_epoch("printf '%s' '|' \"${#}\"\ntar -xf \"$artifact\"").is_empty(),
+        ),
+        (
+            "workflow security requires a standalone acquisition before crediting later proof",
+            compound_acquisition.len() == 1 && sha_epoch("tar -xf \"$artifact\"").is_empty(),
         ),
     ]);
     cases.extend(review_seven_cases);
