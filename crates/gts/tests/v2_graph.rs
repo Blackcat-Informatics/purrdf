@@ -4586,6 +4586,38 @@ fn a_decided_chunk_reaches_the_sink_before_the_next_source_read() {
     }
 }
 
+#[test]
+fn an_impossible_recipe_stops_at_the_cut_that_exhausts_its_capacity() {
+    use std::{io::Read, num::NonZeroUsize};
+
+    let first_cut = 81_019;
+    let mut source = include_bytes!("fixtures/v2/P4/chunker-cut-loose.bin")[..first_cut].to_vec();
+    // The zero-byte run in the upstream maximum-cut vector reaches 256 KiB.
+    source.resize(first_cut + 262_145, 0);
+    for (tail, limit, fits) in [(1, 1, false), (262_145, 2, false), (262_144, 2, true)] {
+        let input = &source[..first_cut + tail];
+        let (first, mut unread) = input.split_at(first_cut);
+        let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+        let result = writer.add_chunked_blob_from_reader(
+            first.chain(&mut unread),
+            input.len() as u64,
+            NonZeroUsize::new(limit).unwrap(),
+            None,
+        );
+        if fits {
+            assert_eq!(result.unwrap(), ValueName::of(input));
+            writer.add_commit().unwrap();
+        } else {
+            assert!(matches!(result, Err(SegmentWriteError::BlobChunkLimit(n)) if n == limit));
+            assert_eq!(unread.len(), tail);
+            assert!(matches!(
+                writer.add_commit(),
+                Err(SegmentWriteError::IncompleteFrame)
+            ));
+        }
+    }
+}
+
 /// The streaming writer can consume an oversized blob through bounded reads.
 #[test]
 fn oversized_blob_authoring_uses_bounded_source_reads() {
