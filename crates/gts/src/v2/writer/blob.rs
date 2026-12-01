@@ -58,7 +58,9 @@ impl<W: Write> SegmentWriter<W> {
     /// Uses the same cut rule and encoding as [`Self::add_chunked_blob`].
     /// Source lookahead is at most 256 KiB. Recipe storage is bounded by
     /// `max_chunks`. For a multi-unit blob, each decided chunk reaches the
-    /// sink before the next source read. An empty blob uses the whole-blob encoding.
+    /// sink before the next source read. If the remaining declared bytes need
+    /// more chunks than the recipe can hold, the writer stops at that cut.
+    /// An empty blob uses the whole-blob encoding.
     ///
     /// # Errors
     /// Returns a source error for a short, long or failed input, or a chunk
@@ -75,9 +77,7 @@ impl<W: Write> SegmentWriter<W> {
             return Err(SegmentWriteError::IncompleteFrame);
         }
         let limit = max_chunks.get();
-        if u128::from(length.div_ceil(MAX_CHUNK as u64)) > limit as u128 {
-            return Err(SegmentWriteError::BlobChunkLimit(limit));
-        }
+        check_chunk_capacity(length, 0, limit)?;
         let start = self.range.count();
         let result = self.write_reader_blob(&mut reader, length, limit, media_type);
         if result.is_err() && self.range.count() != start {
@@ -122,15 +122,16 @@ impl<W: Write> SegmentWriter<W> {
         }
         let mut parts = Vec::new();
         let mut hasher = Hasher::new_derive_key(UNIT_CONTEXT);
-        while !chunk.is_empty() {
-            if parts.len() == limit {
-                return Err(SegmentWriteError::BlobChunkLimit(limit));
-            }
+        loop {
             let name = ValueName::of(chunk);
             parts.try_reserve(1).map_err(io::Error::other)?;
             parts.push(name);
             hasher.update(chunk);
             self.append_chunk(chunk, &name.digest)?;
+            if source.remaining == 0 {
+                break;
+            }
+            check_chunk_capacity(source.remaining, parts.len(), limit)?;
             chunk = source
                 .next_chunk(reader)
                 .map_err(SegmentWriteError::BlobSource)?;
@@ -200,6 +201,18 @@ impl<W: Write> SegmentWriter<W> {
         })?;
         Ok(name)
     }
+}
+
+fn check_chunk_capacity(
+    remaining: u64,
+    emitted: usize,
+    limit: usize,
+) -> Result<(), SegmentWriteError> {
+    let minimum = remaining.div_ceil(MAX_CHUNK as u64);
+    if u128::from(minimum) > (limit - emitted) as u128 {
+        return Err(SegmentWriteError::BlobChunkLimit(limit));
+    }
+    Ok(())
 }
 
 /// Keep complete units in place until the next one needs space at the end.
