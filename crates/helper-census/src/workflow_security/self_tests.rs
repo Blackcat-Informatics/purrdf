@@ -466,8 +466,8 @@ pub(crate) fn self_test_cases() -> Vec<(&'static str, bool)> {
     );
     let opaque_expanded_option_operand = package_fixture_findings(
         ".github/workflows/fixture.yaml",
-        r#"run: env -u $UNSET_AND_COMMAND '$PACKAGE_SCRIPT'
-"#,
+        r"run: env -u $UNSET_AND_COMMAND '$PACKAGE_SCRIPT'
+",
     );
     let opaque_expanded_shell_program = package_fixture_findings(
         ".github/workflows/fixture.yaml",
