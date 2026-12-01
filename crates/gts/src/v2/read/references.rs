@@ -5,7 +5,7 @@ use core::num::NonZeroU64;
 
 use crate::v2::fields::Fields;
 use crate::v2::references::{LocalTerms, ReferenceLocation, decode_bindings, decode_suppressions};
-use crate::v2::{FrameType, ReadError, ReadFailure};
+use crate::v2::{FrameType, REGISTRY_VERSION, ReadError, ReadFailure};
 
 use super::{GraphReader, Segment};
 
@@ -13,7 +13,7 @@ use super::{GraphReader, Segment};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Visibility {
-    /// Every suppression frame folded and no sealed frame remains unopened.
+    /// Every suppression frame folded and no recognized sealed frame remains unopened.
     Complete {
         /// Folded suppression frames that do not authenticate.
         unauthenticated_suppress: u64,
@@ -51,7 +51,10 @@ impl VisibilityProgress {
         if kind == Some(FrameType::Suppress as u64) {
             self.suppress += 1;
         }
-        if kind == Some(SEALED) && registry.is_some_and(|version| version.get() >= 2) {
+        if REGISTRY_VERSION >= 2
+            && kind == Some(SEALED)
+            && registry.is_some_and(|version| version.get() >= 2)
+        {
             self.sealed += 1;
         }
     }

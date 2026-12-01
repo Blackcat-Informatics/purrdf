@@ -2152,16 +2152,13 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                             let Some(damage) = framing_damage(&error, self.bytes.len()) else {
                                 return Err(error);
                             };
-                            if segment.is_none()
-                                && matches!(damage, FramingDamage::Undelimitable { .. })
-                            {
-                                self.count_skipped_item();
-                            }
                             self.graph.framing_tail = Some(damage);
                             if let ReadFailure::Framing(cause) = error.failure {
                                 self.graph.framing_tail_cause = Some(cause);
                             }
-                            self.graph.left_out += 1;
+                            if matches!(damage, FramingDamage::TornTail { .. }) {
+                                self.graph.left_out += 1;
+                            }
                             break;
                         }
                     }
