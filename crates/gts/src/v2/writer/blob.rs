@@ -57,7 +57,8 @@ impl<W: Write> SegmentWriter<W> {
     ///
     /// Uses the same cut rule and encoding as [`Self::add_chunked_blob`].
     /// Source lookahead is at most 256 KiB. Recipe storage is bounded by
-    /// `max_chunks`. An empty blob uses the whole-blob encoding.
+    /// `max_chunks`. For a multi-unit blob, each decided chunk reaches the
+    /// sink before the next source read. An empty blob uses the whole-blob encoding.
     ///
     /// # Errors
     /// Returns a source error for a short, long or failed input, or a chunk
@@ -98,38 +99,41 @@ impl<W: Write> SegmentWriter<W> {
             .try_reserve_exact(capacity)
             .map_err(io::Error::other)?;
         buffer.resize(capacity, 0);
-        reader
-            .read_exact(&mut buffer)
-            .map_err(SegmentWriteError::BlobSource)?;
-        let mut width = cut(&buffer);
-        let mut unread = length - capacity as u64;
-        if width as u64 == length {
+        let mut source = ChunkSource {
+            buffer,
+            start: 0,
+            end: 0,
+            remaining: length,
+        };
+        let mut chunk = if length <= MIN_CHUNK as u64 {
+            reader
+                .read_exact(&mut source.buffer)
+                .map_err(SegmentWriteError::BlobSource)?;
+            &source.buffer[..]
+        } else {
+            source
+                .next_chunk(reader)
+                .map_err(SegmentWriteError::BlobSource)?
+        };
+        if chunk.len() as u64 == length {
             require_source_end(reader)?;
-            let digest = self.add_blob(&buffer, media_type)?;
+            let digest = self.add_blob(chunk, media_type)?;
             return Ok(ValueName { digest, length });
         }
         let mut parts = Vec::new();
         let mut hasher = Hasher::new_derive_key(UNIT_CONTEXT);
-        let mut filled = buffer.len();
-        while filled > 0 {
+        while !chunk.is_empty() {
             if parts.len() == limit {
                 return Err(SegmentWriteError::BlobChunkLimit(limit));
             }
-            let chunk = &buffer[..width];
             let name = ValueName::of(chunk);
             parts.try_reserve(1).map_err(io::Error::other)?;
             parts.push(name);
             hasher.update(chunk);
             self.append_chunk(chunk, &name.digest)?;
-            buffer.copy_within(width..filled, 0);
-            let held = filled - width;
-            let read = unread.min((capacity - held) as u64) as usize;
-            filled = held + read;
-            reader
-                .read_exact(&mut buffer[held..filled])
+            chunk = source
+                .next_chunk(reader)
                 .map_err(SegmentWriteError::BlobSource)?;
-            unread -= read as u64;
-            width = cut(&buffer[..filled]);
         }
         require_source_end(reader)?;
         let name = ValueName {
@@ -198,6 +202,66 @@ impl<W: Write> SegmentWriter<W> {
     }
 }
 
+/// Keep complete units in place until the next one needs space at the end.
+struct ChunkSource {
+    buffer: Vec<u8>,
+    start: usize,
+    end: usize,
+    remaining: u64,
+}
+
+impl ChunkSource {
+    fn next_chunk(&mut self, reader: &mut impl Read) -> io::Result<&[u8]> {
+        let limit = self.remaining.min(MAX_CHUNK as u64) as usize;
+        let mut scan = ChunkScan::new();
+        let gear = gear_table();
+        loop {
+            let capacity = limit.min(self.buffer.len() - self.start);
+            let window = &mut self.buffer[self.start..][..capacity];
+            let mut filled = self.end - self.start;
+            // No cut can precede MIN_CHUNK. A fragmented source can supply
+            // all the bytes up to that point before we inspect its fingerprint.
+            let minimum = MIN_CHUNK.min(capacity);
+            if filled < minimum {
+                filled += read_some(reader, &mut window[filled..])?;
+                if filled < minimum {
+                    reader.read_exact(&mut window[filled..minimum])?;
+                    filled = minimum;
+                }
+            }
+            loop {
+                let width = scan
+                    .mask_cut(&window[..filled], limit, gear)
+                    .unwrap_or(limit);
+                if width <= filled {
+                    let start = self.start;
+                    self.end = start + filled;
+                    self.start += width;
+                    self.remaining -= width as u64;
+                    return Ok(&self.buffer[start..self.start]);
+                }
+                if filled == capacity {
+                    break;
+                }
+                filled += read_some(reader, &mut window[filled..])?;
+            }
+            self.buffer.copy_within(self.start..self.start + filled, 0);
+            self.start = 0;
+            self.end = filled;
+        }
+    }
+}
+
+fn read_some(reader: &mut impl Read, destination: &mut [u8]) -> io::Result<usize> {
+    loop {
+        match reader.read(destination) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            result => return result,
+        }
+    }
+}
+
 fn require_source_end(source: &mut impl Read) -> Result<(), SegmentWriteError> {
     loop {
         match source.read(&mut [0; 1]) {
@@ -257,34 +321,61 @@ pub(super) fn recipe_content(
     head::write_head(output, head::UNSIGNED, count)
 }
 
-pub(super) fn cut(bytes: &[u8]) -> usize {
-    if bytes.len() <= MIN_CHUNK {
-        return bytes.len();
-    }
-    let max = bytes.len().min(MAX_CHUNK);
-    let gear = GEAR_TABLE.get_or_init(|| {
+fn gear_table() -> &'static [u64; 256] {
+    GEAR_TABLE.get_or_init(|| {
         let mut xof = Hasher::new_derive_key("gts2 gear table").finalize_xof();
         core::array::from_fn(|_| {
             let mut word = [0; 8];
             xof.fill(&mut word);
             u64::from_be_bytes(word)
         })
-    });
-    let mut fingerprint = 0_u64;
-    let start = MIN_CHUNK - WINDOW;
-    // The final candidate is the input end or the limit. Both cut without
-    // testing the mask, so only the bytes before it can make an earlier cut.
-    for (index, &byte) in bytes[start..max - 1].iter().enumerate() {
-        fingerprint = (fingerprint << 1).wrapping_add(gear[usize::from(byte)]);
-        let length = start + index + 1;
-        let mask_limit = if length < AVERAGE_CHUNK {
-            STRICT_MASK_LIMIT
-        } else {
-            LOOSE_MASK_LIMIT
-        };
-        if length >= MIN_CHUNK && fingerprint < mask_limit {
-            return length;
+    })
+}
+
+struct ChunkScan {
+    scanned: usize,
+    fingerprint: u64,
+}
+
+impl ChunkScan {
+    const fn new() -> Self {
+        Self {
+            scanned: MIN_CHUNK - WINDOW,
+            fingerprint: 0,
         }
     }
-    max
+
+    /// Inspect the newly available bytes of one unit. A source read boundary
+    /// is a candidate just like any other byte unless it is the declared end.
+    #[inline]
+    fn mask_cut(&mut self, bytes: &[u8], limit: usize, gear: &[u64; 256]) -> Option<usize> {
+        let start = self.scanned;
+        let end = bytes.len().min(limit.saturating_sub(1));
+        if start < end {
+            for (index, &byte) in bytes[start..end].iter().enumerate() {
+                self.fingerprint = (self.fingerprint << 1).wrapping_add(gear[usize::from(byte)]);
+                let length = start + index + 1;
+                let mask_limit = if length < AVERAGE_CHUNK {
+                    STRICT_MASK_LIMIT
+                } else {
+                    LOOSE_MASK_LIMIT
+                };
+                if length >= MIN_CHUNK && self.fingerprint < mask_limit {
+                    return Some(length);
+                }
+            }
+            self.scanned = end;
+        }
+        None
+    }
+}
+
+pub(super) fn cut(bytes: &[u8]) -> usize {
+    if bytes.len() <= MIN_CHUNK {
+        return bytes.len();
+    }
+    let limit = bytes.len().min(MAX_CHUNK);
+    ChunkScan::new()
+        .mask_cut(bytes, limit, gear_table())
+        .unwrap_or(limit)
 }
