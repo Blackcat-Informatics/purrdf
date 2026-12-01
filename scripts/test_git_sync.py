@@ -437,7 +437,7 @@ class TransportDiagnosticsTests(unittest.TestCase):
             """))
         executable.chmod(0o755)
 
-    def invoke(self, diagnostic, *, status=128, timeout=1, sleeping=False):
+    def invoke(self, diagnostic, *, status=128, timeout=None, sleeping=False):
         output = io.StringIO()
         trace_path = self.root / "inherited-trace-destination"
         with mock.patch.dict(os.environ, {

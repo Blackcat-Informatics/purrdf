@@ -143,8 +143,8 @@ def transport_summary(stderr: str) -> str:
     return "; ".join(labels) or "no recognized transport milestones"
 
 
-def git(arguments: list[str], timeout: float) -> str:
-    """Bound the entire Git process group and print only allowlisted milestones.
+def git(arguments: list[str], timeout: float | None) -> str:
+    """Apply the supplied deadline to the Git process group and allowlist milestones.
 
     A server can echo credentials in diagnostics, so failed Git commands expose
     only fixed labels, stage and status. Exact ref readback alone proves success.
