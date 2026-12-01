@@ -150,6 +150,13 @@ Chunked writing uses the fixed gear table and cut rule of P4, and recipe
 and value reconstruction use its unit scope.
 The graph reader takes the file capacity limits from [P7](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/P7.md)
 and delegates generation 1 inputs as specified in [P9](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/P9.md).
+File-result accounting follows [P7 section 1.2](https://github.com/Blackcat-Informatics/gmeow-gts/blob/b73717edf9d2f1307419a6a592c9b285f53a20b7/docs/v2/P7.md#12-what-fills-each-field),
+[P7 section 1.3](https://github.com/Blackcat-Informatics/gmeow-gts/blob/b73717edf9d2f1307419a6a592c9b285f53a20b7/docs/v2/P7.md#13-how-each-state-value-is-decided),
+and [P1 section 6.7](https://github.com/Blackcat-Informatics/gmeow-gts/blob/b73717edf9d2f1307419a6a592c9b285f53a20b7/docs/v2/P1.md#67-finding-a-resync-item-where-framing-is-lost).
+Only retained damaged regions count toward omitted content. Under
+[P7 section 3.6](https://github.com/Blackcat-Informatics/gmeow-gts/blob/b73717edf9d2f1307419a6a592c9b285f53a20b7/docs/v2/P7.md#36-a-reader-of-an-older-registry-version),
+a registry 1 reader treats a sealed frame as an unknown critical frame
+without counting it as an unopened sealed frame.
 Compaction follows P7 sections 4.2 through 4.5 for the canonical item
 sequence and refusal order, using P3 section 11 for terms and rows and P4
 section 7 for value and blob packs. Stored payloads use the native zstd

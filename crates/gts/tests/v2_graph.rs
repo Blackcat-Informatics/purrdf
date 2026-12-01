@@ -1425,8 +1425,15 @@ fn unreadable_openers_and_unavailable_hashes_delimit_their_own_segments() {
     };
     assert_eq!(graph.end, FileEnd::Undelimitable);
     assert!(graph.item_refusal.is_none());
-    assert_eq!(graph.left_out, 1);
-    assert_eq!(graph.skipped_segments[0].items, 2);
+    assert_eq!(graph.left_out, 0);
+    assert_eq!(graph.skipped_segments[0].items, 1);
+    assert_eq!(
+        graph.framing_tail,
+        Some(FramingDamage::Undelimitable {
+            offset: malformed.len(),
+            length: 1
+        })
+    );
 
     let valid = include_bytes!("fixtures/v2/P1/header-minimal.bin");
     let mut bytes = valid.to_vec();
@@ -1593,6 +1600,57 @@ fn unknown_critical_frame_stops_only_its_segment_and_keeps_payload_checks() {
         assert_eq!(graph.blobs.len(), 1);
         assert_eq!(graph.blobs[0].name, after_reset);
     }
+}
+
+#[test]
+fn registry_one_treats_a_sealed_code_as_unknown_critical_not_unopened() {
+    use purrdf_gts::v2::{FrameType, Visibility};
+
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_blob(b"opaque contents", None).unwrap();
+    writer
+        .add_blob(b"after unknown critical frame", None)
+        .unwrap();
+    let mut bytes = writer.into_inner();
+    bytes[3] = 2;
+    let opener = Item::first(&bytes).unwrap().unwrap();
+    let header = Header::decode(opener).unwrap().identifier().unwrap();
+    let start = opener.bytes().len();
+    let following = start + Item::first(&bytes[start..]).unwrap().unwrap().bytes().len();
+    assert_eq!(&bytes[start..start + 3], &[0x8b, 2, FrameType::Blob as u8]);
+    bytes[start + 2] = 18;
+    bytes[start + 3] = 0xf5;
+    let previous = relink_frame(&mut bytes[start..], &header);
+    relink_frame(&mut bytes[following..], &previous);
+
+    let visibility = Visibility::Complete {
+        unauthenticated_suppress: 0,
+    };
+    let graph = second(&bytes);
+    assert_eq!(
+        graph.unsupported_registries,
+        [(0, NonZeroU64::new(2).unwrap())]
+    );
+    assert!(
+        graph
+            .frame_failures
+            .iter()
+            .any(|error| error.offset == start
+                && matches!(
+                    error.failure,
+                    ReadFailure::UnknownFrame(UnknownFrameType::Critical(18))
+                ))
+    );
+    assert_eq!(graph.stopped_frames, [following]);
+    assert_eq!(graph.visibility, visibility);
+    assert_eq!(graph.frame_wire.len(), 2);
+    assert!(
+        graph
+            .frame_wire
+            .iter()
+            .all(|frame| frame.link == LinkState::Linked
+                && frame.payload == PayloadOutcome::Verified)
+    );
 }
 
 #[test]
@@ -3481,6 +3539,7 @@ fn a_later_undelimitable_region_consumes_one_item_before_recovery() {
         panic!("expected the checked prefix at the item limit");
     };
     assert_eq!(graph.resynchronizations, []);
+    assert_eq!(graph.left_out, 0);
     assert_eq!(
         graph.framing_tail,
         Some(FramingDamage::Undelimitable {
@@ -3500,6 +3559,7 @@ fn a_later_undelimitable_region_consumes_one_item_before_recovery() {
         panic!("the input contains one scanned opener");
     };
     assert_eq!(resumed.offset, 115);
+    assert_eq!(graph.left_out, 1);
     assert_eq!(
         resumed.damage,
         Some(FramingDamage::Undelimitable {
