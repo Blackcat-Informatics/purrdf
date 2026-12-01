@@ -154,6 +154,10 @@ section 7 for value and blob packs. Stored payloads use the native zstd
 encoder with the level, window and size rule of P7 section 4.2.
 Indexed range reads follow [P7 section 3.9](https://github.com/Blackcat-Informatics/gmeow-gts/blob/06b9c13e20b914166846d2893460b467e45dbc90/docs/v2/P7.md#39-reading-by-range).
 The range fixtures come from that revision's `vectors/v2/P7` directory.
+Index statistics follow
+[P5 section 4.1](https://github.com/Blackcat-Informatics/gmeow-gts/blob/b73717edf9d2f1307419a6a592c9b285f53a20b7/docs/v2/P5.md#41-the-index-frame):
+the predicate tally counts accepted quad rows, while the graph directory
+uses written row coordinates.
 The binary fixtures in `crates/gts/tests/fixtures/v2`
 preserve their upstream paths and bytes from `vectors/v2`. Their SHA-256
 values match the upstream manifests. The `P1/frame-test-array-long-form.bin`

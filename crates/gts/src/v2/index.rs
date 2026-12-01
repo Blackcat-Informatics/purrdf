@@ -19,8 +19,8 @@ const LAST_FRAME_TYPE: u64 = FrameType::Parity as u64;
 
 mod content;
 
-pub(super) use content::IndexContent;
 pub(super) use content::{DirectoryRange, read_graph_entry, read_pack_member};
+pub(super) use content::{IndexContent, PredicateCounts};
 use content::{check_graph_directory, check_pack_members};
 
 /// Comparisons of an index's claims with the observed ordinary prefix.
@@ -134,7 +134,7 @@ impl TypeRuns {
         fields.record(6)?;
         let type_runs_match = self.compare(&mut fields, registry)?;
         let graph_directory_matches = check_graph_directory(&mut fields, registry, content)?;
-        let statistics = check_statistics(&mut fields, content.and_then(IndexContent::predicates))?;
+        let statistics = check_statistics(&mut fields, content)?;
         let root = fields.fixed_bytes::<DIGEST_LENGTH>()?;
         let content_digest = read_content_digest(&mut fields, registry)?;
         let pack_members_match = check_pack_members(&mut fields, content)?;
@@ -183,27 +183,30 @@ pub(super) fn read_type_run(
 
 pub(super) fn check_statistics(
     fields: &mut Fields<'_>,
-    predicates: Option<&crate::FastMap<u64, u128>>,
+    content: Option<&IndexContent>,
 ) -> Result<IndexStatistics, WireError> {
     fields.record(4)?;
     let counts = [fields.uint()?, fields.uint()?, fields.uint()?];
     let entries = fields.array()?;
-    let mut matches = predicates.is_some_and(|values| values.len() as u64 == entries);
+    let mut matches = true;
     let mut last = None;
+    let mut total = 0;
     for _ in 0..entries {
         fields.record(2)?;
         let predicate = fields.uint()?;
         let rows = u128::from(fields.uint()?);
-        matches &= last.is_none_or(|last| last < predicate)
-            && predicates
-                .and_then(|values| values.get(&predicate))
-                .copied()
-                == Some(rows);
+        matches &= rows != 0
+            && last.is_none_or(|last| last < predicate)
+            && content.is_some_and(|content| content.predicate_rows(predicate) == rows);
         last = Some(predicate);
+        // The encoded array has at most u64 entries of at most u64 rows.
+        total += rows;
     }
     Ok(IndexStatistics {
         counts,
-        predicates_match: predicates.map(|_| matches),
+        // Positive exact counts for distinct keys plus the exact total
+        // prove that the list omitted no predicate.
+        predicates_match: content.map(|content| matches && content.total_predicate_rows() == total),
     })
 }
 

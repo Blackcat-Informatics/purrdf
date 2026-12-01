@@ -758,7 +758,7 @@ impl SegmentDictionary {
                 .transpose()?;
             self.check_annotation_keys(&decoded.rows, scope, aliases.as_ref())?;
         }
-        self.fold_scoped_rows(fold, &decoded.rows, scope)
+        self.fold_scoped_rows(fold, &decoded.rows, scope, |_| Ok(()))
     }
 
     pub(in crate::v2) fn fold_scoped_rows(
@@ -766,6 +766,7 @@ impl SegmentDictionary {
         fold: &mut RdfFold,
         rows: &[Row],
         scope: RowScope,
+        mut accept_predicate: impl FnMut(u64) -> Result<(), FoldError>,
     ) -> Result<RowFindings, FoldError> {
         let mut findings = RowFindings::default();
         let mut lines = Vec::new();
@@ -784,6 +785,9 @@ impl SegmentDictionary {
                     }
                     lines.try_reserve(1)?;
                     lines.push(line);
+                    if let Row::Quad([_, predicate, _], _) = row {
+                        accept_predicate(predicate)?;
+                    }
                 }
                 RowDisposition::Held => findings.opaque_term = true,
                 RowDisposition::ForwardReference => findings.forward_reference = true,
