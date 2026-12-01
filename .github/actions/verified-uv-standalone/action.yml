@@ -11,14 +11,16 @@ runs:
   steps:
     - name: Download and verify uv 0.13.10
       shell: bash
+      env:
+        VERIFIED_UV_TARGET: ${{ inputs.target }}
       run: |
         set -euo pipefail
-        case "${{ inputs.target }}" in
+        case "$VERIFIED_UV_TARGET" in
           x86_64-apple-darwin) artifact=uv-x86_64-apple-darwin.tar.gz; digest=153e03197588204c04fc4c81cc4bafbfa4280222a385e4ee36a87aeec0ae63b4 ;;
           aarch64-apple-darwin) artifact=uv-aarch64-apple-darwin.tar.gz; digest=e419bf07533bdbf48795fc793601c834dd79db57a8c49ce8e25cfe3a8639958d ;;
           x86_64-pc-windows-msvc) artifact=uv-x86_64-pc-windows-msvc.zip; digest=297b3881fe1adfb922becc2c1613202abb41dc83ea5ff43d472aa087ca1f8683 ;;
           aarch64-pc-windows-msvc) artifact=uv-aarch64-pc-windows-msvc.zip; digest=f223bcd3fa010174ffeeb885cc1d5334bb81388640c65baa5b8b42b47017337e ;;
-          *) printf 'unsupported uv qualification runtime: %s\n' "${{ inputs.target }}" >&2; exit 1 ;;
+          *) printf 'unsupported uv qualification runtime: %s\n' "$VERIFIED_UV_TARGET" >&2; exit 1 ;;
         esac
         archive="$RUNNER_TEMP/$artifact"
         runtime="$RUNNER_TEMP/uv-0.13.10"

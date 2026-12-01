@@ -7,6 +7,20 @@ use super::{ParsedShell, shell_code, shell_program, shell_program_with_index, sh
 use purrdf_lex::json::Value;
 
 pub(super) fn nested_shell_execution(command: &str) -> bool {
+    shell_expansion_is_opaque(command, ExpansionScan::Executable)
+}
+
+fn opaque_parameter_expansion(command: &str) -> bool {
+    shell_expansion_is_opaque(command, ExpansionScan::OpaqueParameter)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExpansionScan {
+    Executable,
+    OpaqueParameter,
+}
+
+fn shell_expansion_is_opaque(command: &str, scan: ExpansionScan) -> bool {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Quote {
         Unquoted,
@@ -15,6 +29,11 @@ pub(super) fn nested_shell_execution(command: &str) -> bool {
     }
 
     let bytes = command.as_bytes();
+    if bytes.windows(3).any(|window| window == b"${{") {
+        // GitHub interpolates expressions before Bash sees any quotes. Shell quote
+        // state therefore cannot make an inline expression inert.
+        return true;
+    }
     let mut quote = Quote::Unquoted;
     let mut index = 0;
     while index < bytes.len() {
@@ -36,8 +55,14 @@ pub(super) fn nested_shell_execution(command: &str) -> bool {
                 };
                 index += 1;
             }
-            b'`' if quote != Quote::Single => return true,
-            b'<' | b'>' if quote != Quote::Single && bytes.get(index + 1) == Some(&b'(') => {
+            b'`' if scan == ExpansionScan::Executable && quote != Quote::Single => {
+                return true;
+            }
+            b'<' | b'>'
+                if scan == ExpansionScan::Executable
+                    && quote != Quote::Single
+                    && bytes.get(index + 1) == Some(&b'(') =>
+            {
                 return true;
             }
             b'$' if quote != Quote::Single => {
@@ -45,7 +70,7 @@ pub(super) fn nested_shell_execution(command: &str) -> bool {
                     index += 1;
                     continue;
                 };
-                if matches!(next, b'(' | b'[') {
+                if scan == ExpansionScan::Executable && matches!(next, b'(' | b'[') {
                     return true;
                 }
                 if *next == b'{' {
@@ -67,39 +92,78 @@ pub(super) fn nested_shell_execution(command: &str) -> bool {
 
 fn parameter_expansion_is_data(body: &str) -> bool {
     if body.starts_with('{') {
-        return true;
+        // GitHub substitutes `${{ ... }}` before the runner parses the script.
+        // Its value is shell source, not a Bash data expansion.
+        return false;
     }
     !body.starts_with('!')
         && body.match_indices('@').all(|(index, _)| {
             body.as_bytes().get(index.wrapping_sub(1)) == Some(&b'[')
                 && body.as_bytes().get(index + 1) == Some(&b']')
         })
-        && parameter_subscript_is_data(body)
+        && parameter_context_is_data(body)
 }
 
-fn parameter_subscript_is_data(body: &str) -> bool {
+fn parameter_context_is_data(body: &str) -> bool {
     let reference = body.strip_prefix('#').unwrap_or(body);
-    let name_end = reference
+    let Some(name_end) = parameter_name_end(reference) else {
+        return false;
+    };
+    let mut suffix = &reference[name_end..];
+    if let Some(subscript) = suffix.strip_prefix('[') {
+        let Some(close) = subscript.find(']') else {
+            return false;
+        };
+        if !literal_parameter_subscript(&subscript[..close]) {
+            return false;
+        }
+        suffix = &subscript[close + 1..];
+    }
+    if matches!(suffix.as_bytes(), [b'=', ..] | [b':', b'=', ..]) {
+        return false;
+    }
+    let Some(arithmetic) = suffix.strip_prefix(':') else {
+        return true;
+    };
+    if arithmetic.starts_with(['-', '=', '?', '+']) {
+        return true;
+    }
+    let (offset, length) = arithmetic
+        .split_once(':')
+        .map_or((arithmetic, None), |(offset, length)| {
+            (offset, Some(length))
+        });
+    literal_arithmetic_operand(offset) && length.is_none_or(literal_arithmetic_operand)
+}
+
+fn parameter_name_end(reference: &str) -> Option<usize> {
+    let first = reference.chars().next()?;
+    if matches!(first, '@' | '*' | '#' | '?' | '-' | '$' | '!' | '0'..='9') {
+        return Some(first.len_utf8());
+    }
+    let end = reference
         .char_indices()
         .take_while(|(_, character)| character.is_ascii_alphanumeric() || *character == '_')
         .map(|(index, character)| index + character.len_utf8())
         .last()
         .unwrap_or(0);
-    if name_end == 0 || reference.as_bytes().get(name_end) != Some(&b'[') {
-        return true;
-    }
-    let subscript = &reference[name_end + 1..];
-    let Some(close) = subscript.find(']') else {
-        return false;
-    };
-    let subscript = subscript[..close].trim();
+    (end != 0).then_some(end)
+}
+
+fn literal_parameter_subscript(subscript: &str) -> bool {
+    let subscript = subscript.trim();
     if matches!(subscript, "@" | "*") {
         return true;
     }
-    let digits = subscript
+    literal_arithmetic_operand(subscript)
+}
+
+fn literal_arithmetic_operand(operand: &str) -> bool {
+    let operand = operand.trim();
+    let digits = operand
         .strip_prefix('-')
-        .or_else(|| subscript.strip_prefix('+'))
-        .unwrap_or(subscript);
+        .or_else(|| operand.strip_prefix('+'))
+        .unwrap_or(operand);
     !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
 }
 
@@ -337,14 +401,19 @@ fn apply_runner_default(value: &Value, context: &mut StepContext<'_>) {
     if !matches!(context.shell, ShellContext::Missing) {
         return;
     }
-    context.shell = if super::object_value(value, "runs-on")
-        .and_then(Value::as_str)
-        .is_some_and(github_hosted_unix_runner)
-    {
-        ShellContext::DefaultFailStop
-    } else {
-        ShellContext::Unknown
-    };
+    context.shell =
+        if super::object_value(value, "runs-on").is_some_and(runner_default_is_fail_stop) {
+            ShellContext::DefaultFailStop
+        } else {
+            ShellContext::Unknown
+        };
+}
+
+fn runner_default_is_fail_stop(runner: &Value) -> bool {
+    runner.as_str().is_some_and(github_hosted_unix_runner)
+        || runner.as_array().is_some_and(|labels| {
+            matches!(labels.as_slice(), [label] if label.as_str().is_some_and(github_hosted_unix_runner))
+        })
 }
 
 fn github_hosted_unix_runner(runner: &str) -> bool {
@@ -643,65 +712,81 @@ pub(super) fn errexit_transition(command: &str) -> Option<bool> {
 }
 
 pub(super) fn persistent_shell_state_change(command: &str) -> bool {
+    if opaque_parameter_expansion(command) {
+        return true;
+    }
     let trimmed = command.trim();
     if shell_function_definition(trimmed) {
         return true;
     }
     let parsed = ParsedShell::new(command);
-    parsed.invocations.iter().any(|invocation| {
-        if invocation.is_empty() {
-            return false;
-        }
-        if invocation
-            .iter()
-            .all(|token| shell_word(token).contains('='))
-        {
-            return invocation.iter().any(|token| assignment_taints(token));
-        }
-        shell_program_with_index(invocation).is_some_and(|(mut program, mut index)| {
-            if invocation[..index]
+    parsed
+        .invocations
+        .iter()
+        .zip(&parsed.runtime_expansions)
+        .any(|(invocation, runtime_expansions)| {
+            if invocation.is_empty() {
+                return false;
+            }
+            if invocation
                 .iter()
-                .any(|token| assignment_taints(token))
+                .all(|token| shell_word(token).contains('='))
             {
-                return true;
+                return invocation.iter().any(|token| assignment_taints(token));
             }
-            if program == "builtin" {
-                let Some(next) = invocation.get(index + 1) else {
-                    return false;
-                };
-                program = shell_word(next);
-                index += 1;
-            }
-            match program {
-                "." | "source" | "eval" | "trap" | "alias" | "unalias" | "enable" | "hash"
-                | "set" | "shopt" | "exec" | "getopts" | "let" | "local" | "mapfile"
-                | "readarray" => true,
-                "printf" => printf_assigns_variable(&invocation[index + 1..]),
-                "read" => read_targets(&invocation[index + 1..])
-                    .is_none_or(|targets| targets.into_iter().any(proof_environment_hook)),
-                "unset" => invocation[index + 1..].iter().any(|token| {
-                    let target = shell_word(token);
-                    target == "-f"
-                        || proof_environment_hook(target)
-                        || indirect_variable_target(target)
-                }),
-                "export" | "readonly" | "declare" | "typeset" => {
-                    declaration_has_nameref(&invocation[index + 1..])
-                        || invocation[index + 1..].iter().any(|token| {
+            shell_program_with_index(invocation).is_some_and(|(mut program, mut index)| {
+                if invocation[..index]
+                    .iter()
+                    .any(|token| assignment_taints(token))
+                {
+                    return true;
+                }
+                if program == "builtin" {
+                    let Some(next) = invocation.get(index + 1) else {
+                        return false;
+                    };
+                    program = shell_word(next);
+                    index += 1;
+                }
+                match program {
+                    "." | "source" | "eval" | "trap" | "alias" | "unalias" | "enable" | "hash"
+                    | "set" | "shopt" | "exec" | "getopts" | "let" | "local" | "mapfile"
+                    | "readarray" => true,
+                    "printf" => printf_assigns_variable(
+                        &invocation[index + 1..],
+                        &runtime_expansions[index + 1..],
+                    ),
+                    "read" => read_targets(&invocation[index + 1..])
+                        .is_none_or(|targets| targets.into_iter().any(proof_environment_hook)),
+                    "unset" => invocation[index + 1..].iter().any(|token| {
+                        let target = shell_word(token);
+                        target == "-f"
+                            || proof_environment_hook(target)
+                            || indirect_variable_target(target)
+                    }),
+                    "export" | "readonly" | "declare" | "typeset" => {
+                        declaration_has_nameref(
+                            &invocation[index + 1..],
+                            &runtime_expansions[index + 1..],
+                        ) || invocation[index + 1..].iter().any(|token| {
                             shell_word(token) == "-f"
                                 || assignment_taints(token)
                                 || proof_environment_hook(shell_word(token))
                         })
+                    }
+                    _ => false,
                 }
-                _ => false,
-            }
+            })
         })
-    })
 }
 
-fn printf_assigns_variable(arguments: &[String]) -> bool {
-    let mut arguments = arguments.iter().map(|argument| shell_word(argument));
-    while let Some(argument) = arguments.next() {
+fn printf_assigns_variable(arguments: &[String], runtime_expansions: &[bool]) -> bool {
+    let mut arguments = arguments.iter().zip(runtime_expansions);
+    while let Some((argument, runtime_expansion)) = arguments.next() {
+        let argument = shell_word(argument);
+        if *runtime_expansion && argument.starts_with(['-', '$', '`']) {
+            return true;
+        }
         match argument {
             "--" => return false,
             "-v" => return arguments.next().is_some(),
@@ -713,17 +798,27 @@ fn printf_assigns_variable(arguments: &[String]) -> bool {
     false
 }
 
-fn declaration_has_nameref(arguments: &[String]) -> bool {
-    arguments
-        .iter()
-        .map(|argument| shell_word(argument))
-        .take_while(|argument| *argument != "--" && argument.starts_with(['-', '+']))
-        .any(|option| {
-            option
-                .trim_start_matches(['-', '+'])
-                .chars()
-                .any(|flag| flag == 'n')
-        })
+fn declaration_has_nameref(arguments: &[String], runtime_expansions: &[bool]) -> bool {
+    for (option, runtime_expansion) in arguments.iter().zip(runtime_expansions) {
+        let option = shell_word(option);
+        if option == "--" {
+            return false;
+        }
+        if *runtime_expansion && option.starts_with(['-', '+', '$', '`']) {
+            return true;
+        }
+        if !option.starts_with(['-', '+']) {
+            return false;
+        }
+        if option
+            .trim_start_matches(['-', '+'])
+            .chars()
+            .any(|flag| flag == 'n')
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn read_targets(arguments: &[String]) -> Option<Vec<&str>> {
@@ -1033,7 +1128,7 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
     let sha_inventory = format!("tool\ttool-download\tworkflow.yaml\ttool-v1\tsha256\t{DIGEST}\n");
     let sri_inventory = format!("tool\ttool-download\tworkflow.yaml\ttool-v1\tsha512-sri\t{SRI}\n");
     let sha = |shell: &str, prefix: &str, body: &str| {
-        super::acquisition_fixture_findings(
+        super::self_tests::acquisition_fixture_findings(
             &sha_inventory,
             &format!(
                 "{shell}run: |\n  {prefix}artifact=tool\n  target=tool\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o \"$artifact\"\n  echo '{DIGEST}  $artifact' | sha256sum --strict --check -\n  {}",
@@ -1042,7 +1137,7 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
         )
     };
     let sri = |prefix: &str, body: &str| {
-        super::acquisition_fixture_findings(
+        super::self_tests::acquisition_fixture_findings(
             &sri_inventory,
             &format!(
                 "run: |\n  archive=tool\n  integrity='{SRI}'\n  {prefix}# release-download: tool-download\n  curl https://example.org/tool-v1 -o \"$archive\"\n  {}",
@@ -1051,7 +1146,7 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
         )
     };
     let prefixed_verifier = |assignment: &str| {
-        super::acquisition_fixture_findings(
+        super::self_tests::acquisition_fixture_findings(
             &sha_inventory,
             &format!(
                 "run: |\n  artifact=tool\n  target=tool\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o \"$artifact\"\n  echo '{DIGEST}  $artifact' | {assignment} sha256sum --strict --check -\n  tar -xf \"$artifact\"",
@@ -1060,32 +1155,32 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
     };
     let use_tar = "tar -xf \"$artifact\"";
     let sri_proof = "printf '%s' \"${integrity#sha512-}\" | base64 --decode > \"$expected\"\nopenssl dgst -sha512 -binary -out \"$actual\" \"$archive\"\ncmp \"$expected\" \"$actual\"\ntar -xf \"$archive\"";
-    let inherited_shell = super::acquisition_fixture_findings(
+    let inherited_shell = super::self_tests::acquisition_fixture_findings(
         &sha_inventory,
         &format!(
             "name: inherited shell\non: workflow_dispatch\npermissions:\n  id-token: write\ndefaults:\n  run:\n    shell: bash {{0}}\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          artifact=tool\n          # release-download: tool-download\n          curl https://example.org/tool-v1 -o \"$artifact\"\n          echo '{DIGEST}  $artifact' | sha256sum --strict --check -\n          tar -xf \"$artifact\"",
         ),
     );
-    let inherited_environment = super::acquisition_fixture_findings(
+    let inherited_environment = super::self_tests::acquisition_fixture_findings(
         &sha_inventory,
         &format!(
             "name: inherited environment\non: workflow_dispatch\npermissions:\n  id-token: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          BASH_ENV: mutate.sh\n        run: |\n          artifact=tool\n          # release-download: tool-download\n          curl https://example.org/tool-v1 -o \"$artifact\"\n          echo '{DIGEST}  $artifact' | sha256sum --strict --check -\n          tar -xf \"$artifact\"",
         ),
     );
-    let sealed_inheritance = super::acquisition_fixture_findings(
+    let sealed_inheritance = super::self_tests::acquisition_fixture_findings(
         &sha_inventory,
         &format!(
             "name: sealed inheritance\non: workflow_dispatch\npermissions:\n  id-token: write\ndefaults:\n  run:\n    shell: bash {{0}}\nenv:\n  SAFE_WORKFLOW_DATA: release\njobs:\n  release:\n    runs-on: ubuntu-latest\n    env:\n      SAFE_JOB_DATA: package\n    steps:\n      - shell: bash\n        env:\n          SAFE_STEP_DATA: artifact\n        run: |\n          artifact=tool\n          # release-download: tool-download\n          curl https://example.org/tool-v1 -o \"$artifact\"\n          echo '{DIGEST}  $artifact' | sha256sum --strict --check -\n          tar -xf \"$artifact\"",
         ),
     );
-    let ambiguous_inheritance = super::acquisition_fixture_findings(
+    let ambiguous_inheritance = super::self_tests::acquisition_fixture_findings(
         &sha_inventory,
         &format!(
             "name: ambiguous inheritance\non: workflow_dispatch\npermissions:\n  id-token: write\ndefaults: inherited\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          artifact=tool\n          # release-download: tool-download\n          curl https://example.org/tool-v1 -o \"$artifact\"\n          echo '{DIGEST}  $artifact' | sha256sum --strict --check -\n          tar -xf \"$artifact\"",
         ),
     );
     let runner_default = |runner: &str, shell: &str| {
-        super::acquisition_fixture_findings(
+        super::self_tests::acquisition_fixture_findings(
             &sha_inventory,
             &format!(
                 "name: runner default\non: workflow_dispatch\npermissions:\n  id-token: write\njobs:\n  release:\n    runs-on: {runner}\n    steps:\n      - {shell}run: |\n          artifact=tool\n          # release-download: tool-download\n          curl https://example.org/tool-v1 -o \"$artifact\"\n          echo '{DIGEST}  $artifact' | sha256sum --strict --check -\n          tar -xf \"$artifact\"",
@@ -1096,13 +1191,41 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
     let unknown_default = runner_default("${{ matrix.runner }}", "");
     let custom_default = runner_default("ubuntu-untrusted", "");
     let windows_bash = runner_default("windows-latest", "shell: bash\n        ");
-    let output_variable_hook = super::acquisition_fixture_findings(
+    let exact_unix_array = runner_default("[ubuntu-latest]", "");
+    let exact_versioned_unix_array = runner_default("[ubuntu-24.04]", "");
+    let ambiguous_runner_array = runner_default("[ubuntu-latest, self-hosted]", "");
+    let expression = "${{ inputs.payload }}";
+    let expression_acquisition = super::self_tests::acquisition_fixture_findings(
+        &sha_inventory,
+        &format!(
+            "run: |\n  artifact=tool\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o \"$artifact\" '{expression}'\n  echo '{DIGEST}  $artifact' | sha256sum --strict --check -\n  tar -xf \"$artifact\"",
+        ),
+    );
+    let nested_acquisition = super::self_tests::acquisition_fixture_findings(
+        &sha_inventory,
+        &format!(
+            "run: |\n  artifact=tool\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o \"$artifact\" \"$(cp replacement \"$artifact\")\"\n  echo '{DIGEST}  $artifact' | sha256sum --strict --check -\n  tar -xf \"$artifact\"",
+        ),
+    );
+    let stateful_acquisition = super::self_tests::acquisition_fixture_findings(
+        &sha_inventory,
+        &format!(
+            "run: |\n  artifact=tool\n  # release-download: tool-download\n  curl https://example.org/tool-v1 -o \"$artifact\"; export BASH_ENV=mutate.sh\n  echo '{DIGEST}  $artifact' | sha256sum --strict --check -\n  tar -xf \"$artifact\"",
+        ),
+    );
+    let expression_environment = super::self_tests::acquisition_fixture_findings(
+        &sha_inventory,
+        &format!(
+            "name: expression environment\non:\n  workflow_dispatch:\n    inputs:\n      payload:\n        required: true\n        type: string\npermissions:\n  id-token: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          PAYLOAD: {expression}\n        run: |\n          artifact=tool\n          # release-download: tool-download\n          curl https://example.org/tool-v1 -o \"$artifact\"\n          echo '{DIGEST}  $artifact' | sha256sum --strict --check -\n          printf '%s' \"$PAYLOAD\"\n          tar -xf \"$artifact\"",
+        ),
+    );
+    let output_variable_hook = super::self_tests::acquisition_fixture_findings(
         &sha_inventory,
         &format!(
             "name: output variable hook\non: workflow_dispatch\npermissions:\n  id-token: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          NODE_OPTIONS: \"\"\n        run: |\n          artifact=tool\n          # release-download: tool-download\n          curl https://example.org/tool-v1 -o \"$artifact\"\n          echo '{DIGEST}  $artifact' | sha256sum --strict --check -\n          printf -v NODE_OPTIONS '%s' '--require=./mutate.js'\n          node \"$artifact\"",
         ),
     );
-    let nameref_hook = super::acquisition_fixture_findings(
+    let nameref_hook = super::self_tests::acquisition_fixture_findings(
         &sha_inventory,
         &format!(
             "name: nameref hook\non: workflow_dispatch\npermissions:\n  id-token: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          NODE_OPTIONS: \"\"\n        run: |\n          artifact=tool\n          declare -n hook=NODE_OPTIONS\n          # release-download: tool-download\n          curl https://example.org/tool-v1 -o \"$artifact\"\n          echo '{DIGEST}  $artifact' | sha256sum --strict --check -\n          hook=--require=./mutate.js\n          node \"$artifact\"",
@@ -1118,6 +1241,41 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
         (
             "workflow security accepts explicit Bash on a Windows runner",
             windows_bash.is_empty(),
+        ),
+        (
+            "workflow security accepts the exact hosted Unix runner array default",
+            exact_unix_array.is_empty() && exact_versioned_unix_array.is_empty(),
+        ),
+        (
+            "workflow security rejects an ambiguous runner label array default",
+            !ambiguous_runner_array.is_empty(),
+        ),
+        (
+            "workflow security rejects inline GitHub expression shell source",
+            !sha("", "", &format!("printf '%s' \"{expression}\"\ntar -xf \"$artifact\""))
+                .is_empty()
+                && !sha(
+                    "",
+                    "",
+                    &format!("printf '%s' '{expression}'\ntar -xf \"$artifact\""),
+                )
+                .is_empty(),
+        ),
+        (
+            "workflow security rejects GitHub expression shell source on acquisition",
+            !expression_acquisition.is_empty(),
+        ),
+        (
+            "workflow security rejects nested execution on acquisition",
+            !nested_acquisition.is_empty(),
+        ),
+        (
+            "workflow security rejects persistent shell-state mutation on acquisition",
+            !stateful_acquisition.is_empty(),
+        ),
+        (
+            "workflow security accepts GitHub expression data through the environment",
+            expression_environment.is_empty(),
         ),
         (
             "workflow security rejects output-variable interpreter hook mutation",
@@ -1137,8 +1295,201 @@ pub(super) fn self_test_cases() -> Vec<(&'static str, bool)> {
             .is_empty(),
         ),
         (
+            "workflow security rejects indirect substring arithmetic evaluation",
+            !sha(
+                "",
+                "payload='x[$(cp replacement \"$artifact\")]'\n  value=literal\n  ",
+                "printf '%s' \"${value:$payload}\"\ntar -xf \"$artifact\"",
+            )
+            .is_empty(),
+        ),
+        (
+            "workflow security accepts literal substring arithmetic operands",
+            sha(
+                "",
+                "value=literal\n  ",
+                "printf '%s' \"${value:0:1}\"\ntar -xf \"$artifact\"",
+            )
+            .is_empty(),
+        ),
+        (
+            "workflow security rejects parameter assignment to an interpreter hook",
+            !sha(
+                "",
+                "",
+                "printf '%s' \"${NODE_OPTIONS:=--require=./mutate.js}\"\nnode \"$artifact\"",
+            )
+            .is_empty(),
+        ),
+        (
+            "workflow security rejects parameter assignment in a case selector",
+            !sha(
+                "",
+                "",
+                "case \"${NODE_OPTIONS:=--require=./mutate.js}\" in\n--require=*)\nnode \"$artifact\"\n;;\n*) exit 1 ;;\nesac",
+            )
+            .is_empty(),
+        ),
+        (
+            "workflow security accepts a nonassigning parameter default",
+            sha(
+                "",
+                "",
+                concat!(
+                    "printf '%s' \"$",
+                    "{SAFE_DATA:-literal}\"\ntar -xf \"$artifact\""
+                ),
+            )
+            .is_empty(),
+        ),
+        (
+            "workflow security rejects an expanded printf option",
+            !sha(
+                "",
+                "output_option=-v\n  ",
+                "printf \"$output_option\" NODE_OPTIONS '%s' '--require=./mutate.js'\nnode \"$artifact\"",
+            )
+            .is_empty(),
+        ),
+        (
+            "workflow security rejects an expanded nameref option",
+            !sha(
+                "",
+                "nameref_option=-n\n  declare \"$nameref_option\" hook=NODE_OPTIONS\n  ",
+                "hook=--require=./mutate.js\nnode \"$artifact\"",
+            )
+            .is_empty(),
+        ),
+        (
             "workflow security accepts plain printf data",
             sha("", "", "printf '%s' literal\ntar -xf \"$artifact\"").is_empty(),
+        ),
+        (
+            "workflow security accepts a single-quoted literal-dollar printf format",
+            sha("", "", "printf '$literal'\ntar -xf \"$artifact\"").is_empty(),
+        ),
+        (
+            "workflow security accepts an ANSI-C-quoted literal-dollar printf format",
+            sha("", "", "printf $'$literal'\ntar -xf \"$artifact\"").is_empty(),
+        ),
+        (
+            "workflow security rejects ANSI-C encodings of a printf variable option",
+            !sha(
+                "",
+                "",
+                "printf $'\\x2dv' NODE_OPTIONS '%s' '--require=./mutate.js'\nnode \"$artifact\"",
+            )
+            .is_empty()
+                && !sha(
+                    "",
+                    "",
+                    "printf $'\\055v' NODE_OPTIONS '%s' '--require=./mutate.js'\nnode \"$artifact\"",
+                )
+                .is_empty()
+                && !sha(
+                    "",
+                    "",
+                    "printf $'\\u002dv' NODE_OPTIONS '%s' '--require=./mutate.js'\nnode \"$artifact\"",
+                )
+                .is_empty()
+                && !sha(
+                    "",
+                    "",
+                    "printf $'\\U0000002dv' NODE_OPTIONS '%s' '--require=./mutate.js'\nnode \"$artifact\"",
+                )
+                .is_empty(),
+        ),
+        (
+            "workflow security accepts an unrecognized ANSI-C escape literally",
+            sha(
+                "",
+                "",
+                "printf $'\\-v' NODE_OPTIONS '%s' '--require=./mutate.js'\ntar -xf \"$artifact\"",
+            )
+            .is_empty(),
+        ),
+        (
+            "workflow security accepts an unrecognized double-quoted escape literally",
+            sha(
+                "",
+                "",
+                r#"printf "\-v" NODE_OPTIONS '%s' '--require=./mutate.js'
+tar -xf "$artifact""#,
+            )
+            .is_empty(),
+        ),
+        (
+            "workflow security accepts recognized literal double-quoted escapes",
+            sha(
+                "",
+                "",
+                r#"printf "\\-v" NODE_OPTIONS '%s' '--require=./mutate.js'
+printf "\$option"
+tar -xf "$artifact""#,
+            )
+            .is_empty(),
+        ),
+        (
+            "workflow security rejects actual and line-continued printf variable options",
+            !sha(
+                "",
+                "",
+                "printf \"-v\" NODE_OPTIONS '%s' '--require=./mutate.js'\nnode \"$artifact\"",
+            )
+            .is_empty()
+                && !sha(
+                    "",
+                    "",
+                    r#"printf "\
+-v" NODE_OPTIONS '%s' '--require=./mutate.js'
+node "$artifact""#,
+                )
+                .is_empty()
+                && !sha(
+                    "",
+                    "",
+                    r#"printf -\
+v NODE_OPTIONS '%s' '--require=./mutate.js'
+node "$artifact""#,
+                )
+                .is_empty(),
+        ),
+        (
+            "workflow security accepts safe unquoted and double-quoted line continuations",
+            sha(
+                "",
+                "",
+                r#"printf safe-\
+value
+printf "safe-\
+value"
+tar -xf "$artifact""#,
+            )
+            .is_empty(),
+        ),
+        (
+            "workflow security accepts multiline single, double, and ANSI-C quoted data",
+            sha(
+                "",
+                "",
+                r#"printf 'safe
+value'
+printf "safe
+value"
+printf $'safe
+value'
+tar -xf "$artifact""#,
+            )
+            .is_empty(),
+        ),
+        (
+            "workflow security accepts literal-prefixed printf data expansion",
+            sha(
+                "",
+                "data=literal\n  ",
+                "printf 'value:$data'\ntar -xf \"$artifact\"",
+            )
+            .is_empty(),
         ),
         (
             "workflow security accepts a literal array subscript",
