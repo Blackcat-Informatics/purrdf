@@ -8,6 +8,13 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
 
 ## [Unreleased]
 
+### Security and native interfaces
+
+- Add caller-pinned authenticated GTS import across the Rust engine and every
+  host surface. The additive C entry point moves the C ABI from 0.21 to 0.22;
+  existing GTS import entry points retain their unauthenticated compatibility
+  behavior.
+
 ## [5.1.0] - 2026-11-29
 
 ### GTS and native interfaces

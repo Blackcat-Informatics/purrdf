@@ -745,8 +745,22 @@ export class Dataset implements Iterable<Quad> {
   /** Omitted or true remembers empty named graphs; false selects row-driven existence. */
   constructor(rememberEmptyGraphs?: boolean);
   static parse(input: string, format: string, base?: string | null, rememberEmptyGraphs?: boolean, inputOptions?: string | null): Dataset;
-  /** Load a complete RDF dataset from GTS v1 or v2 bytes. */
+  /** Unauthenticated compatibility import. Use `fromGtsAuthenticatedV1` for pinned trust. */
   static fromGts(bytes: Uint8Array): Dataset;
+  /** Authenticate GTS bytes under the finite shared reader contract before dataset publication.
+   * Authenticated generation 1 accepts exactly one visible segment.
+   */
+  static fromGtsAuthenticatedV1(
+    bytes: Uint8Array,
+    keyIds: Uint8Array,
+    keyIdLengths: Uint32Array,
+    algorithms: Uint8Array,
+    publicKeys: Uint8Array,
+    publicKeyLengths: Uint32Array,
+    signaturePolicy: "v1-all-trusted",
+    expectedHead: Uint8Array,
+    readLimits: GtsReadLimits,
+  ): AuthenticatedGtsImportV1;
   /** Encode one committed GTS v2 segment in arrival order. */
   toGtsV2(): Uint8Array;
   /** The policy retained by snapshots, matches and applied synchronous/asynchronous UPDATEs. */
@@ -896,6 +910,34 @@ export class Dataset implements Iterable<Quad> {
   toStream(): AsyncIterableIterator<Quad>;
   [Symbol.iterator](): IterableIterator<Quad>;
   free(): void;
+}
+
+export class AuthenticatedGtsImportV1 {
+  free(): void;
+  intoDataset(): Dataset;
+  readonly generation: 1 | 2;
+  observedHeadByte(index: number): number | undefined;
+  readonly signatures: number;
+  readonly authenticatedSegments: number;
+  readonly trustedKeysSupplied: number;
+}
+
+export class GtsReadLimits {
+  free(): void;
+  constructor(
+    encodedInputBytes: number,
+    items: number,
+    encodedFrameBytes: number,
+    decodedFrameBytes: number,
+    decodedBlobBytes: number,
+    totalDecodedBytes: number,
+    terms: number,
+    rows: number,
+    metadataEntries: number,
+    diagnostics: number,
+    work: number,
+  );
+  static defaults(): GtsReadLimits;
 }
 
 /**

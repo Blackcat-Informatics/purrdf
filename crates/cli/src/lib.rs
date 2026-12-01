@@ -200,27 +200,11 @@ fn dispatch(cli: &Cli) -> Result<CliOutcome, CliError> {
         cli.canonical_search.as_deref(),
         cli.canonicalization_receipts.as_deref(),
     )?;
-    canonical.set_gts_read_limits(cli_gts_read_limits(cli)?);
-    if cli.canonical_search.is_some()
-        && matches!(
-            &cli.cmd,
-            Command::GlobRdf(_)
-                | Command::GlobFilesRdf(_)
-                | Command::GlobDescriptionRdf(_)
-                | Command::DocumentExpand(DocumentExpandArgs { .. })
-                | Command::DocumentCompact(DocumentCompactArgs { .. })
-                | Command::DocumentFlatten(DocumentFlattenArgs { .. })
-                | Command::DocumentFrame(DocumentFrameArgs { .. })
-                | Command::YamlSource { .. }
-                | Command::WordId { .. }
-                | Command::Glob(GlobArgs { .. })
-                | Command::GlobSet(GlobSetArgs { .. })
-                | Command::Geo(GeoArgs { .. })
-                | Command::Lift(LiftArgs { .. })
-        )
-    {
-        return Err(CliError::Usage("the selected command performs no canonicalization; remove --canonical-search and --canonicalization-receipts".to_owned()));
-    }
+    let gts_read_limits = cli_gts_read_limits(cli)?;
+    canonical.set_gts_read_limits(gts_read_limits);
+    canonical.set_gts_authentication(cli_gts_authentication(cli, gts_read_limits)?);
+    canonical.require_gts_capable_command(cli.cmd.accepts_gts_input())?;
+    canonical.require_canonicalization_capable_command(cli.cmd.accepts_canonicalization())?;
     canonical.protect(&cli.canonical_paths())?;
     let result = dispatch_with_request(cli, &mut canonical);
     canonical.finish(result)
@@ -234,6 +218,7 @@ fn cli_gts_read_limits(cli: &Cli) -> Result<source::GtsInputLimits, CliError> {
     }
     let mut limits = GtsReadLimits::DEFAULT;
     let mut requires_generation_one = false;
+    let mut rows_override = false;
     let mut seen = Vec::with_capacity(cli.gts_read_limit.len());
     for setting in &cli.gts_read_limit {
         let Some((resource, raw_maximum)) = setting.split_once('=') else {
@@ -256,6 +241,11 @@ fn cli_gts_read_limits(cli: &Cli) -> Result<source::GtsInputLimits, CliError> {
                 "--gts-read-limit {resource}: use canonical unsigned decimal, got {raw_maximum:?}"
             )));
         }
+        if maximum == usize::MAX {
+            return Err(CliError::Usage(format!(
+                "--gts-read-limit {resource} must be finite"
+            )));
+        }
         match resource {
             "encoded-input-bytes" => limits.encoded_input_bytes = maximum,
             "items" => limits.items = maximum,
@@ -264,7 +254,10 @@ fn cli_gts_read_limits(cli: &Cli) -> Result<source::GtsInputLimits, CliError> {
             "decoded-blob-bytes" => limits.decoded_blob_bytes = maximum,
             "total-decoded-bytes" => limits.total_decoded_bytes = maximum,
             "terms" => limits.terms = maximum,
-            "rows" => limits.rows = maximum,
+            "rows" => {
+                limits.rows = maximum;
+                rows_override = true;
+            }
             "metadata-entries" => limits.metadata_entries = maximum,
             "diagnostics" => limits.diagnostics = maximum,
             "work" => limits.work = maximum,
@@ -274,13 +267,136 @@ fn cli_gts_read_limits(cli: &Cli) -> Result<source::GtsInputLimits, CliError> {
                 )));
             }
         }
-        requires_generation_one |= resource != "encoded-input-bytes";
+        requires_generation_one |= !matches!(
+            resource,
+            "encoded-input-bytes" | "items" | "total-decoded-bytes" | "rows"
+        );
         seen.push(resource);
     }
     Ok(source::GtsInputLimits {
         legacy: limits,
         requires_generation_one,
+        rows_override,
     })
+}
+
+fn cli_gts_authentication(
+    cli: &Cli,
+    limits: source::GtsInputLimits,
+) -> Result<Option<purrdf::gts::AuthenticatedGtsPolicyV1>, CliError> {
+    use purrdf::gts::{
+        AuthenticatedGtsKeyAlgorithmV1, AuthenticatedGtsKeyV1, AuthenticatedGtsPolicyV1,
+        AuthenticatedGtsSignaturePolicyV1, authenticated_gts_read_limits_v1,
+    };
+
+    let selected = !cli.gts_trusted_key.is_empty()
+        || cli.gts_expected_head.is_some()
+        || cli.gts_signature_policy.is_some()
+        || cli.gts_authentication_evidence;
+    if !selected {
+        return Ok(None);
+    }
+    if cli.gts_signature_policy.as_deref() != Some("v1-all-trusted") {
+        return Err(CliError::Usage(
+            "authenticated GTS input requires --gts-signature-policy=v1-all-trusted".to_owned(),
+        ));
+    }
+    if cli.gts_trusted_key.is_empty() {
+        return Err(CliError::Usage(
+            "authenticated GTS input requires at least one --gts-trusted-key".to_owned(),
+        ));
+    }
+    if !cli.gts_authentication_evidence {
+        return Err(CliError::Usage(
+            "authenticated GTS input requires --gts-authentication-evidence".to_owned(),
+        ));
+    }
+    if !cli.gts_safe_read {
+        return Err(CliError::Usage(
+            "authenticated GTS input requires --gts-safe-read so transport and parser limits are finite"
+                .to_owned(),
+        ));
+    }
+    let expected_head = cli.gts_expected_head.as_deref().ok_or_else(|| {
+        CliError::Usage("authenticated GTS input requires --gts-expected-head".to_owned())
+    })?;
+    let expected_head_len = purrdf_hash::hex::decoded_len(expected_head).map_err(|error| {
+        CliError::Usage(format!(
+            "--gts-expected-head must be canonical lowercase hex: {error}"
+        ))
+    })?;
+    if expected_head_len != 32 {
+        return Err(CliError::Usage(
+            "--gts-expected-head must contain exactly 32 bytes".to_owned(),
+        ));
+    }
+    let mut decoded_expected_head = [0; 32];
+    purrdf_hash::hex::decode_canonical_to_slice(expected_head, &mut decoded_expected_head)
+        .map_err(|error| {
+            CliError::Usage(format!(
+                "--gts-expected-head must be canonical lowercase hex: {error}"
+            ))
+        })?;
+    let mut resident = purrdf_lex::allocation::Resident;
+    let mut memory = purrdf_lex::allocation::Memory::new(&mut resident);
+    let mut keys = Vec::new();
+    memory
+        .reserve(&mut keys, cli.gts_trusted_key.len())
+        .map_err(purrdf_core::RdfDiagnostic::from)?;
+    for encoded in &cli.gts_trusted_key {
+        let mut fields = encoded.split(':');
+        let (Some(key_id), Some(algorithm), Some(public_key), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return Err(CliError::Usage(format!(
+                "--gts-trusted-key expects KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX, got {encoded:?}"
+            )));
+        };
+        let algorithm = match algorithm {
+            "ed25519" => AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+            "composite" => AuthenticatedGtsKeyAlgorithmV1::Composite,
+            _ => {
+                return Err(CliError::Usage(format!(
+                    "--gts-trusted-key algorithm must be ed25519 or composite, got {algorithm:?}"
+                )));
+            }
+        };
+        let decode = |name: &str,
+                      value: &str,
+                      memory: &mut purrdf_lex::allocation::Memory<'_, _>| {
+            let decoded_len = purrdf_hash::hex::decoded_len(value).map_err(|error| {
+                CliError::Usage(format!(
+                    "--gts-trusted-key {name} must be canonical lowercase hex: {error}"
+                ))
+            })?;
+            let mut decoded = memory
+                .collect(std::iter::repeat_n(0, decoded_len))
+                .map_err(purrdf_core::RdfDiagnostic::from)?;
+            purrdf_hash::hex::decode_canonical_to_slice(value, &mut decoded).map_err(|error| {
+                CliError::Usage(format!(
+                    "--gts-trusted-key {name} must be canonical lowercase hex: {error}"
+                ))
+            })?;
+            Ok::<_, CliError>(decoded)
+        };
+        let key = AuthenticatedGtsKeyV1::new(
+            decode("key identifier", key_id, &mut memory)?,
+            algorithm,
+            decode("public key", public_key, &mut memory)?,
+        );
+        memory
+            .push(&mut keys, key)
+            .map_err(purrdf_core::RdfDiagnostic::from)?;
+    }
+    let read_limits = authenticated_gts_read_limits_v1(limits.legacy);
+    AuthenticatedGtsPolicyV1::new(
+        keys,
+        decoded_expected_head,
+        AuthenticatedGtsSignaturePolicyV1::RequireAllTrusted,
+        read_limits,
+    )
+    .map(Some)
+    .map_err(CliError::AuthenticatedGtsPolicy)
 }
 
 fn dispatch_with_request(
@@ -1158,5 +1274,74 @@ fn dispatch_with_request(
             ),
         }
         .map(|()| CliOutcome::Complete),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error as _;
+
+    use purrdf_hash::error::ErrorValue;
+    use purrdf_testkit::error_capture::Capture;
+
+    use super::*;
+
+    const VALID_AUTHENTICATED_GTS_KEY: &str = "d519e4273f46432028dcc1e5368194b2928c393f3ea5e9bea846df682976440f:ed25519:a6d2455ea3a5771aba9fcb037924114c92f9f325049f6b4269e739d9048bb869";
+
+    fn authentication_cli(key: String) -> Cli {
+        Cli::try_parse_from([
+            "purrdf".to_owned(),
+            "--gts-safe-read".to_owned(),
+            "--gts-trusted-key".to_owned(),
+            key,
+            "--gts-expected-head".to_owned(),
+            "00".repeat(32),
+            "--gts-signature-policy=v1-all-trusted".to_owned(),
+            "--gts-authentication-evidence".to_owned(),
+            "convert".to_owned(),
+            "input.gts".to_owned(),
+            "output.nq".to_owned(),
+        ])
+        .expect("complete authentication arguments parse")
+    }
+
+    #[test]
+    fn policy_usage_refusal_retains_structured_cause_and_valid_neighbor() {
+        let malformed = format!("{}:ed25519:{}", "01".repeat(32), "ff".repeat(32));
+        let cli = authentication_cli(malformed);
+        let limits = cli_gts_read_limits(&cli).expect("safe read selects finite limits");
+        let error = cli_gts_authentication(&cli, limits)
+            .expect_err("an invalid Ed25519 point is a policy usage refusal");
+        assert_eq!(error.exit_code(), 2);
+        assert!(
+            error
+                .to_string()
+                .starts_with("authenticated GTS V1 policy: error gts-authenticated-invalid-key:")
+        );
+
+        let diagnostic = error
+            .source()
+            .and_then(|cause| cause.downcast_ref::<purrdf_core::RdfDiagnostic>())
+            .expect("the CLI refusal owns the original RDF diagnostic");
+        let captured = Capture::read(diagnostic);
+        assert_eq!(captured.code, "rdf-diagnostic");
+        assert!(matches!(
+            captured.field("code"),
+            ErrorValue::Code("gts-authenticated-invalid-key")
+        ));
+        assert!(matches!(captured.field("detail"), ErrorValue::Text(_)));
+        let native = Capture::read(
+            diagnostic
+                .native_cause()
+                .expect("the RDF diagnostic retains the Ed25519 parser cause"),
+        );
+        assert_eq!(native.code, "ed25519-invalid-public-key");
+
+        let cli = authentication_cli(VALID_AUTHENTICATED_GTS_KEY.to_owned());
+        let limits = cli_gts_read_limits(&cli).expect("safe read selects finite limits");
+        let policy = cli_gts_authentication(&cli, limits)
+            .expect("the adjacent valid policy remains accepted")
+            .expect("authentication is selected");
+        assert_eq!(policy.trusted_keys().len(), 1);
     }
 }

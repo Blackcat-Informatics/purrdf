@@ -78,6 +78,22 @@ impl GtsReadLimits {
         diagnostics: usize::MAX,
         work: usize::MAX,
     };
+
+    /// Whether every resource dimension has a finite ceiling.
+    #[must_use]
+    pub const fn is_finite(self) -> bool {
+        self.encoded_input_bytes != usize::MAX
+            && self.items != usize::MAX
+            && self.encoded_frame_bytes != usize::MAX
+            && self.decoded_frame_bytes != usize::MAX
+            && self.decoded_blob_bytes != usize::MAX
+            && self.total_decoded_bytes != usize::MAX
+            && self.terms != usize::MAX
+            && self.rows != usize::MAX
+            && self.metadata_entries != usize::MAX
+            && self.diagnostics != usize::MAX
+            && self.work != usize::MAX
+    }
 }
 
 impl Default for GtsReadLimits {
@@ -241,13 +257,29 @@ impl purrdf_hash::error::StructuredError for GtsReadLimitError {
 }
 
 impl GtsReadLimitError {
-    pub(super) fn input(actual: usize, limits: GtsReadLimits) -> Self {
+    /// Refuse a complete encoded input before generation-specific parsing.
+    #[must_use]
+    pub fn input(actual: usize, limits: GtsReadLimits) -> Self {
         Self {
             resource: GtsReadResource::EncodedInputBytes,
             required: actual,
             limit: limits.encoded_input_bytes,
             usage: GtsReadUsage {
                 encoded_input_bytes: actual,
+                ..GtsReadUsage::default()
+            },
+        }
+    }
+
+    /// Refuse accepted RDF rows after generation-neutral materialization.
+    #[must_use]
+    pub fn rows(actual: usize, limits: GtsReadLimits) -> Self {
+        Self {
+            resource: GtsReadResource::Rows,
+            required: actual,
+            limit: limits.rows,
+            usage: GtsReadUsage {
+                rows: actual,
                 ..GtsReadUsage::default()
             },
         }

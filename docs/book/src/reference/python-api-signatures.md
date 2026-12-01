@@ -1244,6 +1244,10 @@ class RdfDataset:
     def from_gts(data: bytes) -> RdfDataset:
         ...
 
+    @staticmethod
+    def from_gts_authenticated_v1(data: bytes, trusted_keys: list[GtsTrustedKeyV1], *, signature_policy: TypingLiteral['v1-all-trusted'], expected_head: bytes, read_limits: GtsReadLimits) -> tuple[RdfDataset, GtsAuthenticationEvidenceV1]:
+        ...
+
     def quad_count(self) -> int:
         ...
 
@@ -1269,6 +1273,33 @@ class RdfDataset:
         ...
 
     def to_parquet_files(self) -> dict[str, bytes]:
+        ...
+
+class GtsTrustedKeyV1:
+
+    def __init__(self, key_id: bytes, algorithm: TypingLiteral['ed25519', 'composite'], public_key: bytes) -> None:
+        ...
+
+class GtsAuthenticationEvidenceV1:
+
+    @property
+    def generation(self) -> TypingLiteral['v1', 'v2']:
+        ...
+
+    @property
+    def observed_head(self) -> bytes:
+        ...
+
+    @property
+    def signatures(self) -> int:
+        ...
+
+    @property
+    def authenticated_segments(self) -> int:
+        ...
+
+    @property
+    def trusted_keys_supplied(self) -> int:
         ...
 
 class SssomDiagnostic(TypedDict):

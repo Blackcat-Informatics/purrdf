@@ -49,6 +49,51 @@ const SEED_THIRD_TRIG: &str = concat!(
     "<http://example.org/g> { <http://example.org/gs> <http://example.org/gp> \"g\" . }\n",
 );
 
+const AUTHENTICATED_GTS_HEX: &str = "87010201018101810181018b0209f5f4825820aed9c3796c4d24e1e9f62276ec6d12f473f7b556d4ce8c7722eb5bc91f69a511810118195820bf7c77ab6065e6df5cac5256b37a5f0b2072d6265d76819adbd25a4315a76af18101581961757468656e7469636174656420524446206361727269657258206a677f9e0065b7d4e626c5851133cbc4d2f1861ac7d5da1c0f4117a53c8163cf808b020ef4f482015820f733a13df0147a3b287b67766b9bffd703ffe388bdb11a51928507e429d677710058203509b2354ccb23077193aa8d11f579a6d31f8490068cb9663d801d4492379251810140582073a855b48ee9eceedb836f2f507ac31741bc9ffe8a795eeb36822a77d63b97908183015820d519e4273f46432028dcc1e5368194b2928c393f3ea5e9bea846df682976440f584072a5c12bf3715c6df5e3fb71f618335f8505beccaa95caac330e992e91a7c409fc63ddfc376072a72340c5e5b5c82957f9e7174f605461a3386b9eed94712305";
+const AUTHENTICATED_GTS_HEAD: &str =
+    "73a855b48ee9eceedb836f2f507ac31741bc9ffe8a795eeb36822a77d63b9790";
+const AUTHENTICATED_GTS_KEY: &str = "d519e4273f46432028dcc1e5368194b2928c393f3ea5e9bea846df682976440f:ed25519:a6d2455ea3a5771aba9fcb037924114c92f9f325049f6b4269e739d9048bb869";
+
+fn authenticated_v2_rows_fixture() -> (Vec<u8>, String, String) {
+    use purrdf_gts::cose::{SigningKeyRef, composite::SigningKey};
+    use purrdf_gts::v2::{Line, RdfFold, ReadCapacity, ReadGraph, SegmentWriter, Term};
+    use purrdf_hash::hex::Lower;
+
+    let mut fold = RdfFold::default();
+    let predicate = fold
+        .intern_term(Term::Iri("https://example.org/p".into()))
+        .unwrap();
+    for suffix in ["one", "two"] {
+        let subject = fold
+            .intern_term(Term::Iri(format!("https://example.org/{suffix}").into()))
+            .unwrap();
+        let object = fold
+            .intern_term(Term::Iri(format!("https://example.org/o-{suffix}").into()))
+            .unwrap();
+        fold.add_line(Line::Quad([subject, predicate, object], None))
+            .unwrap();
+    }
+
+    let signing_key = SigningKey::from_bytes(&[31; 64]).unwrap();
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_rdf(&fold).unwrap();
+    let head = writer
+        .add_signed_commit(&[SigningKeyRef::Composite(&signing_key)])
+        .unwrap();
+    let bytes = writer.into_inner();
+    let ReadGraph::Second(graph) = purrdf_gts::v2::read(&bytes, ReadCapacity::default()).unwrap()
+    else {
+        panic!("the fixture uses GTS generation 2");
+    };
+    let key_id = graph.signatures[0].checks[0].key_id;
+    let key = format!(
+        "{}:composite:{}",
+        Lower(&key_id),
+        Lower(&signing_key.verifying_key().to_bytes())
+    );
+    (bytes, key, Lower(&head).to_string())
+}
+
 /// Write raw `bytes` to `dir/name`, returning the path.
 fn write_bytes(dir: &Path, name: &str, bytes: &[u8]) -> String {
     let p = path(dir, name);
@@ -170,6 +215,583 @@ fn gts_input_is_admitted_and_inferred_from_its_extension() {
         4,
         "both segments' quads must survive: {text}"
     );
+}
+
+/// The CLI exposes the shared pinned-head law and never creates output after refusal.
+#[test]
+fn authenticated_gts_flags_publish_matching_evidence_only_after_acceptance() {
+    let dir = purrdf_testkit::temp_dir!().expect("tempdir");
+    let dir = dir.path();
+    let bytes = purrdf_hash::hex::decode_canonical(AUTHENTICATED_GTS_HEX).unwrap();
+    let gts = write_bytes(dir, "signed.gts", &bytes);
+    let accepted = path(dir, "accepted.nq");
+    let loss_ledger = path(dir, "authenticated-losses.json");
+    let loss_ledger_flag = format!("--loss-ledger={loss_ledger}");
+    let result = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        &loss_ledger_flag,
+        "convert",
+        &gts,
+        &accepted,
+    ]);
+    assert!(result.status.success(), "{}", stderr(&result));
+    assert!(Path::new(&accepted).is_file());
+    assert!(stderr(&result).contains(AUTHENTICATED_GTS_HEAD));
+    assert!(stderr(&result).contains("\"generation\":\"v2\""));
+    assert!(stderr(&result).contains("\"contract\":\"authenticated-gts-v1\""));
+    assert!(stderr(&result).contains("\"signatures\":1"));
+    assert!(stderr(&result).contains("\"trusted_keys_supplied\":1"));
+    let losses = std::fs::read_to_string(loss_ledger).expect("read authenticated loss ledger");
+    assert!(losses.contains("gts-segment-ledger-dropped"), "{losses}");
+    assert!(losses.contains("gts-signature-records-dropped"), "{losses}");
+
+    let refused = path(dir, "refused.nq");
+    let result = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        &"00".repeat(32),
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "convert",
+        &gts,
+        &refused,
+    ]);
+    assert!(!result.status.success());
+    assert!(stderr(&result).contains("differs from the caller-pinned head"));
+    assert!(!Path::new(&refused).exists());
+
+    let unbounded_output = path(dir, "unbounded.nq");
+    let unbounded = format!("work={}", usize::MAX);
+    let result = run(&[
+        "--gts-safe-read",
+        "--gts-read-limit",
+        &unbounded,
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "convert",
+        &gts,
+        &unbounded_output,
+    ]);
+    assert!(!result.status.success());
+    assert!(stderr(&result).contains("must be finite"));
+    assert!(!Path::new(&unbounded_output).exists());
+
+    let encoded_output = path(dir, "encoded-admitted.nq");
+    let exact_encoded = format!("encoded-input-bytes={}", bytes.len());
+    let result = run(&[
+        "--gts-safe-read",
+        "--gts-read-limit",
+        &exact_encoded,
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "convert",
+        &gts,
+        &encoded_output,
+    ]);
+    assert!(result.status.success(), "{}", stderr(&result));
+    assert!(Path::new(&encoded_output).is_file());
+
+    let refused_work_output = path(dir, "work-refused.nq");
+    let finite_work = format!("work={}", usize::MAX - 1);
+    let result = run(&[
+        "--gts-safe-read",
+        "--gts-read-limit",
+        &finite_work,
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "convert",
+        &gts,
+        &refused_work_output,
+    ]);
+    assert!(!result.status.success());
+    assert!(stderr(&result).contains("requires generation 1"));
+    assert!(!Path::new(&refused_work_output).exists());
+}
+
+/// Authenticated generation 2 imports enforce the CLI's explicit row ceiling before output.
+#[test]
+fn authenticated_generation_two_rows_override_refuses_and_accepts_its_boundary() {
+    let dir = purrdf_testkit::temp_dir!().expect("tempdir");
+    let dir = dir.path();
+    let (bytes, key, head) = authenticated_v2_rows_fixture();
+    let gts = write_bytes(dir, "two-rows.gts", &bytes);
+
+    let refused = path(dir, "rows-refused.nq");
+    let result = run(&[
+        "--gts-safe-read",
+        "--gts-read-limit",
+        "rows=1",
+        "--gts-trusted-key",
+        &key,
+        "--gts-expected-head",
+        &head,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "convert",
+        &gts,
+        &refused,
+    ]);
+    assert!(!result.status.success());
+    let error = stderr(&result);
+    assert!(
+        error.contains("GTS read rows requires 2, limit 1"),
+        "{error}"
+    );
+    assert!(!Path::new(&refused).exists());
+
+    let accepted = path(dir, "rows-accepted.nq");
+    let result = run(&[
+        "--gts-safe-read",
+        "--gts-read-limit",
+        "rows=2",
+        "--gts-trusted-key",
+        &key,
+        "--gts-expected-head",
+        &head,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "convert",
+        &gts,
+        &accepted,
+    ]);
+    assert!(result.status.success(), "{}", stderr(&result));
+    let output = std::fs::read_to_string(accepted).expect("read admitted RDF rows");
+    assert_eq!(output.lines().count(), 2, "{output}");
+}
+
+/// Authentication controls refuse non-GTS commands before their ordinary output is created.
+#[test]
+fn authenticated_gts_policy_refuses_word_id_before_output() {
+    let dir = purrdf_testkit::temp_dir!().expect("tempdir");
+    let dir = dir.path();
+    let input = write_file(dir, "digest.hex", &"00".repeat(32));
+    let adjacent = path(dir, "ordinary.words");
+    let result = run(&[
+        "word-id", "encode", "--from", "hex", "--input", &input, "--output", &adjacent,
+    ]);
+    assert!(result.status.success(), "{}", stderr(&result));
+    assert!(Path::new(&adjacent).is_file());
+
+    let refused = path(dir, "authenticated.words");
+    let result = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "word-id",
+        "encode",
+        "--from",
+        "hex",
+        "--input",
+        &input,
+        "--output",
+        &refused,
+    ]);
+    assert!(!result.status.success());
+    assert!(stderr(&result).contains("requires at least one resolved GTS input"));
+    assert!(!Path::new(&refused).exists());
+}
+
+/// A resolved GTS premise import satisfies and consumes the selected authentication policy.
+#[test]
+fn authenticated_gts_policy_applies_to_resolved_premise_imports() {
+    let dir = purrdf_testkit::temp_dir!().expect("tempdir");
+    let dir = dir.path();
+    let premise = write_file(
+        dir,
+        "premise.ttl",
+        concat!(
+            "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n",
+            "<https://example.org/premise> a owl:Ontology; ",
+            "owl:imports <https://example.org/import> .\n",
+        ),
+    );
+    let bytes = purrdf_hash::hex::decode_canonical(AUTHENTICATED_GTS_HEX).unwrap();
+    let imported = write_bytes(dir, "import.gts", &bytes);
+    let import = format!("https://example.org/import={imported}");
+    let output = path(dir, "closed.nq");
+    let result = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "convert",
+        "--entailment",
+        "rdfs",
+        "--import",
+        &import,
+        &premise,
+        &output,
+    ]);
+    assert!(result.status.success(), "{}", stderr(&result));
+    assert!(Path::new(&output).is_file());
+    assert_eq!(
+        stderr(&result)
+            .matches("\"contract\":\"authenticated-gts-v1\"")
+            .count(),
+        1
+    );
+}
+
+/// An unused authentication policy withholds both the reasoned dataset and its report.
+#[test]
+fn unused_authenticated_gts_policy_withholds_reasoning_report() {
+    let dir = purrdf_testkit::temp_dir!().expect("tempdir");
+    let dir = dir.path();
+    let input = write_file(
+        dir,
+        "native.ttl",
+        concat!(
+            "@prefix ex: <http://example.org/> .\n",
+            "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n",
+            "ex:Dog rdfs:subClassOf ex:Animal .\n",
+            "ex:rex a ex:Dog .\n",
+        ),
+    );
+
+    let valid_output = path(dir, "ordinary-reason.nq");
+    let valid_report = path(dir, "ordinary-reason.report");
+    let valid_report_flag = format!("--report={valid_report}");
+    let valid = run(&[
+        "reason",
+        "--regime",
+        "rdfs",
+        &valid_report_flag,
+        &input,
+        &valid_output,
+    ]);
+    assert!(valid.status.success(), "{}", stderr(&valid));
+    assert!(Path::new(&valid_output).is_file());
+    assert!(Path::new(&valid_report).is_file());
+
+    let refused_output = path(dir, "authenticated-reason.nq");
+    let refused_report = path(dir, "authenticated-reason.report");
+    let refused_report_flag = format!("--report={refused_report}");
+    let refused = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "reason",
+        "--regime",
+        "rdfs",
+        &refused_report_flag,
+        &input,
+        &refused_output,
+    ]);
+    assert!(!refused.status.success());
+    assert!(stderr(&refused).contains("requires at least one resolved GTS input"));
+    assert!(!Path::new(&refused_output).exists());
+    assert!(!Path::new(&refused_report).exists());
+}
+
+/// An unused authentication policy withholds canonical receipts as well as stdout.
+#[test]
+fn unused_authenticated_gts_policy_withholds_canonical_receipts() {
+    let dir = purrdf_testkit::temp_dir!().expect("tempdir");
+    let dir = dir.path();
+    let input = write_file(
+        dir,
+        "consistent.ttl",
+        "<http://example.org/s> <http://example.org/p> <http://example.org/o> .\n",
+    );
+
+    let valid_receipt = path(dir, "ordinary-receipts.json");
+    let valid = run(&[
+        "--canonical-search",
+        "unlimited",
+        "--canonicalization-receipts",
+        &valid_receipt,
+        "consistency",
+        &input,
+    ]);
+    assert!(valid.status.success(), "{}", stderr(&valid));
+    assert!(Path::new(&valid_receipt).is_file());
+
+    let refused_receipt = path(dir, "authenticated-receipts.json");
+    let refused = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "--canonical-search",
+        "unlimited",
+        "--canonicalization-receipts",
+        &refused_receipt,
+        "consistency",
+        &input,
+    ]);
+    assert!(!refused.status.success());
+    assert!(stderr(&refused).contains("requires at least one resolved GTS input"));
+    assert_eq!(refused.stdout, Vec::<u8>::new());
+    assert!(!Path::new(&refused_receipt).exists());
+}
+
+/// Check-only rules refuse unused policies before stdout; evaluated rules consume both.
+#[test]
+fn rules_check_refuses_policies_before_stdout_and_rules_run_accepts_controls() {
+    let dir = purrdf_testkit::temp_dir!().expect("tempdir");
+    let dir = dir.path();
+    let rules = write_file(
+        dir,
+        "tag.srl",
+        concat!(
+            "PREFIX ex: <https://example.org/>\n",
+            "RULE { ?x ex:tagged true } WHERE { ?x ex:p ?o }\n",
+        ),
+    );
+
+    let ordinary = run(&["rules", "--srl", &rules, "--check"]);
+    assert!(ordinary.status.success(), "{}", stderr(&ordinary));
+    assert_ne!(ordinary.stdout, Vec::<u8>::new());
+
+    let refused = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "rules",
+        "--srl",
+        &rules,
+        "--check",
+    ]);
+    assert!(!refused.status.success());
+    assert!(stderr(&refused).contains("requires at least one resolved GTS input"));
+    assert_eq!(refused.stdout, Vec::<u8>::new());
+
+    let unused_receipt = path(dir, "check-receipts.json");
+    let refused = run(&[
+        "--canonical-search",
+        "unlimited",
+        "--canonicalization-receipts",
+        &unused_receipt,
+        "rules",
+        "--srl",
+        &rules,
+        "--check",
+    ]);
+    assert!(!refused.status.success());
+    assert!(stderr(&refused).contains("performs no canonicalization"));
+    assert_eq!(refused.stdout, Vec::<u8>::new());
+    assert!(!Path::new(&unused_receipt).exists());
+
+    let (bytes, key, head) = authenticated_v2_rows_fixture();
+    let gts = write_bytes(dir, "rules.gts", &bytes);
+    let output = path(dir, "inferred.pack");
+    let receipt = path(dir, "rules-receipts.json");
+    let accepted = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        &key,
+        "--gts-expected-head",
+        &head,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "--canonical-search",
+        "unlimited",
+        "--canonicalization-receipts",
+        &receipt,
+        "rules",
+        "--srl",
+        &rules,
+        "--to",
+        "pack",
+        &gts,
+        &output,
+    ]);
+    assert!(accepted.status.success(), "{}", stderr(&accepted));
+    assert_ne!(
+        std::fs::read(output).expect("read inferred pack"),
+        Vec::<u8>::new()
+    );
+    assert!(Path::new(&receipt).is_file());
+}
+
+/// A genuine GTS head refusal outranks unrelated undemanded receipt controls.
+#[test]
+fn gts_head_failure_precedes_undemanded_receipt_validation() {
+    let dir = purrdf_testkit::temp_dir!().expect("tempdir");
+    let dir = dir.path();
+    let bytes = purrdf_hash::hex::decode_canonical(AUTHENTICATED_GTS_HEX).unwrap();
+    let gts = write_bytes(dir, "signed.gts", &bytes);
+
+    let refused_receipt = path(dir, "wrong-head-receipts.json");
+    let wrong_head = "00".repeat(32);
+    let refused = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        &wrong_head,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "--canonical-search",
+        "unlimited",
+        "--canonicalization-receipts",
+        &refused_receipt,
+        "consistency",
+        &gts,
+    ]);
+    let diagnostic = stderr(&refused);
+    assert!(!refused.status.success());
+    assert!(
+        diagnostic.contains("differs from the caller-pinned head"),
+        "{diagnostic}"
+    );
+    assert!(
+        !diagnostic.contains("performs no canonicalization"),
+        "{diagnostic}"
+    );
+    assert_eq!(refused.stdout, Vec::<u8>::new());
+    assert!(!Path::new(&refused_receipt).exists());
+
+    let valid_receipt = path(dir, "accepted-receipts.json");
+    let accepted = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "--canonical-search",
+        "unlimited",
+        "--canonicalization-receipts",
+        &valid_receipt,
+        "consistency",
+        &gts,
+    ]);
+    assert!(accepted.status.success(), "{}", stderr(&accepted));
+    assert_ne!(accepted.stdout, Vec::<u8>::new());
+    assert!(Path::new(&valid_receipt).is_file());
+}
+
+/// A selected GTS authentication policy must apply to at least one resolved source;
+/// native and pack sources remain valid neighbours when an authenticated GTS is present.
+#[test]
+fn authenticated_gts_policy_refuses_noop_sources_and_accepts_a_mixed_gts_list() {
+    let dir = purrdf_testkit::temp_dir!().expect("tempdir");
+    let dir = dir.path();
+    let native = write_file(
+        dir,
+        "native.nt",
+        "<http://example.org/native> <http://example.org/p> <http://example.org/o> .\n",
+    );
+
+    let native_output = path(dir, "native-refused.nq");
+    let result = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "convert",
+        &native,
+        &native_output,
+    ]);
+    assert!(!result.status.success());
+    assert!(stderr(&result).contains("requires at least one resolved GTS input"));
+    assert!(!Path::new(&native_output).exists());
+
+    let pack = path(dir, "native.purrpck");
+    let pack_receipt = path(dir, "pack-receipt.json");
+    let seed = run(&[
+        "convert",
+        "--to",
+        "pack",
+        &native,
+        &pack,
+        "--canonical-search",
+        "unlimited",
+        "--canonicalization-receipts",
+        &pack_receipt,
+    ]);
+    assert!(seed.status.success(), "pack seed failed: {}", stderr(&seed));
+    let pack_output = path(dir, "pack-refused.nq");
+    let result = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "convert",
+        &pack,
+        &pack_output,
+    ]);
+    assert!(!result.status.success());
+    assert!(stderr(&result).contains("requires at least one resolved GTS input"));
+    assert!(!Path::new(&pack_output).exists());
+
+    let bytes = purrdf_hash::hex::decode_canonical(AUTHENTICATED_GTS_HEX).unwrap();
+    let gts = write_bytes(dir, "signed-mixed.gts", &bytes);
+    let mixed_output = path(dir, "mixed.nq");
+    let result = run(&[
+        "--gts-safe-read",
+        "--gts-trusted-key",
+        AUTHENTICATED_GTS_KEY,
+        "--gts-expected-head",
+        AUTHENTICATED_GTS_HEAD,
+        "--gts-signature-policy=v1-all-trusted",
+        "--gts-authentication-evidence",
+        "convert",
+        "--input",
+        &native,
+        &gts,
+        &mixed_output,
+    ]);
+    assert!(
+        result.status.success(),
+        "mixed input failed: {}",
+        stderr(&result)
+    );
+    assert_eq!(
+        stderr(&result)
+            .matches("\"contract\":\"authenticated-gts-v1\"")
+            .count(),
+        1,
+        "evidence remains one record for the one authenticated GTS source"
+    );
+    let mixed = std::fs::read_to_string(&mixed_output).expect("read mixed output");
+    assert!(mixed.contains("http://example.org/native"));
 }
 
 /// A transport wrapper is bounded while it inflates, before the decoded GTS

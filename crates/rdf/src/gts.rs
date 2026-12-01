@@ -14,6 +14,14 @@ pub use crate::gts_verify::{
     ContentChainVerification, verify_content_chain, verify_content_chain_with_limits,
 };
 
+mod authenticated;
+pub use authenticated::{
+    AuthenticatedGtsEvidenceV1, AuthenticatedGtsGenerationV1, AuthenticatedGtsImportV1,
+    AuthenticatedGtsKeyAlgorithmV1, AuthenticatedGtsKeyV1, AuthenticatedGtsLossesV1,
+    AuthenticatedGtsPolicyV1, AuthenticatedGtsSignaturePolicyV1, AuthenticatedGtsV2LossSummaryV1,
+    authenticated_gts_read_limits_v1, authenticated_import_gts_v1,
+};
+
 mod generation_two;
 pub(crate) use generation_two::validate_v2_composites;
 pub use generation_two::{

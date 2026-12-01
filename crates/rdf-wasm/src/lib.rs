@@ -127,7 +127,7 @@ pub use async_query::{
 };
 #[cfg(all(test, target_arch = "wasm32"))]
 pub use dataset::__purrdf_test_large_dataset_identity;
-pub use dataset::Dataset;
+pub use dataset::{AuthenticatedGtsImportV1, Dataset};
 pub use entail::RegimeClosure;
 pub use factory::DataFactory;
 pub use jsonld::{

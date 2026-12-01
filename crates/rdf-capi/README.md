@@ -107,6 +107,14 @@ executes that example against the generated shared library and committed header.
 
 ## ABI contract (every entry point)
 
+ABI `0.22.0` adds `purrdf_from_gts_authenticated_v1`, which admits either GTS
+generation only after caller-pinned keys, the explicit V1 all-trusted signature policy,
+an exact expected head and finite read limits pass. It returns authentication evidence
+beside the dataset. Authenticated generation 1 accepts exactly one visible segment,
+because independent segment heads do not bind a multi-segment file's membership or
+order. `purrdf_from_gts` and `purrdf_from_gts_with_limits` remain
+unauthenticated compatibility imports.
+
 ABI `0.21.0` adds `purrdf_to_gts_v2` for a committed v2 segment in arrival
 order. `purrdf_from_gts` loads complete datasets from either generation and
 applies finite v2 limits. `purrdf_from_gts_with_limits` accepts v1 input under
@@ -170,7 +178,7 @@ the IRI failure without parsing English. The error message and the record's
   When an error out-pointer is supplied, a failure stores an owned `PurrdfError`
   there.
 - **SemVer-frozen ABI.** The status enum is append-only; new fields/functions are
-  additive. The current ABI is **0.21.0 (beta)** — the freeze *discipline* is in
+  additive. The current ABI is **0.22.0 (beta)** — the freeze *discipline* is in
   place, but the version stays pre-1.0 until a real C consumer and the rdflib
   shim exercise it. `purrdf_abi_version` reports it.
 - **An incompatible change is declared, not smuggled.** Pre-1.0 the project

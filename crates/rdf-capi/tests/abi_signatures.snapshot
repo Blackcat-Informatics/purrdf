@@ -17,7 +17,7 @@
 #
 # Regenerate by running `cargo test -p purrdf-capi --test abi_signatures` and
 # pasting the ACTUAL block it prints. Never hand-tune a single line.
-abi-version 0.21.0
+abi-version 0.22.0
 const char *purrdf_error_canonicalization_json(const PurrdfError *error)
 const char *purrdf_error_execution_receipt_json(const PurrdfError *error)
 const char *purrdf_error_message(const PurrdfError *err)
@@ -62,6 +62,7 @@ int32_t purrdf_entail_verify_entailment(const char *regime, const char *premise,
 int32_t purrdf_error_code(const PurrdfError *err)
 int32_t purrdf_execution_receipt_bind(const PurrdfDataset *dataset, const PurrdfBuffer *receipt, PurrdfBuffer **out_receipt, PurrdfError **out_error)
 int32_t purrdf_from_gts(const uint8_t *bytes, size_t len, PurrdfDataset **out_dataset, PurrdfError **out_error)
+int32_t purrdf_from_gts_authenticated_v1(const uint8_t *bytes, size_t len, const PurrdfGtsTrustedKeyV1 *keys, size_t key_count, uint32_t signature_policy, const uint8_t *expected_head, size_t expected_head_len, const PurrdfGtsReadLimits *limits, PurrdfDataset **out_dataset, PurrdfGtsAuthenticationEvidenceV1 *out_evidence, PurrdfError **out_error)
 int32_t purrdf_from_gts_with_limits(const uint8_t *bytes, size_t len, const PurrdfGtsReadLimits *limits, PurrdfDataset **out_dataset, PurrdfError **out_error)
 int32_t purrdf_geo_point_index_call(const PurrdfGeoPointIndex *index, const char *request, PurrdfBuffer **out_response, PurrdfError **out_error)
 int32_t purrdf_geo_point_index_create(const PurrdfGeoSession *session, const char *request, PurrdfGeoPointIndex **out_index, PurrdfError **out_error)

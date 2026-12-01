@@ -164,6 +164,12 @@ pub(crate) fn run(
         crate::argv_documents::ImportRole::PREMISE,
         options.from,
     )?;
+    canonical.require_gts_input(
+        formats
+            .iter()
+            .copied()
+            .chain(import_plan.pairs().iter().map(|pair| pair.format)),
+    )?;
     let input_options = options
         .yamlld_input_options
         .map(|path| source::read_yamlld_input_options(path, &formats))

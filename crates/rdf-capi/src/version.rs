@@ -335,7 +335,12 @@ pub const PURRDF_ABI_MAJOR: u32 = 0;
 ///
 /// Adds `purrdf_to_gts_v2` for a committed segment in arrival order.
 /// `purrdf_from_gts` loads complete datasets from both generations.
-pub const PURRDF_ABI_MINOR: u32 = 21;
+///
+/// # `0.22.0`: authenticated GTS import
+///
+/// Adds `purrdf_from_gts_authenticated_v1` and its additive V1 key and evidence
+/// records. Existing GTS imports retain unauthenticated compatibility behavior.
+pub const PURRDF_ABI_MINOR: u32 = 22;
 /// ABI patch version. Reset to `0` by the MINOR bump documented above.
 pub const PURRDF_ABI_PATCH: u32 = 0;
 

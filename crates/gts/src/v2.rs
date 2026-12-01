@@ -65,8 +65,8 @@ pub use read::{
     PayloadUnchecked, ProfileNotChecked, RdfGraph, ReadCapacity, ReadError, ReadFailure, ReadGraph,
     ReadLabellingLimits, ReadLimits, RebuildResult, RebuildState, RecoveryRefusal, ResyncOpener,
     ResyncPast, ResyncReach, Resynchronization, SegmentDurability, SkippedSegment, StateFold,
-    UncommittedTail, UnreferencedUnit, VerifiedBlob, Visibility, read, read_with_limits,
-    read_with_limits_and_signature_inputs, read_with_signature_inputs,
+    UncommittedTail, UnreferencedUnit, VerifiedBlob, Visibility, detect_generation_with_capacity,
+    read, read_with_limits, read_with_limits_and_signature_inputs, read_with_signature_inputs,
 };
 pub use rows::{DecodedRows, Row, RowHeader, RowOrder};
 pub use segment::{SegmentCheckError, SegmentFrame, SegmentVerifier};

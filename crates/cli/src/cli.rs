@@ -218,13 +218,32 @@ pub(crate) struct Cli {
     pub(crate) gts_safe_read: bool,
     /// Override a bounded GTS read ceiling as `RESOURCE=MAX`. Repeat for
     /// multiple resources; supplying any override selects bounded reading.
-    /// `encoded-input-bytes` applies to both generations. Other overrides are
-    /// for generation 1.
+    /// `encoded-input-bytes`, `items`, and `total-decoded-bytes` apply to both
+    /// generations. `rows` also applies to authenticated generation 2 reads;
+    /// other overrides are for generation 1.
     /// Resources are `encoded-input-bytes`, `items`, `encoded-frame-bytes`,
     /// `decoded-frame-bytes`, `decoded-blob-bytes`, `total-decoded-bytes`,
     /// `terms`, `rows`, `metadata-entries`, `diagnostics`, and `work`.
     #[arg(long, global = true, value_name = "RESOURCE=MAX")]
     pub(crate) gts_read_limit: Vec<String>,
+    /// Caller-pinned GTS key as `KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX`.
+    /// Repeat for key rotation. `ALGORITHM` is `ed25519` or `composite`.
+    #[arg(
+        long,
+        global = true,
+        value_name = "KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX"
+    )]
+    pub(crate) gts_trusted_key: Vec<String>,
+    /// Exact expected final GTS chain head as canonical lowercase hex.
+    /// Authenticated generation 1 accepts exactly one visible segment.
+    #[arg(long, global = true)]
+    pub(crate) gts_expected_head: Option<String>,
+    /// Authenticated GTS signature law. The supported V1 value is `v1-all-trusted`.
+    #[arg(long, global = true, value_name = "POLICY")]
+    pub(crate) gts_signature_policy: Option<String>,
+    /// Write authenticated GTS evidence as one JSON record to standard error.
+    #[arg(long, global = true)]
+    pub(crate) gts_authentication_evidence: bool,
 
     /// Surface the conversion/projection loss ledger: bare writes it to stderr,
     /// `--loss-ledger=PATH` writes it to PATH.
@@ -788,6 +807,44 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: ShapesCommand,
     },
+}
+
+impl Command {
+    /// Whether this command has a production path that can resolve a GTS source.
+    pub(crate) const fn accepts_gts_input(&self) -> bool {
+        matches!(
+            self,
+            Self::Convert(_)
+                | Self::Query(_)
+                | Self::Update(_)
+                | Self::Reason(_)
+                | Self::Entails { .. }
+                | Self::Consistency(_)
+                | Self::Project(_)
+                | Self::Validate(_)
+                | Self::Shex(_)
+                | Self::Describe(_)
+                | Self::Rules(RulesArgs { check: None, .. })
+                | Self::NodeExpr(_)
+                | Self::Shapes { .. }
+                | Self::Shacl {
+                    command: ShaclCommand::Pack { .. }
+                }
+        )
+    }
+
+    /// Whether this command mode can perform a canonical run.
+    pub(crate) const fn accepts_canonicalization(&self) -> bool {
+        self.accepts_gts_input()
+            || matches!(
+                self,
+                Self::Pack {
+                    command: PackCommand::Verify { .. }
+                } | Self::Shacl {
+                    command: ShaclCommand::Verify { .. }
+                }
+            )
+    }
 }
 
 // The arguments of the `DocumentExpand` subcommand, kept out of the enum so the

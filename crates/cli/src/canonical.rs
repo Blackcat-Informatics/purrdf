@@ -15,6 +15,8 @@ pub(crate) struct Request {
     control: Option<CanonicalizationControl<'static>>,
     destination: Option<PathBuf>,
     gts_read_limits: GtsInputLimits,
+    gts_authentication: Option<purrdf::gts::AuthenticatedGtsPolicyV1>,
+    resolved_gts_input: std::cell::Cell<bool>,
     demanded: bool,
     pending_reports: std::cell::RefCell<Vec<(crate::cli::ReportTarget, String)>>,
     published_runs: std::cell::Cell<Option<usize>>,
@@ -27,6 +29,8 @@ impl Request {
                 control: None,
                 destination: None,
                 gts_read_limits: GtsInputLimits::default(),
+                gts_authentication: None,
+                resolved_gts_input: std::cell::Cell::new(false),
                 demanded: false,
                 pending_reports: std::cell::RefCell::new(Vec::new()),
                 published_runs: std::cell::Cell::new(None),
@@ -38,6 +42,8 @@ impl Request {
                     control: Some(CanonicalizationControl::new(policy, None)),
                     destination: Some(destination.to_owned()),
                     gts_read_limits: GtsInputLimits::default(),
+                    gts_authentication: None,
+                    resolved_gts_input: std::cell::Cell::new(false),
                     demanded: false,
                     pending_reports: std::cell::RefCell::new(Vec::new()),
                     published_runs: std::cell::Cell::new(None),
@@ -58,6 +64,62 @@ impl Request {
     /// Return the GTS input contract selected for this command invocation.
     pub(crate) const fn gts_read_limits(&self) -> GtsInputLimits {
         self.gts_read_limits
+    }
+
+    /// Select caller-pinned authentication for every GTS input of this command.
+    pub(crate) fn set_gts_authentication(
+        &mut self,
+        policy: Option<purrdf::gts::AuthenticatedGtsPolicyV1>,
+    ) {
+        self.gts_authentication = policy;
+    }
+
+    /// Caller-pinned GTS policy, when explicitly supplied.
+    pub(crate) const fn gts_authentication(
+        &self,
+    ) -> Option<&purrdf::gts::AuthenticatedGtsPolicyV1> {
+        self.gts_authentication.as_ref()
+    }
+
+    /// Refuse a selected authentication policy before a command that cannot read GTS runs.
+    pub(crate) fn require_gts_capable_command(&self, capable: bool) -> Result<(), CliError> {
+        if self.gts_authentication.is_some() && !capable {
+            return Err(unused_gts_authentication());
+        }
+        Ok(())
+    }
+
+    /// Refuse selected receipt controls before a command mode that cannot canonicalize runs.
+    pub(crate) fn require_canonicalization_capable_command(
+        &self,
+        capable: bool,
+    ) -> Result<(), CliError> {
+        if self.destination.is_some() && !capable {
+            return Err(unused_canonicalization());
+        }
+        Ok(())
+    }
+
+    /// Refuse an authenticated policy after format resolution when no input is GTS.
+    pub(crate) fn require_gts_input(
+        &self,
+        formats: impl IntoIterator<Item = purrdf_rdf::SourceFormat>,
+    ) -> Result<(), CliError> {
+        let has_gts = formats
+            .into_iter()
+            .any(|format| format == purrdf_rdf::SourceFormat::Gts);
+        if self.gts_authentication.is_some() && !has_gts {
+            return Err(unused_gts_authentication());
+        }
+        self.note_gts_input(has_gts);
+        Ok(())
+    }
+
+    /// Record that one resolved GTS source consumes the selected authentication policy.
+    pub(crate) fn note_gts_input(&self, is_gts: bool) {
+        if self.gts_authentication.is_some() && is_gts {
+            self.resolved_gts_input.set(true);
+        }
     }
 
     pub(crate) fn control(&mut self) -> Result<&mut CanonicalizationControl<'static>, CliError> {
@@ -95,11 +157,23 @@ impl Request {
 
     /// Refuse unused supplied controls before any raw output, then publish all finalized runs.
     pub(crate) fn before_output(&self) -> Result<(), CliError> {
-        if self.destination.is_some() && !self.demanded {
-            return Err(CliError::Usage("the selected path performs no canonicalization; remove --canonical-search and --canonicalization-receipts".to_owned()));
+        self.validate_authentication_use()?;
+        self.validate_receipt_use()?;
+        self.publish_outputs()
+    }
+
+    fn validate_authentication_use(&self) -> Result<(), CliError> {
+        if self.gts_authentication.is_some() && !self.resolved_gts_input.get() {
+            return Err(unused_gts_authentication());
         }
-        self.publish()?;
-        self.flush_reports()
+        Ok(())
+    }
+
+    fn validate_receipt_use(&self) -> Result<(), CliError> {
+        if self.destination.is_some() && !self.demanded {
+            return Err(unused_canonicalization());
+        }
+        Ok(())
     }
 
     pub(crate) fn defer_report(
@@ -127,6 +201,11 @@ impl Request {
             crate::report::publish_rendered(&target, &rendered)?;
         }
         Ok(())
+    }
+
+    fn publish_outputs(&self) -> Result<(), CliError> {
+        self.publish()?;
+        self.flush_reports()
     }
 
     fn publish(&self) -> Result<(), CliError> {
@@ -165,15 +244,20 @@ impl Request {
         Ok(())
     }
 
-    /// Refusal publication never replaces the original native refusal owner.
+    /// Validate authentication use before publishing success or failure artifacts.
+    /// An undemanded receipt is a success-path usage error; on failure it withholds
+    /// artifacts without replacing the original native refusal owner.
     pub(crate) fn finish<T>(&self, result: Result<T, CliError>) -> Result<T, CliError> {
+        self.validate_authentication_use()?;
         match result {
             Ok(value) => {
-                self.before_output()?;
+                self.validate_receipt_use()?;
+                self.publish_outputs()?;
                 Ok(value)
             }
             Err(error @ CliError::ReceiptPublication { .. }) => Err(error),
-            Err(original) => match self.publish().and_then(|()| self.flush_reports()) {
+            Err(original) if self.validate_receipt_use().is_err() => Err(original),
+            Err(original) => match self.publish_outputs() {
                 Ok(()) => Err(original),
                 Err(CliError::ReceiptPublication {
                     destination, cause, ..
@@ -189,6 +273,17 @@ impl Request {
             },
         }
     }
+}
+
+fn unused_gts_authentication() -> CliError {
+    CliError::Usage("authenticated GTS policy requires at least one resolved GTS input".to_owned())
+}
+
+fn unused_canonicalization() -> CliError {
+    CliError::Usage(
+        "the selected path performs no canonicalization; remove --canonical-search and --canonicalization-receipts"
+            .to_owned(),
+    )
 }
 
 /// Resolve existing symlinks and a new output's existing parent, without guessing on I/O refusal.

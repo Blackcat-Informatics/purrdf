@@ -83,6 +83,14 @@ impl DetectionCapacity {
     pub const fn recovery_work(bytes: usize) -> usize {
         bytes.saturating_mul(Self::RECOVERY_WORK_PER_BYTE)
     }
+
+    /// Whether opener detection has finite ceilings in every dimension.
+    #[must_use]
+    pub const fn is_finite(self) -> bool {
+        self.encoded_opener_bytes != usize::MAX
+            && self.nesting_depth != usize::MAX
+            && self.work != usize::MAX
+    }
 }
 
 impl Default for DetectionCapacity {
@@ -106,6 +114,17 @@ pub struct ReadCapacity {
     pub rebuilt_bytes: u64,
     /// Maximum number of CBOR items delimited.
     pub items: u64,
+}
+
+impl ReadCapacity {
+    /// Whether graph materialization has finite ceilings in every dimension.
+    #[must_use]
+    pub const fn is_finite(self) -> bool {
+        self.payload.is_finite()
+            && self.formed_bytes != u64::MAX
+            && self.rebuilt_bytes != u64::MAX
+            && self.items != u64::MAX
+    }
 }
 
 impl Default for ReadCapacity {
@@ -152,6 +171,21 @@ impl Default for ReadLimits {
     }
 }
 
+impl ReadLimits {
+    /// Whether generation detection and every selected reader have finite ceilings.
+    #[must_use]
+    pub const fn is_finite(self) -> bool {
+        self.detection.is_finite()
+            && self.first_generation.is_finite()
+            && self.second_generation.is_finite()
+            && self.second_generation_nesting_depth != usize::MAX
+            && match self.labelling {
+                Some(limits) => limits.is_finite(),
+                None => true,
+            }
+    }
+}
+
 /// Labelling limits for an evidence-bearing generation 2 whole read.
 #[derive(Clone, Copy, Debug)]
 pub struct ReadLabellingLimits {
@@ -170,6 +204,16 @@ impl Default for ReadLabellingLimits {
             bytes_per_read: 1 << 37,
             work: Limit::new(0),
         }
+    }
+}
+
+impl ReadLabellingLimits {
+    /// Whether every requested labelling dimension has a finite ceiling.
+    #[must_use]
+    pub const fn is_finite(self) -> bool {
+        self.lines_per_fold != u64::MAX
+            && self.bytes_per_read != u64::MAX
+            && self.work.get() != u64::MAX
     }
 }
 
@@ -936,6 +980,23 @@ pub fn read_with_limits_and_signature_inputs<'a>(
         })?);
     }
     Ok(result)
+}
+
+/// Identify the opening generation under the caller's detection ceilings.
+///
+/// This delimits only the first item. It does not materialize either generation's
+/// graph or apply a generation-specific read contract.
+///
+/// # Errors
+/// Returns the typed detection refusal when the opener exceeds its byte, depth or
+/// work ceiling, or when its CBOR framing is malformed.
+pub fn detect_generation_with_capacity(
+    bytes: &[u8],
+    capacity: DetectionCapacity,
+) -> Result<Option<Generation>, ReadError> {
+    let mut work = 0;
+    detect_opener(bytes, capacity, &mut work)
+        .map(|detected| detected.map(|(_opener, generation)| generation))
 }
 
 fn read_whole_graph<'a>(
@@ -2823,7 +2884,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         let covered = checked.frame.link.effective_identifier.is_some();
         let counted = covered && kind != Some(FrameType::Index);
         if counted {
-            segment.authentication.count_frame(!broken);
+            segment
+                .authentication
+                .count_frame(*segment.verifier.head(), !broken);
         }
         if authenticates {
             segment.authentication.authenticate(committed);
@@ -3361,7 +3424,7 @@ fn segment_from_header(
         dictionary: SegmentDictionary::new(file_ordinal),
         file_ordinal,
         header_identifier: identifier,
-        authentication: AuthenticationProgress::default(),
+        authentication: AuthenticationProgress::new(identifier),
         durability: SegmentDurability {
             segment: file_ordinal,
             committed_frames: 0,

@@ -367,8 +367,13 @@
  *
  * Adds `purrdf_to_gts_v2` for a committed segment in arrival order.
  * `purrdf_from_gts` loads complete datasets from both generations.
+ *
+ * # `0.22.0`: authenticated GTS import
+ *
+ * Adds `purrdf_from_gts_authenticated_v1` and its additive V1 key and evidence
+ * records. Existing GTS imports retain unauthenticated compatibility behavior.
  */
-#define PURRDF_ABI_MINOR 21
+#define PURRDF_ABI_MINOR 22
 
 /**
  * ABI patch version. Reset to `0` by the MINOR bump documented above.
@@ -1262,7 +1267,11 @@ typedef struct {
 } PurrdfQueryGovernors;
 
 /**
- * C-ABI whole-read limits for hostile GTS v1 input.
+ * C-ABI whole-read limits for hostile GTS input.
+ *
+ * Authenticated GTS v2 reads apply `encoded_input_bytes`, `items`,
+ * `total_decoded_bytes`, and `rows`. The remaining fields retain their GTS v1
+ * meanings; in particular, setting `work` to zero does not set a v2 work budget.
  */
 typedef struct {
     /**
@@ -1310,6 +1319,62 @@ typedef struct {
      */
     uint64_t work;
 } PurrdfGtsReadLimits;
+
+/**
+ * Borrowed caller-pinned public key for authenticated GTS import.
+ */
+typedef struct {
+    /**
+     * Exact signature key identifier bytes.
+     */
+    const uint8_t *key_id;
+    /**
+     * Length of `key_id`.
+     */
+    size_t key_id_len;
+    /**
+     * 1 for Ed25519 or 2 for the composite algorithm.
+     */
+    uint32_t algorithm;
+    /**
+     * Encoded public-key bytes.
+     */
+    const uint8_t *public_key;
+    /**
+     * Length of `public_key`.
+     */
+    size_t public_key_len;
+} PurrdfGtsTrustedKeyV1;
+
+/**
+ * Authentication evidence written by [`purrdf_from_gts_authenticated_v1`].
+ */
+typedef struct {
+    /**
+     * 1 for GTS v1 or 2 for GTS v2.
+     */
+    uint32_t generation;
+    /**
+     * Final checked head bytes.
+     */
+    uint8_t observed_head[32];
+    /**
+     * Significant bytes in `observed_head`.
+     */
+    size_t observed_head_len;
+    /**
+     * Signatures verified under caller-pinned trust.
+     */
+    size_t signatures;
+    /**
+     * Fully authenticated segments.
+     */
+    size_t authenticated_segments;
+    /**
+     * Caller-pinned keys admitted before generation dispatch.
+     */
+    size_t trusted_keys_supplied;
+} PurrdfGtsAuthenticationEvidenceV1;
 
 /**
  * A fixed projection of the kernel's eight currently named resource dimensions.
@@ -2825,12 +2890,15 @@ void purrdf_graph_free(PurrdfGraph *graph);
 int32_t purrdf_gts_read_limits_init(PurrdfGtsReadLimits *out);
 
 /**
- * Read a GTS v1 or v2 container into a fresh frozen dataset.
+ * Read a GTS v1 or v2 container into a fresh frozen dataset without
+ * authenticating its signer.
  * Release `*out_dataset` with `purrdf_dataset_free`.
  *
  * This returns the complete RDF 1.2 dataset with native RDF set semantics.
  * Unreadable v2 content or framing fails with diagnostic evidence. Transport
- * metadata and language tag spelling are outside the dataset projection.
+ * metadata and language tag spelling are outside the dataset projection. This
+ * is the unauthenticated compatibility entry point; use
+ * [`purrdf_from_gts_authenticated_v1`] for caller-pinned trust.
  *
  * # Safety
  * `bytes` must be valid for `len` bytes; the out-params must be writable.
@@ -2856,6 +2924,34 @@ int32_t purrdf_from_gts_with_limits(const uint8_t *bytes,
                                     const PurrdfGtsReadLimits *limits,
                                     PurrdfDataset **out_dataset,
                                     PurrdfError **out_error);
+
+/**
+ * Authenticate and read a GTS generation 1 or 2 container under contract V1.
+ *
+ * V1 `signature_policy` must be 1 (every signature and visible segment must
+ * authenticate). `expected_head` pins the exact 32-byte final chain state;
+ * generation 1 accepts exactly one visible segment because its segments are
+ * independently chained.
+ * `limits` is required and every ceiling must be finite.
+ *
+ * # Safety
+ * Byte spans and key spans must be readable for their stated lengths; the
+ * out-params must be writable and occupy disjoint storage. `keys` must name
+ * `key_count` records. Aliased output slots are refused before any output write.
+ * That refusal returns `InvalidArgument` without changing any output slot,
+ * including `out_error`.
+ */
+int32_t purrdf_from_gts_authenticated_v1(const uint8_t *bytes,
+                                         size_t len,
+                                         const PurrdfGtsTrustedKeyV1 *keys,
+                                         size_t key_count,
+                                         uint32_t signature_policy,
+                                         const uint8_t *expected_head,
+                                         size_t expected_head_len,
+                                         const PurrdfGtsReadLimits *limits,
+                                         PurrdfDataset **out_dataset,
+                                         PurrdfGtsAuthenticationEvidenceV1 *out_evidence,
+                                         PurrdfError **out_error);
 
 /**
  * Write a frozen dataset to canonical GTS v1 bytes under `profile`

@@ -108,7 +108,7 @@
 //! `--base` escape hatch a library error cannot know about.
 
 use std::borrow::Cow;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::sync::Arc;
 
 use purrdf::gts::reader::GtsReadLimits;
@@ -641,6 +641,7 @@ pub(crate) fn verified_pack_input(
 pub(crate) struct GtsInputLimits {
     pub(crate) legacy: GtsReadLimits,
     pub(crate) requires_generation_one: bool,
+    pub(crate) rows_override: bool,
 }
 
 impl Default for GtsInputLimits {
@@ -648,11 +649,12 @@ impl Default for GtsInputLimits {
         Self {
             legacy: GtsReadLimits::UNBOUNDED,
             requires_generation_one: false,
+            rows_override: false,
         }
     }
 }
 
-/// Fold a GTS source into its dataset AND the ledger of what the read dropped: the
+/// Fold a GTS source without signer authentication into its dataset AND the ledger of what the read dropped: the
 /// envelope material and every language tag the dataset folded to lower case.
 ///
 /// Both generation readers preserve per-segment blank-node scope. The generation 2
@@ -662,6 +664,7 @@ pub(crate) fn load_gts(
     path: &str,
     policy: TransportPolicy,
     limits: GtsInputLimits,
+    authentication: Option<&purrdf::gts::AuthenticatedGtsPolicyV1>,
 ) -> Result<(Arc<RdfDataset>, LossLedger), CliError> {
     let bounded = limits.legacy != GtsReadLimits::UNBOUNDED;
     let bytes = if bounded {
@@ -670,22 +673,51 @@ pub(crate) fn load_gts(
         read_bytes_with_transport(path, policy)?
     };
     let source = display_path(path);
-    if has_gts_v2_opener(&bytes) {
-        if limits.requires_generation_one {
-            return Err(CliError::Runtime(format!(
-                "{source}: a GTS read limit override requires generation 1. For generation 2, use --gts-safe-read or override encoded-input-bytes."
-            )));
-        }
-        let mut graph_limits = ReadLimits::default();
-        if bounded {
-            let total = limits.legacy.total_decoded_bytes as u64;
-            let capacity = &mut graph_limits.second_generation;
-            capacity.payload.decoded_bytes_per_read = total;
-            capacity.formed_bytes = total;
-            capacity.rebuilt_bytes = total;
-            capacity.items = limits.legacy.items as u64;
-        }
-        let read = purrdf::gts::v2::read_with_limits(&bytes, graph_limits)
+    let is_v2 = has_gts_v2_opener(&bytes);
+    if is_v2 && limits.requires_generation_one {
+        return Err(CliError::Runtime(format!(
+            "{source}: a GTS read limit override requires generation 1. For generation 2, use encoded-input-bytes, items or total-decoded-bytes; authenticated reads also accept rows."
+        )));
+    }
+    if is_v2 && limits.rows_override && authentication.is_none() {
+        return Err(CliError::Runtime(format!(
+            "{source}: a rows limit for generation 2 requires authenticated GTS input"
+        )));
+    }
+    if let Some(authentication) = authentication {
+        let imported = purrdf::gts::authenticated_import_gts_v1(&bytes, authentication)
+            .map_err(|cause| CliError::gts_input(source, cause))?;
+        let (dataset, evidence, losses) = imported.into_parts_with_losses();
+        let ledger = authenticated_gts_loss_ledger(&losses, source);
+        let mut stderr = std::io::stderr().lock();
+        write_authentication_evidence(
+            &mut stderr,
+            evidence.generation().label(),
+            evidence.observed_head(),
+            evidence.signatures(),
+            evidence.authenticated_segments(),
+            evidence.trusted_keys_supplied(),
+        )
+        .map_err(CliError::OutputIo)?;
+        return Ok((dataset, ledger));
+    }
+    load_gts_projection(&bytes, is_v2, limits, bounded, source)
+}
+
+fn load_gts_projection(
+    bytes: &[u8],
+    is_v2: bool,
+    limits: GtsInputLimits,
+    bounded: bool,
+    source: &str,
+) -> Result<(Arc<RdfDataset>, LossLedger), CliError> {
+    if is_v2 {
+        let graph_limits = if bounded {
+            purrdf::gts::authenticated_gts_read_limits_v1(limits.legacy)
+        } else {
+            ReadLimits::default()
+        };
+        let read = purrdf::gts::v2::read_with_limits(bytes, graph_limits)
             .map_err(|cause| CliError::gts_input(source, cause))?;
         let ReadGraph::Second(graph) = read else {
             return Err(CliError::Runtime(format!(
@@ -703,13 +735,29 @@ pub(crate) fn load_gts(
         }
         return Ok((dataset, ledger));
     }
-    let bundle = import_gts_events_with_limits(&bytes, limits.legacy)
+    let bundle = import_gts_events_with_limits(bytes, limits.legacy)
         .map_err(|diagnostic| CliError::Runtime(format!("{source}: {diagnostic}")))?;
     let mut ledger = gts_envelope_ledger(&bundle.envelope.lookaside, source);
     for entry in bundle.envelope.losses.entries() {
         ledger.record(entry.clone());
     }
     Ok((bundle.dataset, ledger))
+}
+
+fn write_authentication_evidence(
+    output: &mut impl Write,
+    generation: &str,
+    observed_head: &[u8],
+    signatures: usize,
+    authenticated_segments: usize,
+    trusted_keys_supplied: usize,
+) -> std::io::Result<()> {
+    writeln!(
+        output,
+        "{{\"contract\":\"authenticated-gts-v1\",\"generation\":\"{generation}\",\"observed_head\":\"{}\",\"signatures\":{signatures},\"authenticated_segments\":{authenticated_segments},\"trusted_keys_supplied\":{trusted_keys_supplied}}}",
+        purrdf_hash::hex::Lower(observed_head),
+    )?;
+    output.flush()
 }
 
 fn gts_v2_loss_ledger(graph: &RdfGraph<'_>, source: &str) -> LossLedger {
@@ -726,45 +774,78 @@ fn gts_v2_loss_ledger(graph: &RdfGraph<'_>, source: &str) -> LossLedger {
         .iter()
         .map(|frame| frame.checks.len())
         .sum();
-    let counts = [
+    gts_v2_loss_ledger_from_counts(
+        [
+            graph.segment_authentication.len(),
+            graph.blobs.len() + graph.external_blobs.len(),
+            signature_records,
+            graph.rdf.values().len(),
+            graph.references.bindings.len(),
+            graph.references.suppressions.len(),
+            annotation_rows,
+        ],
+        source,
+    )
+}
+
+fn authenticated_gts_loss_ledger(
+    losses: &purrdf::gts::AuthenticatedGtsLossesV1,
+    source: &str,
+) -> LossLedger {
+    let mut ledger = match losses.second_generation() {
+        Some(summary) => gts_v2_loss_ledger_from_counts(
+            [
+                summary.segments(),
+                summary.blobs(),
+                summary.signatures(),
+                summary.typed_values(),
+                summary.bindings(),
+                summary.suppressions(),
+                summary.annotation_multiplicities(),
+            ],
+            source,
+        ),
+        None => gts_envelope_ledger(&losses.envelope().lookaside, source),
+    };
+    for entry in losses.envelope().losses.entries() {
+        ledger.record(entry.clone());
+    }
+    ledger
+}
+
+fn gts_v2_loss_ledger_from_counts(counts: [usize; 7], source: &str) -> LossLedger {
+    let descriptions = [
         (
             GTS_LOSS_CODES[0].0,
             "GTS segment framing and authentication summaries are omitted from the RDF dataset.",
-            graph.segment_authentication.len(),
         ),
         (
             GTS_LOSS_CODES[3].0,
             "GTS inline and external blob declarations are omitted from the RDF dataset.",
-            graph.blobs.len() + graph.external_blobs.len(),
         ),
         (
             GTS_LOSS_CODES[6].0,
             "The retained GTS signature check records are omitted from the RDF dataset.",
-            signature_records,
         ),
         (
             "gts-v2-typed-values-dropped",
             "GTS typed value definitions are omitted. RDF literal lexical forms are preserved.",
-            graph.rdf.values().len(),
         ),
         (
             "gts-v2-bindings-dropped",
             "GTS transport bindings are omitted from the RDF dataset.",
-            graph.references.bindings.len(),
         ),
         (
             "gts-v2-suppression-record-dropped",
             "GTS suppression records determine the visible RDF lines and are omitted from the RDF dataset.",
-            graph.references.suppressions.len(),
         ),
         (
             "gts-v2-annotation-multiplicity-dropped",
             "RDF projection represents each annotation with set semantics.",
-            annotation_rows,
         ),
     ];
     let mut ledger = LossLedger::new();
-    for (code, note, count) in counts {
+    for ((code, note), count) in descriptions.into_iter().zip(counts) {
         if count != 0 {
             ledger.record(gts_loss_entry(
                 code,
@@ -1041,6 +1122,7 @@ pub(crate) fn run_over_input_with_transport<Op: ViewOp>(
     op: Op,
     canonical: &mut crate::canonical::Request,
 ) -> Result<Op::Output, CliError> {
+    canonical.note_gts_input(format == SourceFormat::Gts);
     refuse_container_input_options(format, input_options)?;
     match format {
         SourceFormat::Native(rdf_format) => {
@@ -1053,7 +1135,12 @@ pub(crate) fn run_over_input_with_transport<Op: ViewOp>(
             op.run(&view, canonical)
         }
         SourceFormat::Gts => {
-            let (dataset, _envelope_ledger) = load_gts(path, policy, canonical.gts_read_limits())?;
+            let (dataset, _envelope_ledger) = load_gts(
+                path,
+                policy,
+                canonical.gts_read_limits(),
+                canonical.gts_authentication(),
+            )?;
             op.run(&*dataset, canonical)
         }
         _ => Err(crate::format::unsupported_format(
@@ -1106,6 +1193,7 @@ pub(crate) fn load_dataset_reporting(
     input_options: Option<&[u8]>,
     canonical: &mut crate::canonical::Request,
 ) -> Result<(Arc<RdfDataset>, LossLedger), CliError> {
+    canonical.note_gts_input(format == SourceFormat::Gts);
     refuse_container_input_options(format, input_options)?;
     match format {
         SourceFormat::Native(rdf_format) => Ok((
@@ -1117,7 +1205,15 @@ pub(crate) fn load_dataset_reporting(
             let view = PackView::from_bytes(input.as_bytes())?;
             Ok((dataset_from_view(&view)?, LossLedger::new()))
         }
-        SourceFormat::Gts => load_gts(path, policy, canonical.gts_read_limits()),
+        SourceFormat::Gts => {
+            let loaded = load_gts(
+                path,
+                policy,
+                canonical.gts_read_limits(),
+                canonical.gts_authentication(),
+            )?;
+            Ok(loaded)
+        }
         _ => Err(crate::format::unsupported_format(
             format,
             "the input source",
@@ -1264,5 +1360,73 @@ mod transport_limit_tests {
             captured.field("maximum"),
             ErrorValue::ByteCount(3)
         ));
+    }
+}
+
+#[cfg(test)]
+mod authentication_evidence_tests {
+    use std::io::{self, Write};
+
+    use super::write_authentication_evidence;
+
+    struct RefusingWriter {
+        refuse_flush: bool,
+    }
+
+    impl Write for RefusingWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.refuse_flush {
+                Ok(bytes.len())
+            } else {
+                Err(io::Error::other("evidence write refused"))
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if self.refuse_flush {
+                Err(io::Error::other("evidence flush refused"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn authentication_evidence_requires_complete_output_protocol_success() {
+        let head = [0xab; 32];
+        let mut output = Vec::new();
+        write_authentication_evidence(&mut output, "v2", &head, 3, 2, 4)
+            .expect("the exact evidence protocol remains writable");
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            format!(
+                "{{\"contract\":\"authenticated-gts-v1\",\"generation\":\"v2\",\"observed_head\":\"{}\",\"signatures\":3,\"authenticated_segments\":2,\"trusted_keys_supplied\":4}}\n",
+                "ab".repeat(32)
+            )
+        );
+
+        let write = write_authentication_evidence(
+            &mut RefusingWriter {
+                refuse_flush: false,
+            },
+            "v2",
+            &head,
+            3,
+            2,
+            4,
+        )
+        .expect_err("a refused evidence write prevents success");
+        assert_eq!(write.kind(), io::ErrorKind::Other);
+
+        let flush = write_authentication_evidence(
+            &mut RefusingWriter { refuse_flush: true },
+            "v2",
+            &head,
+            3,
+            2,
+            4,
+        )
+        .expect_err("a refused evidence flush prevents success");
+        assert_eq!(flush.kind(), io::ErrorKind::Other);
     }
 }

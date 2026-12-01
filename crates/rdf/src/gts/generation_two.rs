@@ -107,8 +107,10 @@ pub fn has_gts_v2_opener(bytes: &[u8]) -> bool {
 /// Load the complete native RDF dataset of a GTS file.
 ///
 /// A generation 2 opener selects the native v2 fold with default capacity and
-/// no supplied signature keys, then projects the visible RDF lines. Legacy
-/// and ambiguous openings use the bounded generation 1 reader. Use
+/// no supplied signature keys, then projects the visible RDF lines. This is an
+/// unauthenticated compatibility import: signatures and embedded keys do not
+/// establish caller trust. Legacy and ambiguous openings use the bounded
+/// generation 1 reader. Use
 /// [`read_gts_v2_dataset`] to inspect the whole generation 2 fold and its
 /// recovery evidence, including the readable prefix of a damaged file.
 ///
