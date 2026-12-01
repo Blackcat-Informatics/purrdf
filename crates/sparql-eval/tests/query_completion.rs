@@ -6,6 +6,7 @@
 //! Generic query publication must include reads after the last algebra node.
 mod support;
 
+use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::TermGuard as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,8 +19,12 @@ use purrdf_core::{
 use purrdf_sparql_eval::{
     CancellationFlag, FallibleScopedResult, FallibleSparqlError, FallibleSparqlResult,
     GovernedEvidence, GovernorState, NativeSparqlEngine, PartialAnswers, PreparedQuery,
-    QueryGovernors, QueryOptions, RetainedQueryExplanation, ShaclPrebinding, StopSignal,
+    QueryGovernors, QueryOptions, RetainedDrainStartError, RetainedQueryExplanation,
+    ShaclPrebinding, StopSignal,
 };
+
+#[global_allocator]
+static GLOBAL: CountingAllocator = CountingAllocator;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RefusedRead {
@@ -89,6 +94,7 @@ struct SourceState {
     growth_attempts: AtomicUsize,
     owned_bytes: AtomicU64,
     peak_owned_bytes: AtomicU64,
+    refuse_resize: AtomicBool,
     term_bound: u64,
     live_limit: u64,
     final_checkpoint: AtomicUsize,
@@ -133,6 +139,7 @@ impl Source {
                 growth_attempts: AtomicUsize::new(0),
                 owned_bytes: AtomicU64::new(0),
                 peak_owned_bytes: AtomicU64::new(0),
+                refuse_resize: AtomicBool::new(false),
                 term_bound: 256,
                 live_limit: u64::MAX,
                 final_checkpoint: AtomicUsize::new(0),
@@ -184,6 +191,9 @@ impl WorkspaceReservation for OwnedReservation {
     type Error = RefusedRead;
 
     fn resize(&mut self, bytes: u64) -> Result<(), RefusedRead> {
+        if self.source.refuse_resize.load(Ordering::Relaxed) {
+            return Err(RefusedRead::Workspace);
+        }
         if bytes > self.bytes {
             let prior = self.source.growth_attempts.fetch_add(1, Ordering::Relaxed);
             if matches!(
@@ -1090,6 +1100,117 @@ fn materialization_source() -> Source {
     }
     source.resident = builder.freeze().unwrap();
     source
+}
+
+/// Moving complete SELECT storage transfers exactly the bytes the caller receives.
+fn retained_select_drain_moves_terms_without_allocating_and_refunds_each_transfer() {
+    let source = materialization_source();
+    let answer = NativeSparqlEngine::new()
+        .query_fallible_view(
+            &source,
+            request(
+                "SELECT ?s ?o ?unbound WHERE {
+                    VALUES ?s { <http://example.org/s/0> <http://example.org/s/1> <http://example.org/s/2> }
+                    ?s <http://example.org/p> ?o
+                } ORDER BY ?s",
+            ),
+            &QueryOptions::EMPTY,
+        )
+        .expect("bounded SELECT");
+    let (result, evidence) = answer.into_parts();
+    let alias = result.clone();
+    let solutions = result.into_solutions().unwrap();
+    let (solutions, error) = solutions.try_into_drain().unwrap_err();
+    assert!(matches!(error, RetainedDrainStartError::Shared));
+    let (names, rows) = solutions.as_parts();
+    assert_eq!(alias.solutions(), Some((names, rows)));
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row[2].is_none()));
+    assert!(matches!(rows[2][1], Some(TermValue::Triple { .. })));
+    let expected_names = names.to_vec();
+    let expected_rows = rows.to_vec();
+    drop(alias);
+
+    let mut drain = solutions.try_into_drain().expect("unique SELECT result");
+    let before = source.owned_bytes.load(Ordering::Relaxed);
+    let moves = CurrentThreadWindow::open();
+    let variables = drain.take_variables().unwrap();
+    assert_eq!(moves.close().allocations, 0);
+    assert_eq!(variables, expected_names);
+    let frees = CurrentThreadWindow::open();
+    drop(variables);
+    let mut remaining = source.owned_bytes.load(Ordering::Relaxed);
+    assert_eq!(
+        before - remaining,
+        u64::try_from(-frees.close().retained_bytes).unwrap()
+    );
+    assert_eq!(drain.take_variables().unwrap(), Vec::<String>::new());
+    for expected in expected_rows {
+        let moves = CurrentThreadWindow::open();
+        let row = drain.next_row().unwrap().unwrap();
+        assert_eq!(moves.close().allocations, 0);
+        assert_eq!(row, expected);
+        let frees = CurrentThreadWindow::open();
+        drop(row);
+        let freed = u64::try_from(-frees.close().retained_bytes).unwrap();
+        let current = source.owned_bytes.load(Ordering::Relaxed);
+        assert!(freed > 0);
+        assert_eq!(remaining - current, freed);
+        remaining = current;
+    }
+    assert!(drain.next_row().unwrap().is_none());
+    assert!(remaining > 0, "outer buffers and controls are still owned");
+    drop(drain);
+    assert!(!evidence.failed);
+    source.assert_released();
+}
+
+/// A backend refusal does not hand out unrefunded storage or erase the native cause.
+fn retained_select_drain_preserves_a_refused_refund_and_releases_its_remainder() {
+    let source = Source::at(RefusalSite::BoundedHealthy);
+    let solutions = || {
+        NativeSparqlEngine::new()
+            .query_fallible_view(&source, request(QUERY), &QueryOptions::EMPTY)
+            .expect("bounded SELECT")
+            .result
+            .into_solutions()
+            .unwrap()
+    };
+    let result = solutions();
+    let before = source.owned_bytes.load(Ordering::Relaxed);
+    source.refuse_resize.store(true, Ordering::Relaxed);
+    let (result, error) = result.try_into_drain().unwrap_err();
+    assert!(matches!(
+        error,
+        RetainedDrainStartError::Preparation(purrdf_sparql_eval::EvalError::WorkspaceStopped)
+    ));
+    assert_eq!(result.as_parts().1.len(), 1);
+    assert_eq!(source.owned_bytes.load(Ordering::Relaxed), before);
+    let mut cause = None;
+    result.take_workspace_failure(|error| cause = error.downcast_ref::<RefusedRead>().copied());
+    assert_eq!(cause, Some(RefusedRead::Workspace));
+    source.refuse_resize.store(false, Ordering::Relaxed);
+    drop(result);
+    source.assert_released();
+
+    let mut drain = solutions().try_into_drain().unwrap();
+    let before = source.owned_bytes.load(Ordering::Relaxed);
+    source.refuse_resize.store(true, Ordering::Relaxed);
+    assert!(matches!(
+        drain.next_row(),
+        Err(purrdf_sparql_eval::EvalError::WorkspaceStopped)
+    ));
+    assert_eq!(source.owned_bytes.load(Ordering::Relaxed), before);
+    let mut cause = None;
+    drain.take_workspace_failure(|error| cause = error.downcast_ref::<RefusedRead>().copied());
+    assert_eq!(cause, Some(RefusedRead::Workspace));
+    source.refuse_resize.store(false, Ordering::Relaxed);
+    assert!(matches!(
+        drain.next_row(),
+        Err(purrdf_sparql_eval::EvalError::WorkspaceStopped)
+    ));
+    drop(drain);
+    source.assert_released();
 }
 
 /// Materialization preserves complete RDF values and the original retained owner.
@@ -2184,7 +2305,7 @@ fn materialized_coordinate_receipts_balance_with_retained_engine_and_plan() {
         let mut retained = None;
         for iteration in 0..4 {
             let result = run(&QueryOptions::EMPTY.with_now(&now).with_entropy_seed(0));
-            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let window = CurrentThreadWindow::open();
             let coordinates = result.evidence.coordinates.clone();
             let measured = window.close();
             assert_eq!(measured.allocations, 0);
@@ -2865,6 +2986,8 @@ purrdf_testkit::harness_main!(
     governed_explain_matches_bound_query_receipts_and_original_ownership,
     governed_explain_preserves_remote_refusal_and_zero_request_limit,
     materialized_existing_cells_use_actual_payload_admission,
+    retained_select_drain_moves_terms_without_allocating_and_refunds_each_transfer,
+    retained_select_drain_preserves_a_refused_refund_and_releases_its_remainder,
     partial_materialized_cells_keep_actual_payload_admission,
     public_explain_projection_holds_real_execution_permit_through_final_read,
     typed_owned_and_governed_queries_never_publish_iterator_or_materialization_failures,

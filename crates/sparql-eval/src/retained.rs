@@ -91,16 +91,7 @@ pub(crate) fn result_bytes(
             rows,
             aux,
         } => {
-            add(
-                &mut bytes,
-                variables
-                    .capacity()
-                    .checked_mul(size_of::<String>())
-                    .ok_or(EvalError::WorkspaceBoundOverflow)?,
-            )?;
-            for variable in variables {
-                add(&mut bytes, variable.capacity())?;
-            }
+            bytes = variable_bytes(variables, variables.capacity())?;
             add(
                 &mut bytes,
                 rows.capacity()
@@ -108,17 +99,9 @@ pub(crate) fn result_bytes(
                     .ok_or(EvalError::WorkspaceBoundOverflow)?,
             )?;
             for row in rows {
-                add(
-                    &mut bytes,
-                    row.capacity()
-                        .checked_mul(size_of::<Option<TermValue>>())
-                        .ok_or(EvalError::WorkspaceBoundOverflow)?,
-                )?;
-                for value in row.iter().flatten() {
-                    bytes = bytes
-                        .checked_add(term_layout(value, workspace)?.bytes)
-                        .ok_or(EvalError::WorkspaceBoundOverflow)?;
-                }
+                bytes = bytes
+                    .checked_add(row_bytes(row, workspace)?)
+                    .ok_or(EvalError::WorkspaceBoundOverflow)?;
             }
             if !aux.retains_admission() {
                 add(
@@ -143,6 +126,36 @@ pub(crate) fn result_bytes(
     Ok(bytes)
 }
 
+fn variable_bytes(variables: &[String], capacity: usize) -> Result<u64, EvalError> {
+    let mut bytes = 0;
+    add(
+        &mut bytes,
+        capacity
+            .checked_mul(size_of::<String>())
+            .ok_or(EvalError::WorkspaceBoundOverflow)?,
+    )?;
+    for variable in variables {
+        add(&mut bytes, variable.capacity())?;
+    }
+    Ok(bytes)
+}
+
+fn row_bytes(row: &SolutionRow, workspace: &crate::WorkspaceCapability) -> Result<u64, EvalError> {
+    let mut bytes = 0;
+    add(
+        &mut bytes,
+        row.capacity()
+            .checked_mul(size_of::<Option<TermValue>>())
+            .ok_or(EvalError::WorkspaceBoundOverflow)?,
+    )?;
+    for value in row.iter().flatten() {
+        bytes = bytes
+            .checked_add(term_layout(value, workspace)?.bytes)
+            .ok_or(EvalError::WorkspaceBoundOverflow)?;
+    }
+    Ok(bytes)
+}
+
 pub(crate) fn warm_result(result: &SparqlResult) -> Result<(), EvalError> {
     match result {
         SparqlResult::Solutions { aux, .. } => aux.warm_query_indexes(),
@@ -158,36 +171,75 @@ pub(crate) trait RetainedLease: std::fmt::Debug + Send + Sync {}
 impl<T: std::fmt::Debug + Send + Sync> RetainedLease for T {}
 
 #[derive(Debug)]
-struct Payload<T> {
+struct Payload<T, L: ?Sized = dyn RetainedLease> {
     // Declaration order is deliberate: allocations die before their admission.
     value: T,
-    _lease: Box<dyn RetainedLease>,
+    lease: Box<L>,
     _control: crate::WorkspaceAllocation,
 }
 
-fn payload<T, L: RetainedLease + 'static>(
+fn payload<T, L, Erased: ?Sized>(
     value: T,
     lease: L,
     workspace: &crate::WorkspaceCapability,
-) -> Result<Shared<Payload<T>>, EvalError> {
-    let bytes = Shared::<Payload<T>>::allocation_layout()
+    erase: impl FnOnce(Box<L>) -> Box<Erased>,
+) -> Result<Shared<Payload<T, Erased>>, EvalError> {
+    let bytes = Shared::<Payload<T, Erased>>::allocation_layout()
         .size()
         .checked_add(size_of::<L>())
         .ok_or(EvalError::WorkspaceBoundOverflow)?;
     let control =
         workspace.charge(u64::try_from(bytes).map_err(|_| EvalError::WorkspaceBoundOverflow)?)?;
-    let lease =
-        purrdf_core::small::try_boxed_one(lease).map_err(|_| EvalError::AllocationFailed {
-            construct: "retained lease owner",
-        })?;
+    let lease = purrdf_core::small::try_boxed(lease).map_err(|_| EvalError::AllocationFailed {
+        construct: "retained lease owner",
+    })?;
     Shared::try_new(Payload {
         value,
-        _lease: lease,
+        lease: erase(lease),
         _control: control,
     })
     .map_err(|_| EvalError::AllocationFailed {
         construct: "retained payload owner",
     })
+}
+
+type AdmissionFailure = dyn std::error::Error + Send + Sync + 'static;
+
+pub(crate) trait RetainedResultLease: RetainedLease {
+    fn bounded_workspace(&self) -> Option<crate::WorkspaceCapability>;
+    fn release_base(&self, bytes: u64) -> Result<(), EvalError>;
+    fn take_failure(&self, inspect: &mut dyn FnMut(&AdmissionFailure));
+}
+
+impl<E: Clone + std::error::Error + Send + Sync + 'static> RetainedResultLease
+    for crate::workspace::QueryWorkspace<E>
+{
+    fn bounded_workspace(&self) -> Option<crate::WorkspaceCapability> {
+        self.is_bounded().then(|| self.capability())
+    }
+
+    fn release_base(&self, bytes: u64) -> Result<(), EvalError> {
+        self.release_retained_base(bytes)
+    }
+
+    fn take_failure(&self, inspect: &mut dyn FnMut(&AdmissionFailure)) {
+        if let Some(error) = self.take_failure() {
+            inspect(&error);
+        }
+    }
+}
+
+// Interned graphs have no transferable SELECT storage or publication base.
+impl RetainedResultLease for crate::WorkspaceCapability {
+    fn bounded_workspace(&self) -> Option<Self> {
+        None
+    }
+
+    fn release_base(&self, _: u64) -> Result<(), EvalError> {
+        Err(EvalError::WorkspaceUnpriced("retained SELECT publication"))
+    }
+
+    fn take_failure(&self, _: &mut dyn FnMut(&AdmissionFailure)) {}
 }
 
 /// An operational receipt sharing the account that admits its published output.
@@ -238,7 +290,7 @@ impl<E> std::ops::Deref for RetainedEvidence<E> {
 /// until its last shared owner dies. Cloning shares payload, never deep-copies it.
 #[derive(Debug, Clone)]
 pub struct RetainedSparqlResult {
-    payload: Shared<Payload<SparqlResult>>,
+    payload: Shared<Payload<SparqlResult, dyn RetainedResultLease>>,
 }
 
 impl purrdf_hash::error::StructuredError for RetainedSparqlResult {
@@ -252,11 +304,16 @@ impl purrdf_hash::error::StructuredError for RetainedSparqlResult {
 impl RetainedSparqlResult {
     pub(crate) fn new(
         result: SparqlResult,
-        lease: impl RetainedLease + 'static,
+        lease: impl RetainedResultLease + 'static,
         workspace: &crate::WorkspaceCapability,
     ) -> Result<Self, EvalError> {
         Ok(Self {
-            payload: payload(result, lease, workspace)?,
+            payload: payload(
+                result,
+                lease,
+                workspace,
+                |lease| -> Box<dyn RetainedResultLease> { lease },
+            )?,
         })
     }
 
@@ -420,6 +477,186 @@ impl RetainedSolutions {
             .solutions()
             .expect("SELECT extraction preserves its query form")
     }
+
+    /// Prepare to move variables and rows out of a uniquely owned SELECT result.
+    /// A bounded result admits a temporary row-layout table before its first
+    /// move. Ordinary borrowing and unbounded draining need no such table.
+    ///
+    /// # Errors
+    /// Returns the unchanged result and a refusal if the payload is shared or
+    /// preparation fails. A backend cause is available through
+    /// [`Self::take_workspace_failure`].
+    pub fn try_into_drain(
+        mut self,
+    ) -> Result<RetainedSolutionsDrain, (Self, RetainedDrainStartError)> {
+        let Some(payload) = self.result.payload.get_mut() else {
+            return Err((self, RetainedDrainStartError::Shared));
+        };
+        match DrainLayouts::prepare(payload) {
+            Ok(layouts) => Ok(RetainedSolutionsDrain {
+                layouts,
+                solutions: self,
+                next: 0,
+            }),
+            Err(error) => Err((self, RetainedDrainStartError::Preparation(error))),
+        }
+    }
+
+    /// Supply the original backend cause of a stopped workspace, if any, to a
+    /// visitor. The cause is taken once and the workspace stays stopped.
+    pub fn take_workspace_failure(
+        &self,
+        mut inspect: impl FnMut(&(dyn std::error::Error + Send + Sync + 'static)),
+    ) {
+        self.result.payload.lease.take_failure(&mut inspect);
+    }
+}
+
+/// Why a retained SELECT result could not be opened for draining.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum RetainedDrainStartError {
+    /// Another owner still shares the result, so moving its terms would require copying.
+    Shared,
+    /// The drain could not admit or compute its transfer layout.
+    Preparation(EvalError),
+}
+
+impl purrdf_hash::error::StructuredError for RetainedDrainStartError {
+    purrdf_hash::error_visit! {
+        Shared => "sparql-retained-drain-shared" {},
+        Preparation(error) => "sparql-retained-drain-preparation" {
+            "cause" => Cause(error)
+        }
+    }
+}
+
+impl std::fmt::Display for RetainedDrainStartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Shared => f.write_str("retained SELECT result is shared"),
+            Self::Preparation(error) => write!(f, "cannot prepare retained SELECT drain: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for RetainedDrainStartError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Shared => None,
+            Self::Preparation(error) => Some(error),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct DrainLayouts {
+    variables: u64,
+    rows: Vec<u64>,
+    _allocation: crate::WorkspaceAllocation,
+}
+
+impl DrainLayouts {
+    fn prepare(
+        payload: &Payload<SparqlResult, dyn RetainedResultLease>,
+    ) -> Result<Option<Self>, EvalError> {
+        let Some(workspace) = payload.lease.bounded_workspace() else {
+            return Ok(None);
+        };
+        let SparqlResult::Solutions {
+            variables, rows, ..
+        } = &payload.value
+        else {
+            unreachable!("retained SELECT extraction preserves its query form");
+        };
+        let layout = std::alloc::Layout::array::<u64>(rows.len())
+            .map_err(|_| EvalError::WorkspaceBoundOverflow)?;
+        let allocation = workspace
+            .charge(u64::try_from(layout.size()).map_err(|_| EvalError::WorkspaceBoundOverflow)?)?;
+        let mut layouts = crate::workspace::vector(rows.len(), "retained SELECT row layouts")?;
+        for row in rows {
+            layouts.push(row_bytes(row, &workspace)?);
+        }
+        if workspace.has_failed() {
+            return Err(EvalError::WorkspaceStopped);
+        }
+        Ok(Some(Self {
+            variables: variable_bytes(variables, variables.capacity())?,
+            rows: layouts,
+            _allocation: allocation,
+        }))
+    }
+}
+
+/// Exclusive, ordered access to a retained SELECT result's owned rows.
+/// Dropping the drain drops all variables and rows not transferred.
+#[derive(Debug)]
+pub struct RetainedSolutionsDrain {
+    layouts: Option<DrainLayouts>,
+    solutions: RetainedSolutions,
+    next: usize,
+}
+
+impl RetainedSolutionsDrain {
+    fn payload(
+        solutions: &mut RetainedSolutions,
+    ) -> &mut Payload<SparqlResult, dyn RetainedResultLease> {
+        // Only successful exclusive extraction constructs a drain, and it
+        // never exposes or clones the retained result.
+        solutions
+            .result
+            .payload
+            .get_mut()
+            .expect("exclusive SELECT drain")
+    }
+
+    /// Move the projected names to the caller, or return an empty list if
+    /// already taken. Transferring the names does not allocate.
+    ///
+    /// # Errors
+    /// Returns a workspace refusal before changing the result.
+    pub fn take_variables(&mut self) -> Result<Vec<String>, EvalError> {
+        let bytes = self.layouts.as_ref().map_or(0, |layout| layout.variables);
+        let payload = Self::payload(&mut self.solutions);
+        let SparqlResult::Solutions { variables, .. } = &mut payload.value else {
+            unreachable!("retained SELECT extraction preserves its query form");
+        };
+        payload.lease.release_base(bytes)?;
+        let variables = std::mem::take(variables);
+        if let Some(layout) = &mut self.layouts {
+            layout.variables = 0;
+        }
+        Ok(variables)
+    }
+
+    /// Move the next row in result order, without allocation or cloning.
+    ///
+    /// # Errors
+    /// Returns a workspace refusal before changing the row or advancing the drain.
+    pub fn next_row(&mut self) -> Result<Option<SolutionRow>, EvalError> {
+        let next = self.next;
+        let payload = Self::payload(&mut self.solutions);
+        let SparqlResult::Solutions { rows, .. } = &mut payload.value else {
+            unreachable!("retained SELECT extraction preserves its query form");
+        };
+        let Some(row) = rows.get_mut(next) else {
+            return Ok(None);
+        };
+        let bytes = self.layouts.as_ref().map_or(0, |layout| layout.rows[next]);
+        payload.lease.release_base(bytes)?;
+        let row = std::mem::take(row);
+        self.next += 1;
+        Ok(Some(row))
+    }
+
+    /// Supply the original backend cause of a stopped workspace, if any, to a
+    /// visitor. The cause is taken once and the workspace stays stopped.
+    pub fn take_workspace_failure(
+        &self,
+        inspect: impl FnMut(&(dyn std::error::Error + Send + Sync + 'static)),
+    ) {
+        self.solutions.take_workspace_failure(inspect);
+    }
 }
 
 /// A measured explanation and its independently owned retained admission.
@@ -435,7 +672,12 @@ impl RetainedQueryExplanation {
         workspace: &crate::WorkspaceCapability,
     ) -> Result<Self, EvalError> {
         Ok(Self {
-            payload: payload(explanation, lease, workspace)?,
+            payload: payload(
+                explanation,
+                lease,
+                workspace,
+                |lease| -> Box<dyn RetainedLease> { lease },
+            )?,
         })
     }
 }

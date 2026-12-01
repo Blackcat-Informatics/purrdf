@@ -150,8 +150,9 @@ pub use rdflib::select_query_dataset;
 mod registry_id;
 mod retained;
 pub use retained::{
-    RetainedDiagnostic, RetainedEvidence, RetainedGraph, RetainedPartialSparqlResult,
-    RetainedQueryExplanation, RetainedSolutions, RetainedSparqlResult,
+    RetainedDiagnostic, RetainedDrainStartError, RetainedEvidence, RetainedGraph,
+    RetainedPartialSparqlResult, RetainedQueryExplanation, RetainedSolutions,
+    RetainedSolutionsDrain, RetainedSparqlResult,
 };
 // The SPARQL 1.1 Protocol request surface: HTTP request → operation, dataset
 // parameters applied as text, and response-format negotiation. No I/O.

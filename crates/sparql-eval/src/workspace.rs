@@ -2319,11 +2319,30 @@ impl<E: Clone + std::error::Error + Send + Sync + 'static> QueryWorkspace<E> {
     /// Resize the execution's certified base while preserving independently
     /// admitted child owners. Logical overflow is distinct from a backend refusal.
     pub(crate) fn set_base(&self, bytes: u64) -> Result<(), EvalError> {
+        self.update_base(|_| Ok(bytes))
+    }
+
+    /// Release only the base bytes transferred from the retained publication.
+    pub(crate) fn release_retained_base(&self, bytes: u64) -> Result<(), EvalError> {
+        if bytes == 0 {
+            return Ok(());
+        }
+        self.update_base(|base| {
+            base.checked_sub(bytes)
+                .ok_or(EvalError::WorkspaceBoundOverflow)
+        })
+    }
+
+    fn update_base(
+        &self,
+        update: impl FnOnce(u64) -> Result<u64, EvalError>,
+    ) -> Result<(), EvalError> {
         if let Some(account) = &self.account {
             let mut account = lock(account);
             if account.failed {
                 return Err(EvalError::WorkspaceStopped);
             }
+            let bytes = update(account.base)?;
             let total = bytes
                 .checked_add(account.children)
                 .and_then(|bytes| bytes.checked_add(account.control))
