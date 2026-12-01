@@ -4552,6 +4552,40 @@ fn authored_blob_recipes_use_the_specification_cut_points() {
     assert_eq!(&*blob.bytes, source);
 }
 
+#[test]
+fn a_decided_chunk_reaches_the_sink_before_the_next_source_read() {
+    let source = include_bytes!("fixtures/v2/P4/chunker-cut-loose.bin");
+    // The upstream P4 fixture puts its first cut at byte 81,019.
+    for (received, complete) in [(81_018, false), (81_019, true)] {
+        let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+        let error = writer
+            .add_chunked_blob_from_reader(
+                &source[..received],
+                source.len() as u64,
+                std::num::NonZeroUsize::new(8).unwrap(),
+                None,
+            )
+            .unwrap_err();
+        assert!(matches!(error, SegmentWriteError::BlobSource(e)
+            if e.kind() == std::io::ErrorKind::UnexpectedEof));
+        assert_eq!(writer.head().is_none(), complete);
+        let bytes = writer.into_inner();
+        let opener = Item::first(&bytes).unwrap().unwrap();
+        let suffix = &bytes[opener.bytes().len()..];
+        if complete {
+            let item = Item::first(suffix).unwrap().unwrap();
+            let frame = item.frame().unwrap().unwrap();
+            assert_eq!(
+                frame.field(FrameField::FrameType),
+                [purrdf_gts::v2::FrameType::Chunk as u8]
+            );
+            assert_eq!(item.bytes().len(), suffix.len());
+        } else {
+            assert_eq!(suffix, []);
+        }
+    }
+}
+
 /// The streaming writer can consume an oversized blob through bounded reads.
 #[test]
 fn oversized_blob_authoring_uses_bounded_source_reads() {
