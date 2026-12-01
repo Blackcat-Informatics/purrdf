@@ -242,6 +242,15 @@ impl<W: Write> SegmentWriter<W> {
                 .content
                 .record_rows(rows.iter().copied(), position)
                 .map_err(io::Error::other)?;
+            for &row in rows {
+                if let Row::Quad([_, predicate, _], _) = row {
+                    index
+                        .content
+                        .predicates
+                        .record(predicate)
+                        .map_err(io::Error::other)?;
+                }
+            }
         }
         Ok(())
     }

@@ -1278,8 +1278,10 @@ fn closing_index_checks_the_absence_of_a_digest_for_held_content() {
         let segment = &report.segments[0];
         assert_eq!(*segment.content_digest.as_ref().unwrap(), None);
         let check = segment.closing_index.unwrap();
-        // The held quad still counts as a written row of predicate ID zero.
-        assert!(!check.statistics_match);
+        assert!(
+            check.statistics_match,
+            "held quads do not count by predicate"
+        );
         assert_eq!(check.content_digest_matches, matches);
     }
 }

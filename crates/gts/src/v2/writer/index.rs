@@ -143,3 +143,124 @@ impl<W: Write> SegmentWriter<W> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::v2::writer::rdf::{Definition, Form};
+    use crate::v2::{ReadCapacity, ReadGraph, Row, RowOrder, Term, TermOrder, read};
+
+    #[test]
+    fn closing_index_counts_only_rows_resolved_in_the_own_segment() {
+        let mut source = SegmentWriter::new(Vec::new()).unwrap();
+        let name = source
+            .add_value(b"lexical form from the preceding segment")
+            .unwrap();
+        source.add_commit().unwrap();
+
+        let observations = Box::new(IndexObservations::default());
+        let mut writer =
+            SegmentWriter::open(source.into_inner(), None, Some(observations), None, None).unwrap();
+        writer
+            .write_term_batch(
+                &[
+                    Definition::Iri("https://example.org/s"),
+                    Definition::Iri("https://example.org/p"),
+                    Definition::Iri("https://example.org/datatype"),
+                    Definition::LiteralRef(name, Form::Typed(2)),
+                ],
+                0,
+                TermOrder::Arrival,
+                1,
+            )
+            .unwrap();
+        writer
+            .write_row_batch(
+                FrameType::Quads,
+                &[Row::Quad([0, 1, 3], None)],
+                RowOrder::Unordered,
+            )
+            .unwrap();
+        writer.add_commit().unwrap();
+        writer.index.as_mut().unwrap().content.predicates.clear();
+        writer.append_index([0; 3], None).unwrap();
+
+        let bytes = writer.into_inner();
+        let ReadGraph::Second(graph) = read(&bytes, ReadCapacity::default()).unwrap() else {
+            panic!("the file has a generation 2 opener");
+        };
+        assert_eq!(
+            graph.rdf.lines().count(),
+            1,
+            "the file fold resolves the value"
+        );
+        let report = graph
+            .label_read(
+                Limit::new(0),
+                &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+            )
+            .unwrap();
+        let segment = &report.segments[1];
+        assert_eq!(*segment.content_digest.as_ref().unwrap(), None);
+        let comparison = segment.closing_index.unwrap();
+        assert!(comparison.statistics_match && comparison.content_digest_matches);
+    }
+
+    #[test]
+    fn closing_index_counts_repeated_accepted_rows_but_not_dropped_rows() {
+        let mut dictionary = RdfFold::default();
+        for iri in [
+            "https://example.org/s",
+            "https://example.org/p",
+            "https://example.org/o",
+        ] {
+            dictionary.intern_term(Term::Iri(iri.into())).unwrap();
+        }
+        for claimed in [1, 2, 3] {
+            let observations = Box::new(IndexObservations::default());
+            let mut writer =
+                SegmentWriter::open(Vec::new(), None, Some(observations), None, None).unwrap();
+            writer.add_rdf(&dictionary).unwrap();
+            let valid = Row::Quad([0, 1, 2], None);
+            writer
+                .write_row_batch(
+                    FrameType::Quads,
+                    &[valid, Row::Quad([3, 1, 2], None), valid],
+                    RowOrder::Unordered,
+                )
+                .unwrap();
+            writer.add_commit().unwrap();
+            // Compare independent wire claims on the same written rows.
+            let counts = &mut writer.index.as_mut().unwrap().content.predicates;
+            counts.clear();
+            for _ in 0..claimed {
+                counts.record(1).unwrap();
+            }
+            writer.append_index([1, 0, 0], None).unwrap();
+
+            let bytes = writer.into_inner();
+            let ReadGraph::Second(graph) = read(&bytes, ReadCapacity::default()).unwrap() else {
+                panic!("the indexed segment has a generation 2 opener");
+            };
+            assert_eq!(graph.rdf.lines().count(), 1);
+            assert_eq!(
+                graph.index_checks[0]
+                    .prefix
+                    .as_ref()
+                    .unwrap()
+                    .graph_directory_matches,
+                Some(true)
+            );
+            let report = graph
+                .label_read(
+                    Limit::new(0),
+                    &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+                )
+                .unwrap();
+            assert_eq!(
+                report.segments[0].closing_index.unwrap().statistics_match,
+                claimed == 2
+            );
+        }
+    }
+}

@@ -298,7 +298,7 @@ impl<'a> RdfGraph<'a> {
     ) -> Result<Result<ContentLabelling, ContentLabellingRefusal>, ReadLabellingError> {
         self.for_labelled_segments(limit, capacity, None, |segment, fold, labelled| {
             let closing_index = labelled.as_ref().ok().and_then(|result| {
-                let (offset, check) = segment.closing_index(self)?;
+                let (offset, check) = fold.own_closing_index()?;
                 let (statistics_match, content_digest_matches) =
                     check.compare(result.index_counts(), result.content_digest);
                 Some(ClosingIndexLabelling {

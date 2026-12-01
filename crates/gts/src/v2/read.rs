@@ -17,7 +17,7 @@ use purrdf_lex::allocation::try_boxed;
 use purrdf_lex::cbor::{DecodeErrorKind, StructuralError};
 
 use super::canonical::{ReadContentLabelling, ReadLabellingError};
-use super::index::{IndexContent, StorageIndex};
+use super::index::{IndexContent, PredicateCounts, StorageIndex};
 use super::parity::{ParityResumption, ParityStream};
 use super::payload::CandidateRefusal;
 use super::rdf::RowScope;
@@ -3224,6 +3224,16 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         }
         let scope = segment.dictionary.row_scope();
         if scope.waits_for_commit() || !segment.pending_rows.is_empty() {
+            for &row in &decoded.rows {
+                if let Row::Quad([_, predicate, _], _) = row
+                    && matches!(
+                        segment.dictionary.resolve_scoped_row(row, scope),
+                        super::rdf::RowDisposition::Accepted(_)
+                    )
+                {
+                    segment.index_content.pending_predicates.record(predicate)?;
+                }
+            }
             return super::fields::push(
                 &mut segment.pending_rows,
                 PendingRows {
@@ -3234,7 +3244,13 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             )
             .map_err(ReadFailure::from);
         }
-        self.fold_rows(&segment.dictionary, &decoded.rows, scope, offset)
+        self.fold_rows(
+            &segment.dictionary,
+            &mut segment.index_content.predicates,
+            &decoded.rows,
+            scope,
+            offset,
+        )
     }
 
     fn observe_signatures(
@@ -3318,6 +3334,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
     }
 
     fn flush_rows(&mut self, segment: &mut Segment<'_>, committed: bool) -> Result<(), ReadError> {
+        segment.index_content.pending_predicates.clear();
         for PendingRows {
             offset,
             scope,
@@ -3329,8 +3346,14 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             } else {
                 scope
             };
-            self.fold_rows(&segment.dictionary, &rows, scope, offset)
-                .map_err(|failure| ReadError { offset, failure })?;
+            self.fold_rows(
+                &segment.dictionary,
+                &mut segment.index_content.predicates,
+                &rows,
+                scope,
+                offset,
+            )
+            .map_err(|failure| ReadError { offset, failure })?;
         }
         Ok(())
     }
@@ -3338,12 +3361,15 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
     fn fold_rows(
         &mut self,
         dictionary: &SegmentDictionary,
+        predicates: &mut PredicateCounts,
         rows: &[Row],
         scope: RowScope,
         offset: usize,
     ) -> Result<(), ReadFailure> {
         let findings = dictionary
-            .fold_scoped_rows(&mut self.graph.rdf, rows, scope)
+            .fold_scoped_rows(&mut self.graph.rdf, rows, scope, |predicate| {
+                predicates.record(predicate).map_err(FoldError::from)
+            })
             .map_err(ReadFailure::Fold)?;
         if findings.forward_reference || findings.position_constraint || findings.opaque_term {
             self.graph

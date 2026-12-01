@@ -44,7 +44,6 @@ impl DirectoryRange {
 struct GraphDirectory {
     ranges: FastMap<GraphName, Vec<DirectoryRange>>,
     last: [Option<RunStart>; 4],
-    predicates: FastMap<u64, u128>,
 }
 
 impl GraphDirectory {
@@ -54,12 +53,6 @@ impl GraphDirectory {
         frame: u64,
     ) -> Result<(), TryReserveError> {
         for (position, row) in rows.into_iter().enumerate() {
-            if let Row::Quad([_, predicate, _], _) = row {
-                if !self.predicates.contains_key(&predicate) {
-                    self.predicates.try_reserve(1)?;
-                }
-                *self.predicates.entry(predicate).or_default() += 1;
-            }
             let (slot, kind, graph) = match row {
                 Row::Quad(_, graph) => (0, FrameType::Quads, graph),
                 Row::ReifierBinding(_, graph) => (1, FrameType::ReifierBindings, graph),
@@ -99,6 +92,36 @@ impl GraphDirectory {
 pub(in crate::v2) struct IndexContent {
     directory: Option<GraphDirectory>,
     pack_members: Option<FastSet<PackLocation>>,
+    pub(in crate::v2) predicates: PredicateCounts,
+    // Pending rows count only when readable without a later commit.
+    pub(in crate::v2) pending_predicates: PredicateCounts,
+}
+
+#[derive(Debug, Default)]
+pub(in crate::v2) struct PredicateCounts {
+    counts: FastMap<u64, u128>,
+    total: u128,
+}
+
+impl PredicateCounts {
+    pub(in crate::v2) fn record(&mut self, predicate: u64) -> Result<(), TryReserveError> {
+        if let Some(count) = self.counts.get_mut(&predicate) {
+            *count += 1;
+        } else {
+            self.counts.try_reserve(1)?;
+            self.counts.insert(predicate, 1);
+        }
+        // At most one u64 row count per u64 frame position contributes.
+        self.total += 1;
+        Ok(())
+    }
+
+    pub(in crate::v2) fn clear(&mut self) {
+        if self.total != 0 {
+            self.counts.clear();
+            self.total = 0;
+        }
+    }
 }
 
 impl Default for IndexContent {
@@ -106,13 +129,25 @@ impl Default for IndexContent {
         Self {
             directory: Some(GraphDirectory::default()),
             pack_members: Some(FastSet::default()),
+            predicates: PredicateCounts::default(),
+            pending_predicates: PredicateCounts::default(),
         }
     }
 }
 
 impl IndexContent {
-    pub(super) fn predicates(&self) -> Option<&FastMap<u64, u128>> {
-        Some(&self.directory.as_ref()?.predicates)
+    pub(super) fn predicate_rows(&self, predicate: u64) -> u128 {
+        self.predicates.counts.get(&predicate).copied().unwrap_or(0)
+            + self
+                .pending_predicates
+                .counts
+                .get(&predicate)
+                .copied()
+                .unwrap_or(0)
+    }
+
+    pub(super) fn total_predicate_rows(&self) -> u128 {
+        self.predicates.total + self.pending_predicates.total
     }
 
     pub(in crate::v2) fn opaque_frame(&mut self, kind: Option<FrameType>) {
@@ -183,12 +218,11 @@ impl IndexContent {
         output: &mut impl Write,
         counts: [u64; 3],
     ) -> io::Result<()> {
-        let directory = self.written_directory()?;
         let mut predicates = Vec::new();
         predicates
-            .try_reserve_exact(directory.predicates.len())
+            .try_reserve_exact(self.predicates.counts.len())
             .map_err(io::Error::other)?;
-        predicates.extend(directory.predicates.iter());
+        predicates.extend(self.predicates.counts.iter());
         predicates.sort_unstable_by_key(|(predicate, _)| **predicate);
         head::write_head(output, head::ARRAY, 4)?;
         for count in counts {

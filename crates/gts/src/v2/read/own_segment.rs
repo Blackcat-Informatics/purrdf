@@ -153,16 +153,14 @@ impl<'a> OwnSegment<'a> {
         }
         Ok(folded)
     }
+}
 
-    pub(in crate::v2) fn closing_index(
-        &self,
-        original: &RdfGraph<'a>,
-    ) -> Option<(usize, IndexFoldClaims)> {
-        let frames = original.frame_wire.get(self.wire.clone())?;
-        let dispositions = original.ordinary_folds.get(self.wire.clone())?;
-        let mut ordinary = frames
+impl RdfGraph<'_> {
+    pub(in crate::v2) fn own_closing_index(&self) -> Option<(usize, IndexFoldClaims)> {
+        let mut ordinary = self
+            .frame_wire
             .iter()
-            .zip(dispositions)
+            .zip(&self.ordinary_folds)
             .rev()
             .filter_map(|(frame, admission)| admission.map(|admission| (frame, admission)));
         let (last, _) = ordinary.next()?;
@@ -171,11 +169,11 @@ impl<'a> OwnSegment<'a> {
         {
             return None;
         }
-        let at = original
+        let at = self
             .index_checks
             .binary_search_by_key(&last.offset, |check| check.offset)
             .ok()?;
-        let index = &original.index_checks[at];
+        let index = &self.index_checks[at];
         index.prefix.as_ref().ok()?;
         Some((last.offset, index.fold_claims?))
     }
