@@ -3362,13 +3362,6 @@ anchor = "purrdf_sparql_eval::agg_fn::CustomAggregate::exact_numeric_cost_admitt
 reason = "These required provider declarations explicitly attest that selecting first, last or the ownership fixture performs no exact arithmetic. The default refuses opaque bounded cost analysis, so each priced native provider must override it; zero is a declaration, not a second arithmetic implementation."
 
 [[distinct]]
-members = ["purrdf_sparql_eval::retained::RetainedQueryExplanation::new", "purrdf_sparql_eval::retained::RetainedSparqlResult::new"]
-kind = "shim"
-criterion = "b"
-anchor = "purrdf_sparql_eval::retained::RetainedQueryExplanation"
-reason = "Typed public explanation and result carriers wrap different payload values through the single payload admission and lease home; the concrete return types preserve public interfaces without a second allocation or lease implementation."
-
-[[distinct]]
 members = ["purrdf_core::ir::dataset::QuadIds::from", "purrdf_core::ir::dataset::QuadRow::from"]
 kind = "body"
 criterion = "b"

@@ -1196,10 +1196,12 @@ fn retained_select_drain_preserves_a_refused_refund_and_releases_its_remainder()
     let mut drain = solutions().try_into_drain().unwrap();
     let before = source.owned_bytes.load(Ordering::Relaxed);
     source.refuse_resize.store(true, Ordering::Relaxed);
+    let memory = CurrentThreadWindow::open();
     assert!(matches!(
         drain.next_row(),
         Err(purrdf_sparql_eval::EvalError::WorkspaceStopped)
     ));
+    assert_eq!(memory.close().retained_bytes, 0);
     assert_eq!(source.owned_bytes.load(Ordering::Relaxed), before);
     let mut cause = None;
     drain.take_workspace_failure(|error| cause = error.downcast_ref::<RefusedRead>().copied());
@@ -1209,6 +1211,78 @@ fn retained_select_drain_preserves_a_refused_refund_and_releases_its_remainder()
         drain.next_row(),
         Err(purrdf_sparql_eval::EvalError::WorkspaceStopped)
     ));
+    drop(drain);
+    source.assert_released();
+}
+
+/// An empty bounded SELECT can move its projection without a row-layout grant.
+fn retained_select_drain_needs_no_workspace_growth_for_an_empty_result() {
+    let source = Source::at(RefusalSite::BoundedHealthy);
+    let result = NativeSparqlEngine::new()
+        .query_fallible_view(
+            &source,
+            request("SELECT ?s WHERE { ?s <https://example.org/absent> ?o }"),
+            &QueryOptions::EMPTY,
+        )
+        .unwrap()
+        .result
+        .into_solutions()
+        .unwrap();
+    assert_eq!(
+        result.as_parts(),
+        (["s".to_owned()].as_slice(), [].as_slice())
+    );
+    let before = source.owned_bytes.load(Ordering::Relaxed);
+    source.refuse_resize.store(true, Ordering::Relaxed);
+    let mut drain = result.try_into_drain().unwrap();
+    assert_eq!(source.owned_bytes.load(Ordering::Relaxed), before);
+    source.refuse_resize.store(false, Ordering::Relaxed);
+    assert_eq!(drain.take_variables().unwrap(), ["s"]);
+    assert!(drain.next_row().unwrap().is_none());
+    drop(drain);
+    source.assert_released();
+}
+
+/// A moved list head still identifies the cells borrowed from the same drain.
+fn retained_select_drain_keeps_constructed_list_cells_accessible() {
+    let mut source = Source::at(RefusalSite::BoundedHealthy);
+    let mut data = RdfDatasetBuilder::new();
+    let input = data.intern_iri("https://example.org/input").unwrap();
+    let member = data.intern_iri("https://example.org/member").unwrap();
+    let first = data.intern_iri(purrdf_iri::vocab::rdf::FIRST).unwrap();
+    let rest = data.intern_iri(purrdf_iri::vocab::rdf::REST).unwrap();
+    let nil = data.intern_iri(purrdf_iri::vocab::rdf::NIL).unwrap();
+    data.push_quad(input, first, member, None).unwrap();
+    data.push_quad(input, rest, nil, None).unwrap();
+    source.resident = data.freeze().unwrap();
+    let env =
+        purrdf_sparql_eval::ExtensionEnv::over_options(purrdf_sparql_algebra::ParserOptions {
+            extension_fn_namespaces: vec!["https://example.org/ext/".to_owned()],
+            ..Default::default()
+        })
+        .unwrap();
+    let result = NativeSparqlEngine::new()
+        .query_fallible_view(
+            &source,
+            request(
+                "PREFIX ext: <https://example.org/ext/>
+                 SELECT (ext:listSlice(<https://example.org/input>, 0, 1) AS ?head) WHERE {}",
+            ),
+            &QueryOptions::EMPTY.with_env(&env),
+        )
+        .unwrap()
+        .result;
+    let mut drain = result.into_solutions().unwrap().try_into_drain().unwrap();
+    let row = drain.next_row().unwrap().unwrap();
+    let aux = drain.auxiliary_graph();
+    let head = aux.term_id_by_value(row[0].as_ref().unwrap()).unwrap();
+    let predicate = aux.term_id_by_iri(purrdf_iri::vocab::rdf::FIRST).unwrap();
+    let member = aux.term_id_by_iri("https://example.org/member").unwrap();
+    assert_eq!(aux.quad_count(), 2);
+    assert!(
+        aux.quads()
+            .any(|quad| (quad.s, quad.p, quad.o) == (head, predicate, member))
+    );
     drop(drain);
     source.assert_released();
 }
@@ -2988,6 +3062,8 @@ purrdf_testkit::harness_main!(
     materialized_existing_cells_use_actual_payload_admission,
     retained_select_drain_moves_terms_without_allocating_and_refunds_each_transfer,
     retained_select_drain_preserves_a_refused_refund_and_releases_its_remainder,
+    retained_select_drain_needs_no_workspace_growth_for_an_empty_result,
+    retained_select_drain_keeps_constructed_list_cells_accessible,
     partial_materialized_cells_keep_actual_payload_admission,
     public_explain_projection_holds_real_execution_permit_through_final_read,
     typed_owned_and_governed_queries_never_publish_iterator_or_materialization_failures,

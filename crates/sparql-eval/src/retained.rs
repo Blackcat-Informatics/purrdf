@@ -553,7 +553,7 @@ impl std::error::Error for RetainedDrainStartError {
 struct DrainLayouts {
     variables: u64,
     rows: Vec<u64>,
-    _allocation: crate::WorkspaceAllocation,
+    _allocation: Option<crate::WorkspaceAllocation>,
 }
 
 impl DrainLayouts {
@@ -569,6 +569,17 @@ impl DrainLayouts {
         else {
             unreachable!("retained SELECT extraction preserves its query form");
         };
+        let variables = variable_bytes(variables, variables.capacity())?;
+        if workspace.has_failed() {
+            return Err(EvalError::WorkspaceStopped);
+        }
+        if rows.is_empty() {
+            return Ok(Some(Self {
+                variables,
+                rows: Vec::new(),
+                _allocation: None,
+            }));
+        }
         let layout = std::alloc::Layout::array::<u64>(rows.len())
             .map_err(|_| EvalError::WorkspaceBoundOverflow)?;
         let allocation = workspace
@@ -581,9 +592,9 @@ impl DrainLayouts {
             return Err(EvalError::WorkspaceStopped);
         }
         Ok(Some(Self {
-            variables: variable_bytes(variables, variables.capacity())?,
+            variables,
             rows: layouts,
-            _allocation: allocation,
+            _allocation: Some(allocation),
         }))
     }
 }
@@ -598,6 +609,15 @@ pub struct RetainedSolutionsDrain {
 }
 
 impl RetainedSolutionsDrain {
+    /// Borrow the auxiliary graph for terms constructed by the query.
+    #[must_use]
+    pub fn auxiliary_graph(&self) -> &RdfDataset {
+        self.solutions
+            .result
+            .auxiliary_graph()
+            .expect("exclusive SELECT drain retains its auxiliary graph")
+    }
+
     fn payload(
         solutions: &mut RetainedSolutions,
     ) -> &mut Payload<SparqlResult, dyn RetainedResultLease> {
