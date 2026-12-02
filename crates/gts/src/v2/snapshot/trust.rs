@@ -27,8 +27,6 @@ pub struct DerivationScope<'a> {
     pub layout_revision: u64,
     /// Complete, sorted native family codes including the dictionary and inventory.
     pub families: &'a [u8],
-    /// All required extension capabilities of the selected publication.
-    pub required: &'a [u64],
 }
 
 /// Authorization for a specific P6 issuer to certify an exact scope.
@@ -66,6 +64,8 @@ pub enum ManifestIntegrity {
     Missing,
     /// Manifest bytes exceeded the caller's limit.
     Capacity,
+    /// The format ceiling prevented hashing a malformed manifest.
+    InvalidSize,
 }
 
 /// Evidence that the signed representation derives from the named source state.
@@ -199,9 +199,7 @@ impl<'a> SelectedSnapshot<'a> {
     }
 
     fn supports(self) -> bool {
-        self.scope.layout_revision == 1
-            && self.scope.required.is_empty()
-            && supported_families(self.scope.families)
+        self.scope.layout_revision == 1 && supported_families(self.scope.families)
     }
 
     fn delegation(
@@ -251,7 +249,13 @@ pub fn check_derivation<'a>(
     let Some(manifest) = manifest else {
         return Ok(unavailable(ManifestIntegrity::Missing));
     };
-    if manifest.len() > max_manifest_bytes.min(4096) {
+    if manifest.len() > 4096 {
+        return Ok(DerivationEvidence {
+            integrity: ManifestIntegrity::InvalidSize,
+            derivation: Derivation::Rejected(AuthorityRejection::ManifestSize(manifest.len())),
+        });
+    }
+    if manifest.len() > max_manifest_bytes {
         return Ok(unavailable(ManifestIntegrity::Capacity));
     }
     if payload_digest(manifest) != selected.manifest {

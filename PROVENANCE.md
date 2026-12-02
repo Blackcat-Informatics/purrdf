@@ -135,7 +135,7 @@ its tail, as specified in [P1 section 6.7](https://github.com/Blackcat-Informati
 Signature order and the `P6/sig-order-prefix` fixtures follow
 [P6 section 1](https://github.com/Blackcat-Informatics/gmeow-gts/blob/019984b82a3580db3e2586f4b7c98c2014c98e96/docs/v2/P6.md#1-the-signature-record).
 Native public snapshot derivation and checkpoint verification use the
-[authority proposal and signed range fixtures](https://github.com/Blackcat-Informatics/gmeow-gts/tree/9d8c0e341f0cbe43f0058fbcb7173ee5623db3de/vectors/v2/proposals/snapshot-authority).
+[authority proposal and signed range fixtures](https://github.com/Blackcat-Informatics/gmeow-gts/tree/c14a6a2a0bee2151bdf78a360efffd63120a2e08/vectors/v2/proposals/snapshot-authority).
 Forward parity and its packed late-transparency cases follow
 [P7 section 3.8](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c3f53de2e708c4e179e6469bf19a35994b46d6ba/docs/v2/P7.md#38-reading-as-a-stream).
 The whole-blob writer,

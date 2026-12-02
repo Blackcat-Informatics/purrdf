@@ -108,7 +108,6 @@ fn independently_signed_derivations_distinguish_trust_rebuild_and_block_identity
                 projection: PublicProjection::Visible,
                 layout_revision: 1,
                 families: &families,
-                required: &[],
             };
             let selected = SelectedSnapshot {
                 scope,
@@ -157,7 +156,9 @@ fn independently_signed_derivations_distinguish_trust_rebuild_and_block_identity
             let integrity = match evidence.integrity {
                 ManifestIntegrity::Verified => "verified",
                 ManifestIntegrity::Mismatch => "mismatch",
-                ManifestIntegrity::Missing | ManifestIntegrity::Capacity => "unavailable",
+                ManifestIntegrity::Missing
+                | ManifestIntegrity::Capacity
+                | ManifestIntegrity::InvalidSize => "unavailable",
             };
             let derivation = match evidence.derivation {
                 Derivation::Attested(_) => "attested",
@@ -305,7 +306,6 @@ fn inline_families_and_manifest_admission_use_the_selected_publication() {
             projection: PublicProjection::Visible,
             layout_revision: 1,
             families: &[0, 1, 2, 3, 4, 5],
-            required: &[],
         },
         state: hex::decode_32("5bb6782fbb1214d82f7b7b4dd934e226dda3c10393d5885382bc66f0227723c8")
             .unwrap(),
@@ -341,12 +341,40 @@ fn inline_families_and_manifest_admission_use_the_selected_publication() {
     assert!(matches!(
         check(
             DerivationScope {
-                required: &[1],
+                layout_revision: 2,
                 ..selected.scope
             },
             payload.len()
         )
         .derivation,
         Derivation::Rejected(AuthorityRejection::Binding)
+    ));
+    // Enlarge the final dictionary IRI while preserving its rank and CBOR encoding.
+    let iri = "https://example.org/z";
+    let mut old = Vec::new();
+    cbor::head::write_text(&mut old, iri).unwrap();
+    let at = payload.windows(old.len()).position(|s| s == old).unwrap();
+    let mut full = payload[..at].to_vec();
+    let long = iri.to_owned() + &"z".repeat(4096 - payload.len() - 2);
+    cbor::head::write_text(&mut full, &long).unwrap();
+    full.extend_from_slice(&payload[at + old.len()..]);
+    assert_eq!(full.len(), 4096);
+    let selected = SelectedSnapshot {
+        manifest: crate::v2::payload::payload_digest(&full),
+        ..selected
+    };
+    let at_format_limit =
+        check_derivation(selected, Some(&full), 4096, None, &keys, &[], None).unwrap();
+    assert_eq!(at_format_limit.integrity, ManifestIntegrity::Verified);
+    assert!(matches!(
+        at_format_limit.derivation,
+        Derivation::Unestablished
+    ));
+    full.push(0);
+    let oversize = check_derivation(selected, Some(&full), 8192, None, &keys, &[], None).unwrap();
+    assert_eq!(oversize.integrity, ManifestIntegrity::InvalidSize);
+    assert!(matches!(
+        oversize.derivation,
+        Derivation::Rejected(AuthorityRejection::ManifestSize(4097))
     ));
 }

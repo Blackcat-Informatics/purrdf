@@ -36,6 +36,8 @@ pub struct AuthorityFrame<'a> {
 pub enum AuthorityRejection {
     /// The encoded frame exceeded the protocol ceiling.
     FrameSize(usize),
+    /// The decoded native role-tagged manifest exceeded the format ceiling.
+    ManifestSize(usize),
     /// The input could not be framed.
     Framing(StructuralError),
     /// A deterministic wire field is malformed.

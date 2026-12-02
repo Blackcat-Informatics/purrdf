@@ -78,6 +78,15 @@
         "manifest_identity"
       ],
       [
+        "unknown_required",
+        "base",
+        "unknown-required",
+        false,
+        "verified",
+        "unestablished",
+        "statement_mismatch"
+      ],
+      [
         "unauthorized",
         "base",
         "publisher",

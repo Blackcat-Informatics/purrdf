@@ -82,7 +82,6 @@ fn read_derivation<'a>(
             projection,
             layout_revision: 1,
             families,
-            required: &[],
         },
         state,
         quad_count,
