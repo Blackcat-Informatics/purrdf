@@ -89,6 +89,8 @@ pub struct SnapshotBounds {
     pub per_request: u64,
     /// Maximum cumulative declared decoded lengths.
     pub decoded: u64,
+    /// Maximum encoded native frame assembled from direct or declared storage.
+    pub per_encoded_frame: u64,
     /// Maximum declared decoded length per visited frame.
     pub per_frame: u64,
 }
@@ -315,7 +317,9 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
         location: SnapshotLocation,
         role: SnapshotRole,
     ) -> Result<SnapshotBlock, SnapshotError> {
-        if role == SnapshotRole::Block && self.usage.blocks >= self.limits.blocks {
+        if location.encoded > self.limits.per_encoded_frame
+            || (role == SnapshotRole::Block && self.usage.blocks >= self.limits.blocks)
+        {
             return Err(SnapshotError::Capacity);
         }
         let preceding = self.usage;

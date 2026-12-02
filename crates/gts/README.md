@@ -87,7 +87,8 @@ The direct callback supplies exact immutable byte ranges. For a P4 blob,
 `DeclaredSnapshot` takes its certified declaration and a resolver for the
 first eligible unit occurrences. External storage also requires a caller-bound
 location and immutable extent. All sources share the request, physical byte
-and decoded byte allowances. Each requested native role-2 block consumes one
+and decoded byte allowances. The per-frame encoded limit also bounds a native
+frame assembled from recipe units held in memory. Each requested role-2 block consumes one
 additional block allowance. Read the actual counters through
 `SnapshotReader::traffic`.
 

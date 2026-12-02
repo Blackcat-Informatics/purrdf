@@ -19,6 +19,7 @@ const BOUNDS: SnapshotBounds = SnapshotBounds {
     physical: 65536,
     per_request: 65536,
     decoded: 65536,
+    per_encoded_frame: 65536,
     per_frame: 65536,
 };
 const PIN: &str = "a8ea776382458f27ddbe0fc3c0557692f585a6c05198076fc8e5dcd6b5da6ae6";
@@ -175,10 +176,24 @@ fn packed_native_reads_share_the_decode_allowance_and_reuse_one_physical_read() 
             FILE.len() as u64,
             SnapshotBounds {
                 decoded: limit,
+                per_encoded_frame: 383,
                 ..BOUNDS
             },
             source,
         );
+        // Reject an oversized logical native extent before reading the containing
+        // pack, even though the pack's physical and decoded sizes are admitted.
+        let refused = reader.read_block(
+            SnapshotLocation {
+                digest: [0; 32],
+                start: 0,
+                encoded: 384,
+                decoded: 2,
+            },
+            SnapshotRole::Block,
+        );
+        assert!(matches!(refused, Err(SnapshotError::Capacity)));
+        assert_eq!(reader.traffic(), SnapshotTraffic::default());
         let selected = reader
             .open(BootstrapRead::Exact, Some(digest(PIN)))
             .and_then(|c| reader.select(&c, None));
