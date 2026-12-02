@@ -143,6 +143,10 @@ Native public snapshot derivation and checkpoint verification use the
 [authority proposal and signed range fixtures](https://github.com/Blackcat-Informatics/gmeow-gts/tree/0ad152fde583e3086c24c5a68fb50b53440f4994/vectors/v2/proposals/snapshot-authority).
 Forward parity and its packed late-transparency cases follow
 [P7 section 3.8](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c3f53de2e708c4e179e6469bf19a35994b46d6ba/docs/v2/P7.md#38-reading-as-a-stream).
+Exact-object secure acceptance follows
+[P7 section 8](https://github.com/Blackcat-Informatics/gmeow-gts/blob/ad94bd5a80a550a7a54e92bc8129e0727ef35bbc/docs/v2/P7.md#8-secure-acceptance-of-an-authenticated-checkpoint).
+The acceptance manifest and its binary inputs come from the
+[conformance vectors at the same revision](https://github.com/Blackcat-Informatics/gmeow-gts/tree/ad94bd5a80a550a7a54e92bc8129e0727ef35bbc/vectors/v2).
 The whole-blob writer,
 range commitments and signature verification follow [P4](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/P4.md),
 [P5](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/P5.md)

@@ -37,6 +37,7 @@ pub enum Value<'a> {
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct ContentChecks {
+    pub(super) rebuild_not_run: bool,
     /// Term-definition admission findings.
     pub terms: Option<DefinitionFindings>,
     /// Row and reference admission findings.
@@ -274,7 +275,13 @@ impl Content {
                             checks.unit_count += 1;
                         }
                         let (category, source) = match record {
-                            Record::Declaration { kind, name, .. } => {
+                            Record::Declaration {
+                                kind,
+                                name,
+                                entries,
+                                ..
+                            } => {
+                                checks.rebuild_not_run |= entries.is_some();
                                 if kind == FrameType::Value {
                                     values.declare(name)?;
                                 }
@@ -352,6 +359,13 @@ pub(super) fn check_held(
         | FrameType::External => {
             checks.unit_mismatches =
                 blobs::inspect(kind, content, bytes, registry, |_, record| {
+                    checks.rebuild_not_run |= matches!(
+                        record,
+                        Record::Declaration {
+                            entries: Some(_),
+                            ..
+                        }
+                    );
                     checks.unit_count += u64::from(matches!(
                         record,
                         Record::Unit { .. } | Record::UnitMismatch(_)

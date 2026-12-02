@@ -57,6 +57,7 @@ impl OpenerState {
 /// Judgement of one segment opener, including its findings at this input point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SegmentOpener {
+    pub(super) preceding_damage: Option<super::Tail>,
     /// File-relative ordinal.
     pub segment: u64,
     /// Offset of the first opener byte.
@@ -106,6 +107,7 @@ impl SegmentOpener {
             },
         };
         Self {
+            preceding_damage: None,
             segment,
             offset,
             state,
@@ -117,6 +119,7 @@ impl SegmentOpener {
     pub(super) const fn skipped(segment: u64, offset: u64, state: OpenerState) -> Self {
         // An elided, well-formed header has a present lineage under an unavailable hash.
         Self {
+            preceding_damage: None,
             segment,
             offset,
             state,

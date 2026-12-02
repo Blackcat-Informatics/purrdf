@@ -55,6 +55,474 @@ fn pinned_report(case: &json::Value) -> cbor::Value {
 }
 
 #[test]
+fn secure_acceptance_matches_the_p7_decision_and_every_dimension() {
+    use purrdf_gts::v2::secure::{
+        Access, ObjectIdentity, Observation, Policy, SecureStream, observe_whole,
+    };
+
+    let manifest = json::read(include_str!("fixtures/v2/P7/secure-acceptance.json")).unwrap();
+    let load = |name: &str| {
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/v2/P7")
+                .join(name),
+        )
+        .unwrap()
+    };
+    let mut failures = Vec::new();
+    for case in manifest["cases"].as_array().unwrap() {
+        let label = case["label"].as_str().unwrap();
+        let file = case["input_file"].as_str().unwrap();
+        let bytes = load(file);
+        let source = load(
+            case.get("observation_result_file")
+                .and_then(json::Value::as_str)
+                .unwrap_or(file),
+        );
+        let record = pinned_report(case);
+        let keys: Vec<_> = case["policy"]["required_key_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|k| hex::decode_32(k.as_str().unwrap()).unwrap())
+            .collect();
+        let algorithms: Vec<_> = case["policy"]["acceptable_algorithms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_u64().unwrap())
+            .collect();
+        let policy = Policy::strict(&keys, &algorithms);
+        let expected = hex::decode(case["acceptance_result"].as_str().unwrap()).unwrap();
+        let checkpoint = hex::decode_32(case["checkpoint"].as_str().unwrap()).unwrap();
+        let identity = ObjectIdentity {
+            length: case["observed_length"].as_u64().unwrap(),
+            digest: hex::decode_32(case["observed_digest"].as_str().unwrap()).unwrap(),
+        };
+        let end = case
+            .get("stream_end")
+            .and_then(json::Value::as_bool)
+            .unwrap_or(true);
+        let mut compare = |observation: Observation<'_>, mode: Access| {
+            assert_eq!(observation.access(), mode, "{label}");
+            assert_eq!(observation.identity(), identity, "{label} {mode:?}");
+            let report = observation.judge(Some(&bytes), &checkpoint).unwrap();
+            let mut cbor = Vec::new();
+            report.write(&mut cbor).unwrap();
+            if cbor != expected {
+                failures.push(format!(
+                    "{label} {mode:?}: {report:?}, expected {}",
+                    case["acceptance_result"].as_str().unwrap()
+                ));
+            }
+        };
+        if end {
+            compare(
+                observe_whole(
+                    &source,
+                    ReadLimits::default(),
+                    &inputs(&record),
+                    None,
+                    policy,
+                )
+                .unwrap(),
+                Access::Whole,
+            );
+        }
+        let mut stream = SecureStream::new(ReadCapacity::default(), inputs(&record), None, policy);
+        for fragment in source.chunks(7) {
+            stream.feed(fragment).unwrap();
+        }
+        compare(stream.observe(end).unwrap(), Access::Forward { end });
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn secure_commit_coverage_observes_ordinary_positions_and_rebuild_access() {
+    use purrdf_gts::v2::secure::{Code, Dimension, Policy, SecureStream, observe_whole};
+    let manifest = json::read(include_str!("fixtures/v2/P6/ed25519-honest.json")).unwrap();
+    let report = pinned_report(&manifest["cases"].as_array().unwrap()[0]);
+    let verification = inputs(&report);
+    let policy = Policy::strict(verification.trusted_keys(), &[1]);
+    let signing = SigningKey::from_bytes(&core::array::from_fn(|i| u8::try_from(i).unwrap()));
+    for (source, whole_codes, forward_codes) in [
+        // The first closing hint starts at 643. Signing the prefix puts the index
+        // inside the commit. Signing the full file also misplaces both closing hints.
+        (
+            &include_bytes!("fixtures/v2/P1/resync-cosigned-not-scanned.bin")[..643],
+            &[][..],
+            &[][..],
+        ),
+        (
+            include_bytes!("fixtures/v2/P1/resync-cosigned-not-scanned.bin").as_slice(),
+            &[Code::SegmentNotIntact][..],
+            &[Code::SegmentNotIntact][..],
+        ),
+        (
+            include_bytes!("fixtures/v2/P7/end-frame-no-effective-identifier.bin").as_slice(),
+            &[Code::SegmentNotIntact, Code::ContentLeftOut][..],
+            &[Code::SegmentNotIntact, Code::ContentLeftOut][..],
+        ),
+        (
+            include_bytes!("fixtures/v2/P4/rebuild-unit-after-recipe.pack-recipe-last.bin")
+                .as_slice(),
+            &[][..],
+            &[Code::SegmentNotIntact][..],
+        ),
+    ] {
+        let mut bytes = source.to_vec();
+        append_cosigned_commit(&mut bytes, &[SigningKeyRef::Ed25519(&signing)]).unwrap();
+        let checkpoint = policy.issue_checkpoint(&bytes).unwrap();
+        let whole =
+            observe_whole(&bytes, ReadLimits::default(), &verification, None, policy).unwrap();
+        let mut stream = SecureStream::new(ReadCapacity::default(), inputs(&report), None, policy);
+        for chunk in bytes.chunks(1) {
+            stream.feed(chunk).unwrap();
+        }
+        for (observation, expected) in [
+            (whole, whole_codes),
+            (stream.observe(true).unwrap(), forward_codes),
+        ] {
+            let result = observation.judge(None, &checkpoint).unwrap();
+            assert_eq!(result.cryptographic_validity, Dimension::Meets);
+            assert_eq!(result.deployment_trust, Dimension::Meets);
+            assert_eq!(
+                result
+                    .findings
+                    .iter()
+                    .map(|finding| finding.code)
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn secure_end_requires_every_segment_to_have_its_committed_counted_prefix() {
+    use purrdf_gts::v2::secure::{Code, Decision, Policy, SecureStream, observe_whole};
+    let manifest = json::read(include_str!("fixtures/v2/P6/ed25519-honest.json")).unwrap();
+    let report = pinned_report(&manifest["cases"].as_array().unwrap()[0]);
+    let verification = inputs(&report);
+    let policy = Policy::strict(verification.trusted_keys(), &[1]);
+    let signer = SigningKey::from_bytes(&core::array::from_fn(|i| u8::try_from(i).unwrap()));
+    let mut first = SegmentWriter::new(Vec::new()).unwrap();
+    first.add_blob(b"first", None).unwrap();
+    first
+        .add_signed_commit(&[SigningKeyRef::Ed25519(&signer)])
+        .unwrap();
+    let second = include_bytes!("fixtures/v2/P6/ed25519-honest.bin");
+    let clean = [second.as_slice(), second.as_slice()].concat();
+    first.add_blob(b"earlier tail", None).unwrap();
+    let with_tail = [first.into_inner().as_slice(), second.as_slice()].concat();
+    for (bytes, expected) in [
+        (clean, &[][..]),
+        (
+            with_tail,
+            &[Code::SegmentNotAuthenticated, Code::UncommittedTail][..],
+        ),
+    ] {
+        let checkpoint = policy.issue_checkpoint(&bytes).unwrap();
+        let mut stream = SecureStream::new(ReadCapacity::default(), inputs(&report), None, policy);
+        for fragment in bytes.chunks(13) {
+            stream.feed(fragment).unwrap();
+        }
+        for observation in [
+            observe_whole(&bytes, ReadLimits::default(), &verification, None, policy).unwrap(),
+            stream.observe(true).unwrap(),
+        ] {
+            let result = observation.judge(None, &checkpoint).unwrap();
+            assert_eq!(
+                result.decision,
+                if expected.is_empty() {
+                    Decision::Accepted
+                } else {
+                    Decision::Rejected
+                }
+            );
+            assert_eq!(
+                result
+                    .findings
+                    .iter()
+                    .map(|f| (f.segment, f.code))
+                    .collect::<Vec<_>>(),
+                expected
+                    .iter()
+                    .map(|&code| (Some(0), code))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+#[test]
+fn secure_incomplete_observations_and_invalid_inputs_refuse_all_dimensions() {
+    use purrdf_gts::v2::secure::{
+        Acceptance, Checkpoint, Code, Decision, Dimension, Policy, SecureStream, observe_whole,
+    };
+    let manifest = json::read(include_str!("fixtures/v2/P6/ed25519-honest.json")).unwrap();
+    let record = pinned_report(&manifest["cases"].as_array().unwrap()[0]);
+    let keys = inputs(&record);
+    let bytes = include_bytes!("fixtures/v2/P6/ed25519-honest.bin");
+    let policy = Policy::strict(keys.trusted_keys(), &[1]);
+    let check = |result: &Acceptance, code| {
+        assert_eq!(result.decision, Decision::Refused);
+        assert_eq!(
+            [
+                result.integrity,
+                result.cryptographic_validity,
+                result.deployment_trust,
+                result.visibility,
+                result.sealed_content
+            ],
+            [Dimension::NotEvaluated; 5]
+        );
+        assert_eq!(result.checkpoint, Checkpoint::NotEvaluated);
+        assert!(
+            matches!(result.findings.as_slice(), [finding] if finding.code == code && finding.segment.is_none() && finding.key_id.is_none())
+        );
+    };
+    let checkpoint = policy.issue_checkpoint(bytes).unwrap();
+    let observe = |input: &[u8], policy| {
+        observe_whole(input, ReadLimits::default(), &keys, None, policy).unwrap()
+    };
+    assert_eq!(
+        observe(bytes, policy)
+            .judge(None, &checkpoint)
+            .unwrap()
+            .decision,
+        Decision::Accepted
+    );
+    let invalid = Policy::strict(keys.trusted_keys(), &[3]);
+    check(
+        &observe(bytes, invalid).judge(None, &checkpoint).unwrap(),
+        Code::PolicyInvalid,
+    );
+    let forward =
+        |policy| SecureStream::new(ReadCapacity::default(), inputs(&record), None, policy);
+    let unsupported = [0x82, 0x05, 0x03];
+    assert!(matches!(
+        forward(policy).feed(&unsupported),
+        Err(purrdf_gts::v2::ReadFailure::Generation(
+            purrdf_gts::v2::Generation::Unsupported(3)
+        ))
+    ));
+    for (end, failed) in [(true, false), (false, false), (true, true)] {
+        let mut stream = forward(invalid);
+        for byte in unsupported.chunks(1) {
+            stream.feed(byte).unwrap();
+        }
+        if failed {
+            stream.read_failed(1);
+        }
+        let observation = stream.observe(end).unwrap();
+        assert_eq!(
+            observation.identity(),
+            purrdf_gts::v2::secure::ObjectIdentity::of(&unsupported)
+        );
+        check(&observation.judge(None, &[]).unwrap(), Code::PolicyInvalid);
+    }
+    check(
+        &observe(bytes, policy)
+            .judge(None, &checkpoint[1..])
+            .unwrap(),
+        Code::CheckpointInvalid,
+    );
+    check(
+        &observe(bytes, policy)
+            .judge(Some(&bytes[1..]), &checkpoint)
+            .unwrap(),
+        Code::InputNotComplete,
+    );
+    for source in [
+        &bytes[..bytes.len() - 1],
+        include_bytes!("fixtures/v2/P1/resync-after-torn-swallowed-failing.whole.bin").as_slice(),
+        include_bytes!("fixtures/v2/P1/resync-candidate-marks-unordered.whole.bin").as_slice(),
+        include_bytes!("fixtures/v2/P1/resync-crash-in-item.in-marker-forward.bin").as_slice(),
+    ] {
+        check(
+            &observe(source, policy).judge(None, &checkpoint).unwrap(),
+            Code::InputNotComplete,
+        );
+        let mut stream = SecureStream::new(ReadCapacity::default(), inputs(&record), None, policy);
+        stream.feed(source).unwrap();
+        check(
+            &stream
+                .observe(true)
+                .unwrap()
+                .judge(None, &checkpoint)
+                .unwrap(),
+            Code::InputNotComplete,
+        );
+    }
+    let mut stream = SecureStream::new(ReadCapacity::default(), inputs(&record), None, policy);
+    stream.feed(bytes).unwrap();
+    stream.read_failed(1);
+    check(
+        &stream
+            .observe(true)
+            .unwrap()
+            .judge(None, &checkpoint)
+            .unwrap(),
+        Code::InputNotComplete,
+    );
+}
+
+#[test]
+fn secure_acceptance_of_the_same_signed_seal_depends_on_the_held_recipient() {
+    use purrdf_gts::v2::{
+        sealing::{RecipientInput, SealingInputs},
+        secure::{Code, Decision, Policy, SecureStream, observe_whole},
+    };
+
+    let manifest = json::read(include_str!("fixtures/v2/P6/ed25519-honest.json")).unwrap();
+    let record = pinned_report(&manifest["cases"].as_array().unwrap()[0]);
+    let verification = inputs(&record);
+    let policy = Policy::strict(verification.trusted_keys(), &[1]);
+    let ascending = core::array::from_fn(|i| u8::try_from(i).unwrap());
+    let signer = SigningKey::from_bytes(&ascending);
+    let mut bytes = include_bytes!("fixtures/v2/P8/p8-wrap-kat.bin").to_vec();
+    append_cosigned_commit(&mut bytes, &[SigningKeyRef::Ed25519(&signer)]).unwrap();
+    let checkpoint = policy.issue_checkpoint(&bytes).unwrap();
+
+    let wrap = json::read(include_str!("fixtures/v2/P8/p8-wrap-kat.json")).unwrap();
+    let recipient =
+        &wrap["cases"].as_array().unwrap()[0]["read"]["sealing_input"]["recipient_keys"]
+            .as_array()
+            .unwrap()[0];
+    let seed = hex::decode_32(recipient["seed"].as_str().unwrap()).unwrap();
+    let keys = SealingInputs::new(
+        &[],
+        &[RecipientInput {
+            suite: recipient["suite"].as_u64().unwrap(),
+            id: hex::decode_32(recipient["recipient_key_id"].as_str().unwrap()).unwrap(),
+            seed: &seed,
+        }],
+    )
+    .unwrap();
+    for (sealing, decision, findings) in [
+        (
+            None,
+            Decision::Rejected,
+            &[
+                Code::ContentLeftOut,
+                Code::VisibilityIncomplete,
+                Code::SealedContentUnopened,
+            ][..],
+        ),
+        (Some(&keys), Decision::Accepted, &[][..]),
+    ] {
+        let whole = observe_whole(
+            &bytes,
+            ReadLimits::default(),
+            &verification,
+            sealing,
+            policy,
+        )
+        .unwrap();
+        let mut stream =
+            SecureStream::new(ReadCapacity::default(), inputs(&record), sealing, policy);
+        for fragment in bytes.chunks(7) {
+            stream.feed(fragment).unwrap();
+        }
+        for observation in [whole, stream.observe(true).unwrap()] {
+            let result = observation.judge(None, &checkpoint).unwrap();
+            assert_eq!(result.decision, decision);
+            assert_eq!(
+                result.findings.iter().map(|f| f.code).collect::<Vec<_>>(),
+                findings
+            );
+        }
+    }
+}
+
+#[test]
+fn secure_integrity_includes_recipient_entries_opened_payloads_and_rebuilds() {
+    use purrdf_gts::v2::{
+        sealing::{SealingInputs, SegmentInput},
+        secure::{Code, Dimension, Policy, SecureStream, observe_whole},
+    };
+
+    let secret = core::array::from_fn(|i| u8::try_from(i).unwrap());
+    let keys = SealingInputs::new(
+        &[SegmentInput {
+            id: [0x11; 32],
+            key: &secret,
+        }],
+        &[],
+    )
+    .unwrap();
+    let policy = Policy::strict(&[[b'Z'; 32]], &[1]);
+    for (bytes, capacity, held, whole_intact, opened) in [
+        (
+            include_bytes!("fixtures/v2/P8/p8-wrap-lengths.bin").as_slice(),
+            u64::MAX,
+            None,
+            false,
+            false,
+        ),
+        (
+            include_bytes!("fixtures/v2/P8/p8-inner-count.bin").as_slice(),
+            u64::MAX,
+            Some(&keys),
+            false,
+            false,
+        ),
+        (
+            include_bytes!("fixtures/v2/P8/p8-sealed-pack-charge.bin").as_slice(),
+            141,
+            Some(&keys),
+            false,
+            true,
+        ),
+        (
+            include_bytes!("fixtures/v2/P8/p8-sealed-pack-charge.bin").as_slice(),
+            1 << 37,
+            Some(&keys),
+            true,
+            true,
+        ),
+    ] {
+        let mut limits = ReadLimits::default();
+        limits.second_generation.rebuilt_bytes = capacity;
+        let checkpoint = policy.issue_checkpoint(bytes).unwrap();
+        let whole =
+            observe_whole(bytes, limits, &SignatureInputs::default(), held, policy).unwrap();
+        let mut stream = SecureStream::new(
+            limits.second_generation,
+            SignatureInputs::default(),
+            held,
+            policy,
+        );
+        for fragment in bytes.chunks(13) {
+            stream.feed(fragment).unwrap();
+        }
+        for (observation, intact) in [
+            (whole, whole_intact),
+            (stream.observe(true).unwrap(), false),
+        ] {
+            let result = observation.judge(None, &checkpoint).unwrap();
+            assert_eq!(
+                result
+                    .findings
+                    .iter()
+                    .any(|finding| finding.code == Code::SegmentNotIntact),
+                !intact
+            );
+            assert_eq!(
+                result.sealed_content,
+                if opened {
+                    Dimension::Meets
+                } else {
+                    Dimension::DoesNotMeet
+                }
+            );
+        }
+    }
+}
+
+#[test]
 fn signature_outcomes_follow_the_pinned_reader_vectors() {
     use EncodedVerificationError::{NonCanonicalScalar, SmallOrderKey};
     use SignatureInvalid::{CompositeClassical, CompositePostQuantum, Ed25519};

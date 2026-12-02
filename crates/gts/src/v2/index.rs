@@ -266,6 +266,13 @@ pub enum IndexStorageProblem {
     Malformed(WireError),
 }
 
+impl IndexStorageProblem {
+    /// P1-17 assigns a wire grammar finding to misplaced closing items.
+    pub(super) const fn malformed(self) -> bool {
+        matches!(self, Self::Misplaced | Self::Malformed(_))
+    }
+}
+
 /// A diagnostic for an offsets item or locator read in segment order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]

@@ -112,6 +112,10 @@ pub(in crate::v2) struct OwnSegment<'a> {
 }
 
 impl<'a> OwnSegment<'a> {
+    pub(in crate::v2) const fn offset(&self) -> usize {
+        self.opener.start
+    }
+
     pub(in crate::v2) fn input(&self, original: &RdfGraph<'a>) -> Option<(usize, &'a [u8])> {
         let bytes = original
             .state_source
@@ -162,6 +166,18 @@ impl<'a> OwnSegment<'a> {
 }
 
 impl RdfGraph<'_> {
+    /// File ordinal containing a finding, including unreadable segment openers.
+    pub(in crate::v2) fn segment_at_offset(&self, offset: usize) -> Option<usize> {
+        let readable = self
+            .own_segments
+            .0
+            .partition_point(|segment| segment.opener.start <= offset);
+        let skipped = self
+            .skipped_segments
+            .partition_point(|segment| segment.opener.offset <= offset);
+        (readable + skipped).checked_sub(1)
+    }
+
     pub(in crate::v2) fn own_closing_index(&self) -> Option<(usize, IndexFoldClaims)> {
         let mut ordinary = self
             .frame_wire

@@ -25,6 +25,7 @@ pub use references::{
     Suppression, SuppressionClaim, SuppressionKind, SuppressionUnmatched, VisibleFold,
 };
 pub mod sealing;
+pub mod secure;
 mod segment;
 mod signature;
 pub mod snapshot;

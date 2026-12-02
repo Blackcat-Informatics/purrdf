@@ -29,6 +29,8 @@ pub enum FrameFold {
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FrameFoldResult {
+    pub(super) class: crate::v2::link::FrameClass,
+    pub(super) authenticated: u64,
     /// File-relative segment ordinal.
     pub segment: u64,
     /// Item position within the segment.
@@ -49,6 +51,7 @@ pub struct FrameFoldResult {
 pub struct FrameFindings {
     /// Failure to authenticate or admit a private opening.
     pub sealing: Option<super::SealFinding>,
+    pub(super) rebuild_not_run: bool,
     /// One payload digest finding for each damaged unit in this frame.
     pub unit_mismatches: u64,
     /// First wire grammar violation, when reported.
@@ -190,6 +193,8 @@ impl FrameFoldResult {
         signatures.try_reserve_exact(self.signatures.len())?;
         signatures.extend_from_slice(&self.signatures);
         Ok(Self {
+            class: self.class,
+            authenticated: self.authenticated,
             segment: self.segment,
             position: self.position,
             state: self.state,

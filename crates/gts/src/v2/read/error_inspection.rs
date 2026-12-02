@@ -86,6 +86,7 @@ impl StructuredError for ReadFailure {
         },
         OmittedContent => "gts-v2-read-omitted-content" {},
         ForwardStopped => "gts-v2-read-forward-stopped" {},
+        ForwardInputTooLong => "gts-v2-read-forward-input-too-long" {},
     }
 }
 

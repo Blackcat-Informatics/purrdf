@@ -243,6 +243,7 @@ pub struct Stream<'keys> {
     last_scanned_end: u64,
     previous: Option<KeptItem>,
     legacy: Option<LegacyInput>,
+    retain_legacy: bool,
     past: RecordHasher,
     item_past: RecordHasher,
 }
@@ -408,6 +409,9 @@ struct Context<'keys> {
 #[derive(Debug)]
 struct LostRun {
     offset: u64,
+    // First input point at which the failed item is malformed. Every shorter
+    // nonempty prefix of this item is torn.
+    malformed_end: u64,
     end: u64,
     scanner: Option<Scanner>,
 }
@@ -527,11 +531,39 @@ struct EndBudgets<'a> {
     output: EndOutput<'a>,
 }
 
-struct EndOutput<'a> {
-    sealing: &'a mut dyn FnMut(super::SealNotice),
-    opener: &'a mut dyn FnMut(SegmentOpener),
-    frame: &'a mut dyn FnMut(FrameFoldResult),
-    storage: &'a mut dyn FnMut(StorageFinding),
+pub(super) enum EndEvent {
+    Opener(SegmentOpener),
+    Frame(FrameFoldResult),
+    Storage(StorageFinding),
+    MalformedItem,
+    Sealing(super::SealNotice),
+}
+
+pub(super) struct EndOutput<'a> {
+    deliver: &'a mut dyn FnMut(EndEvent),
+    project_storage: bool,
+}
+
+impl<'a> EndOutput<'a> {
+    pub(super) fn new(deliver: &'a mut dyn FnMut(EndEvent)) -> Self {
+        Self {
+            deliver,
+            project_storage: true,
+        }
+    }
+
+    fn nested(&mut self, project_storage: bool) -> EndOutput<'_> {
+        EndOutput {
+            deliver: self.deliver,
+            project_storage: self.project_storage && project_storage,
+        }
+    }
+
+    fn storage(&mut self, finding: StorageFinding) {
+        if self.project_storage {
+            (self.deliver)(EndEvent::Storage(finding));
+        }
+    }
 }
 
 struct EndChain<'a> {
@@ -637,26 +669,23 @@ impl EndChain<'_> {
             self.registry,
             Some(&envelope),
             self.next_position,
-            &mut |record, _| (budget.output.frame)(record),
+            &mut |record, _| (budget.output.deliver)(EndEvent::Frame(record)),
         )?;
         let wire = envelope.check_wire_with_link(link, self.registry);
         budget
             .visibility
             .observe(wire.frame_type, Some(self.registry));
         let kind = wire.kind;
-        let newly_omitted = self.seals.layout(
-            self.registry,
-            self.ordinal,
-            kind,
-            &mut budget.output.sealing,
-        );
+        let newly_omitted = self
+            .seals
+            .layout(self.registry, self.ordinal, kind, &mut |n| {
+                (budget.output.deliver)(EndEvent::Sealing(n));
+            });
         let forbidden = self.seals.forbids(kind);
-        self.storage.frame(
-            extent.offset,
-            extent.length,
-            kind,
-            &mut budget.output.storage,
-        )?;
+        self.storage
+            .frame(extent.offset, extent.length, kind, &mut |f| {
+                budget.output.storage(f);
+            })?;
         let checked_payload;
         let (payload_malformed, payload, stored, decoded, mut verdict) =
             if let Some(prepared) = prepared {
@@ -866,7 +895,10 @@ impl EndChain<'_> {
                 .map(|(checks, _)| Some(checks)),
             };
             match result {
-                Ok(Some(checks)) => findings.unit_mismatches = checks.unit_mismatches,
+                Ok(Some(checks)) => {
+                    findings.unit_mismatches = checks.unit_mismatches;
+                    findings.rebuild_not_run = checks.rebuild_not_run;
+                }
                 Ok(None) => {}
                 Err(error) if matches!(kind, FrameType::Sealed | FrameType::Keys) => {
                     fold = sealing::refusal(error, &mut findings, &mut verdict)?;
@@ -899,6 +931,8 @@ impl EndChain<'_> {
             self.authentication.count_folded_suppression(authenticates);
         }
         let result = FrameFoldResult {
+            class: link.frame_class(envelope.transparent(), wire.frame_type),
+            authenticated: self.authentication.authenticated_frames(),
             segment: self.ordinal,
             position: self.next_position,
             state: fold,
@@ -915,13 +949,30 @@ impl EndChain<'_> {
         if let Some(key) = pending_key {
             self.seals.wait(key, result, link.effective_identifier);
         } else {
-            (budget.output.frame)(result);
+            (budget.output.deliver)(EndEvent::Frame(result));
         }
         self.next_position += 1;
-        self.seals
-            .emit_findings(self.ordinal, &mut budget.output.sealing);
+        self.seals.emit_findings(self.ordinal, &mut |n| {
+            (budget.output.deliver)(EndEvent::Sealing(n));
+        });
         self.seals.index_fold(kind, fold);
         Ok(prior_omitted + newly_omitted + fold.left_out())
+    }
+}
+
+fn recovery_damage(bytes: &[u8], offset: u64, length: u64) -> Result<Option<Tail>, ReadFailure> {
+    let prefix = bytes
+        .get(..usize::try_from(length).map_err(|_| ReadFailure::MissingContent)?)
+        .ok_or(ReadFailure::MissingContent)?;
+    match Item::first(prefix) {
+        Err(error) if matches!(error.kind(), DecodeErrorKind::Truncated) => {
+            Ok(Some(Tail::Torn { offset, length }))
+        }
+        Err(error) if matches!(error.kind(), DecodeErrorKind::Malformed(_)) => {
+            Ok(Some(Tail::Undelimitable { offset, length }))
+        }
+        Err(error) => Err(ReadFailure::Framing(error)),
+        Ok(_) => Ok(None),
     }
 }
 
@@ -1034,6 +1085,7 @@ impl<'keys> Stream<'keys> {
             last_scanned_end: 0,
             previous: None,
             legacy: None,
+            retain_legacy: true,
             past: RecordHasher::new_derive_key(UNIT_CONTEXT),
             item_past: RecordHasher::new_derive_key(UNIT_CONTEXT),
         }
@@ -1167,44 +1219,27 @@ impl<'keys> Stream<'keys> {
         }
         let mut folds = Vec::new();
         let mut admission = Ok(());
-        let mut record = |frame| {
+        let mut storage = Vec::new();
+        let mut openers = Vec::new();
+        let mut sealing = Vec::new();
+        let mut record = |item| {
             if admission.is_ok() {
-                admission = crate::v2::fields::push(&mut folds, frame);
+                admission = match item {
+                    EndEvent::Opener(opener) => crate::v2::fields::push(&mut openers, opener),
+                    EndEvent::Frame(frame) => crate::v2::fields::push(&mut folds, frame),
+                    EndEvent::Storage(finding) => crate::v2::fields::push(&mut storage, finding),
+                    EndEvent::MalformedItem => Ok(()),
+                    EndEvent::Sealing(notice) => crate::v2::fields::push(&mut sealing, notice),
+                };
             }
         };
-        let mut storage = Vec::new();
-        let mut storage_admission = Ok(());
-        let mut openers = Vec::new();
-        let mut opener_admission = Ok(());
-        let mut sealing = Vec::new();
-        let mut seal_admission = Ok(());
-        let mut output = EndOutput {
-            sealing: &mut |notice| {
-                if seal_admission.is_ok() {
-                    seal_admission = crate::v2::fields::push(&mut sealing, notice);
-                }
-            },
-            opener: &mut |opener| {
-                if opener_admission.is_ok() {
-                    opener_admission = crate::v2::fields::push(&mut openers, opener);
-                }
-            },
-            frame: &mut record,
-            storage: &mut |finding| {
-                if storage_admission.is_ok() {
-                    storage_admission = crate::v2::fields::push(&mut storage, finding);
-                }
-            },
-        };
+        let mut output = EndOutput::new(&mut record);
         let observation = if end {
             self.observe_end_with(&mut output)?
         } else {
             self.retained_observation(false, &mut self.context.payload.clone(), &mut output)?
         };
         admission?;
-        storage_admission?;
-        opener_admission?;
-        seal_admission?;
         cursor.advance(&observation, folds, storage, openers, sealing, deliver)
     }
 
@@ -1215,15 +1250,17 @@ impl<'keys> Stream<'keys> {
         &self,
         deliver: &mut dyn FnMut(FrameFoldResult),
     ) -> Result<Observation, ReadFailure> {
-        self.observe_end_with(&mut EndOutput {
-            sealing: &mut |_| {},
-            opener: &mut |_| {},
-            frame: deliver,
-            storage: &mut |_| {},
-        })
+        self.observe_end_with(&mut EndOutput::new(&mut |item| {
+            if let EndEvent::Frame(frame) = item {
+                deliver(frame);
+            }
+        }))
     }
 
-    fn observe_end_with(&self, output: &mut EndOutput<'_>) -> Result<Observation, ReadFailure> {
+    pub(super) fn observe_end_with(
+        &self,
+        output: &mut EndOutput<'_>,
+    ) -> Result<Observation, ReadFailure> {
         let mut budget = self.context.payload.clone();
         let recovery = self.end_recovery_with(&mut budget, output)?;
         let mut observation = match recovery.and_then(|recovery| recovery.projection) {
@@ -1250,12 +1287,7 @@ impl<'keys> Stream<'keys> {
     fn end_recovery(&self) -> Result<Option<EndRecovery>, ReadFailure> {
         self.end_recovery_with(
             &mut self.context.payload.clone(),
-            &mut EndOutput {
-                sealing: &mut |_| {},
-                opener: &mut |_| {},
-                frame: &mut |_| {},
-                storage: &mut |_| {},
-            },
+            &mut EndOutput::new(&mut |_| {}),
         )
     }
 
@@ -1353,11 +1385,10 @@ impl<'keys> Stream<'keys> {
                 .flatten()
             {
                 point.left_out += 1;
-                (output.frame)(record);
+                (output.deliver)(EndEvent::Frame(record));
             }
             return Ok(observation);
         }
-        let mut ignore_storage = |_| {};
         let mut budget = EndBudgets {
             sealing: self.context.sealing,
             failures: self.context.failures.try_clone()?,
@@ -1366,17 +1397,8 @@ impl<'keys> Stream<'keys> {
             formed: self.context.formed.clone(),
             visibility: self.context.visibility,
             skipped_registry: self.skipped_registry,
-            output: EndOutput {
-                sealing: output.sealing,
-                opener: output.opener,
-                frame: output.frame,
-                // A live pending frame already projects provisional placement.
-                storage: if self.complete_loss.is_some() {
-                    output.storage
-                } else {
-                    &mut ignore_storage
-                },
-            },
+            // A live pending frame already projects provisional placement.
+            output: output.nested(self.complete_loss.is_some()),
         };
         let mut scope = self.segment.as_ref().map(Segment::end_chain).transpose()?;
         let Some(loss) = &self.complete_loss else {
@@ -1391,7 +1413,7 @@ impl<'keys> Stream<'keys> {
                 )?;
                 if let Some(record) = scope.seals.project_pending()? {
                     point.left_out += 1;
-                    (budget.output.frame)(record);
+                    (budget.output.deliver)(EndEvent::Frame(record));
                 }
                 point.committed_frames = scope.chain.committed();
                 point.authentication = Some(scope.authentication.summary(scope.ordinal));
@@ -1457,14 +1479,14 @@ impl<'keys> Stream<'keys> {
                             .findings()
                             .into_iter()
                             .flatten()
-                            .for_each(&mut budget.output.storage);
+                            .for_each(&mut |f| budget.output.storage(f));
                     }
                     budget.skipped_registry = state.registry();
-                    (budget.output.opener)(SegmentOpener::skipped(
+                    (budget.output.deliver)(EndEvent::Opener(SegmentOpener::skipped(
                         next_ordinal,
                         item.prefix.start(),
                         state,
-                    ));
+                    )));
                     next_ordinal += 1;
                 } else if let Some((scope, claim)) = scope
                     .as_mut()
@@ -1475,15 +1497,18 @@ impl<'keys> Stream<'keys> {
                         prefix.start(),
                         prefix.end() - prefix.start(),
                         claim,
-                        &mut budget.output.storage,
+                        &mut |f| budget.output.storage(f),
                     )?;
                     scope.next_position += 1;
                 } else if let Some(scope) = &mut scope {
                     let extent = EndExtent::kept(&item.prefix, self.span_in_flight);
+                    if Item::classify_prefix(item.prefix.bytes(), scope.registry).is_err() {
+                        (budget.output.deliver)(EndEvent::MalformedItem);
+                    }
                     scope.opaque(
                         extent,
                         Item::prefix_names_closing_hint(item.prefix.bytes()),
-                        &mut budget.output.storage,
+                        &mut |f| budget.output.storage(f),
                     )?;
                     point.left_out += 1;
                 } else {
@@ -1549,7 +1574,7 @@ impl<'keys> Stream<'keys> {
             .flatten()
         {
             point.left_out += 1;
-            (budget.output.frame)(record);
+            (budget.output.deliver)(EndEvent::Frame(record));
         }
         point.left_out += point.tail.map_or(0, Tail::left_out);
         point.visibility = budget
@@ -1609,7 +1634,7 @@ impl<'keys> Stream<'keys> {
                 scope.registry,
                 None,
                 scope.next_position,
-                &mut |record, _| (budget.output.frame)(record),
+                &mut |record, _| (budget.output.deliver)(EndEvent::Frame(record)),
             )?
         } else {
             0
@@ -1624,18 +1649,19 @@ impl<'keys> Stream<'keys> {
                 if let Some(scope) = scope {
                     scope
                         .storage
-                        .item(extent.offset, item, kind, &mut budget.output.storage)?;
+                        .item(extent.offset, item, kind, &mut |f| budget.output.storage(f))?;
                     scope.next_position += 1;
                 }
                 return Ok(prior_omitted + u64::from(scope.is_none() && *next_ordinal != 0));
             }
-            _ => {
+            classification => {
                 if let Some(scope) = scope {
-                    scope.opaque(
-                        extent,
-                        item.names_closing_hint(),
-                        &mut budget.output.storage,
-                    )?;
+                    if !matches!(classification, Ok(ItemKind::Unknown(_))) {
+                        (budget.output.deliver)(EndEvent::MalformedItem);
+                    }
+                    scope.opaque(extent, item.names_closing_hint(), &mut |f| {
+                        budget.output.storage(f);
+                    })?;
                 }
                 return Ok(prior_omitted + u64::from(*next_ordinal != 0));
             }
@@ -1647,7 +1673,7 @@ impl<'keys> Stream<'keys> {
                 .findings()
                 .into_iter()
                 .flatten()
-                .for_each(&mut budget.output.storage);
+                .for_each(&mut |f| budget.output.storage(f));
         }
         budget.skipped_registry = opener.as_ref().ok().map(|header| header.registry_version());
         let ordinal = *next_ordinal;
@@ -1670,7 +1696,7 @@ impl<'keys> Stream<'keys> {
                 SegmentOpener::skipped(ordinal, extent.offset, OpenerState::Unreadable(cause))
             }
         };
-        (budget.output.opener)(observation);
+        (budget.output.deliver)(EndEvent::Opener(observation));
         *scope = if let Ok(header) = opener
             && let Some(opener) = header.identifier()
         {
@@ -1754,16 +1780,7 @@ impl<'keys> Stream<'keys> {
                 .ok_or(ReadFailure::MissingContent)?;
                 let offset = failed.start();
                 let length = recovered.start.saturating_sub(offset);
-                let damage = match Item::first(&failed_bytes[..length as usize]) {
-                    Err(error) if matches!(error.kind(), DecodeErrorKind::Truncated) => {
-                        Some(Tail::Torn { offset, length })
-                    }
-                    Err(error) if matches!(error.kind(), DecodeErrorKind::Malformed(_)) => {
-                        Some(Tail::Undelimitable { offset, length })
-                    }
-                    Err(error) => return Err(ReadFailure::Framing(error)),
-                    Ok(_) => None,
-                };
+                let damage = recovery_damage(failed_bytes, offset, length)?;
                 let opener = recovered.start;
                 let mut projection = Self::with_shared_signatures(
                     self.limits,
@@ -1795,12 +1812,7 @@ impl<'keys> Stream<'keys> {
                             formed: projection.context.formed.clone(),
                             visibility: projection.context.visibility,
                             skipped_registry: None,
-                            output: EndOutput {
-                                sealing: output.sealing,
-                                opener: output.opener,
-                                frame: output.frame,
-                                storage: output.storage,
-                            },
+                            output: output.nested(true),
                         };
                         projection.left_out += scope.settle_pending(
                             self.pending.as_ref(),
@@ -1825,16 +1837,17 @@ impl<'keys> Stream<'keys> {
                         .into_iter()
                         .flatten()
                         .filter(|finding| finding.offset < opener)
-                        .for_each(&mut output.storage);
+                        .for_each(|f| output.storage(f));
                 }
                 let mut project = |event: Event<'_>| match event {
-                    Event::Sealing(notice) => (output.sealing)(notice),
-                    Event::Opener(opener) => (output.opener)(opener),
-                    Event::Fold(frame) => (output.frame)(frame),
-                    Event::Storage { finding, .. } => (output.storage)(finding),
+                    Event::Sealing(notice) => (output.deliver)(EndEvent::Sealing(notice)),
+                    Event::Opener(opener) => (output.deliver)(EndEvent::Opener(opener)),
+                    Event::Fold(frame) => (output.deliver)(EndEvent::Frame(frame)),
+                    Event::Storage { finding, .. } => output.storage(finding),
+                    Event::Opaque { .. } => (output.deliver)(EndEvent::MalformedItem),
                     _ => {}
                 };
-                projection.resume(offset, recovered, previous, &mut project)?;
+                projection.resume(offset, damage, recovered, previous, &mut project)?;
                 for (start, bytes) in [
                     (start, before),
                     (offset, failed_bytes),
@@ -1920,6 +1933,10 @@ impl<'keys> Stream<'keys> {
 
     pub(super) const fn has_legacy_input(&self) -> bool {
         self.legacy.is_some()
+    }
+
+    pub(super) const fn omit_legacy_bytes(&mut self) {
+        self.retain_legacy = false;
     }
 
     fn consume(
@@ -2123,6 +2140,7 @@ impl<'keys> Stream<'keys> {
             });
         self.lost = Some(LostRun {
             offset,
+            malformed_end: end,
             end: start,
             scanner,
         });
@@ -2162,8 +2180,16 @@ impl<'keys> Stream<'keys> {
         run.end += consumed as u64;
         if let Some(recovered) = recovered {
             let damaged_start = run.offset;
+            let malformed_end = run.malformed_end;
             self.lost = None;
-            self.resume(damaged_start, recovered, self.previous_link(), emit)?;
+            let length = recovered.start.saturating_sub(damaged_start);
+            let offset = damaged_start;
+            let damage = (length != 0).then_some(if recovered.start < malformed_end {
+                Tail::Torn { offset, length }
+            } else {
+                Tail::Undelimitable { offset, length }
+            });
+            self.resume(damaged_start, damage, recovered, self.previous_link(), emit)?;
         }
         Ok(&bytes[consumed..])
     }
@@ -2171,6 +2197,7 @@ impl<'keys> Stream<'keys> {
     fn resume(
         &mut self,
         damaged_start: u64,
+        damage: Option<Tail>,
         recovered: Recovered,
         previous: Option<(Digest, Option<u64>)>,
         emit: &mut impl FnMut(Event<'_>),
@@ -2203,7 +2230,9 @@ impl<'keys> Stream<'keys> {
             &past,
             self.limits.payload.decoded_bytes_per_read,
         );
-        let observation = SegmentOpener::read(self.next_ordinal, start, opener, previous, resync);
+        let mut observation =
+            SegmentOpener::read(self.next_ordinal, start, opener, previous, resync);
+        observation.preceding_damage = damage;
         self.open(opener, encoded_opener, observation, emit)?;
         self.past = past.clone();
         self.past.update(encoded_opener);
@@ -2230,7 +2259,8 @@ impl<'keys> Stream<'keys> {
                 Generation::First => {
                     let length = item.prefix.end();
                     self.legacy = Some(
-                        if length <= GtsReadLimits::DEFAULT.encoded_input_bytes as u64
+                        if self.retain_legacy
+                            && length <= GtsReadLimits::DEFAULT.encoded_input_bytes as u64
                             && item.prefix.whole().is_some()
                         {
                             LegacyInput::Retained(item.prefix.into_bytes())
@@ -2710,7 +2740,14 @@ impl<'keys> Stream<'keys> {
                 };
                 self.span_in_flight = None;
                 self.observed = self.limits.items - loss.run.remaining_items();
-                self.resume(failed_start, recovered, self.previous_link(), emit)?;
+                let length = recovered.start.saturating_sub(failed_start);
+                // A candidate strictly inside this complete CBOR item leaves a
+                // proper prefix of the item before it. That prefix is torn.
+                let damage = (length != 0).then_some(Tail::Torn {
+                    offset: failed_start,
+                    length,
+                });
+                self.resume(failed_start, damage, recovered, self.previous_link(), emit)?;
                 if start < failed_start {
                     let bytes = previous
                         .as_ref()
@@ -3576,6 +3613,7 @@ impl Segment {
                         self.authentication.count_folded_suppression(authenticates);
                     }
                     if let Some(checks) = checks {
+                        findings.rebuild_not_run = checks.rebuild_not_run;
                         findings.unit_mismatches = checks.unit_mismatches;
                         emit(Event::Content {
                             segment,
@@ -3600,6 +3638,8 @@ impl Segment {
             emit(event(verdict.outcome()));
         }
         let result = FrameFoldResult {
+            class: link.frame_class(envelope.transparent(), checked.frame_type),
+            authenticated: self.authentication.authenticated_frames(),
             segment,
             position,
             state: fold,

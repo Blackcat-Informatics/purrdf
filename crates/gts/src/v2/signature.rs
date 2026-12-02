@@ -419,19 +419,29 @@ impl AuthenticationProgress {
     }
 
     pub(super) const fn summary(&self, segment: u64) -> SegmentAuthentication {
-        let authenticated_frames = self.ordinary.authenticated;
-        let authenticity = if authenticated_frames == 0 {
-            Authenticity::Unauthenticated
-        } else if authenticated_frames == self.counted {
-            Authenticity::Authenticated
-        } else {
-            Authenticity::PartlyAuthenticated
-        };
+        let authenticated_frames = self.authenticated_frames();
+        let authenticity = Authenticity::from_counts(authenticated_frames, self.counted);
         SegmentAuthentication {
             segment,
             authenticated_frames,
             authenticity,
             head: self.head,
+        }
+    }
+
+    pub(super) const fn authenticated_frames(&self) -> u64 {
+        self.ordinary.authenticated
+    }
+}
+
+impl Authenticity {
+    pub(super) const fn from_counts(authenticated: u64, counted: u64) -> Self {
+        if authenticated == 0 {
+            Self::Unauthenticated
+        } else if authenticated == counted {
+            Self::Authenticated
+        } else {
+            Self::PartlyAuthenticated
         }
     }
 }
@@ -489,14 +499,14 @@ pub(super) fn signature_message(
     *hash.finalize().as_bytes()
 }
 
-fn hash_bytes(hash: &mut Hasher, bytes: &[u8]) {
+pub(super) fn hash_bytes(hash: &mut Hasher, bytes: &[u8]) {
     head::with_encoded_bytes(bytes, |head, body| {
         hash.update(head);
         hash.update(body);
     });
 }
 
-fn hash_head(hash: &mut Hasher, major: u8, value: u64) {
+pub(super) fn hash_head(hash: &mut Hasher, major: u8, value: u64) {
     head::with_encoded_head(major, value, |encoded| hash.update(encoded));
 }
 

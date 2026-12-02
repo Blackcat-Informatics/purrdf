@@ -816,6 +816,8 @@ pub enum ReadFailure {
     OmittedContent,
     /// A previous feed failed and ended the forward stream.
     ForwardStopped,
+    /// The total byte length of the forward source exceeds the wire position range.
+    ForwardInputTooLong,
 }
 
 impl fmt::Display for ReadError {
@@ -870,6 +872,9 @@ impl fmt::Display for ReadFailure {
                 "generation 1 handoff needs {required} original input bytes, received {available}"
             ),
             Self::ForwardStopped => f.write_str("a previous feed ended the forward stream"),
+            Self::ForwardInputTooLong => {
+                f.write_str("the forward source exceeds the 64-bit GTS byte position range")
+            }
             Self::SegmentOwnFold(segment) => {
                 write!(
                     f,
@@ -1825,6 +1830,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 .verifier
                 .resume_parity(candidate.anchor, &candidate.table)?;
             self.retain_frame_wire(FrameWireResult {
+                class: super::link::FrameClass::Transparent,
+                detached: false,
+                malformed: false,
                 segment: segment.file_ordinal,
                 position: segment.parity.item_count(),
                 offset,
@@ -2891,6 +2899,12 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             .observe(checked.frame_type, Some(segment.registry));
         let wire = self.graph.frame_wire.len();
         self.retain_frame_wire(FrameWireResult {
+            class: checked
+                .link
+                .frame_class(envelope.transparent(), checked.frame_type),
+            detached: segment.verifier.predecessor() != segment.verifier.head(),
+            malformed: checked.malformed.is_some()
+                && checked.frame_type != Some(FrameType::Parity as u64),
             segment: segment.file_ordinal,
             position: segment.parity.item_count(),
             offset,
