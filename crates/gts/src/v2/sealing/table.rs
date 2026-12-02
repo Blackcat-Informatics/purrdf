@@ -401,26 +401,6 @@ impl<'a> KeyTable<'a> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_transparent_use_after_a_declaration_does_not_block_its_first_ordinary_seal() {
-        let mut table = KeyTable::default();
-        let pending = PendingKey {
-            position: 1,
-            cipher: 1,
-            id: [7; 32],
-            context: Cow::Borrowed(b"file"),
-            wraps: Cow::Borrowed(&[]),
-            findings: Cow::Borrowed(&[]),
-        };
-        table.observe_seal(0).unwrap();
-        assert!(table.settle(pending, Some((0, 3))).unwrap());
-    }
-}
-
 type ResolvedKey<'a> = (&'a [u8; 32], &'a [u8], &'a SegmentKey);
 
 struct WireWrap<'a> {
@@ -439,4 +419,24 @@ fn parse_wrap<'a>(f: &mut Fields<'a>, registry: NonZeroU64) -> Result<WireWrap<'
         enc: f.bytes()?,
         wrapped: f.bytes()?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_transparent_use_after_a_declaration_does_not_block_its_first_ordinary_seal() {
+        let mut table = KeyTable::default();
+        let pending = PendingKey {
+            position: 1,
+            cipher: 1,
+            id: [7; 32],
+            context: Cow::Borrowed(b"file"),
+            wraps: Cow::Borrowed(&[]),
+            findings: Cow::Borrowed(&[]),
+        };
+        table.observe_seal(0).unwrap();
+        assert!(table.settle(pending, Some((0, 3))).unwrap());
+    }
 }

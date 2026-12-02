@@ -616,7 +616,7 @@ mod tests {
     fn mandatory_member_index_size_is_refused_without_materializing_its_table() {
         let count = 3_700_000;
         let payload =
-            member_index_payload_length(count, std::iter::repeat((0, 0)).take(count)).unwrap();
+            member_index_payload_length(count, std::iter::repeat_n((0, 0), count)).unwrap();
         assert!(matches!(
             InnerFrame::check_size(3, payload),
             Err(SealError::Length)
