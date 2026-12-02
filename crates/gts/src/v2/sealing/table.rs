@@ -381,6 +381,21 @@ impl<'a> KeyTable<'a> {
             .as_deref()
             .map(|key| (&entry.id, entry.context.as_ref(), key)))
     }
+    /// Only an admitted entry with a held candidate can ever expose a private index.
+    pub(in crate::v2) fn can_open(&self, index: u64, inputs: &SealingInputs) -> bool {
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| self.keys.get(i))
+            .is_some_and(|entry| {
+                if entry.resolved {
+                    entry.key.is_some()
+                } else {
+                    entry.cipher == 1
+                        && (inputs.direct.contains_key(&entry.id) || !entry.wraps.is_empty())
+                }
+            })
+    }
+
     /// Number of admitted entries, used for the clear index check even for keyless reads.
     #[must_use]
     pub(super) fn len(&self) -> usize {

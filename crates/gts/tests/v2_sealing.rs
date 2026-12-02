@@ -1581,3 +1581,74 @@ fn sealing_input_reports_the_first_invalid_entry_before_a_read() {
         0,
     );
 }
+
+#[test]
+fn raw_terms_cannot_desynchronize_public_and_private_dictionary_writes() {
+    use purrdf_gts::v2::{
+        Audience, FrameField, Item, Line, RdfFold, ReadGraph, ReadLimits, RecipientWriter,
+        SealedWriteError, SignatureInputs, Term, rdf_segment_bytes, read_with_inputs,
+        sealing::{InnerFrame, InnerKind, SealingInputs, SegmentInput, SegmentKey},
+    };
+    use purrdf_lex::cbor::head;
+    let id = [7; 32];
+    let raw = [42; 32];
+    let key = SegmentKey::from_bytes(raw);
+    let graph = |name: &'static str| {
+        let mut fold = RdfFold::default();
+        let term = fold.intern_term(Term::Iri(name.into())).unwrap();
+        fold.add_line(Line::EmptyGraph(term)).unwrap();
+        fold
+    };
+    let dictionary = rdf_segment_bytes(&graph("https://example.org/a")).unwrap();
+    let header = Item::first(&dictionary).unwrap().unwrap();
+    let terms = Item::first(&dictionary[header.bytes().len()..])
+        .unwrap()
+        .unwrap()
+        .frame()
+        .unwrap()
+        .unwrap();
+    let inner = InnerFrame {
+        kind: InnerKind::Terms,
+        content: terms.field(FrameField::Content),
+        payload: head::read_bytes(&mut terms.field(FrameField::Payload)).unwrap(),
+    };
+    let mut writer = RecipientWriter::new(Vec::new()).unwrap();
+    writer
+        .add_audience(Audience {
+            id,
+            key: &key,
+            context: b"dictionary",
+            recipients: &[],
+        })
+        .unwrap();
+    assert!(matches!(
+        writer.add_sealed(&id, inner, || panic!("a raw dictionary spent a use")),
+        Err(SealedWriteError::RawTerms)
+    ));
+    writer
+        .add_public_rdf(&graph("https://example.org/b"))
+        .unwrap();
+    let mut use_number = 1;
+    writer
+        .add_private_rdf(&id, &graph("https://example.org/c"), || {
+            let n = use_number;
+            use_number += 1;
+            Ok(n)
+        })
+        .unwrap();
+    let commit = writer.add_signed_commit(&[]).unwrap();
+    let bytes = writer.into_inner();
+    let keys = SealingInputs::new(&[SegmentInput { id, key: &raw }], &[]).unwrap();
+    let ReadGraph::Second(full) = read_with_inputs(
+        &bytes,
+        ReadLimits::default(),
+        &SignatureInputs::default(),
+        Some(&keys),
+    )
+    .unwrap() else {
+        panic!("v2")
+    };
+    assert_eq!(full.left_out, 0);
+    assert_eq!(full.rdf.lines().count(), 2);
+    assert!(full.read_state(&commit).unwrap().is_some());
+}

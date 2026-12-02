@@ -110,9 +110,6 @@ pub struct SealingInputs {
 }
 purrdf_hash::debug_non_exhaustive!(SealingInputs {});
 impl SealingInputs {
-    pub(in crate::v2) fn is_empty(&self) -> bool {
-        self.direct.is_empty() && self.recipients.is_empty()
-    }
     /// Validate segment entries in input order, then recipient entries in input order.
     /// # Errors
     /// Reports the first duplicate or mismatched key with its list index, or an allocation failure.

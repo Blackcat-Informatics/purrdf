@@ -2828,7 +2828,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             .map_err(|failure| ReadError { offset, failure })?;
         }
         if let Some(index) = seal_index {
-            if self.sealing.is_some()
+            if self
+                .sealing
+                .is_some_and(|inputs| segment.keys.can_open(index, inputs))
                 && !envelope.transparent()
                 && checked.link.effective_identifier.is_some()
             {

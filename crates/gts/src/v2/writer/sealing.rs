@@ -70,6 +70,8 @@ pub enum SealedWriteError {
     DuplicateRecipient,
     /// The frame or appended batch would break the mandatory sealed pack member-index layout.
     PackLayout,
+    /// A raw dictionary would bypass the typed RDF writer's segment-wide term allocation.
+    RawTerms,
     /// Encapsulation failed.
     Wrap(WrapError),
     /// Plaintext or usage admission failed.
@@ -93,6 +95,7 @@ impl std::fmt::Display for SealedWriteError {
             Self::PackLayout => {
                 f.write_str("supply packs of a single member-index run in one private pack batch")
             }
+            Self::RawTerms => f.write_str("write private term definitions through add_private_rdf"),
             Self::Wrap(cause) => cause.fmt(f),
             Self::Seal(cause) => cause.fmt(f),
             Self::Io(cause) => cause.fmt(f),
@@ -109,7 +112,7 @@ impl std::error::Error for SealedWriteError {
             Self::Io(cause) => Some(cause),
             Self::Allocation(cause) => Some(cause),
             Self::Segment(cause) => Some(cause),
-            Self::Key | Self::DuplicateRecipient | Self::PackLayout => None,
+            Self::Key | Self::DuplicateRecipient | Self::PackLayout | Self::RawTerms => None,
         }
     }
 }
@@ -118,6 +121,7 @@ impl purrdf_hash::error::StructuredError for SealedWriteError {
         Key => "gts-v2-author-key" {},
         DuplicateRecipient => "gts-v2-author-duplicate-recipient" {},
         PackLayout => "gts-v2-author-pack-layout" {},
+        RawTerms => "gts-v2-author-raw-terms" {},
         Wrap(cause) => "gts-v2-author-wrap" { "cause" => Cause(cause) },
         Seal(cause) => "gts-v2-author-seal" { "cause" => Cause(cause) },
         Io(cause) => "gts-v2-author-encoding" { "cause" => Cause(cause) },
@@ -271,6 +275,8 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
         self.writer.into_inner()
     }
     /// Seal one non-pack record, emitting a new key entry immediately before its first seal.
+    /// Write dictionary definitions with [`Self::add_private_rdf`] so subsequent
+    /// public and private rows share the verified term coordinates.
     /// Use [`Self::add_private_packs`] for pack members and their required indexes.
     /// Before returning the use number, the callback durably spends that use across all
     /// aliases, holders and writer restarts for the same secret key. A failed output write
@@ -288,6 +294,9 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
             crate::v2::sealing::InnerKind::Pack | crate::v2::sealing::InnerKind::Members
         ) {
             return Err(SealedWriteError::PackLayout);
+        }
+        if inner.kind == crate::v2::sealing::InnerKind::Terms {
+            return Err(SealedWriteError::RawTerms);
         }
         self.seal_record(id, inner, reserve)
     }
@@ -477,7 +486,7 @@ impl<W: Write> super::rdf::RdfFrameSink for PrivateRdf<'_, '_, W> {
         };
         let mut encoded = Buffer::default();
         content(&mut encoded)?;
-        self.writer.add_sealed(
+        self.writer.seal_record(
             self.id,
             InnerFrame {
                 kind,

@@ -783,7 +783,7 @@ impl EndChain<'_> {
             self.registry,
             ordinary,
             extent.offset,
-            link.effective_identifier.is_some() && !budget.sealing.is_empty(),
+            link.effective_identifier.map(|_| budget.sealing),
         )?;
         if fold == FrameFold::Folded
             && let (Some(kind), Some(bytes)) = (kind, decoded)
@@ -3454,7 +3454,7 @@ impl Segment {
             self.registry,
             ordinary,
             prefix.start(),
-            link.effective_identifier.is_some() && !context.sealing.is_empty(),
+            link.effective_identifier.map(|_| context.sealing),
         )?;
         if fold == FrameFold::Folded
             && let (Some(kind), Some(bytes)) = (kind, inner)

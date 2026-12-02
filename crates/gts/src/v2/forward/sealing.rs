@@ -280,13 +280,14 @@ impl<'a> Seals<'a> {
         registry: NonZeroU64,
         ordinal: u64,
         offset: u64,
-        track_members: bool,
+        inputs: Option<&SealingInputs>,
     ) -> Result<(), ReadFailure> {
         if registry.get() >= 2
             && let Some(key) = envelope_index(frame)
         {
             self.table.observe_seal(key)?;
-            if track_members && !frame.transparent() {
+            if !frame.transparent() && inputs.is_some_and(|inputs| self.table.can_open(key, inputs))
+            {
                 self.members.envelope(
                     key,
                     ordinal,
