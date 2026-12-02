@@ -170,12 +170,17 @@ fn parse_root(
         return Err(SnapshotError::Structure);
     }
     let default = option(&mut f, |f| SnapshotBinding::parse(f, origin))?;
-    let directory = SnapshotLocation::parse(&mut f, origin)?;
-    if directory.encoded > PAGE || directory.decoded > PAGE {
-        return Err(SnapshotError::Structure);
-    }
+    let directory = parse_page_location(&mut f, origin)?;
     f.finish()?;
     Ok((default, directory))
+}
+
+fn parse_page_location(f: &mut Fields<'_>, parent: u64) -> Result<SnapshotLocation, SnapshotError> {
+    let page = SnapshotLocation::parse(f, parent)?;
+    if page.encoded > PAGE || page.decoded > PAGE {
+        return Err(SnapshotError::Structure);
+    }
+    Ok(page)
 }
 
 /// Publication evidence acquired from successive top-level items. A later item in
@@ -343,6 +348,7 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
         let window = self.size.min(CLOSE + MARK);
         let count = if method == BootstrapRead::Prefetch
             && window <= self.limits.per_request
+            && window <= self.limits.range_output
             && window <= self.limits.physical.saturating_sub(self.usage.physical)
         {
             window
@@ -501,9 +507,6 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
     ) -> Result<Option<SnapshotBinding>, SnapshotError> {
         let (mut low, mut high, mut expected) = (None, None, None);
         loop {
-            if page.encoded > PAGE || page.decoded > PAGE {
-                return Err(SnapshotError::Structure);
-            }
             let block = self.read_block(page, SnapshotRole::Block)?;
             let mut f = Fields::new(block.body());
             f.record(3)?;
@@ -541,7 +544,7 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
                         found = Some(binding);
                     }
                 } else {
-                    let child = SnapshotLocation::parse(&mut f, page.start)?;
+                    let child = parse_page_location(&mut f, page.start)?;
                     if &boundary <= key {
                         next = Some((boundary, child));
                     } else if ceiling.is_none_or(|v| boundary < v) {
@@ -591,4 +594,61 @@ fn check_commit(bytes: &[u8], root: &[u8; 32]) -> Result<[u8; 32], SnapshotError
         .link
         .computed_identifier
         .ok_or(SnapshotError::Identity)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::v2::snapshot::{SnapshotBounds, SnapshotWriter};
+    use purrdf_lex::cbor::head;
+
+    #[test]
+    fn selector_absence_requires_every_child_address_to_fit_a_page() {
+        let bounds = SnapshotBounds {
+            blocks: 1,
+            requests: 1,
+            physical: PAGE,
+            per_request: PAGE,
+            range_output: PAGE,
+            decoded: PAGE,
+            per_frame: PAGE,
+            per_encoded_frame: PAGE,
+        };
+        for (encoded, decoded, valid) in [
+            (PAGE, PAGE, true),
+            (PAGE + 1, PAGE, false),
+            (PAGE, PAGE + 1, false),
+        ] {
+            let mut page = vec![0x83, 0x67];
+            page.extend_from_slice(b"catalog");
+            page.extend_from_slice(&[1, 0x81, 0x82, 0x58, 34]);
+            page.extend_from_slice(&[3, 1]);
+            page.extend_from_slice(&[0; 32]);
+            let base = 6000;
+            let mut writer = SnapshotWriter::new(Vec::new(), base, PAGE).unwrap();
+            page.extend_from_slice(&[0x84, 0x58, 32]);
+            page.extend_from_slice(&[0; 32]);
+            for n in [5000, encoded, decoded] {
+                head::push_head(&mut page, head::UNSIGNED, n);
+            }
+            let root = writer.append_block(&page).unwrap();
+            let bytes = writer.into_inner();
+            let mut reader =
+                SnapshotReader::new(base + bytes.len() as u64, bounds, |at, out: &mut [u8]| {
+                    assert_eq!(at, root.start);
+                    out.copy_from_slice(&bytes[(root.start - base) as usize..]);
+                    Ok(Some(out.len()))
+                });
+            let result = reader.lookup(
+                root,
+                &SnapshotSelector::State(ProjectionVariant::Visible, [0; 32]).key(),
+            );
+            if valid {
+                assert_eq!(result.unwrap(), None);
+            } else {
+                assert!(matches!(result, Err(SnapshotError::Structure)));
+            }
+            assert_eq!(reader.traffic().requests, 1);
+        }
+    }
 }

@@ -18,6 +18,7 @@ const BOUNDS: SnapshotBounds = SnapshotBounds {
     requests: 16,
     physical: 65536,
     per_request: 65536,
+    range_output: 65536,
     decoded: 65536,
     per_encoded_frame: 65536,
     per_frame: 65536,
@@ -153,6 +154,7 @@ fn packed_native_reads_share_the_decode_allowance_and_reuse_one_physical_read() 
         (2450, 1357, 1),
     ] {
         let name = ValueName::of(FILE);
+        let callbacks = std::cell::Cell::new(0);
         let first = ValueName::of(&FILE[..FILE.len() / 2]);
         let second = ValueName::of(&FILE[FILE.len() / 2..]);
         let source = DeclaredSnapshot::new(
@@ -164,6 +166,7 @@ fn packed_native_reads_share_the_decode_allowance_and_reuse_one_physical_read() 
             PACK.len() as u64,
             None,
             |object, at: u64, out: &mut [u8]| {
+                callbacks.set(callbacks.get() + 1);
                 assert_eq!(object, SnapshotStorage::Carrier);
                 transport(PACK, at, out)
             },
@@ -199,6 +202,7 @@ fn packed_native_reads_share_the_decode_allowance_and_reuse_one_physical_read() 
         );
         assert!(matches!(refused, Err(SnapshotError::Capacity)));
         assert_eq!(reader.traffic(), SnapshotTraffic::default());
+        assert_eq!(callbacks.get(), 0);
         let selected = reader
             .open(BootstrapRead::Exact, Some(digest(PIN)))
             .and_then(|c| reader.select(&c, None));
@@ -208,6 +212,7 @@ fn packed_native_reads_share_the_decode_allowance_and_reuse_one_physical_read() 
             assert!(matches!(selected, Err(SnapshotError::Capacity)));
         }
         assert_eq!(reader.traffic().requests, expected_requests);
+        assert_eq!(callbacks.get(), expected_requests);
     }
 }
 
@@ -246,7 +251,11 @@ fn competing_physical_occurrences_resolve_via_the_named_selector() {
 
 #[test]
 fn a_rejected_manifest_spends_no_block_or_decode_capacity_without_a_read() {
-    let source = |at: u64, out: &mut [u8]| transport(FILE, at, out);
+    let callbacks = std::cell::Cell::new(0);
+    let source = |at: u64, out: &mut [u8]| {
+        callbacks.set(callbacks.get() + 1);
+        transport(FILE, at, out)
+    };
     // The root is 213 encoded bytes, and its following commit is 114 bytes.
     // Cold discovery learns both lengths only after fetching the closing segment.
     for encoded in [212, 213] {
@@ -272,6 +281,7 @@ fn a_rejected_manifest_spends_no_block_or_decode_capacity_without_a_read() {
         .open(BootstrapRead::Exact, Some(digest(PIN)))
         .unwrap();
     let location = catalog.default_binding().unwrap().manifest;
+    callbacks.set(0);
     for limits in [
         SnapshotBounds {
             blocks: 0,
@@ -290,22 +300,84 @@ fn a_rejected_manifest_spends_no_block_or_decode_capacity_without_a_read() {
         let result = reader.select(&catalog, None);
         assert!(matches!(result, Err(SnapshotError::Capacity)));
         assert_eq!(reader.traffic(), SnapshotTraffic::default());
+        assert_eq!(callbacks.get(), 0);
     }
     let mut reader = SnapshotReader::new(
         FILE.len() as u64,
         SnapshotBounds {
             blocks: 1,
+            requests: 1,
             physical: location.encoded,
             decoded: location.decoded,
             ..BOUNDS
         },
         source,
     );
+    assert!(matches!(
+        reader.read_block(
+            SnapshotLocation {
+                encoded: 0,
+                ..location
+            },
+            SnapshotRole::Block
+        ),
+        Err(SnapshotError::Extent)
+    ));
+    assert_eq!(reader.traffic(), SnapshotTraffic::default());
+    assert_eq!(callbacks.get(), 0);
     assert_eq!(
         reader.select(&catalog, None).unwrap().unwrap().counts(),
         [3, 1, 0]
     );
     assert_eq!(reader.traffic().blocks, 1);
+    assert_eq!(callbacks.get(), 1);
+}
+
+#[test]
+fn block_extent_and_terminal_capacity_refusals_preserve_the_sink() {
+    let mut reference = SnapshotWriter::new(Vec::new(), 0, 4096).unwrap();
+    let block = reference.append_block(&[0x80]).unwrap();
+    let opener = block.start;
+    for extra in [0, 1] {
+        let start = u64::MAX - opener - block.encoded + extra;
+        let mut writer = SnapshotWriter::new(Vec::new(), start, 4096).unwrap();
+        let result = writer.append_block(&[0x80]);
+        if extra == 0 {
+            assert_eq!(result.unwrap().encoded, block.encoded);
+            assert_eq!(writer.position(), u64::MAX);
+        } else {
+            assert!(matches!(result, Err(SnapshotError::Extent)));
+            assert_eq!(writer.into_inner().len() as u64, opener);
+        }
+    }
+
+    let (published, _) = SnapshotWriter::new(Vec::new(), 0, 4096)
+        .unwrap()
+        .publish(&[])
+        .unwrap();
+    let marker = published.len() - 11;
+    let distance = u64::from_be_bytes(published[marker + 3..].try_into().unwrap()) as usize;
+    let root = purrdf_gts::v2::Item::first(&published[marker - distance + opener as usize..])
+        .unwrap()
+        .unwrap()
+        .frame()
+        .unwrap()
+        .unwrap();
+    let decoded =
+        purrdf_lex::cbor::head::read_bytes(&mut root.field(purrdf_gts::v2::FrameField::Payload))
+            .unwrap()
+            .len() as u64;
+    for limit in [13, decoded - 1, decoded] {
+        let mut sink = Vec::new();
+        let writer = SnapshotWriter::new(&mut sink, 0, limit).unwrap();
+        let result = writer.publish(&[]);
+        if limit == decoded {
+            assert_eq!(*result.unwrap().0, published);
+        } else {
+            assert!(matches!(result, Err(SnapshotError::Capacity)));
+            assert_eq!(sink.len() as u64, opener);
+        }
+    }
 }
 
 fn occurrence(

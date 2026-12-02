@@ -3,10 +3,12 @@
 
 use super::catalog::{CLOSE, FANOUT, LOCATOR, PAGE, opener};
 use super::transport::HEADER;
-use super::{SnapshotBinding, SnapshotError, SnapshotLocation, SnapshotRole, SnapshotSelector};
+use super::{
+    CertifiedDerivation, PublicCheckpoint, SnapshotBinding, SnapshotError, SnapshotLocation,
+    SnapshotRole, SnapshotSelector,
+};
 use crate::cose::SigningKeyRef;
 use crate::v2::fields::{Fields, write_option};
-use crate::v2::parity::RecordingWriter;
 use crate::v2::writer::{
     Buffer, prepare_snapshot_authority, snapshot_commit, write_snapshot_frame,
 };
@@ -86,10 +88,10 @@ impl<W: Write> SnapshotWriter<W> {
     /// Propagates capacity, signature preparation, extent and sink failures.
     pub fn append_derivation(
         &mut self,
-        certified: &super::CertifiedDerivation<'_>,
+        certified: &CertifiedDerivation<'_>,
         key: SigningKeyRef<'_>,
     ) -> Result<SnapshotLocation, SnapshotError> {
-        self.append_authority(key, |id, sink| certified.write_statement(id, sink))
+        self.append_authority(certified, key, CertifiedDerivation::write_statement)
     }
 
     /// Publish a portable signed segment selecting a release of this history.
@@ -99,20 +101,23 @@ impl<W: Write> SnapshotWriter<W> {
     /// Propagates capacity, signature preparation, extent and sink failures.
     pub fn append_checkpoint(
         &mut self,
-        checkpoint: &super::PublicCheckpoint,
+        checkpoint: &PublicCheckpoint,
         key: SigningKeyRef<'_>,
     ) -> Result<SnapshotLocation, SnapshotError> {
-        self.append_authority(key, |id, sink| checkpoint.write_statement(id, sink))
+        self.append_authority(checkpoint, key, PublicCheckpoint::write_statement)
     }
 
-    fn append_authority(
+    fn append_authority<T>(
         &mut self,
+        statement: &T,
         key: SigningKeyRef<'_>,
-        encode: impl FnOnce(&[u8; 32], &mut Buffer) -> std::io::Result<()>,
+        encode: impl FnOnce(&T, &[u8; 32], &mut Buffer) -> std::io::Result<()>,
     ) -> Result<SnapshotLocation, SnapshotError> {
         let predecessor = self.previous.ok_or(SegmentWriteError::IncompleteFrame)?;
         let header = opener();
-        let frame = prepare_snapshot_authority(key, &header, self.max_decoded, encode)?;
+        let frame = prepare_snapshot_authority(key, &header, self.max_decoded, |id, sink| {
+            encode(statement, id, sink)
+        })?;
         if frame.encoded > super::authority::MAX_AUTHORITY_FRAME {
             return Err(SnapshotError::Extent);
         }
@@ -148,10 +153,8 @@ impl<W: Write> SnapshotWriter<W> {
         role: SnapshotRole,
         body: &[u8],
     ) -> Result<SnapshotLocation, SnapshotError> {
-        let len = body.len().checked_add(2).ok_or(SnapshotError::Capacity)?;
-        if len as u64 > self.max_decoded {
-            return Err(SnapshotError::Capacity);
-        }
+        let mut location = frame_location(self.position, body.len(), self.max_decoded)?;
+        let len = usize::try_from(location.decoded).map_err(|_| SnapshotError::Capacity)?;
         let mut fields = Fields::new(body);
         fields.closed_value()?;
         fields.finish()?;
@@ -159,27 +162,15 @@ impl<W: Write> SnapshotWriter<W> {
         payload.try_reserve_exact(len)?;
         payload.extend_from_slice(&[0x82, role as u8]);
         payload.extend_from_slice(body);
-        let start = self.position;
         let prev = self
             .previous
             .take()
-            .ok_or(SnapshotError::Write(SegmentWriteError::IncompleteFrame))?;
-        let (digest, id) = write_snapshot_frame(
-            &mut RecordingWriter {
-                sink: &mut self.sink,
-                recorder: None,
-                length: Some(&mut self.position),
-            },
-            &prev,
-            &payload,
-        )?;
+            .ok_or(SegmentWriteError::IncompleteFrame)?;
+        let (digest, id) = write_snapshot_frame(&mut self.sink, &prev, &payload)?;
         self.previous = Some(id);
-        Ok(SnapshotLocation {
-            digest,
-            start,
-            encoded: self.position - start,
-            decoded: len as u64,
-        })
+        self.position += location.encoded; // The complete extent was admitted before writing.
+        location.digest = digest;
+        Ok(location)
     }
 
     /// Emit authenticated catalog pages, a separate publication segment and its EOF locator.
@@ -214,18 +205,31 @@ impl<W: Write> SnapshotWriter<W> {
         }
         entries.sort_unstable_by(|(ka, a), (kb, b)| ka.cmp(kb).then_with(|| a.binding_order(b)));
         entries.dedup_by_key(|(key, _)| *key);
-        let directory = self.tree(entries)?;
-        let start = self.position;
-        let root_at = start
+        // Size each page and the close at its actual offset before touching the sink.
+        // All digests have fixed width, so the sizing pass never hashes or retains a page.
+        let max_decoded = self.max_decoded;
+        let planned = catalog_tree(&entries, self.position, |start, page| {
+            frame_location(start, page.len(), max_decoded)
+        })?;
+        let next = planned.start + planned.encoded;
+        let root_at = next
             .checked_add(HEADER.len() as u64)
             .ok_or(SnapshotError::Extent)?;
-        let mut body = Vec::new();
-        body.try_reserve_exact(CLOSE as usize)?;
-        body.extend_from_slice(&[0x83, 1]);
-        write_option(&mut body, default.map(|o| o.binding), |out, b| {
-            write_binding(out, b, root_at)
-        })?;
-        directory.write_relative(&mut body, root_at)?;
+        let selected = default.map(|offer| offer.binding);
+        let body = close_body(selected, planned, root_at)?;
+        let root = frame_location(root_at, body.len(), max_decoded)?;
+        // P10 QD-3 fixes the unsigned count-one commit at 114 bytes.
+        const COMMIT: u64 = 114;
+        let distance = HEADER.len() as u64 + root.encoded + COMMIT;
+        if distance > CLOSE {
+            return Err(SnapshotError::Extent);
+        }
+        next.checked_add(distance)
+            .and_then(|at| at.checked_add(super::catalog::MARK))
+            .ok_or(SnapshotError::Extent)?;
+
+        let directory = catalog_tree(&entries, self.position, |_, page| self.append_block(page))?;
+        let body = close_body(selected, directory, root_at)?;
         self.sink.write_all(&HEADER)?;
         self.position = root_at;
         self.previous = Some(opener());
@@ -233,62 +237,94 @@ impl<W: Write> SnapshotWriter<W> {
         let head = self.previous.ok_or(SnapshotError::Identity)?;
         let mut range = Range::new(&opener());
         range.append(&head).map_err(|_| SnapshotError::Extent)?;
-        let id = snapshot_commit(
-            &mut RecordingWriter {
-                sink: &mut self.sink,
-                recorder: None,
-                length: Some(&mut self.position),
-            },
-            &head,
-            &range,
-        )?;
-        let distance = self.position - start;
-        if distance > CLOSE {
-            return Err(SnapshotError::Extent);
-        }
-        self.position.checked_add(11).ok_or(SnapshotError::Extent)?;
+        let id = snapshot_commit(&mut self.sink, &head, &range)?;
         self.sink.write_all(&LOCATOR)?;
         self.sink.write_all(&distance.to_be_bytes())?;
         Ok((self.sink, id))
     }
+}
 
-    fn tree(
-        &mut self,
-        mut level: Vec<([u8; 34], Target)>,
-    ) -> Result<SnapshotLocation, SnapshotError> {
-        let mut height = 0;
-        loop {
-            let count = level.len().div_ceil(FANOUT).max(1);
-            let mut parents = Vec::new();
-            parents.try_reserve_exact(count)?;
-            for group in 0..count {
-                let entries = &level[group * FANOUT..level.len().min((group + 1) * FANOUT)];
-                let mut page = Vec::new();
-                page.try_reserve_exact(PAGE as usize)?;
-                head::write_head(&mut page, head::ARRAY, 3)?;
-                head::write_text(&mut page, "catalog")?;
-                head::write_head(&mut page, head::UNSIGNED, height)?;
-                head::write_head(&mut page, head::ARRAY, entries.len() as u64)?;
-                for (key, child) in entries {
-                    page.push(0x82);
-                    head::write_bytes(&mut page, key)?;
-                    match *child {
-                        Target::Binding(b) => write_binding(&mut page, b, self.position)?,
-                        Target::Location(loc) => loc.write_relative(&mut page, self.position)?,
-                    }
+fn frame_location(
+    start: u64,
+    body_size: usize,
+    max_decoded: u64,
+) -> Result<SnapshotLocation, SnapshotError> {
+    let decoded = (body_size as u64)
+        .checked_add(2)
+        .ok_or(SnapshotError::Capacity)?;
+    if decoded > max_decoded {
+        return Err(SnapshotError::Capacity);
+    }
+    // Plain snapshot envelope: 9 fixed header/flag/empty bytes plus two 34-byte
+    // digest fields. The decoded length and byte-string head grow at the same widths.
+    let encoded = decoded
+        .checked_add(77 + 2 * head::head_len(decoded) as u64)
+        .ok_or(SnapshotError::Extent)?;
+    start.checked_add(encoded).ok_or(SnapshotError::Extent)?;
+    Ok(SnapshotLocation {
+        digest: [0; 32],
+        start,
+        encoded,
+        decoded,
+    })
+}
+
+fn close_body(
+    default: Option<SnapshotBinding>,
+    directory: SnapshotLocation,
+    root_at: u64,
+) -> Result<Vec<u8>, SnapshotError> {
+    let mut body = Vec::new();
+    body.try_reserve_exact(CLOSE as usize)?;
+    body.extend_from_slice(&[0x83, 1]);
+    write_option(&mut body, default, |out, binding| {
+        write_binding(out, binding, root_at)
+    })?;
+    directory.write_relative(&mut body, root_at)?;
+    Ok(body)
+}
+
+fn catalog_tree(
+    leaves: &[([u8; 34], Target)],
+    mut position: u64,
+    mut emit: impl FnMut(u64, &[u8]) -> Result<SnapshotLocation, SnapshotError>,
+) -> Result<SnapshotLocation, SnapshotError> {
+    let mut interior = Vec::new();
+    let mut height = 0;
+    let mut page = Vec::new();
+    page.try_reserve_exact(PAGE as usize)?;
+    loop {
+        let level = if height == 0 { leaves } else { &interior };
+        let count = level.len().div_ceil(FANOUT).max(1);
+        let mut parents = Vec::new();
+        parents.try_reserve_exact(count)?;
+        for group in 0..count {
+            let entries = &level[group * FANOUT..level.len().min((group + 1) * FANOUT)];
+            page.clear();
+            head::write_head(&mut page, head::ARRAY, 3)?;
+            head::write_text(&mut page, "catalog")?;
+            head::write_head(&mut page, head::UNSIGNED, height)?;
+            head::write_head(&mut page, head::ARRAY, entries.len() as u64)?;
+            for (key, child) in entries {
+                page.push(0x82);
+                head::write_bytes(&mut page, key)?;
+                match *child {
+                    Target::Binding(b) => write_binding(&mut page, b, position)?,
+                    Target::Location(loc) => loc.write_relative(&mut page, position)?,
                 }
-                let loc = self.append_block(&page)?;
-                if loc.encoded > PAGE {
-                    return Err(SnapshotError::Structure);
-                }
-                if count == 1 {
-                    return Ok(loc);
-                }
-                parents.push((entries[0].0, Target::Location(loc)));
             }
-            level = parents;
-            height += 1;
+            let loc = emit(position, &page)?;
+            position = loc.start + loc.encoded;
+            if loc.encoded > PAGE {
+                return Err(SnapshotError::Structure);
+            }
+            if count == 1 {
+                return Ok(loc);
+            }
+            parents.push((entries[0].0, Target::Location(loc)));
         }
+        interior = parents;
+        height += 1;
     }
 }
 

@@ -659,7 +659,9 @@ impl EndChain<'_> {
                     PayloadVerdict::read(&checked_payload.state),
                 )
             };
-        let payload_malformed = wire.decoded_snapshot_error(decoded).or(payload_malformed);
+        let payload_malformed = wire
+            .decoded_snapshot_error(&envelope, decoded)
+            .or(payload_malformed);
         let (malformed, claim) = envelope.commit_claim(&wire, payload_malformed, budget.payload);
         let mut findings = FrameFindings {
             wire: malformed.filter(|_| kind != Some(FrameType::Parity)),

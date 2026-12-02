@@ -698,20 +698,13 @@ impl<'a> GraphReader<'a, '_> {
 
     fn read_pack<'p>(
         &mut self,
-        mut content: Fields<'_>,
+        content: Fields<'_>,
         bytes: &'p [u8],
         (offset, position): (usize, u64),
         segment: &mut Segment<'a>,
         retain: impl Fn(&'p [u8]) -> Result<Cow<'a, [u8]>, ReadFailure>,
     ) -> Result<(), ReadFailure> {
-        content.record(2)?;
-        let count = content.positive(MalformedReason::OutOfRange)?;
-        let length_offset = content.offset();
-        let unit_length = content.uint()?;
-        let pack = Pack::read(bytes, count.get(), segment.registry)?;
-        if pack.unit_length != u128::from(unit_length) {
-            return Err(WireError::new(MalformedReason::InconsistentCounts, length_offset).into());
-        }
+        let pack = Pack::from_frame(content, bytes, segment.registry)?;
         let mut members = pack.members()?;
         if self.stop_after_segment
             && segment.canonical_claim
@@ -814,15 +807,18 @@ pub(in crate::v2) struct Pack<'a> {
     directory: Vec<DirectoryEntry<'a>>,
     bodies: &'a [u8],
     body_offset: usize,
-    pub(in crate::v2) unit_length: u128,
 }
 
 impl<'a> Pack<'a> {
-    pub(in crate::v2) fn read(
+    pub(in crate::v2) fn from_frame(
+        mut content: Fields<'_>,
         bytes: &'a [u8],
-        declared_count: u64,
         registry: NonZeroU64,
     ) -> Result<Self, ReadFailure> {
+        content.record(2)?;
+        let declared_count = content.positive(MalformedReason::OutOfRange)?.get();
+        let length_offset = content.offset();
+        let declared_length = content.uint()?;
         let mut fields = Fields::new(bytes);
         fields.record(2)?;
         let count_offset = fields.offset();
@@ -864,11 +860,13 @@ impl<'a> Pack<'a> {
         if total != bodies.len() as u128 {
             return Err(WireError::new(MalformedReason::InconsistentCounts, bodies_offset).into());
         }
+        if unit_length != u128::from(declared_length) {
+            return Err(WireError::new(MalformedReason::InconsistentCounts, length_offset).into());
+        }
         Ok(Self {
             directory,
             bodies,
             body_offset,
-            unit_length,
         })
     }
 

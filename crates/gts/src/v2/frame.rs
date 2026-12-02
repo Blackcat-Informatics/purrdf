@@ -227,16 +227,29 @@ pub(super) struct FrameWire<'a> {
 }
 
 impl FrameWire<'_> {
-    pub(super) fn decoded_snapshot_error(&self, decoded: Option<&[u8]>) -> Option<WireError> {
+    pub(super) fn decoded_snapshot_error(
+        &self,
+        envelope: &FrameEnvelope<'_>,
+        decoded: Option<&[u8]>,
+    ) -> Option<WireError> {
         if self.kind != Some(FrameType::Snapshot) {
             return None;
         }
-        super::snapshot::transport::payload_role(decoded?).err()
+        super::snapshot::transport::frame_role(
+            envelope,
+            decoded?,
+            self.payload.compressed_length().is_some(),
+        )
+        .err()
     }
 
-    fn snapshot_payload_error(&self, state: &PayloadState<'_>) -> Option<WireError> {
+    fn snapshot_payload_error(
+        &self,
+        envelope: &FrameEnvelope<'_>,
+        state: &PayloadState<'_>,
+    ) -> Option<WireError> {
         match state {
-            PayloadState::Verified(bytes) => self.decoded_snapshot_error(Some(bytes)),
+            PayloadState::Verified(bytes) => self.decoded_snapshot_error(envelope, Some(bytes)),
             _ => None,
         }
     }
@@ -362,7 +375,7 @@ impl<'a> FrameEnvelope<'a> {
         budget: &PayloadBudget,
     ) -> FrameCheck<'a> {
         let payload_error = wire
-            .snapshot_payload_error(&payload.state)
+            .snapshot_payload_error(self, &payload.state)
             .or(payload.malformed);
         let (malformed, commit_claim) = self.commit_claim(wire, payload_error, budget);
         FrameCheck {

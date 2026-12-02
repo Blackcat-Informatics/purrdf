@@ -14,7 +14,7 @@ use super::{
 use crate::FastMap;
 use crate::v2::fields::Fields;
 use crate::v2::rdf::UNIT_CONTEXT;
-use crate::v2::{FrameType, MalformedReason, ReadFailure, ValueName, WireError};
+use crate::v2::{FrameType, ReadFailure, ValueName};
 
 /// Declaration and unit evidence available during forward access.
 #[derive(Debug, PartialEq, Eq)]
@@ -213,16 +213,7 @@ pub(in crate::v2) fn inspect(
             )?;
         }
         FrameType::Pack => {
-            content.record(2)?;
-            let count = content.positive(MalformedReason::OutOfRange)?;
-            let length_offset = content.offset();
-            let unit_length = content.uint()?;
-            let pack = Pack::read(bytes, count.get(), registry)?;
-            if pack.unit_length != u128::from(unit_length) {
-                return Err(
-                    WireError::new(MalformedReason::InconsistentCounts, length_offset).into(),
-                );
-            }
+            let pack = Pack::from_frame(content, bytes, registry)?;
             let mut members = pack.members_with(|recipe, bytes, offset| {
                 recipe.visit_entries(bytes, offset, |_, _| Ok(()))
             })?;

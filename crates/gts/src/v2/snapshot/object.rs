@@ -135,6 +135,10 @@ impl From<ReadFailure> for SnapshotError {
 ///
 /// The resolver supplies the first verified eligible unit in the named immutable
 /// segment. The source map is a certification input, never discovered by scanning.
+/// Partial recipe reads verify their selected units. External reads require the
+/// caller to bind the authorized immutable representation and its extent. Verify
+/// a partial interval's native role, payload pin and path under a trusted
+/// publication before relying on it. A whole-object read checks the P4 digest.
 #[derive(Debug)]
 pub struct DeclaredSnapshot<R, U> {
     read: R,
@@ -271,6 +275,9 @@ where
                 entries,
             } if *name == self.object => {
                 let mut output = Vec::new();
+                output.try_reserve_exact(
+                    usize::try_from(length).map_err(|_| SnapshotError::Capacity)?,
+                )?;
                 let first = entries.partition_point(|unit| unit.end <= start);
                 for unit in &entries[first..] {
                     let pos = unit.end - unit.name.length;
@@ -290,7 +297,6 @@ where
                     let bytes = held.unit(at.member, unit.name)?;
                     let part = &bytes
                         [start.saturating_sub(pos) as usize..(end.min(unit.end) - pos) as usize];
-                    output.try_reserve(part.len())?;
                     output.extend_from_slice(part);
                     if unit.end >= end {
                         break;
@@ -321,6 +327,9 @@ where
             .ok_or(SnapshotError::Extent)?;
         if length == 0 {
             return Ok(Vec::new());
+        }
+        if length > limits.range_output {
+            return Err(SnapshotError::Capacity);
         }
         let declaration = if let Some(d) = self.declared.take() {
             d
@@ -369,13 +378,7 @@ fn decode(
         }
         FrameType::External => Record::External(read_external(content, REGISTRY)?.name),
         FrameType::Pack => {
-            content.record(2)?;
-            let count = content.uint()?;
-            let length = content.uint()?;
-            let pack = Pack::read(data, count, REGISTRY)?;
-            if pack.unit_length != u128::from(length) {
-                return Err(SnapshotError::Structure);
-            }
+            let pack = Pack::from_frame(content, data, REGISTRY)?;
             for member in pack.members_with(index_recipe)? {
                 let record = match member {
                     Member::Unit(decl, bytes) => {
@@ -406,4 +409,44 @@ fn decode(
     };
     push(&mut records, record)?;
     Ok(records)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::v2::MalformedReason;
+
+    #[test]
+    fn pack_range_admission_reports_the_invalid_content_field() {
+        let name = ValueName::of(b"a");
+        let mut singleton = vec![0x82, 0x81, 0x83, 1, 0x81, 0x58, 32];
+        singleton.extend_from_slice(&name.digest);
+        singleton.extend_from_slice(&[1, 0x41, b'a']);
+        for (count, length, data, error) in [
+            (
+                0,
+                0,
+                [0x82, 0x80, 0x40].as_slice(),
+                Some((MalformedReason::OutOfRange, 14)),
+            ),
+            (
+                1,
+                0,
+                singleton.as_slice(),
+                Some((MalformedReason::InconsistentCounts, 15)),
+            ),
+            (1, 1, singleton.as_slice(), None),
+        ] {
+            let content = [0x82, count, length];
+            let result = decode(FrameType::Pack, Fields::at(&content, 13), data, 0);
+            if let Some((reason, offset)) = error {
+                assert!(matches!(result, Err(SnapshotError::TransportContent(cause))
+                    if matches!(*cause, ReadFailure::Wire(wire) if (wire.reason, wire.offset) == (reason, offset))));
+            } else {
+                assert!(
+                    matches!(result.unwrap().as_slice(), [Record::Unit {name: actual, ..}] if *actual == name)
+                );
+            }
+        }
+    }
 }

@@ -88,6 +88,8 @@ pub struct SnapshotBounds {
     pub physical: u64,
     /// Maximum length of one physical range.
     pub per_request: u64,
+    /// Maximum logical bytes returned from one snapshot range, across all physical units.
+    pub range_output: u64,
     /// Maximum cumulative declared decoded lengths.
     pub decoded: u64,
     /// Maximum encoded length of a checked bootstrap, located native, or enclosing P4 frame.
@@ -297,6 +299,9 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
             .checked_add(length)
             .filter(|&v| v <= self.size)
             .ok_or(SnapshotError::Extent)?;
+        if length > self.limits.range_output {
+            return Err(SnapshotError::Capacity);
+        }
         let bytes = self
             .reader
             .range(start, length, self.limits, &mut self.usage)?;
@@ -318,6 +323,9 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
         location: SnapshotLocation,
         role: SnapshotRole,
     ) -> Result<SnapshotBlock, SnapshotError> {
+        if location.encoded == 0 {
+            return Err(SnapshotError::Extent);
+        }
         if location.encoded > self.limits.per_encoded_frame
             || (role == SnapshotRole::Block && self.usage.blocks >= self.limits.blocks)
         {
@@ -386,12 +394,13 @@ pub(super) fn checked_native<'a>(
         decoded_bytes_per_frame: decoded,
         decoded_bytes_per_read: decoded,
     });
+    let wire = frame.payload_wire(REGISTRY);
     let PayloadCheck {
         stored,
         state,
         malformed,
         ..
-    } = frame.check_payload(frame.payload_wire(REGISTRY), &mut budget)?;
+    } = frame.check_payload(wire, &mut budget)?;
     if let Some(error) = malformed {
         return Err(error.into());
     }
@@ -403,14 +412,32 @@ pub(super) fn checked_native<'a>(
         PayloadState::Unchecked(reason) => return Err(SnapshotError::PayloadRefused(reason)),
         PayloadState::Damaged(reason) => return Err(SnapshotError::Damaged(reason)),
     };
-    if payload_role(&payload)? != role {
+    if frame_role(frame, &payload, wire.compressed_length().is_some())? != role {
         return Err(SnapshotError::Structure);
     }
     Ok(payload)
 }
 
 /// Common role and deterministic body grammar for sparse and sequential readers.
-pub(in crate::v2) fn payload_role(payload: &[u8]) -> Result<SnapshotRole, WireError> {
+pub(in crate::v2) fn frame_role(
+    frame: &FrameEnvelope<'_>,
+    payload: &[u8],
+    compressed: bool,
+) -> Result<SnapshotRole, WireError> {
+    payload_role(payload).map_err(|error| {
+        let start = frame.start(FrameField::Payload);
+        let offset = if compressed {
+            start
+        } else {
+            start
+                .saturating_add(purrdf_lex::cbor::head::head_len(payload.len() as u64))
+                .saturating_add(error.offset)
+        };
+        WireError::new(error.reason, offset)
+    })
+}
+
+fn payload_role(payload: &[u8]) -> Result<SnapshotRole, WireError> {
     let mut fields = Fields::new(payload);
     fields.record(2)?;
     let offset = fields.offset();

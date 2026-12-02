@@ -75,6 +75,9 @@ file's chain, committed content, or authentication.
 Use `v2::snapshot::SnapshotWriter` to append native layout blocks and publish a
 catalog to a non-seekable sink. The caller supplies the immutable source's
 current length and certified offers with their first eligible source positions.
+Publication checks the entire catalog and closing extent before emitting pages.
+Use `append_derivation` or `append_checkpoint` to issue a complete signed
+assertion segment that can also be distributed independently.
 `SnapshotReader::open` checks the publication at an immutable extent's end.
 `BootstrapRead::Exact` fetches the locator and then its bounded segment.
 `BootstrapRead::Prefetch` can fetch both in one suffix of up to 429 bytes.
@@ -95,8 +98,11 @@ identifies later segment registries.
 The direct callback supplies exact immutable byte ranges. For a P4 blob,
 `DeclaredSnapshot` takes its certified declaration and a resolver for the
 first eligible unit occurrences. External storage also requires a caller-bound
-location and immutable extent. All sources share the request, physical byte
-and decoded byte allowances. The per-frame encoded limit covers each closing root and commit, each
+location and immutable extent. A partial recipe read verifies its overlapping
+units. For a partial external or recipe read, verify the native role, digest
+and path against the caller's pin. All sources share the request, physical byte
+and decoded byte allowances. `SnapshotBounds::range_output` bounds the logical
+bytes assembled for one range across physical units. The per-frame encoded limit covers each closing root and commit, each
 located native frame, and each enclosing P4 frame. Each requested role-2 block consumes one
 additional block allowance. Read the actual counters through
 `SnapshotReader::traffic`.

@@ -589,6 +589,81 @@ mod tests {
     };
 
     #[test]
+    fn invalid_native_role_locates_plain_bytes_and_the_compressed_payload_field() {
+        use crate::v2::forward::{Event, Stream};
+        use crate::v2::snapshot::{SnapshotWriter, transport::REGISTRY};
+        use crate::v2::{FrameField, Header, Item, PayloadBudget};
+        let opener = SnapshotWriter::new(Vec::new(), 0, 4096)
+            .unwrap()
+            .into_inner();
+        let predecessor = Header::decode(Item::first(&opener).unwrap().unwrap())
+            .unwrap()
+            .identifier()
+            .unwrap();
+        for (compressed, role) in [(false, 4), (true, 4), (false, 2), (true, 2)] {
+            let mut data = vec![0x82, role, 0x58, 96];
+            data.resize(100, 0);
+            let params = super::CompressionParameters::builder(super::CompressionLevel::Level(3))
+                .window_log(26)
+                .build()
+                .unwrap();
+            let stored = compressed.then(|| super::compress_with_parameters(&data, &params));
+            let mut raw = Vec::new();
+            super::write_stored_frame_body(
+                &mut raw,
+                &predecessor,
+                FrameType::Snapshot,
+                &data,
+                stored.as_deref(),
+                |out| out.write_all(&[0x80]),
+            )
+            .unwrap();
+            raw.push(0x80);
+            let frame = Item::first(&raw)
+                .unwrap()
+                .unwrap()
+                .frame()
+                .unwrap()
+                .unwrap();
+            let check = frame
+                .check(
+                    &predecessor,
+                    None,
+                    REGISTRY,
+                    &mut PayloadBudget::new(ReadCapacity::default().payload),
+                )
+                .unwrap();
+            let payload_start = frame.start(FrameField::Payload);
+            let expected = (role == 4).then(|| {
+                crate::v2::WireError::new(
+                    MalformedReason::UnregisteredValue,
+                    if compressed {
+                        payload_start
+                    } else {
+                        payload_start + head::head_len(data.len() as u64) + 1
+                    },
+                )
+            });
+            assert_eq!(check.malformed, expected);
+            let mut stream = Stream::new(ReadCapacity::default());
+            let mut received = Vec::new();
+            for part in [opener.as_slice(), raw.as_slice(), opener.as_slice()]
+                .concat()
+                .chunks(7)
+            {
+                stream
+                    .feed(part, |e| {
+                        if let Event::Fold(result) = e {
+                            received.push(result.findings.wire);
+                        }
+                    })
+                    .unwrap();
+            }
+            assert_eq!(received, [expected]);
+        }
+    }
+
+    #[test]
     fn ranges_at_a_long_recipes_final_boundary_resolve_only_their_units() {
         use super::blob::{RecipeKind, recipe_content, recipe_payload};
         use crate::v2::ValueName;
@@ -671,12 +746,18 @@ mod tests {
             requests: 8,
             physical: 1 << 20,
             per_request: 1 << 20,
+            range_output: 3,
             decoded: 1 << 20,
             per_encoded_frame: 1 << 20,
             per_frame: 1 << 20,
         };
         let mut traffic = SnapshotTraffic::default();
         let end = object.length;
+        assert!(matches!(
+            source.range(0, end, limits, &mut traffic),
+            Err(crate::v2::snapshot::SnapshotError::Capacity)
+        ));
+        assert_eq!(traffic, SnapshotTraffic::default());
         assert_eq!(
             source.range(end - 2, 2, limits, &mut traffic).unwrap(),
             b"ef"
