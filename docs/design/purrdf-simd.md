@@ -988,6 +988,7 @@ and an identical warm-up remain outside each process-local allocation window.
 | `crates/xsd/benches/numerical.rs` | xsd.exact-arith, xsd.endpoint-products |
 | `crates/deflate/benches/gzip.rs` | deflate.match-copy, deflate.match-length, deflate.hash-windows |
 | `crates/gts/benches/authoring.rs` | gts.cbor-writer, blake3.hash-many-dispatch, hash.sha256-compress, deflate.match-copy, deflate.match-length |
+| `crates/gts/benches/v2_native_snapshot.rs` | `blake3.hash-many-dispatch`, `blake3.single-block` |
 | `crates/gts/benches/rfc3339.rs` | xsd.rfc3339-lexical |
 | `crates/gts/benches/v2_streaming.rs` | blake3.hash-many-dispatch, blake3.single-block |
 | `crates/hash-conformance/benches/digests.rs` | blake3.hash-many-dispatch, blake3.single-block, hash.sha1-block, hash.sha256-compress, hash.sha512-compress, hash.crc32-update, hash.hex-encode, hash.hex-lower, hash.hex-decode, hash.digest-portable |

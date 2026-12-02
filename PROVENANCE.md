@@ -199,6 +199,11 @@ sections 6.1 through 6.5. Its byte identity expectation is the BLAKE3 digest
 of the decoded `P5/parity-placement.crossing.bin.zst` fixture at that
 revision, checked against the upstream SHA-256 manifest.
 
+Native snapshot dictionary, graph and permutation fixtures are byte copies of the upstream
+[P10 revision-one layout corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/9c28b9fdabe78db9ba66b167358917deebaa0b0b/vectors/v2/P10/snapshot-native-layout).
+The independent member publications and their global blank mappings come from the
+[P10 revision-two shard corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/9c28b9fdabe78db9ba66b167358917deebaa0b0b/vectors/v2/P10/snapshot-shards).
+
 Extraction policy:
 
 - Source repositories are read-only during this phase.

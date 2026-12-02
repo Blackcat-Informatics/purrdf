@@ -4,6 +4,7 @@
 //! Bytewise state projections, signed assertions and bounded native snapshot publication.
 
 mod catalog;
+pub mod native;
 pub(in crate::v2) use catalog::{LOCATOR_POSITION, ObservedClose, linked_payload};
 mod object;
 pub use object::{DeclaredSnapshot, SnapshotMember, SnapshotOccurrence, SnapshotStorage};
