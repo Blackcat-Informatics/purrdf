@@ -15,6 +15,7 @@ pub(super) const HEADER_CONTEXT: &str = "gts2 header";
 
 mod resync;
 
+pub(in crate::v2) use resync::{OversizedResync, ResyncMarker, forward_place, forward_tail};
 pub use resync::{ResyncCandidate, ResyncRefusal, ResyncScan};
 
 /// P2 profile codes for authored headers.
@@ -84,25 +85,31 @@ impl<'a> Header<'a> {
     /// relative to the start of the item.
     pub fn decode(item: Item<'a>) -> Result<Self, WireError> {
         let mut reader = Fields::new(item.bytes());
+        let mut header = Self::read_fixed_fields(&mut reader)?;
+        let holds_hash = header.hash_algorithm.get() == BLAKE3_256;
+        header.lineage = read_lineage(&mut reader, holds_hash)?;
+        header.identifier =
+            holds_hash.then(|| purrdf_hash::blake3::derive_key(HEADER_CONTEXT, item.bytes()));
+        Ok(header)
+    }
+
+    fn read_fixed_fields(reader: &mut Fields<'_>) -> Result<Self, WireError> {
         reader.record(7)?;
         reader.fixed_uint(HEADER_KIND, MalformedReason::WrongType)?;
         reader.fixed_uint(GENERATION, MalformedReason::OutOfRange)?;
-        let (registry_version, hash_algorithm) = read_registry_hash(&mut reader, false)?;
-        let profile = read_profile(&mut reader)?;
-        let holds_hash = hash_algorithm.get() == BLAKE3_256;
+        let (registry_version, hash_algorithm) = read_registry_hash(reader, false)?;
+        let profile = read_profile(reader)?;
         let canonical = reader.option(|reader| {
             reader.registry_value(registry_version, u64::from(CanonicalForm::V1 as u8))
         })?;
-        let lineage = read_lineage(&mut reader, holds_hash)?;
         Ok(Self {
             registry_version,
             hash_algorithm,
             profile,
             canonical,
-            lineage,
+            lineage: None,
             resync: None,
-            identifier: holds_hash
-                .then(|| purrdf_hash::blake3::derive_key(HEADER_CONTEXT, item.bytes())),
+            identifier: None,
         })
     }
 
@@ -136,6 +143,31 @@ impl<'a> Header<'a> {
         self.lineage
     }
 
+    /// Compare only the fields available from readable neighboring segments.
+    pub(super) fn check_lineage(
+        self,
+        segment: u64,
+        previous: Option<(&[u8; DIGEST_LENGTH], Option<u64>)>,
+    ) -> ([Option<super::LineageFinding>; 2], bool) {
+        use super::LineageFinding::{Begins, HeadMismatch, OrdinalMismatch};
+        let Some(lineage) = self.lineage else {
+            return ([(segment > 0).then_some(Begins), None], false);
+        };
+        if self.identifier.is_none() {
+            return ([None; 2], false);
+        }
+        let Some((head, ordinal)) = previous else {
+            return ([None, (segment == 0).then_some(OrdinalMismatch)], false);
+        };
+        let findings = [
+            (lineage.previous_head != head).then_some(HeadMismatch),
+            ordinal
+                .is_some_and(|n| n.checked_add(1) != Some(lineage.ordinal.get()))
+                .then_some(OrdinalMismatch),
+        ];
+        (findings, findings == [None; 2])
+    }
+
     pub(in crate::v2) const fn resync(self) -> Option<ResyncDeclaration<'a>> {
         self.resync
     }
@@ -144,6 +176,78 @@ impl<'a> Header<'a> {
     #[must_use]
     pub const fn identifier(self) -> Option<[u8; DIGEST_LENGTH]> {
         self.identifier
+    }
+}
+
+/// Grammar of a header that outgrows the recovery prefix. Its only
+/// unbounded field is the lineage digest of an unavailable hash.
+#[derive(Debug)]
+pub(super) struct ElidedHeader {
+    pub(super) registry: NonZeroU64,
+    pub(super) hash: NonZeroU64,
+    pub(super) profile: Option<NonZeroU64>,
+    pub(super) canonical: Option<NonZeroU64>,
+    ordinal_at: u64,
+    ordinal_head: [u8; 9],
+    filled: usize,
+}
+
+impl ElidedHeader {
+    pub(super) fn from_prefix(bytes: &[u8]) -> Result<Self, WireError> {
+        let mut fields = Fields::new(bytes);
+        let header = Header::read_fixed_fields(&mut fields)?;
+        let ordinal_at = fields.option(|fields| {
+            fields.record(2)?;
+            let at = fields.offset();
+            let length = fields.argument(head::BYTES)?;
+            if header.hash_algorithm.get() == BLAKE3_256 && length != DIGEST_LENGTH as u64 {
+                return Err(WireError::new(MalformedReason::WrongLength, at));
+            }
+            (fields.offset() as u64)
+                .checked_add(length)
+                .ok_or_else(|| WireError::new(MalformedReason::OutOfRange, at))
+        })?;
+        let ordinal_at = ordinal_at
+            .ok_or_else(|| WireError::new(MalformedReason::WrongLength, fields.offset()))?;
+        let mut result = Self {
+            registry: header.registry_version,
+            hash: header.hash_algorithm,
+            profile: header.profile,
+            canonical: header.canonical,
+            ordinal_at,
+            ordinal_head: [0; 9],
+            filled: 0,
+        };
+        result.receive(0, bytes);
+        Ok(result)
+    }
+
+    pub(super) fn receive(&mut self, at: u64, bytes: &[u8]) {
+        let wanted = self.ordinal_at + self.filled as u64;
+        let Some(skip) = wanted
+            .checked_sub(at)
+            .and_then(|skip| usize::try_from(skip).ok())
+        else {
+            return;
+        };
+        if let Some(bytes) = bytes.get(skip..) {
+            let take = bytes.len().min(self.ordinal_head.len() - self.filled);
+            self.ordinal_head[self.filled..self.filled + take].copy_from_slice(&bytes[..take]);
+            self.filled += take;
+        }
+    }
+
+    pub(super) fn lineage_ordinal(&self) -> Result<NonZeroU64, WireError> {
+        let at = usize::try_from(self.ordinal_at).unwrap_or(usize::MAX);
+        let ordinal = Fields::new(&self.ordinal_head[..self.filled])
+            .positive(MalformedReason::OutOfRange)
+            .map_err(|error| WireError::new(error.reason, at))?;
+        // A header with the held hash and a valid lineage is much smaller
+        // than the minimum recovery prefix.
+        if self.hash.get() == BLAKE3_256 {
+            return Err(WireError::new(MalformedReason::WrongLength, at));
+        }
+        Ok(ordinal)
     }
 }
 
@@ -166,12 +270,11 @@ fn read_profile(fields: &mut Fields<'_>) -> Result<Option<NonZeroU64>, WireError
 }
 
 fn read_digest<'a>(fields: &mut Fields<'a>, holds_hash: bool) -> Result<&'a [u8], WireError> {
-    let offset = fields.offset();
-    let bytes = fields.bytes()?;
-    if holds_hash && bytes.len() != DIGEST_LENGTH {
-        return Err(WireError::new(MalformedReason::WrongLength, offset));
+    if holds_hash {
+        fields.bytes_with_length(DIGEST_LENGTH as u64, MalformedReason::WrongLength)
+    } else {
+        fields.bytes()
     }
-    Ok(bytes)
 }
 
 fn read_lineage<'a>(

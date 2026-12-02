@@ -117,6 +117,19 @@ fn a_well_formed_signature_still_damages_the_parity_envelope() {
                     .passes_framing_test(Some((header.registry_version(), &predecessor)), None)
                     .unwrap()
             );
+            // The forward reader holds a failed envelope for its recovery
+            // decision; the unsigned neighbour settles at its own boundary.
+            let start = bytes.len() - tail.len() - item.bytes().len();
+            for (parity, settled) in [(item.bytes(), false), (unsigned.as_slice(), true)] {
+                use purrdf_gts::v2::forward::{Event, Stream};
+                let mut stream = Stream::new(purrdf_gts::v2::ReadCapacity::default());
+                stream.feed(&bytes[..start], |_| {}).unwrap();
+                let mut delivered = false;
+                stream
+                    .feed(parity, |event| delivered |= matches!(event, Event::Fold(_)))
+                    .unwrap();
+                assert_eq!(delivered, settled);
+            }
             break;
         }
     }

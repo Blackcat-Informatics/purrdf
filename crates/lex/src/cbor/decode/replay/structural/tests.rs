@@ -3,6 +3,48 @@
 
 use super::*;
 
+#[test]
+fn forward_framing_resumes_and_leaves_the_following_item_untouched() {
+    let mut framer = StructuralFramer::new(64);
+    // An indefinite map whose value is a tagged array containing one
+    // indefinite byte string and an immediate simple value.
+    let bytes = [
+        0xbf, 0x61, b'k', 0xd8, 0x20, 0x82, 0x5f, 0x58, 0x01, 0xff, 0xff, 0xf4, 0xff,
+    ];
+    for (index, &byte) in bytes[..bytes.len() - 1].iter().enumerate() {
+        assert_eq!(
+            framer.advance(&[byte]).unwrap(),
+            StructuralAdvance::InFlight
+        );
+        assert_eq!(framer.offset(), 65 + index as u64);
+    }
+    assert_eq!(
+        framer.advance(&[0xff, 0x80]).unwrap(),
+        StructuralAdvance::Complete(1)
+    );
+    let offset = 64 + bytes.len() as u64;
+    assert_eq!(framer.offset(), offset);
+    framer.reset(offset);
+    assert_eq!(
+        framer.advance(&[0x80]).unwrap(),
+        StructuralAdvance::Complete(1)
+    );
+
+    framer.reset(offset);
+    let error = framer.advance(&[0xbf, 0x61, b'k', 0xff]).unwrap_err();
+    assert_eq!(error.offset(), offset + 3);
+    assert!(matches!(error.kind(), DecodeErrorKind::Malformed(_)));
+    framer.reset(u64::MAX - 1);
+    assert_eq!(
+        framer.advance(&[0, 1]).unwrap(),
+        StructuralAdvance::Complete(1)
+    );
+    framer.reset(u64::MAX - 1);
+    let error = framer.advance(&[0x81, 0]).unwrap_err();
+    assert_eq!(error.offset(), u64::MAX);
+    assert!(matches!(error.kind(), DecodeErrorKind::TooLong));
+}
+
 /// A caller-owned sparse transport whose omitted bodies cannot be read.
 struct Sparse {
     bytes: Vec<(u64, u8)>,

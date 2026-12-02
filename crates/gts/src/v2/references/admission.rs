@@ -107,7 +107,25 @@ impl<'a> LocalTerms<'a> {
         )
     }
 
-    fn suppression_leaves(suppression: Suppression<Leaf<'_>>) -> [Option<Leaf<'_>>; 4] {
+    pub(in crate::v2) fn binding_status(
+        &self,
+        binding: Binding<Leaf<'_>>,
+        references: &ByReferenceTerms,
+    ) -> Result<EntryAdmission<bool>, FoldError> {
+        self.admit([Some(binding.term), None, None, None], Some(references), Ok)
+    }
+
+    pub(in crate::v2) fn suppression_status(
+        &self,
+        suppression: Suppression<Leaf<'_>>,
+        references: &ByReferenceTerms,
+    ) -> Result<EntryAdmission<bool>, FoldError> {
+        self.admit(Self::suppression_leaves(suppression), Some(references), Ok)
+    }
+
+    pub(in crate::v2) fn suppression_leaves(
+        suppression: Suppression<Leaf<'_>>,
+    ) -> [Option<Leaf<'_>>; 4] {
         match suppression {
             Suppression::Term(term) | Suppression::Reifier(term) | Suppression::Graph(term) => {
                 [Some(term), None, None, None]

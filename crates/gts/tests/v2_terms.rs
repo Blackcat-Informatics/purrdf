@@ -333,3 +333,28 @@ fn relink(bytes: &mut [u8], predecessor: &[u8; 32]) {
     let start = end - identifier.len();
     bytes[start..end].copy_from_slice(&identifier);
 }
+
+#[test]
+fn forward_resolves_the_implicit_datatype_of_an_inline_literal() {
+    use purrdf_gts::v2::forward::{Event, Stream, TermValue, Value};
+    use purrdf_gts::v2::{ReadCapacity, Term};
+
+    let bytes = include_bytes!("fixtures/v2/P3/terms-value-each-kind.bin");
+    let mut stream = Stream::new(ReadCapacity::default());
+    let mut saw_boolean = false;
+    stream
+        .feed(bytes, |event| {
+            if let Event::Arrival(_, Value::Term(0, Some(TermValue::Resolved(resolved)))) = event
+                && let Term::Typed { lexical, datatype } = resolved.term
+            {
+                assert_eq!(lexical.as_ref(), "false");
+                let Some(Term::Iri(iri)) = resolved.resolve(*datatype) else {
+                    panic!("the generated datatype must be readable within the callback");
+                };
+                assert_eq!(iri.as_ref(), "http://www.w3.org/2001/XMLSchema#boolean");
+                saw_boolean = true;
+            }
+        })
+        .unwrap();
+    assert!(saw_boolean);
+}

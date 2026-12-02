@@ -3,6 +3,8 @@
 
 use core::num::NonZeroU64;
 use std::borrow::Cow;
+
+pub(in crate::v2) mod forward;
 use std::collections::TryReserveError;
 
 use super::{GraphReader, ReadError, ReadFailure, Segment, Unit, VerifiedBlob};
@@ -16,6 +18,41 @@ use crate::{FastMap, FastSet};
 
 type Digest = [u8; DIGEST_LENGTH];
 type Entry = (ValueName, usize);
+
+/// A validated recipe's unit names in their original order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecipeEntries<'a> {
+    name: ValueName,
+    bytes: &'a [u8],
+    offset: usize,
+    count: u64,
+    pack_units: Option<&'a FastMap<Digest, &'a [u8]>>,
+}
+
+impl RecipeEntries<'_> {
+    /// Number of unit names in the recipe.
+    pub const fn count(self) -> u64 {
+        self.count
+    }
+
+    /// Read the validated entries without allocating a list.
+    pub fn iter(&self) -> impl Iterator<Item = Result<ValueName, WireError>> + '_ {
+        self.entries().map(|result| result.map(|(name, _)| name))
+    }
+
+    fn entries(&self) -> impl Iterator<Item = Result<Entry, WireError>> + '_ {
+        let mut fields = Fields::at(self.bytes, self.offset);
+        (0..self.count).map(move |_| read_entry(&mut fields))
+    }
+}
+
+fn read_entry(fields: &mut Fields<'_>) -> Result<Entry, WireError> {
+    fields.record(2)?;
+    let digest = *fields.fixed_bytes()?;
+    let offset = fields.offset();
+    let length = fields.uint()?;
+    Ok((ValueName { digest, length }, offset))
+}
 
 fn content_enum(
     fields: &mut Fields<'_>,
@@ -274,36 +311,57 @@ impl<'a> RecipeDeclaration<'a> {
     }
 
     fn entries(self, bytes: &[u8], offset: usize) -> Result<Vec<Entry>, ReadFailure> {
+        let mut entries = Vec::new();
+        self.visit_entries(bytes, offset, |entry| {
+            push(&mut entries, entry).map_err(ReadFailure::from)
+        })?;
+        Ok(entries)
+    }
+
+    fn visit_entries(
+        self,
+        bytes: &[u8],
+        offset: usize,
+        mut visit: impl FnMut(Entry) -> Result<(), ReadFailure>,
+    ) -> Result<RecipeEntries<'_>, ReadFailure> {
         if self.entry_count < 1 + u64::from(matches!(self.kind, RecipeKind::Blob(_))) {
             return Err(WireError::new(MalformedReason::OutOfRange, self.count_offset).into());
         }
         let mut fields = Fields::at(bytes, offset);
         let count = fields.array()?;
-        let mut entries = Vec::new();
+        let recipe = RecipeEntries {
+            name: self.name,
+            bytes: fields.remaining(),
+            offset: fields.offset(),
+            count,
+            pack_units: None,
+        };
+        let mut zero = None;
+        let mut overflow = None;
+        let mut total = 0_u64;
         for _ in 0..count {
-            fields.record(2)?;
-            let digest = *fields.fixed_bytes()?;
-            let offset = fields.offset();
-            let length = fields.uint()?;
-            push(&mut entries, (ValueName { digest, length }, offset))?;
+            let (entry, offset) = read_entry(&mut fields)?;
+            if entry.length == 0 {
+                zero.get_or_insert(offset);
+            }
+            if let Some(next) = total.checked_add(entry.length) {
+                total = next;
+            } else {
+                overflow.get_or_insert(offset);
+            }
+            visit((entry, offset))?;
         }
         fields.finish()?;
         if count != self.entry_count {
             return Err(WireError::new(MalformedReason::InconsistentCounts, offset).into());
         }
-        if let Some((_, offset)) = entries.iter().find(|(entry, _)| entry.length == 0) {
-            return Err(WireError::new(MalformedReason::OutOfRange, *offset).into());
-        }
-        let mut total = 0_u64;
-        for (entry, offset) in &entries {
-            total = total
-                .checked_add(entry.length)
-                .ok_or_else(|| WireError::new(MalformedReason::OutOfRange, *offset))?;
+        if let Some(offset) = zero.or(overflow) {
+            return Err(WireError::new(MalformedReason::OutOfRange, offset).into());
         }
         if total != self.name.length {
             return Err(WireError::new(MalformedReason::InconsistentCounts, offset).into());
         }
-        Ok(entries)
+        Ok(recipe)
     }
 }
 
@@ -444,17 +502,11 @@ impl<'a> GraphReader<'a, '_> {
 
     fn external(
         &mut self,
-        mut content: Fields<'a>,
+        content: Fields<'a>,
         registry: NonZeroU64,
         offset: usize,
     ) -> Result<(), ReadFailure> {
-        content.record(3)?;
-        content.record(2)?;
-        content_enum(&mut content, BLAKE3_256, registry)?;
-        let digest = *content.fixed_bytes()?;
-        let length = content.uint()?;
-        let media_type = content.option(Fields::text)?;
-        let name = ValueName { digest, length };
+        let ExternalBlob { name, media_type } = read_external(content, registry)?;
         self.claim_blob(name, false, media_type.map(Cow::Borrowed), offset)?;
         push(
             &mut self.graph.external_blobs,
@@ -689,13 +741,13 @@ impl<'a> GraphReader<'a, '_> {
                     units.try_reserve(1)?;
                     units.entry(unit.digest).or_insert(*bytes);
                 } else {
-                    *member = Member::DamagedUnit;
+                    *member = Member::DamagedUnit(*unit, bytes);
                 }
             }
         }
         for (member_index, member) in members.into_iter().enumerate() {
             match member {
-                Member::DamagedUnit => {}
+                Member::DamagedUnit(..) => {}
                 Member::Unit(unit, bytes) => {
                     let kind = match unit.kind {
                         UnitKind::Chunk if segment.units.contains_key(&unit.digest) => continue,
@@ -736,10 +788,10 @@ struct DirectoryEntry<'a> {
     length_offset: usize,
 }
 
-pub(in crate::v2) enum Member<'a> {
+pub(in crate::v2) enum Member<'a, E> {
     Unit(UnitDeclaration<'a>, &'a [u8]),
-    DamagedUnit,
-    Recipe(RecipeDeclaration<'a>, Vec<Entry>),
+    DamagedUnit(UnitDeclaration<'a>, &'a [u8]),
+    Recipe(RecipeDeclaration<'a>, E),
 }
 
 pub(in crate::v2) struct Pack<'a> {
@@ -804,7 +856,14 @@ impl<'a> Pack<'a> {
         })
     }
 
-    pub(in crate::v2) fn members(self) -> Result<Vec<Member<'a>>, ReadFailure> {
+    pub(in crate::v2) fn members(self) -> Result<Vec<Member<'a, Vec<Entry>>>, ReadFailure> {
+        self.members_with(RecipeDeclaration::entries)
+    }
+
+    fn members_with<E>(
+        self,
+        mut recipe_entries: impl FnMut(RecipeDeclaration<'a>, &'a [u8], usize) -> Result<E, ReadFailure>,
+    ) -> Result<Vec<Member<'a, E>>, ReadFailure> {
         let mut members = Vec::new();
         members.try_reserve_exact(self.directory.len())?;
         let mut bodies = self.bodies;
@@ -824,7 +883,7 @@ impl<'a> Pack<'a> {
                     Member::Unit(unit, bytes)
                 }
                 Declaration::Recipe(recipe) => {
-                    Member::Recipe(recipe, recipe.entries(bytes, offset)?)
+                    Member::Recipe(recipe, recipe_entries(recipe, bytes, offset)?)
                 }
             };
             members.push(member);
@@ -833,6 +892,22 @@ impl<'a> Pack<'a> {
         }
         Ok(members)
     }
+}
+
+fn read_external(
+    mut content: Fields<'_>,
+    registry: NonZeroU64,
+) -> Result<ExternalBlob<'_>, ReadFailure> {
+    content.record(3)?;
+    content.record(2)?;
+    content_enum(&mut content, BLAKE3_256, registry)?;
+    let digest = *content.fixed_bytes()?;
+    let length = content.uint()?;
+    let media_type = content.option(Fields::text)?;
+    Ok(ExternalBlob {
+        name: ValueName { digest, length },
+        media_type,
+    })
 }
 
 fn copy_unit<'a>(bytes: &[u8]) -> Result<Cow<'a, [u8]>, ReadFailure> {

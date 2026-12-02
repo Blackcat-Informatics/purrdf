@@ -11,7 +11,10 @@ use super::{
 };
 
 mod structural;
-pub use structural::{StructuralCursor, StructuralError, StructuralRange};
+pub use structural::{
+    StructuralAdvance, StructuralCursor, StructuralError, StructuralFramer, StructuralPart,
+    StructuralRange,
+};
 
 /// Caller-owned scratch storage. The codec opens no files or services.
 pub trait ReplayStorage: Read + Write + Seek {

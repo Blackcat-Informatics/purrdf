@@ -34,13 +34,15 @@ pub use visibility::{SuppressionClaim, SuppressionKind, SuppressionUnmatched, Vi
 
 type Digest = [u8; DIGEST_LENGTH];
 
+/// Parsed wire term expression used by a binding or suppression.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Leaf<'a> {
+pub struct Leaf<'a> {
     encoded: &'a [u8],
 }
 
 impl<'a> Leaf<'a> {
-    pub(super) fn nodes(self) -> impl Iterator<Item = LeafNode<'a>> {
+    /// Iterate over its nodes in preorder.
+    pub fn nodes(self) -> impl Iterator<Item = LeafNode<'a>> {
         let mut fields = Fields::new(self.encoded);
         core::iter::from_fn(move || {
             if fields.remaining().is_empty() {
@@ -51,10 +53,20 @@ impl<'a> Leaf<'a> {
     }
 }
 
+/// One node of a wire term expression.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum LeafNode<'a, Id = u64> {
+#[non_exhaustive]
+pub enum LeafNode<'a, Id = u64> {
+    /// Segment-local term ID.
     Term(Id),
-    Blank { frame: &'a Digest, label: &'a [u8] },
+    /// A foreign blank pair.
+    Blank {
+        /// Effective identifier of the defining frame.
+        frame: &'a Digest,
+        /// Label in the defining frame.
+        label: &'a [u8],
+    },
+    /// A triple expression whose three children follow in preorder.
     Triple,
 }
 

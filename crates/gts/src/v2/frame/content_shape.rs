@@ -1,0 +1,259 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+use purrdf_lex::cbor::head;
+
+use super::{FrameType, MalformedReason, WireError};
+use crate::v2::fields::{Fields, OptionShape, wire_head_width};
+use crate::v2::{BLAKE3_256, DIGEST_LENGTH};
+
+#[derive(Clone, Copy, Debug)]
+enum Field {
+    Record(u64),
+    Uint,
+    Digest,
+    ExternalAlgorithm,
+    ExternalDigest,
+    Runs,
+    Media,
+    MediaTag,
+    Text,
+}
+
+use Field::{Digest, ExternalAlgorithm, ExternalDigest, Media, MediaTag, Record, Runs, Text, Uint};
+
+const RUN: &[Field] = &[Record(2), Uint, Uint];
+
+/// Registry content grammar, independent of how the caller supplies the bytes.
+#[derive(Debug)]
+pub(in crate::v2) struct ContentShape {
+    fields: &'static [Field],
+    runs: u64,
+    run_fields: &'static [Field],
+    closed: u128,
+    option: (usize, u64),
+    media_text: bool,
+    external_algorithm: u64,
+    offset: usize,
+    token_offset: usize,
+    token: [u8; 9],
+    token_len: usize,
+    body: u64,
+    text: bool,
+    utf8_tail: [u8; 4],
+    utf8_len: usize,
+}
+
+impl ContentShape {
+    pub(in crate::v2) const fn new(frame_type: u64, offset: usize) -> Self {
+        let frame_type = FrameType::from_code(frame_type);
+        let fields: &[Field] = match frame_type {
+            None => &[],
+            Some(FrameType::Terms) => &[Record(4), Uint, Runs, Uint, Uint],
+            Some(
+                FrameType::Quads
+                | FrameType::ReifierBindings
+                | FrameType::Annotations
+                | FrameType::Pack,
+            ) => &[Record(2), Uint, Uint],
+            Some(FrameType::EmptyGraphs | FrameType::Bindings | FrameType::Suppress) => {
+                &[Record(1), Uint]
+            }
+            Some(FrameType::Chunk) => &[Record(1), Digest],
+            Some(FrameType::Blob) => &[Record(2), Digest, Media, MediaTag],
+            Some(FrameType::Recipe) => &[Record(4), Digest, Uint, Media, MediaTag, Uint],
+            Some(FrameType::Value) => &[Record(3), Digest, Uint, Uint],
+            Some(FrameType::External) => &[
+                Record(3),
+                Record(2),
+                ExternalAlgorithm,
+                ExternalDigest,
+                Uint,
+                Media,
+                MediaTag,
+            ],
+            Some(FrameType::Commit | FrameType::Index) => &[Record(2), Uint, Digest],
+            Some(FrameType::Parity) => &[Record(5), Uint, Uint, Uint, Digest, Digest],
+        };
+        Self {
+            fields,
+            runs: 0,
+            run_fields: &[],
+            closed: if frame_type.is_none() { 1 } else { 0 },
+            option: (0, 0),
+            media_text: false,
+            external_algorithm: 0,
+            offset,
+            token_offset: offset,
+            token: [0; 9],
+            token_len: 0,
+            body: 0,
+            text: false,
+            utf8_tail: [0; 4],
+            utf8_len: 0,
+        }
+    }
+
+    pub(in crate::v2) fn feed(&mut self, mut bytes: &[u8]) -> Result<(), WireError> {
+        while !bytes.is_empty() {
+            if self.body != 0 {
+                let taken = self.body.min(bytes.len() as u64) as usize;
+                let (body, rest) = bytes.split_at(taken);
+                self.body -= taken as u64;
+                if self.text {
+                    self.check_text(body)?;
+                }
+                self.offset = self.offset.saturating_add(taken);
+                bytes = rest;
+                continue;
+            }
+            if self.token_len == 0 {
+                self.token_offset = self.offset;
+                self.token[0] = bytes[0];
+                self.token_len = 1;
+                self.offset = self.offset.saturating_add(1);
+                bytes = &bytes[1..];
+            }
+            let width = wire_head_width(self.token[0]);
+            let taken = (width - self.token_len).min(bytes.len());
+            let end = self.token_len + taken;
+            self.token[self.token_len..end].copy_from_slice(&bytes[..taken]);
+            self.token_len = end;
+            self.offset = self.offset.saturating_add(taken);
+            bytes = &bytes[taken..];
+            if end == width {
+                self.token_len = 0;
+                self.check_token(width)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::v2) fn finish(self) -> Result<(), WireError> {
+        if self.body != 0 || self.token_len != 0 {
+            return Err(WireError::new(
+                MalformedReason::WrongLength,
+                self.token_offset,
+            ));
+        }
+        if self.closed != 0 || self.runs != 0 || self.media_text || !self.fields.is_empty() {
+            return Err(WireError::new(MalformedReason::WrongLength, self.offset));
+        }
+        Ok(())
+    }
+
+    fn next_field(&mut self) -> Option<Field> {
+        if self.runs != 0 {
+            let (&field, rest) = self.run_fields.split_first()?;
+            self.run_fields = rest;
+            if rest.is_empty() {
+                self.runs -= 1;
+                self.run_fields = RUN;
+            }
+            return Some(field);
+        }
+        if core::mem::take(&mut self.media_text) {
+            return Some(Text);
+        }
+        let (&field, rest) = self.fields.split_first()?;
+        self.fields = rest;
+        Some(field)
+    }
+
+    fn check_token(&mut self, width: usize) -> Result<(), WireError> {
+        let offset = self.token_offset;
+        let wrong_type = WireError::new(MalformedReason::WrongType, offset);
+        let wrong_length = WireError::new(MalformedReason::WrongLength, offset);
+        let field = if self.closed == 0 {
+            Some(self.next_field().ok_or(wrong_length)?)
+        } else {
+            self.closed -= 1;
+            None
+        };
+        if field.is_none() && matches!(self.token[0], 0xf4 | 0xf5) {
+            return Ok(());
+        }
+        let (major, argument) = Fields::new(&self.token[..width])
+            .typed_argument()
+            .map_err(|cause| WireError::new(cause.reason, offset))?;
+        let array = head::ARRAY;
+        let uint = head::UNSIGNED;
+        match field {
+            Some(Record(count)) if major == array => {
+                if count != argument {
+                    return Err(wrong_length);
+                }
+            }
+            Some(Uint) if major == uint => {}
+            Some(Digest | ExternalDigest) if major == head::BYTES => {
+                if (matches!(field, Some(Digest)) || self.external_algorithm == BLAKE3_256)
+                    && argument != DIGEST_LENGTH as u64
+                {
+                    return Err(wrong_length);
+                }
+            }
+            Some(ExternalAlgorithm) if major == uint => self.external_algorithm = argument,
+            Some(Runs) if major == array => {
+                self.runs = argument;
+                self.run_fields = RUN;
+            }
+            Some(Media) if major == array => {
+                if argument == 0 {
+                    return Err(wrong_length);
+                }
+                self.option = (offset, argument);
+            }
+            Some(MediaTag) if major == uint => {
+                let (start, count) = self.option;
+                match OptionShape::from_tag(count, start, argument, offset)? {
+                    OptionShape::Absent => {}
+                    OptionShape::Present => self.media_text = true,
+                    OptionShape::Unknown { .. } => self.closed = u128::from(count - 1),
+                }
+            }
+            Some(Text) if major == head::TEXT => {}
+            Some(_) => return Err(wrong_type),
+            None => {
+                if major == array {
+                    self.closed += u128::from(argument);
+                }
+            }
+        }
+        if matches!(major, head::BYTES | head::TEXT) {
+            self.body = argument;
+            self.text = major == head::TEXT;
+        }
+        Ok(())
+    }
+
+    fn check_text(&mut self, mut bytes: &[u8]) -> Result<(), WireError> {
+        let error = WireError::new(MalformedReason::WrongType, self.token_offset);
+        if self.utf8_len != 0 {
+            // Finish the code point split across feeds before checking this slice.
+            let width = match self.utf8_tail[0] {
+                0xc2..=0xdf => 2,
+                0xe0..=0xef => 3,
+                _ => 4,
+            };
+            let taken = (width - self.utf8_len).min(bytes.len());
+            let end = self.utf8_len + taken;
+            self.utf8_tail[self.utf8_len..end].copy_from_slice(&bytes[..taken]);
+            if end < width && self.body != 0 {
+                self.utf8_len = end;
+                return Ok(());
+            }
+            core::str::from_utf8(&self.utf8_tail[..end]).map_err(|_| error)?;
+            self.utf8_len = 0;
+            bytes = &bytes[taken..];
+        }
+        if let Err(invalid) = core::str::from_utf8(bytes) {
+            if invalid.error_len().is_some() || self.body == 0 {
+                return Err(error);
+            }
+            let tail = &bytes[invalid.valid_up_to()..];
+            self.utf8_tail[..tail.len()].copy_from_slice(tail);
+            self.utf8_len = tail.len();
+        }
+        Ok(())
+    }
+}

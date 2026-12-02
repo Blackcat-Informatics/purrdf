@@ -126,6 +126,107 @@ fn signature_outcomes_follow_the_pinned_reader_vectors() {
 }
 
 #[test]
+fn signature_order_boundary_matches_in_whole_and_fragmented_reads() {
+    use purrdf_gts::v2::forward::{Event, FrameFoldChange, PayloadVerdict, ResultCursor, Stream};
+    use purrdf_gts::v2::{
+        MalformedReason, PayloadOutcome, PayloadRefusal, PayloadUnchecked, ReadFailure,
+    };
+
+    let manifest = json::read(include_str!("fixtures/v2/P6/sig-order-prefix.json")).unwrap();
+    for case in manifest["cases"].as_array().unwrap() {
+        let (bytes, unordered) = match case["input_file"].as_str().unwrap() {
+            "sig-order-prefix.byte-3373.bin" => (
+                include_bytes!("fixtures/v2/P6/sig-order-prefix.byte-3373.bin").as_slice(),
+                false,
+            ),
+            "sig-order-prefix.byte-3374.bin" => (
+                include_bytes!("fixtures/v2/P6/sig-order-prefix.byte-3374.bin").as_slice(),
+                true,
+            ),
+            name => panic!("unknown signature order fixture {name}"),
+        };
+        let report = pinned_report(case);
+        let mut capacity = ReadCapacity::default();
+        capacity.payload.stored_bytes_per_frame =
+            case["capacity"]["stored_bytes_per_frame"].as_u64().unwrap();
+        let oversized = capacity.payload.stored_bytes_per_frame == 64;
+        let expected_count = if unordered || oversized { 0 } else { 3 };
+        let ReadGraph::Second(graph) =
+            read_with_signature_inputs(bytes, capacity, &inputs(&report)).unwrap()
+        else {
+            panic!("expected a generation 2 segment");
+        };
+        assert_eq!(
+            graph
+                .frame_failures
+                .iter()
+                .any(|entry| matches!(&entry.failure,
+            ReadFailure::Wire(cause) if cause.reason == MalformedReason::UnorderedOrRepeated)),
+            unordered
+        );
+        let [wire] = graph.frame_wire.as_slice() else {
+            panic!("expected one retained frame");
+        };
+        assert_eq!(
+            wire.payload,
+            if oversized {
+                PayloadOutcome::Unchecked(PayloadUnchecked::ExceedsCapacity)
+            } else {
+                PayloadOutcome::Verified
+            }
+        );
+        let checks: Vec<_> = graph
+            .signatures
+            .iter()
+            .flat_map(|frame| &frame.checks)
+            .collect();
+        assert_eq!(checks.len(), expected_count);
+        assert!(
+            checks.iter().all(
+                |check| check.status == SignatureStatus::Invalid(SignatureInvalid::ValueLength)
+            )
+        );
+
+        for width in [1, 3373, bytes.len()] {
+            let mut stream = Stream::with_signatures(capacity, inputs(&report));
+            let mut count = 0;
+            let mut check_fold = |frame: &purrdf_gts::v2::forward::FrameFoldResult| {
+                count += 1;
+                assert_eq!(
+                    frame.findings.wire.map(|cause| cause.reason),
+                    unordered.then_some(MalformedReason::UnorderedOrRepeated)
+                );
+                assert_eq!(
+                    matches!(
+                        frame.checks.payload,
+                        PayloadVerdict::Unchecked(PayloadRefusal::StoredSize(_))
+                    ),
+                    oversized
+                );
+                assert!(frame.signatures.iter().eq(checks.iter().copied()));
+            };
+            for chunk in bytes.chunks(width) {
+                stream
+                    .feed(chunk, |event| {
+                        if let Event::Fold(frame) = event {
+                            check_fold(&frame);
+                        }
+                    })
+                    .unwrap();
+            }
+            stream
+                .result_delta(true, &mut ResultCursor::default(), |change| {
+                    if let FrameFoldChange::Set(frame) = change {
+                        check_fold(frame);
+                    }
+                })
+                .unwrap();
+            assert_eq!(count, 1);
+        }
+    }
+}
+
+#[test]
 fn caller_trust_changes_authentication_without_changing_signature_status() {
     let bytes = include_bytes!("fixtures/v2/P6/ed25519-honest.bin");
     let manifest = json::read(include_str!("fixtures/v2/P6/ed25519-honest.json")).unwrap();

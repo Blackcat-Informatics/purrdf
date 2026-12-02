@@ -1,16 +1,21 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
+mod content_shape;
+mod signature_shape;
+
+pub(super) use content_shape::ContentShape;
+pub(super) use signature_shape::SignatureShape;
+
 use super::signature::SignatureRecord;
 use core::num::NonZeroU64;
 
-use super::fields::{Fields, OptionShape};
+use super::fields::Fields;
 use super::parity::ParityClaim;
 use super::payload::PayloadWire;
 use super::{
-    BLAKE3_256, CommitClaim, DIGEST_LENGTH, FRAME_FIELDS, LinkCheck, LinkState, MalformedReason,
-    PayloadBudget, PayloadCheck, PayloadResourceError, PayloadState, REGISTRY_VERSION, StoredState,
-    WireError,
+    CommitClaim, DIGEST_LENGTH, FRAME_FIELDS, LinkCheck, LinkState, MalformedReason, PayloadBudget,
+    PayloadCheck, PayloadResourceError, PayloadState, REGISTRY_VERSION, StoredState, WireError,
 };
 
 /// Frame types of GTS registry version 1.
@@ -154,16 +159,36 @@ pub enum FrameField {
 pub struct FrameEnvelope<'a> {
     bytes: &'a [u8],
     ends: [usize; FRAME_FIELDS],
+    payload_omitted: usize,
+    elided_content: Option<&'a ElidedContent>,
+    elided_signatures: Option<&'a ElidedSignatures>,
+}
+
+/// Link evidence retained while the original content bytes passed through.
+#[derive(Debug)]
+pub(super) struct ElidedContent {
+    pub(super) omitted: usize,
+    pub(super) shape: Result<(), WireError>,
+    pub(super) parity: Option<ParityClaim>,
+    pub(super) identities: [Option<([u8; DIGEST_LENGTH], [u8; DIGEST_LENGTH])>; 2],
+}
+
+/// Grammar and ordering checked against the original signature bytes.
+#[derive(Debug)]
+pub(super) struct ElidedSignatures {
+    pub(super) omitted: usize,
+    known_registry: Result<(), WireError>,
+    later_registry: Result<(), WireError>,
 }
 
 pub(super) struct FrameWire<'a> {
-    frame_type: Option<u64>,
-    unknown_type: Option<UnknownFrameType>,
+    pub(super) frame_type: Option<u64>,
+    pub(super) unknown_type: Option<UnknownFrameType>,
     pub(super) link: LinkCheck,
-    payload: PayloadWire<'a>,
+    pub(super) payload: PayloadWire<'a>,
     pub(super) malformed: Option<WireError>,
-    parity_envelope_damaged: bool,
-    signatures_valid: bool,
+    pub(super) parity_envelope_damaged: bool,
+    pub(super) signatures_valid: bool,
 }
 
 impl FrameWire<'_> {
@@ -176,7 +201,61 @@ impl FrameWire<'_> {
 
 impl<'a> FrameEnvelope<'a> {
     pub(super) const fn new(bytes: &'a [u8], ends: [usize; FRAME_FIELDS]) -> Self {
-        Self { bytes, ends }
+        Self {
+            bytes,
+            ends,
+            payload_omitted: 0,
+            elided_content: None,
+            elided_signatures: None,
+        }
+    }
+
+    pub(super) const fn with_elision(
+        mut self,
+        payload: usize,
+        content: Option<&'a ElidedContent>,
+        signatures: Option<&'a ElidedSignatures>,
+    ) -> Self {
+        self.payload_omitted = payload;
+        self.elided_content = content;
+        self.elided_signatures = signatures;
+        self
+    }
+
+    pub(super) const fn has_elision(&self) -> bool {
+        self.payload_omitted != 0
+            || self.elided_content.is_some()
+            || self.elided_signatures.is_some()
+    }
+
+    pub(super) const fn content_elision(&self) -> Option<&ElidedContent> {
+        self.elided_content
+    }
+
+    pub(super) const fn field_length(&self, field: FrameField) -> u64 {
+        let index = field as usize;
+        let length = self.ends[index] - self.ends[index - 1];
+        let omitted = match field {
+            FrameField::Payload => self.payload_omitted,
+            FrameField::Content => match self.elided_content {
+                Some(content) => content.omitted,
+                None => 0,
+            },
+            FrameField::Signatures => match self.elided_signatures {
+                Some(signatures) => signatures.omitted,
+                None => 0,
+            },
+            _ => 0,
+        };
+        (length + omitted) as u64
+    }
+
+    pub(super) const fn elided_payload_length(&self) -> Option<u64> {
+        if self.payload_omitted == 0 {
+            return None;
+        }
+        let index = FrameField::Payload as usize;
+        Some((self.ends[index] - self.ends[index - 1] + self.payload_omitted) as u64)
     }
 
     pub(super) const fn bytes(&self) -> &'a [u8] {
@@ -191,11 +270,21 @@ impl<'a> FrameEnvelope<'a> {
     #[must_use]
     pub fn field(&self, field: FrameField) -> &'a [u8] {
         let index = field as usize;
-        &self.bytes[self.start(field)..self.ends[index]]
+        &self.bytes[self.ends[index - 1]..self.ends[index]]
     }
 
     pub(super) const fn start(&self, field: FrameField) -> usize {
-        self.ends[field as usize - 1]
+        let index = field as usize;
+        let mut offset = self.ends[index - 1];
+        if index > FrameField::Content as usize
+            && let Some(content) = self.elided_content
+        {
+            offset += content.omitted;
+        }
+        if index > FrameField::Payload as usize {
+            offset += self.payload_omitted;
+        }
+        offset
     }
 
     pub(super) fn read_field(&self, field: FrameField) -> Fields<'a> {
@@ -222,31 +311,26 @@ impl<'a> FrameEnvelope<'a> {
         registry: NonZeroU64,
         budget: &mut PayloadBudget,
     ) -> Result<FrameCheck<'a>, PayloadResourceError> {
-        self.check_prepared(self.check_wire(predecessor, witness, registry), budget)
+        self.check_prepared(&self.check_wire(predecessor, witness, registry), budget)
     }
 
     pub(super) fn check_prepared(
         &self,
-        wire: FrameWire<'a>,
+        wire: &FrameWire<'a>,
         budget: &mut PayloadBudget,
     ) -> Result<FrameCheck<'a>, PayloadResourceError> {
         let payload = self.check_payload(wire.payload, budget)?;
-        let known = wire.frame_type.and_then(FrameType::from_code);
-        let mut malformed = wire
-            .malformed
-            .or_else(|| self.check_type_length(known))
-            .or(payload.malformed);
-        let mut commit_claim = None;
-        if known == Some(FrameType::Commit)
-            && malformed.is_none()
-            && budget.admits_content(self.field(FrameField::Content).len() as u64)
-        {
-            match read_commit_claim(&mut self.read_field(FrameField::Content)) {
-                Ok(claim) => commit_claim = Some(claim),
-                Err(error) => malformed = Some(error),
-            }
-        }
-        Ok(FrameCheck {
+        Ok(self.finish_prepared(wire, payload, budget))
+    }
+
+    pub(super) fn finish_prepared(
+        &self,
+        wire: &FrameWire<'a>,
+        payload: PayloadCheck<'a>,
+        budget: &PayloadBudget,
+    ) -> FrameCheck<'a> {
+        let (malformed, commit_claim) = self.commit_claim(wire, payload.malformed, budget);
+        FrameCheck {
             frame_type: wire.frame_type,
             unknown_type: wire.unknown_type,
             link: wire.link,
@@ -255,7 +339,31 @@ impl<'a> FrameEnvelope<'a> {
             commit_claim,
             parity_envelope_damaged: wire.parity_envelope_damaged,
             signatures_valid: wire.signatures_valid,
-        })
+        }
+    }
+
+    pub(super) fn commit_claim(
+        &self,
+        wire: &FrameWire<'_>,
+        payload_malformed: Option<WireError>,
+        budget: &PayloadBudget,
+    ) -> (Option<WireError>, Option<CommitClaim<'a>>) {
+        let known = wire.frame_type.and_then(FrameType::from_code);
+        let mut malformed = wire
+            .malformed
+            .or_else(|| self.check_type_length(known))
+            .or(payload_malformed);
+        let mut commit_claim = None;
+        if known == Some(FrameType::Commit)
+            && malformed.is_none()
+            && budget.admits_content(self.field_length(FrameField::Content))
+        {
+            match read_commit_claim(&mut self.read_field(FrameField::Content)) {
+                Ok(claim) => commit_claim = Some(claim),
+                Err(error) => malformed = Some(error),
+            }
+        }
+        (malformed, commit_claim)
     }
 
     pub(super) fn passes_framing_test(
@@ -296,6 +404,14 @@ impl<'a> FrameEnvelope<'a> {
         witness: Option<&Self>,
         registry: NonZeroU64,
     ) -> FrameWire<'a> {
+        self.check_wire_with_link(self.check_link(predecessor, witness), registry)
+    }
+
+    pub(super) fn check_wire_with_link(
+        &self,
+        link: LinkCheck,
+        registry: NonZeroU64,
+    ) -> FrameWire<'a> {
         let frame_type = self.read_field(FrameField::FrameType).uint();
         let critical = self.read_field(FrameField::Critical).boolean();
         let transparent = self.read_field(FrameField::Transparent).boolean();
@@ -312,7 +428,6 @@ impl<'a> FrameEnvelope<'a> {
             _ => None,
         };
         let signature_error = self.check_signatures(registry).err();
-        let link = self.check_link(predecessor, witness);
         let payload = self.payload_wire(registry);
         let malformed = outer
             .err()
@@ -323,7 +438,7 @@ impl<'a> FrameEnvelope<'a> {
         let parity_envelope_damaged = known == Some(FrameType::Parity)
             && (malformed.is_some()
                 || self.field(FrameField::Storage) != [0x81, 1]
-                || self.field(FrameField::Signatures) != [0x80]);
+                || self.field_length(FrameField::Signatures) != 1);
         FrameWire {
             frame_type: frame_type.ok(),
             unknown_type,
@@ -374,28 +489,29 @@ impl<'a> FrameEnvelope<'a> {
     }
 
     fn check_signatures(&self, registry: NonZeroU64) -> Result<(), WireError> {
-        let base = self.start(FrameField::Signatures);
-        let bytes = self.field(FrameField::Signatures);
-        let mut fields = Fields::at(bytes, base);
-        let count = fields.array()?;
-        let mut previous = None;
-        for _ in 0..count {
-            let start = fields.offset();
-            SignatureRecord::read(&mut fields, registry)?;
-            let record = &bytes[start - base..fields.offset() - base];
-            if previous.is_some_and(|previous| previous >= record) {
-                return Err(WireError::new(MalformedReason::UnorderedOrRepeated, start));
-            }
-            previous = Some(record);
+        if let Some(signatures) = self.elided_signatures {
+            return if registry.get() <= REGISTRY_VERSION {
+                signatures.known_registry
+            } else {
+                signatures.later_registry
+            };
         }
-        Ok(())
+        check_signature_list(
+            self.field(FrameField::Signatures),
+            self.start(FrameField::Signatures),
+            registry,
+        )
     }
 
     pub(super) fn check_identity_shape(&self) -> Result<(), WireError> {
         let frame_type = self.read_field(FrameField::FrameType).uint()?;
         self.read_field(FrameField::Critical).boolean()?;
         self.read_field(FrameField::Transparent).boolean()?;
-        check_content_shape(frame_type, &mut self.read_field(FrameField::Content))?;
+        if let Some(content) = self.elided_content {
+            content.shape?;
+        } else {
+            check_content_shape(frame_type, self.read_field(FrameField::Content))?;
+        }
         self.read_field(FrameField::DecodedLength).uint()?;
         self.read_field(FrameField::PayloadDigest)
             .fixed_bytes::<DIGEST_LENGTH>()?;
@@ -434,100 +550,34 @@ pub(super) fn check_type_length(
     Ok(())
 }
 
-/// The registry version 1 shapes, with value checks left to the content phase.
-pub(super) fn check_content_shape(
-    frame_type: u64,
-    fields: &mut Fields<'_>,
-) -> Result<(), WireError> {
-    let Some(frame_type) = FrameType::from_code(frame_type) else {
-        return fields.closed_value();
-    };
-    match frame_type {
-        FrameType::Terms => {
-            fields.record(4)?;
-            fields.uint()?;
-            for _ in 0..fields.array()? {
-                fields.record(2)?;
-                fields.uint()?;
-                fields.uint()?;
-            }
-            fields.uint()?;
-            fields.uint()?;
+// P6 section 1 fixes this value independently of reader capacity and registry.
+const SIGNATURE_ORDER_PREFIX: usize = 3373;
+
+fn check_signature_list(bytes: &[u8], base: usize, registry: NonZeroU64) -> Result<(), WireError> {
+    let mut fields = Fields::at(bytes, base);
+    let count = fields.array()?;
+    let mut previous = None;
+    for _ in 0..count {
+        let start = fields.offset();
+        let signature = SignatureRecord::read(&mut fields, registry)?;
+        let end =
+            fields.offset() - base - signature.value.len().saturating_sub(SIGNATURE_ORDER_PREFIX);
+        let key = &bytes[start - base..end];
+        if previous.is_some_and(|previous| previous >= key) {
+            return Err(WireError::new(MalformedReason::UnorderedOrRepeated, start));
         }
-        FrameType::Quads
-        | FrameType::ReifierBindings
-        | FrameType::Annotations
-        | FrameType::Pack => {
-            fields.record(2)?;
-            fields.uint()?;
-            fields.uint()?;
-        }
-        FrameType::EmptyGraphs | FrameType::Bindings | FrameType::Suppress => {
-            fields.record(1)?;
-            fields.uint()?;
-        }
-        FrameType::Chunk | FrameType::Blob => {
-            fields.record(if frame_type == FrameType::Chunk { 1 } else { 2 })?;
-            fields.fixed_bytes::<DIGEST_LENGTH>()?;
-            if frame_type == FrameType::Blob {
-                media_type_shape(fields)?;
-            }
-        }
-        FrameType::Recipe | FrameType::Value => {
-            fields.record(if frame_type == FrameType::Recipe {
-                4
-            } else {
-                3
-            })?;
-            fields.fixed_bytes::<DIGEST_LENGTH>()?;
-            fields.uint()?;
-            if frame_type == FrameType::Recipe {
-                media_type_shape(fields)?;
-            }
-            fields.uint()?;
-        }
-        FrameType::External => {
-            fields.record(3)?;
-            fields.record(2)?;
-            if fields.uint()? == BLAKE3_256 {
-                fields.fixed_bytes::<DIGEST_LENGTH>()?;
-            } else {
-                fields.bytes()?;
-            }
-            fields.uint()?;
-            media_type_shape(fields)?;
-        }
-        FrameType::Commit => {
-            read_commit_claim(fields)?;
-        }
-        FrameType::Index => {
-            fields.count_and_digest()?;
-        }
-        FrameType::Parity => {
-            ParityClaim::read(fields)?;
-        }
+        previous = Some(key);
     }
     Ok(())
+}
+
+pub(super) fn check_content_shape(frame_type: u64, fields: Fields<'_>) -> Result<(), WireError> {
+    let mut shape = ContentShape::new(frame_type, fields.offset());
+    shape.feed(fields.remaining())?;
+    shape.finish()
 }
 
 fn read_commit_claim<'a>(fields: &mut Fields<'a>) -> Result<CommitClaim<'a>, WireError> {
     let (count, root) = fields.count_and_digest()?;
     Ok(CommitClaim { count, root })
-}
-
-fn media_type_shape(fields: &mut Fields<'_>) -> Result<(), WireError> {
-    match fields.option_shape()? {
-        OptionShape::Absent => {}
-        OptionShape::Present => {
-            fields.text()?;
-        }
-        OptionShape::Unknown { remaining, .. } => {
-            // The unregistered tag is a value error. Its children must still
-            // meet the closed grammar before these bytes can enter a link.
-            for _ in 0..remaining {
-                fields.closed_value()?;
-            }
-        }
-    }
-    Ok(())
 }

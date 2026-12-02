@@ -12,8 +12,8 @@ use purrdf_lex::cbor::head;
 use crate::cose::composite;
 use crate::mldsa65;
 
-use super::fields::Fields;
-use super::{DIGEST_LENGTH, MalformedReason, REGISTRY_VERSION, WireError};
+use super::fields::{Fields, push};
+use super::{DIGEST_LENGTH, MalformedReason, REGISTRY_VERSION, ReadFailure, WireError};
 
 type Digest = [u8; DIGEST_LENGTH];
 pub(super) const ED25519: u64 = 1;
@@ -47,6 +47,16 @@ pub struct SignatureInputs<'a> {
     held: Vec<HeldKey<'a>>,
 }
 
+pub(super) struct SignatureScope<'a> {
+    pub(super) registry: NonZeroU64,
+    pub(super) header: &'a Digest,
+    pub(super) identifier: &'a Digest,
+    pub(super) ordinary: u64,
+    pub(super) run_start: u64,
+    pub(super) link_holds: bool,
+    pub(super) eligible: bool,
+}
+
 impl<'a> SignatureInputs<'a> {
     /// Sort the two sets by their encodings and remove exact duplicates.
     #[must_use]
@@ -77,6 +87,42 @@ impl<'a> SignatureInputs<'a> {
     #[must_use]
     pub fn held_keys(&self) -> &[HeldKey<'a>] {
         &self.held
+    }
+
+    pub(super) fn check_records(
+        &self,
+        mut fields: Fields<'_>,
+        scope: &SignatureScope<'_>,
+    ) -> Result<(Vec<SignatureCheck>, bool), ReadFailure> {
+        let count = fields.array()?;
+        let mut checks = Vec::new();
+        let mut authenticates = false;
+        for _ in 0..count {
+            let signature = SignatureRecord::read(&mut fields, scope.registry)?;
+            let status = self
+                .verify(&signature, scope.header, scope.identifier)
+                .map_err(ReadFailure::Signature)?;
+            let covered = status == SignatureStatus::Valid && scope.link_holds;
+            let authenticated =
+                covered && scope.eligible && self.trusted.binary_search(signature.key_id).is_ok();
+            authenticates |= authenticated;
+            push(
+                &mut checks,
+                SignatureCheck {
+                    algorithm: signature.algorithm,
+                    key_id: *signature.key_id,
+                    status,
+                    coverage_first: if covered {
+                        scope.run_start
+                    } else {
+                        scope.ordinary
+                    },
+                    coverage_end: scope.ordinary + u64::from(covered),
+                    authenticated,
+                },
+            )?;
+        }
+        Ok((checks, authenticates))
     }
 
     pub(super) fn verify(
@@ -262,7 +308,7 @@ pub struct SegmentAuthentication {
     pub head: [u8; DIGEST_LENGTH],
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 struct CoverageCount {
     linked: u64,
     authenticated: u64,
@@ -292,6 +338,7 @@ impl CoverageCount {
     }
 }
 
+#[derive(Clone, Debug)]
 pub(super) struct AuthenticationProgress {
     /// Last counted non-index head; the live verifier can advance through a closing index.
     head: Digest,
@@ -310,6 +357,30 @@ impl AuthenticationProgress {
             ordinary: CoverageCount::default(),
             suppression: CoverageCount::default(),
         }
+    }
+
+    pub(super) fn record_frame(
+        &mut self,
+        inputs: &SignatureInputs<'_>,
+        fields: Option<Fields<'_>>,
+        mut scope: SignatureScope<'_>,
+        kind: Option<super::FrameType>,
+    ) -> Result<(Vec<SignatureCheck>, bool), ReadFailure> {
+        if !scope.link_holds {
+            self.begin_run(scope.ordinary + 1);
+        }
+        if kind != Some(super::FrameType::Index) {
+            self.count_frame(*scope.identifier, scope.link_holds);
+        }
+        let Some(fields) = fields else {
+            return Ok((Vec::new(), false));
+        };
+        scope.run_start = self.run_start;
+        let (checks, trusted) = inputs.check_records(fields, &scope)?;
+        if trusted {
+            self.authenticate(kind == Some(super::FrameType::Commit) && scope.eligible);
+        }
+        Ok((checks, trusted))
     }
 
     pub(super) const fn begin_run(&mut self, first: u64) {
@@ -375,16 +446,24 @@ impl<'a> SignatureRecord<'a> {
     pub(super) fn read(fields: &mut Fields<'a>, registry: NonZeroU64) -> Result<Self, WireError> {
         fields.record(3)?;
         let offset = fields.offset();
-        let algorithm = fields.uint()?;
-        if algorithm == 0 || (algorithm > COMPOSITE && registry.get() <= REGISTRY_VERSION) {
-            return Err(WireError::new(MalformedReason::UnregisteredValue, offset));
-        }
+        let algorithm = signature_algorithm(fields.uint()?, registry, offset)?;
         Ok(Self {
             algorithm,
             key_id: fields.fixed_bytes()?,
             value: fields.bytes()?,
         })
     }
+}
+
+pub(super) fn signature_algorithm(
+    algorithm: u64,
+    registry: NonZeroU64,
+    offset: usize,
+) -> Result<u64, WireError> {
+    if algorithm == 0 || (algorithm > COMPOSITE && registry.get() <= REGISTRY_VERSION) {
+        return Err(WireError::new(MalformedReason::UnregisteredValue, offset));
+    }
+    Ok(algorithm)
 }
 
 pub(super) fn key_identifier(algorithm: u64, public_key: &[u8]) -> Digest {

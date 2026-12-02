@@ -308,7 +308,7 @@ impl SegmentVerifier {
                     &checked,
                     self.next_term,
                     self.registry,
-                    budget.admits_content(frame.field(FrameField::Content).len() as u64),
+                    budget.admits_content(frame.field_length(FrameField::Content)),
                     self.content_stopped,
                 )
                 .map_err(SegmentCheckError::Framing)?,

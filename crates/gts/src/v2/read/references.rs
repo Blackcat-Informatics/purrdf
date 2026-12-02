@@ -5,6 +5,7 @@ use core::num::NonZeroU64;
 
 use crate::v2::fields::Fields;
 use crate::v2::references::{LocalTerms, ReferenceLocation, decode_bindings, decode_suppressions};
+use crate::v2::signature::AuthenticationProgress;
 use crate::v2::{FrameType, REGISTRY_VERSION, ReadError, ReadFailure};
 
 use super::{GraphReader, Segment};
@@ -37,8 +38,8 @@ impl Default for Visibility {
     }
 }
 
-#[derive(Default)]
-pub(super) struct VisibilityProgress {
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::v2) struct VisibilityProgress {
     suppress: u64,
     folded: u64,
     unauthenticated: u64,
@@ -46,7 +47,7 @@ pub(super) struct VisibilityProgress {
 }
 
 impl VisibilityProgress {
-    pub(super) fn observe(&mut self, kind: Option<u64>, registry: Option<NonZeroU64>) {
+    pub(in crate::v2) fn observe(&mut self, kind: Option<u64>, registry: Option<NonZeroU64>) {
         const SEALED: u64 = 18;
         if kind == Some(FrameType::Suppress as u64) {
             self.suppress += 1;
@@ -59,12 +60,22 @@ impl VisibilityProgress {
         }
     }
 
-    pub(super) const fn settle_segment(&mut self, segment: &Segment<'_>) {
-        self.folded += segment.authentication.folded_suppressions();
-        self.unauthenticated += segment.authentication.unauthenticated_suppressions();
+    pub(in crate::v2) const fn settle(&mut self, authentication: &AuthenticationProgress) {
+        self.folded += authentication.folded_suppressions();
+        self.unauthenticated += authentication.unauthenticated_suppressions();
     }
 
-    pub(super) const fn finish(&self) -> Visibility {
+    pub(in crate::v2) const fn finish_with(
+        mut self,
+        current: Option<&AuthenticationProgress>,
+    ) -> Visibility {
+        if let Some(current) = current {
+            self.settle(current);
+        }
+        self.finish()
+    }
+
+    const fn finish(&self) -> Visibility {
         let unfolded_suppress = self.suppress - self.folded;
         if unfolded_suppress == 0 && self.sealed == 0 {
             Visibility::Complete {

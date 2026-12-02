@@ -1604,6 +1604,9 @@ fn unknown_critical_frame_stops_only_its_segment_and_keeps_payload_checks() {
 
 #[test]
 fn registry_one_treats_a_sealed_code_as_unknown_critical_not_unopened() {
+    use purrdf_gts::v2::forward::{
+        Event, FrameFold, FrameFoldChange, OpaqueReason, PointChange, ResultCursor, Stream,
+    };
     use purrdf_gts::v2::{FrameType, Visibility};
 
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
@@ -1650,6 +1653,36 @@ fn registry_one_treats_a_sealed_code_as_unknown_critical_not_unopened() {
             .iter()
             .all(|frame| frame.link == LinkState::Linked
                 && frame.payload == PayloadOutcome::Verified)
+    );
+
+    let mut stream = Stream::new(ReadCapacity::default());
+    let mut folds = Vec::new();
+    stream
+        .feed(&bytes, |event| {
+            if let Event::Fold(frame) = event {
+                folds.push((frame.position, frame.state));
+            }
+        })
+        .unwrap();
+    let mut cursor = ResultCursor::default();
+    let point = stream
+        .result_delta(true, &mut cursor, |change| {
+            if let FrameFoldChange::Set(frame) = change {
+                folds.push((frame.position, frame.state));
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        folds,
+        [
+            (1, FrameFold::Opaque(OpaqueReason::UnsupportedCritical)),
+            (2, FrameFold::Opaque(OpaqueReason::Stopped)),
+        ]
+    );
+    assert!(
+        point
+            .iter()
+            .any(|change| change == PointChange::Visibility(visibility))
     );
 }
 
@@ -4730,9 +4763,83 @@ fn a_duplicate_resync_mark_is_reported_at_its_start() {
         Ok(ReadGraph::Second(_))
     ));
 
-    let bytes = build(2);
+    let mark_offset = opener.len() + 1 + mark.len();
+    let cap = 4_096;
+    for (last, reason, offset) in [
+        (0, MalformedReason::UnorderedOrRepeated, mark_offset),
+        (1, MalformedReason::OutOfRange, cap),
+    ] {
+        let mut bytes = build(2);
+        bytes[mark_offset + mark.len() - 1] = last;
+        assert_walked_resync_finding(bytes, reason, offset);
+    }
+
+    for mark_at in [cap - 2, cap - 1] {
+        let mut long_first = opener.clone();
+        long_first.extend([0x82, 0x82, 0x18, 25]);
+        let first_body = mark_at - long_first.len() - 3;
+        head::write_bytes(&mut long_first, &vec![0; first_body]).unwrap();
+        assert_eq!(long_first.len(), mark_at);
+        for (mark, reason, offset) in [
+            (
+                &[0x82, 0x18, 24, 0x40][..],
+                MalformedReason::UnorderedOrRepeated,
+                mark_at,
+            ),
+            (
+                &[0x82, 0x18, 26, 0x40][..],
+                MalformedReason::OutOfRange,
+                cap,
+            ),
+            (&[0x82, 0x20, 0x40][..], MalformedReason::WrongType, mark_at),
+            (
+                &[0x98, 2, 0x18, 26, 0x40][..],
+                MalformedReason::NotDeterministic,
+                mark_at,
+            ),
+        ] {
+            let mut bytes = long_first.clone();
+            bytes.extend(mark);
+            head::write_bytes(&mut bytes, &[0; 32]).unwrap();
+            assert_walked_resync_finding(bytes, reason, offset);
+        }
+    }
+}
+
+fn assert_walked_resync_finding(mut bytes: Vec<u8>, reason: MalformedReason, offset: usize) {
+    use purrdf_gts::v2::forward::{Event, OpenerState, SegmentOpener, Stream};
+    let mut limits = ReadCapacity::default();
+    limits.payload.stored_bytes_per_frame = 0;
     let err = second(&bytes).into_complete_rdf().unwrap_err();
-    assert!(matches!(err.failure, ReadFailure::Wire(wire)
-        if wire.reason == MalformedReason::UnorderedOrRepeated
-            && wire.offset == opener.len() + 1 + mark.len()));
+    let ReadFailure::Wire(wire) = err.failure else {
+        panic!("expected a wire finding: {err:?}")
+    };
+    assert_eq!((wire.reason, wire.offset), (reason, offset));
+
+    bytes.extend(SegmentWriter::new(Vec::new()).unwrap().into_inner());
+    head::write_bytes(&mut bytes, &[0; 4_096]).unwrap();
+    for width in [1, bytes.len()] {
+        let mut stream = Stream::new(limits);
+        let mut finding = None;
+        let mut resumed = false;
+        for chunk in bytes.chunks(width) {
+            stream
+                .feed(chunk, |event| match event {
+                    Event::Opener(SegmentOpener {
+                        segment: 0,
+                        state: OpenerState::Unreadable(cause),
+                        ..
+                    }) => finding = Some(cause),
+                    Event::Opener(SegmentOpener {
+                        segment: 1,
+                        state: OpenerState::Readable { .. },
+                        ..
+                    }) => resumed = true,
+                    _ => {}
+                })
+                .unwrap();
+        }
+        assert_eq!(finding, Some(wire), "width={width}");
+        assert!(resumed);
+    }
 }

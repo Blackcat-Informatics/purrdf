@@ -5,6 +5,7 @@
 
 mod canonical;
 mod fields;
+pub mod forward;
 mod frame;
 mod header;
 mod index;

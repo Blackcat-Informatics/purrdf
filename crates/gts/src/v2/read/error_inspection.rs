@@ -39,6 +39,9 @@ impl StructuredError for ReadFailure {
         ItemDepth { required, limit, cause } => "gts-v2-read-item-depth" {
             "required" => Unsigned(*required as u128), "limit" => Unsigned(*limit as u128), "cause" => Cause(cause),
         },
+        FirstGenerationInput { required, available } => "gts-read-first-generation-input" {
+            "required" => ByteCount(*required as u128), "available" => ByteCount(*available as u128),
+        },
         FirstGenerationCapacity(cause) => "gts-read-first-generation-capacity" { "cause" => Cause(cause) },
         ItemCapacity(limit) => "gts-v2-read-item-capacity" { "limit" => Unsigned(u128::from(*limit)) },
         Classification(reason) => "gts-v2-read-classification" { "reason" => Code(reason.code()) },
@@ -79,6 +82,7 @@ impl StructuredError for ReadFailure {
             "cause" => Value(cause.as_ref().map_or(ErrorValue::Absent, |cause| ErrorValue::Cause(cause))),
         },
         OmittedContent => "gts-v2-read-omitted-content" {},
+        ForwardStopped => "gts-v2-read-forward-stopped" {},
     }
 }
 

@@ -217,6 +217,7 @@ impl purrdf_hash::error::StructuredError for PayloadResourceError {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Storage<'a> {
     Plain,
     Compressed {
@@ -226,6 +227,7 @@ enum Storage<'a> {
     Unknown(u64),
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct PayloadWire<'a> {
     fields: Result<DecodedFields<'a>, WireError>,
     stored: Option<(NonZeroU64, &'a [u8; STORED_CHECK_LENGTH], &'a [u8])>,
@@ -245,11 +247,18 @@ impl PayloadWire<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
 struct DecodedFields<'a> {
     length: u64,
     digest: &'a [u8; DIGEST_LENGTH],
     storage: Storage<'a>,
-    payload: &'a [u8],
+    payload: StoredBody<'a>,
+}
+
+#[derive(Clone, Copy)]
+struct StoredBody<'a> {
+    bytes: &'a [u8],
+    length: u64,
 }
 
 impl PayloadWire<'_> {
@@ -276,12 +285,44 @@ impl<'a> FrameEnvelope<'a> {
     }
 
     pub(super) fn payload_wire(&self, registry: NonZeroU64) -> PayloadWire<'a> {
+        if let Some(length) = self.elided_payload_length() {
+            return self.payload_wire_elided(registry, length);
+        }
+        self.payload_wire_with(
+            registry,
+            self.read_field(FrameField::Payload)
+                .bytes()
+                .map(|bytes| StoredBody {
+                    bytes,
+                    length: bytes.len() as u64,
+                }),
+        )
+    }
+
+    fn payload_wire_elided(&self, registry: NonZeroU64, encoded_length: u64) -> PayloadWire<'a> {
+        let mut field = self.read_field(FrameField::Payload);
+        let offset = field.offset();
+        let payload = field.argument(head::BYTES).and_then(|length| {
+            let width = (field.offset() - offset) as u64;
+            if width.checked_add(length) == Some(encoded_length) {
+                Ok(StoredBody { bytes: &[], length })
+            } else {
+                Err(WireError::new(MalformedReason::WrongLength, offset))
+            }
+        });
+        self.payload_wire_with(registry, payload)
+    }
+
+    fn payload_wire_with(
+        &self,
+        registry: NonZeroU64,
+        payload: Result<StoredBody<'a>, WireError>,
+    ) -> PayloadWire<'a> {
         let length = self.read_field(FrameField::DecodedLength).uint();
         let digest = self
             .read_field(FrameField::PayloadDigest)
             .fixed_bytes::<DIGEST_LENGTH>();
         let storage = read_storage(&mut self.read_field(FrameField::Storage), registry);
-        let payload = self.read_field(FrameField::Payload).bytes();
         let forbidden = (length == Ok(0)
             && digest.is_ok()
             && matches!(storage.as_ref(), Ok(Storage::Compressed { .. })))
@@ -297,8 +338,10 @@ impl<'a> FrameEnvelope<'a> {
                 .ok()
                 .zip(payload.as_ref().ok())
                 .and_then(|(storage, payload)| {
-                    if let Storage::Compressed { codec, check } = *storage {
-                        Some((codec, check, *payload))
+                    if let Storage::Compressed { codec, check } = *storage
+                        && payload.bytes.len() as u64 == payload.length
+                    {
+                        Some((codec, check, payload.bytes))
                     } else {
                         None
                     }
@@ -352,13 +395,15 @@ impl<'a> FrameEnvelope<'a> {
             });
         };
         let lengths = [
-            payload.len() as u64,
-            self.field(FrameField::Content).len() as u64,
-            self.field(FrameField::Signatures).len() as u64,
+            payload.length,
+            self.field_length(FrameField::Content),
+            self.field_length(FrameField::Signatures),
         ];
         let state = match budget.admit(lengths, decoded) {
             Err(refusal) => PayloadState::Unchecked(refusal),
             Ok(charge) => {
+                debug_assert_eq!(payload.bytes.len() as u64, payload.length);
+                let payload = payload.bytes;
                 let state = match storage {
                     Storage::Plain => check_plain(decoded, digest, payload),
                     Storage::Unknown(tag) => {
@@ -437,14 +482,32 @@ fn check_stored(
 }
 
 pub(super) fn stored_digest(codec: NonZeroU64, payload: &[u8]) -> [u8; STORED_CHECK_LENGTH] {
+    let mut hasher = stored_hasher(codec);
+    hasher.update(payload);
+    let digest = hasher.finalize();
+    core::array::from_fn(|index| digest.as_bytes()[index])
+}
+
+pub(super) fn stored_hasher(codec: NonZeroU64) -> Hasher {
     let mut hasher = Hasher::new_derive_key("gts2 stored");
     hasher.update(&[0x81]);
     head::with_encoded_head(head::UNSIGNED, codec.get(), |head| {
         hasher.update(head);
     });
-    hasher.update(payload);
-    let digest = hasher.finalize();
-    core::array::from_fn(|index| digest.as_bytes()[index])
+    hasher
+}
+
+pub(super) fn compressed_check_field(
+    bytes: &[u8],
+) -> Option<(NonZeroU64, [u8; STORED_CHECK_LENGTH])> {
+    let mut fields = Fields::new(bytes);
+    if let Ok(Storage::Compressed { codec, check }) = read_storage(&mut fields, NonZeroU64::MAX)
+        && fields.finish().is_ok()
+    {
+        Some((codec, *check))
+    } else {
+        None
+    }
 }
 
 fn check_plain<'a>(

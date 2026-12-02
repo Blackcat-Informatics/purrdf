@@ -219,7 +219,7 @@ pub(super) fn reserve_verified(
     reserve_content(fields, start, registry, true)
 }
 
-fn reserve_content(
+pub(super) fn reserve_content(
     mut fields: Fields<'_>,
     start: u128,
     registry: NonZeroU64,

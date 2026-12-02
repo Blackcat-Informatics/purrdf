@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-use purrdf_hash::blake3::Hasher;
+use purrdf_hash::blake3::{Hasher, Streaming};
 use purrdf_lex::cbor::{Limits, borrowed_prefix, head};
 
 use super::{DIGEST_LENGTH, FrameEnvelope, FrameField, WireError};
@@ -51,7 +51,8 @@ impl FrameEnvelope<'_> {
         let identity_shape = self.check_identity_shape();
         let computed = identity_shape
             .is_ok()
-            .then(|| self.compute_identifier(predecessor));
+            .then(|| self.compute_identifier(predecessor))
+            .flatten();
         let identifier = self.read_field(FrameField::Identifier).fixed_bytes();
         let stored = identifier
             .as_ref()
@@ -68,8 +69,10 @@ impl FrameEnvelope<'_> {
                 .zip(computed.as_ref())
                 .is_some_and(|(next, computed)| {
                     next.check_identity_shape().is_ok()
-                        && permissive_identifier(next.field(FrameField::Identifier))
-                            == Some(next.compute_identifier(computed))
+                        && next.compute_identifier(computed).is_some_and(|identifier| {
+                            permissive_identifier(next.field(FrameField::Identifier))
+                                == Some(identifier)
+                        })
                 })
         {
             LinkState::Healed
@@ -93,15 +96,22 @@ impl FrameEnvelope<'_> {
         }
     }
 
-    fn compute_identifier(&self, predecessor: &Digest) -> Digest {
-        let mut hasher = frame_hasher(predecessor);
+    fn compute_identifier(&self, predecessor: &Digest) -> Option<Digest> {
+        if let Some(content) = self.content_elision() {
+            return content
+                .identities
+                .iter()
+                .flatten()
+                .find_map(|(before, identifier)| (before == predecessor).then_some(*identifier));
+        }
+        let mut hasher: Hasher = frame_hasher(predecessor);
         hasher.update(self.identity_fields());
-        *hasher.finalize().as_bytes()
+        Some(*hasher.finalize().as_bytes())
     }
 }
 
-pub(super) fn frame_hasher(predecessor: &Digest) -> Hasher {
-    let mut hasher = Hasher::new_derive_key("gts2 frame");
+pub(super) fn frame_hasher<const BUFFER: usize>(predecessor: &Digest) -> Streaming<BUFFER> {
+    let mut hasher = Streaming::new_derive_key("gts2 frame");
     // E(identity) starts with a seven-field record and a 32-byte digest.
     hasher.update(&[0x87, 0x58, 0x20]);
     hasher.update(predecessor);
