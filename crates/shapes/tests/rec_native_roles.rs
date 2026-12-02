@@ -10,12 +10,12 @@ use std::sync::Arc;
 
 use purrdf_rdf::canonical_flat_nquads;
 use purrdf_shapes::engine::{
-    PreparedShapes, ValidationOptions, parse_shapes_with_options,
+    PreparedShapes, ValidationOptions, parse_shapes_with_options, validate_complete_dataset,
     validate_dataset_with_shapes_graph,
 };
 use purrdf_shapes::model::sh;
 use purrdf_shapes::product::{HostBindings, ShapesProduct, ShapesProfile};
-use purrdf_shapes::report::CompleteValidationError;
+use purrdf_shapes::report::{CompleteValidationError, InertRolePosition, InertRoleReason};
 use purrdf_shapes::rules::{RuleOptions, RuleProcessor, RuleSource, run_rules_with_options};
 use purrdf_shapes::shapes::Shapes;
 use purrdf_shapes::term::{NamedNode, Term};
@@ -30,6 +30,122 @@ const PREFIXES: &str = "
 ";
 const REC: ShaclProfile = ShaclProfile::REC_20170720;
 const LATEST: ShaclProfile = ShaclProfile::ED_20261126;
+
+#[test]
+fn complete_advisories_preserve_validation_and_survive_product_restore() {
+    use InertRolePosition::{ConstraintParameter, ContextualForm, DataTarget, NativeRole};
+    use InertRoleReason::{MetadataOnly, NotInProfile};
+
+    let base = "ex:S sh:targetNode ex:item; sh:nodeKind sh:Literal; sh:property ex:P .
+                ex:P sh:path ex:p .";
+    let roles = r#"
+        ex:P sh:minListLength 2; sh:defaultValue ex:fallback .
+        ex:R rdf:reifies <<( ex:S sh:nodeKind sh:Literal )>>; sh:message "draft" .
+        ex:Unused rdf:reifies <<( ex:S sh:nodeKind sh:IRI )>>; sh:severity sh:Info .
+        ex:Ordinary sh:minListLength 12 .
+    "#;
+    let control_data = turtle::data(PREFIXES, "ex:other sh:shape ex:Unknown .");
+    let data = turtle::data(
+        PREFIXES,
+        "ex:linked sh:shape ex:S . ex:other sh:shape ex:Unknown .",
+    );
+    let body = format!("{base}\n{roles}");
+    let parsed = Arc::new(parse(REC, &body).unwrap());
+    let report = validate_complete_dataset(Arc::clone(&data), Arc::clone(&parsed)).unwrap();
+    let control =
+        validate_complete_dataset(control_data, Arc::new(parse(REC, base).unwrap())).unwrap();
+
+    let actual: Vec<_> = report
+        .inert_roles()
+        .iter()
+        .map(|role| {
+            assert_eq!(role.profile(), REC);
+            (
+                role.owner().to_string(),
+                role.term().as_str(),
+                role.position().clone(),
+                role.reason(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            (
+                "<http://example.org/P>".into(),
+                sh::DEFAULT_VALUE,
+                ContextualForm,
+                MetadataOnly
+            ),
+            (
+                "<http://example.org/P>".into(),
+                sh::MIN_LIST_LENGTH,
+                NativeRole,
+                NotInProfile
+            ),
+            (
+                "<http://example.org/S>".into(),
+                sh::MESSAGE,
+                ConstraintParameter {
+                    parameter: NamedNode::from(sh::NODE_KIND)
+                },
+                NotInProfile
+            ),
+            (
+                "<http://example.org/S>".into(),
+                sh::SHAPE,
+                DataTarget,
+                NotInProfile
+            ),
+        ]
+    );
+    assert_eq!(control.inert_roles(), []);
+    assert!(!report.legacy().conforms);
+    assert_eq!(report.results().len(), 1);
+    assert_eq!(
+        report.legacy().to_ntriples().unwrap(),
+        control.legacy().to_ntriples().unwrap()
+    );
+    let canonical = |report: &purrdf_shapes::report::CompleteValidationReport| {
+        canonical_flat_nquads(
+            &report.to_dataset().unwrap(),
+            &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+        )
+        .unwrap()
+    };
+    assert_eq!(canonical(&report).nquads(), canonical(&control).nquads());
+
+    let bytes = PreparedShapes::new(parsed)
+        .to_product(
+            &ShapesProfile::CORE,
+            &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+        )
+        .unwrap();
+    let restored = ShapesProduct::open(&bytes)
+        .unwrap()
+        .admit_with_options(
+            &ShapesProfile::CORE,
+            &HostBindings::empty(),
+            &ValidationOptions::default().with_profile(REC),
+        )
+        .unwrap();
+    let retained = restored
+        .bind_complete_shared_dataset(Arc::clone(&data))
+        .unwrap()
+        .validate()
+        .unwrap();
+    assert_eq!(retained.inert_roles(), report.inert_roles());
+
+    let active = validate_complete_dataset(data, Arc::new(parse(LATEST, &body).unwrap())).unwrap();
+    assert_eq!(active.inert_roles(), []);
+    assert!(
+        active.legacy().results.iter().any(|result| matches!(
+            &result.focus_node,
+            Term::NamedNode(node) if node.as_str() == "http://example.org/linked"
+        )),
+        "the later law executes the data-side target",
+    );
+}
 
 #[test]
 fn recommendation_admission_preserves_the_asserted_shapes_graph() {
@@ -523,6 +639,12 @@ fn rule_set_membership_on_an_attached_af_rule_is_inert_under_rec() {
     );
     let rec = parse(REC, &annotated).expect("inactive membership leaves the AF rule admissible");
     assert_eq!(infer(&rec).inferred(), control.inferred());
+    let complete = validate_complete_dataset(Arc::clone(&data), Arc::new(rec.clone())).unwrap();
+    let [role] = complete.inert_roles() else {
+        panic!("only the later rule membership is inactive");
+    };
+    assert_eq!(role.term().as_str(), sh::HAS_RULE);
+    assert_eq!(role.owner().to_string(), "<http://example.org/R>");
     let canonical = |dataset| {
         canonical_flat_nquads(
             dataset,

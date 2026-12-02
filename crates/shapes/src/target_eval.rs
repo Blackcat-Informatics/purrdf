@@ -85,24 +85,47 @@ pub(crate) fn declared_shape_targets(
     if !profile.reads_explicit_shape_targets() {
         return Vec::new();
     }
-    let ds = data.core_view();
-    let Some(predicate) = ds.term_id_by_iri(sh::SHAPE) else {
-        return Vec::new();
-    };
-    let Some(shape) = resolve_id(ds, shape) else {
-        return Vec::new();
-    };
     let mut seen = IdSet::default();
-    quads_for_pattern_ids(
-        ds,
-        None,
-        Some(predicate),
-        Some(shape),
-        GraphFilter::AnyGraph,
-    )
-    .filter(|quad| seen.insert(quad.s))
-    .map(|quad| quad.s)
-    .collect()
+    shape_target_subjects(data, shape)
+        .filter(|&id| seen.insert(id))
+        .collect()
+}
+
+fn shape_target_subjects<'a>(
+    data: &'a ShaclData,
+    shape: &Term,
+) -> impl Iterator<Item = TermId> + 'a {
+    let ds = data.core_view();
+    ds.term_id_by_iri(sh::SHAPE)
+        .zip(resolve_id(ds, shape))
+        .into_iter()
+        .flat_map(move |(predicate, shape)| {
+            quads_for_pattern_ids(
+                ds,
+                None,
+                Some(predicate),
+                Some(shape),
+                GraphFilter::AnyGraph,
+            )
+        })
+        .map(|quad| quad.s)
+}
+
+pub(crate) fn inert_shape_target(
+    data: &ShaclData,
+    shape: &Term,
+    profile: crate::profile::ShaclProfile,
+) -> Option<crate::report::InertProfileRole> {
+    (!profile.reads_explicit_shape_targets() && shape_target_subjects(data, shape).next().is_some())
+        .then(|| {
+            crate::report::InertProfileRole::new(
+                sh::SHAPE,
+                shape,
+                crate::report::InertRolePosition::DataTarget,
+                profile,
+                crate::report::InertRoleReason::NotInProfile,
+            )
+        })
 }
 
 /// The nodes of the data graph that conform to `shape`, the value of one

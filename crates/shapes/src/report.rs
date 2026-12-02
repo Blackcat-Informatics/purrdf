@@ -12,7 +12,9 @@
 //! `tuples_from_ntriples()` round-trips back to the same tuple set for testing.
 
 mod conformance_error;
+mod inert_role;
 pub use conformance_error::ConformanceError;
+pub use inert_role::{InertProfileRole, InertRolePosition, InertRoleReason};
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
@@ -695,6 +697,7 @@ pub struct CompleteValidationReport {
     context: Arc<ReportSourceContext>,
     profile: crate::profile::ShaclProfile,
     cycles: Vec<crate::recursion::RecursionCycle>,
+    inert_roles: Box<[InertProfileRole]>,
 }
 
 impl CompleteValidationReport {
@@ -716,6 +719,7 @@ impl CompleteValidationReport {
             legacy,
             evidence: evidence.into_boxed_slice(),
             cycles: Vec::new(),
+            inert_roles: Box::default(),
             context,
             profile,
         }
@@ -740,6 +744,20 @@ impl CompleteValidationReport {
     #[must_use]
     pub fn cycles(&self) -> &[crate::recursion::RecursionCycle] {
         &self.cycles
+    }
+
+    /// Recognized executable positions the selected profile leaves inert.
+    /// These advisories do not change conformance, results or the RDF projection.
+    #[must_use]
+    pub fn inert_roles(&self) -> &[InertProfileRole] {
+        &self.inert_roles
+    }
+
+    pub(crate) fn with_inert_roles(mut self, mut roles: Vec<InertProfileRole>) -> Self {
+        roles.sort_unstable_by(InertProfileRole::canonical_cmp);
+        roles.dedup();
+        self.inert_roles = roles.into_boxed_slice();
+        self
     }
 
     pub(crate) fn with_recursion(

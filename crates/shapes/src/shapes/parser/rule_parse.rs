@@ -116,9 +116,12 @@ impl Parser<'_> {
         for node in self.rule_typed_nodes() {
             candidates.insert(node);
         }
-        if self.profile.recognizes_native_role(sh::HAS_RULE) {
-            for (_, _, member) in self.quads_with(None, Some(sh::HAS_RULE), None) {
+        let reads_rule_membership = self.profile.recognizes_native_role(sh::HAS_RULE);
+        for (owner, _, member) in self.quads_with(None, Some(sh::HAS_RULE), None) {
+            if reads_rule_membership {
                 candidates.insert(member);
+            } else {
+                self.record_inert_native_role(&owner, sh::HAS_RULE);
             }
         }
         let mut globals: Vec<Term> = candidates
@@ -136,13 +139,26 @@ impl Parser<'_> {
                 && resolve_id(self.data, &node)
                     .is_some_and(|id| instances.is_instance(id, triple_rule))
             {
+                self.record_inert_role(
+                    &node,
+                    sh::TRIPLE_RULE,
+                    crate::report::InertRolePosition::ContextualForm,
+                    crate::report::InertRoleReason::RequiresShapeAttachment,
+                );
                 continue;
             }
             global_rules.push(self.parse_rule(None, &node)?);
         }
         let rule_sets = self.parse_rule_sets()?;
-        for template in self.rule_templates() {
-            self.check_census(&template, "SPARQL rule template", &TEMPLATE_TERMS)?;
+        let reads_templates = self
+            .profile
+            .recognizes_native_role(sh::SPARQL_RULE_TEMPLATE);
+        for template in self.declared_rule_templates() {
+            if reads_templates {
+                self.check_census(&template, "SPARQL rule template", &TEMPLATE_TERMS)?;
+            } else {
+                self.record_inert_native_role(&template, sh::SPARQL_RULE_TEMPLATE);
+            }
         }
         Ok(RuleGraph {
             global_rules,
@@ -280,7 +296,7 @@ impl Parser<'_> {
     /// declared rule set is refused here, at load, whichever regimes the shapes graph
     /// names; include cycles are allowed, the closure being a set.
     fn parse_rule_sets(&self) -> Result<Vec<RuleSetDeclaration>, String> {
-        if !self.profile.recognizes_native_role(sh::RULE_SET) {
+        if self.data.term_id_by_iri(sh::RULE_SET).is_none() {
             return Ok(Vec::new());
         }
         let mut nodes: Vec<Term> = Vec::new();
@@ -292,6 +308,12 @@ impl Parser<'_> {
         }
         crate::term::sort_terms_canonical(&mut nodes);
         nodes.dedup();
+        if !self.profile.recognizes_native_role(sh::RULE_SET) {
+            for node in nodes {
+                self.record_inert_native_role(&node, sh::RULE_SET);
+            }
+            return Ok(Vec::new());
+        }
         let mut sets = Vec::with_capacity(nodes.len());
         for node in nodes {
             self.check_census(&node, "rule set", &RULE_SET_TERMS)?;

@@ -346,39 +346,75 @@ impl Parser<'_> {
             return;
         };
         let affected = triples.iter().any(|&(predicate, object)| {
-            let (Some(predicate), Some(object)) = (
-                self.data.term_id_by_iri(predicate),
-                resolve_id(self.data, object),
-            ) else {
+            let Some(target) = self.asserted_parameter_target(subject, predicate, object) else {
                 return false;
             };
-            let Some(target) = self.data.term_id_by_triple(subject, predicate, object) else {
-                return false;
-            };
-            quads_for_pattern_ids(
-                self.data,
-                Some(subject),
-                Some(predicate),
-                Some(object),
-                GraphFilter::AnyGraph,
-            )
-            .next()
-            .is_some()
-                && self.data.reifiers_of(target).any(|reifier| {
-                    self.data.annotations_of(reifier).any(|(key, value)| {
-                        match self.data.resolve(key) {
-                            TermRef::Iri(sh::SEVERITY | sh::MESSAGE) => true,
-                            TermRef::Iri(sh::DEACTIVATED) => {
-                                let value = crate::term::term_id_to_native(self.data, value);
-                                super::node_expr::boolean_value(&value) != Some(false)
-                            }
-                            _ => false,
+            self.data.reifiers_of(target).any(|reifier| {
+                self.data
+                    .annotations_of(reifier)
+                    .any(|(key, value)| match self.data.resolve(key) {
+                        TermRef::Iri(sh::SEVERITY | sh::MESSAGE) => true,
+                        TermRef::Iri(sh::DEACTIVATED) => {
+                            let value = crate::term::term_id_to_native(self.data, value);
+                            super::node_expr::boolean_value(&value) != Some(false)
                         }
+                        _ => false,
                     })
-                })
+            })
         });
         if affected && let Some(seen) = self.annotation_index.replay.as_mut() {
             seen.insert(shape.clone());
+        }
+    }
+
+    fn asserted_parameter_target(
+        &self,
+        subject: TermId,
+        predicate: &str,
+        object: &Term,
+    ) -> Option<TermId> {
+        let predicate = self.data.term_id_by_iri(predicate)?;
+        let object = resolve_id(self.data, object)?;
+        let target = self.data.term_id_by_triple(subject, predicate, object)?;
+        quads_for_pattern_ids(
+            self.data,
+            Some(subject),
+            Some(predicate),
+            Some(object),
+            GraphFilter::AnyGraph,
+        )
+        .next()
+        .map(|_| target)
+    }
+
+    fn record_inert_parameter_annotations(&self, shape: &Term, triples: &[(&str, &Term)]) {
+        use crate::report::{InertRolePosition, InertRoleReason};
+        if self.data.reifiers().next().is_none() {
+            return;
+        }
+        let Some(subject) = resolve_id(self.data, shape) else {
+            return;
+        };
+        for &(parameter, object) in triples {
+            if let Some(target) = self.asserted_parameter_target(subject, parameter, object) {
+                for reifier in self.data.reifiers_of(target) {
+                    for (predicate, _) in self.data.annotations_of(reifier) {
+                        if let TermRef::Iri(
+                            predicate @ (sh::DEACTIVATED | sh::SEVERITY | sh::MESSAGE),
+                        ) = self.data.resolve(predicate)
+                        {
+                            self.record_inert_role(
+                                shape,
+                                predicate,
+                                InertRolePosition::ConstraintParameter {
+                                    parameter: NamedNode::from(parameter),
+                                },
+                                InertRoleReason::NotInProfile,
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -591,6 +627,10 @@ impl Parser<'_> {
         triples: &[(&str, &Term)],
     ) -> Result<Annotated, String> {
         self.remember_replayed_annotations(shape, triples);
+        if self.profile == ShaclProfile::REC_20170720 {
+            self.record_inert_parameter_annotations(shape, triples);
+            return Ok(Annotated::Plain);
+        }
         if self.annotation_index.is_empty() {
             return Ok(Annotated::Plain);
         }

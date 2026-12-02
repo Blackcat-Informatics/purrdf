@@ -1571,6 +1571,7 @@ where
 pub struct CompletePreparedValidator {
     validator: PreparedValidator,
     context: Arc<crate::report::ReportSourceContext>,
+    inert_targets: Box<[crate::report::InertProfileRole]>,
 }
 
 purrdf_hash::debug_non_exhaustive!(CompletePreparedValidator { context });
@@ -1662,12 +1663,27 @@ impl CompletePreparedValidator {
                 .validator
                 .collect_records(profile, evaluate, recursion)?;
             self.context.admit_result_sources(&records)?;
+            let inert_roles = self
+                .validator
+                .request
+                .iter()
+                .filter(|request| request.profile == profile)
+                .filter_map(crate::profile::Request::sources)
+                .flat_map(|sources| &sources.inert_roles)
+                .chain(
+                    self.inert_targets
+                        .iter()
+                        .filter(|role| role.profile() == profile),
+                )
+                .cloned()
+                .collect();
             crate::report::CompleteValidationReport::from_records(
                 records,
                 &self.validator.shapes,
                 Arc::clone(&self.context),
                 profile,
             )
+            .with_inert_roles(inert_roles)
             .with_recursion(&outcome)
             .map_err(crate::report::CompleteValidationError::Shapes)
         })
@@ -2049,9 +2065,24 @@ impl PreparedShapes {
                 error => crate::report::CompleteValidationError::Shapes(error),
             })?;
         let validator = self.bind_admitted(data_view, request, None)?;
+        let profile = validator.profile();
+        let inert_targets = if profile.reads_explicit_shape_targets() {
+            Box::default()
+        } else {
+            validator
+                .shapes
+                .node_shapes
+                .iter()
+                .filter(|shape| !shape.deactivated)
+                .filter_map(|shape| {
+                    crate::target_eval::inert_shape_target(&validator.data, &shape.id, profile)
+                })
+                .collect()
+        };
         Ok(CompletePreparedValidator {
             validator,
             context: Arc::new(context),
+            inert_targets,
         })
     }
 
