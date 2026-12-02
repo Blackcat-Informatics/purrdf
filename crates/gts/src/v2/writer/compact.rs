@@ -172,7 +172,7 @@ fn compact_fold<W: Write>(
         Ok(blobs) => blobs,
         Err(stop) => return Ok(report(Stopped(stop))),
     };
-    let positions = labelled.blank_positions()?;
+    let positions = labelled.blank_positions(|ordinal, label| Ok((ordinal, label)))?;
     let dictionary = Dictionary::new(graph, |segment, label| {
         positions
             .get(&(blank_scope.unwrap_or(segment), label))
