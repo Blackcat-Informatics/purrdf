@@ -338,6 +338,8 @@ impl FrameCapture {
             };
             self.elision.content = Some(ElidedContent {
                 shape,
+                empty_record: self.elision.lengths[content] == 1
+                    && item_prefix.get(start) == Some(&0x80),
                 parity,
                 identities: identities.map(|candidate| {
                     candidate.map(|(before, hash)| (before, *hash.finalize().as_bytes()))

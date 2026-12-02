@@ -726,8 +726,14 @@ impl EndChain<'_> {
                 self.next_position,
                 &self.opener,
                 &envelope,
-                crate::v2::snapshot::linked_payload(link, decoded, stored, malformed),
-                commit.is_some_and(|c| c.valid),
+                crate::v2::snapshot::linked_payload(
+                    link,
+                    decoded,
+                    matches!(verdict, PayloadVerdict::Unchecked(_)),
+                    stored,
+                    malformed,
+                ),
+                commit.map(|c| c.valid),
             );
         }
         let (signature_checks, authenticates) = if let Some(id) = link.effective_identifier {
@@ -3156,10 +3162,11 @@ impl Segment {
                 crate::v2::snapshot::linked_payload(
                     link,
                     inner,
+                    matches!(checked.payload.state, PayloadState::Unchecked(_)),
                     checked.payload.stored,
                     checked.malformed,
                 ),
-                commit.is_some_and(|c| c.valid),
+                commit.map(|c| c.valid),
             );
         }
         let segment = self.ordinal;

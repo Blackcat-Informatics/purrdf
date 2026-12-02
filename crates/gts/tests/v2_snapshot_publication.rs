@@ -508,45 +508,203 @@ fn whole_and_incremental_reads_keep_source_states_and_validate_the_observed_clos
             );
         }
     }
-    // A snapshot locator immediately after its opener cannot close a publication.
-    // A subsequent index locator still has its own P1 placement and target checks.
-    for index_locator in [false, true] {
-        let mut file = FILE[..11].to_vec();
-        let mut locator = [0x82, 6, 0x1b, 0, 0, 0, 0, 0, 0, 0, 11];
-        file.extend(locator);
-        if index_locator {
-            locator[1] = 3;
-            file.extend(locator);
+}
+
+#[test]
+fn locator_placement_follows_the_current_extent_and_each_locators_kind() {
+    use purrdf_gts::v2::IndexStorageItem::{Locator, Offsets, SnapshotLocator};
+    use purrdf_gts::v2::IndexStorageProblem::{ClaimMismatch, Misplaced};
+    use purrdf_gts::v2::forward::{Event, Stream};
+    use purrdf_gts::v2::{ReadCapacity, ReadGraph, read};
+    let snapshot = [0x82, 6, 0x1b, 0, 0, 0, 0, 0, 0, 0, 11];
+    let mut locator = snapshot;
+    locator[1] = 3;
+    let offsets: &[u8] = &[0x82, 4, 0x81, 11];
+    for (complete, extra, expected) in [
+        (
+            false,
+            vec![snapshot.as_slice()],
+            vec![(1, SnapshotLocator, Misplaced)],
+        ),
+        (
+            false,
+            vec![&snapshot, &locator],
+            vec![(1, SnapshotLocator, Misplaced), (2, Locator, Misplaced)],
+        ),
+        (
+            false,
+            vec![&locator, &snapshot],
+            vec![(1, Locator, Misplaced), (2, SnapshotLocator, Misplaced)],
+        ),
+        (
+            true,
+            vec![&locator],
+            vec![(3, SnapshotLocator, Misplaced), (4, Locator, Misplaced)],
+        ),
+        (
+            true,
+            vec![offsets],
+            vec![(3, SnapshotLocator, Misplaced), (4, Offsets, Misplaced)],
+        ),
+        (
+            false,
+            vec![offsets, &locator],
+            vec![(2, Locator, ClaimMismatch)],
+        ),
+    ] {
+        let mut file = if complete { FILE } else { &FILE[..11] }.to_vec();
+        for item in extra {
+            file.extend_from_slice(item);
         }
-        file.extend(source);
+        file.extend_from_slice(&FILE[..11]);
         let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
             panic!("generation two");
         };
-        let mut expected = vec![(
-            IndexStorageItem::SnapshotLocator,
-            IndexStorageProblem::Misplaced,
-        )];
-        if index_locator {
-            expected.push((
-                IndexStorageItem::Locator,
-                IndexStorageProblem::ClaimMismatch,
-            ));
-        }
+        assert_eq!(graph.snapshot_publications.first().map(|p| p.0), None);
         let whole: Vec<_> = graph
             .index_storage_findings
             .iter()
-            .map(|f| (f.item, f.problem))
+            .map(|f| (f.position, f.item, f.problem))
             .collect();
         assert_eq!(whole, expected);
         let mut live = Vec::new();
-        Stream::new(ReadCapacity::default())
-            .feed(&file, |e| {
-                if let Event::Storage { finding, .. } = e {
-                    live.push((finding.item, finding.problem));
-                }
-            })
-            .unwrap();
+        let mut publications = Vec::new();
+        let mut stream = Stream::new(ReadCapacity::default());
+        for part in file.chunks(7) {
+            stream
+                .feed(part, |e| match e {
+                    Event::Storage { finding, .. } => {
+                        live.push((finding.position, finding.item, finding.problem));
+                    }
+                    Event::SnapshotPublication { end, .. } => publications.push(end),
+                    _ => {}
+                })
+                .unwrap();
+        }
+        assert_eq!(
+            publications.as_slice(),
+            complete.then_some(FILE.len() as u64).as_slice()
+        );
         assert_eq!(live, expected);
+    }
+}
+
+#[test]
+fn an_incomplete_snapshot_locator_only_contributes_a_torn_tail() {
+    use purrdf_gts::v2::forward::{Event, PointChange, ResultCursor, Stream, Tail};
+    use purrdf_gts::v2::{FramingDamage, ReadCapacity, ReadGraph, read};
+    let marker = FILE.len() - 11;
+    for length in 1..11 {
+        let prefix = &FILE[..marker + length];
+        let ReadGraph::Second(graph) = read(prefix, ReadCapacity::default()).unwrap() else {
+            panic!("generation two");
+        };
+        assert_eq!(
+            graph.framing_tail,
+            Some(FramingDamage::TornTail {
+                offset: marker,
+                length
+            })
+        );
+        assert_eq!(graph.index_storage_findings, []);
+        assert_eq!(graph.snapshot_publications.first().map(|p| p.0), None);
+        let mut stream = Stream::new(ReadCapacity::default());
+        for part in prefix.chunks(7) {
+            stream
+                .feed(part, |event| {
+                    assert!(!matches!(
+                        event,
+                        Event::SnapshotPublication { .. } | Event::Storage { .. }
+                    ));
+                })
+                .unwrap();
+        }
+        let end = stream
+            .result_delta(true, &mut ResultCursor::default(), |_| {})
+            .unwrap();
+        assert!(end.iter().any(|change| change
+            == PointChange::Tail(Some(Tail::Torn {
+                offset: marker as u64,
+                length: length as u64
+            }))));
+        assert!(!end.iter().any(|change| matches!(
+            change,
+            PointChange::ProjectedStorage {
+                finding: Some(_),
+                ..
+            }
+        )));
+    }
+}
+
+#[test]
+fn a_locator_with_an_unchecked_root_reports_only_observed_disagreements() {
+    use purrdf_gts::v2::forward::{Event, Stream};
+    use purrdf_gts::v2::{
+        FrameField, IndexStorageItem, IndexStorageProblem, Item, ReadCapacity, ReadGraph, read,
+    };
+    let marker = FILE.len() - 11;
+    let distance = u64::from_be_bytes(FILE[marker + 3..].try_into().unwrap()) as usize;
+    let root = Item::first(&FILE[marker - distance + 11..])
+        .unwrap()
+        .unwrap()
+        .frame()
+        .unwrap()
+        .unwrap();
+    let size = purrdf_lex::cbor::head::read_bytes(&mut root.field(FrameField::Payload))
+        .unwrap()
+        .len() as u64;
+    for (stored, decoded) in [(1024, size), (1024, size - 1), (0, 1024)] {
+        let mut limits = ReadCapacity::default();
+        limits.payload.stored_bytes_per_frame = stored;
+        limits.payload.decoded_bytes_per_frame = decoded;
+        for correct_target in [true, false] {
+            let mut file = FILE.to_vec();
+            if !correct_target {
+                file[marker + 10] ^= 1;
+            }
+            file.extend_from_slice(&FILE[..11]); // Settle the preceding segment.
+            let ReadGraph::Second(graph) = read(&file, limits).unwrap() else {
+                panic!("generation two");
+            };
+            let expected: Vec<_> = (!correct_target)
+                .then_some((3, IndexStorageProblem::ClaimMismatch))
+                .into_iter()
+                .collect();
+            let problems: Vec<_> = graph
+                .index_storage_findings
+                .iter()
+                .filter(|f| f.item == IndexStorageItem::SnapshotLocator)
+                .map(|f| (f.position, f.problem))
+                .collect();
+            assert_eq!(
+                problems, expected,
+                "whole {stored} {decoded} {correct_target}"
+            );
+            let published = usize::from(correct_target && stored >= size && decoded >= size);
+            assert_eq!(graph.snapshot_publications.len(), published);
+            let mut stream = Stream::new(limits);
+            let mut problems = Vec::new();
+            let mut publications = 0;
+            for part in file.chunks(13) {
+                stream
+                    .feed(part, |event| match event {
+                        Event::SnapshotPublication { .. } => publications += 1,
+                        Event::Storage { finding, .. }
+                            if finding.item == IndexStorageItem::SnapshotLocator =>
+                        {
+                            problems.push((finding.position, finding.problem));
+                        }
+                        _ => {}
+                    })
+                    .unwrap();
+            }
+            assert_eq!(
+                problems, expected,
+                "stream {stored} {decoded} {correct_target}"
+            );
+            assert_eq!(publications, published);
+        }
     }
 }
 

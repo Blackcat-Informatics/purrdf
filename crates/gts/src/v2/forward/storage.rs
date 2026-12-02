@@ -28,6 +28,8 @@ impl Claim {
 pub struct Finding {
     /// Closing hint kind.
     pub item: IndexStorageItem,
+    /// Item position within the segment, counting the opener as zero.
+    pub position: u64,
     /// File-relative byte offset.
     pub offset: u64,
     /// Result of checking the hint.
@@ -48,23 +50,29 @@ pub(super) struct Storage<'a> {
 
 #[derive(Clone, Copy, Debug)]
 struct Hint {
+    position: u64,
     offset: u64,
     problem: Option<IndexStorageProblem>,
 }
 
 impl Hint {
-    fn new(offset: u64, claim: Result<bool, WireError>) -> Self {
+    fn new(position: u64, offset: u64, claim: Result<bool, WireError>) -> Self {
         let problem = match claim {
             Ok(true) => None,
             Ok(false) => Some(IndexStorageProblem::ClaimMismatch),
             Err(cause) => Some(IndexStorageProblem::Malformed(cause)),
         };
-        Self { offset, problem }
+        Self {
+            position,
+            offset,
+            problem,
+        }
     }
 
     fn finding(self, item: IndexStorageItem) -> Option<Finding> {
         Some(Finding {
             item,
+            position: self.position,
             offset: self.offset,
             problem: self.problem?,
         })
@@ -136,31 +144,28 @@ impl Storage<'_> {
             Claim::SnapshotLocator(_) => IndexStorageItem::SnapshotLocator,
         };
         self.advance(Some(item), &mut emit);
-        let position = self.preceding_lengths.len() + self.lengths.len();
+        let position = (self.preceding_lengths.len() + self.lengths.len()) as u64;
         match claim {
             Claim::Offsets(claim) if !self.saw_hint => {
-                self.offsets = Some(Hint::new(offset, claim));
+                self.offsets = Some(Hint::new(position, offset, claim));
             }
             Claim::Locator(distance) if !self.saw_locator => {
                 let claim = distance.map(|distance| {
                     self.last_index.and_then(|index| offset.checked_sub(index)) == Some(distance)
                 });
-                self.locator = Some((item, Hint::new(offset, claim)));
-                self.saw_locator = true;
+                self.locator = Some((item, Hint::new(position, offset, claim)));
             }
             Claim::SnapshotLocator(distance)
-                if !self.saw_hint && position == crate::v2::snapshot::LOCATOR_POSITION =>
+                if !self.saw_hint && position == crate::v2::snapshot::LOCATOR_POSITION as u64 =>
             {
-                let claim = distance.map(|back| {
-                    self.snapshot
-                        .locate(offset, position as u64, back)
-                        .is_some()
-                });
-                self.locator = Some((item, Hint::new(offset, claim)));
+                let claim =
+                    distance.map(|back| self.snapshot.locate(offset, position, back).is_ok());
+                self.locator = Some((item, Hint::new(position, offset, claim)));
             }
-            _ => emit(misplaced(item, offset)),
+            _ => emit(misplaced(item, position, offset)),
         }
         self.saw_hint = true;
+        self.saw_locator |= item != IndexStorageItem::Offsets;
         self.lengths.push(length);
         Ok(())
     }
@@ -178,8 +183,9 @@ impl Storage<'_> {
     pub(super) fn findings_before_frame_settles(&self) -> [Option<Finding>; 2] {
         [
             self.offsets
-                .map(|hint| misplaced(IndexStorageItem::Offsets, hint.offset)),
-            self.locator.map(|hint| misplaced(hint.0, hint.1.offset)),
+                .map(|hint| misplaced(IndexStorageItem::Offsets, hint.position, hint.offset)),
+            self.locator
+                .map(|(item, hint)| misplaced(item, hint.position, hint.offset)),
         ]
     }
 
@@ -188,10 +194,14 @@ impl Storage<'_> {
         if (next != Some(IndexStorageItem::Locator) || locator.is_some())
             && let Some(offsets) = self.offsets.take()
         {
-            emit(misplaced(IndexStorageItem::Offsets, offsets.offset));
+            emit(misplaced(
+                IndexStorageItem::Offsets,
+                offsets.position,
+                offsets.offset,
+            ));
         }
-        if let Some(locator) = locator {
-            emit(misplaced(locator.0, locator.1.offset));
+        if let Some((item, hint)) = locator {
+            emit(misplaced(item, hint.position, hint.offset));
         }
     }
 }
@@ -215,9 +225,10 @@ impl Storage<'static> {
     }
 }
 
-fn misplaced(item: IndexStorageItem, offset: u64) -> Finding {
+fn misplaced(item: IndexStorageItem, position: u64, offset: u64) -> Finding {
     Finding {
         item,
+        position,
         offset,
         problem: IndexStorageProblem::Misplaced,
     }
@@ -253,7 +264,7 @@ mod tests {
                     )
                     .unwrap();
             } else {
-                hints.push(at as u64);
+                hints.push((storage.lengths().len() as u64, at as u64));
                 storage
                     .item(at as u64, item, kind, |finding| observed.push(finding))
                     .unwrap();
@@ -271,12 +282,14 @@ mod tests {
             [
                 Finding {
                     item: IndexStorageItem::Offsets,
-                    offset: hints[0],
+                    position: hints[0].0,
+                    offset: hints[0].1,
                     problem: IndexStorageProblem::Misplaced
                 },
                 Finding {
                     item: IndexStorageItem::Locator,
-                    offset: hints[1],
+                    position: hints[1].0,
+                    offset: hints[1].1,
                     problem: IndexStorageProblem::Misplaced
                 },
             ]

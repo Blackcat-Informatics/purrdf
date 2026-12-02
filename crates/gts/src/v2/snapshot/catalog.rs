@@ -208,12 +208,11 @@ pub(in crate::v2) enum ObservedClose {
     Other,
     Root {
         start: u64,
-        default: Option<SnapshotBinding>,
-        directory: SnapshotLocation,
+        contents: Option<(Option<SnapshotBinding>, SnapshotLocation)>,
     },
     Committed {
         start: u64,
-        catalog: SnapshotCatalog,
+        catalog: Option<SnapshotCatalog>,
     },
     Published {
         end: u64,
@@ -221,20 +220,31 @@ pub(in crate::v2) enum ObservedClose {
     },
 }
 
-/// Payload and identifier certified by the general reader for a publication item.
+pub(in crate::v2) enum PublicationPayload<'a> {
+    Verified(&'a [u8], [u8; 32]),
+    Unchecked,
+    Invalid,
+}
+
+/// Distinguish a capacity refusal from observed damage before checking the locator.
 pub(in crate::v2) fn linked_payload(
     link: crate::v2::LinkCheck,
     decoded: Option<&[u8]>,
+    unchecked: bool,
     stored: Option<crate::v2::StoredState>,
     malformed: Option<crate::v2::WireError>,
-) -> Option<(&[u8], [u8; 32])> {
+) -> PublicationPayload<'_> {
     if malformed.is_some()
         || link.state != LinkState::Linked
         || stored == Some(crate::v2::StoredState::Mismatch)
     {
-        return None;
+        return PublicationPayload::Invalid;
     }
-    Some((decoded?, link.effective_identifier?))
+    match (decoded, link.effective_identifier) {
+        (Some(bytes), Some(id)) => PublicationPayload::Verified(bytes, id),
+        (None, Some(_)) if unchecked => PublicationPayload::Unchecked,
+        _ => PublicationPayload::Invalid,
+    }
 }
 
 impl ObservedClose {
@@ -244,18 +254,17 @@ impl ObservedClose {
         position: u64,
         opener_id: &[u8; 32],
         frame: &crate::v2::FrameEnvelope<'_>,
-        verified: Option<(&[u8], [u8; 32])>,
-        valid_commit: bool,
+        payload: PublicationPayload<'_>,
+        commit: Option<bool>,
     ) {
         if position > 2 && matches!(self, Self::Other) {
             return;
         }
         let old = core::mem::take(self);
-        let Some((decoded, id)) = verified else {
-            return;
-        };
-        if frame.field(FrameField::Storage) != [0x81, 1]
-            || frame.field(FrameField::Signatures) != [0x80]
+        if matches!(payload, PublicationPayload::Invalid)
+            || frame.field(FrameField::Storage) != [0x81, 1]
+            // P6 has already checked the original signature list. Only [] is one byte.
+            || frame.field_length(FrameField::Signatures) != 1
         {
             return;
         }
@@ -263,30 +272,35 @@ impl ObservedClose {
             && frame.field(FrameField::FrameType) == [super::transport::TYPE]
             && opener_id == &opener()
             && let Some(start) = offset.checked_sub(HEADER.len() as u64)
-            && let Some(body) = decoded.strip_prefix(&[0x82, 1])
-            && let Ok((default, directory)) = parse_root(offset, body)
         {
-            *self = Self::Root {
-                start,
-                default,
-                directory,
+            let contents = if let PublicationPayload::Verified(bytes, _) = payload {
+                let Some(parsed) = bytes
+                    .strip_prefix(&[0x82, 1])
+                    .and_then(|body| parse_root(offset, body).ok())
+                else {
+                    return;
+                };
+                Some(parsed)
+            } else {
+                None
             };
+            *self = Self::Root { start, contents };
         } else if position == 2
-            && valid_commit
-            && let Self::Root {
-                start,
-                default,
-                directory,
-            } = old
+            && frame.field(FrameField::FrameType) == [crate::v2::FrameType::Commit as u8]
+            && let Self::Root { start, contents } = old
         {
-            *self = Self::Committed {
-                start,
-                catalog: SnapshotCatalog {
-                    publication: id,
-                    default,
-                    directory,
-                },
+            let catalog = match (payload, commit) {
+                (PublicationPayload::Verified(_, publication), Some(true)) => {
+                    contents.map(|(default, directory)| SnapshotCatalog {
+                        publication,
+                        default,
+                        directory,
+                    })
+                }
+                (PublicationPayload::Unchecked, None | Some(true)) => None,
+                _ => return,
             };
+            *self = Self::Committed { start, catalog };
         }
     }
 
@@ -295,22 +309,25 @@ impl ObservedClose {
         marker: u64,
         position: u64,
         back: u64,
-    ) -> Option<SnapshotCatalog> {
+    ) -> Result<Option<SnapshotCatalog>, crate::v2::IndexStorageProblem> {
+        let mismatch = crate::v2::IndexStorageProblem::ClaimMismatch;
         let Self::Committed { start, catalog } = core::mem::take(self) else {
-            return None;
+            return Err(mismatch);
         };
         if position != LOCATOR_POSITION as u64
             || back == 0
             || back > CLOSE
             || marker.checked_sub(back) != Some(start)
         {
-            return None;
+            return Err(mismatch);
         }
-        *self = Self::Published {
-            end: marker.checked_add(MARK)?,
-            catalog,
-        };
-        Some(catalog)
+        if let Some(catalog) = catalog {
+            *self = Self::Published {
+                end: marker.checked_add(MARK).ok_or(mismatch)?,
+                catalog,
+            };
+        }
+        Ok(catalog)
     }
 
     pub(in crate::v2) const fn publication(self) -> Option<(u64, SnapshotCatalog)> {

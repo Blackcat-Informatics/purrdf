@@ -203,6 +203,7 @@ impl ElidedFields {
 #[derive(Debug)]
 pub(super) struct ElidedContent {
     pub(super) shape: Result<(), WireError>,
+    pub(super) empty_record: bool,
     pub(super) parity: Option<ParityClaim>,
     pub(super) identities: [Option<([u8; DIGEST_LENGTH], [u8; DIGEST_LENGTH])>; 2],
 }
@@ -517,7 +518,12 @@ impl<'a> FrameEnvelope<'a> {
                 self.start(FrameField::Transparent),
             ));
         }
-        if known == Some(FrameType::Snapshot) && self.field(FrameField::Content) != [0x80] {
+        if known == Some(FrameType::Snapshot)
+            && !self.content_elision().map_or_else(
+                || self.field(FrameField::Content) == [0x80],
+                |content| content.empty_record,
+            )
+        {
             return Err(WireError::new(
                 MalformedReason::ForbiddenCombination,
                 self.start(FrameField::FrameType),

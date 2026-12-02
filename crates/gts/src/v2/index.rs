@@ -259,6 +259,8 @@ pub enum IndexStorageProblem {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct IndexStorageFinding {
+    /// Item position within the segment, counting the opener as zero.
+    pub position: u64,
     /// Physical offset of the accelerator item.
     pub offset: usize,
     /// The accelerator that produced this diagnostic.
@@ -328,6 +330,7 @@ impl StorageIndex {
                                 && last_position.checked_sub(1) == Some(claim.position)))
                 }
                 IndexStorageItem::SnapshotLocator => {
+                    locator_seen = true;
                     last && index == 0 && claim.position == super::snapshot::LOCATOR_POSITION
                 }
                 IndexStorageItem::Locator => {
@@ -348,6 +351,7 @@ impl StorageIndex {
             push(
                 findings,
                 IndexStorageFinding {
+                    position: claim.position as u64,
                     offset: claim.offset,
                     item: claim.item,
                     problem,

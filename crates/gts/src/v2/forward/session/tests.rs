@@ -340,6 +340,7 @@ fn end_point_replays_the_recovered_suffix_without_advancing_the_live_stream() {
             finding: Some(StorageFinding {
                 item: crate::v2::IndexStorageItem::Locator,
                 offset: recovered_locator,
+                position: 1,
                 problem: crate::v2::IndexStorageProblem::ClaimMismatch,
             }),
         }));
@@ -352,6 +353,7 @@ fn end_point_replays_the_recovered_suffix_without_advancing_the_live_stream() {
             Some(StorageFinding {
                 item: crate::v2::IndexStorageItem::Locator,
                 offset: locator,
+                position: 3,
                 problem: crate::v2::IndexStorageProblem::ClaimMismatch,
             }),
         ]
@@ -420,6 +422,7 @@ fn closing_hint_behind_an_unresolved_failure_is_projected_without_arrival() {
         Some(StorageFinding {
             item: crate::v2::IndexStorageItem::Locator,
             offset,
+            position: 4,
             problem: crate::v2::IndexStorageProblem::ClaimMismatch,
         }),
     ]);
@@ -451,6 +454,7 @@ fn closing_hint_behind_an_unresolved_failure_is_projected_without_arrival() {
             finding: Some(StorageFinding {
                 item: crate::v2::IndexStorageItem::Locator,
                 offset,
+                position: 4,
                 problem: crate::v2::IndexStorageProblem::Misplaced,
             }),
         }));

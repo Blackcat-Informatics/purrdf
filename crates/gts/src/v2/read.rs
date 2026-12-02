@@ -2686,7 +2686,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                             segment
                                 .snapshot
                                 .locate(offset as u64, segment.parity.item_count() as u64, distance)
-                                .is_some()
+                                .is_ok()
                         }),
                     )
                 } else {
@@ -2913,10 +2913,11 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                         PayloadState::Verified(bytes) => Some(bytes),
                         _ => None,
                     },
+                    matches!(checked.frame.payload.state, PayloadState::Unchecked(_)),
                     checked.frame.payload.stored,
                     checked.frame.malformed,
                 ),
-                checked.commit.is_some_and(|c| c.valid),
+                checked.commit.map(|c| c.valid),
             );
         }
         let omitted = if kind == Some(FrameType::Parity) {

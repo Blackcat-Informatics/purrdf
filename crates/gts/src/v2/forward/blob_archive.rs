@@ -202,6 +202,10 @@ impl StructuredError for StorageFinding {
     fn visit<'a>(&'a self, visitor: &mut dyn ErrorVisitor<'a>) {
         visitor.variant("gts-v2-storage-finding");
         visitor.value(
+            Some("position"),
+            ErrorValue::Unsigned(u128::from(self.position)),
+        );
+        visitor.value(
             Some("offset"),
             ErrorValue::Unsigned(u128::from(self.offset)),
         );
