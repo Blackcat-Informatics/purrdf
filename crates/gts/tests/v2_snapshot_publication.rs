@@ -217,10 +217,10 @@ fn packed_native_reads_share_the_decode_allowance_and_reuse_one_physical_read() 
 }
 
 #[test]
-fn competing_physical_occurrences_resolve_via_the_named_selector() {
-    let data = include_bytes!("fixtures/v2/proposals/snapshot-publication/competing.bin");
-    let mut reader = SnapshotReader::new(data.len() as u64, BOUNDS, |at: u64, out: &mut [u8]| {
-        transport(data, at, out)
+fn competing_offers_reopen_by_selector_within_the_publication_page_budget() {
+    let source = include_bytes!("fixtures/v2/proposals/snapshot-publication/competing.bin");
+    let mut reader = SnapshotReader::new(source.len() as u64, BOUNDS, |at, out: &mut [u8]| {
+        transport(source, at, out)
     });
     let catalog = reader
         .open(
@@ -230,11 +230,12 @@ fn competing_physical_occurrences_resolve_via_the_named_selector() {
             )),
         )
         .unwrap();
+    let mut offers = Vec::new();
     for hex in [
         "3682d4a2b41a8b66f0e0e0dddd45e3dea4ee568677e326b65c3f3a60a9843f65",
         "a5d927ed93eeea5ac28979c48eae15251037197d082507b44f5a53d85c3f37cc",
     ] {
-        let result = reader
+        let selected = reader
             .select(
                 &catalog,
                 Some(SnapshotSelector::Manifest(
@@ -244,8 +245,76 @@ fn competing_physical_occurrences_resolve_via_the_named_selector() {
             )
             .unwrap()
             .unwrap();
-        assert_eq!(result.binding().manifest.digest, digest(hex));
-        assert_eq!(result.counts(), [3, 1, 0]);
+        assert_eq!(selected.binding().manifest.digest, digest(hex));
+        assert_eq!(selected.counts(), [3, 1, 0]);
+        for variant in [ProjectionVariant::Visible, ProjectionVariant::Whole] {
+            let mut binding = selected.binding();
+            binding.variant = variant;
+            offers.push(SnapshotOffer {
+                binding,
+                dataset: selected.dataset(),
+                position: (0, 2),
+            });
+        }
+    }
+    // Four competing offers produce eight distinct keys. A 171-byte cap
+    // admits binary branches for this inventory; 170 cannot reduce its level.
+    for limit in [512, 171, 170] {
+        let mut file = source.to_vec();
+        let writer = SnapshotWriter::new(&mut file, source.len() as u64, limit).unwrap();
+        let start = writer.position() as usize;
+        let result = writer.publish(&offers);
+        if limit == 170 {
+            assert!(matches!(result, Err(SnapshotError::Capacity)));
+            assert_eq!(file.len(), start);
+            continue;
+        }
+        let (_, pin) = result.unwrap();
+        let mut remaining = &file[start..];
+        while let Some(item) = purrdf_gts::v2::Item::first(remaining).unwrap() {
+            let Some(frame) = item.frame().unwrap() else {
+                break;
+            };
+            let mut field = frame.field(purrdf_gts::v2::FrameField::Payload);
+            assert!(
+                purrdf_lex::cbor::head::read_bytes(&mut field)
+                    .unwrap()
+                    .len() as u64
+                    <= limit
+            );
+            remaining = &remaining[item.bytes().len()..];
+        }
+        for offer in &offers {
+            let b = offer.binding;
+            let preferred = offers
+                .iter()
+                .find(|o| o.binding.variant == b.variant)
+                .unwrap()
+                .binding;
+            for (selector, binding) in [
+                (SnapshotSelector::Manifest(b.variant, b.manifest.digest), b),
+                (
+                    SnapshotSelector::Dataset(b.variant, offer.dataset),
+                    preferred,
+                ),
+                (SnapshotSelector::State(b.variant, b.state), preferred),
+            ] {
+                let mut reader =
+                    SnapshotReader::new(file.len() as u64, BOUNDS, |at, out: &mut [u8]| {
+                        transport(&file, at, out)
+                    });
+                let catalog = reader.open(BootstrapRead::Exact, Some(pin)).unwrap();
+                assert_eq!(catalog.default_binding(), Some(offers[0].binding));
+                assert_eq!(
+                    reader
+                        .select(&catalog, Some(selector))
+                        .unwrap()
+                        .unwrap()
+                        .binding(),
+                    binding
+                );
+            }
+        }
     }
 }
 

@@ -8,7 +8,7 @@ use super::{
     SnapshotRole, SnapshotSelector,
 };
 use crate::cose::SigningKeyRef;
-use crate::v2::fields::{Fields, write_option};
+use crate::v2::fields::{Fields, push, write_option};
 use crate::v2::writer::{
     Buffer, prepare_snapshot_authority, snapshot_commit, write_snapshot_frame,
 };
@@ -183,14 +183,14 @@ impl<W: Write> SnapshotWriter<W> {
         entries.try_reserve_exact(offers.len().checked_mul(3).ok_or(SnapshotError::Capacity)?)?;
         let mut default: Option<&SnapshotOffer> = None;
         for offer in offers {
-            let b = offer.binding;
+            let b = &offer.binding;
             if b.manifest.decoded > PAGE {
                 return Err(SnapshotError::Structure);
             }
             if default.is_none_or(|old| {
                 offer.position > old.position
                     || (offer.position == old.position
-                        && (b.variant.code(), preference(&b))
+                        && (b.variant.code(), preference(b))
                             < (old.binding.variant.code(), preference(&old.binding)))
             }) {
                 default = Some(offer);
@@ -200,15 +200,17 @@ impl<W: Write> SnapshotWriter<W> {
                 SnapshotSelector::Dataset(b.variant, offer.dataset),
                 SnapshotSelector::Manifest(b.variant, b.manifest.digest),
             ] {
-                entries.push((selector.key(), Target::Binding(b)));
+                entries.push((selector.key(), b));
             }
         }
-        entries.sort_unstable_by(|(ka, a), (kb, b)| ka.cmp(kb).then_with(|| a.binding_order(b)));
+        entries.sort_unstable_by(|(ka, a), (kb, b)| {
+            ka.cmp(kb).then_with(|| preference(a).cmp(&preference(b)))
+        });
         entries.dedup_by_key(|(key, _)| *key);
         // Size each page and the close at its actual offset before touching the sink.
         // All digests have fixed width, so the sizing pass never hashes or retains a page.
         let max_decoded = self.max_decoded;
-        let planned = catalog_tree(&entries, self.position, |start, page| {
+        let planned = catalog_tree(&entries, self.position, max_decoded, |start, page| {
             frame_location(start, page.len(), max_decoded)
         })?;
         let next = planned.start + planned.encoded;
@@ -228,7 +230,9 @@ impl<W: Write> SnapshotWriter<W> {
             .and_then(|at| at.checked_add(super::catalog::MARK))
             .ok_or(SnapshotError::Extent)?;
 
-        let directory = catalog_tree(&entries, self.position, |_, page| self.append_block(page))?;
+        let directory = catalog_tree(&entries, self.position, max_decoded, |_, page| {
+            self.append_block(page)
+        })?;
         let body = close_body(selected, directory, root_at)?;
         self.sink.write_all(&HEADER)?;
         self.position = root_at;
@@ -255,10 +259,8 @@ fn frame_location(
     if decoded > max_decoded {
         return Err(SnapshotError::Capacity);
     }
-    // Plain snapshot envelope: 9 fixed header/flag/empty bytes plus two 34-byte
-    // digest fields. The decoded length and byte-string head grow at the same widths.
     let encoded = decoded
-        .checked_add(77 + 2 * head::head_len(decoded) as u64)
+        .checked_add(frame_overhead(decoded))
         .ok_or(SnapshotError::Extent)?;
     start.checked_add(encoded).ok_or(SnapshotError::Extent)?;
     Ok(SnapshotLocation {
@@ -267,6 +269,12 @@ fn frame_location(
         encoded,
         decoded,
     })
+}
+
+// Plain snapshot envelope: 9 fixed header/flag/empty bytes plus two 34-byte
+// digests. The declared length and byte-string head use the same width.
+const fn frame_overhead(decoded: u64) -> u64 {
+    77 + 2 * head::head_len(decoded) as u64
 }
 
 fn close_body(
@@ -285,60 +293,106 @@ fn close_body(
 }
 
 fn catalog_tree(
-    leaves: &[([u8; 34], Target)],
-    mut position: u64,
-    mut emit: impl FnMut(u64, &[u8]) -> Result<SnapshotLocation, SnapshotError>,
+    leaves: &[([u8; 34], &SnapshotBinding)],
+    position: u64,
+    max_decoded: u64,
+    emit: impl FnMut(u64, &[u8]) -> Result<SnapshotLocation, SnapshotError>,
 ) -> Result<SnapshotLocation, SnapshotError> {
-    let mut interior = Vec::new();
-    let mut height = 0;
     let mut page = Vec::new();
     page.try_reserve_exact(PAGE as usize)?;
+    // The largest plain payload fitting a 4096-byte frame still has a three-byte length.
+    let mut pages = CatalogPages {
+        page,
+        position,
+        limit: max_decoded.min(PAGE - frame_overhead(PAGE)),
+        emit,
+    };
+    let mut level = pages.level(leaves, 0, |out, binding, at| {
+        write_binding(out, *binding, at)
+    })?;
+    let mut height = 0;
     loop {
-        let level = if height == 0 { leaves } else { &interior };
-        let count = level.len().div_ceil(FANOUT).max(1);
-        let mut parents = Vec::new();
-        parents.try_reserve_exact(count)?;
-        for group in 0..count {
-            let entries = &level[group * FANOUT..level.len().min((group + 1) * FANOUT)];
-            page.clear();
-            head::write_head(&mut page, head::ARRAY, 3)?;
-            head::write_text(&mut page, "catalog")?;
-            head::write_head(&mut page, head::UNSIGNED, height)?;
-            head::write_head(&mut page, head::ARRAY, entries.len() as u64)?;
-            for (key, child) in entries {
-                page.push(0x82);
-                head::write_bytes(&mut page, key)?;
-                match *child {
-                    Target::Binding(b) => write_binding(&mut page, b, position)?,
-                    Target::Location(loc) => loc.write_relative(&mut page, position)?,
+        match level {
+            CatalogLevel::Root(root) => return Ok(root),
+            CatalogLevel::Children(children) => {
+                if height == super::catalog::MAX_LEVEL {
+                    return Err(SnapshotError::Capacity);
+                }
+                height += 1;
+                level = pages.level(&children, height, |out, loc, at| {
+                    loc.write_relative(out, at)
+                })?;
+                if let CatalogLevel::Children(next) = &level
+                    && next.len() == children.len()
+                    && next
+                        .iter()
+                        .zip(&children)
+                        .all(|(a, b)| a.1.decoded == b.1.decoded)
+                {
+                    // Every unary page reproduced its child's size. Relative
+                    // distances now repeat; increasing the height cannot reduce them.
+                    return Err(SnapshotError::Capacity);
                 }
             }
-            let loc = emit(position, &page)?;
-            position = loc.start + loc.encoded;
-            if loc.encoded > PAGE {
-                return Err(SnapshotError::Structure);
-            }
-            if count == 1 {
-                return Ok(loc);
-            }
-            parents.push((entries[0].0, Target::Location(loc)));
         }
-        interior = parents;
-        height += 1;
     }
 }
 
-#[derive(Clone, Copy)]
-enum Target {
-    Binding(SnapshotBinding),
-    Location(SnapshotLocation),
+enum CatalogLevel {
+    Root(SnapshotLocation),
+    Children(Vec<([u8; 34], SnapshotLocation)>),
 }
 
-impl Target {
-    fn binding_order(&self, other: &Self) -> std::cmp::Ordering {
-        match (self, other) {
-            (Self::Binding(a), Self::Binding(b)) => preference(a).cmp(&preference(b)),
-            _ => std::cmp::Ordering::Equal,
+struct CatalogPages<F> {
+    page: Vec<u8>,
+    position: u64,
+    limit: u64,
+    emit: F,
+}
+
+impl<F: FnMut(u64, &[u8]) -> Result<SnapshotLocation, SnapshotError>> CatalogPages<F> {
+    fn level<T: Copy>(
+        &mut self,
+        mut remaining: &[([u8; 34], T)],
+        height: u64,
+        write_target: impl Fn(&mut Vec<u8>, T, u64) -> Result<(), SnapshotError>,
+    ) -> Result<CatalogLevel, SnapshotError> {
+        let mut parents = Vec::new();
+        loop {
+            let page = &mut self.page;
+            page.clear();
+            page.push(0x83);
+            head::write_text(page, "catalog")?;
+            head::write_head(page, head::UNSIGNED, height)?;
+            let array = page.len();
+            page.push(0x80);
+            let mut count = 0_u8;
+            for (key, target) in remaining.iter().take(FANOUT) {
+                let previous = page.len();
+                page.push(0x82);
+                head::write_bytes(page, key)?;
+                write_target(page, *target, self.position)?;
+                if page.len() as u64 + 2 > self.limit {
+                    page.truncate(previous);
+                    break;
+                }
+                count += 1;
+            }
+            if count == 0 && !remaining.is_empty() {
+                return Err(SnapshotError::Capacity);
+            }
+            // QD-4 caps the run at 16, so the deterministic array head is one byte.
+            page[array] |= count;
+            let loc = (self.emit)(self.position, page)?;
+            self.position = loc.start + loc.encoded;
+            if parents.is_empty() && usize::from(count) == remaining.len() {
+                return Ok(CatalogLevel::Root(loc));
+            }
+            push(&mut parents, (remaining[0].0, loc))?;
+            remaining = &remaining[usize::from(count)..];
+            if remaining.is_empty() {
+                return Ok(CatalogLevel::Children(parents));
+            }
         }
     }
 }
@@ -346,23 +400,23 @@ impl Target {
 fn preference(
     binding: &SnapshotBinding,
 ) -> (
-    [u8; 32],
-    [u8; 32],
+    &[u8; 32],
+    &[u8; 32],
     u64,
     u64,
     u64,
     bool,
-    Option<SnapshotLocation>,
+    &Option<SnapshotLocation>,
 ) {
-    let m = binding.manifest;
+    let m = &binding.manifest;
     (
-        m.digest,
-        binding.state,
+        &m.digest,
+        &binding.state,
         m.start,
         m.encoded,
         m.decoded,
         binding.authority.is_none(),
-        binding.authority,
+        &binding.authority,
     )
 }
 

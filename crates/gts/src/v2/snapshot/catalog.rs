@@ -15,6 +15,7 @@ pub(super) const LOCATOR: [u8; 3] = [0x82, 6, 0x1b];
 pub(super) const MARK: u64 = 11;
 pub(in crate::v2) const LOCATOR_POSITION: usize = 3;
 pub(super) const FANOUT: usize = 16;
+pub(super) const MAX_LEVEL: u64 = 64;
 
 pub(super) fn opener() -> [u8; 32] {
     purrdf_hash::blake3::derive_key(crate::v2::header::HEADER_CONTEXT, &HEADER)
@@ -515,7 +516,7 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
             }
             let level = f.uint()?;
             let count = f.array()?;
-            if level > 64
+            if level > MAX_LEVEL
                 || count > FANOUT as u64
                 || (count == 0 && (expected.is_some() || level != 0))
                 || expected.is_some_and(|v| v != level)

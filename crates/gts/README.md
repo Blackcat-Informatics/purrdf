@@ -75,7 +75,9 @@ file's chain, committed content, or authentication.
 Use `v2::snapshot::SnapshotWriter` to append native layout blocks and publish a
 catalog to a non-seekable sink. The caller supplies the immutable source's
 current length and certified offers with their first eligible source positions.
-Publication checks the entire catalog and closing extent before emitting pages.
+Publication groups up to 16 consecutive keys per catalog page within the
+writer's decoded frame limit. It checks the entire catalog and closing extent
+before emitting pages.
 Use `append_derivation` or `append_checkpoint` to issue a complete signed
 assertion segment that can also be distributed independently.
 `SnapshotReader::open` checks the publication at an immutable extent's end.
