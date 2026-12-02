@@ -262,7 +262,7 @@ fn an_unknown_payload_enumeration_stops_content_but_keeps_later_reservations() {
     // segment declares the newer registry.
     let opener = Item::first(original).unwrap().unwrap();
     let mut newer_opener = opener.bytes().to_vec();
-    newer_opener[3] = 2;
+    newer_opener[3] = 4;
     let header = Header::decode(Item::first(&newer_opener).unwrap().unwrap()).unwrap();
     let mut verifier =
         SegmentVerifier::new(header.identifier().unwrap(), header.registry_version());

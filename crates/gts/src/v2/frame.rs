@@ -55,6 +55,10 @@ pub enum FrameType {
     Index = 15,
     /// Recovery parity.
     Parity = 16,
+    /// P8 segment-key and recipient declarations.
+    Keys = 17,
+    /// P8 authenticated encrypted ordinary content.
+    Sealed = 18,
 }
 
 impl FrameType {
@@ -78,14 +82,30 @@ impl FrameType {
             14 => Self::Commit,
             15 => Self::Index,
             16 => Self::Parity,
+            17 => Self::Keys,
+            18 => Self::Sealed,
             _ => return None,
         })
+    }
+
+    pub(super) const fn registry_error(
+        code: u64,
+        known: Option<Self>,
+        registry: NonZeroU64,
+    ) -> Option<MalformedReason> {
+        if code == 0 || (known.is_none() && registry.get() <= REGISTRY_VERSION) {
+            Some(MalformedReason::UnregisteredValue)
+        } else if registry.get() == 1 && matches!(known, Some(Self::Keys | Self::Sealed)) {
+            Some(MalformedReason::ForbiddenCombination)
+        } else {
+            None
+        }
     }
 
     /// The registry's critical flag.
     #[must_use]
     pub const fn critical(self) -> bool {
-        !matches!(self, Self::Commit | Self::Index | Self::Parity)
+        !matches!(self, Self::Commit | Self::Index | Self::Parity | Self::Keys)
     }
 
     /// The registry's transparent flag.
@@ -456,11 +476,8 @@ impl<'a> FrameEnvelope<'a> {
         registry: NonZeroU64,
     ) -> Result<(), WireError> {
         let code = frame_type?;
-        if code == 0 || (known.is_none() && registry.get() <= REGISTRY_VERSION) {
-            return Err(WireError::new(
-                MalformedReason::UnregisteredValue,
-                self.start(FrameField::FrameType),
-            ));
+        if let Some(reason) = FrameType::registry_error(code, known, registry) {
+            return Err(WireError::new(reason, self.start(FrameField::FrameType)));
         }
         let critical = critical?;
         if known.is_some_and(|kind| kind.critical() != critical) {

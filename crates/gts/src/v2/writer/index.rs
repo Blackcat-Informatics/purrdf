@@ -148,11 +148,143 @@ impl<W: Write> SegmentWriter<W> {
 mod tests {
     use super::*;
     use crate::v2::forward::{Event, PointChange, ResultCursor, SegmentOpener, Stream};
+    use crate::v2::writer::rdf::RdfFrameSink;
     use crate::v2::writer::rdf::{Definition, Form};
     use crate::v2::{
         IndexStorageItem, IndexStorageProblem, Item, MalformedReason, ReadCapacity, ReadGraph, Row,
         RowOrder, Term, TermOrder, read,
     };
+
+    #[test]
+    fn a_later_sealing_envelope_revokes_clear_indexes_and_intervening_named_states() {
+        use crate::v2::{
+            CanonicalForm, FrameType, ReadFailure, SignatureInputs,
+            forward::{FrameFold, SealNotice},
+        };
+        let mut writer = SegmentWriter::open_registry(
+            Vec::new(),
+            2,
+            None,
+            Some(Box::default()),
+            None,
+            Some(CanonicalForm::V1),
+        )
+        .unwrap();
+        let opener_end = writer.sink.len();
+        let before = writer.add_commit().unwrap();
+        let first = writer.sink.len();
+        writer.append_index([0; 3], None).unwrap();
+        let later = writer.add_commit().unwrap();
+        let second = writer.sink.len();
+        writer.append_index([0; 3], None).unwrap();
+        let cut = writer.sink.len();
+        // A keys envelope counts for this rule even when its key table cannot be applied.
+        writer
+            .append(FrameType::Keys, &[0x82, 0x80, 0x80], |w| {
+                w.write_all(&[0x82, 0, 0])
+            })
+            .unwrap();
+        let bytes = writer.into_inner();
+        let capacity = ReadCapacity::default();
+        let ReadGraph::Second(prefix) = read(&bytes[..cut], capacity).unwrap() else {
+            panic!("v2")
+        };
+        assert!(prefix.read_state(&later).unwrap().is_some());
+        assert_eq!(prefix.index_checks.len(), 2);
+        assert_eq!(prefix.sealed_canonical_headers, []);
+        let ReadGraph::Second(full) = read(&bytes, capacity).unwrap() else {
+            panic!("v2")
+        };
+        assert!(full.read_state(&before).unwrap().is_some());
+        assert!(full.read_state(&later).unwrap().is_none());
+        assert_eq!(full.sealed_canonical_headers, [(0, 0)]);
+        assert!(full.index_checks.is_empty());
+        let invalid:Vec<_> = full.frame_failures.iter().filter_map(|e| matches!(e.failure, ReadFailure::Wire(w) if w.reason==MalformedReason::ForbiddenCombination).then_some(e.offset)).collect();
+        assert_eq!(invalid, [first, second]);
+        let mut stream = Stream::with_inputs(capacity, SignatureInputs::default(), None);
+        let mut notices = Vec::new();
+        let mut indexes = Vec::new();
+        let mut receive = |e: Event<'_>| match e {
+            Event::Sealing(n) => notices.push(n),
+            Event::Fold(f) if [2, 4].contains(&f.position) => indexes.push((f.position, f.state)),
+            _ => {}
+        };
+        stream.feed(&bytes[..cut], &mut receive).unwrap();
+        let mut cursor = ResultCursor::default();
+        let prefix_point = stream.result_delta(true, &mut cursor, |_| {}).unwrap();
+        assert!(
+            prefix_point
+                .iter()
+                .any(|p| p == PointChange::LeftOut(prefix.left_out))
+        );
+        for chunk in bytes[cut..].chunks(3) {
+            stream.feed(chunk, &mut receive).unwrap();
+        }
+        assert_eq!(
+            indexes,
+            [(2, FrameFold::NotContent), (4, FrameFold::NotContent)]
+        );
+        assert_eq!(
+            notices,
+            [SealNotice::ClearIndexLayout {
+                segment: 0,
+                canonical_header: Some((0, opener_end as u64)),
+                earlier_indexes: true
+            }]
+        );
+        let end = stream.result_delta(true, &mut cursor, |_| {}).unwrap();
+        assert!(end.iter().any(|p| p == PointChange::LeftOut(full.left_out)));
+    }
+
+    #[test]
+    fn sparse_read_reports_sealing_after_index_grammar_and_intrinsic_claims() {
+        use crate::v2::{RangeQuery, RangeReason, RangeTarget, read_range};
+        for (registry, expected) in [(1, RangeReason::Payload), (2, RangeReason::Sealed)] {
+            let mut writer = SegmentWriter::open_registry(
+                Vec::new(),
+                registry,
+                None,
+                Some(Box::default()),
+                None,
+                None,
+            )
+            .unwrap();
+            writer
+                .append(FrameType::Keys, &[0x82, 0x80, 0x80], |w| {
+                    w.write_all(&[0x82, 0, 0])
+                })
+                .unwrap();
+            let at = writer.sink.len() as u64;
+            writer.append_index([0; 3], None).unwrap();
+            writer
+                .index
+                .as_ref()
+                .unwrap()
+                .write_accelerators(&mut writer.sink, at)
+                .unwrap();
+            let bytes = writer.into_inner();
+            let end = bytes.len() as u64;
+            let answer = read_range(
+                end,
+                RangeQuery {
+                    segment_end: end,
+                    target: RangeTarget::Graph(None),
+                    suppression: false,
+                },
+                ReadCapacity::default(),
+                |offset, buffer| {
+                    buffer.copy_from_slice(&bytes[offset as usize..][..buffer.len()]);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(answer.outcome.unwrap_err(), expected);
+            assert_eq!(
+                answer.scope.unwrap().frame_count,
+                (registry == 2).then_some(1)
+            );
+        }
+    }
 
     fn indexed_blobs(frame_count: usize) -> (Vec<u8>, usize) {
         let observations = Box::new(IndexObservations::default());

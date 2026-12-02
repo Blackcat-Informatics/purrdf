@@ -167,7 +167,7 @@ impl Prefix {
             algorithm: header.hash_algorithm(),
         })?;
         let version = header.registry_version();
-        if version.get() != REGISTRY_VERSION {
+        if version.get() > REGISTRY_VERSION {
             return Err(CoSignError::Registry(version));
         }
         Ok(Self {

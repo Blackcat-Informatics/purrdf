@@ -84,8 +84,12 @@ impl Dictionary {
         }
     }
 
-    fn terms(&mut self, item: usize, frame: &LocalFrame) -> Result<(), Stop> {
-        let registry = core::num::NonZeroU64::MIN;
+    fn terms(
+        &mut self,
+        item: usize,
+        frame: &LocalFrame,
+        registry: core::num::NonZeroU64,
+    ) -> Result<(), Stop> {
         let reservation =
             crate::v2::terms::reserve_verified(frame.content(), self.observed.next_id(), registry)
                 .map_err(Stop::Structure)?;
@@ -154,7 +158,7 @@ where
             let covered = placed.covered[index];
             if covered.kind == FrameType::Terms {
                 let frame = self.fetch(placed, covered)?;
-                dictionary.terms(covered.item, &frame)?;
+                dictionary.terms(covered.item, &frame, placed.registry)?;
             }
         }
         let mut claims = GraphClaims::new(&placed.claims.graphs, &placed.covered, |id| {
@@ -167,10 +171,9 @@ where
                 continue;
             }
             let frame = self.fetch(placed, covered)?;
-            let header =
-                RowHeader::read_verified(covered.kind, frame.content(), core::num::NonZeroU64::MIN)
-                    .ok_or(Stop::Unknown(RangeReason::Payload))?
-                    .map_err(Stop::content_error)?;
+            let header = RowHeader::read_verified(covered.kind, frame.content(), placed.registry)
+                .ok_or(Stop::Unknown(RangeReason::Payload))?
+                .map_err(Stop::content_error)?;
             let decoded = header
                 .decode(frame.payload())
                 .map_err(Stop::content_error)?;
@@ -218,7 +221,7 @@ where
         dictionary: &mut Dictionary,
         rows: &mut [RangeRow],
     ) -> Result<(), Stop> {
-        let registry = core::num::NonZeroU64::MIN;
+        let registry = placed.registry;
         let owners = FrameOwners::default();
         let mut claims = Vec::new();
         let mut by_reference = false;

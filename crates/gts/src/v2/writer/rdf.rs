@@ -48,31 +48,47 @@ impl<W: Write> SegmentWriter<W> {
     /// Returns an allocation, wire-range, or sink error. If any item of the
     /// fold has reached the sink, a failed call prevents further appends.
     pub fn add_rdf(&mut self, fold: &RdfFold) -> Result<(), SegmentWriteError> {
+        self.emit_rdf(fold)
+    }
+}
+
+pub(super) trait RdfFrameSink {
+    type Sink: Write;
+    type Error: From<SegmentWriteError> + From<io::Error>;
+    fn segment(&mut self) -> &mut SegmentWriter<Self::Sink>;
+    fn emit(
+        &mut self,
+        kind: FrameType,
+        payload: &[u8],
+        content: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+    ) -> Result<(), Self::Error>;
+    fn emit_rdf(&mut self, fold: &RdfFold) -> Result<(), Self::Error> {
         if fold.has_held_rows() || fold.annotation_width_exceeded() {
-            return Err(SegmentWriteError::IncompleteFold);
+            return Err(SegmentWriteError::IncompleteFold.into());
         }
         let count = fold.terms().len();
         if count == 0 {
             return Ok(());
         }
-        let end = self.term_base + count as u128;
+        let end = self.segment().term_base + count as u128;
         if end > u128::from(u64::MAX) + 1 {
-            return Err(SegmentWriteError::DictionaryFull);
+            return Err(SegmentWriteError::DictionaryFull.into());
         }
-        let base = u64::try_from(self.term_base).map_err(|_| SegmentWriteError::DictionaryFull)?;
-        let head = self.head;
+        let base = u64::try_from(self.segment().term_base)
+            .map_err(|_| SegmentWriteError::DictionaryFull)?;
+        let head = self.segment().head;
         let result = self
             .write_terms(fold, base)
             .and_then(|()| self.write_lines(fold, base));
-        if result.is_err() && self.head != head {
-            self.head = None;
+        if result.is_err() && self.segment().head != head {
+            self.segment().head = None;
         }
         result?;
-        self.term_base = end;
+        self.segment().term_base = end;
         Ok(())
     }
 
-    fn write_terms(&mut self, fold: &RdfFold, base: u64) -> Result<(), SegmentWriteError> {
+    fn write_terms(&mut self, fold: &RdfFold, base: u64) -> Result<(), Self::Error> {
         let mut values = FastMap::default();
         values
             .try_reserve(fold.values().len())
@@ -113,13 +129,13 @@ impl<W: Write> SegmentWriter<W> {
         }
     }
 
-    pub(super) fn write_term_batch(
+    fn write_term_batch(
         &mut self,
         terms: &[Definition<'_>],
         first: u64,
         order: TermOrder,
         restart: usize,
-    ) -> Result<(), SegmentWriteError> {
+    ) -> Result<(), Self::Error> {
         let blocks = || terms.chunk_by(|a, b| a.kind() == b.kind());
         let block_count = blocks().count() as u64;
         let mut payload = Buffer::default();
@@ -132,7 +148,7 @@ impl<W: Write> SegmentWriter<W> {
         list(&mut payload, &languages.ordered, |output, language| {
             write_text(output, language)
         })?;
-        self.append(FrameType::Terms, &payload.0, |output| {
+        self.emit(FrameType::Terms, &payload.0, |output| {
             array(output, 4)?;
             uint(output, first)?;
             array(output, block_count)?;
@@ -147,7 +163,7 @@ impl<W: Write> SegmentWriter<W> {
         Ok(())
     }
 
-    fn write_lines(&mut self, fold: &RdfFold, base: u64) -> Result<(), SegmentWriteError> {
+    fn write_lines(&mut self, fold: &RdfFold, base: u64) -> Result<(), Self::Error> {
         for kind in [
             FrameType::Quads,
             FrameType::ReifierBindings,
@@ -174,12 +190,12 @@ impl<W: Write> SegmentWriter<W> {
         Ok(())
     }
 
-    pub(super) fn write_row_batch(
+    fn write_row_batch(
         &mut self,
         kind: FrameType,
         rows: &[Row],
         order: RowOrder,
-    ) -> Result<(), SegmentWriteError> {
+    ) -> Result<(), Self::Error> {
         let mut payload = Buffer::default();
         if kind != FrameType::EmptyGraphs {
             let columns = match kind {
@@ -221,7 +237,7 @@ impl<W: Write> SegmentWriter<W> {
                 previous = value;
             }
         }
-        self.append(kind, &payload.0, |output| {
+        self.emit(kind, &payload.0, |output| {
             if kind == FrameType::EmptyGraphs {
                 array(output, 1)?;
             } else {
@@ -236,8 +252,9 @@ impl<W: Write> SegmentWriter<W> {
             }
             uint(output, rows.len() as u64)
         })?;
-        if let Some(index) = &mut self.index {
-            let position = self.range.count().get() - 2;
+        let writer = self.segment();
+        if let Some(index) = &mut writer.index {
+            let position = writer.range.count().get() - 2;
             index
                 .content
                 .record_rows(rows.iter().copied(), position)
@@ -252,6 +269,23 @@ impl<W: Write> SegmentWriter<W> {
                 }
             }
         }
+        Ok(())
+    }
+}
+
+impl<W: Write> RdfFrameSink for SegmentWriter<W> {
+    type Sink = W;
+    type Error = SegmentWriteError;
+    fn segment(&mut self) -> &mut Self {
+        self
+    }
+    fn emit(
+        &mut self,
+        kind: FrameType,
+        payload: &[u8],
+        content: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+    ) -> Result<(), Self::Error> {
+        self.append(kind, payload, |w| content(w))?;
         Ok(())
     }
 }
@@ -615,11 +649,11 @@ fn list<T>(
     Ok(())
 }
 
-pub(super) fn array(output: &mut impl Write, length: u64) -> io::Result<()> {
+pub(super) fn array(output: &mut (impl Write + ?Sized), length: u64) -> io::Result<()> {
     head::write_head(output, head::ARRAY, length)
 }
 
-pub(super) fn uint(output: &mut impl Write, value: u64) -> io::Result<()> {
+pub(super) fn uint(output: &mut (impl Write + ?Sized), value: u64) -> io::Result<()> {
     head::write_head(output, head::UNSIGNED, value)
 }
 

@@ -31,6 +31,7 @@ pub mod snapshot;
 mod sparse;
 mod terms;
 mod writer;
+pub use writer::{Audience, PrivatePack, RecipientWriter, SealedWriteError, WrapRecipient};
 
 pub use canonical::{
     CanonicalDifference, CanonicalDifferenceReason, CanonicalLabellingCheck,
@@ -69,7 +70,8 @@ pub use read::{
     ReadLabellingLimits, ReadLimits, RebuildResult, RebuildState, RecoveryRefusal, ResyncOpener,
     ResyncPast, ResyncReach, Resynchronization, SegmentDurability, SkippedSegment, StateFold,
     UncommittedTail, UnreferencedUnit, VerifiedBlob, Visibility, detect_generation_with_capacity,
-    read, read_with_limits, read_with_limits_and_signature_inputs, read_with_signature_inputs,
+    read, read_with_inputs, read_with_limits, read_with_limits_and_signature_inputs,
+    read_with_signature_inputs,
 };
 pub use rows::{DecodedRows, Row, RowHeader, RowOrder};
 pub use segment::{SegmentCheckError, SegmentFrame, SegmentVerifier};
@@ -115,6 +117,8 @@ pub enum MalformedReason {
     Padding,
     /// A declared count or extent differs from the values it describes.
     InconsistentCounts,
+    /// A sealed frame claims another ordinary-frame ordinal.
+    SealedOrdinal,
 }
 
 /// The typed generation field of a GTS v2 opener.
@@ -123,7 +127,7 @@ const HEADER_KIND: u64 = 1;
 const FRAME_KIND: u64 = 2;
 const FRAME_FIELDS: usize = 11;
 const RESYNC_KIND: u64 = 5;
-const REGISTRY_VERSION: u64 = 1;
+const REGISTRY_VERSION: u64 = 2;
 const BLAKE3_256: u64 = 1;
 const DIGEST_LENGTH: usize = 32;
 const RESYNC_MAX_BYTES: usize = 4096;

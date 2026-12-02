@@ -5,6 +5,10 @@
 
 mod cipher;
 mod inner;
+mod keys;
+mod members;
+mod open;
+mod table;
 mod wrap;
 mod xwing;
 
@@ -12,3 +16,17 @@ pub use cipher::{SealAddress, SealError, SealedPayload, SegmentKey};
 pub use inner::{InnerFrame, InnerKind, OpenedInner};
 pub use wrap::{WrapError, WrappedKey};
 pub use xwing::{RecipientKeyError, RecipientPublicKey, RecipientSecretKey};
+
+pub use keys::{InputError, InputRefusal, RecipientInput, SealingInputs, SegmentInput};
+pub use members::MemberFinding;
+pub(in crate::v2) use members::{MEMBERS_PER_RUN, MemberHistory};
+pub(in crate::v2) use open::{NO_KEYS, OpeningCounts, envelope_index};
+pub use table::{KeyFinding, KeyFindingReason};
+pub(in crate::v2) use table::{KeyTable, PendingKey, TableError};
+
+pub(in crate::v2) const KEY_LAYOUT_ERROR: crate::v2::WireError =
+    crate::v2::WireError::new(crate::v2::MalformedReason::UnorderedOrRepeated, 0);
+
+/// P8-28 forbids clear index frames in a segment containing keys or seals.
+pub(in crate::v2) const FORBIDDEN_INDEX: crate::v2::WireError =
+    crate::v2::WireError::new(crate::v2::MalformedReason::ForbiddenCombination, 0);

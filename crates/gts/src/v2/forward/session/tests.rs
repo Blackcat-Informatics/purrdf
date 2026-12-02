@@ -4,6 +4,9 @@
 #![cfg(test)]
 
 use super::*;
+use crate::v2 as fixture_v2;
+#[path = "../../../../tests/support/registry.rs"]
+mod registry;
 use crate::v2::SegmentWriter;
 use crate::v2::forward::dictionary::{ResolvedTerm, TermValue};
 use crate::v2::forward::result::PointChange;
@@ -470,7 +473,7 @@ fn apply_point_changes(observation: &mut Observation, changes: &PointChanges) {
             PointChange::Authentication(value) => observation.point.authentication = value,
             PointChange::EndRecovery(value) => observation.recovery = value,
             PointChange::Storage(value) => observation.storage = value,
-            PointChange::ProjectedStorage { .. } => {}
+            PointChange::ProjectedStorage { .. } | PointChange::Sealing { .. } => {}
         }
     }
 }
@@ -1526,7 +1529,11 @@ fn oversized_signature_lists_preserve_order() {
             let bounded = input.frame().unwrap().envelope().unwrap();
             assert_eq!(bounded.field_length(FrameField::Signatures), length);
             assert_eq!(bounded.start(FrameField::Signatures), signatures);
-            for registry in [NonZeroU64::MIN, NonZeroU64::new(2).unwrap()] {
+            for registry in [
+                NonZeroU64::MIN,
+                NonZeroU64::new(2).unwrap(),
+                NonZeroU64::new(4).unwrap(),
+            ] {
                 let check = |frame: &FrameEnvelope<'_>| {
                     let checked = frame
                         .check(
@@ -1544,7 +1551,8 @@ fn oversized_signature_lists_preserve_order() {
                 let expected = check(&original);
                 assert_eq!(
                     expected.is_some(),
-                    (count > 1 && !increasing) || (algorithm == 3 && registry.get() == 1)
+                    (count > 1 && !increasing)
+                        || (algorithm == 3 && registry.get() <= crate::v2::REGISTRY_VERSION)
                 );
                 assert_eq!(check(&bounded), expected);
             }
@@ -1894,6 +1902,7 @@ fn row_arrivals_distinguish_typed_lines_from_refused_columns() {
 #[test]
 fn an_opaque_item_puts_the_dictionary_in_doubt_before_the_next_row() {
     let original = include_bytes!("../../../../tests/fixtures/v2/P7/stream-frame-items.bin");
+    let original = &registry::future_segment(&original[..604]);
     let opener_end = Item::first(original).unwrap().unwrap().bytes().len();
     let terms_end = opener_end
         + Item::first(&original[opener_end..])
@@ -1937,6 +1946,7 @@ fn an_opaque_item_puts_the_dictionary_in_doubt_before_the_next_row() {
 fn critical_unknown_frames_stop_content_arrivals_but_preserve_index_claims() {
     use super::super::result::OpaqueReason;
     let bytes = include_bytes!("../../../../tests/fixtures/v2/P7/stream-frame-items.bin");
+    let bytes = registry::future_segment(&bytes[..604]);
     for width in [1, 37, 604] {
         let mut stream = Stream::new(ReadCapacity::default());
         let mut frames = Vec::new();
@@ -2610,47 +2620,39 @@ fn a_held_healing_witness_updates_visibility_before_arrivals() {
 }
 
 #[test]
-fn newer_sealed_type_does_not_count_as_unopened_in_registry_one() {
-    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
-    writer.add_blob(b"new type", None).unwrap();
-    let mut bytes = writer.into_inner();
-    bytes[3] = 2;
-    let opener = Item::first(&bytes).unwrap().unwrap();
-    let start = opener.bytes().len();
-    let predecessor = Header::decode(opener).unwrap().identifier().unwrap();
-    let frame = Item::first(&bytes[start..])
-        .unwrap()
-        .unwrap()
-        .frame()
-        .unwrap()
-        .unwrap();
-    let kind = start + frame.start(FrameField::FrameType);
-    let id_end = start + frame.start(FrameField::Signatures);
-    bytes[kind] = 18;
-    let frame = Item::first(&bytes[start..])
-        .unwrap()
-        .unwrap()
-        .frame()
-        .unwrap()
-        .unwrap();
-    let id = frame
-        .check_link(&predecessor, None)
-        .computed_identifier
-        .unwrap();
-    bytes[id_end - id.len()..id_end].copy_from_slice(&id);
-
+fn a_keys_frame_above_the_header_is_forbidden_without_changing_visibility() {
+    let bytes = include_bytes!("../../../../tests/fixtures/v2/P8/frame-value-above-header.bin");
     let mut stream = Stream::new(ReadCapacity::default());
-    stream.feed(&bytes, |_| {}).unwrap();
+    let mut findings = Vec::new();
+    stream
+        .feed(bytes, |e| {
+            if let Event::Fold(frame) = e
+                && let Some(wire) = frame.findings.wire
+            {
+                findings.push((frame.position, wire.reason));
+            }
+        })
+        .unwrap();
+    stream
+        .result_delta(true, &mut ResultCursor::default(), |change| {
+            if let FrameFoldChange::Set(frame) = change
+                && let Some(wire) = frame.findings.wire
+            {
+                findings.push((frame.position, wire.reason));
+            }
+        })
+        .unwrap();
+    assert_eq!(findings, [(1, MalformedReason::ForbiddenCombination)]);
     let point = stream.end_point().unwrap();
     assert_eq!(point.left_out, 1);
     assert_eq!(point.visibility, Visibility::default());
-
     let crate::v2::ReadGraph::Second(whole) =
-        crate::v2::read(&bytes, ReadCapacity::default()).unwrap()
+        crate::v2::read(bytes, ReadCapacity::default()).unwrap()
     else {
-        panic!("the input has generation two");
+        panic!("v2")
     };
     assert_eq!(whole.visibility, point.visibility);
+    assert!(whole.frame_failures.iter().any(|f| matches!(f.failure,ReadFailure::Wire(w) if w.reason==MalformedReason::ForbiddenCombination)));
 }
 
 #[test]
@@ -2709,6 +2711,7 @@ fn stream_projection_delivers_terms_then_rows_then_suppression_entries() {
                         assert_ne!(digest, [0; DIGEST_LENGTH]);
                         arrivals.push(arrival);
                     }
+                    Event::Sealing(notice) => panic!("unexpected sealing evidence {notice:?}"),
                     Event::IndexMismatch { segment, position, claim } => {
                         panic!("unexpected {claim:?} mismatch at {segment}/{position}");
                     }
@@ -2853,7 +2856,7 @@ fn forward_classifies_long_headers_and_resumes_at_the_next_opener() {
         (2, 8_192, 0, 3),
     ] {
         let mut bytes = start.clone();
-        bytes.extend_from_slice(&[0x87, 1, 2, 2, hash, 0x82, 2, 3, 0x81, 1, 0x82, 2, 0x82]);
+        bytes.extend_from_slice(&[0x87, 1, 2, 4, hash, 0x82, 2, 3, 0x81, 1, 0x82, 2, 0x82]);
         head::push_head(&mut bytes, head::BYTES, length);
         bytes.resize(bytes.len() + length as usize, 0);
         let ordinal_at = bytes.len() - start.len();

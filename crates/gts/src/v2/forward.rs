@@ -68,6 +68,8 @@ mod prefix;
 mod recovery;
 mod result;
 mod rows;
+mod sealing;
+pub use sealing::{SealFinding, SealNotice};
 mod session;
 mod storage;
 mod wire;

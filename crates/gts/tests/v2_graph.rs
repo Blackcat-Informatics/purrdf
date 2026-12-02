@@ -20,6 +20,10 @@ use purrdf_gts::v2::{
 };
 use purrdf_lex::cbor::{DecodeErrorKind, StructuralError, head};
 
+use purrdf_gts::v2 as fixture_v2;
+#[path = "support/registry.rs"]
+mod registry;
+
 fn second(bytes: &[u8]) -> RdfGraph<'_> {
     second_at_capacity(bytes, ReadCapacity::default())
 }
@@ -1017,7 +1021,7 @@ fn canonical_labelling_skips_an_index_after_the_fold_stops() {
     let mut rest = &fixture[opener.bytes().len()..];
     let mut bytes = Vec::new();
     write_header(&mut bytes, None, Some(CanonicalForm::V1), None).unwrap();
-    bytes[3] = 2; // Registry 2 admits the fixture's unknown critical frame.
+    bytes[3] = 4; // A future registry permits the unknown critical frame type.
     let mut predecessor = Header::decode(Item::first(&bytes).unwrap().unwrap())
         .unwrap()
         .identifier()
@@ -1365,13 +1369,16 @@ fn unreadable_openers_and_unavailable_hashes_delimit_their_own_segments() {
     let opener_end = first.bytes().len();
     let supported = &unavailable[opener_end..];
 
-    let version = NonZeroU64::new(2).unwrap();
+    let version = NonZeroU64::new(4).unwrap();
     for (opener, unavailable_hash) in [(malformed.as_slice(), false), (first.bytes(), true)] {
         let mut writer = SegmentWriter::new(Vec::new()).unwrap();
         writer.add_blob(b"skipped blob", None).unwrap();
         let written = writer.into_inner();
         let written_opener = Item::first(&written).unwrap().unwrap();
         let mut bytes = opener.to_vec();
+        if unavailable_hash {
+            bytes[3] = 4;
+        }
         bytes.extend_from_slice(&written[written_opener.bytes().len()..]);
         bytes.push(0);
         bytes.extend_from_slice(supported);
@@ -1437,7 +1444,9 @@ fn unreadable_openers_and_unavailable_hashes_delimit_their_own_segments() {
 
     let valid = include_bytes!("fixtures/v2/P1/header-minimal.bin");
     let mut bytes = valid.to_vec();
-    bytes.extend_from_slice(first.bytes());
+    let mut newer = first.bytes().to_vec();
+    newer[3] = 4;
+    bytes.extend_from_slice(&newer);
     assert_eq!(
         second(&bytes).lineage_findings,
         [(valid.len(), LineageFinding::Begins)]
@@ -1498,13 +1507,16 @@ fn skipped_segments_count_only_the_retained_undelimitable_regions() {
 #[test]
 fn newer_registry_reports_opaque_items_and_checks_unknown_signature_algorithms() {
     let opener = include_bytes!("fixtures/v2/P1/header-registry-newer.bin");
-    let version = NonZeroU64::new(2).unwrap();
+    let version = NonZeroU64::new(4).unwrap();
+    assert_eq!(second(opener).unsupported_registries, []);
+    let opener = &registry::future_segment(opener);
     let graph = second(opener);
     assert_eq!(graph.unsupported_registries, [(0, version)]);
     graph.into_complete_rdf().unwrap();
 
     let signed = include_bytes!("fixtures/v2/P2/registry__signature__unknown.bin");
-    let mut bytes = opener.to_vec();
+    let signed = registry::future_segment(signed);
+    let mut bytes = opener.clone();
     bytes.extend_from_slice(&[0x81, 6]);
     bytes.extend_from_slice(&signed[opener.len()..]);
     let graph = second(&bytes);
@@ -1559,7 +1571,9 @@ fn unknown_critical_frame_stops_only_its_segment_and_keeps_payload_checks() {
             UnknownFrameType::Critical(99),
         ),
     ] {
-        let fixture = second(source);
+        assert!(second(source).frame_failures.iter().any(|f| matches!(f.failure,ReadFailure::Wire(e) if e.reason==MalformedReason::UnregisteredValue)));
+        let source = registry::future_segment(source);
+        let fixture = second(&source);
         let [frame] = fixture.frame_failures.as_slice() else {
             panic!("expected one unsupported frame type");
         };
@@ -1603,7 +1617,7 @@ fn unknown_critical_frame_stops_only_its_segment_and_keeps_payload_checks() {
 }
 
 #[test]
-fn registry_one_treats_a_sealed_code_as_unknown_critical_not_unopened() {
+fn a_future_critical_type_stops_the_fold_without_counting_as_unopened() {
     use purrdf_gts::v2::forward::{
         Event, FrameFold, FrameFoldChange, OpaqueReason, PointChange, ResultCursor, Stream,
     };
@@ -1615,13 +1629,13 @@ fn registry_one_treats_a_sealed_code_as_unknown_critical_not_unopened() {
         .add_blob(b"after unknown critical frame", None)
         .unwrap();
     let mut bytes = writer.into_inner();
-    bytes[3] = 2;
+    bytes[3] = 4;
     let opener = Item::first(&bytes).unwrap().unwrap();
     let header = Header::decode(opener).unwrap().identifier().unwrap();
     let start = opener.bytes().len();
     let following = start + Item::first(&bytes[start..]).unwrap().unwrap().bytes().len();
     assert_eq!(&bytes[start..start + 3], &[0x8b, 2, FrameType::Blob as u8]);
-    bytes[start + 2] = 18;
+    bytes[start + 2] = 23;
     bytes[start + 3] = 0xf5;
     let previous = relink_frame(&mut bytes[start..], &header);
     relink_frame(&mut bytes[following..], &previous);
@@ -1632,7 +1646,7 @@ fn registry_one_treats_a_sealed_code_as_unknown_critical_not_unopened() {
     let graph = second(&bytes);
     assert_eq!(
         graph.unsupported_registries,
-        [(0, NonZeroU64::new(2).unwrap())]
+        [(0, NonZeroU64::new(4).unwrap())]
     );
     assert!(
         graph
@@ -1641,7 +1655,7 @@ fn registry_one_treats_a_sealed_code_as_unknown_critical_not_unopened() {
             .any(|error| error.offset == start
                 && matches!(
                     error.failure,
-                    ReadFailure::UnknownFrame(UnknownFrameType::Critical(18))
+                    ReadFailure::UnknownFrame(UnknownFrameType::Critical(23))
                 ))
     );
     assert_eq!(graph.stopped_frames, [following]);
@@ -1690,6 +1704,7 @@ fn registry_one_treats_a_sealed_code_as_unknown_critical_not_unopened() {
 fn invalid_flags_do_not_stop_the_fold_and_stopped_indexes_are_checked() {
     let malformed =
         include_bytes!("fixtures/v2/P1/frame-unknown-transparent-not-bool.critical-true.bin");
+    let malformed = &registry::future_segment(malformed);
     let opener = Item::first(malformed).unwrap().unwrap();
     let frame = Item::first(&malformed[opener.bytes().len()..])
         .unwrap()
@@ -1727,7 +1742,8 @@ fn invalid_flags_do_not_stop_the_fold_and_stopped_indexes_are_checked() {
             false,
         ),
     ] {
-        let graph = second(bytes);
+        let future = registry::future_segment(bytes);
+        let graph = second(&future);
         let [index] = graph.index_checks.as_slice() else {
             panic!("expected the stopped segment's index check");
         };
@@ -1741,9 +1757,10 @@ fn invalid_flags_do_not_stop_the_fold_and_stopped_indexes_are_checked() {
 
 #[test]
 fn a_stopped_newer_parity_geometry_is_opaque_without_a_geometry_finding() {
-    let graph = second(include_bytes!(
+    let future = registry::future_segment(include_bytes!(
         "fixtures/v2/P1/parity-later-version-after-stop.bin"
     ));
+    let graph = second(&future);
     assert_eq!(graph.stopped_frames, [289]);
     assert!(!graph.parity_findings.iter().any(|finding| {
         matches!(
@@ -1769,6 +1786,7 @@ fn newer_enumerations_in_critical_blob_content_stop_the_current_segment() {
     assert_eq!(external.bytes()[algorithm], 1);
 
     let newer = include_bytes!("fixtures/v2/P1/header-registry-newer.bin");
+    let newer = &registry::future_segment(newer);
     let header = Header::decode(Item::first(newer).unwrap().unwrap()).unwrap();
     let predecessor = header.identifier().unwrap();
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
@@ -1778,7 +1796,7 @@ fn newer_enumerations_in_critical_blob_content_stop_the_current_segment() {
     let blob = &written[written_opener.bytes().len()..];
     let blob_offset = newer.len() + external.bytes().len();
     for code in 0..=2 {
-        let mut bytes = newer.to_vec();
+        let mut bytes = newer.clone();
         bytes.extend_from_slice(external.bytes());
         let frame = &mut bytes[newer.len()..];
         frame[algorithm] = code;
@@ -1825,7 +1843,7 @@ fn newer_enumerations_in_critical_blob_content_stop_the_current_segment() {
         error.failure,
         ReadFailure::Wire(wire) if wire.reason == MalformedReason::UnregisteredValue
     ));
-    let mut bytes = newer.to_vec();
+    let mut bytes = newer.clone();
     bytes.extend_from_slice(pack.bytes());
     relink_frame(&mut bytes[newer.len()..], &predecessor);
     assert!(matches!(
@@ -4453,7 +4471,7 @@ fn external_blobs_round_trip_as_declarations() {
     };
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
     writer
-        .add_external_blob(expected.name, expected.media_type)
+        .add_external_blob(expected.name, expected.media_type.as_deref())
         .unwrap();
     writer.add_commit().unwrap();
     let bytes = writer.into_inner();

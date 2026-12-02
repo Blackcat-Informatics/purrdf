@@ -34,7 +34,7 @@ pub struct StateFold<'a> {
 #[derive(Default)]
 pub(super) struct StateSource<'a> {
     input: Option<&'a [u8]>,
-    starts: FastMap<u64, ReadPoint>,
+    starts: FastMap<u64, ReadPoint<'a>>,
     pub(super) commits: StateCatalog,
 }
 
@@ -46,7 +46,9 @@ impl fmt::Debug for StateSource<'_> {
     }
 }
 
-pub(super) struct ReadPoint {
+pub(super) struct ReadPoint<'a> {
+    sealing: Option<&'a crate::v2::sealing::SealingInputs>,
+    failures: crate::v2::sealing::OpeningCounts,
     payload: PayloadBudget,
     formed: FormedBudget,
     rebuilt: RebuildBudget,
@@ -56,9 +58,14 @@ pub(super) struct ReadPoint {
     scan_offset: usize,
 }
 
-impl ReadPoint {
-    pub(super) fn capture(reader: &GraphReader<'_, '_>, items: u64) -> Self {
-        Self {
+impl<'a> ReadPoint<'a> {
+    pub(super) fn capture(
+        reader: &GraphReader<'a, '_>,
+        items: u64,
+    ) -> Result<Self, std::collections::TryReserveError> {
+        Ok(Self {
+            sealing: reader.sealing,
+            failures: reader.failures.try_clone()?,
             payload: reader.payload.clone(),
             formed: reader.formed.clone(),
             rebuilt: reader.rebuilt,
@@ -66,15 +73,15 @@ impl ReadPoint {
             item_limit: reader.item_limit,
             nesting_depth: reader.item_nesting_depth,
             scan_offset: reader.scan.next_offset(),
-        }
+        })
     }
 
-    pub(super) fn reader<'a, 'keys>(
+    pub(super) fn reader<'keys>(
         &self,
         input: &'a [u8],
         signatures: &'keys SignatureInputs<'keys>,
         first_segment: u64,
-    ) -> GraphReader<'a, 'keys> {
+    ) -> Result<GraphReader<'a, 'keys>, std::collections::TryReserveError> {
         let mut reader = GraphReader::new(
             input,
             ReadCapacity::default(),
@@ -83,6 +90,8 @@ impl ReadPoint {
             signatures,
         );
         reader.graph.state_source = StateSource::default();
+        reader.sealing = self.sealing;
+        reader.failures = self.failures.try_clone()?;
         reader.payload.clone_from(&self.payload);
         reader.formed.clone_from(&self.formed);
         reader.rebuilt = self.rebuilt;
@@ -90,7 +99,7 @@ impl ReadPoint {
         reader.item_limit = self.item_limit;
         reader.first_segment = first_segment;
         reader.scan.restore_offset(self.scan_offset);
-        reader
+        Ok(reader)
     }
 }
 
@@ -123,7 +132,12 @@ impl<'a> StateSource<'a> {
             .get(&location.first_segment)
             .ok_or_else(missing)?;
         let inputs = SignatureInputs::default();
-        let mut reader = start.reader(prefix, &inputs, location.first_segment);
+        let mut reader = start
+            .reader(prefix, &inputs, location.first_segment)
+            .map_err(|e| ReadError {
+                offset,
+                failure: e.into(),
+            })?;
         reader.state_replay = true;
         if location.healed_commit {
             let suffix = &input[location.end..];
@@ -166,7 +180,10 @@ impl GraphReader<'_, '_> {
         items_at_opener: u64,
     ) -> Result<(), ReadError> {
         if self.graph.state_source.input.is_some() {
-            let point = ReadPoint::capture(self, items_at_opener);
+            let point = ReadPoint::capture(self, items_at_opener).map_err(|e| ReadError {
+                offset,
+                failure: e.into(),
+            })?;
             self.graph
                 .state_source
                 .starts

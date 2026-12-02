@@ -143,6 +143,13 @@ impl Claims {
                 return Err(Stop::Unknown(RangeReason::IndexClaims));
             }
         }
+        if self
+            .runs
+            .iter()
+            .any(|run| matches!(run.kind, FrameType::Keys | FrameType::Sealed))
+        {
+            return Err(Stop::Unknown(RangeReason::Sealed));
+        }
         Ok(())
     }
 }

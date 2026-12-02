@@ -17,6 +17,7 @@ use crate::v2::{
 use crate::{FastMap, FastSet};
 
 type Digest = [u8; DIGEST_LENGTH];
+type PackUnitLocations = Vec<(Digest, u64)>;
 type Entry = (ValueName, usize);
 
 /// A validated recipe's unit names in their original order.
@@ -72,7 +73,7 @@ pub struct ExternalBlob<'a> {
     /// BLAKE3 name and declared byte length.
     pub name: ValueName,
     /// Declared media type.
-    pub media_type: Option<&'a str>,
+    pub media_type: Option<Cow<'a, str>>,
 }
 
 /// The union of declarations of one blob in the file fold.
@@ -420,7 +421,9 @@ impl<'a> GraphReader<'a, '_> {
                     self.read_pack(content, &bytes, location, segment, copy_unit)?;
                 }
             },
-            FrameType::External => self.external(content, segment.registry, location.0)?,
+            FrameType::External => self.external(content, segment.registry, location.0, |s| {
+                Ok(Cow::Borrowed(s))
+            })?,
             _ => return Err(ReadFailure::Frame(kind)),
         }
         Ok(())
@@ -500,14 +503,31 @@ impl<'a> GraphReader<'a, '_> {
         }
     }
 
-    fn external(
+    pub(super) fn opened_blob(
         &mut self,
-        content: Fields<'a>,
+        kind: FrameType,
+        content: Fields<'_>,
+        bytes: &[u8],
+        location: (usize, u64),
+        segment: &mut Segment<'a>,
+    ) -> Result<(), ReadFailure> {
+        match kind {
+            FrameType::Pack => self.read_pack(content, bytes, location, segment, copy_unit),
+            FrameType::External => self.external(content, segment.registry, location.0, copy_text),
+            _ => Err(ReadFailure::Frame(kind)),
+        }
+    }
+
+    fn external<'content>(
+        &mut self,
+        content: Fields<'content>,
         registry: NonZeroU64,
         offset: usize,
+        retain: impl Fn(&'content str) -> Result<Cow<'a, str>, ReadFailure>,
     ) -> Result<(), ReadFailure> {
-        let ExternalBlob { name, media_type } = read_external(content, registry)?;
-        self.claim_blob(name, false, media_type.map(Cow::Borrowed), offset)?;
+        let (name, media) = read_external(content, registry)?;
+        let media_type = media.map(&retain).transpose()?;
+        self.claim_blob(name, false, media.map(retain).transpose()?, offset)?;
         push(
             &mut self.graph.external_blobs,
             ExternalBlob { name, media_type },
@@ -522,6 +542,12 @@ impl<'a> GraphReader<'a, '_> {
         bytes: Cow<'a, [u8]>,
         segment: &mut Segment<'a>,
     ) -> Result<(), ReadFailure> {
+        if segment.opening_pack.is_none() {
+            segment.sealed_only_units.remove(&name.digest);
+        } else if !segment.units.contains_key(&name.digest) {
+            segment.sealed_only_units.try_reserve(1)?;
+            segment.sealed_only_units.insert(name.digest);
+        }
         segment.units.try_reserve(1)?;
         let unit = match kind {
             UnitKind::Blob(media_type) => {
@@ -569,6 +595,13 @@ impl<'a> GraphReader<'a, '_> {
     ) -> Result<(), ReadFailure> {
         for (entry, _) in entries {
             segment.unit_usage.reference(entry.digest)?;
+            if segment.opening_pack.is_none()
+                && segment.sealed_only_units.contains(&entry.digest)
+                && pack_unit(&entry.digest).is_none()
+                && self.graph.seal_scope_violations.last() != Some(&offset)
+            {
+                push(&mut self.graph.seal_scope_violations, offset)?;
+            }
         }
         let is_value = matches!(kind, RecipeKind::Value);
         if let RecipeKind::Blob(media_type) = &kind {
@@ -723,6 +756,11 @@ impl<'a> GraphReader<'a, '_> {
         for (member_index, member) in members.iter_mut().enumerate() {
             if let Member::Unit(unit, bytes) = member {
                 segment.unit_usage.unit(*unit, offset, Some(member_index))?;
+                if let Some(key) = segment.opening_pack {
+                    segment
+                        .members
+                        .unit(key, unit.digest, position, member_index)?;
+                }
                 segment
                     .index_content
                     .record_unit(unit.digest, position, member_index)?;
@@ -750,7 +788,12 @@ impl<'a> GraphReader<'a, '_> {
                 Member::DamagedUnit(..) => {}
                 Member::Unit(unit, bytes) => {
                     let kind = match unit.kind {
-                        UnitKind::Chunk if segment.units.contains_key(&unit.digest) => continue,
+                        UnitKind::Chunk if segment.units.contains_key(&unit.digest) => {
+                            if segment.opening_pack.is_none() {
+                                segment.sealed_only_units.remove(&unit.digest);
+                            }
+                            continue;
+                        }
                         UnitKind::Chunk => UnitKind::Chunk,
                         UnitKind::Blob(media) => UnitKind::Blob(media.map(copy_text).transpose()?),
                     };
@@ -807,6 +850,14 @@ impl<'a> Pack<'a> {
         declared_count: u64,
         registry: NonZeroU64,
     ) -> Result<Self, ReadFailure> {
+        Self::decode(bytes, Some(declared_count), registry)
+    }
+
+    fn decode(
+        bytes: &'a [u8],
+        declared_count: Option<u64>,
+        registry: NonZeroU64,
+    ) -> Result<Self, ReadFailure> {
         let mut fields = Fields::new(bytes);
         fields.record(2)?;
         let count_offset = fields.offset();
@@ -842,7 +893,7 @@ impl<'a> Pack<'a> {
         let bodies = fields.bytes()?;
         let body_offset = fields.offset() - bodies.len();
         fields.finish()?;
-        if count != declared_count {
+        if declared_count.is_some_and(|declared| count != declared) {
             return Err(WireError::new(MalformedReason::InconsistentCounts, count_offset).into());
         }
         if total != bodies.len() as u128 {
@@ -856,19 +907,58 @@ impl<'a> Pack<'a> {
         })
     }
 
+    /// Derive the pack content and member-index addresses from the directory and verified bodies.
+    pub(in crate::v2) fn for_sealing(
+        bytes: &'a [u8],
+    ) -> Result<(u64, u64, PackUnitLocations), ReadFailure> {
+        let pack = Self::decode(bytes, None, NonZeroU64::MIN)?;
+        let count = pack.directory.len() as u64;
+        if count == 0 {
+            return Err(WireError::new(MalformedReason::OutOfRange, 0).into());
+        }
+        let length = u64::try_from(pack.unit_length)
+            .map_err(|_| WireError::new(MalformedReason::OutOfRange, 0))?;
+        let mut units = Vec::new();
+        pack.visit_members(
+            |recipe, bytes, offset| recipe.visit_entries(bytes, offset, |_| Ok(())).map(|_| ()),
+            |i, member| {
+                if let Member::Unit(unit, body) = member {
+                    if ValueName::of(body).digest != unit.digest {
+                        return Err(ReadFailure::BlobDigest);
+                    }
+                    push(&mut units, (unit.digest, i as u64))?;
+                }
+                Ok(())
+            },
+        )?;
+        Ok((count, length, units))
+    }
+
     pub(in crate::v2) fn members(self) -> Result<Vec<Member<'a, Vec<Entry>>>, ReadFailure> {
         self.members_with(RecipeDeclaration::entries)
     }
 
     fn members_with<E>(
         self,
-        mut recipe_entries: impl FnMut(RecipeDeclaration<'a>, &'a [u8], usize) -> Result<E, ReadFailure>,
+        recipe_entries: impl FnMut(RecipeDeclaration<'a>, &'a [u8], usize) -> Result<E, ReadFailure>,
     ) -> Result<Vec<Member<'a, E>>, ReadFailure> {
         let mut members = Vec::new();
         members.try_reserve_exact(self.directory.len())?;
+        self.visit_members(recipe_entries, |_, member| {
+            members.push(member);
+            Ok(())
+        })?;
+        Ok(members)
+    }
+
+    fn visit_members<E>(
+        self,
+        mut recipe_entries: impl FnMut(RecipeDeclaration<'a>, &'a [u8], usize) -> Result<E, ReadFailure>,
+        mut visit: impl FnMut(usize, Member<'a, E>) -> Result<(), ReadFailure>,
+    ) -> Result<(), ReadFailure> {
         let mut bodies = self.bodies;
         let mut offset = self.body_offset;
-        for entry in self.directory {
+        for (i, entry) in self.directory.into_iter().enumerate() {
             let length = usize::try_from(entry.length).expect("the total length fits this payload");
             let (bytes, rest) = bodies.split_at(length);
             let member = match entry.declaration {
@@ -886,28 +976,25 @@ impl<'a> Pack<'a> {
                     Member::Recipe(recipe, recipe_entries(recipe, bytes, offset)?)
                 }
             };
-            members.push(member);
+            visit(i, member)?;
             bodies = rest;
             offset += length;
         }
-        Ok(members)
+        Ok(())
     }
 }
 
 fn read_external(
     mut content: Fields<'_>,
     registry: NonZeroU64,
-) -> Result<ExternalBlob<'_>, ReadFailure> {
+) -> Result<(ValueName, Option<&str>), ReadFailure> {
     content.record(3)?;
     content.record(2)?;
     content_enum(&mut content, BLAKE3_256, registry)?;
     let digest = *content.fixed_bytes()?;
     let length = content.uint()?;
     let media_type = content.option(Fields::text)?;
-    Ok(ExternalBlob {
-        name: ValueName { digest, length },
-        media_type,
-    })
+    Ok((ValueName { digest, length }, media_type))
 }
 
 fn copy_unit<'a>(bytes: &[u8]) -> Result<Cow<'a, [u8]>, ReadFailure> {

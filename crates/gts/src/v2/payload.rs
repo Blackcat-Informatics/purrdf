@@ -414,6 +414,9 @@ impl<'a> FrameEnvelope<'a> {
                 debug_assert_eq!(payload.bytes.len() as u64, payload.length);
                 let payload = payload.bytes;
                 let state = match storage {
+                    _ if self.field(FrameField::FrameType) == [super::FrameType::Sealed as u8] => {
+                        check_plain(decoded, digest, payload)
+                    }
                     Storage::Plain => check_plain(decoded, digest, payload),
                     Storage::Unknown(tag) => {
                         PayloadState::Unchecked(PayloadRefusal::UnknownStorage(tag))

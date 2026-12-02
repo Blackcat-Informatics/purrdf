@@ -211,6 +211,26 @@ ciphertext. It checks the cipher, commitment, padding, inner grammar and payload
 before calling the consumer. The enclosing reader supplies the decoded-byte
 budget and enforces the failed-opening allowance across the read.
 
+`v2::RecipientWriter` writes a registry 2 segment. Register an `Audience`
+with its key and wrap recipients, write public RDF with `add_public_rdf` and
+seal inventory rows with `add_private_rdf`. Each audience declaration appears
+at its first use. Write public rows before private dictionary entries when
+keyless readers need those rows. Independent audiences can use separate
+segments so their dictionaries start at zero. `add_signed_commit` covers the
+preceding history with the supplied signers.
+
+`PrivatePack::from_payload` checks a P4 pack's directory, recipes, unit
+digests and body lengths. Pass the checked packs to `add_private_packs` in
+ordinal order. The writer cuts runs by the number of chunk and blob members
+and places a sealed member index after each run's last pack.
+
+Construct `SealingInputs` from direct segment keys, recipient seeds or both.
+Pass the inputs to `v2::read_with_inputs` or `forward::Stream::with_inputs`
+alongside the signature inputs. A keyless read still checks ciphertext, links,
+commit roots and signatures. `read_state` returns a fold only for a commit
+whose run the reader could verify and fold. The public fold and visibility
+report show which history a keyless reader can use.
+
 Both this engine and its sibling implementations are gated against the same
 frozen, language-neutral conformance vectors, byte-exact.
 

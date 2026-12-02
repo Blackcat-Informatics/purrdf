@@ -245,6 +245,7 @@ impl StructuredError for FrameChecks {
         visitor.value(
             Some("payload"),
             match &self.payload {
+                PayloadVerdict::SealFailed => ErrorValue::Code("seal_failed"),
                 PayloadVerdict::Verified => ErrorValue::Code("verified"),
                 PayloadVerdict::Unchecked(cause) => ErrorValue::Cause(cause),
                 PayloadVerdict::Malformed => ErrorValue::Code("malformed"),
@@ -282,6 +283,7 @@ const fn fold_code(state: FrameFold) -> &'static str {
         FrameFold::Folded => "folded",
         FrameFold::NotContent => "not-content",
         FrameFold::Opaque(reason) => match reason {
+            OpaqueReason::MissingKey => "missing_key",
             OpaqueReason::Malformed => "malformed",
             OpaqueReason::ChainBreak => "broken-link",
             OpaqueReason::Stopped => "stopped",

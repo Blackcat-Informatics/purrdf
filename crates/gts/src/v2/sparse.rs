@@ -3,6 +3,7 @@
 
 use std::collections::TryReserveError;
 use std::io;
+use std::num::NonZeroU64;
 
 use purrdf_lex::{
     allocation::try_boxed,
@@ -255,6 +256,7 @@ struct QueryRead<'a, R> {
 }
 
 struct OpenSegment {
+    registry: NonZeroU64,
     index: IndexArea,
     opener: [u8; DIGEST_LENGTH],
 }
@@ -266,6 +268,7 @@ struct Covered {
 }
 
 struct PlacedIndex {
+    registry: NonZeroU64,
     layout: Layout,
     claims: Claims,
     covered: Vec<Covered>,
@@ -316,8 +319,7 @@ where
             })?
             .filter(|item| item.bytes().len() == bytes.len())
             .ok_or(Stop::Unknown(invalid))?;
-        let registry = core::num::NonZeroU64::MIN;
-        let header = match item.classify(registry) {
+        let header = match item.classify(NonZeroU64::MIN) {
             Ok(ItemKind::Header) => Header::decode(item),
             Ok(ItemKind::Resync) => Header::decode_resync(item),
             _ => return Err(Stop::Unknown(invalid)),
@@ -337,11 +339,19 @@ where
         {
             return Err(Stop::Unknown(RangeReason::Query));
         }
-        Ok(OpenSegment { index, opener })
+        Ok(OpenSegment {
+            registry: header.registry_version(),
+            index,
+            opener,
+        })
     }
 
     fn verify_index(&mut self, open: OpenSegment) -> Result<PlacedIndex, Stop> {
-        let OpenSegment { index, opener } = open;
+        let OpenSegment {
+            registry,
+            index,
+            opener,
+        } = open;
         let IndexArea {
             layout,
             mut index,
@@ -349,7 +359,6 @@ where
         } = index;
         let mut items = FastMap::default();
         let previous = self.local_predecessor(&layout, &mut items, layout.index, &opener)?;
-        let registry = core::num::NonZeroU64::MIN;
         head.check_full(&mut self.input, &mut index, registry)?;
         let frame = verify(
             &mut self.input,
@@ -380,6 +389,7 @@ where
                 .map(|(item, kind)| Covered { item, kind }),
         );
         Ok(PlacedIndex {
+            registry,
             layout,
             claims,
             covered,
@@ -434,7 +444,7 @@ where
             },
             RangeReason::Placement,
         )?;
-        let registry = core::num::NonZeroU64::MIN;
+        let registry = placed.registry;
         head.check_full(&mut self.input, item, registry)?;
         head.admit_payload(&mut self.input, item, capacity, RangeReason::Payload)?;
         head.acquire(&mut self.input, item, capacity)?;
@@ -492,7 +502,7 @@ where
                         .map(|member| member.member);
                     pack_units(
                         &frame,
-                        core::num::NonZeroU64::MIN,
+                        placed.registry,
                         digest,
                         covered.item,
                         claimed,

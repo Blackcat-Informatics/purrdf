@@ -47,6 +47,8 @@ pub struct FrameFoldResult {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FrameFindings {
+    /// Failure to authenticate or admit a private opening.
+    pub sealing: Option<super::SealFinding>,
     /// One payload digest finding for each damaged unit in this frame.
     pub unit_mismatches: u64,
     /// First wire grammar violation, when reported.
@@ -81,6 +83,8 @@ pub struct FrameChecks {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PayloadVerdict {
+    /// The ciphertext authentication or full commitment failed.
+    SealFailed,
     /// Decoded length and digest verified.
     Verified,
     /// The reader could not perform the check.
@@ -98,6 +102,18 @@ pub enum PayloadVerdict {
 }
 
 impl PayloadVerdict {
+    pub(super) const fn outcome(self) -> crate::v2::PayloadOutcome {
+        use crate::v2::{PayloadOutcome, PayloadUnchecked};
+        match self {
+            Self::Verified => PayloadOutcome::Verified,
+            Self::Unchecked(
+                PayloadRefusal::UnknownCodec(_) | PayloadRefusal::UnknownStorage(_),
+            ) => PayloadOutcome::Unchecked(PayloadUnchecked::UnknownCodec),
+            Self::Unchecked(_) => PayloadOutcome::Unchecked(PayloadUnchecked::ExceedsCapacity),
+            _ => PayloadOutcome::Damaged,
+        }
+    }
+
     pub(super) const fn damaged(damage: &PayloadDamage) -> Self {
         match damage {
             PayloadDamage::Malformed => Self::Malformed,
@@ -169,6 +185,19 @@ impl ContentFinding {
 }
 
 impl FrameFoldResult {
+    pub(super) fn try_clone(&self) -> Result<Self, std::collections::TryReserveError> {
+        let mut signatures = Vec::new();
+        signatures.try_reserve_exact(self.signatures.len())?;
+        signatures.extend_from_slice(&self.signatures);
+        Ok(Self {
+            segment: self.segment,
+            position: self.position,
+            state: self.state,
+            checks: self.checks,
+            findings: self.findings,
+            signatures,
+        })
+    }
     const fn key(&self) -> (u64, u64) {
         (self.segment, self.position)
     }
@@ -196,6 +225,7 @@ pub struct ResultCursor {
     folds: Vec<FrameFoldResult>,
     projected_storage: Vec<StorageFinding>,
     openers: Vec<super::SegmentOpener>,
+    sealing: Vec<super::SealNotice>,
 }
 
 impl ResultCursor {
@@ -205,6 +235,7 @@ impl ResultCursor {
         folds: Vec<FrameFoldResult>,
         mut storage: Vec<StorageFinding>,
         openers: Vec<super::SegmentOpener>,
+        mut sealing: Vec<super::SealNotice>,
         mut deliver: impl FnMut(FrameFoldChange<'_>),
     ) -> Result<PointChanges, ReadFailure> {
         storage.sort_unstable_by_key(|finding| finding.offset);
@@ -221,6 +252,28 @@ impl ResultCursor {
         for old in previous {
             changes.project_storage(old.offset, None)?;
         }
+        sealing.sort_unstable_by_key(|notice| (notice.key(), notice.count()));
+        // A projection can settle multiple envelopes under the same unresolved key.
+        sealing.dedup_by(|newer, older| {
+            if newer.key() != older.key() {
+                return false;
+            }
+            *older = *newer;
+            true
+        });
+        let mut previous = self.sealing.iter().peekable();
+        for &notice in &sealing {
+            while let Some(old) = previous.next_if(|old| old.key() < notice.key()) {
+                changes.seal_notice(*old, false)?;
+            }
+            if previous.next_if(|old| old.key() == notice.key()) != Some(&notice) {
+                changes.seal_notice(notice, true)?;
+            }
+        }
+        for old in previous {
+            changes.seal_notice(*old, false)?;
+        }
+        self.sealing = sealing;
         let mut previous = self.openers.iter().peekable();
         for opener in &openers {
             while let Some(old) = previous.next_if(|old| old.segment < opener.segment) {
@@ -263,6 +316,8 @@ impl ResultCursor {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OpaqueReason {
+    /// No segment key could be obtained for this private frame.
+    MissingKey,
     /// The wire or content grammar does not hold.
     Malformed,
     /// The frame link is broken.
@@ -362,7 +417,7 @@ pub enum RecoveryFinding {
 #[derive(Debug)]
 pub struct PointChanges {
     summary: [Option<PointChange>; 11],
-    projected_storage: Vec<PointChange>,
+    projections: Vec<PointChange>,
     openers: Vec<OpenerChange>,
 }
 
@@ -385,8 +440,15 @@ impl PointChanges {
         self.summary
             .iter()
             .flatten()
-            .chain(&self.projected_storage)
+            .chain(&self.projections)
             .copied()
+    }
+
+    fn seal_notice(&mut self, notice: super::SealNotice, present: bool) -> Result<(), ReadFailure> {
+        Ok(crate::v2::fields::push(
+            &mut self.projections,
+            PointChange::Sealing { notice, present },
+        )?)
     }
 
     fn project_storage(
@@ -395,7 +457,7 @@ impl PointChanges {
         finding: Option<StorageFinding>,
     ) -> Result<(), ReadFailure> {
         crate::v2::fields::push(
-            &mut self.projected_storage,
+            &mut self.projections,
             PointChange::ProjectedStorage { offset, finding },
         )?;
         Ok(())
@@ -406,6 +468,13 @@ impl PointChanges {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PointChange {
+    /// Replace or withdraw temporary sealing evidence. Withdrawal reveals the settled event, if any.
+    Sealing {
+        /// The affected segment and earlier item or indexes.
+        notice: super::SealNotice,
+        /// True for a projection to apply and false when that projection no longer applies.
+        present: bool,
+    },
     /// Whether the caller is observing a declared end.
     End(bool),
     /// How the file prefix ends.
@@ -500,7 +569,7 @@ impl Observation {
                     PointChange::Storage,
                 ),
             ],
-            projected_storage: Vec::new(),
+            projections: Vec::new(),
             openers: Vec::new(),
         }
     }
