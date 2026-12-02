@@ -72,9 +72,9 @@ pub enum ManifestIntegrity {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Derivation<'a> {
-    /// A trusted local reconstruction yielded the identical pin.
+    /// A local QS-6 check verified the offered layout against the named source.
     Rebuilt(CertifiedDerivation<'a>),
-    /// A trusted local reconstruction yielded a different pin.
+    /// A local QS-6 check proved a discrepancy in the offered layout.
     Contradicted,
     /// A trusted issuer with a matching grant signed these exact facts.
     Attested(AcceptedSnapshot<'a>),
@@ -141,7 +141,7 @@ fn code(fields: &mut Fields<'_>, expected: u64) -> Result<(), WireError> {
     fields.fixed_uint(expected, MalformedReason::ForbiddenCombination)
 }
 
-/// A public representation that a caller's trusted QS-6 reconstruction matched.
+/// A public representation whose checked layout matches the named projection.
 /// Its statement can be issued on a directly signed native authority frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CertifiedDerivation<'a>(pub(super) SelectedSnapshot<'a>);

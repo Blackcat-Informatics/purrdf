@@ -8,7 +8,7 @@
     "label",
     "snapshot",
     "attestation",
-    "rebuild",
+    "request_local_check",
     "integrity",
     "derivation",
     "reason"
@@ -37,6 +37,51 @@
         "base",
         "base",
         false,
+        "verified",
+        "attested",
+        "delegated"
+      ],
+      [
+        "local_repagination",
+        "repaginated",
+        null,
+        true,
+        "verified",
+        "rebuilt",
+        "local_construction"
+      ],
+      [
+        "delegated_repagination",
+        "repaginated",
+        "repaginated",
+        false,
+        "verified",
+        "attested",
+        "delegated"
+      ],
+      [
+        "manifest_only",
+        "manifest-only",
+        "base",
+        false,
+        "verified",
+        "attested",
+        "delegated"
+      ],
+      [
+        "missing_pages",
+        "manifest-only",
+        null,
+        true,
+        "verified",
+        "unestablished",
+        "reconstruction_unavailable"
+      ],
+      [
+        "missing_pages_delegated",
+        "manifest-only",
+        "base",
+        true,
         "verified",
         "attested",
         "delegated"

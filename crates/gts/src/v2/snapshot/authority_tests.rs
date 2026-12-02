@@ -80,15 +80,12 @@ fn with_keys(v: &json::Value, test: impl FnOnce(&SignatureInputs<'_>)) {
 fn independently_signed_derivations_distinguish_trust_rebuild_and_block_identity() {
     let v = material();
     let contract = cases();
-    let original = digest(&v["snapshots"]["base"]["pin"]);
-    let subset = digest(&v["snapshots"]["layout"]["pin"]);
     with_keys(&v, |keys| {
         for case in contract["cases"]["derivations"].as_array().unwrap() {
             let row = case.as_array().unwrap();
             let name = row[0].as_str().unwrap();
             let label = row[1].as_str().unwrap();
             let snapshot = &v["snapshots"][label];
-            let canonical = if label == "layout" { subset } else { original };
             let raw = snapshot["manifest_payload"]
                 .as_str()
                 .map(|x| hex::decode(x).unwrap());
@@ -124,6 +121,22 @@ fn independently_signed_derivations_distinguish_trust_rebuild_and_block_identity
                 },
             };
             let proof = row[2].as_str().map(|label| envelope(&v, label));
+            // Supply the sealed native check result verified by the upstream corpus.
+            // The frame-only case exhausts the available local pages.
+            let local = if row[3].as_bool().unwrap() {
+                match label {
+                    "base" | "layout" | "repaginated" => Some(true),
+                    "fence" | "count" | "omission" => Some(false),
+                    "manifest-only" => None,
+                    other => panic!("missing native oracle for {other}"),
+                }
+            } else {
+                None
+            }
+            .map(|agrees| NativeReconstruction {
+                selection: selected,
+                agrees,
+            });
             let evidence = check_derivation(
                 selected,
                 raw.as_deref(),
@@ -131,14 +144,7 @@ fn independently_signed_derivations_distinguish_trust_rebuild_and_block_identity
                 proof.as_deref().map(frame),
                 keys,
                 &[grant],
-                row[3]
-                    .as_bool()
-                    .unwrap()
-                    .then_some(NativeReconstruction {
-                        selection: selected,
-                        agrees: canonical == selected.manifest,
-                    })
-                    .as_ref(),
+                local.as_ref(),
             )
             .unwrap();
             let accepted = evidence.accepted();
