@@ -504,18 +504,19 @@ jobs:
           path: target/conformance-results/sparql.json
           if-no-files-found: error
 
-  # The stable name for the sharded workspace tests: it succeeds only when every
-  # shard did.
+  # Keep the stable result tied to the workspace shards and to the full-scale
+  # FixedHasher cases that run in their own job.
   test:
-    needs: test-shard
+    needs: [test-shard, fixed-hasher-qualification]
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || !inputs.simd_projection) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Require every shard to succeed
+      - name: Require every shard and FixedHasher qualification to succeed
         env:
           MATRIX_RESULT: ${{ needs.test-shard.result }}
-        run: test "$MATRIX_RESULT" = success
+          FIXED_HASHER_RESULT: ${{ needs.fixed-hasher-qualification.result }}
+        run: test "$MATRIX_RESULT" = success && test "$FIXED_HASHER_RESULT" = success
 
   projection-oracles:
     if: github.event_name != 'workflow_dispatch' || !inputs.simd_projection
