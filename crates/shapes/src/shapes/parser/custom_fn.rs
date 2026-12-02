@@ -34,6 +34,7 @@ use std::sync::{Arc, OnceLock};
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
 use purrdf_lex::walk::WorkList;
 
+use crate::data::{GraphFilter, quads_for_pattern_ids};
 use crate::expression::{ArgKey, CustomFnKind, CustomFunction, FnCall, NodeExpr, ShapeArg};
 use crate::model::{rdf, sh, shnex};
 use crate::shapes::{InFlight, Parser};
@@ -159,7 +160,29 @@ impl Parser<'_> {
             // answering that from the term table costs no allocation, which is what
             // keeps this pass free for the overwhelmingly common graph that declares
             // no function at all.
-            if self.data.term_id_by_iri(class.iri()).is_none() {
+            let Some(class_id) = self.data.term_id_by_iri(class.iri()) else {
+                continue;
+            };
+            if !self.profile.recognizes_native_role(class.iri()) {
+                if let Some(rdf_type) = self.data.term_id_by_iri(rdf::TYPE) {
+                    for quad in quads_for_pattern_ids(
+                        self.data,
+                        None,
+                        Some(rdf_type),
+                        Some(class_id),
+                        GraphFilter::AnyGraph,
+                    ) {
+                        if class != FunctionClass::Plain
+                            || matches!(self.data.resolve(quad.s), ::purrdf_rdf::TermRef::Iri(iri)
+                                if crate::spec::native_function(iri).is_some())
+                        {
+                            self.record_inert_native_role(
+                                &self.try_source_term(quad.s)?,
+                                class.iri(),
+                            )?;
+                        }
+                    }
+                }
                 continue;
             }
             let mut ids: Vec<Term> = self
@@ -169,16 +192,6 @@ impl Parser<'_> {
                 .collect();
             crate::term::sort_terms_canonical(&mut ids);
             ids.dedup();
-            if !self.profile.recognizes_native_role(class.iri()) {
-                for owner in ids {
-                    if class != FunctionClass::Plain
-                        || matches!(&owner, Term::NamedNode(iri) if crate::spec::native_function(iri.as_str()).is_some())
-                    {
-                        self.record_inert_native_role(&owner, class.iri())?;
-                    }
-                }
-                continue;
-            }
             for id in ids {
                 let kind = match class {
                     FunctionClass::ListParameter => Some(CustomFnKind::ListParameter),

@@ -1778,9 +1778,7 @@ pub(crate) fn source_occurrences(
         .into());
     }
     admit_contextual_replay(&source, owner, retained_rules, profile).map_err(ShapesError::from)?;
-    parser
-        .admit_native_replay(&source, owner, retained_rules)
-        .map_err(ShapesError::from)?;
+    parser.admit_native_replay(&source, owner, retained_rules)?;
     parser.admit_annotation_replay(&source.owner, owner)?;
     if profile.reads_validation_conditions() {
         let missing_rows = source.owner.conditions.get().is_some_and(|rows| {
@@ -2788,7 +2786,7 @@ impl<'s> Parser<'s> {
                     && instances.is_instance(node, inert_shape_class)
                     && !instances.has_implicit_class_target(node)
                 {
-                    let owner = crate::term::term_id_to_native(self.data, node);
+                    let owner = self.try_source_term(node)?;
                     self.record_inert_native_role(&owner, sh::SHAPE_CLASS)?;
                 }
                 let node_shape = instances.is_node_shape(node);
@@ -2812,11 +2810,21 @@ impl<'s> Parser<'s> {
         // 3. Subjects of Core target predicates and SHACL-AF sh:target — the
         //    target rows of the spec symbol table.
         for pred in crate::spec::target_predicates() {
-            for (subject, _, _) in self.quads_with(None, Some(pred), None) {
-                if self.profile.recognizes_native_role(pred) {
-                    shape_ids.insert(subject);
-                } else {
-                    self.record_inert_native_role(&subject, pred)?;
+            if self.profile.recognizes_native_role(pred) {
+                shape_ids.extend(
+                    self.quads_with(None, Some(pred), None)
+                        .into_iter()
+                        .map(|(subject, _, _)| subject),
+                );
+            } else if let Some(predicate) = self.data.term_id_by_iri(pred) {
+                for quad in crate::data::quads_for_pattern_ids(
+                    self.data,
+                    None,
+                    Some(predicate),
+                    None,
+                    GraphFilter::AnyGraph,
+                ) {
+                    self.record_inert_native_role(&self.try_source_term(quad.s)?, pred)?;
                 }
             }
         }
@@ -3386,6 +3394,11 @@ impl<'s> Parser<'s> {
             self.record_inert_native_role(owner, predicate)?;
         }
         Ok(())
+    }
+
+    fn try_source_term(&self, id: ::purrdf_rdf::TermId) -> Result<Term, String> {
+        crate::term::try_report_term(self.data, id)
+            .map_err(|error| self.retain_native_refusal(ShapesError::Storage(error)))
     }
 
     fn record_inert_native_role(&self, owner: &Term, term: &str) -> Result<(), String> {

@@ -113,20 +113,31 @@ impl Parser<'_> {
             .map(|(_, _, object)| object)
             .collect();
         let mut candidates: FastSet<Term> = FastSet::default();
-        for node in self.rule_typed_nodes() {
+        for node in self.rule_typed_nodes()? {
             candidates.insert(node);
         }
         let reads_rule_membership = self.profile.recognizes_native_role(sh::HAS_RULE);
-        for (owner, _, member) in self.quads_with(None, Some(sh::HAS_RULE), None) {
-            // A linked member already executes as a shape rule. Membership
-            // of a declared rule set is handled separately below.
-            if linked.contains(&member) {
-                continue;
-            }
-            if reads_rule_membership {
-                candidates.insert(member);
-            } else {
-                self.record_inert_native_role(&owner, sh::HAS_RULE)?;
+        if let Some(predicate) = self.data.term_id_by_iri(sh::HAS_RULE) {
+            for quad in quads_for_pattern_ids(
+                self.data,
+                None,
+                Some(predicate),
+                None,
+                GraphFilter::AnyGraph,
+            ) {
+                let member = self.try_source_term(quad.o)?;
+                // A linked member already executes as a shape rule. Membership
+                // of a declared rule set is handled separately below.
+                if linked.contains(&member) {
+                    continue;
+                }
+                if reads_rule_membership {
+                    candidates.insert(member);
+                } else if !candidates.contains(&member) {
+                    // Outside a rule set, the link only nominates a global rule
+                    // that does not already have an executable declaration.
+                    self.record_inert_native_role(&self.try_source_term(quad.s)?, sh::HAS_RULE)?;
+                }
             }
         }
         let mut globals: Vec<Term> = candidates
@@ -158,7 +169,7 @@ impl Parser<'_> {
         let reads_templates = self
             .profile
             .recognizes_native_role(sh::SPARQL_RULE_TEMPLATE);
-        for template in self.declared_rule_templates() {
+        for template in self.declared_rule_templates()? {
             if reads_templates {
                 self.check_census(&template, "SPARQL rule template", &TEMPLATE_TERMS)?;
             } else {
@@ -235,8 +246,8 @@ impl Parser<'_> {
 
     /// Every node that is a SHACL instance of `sh:Rule`, `sh:TripleRule` or
     /// `sh:SPARQLRule`, or an instance of a SPARQL rule template, in canonical order.
-    fn rule_typed_nodes(&self) -> Vec<Term> {
-        let templates = self.rule_templates();
+    fn rule_typed_nodes(&self) -> Result<Vec<Term>, String> {
+        let templates = self.rule_templates()?;
         let mut instances = ShaclInstances::new(self.data, self.profile);
         let classes: Vec<Option<TermId>> = [sh::RULE_CLASS, sh::TRIPLE_RULE, sh::SPARQL_RULE]
             .iter()
@@ -255,39 +266,52 @@ impl Parser<'_> {
             }
         }
         crate::term::sort_terms_canonical(&mut out);
-        out
+        Ok(out)
     }
 
     /// Every SPARQL rule template: the SHACL instances of `sh:SPARQLRuleTemplate`.
-    fn rule_templates(&self) -> Vec<Term> {
+    fn rule_templates(&self) -> Result<Vec<Term>, String> {
         if !self
             .profile
             .recognizes_native_role(sh::SPARQL_RULE_TEMPLATE)
         {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         self.declared_rule_templates()
     }
 
     /// Asserted template declarations, without selecting their executable role.
-    pub(super) fn declared_rule_templates(&self) -> Vec<Term> {
-        let Some(class) = self.data.term_id_by_iri(sh::SPARQL_RULE_TEMPLATE) else {
-            return Vec::new();
+    pub(super) fn declared_rule_templates(&self) -> Result<Vec<Term>, String> {
+        self.declared_instances(sh::SPARQL_RULE_TEMPLATE)
+    }
+
+    fn declared_instances(&self, class: &str) -> Result<Vec<Term>, String> {
+        let Some(class) = self.data.term_id_by_iri(class) else {
+            return Ok(Vec::new());
         };
         let mut instances = ShaclInstances::new(self.data, self.profile);
         let mut out: Vec<Term> = Vec::new();
         let mut seen = ::purrdf_rdf::IdSet::default();
+        let storage = |_| {
+            self.retain_native_refusal(crate::ShapesError::Storage(StorageError::AllocationFailed))
+        };
         if let Some(rdf_type) = self.data.term_id_by_iri(rdf::TYPE) {
             for quad in
                 quads_for_pattern_ids(self.data, None, Some(rdf_type), None, GraphFilter::AnyGraph)
             {
-                if seen.insert(quad.s) && instances.is_instance(quad.s, Some(class)) {
-                    out.push(crate::term::term_id_to_native(self.data, quad.s));
+                if seen.contains(&quad.s) {
+                    continue;
+                }
+                seen.try_reserve(1).map_err(storage)?;
+                seen.insert(quad.s);
+                if instances.is_instance(quad.s, Some(class)) {
+                    out.try_reserve(1).map_err(storage)?;
+                    out.push(self.try_source_term(quad.s)?);
                 }
             }
         }
-        crate::term::sort_terms_canonical(&mut out);
-        out
+        out.sort_unstable_by(crate::term::canonical_cmp);
+        Ok(out)
     }
 
     /// Parse every rule set, in IRI order, and resolve each one's include closure.
@@ -303,18 +327,7 @@ impl Parser<'_> {
     /// declared rule set is refused here, at load, whichever regimes the shapes graph
     /// names; include cycles are allowed, the closure being a set.
     fn parse_rule_sets(&self) -> Result<Vec<RuleSetDeclaration>, String> {
-        if self.data.term_id_by_iri(sh::RULE_SET).is_none() {
-            return Ok(Vec::new());
-        }
-        let mut nodes: Vec<Term> = Vec::new();
-        let mut instances = ShaclInstances::new(self.data, self.profile);
-        for (subject, _, _) in self.quads_with(None, Some(rdf::TYPE), None) {
-            if self.is_rule_set(&mut instances, &subject) {
-                nodes.push(subject);
-            }
-        }
-        crate::term::sort_terms_canonical(&mut nodes);
-        nodes.dedup();
+        let nodes = self.declared_instances(sh::RULE_SET)?;
         if !self.profile.recognizes_native_role(sh::RULE_SET) {
             for node in nodes {
                 self.record_inert_native_role(&node, sh::RULE_SET)?;
@@ -432,7 +445,7 @@ impl Parser<'_> {
 
     /// The rule type of `rule_node`.
     fn rule_kind(&self, rule_node: &Term) -> Result<RuleKind, String> {
-        let templates = self.rule_templates();
+        let templates = self.rule_templates()?;
         let mut instances = ShaclInstances::new(self.data, self.profile);
         let node = resolve_id(self.data, rule_node);
         let is = |instances: &mut ShaclInstances<'_>, iri: &str| {

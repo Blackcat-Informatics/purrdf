@@ -620,13 +620,13 @@ fn later_rule_declarations_and_metadata_leave_attached_af_running() {
             <http://example.org/independent> } WHERE {}""" .
     "#;
     for profile in [REC, LATEST] {
+        let shapes = Arc::new(parse(profile, independent).unwrap());
         assert_eq!(
-            run(
-                &parse(profile, independent).unwrap(),
-                &RuleOptions::default()
-            ),
+            run(&shapes, &RuleOptions::default()),
             ["<http://example.org/independent>"],
         );
+        let report = validate_complete_dataset(Arc::clone(&data), shapes).unwrap();
+        assert_eq!(report.inert_roles(), []);
     }
     let missing_type = independent.replace("a sh:SPARQLRule; ", "");
     assert!(parse(REC, &missing_type).is_ok());
