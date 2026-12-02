@@ -484,19 +484,18 @@ impl<S: Read + Write + Seek, W: Write> Archive<'_, S, W> {
                             &mut *self.output
                         };
                         entries
-                            .replay(
+                            .replay_with_lengths(
                                 self.scratch,
                                 |unit, bytes| {
                                     let Some(&(offset, length)) = unit_index.get(&unit.digest)
                                     else {
-                                        return Ok(false);
+                                        return Ok(None);
                                     };
-                                    if length != unit.length {
-                                        return Err(io::ErrorKind::InvalidData.into());
+                                    if length == unit.length {
+                                        spool.seek(SeekFrom::Start(offset))?;
+                                        spool.read_exact(bytes)?;
                                     }
-                                    spool.seek(SeekFrom::Start(offset))?;
-                                    spool.read_exact(bytes)?;
-                                    Ok(true)
+                                    Ok(Some(length))
                                 },
                                 destination,
                             )

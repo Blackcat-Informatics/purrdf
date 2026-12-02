@@ -115,6 +115,20 @@ impl RecipeEntries<'_> {
         self,
         scratch: &mut [u8],
         mut load: impl FnMut(ValueName, &mut [u8]) -> io::Result<bool>,
+        output: impl io::Write,
+    ) -> Result<ValueName, RecipeReplayError> {
+        self.replay_with_lengths(
+            scratch,
+            |unit, bytes| Ok(load(unit, bytes)?.then_some(unit.length)),
+            output,
+        )
+    }
+
+    /// The loader returns the indexed length and fills the buffer only on a match.
+    pub(in crate::v2) fn replay_with_lengths(
+        self,
+        scratch: &mut [u8],
+        mut load: impl FnMut(ValueName, &mut [u8]) -> io::Result<Option<u64>>,
         mut output: impl io::Write,
     ) -> Result<ValueName, RecipeReplayError> {
         let mut digest = Hasher::new_derive_key(UNIT_CONTEXT);
@@ -124,23 +138,29 @@ impl RecipeEntries<'_> {
                 .ok()
                 .and_then(|length| scratch.get_mut(..length))
                 .ok_or(RecipeReplayError::Scratch(unit))?;
-            let verified = if load(unit, bytes).map_err(RecipeReplayError::Load)? {
-                if ValueName::of(bytes) != unit {
-                    return Err(RecipeReplayError::UnitDigest(unit));
-                }
-                &*bytes
-            } else {
-                let packed = self.pack_units.and_then(|units| units.get(&unit.digest));
-                match packed {
-                    Some(source) if source.len() == bytes.len() => *source,
-                    Some(_) => {
+            let verified =
+                if let Some(length) = load(unit, bytes).map_err(RecipeReplayError::Load)? {
+                    if length != unit.length {
                         return Err(RecipeReplayError::Verification(ReadFailure::UnitLength(
                             unit,
                         )));
                     }
-                    None => return Err(RecipeReplayError::Missing(unit)),
-                }
-            };
+                    if ValueName::of(bytes) != unit {
+                        return Err(RecipeReplayError::UnitDigest(unit));
+                    }
+                    &*bytes
+                } else {
+                    let packed = self.pack_units.and_then(|units| units.get(&unit.digest));
+                    match packed {
+                        Some(source) if source.len() == bytes.len() => *source,
+                        Some(_) => {
+                            return Err(RecipeReplayError::Verification(ReadFailure::UnitLength(
+                                unit,
+                            )));
+                        }
+                        None => return Err(RecipeReplayError::Missing(unit)),
+                    }
+                };
             digest.update(verified);
             output
                 .write_all(verified)
