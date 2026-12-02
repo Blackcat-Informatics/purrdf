@@ -47,6 +47,24 @@ pub enum ParityFindingKind {
     UnprotectedTail(usize),
 }
 
+impl purrdf_hash::error::StructuredError for ParityFindingKind {
+    purrdf_hash::error_visit! {
+        Damaged => "damaged" {},
+        Unchecked(cause) => "unchecked" { "cause" => Cause(cause) },
+        UnknownGeometry(code) => "unknown-geometry" { "code" => Unsigned(u128::from(*code)) },
+        Stale => "stale" {},
+        DataMismatch(count) => "data-mismatch" { "shards" => Unsigned(*count as u128) },
+        ParityMismatch(count) => "parity-mismatch" { "shards" => Unsigned(*count as u128) },
+        Unexplained(count) => "unexplained" { "shards" => Unsigned(*count as u128) },
+        Repaired(count) => "repaired" { "shards" => Unsigned(*count as u128) },
+        RepairFailed(cause) => "repair-failed" { "reason" => Code(match cause {
+            ParityRepairFailure::TooManyErasures => "too-many-erasures",
+            ParityRepairFailure::VerifyFailed => "verify-failed",
+        }) },
+        UnprotectedTail(length) => "unprotected-tail" { "bytes" => Unsigned(*length as u128) },
+    }
+}
+
 struct Extent {
     physical: Range<usize>,
     logical_start: usize,

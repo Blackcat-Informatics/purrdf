@@ -12,7 +12,8 @@ use super::{Integer, Value};
 mod replay;
 pub use replay::{
     ByteRangeReader, ItemRange, MapRangeCursor, RangeCursor, ReplayBuffer, ReplayStorage,
-    SpooledItem, StructuralCursor, StructuralError, StructuralRange, spool_item,
+    SpooledItem, StructuralAdvance, StructuralCursor, StructuralError, StructuralFramer,
+    StructuralPart, StructuralRange, spool_item,
 };
 
 /// The resource bounds of one decode.
@@ -864,6 +865,26 @@ fn decode_item_to<S: Source, B: DecodeString<S>>(
     }
 }
 
+enum ArgumentKind {
+    Inline(u64),
+    Following(u8),
+    Indefinite,
+}
+
+fn argument_kind(initial: u8, at: u64) -> Result<ArgumentKind, WalkError> {
+    Ok(match initial & 31 {
+        info @ 0..=23 => ArgumentKind::Inline(u64::from(info)),
+        info @ 24..=27 => ArgumentKind::Following(1 << (info - 24)),
+        31 => ArgumentKind::Indefinite,
+        _ => {
+            return Err(WalkError::new(
+                DecodeErrorKind::Malformed("additional information 28 to 30 is reserved"),
+                at,
+            ));
+        }
+    })
+}
+
 /// A head's argument: its value, or `None` for an indefinite length.
 fn argument<S: Source>(
     source: &mut S,
@@ -871,20 +892,10 @@ fn argument<S: Source>(
     at: u64,
     deterministic: bool,
 ) -> Result<Option<u64>, WalkError> {
-    let info = initial & 31;
-    let width = match info {
-        0..=23 => return Ok(Some(u64::from(info))),
-        24 => 1,
-        25 => 2,
-        26 => 4,
-        27 => 8,
-        31 => return Ok(None),
-        _ => {
-            return Err(WalkError::new(
-                DecodeErrorKind::Malformed("additional information 28 to 30 is reserved"),
-                at,
-            ));
-        }
+    let width = match argument_kind(initial, at)? {
+        ArgumentKind::Inline(value) => return Ok(Some(value)),
+        ArgumentKind::Following(width) => width,
+        ArgumentKind::Indefinite => return Ok(None),
     };
     let mut value = 0_u64;
     for _ in 0..width {
@@ -1025,15 +1036,7 @@ fn simple_or_float(
         21 => Value::Bool(true),
         22 => Value::Null,
         info @ (0..=19 | 23) => Value::Simple(info),
-        24 => {
-            if argument < 32 {
-                return Err(WalkError::new(
-                    DecodeErrorKind::Malformed("a two-byte simple value must be at least 32"),
-                    at,
-                ));
-            }
-            Value::Simple(argument as u8)
-        }
+        24 => Value::Simple(long_simple(argument, at)?),
         25 => Value::Float(f16_to_f64(argument as u16)),
         26 => Value::Float(f64::from(f32::from_bits(argument as u32))),
         _ => Value::Float(f64::from_bits(argument)),
@@ -1053,6 +1056,16 @@ fn simple_or_float(
         }
     }
     Ok(value)
+}
+
+fn long_simple(argument: u64, at: u64) -> Result<u8, WalkError> {
+    if argument < 32 {
+        return Err(WalkError::new(
+            DecodeErrorKind::Malformed("a two-byte simple value must be at least 32"),
+            at,
+        ));
+    }
+    Ok(argument as u8)
 }
 
 /// Decode the one item at the front of `bytes`: the item and how many bytes it

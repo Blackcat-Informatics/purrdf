@@ -147,8 +147,222 @@ impl<W: Write> SegmentWriter<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::v2::forward::{Event, PointChange, ResultCursor, SegmentOpener, Stream};
     use crate::v2::writer::rdf::{Definition, Form};
-    use crate::v2::{ReadCapacity, ReadGraph, Row, RowOrder, Term, TermOrder, read};
+    use crate::v2::{
+        IndexStorageItem, IndexStorageProblem, Item, MalformedReason, ReadCapacity, ReadGraph, Row,
+        RowOrder, Term, TermOrder, read,
+    };
+
+    fn indexed_blobs(frame_count: usize) -> (Vec<u8>, usize) {
+        let observations = Box::new(IndexObservations::default());
+        let mut writer =
+            SegmentWriter::open(Vec::new(), None, Some(observations), None, None).unwrap();
+        for _ in 0..frame_count {
+            writer.add_blob(b"x", None).unwrap();
+        }
+        writer.add_commit().unwrap();
+        let index_at = writer.index.as_ref().unwrap().written;
+        writer.append_index([0; 3], None).unwrap();
+        let index = writer.index.as_ref().unwrap();
+        let offsets_at = usize::try_from(index.written).unwrap();
+        index
+            .write_accelerators(&mut writer.sink, index_at)
+            .unwrap();
+        (writer.into_inner(), offsets_at)
+    }
+
+    #[test]
+    fn a_late_malformed_offset_holds_successors_until_the_recovery_boundary() {
+        let (mut bytes, offsets_at) = indexed_blobs(2_300);
+        let locator_at = bytes.len() - 11;
+        let late_head = locator_at - 2;
+        assert_eq!(bytes[late_head], 0x18);
+        bytes[late_head] = 0x38;
+        let mut next = SegmentWriter::new(Vec::new()).unwrap();
+        for _ in 0..64 {
+            next.add_blob(b"after bad offsets", None).unwrap();
+        }
+        let early_end = bytes.len() + 300;
+        bytes.extend_from_slice(&next.into_inner());
+        let mut limits = ReadCapacity::default();
+        limits.payload.stored_bytes_per_frame = 128;
+        for width in [1, bytes.len()] {
+            let mut stream = Stream::new(limits);
+            for chunk in bytes[..early_end].chunks(width) {
+                stream
+                    .feed(chunk, |event| {
+                        assert!(!matches!(
+                            event,
+                            Event::Opener(SegmentOpener { segment: 1, .. })
+                        ));
+                    })
+                    .unwrap();
+            }
+            let mut opened_next = false;
+            let mut late_error = None;
+            for chunk in bytes[early_end..].chunks(width) {
+                stream
+                    .feed(chunk, |event| match event {
+                        Event::Opener(SegmentOpener { segment: 1, .. }) => opened_next = true,
+                        Event::Storage { finding, .. }
+                            if finding.item == IndexStorageItem::Offsets =>
+                        {
+                            if let IndexStorageProblem::Malformed(error) = finding.problem {
+                                late_error = Some((finding.offset, error.reason, error.offset));
+                            }
+                        }
+                        _ => {}
+                    })
+                    .unwrap();
+            }
+            assert!(opened_next);
+            assert_eq!(
+                late_error,
+                Some((
+                    offsets_at as u64,
+                    MalformedReason::WrongType,
+                    late_head - offsets_at,
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn a_misplaced_offsets_item_does_not_also_report_a_failed_claim() {
+        let mut limits = ReadCapacity::default();
+        limits.payload.stored_bytes_per_frame = 128;
+        for frame_count in [8, 2_300] {
+            let (mut bytes, offsets_at) = indexed_blobs(frame_count);
+            let next = bytes.len() - 11;
+            bytes[next - 1] ^= 1;
+            bytes.truncate(next);
+            // A second offsets item disqualifies both items.
+            bytes.extend_from_slice(&[0x82, 4, 0x80]);
+            for width in [1, bytes.len()] {
+                let mut stream = Stream::new(limits);
+                let mut findings = Vec::new();
+                for chunk in bytes.chunks(width) {
+                    stream
+                        .feed(chunk, |event| {
+                            if let Event::Storage { finding, .. } = event
+                                && finding.item == IndexStorageItem::Offsets
+                            {
+                                findings.push((finding.offset, finding.problem));
+                            }
+                        })
+                        .unwrap();
+                }
+                assert_eq!(
+                    findings,
+                    [
+                        (offsets_at as u64, IndexStorageProblem::Misplaced),
+                        (next as u64, IndexStorageProblem::Misplaced),
+                    ]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_pending_frame_supersedes_the_closing_claim_in_the_live_prefix() {
+        let (mut bytes, offsets_at) = indexed_blobs(8);
+        let locator_at = bytes.len() - 11;
+        bytes[locator_at - 1] ^= 1;
+        bytes.truncate(locator_at);
+        let mut next = SegmentWriter::new(Vec::new()).unwrap();
+        next.add_blob(b"not linked to the preceding index", None)
+            .unwrap();
+        let next = next.into_inner();
+        let frame_at = Item::first(&next).unwrap().unwrap().bytes().len();
+        let mut stream = Stream::new(ReadCapacity::default());
+        let mut cursor = ResultCursor::default();
+        stream.feed(&bytes, |_| {}).unwrap();
+        let placement = |changes: &crate::v2::forward::PointChanges| {
+            changes.iter().find_map(|change| match change {
+                PointChange::Storage([Some(finding), None]) => {
+                    Some((finding.offset, finding.problem))
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(
+            placement(&stream.result_delta(false, &mut cursor, |_| {}).unwrap()),
+            Some((offsets_at as u64, IndexStorageProblem::ClaimMismatch))
+        );
+        let mut pending = false;
+        stream
+            .feed(&next[frame_at..], |event| {
+                pending |= matches!(event, Event::Provisional { .. });
+                assert!(!matches!(event, Event::Storage { .. }));
+            })
+            .unwrap();
+        assert!(pending);
+        assert_eq!(
+            placement(&stream.result_delta(false, &mut cursor, |_| {}).unwrap()),
+            Some((offsets_at as u64, IndexStorageProblem::Misplaced))
+        );
+    }
+
+    #[test]
+    fn forward_checks_offsets_beyond_the_recovery_prefix() {
+        let stored = 128;
+        let mut limits = ReadCapacity::default();
+        limits.payload.stored_bytes_per_frame = stored;
+        for frame_count in [8, 2_300] {
+            let (mut bytes, offsets_at) = indexed_blobs(frame_count);
+            let locator_at = bytes.len() - 11;
+            let beyond_prefix =
+                locator_at - offsets_at > stored as usize + crate::v2::RESYNC_MAX_BYTES;
+            assert_eq!(beyond_prefix, frame_count == 2_300);
+            for damaged_index in [false, true]
+                .into_iter()
+                .take(if beyond_prefix { 2 } else { 1 })
+            {
+                if damaged_index {
+                    // Invalid signature grammar makes the offsets list a held
+                    // witness, but the covered index extent still counts.
+                    assert_eq!(bytes[offsets_at - 1], 0x80);
+                    bytes[offsets_at - 1] = 0;
+                }
+                for last_length_matches in [true, false] {
+                    let expected = (!last_length_matches)
+                        .then_some((offsets_at as u64, IndexStorageProblem::ClaimMismatch));
+                    for width in [1, bytes.len()] {
+                        let mut stream = Stream::new(limits);
+                        let mut findings = Vec::new();
+                        for chunk in bytes.chunks(width) {
+                            stream
+                                .feed(chunk, |event| {
+                                    if let Event::Storage { finding, .. } = event
+                                        && finding.item == IndexStorageItem::Offsets
+                                    {
+                                        findings.push((finding.offset, finding.problem));
+                                    }
+                                })
+                                .unwrap();
+                        }
+                        let changes = stream
+                            .result_delta(true, &mut ResultCursor::default(), |_| {})
+                            .unwrap();
+                        for change in changes.iter() {
+                            if let PointChange::Storage(storage) = change {
+                                findings.extend(storage.into_iter().flatten().filter_map(
+                                    |finding| {
+                                        (finding.item == IndexStorageItem::Offsets)
+                                            .then_some((finding.offset, finding.problem))
+                                    },
+                                ));
+                            }
+                        }
+                        assert_eq!(findings.as_slice(), expected.as_slice());
+                    }
+                    // Change only the last claimed length, retaining its width.
+                    bytes[locator_at - 1] ^= 1;
+                }
+            }
+        }
+    }
 
     #[test]
     fn closing_index_counts_only_rows_resolved_in_the_own_segment() {

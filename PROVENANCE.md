@@ -132,8 +132,12 @@ The GTS generation 2 wire grammar, segment openers, resync candidate tests, fram
 and the [P2 registry](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/P2.md).
 The recovery scanner charges a correctly placed candidate before delimiting
 its tail, as specified in [P1 section 6.7](https://github.com/Blackcat-Informatics/gmeow-gts/blob/b73717edf9d2f1307419a6a592c9b285f53a20b7/docs/v2/P1.md#67-finding-a-resync-item-where-framing-is-lost).
+Signature order and the `P6/sig-order-prefix` fixtures follow
+[P6 section 1](https://github.com/Blackcat-Informatics/gmeow-gts/blob/019984b82a3580db3e2586f4b7c98c2014c98e96/docs/v2/P6.md#1-the-signature-record).
+Forward parity and its packed late-transparency cases follow
+[P7 section 3.8](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c3f53de2e708c4e179e6469bf19a35994b46d6ba/docs/v2/P7.md#38-reading-as-a-stream).
 The whole-blob writer,
-range commitments and signature envelope grammar follow [P4](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/P4.md),
+range commitments and signature verification follow [P4](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/P4.md),
 [P5](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/P5.md)
 and [P6](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/P6.md)
 at `c646f9d98be7ff31ceb0cb96695ee5ccc75db04a`. Signature verification and deterministic commit signing
@@ -167,6 +171,12 @@ Index statistics follow
 [P5 section 4.1](https://github.com/Blackcat-Informatics/gmeow-gts/blob/b73717edf9d2f1307419a6a592c9b285f53a20b7/docs/v2/P5.md#41-the-index-frame):
 the predicate tally counts accepted quad rows, while the graph directory
 uses written row coordinates.
+Forward arrivals use the value and fold rules of
+[P7 section 3.8](https://github.com/Blackcat-Informatics/gmeow-gts/blob/b73717edf9d2f1307419a6a592c9b285f53a20b7/docs/v2/P7.md#38-reading-as-a-stream).
+The `P7/stream-row-values.bin`, `P7/stream-frame-items.bin`,
+`P1/resync-order-decision-point.forward.bin` and
+`P1/resync-heal-no-witness-past-region.forward.bin` fixtures come from the
+same revision as the range fixtures.
 The binary fixtures in `crates/gts/tests/fixtures/v2`
 preserve their upstream paths and bytes from `vectors/v2`. Their SHA-256
 values match the upstream manifests. The `P1/frame-test-array-long-form.bin`

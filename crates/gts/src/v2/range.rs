@@ -12,7 +12,7 @@ use super::{DIGEST_LENGTH, LinkState};
 type Digest = [u8; DIGEST_LENGTH];
 
 /// A P5 range whose first leaf commits to the segment opener.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Range {
     count: NonZeroU64,
     // The leaf count's set bits select the occupied heights.

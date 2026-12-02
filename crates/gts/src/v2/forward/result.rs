@@ -1,0 +1,515 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+use crate::v2::frame::FrameWire;
+use crate::v2::parity::{ParityPayload, forward::UnprotectedTail};
+use crate::v2::{
+    CommitCheck, ContentError, FileEnd, FrameEnvelope, FrameType, LinkState, ParityFindingKind,
+    PayloadDamage, PayloadRefusal, PayloadState, ReadFailure, SegmentAuthentication,
+    SignatureCheck, StoredState, UnknownFrameType, Visibility, WireError,
+};
+
+use super::index::PrefixClaim;
+use super::session::{Point, Resynchronization, Tail};
+use super::storage::Finding as StorageFinding;
+
+/// Whether a frame contributes decoded content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FrameFold {
+    /// The frame folds.
+    Folded,
+    /// The frame supplies durability or index metadata.
+    NotContent,
+    /// The frame is excluded for the given reason.
+    Opaque(OpaqueReason),
+}
+
+/// Fold, verification, and findings of one observed frame.
+#[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FrameFoldResult {
+    /// File-relative segment ordinal.
+    pub segment: u64,
+    /// Item position within the segment.
+    pub position: u64,
+    /// Frame fold state.
+    pub state: FrameFold,
+    /// Independent verification or admission results.
+    pub checks: FrameChecks,
+    /// Findings associated with this frame.
+    pub findings: FrameFindings,
+    /// Checked signatures in wire order.
+    pub signatures: Vec<SignatureCheck>,
+}
+
+/// Wire, content, index and parity findings for a frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FrameFindings {
+    /// One payload digest finding for each damaged unit in this frame.
+    pub unit_mismatches: u64,
+    /// First wire grammar violation, when reported.
+    pub wire: Option<WireError>,
+    /// Content grammar or capacity finding, when reported.
+    pub content: Option<ContentFinding>,
+    /// Mismatches of checked prefix claims in claim order.
+    pub index_mismatches: [Option<PrefixClaim>; 3],
+    // A table can be damaged, report both shard mismatches, and report
+    // stale or unexplained placement evidence.
+    /// Parity findings in check order.
+    pub parity: [Option<ParityFindingKind>; 4],
+}
+
+/// Independent verification results of a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FrameChecks {
+    /// Frame link verification result.
+    pub link: LinkState,
+    /// Compressed stored-byte verdict, when applicable.
+    pub stored: Option<StoredState>,
+    /// Independent decoded payload verdict.
+    pub payload: PayloadVerdict,
+    /// Commit count and root verification, when applicable.
+    pub commit: Option<CommitCheck>,
+    /// Unrecognized type and its criticality, when present.
+    pub unknown_type: Option<UnknownFrameType>,
+}
+
+/// Result of the decoded payload check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PayloadVerdict {
+    /// Decoded length and digest verified.
+    Verified,
+    /// The reader could not perform the check.
+    Unchecked(PayloadRefusal),
+    /// A payload field violates wire grammar.
+    Malformed,
+    /// The codec rejected the compressed input.
+    DecodeFailed,
+    /// Bytes remained after the compressed frame.
+    TrailingCompressedBytes,
+    /// The decoded length differs from its declaration.
+    DecodedLength,
+    /// The decoded digest differs from its declaration.
+    PayloadDigest,
+}
+
+impl PayloadVerdict {
+    pub(super) const fn damaged(damage: &PayloadDamage) -> Self {
+        match damage {
+            PayloadDamage::Malformed => Self::Malformed,
+            PayloadDamage::DecodeFailed(_) => Self::DecodeFailed,
+            PayloadDamage::TrailingCompressedBytes => Self::TrailingCompressedBytes,
+            PayloadDamage::DecodedLength => Self::DecodedLength,
+            PayloadDamage::PayloadDigest => Self::PayloadDigest,
+        }
+    }
+
+    pub(super) const fn read(payload: &PayloadState<'_>) -> Self {
+        match payload {
+            PayloadState::Verified(_) => Self::Verified,
+            PayloadState::Unchecked(reason) => Self::Unchecked(*reason),
+            PayloadState::Damaged(damage) => Self::damaged(damage),
+        }
+    }
+}
+
+/// Failure found while interpreting decoded content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ContentFinding {
+    /// A content field violates its grammar.
+    Malformed(WireError),
+    /// A newer enumeration value occurs in the content.
+    Unknown {
+        /// Kind of record or unrecognized value.
+        kind: UnknownFrameType,
+        /// File-relative or record-relative byte offset, according to the finding.
+        offset: usize,
+    },
+    /// The read refused the given formed-byte total.
+    FormedCapacity(u64),
+}
+
+impl ContentFinding {
+    pub(super) fn read(error: ReadFailure, critical: bool) -> Result<Self, ReadFailure> {
+        Ok(match error {
+            ReadFailure::Wire(cause) | ReadFailure::Content(ContentError::Malformed(cause)) => {
+                Self::Malformed(cause)
+            }
+            ReadFailure::Content(ContentError::UnknownEnumeration { code, offset }) => {
+                let kind = if critical {
+                    UnknownFrameType::Critical(code)
+                } else {
+                    UnknownFrameType::Noncritical(code)
+                };
+                Self::Unknown { kind, offset }
+            }
+            ReadFailure::Content(ContentError::FormedCapacity(total)) => {
+                Self::FormedCapacity(total)
+            }
+            other => return Err(other),
+        })
+    }
+
+    pub(super) const fn reason(self) -> OpaqueReason {
+        match self {
+            Self::Malformed(_) => OpaqueReason::Malformed,
+            Self::Unknown {
+                kind: UnknownFrameType::Critical(_),
+                ..
+            } => OpaqueReason::UnsupportedCritical,
+            Self::Unknown { .. } => OpaqueReason::UnknownFrameType,
+            Self::FormedCapacity(_) => OpaqueReason::ExceedsCapacity,
+        }
+    }
+}
+
+impl FrameFoldResult {
+    const fn key(&self) -> (u64, u64) {
+        (self.segment, self.position)
+    }
+}
+
+/// Update to a temporary frame result at an input point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FrameFoldChange<'a> {
+    /// Insert or replace a frame result for the duration of the callback.
+    Set(&'a FrameFoldResult),
+    /// Withdraw a temporary frame record from the result view.
+    Remove {
+        /// File-relative segment ordinal.
+        segment: u64,
+        /// Item position within the segment.
+        position: u64,
+    },
+}
+
+/// Previous result view owned by one consumer of a stream.
+#[derive(Debug, Default)]
+pub struct ResultCursor {
+    previous: Option<Observation>,
+    folds: Vec<FrameFoldResult>,
+    projected_storage: Vec<StorageFinding>,
+    openers: Vec<super::SegmentOpener>,
+}
+
+impl ResultCursor {
+    pub(super) fn advance(
+        &mut self,
+        observation: &Observation,
+        folds: Vec<FrameFoldResult>,
+        mut storage: Vec<StorageFinding>,
+        openers: Vec<super::SegmentOpener>,
+        mut deliver: impl FnMut(FrameFoldChange<'_>),
+    ) -> Result<PointChanges, ReadFailure> {
+        storage.sort_unstable_by_key(|finding| finding.offset);
+        let mut changes = observation.changes(self.previous.as_ref());
+        let mut previous = self.projected_storage.iter().peekable();
+        for finding in &storage {
+            while let Some(old) = previous.next_if(|old| old.offset < finding.offset) {
+                changes.project_storage(old.offset, None)?;
+            }
+            if previous.next_if(|old| old.offset == finding.offset) != Some(finding) {
+                changes.project_storage(finding.offset, Some(*finding))?;
+            }
+        }
+        for old in previous {
+            changes.project_storage(old.offset, None)?;
+        }
+        let mut previous = self.openers.iter().peekable();
+        for opener in &openers {
+            while let Some(old) = previous.next_if(|old| old.segment < opener.segment) {
+                crate::v2::fields::push(&mut changes.openers, OpenerChange::Remove(old.segment))?;
+            }
+            if previous.next_if(|old| old.segment == opener.segment) != Some(opener) {
+                crate::v2::fields::push(&mut changes.openers, OpenerChange::Set(*opener))?;
+            }
+        }
+        for old in previous {
+            crate::v2::fields::push(&mut changes.openers, OpenerChange::Remove(old.segment))?;
+        }
+        let mut previous = self.folds.iter().peekable();
+        for frame in &folds {
+            while let Some(old) = previous.next_if(|old| old.key() < frame.key()) {
+                deliver(FrameFoldChange::Remove {
+                    segment: old.segment,
+                    position: old.position,
+                });
+            }
+            if previous.next_if(|old| old.key() == frame.key()) != Some(frame) {
+                deliver(FrameFoldChange::Set(frame));
+            }
+        }
+        for old in previous {
+            deliver(FrameFoldChange::Remove {
+                segment: old.segment,
+                position: old.position,
+            });
+        }
+        self.folds = folds;
+        self.projected_storage = storage;
+        self.openers = openers;
+        self.previous = Some(*observation);
+        Ok(changes)
+    }
+}
+
+/// First applicable reason a frame cannot fold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OpaqueReason {
+    /// The wire or content grammar does not hold.
+    Malformed,
+    /// The frame link is broken.
+    ChainBreak,
+    /// An earlier unsupported critical frame stopped the fold.
+    Stopped,
+    /// The decoded payload does not verify.
+    Damaged,
+    /// A critical frame or content value is unsupported.
+    UnsupportedCritical,
+    /// The storage form or codec is unsupported.
+    UnknownCodec,
+    /// A configured capacity refused the frame.
+    ExceedsCapacity,
+    /// A noncritical type or content value is unknown.
+    UnknownFrameType,
+}
+
+impl FrameFold {
+    pub(super) const fn left_out(self) -> u64 {
+        match self {
+            Self::Opaque(_) => 1,
+            Self::Folded | Self::NotContent => 0,
+        }
+    }
+
+    pub(super) fn checked(
+        wire: &FrameWire<'_>,
+        malformed: bool,
+        payload: ParityPayload,
+        stopped: bool,
+        envelope: &FrameEnvelope<'_>,
+        parity_unknown: bool,
+    ) -> Self {
+        use OpaqueReason as Reason;
+        let kind = wire.frame_type.and_then(FrameType::from_code);
+        if kind == Some(FrameType::Parity) && !parity_unknown {
+            return Self::NotContent;
+        }
+        if malformed {
+            return Self::Opaque(Reason::Malformed);
+        }
+        if wire.link.state == LinkState::Broken && !envelope.transparent() {
+            return Self::Opaque(Reason::ChainBreak);
+        }
+        if stopped {
+            return Self::Opaque(Reason::Stopped);
+        }
+        if matches!(payload, ParityPayload::Damaged) {
+            return Self::Opaque(Reason::Damaged);
+        }
+        if matches!(wire.unknown_type, Some(UnknownFrameType::Critical(_))) {
+            return Self::Opaque(Reason::UnsupportedCritical);
+        }
+        if let ParityPayload::Unchecked(refusal) = payload {
+            return Self::Opaque(match refusal {
+                PayloadRefusal::UnknownStorage(_) | PayloadRefusal::UnknownCodec(_) => {
+                    Reason::UnknownCodec
+                }
+                _ => Reason::ExceedsCapacity,
+            });
+        }
+        if wire.unknown_type.is_some() || parity_unknown {
+            return Self::Opaque(Reason::UnknownFrameType);
+        }
+        if matches!(kind, Some(FrameType::Commit | FrameType::Index)) {
+            Self::NotContent
+        } else {
+            Self::Folded
+        }
+    }
+}
+
+/// Recovery evidence present only in this observed end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RecoveryFinding {
+    /// A scanned opener ends the failed region.
+    Recovered {
+        /// File-relative offset of the recovered opener.
+        opener: u64,
+        /// Framing damage before the accepted opener, when present.
+        damage: Option<Tail>,
+        /// Recovery evidence for a resynchronization opener.
+        resync: Resynchronization,
+    },
+    /// The decoded budget refused a recovery candidate.
+    Capacity {
+        /// File-relative or record-relative byte offset, according to the finding.
+        offset: u64,
+        /// Requested count when a capacity was exceeded.
+        count: u64,
+    },
+}
+
+/// Summary changes at one input point, in reporting order.
+#[derive(Debug)]
+pub struct PointChanges {
+    summary: [Option<PointChange>; 11],
+    projected_storage: Vec<PointChange>,
+    openers: Vec<OpenerChange>,
+}
+
+/// Change to a temporary segment opener at an observed input point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenerChange {
+    /// Insert or replace the opener for its segment ordinal.
+    Set(super::SegmentOpener),
+    /// Withdraw the temporary opener for this ordinal.
+    Remove(u64),
+}
+
+impl PointChanges {
+    /// Changes to the temporary opener records, in segment order.
+    pub fn openers(&self) -> impl Iterator<Item = OpenerChange> + '_ {
+        self.openers.iter().copied()
+    }
+    /// Iterate over the fields that changed.
+    pub fn iter(&self) -> impl Iterator<Item = PointChange> + '_ {
+        self.summary
+            .iter()
+            .flatten()
+            .chain(&self.projected_storage)
+            .copied()
+    }
+
+    fn project_storage(
+        &mut self,
+        offset: u64,
+        finding: Option<StorageFinding>,
+    ) -> Result<(), ReadFailure> {
+        crate::v2::fields::push(
+            &mut self.projected_storage,
+            PointChange::ProjectedStorage { offset, finding },
+        )?;
+        Ok(())
+    }
+}
+
+/// Replacement for one field of the incremental read summary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PointChange {
+    /// Whether the caller is observing a declared end.
+    End(bool),
+    /// How the file prefix ends.
+    FileEnd(FileEnd),
+    /// Number of omitted frames, items, retained damaged regions and torn tails.
+    LeftOut(u64),
+    /// Visibility and suppression authentication.
+    Visibility(Visibility),
+    /// Current input byte position.
+    Position(u64),
+    /// Ordinary frames through and including the current segment’s latest valid commit.
+    CommittedFrames(u64),
+    /// Current incomplete or unreadable tail.
+    Tail(Option<Tail>),
+    /// Current segment’s bytes beyond used parity.
+    UnprotectedTail(Option<UnprotectedTail>),
+    /// Authentication summary of the current segment.
+    Authentication(Option<SegmentAuthentication>),
+    /// Current EOF-only recovery finding.
+    EndRecovery(Option<RecoveryFinding>),
+    /// Provisional offsets and locator findings at the observed segment's end.
+    /// The slots are cleared when the claims settle or become misplaced.
+    Storage([Option<StorageFinding>; 2]),
+    /// A finding made when a temporary projection settles a closing hint.
+    /// It is withdrawn when the projection changes or the live stream settles it.
+    ProjectedStorage {
+        /// File-relative byte offset of the closing hint.
+        offset: u64,
+        /// Finding to insert, or no finding to withdraw an earlier one.
+        finding: Option<StorageFinding>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Observation {
+    pub(super) point: Point,
+    pub(super) recovery: Option<RecoveryFinding>,
+    pub(super) storage: [Option<StorageFinding>; 2],
+}
+
+impl Observation {
+    pub(super) fn changes(&self, previous: Option<&Self>) -> PointChanges {
+        let point = self.point;
+        let before = previous.map(|previous| previous.point);
+        PointChanges {
+            summary: [
+                change(before.map(|p| p.end), point.end, PointChange::End),
+                change(
+                    before.map(|p| p.file_end),
+                    point.file_end,
+                    PointChange::FileEnd,
+                ),
+                change(
+                    before.map(|p| p.position),
+                    point.position,
+                    PointChange::Position,
+                ),
+                change(
+                    before.map(|p| p.committed_frames),
+                    point.committed_frames,
+                    PointChange::CommittedFrames,
+                ),
+                change(
+                    before.map(|p| p.left_out),
+                    point.left_out,
+                    PointChange::LeftOut,
+                ),
+                change(
+                    before.map(|p| p.visibility),
+                    point.visibility,
+                    PointChange::Visibility,
+                ),
+                change(before.map(|p| p.tail), point.tail, PointChange::Tail),
+                change(
+                    before.map(|p| p.unprotected_tail),
+                    point.unprotected_tail,
+                    PointChange::UnprotectedTail,
+                ),
+                change(
+                    before.map(|p| p.authentication),
+                    point.authentication,
+                    PointChange::Authentication,
+                ),
+                change(
+                    previous.map(|p| p.recovery),
+                    self.recovery,
+                    PointChange::EndRecovery,
+                ),
+                change(
+                    Some(previous.map_or([None; 2], |p| p.storage)),
+                    self.storage,
+                    PointChange::Storage,
+                ),
+            ],
+            projected_storage: Vec::new(),
+            openers: Vec::new(),
+        }
+    }
+}
+
+fn change<T: Copy + PartialEq>(
+    previous: Option<T>,
+    current: T,
+    replace: impl FnOnce(T) -> PointChange,
+) -> Option<PointChange> {
+    (previous.as_ref() != Some(&current)).then(|| replace(current))
+}

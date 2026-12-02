@@ -10,12 +10,13 @@ use purrdf_lex::cbor::head;
 use super::fields::Fields;
 use super::{
     DIGEST_LENGTH, FrameCheck, FrameEnvelope, FrameField, LinkState, PayloadRefusal, PayloadState,
-    REGISTRY_VERSION, WireError,
+    REGISTRY_VERSION, StoredState, WireError,
 };
 use crate::FastSet;
 
 mod encode;
 mod field;
+pub(in crate::v2) mod forward;
 mod repair;
 mod resume;
 mod solve;
@@ -40,6 +41,18 @@ const SHARD_DIGEST_BYTES: usize = 16;
 const DIGEST_ENTRY_BYTES: usize = 1 + SHARD_DIGEST_BYTES;
 type DigestEntry = [u8; DIGEST_ENTRY_BYTES];
 const ZERO_PADDING: [u8; MAX_SHARD_BYTES] = [0; MAX_SHARD_BYTES];
+
+/// Attribute shard damage to an ordinary frame using the P5 passing-item rule.
+pub(super) fn ordinary_item_passes(
+    link: LinkState,
+    malformed: bool,
+    stored: Option<StoredState>,
+    payload_verified: bool,
+) -> bool {
+    !malformed
+        && link == LinkState::Linked
+        && stored.map_or(payload_verified, |check| check == StoredState::Matches)
+}
 
 /// The result of checking a parity frame before judging its placement in the stream.
 #[derive(Debug)]
@@ -130,7 +143,15 @@ impl ParityTable<'_> {
                 data[shard / MASK_WIDTH] |= 1 << (shard % MASK_WIDTH);
             }
         }
+        ParityMismatches {
+            data,
+            parity: self.compare_parity_shards(&initial),
+        }
+    }
+
+    fn compare_parity_shards(&self, initial: &Hasher) -> u64 {
         let mut parity = 0;
+        let size = self.geometry.shard_bytes;
         for (shard, (bytes, digest)) in self
             .parity
             .chunks_exact(size)
@@ -143,7 +164,7 @@ impl ParityTable<'_> {
                 parity |= 1 << shard;
             }
         }
-        ParityMismatches { data, parity }
+        parity
     }
 }
 
@@ -263,27 +284,28 @@ impl Geometry {
 
 pub(super) use resume::ParityResumption;
 
-pub(super) struct ParityClaim<'a> {
+#[derive(Debug)]
+pub(super) struct ParityClaim {
     geometry: u64,
     first: u64,
     end: u64,
-    anchor: &'a Digest,
-    table_digest: &'a Digest,
+    anchor: Digest,
+    table_digest: Digest,
 }
 
-impl<'a> ParityClaim<'a> {
-    pub(super) fn read(fields: &mut Fields<'a>) -> Result<Self, WireError> {
+impl ParityClaim {
+    pub(super) fn read(fields: &mut Fields<'_>) -> Result<Self, WireError> {
         fields.record(5)?;
         Ok(Self {
             geometry: fields.uint()?,
             first: fields.uint()?,
             end: fields.uint()?,
-            anchor: fields.fixed_bytes()?,
-            table_digest: fields.fixed_bytes()?,
+            anchor: *fields.fixed_bytes()?,
+            table_digest: *fields.fixed_bytes()?,
         })
     }
 
-    fn read_table(
+    fn read_table<'a>(
         &self,
         payload: &'a [u8],
         geometry: Geometry,
@@ -300,7 +322,7 @@ impl<'a> ParityClaim<'a> {
         if parity.len() != geometry.shard_bytes * geometry.parity_shards {
             return None;
         }
-        if &parity_table_digest(opener, &payload[start..end]) != self.table_digest {
+        if parity_table_digest(opener, &payload[start..end]) != self.table_digest {
             return None;
         }
 
@@ -339,6 +361,23 @@ pub(super) struct ParityObservation<'a> {
     check: ParityCheck<'a>,
     first_to_record: Option<u64>,
     short: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ParityPayload {
+    Verified,
+    Damaged,
+    Unchecked(PayloadRefusal),
+}
+
+impl From<&PayloadState<'_>> for ParityPayload {
+    fn from(state: &PayloadState<'_>) -> Self {
+        match state {
+            PayloadState::Verified(_) => Self::Verified,
+            PayloadState::Damaged(_) => Self::Damaged,
+            PayloadState::Unchecked(refusal) => Self::Unchecked(*refusal),
+        }
+    }
 }
 
 impl<'a> ParityObservation<'a> {
@@ -382,24 +421,54 @@ impl ParityHistory {
         registry: NonZeroU64,
         content_stopped: bool,
     ) -> Result<ParityObservation<'a>, TryReserveError> {
-        if checked.link.state == LinkState::Broken {
+        self.inspect_state(
+            frame,
+            (
+                checked.link.state,
+                checked.parity_envelope_damaged || checked.malformed.is_some(),
+                ParityPayload::from(&checked.payload.state),
+            ),
+            predecessor,
+            registry,
+            content_stopped,
+            None,
+        )
+    }
+
+    pub(super) fn inspect_state<'a>(
+        &mut self,
+        frame: &FrameEnvelope<'a>,
+        (link, envelope_damaged, payload): (LinkState, bool, ParityPayload),
+        predecessor: &Digest,
+        registry: NonZeroU64,
+        content_stopped: bool,
+        preceding: Option<&Self>,
+    ) -> Result<ParityObservation<'a>, TryReserveError> {
+        if link == LinkState::Broken {
             return Ok(ParityObservation::without_span(ParityCheck::Damaged));
         }
-        let Ok(claim) = ParityClaim::read(&mut frame.read_field(FrameField::Content)) else {
+        let claim;
+        let claim = match frame.content_elision() {
+            Some(elision) => elision.parity.as_ref(),
+            None => {
+                claim = ParityClaim::read(&mut frame.read_field(FrameField::Content)).ok();
+                claim.as_ref()
+            }
+        };
+        let Some(claim) = claim else {
             return Ok(ParityObservation::without_span(ParityCheck::Damaged));
         };
-        let envelope_damaged = checked.parity_envelope_damaged || checked.malformed.is_some();
         if !envelope_damaged && registry.get() > REGISTRY_VERSION && claim.geometry > GEOMETRY_ONE {
             return Ok(ParityObservation::without_span(
                 ParityCheck::UnknownGeometry {
                     code: claim.geometry,
-                    report: !content_stopped
-                        && matches!(checked.payload.state, PayloadState::Verified(_)),
+                    report: !content_stopped && matches!(payload, ParityPayload::Verified),
                 },
             ));
         }
 
-        let blocked = self.blocks(claim.first);
+        let blocked = self.blocks(claim.first)
+            || preceding.is_some_and(|history| history.blocks(claim.first));
         let first_to_record = if blocked {
             None
         } else {
@@ -413,11 +482,11 @@ impl ParityHistory {
         let check = if blocked
             || envelope_damaged
             || claim.geometry != GEOMETRY_ONE
-            || claim.anchor != predecessor
+            || &claim.anchor != predecessor
         {
             ParityCheck::Damaged
         } else {
-            self.check_table(frame, checked, &claim)
+            self.check_table(frame, payload, claim)
         };
         Ok(ParityObservation {
             check,
@@ -429,23 +498,23 @@ impl ParityHistory {
     fn check_table<'a>(
         &self,
         frame: &FrameEnvelope<'a>,
-        checked: &FrameCheck<'a>,
-        claim: &ParityClaim<'a>,
+        payload: ParityPayload,
+        claim: &ParityClaim,
     ) -> ParityCheck<'a> {
         let Some(geometry) = Geometry::for_span(claim.first, claim.end) else {
             return ParityCheck::Damaged;
         };
-        if let PayloadState::Unchecked(reason) = checked.payload.state {
+        if let ParityPayload::Unchecked(reason) = payload {
             return ParityCheck::Unchecked(reason);
         }
-        let Ok(payload) = frame.read_field(FrameField::Payload).bytes() else {
+        let Ok(bytes) = frame.read_field(FrameField::Payload).bytes() else {
             return ParityCheck::Damaged;
         };
         claim
-            .read_table(payload, geometry, &self.opener)
+            .read_table(bytes, geometry, &self.opener)
             .map_or(ParityCheck::Damaged, |table| ParityCheck::Table {
                 table,
-                payload_damaged: matches!(checked.payload.state, PayloadState::Damaged(_)),
+                payload_damaged: matches!(payload, ParityPayload::Damaged),
             })
     }
 

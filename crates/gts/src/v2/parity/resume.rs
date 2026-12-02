@@ -22,7 +22,7 @@ struct Candidate<'a> {
     identifier: &'a Digest,
     payload: &'a [u8],
     digest: &'a Digest,
-    claim: ParityClaim<'a>,
+    claim: ParityClaim,
     geometry: Geometry,
 }
 
@@ -99,7 +99,7 @@ impl ParityHistory {
                 Ok(_) | Err(_) => return Ok(None),
             }
         }
-        let mut hasher = frame_hasher(candidate.claim.anchor);
+        let mut hasher: purrdf_hash::blake3::Hasher = frame_hasher(&candidate.claim.anchor);
         hasher.update(candidate.identity);
         if hasher.finalize().as_bytes() != candidate.identifier {
             return Ok(None);
@@ -124,7 +124,7 @@ impl ParityHistory {
             .map(|table| ParityResumption {
                 length: candidate.length,
                 payload_end: candidate.payload_end,
-                anchor: *candidate.claim.anchor,
+                anchor: candidate.claim.anchor,
                 table,
             }))
     }

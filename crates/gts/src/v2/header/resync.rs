@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-use core::{fmt, ops::Range};
+use core::{cmp::Ordering, fmt, ops::Range};
 
 use purrdf_hash::blake3::Hasher;
 use purrdf_lex::cbor::{DecodeErrorKind, StructuralError, head};
@@ -10,17 +10,62 @@ use super::{
     HEADER_CONTEXT, Header, ResyncDeclaration, read_digest, read_lineage, read_profile,
     read_registry_hash,
 };
-use crate::v2::fields::Fields;
+use crate::v2::fields::{Fields, wire_head_width};
 use crate::v2::{
     BLAKE3_256, GENERATION, Item, MalformedReason, PayloadBudget, RESYNC_KIND, RESYNC_MAX_BYTES,
     WireError,
 };
 
 const MAX_MARKS: u64 = 64;
+const BYTE_LIMIT: WireError = WireError::new(MalformedReason::OutOfRange, RESYNC_MAX_BYTES);
 const PATTERN: &[u8; 20] = &[
     0x8b, 0x05, 0x02, 0x50, 0xfc, 0xf3, 0xeb, 0x32, 0xa2, 0xf0, 0x26, 0x7d, 0xd1, 0x6a, 0x53, 0xf0,
     0x9b, 0xff, 0x87, 0x92,
 ];
+
+#[derive(Debug, Default)]
+pub(in crate::v2) struct ResyncMarker {
+    matched: usize,
+}
+
+impl ResyncMarker {
+    pub(in crate::v2) const BYTES: &'static [u8; 20] = PATTERN;
+
+    pub(in crate::v2) const fn prefix_len(&self) -> usize {
+        self.matched
+    }
+
+    pub(in crate::v2) fn advance(&mut self, byte: u8) -> bool {
+        if byte != PATTERN[self.matched] {
+            // The initial byte does not occur within the pattern.
+            debug_assert!(!PATTERN[1..].contains(&PATTERN[0]));
+            self.matched = usize::from(byte == PATTERN[0]);
+            return false;
+        }
+        self.matched += 1;
+        if self.matched == PATTERN.len() {
+            self.matched = 0;
+            return true;
+        }
+        false
+    }
+}
+
+pub(in crate::v2) fn forward_place(bytes: &[u8], at: u64) -> bool {
+    ResyncPrefix::read(bytes, true).is_ok_and(|prefix| prefix.place == at)
+}
+
+pub(in crate::v2) fn forward_tail(bytes: &[u8]) -> bool {
+    ResyncPrefix::read(bytes, true)
+        .and_then(|prefix| prefix.read_tail(bytes, &mut None))
+        .is_ok_and(|(header, stored, length)| {
+            length == bytes.len()
+                && header
+                    .identifier
+                    .as_ref()
+                    .is_some_and(|id| id.as_slice() == stored)
+        })
+}
 
 /// A resync opener whose place, fields and identifier passed the candidate test.
 #[derive(Debug)]
@@ -182,7 +227,7 @@ impl<'a> ResyncScan<'a> {
                 Ok(None) | Err(_) => continue,
             };
             let bytes = item.bytes();
-            if let Ok((header, stored, len)) = prefix.read_tail(bytes)
+            if let Ok((header, stored, len)) = prefix.read_tail(bytes, &mut None)
                 && header.identifier.as_ref().is_some_and(|id| stored == id)
             {
                 return Ok(Some(ResyncCandidate {
@@ -200,14 +245,129 @@ impl<'a> ResyncScan<'a> {
 impl<'a> Header<'a> {
     pub(in crate::v2) fn decode_resync(item: Item<'a>) -> Result<Self, WireError> {
         let bytes = item.bytes();
-        let limit = WireError::new(MalformedReason::OutOfRange, RESYNC_MAX_BYTES);
-        let decoded = ResyncPrefix::read(bytes, false).and_then(|prefix| prefix.read_tail(bytes));
-        match decoded {
-            Err(error) if bytes.len() > RESYNC_MAX_BYTES && error.offset >= RESYNC_MAX_BYTES => {
-                Err(limit)
-            }
-            result => result.map(|(header, _, _)| header),
+        if bytes.len() > RESYNC_MAX_BYTES {
+            let (prefix, tail) = bytes.split_at(RESYNC_MAX_BYTES);
+            let mut oversized = OversizedResync::new(prefix);
+            oversized.receive(prefix, tail);
+            return Err(oversized.finding());
         }
+        ResyncPrefix::read(bytes, false)
+            .and_then(|prefix| prefix.read_tail(bytes, &mut None))
+            .map(|(header, _, _)| header)
+    }
+}
+
+/// The result of walking a resync opener that has crossed the byte cap.
+#[derive(Debug)]
+pub(in crate::v2) struct OversizedResync {
+    finding: WireError,
+    comparison: Option<MarkComparison>,
+}
+
+#[derive(Debug)]
+struct MarkComparison {
+    offset: usize,
+    order: MarkOrder,
+    pending_shape: Option<MarkHead>,
+}
+
+#[derive(Debug)]
+enum MarkOrder {
+    Increasing,
+    RepeatedOrDescending,
+    EqualPrefix(Range<usize>),
+}
+
+impl MarkOrder {
+    fn compare(previous: Option<(usize, &[u8])>, current: &[u8]) -> Self {
+        let Some((start, previous)) = previous else {
+            return Self::Increasing;
+        };
+        // A complete CBOR mark cannot be a proper prefix of another mark.
+        // Its length bounds even a comparison that finishes after the cap.
+        let len = previous.len().min(current.len());
+        match current[..len].cmp(&previous[..len]) {
+            Ordering::Less => Self::RepeatedOrDescending,
+            Ordering::Greater => Self::Increasing,
+            Ordering::Equal if len == previous.len() => Self::RepeatedOrDescending,
+            Ordering::Equal => Self::EqualPrefix(start + len..start + previous.len()),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct MarkHead {
+    bytes: [u8; 10],
+    used: usize,
+    index: u64,
+}
+
+impl MarkHead {
+    fn new(prefix: &[u8], index: u64) -> Self {
+        let mut bytes = [0; 10];
+        bytes[..prefix.len()].copy_from_slice(prefix);
+        Self {
+            bytes,
+            used: prefix.len(),
+            index,
+        }
+    }
+
+    fn receive(&mut self, tail: &[u8], offset: usize) -> Option<Result<(), WireError>> {
+        // One array head (up to nine bytes) and the first child's initial byte.
+        let needed = wire_head_width(self.bytes[0]) + 1;
+        let count = (needed - self.used).min(tail.len());
+        self.bytes[self.used..self.used + count].copy_from_slice(&tail[..count]);
+        self.used += count;
+        (self.used == needed)
+            .then(|| mark_shape(Fields::at(&self.bytes[..needed], offset), self.index))
+    }
+}
+
+impl OversizedResync {
+    pub(in crate::v2) fn new(prefix: &[u8]) -> Self {
+        debug_assert_eq!(prefix.len(), RESYNC_MAX_BYTES);
+        let mut comparison = None;
+        let finding = ResyncPrefix::read_fields(Fields::cut(prefix), false)
+            .and_then(|fields| fields.read_tail(prefix, &mut comparison))
+            .err()
+            .unwrap_or(BYTE_LIMIT);
+        Self {
+            finding,
+            comparison,
+        }
+    }
+
+    /// Finish any mark head and comparison without retaining its body.
+    pub(in crate::v2) fn receive(&mut self, prefix: &[u8], tail: &[u8]) {
+        let Some(comparison) = &mut self.comparison else {
+            return;
+        };
+        if let MarkOrder::EqualPrefix(remaining) = &mut comparison.order {
+            comparison.order =
+                MarkOrder::compare(Some((remaining.start, &prefix[remaining.clone()])), tail);
+        }
+        if let Some(head) = &mut comparison.pending_shape {
+            match head.receive(tail, comparison.offset) {
+                Some(Ok(())) => comparison.pending_shape = None,
+                Some(Err(error)) => {
+                    self.finding = error;
+                    self.comparison = None;
+                    return;
+                }
+                None => return,
+            }
+        }
+        if matches!(comparison.order, MarkOrder::RepeatedOrDescending) {
+            self.finding = WireError::new(MalformedReason::UnorderedOrRepeated, comparison.offset);
+        } else if matches!(comparison.order, MarkOrder::EqualPrefix(_)) {
+            return;
+        }
+        self.comparison = None;
+    }
+
+    pub(in crate::v2) const fn finding(&self) -> WireError {
+        self.finding
     }
 }
 
@@ -219,12 +379,15 @@ struct ResyncPrefix<'a> {
 
 impl<'a> ResyncPrefix<'a> {
     fn read(bytes: &'a [u8], require_held_hash: bool) -> Result<Self, WireError> {
-        let mut fields = Fields::new(bytes);
+        Self::read_fields(Fields::new(bytes), require_held_hash)
+    }
+
+    fn read_fields(mut fields: Fields<'a>, require_held_hash: bool) -> Result<Self, WireError> {
         fields.record(11)?;
         fields.fixed_uint(RESYNC_KIND, MalformedReason::WrongType)?;
         fields.fixed_uint(GENERATION, MalformedReason::OutOfRange)?;
         let marker_offset = fields.offset();
-        if fields.bytes()? != &PATTERN[4..] {
+        if fields.bytes_with_length(16, MalformedReason::OutOfRange)? != &PATTERN[4..] {
             return Err(WireError::new(MalformedReason::OutOfRange, marker_offset));
         }
         let (registry_version, hash_algorithm) =
@@ -248,7 +411,11 @@ impl<'a> ResyncPrefix<'a> {
         })
     }
 
-    fn read_tail(mut self, bytes: &[u8]) -> Result<(Header<'a>, &'a [u8], usize), WireError> {
+    fn read_tail(
+        mut self,
+        bytes: &[u8],
+        comparison: &mut Option<MarkComparison>,
+    ) -> Result<(Header<'a>, &'a [u8], usize), WireError> {
         let holds_hash = self.header.hash_algorithm.get() == BLAKE3_256;
         let past = self
             .fields
@@ -257,16 +424,10 @@ impl<'a> ResyncPrefix<'a> {
             offset: self.place,
             past,
         });
-        read_marks(&mut self.fields)?;
+        read_marks(&mut self.fields, comparison)?;
         let identifier_offset = self.fields.offset();
         let stored = read_digest(&mut self.fields, holds_hash)?;
         let len = self.fields.offset();
-        if len > RESYNC_MAX_BYTES {
-            return Err(WireError::new(
-                MalformedReason::OutOfRange,
-                RESYNC_MAX_BYTES,
-            ));
-        }
         self.header.identifier = holds_hash.then(|| {
             let mut hasher = Hasher::new_derive_key(HEADER_CONTEXT);
             hasher.update(&[0x8a]);
@@ -277,39 +438,57 @@ impl<'a> ResyncPrefix<'a> {
     }
 }
 
-fn read_marks(fields: &mut Fields<'_>) -> Result<(), WireError> {
+fn read_marks(
+    fields: &mut Fields<'_>,
+    comparison: &mut Option<MarkComparison>,
+) -> Result<(), WireError> {
     let count = fields.array()?;
-    let mut previous: Option<&[u8]> = None;
+    let mut previous: Option<(usize, &[u8])> = None;
     for index in 0..count {
         let offset = fields.offset();
-        if offset >= RESYNC_MAX_BYTES {
-            return Err(WireError::new(
-                MalformedReason::OutOfRange,
-                RESYNC_MAX_BYTES,
-            ));
-        }
-        let mut shape = *fields;
-        let length = shape.array()?;
-        let mut rest = shape.remaining();
-        if length == 0 || head::read_argument(&mut rest, head::UNSIGNED).is_none() {
-            return Err(WireError::new(MalformedReason::WrongType, offset));
-        }
-        if index == MAX_MARKS {
-            return Err(WireError::new(MalformedReason::OutOfRange, offset));
-        }
         let remaining = fields.remaining();
-        if let Some(previous) = previous {
-            // A complete CBOR item cannot be a proper prefix of another.
-            // Its length bounds the comparison even if this mark crosses
-            // the cap. The ordering violation belongs to the mark's start.
-            let len = previous.len().min(remaining.len());
-            let prefix = &remaining[..len];
-            if prefix < &previous[..len] || prefix == previous {
+        if let Err(error) = mark_shape(*fields, index) {
+            if error == BYTE_LIMIT && !remaining.is_empty() {
+                *comparison = Some(MarkComparison {
+                    offset,
+                    order: MarkOrder::compare(previous, remaining),
+                    pending_shape: Some(MarkHead::new(remaining, index)),
+                });
+            }
+            return Err(error);
+        }
+        match MarkOrder::compare(previous, remaining) {
+            MarkOrder::Increasing => {}
+            MarkOrder::RepeatedOrDescending => {
                 return Err(WireError::new(MalformedReason::UnorderedOrRepeated, offset));
             }
+            order @ MarkOrder::EqualPrefix(_) => {
+                *comparison = Some(MarkComparison {
+                    offset,
+                    order,
+                    pending_shape: None,
+                });
+            }
         }
-        fields.closed_value_until(RESYNC_MAX_BYTES)?;
-        previous = Some(&remaining[..fields.offset() - offset]);
+        fields.closed_value()?;
+        previous = Some((offset, &remaining[..fields.offset() - offset]));
+    }
+    Ok(())
+}
+
+fn mark_shape(mut fields: Fields<'_>, index: u64) -> Result<(), WireError> {
+    let offset = fields.offset();
+    let length = fields.array()?;
+    if length == 0 {
+        return Err(WireError::new(MalformedReason::WrongType, offset));
+    }
+    match fields.remaining().first() {
+        Some(&first) if first >> 5 == head::UNSIGNED && first & 31 < 28 => {}
+        None if fields.head_crosses_cut() => return Err(BYTE_LIMIT),
+        _ => return Err(WireError::new(MalformedReason::WrongType, offset)),
+    }
+    if index == MAX_MARKS {
+        return Err(WireError::new(MalformedReason::OutOfRange, offset));
     }
     Ok(())
 }
@@ -317,7 +496,7 @@ fn read_marks(fields: &mut Fields<'_>) -> Result<(), WireError> {
 #[cfg(test)]
 mod tests {
     use super::ResyncScan;
-    use crate::v2::{Item, PayloadBudget, ReadCapacity};
+    use crate::v2::{Item, PayloadBudget, PayloadCapacity, RESYNC_MAX_BYTES, ReadCapacity};
 
     #[test]
     fn a_wrong_place_is_rejected_before_structural_depth_admission() {
@@ -331,5 +510,35 @@ mod tests {
 
         let mut scanner = ResyncScan::with_depth(source, 2);
         assert!(scanner.scan(0..3, &mut budget).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_truncated_resync_candidate_still_charges_at_its_place() {
+        let bytes =
+            include_bytes!("../../../tests/fixtures/v2/P1/resync-first-byte-foreign.whole.bin");
+        let start = 2;
+        let end = start + Item::first(&bytes[start..]).unwrap().unwrap().bytes().len();
+        let mut truncated = ResyncScan::new(&bytes[..end - 1]);
+        let mut budget = PayloadBudget::new(ReadCapacity::default().payload);
+        assert!(truncated.scan(0..end, &mut budget).unwrap().is_none());
+        assert!(truncated.scan(start..end, &mut budget).unwrap().is_none());
+        assert_eq!(budget.charged(), RESYNC_MAX_BYTES as u64);
+
+        let candidate = ResyncScan::new(&bytes[..end])
+            .scan(0..end, &mut budget)
+            .unwrap()
+            .unwrap();
+        assert_eq!(candidate.bytes, &bytes[start..end]);
+        assert_eq!(budget.charged(), 2 * RESYNC_MAX_BYTES as u64);
+
+        let mut budget = PayloadBudget::new(PayloadCapacity {
+            decoded_bytes_per_read: RESYNC_MAX_BYTES as u64 - 1,
+            ..ReadCapacity::default().payload
+        });
+        let refusal = ResyncScan::new(&bytes[..end - 1])
+            .scan(0..end, &mut budget)
+            .unwrap_err();
+        assert_eq!(refusal.offset, start);
+        assert_eq!(refusal.requested_total, RESYNC_MAX_BYTES as u64);
     }
 }

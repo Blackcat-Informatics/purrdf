@@ -142,7 +142,7 @@ impl<'a> PastChecks<'a> {
     }
 }
 
-fn past_outcome(expected: &[u8], actual: &[u8; 32]) -> ResyncPast {
+pub(in crate::v2) fn past_outcome(expected: &[u8], actual: &[u8; 32]) -> ResyncPast {
     if expected == actual {
         ResyncPast::Matches
     } else {

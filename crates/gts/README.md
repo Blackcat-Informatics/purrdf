@@ -38,6 +38,33 @@ individual members of a pack.
 order with a closing index, parity, item offsets, and a locator. It labels
 the fold under a caller-supplied capacity before writing the opener.
 
+Use `v2::forward::Stream` to feed consecutive byte chunks and receive
+settled frame and content events. A `ResultCursor` tracks temporary frame
+results and summary changes at the current prefix or a declared end.
+A generation 1 opener selects the legacy graph reader. If a large opener
+extends beyond the retained prefix, supply the original immutable input to
+`first_generation_graph_from` at a declared end or source failure. The
+legacy reader receives the bytes through the observed point.
+Use `RecipeEntries::replay` within a recipe arrival to write decoded units
+in recipe order. Keep earlier verified units in caller-owned storage scoped
+to the current segment. The replay also checks matching units within the
+same pack. Supply scratch for one unit and accept output only after the
+recipe digest and the required frame and commit checks pass.
+
+Use `v2::forward::read_committed_blob` to extract one inline blob from a
+single committed generation 2 segment. It accepts plain and GTS-conforming
+Zstandard payloads. Supply an independent seekable spool, a unit-index cap,
+frame and stream capacities, and scratch for one unit. The spool holds
+each distinct verified unit once, within the read's total decoded byte
+limit. Each recipe for the requested name consumes its declared length
+from the rebuild budget. A successful return confirms those recipes,
+the blob digest and the final commit. Forward parity checks follow P7.
+A span ending within an item larger than `stored_bytes_per_frame` receives
+the first two stages of the parity check. Keep destination bytes staged
+until that return. The heap used for a streamed blob is bounded by the supplied
+capacities. When framing arbitrary CBOR, the reader also tracks one count
+per open indefinite-length container. Conforming GTS writers use definite lengths.
+
 Use `v2::read_range` to fetch the rows of one graph or units of one digest
 through a segment's closing index. Supply the file length, segment end, read
 capacity, and a callback for exact byte ranges from an immutable source.

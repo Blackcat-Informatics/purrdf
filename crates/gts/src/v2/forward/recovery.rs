@@ -1,0 +1,565 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+use std::collections::{TryReserveError, VecDeque};
+
+use purrdf_hash::blake3::RecordHasher;
+use purrdf_lex::cbor::{DecodeErrorKind, StructuralAdvance, StructuralError, StructuralFramer};
+
+use crate::v2::header::{ResyncMarker, forward_place, forward_tail};
+use crate::v2::{PayloadBudget, RESYNC_MAX_BYTES};
+
+const PREFIX_FIELDS: u8 = 5;
+const ALL_FIELDS: u8 = 8;
+
+#[derive(Debug)]
+pub(super) enum ScanError {
+    Reserve(TryReserveError),
+    Frame(StructuralError),
+    Capacity { at: u64, count: u64 },
+}
+
+purrdf_lex::variant_from! { ScanError { Reserve(TryReserveError) } }
+
+#[derive(Debug)]
+pub(super) struct Recovered {
+    pub(super) start: u64,
+    pub(super) length: usize,
+    pub(super) bytes: Vec<u8>,
+    pub(super) past: RecordHasher,
+}
+
+#[derive(Debug)]
+struct Candidate {
+    start: u64,
+    bytes: Vec<u8>,
+    walked: usize,
+    fields: u8,
+    cursor: StructuralFramer,
+    past: RecordHasher,
+}
+
+enum Decision {
+    Waiting,
+    Reject,
+    Accept(usize),
+}
+
+impl Candidate {
+    fn new(start: u64, bytes: &[u8], past: RecordHasher) -> Result<Self, TryReserveError> {
+        let mut kept = Vec::new();
+        kept.try_reserve_exact(bytes.len())?;
+        kept.extend_from_slice(bytes);
+        let marker = ResyncMarker::BYTES.len();
+        Ok(Self {
+            start,
+            bytes: kept,
+            walked: marker,
+            fields: 0,
+            cursor: StructuralFramer::new(start + marker as u64),
+            past,
+        })
+    }
+
+    fn observe(&mut self, budget: &mut PayloadBudget) -> Result<Decision, ScanError> {
+        while self.walked < self.bytes.len() {
+            match self.cursor.advance(&self.bytes[self.walked..]) {
+                Ok(StructuralAdvance::Complete(len)) => self.walked += len,
+                Ok(_) => {
+                    self.walked = self.bytes.len();
+                    break;
+                }
+                Err(error) if matches!(error.kind(), DecodeErrorKind::TooLong) => {
+                    return Err(ScanError::Frame(error));
+                }
+                Err(_) => return Ok(Decision::Reject),
+            }
+            self.fields += 1;
+            let prefix = &self.bytes[..self.walked];
+            if self.fields == PREFIX_FIELDS {
+                if !forward_place(prefix, self.start) {
+                    return Ok(Decision::Reject);
+                }
+                budget
+                    .charge_resync(RESYNC_MAX_BYTES as u64)
+                    .map_err(|count| ScanError::Capacity {
+                        at: self.start,
+                        count,
+                    })?;
+            }
+            if self.fields == ALL_FIELDS {
+                return Ok(if forward_tail(prefix) {
+                    Decision::Accept(self.walked)
+                } else {
+                    Decision::Reject
+                });
+            }
+            self.cursor.reset(self.start + self.walked as u64);
+        }
+        Ok(if self.bytes.len() == RESYNC_MAX_BYTES {
+            Decision::Reject
+        } else {
+            Decision::Waiting
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RunDecision {
+    Waiting,
+    Scan,
+    ItemLimit,
+}
+
+/// Delimit the witness and the other held items before testing candidates
+/// for a complete framing failure. The walk charges no payloads and needs
+/// no retained body bytes, even when the witness extends past the scan range.
+#[derive(Debug)]
+pub(super) struct CompleteRun {
+    failed_end: u64,
+    scan_end: u64,
+    position: u64,
+    following_start: u64,
+    remaining_items: u64,
+    first: bool,
+    cursor: Option<StructuralFramer>,
+}
+
+impl CompleteRun {
+    pub(super) const fn new(failed_end: u64, remaining_items: u64) -> Self {
+        Self {
+            failed_end,
+            scan_end: failed_end.saturating_add(RESYNC_MAX_BYTES as u64),
+            position: failed_end,
+            following_start: failed_end,
+            remaining_items,
+            first: true,
+            cursor: Some(StructuralFramer::new(failed_end)),
+        }
+    }
+
+    /// An observed end, including a failed read, does not count a partial item.
+    pub(super) const fn decision(&self, end: bool) -> RunDecision {
+        if self.remaining_items == 0 {
+            RunDecision::ItemLimit
+        } else if end || (!self.first && self.position >= self.scan_end) {
+            RunDecision::Scan
+        } else {
+            RunDecision::Waiting
+        }
+    }
+
+    pub(super) const fn remaining_items(&self) -> u64 {
+        self.remaining_items
+    }
+
+    pub(super) const fn needs_witness(&self) -> bool {
+        self.first
+    }
+
+    pub(super) const fn region_start(&self) -> Option<u64> {
+        if self.cursor.is_none() {
+            Some(self.following_start)
+        } else {
+            None
+        }
+    }
+
+    /// Supply the witness boundary that established the failed link. An
+    /// undelimitable witness counts once and the rest of its region is held.
+    pub(super) fn hold_witness(&mut self, end: u64, delimitable: bool) {
+        debug_assert!(self.first && self.position == self.failed_end && end > self.position);
+        self.position = end;
+        self.cursor = delimitable.then(|| StructuralFramer::new(end));
+        if delimitable {
+            self.following_start = end;
+        }
+        self.first = false;
+        self.remaining_items -= 1;
+    }
+
+    /// Consume only through this run's decision point. A following region
+    /// that loses framing counts once and satisfies the witness boundary.
+    pub(super) fn advance(&mut self, bytes: &[u8]) -> Result<usize, StructuralError> {
+        let mut taken = 0;
+        while taken < bytes.len() && self.decision(false) == RunDecision::Waiting {
+            let available = &bytes[taken..];
+            let input = if self.first {
+                available
+            } else {
+                &available[..(self.scan_end - self.position).min(available.len() as u64) as usize]
+            };
+            let Some(cursor) = &mut self.cursor else {
+                taken += input.len();
+                self.position += input.len() as u64;
+                continue;
+            };
+            match cursor.advance(input) {
+                Ok(StructuralAdvance::Complete(_)) => {
+                    taken += (cursor.offset() - self.position) as usize;
+                    self.position = cursor.offset();
+                    self.following_start = self.position;
+                    cursor.reset(self.position);
+                }
+                Ok(_) => {
+                    taken += input.len();
+                    self.position = cursor.offset();
+                    continue;
+                }
+                Err(error) if matches!(error.kind(), DecodeErrorKind::Malformed(_)) => {
+                    taken += (cursor.offset() - self.position) as usize;
+                    self.position = cursor.offset();
+                    self.cursor = None;
+                }
+                Err(error) => return Err(error),
+            }
+            self.first = false;
+            self.remaining_items -= 1;
+        }
+        Ok(taken)
+    }
+
+    /// Test only starts before the failed item's end, with at most the
+    /// fixed lookahead beyond it. The caller supplies an eligible retained
+    /// range and keeps the suffix available for replay after acceptance.
+    pub(super) fn scan<'a>(
+        &self,
+        start: u64,
+        parts: impl IntoIterator<Item = &'a [u8]> + Clone,
+        past: RecordHasher,
+        budget: &mut PayloadBudget,
+        observed_end: Option<u64>,
+    ) -> Result<(u64, Option<Recovered>), ScanError> {
+        if self.decision(observed_end.is_some()) != RunDecision::Scan || budget.total_refused() {
+            return Ok((start, None));
+        }
+        let end = self.scan_end.min(observed_end.unwrap_or(self.position));
+        let needed = end.saturating_sub(start);
+        let available = parts.clone().into_iter().fold(0u64, |length, bytes| {
+            length.saturating_add(bytes.len() as u64)
+        });
+        if available < needed {
+            return Ok((start, None));
+        }
+        let mut at = start;
+        let mut scanner = Scanner::new(start, past);
+        for bytes in parts {
+            if at >= end {
+                break;
+            }
+            let length = (end - at).min(bytes.len() as u64) as usize;
+            let (taken, recovered) =
+                scanner.advance_before(&bytes[..length], budget, self.failed_end)?;
+            at += taken as u64;
+            if recovered.is_some() {
+                return Ok((at, recovered));
+            }
+        }
+        Ok((at, None))
+    }
+}
+
+/// Search an eligible run in source order. Buffered alternatives are all
+/// inside the earliest unresolved candidate's maximum encoded length.
+#[derive(Debug)]
+pub(super) struct Scanner {
+    position: u64,
+    marker: ResyncMarker,
+    candidate: Option<Candidate>,
+    alternatives: VecDeque<u64>,
+    past: RecordHasher,
+}
+
+impl Scanner {
+    pub(super) fn new(position: u64, past: RecordHasher) -> Self {
+        Self {
+            position,
+            marker: ResyncMarker::default(),
+            candidate: None,
+            alternatives: VecDeque::new(),
+            past,
+        }
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        bytes: &[u8],
+        budget: &mut PayloadBudget,
+    ) -> Result<(usize, Option<Recovered>), ScanError> {
+        self.advance_before(bytes, budget, u64::MAX)
+    }
+
+    fn advance_before(
+        &mut self,
+        bytes: &[u8],
+        budget: &mut PayloadBudget,
+        starts_before: u64,
+    ) -> Result<(usize, Option<Recovered>), ScanError> {
+        let mut hashed = 0;
+        for (index, &byte) in bytes.iter().enumerate() {
+            self.position += 1;
+            if let Some(candidate) = self.candidate.as_mut() {
+                candidate.bytes.try_reserve(1)?;
+                candidate.bytes.push(byte);
+            }
+            let previous = self.marker.prefix_len();
+            let hit = self.marker.advance(byte);
+            let matched = self.marker.prefix_len();
+            if hit {
+                let start = self.position - ResyncMarker::BYTES.len() as u64;
+                if start < starts_before {
+                    if self.candidate.is_none() {
+                        self.candidate = Some(Candidate::new(
+                            start,
+                            ResyncMarker::BYTES,
+                            self.past.clone(),
+                        )?);
+                    } else {
+                        self.alternatives.try_reserve(1)?;
+                        self.alternatives.push_back(start);
+                    }
+                }
+                self.past.update(ResyncMarker::BYTES);
+                hashed = index + 1;
+            } else if matched == 1 || (previous != 0 && matched == 0) {
+                // A possible marker stays outside the digest until the
+                // next byte decides whether its start is a candidate.
+                if previous == 0 {
+                    self.past.update(&bytes[hashed..index]);
+                } else {
+                    self.past.update(&ResyncMarker::BYTES[..previous]);
+                    if matched == 0 {
+                        self.past.update(&[byte]);
+                    }
+                }
+                hashed = index + 1;
+            }
+            if let Some(recovered) = self.current(budget)? {
+                return Ok((index + 1, Some(recovered)));
+            }
+        }
+        if self.marker.prefix_len() == 0 {
+            self.past.update(&bytes[hashed..]);
+        }
+        Ok((bytes.len(), None))
+    }
+
+    fn current(&mut self, budget: &mut PayloadBudget) -> Result<Option<Recovered>, ScanError> {
+        while let Some(mut candidate) = self.candidate.take() {
+            match candidate.observe(budget)? {
+                Decision::Waiting => {
+                    self.candidate = Some(candidate);
+                    return Ok(None);
+                }
+                Decision::Accept(length) => {
+                    self.alternatives.clear();
+                    return Ok(Some(Recovered {
+                        start: candidate.start,
+                        length,
+                        bytes: candidate.bytes,
+                        past: candidate.past,
+                    }));
+                }
+                Decision::Reject => {
+                    if let Some(next) = self.alternatives.pop_front() {
+                        let skip = (next - candidate.start) as usize;
+                        let mut past = candidate.past;
+                        past.update(&candidate.bytes[..skip]);
+                        self.candidate =
+                            Some(Candidate::new(next, &candidate.bytes[skip..], past)?);
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::v2::rdf::{UNIT_CONTEXT, unit_digest};
+    use crate::v2::{Item, PayloadCapacity, ReadCapacity};
+
+    use super::*;
+
+    #[test]
+    fn complete_failure_tests_candidates_after_held_items_are_counted() {
+        let bytes =
+            include_bytes!("../../../tests/fixtures/v2/P1/resync-order-held-after-g.whole.bin");
+        let failed = 114;
+        let failed_end = failed
+            + Item::first(&bytes[failed..])
+                .unwrap()
+                .unwrap()
+                .bytes()
+                .len();
+        let past = RecordHasher::new_derive_key(UNIT_CONTEXT);
+        let mut hash = past;
+        hash.update(&bytes[..failed]);
+        for width in [1, 21, bytes.len()] {
+            let mut run = CompleteRun::new(failed_end as u64, 3);
+            let mut budget = PayloadBudget::new(PayloadCapacity {
+                decoded_bytes_per_read: 4114,
+                ..ReadCapacity::default().payload
+            });
+            budget.charge_resync(18).unwrap();
+            for part in bytes[failed_end..].chunks(width) {
+                assert_eq!(run.advance(part).unwrap(), part.len());
+            }
+            assert_eq!(run.decision(false), RunDecision::Waiting);
+            assert!(
+                run.scan(
+                    failed as u64,
+                    bytes[failed..].chunks(width),
+                    hash.clone(),
+                    &mut budget,
+                    None,
+                )
+                .unwrap()
+                .1
+                .is_none()
+            );
+            assert_eq!(budget.charged(), 18);
+            assert_eq!(run.decision(true), RunDecision::Scan);
+            let incomplete = &bytes[failed..bytes.len() - 1];
+            assert!(
+                run.scan(
+                    failed as u64,
+                    [incomplete],
+                    hash.clone(),
+                    &mut budget,
+                    Some(bytes.len() as u64)
+                )
+                .unwrap()
+                .1
+                .is_none()
+            );
+            assert_eq!(budget.charged(), 18);
+            let (_, hit) = run
+                .scan(
+                    failed as u64,
+                    bytes[failed..].chunks(width),
+                    hash.clone(),
+                    &mut budget,
+                    Some(bytes.len() as u64),
+                )
+                .unwrap();
+            let hit = hit.expect("the failed frame holds a valid candidate");
+            assert_eq!(hit.start, 370);
+            assert_eq!(hit.past.finalize().as_bytes(), &unit_digest(&bytes[..370]));
+            assert_eq!(budget.charged(), 4114);
+            assert_eq!(run.decision(false), RunDecision::Waiting);
+        }
+        let mut stopped = CompleteRun::new(failed_end as u64, 1);
+        let witness = Item::first(&bytes[failed_end..]).unwrap().unwrap();
+        assert_eq!(
+            stopped.advance(&bytes[failed_end..]).unwrap(),
+            witness.bytes().len()
+        );
+        assert_eq!(stopped.decision(false), RunDecision::ItemLimit);
+        assert_eq!(stopped.remaining_items(), 0);
+        let mut budget = PayloadBudget::new(ReadCapacity::default().payload);
+        assert!(
+            stopped
+                .scan(
+                    failed as u64,
+                    [&bytes[failed..]],
+                    hash,
+                    &mut budget,
+                    Some(bytes.len() as u64)
+                )
+                .unwrap()
+                .1
+                .is_none()
+        );
+        assert_eq!(budget.charged(), 0);
+    }
+
+    #[test]
+    fn decision_waits_for_a_long_witness_but_bounds_candidate_starts() {
+        let mut witness = vec![0x59, 0x20, 0x00];
+        witness.resize(8195, 0);
+        witness.push(0);
+        let mut run = CompleteRun::new(44, 4);
+        assert_eq!(run.advance(&witness[..4096]).unwrap(), 4096);
+        assert_eq!(run.decision(false), RunDecision::Waiting);
+        assert_eq!(run.advance(&witness[4096..]).unwrap(), 4099);
+        assert_eq!(run.decision(false), RunDecision::Scan);
+        assert_eq!(run.remaining_items(), 3);
+
+        let mut short = CompleteRun::new(44, 4);
+        let lead = [0];
+        assert_eq!(short.advance(&lead).unwrap(), 1);
+        assert_eq!(short.decision(false), RunDecision::Waiting);
+        assert_eq!(short.advance(&witness).unwrap(), 4095);
+        assert_eq!(short.decision(false), RunDecision::Scan);
+        assert_eq!(short.remaining_items(), 3);
+
+        let bytes =
+            include_bytes!("../../../tests/fixtures/v2/P1/resync-first-byte-foreign.whole.bin");
+        let mut budget = PayloadBudget::new(ReadCapacity::default().payload);
+        // The same marker at offset two is admitted only if its start is
+        // inside the failed run, even when its body extends into lookahead.
+        for (failed_end, expected) in [(2, None), (3, Some(2))] {
+            let mut run = CompleteRun::new(failed_end, u64::MAX);
+            run.advance(&bytes[failed_end as usize..]).unwrap();
+            let (_, found) = run
+                .scan(
+                    0,
+                    [&bytes[..]],
+                    RecordHasher::new_derive_key(UNIT_CONTEXT),
+                    &mut budget,
+                    Some(bytes.len() as u64),
+                )
+                .unwrap();
+            assert_eq!(found.map(|hit| hit.start), expected);
+        }
+        assert_eq!(budget.charged(), RESYNC_MAX_BYTES as u64);
+    }
+
+    #[test]
+    fn scan_resumes_across_parts_and_admits_the_candidate_before_the_tail() {
+        let bytes =
+            include_bytes!("../../../tests/fixtures/v2/P1/resync-first-byte-foreign.whole.bin");
+        let start = 2;
+        let opener = Item::first(&bytes[start..]).unwrap().unwrap();
+        let end = start + opener.bytes().len();
+        for width in [1, 17, end] {
+            let mut budget = PayloadBudget::new(ReadCapacity::default().payload);
+            let mut scan = Scanner::new(0, RecordHasher::new_derive_key(UNIT_CONTEXT));
+            let mut hit = None;
+            for part in bytes[..end].chunks(width) {
+                let (consumed, found) = scan.advance(part, &mut budget).unwrap();
+                assert_eq!(consumed, part.len());
+                if found.is_some() {
+                    assert!(hit.is_none());
+                    hit = found;
+                }
+            }
+            let recovered = hit.unwrap();
+            assert_eq!(recovered.start, start as u64);
+            assert_eq!(recovered.length, end - start);
+            assert_eq!(recovered.bytes, bytes[start..end]);
+            assert_eq!(
+                recovered.past.finalize().as_bytes(),
+                &unit_digest(&bytes[..start])
+            );
+            assert_eq!(budget.charged(), RESYNC_MAX_BYTES as u64);
+        }
+
+        let mut capped = PayloadBudget::new(PayloadCapacity {
+            decoded_bytes_per_read: RESYNC_MAX_BYTES as u64 - 1,
+            ..ReadCapacity::default().payload
+        });
+        let error = Scanner::new(0, RecordHasher::new_derive_key(UNIT_CONTEXT))
+            .advance(&bytes[..end - 1], &mut capped)
+            .unwrap_err();
+        match error {
+            ScanError::Capacity { at, count } => {
+                assert_eq!((at, count), (start as u64, RESYNC_MAX_BYTES as u64));
+            }
+            ScanError::Reserve(cause) => panic!("unexpected resource refusal: {cause}"),
+            ScanError::Frame(cause) => panic!("unexpected framing resource refusal: {cause}"),
+        }
+    }
+}

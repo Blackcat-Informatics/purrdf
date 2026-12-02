@@ -25,7 +25,7 @@ use super::references::{
     FrameLocation, FrameOwners, PendingReferences, ReferenceClaims, ReferenceFindings,
     ReferenceFold, ReferenceLocation, StateLocation,
 };
-use super::signature::{AuthenticationProgress, SignatureRecord};
+use super::signature::{AuthenticationProgress, SignatureScope};
 use super::{
     CommitCheck, ContentError, DIGEST_LENGTH, DefinitionFindings, FoldError, FormedBudget,
     FrameCheck, FrameEnvelope, FrameField, FrameType, Generation, Header, IndexPrefixCheck,
@@ -33,8 +33,8 @@ use super::{
     ParityFinding, ParitySolveError, PayloadBudget, PayloadCapacity, PayloadDamage, PayloadRefusal,
     PayloadState, RESYNC_MAX_BYTES, RdfFold, ResyncCandidate, ResyncRefusal, ResyncScan, Row,
     RowFindings, SegmentAuthentication, SegmentCheckError, SegmentDictionary, SegmentFrame,
-    SegmentVerifier, SignatureCheck, SignatureInputs, SignatureStatus, StoredState,
-    UnknownFrameType, ValueName, ValueStore, WireError,
+    SegmentVerifier, SignatureCheck, SignatureInputs, StoredState, UnknownFrameType, ValueName,
+    ValueStore, WireError,
 };
 use crate::{FastMap, model::Graph};
 
@@ -54,8 +54,9 @@ use labelling_size::LabellingSize;
 pub(super) use own_segment::OwnSegment;
 use own_segment::OwnSegments;
 pub use references::Visibility;
-use references::VisibilityProgress;
+pub(super) use references::VisibilityProgress;
 use resync::PastChecks;
+pub(super) use resync::past_outcome;
 pub use resync::{ResyncOpener, ResyncPast, ResyncReach};
 pub use state::StateFold;
 use state::StateSource;
@@ -505,10 +506,18 @@ pub struct ItemRefusal {
 }
 
 impl FileEnd {
-    const fn observe_uncommitted(&mut self) {
+    pub(super) const fn observe_uncommitted(&mut self) {
         if matches!(self, Self::AtAuthenticatedCommit | Self::AtValidCommit) {
             *self = Self::AfterCommit;
         }
+    }
+
+    pub(super) const fn observe_commit(&mut self, authenticated: bool) {
+        *self = if authenticated {
+            Self::AtAuthenticatedCommit
+        } else {
+            Self::AtValidCommit
+        };
     }
 }
 
@@ -710,6 +719,13 @@ pub enum ReadFailure {
     },
     /// A generation 1 resource exceeded its explicit read capacity.
     FirstGenerationCapacity(crate::reader::GtsReadLimitError),
+    /// A generation 1 opener exceeded the forward reader's retained prefix.
+    FirstGenerationInput {
+        /// Length of the original input observed so far.
+        required: usize,
+        /// Number of original input bytes supplied for this handoff.
+        available: usize,
+    },
     /// The item failed the structural classification rules.
     Classification(MalformedReason),
     /// A header or envelope field failed validation.
@@ -781,45 +797,62 @@ pub enum ReadFailure {
     },
     /// The graph records an omission without a more specific retained cause.
     OmittedContent,
+    /// A previous feed failed and ended the forward stream.
+    ForwardStopped,
 }
 
 impl fmt::Display for ReadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "GTS graph read at byte {}: ", self.offset)?;
-        match &self.failure {
-            ReadFailure::Framing(error) => error.fmt(f),
-            ReadFailure::Wire(error) => error.fmt(f),
-            ReadFailure::Segment(error) => error.fmt(f),
-            ReadFailure::ParityRepair(error) => error.fmt(f),
-            ReadFailure::Content(error) => error.fmt(f),
-            ReadFailure::Fold(error) => error.fmt(f),
-            ReadFailure::Labelling(error) => error.fmt(f),
-            ReadFailure::Signature(error) => error.fmt(f),
-            ReadFailure::UnavailableHash(algorithm) => {
+        write!(
+            f,
+            "GTS graph read at byte {}: {}",
+            self.offset, self.failure
+        )
+    }
+}
+
+impl fmt::Display for ReadFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Framing(error) => error.fmt(f),
+            Self::Wire(error) => error.fmt(f),
+            Self::Segment(error) => error.fmt(f),
+            Self::ParityRepair(error) => error.fmt(f),
+            Self::Content(error) => error.fmt(f),
+            Self::Fold(error) => error.fmt(f),
+            Self::Labelling(error) => error.fmt(f),
+            Self::Signature(error) => error.fmt(f),
+            Self::UnavailableHash(algorithm) => {
                 write!(
                     f,
                     "the segment uses unavailable link hash algorithm {algorithm}"
                 )
             }
-            ReadFailure::RecoveredResync(_) => {
+            Self::RecoveredResync(_) => {
                 f.write_str("the RDF fold omits material before a resync opener")
             }
-            ReadFailure::RecoveredParity(_) => {
+            Self::RecoveredParity(_) => {
                 f.write_str("the RDF fold omits material before a parity resumption")
             }
-            ReadFailure::RecoveryRefused(_) => {
-                f.write_str("the decoded-byte limit prevented recovery")
-            }
-            ReadFailure::FramingTail {
+            Self::RecoveryRefused(_) => f.write_str("the decoded-byte limit prevented recovery"),
+            Self::FramingTail {
                 damage: FramingDamage::TornTail { .. },
                 ..
             } => f.write_str("the file ends inside an item"),
-            ReadFailure::FramingTail {
+            Self::FramingTail {
                 damage: FramingDamage::Undelimitable { .. },
                 ..
             } => f.write_str("the file ends with undelimitable bytes"),
-            ReadFailure::OmittedContent => f.write_str("the RDF fold omits content"),
-            ReadFailure::SegmentOwnFold(segment) => {
+            Self::OmittedContent => f.write_str("the RDF fold omits content"),
+            Self::FirstGenerationInput {
+                required,
+                available,
+            } => write!(
+                f,
+                "generation 1 handoff needs {required} original input bytes, received {available}"
+            ),
+            Self::ForwardStopped => f.write_str("a previous feed ended the forward stream"),
+            Self::SegmentOwnFold(segment) => {
                 write!(
                     f,
                     "the own fold of segment {segment} disagrees with the original admission"
@@ -832,29 +865,33 @@ impl fmt::Display for ReadError {
 
 impl std::error::Error for ReadError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match &self.failure {
-            ReadFailure::Framing(error) => Some(error),
-            ReadFailure::Wire(error) => Some(error),
-            ReadFailure::Segment(error) => Some(error),
-            ReadFailure::ParityRepair(error) => Some(error),
-            ReadFailure::Content(error) => Some(error),
-            ReadFailure::Fold(error) => Some(error),
-            ReadFailure::Labelling(error) => Some(error.as_ref()),
-            ReadFailure::Signature(error) => Some(error),
-            ReadFailure::DetectionDepth { cause, .. } | ReadFailure::ItemDepth { cause, .. } => {
-                Some(cause)
-            }
-            ReadFailure::DetectionBytes {
+        self.failure.source()
+    }
+}
+
+impl std::error::Error for ReadFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Framing(error) => Some(error),
+            Self::Wire(error) => Some(error),
+            Self::Segment(error) => Some(error),
+            Self::ParityRepair(error) => Some(error),
+            Self::Content(error) => Some(error),
+            Self::Fold(error) => Some(error),
+            Self::Labelling(error) => Some(error.as_ref()),
+            Self::Signature(error) => Some(error),
+            Self::DetectionDepth { cause, .. } | Self::ItemDepth { cause, .. } => Some(cause),
+            Self::DetectionBytes {
                 cause: Some(cause), ..
             }
-            | ReadFailure::DetectionWork {
+            | Self::DetectionWork {
                 cause: Some(cause), ..
             }
-            | ReadFailure::FramingTail {
+            | Self::FramingTail {
                 cause: Some(cause), ..
             } => Some(cause),
-            ReadFailure::FirstGenerationCapacity(error) => Some(error),
-            ReadFailure::PayloadDamage(PayloadDamage::DecodeFailed(error)) => Some(error),
+            Self::FirstGenerationCapacity(error) => Some(error),
+            Self::PayloadDamage(PayloadDamage::DecodeFailed(error)) => Some(error),
             _ => None,
         }
     }
@@ -2026,39 +2063,19 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         file_ordinal: u64,
         previous: Option<&Segment<'a>>,
     ) -> Result<bool, ReadError> {
-        let lineage = header.lineage();
-        let (head_mismatch, ordinal_mismatch) = match (lineage, header.identifier(), previous) {
-            (Some(lineage), Some(_), Some(previous)) => (
-                lineage.previous_head != previous.verifier.head(),
-                previous
-                    .ordinal
-                    .is_some_and(|ordinal| ordinal.checked_add(1) != Some(lineage.ordinal.get())),
-            ),
-            (Some(_), Some(_), None) => (false, file_ordinal == 0),
-            _ => (false, false),
-        };
-        for (finding, applies) in [
-            (
-                LineageFinding::Begins,
-                file_ordinal > 0 && lineage.is_none(),
-            ),
-            (LineageFinding::HeadMismatch, head_mismatch),
-            (LineageFinding::OrdinalMismatch, ordinal_mismatch),
-        ] {
-            if applies {
-                super::fields::push(&mut self.graph.lineage_findings, (offset, finding)).map_err(
-                    |error| ReadError {
-                        offset,
-                        failure: error.into(),
-                    },
-                )?;
-            }
+        let (findings, verified) = header.check_lineage(
+            file_ordinal,
+            previous.map(|previous| (previous.verifier.head(), previous.ordinal)),
+        );
+        for finding in findings.into_iter().flatten() {
+            super::fields::push(&mut self.graph.lineage_findings, (offset, finding)).map_err(
+                |error| ReadError {
+                    offset,
+                    failure: error.into(),
+                },
+            )?;
         }
-        Ok(lineage.is_some()
-            && previous.is_some()
-            && header.identifier().is_some()
-            && !head_mismatch
-            && !ordinal_mismatch)
+        Ok(verified)
     }
 
     fn next_segment_ordinal(&self) -> u64 {
@@ -2313,7 +2330,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             self.graph.state_source = StateSource::default();
             self.graph.own_segments = OwnSegments::default();
         }
-        self.graph.visibility = self.visibility.finish();
+        self.graph.visibility = self.visibility.finish_with(None);
         self.graph.frame_failures.sort_unstable_by_key(|error| {
             let detail = match error.failure {
                 ReadFailure::UnknownFrame(_) => 2,
@@ -2336,7 +2353,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
     ) -> Result<(), ReadError> {
         self.flush_rows(segment, false)?;
         self.settle_reference_frames(segment, false, offset)?;
-        self.visibility.settle_segment(segment);
+        self.visibility.settle(&segment.authentication);
         let size = segment.labelling.size(self.blob_claims.len());
         self.labelling_size += size;
         let end = if matches!(
@@ -2610,7 +2627,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 }
                 let checked =
                     envelope
-                        .check_prepared(wire, &mut self.payload)
+                        .check_prepared(&wire, &mut self.payload)
                         .map_err(|error| ReadError {
                             offset,
                             failure: ReadFailure::Segment(SegmentCheckError::Payload(error)),
@@ -2891,11 +2908,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         if committed {
             segment.durability.committed_frames = segment.verifier.ordinary_count();
             segment.durability.uncommitted_tail = None;
-            segment.end = if authenticates {
-                FileEnd::AtAuthenticatedCommit
-            } else {
-                FileEnd::AtValidCommit
-            };
+            segment.end.observe_commit(authenticates);
         } else if !frame.transparent() && kind != Some(FrameType::Index) {
             segment.end.observe_uncommitted();
             if counted {
@@ -2920,13 +2933,12 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         }
         if !frame.transparent() {
             let wire = &checked.frame;
-            let passes = wire.malformed.is_none()
-                && wire.link.state == LinkState::Linked
-                && !checked.index.as_ref().is_some_and(Result::is_err)
-                && wire.payload.stored.map_or(
-                    matches!(wire.payload.state, PayloadState::Verified(_)),
-                    |stored| stored == StoredState::Matches,
-                );
+            let passes = super::parity::ordinary_item_passes(
+                wire.link.state,
+                wire.malformed.is_some() || checked.index.as_ref().is_some_and(Result::is_err),
+                wire.payload.stored,
+                matches!(wire.payload.state, PayloadState::Verified(_)),
+            );
             segment.parity.ordinary(
                 offset..offset + frame.bytes().len(),
                 wire.link.state,
@@ -3277,46 +3289,22 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         {
             return Ok(false);
         }
-        let mut fields = frame.read_field(FrameField::Signatures);
-        let count = fields.array().map_err(ReadFailure::Wire)?;
-        if count == 0 {
-            return Ok(false);
-        }
-        let mut checks = Vec::new();
-        let mut authenticates = false;
         let eligible = checked.frame.frame_type != Some(FrameType::Commit as u64)
             || checked.commit.is_some_and(|commit| commit.valid);
-        for _ in 0..count {
-            let signature =
-                SignatureRecord::read(&mut fields, segment.registry).map_err(ReadFailure::Wire)?;
-            let status = self
-                .signature_inputs
-                .verify(&signature, &segment.header_identifier, &identifier)
-                .map_err(ReadFailure::Signature)?;
-            let covered = status == SignatureStatus::Valid && link_holds;
-            let authenticated = covered
-                && eligible
-                && self
-                    .signature_inputs
-                    .trusted_keys()
-                    .binary_search(signature.key_id)
-                    .is_ok();
-            authenticates |= authenticated;
-            super::fields::push(
-                &mut checks,
-                SignatureCheck {
-                    algorithm: signature.algorithm,
-                    key_id: *signature.key_id,
-                    status,
-                    coverage_first: if covered {
-                        segment.authentication.run_start
-                    } else {
-                        ordinary
-                    },
-                    coverage_end: ordinary + u64::from(covered),
-                    authenticated,
-                },
-            )?;
+        let (checks, authenticates) = self.signature_inputs.check_records(
+            frame.read_field(FrameField::Signatures),
+            &SignatureScope {
+                registry: segment.registry,
+                header: &segment.header_identifier,
+                identifier: &identifier,
+                ordinary,
+                run_start: segment.authentication.run_start,
+                link_holds,
+                eligible,
+            },
+        )?;
+        if checks.is_empty() {
+            return Ok(false);
         }
         super::fields::push(
             &mut self.graph.signatures,

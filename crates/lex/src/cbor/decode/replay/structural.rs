@@ -11,6 +11,10 @@ use super::super::{
     Value, WalkError, argument, decode_item_to, display_error, visit_failure,
 };
 
+mod framer;
+
+pub use framer::{StructuralAdvance, StructuralFramer, StructuralPart};
+
 /// A structural-navigation failure with its absolute source byte position.
 /// A storage failure retains its original native cause.
 #[derive(Clone, Debug)]

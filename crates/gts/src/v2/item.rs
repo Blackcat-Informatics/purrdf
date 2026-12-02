@@ -4,7 +4,7 @@
 use core::num::NonZeroU64;
 use std::io::Cursor;
 
-use purrdf_lex::cbor::{Limits, StructuralError, StructuralRange, head};
+use purrdf_lex::cbor::{Limits, StructuralError, StructuralFramer, StructuralRange, head};
 
 use super::fields::Fields;
 use super::frame::FrameEnvelope;
@@ -12,6 +12,9 @@ use super::{
     DIGEST_LENGTH, FRAME_FIELDS, FRAME_KIND, GENERATION, HEADER_KIND, Header, MalformedReason,
     REGISTRY_VERSION, RESYNC_KIND, WireError,
 };
+
+mod map_generation;
+pub(super) use map_generation::MapGeneration;
 
 pub(super) const LOCATOR_KIND: u64 = 3;
 pub(super) const OFFSETS_KIND: u64 = 4;
@@ -144,7 +147,14 @@ impl<'a> Item<'a> {
     /// # Errors
     /// Returns the reason an item fails classification and is opaque.
     pub fn classify(self, registry_version: NonZeroU64) -> Result<ItemKind, MalformedReason> {
-        let prefix = RecordPrefix::read(self.bytes).ok_or(MalformedReason::WrongType)?;
+        Self::classify_prefix(self.bytes, registry_version)
+    }
+
+    pub(super) fn classify_prefix(
+        bytes: &[u8],
+        registry_version: NonZeroU64,
+    ) -> Result<ItemKind, MalformedReason> {
+        let prefix = RecordPrefix::read(bytes).ok_or(MalformedReason::WrongType)?;
         match prefix.kind {
             HEADER_KIND => Ok(ItemKind::Header),
             RESYNC_KIND => Ok(ItemKind::Resync),
@@ -160,8 +170,12 @@ impl<'a> Item<'a> {
     }
 
     pub(super) fn names_closing_hint(self) -> bool {
+        Self::prefix_names_closing_hint(self.bytes)
+    }
+
+    pub(super) fn prefix_names_closing_hint(bytes: &[u8]) -> bool {
         matches!(
-            RecordPrefix::read(self.bytes).map(|prefix| prefix.kind),
+            RecordPrefix::read(bytes).map(|prefix| prefix.kind),
             Some(OFFSETS_KIND | LOCATOR_KIND)
         )
     }
@@ -199,24 +213,47 @@ impl<'a> Item<'a> {
 
     pub(super) fn offsets_match(
         self,
-        mut observed: impl ExactSizeIterator<Item = usize>,
+        observed: impl ExactSizeIterator<Item = usize>,
+    ) -> Result<bool, WireError> {
+        self.offsets_match_wire(observed.map(|length| length as u64))
+    }
+
+    pub(super) fn offsets_match_wire(
+        self,
+        mut observed: impl Iterator<Item = u64>,
     ) -> Result<bool, WireError> {
         let mut fields = Fields::new(self.bytes);
         fields.record(2)?;
         fields.fixed_uint(OFFSETS_KIND, MalformedReason::WrongType)?;
         let count = fields.array()?;
-        let mut matches = count == observed.len() as u64;
+        let mut matches = true;
         for _ in 0..count {
             let length = fields.uint()?;
-            matches &= observed
-                .next()
-                .is_some_and(|observed| observed as u64 == length);
+            matches &= observed.next().is_some_and(|observed| observed == length);
         }
-        Ok(matches)
+        Ok(matches && observed.next().is_none())
+    }
+
+    pub(super) fn offsets_prefix(bytes: &[u8]) -> Option<Result<usize, WireError>> {
+        let prefix = RecordPrefix::read(bytes)?;
+        if prefix.kind != OFFSETS_KIND || !prefix.shortest {
+            return None;
+        }
+        Some(if prefix.count == Some(2) {
+            Ok(bytes.len() - prefix.tail.len())
+        } else {
+            Err(WireError::new(MalformedReason::WrongLength, 0))
+        })
     }
 
     pub(super) fn locator_distance(self) -> Result<u64, WireError> {
-        let mut fields = Fields::new(self.bytes);
+        Self::locator_distance_prefix(self.bytes)
+    }
+
+    // Every valid locator fits in eleven bytes. The retained prefix also
+    // suffices to identify the first grammar violation of a longer one.
+    pub(super) fn locator_distance_prefix(bytes: &[u8]) -> Result<u64, WireError> {
+        let mut fields = Fields::new(bytes);
         fields.record(2)?;
         fields.fixed_uint(LOCATOR_KIND, MalformedReason::WrongType)?;
         let offset = fields.offset();
@@ -264,30 +301,22 @@ impl<'a> Item<'a> {
     /// # Errors
     /// Propagates native structural errors while visiting the opener.
     pub fn generation(self) -> Result<Generation, StructuralError> {
-        if let Some(prefix) = RecordPrefix::read(self.bytes) {
-            return Ok(prefix.opener_generation());
+        if let Some(generation) = Self::opener_generation_prefix(self.bytes) {
+            return Ok(generation);
         }
 
-        let mut source = Cursor::new(self.bytes);
-        let map = match self.range.tag(&mut source)? {
-            None => self.range,
-            Some((crate::wire::SELF_DESCRIBE_TAG, child)) => child,
-            Some(_) => return Ok(Generation::Unrecognized),
-        };
-        let Some(mut fields) = map.map(&mut source)? else {
+        let Some(mut map) = MapGeneration::candidate(self.bytes) else {
             return Ok(Generation::Unrecognized);
         };
-        while let Some(key) = fields.next(&mut source)? {
-            let value = fields.next(&mut source)?;
-            if is_version_key(item_slice(self.bytes, key)) {
-                return Ok(match value.and_then(|item| unsigned(self.bytes, item)) {
-                    Some(1) => Generation::First,
-                    Some(generation) => Generation::Unsupported(generation),
-                    None => Generation::Unrecognized,
-                });
-            }
-        }
-        Ok(Generation::Unrecognized)
+        StructuralFramer::new(0).advance_until(self.bytes, |part| {
+            map.observe(part);
+            matches!(map, MapGeneration::Decided(_))
+        })?;
+        Ok(map.generation())
+    }
+
+    pub(super) fn opener_generation_prefix(bytes: &[u8]) -> Option<Generation> {
+        RecordPrefix::read(bytes).map(RecordPrefix::opener_generation)
     }
 }
 
@@ -350,33 +379,4 @@ fn item_slice(bytes: &[u8], range: StructuralRange) -> &[u8] {
     let start = usize::try_from(range.start()).expect("INVARIANT: item begins within the slice");
     let end = usize::try_from(range.end()).expect("INVARIANT: item ends within the slice");
     &bytes[start..end]
-}
-
-fn unsigned(bytes: &[u8], range: StructuralRange) -> Option<u64> {
-    head::read_argument(&mut item_slice(bytes, range), head::UNSIGNED)
-}
-
-fn is_version_key(mut bytes: &[u8]) -> bool {
-    if let Some(text) = head::read_text(&mut bytes) {
-        return text == "v";
-    }
-    // Framing already established the string's extent and the final break.
-    // Compare the chunks against the one-byte key without flattening them.
-    let Some(mut chunks) = bytes
-        .strip_prefix(&[0x7f])
-        .and_then(|body| body.strip_suffix(&[0xff]))
-    else {
-        return false;
-    };
-    let mut key = "v";
-    while !chunks.is_empty() {
-        let Some(chunk) = head::read_text(&mut chunks) else {
-            return false;
-        };
-        let Some(remaining) = key.strip_prefix(chunk) else {
-            return false;
-        };
-        key = remaining;
-    }
-    key.is_empty()
 }

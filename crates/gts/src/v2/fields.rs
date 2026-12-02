@@ -10,6 +10,13 @@ use purrdf_lex::cbor::head;
 
 use super::{DIGEST_LENGTH, MalformedReason, REGISTRY_VERSION};
 
+pub(super) const fn wire_head_width(initial: u8) -> usize {
+    match initial & 31 {
+        information @ 24..=27 => 1 + (1 << (information - 24)),
+        _ => 1,
+    }
+}
+
 pub(super) fn push<T>(output: &mut Vec<T>, value: T) -> Result<(), TryReserveError> {
     output.try_reserve(1)?;
     output.push(value);
@@ -42,7 +49,8 @@ pub(super) fn write_option<W: Write + ?Sized, T>(
 pub struct WireError {
     /// The violated grammar rule.
     pub reason: MalformedReason,
-    /// Zero-based byte offset relative to the start of the item.
+    /// Zero-based byte offset relative to the start of the item. Forward
+    /// diagnostics saturate at `usize::MAX` for larger streamed offsets.
     pub offset: usize,
 }
 
@@ -99,17 +107,30 @@ impl MalformedReason {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Fields<'a> {
     tail: &'a [u8],
-    length: usize,
+    offset: usize,
+    cut: bool,
 }
 
 pub(super) enum OptionShape {
     Absent,
     Present,
-    Unknown {
-        code: u64,
-        remaining: u64,
+    Unknown { code: u64, tag_offset: usize },
+}
+
+impl OptionShape {
+    pub(super) fn from_tag(
+        length: u64,
+        offset: usize,
+        tag: u64,
         tag_offset: usize,
-    },
+    ) -> Result<Self, WireError> {
+        match tag {
+            1 if length == 1 => Ok(Self::Absent),
+            2 if length == 2 => Ok(Self::Present),
+            1 | 2 => Err(WireError::new(MalformedReason::WrongLength, offset)),
+            code => Ok(Self::Unknown { code, tag_offset }),
+        }
+    }
 }
 
 impl<'a> Fields<'a> {
@@ -121,19 +142,44 @@ impl<'a> Fields<'a> {
     pub(super) const fn at(bytes: &'a [u8], offset: usize) -> Self {
         Self {
             tail: bytes,
-            length: bytes.len() + offset,
+            offset,
+            cut: false,
+        }
+    }
+
+    /// Read a prefix of an item known to continue past this byte limit.
+    pub(super) const fn cut(bytes: &'a [u8]) -> Self {
+        Self {
+            cut: true,
+            ..Self::new(bytes)
+        }
+    }
+
+    fn incomplete(self, offset: usize) -> WireError {
+        if self.cut {
+            WireError::new(
+                MalformedReason::OutOfRange,
+                self.offset.saturating_add(self.tail.len()),
+            )
+        } else {
+            WireError::new(MalformedReason::WrongLength, offset)
         }
     }
 
     pub(super) const fn offset(&self) -> usize {
-        self.length - self.tail.len()
+        self.offset
+    }
+
+    fn advance_to(&mut self, tail: &'a [u8]) {
+        self.offset = self.offset.saturating_add(self.tail.len() - tail.len());
+        self.tail = tail;
     }
 
     pub(super) const fn remaining(&self) -> &'a [u8] {
         self.tail
     }
 
-    fn argument(&mut self, expected: u8) -> Result<u64, WireError> {
+    pub(super) fn argument(&mut self, expected: u8) -> Result<u64, WireError> {
         let offset = self.offset();
         let (major, argument) = self.typed_argument()?;
         if major != expected {
@@ -142,10 +188,10 @@ impl<'a> Fields<'a> {
         Ok(argument)
     }
 
-    fn typed_argument(&mut self) -> Result<(u8, u64), WireError> {
+    pub(super) fn typed_argument(&mut self) -> Result<(u8, u64), WireError> {
         let offset = self.offset();
         let Some(&first) = self.tail.first() else {
-            return Err(WireError::new(MalformedReason::WrongLength, offset));
+            return Err(self.incomplete(offset));
         };
         let major = first >> 5;
         let information = first & 31;
@@ -158,8 +204,13 @@ impl<'a> Fields<'a> {
             return Err(WireError::new(reason, offset));
         }
         let mut rest = self.tail;
-        let argument = head::read_argument(&mut rest, major)
-            .ok_or_else(|| WireError::new(MalformedReason::WrongLength, offset))?;
+        let argument = head::read_argument(&mut rest, major).ok_or_else(|| {
+            if wire_head_width(first) > self.tail.len() {
+                self.incomplete(offset)
+            } else {
+                WireError::new(MalformedReason::WrongLength, offset)
+            }
+        })?;
         if major == 7 && information == 24 && argument < 32 {
             return Err(WireError::new(MalformedReason::WrongLength, offset));
         }
@@ -169,7 +220,7 @@ impl<'a> Fields<'a> {
         if major > head::ARRAY {
             return Err(WireError::new(MalformedReason::WrongType, offset));
         }
-        self.tail = rest;
+        self.advance_to(rest);
         Ok((major, argument))
     }
 
@@ -202,7 +253,7 @@ impl<'a> Fields<'a> {
     pub(super) fn boolean(&mut self) -> Result<bool, WireError> {
         let offset = self.offset();
         if let [value @ (0xf4 | 0xf5), tail @ ..] = self.tail {
-            self.tail = tail;
+            self.advance_to(tail);
             return Ok(*value == 0xf5);
         }
         // The shortest-head rule precedes the type check for majors 0–4.
@@ -265,21 +316,11 @@ impl<'a> Fields<'a> {
     pub(super) fn option_shape(&mut self) -> Result<OptionShape, WireError> {
         let offset = self.offset();
         let length = self.array()?;
-        let wrong_length = WireError::new(MalformedReason::WrongLength, offset);
         if length == 0 {
-            return Err(wrong_length);
+            return Err(WireError::new(MalformedReason::WrongLength, offset));
         }
         let tag_offset = self.offset();
-        match self.uint()? {
-            1 if length == 1 => Ok(OptionShape::Absent),
-            2 if length == 2 => Ok(OptionShape::Present),
-            1 | 2 => Err(wrong_length),
-            code => Ok(OptionShape::Unknown {
-                code,
-                remaining: length - 1,
-                tag_offset,
-            }),
-        }
+        OptionShape::from_tag(length, offset, self.uint()?, tag_offset)
     }
 
     pub(super) fn bytes(&mut self) -> Result<&'a [u8], WireError> {
@@ -294,10 +335,23 @@ impl<'a> Fields<'a> {
     pub(super) fn fixed_bytes<const LENGTH: usize>(
         &mut self,
     ) -> Result<&'a [u8; LENGTH], WireError> {
-        let offset = self.offset();
-        self.bytes()?
+        Ok(self
+            .bytes_with_length(LENGTH as u64, MalformedReason::WrongLength)?
             .try_into()
-            .map_err(|_| WireError::new(MalformedReason::WrongLength, offset))
+            .expect("the byte string has the requested length"))
+    }
+
+    pub(super) fn bytes_with_length(
+        &mut self,
+        expected: u64,
+        reason: MalformedReason,
+    ) -> Result<&'a [u8], WireError> {
+        let offset = self.offset();
+        let length = self.argument(head::BYTES)?;
+        if length != expected {
+            return Err(WireError::new(reason, offset));
+        }
+        self.string_body(head::BYTES, length, offset)
     }
 
     pub(super) fn text(&mut self) -> Result<&'a str, WireError> {
@@ -308,19 +362,34 @@ impl<'a> Fields<'a> {
     fn string(&mut self, major: u8) -> Result<&'a [u8], WireError> {
         let offset = self.offset();
         let length = self.argument(major)?;
-        let error = WireError::new(MalformedReason::WrongLength, offset);
-        let length = usize::try_from(length).map_err(|_| error)?;
-        let (bytes, tail) = self.tail.split_at_checked(length).ok_or(error)?;
-        self.tail = tail;
+        self.string_body(major, length, offset)
+    }
+
+    fn string_body(
+        &mut self,
+        major: u8,
+        length: u64,
+        offset: usize,
+    ) -> Result<&'a [u8], WireError> {
+        let Some((bytes, tail)) = usize::try_from(length)
+            .ok()
+            .and_then(|length| self.tail.split_at_checked(length))
+        else {
+            if self.cut
+                && major == head::TEXT
+                && let Err(cause) = core::str::from_utf8(self.tail)
+                && cause.error_len().is_some()
+            {
+                return Err(WireError::new(MalformedReason::WrongType, offset));
+            }
+            return Err(self.incomplete(offset));
+        };
+        self.advance_to(tail);
         Ok(bytes)
     }
 
     /// Check one structurally framed value whose position declares no type.
     pub(super) fn closed_value(&mut self) -> Result<(), WireError> {
-        self.closed_value_until(usize::MAX)
-    }
-
-    pub(super) fn closed_value_until(&mut self, limit: usize) -> Result<(), WireError> {
         // Arrays are the only containers, and all children have the same
         // grammar. Counting remaining values preserves lexical order
         // without allocating a stack. Each array consumes at least one byte
@@ -329,11 +398,8 @@ impl<'a> Fields<'a> {
         while remaining != 0 {
             remaining -= 1;
             let offset = self.offset();
-            if offset >= limit {
-                return Err(WireError::new(MalformedReason::OutOfRange, limit));
-            }
             let [first, tail @ ..] = self.tail else {
-                return Err(WireError::new(MalformedReason::WrongLength, offset));
+                return Err(self.incomplete(offset));
             };
             match *first >> 5 {
                 major @ (0 | 1) => {
@@ -344,24 +410,27 @@ impl<'a> Fields<'a> {
                     if major == head::TEXT {
                         checked_text(bytes, offset)?;
                     }
-                    if self.offset() > limit {
-                        return Err(WireError::new(MalformedReason::OutOfRange, limit));
-                    }
                 }
                 head::ARRAY => {
                     remaining += u128::from(self.array()?);
                 }
-                _ if matches!(*first, 0xf4 | 0xf5) => self.tail = tail,
+                _ if matches!(*first, 0xf4 | 0xf5) => self.advance_to(tail),
                 _ => {
                     self.typed_argument()?;
                     return Err(WireError::new(MalformedReason::WrongType, offset));
                 }
             }
         }
-        if self.offset() > limit {
-            return Err(WireError::new(MalformedReason::OutOfRange, limit));
-        }
         Ok(())
+    }
+
+    /// Whether the next head needs bytes beyond the known prefix.
+    pub(super) fn head_crosses_cut(&self) -> bool {
+        self.cut
+            && self
+                .tail
+                .first()
+                .is_none_or(|&first| wire_head_width(first) > self.tail.len())
     }
 }
 

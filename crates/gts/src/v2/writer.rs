@@ -534,6 +534,61 @@ mod tests {
     };
 
     #[test]
+    fn committed_extraction_checks_each_recipe_after_inline_output() {
+        use super::blob::{RecipeKind, recipe_content, recipe_payload};
+        use crate::v2::ValueName;
+        use crate::v2::forward::{BlobArchiveError, RecipeReplayError, read_committed_blob};
+        use std::{io::Cursor, num::NonZeroUsize};
+
+        let name = ValueName::of(b"xxx");
+        let unit = ValueName::of(b"x");
+        let pair = ValueName::of(b"xx");
+        let missing = ValueName::of(b"yy");
+        let wrong_length = ValueName { length: 2, ..unit };
+        for (last_unit, rebuilt_bytes) in [(pair, 6), (missing, 6), (wrong_length, 6), (pair, 3)] {
+            let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+            writer.add_blob(b"xxx", None).unwrap();
+            writer.add_blob(b"x", None).unwrap();
+            writer.add_blob(b"xx", None).unwrap();
+            for second in [pair, last_unit] {
+                let payload = recipe_payload([unit, second].into_iter()).unwrap();
+                writer
+                    .append(FrameType::Recipe, &payload.0, |output| {
+                        recipe_content(output, name, RecipeKind::Blob(None), 2)
+                    })
+                    .unwrap();
+            }
+            writer.add_commit().unwrap();
+            let mut output = Vec::new();
+            let result = read_committed_blob(
+                writer.into_inner().as_slice(),
+                Cursor::new(Vec::new()),
+                &mut output,
+                name,
+                ReadCapacity {
+                    rebuilt_bytes,
+                    ..ReadCapacity::default()
+                },
+                NonZeroUsize::new(3).unwrap(),
+                &mut [0; 2],
+            );
+            if last_unit == missing {
+                assert!(matches!(result, Err(BlobArchiveError::Replay(cause))
+                    if matches!(*cause, RecipeReplayError::Missing(unit) if unit == missing)));
+            } else if last_unit == wrong_length {
+                assert!(matches!(result, Err(BlobArchiveError::Replay(cause))
+                    if matches!(*cause, RecipeReplayError::Verification(ReadFailure::UnitLength(unit)) if unit == wrong_length)));
+            } else if rebuilt_bytes == 3 {
+                assert!(matches!(result, Err(BlobArchiveError::Stream(cause))
+                    if matches!(*cause, ReadFailure::RebuildCapacity(unit) if unit == name)));
+            } else {
+                assert_eq!(result.unwrap(), name);
+            }
+            assert_eq!(output, b"xxx");
+        }
+    }
+
+    #[test]
     fn annotations_compare_written_references_before_rebuilding_values() {
         let digest = unit_digest(b"x");
         for kind in [5, 7] {

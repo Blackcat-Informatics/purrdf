@@ -84,11 +84,7 @@ impl From<WireError> for Stop {
     }
 }
 
-impl From<TryReserveError> for Stop {
-    fn from(cause: TryReserveError) -> Self {
-        Self::Reserve(cause)
-    }
-}
+purrdf_lex::variant_from! { Stop { Reserve(TryReserveError) } }
 
 impl Stop {
     fn content(error: ReadFailure) -> Self {
@@ -533,8 +529,7 @@ where
             content.end - content.start,
             RangeReason::Payload,
         )?;
-        let mut fields = Fields::new(&bytes);
-        check_content_shape(covered.kind as u64, &mut fields)?;
+        check_content_shape(covered.kind as u64, Fields::new(&bytes))?;
         let mut fields = Fields::new(&bytes);
         fields.array()?;
         Ok(*fields.fixed_bytes()?)
