@@ -52,6 +52,7 @@ pub use result::{
     ResultCursor,
 };
 pub use rows::{EncodedRow, RowValue, TypedRow};
+pub use secure::{ForwardObservation, ForwardReadResult, SecureStream};
 pub use session::{Event, Resynchronization, Stream, Tail};
 pub use storage::Finding as StorageFinding;
 
@@ -68,6 +69,9 @@ mod prefix;
 mod recovery;
 mod result;
 mod rows;
+mod sealing;
+pub use sealing::{SealFinding, SealNotice};
+mod secure;
 mod session;
 mod storage;
 mod wire;

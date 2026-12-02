@@ -134,15 +134,19 @@ The recovery scanner charges a correctly placed candidate before delimiting
 its tail, as specified in [P1 section 6.7](https://github.com/Blackcat-Informatics/gmeow-gts/blob/b73717edf9d2f1307419a6a592c9b285f53a20b7/docs/v2/P1.md#67-finding-a-resync-item-where-framing-is-lost).
 Signature order and the `P6/sig-order-prefix` fixtures follow
 [P6 section 1](https://github.com/Blackcat-Informatics/gmeow-gts/blob/019984b82a3580db3e2586f4b7c98c2014c98e96/docs/v2/P6.md#1-the-signature-record).
-P8 sealing and recipient wraps follow [GTS P8](https://github.com/Blackcat-Informatics/gmeow-gts/blob/e94197ff/docs/v2/P8.md),
+P8 sealing and recipient wraps follow [GTS P8](https://github.com/Blackcat-Informatics/gmeow-gts/blob/202fefdbddfb5ebb4f7ed51e5f3f6ad54a3ad1cd/docs/v2/P8.md),
 [RFC 8452](https://www.rfc-editor.org/rfc/rfc8452), [RFC 9180](https://www.rfc-editor.org/rfc/rfc9180),
 [RFC 7748](https://www.rfc-editor.org/rfc/rfc7748), FIPS 203 and [X-Wing draft 11](https://www.ietf.org/archive/id/draft-connolly-cfrg-xwing-kem-11.txt).
-The files in `crates/gts/tests/fixtures/v2/P8/` come from the [P8 vector corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/e94197ff/vectors/v2/P8).
+The files in `crates/gts/tests/fixtures/v2/P8/` come from the [P8 vector corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/202fefdbddfb5ebb4f7ed51e5f3f6ad54a3ad1cd/vectors/v2/P8).
 
 Native public snapshot derivation and checkpoint verification use the
 [authority proposal and signed range fixtures](https://github.com/Blackcat-Informatics/gmeow-gts/tree/0ad152fde583e3086c24c5a68fb50b53440f4994/vectors/v2/proposals/snapshot-authority).
 Forward parity and its packed late-transparency cases follow
 [P7 section 3.8](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c3f53de2e708c4e179e6469bf19a35994b46d6ba/docs/v2/P7.md#38-reading-as-a-stream).
+Exact-object secure acceptance follows
+[P7 section 8](https://github.com/Blackcat-Informatics/gmeow-gts/blob/ad94bd5a80a550a7a54e92bc8129e0727ef35bbc/docs/v2/P7.md#8-secure-acceptance-of-an-authenticated-checkpoint).
+The acceptance manifest and its binary inputs come from the
+[conformance vectors at the same revision](https://github.com/Blackcat-Informatics/gmeow-gts/tree/ad94bd5a80a550a7a54e92bc8129e0727ef35bbc/vectors/v2).
 The whole-blob writer,
 range commitments and signature verification follow [P4](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/P4.md),
 [P5](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/P5.md)

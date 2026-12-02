@@ -4,7 +4,7 @@
 use purrdf_hash::blake3::{Hasher, Streaming};
 use purrdf_lex::cbor::{Limits, borrowed_prefix, head};
 
-use super::{DIGEST_LENGTH, FrameEnvelope, FrameField, WireError};
+use super::{DIGEST_LENGTH, FrameEnvelope, FrameField, FrameType, WireError};
 
 type Digest = [u8; DIGEST_LENGTH];
 
@@ -38,6 +38,29 @@ pub struct LinkCheck {
     pub identity_error: Option<WireError>,
     /// A wire grammar violation in the stored identifier field.
     pub identifier_error: Option<WireError>,
+}
+
+/// P1 ordinary positions and the counted subset of P6 and P7.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FrameClass {
+    Transparent,
+    NoIdentifier,
+    Index,
+    Counted,
+}
+
+impl LinkCheck {
+    pub(super) const fn frame_class(&self, transparent: bool, kind: Option<u64>) -> FrameClass {
+        if transparent {
+            FrameClass::Transparent
+        } else if self.effective_identifier.is_none() {
+            FrameClass::NoIdentifier
+        } else if matches!(kind, Some(code) if code == FrameType::Index as u64) {
+            FrameClass::Index
+        } else {
+            FrameClass::Counted
+        }
+    }
 }
 
 impl FrameEnvelope<'_> {

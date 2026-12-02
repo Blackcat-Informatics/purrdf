@@ -45,6 +45,7 @@ mod labelling_size;
 mod own_segment;
 mod references;
 mod resync;
+mod sealing;
 mod state;
 
 use blob::{BlobClaim, RebuildBudget, UnitUsage};
@@ -236,8 +237,16 @@ pub enum ReadGraph<'a> {
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct RdfGraph<'a> {
+    /// File-relative segment ordinal and opener offset of a canonical header in a segment with keys or seals.
+    pub sealed_canonical_headers: Vec<(u64, usize)>,
     /// Readable RDF terms and resolved RDF lines. Empty after an item refusal.
     pub rdf: RdfFold,
+    /// Clear frame offsets that refer to verified units available only from a sealed pack.
+    pub seal_scope_violations: Vec<usize>,
+    /// Private indexes whose claims or placement differ from opened packs.
+    pub sealed_member_findings: Vec<super::sealing::MemberFinding>,
+    /// Segment-local key-table and recipient findings in file order.
+    pub key_findings: Vec<(u64, super::sealing::KeyFinding)>,
     /// Where the supplied bytes end relative to framing and commits.
     pub end: FileEnd,
     /// Independent wire checks of the retained frames, in file order.
@@ -782,7 +791,11 @@ pub enum ReadFailure {
     RebuildCapacity(ValueName),
     /// The graph could not retain the verified content.
     Fold(FoldError),
-    /// The registered P8 sealing primitive refused an operation.
+    /// No segment key was available for this frame.
+    SegmentKeyUnavailable,
+    /// This read exhausted the failed-opening count for this key.
+    FailedOpenings,
+    /// An authenticated opening failed or its host refused an operation.
     Seal(super::sealing::SealError),
     /// An ML-DSA verification operation could not complete.
     Signature(crate::mldsa65::Error),
@@ -803,6 +816,8 @@ pub enum ReadFailure {
     OmittedContent,
     /// A previous feed failed and ended the forward stream.
     ForwardStopped,
+    /// The total byte length of the forward source exceeds the wire position range.
+    ForwardInputTooLong,
 }
 
 impl fmt::Display for ReadError {
@@ -857,6 +872,9 @@ impl fmt::Display for ReadFailure {
                 "generation 1 handoff needs {required} original input bytes, received {available}"
             ),
             Self::ForwardStopped => f.write_str("a previous feed ended the forward stream"),
+            Self::ForwardInputTooLong => {
+                f.write_str("the forward source exceeds the 64-bit GTS byte position range")
+            }
             Self::SegmentOwnFold(segment) => {
                 write!(
                     f,
@@ -1001,7 +1019,20 @@ pub fn read_with_limits_and_signature_inputs<'a>(
     limits: ReadLimits,
     signatures: &SignatureInputs<'_>,
 ) -> Result<ReadGraph<'a>, ReadError> {
-    let mut result = read_whole_graph(bytes, limits, signatures)?;
+    read_with_inputs(bytes, limits, signatures, None)
+}
+
+/// Read under finite capacities using the caller's signatures and validated P8 keys.
+/// The same keys are used when a named graph state is reopened.
+/// # Errors
+/// Returns the first fatal framing, capacity or fold failure.
+pub fn read_with_inputs<'a>(
+    bytes: &'a [u8],
+    limits: ReadLimits,
+    signatures: &SignatureInputs<'_>,
+    sealing: Option<&'a super::sealing::SealingInputs>,
+) -> Result<ReadGraph<'a>, ReadError> {
+    let mut result = read_whole_graph(bytes, limits, signatures, sealing)?;
     if let (Some(limits), ReadGraph::Second(graph)) = (limits.labelling, &mut result) {
         let mut capacity = LabellingCapacity::new(limits.lines_per_fold, limits.bytes_per_read);
         let report = graph
@@ -1046,6 +1077,7 @@ fn read_whole_graph<'a>(
     bytes: &'a [u8],
     limits: ReadLimits,
     signatures: &SignatureInputs<'_>,
+    sealing: Option<&'a super::sealing::SealingInputs>,
 ) -> Result<ReadGraph<'a>, ReadError> {
     let capacity = limits.second_generation;
     let mut detection_work = 0;
@@ -1069,6 +1101,7 @@ fn read_whole_graph<'a>(
                 Some(limits.second_generation_nesting_depth),
                 signatures,
             )
+            .with_sealing(sealing)
             .recover_initial(error, None)
             .map(ReadGraph::Second);
         }
@@ -1093,6 +1126,7 @@ fn read_whole_graph<'a>(
                 Some(limits.second_generation_nesting_depth),
                 signatures,
             )
+            .with_sealing(sealing)
             .read_first(opener, generation)
             .map(ReadGraph::Second)
         }
@@ -1211,7 +1245,18 @@ fn framing_damage(error: &ReadError, end: usize) -> Option<FramingDamage> {
     }
 }
 
+struct PendingKeyTable {
+    offset: usize,
+    wire: usize,
+    key: super::sealing::PendingKey<'static>,
+}
+
 struct Segment<'a> {
+    seal_layout: sealing::ClearIndexes,
+    keys: super::sealing::KeyTable<'static>,
+    members: super::sealing::MemberHistory,
+    opening_pack: Option<u64>,
+    pending_keys: Option<PendingKeyTable>,
     registry: NonZeroU64,
     canonical_claim: bool,
     verifier: SegmentVerifier,
@@ -1223,6 +1268,7 @@ struct Segment<'a> {
     durability: SegmentDurability,
     end: FileEnd,
     units: FastMap<[u8; 32], Unit<'a>>,
+    sealed_only_units: crate::FastSet<[u8; 32]>,
     unit_usage: UnitUsage,
     parity: ParityStream<'a>,
     index_storage: StorageIndex,
@@ -1386,6 +1432,8 @@ struct GraphReader<'a, 'keys> {
     rebuilt: RebuildBudget,
     blob_claims: Vec<BlobClaim<'a>>,
     labelling_size: u128,
+    sealing: Option<&'a super::sealing::SealingInputs>,
+    failures: super::sealing::OpeningCounts,
     signature_inputs: &'keys SignatureInputs<'keys>,
 }
 
@@ -1469,8 +1517,15 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             rebuilt: RebuildBudget::new(capacity.rebuilt_bytes),
             blob_claims: Vec::new(),
             labelling_size: 0,
+            sealing: None,
+            failures: super::sealing::OpeningCounts::default(),
             signature_inputs,
         }
+    }
+
+    fn with_sealing(mut self, sealing: Option<&'a super::sealing::SealingInputs>) -> Self {
+        self.sealing = sealing;
+        self
     }
 
     fn scan_end(&self) -> usize {
@@ -1775,6 +1830,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 .verifier
                 .resume_parity(candidate.anchor, &candidate.table)?;
             self.retain_frame_wire(FrameWireResult {
+                class: super::link::FrameClass::Transparent,
+                detached: false,
+                malformed: false,
                 segment: segment.file_ordinal,
                 position: segment.parity.item_count(),
                 offset,
@@ -2358,6 +2416,29 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         offset: usize,
         complete_prefix_end: Option<usize>,
     ) -> Result<(), ReadError> {
+        self.settle_keys(segment, None)
+            .map_err(|failure| ReadError { offset, failure })?;
+        segment
+            .seal_layout
+            .publish_states(&mut self.graph.state_source.commits, true)
+            .map_err(|failure| ReadError { offset, failure })?;
+        std::mem::take(&mut segment.members)
+            .finish(&mut self.graph.sealed_member_findings)
+            .map_err(|e| ReadError {
+                offset,
+                failure: e.into(),
+            })?;
+        let findings = segment.keys.take_findings();
+        self.graph
+            .key_findings
+            .try_reserve(findings.len())
+            .map_err(|e| ReadError {
+                offset,
+                failure: ReadFailure::from(e),
+            })?;
+        self.graph
+            .key_findings
+            .extend(findings.into_iter().map(|f| (segment.file_ordinal, f)));
         self.flush_rows(segment, false)?;
         self.settle_reference_frames(segment, false, offset)?;
         self.visibility.settle(&segment.authentication);
@@ -2716,10 +2797,14 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                         opener: false,
                     }));
                 }
+                self.settle_keys(segment, None)
+                    .map_err(|failure| ReadError { offset, failure })?;
                 Self::observe_storage_claim(extent, item, claim, segment)?;
             }
             ItemKind::Unknown(_) => {
                 self.deliver_held(held.take(), segment)?;
+                self.settle_keys(segment, None)
+                    .map_err(|failure| ReadError { offset, failure })?;
                 self.retain_opaque_item(
                     ReadError {
                         offset,
@@ -2760,10 +2845,66 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             envelope,
             checked,
         } = frame;
+        let kind = checked.kind;
+        if segment.registry.get() >= 2 && matches!(kind, Some(FrameType::Sealed | FrameType::Keys))
+        {
+            self.begin_sealed_layout(segment)
+                .map_err(|failure| ReadError { offset, failure })?;
+        }
+        let seal_index = (segment.registry.get() >= 2)
+            .then(|| super::sealing::envelope_index(&envelope))
+            .flatten();
+        if !envelope.transparent() {
+            self.settle_keys(
+                segment,
+                seal_index.map(|index| (index, segment.parity.item_count() as u64)),
+            )
+            .map_err(|failure| ReadError { offset, failure })?;
+        }
+        let ordinal = segment.verifier.ordinary_count();
+        if segment.registry.get() >= 2 && !envelope.transparent() {
+            segment
+                .members
+                .layout
+                .envelope(
+                    checked.link.effective_identifier.map(|_| ordinal),
+                    kind == Some(FrameType::Sealed),
+                    seal_index,
+                    segment.keys.len(),
+                )
+                .map_err(|e| ReadError {
+                    offset,
+                    failure: e.into(),
+                })?;
+        }
+        if let Some(index) = seal_index {
+            if self
+                .sealing
+                .is_some_and(|inputs| segment.keys.can_open(index, inputs))
+            {
+                segment
+                    .members
+                    .envelope(index, ordinal, offset)
+                    .map_err(|e| ReadError {
+                        offset,
+                        failure: e.into(),
+                    })?;
+            }
+            segment.keys.observe_seal(index).map_err(|e| ReadError {
+                offset,
+                failure: e.into(),
+            })?;
+        }
         self.visibility
             .observe(checked.frame_type, Some(segment.registry));
         let wire = self.graph.frame_wire.len();
         self.retain_frame_wire(FrameWireResult {
+            class: checked
+                .link
+                .frame_class(envelope.transparent(), checked.frame_type),
+            detached: segment.verifier.predecessor() != segment.verifier.head(),
+            malformed: checked.malformed.is_some()
+                && checked.frame_type != Some(FrameType::Parity as u64),
             segment: segment.file_ordinal,
             position: segment.parity.item_count(),
             offset,
@@ -2794,7 +2935,6 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     failure: error.into(),
                 })?;
         }
-        let kind = checked.kind;
         let covered = effective.is_some();
         let left_out = self.graph.left_out;
         let mut valid_commit = false;
@@ -2822,6 +2962,14 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             }
             Err(failure) => return Err(ReadError { offset, failure }),
         }
+        if kind == Some(FrameType::Index)
+            && segment.registry.get() >= 2
+            && !segment.seal_layout.sealed
+        {
+            segment
+                .seal_layout
+                .observe_index(wire, self.graph.left_out == left_out);
+        }
         if ordinary {
             // A recognized parity frame remains not_content despite wire damage.
             let usable = kind == Some(FrameType::Parity) || (covered && link != LinkState::Broken);
@@ -2846,14 +2994,27 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                         },
                         healed_commit: link == LinkState::Healed,
                     });
-                self.graph
-                    .state_source
-                    .commits
-                    .record_commit(identifier, state)
-                    .map_err(|failure| ReadError {
+                if let Some(state) = state
+                    && segment.seal_layout.has_pending_index()
+                {
+                    super::fields::push(
+                        &mut segment.seal_layout.awaiting_states,
+                        (identifier, state),
+                    )
+                    .map_err(|e| ReadError {
                         offset,
-                        failure: ReadFailure::Fold(failure),
+                        failure: e.into(),
                     })?;
+                } else {
+                    self.graph
+                        .state_source
+                        .commits
+                        .record_commit(identifier, state)
+                        .map_err(|failure| ReadError {
+                            offset,
+                            failure: ReadFailure::Fold(failure),
+                        })?;
+                }
             }
         }
         Ok(())
@@ -2876,7 +3037,14 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         offset: usize,
         segment: &mut Segment<'a>,
     ) -> Result<bool, ReadFailure> {
+        let mut checked = checked;
         let kind = checked.kind;
+        let forbidden_index = kind == Some(FrameType::Index) && segment.seal_layout.sealed;
+        if forbidden_index {
+            checked
+                .malformed
+                .get_or_insert(super::sealing::FORBIDDEN_INDEX);
+        }
         let accelerator = matches!(kind, Some(FrameType::Index | FrameType::Parity));
         let broken = checked.link.state == LinkState::Broken;
         let failed_wire = broken || checked.malformed.is_some();
@@ -3068,6 +3236,29 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             return Ok(committed);
         }
         match kind {
+            FrameType::Keys => {
+                let wire = self.graph.frame_wire.len() - 1;
+                let position = self.graph.frame_wire[wire].position as u64;
+                match segment.keys.prepare(
+                    position,
+                    segment.registry,
+                    frame.field(FrameField::Content),
+                    frame.field(FrameField::Storage) == [0x81, 1],
+                    &verified_payload(checked.frame.payload.state)?,
+                    self.sealing.unwrap_or(&super::sealing::NO_KEYS),
+                ) {
+                    Ok(key) => segment.pending_keys = Some(PendingKeyTable { offset, wire, key }),
+                    Err(super::sealing::TableError::Wire(error)) => {
+                        self.graph.left_out += 1;
+                        self.graph
+                            .retain_content_failure(offset, ReadFailure::Wire(error))?;
+                    }
+                    Err(super::sealing::TableError::Allocation(error)) => return Err(error.into()),
+                }
+            }
+            FrameType::Sealed => {
+                self.observe_sealed(frame, checked, offset, position, authenticates, segment)?;
+            }
             FrameType::Parity => {
                 let check = checked.parity.take().ok_or(ReadFailure::MissingContent)?;
                 segment.parity.observe(
@@ -3139,6 +3330,16 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 return Ok(committed);
             }
             FrameType::Commit => return Err(ReadFailure::Commit),
+            FrameType::Index if forbidden_index => {
+                segment.index_storage.closing_index(offset);
+                super::fields::push(
+                    &mut self.graph.frame_failures,
+                    ReadError {
+                        offset,
+                        failure: super::sealing::FORBIDDEN_INDEX.into(),
+                    },
+                )?;
+            }
             FrameType::Index => {
                 segment.index_storage.closing_index(offset);
                 let prefix = if let Some(prefix) = checked.index.take() {
@@ -3474,6 +3675,11 @@ fn segment_from_header(
 ) -> Result<Segment<'_>, ReadFailure> {
     let registry = header.registry_version();
     Ok(Segment {
+        seal_layout: sealing::ClearIndexes::new(header.canonical().map(|_| extent.start)),
+        keys: super::sealing::KeyTable::default(),
+        members: super::sealing::MemberHistory::default(),
+        opening_pack: None,
+        pending_keys: None,
         registry,
         canonical_claim: header
             .canonical()
@@ -3491,6 +3697,7 @@ fn segment_from_header(
         },
         end: FileEnd::NoCommit,
         units: FastMap::default(),
+        sealed_only_units: crate::FastSet::default(),
         unit_usage: UnitUsage::default(),
         index_storage: StorageIndex::default(),
         snapshot: super::snapshot::ObservedClose::default(),

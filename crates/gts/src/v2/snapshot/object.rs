@@ -376,7 +376,7 @@ fn decode(
                 entries: index_recipe(decl, data, 0)?,
             }
         }
-        FrameType::External => Record::External(read_external(content, REGISTRY)?.name),
+        FrameType::External => Record::External(read_external(content, REGISTRY)?.0),
         FrameType::Pack => {
             let pack = Pack::from_frame(content, data, REGISTRY)?;
             for member in pack.members_with(index_recipe)? {

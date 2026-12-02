@@ -8,19 +8,17 @@ use std::io::{self, Write};
 use purrdf_lex::cbor::head;
 
 use super::fields::{Fields, OptionShape, push};
-use super::terms::read_enum;
 use super::{
     ContentError, DIGEST_LENGTH, FrameCheck, FrameEnvelope, FrameField, FrameType, LinkState,
     MalformedReason, PayloadState, REGISTRY_VERSION, Range, WireError,
 };
 
 type Digest = [u8; DIGEST_LENGTH];
-const LAST_FRAME_TYPE: u64 = FrameType::Parity as u64;
 
 mod content;
 
 pub(super) use content::{DirectoryRange, read_graph_entry, read_pack_member};
-pub(super) use content::{IndexContent, PredicateCounts};
+pub(super) use content::{IndexContent, PredicateCounts, write_member_table};
 use content::{check_graph_directory, check_pack_members};
 
 /// Comparisons of an index's claims with the observed ordinary prefix.
@@ -172,13 +170,26 @@ pub(super) fn read_type_run(
     registry: NonZeroU64,
 ) -> Result<(u64, u64), ContentError> {
     fields.record(2)?;
-    // A newer registry's type runs can describe unknown ordinary frames.
-    let code = if registry.get() > REGISTRY_VERSION {
-        fields.positive(MalformedReason::UnregisteredValue)?.get()
-    } else {
-        read_enum(fields, LAST_FRAME_TYPE, registry)?
-    };
+    let code = index_frame_type(fields, registry, true)?;
     Ok((code, fields.uint()?))
+}
+
+/// A future frame type can stand in the observed type runs of an index.
+fn index_frame_type(
+    fields: &mut Fields<'_>,
+    registry: NonZeroU64,
+    type_run: bool,
+) -> Result<u64, ContentError> {
+    let offset = fields.offset();
+    let code = fields.uint()?;
+    let known = FrameType::from_registry(code, registry);
+    if let Some(reason) = FrameType::registry_error(code, known, registry) {
+        return Err(WireError::new(reason, offset).into());
+    }
+    if known.is_none() && !type_run {
+        return Err(ContentError::UnknownEnumeration { code, offset });
+    }
+    Ok(code)
 }
 
 pub(super) fn check_statistics(
@@ -253,6 +264,13 @@ pub enum IndexStorageProblem {
     Misplaced,
     /// A placed item breaks its wire grammar.
     Malformed(WireError),
+}
+
+impl IndexStorageProblem {
+    /// P1-17 assigns a wire grammar finding to misplaced closing items.
+    pub(super) const fn malformed(self) -> bool {
+        matches!(self, Self::Misplaced | Self::Malformed(_))
+    }
 }
 
 /// A diagnostic for an offsets item or locator read in segment order.

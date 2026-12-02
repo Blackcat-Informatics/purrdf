@@ -7,6 +7,9 @@ use crate::v2::{LinkState, PayloadRefusal, PayloadState, StoredState};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FrameWireResult {
+    pub(in crate::v2) class: crate::v2::link::FrameClass,
+    pub(in crate::v2) detached: bool,
+    pub(in crate::v2) malformed: bool,
     /// File-relative segment ordinal.
     pub segment: u64,
     /// Item position within the segment, with its opener at zero.

@@ -8,8 +8,7 @@ use purrdf_hash::blake3::Hasher;
 
 pub use super::RecipeEntries;
 use super::{
-    ExternalBlob, Member, Pack, RecipeDeclaration, RecipeKind, UnitDeclaration, UnitKind,
-    read_external,
+    Member, Pack, RecipeDeclaration, RecipeKind, UnitDeclaration, UnitKind, read_external,
 };
 use crate::FastMap;
 use crate::v2::fields::Fields;
@@ -201,7 +200,7 @@ pub(in crate::v2) fn inspect(
             deliver(0, declaration(recipe, entries))?;
         }
         FrameType::External => {
-            let ExternalBlob { name, media_type } = read_external(content, registry)?;
+            let (name, media_type) = read_external(content, registry)?;
             deliver(
                 0,
                 Record::Declaration {

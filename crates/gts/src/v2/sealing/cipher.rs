@@ -39,10 +39,32 @@ pub(super) fn hmac(key: &[u8], parts: &[&[u8]]) -> SecretArray<u8, 32> {
     SecretArray::new(outer.finalize())
 }
 
+/// Private identity for failed-opening counts shared across names and segments.
+#[derive(Clone, Debug)]
+pub(super) struct KeyMaterial(SecretArray<u8, 32>);
+
+impl KeyMaterial {
+    pub(super) fn bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl PartialEq for KeyMaterial {
+    fn eq(&self, other: &Self) -> bool {
+        constant_time_eq(self.bytes(), other.bytes())
+    }
+}
+impl Eq for KeyMaterial {}
+impl std::hash::Hash for KeyMaterial {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write(self.bytes());
+    }
+}
+
 /// A caller-supplied opaque 32-byte P8 key. Key identifiers are supplied separately.
 #[derive(Clone, Debug)]
 pub struct SegmentKey {
-    pub(super) raw: SecretArray<u8, 32>,
+    pub(super) raw: KeyMaterial,
     aead: SecretArray<u8, 32>,
     commitment: SecretArray<u8, 32>,
 }
@@ -56,7 +78,7 @@ impl SegmentKey {
     pub(super) fn from_material(raw: SecretArray<u8, 32>) -> Self {
         let prk = hmac(&[0; 32], &[&raw[..]]);
         Self {
-            raw,
+            raw: KeyMaterial(raw),
             aead: hmac(&prk[..], &[&[0x82, 1, 1, 1]]),
             commitment: hmac(&prk[..], &[&[0x82, 1, 2, 1]]),
         }
@@ -74,13 +96,8 @@ impl SegmentKey {
     ) -> Result<SealedPayload, SealError> {
         let mut storage = [0; 160];
         let ad = address.encode(&mut storage)?;
-        // Array and tag, digest bytes, and plain storage have fixed widths.
         let payload_length = inner.payload.len();
-        let overhead = 2 + 34 + 2 + 2 * head::head_len(payload_length as u64);
-        let encoded = payload_length
-            .checked_add(inner.content.len())
-            .and_then(|n| n.checked_add(overhead))
-            .ok_or(SealError::Length)?;
+        let encoded = super::InnerFrame::encoded_size(inner.content.len(), payload_length)?;
         let padded = padded_size(encoded)?;
         let mut body = Vec::new();
         body.try_reserve_exact(padded + 16)?;
@@ -128,7 +145,7 @@ impl SegmentKey {
         let plain = self
             .open_padded(address, synthetic, ciphertext)
             .map_err(crate::v2::ReadFailure::Seal)?;
-        super::OpenedInner::decode(&plain, registry, budget).map(consume)
+        super::OpenedInner::decode(&plain, registry, budget, |_| {}).map(consume)
     }
 
     /// Authenticate the ciphertext and the complete synthetic value before interpreting the plaintext.

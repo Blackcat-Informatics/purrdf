@@ -7,10 +7,9 @@ use std::io::{self, Write};
 
 use purrdf_lex::cbor::head;
 
-use super::{ContentError, Digest, Fields, FrameType, LAST_FRAME_TYPE, WireError, push};
+use super::{ContentError, Digest, Fields, FrameType, WireError, index_frame_type, push};
 use crate::v2::Row;
 use crate::v2::rows::graph_name;
-use crate::v2::terms::read_enum;
 use crate::{FastMap, FastSet};
 
 type PackLocation = (Digest, u64, u64);
@@ -32,7 +31,7 @@ impl DirectoryRange {
     ) -> Result<Self, ContentError> {
         fields.record(4)?;
         Ok(Self {
-            kind: read_enum(fields, LAST_FRAME_TYPE, registry)?,
+            kind: index_frame_type(fields, registry, false)?,
             frame: fields.uint()?,
             row: fields.uint()?,
             count: u128::from(fields.uint()?),
@@ -252,14 +251,7 @@ impl IndexContent {
             .map_err(io::Error::other)?;
         sorted.extend(members);
         sorted.sort_unstable();
-        head::write_head(output, head::ARRAY, sorted.len() as u64)?;
-        for (digest, frame, member) in sorted {
-            head::write_head(output, head::ARRAY, 3)?;
-            head::write_bytes(output, digest)?;
-            head::write_head(output, head::UNSIGNED, *frame)?;
-            head::write_head(output, head::UNSIGNED, *member)?;
-        }
-        Ok(())
+        write_member_table(output, sorted.into_iter())
     }
 
     fn written_directory(&self) -> io::Result<&GraphDirectory> {
@@ -291,6 +283,20 @@ pub(super) fn check_graph_directory(
         }
     }
     Ok(directory.map(|_| matches))
+}
+
+pub(in crate::v2) fn write_member_table<'a>(
+    output: &mut impl Write,
+    sorted: impl ExactSizeIterator<Item = &'a PackLocation>,
+) -> io::Result<()> {
+    head::write_head(output, head::ARRAY, sorted.len() as u64)?;
+    for (digest, frame, member) in sorted {
+        head::write_head(output, head::ARRAY, 3)?;
+        head::write_bytes(output, digest)?;
+        head::write_head(output, head::UNSIGNED, *frame)?;
+        head::write_head(output, head::UNSIGNED, *member)?;
+    }
+    Ok(())
 }
 
 pub(super) fn check_pack_members(

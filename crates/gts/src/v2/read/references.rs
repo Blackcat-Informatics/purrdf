@@ -6,7 +6,7 @@ use core::num::NonZeroU64;
 use crate::v2::fields::Fields;
 use crate::v2::references::{LocalTerms, ReferenceLocation, decode_bindings, decode_suppressions};
 use crate::v2::signature::AuthenticationProgress;
-use crate::v2::{FrameType, REGISTRY_VERSION, ReadError, ReadFailure};
+use crate::v2::{FrameType, ReadError, ReadFailure};
 
 use super::{GraphReader, Segment};
 
@@ -48,16 +48,19 @@ pub(in crate::v2) struct VisibilityProgress {
 
 impl VisibilityProgress {
     pub(in crate::v2) fn observe(&mut self, kind: Option<u64>, registry: Option<NonZeroU64>) {
-        const SEALED: u64 = 18;
         if kind == Some(FrameType::Suppress as u64) {
             self.suppress += 1;
         }
-        if REGISTRY_VERSION >= 2
-            && kind == Some(SEALED)
+        if kind == Some(FrameType::Sealed as u64)
             && registry.is_some_and(|version| version.get() >= 2)
         {
             self.sealed += 1;
         }
+    }
+
+    pub(in crate::v2) fn folded_seal(&mut self, suppression: bool) {
+        self.sealed -= 1;
+        self.suppress += u64::from(suppression);
     }
 
     pub(in crate::v2) const fn settle(&mut self, authentication: &AuthenticationProgress) {

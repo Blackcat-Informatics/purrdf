@@ -136,10 +136,19 @@ fn a_well_formed_signature_still_damages_the_parity_envelope() {
 }
 
 fn checked_frames(bytes: &[u8]) -> impl Iterator<Item = SegmentFrame<'_>> {
+    checked_frames_with_registry(bytes, None)
+}
+
+fn checked_frames_with_registry(
+    bytes: &[u8],
+    registry: Option<core::num::NonZeroU64>,
+) -> impl Iterator<Item = SegmentFrame<'_>> {
     let opener = Item::first(bytes).unwrap().unwrap();
     let header = Header::decode(opener).unwrap();
-    let mut verifier =
-        SegmentVerifier::new(header.identifier().unwrap(), header.registry_version());
+    let mut verifier = SegmentVerifier::new(
+        header.identifier().unwrap(),
+        registry.unwrap_or_else(|| header.registry_version()),
+    );
     let mut budget = PayloadBudget::new(CAPACITY);
     let mut tail = &bytes[opener.bytes().len()..];
     core::iter::from_fn(move || {
@@ -196,22 +205,26 @@ fn index_head_root_and_runs_are_independent_prefix_claims() {
 
 #[test]
 fn index_runs_include_ordinary_frames_that_do_not_fold() {
-    for (bytes, expected) in [
+    let future = core::num::NonZeroU64::new(4);
+    for (bytes, registry, expected) in [
         (
             include_bytes!("fixtures/v2/P5/index-after-stop.exact.bin").as_slice(),
+            future,
             true,
         ),
         (
             include_bytes!("fixtures/v2/P5/index-after-stop.wrong-type-runs.bin").as_slice(),
+            future,
             false,
         ),
         (
             include_bytes!("fixtures/v2/P5/index-covers-frame-of-no-type.long-form-15-omitted.bin")
                 .as_slice(),
+            None,
             false,
         ),
     ] {
-        let index = checked_frames(bytes)
+        let index = checked_frames_with_registry(bytes, registry)
             .find_map(|frame| frame.index)
             .unwrap()
             .unwrap();
@@ -325,7 +338,10 @@ fn parity_history_distinguishes_unsupported_geometry_from_a_damaged_span() {
         "fixtures/v2/P5/parity-condition-six-first-by-case.later-version-geometry.bin"
     );
     assert!(matches!(
-        parity_checks(newer).as_slice(),
+        checked_frames_with_registry(newer, core::num::NonZeroU64::new(4))
+            .filter_map(|frame| frame.parity)
+            .collect::<Vec<_>>()
+            .as_slice(),
         [
             ParityCheck::UnknownGeometry {
                 code: 9,

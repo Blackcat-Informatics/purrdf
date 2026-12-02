@@ -72,6 +72,7 @@ impl fmt::Display for WireError {
             MalformedReason::CodecConstraint => "a nonconforming codec header",
             MalformedReason::UnorderedOrRepeated => "an out-of-order or repeated element",
             MalformedReason::Padding => "invalid sealed padding",
+            MalformedReason::SealedOrdinal => "an incorrect sealed ordinal",
             MalformedReason::InconsistentCounts => "inconsistent counts",
         };
         write!(f, "GTS v2 byte {} has {reason}", self.offset)
@@ -101,6 +102,7 @@ impl MalformedReason {
             Self::CodecConstraint => "codec_constraint",
             Self::UnorderedOrRepeated => "unordered_or_repeated",
             Self::Padding => "padding",
+            Self::SealedOrdinal => "sealed_ordinal",
             Self::InconsistentCounts => "inconsistent_counts",
         }
     }

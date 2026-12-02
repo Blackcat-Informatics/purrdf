@@ -149,5 +149,164 @@ fn forward_reader(bench: &mut Bench) {
     group.finish();
 }
 
-bench_group!(benches, streaming_blob, forward_reader);
+fn recipient_table(bench: &mut Bench) {
+    use purrdf_gts::v2::{
+        Audience, RecipientWriter, WrapRecipient,
+        sealing::{InnerFrame, InnerKind, RecipientSecretKey, SegmentKey},
+    };
+    // An external declaration for a zero-length object, with the media type absent.
+    let mut external = [0; 40];
+    external[..5].copy_from_slice(&[0x83, 0x82, 1, 0x58, 32]);
+    external[38..].copy_from_slice(&[0x81, 1]);
+    let mut group = bench.benchmark_group("gts_v2_recipient_table");
+    let key = SegmentKey::from_bytes([7; 32]);
+    for count in [4u8, 64] {
+        let holders: Vec<_> = (0..count)
+            .map(|i| RecipientSecretKey::from_seed(&[i; 32]).public_key().clone())
+            .collect();
+        let seeds: Vec<_> = (0..count).map(|i| [i; 64]).collect();
+        let recipients: Vec<_> = holders
+            .iter()
+            .zip(&seeds)
+            .map(|(public, randomness)| WrapRecipient { public, randomness })
+            .collect();
+        let write = || {
+            let mut writer = RecipientWriter::new(io::sink()).unwrap();
+            let id = [0x11; 32];
+            writer
+                .add_audience(Audience {
+                    id,
+                    context: b"bench",
+                    key: &key,
+                    recipients: &recipients,
+                })
+                .unwrap();
+            writer
+                .add_sealed(
+                    &id,
+                    InnerFrame {
+                        kind: InnerKind::External,
+                        content: &external,
+                        payload: &[],
+                    },
+                    || Ok(0),
+                )
+                .unwrap()
+        };
+        let window = CurrentThreadWindow::open();
+        let digest = write();
+        let cost = window.close();
+        println!(
+            "recipients={count} first_seal={} {cost}",
+            purrdf_hash::hex::encode(&digest)
+        );
+        group.throughput(Throughput::Elements(u64::from(count)));
+        group.bench_function(BenchmarkId::new("first_use", count), |b| {
+            b.iter(|| black_box(write()));
+        });
+    }
+    group.finish();
+}
+
+fn forward_sealed_rows(bench: &mut Bench) {
+    use purrdf_gts::v2::{
+        Audience, FrameType, Line, RdfFold, RecipientWriter, SignatureInputs, Term,
+        forward::{ArrivalKind, ArrivalStatus, FrameFold, PointChange},
+        sealing::{InnerFrame, InnerKind, SealingInputs, SegmentInput, SegmentKey},
+    };
+    let id = [4; 32];
+    let raw = [7; 32];
+    let key = SegmentKey::from_bytes(raw);
+    let inputs = SealingInputs::new(&[SegmentInput { id, key: &raw }], &[]).unwrap();
+    let mut group = bench.benchmark_group("gts_v2_forward_sealed_rows");
+    let mut fold = RdfFold::default();
+    let graph = fold
+        .intern_term(Term::Iri("https://example.org/rows".into()))
+        .unwrap();
+    fold.add_line(Line::EmptyGraph(graph)).unwrap();
+    for count in [64, 2048] {
+        let mut writer = RecipientWriter::new(Vec::new()).unwrap();
+        writer
+            .add_audience(Audience {
+                id,
+                context: b"rows",
+                key: &key,
+                recipients: &[],
+            })
+            .unwrap();
+        writer.add_public_rdf(&fold).unwrap();
+        for ordinal in 0..count {
+            writer
+                .add_sealed(
+                    &id,
+                    InnerFrame {
+                        kind: InnerKind::EmptyGraphs,
+                        content: &[0x81, 1],
+                        payload: &[0x81, 0x81, 0],
+                    },
+                    || Ok(ordinal),
+                )
+                .unwrap();
+        }
+        let wire = writer.into_inner();
+        let read = || {
+            let mut stream = Stream::with_inputs(
+                ReadCapacity::default(),
+                SignatureInputs::default(),
+                Some(&inputs),
+            );
+            let mut folded = 0;
+            let mut row_arrivals = Vec::new();
+            let mut sealed_positions = Vec::new();
+            stream
+                .feed(&wire, |e| match e {
+                    Event::Fold(f) => folded += u64::from(f.state == FrameFold::Folded),
+                    Event::Arrival(arrival, _) if arrival.kind == ArrivalKind::Row => {
+                        row_arrivals.push((arrival.position, arrival.status));
+                    }
+                    Event::Frame {
+                        position,
+                        frame_type: Some(frame_type),
+                        ..
+                    } if frame_type == FrameType::Sealed as u64 => {
+                        sealed_positions.push(position);
+                    }
+                    _ => {}
+                })
+                .unwrap();
+            let point = stream
+                .result_delta(true, &mut ResultCursor::default(), |_| {})
+                .unwrap();
+            assert!(point.iter().any(|p| p == PointChange::LeftOut(0)));
+            assert_eq!(folded, count + 3);
+            assert_eq!(
+                row_arrivals
+                    .iter()
+                    .filter(|(position, _)| sealed_positions.contains(position))
+                    .filter(|(_, status)| *status == ArrivalStatus::Folded)
+                    .count() as u64,
+                count
+            );
+            stream
+        };
+        let window = CurrentThreadWindow::open();
+        let stream = read();
+        let cost = window.close();
+        drop(stream);
+        println!("sealed_rows={count} {cost}");
+        group.throughput(Throughput::Elements(count));
+        group.bench_function(BenchmarkId::new("held", count), |b| {
+            b.iter(|| black_box(read()));
+        });
+    }
+    group.finish();
+}
+
+bench_group!(
+    benches,
+    streaming_blob,
+    forward_reader,
+    recipient_table,
+    forward_sealed_rows
+);
 bench_main!(benches);

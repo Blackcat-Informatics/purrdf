@@ -62,6 +62,7 @@ impl ContentShape {
                 FrameType::Quads
                 | FrameType::ReifierBindings
                 | FrameType::Annotations
+                | FrameType::Keys
                 | FrameType::Pack,
             ) => &[Record(2), Uint, Uint],
             Some(FrameType::EmptyGraphs | FrameType::Bindings | FrameType::Suppress) => {
@@ -81,6 +82,7 @@ impl ContentShape {
                 MediaTag,
             ],
             Some(FrameType::Commit | FrameType::Index) => &[Record(2), Uint, Digest],
+            Some(FrameType::Sealed) => &[Record(3), Uint, Uint, Digest],
             Some(FrameType::Parity) => &[Record(5), Uint, Uint, Uint, Digest, Digest],
         };
         Self {

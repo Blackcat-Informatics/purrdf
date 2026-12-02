@@ -105,13 +105,17 @@ pub(in crate::v2) struct OwnSegment<'a> {
     opener: Range<usize>,
     end: usize,
     reach: ResyncReach,
-    point: ReadPoint,
+    point: ReadPoint<'a>,
     lookahead: Lookahead<'a>,
     wire: Range<usize>,
     size: u128,
 }
 
 impl<'a> OwnSegment<'a> {
+    pub(in crate::v2) const fn offset(&self) -> usize {
+        self.opener.start
+    }
+
     pub(in crate::v2) fn input(&self, original: &RdfGraph<'a>) -> Option<(usize, &'a [u8])> {
         let bytes = original
             .state_source
@@ -128,7 +132,13 @@ impl<'a> OwnSegment<'a> {
         };
         let input = original.state_source.input().ok_or_else(missing)?;
         let signatures = SignatureInputs::default();
-        let mut reader = self.point.reader(input, &signatures, self.ordinal);
+        let mut reader = self
+            .point
+            .reader(input, &signatures, self.ordinal)
+            .map_err(|e| ReadError {
+                offset,
+                failure: e.into(),
+            })?;
         reader.stop_after_segment = true;
         let opener = reader
             .delimit_item(self.opener.end, offset)?
@@ -156,6 +166,18 @@ impl<'a> OwnSegment<'a> {
 }
 
 impl RdfGraph<'_> {
+    /// File ordinal containing a finding, including unreadable segment openers.
+    pub(in crate::v2) fn segment_at_offset(&self, offset: usize) -> Option<usize> {
+        let readable = self
+            .own_segments
+            .0
+            .partition_point(|segment| segment.opener.start <= offset);
+        let skipped = self
+            .skipped_segments
+            .partition_point(|segment| segment.opener.offset <= offset);
+        (readable + skipped).checked_sub(1)
+    }
+
     pub(in crate::v2) fn own_closing_index(&self) -> Option<(usize, IndexFoldClaims)> {
         let mut ordinary = self
             .frame_wire
@@ -229,7 +251,7 @@ impl<'a> GraphReader<'a, '_> {
             opener: opener.clone(),
             end: opener.end,
             reach,
-            point: ReadPoint::capture(self, self.items),
+            point: ReadPoint::capture(self, self.items).map_err(error)?,
             lookahead: Lookahead::capture(items, segment.file_ordinal, opener.start)?,
             wire: wire..wire,
             size: 0,

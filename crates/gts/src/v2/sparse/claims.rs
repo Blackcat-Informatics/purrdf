@@ -56,7 +56,7 @@ impl Claims {
         for _ in 0..run_count {
             let (kind, count) =
                 read_type_run(&mut fields, registry).map_err(Stop::content_error)?;
-            let kind = Self::frame_type(kind)?;
+            let kind = Self::frame_type(kind, registry)?;
             push(&mut runs, CoveredRun { kind, count })?;
         }
         let graph_count = fields.array()?;
@@ -71,7 +71,7 @@ impl Claims {
                 push(
                     &mut ranges,
                     GraphRange {
-                        kind: Self::frame_type(range.kind)?,
+                        kind: Self::frame_type(range.kind, registry)?,
                         first_frame: range.frame,
                         first_row: range.row,
                         row_count: range.count as u64,
@@ -104,8 +104,8 @@ impl Claims {
         })
     }
 
-    fn frame_type(code: u64) -> Result<FrameType, Stop> {
-        FrameType::from_code(code).ok_or(Stop::Unknown(RangeReason::Payload))
+    fn frame_type(code: u64, registry: NonZeroU64) -> Result<FrameType, Stop> {
+        FrameType::from_registry(code, registry).ok_or(Stop::Unknown(RangeReason::Payload))
     }
 
     pub(super) fn verify(&self, frame_count: u64) -> Result<(), Stop> {
@@ -142,6 +142,13 @@ impl Claims {
             }) {
                 return Err(Stop::Unknown(RangeReason::IndexClaims));
             }
+        }
+        if self
+            .runs
+            .iter()
+            .any(|run| matches!(run.kind, FrameType::Keys | FrameType::Sealed))
+        {
+            return Err(Stop::Unknown(RangeReason::Sealed));
         }
         Ok(())
     }

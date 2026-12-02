@@ -7,9 +7,7 @@ use std::io::{self, Write};
 use purrdf_lex::cbor::head;
 
 use super::fields::{Fields, WireError, write_option};
-use super::{
-    BLAKE3_256, DIGEST_LENGTH, GENERATION, HEADER_KIND, Item, MalformedReason, REGISTRY_VERSION,
-};
+use super::{BLAKE3_256, DIGEST_LENGTH, GENERATION, HEADER_KIND, Item, MalformedReason};
 
 pub(super) const HEADER_CONTEXT: &str = "gts2 header";
 
@@ -305,8 +303,18 @@ pub fn write_header<W: Write + ?Sized>(
     canonical: Option<CanonicalForm>,
     lineage: Option<Lineage<&[u8; DIGEST_LENGTH]>>,
 ) -> io::Result<()> {
+    write_header_registry(writer, 1, profile, canonical, lineage)
+}
+
+pub(super) fn write_header_registry<W: Write + ?Sized>(
+    writer: &mut W,
+    registry: u64,
+    profile: Option<Profile>,
+    canonical: Option<CanonicalForm>,
+    lineage: Option<Lineage<&[u8; DIGEST_LENGTH]>>,
+) -> io::Result<()> {
     head::write_head(writer, head::ARRAY, 7)?;
-    for value in [HEADER_KIND, GENERATION, REGISTRY_VERSION, BLAKE3_256] {
+    for value in [HEADER_KIND, GENERATION, registry, BLAKE3_256] {
         head::write_head(writer, head::UNSIGNED, value)?;
     }
     write_option(writer, profile, |writer, profile| {

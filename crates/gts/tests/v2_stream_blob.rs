@@ -17,6 +17,10 @@ use purrdf_gts::v2::{
     SegmentWriter, StoredState, ValueName, compact, read,
 };
 
+use purrdf_gts::v2 as fixture_v2;
+#[path = "support/registry.rs"]
+mod registry;
+
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
@@ -288,7 +292,8 @@ fn committed_blob_reader_checks_canonical_zstandard_storage() {
     }
 
     output.clear();
-    let unsupported = include_bytes!("fixtures/v2/P1/payload-unknown-codec.bin");
+    let unsupported =
+        registry::future_segment(include_bytes!("fixtures/v2/P1/payload-unknown-codec.bin"));
     let refusal = read_committed_blob(
         unsupported.as_slice(),
         Cursor::new(Vec::new()),

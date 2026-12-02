@@ -19,7 +19,7 @@ use super::payload::{ZSTD, matches_zstd_header, payload_digest, stored_digest};
 use super::rdf::unit_digest;
 use super::{
     BLAKE3_256, CanonicalForm, DIGEST_LENGTH, FRAME_FIELDS, FRAME_KIND, FoldError, FrameType,
-    Profile, Range, RangeFull, ReadLabellingError, ValueName, write_header,
+    Profile, Range, RangeFull, ReadLabellingError, ValueName,
 };
 
 mod blob;
@@ -30,6 +30,7 @@ mod index;
 mod packs;
 mod rdf;
 mod references;
+mod sealing;
 mod signature;
 
 pub(super) use compact::write_structure;
@@ -38,6 +39,7 @@ pub use cosign::{CoSignError, append_cosigned_commit};
 pub use index::write_indexed_rdf_segment;
 pub use rdf::{rdf_segment_bytes, write_rdf_segment};
 pub(super) use references::ReferenceRecords;
+pub use sealing::{Audience, PrivatePack, RecipientWriter, SealedWriteError, WrapRecipient};
 pub use signature::SignatureWriteError;
 pub(super) use signature::prepare_snapshot_authority;
 
@@ -171,7 +173,18 @@ impl<W: Write> SegmentWriter<W> {
     }
 
     fn open(
+        sink: W,
+        parity: Option<Box<Recorder>>,
+        index: Option<Box<index::IndexObservations>>,
+        profile: Option<Profile>,
+        canonical: Option<CanonicalForm>,
+    ) -> io::Result<Self> {
+        Self::open_registry(sink, 1, parity, index, profile, canonical)
+    }
+
+    fn open_registry(
         mut sink: W,
+        registry: u64,
         mut parity: Option<Box<Recorder>>,
         mut index: Option<Box<index::IndexObservations>>,
         profile: Option<Profile>,
@@ -187,7 +200,7 @@ impl<W: Write> SegmentWriter<W> {
             .map_err(io::Error::other)?;
         let mut hasher = Hasher::new_derive_key(HEADER_CONTEXT);
         let mut length = 0;
-        write_header(
+        super::header::write_header_registry(
             &mut HashingWriter {
                 sink: &mut RecordingWriter {
                     sink: &mut sink,
@@ -196,6 +209,7 @@ impl<W: Write> SegmentWriter<W> {
                 },
                 hasher: &mut hasher,
             },
+            registry,
             profile,
             canonical,
             None,

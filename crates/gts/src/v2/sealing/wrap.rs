@@ -98,7 +98,7 @@ impl RecipientPublicKey {
         let (encapsulation, shared) = self.encapsulate(randomness);
         let (key, nonce) = key_and_nonce(&shared, opener, &self.identifier(), target);
         let mut wrapped = [0; 48];
-        wrapped[..32].copy_from_slice(&segment.raw[..]);
+        wrapped[..32].copy_from_slice(segment.raw.bytes());
         let tag = Aes256Gcm::new((&*key).into())
             .encrypt_inout_detached(&nonce, &[], (&mut wrapped[..32]).into())
             .map_err(|_| WrapError)?;

@@ -886,28 +886,22 @@ fn a_locator_with_an_unchecked_root_reports_only_observed_disagreements() {
 fn registry_controls_the_native_type_and_critical_flag() {
     use core::num::NonZeroU64;
     use purrdf_gts::v2::{
-        FrameType, Header, Item, MalformedReason, PayloadBudget, PayloadCapacity, UnknownFrameType,
+        FrameType, Header, Item, MalformedReason, PayloadBudget, PayloadCapacity,
     };
     let opener = Item::first(FILE).unwrap().unwrap();
     let predecessor = Header::decode(opener).unwrap().identifier().unwrap();
     let item = Item::first(&FILE[opener.bytes().len()..]).unwrap().unwrap();
-    for (registry, critical, kind, unknown, malformed) in [
-        (3, false, Some(FrameType::Snapshot), None, None),
+    for (registry, critical, kind, malformed) in [
+        (3, false, Some(FrameType::Snapshot), None),
+        (4, false, Some(FrameType::Snapshot), None),
         (
             3,
             true,
             Some(FrameType::Snapshot),
-            None,
             Some(MalformedReason::ForbiddenCombination),
         ),
-        (
-            2,
-            false,
-            None,
-            Some(UnknownFrameType::Noncritical(19)),
-            None,
-        ),
-        (2, true, None, Some(UnknownFrameType::Critical(19)), None),
+        (2, false, None, Some(MalformedReason::UnregisteredValue)),
+        (2, true, None, Some(MalformedReason::UnregisteredValue)),
     ] {
         let mut bytes = item.bytes().to_vec();
         bytes[3] = if critical { 0xf5 } else { 0xf4 };
@@ -933,7 +927,7 @@ fn registry_controls_the_native_type_and_critical_flag() {
             )
             .unwrap();
         assert_eq!(check.kind, kind);
-        assert_eq!(check.unknown_type, unknown);
+        assert_eq!(check.unknown_type, None);
         assert_eq!(check.malformed.map(|cause| cause.reason), malformed);
     }
 }

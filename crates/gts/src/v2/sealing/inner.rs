@@ -89,6 +89,26 @@ pub struct InnerFrame<'a> {
     pub payload: &'a [u8],
 }
 impl InnerFrame<'_> {
+    pub(in crate::v2) fn encoded_size(
+        content_length: usize,
+        payload_length: usize,
+    ) -> Result<usize, super::SealError> {
+        // Array and tag, digest bytes, and plain storage have fixed widths.
+        let overhead = 2 + 34 + 2 + 2 * head::head_len(payload_length as u64);
+        payload_length
+            .checked_add(content_length)
+            .and_then(|n| n.checked_add(overhead))
+            .ok_or(super::SealError::Length)
+    }
+
+    pub(in crate::v2) fn check_size(
+        content_length: usize,
+        payload_length: usize,
+    ) -> Result<(), super::SealError> {
+        super::cipher::padded_size(Self::encoded_size(content_length, payload_length)?)?;
+        Ok(())
+    }
+
     pub(in crate::v2) fn write(self, out: &mut impl Write) -> Result<(), super::SealError> {
         let mut content = Fields::new(self.content);
         self.kind.read_content(&mut content)?;
@@ -117,7 +137,7 @@ pub struct OpenedInner<'a> {
 }
 
 impl<'a> OpenedInner<'a> {
-    /// Validate one authenticated padded plaintext through P8 step nine.
+    /// Validate through P8 step nine. Report a resolved inner type before step ten can refuse it.
     ///
     /// # Errors
     /// Returns an inner grammar, padding, codec, integrity or resource refusal.
@@ -125,6 +145,7 @@ impl<'a> OpenedInner<'a> {
         plain: &'a [u8],
         registry: NonZeroU64,
         budget: &mut PayloadBudget,
+        resolved: impl FnOnce(Option<InnerKind>),
     ) -> Result<Self, ReadFailure> {
         let mut f = Fields::new(plain);
         f.record(6)?;
@@ -186,6 +207,7 @@ impl<'a> OpenedInner<'a> {
             PayloadState::Damaged(cause) => return Err(ReadFailure::PayloadDamage(cause)),
             PayloadState::Unchecked(cause) => return Err(ReadFailure::PayloadRefusal(cause)),
         };
+        resolved(kind);
         let kind = kind.ok_or(ReadFailure::UnknownFrame(
             crate::v2::UnknownFrameType::Critical(18),
         ))?;
@@ -254,6 +276,7 @@ mod tests {
                 &plain,
                 NonZeroU64::new(version).unwrap(),
                 &mut PayloadBudget::new(capacity),
+                |_| {},
             )
             .map(|inner| inner.payload.into_owned())
         };
@@ -306,6 +329,7 @@ mod tests {
             &plain,
             NonZeroU64::MIN,
             &mut PayloadBudget::new(ReadCapacity::default().payload),
+            |_| {},
         )
         .unwrap_err();
         assert!(matches!(

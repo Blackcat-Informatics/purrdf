@@ -256,6 +256,55 @@ impl SegmentVerifier {
         Ok(accepted)
     }
 
+    fn accept_dictionary(
+        &mut self,
+        frame_type: Option<FrameType>,
+        terms: Option<&TermReservation<'_>>,
+        rows: Option<&Result<RowHeader, ContentError>>,
+    ) -> Option<(usize, Option<OrderKey>)> {
+        if let Some(terms) = terms {
+            self.next_term = terms.end;
+            self.content_stopped |= matches!(
+                terms.content,
+                Some(Err(ContentError::UnknownEnumeration { .. }))
+            );
+        }
+        self.content_stopped |= matches!(rows, Some(Err(ContentError::UnknownEnumeration { .. })));
+        match frame_type {
+            Some(FrameType::Quads) => Some(0),
+            Some(FrameType::ReifierBindings) => Some(1),
+            Some(FrameType::Annotations) => Some(2),
+            _ => None,
+        }
+        .map(|slot| (slot, self.last_rows[slot].take()))
+    }
+
+    pub(super) fn admit_inner<'a>(
+        &mut self,
+        outer: SegmentFrame<'a>,
+        kind: FrameType,
+        content: super::fields::Fields<'a>,
+        bytes: std::borrow::Cow<'a, [u8]>,
+    ) -> Result<SegmentFrame<'a>, SegmentCheckError> {
+        let terms = (kind == FrameType::Terms)
+            .then(|| terms::reserve_verified(content, self.next_term, self.registry))
+            .transpose()
+            .map_err(SegmentCheckError::Framing)?;
+        let rows = RowHeader::read_verified(kind, content, self.registry);
+        let row_order = self.accept_dictionary(Some(kind), terms.as_ref(), rows.as_ref());
+        let mut frame = outer.frame;
+        frame.kind = Some(kind);
+        frame.frame_type = Some(kind as u64);
+        frame.payload.state = PayloadState::Verified(bytes);
+        Ok(SegmentFrame {
+            frame,
+            terms,
+            rows,
+            row_order,
+            ..outer
+        })
+    }
+
     pub(super) fn accept_checked<'a>(
         &mut self,
         frame: &FrameEnvelope<'a>,
@@ -348,22 +397,8 @@ impl SegmentVerifier {
             self.resume_anchor = None;
             self.types.record(checked.frame_type);
         }
-        if let Some(terms) = &terms {
-            self.next_term = terms.end;
-            self.content_stopped |= matches!(
-                terms.content,
-                Some(Err(ContentError::UnknownEnumeration { .. }))
-            );
-        }
         self.content_stopped |= matches!(checked.unknown_type, Some(UnknownFrameType::Critical(_)));
-        self.content_stopped |= matches!(rows, Some(Err(ContentError::UnknownEnumeration { .. })));
-        let row_order = match frame_type {
-            Some(FrameType::Quads) => Some(0),
-            Some(FrameType::ReifierBindings) => Some(1),
-            Some(FrameType::Annotations) => Some(2),
-            _ => None,
-        }
-        .map(|slot| (slot, self.last_rows[slot].take()));
+        let row_order = self.accept_dictionary(frame_type, terms.as_ref(), rows.as_ref());
         Ok(SegmentFrame {
             frame: checked,
             commit,

@@ -145,8 +145,8 @@ fn framing_test_checks_shape_before_content_values_or_codecs() {
 #[test]
 fn framing_test_checks_closing_item_grammar_and_version_one_classification() {
     let link = Some((NonZeroU64::MIN, &[0; 32]));
-    let newer = Some((NonZeroU64::new(2).unwrap(), &[0; 32]));
-    let unknown = first(&[0x81, 6]);
+    let newer = Some((NonZeroU64::new(4).unwrap(), &[0; 32]));
+    let unknown = first(&[0x81, 7]);
     assert!(!unknown.passes_framing_test(link, None).unwrap());
     assert!(unknown.passes_framing_test(newer, None).unwrap());
     assert!(unknown.passes_framing_test(None, None).unwrap());
@@ -273,10 +273,10 @@ fn segment_classification_keeps_malformed_openers_and_complete_envelopes() {
             "{bytes:02x?}"
         );
     }
-    let newer_registry = NonZeroU64::new(2).unwrap();
+    let newer_registry = NonZeroU64::new(4).unwrap();
     assert_eq!(
-        first(&[0x81, 6]).classify(newer_registry),
-        Ok(ItemKind::Unknown(6))
+        first(&[0x81, 7]).classify(newer_registry),
+        Ok(ItemKind::Unknown(7))
     );
     assert_eq!(
         first(&[0x81, 0]).classify(newer_registry),
@@ -304,7 +304,7 @@ fn invalid_utf8_in_unknown_frame_content_does_not_lose_framing() {
         .check(
             &header.identifier().unwrap(),
             None,
-            header.registry_version(),
+            NonZeroU64::new(4).unwrap(),
             &mut PayloadBudget::new(PayloadCapacity {
                 stored_bytes_per_frame: 1 << 26,
                 decoded_bytes_per_frame: 1 << 26,
@@ -423,6 +423,13 @@ fn malformed_headers_report_the_first_violation_in_wire_order() {
 fn newer_registry_checks_the_ordinal_without_assuming_a_digest_length() {
     let newer = include_bytes!("fixtures/v2/P1/header-previous-head-unheld-algorithm.bin");
     let item = first(&newer[209..]);
+    assert_eq!(
+        Header::decode(item).unwrap_err().reason,
+        MalformedReason::UnregisteredValue
+    );
+    let mut future = item.bytes().to_vec();
+    future[3] = 4;
+    let item = first(&future);
     let error = Header::decode(item).unwrap_err();
     assert_eq!(error.reason, MalformedReason::OutOfRange);
     assert_eq!(error.offset, 22);
@@ -431,7 +438,7 @@ fn newer_registry_checks_the_ordinal_without_assuming_a_digest_length() {
     let mut valid = item.bytes().to_vec();
     valid[error.offset] = 1;
     let header = Header::decode(first(&valid)).unwrap();
-    assert_eq!(header.registry_version().get(), 2);
+    assert_eq!(header.registry_version().get(), 4);
     assert_eq!(header.hash_algorithm().get(), 99);
     assert_eq!(header.lineage().unwrap().previous_head.len(), 8);
     assert_eq!(header.identifier(), None);

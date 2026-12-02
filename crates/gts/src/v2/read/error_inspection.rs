@@ -73,6 +73,8 @@ impl StructuredError for ReadFailure {
         UnitLength(name) => "gts-v2-read-unit-length" { "unit" => Record(name) },
         RebuildCapacity(name) => "gts-v2-read-rebuild-capacity" { "name" => Record(name) },
         Fold(cause) => "gts-v2-read-fold" { "cause" => Cause(cause) },
+        SegmentKeyUnavailable => "gts-v2-read-missing-key" {},
+        FailedOpenings => "gts-v2-read-failed-openings" {},
         Seal(cause) => "gts-v2-read-seal" { "cause" => Cause(cause) },
         Signature(cause) => "gts-v2-read-signature" { "cause" => Cause(cause) },
         RecoveredResync(recovery) => "gts-v2-read-recovered-resync" { "recovery" => Record(recovery) },
@@ -84,6 +86,7 @@ impl StructuredError for ReadFailure {
         },
         OmittedContent => "gts-v2-read-omitted-content" {},
         ForwardStopped => "gts-v2-read-forward-stopped" {},
+        ForwardInputTooLong => "gts-v2-read-forward-input-too-long" {},
     }
 }
 

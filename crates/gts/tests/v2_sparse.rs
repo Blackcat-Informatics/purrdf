@@ -77,6 +77,17 @@ fn sparse_budget_charges_ranges_once_and_also_charges_compressed_output() {
             },
         );
         assert_eq!(read_bytes.into_iter().filter(|&read| read).count(), 501);
+        let policy = purrdf_gts::v2::secure::Policy::strict(&[[0; 32]], &[1]);
+        let secure =
+            purrdf_gts::v2::secure::Acceptance::from_sparse(&answer, policy, &[0; 32]).unwrap();
+        assert_eq!(
+            secure.findings[0].code,
+            purrdf_gts::v2::secure::Code::AccessNotSupported
+        );
+        assert_eq!(
+            secure.checkpoint,
+            purrdf_gts::v2::secure::Checkpoint::NotEvaluated
+        );
         if limit == 514 {
             assert_eq!(answer.outcome.unwrap_err(), RangeReason::Capacity);
         } else {

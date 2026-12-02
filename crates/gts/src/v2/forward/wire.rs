@@ -846,7 +846,11 @@ mod tests {
             capture.receive(chunk, (predecessor, None)).unwrap();
         }
         let envelope = capture.frame().unwrap().envelope().unwrap();
-        for registry in [NonZeroU64::MIN, NonZeroU64::new(2).unwrap()] {
+        for registry in [
+            NonZeroU64::MIN,
+            NonZeroU64::new(2).unwrap(),
+            NonZeroU64::new(4).unwrap(),
+        ] {
             let checked = envelope
                 .check(
                     &predecessor,
@@ -856,7 +860,7 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(checked.link.state, LinkState::Linked);
-            if registry == NonZeroU64::MIN {
+            if registry.get() <= crate::v2::REGISTRY_VERSION {
                 assert_eq!(
                     checked.malformed.unwrap().reason,
                     MalformedReason::UnregisteredValue

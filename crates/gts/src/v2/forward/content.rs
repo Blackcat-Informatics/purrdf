@@ -37,6 +37,7 @@ pub enum Value<'a> {
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct ContentChecks {
+    pub(super) rebuild_not_run: bool,
     /// Term-definition admission findings.
     pub terms: Option<DefinitionFindings>,
     /// Row and reference admission findings.
@@ -45,6 +46,7 @@ pub struct ContentChecks {
     pub order_violated: bool,
     /// Number of unit declarations whose bytes have a different digest.
     pub unit_mismatches: u64,
+    pub(super) unit_count: u64,
 }
 
 #[derive(Debug)]
@@ -269,8 +271,17 @@ impl Content {
             | FrameType::External => {
                 checks.unit_mismatches =
                     blobs::inspect(kind, content, bytes, self.registry, |index, record| {
+                        if matches!(record, Record::Unit { .. } | Record::UnitMismatch(_)) {
+                            checks.unit_count += 1;
+                        }
                         let (category, source) = match record {
-                            Record::Declaration { kind, name, .. } => {
+                            Record::Declaration {
+                                kind,
+                                name,
+                                entries,
+                                ..
+                            } => {
+                                checks.rebuild_not_run |= entries.is_some();
                                 if kind == FrameType::Value {
                                     values.declare(name)?;
                                 }
@@ -308,7 +319,8 @@ pub(super) fn check_held(
     registry: NonZeroU64,
     next_term: &mut u128,
     formed: &mut FormedBudget,
-) -> Result<u64, ReadFailure> {
+) -> Result<ContentChecks, ReadFailure> {
+    let mut checks = ContentChecks::default();
     let Input {
         kind,
         mut content,
@@ -318,7 +330,7 @@ pub(super) fn check_held(
         header
             .and_then(|header| header.decode(bytes))
             .map_err(ReadFailure::Content)?;
-        return Ok(0);
+        return Ok(checks);
     }
     match kind {
         FrameType::Terms => {
@@ -345,12 +357,26 @@ pub(super) fn check_held(
         | FrameType::Value
         | FrameType::Pack
         | FrameType::External => {
-            return blobs::inspect(kind, content, bytes, registry, |_, _| Ok(()));
+            checks.unit_mismatches =
+                blobs::inspect(kind, content, bytes, registry, |_, record| {
+                    checks.rebuild_not_run |= matches!(
+                        record,
+                        Record::Declaration {
+                            entries: Some(_),
+                            ..
+                        }
+                    );
+                    checks.unit_count += u64::from(matches!(
+                        record,
+                        Record::Unit { .. } | Record::UnitMismatch(_)
+                    ));
+                    Ok(())
+                })?;
         }
         FrameType::Commit | FrameType::Index | FrameType::Parity | FrameType::Snapshot => {}
         _ => return Err(ReadFailure::Frame(kind)),
     }
-    Ok(0)
+    Ok(checks)
 }
 
 #[derive(Clone, Copy)]
