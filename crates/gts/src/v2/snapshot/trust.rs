@@ -1,20 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
+use super::ProjectionVariant;
 use super::authority::{AuthorityFrame, AuthorityProof, AuthorityRejection, Digest};
 use super::statement::Statement;
 use crate::v2::fields::Fields;
 use crate::v2::payload::payload_digest;
 use crate::v2::{MalformedReason, ReadFailure, SignatureInputs, WireError};
-
-/// Public RDF projection selected under P3 §10a, with empty sealing input.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PublicProjection {
-    /// Project the visible lines.
-    Visible,
-    /// Project all lines in the admitted state.
-    Whole,
-}
 
 /// Complete public scope for a revision-one grant under the P3 projection law.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,7 +14,7 @@ pub struct DerivationScope<'a> {
     /// Opaque history identity established by the caller.
     pub history: Digest,
     /// Selected projection variant.
-    pub projection: PublicProjection,
+    pub projection: ProjectionVariant,
     /// Native manifest construction revision.
     pub layout_revision: u64,
     /// Complete, sorted native family codes including the dictionary and inventory.

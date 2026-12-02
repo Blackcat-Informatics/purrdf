@@ -134,7 +134,7 @@ pub fn read_gts_dataset(bytes: &[u8]) -> Result<Arc<RdfDataset>, GtsDatasetReadE
     }
 }
 
-fn read_diagnostic(cause: impl NativeError + 'static) -> RdfDiagnostic {
+pub(super) fn read_diagnostic(cause: impl NativeError + 'static) -> RdfDiagnostic {
     let result = (|| {
         let mut resident = Resident;
         let mut memory = Memory::new(&mut resident);

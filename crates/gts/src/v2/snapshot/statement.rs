@@ -5,10 +5,10 @@ use std::io::{self, Write};
 
 use purrdf_lex::cbor::head;
 
+use super::ProjectionVariant;
 use super::authority::{AuthorityRejection, Digest};
 use super::trust::{
-    CertifiedDerivation, DerivationScope, LAST_FAMILY, PublicProjection, SelectedSnapshot,
-    supported_families,
+    CertifiedDerivation, DerivationScope, LAST_FAMILY, SelectedSnapshot, supported_families,
 };
 use crate::v2::fields::Fields;
 use crate::v2::{MalformedReason, WireError};
@@ -51,11 +51,8 @@ fn read_derivation<'a>(
     let state = state_name(fields)?;
     fields.record(2)?;
     fields.fixed_uint(1, MalformedReason::UnregisteredValue)?;
-    let projection = match fields.uint()? {
-        1 => PublicProjection::Visible,
-        2 => PublicProjection::Whole,
-        _ => return Err(AuthorityRejection::Binding),
-    };
+    let projection =
+        ProjectionVariant::from_code(fields.uint()?).ok_or(AuthorityRejection::Binding)?;
     singleton(fields)?; // Public audience.
     singleton(fields)?; // Complete projection.
     fields.record(3)?;
@@ -156,14 +153,7 @@ impl CertifiedDerivation<'_> {
         let selected = &self.0;
         write_prefix(out, 11, DERIVATION, signer, &selected.scope.history)?;
         write_state(out, &selected.state)?;
-        out.write_all(&[
-            0x82,
-            1,
-            match selected.scope.projection {
-                PublicProjection::Visible => 1,
-                PublicProjection::Whole => 2,
-            },
-        ])?;
+        out.write_all(&[0x82, 1, selected.scope.projection.code()])?;
         out.write_all(&[0x81, 1, 0x81, 1])?; // Public audience and complete projection.
         out.write_all(&[0x83, 1])?; // Layout revision one.
         head::write_head(out, head::ARRAY, selected.scope.families.len() as u64)?;

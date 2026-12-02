@@ -152,6 +152,12 @@ then runs the shared canonical labeller with the
 [L1 context](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/L1.md).
 The frozen P3 digest cases cover raw language spelling, suppression, ground
 slots, blob records, typed values, and shared nested terms.
+Named-state snapshots project the selected run under P3 section 10a. The
+dataset digest labels the resulting import. The ten projection cases and
+their source files come from the
+[snapshot fidelity corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/be9b027603f28a2a07c934d566ec6eb0514fbb77/vectors/v2/proposals/snapshot-projection-fidelity).
+The [symmetric blank-node cases](https://github.com/Blackcat-Informatics/gmeow-gts/blob/5dcaf8c940211bf83cba15530a82a622f417a73f/vectors/v2/proposals/snapshot-projection-fidelity/twins.json)
+use the projected source identifiers when L1 assigns positions within an orbit.
 Chunked writing uses the fixed gear table and cut rule of P4, and recipe
 and value reconstruction use its unit scope.
 The graph reader takes the file capacity limits from [P7](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/P7.md)

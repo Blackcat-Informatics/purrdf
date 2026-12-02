@@ -6,7 +6,7 @@
 use super::NativeReconstruction;
 use crate::v2::snapshot::{
     AuthorityFrame, AuthorityRejection, CheckpointGrant, Derivation, DerivationGrant,
-    DerivationScope, Freshness, ManifestIntegrity, PublicCheckpoint, PublicProjection,
+    DerivationScope, Freshness, ManifestIntegrity, ProjectionVariant, PublicCheckpoint,
     SelectedSnapshot, authority_statement_issuer, check_derivation, check_freshness,
 };
 use crate::v2::{FrameField, Header, HeldKey, Item, SignatureInputs};
@@ -102,7 +102,7 @@ fn independently_signed_derivations_distinguish_trust_rebuild_and_block_identity
                 .collect();
             let scope = DerivationScope {
                 history: digest(&v["history"]),
-                projection: PublicProjection::Visible,
+                projection: ProjectionVariant::Visible,
                 layout_revision: 1,
                 families: &families,
             };
@@ -323,7 +323,7 @@ fn inline_families_and_manifest_admission_use_the_selected_publication() {
     let selected = SelectedSnapshot {
         scope: DerivationScope {
             history: [19; 32],
-            projection: PublicProjection::Visible,
+            projection: ProjectionVariant::Visible,
             layout_revision: 1,
             families: &[0, 1, 2, 3, 4, 5],
         },
