@@ -210,6 +210,10 @@ impl StructuredError for StorageFinding {
             ErrorValue::Unsigned(u128::from(self.offset)),
         );
         visitor.value(
+            Some("length"),
+            ErrorValue::Unsigned(u128::from(self.length)),
+        );
+        visitor.value(
             Some("item"),
             ErrorValue::Code(match self.item {
                 IndexStorageItem::Offsets => "offsets",

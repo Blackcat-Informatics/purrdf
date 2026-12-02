@@ -2394,6 +2394,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         segment
             .index_storage
             .finish(
+                segment.file_ordinal,
                 segment.parity.item_count(),
                 &mut self.graph.index_storage_findings,
             )
@@ -2444,7 +2445,13 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         let offset = extent.start;
         segment
             .index_storage
-            .observe(offset, segment.parity.item_count(), item, claim)
+            .observe(
+                offset,
+                extent.len(),
+                segment.parity.item_count(),
+                item,
+                claim,
+            )
             .and_then(|()| segment.parity.other_item(extent))
             .map_err(|error| ReadError {
                 offset,

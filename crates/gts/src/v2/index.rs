@@ -259,10 +259,14 @@ pub enum IndexStorageProblem {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct IndexStorageFinding {
+    /// File-relative segment ordinal.
+    pub segment: u64,
     /// Item position within the segment, counting the opener as zero.
     pub position: u64,
     /// Physical offset of the accelerator item.
     pub offset: usize,
+    /// Number of encoded bytes in the closing hint.
+    pub length: usize,
     /// The accelerator that produced this diagnostic.
     pub item: IndexStorageItem,
     /// The claim or placement failure.
@@ -271,6 +275,7 @@ pub struct IndexStorageFinding {
 
 struct StorageClaim {
     offset: usize,
+    length: usize,
     position: usize,
     item: IndexStorageItem,
     claim: Result<bool, WireError>,
@@ -295,6 +300,7 @@ impl StorageIndex {
     pub(super) fn observe(
         &mut self,
         offset: usize,
+        length: usize,
         position: usize,
         item: IndexStorageItem,
         claim: Result<bool, WireError>,
@@ -303,6 +309,7 @@ impl StorageIndex {
             &mut self.claims,
             StorageClaim {
                 offset,
+                length,
                 position,
                 item,
                 claim,
@@ -312,6 +319,7 @@ impl StorageIndex {
 
     pub(super) fn finish(
         &self,
+        segment: u64,
         item_count: usize,
         findings: &mut Vec<IndexStorageFinding>,
     ) -> Result<(), TryReserveError> {
@@ -351,8 +359,10 @@ impl StorageIndex {
             push(
                 findings,
                 IndexStorageFinding {
+                    segment,
                     position: claim.position as u64,
                     offset: claim.offset,
+                    length: claim.length,
                     item: claim.item,
                     problem,
                 },
