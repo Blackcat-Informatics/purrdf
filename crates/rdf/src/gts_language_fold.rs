@@ -10,7 +10,7 @@
 //! ledger.
 
 use purrdf_core::{LossDetail, LossEntry, LossLedger, LossSite, LossSubject, LossTerm};
-use purrdf_iri::langtag::is_identity_folded;
+use purrdf_iri::langtag::{identity_fold_with_memory, is_identity_folded};
 use purrdf_lex::allocation::{Admission, Memory, StorageError};
 
 /// Where a GTS literal sits: the label of the reader, the segment when
@@ -53,7 +53,7 @@ pub(crate) fn record_language_fold_loss<S: Admission + ?Sized>(
         direction,
     });
     let mut detail = Vec::new();
-    let held = memory.string(&tag.to_ascii_lowercase())?;
+    let held = identity_fold_with_memory(tag, memory)?;
     memory.push(&mut detail, LossDetail::identifier("held-tag", held))?;
     let reader = memory.string(site.logical)?;
     memory.push(&mut detail, LossDetail::identifier("reader", reader))?;

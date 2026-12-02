@@ -6,9 +6,9 @@
 use std::path::Path;
 
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
-use purrdf_core::{LossDetail, LossSite, LossSubject, LossTerm, RdfTextDirection, TermRef};
+use purrdf_core::{LossDetail, LossSite, LossSubject, LossTerm};
 use purrdf_gts::v2::snapshot::{ProjectionLoss, ProjectionVariant, SnapshotProjection};
-use purrdf_gts::v2::{Line, ReadCapacity, ReadGraph, Term, read};
+use purrdf_gts::v2::{Line, LiteralDirection, ReadCapacity, ReadGraph, Term, read};
 use purrdf_lex::json::Value;
 use purrdf_rdf::gts::dataset_from_gts_v2_snapshot;
 
@@ -58,9 +58,12 @@ fn check_strict(projection: &SnapshotProjection, expected: &Value) {
         return;
     }
     let result = result.unwrap();
-    let dataset = &result.dataset;
+    let dataset = result.import();
     assert_eq!(
-        dataset.quad_count() as u64,
+        dataset
+            .lines()
+            .filter(|line| matches!(line, Line::Quad(..)))
+            .count() as u64,
         expected["quads"].as_u64().unwrap()
     );
     assert_eq!(
@@ -95,39 +98,56 @@ fn check_strict(projection: &SnapshotProjection, expected: &Value) {
     }
     if let Some(names) = expected.get("empty_graphs") {
         let actual: Vec<_> = dataset
-            .named_graphs()
-            .map(|id| dataset.resolve(id))
+            .lines()
+            .filter_map(|line| match line {
+                Line::EmptyGraph(id) => match dataset.term(id) {
+                    Some(Term::Iri(iri)) => Some(iri.as_ref()),
+                    _ => panic!("expected an empty named graph identified by IRI"),
+                },
+                _ => None,
+            })
             .collect();
         let expected: Vec<_> = names
             .as_array()
             .unwrap()
             .iter()
-            .map(|v| TermRef::Iri(v.as_str().unwrap()))
+            .map(|v| v.as_str().unwrap())
             .collect();
         assert_eq!(actual, expected);
     }
     if let Some(absent) = expected.get("absent_graph") {
         assert!(
             dataset
-                .named_graphs()
-                .all(|id| dataset.resolve(id) != TermRef::Iri(absent.as_str().unwrap()))
+                .lines()
+                .filter_map(|line| match line {
+                    Line::EmptyGraph(id) | Line::Quad(_, Some(id)) => dataset.term(id),
+                    _ => None,
+                })
+                .all(
+                    |term| !matches!(term, Term::Iri(iri) if Some(iri.as_ref()) == absent.as_str())
+                )
         );
     }
     if let Some(directions) = expected.get("directions") {
         let mut actual: Vec<_> = dataset
-            .quad_refs()
-            .map(|q| {
-                let TermRef::Literal {
-                    language: Some("en"),
+            .lines()
+            .filter_map(|line| match line {
+                Line::Quad([_, _, object], _) => dataset.term(object),
+                _ => None,
+            })
+            .map(|term| {
+                let Term::Language {
+                    language,
                     direction: Some(direction),
                     ..
-                } = q.o
+                } = term
                 else {
                     panic!("expected a normalized directional literal")
                 };
+                assert_eq!(language, "en");
                 match direction {
-                    RdfTextDirection::Ltr => "ltr",
-                    RdfTextDirection::Rtl => "rtl",
+                    LiteralDirection::LeftToRight => "ltr",
+                    LiteralDirection::RightToLeft => "rtl",
                 }
             })
             .collect();
@@ -253,28 +273,35 @@ fn symmetric_blank_positions_follow_scoped_source_identifiers() {
 fn strict_language_admission_checks_rfc_5646_and_keeps_opaque_datatype_lexicals() {
     use purrdf_gts::v2::{RdfFold, SegmentWriter};
 
-    for (language, admitted) in [("en-a", false), ("en-a-aa", true)] {
+    for (language, admitted) in [("en-a", false), ("en-a-aa", true), ("EN-a-AA", true)] {
         let mut fold = RdfFold::default();
         let subject = fold.intern_term(Term::Iri("urn:s".into())).unwrap();
         let predicate = fold.intern_term(Term::Iri("urn:p".into())).unwrap();
-        let lang = fold
-            .intern_term(Term::Language {
-                lexical: "x".into(),
-                language: language.into(),
-                direction: None,
-            })
-            .unwrap();
+        for tag in [language, "en-a-aa"] {
+            let lang = fold
+                .intern_term(Term::Language {
+                    lexical: "x".into(),
+                    language: tag.into(),
+                    direction: None,
+                })
+                .unwrap();
+            let triple = fold
+                .intern_term(Term::Triple([subject, predicate, lang]))
+                .unwrap();
+            fold.add_line(Line::Quad([subject, predicate, triple], None))
+                .unwrap();
+        }
         let datatype = fold
             .intern_term(Term::Iri(purrdf_cdt::CDT_LIST.into()))
             .unwrap();
-        let typed = fold
-            .intern_term(Term::Typed {
-                lexical: "[1,".into(),
-                datatype,
-            })
-            .unwrap();
-        for object in [lang, typed] {
-            fold.add_line(Line::Quad([subject, predicate, object], None))
+        for lexical in ["[_:x]", "[1,"] {
+            let literal = fold
+                .intern_term(Term::Typed {
+                    lexical: lexical.into(),
+                    datatype,
+                })
+                .unwrap();
+            fold.add_line(Line::Quad([subject, predicate, literal], None))
                 .unwrap();
         }
         let mut writer = SegmentWriter::new(Vec::new()).unwrap();
@@ -289,12 +316,36 @@ fn strict_language_admission_checks_rfc_5646_and_keeps_opaque_datatype_lexicals(
                 selector,
                 ProjectionVariant::Visible,
                 Limit::new(0),
-                &mut LabellingCapacity::new(2, 4096),
+                &mut LabellingCapacity::new(4, 4096),
             )
             .unwrap();
         let result = dataset_from_gts_v2_snapshot(&projection);
         if admitted {
-            assert_eq!(result.unwrap().dataset.quad_count(), 2);
+            let admitted = result.unwrap();
+            let import = admitted.import();
+            assert_eq!(import.lines().count(), 3);
+            assert_eq!(admitted.coalesced_quads, usize::from(language == "EN-a-AA"));
+            assert!(import.terms().any(|term| matches!(
+                term, Term::Triple([_, _, id])
+                    if matches!(import.term(*id), Some(Term::Language { language, .. }) if language == "en-a-aa")
+            )));
+            assert!(
+                import
+                    .terms()
+                    .all(|term| !matches!(term, Term::Blank { .. }))
+            );
+            let mut literals: Vec<_> = import.lines().filter_map(|line| {
+                let Line::Quad([_, _, id], _) = line else { return None };
+                match import.term(id)? {
+                    Term::Typed { lexical, datatype } => {
+                        assert!(matches!(import.term(*datatype), Some(Term::Iri(iri)) if iri == purrdf_cdt::CDT_LIST));
+                        Some(lexical.as_ref())
+                    }
+                    _ => None,
+                }
+            }).collect();
+            literals.sort_unstable();
+            assert_eq!(literals, ["[1,", "[_:x]"]);
         } else {
             let error = result.unwrap_err();
             assert_eq!(
