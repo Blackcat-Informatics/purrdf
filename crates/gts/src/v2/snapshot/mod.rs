@@ -1,7 +1,23 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Bytewise projections of named GTS states for certified snapshots.
+//! Bytewise projections, derivation evidence and checkpoints for named GTS states.
+
+mod authority;
+mod freshness;
+mod statement;
+mod trust;
+
+pub use authority::{AuthorityFrame, AuthorityProof, AuthorityRejection};
+pub use freshness::{CheckpointGrant, Freshness, check_freshness};
+pub use statement::{PublicCheckpoint, authority_statement_issuer};
+pub use trust::{
+    AcceptedSnapshot, CertifiedDerivation, Derivation, DerivationEvidence, DerivationGrant,
+    DerivationScope, ManifestIntegrity, NativeReconstruction, SelectedSnapshot, check_derivation,
+};
+
+#[cfg(test)]
+mod authority_tests;
 
 use core::fmt;
 use std::io;
@@ -19,6 +35,23 @@ pub enum ProjectionVariant {
     Visible,
     /// Include every folded line through the naming commit.
     Whole,
+}
+
+impl ProjectionVariant {
+    const fn from_code(code: u64) -> Option<Self> {
+        match code {
+            1 => Some(Self::Visible),
+            2 => Some(Self::Whole),
+            _ => None,
+        }
+    }
+
+    const fn code(self) -> u8 {
+        match self {
+            Self::Visible => 1,
+            Self::Whole => 2,
+        }
+    }
 }
 
 /// Distinctions in a source state that its bytewise RDF projection erases.
