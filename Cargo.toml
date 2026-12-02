@@ -130,6 +130,7 @@ purrdf-zstd = { path = "crates/zstd", version = "5.1.0" }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 syn = { version = "3", features = ["full", "visit"] }
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
+aes-gcm-siv = { version = "0.12.1", default-features = false, features = ["aes"] }
 # Argument parsing for the `purrdf` CLI (native-only binary crate `crates/cli`).
 # `derive` supplies the `Parser`/`Subcommand`/`ValueEnum` macros the CLI models
 # its command tree with. Not a library dependency, so the wasm gate (which

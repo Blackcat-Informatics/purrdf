@@ -38,6 +38,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "aes-gcm-siv"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c32325128cb24de2a2d14d92da7569dae7073f9e47334521d494747fa94d902"
+dependencies = [
+ "aead",
+ "aes",
+ "cipher",
+ "ctr",
+ "ctutils",
+ "polyval",
+]
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -639,6 +653,7 @@ name = "purrdf-gts"
 version = "5.1.0"
 dependencies = [
  "aes-gcm",
+ "aes-gcm-siv",
  "getrandom",
  "purrdf-alloc-probe",
  "purrdf-core",

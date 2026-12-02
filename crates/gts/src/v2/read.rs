@@ -780,6 +780,8 @@ pub enum ReadFailure {
     RebuildCapacity(ValueName),
     /// The graph could not retain the verified content.
     Fold(FoldError),
+    /// The registered P8 sealing primitive refused an operation.
+    Seal(super::sealing::SealError),
     /// An ML-DSA verification operation could not complete.
     Signature(crate::mldsa65::Error),
     /// A strict RDF projection cannot use a recovered resync prefix.
@@ -822,6 +824,7 @@ impl fmt::Display for ReadFailure {
             Self::Fold(error) => error.fmt(f),
             Self::Labelling(error) => error.fmt(f),
             Self::Signature(error) => error.fmt(f),
+            Self::Seal(error) => error.fmt(f),
             Self::UnavailableHash(algorithm) => {
                 write!(
                     f,
@@ -880,6 +883,7 @@ impl std::error::Error for ReadFailure {
             Self::Fold(error) => Some(error),
             Self::Labelling(error) => Some(error.as_ref()),
             Self::Signature(error) => Some(error),
+            Self::Seal(error) => Some(error),
             Self::DetectionDepth { cause, .. } | Self::ItemDepth { cause, .. } => Some(cause),
             Self::DetectionBytes {
                 cause: Some(cause), ..

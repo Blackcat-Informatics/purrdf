@@ -24,6 +24,7 @@ pub use references::{
     ReferenceFold, ReferenceLocation, Referent, ResolvedLeaf, ResolvedReferent, StateLocation,
     Suppression, SuppressionClaim, SuppressionKind, SuppressionUnmatched, VisibleFold,
 };
+pub mod sealing;
 mod segment;
 mod signature;
 pub mod snapshot;
@@ -110,6 +111,8 @@ pub enum MalformedReason {
     CodecConstraint,
     /// Adjacent elements are out of order or equal.
     UnorderedOrRepeated,
+    /// The sealed record does not have the required zero padding.
+    Padding,
     /// A declared count or extent differs from the values it describes.
     InconsistentCounts,
 }

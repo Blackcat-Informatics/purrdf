@@ -37,6 +37,18 @@
       "source_checksum": "7f2b8006a0c83f52b62ba44a97b58bf76fe2f70a329e588f67f89691d93d498f"
     },
     {
+      "id": "aes-gcm-siv-0.12.1",
+      "license": "MIT OR Apache-2.0",
+      "notices": [
+        "dependencies/aes-gcm-siv-0.12.1/LICENSE-APACHE",
+        "dependencies/aes-gcm-siv-0.12.1/LICENSE-MIT"
+      ],
+      "repository": "https://github.com/RustCrypto/AEADs",
+      "scope": "resolved normal/build input, including target-specific alternatives",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "source_checksum": "4c32325128cb24de2a2d14d92da7569dae7073f9e47334521d494747fa94d902"
+    },
+    {
       "id": "aho-corasick-1.1.5",
       "license": "Unlicense OR MIT",
       "notices": [
@@ -837,13 +849,15 @@
     "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "LICENSE-MIT": "958c0e61f0ccde102a636644133533b4c76c939765acdbb790791f68546000f3",
     "LICENSE-MULAN": "eb7a1d713eb919b146787629e22e4c975cb701f529a65d4d7e0fcd417558bf1c",
-    "NOTICE.txt": "ad881057e809e874d339a182697b6989b718b71de0f691410e90dfb2413784b6",
+    "NOTICE.txt": "964817a905edc874c88bab7362bf410b01363cf0e5dc478929377db6d7ba228a",
     "dependencies/aead-0.6.1/LICENSE-APACHE": "b1cf9a3333ca78152b859012cd4a804156e5243e9ca20ad1df7327ba5ea7405c",
     "dependencies/aead-0.6.1/LICENSE-MIT": "33b32a251d445c5c03a634e64c53314c55540fc367fabdd45d9b6c8f260c028c",
     "dependencies/aes-0.9.4/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
     "dependencies/aes-0.9.4/LICENSE-MIT": "25f77efa393854f7c15eaf6a2589a2071db2d7337642742763adb12bdecf0445",
     "dependencies/aes-gcm-0.11.1/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
     "dependencies/aes-gcm-0.11.1/LICENSE-MIT": "b8c6939380a400f53e11923d50fcc4dd2fa1ba8339fd9d04cda38a0251b6c9b0",
+    "dependencies/aes-gcm-siv-0.12.1/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
+    "dependencies/aes-gcm-siv-0.12.1/LICENSE-MIT": "b8c6939380a400f53e11923d50fcc4dd2fa1ba8339fd9d04cda38a0251b6c9b0",
     "dependencies/aho-corasick-1.1.5/COPYING": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f",
     "dependencies/aho-corasick-1.1.5/LICENSE-MIT": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
     "dependencies/block-buffer-0.12.1/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",

@@ -66,6 +66,8 @@ purrdf-hash = { workspace = true }
 # pure-Rust AES-256-GCM (COSE_Encrypt0, §9.3). Callers provide the nonce/IV
 # through the portable core API, so this crate does not need an OS RNG.
 aes-gcm = { workspace = true }
+# RFC 8452 misuse-resistant authenticated encryption for P8 inner frames.
+aes-gcm-siv.workspace = true
 
 [dev-dependencies]
 # Runs the deep-structure tests on a stack of a stated size: a fresh thread

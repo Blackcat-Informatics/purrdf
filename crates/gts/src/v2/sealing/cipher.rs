@@ -1,0 +1,314 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! P8 sections 5 and 6. The two derived keys have independent purposes.
+
+use std::collections::TryReserveError;
+use std::io::{self, Cursor, Write};
+
+use aes_gcm::aead::{AeadInOut, KeyInit};
+use aes_gcm_siv::Aes256GcmSiv;
+use purrdf_ed25519::constant_time_eq;
+use purrdf_hash::{SecretArray, sha2::Sha256, wipe_secret};
+use purrdf_lex::cbor::head;
+
+/// RFC 2104 over chunks, avoiding a plaintext-sized concatenation.
+pub(super) fn hmac(key: &[u8], parts: &[&[u8]]) -> SecretArray<u8, 32> {
+    let mut pad = SecretArray::new([0u8; 64]);
+    if key.len() > 64 {
+        pad[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        pad[..key.len()].copy_from_slice(key);
+    }
+    for b in &mut pad[..] {
+        *b ^= 0x36;
+    }
+    let mut inner = Sha256::new();
+    inner.update(&pad[..]);
+    for part in parts {
+        inner.update(part);
+    }
+    let inner_digest = SecretArray::new(inner.finalize());
+    for b in &mut pad[..] {
+        *b ^= 0x36 ^ 0x5c;
+    }
+    let mut outer = Sha256::new();
+    outer.update(&pad[..]);
+    outer.update(&inner_digest[..]);
+    SecretArray::new(outer.finalize())
+}
+
+/// A caller-supplied opaque 32-byte P8 key. Key identifiers are supplied separately.
+#[derive(Clone, Debug)]
+pub struct SegmentKey {
+    pub(super) raw: SecretArray<u8, 32>,
+    aead: SecretArray<u8, 32>,
+    commitment: SecretArray<u8, 32>,
+}
+impl SegmentKey {
+    /// Import a uniform key or a key derived from a secret of at least 256 bits.
+    #[must_use]
+    pub fn from_bytes(key: [u8; 32]) -> Self {
+        Self::from_material(SecretArray::new(key))
+    }
+
+    pub(super) fn from_material(raw: SecretArray<u8, 32>) -> Self {
+        let prk = hmac(&[0; 32], &[&raw[..]]);
+        Self {
+            raw,
+            aead: hmac(&prk[..], &[&[0x82, 1, 1, 1]]),
+            commitment: hmac(&prk[..], &[&[0x82, 1, 2, 1]]),
+        }
+    }
+
+    /// Encode and seal an inner frame under its assigned public address.
+    /// The reservation supplies the next global use of this key across holders.
+    /// # Errors
+    /// Returns record encoding, context, length, reservation or encryption failures.
+    pub fn seal_frame(
+        &self,
+        address: SealAddress<'_>,
+        inner: super::InnerFrame<'_>,
+        reserve: impl FnOnce() -> io::Result<u64>,
+    ) -> Result<SealedPayload, SealError> {
+        let mut storage = [0; 160];
+        let ad = address.encode(&mut storage)?;
+        // Array and tag, digest bytes, and plain storage have fixed widths.
+        let payload_length = inner.payload.len();
+        let overhead = 2 + 34 + 2 + 2 * head::head_len(payload_length as u64);
+        let encoded = payload_length
+            .checked_add(inner.content.len())
+            .and_then(|n| n.checked_add(overhead))
+            .ok_or(SealError::Length)?;
+        let padded = padded_size(encoded)?;
+        let mut body = Vec::new();
+        body.try_reserve_exact(padded + 16)?;
+        inner.write(&mut body)?;
+        debug_assert_eq!(body.len(), encoded);
+        if reserve()? >= 1 << 32 {
+            return Err(SealError::Usage);
+        }
+        body.resize(padded, 0);
+        let sv = hmac(&self.commitment[..], &[ad, &body]);
+        let cipher = Aes256GcmSiv::new((&*self.aead).into());
+        let nonce = (&sv.as_chunks::<12>().0[0]).into();
+        let tag = cipher
+            .encrypt_inout_detached(nonce, ad, body.as_mut_slice().into())
+            .map_err(|_| SealError::Aead)?;
+        body.extend_from_slice(&tag);
+        Ok(SealedPayload {
+            synthetic: *sv,
+            ciphertext: body,
+        })
+    }
+
+    /// Open a P8 ciphertext and lend the authenticated, decoded frame to its consumer.
+    ///
+    /// The caller supplies the address after verifying the envelope and admitting its key.
+    /// The containing reader enforces the per-read failed-opening allowance.
+    /// # Errors
+    /// Returns authentication, commitment, grammar, padding, capacity or content-integrity failure.
+    pub fn open_frame<T>(
+        &self,
+        address: SealAddress<'_>,
+        synthetic: &[u8; 32],
+        ciphertext: &[u8],
+        registry: std::num::NonZeroU64,
+        budget: &mut crate::v2::PayloadBudget,
+        consume: impl FnOnce(super::OpenedInner<'_>) -> T,
+    ) -> Result<T, crate::v2::ReadFailure> {
+        let plain = self
+            .open_padded(address, synthetic, ciphertext)
+            .map_err(crate::v2::ReadFailure::Seal)?;
+        super::OpenedInner::decode(&plain, registry, budget).map(consume)
+    }
+
+    /// Authenticate the ciphertext and the complete synthetic value before interpreting the plaintext.
+    ///
+    /// # Errors
+    /// Returns a length, AEAD, commitment, encoding or allocation refusal.
+    pub(super) fn open_padded(
+        &self,
+        address: SealAddress<'_>,
+        sv: &[u8; 32],
+        ciphertext: &[u8],
+    ) -> Result<Vec<u8>, SealError> {
+        if ciphertext.len() <= 16 || ciphertext.len() > (1 << 27) + 16 {
+            return Err(SealError::Length);
+        }
+        let mut storage = [0u8; 160];
+        let ad = address.encode(&mut storage)?;
+        let (body, tag) = ciphertext.split_at(ciphertext.len() - 16);
+        let mut result = super::super::fields::copy_bytes(body)?;
+        let cipher = Aes256GcmSiv::new((&*self.aead).into());
+        if cipher
+            .decrypt_inout_detached(
+                (&sv.as_chunks::<12>().0[0]).into(),
+                ad,
+                result.as_mut_slice().into(),
+                (&tag.as_chunks::<16>().0[0]).into(),
+            )
+            .is_err()
+        {
+            wipe_secret(&mut result);
+            return Err(SealError::Aead);
+        }
+        if !constant_time_eq(sv, &hmac(&self.commitment[..], &[ad, &result])[..]) {
+            wipe_secret(&mut result);
+            return Err(SealError::Commitment);
+        }
+        Ok(result)
+    }
+}
+
+/// The public P8 associated data for one position in a segment.
+#[derive(Clone, Copy, Debug)]
+pub struct SealAddress<'a> {
+    /// Effective P1 opener of this segment.
+    pub opener: &'a [u8; 32],
+    /// Independently chosen opaque key name in the published table.
+    pub key_id: &'a [u8; 32],
+    /// Writer-chosen separation between files.
+    pub context: &'a [u8],
+    /// Table index of the segment key.
+    pub index: u64,
+    /// Ordinary-frame ordinal within the segment.
+    pub ordinal: u64,
+}
+impl SealAddress<'_> {
+    fn encode(self, out: &mut [u8; 160]) -> Result<&[u8], SealError> {
+        if self.context.len() > 64 {
+            return Err(SealError::Context);
+        }
+        let mut w = Cursor::new(&mut out[..]);
+        w.write_all(&[0x85])?;
+        for field in [&self.opener[..], &self.key_id[..], self.context] {
+            head::write_bytes(&mut w, field)?;
+        }
+        head::write_head(&mut w, head::UNSIGNED, self.index)?;
+        head::write_head(&mut w, head::UNSIGNED, self.ordinal)?;
+        let n = w.position() as usize;
+        Ok(&out[..n])
+    }
+}
+
+/// Public outputs of a single seal.
+#[derive(Debug)]
+pub struct SealedPayload {
+    /// Full P8 synthetic commitment, including the 12-byte nonce prefix.
+    pub synthetic: [u8; 32],
+    /// Ciphertext followed by its 16-byte tag.
+    pub ciphertext: Vec<u8>,
+}
+
+/// A typed refusal of the P8 opening or sealing operation.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum SealError {
+    /// The key has exhausted its global count of seals.
+    Usage,
+    /// Context exceeds the registered bound.
+    Context,
+    /// Length is outside the P8 bounds.
+    Length,
+    /// GCM-SIV authentication failed.
+    Aead,
+    /// The complete synthetic value disagrees.
+    Commitment,
+    /// Allocation was refused.
+    Allocation(TryReserveError),
+    /// Encoding failed.
+    Encoding(io::Error),
+}
+
+purrdf_lex::variant_from!(SealError { Allocation(TryReserveError), Encoding(io::Error) });
+
+impl std::fmt::Display for SealError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Usage => f.write_str("the segment key exhausted its seal allowance"),
+            Self::Context => f.write_str("the key context exceeds 64 bytes"),
+            Self::Length => f.write_str("the sealed length is outside the cipher bounds"),
+            Self::Aead => f.write_str("sealed ciphertext authentication failed"),
+            Self::Commitment => f.write_str("the synthetic commitment differs"),
+            Self::Allocation(e) => e.fmt(f),
+            Self::Encoding(e) => e.fmt(f),
+        }
+    }
+}
+impl std::error::Error for SealError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Allocation(e) => Some(e),
+            Self::Encoding(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+impl purrdf_hash::error::StructuredError for SealError {
+    purrdf_hash::error_visit! {
+        Usage=>"seal_usage"{},Context=>"seal_context"{},Length=>"seal_length"{},
+        Aead=>"aead"{},Commitment=>"commitment"{},
+        Allocation(e)=>"seal_allocation"{"cause"=>Cause(e)},Encoding(e)=>"seal_encoding"{"cause"=>Cause(e)},
+    }
+}
+
+pub(super) fn padded_size(n: usize) -> Result<usize, SealError> {
+    if n > (1 << 27) {
+        return Err(SealError::Length);
+    }
+    if n < 2 {
+        return Ok(n);
+    }
+    let e = n.ilog2();
+    let quantum = 1usize << e.saturating_sub(e.ilog2() + 1);
+    Ok(n.next_multiple_of(quantum))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use purrdf_hash::hex;
+    use purrdf_lex::json;
+
+    #[test]
+    fn registered_hmac_schedule_and_aead_vectors() {
+        let h = json::read(include_str!(
+            "../../../tests/fixtures/v2/P8/p8-hmac-kat.json"
+        ))
+        .unwrap();
+        for case in h["cases"].as_array().unwrap() {
+            let key = hex::decode(case["key"].as_str().unwrap()).unwrap();
+            let message = hex::decode(case["message"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                *hmac(&key, &[&message]),
+                hex::decode_32(case["hmac_sha256"].as_str().unwrap()).unwrap()
+            );
+        }
+        let schedule = json::read(include_str!(
+            "../../../tests/fixtures/v2/P8/p8-key-schedule.json"
+        ))
+        .unwrap();
+        let case = &schedule["cases"][0];
+        let get = |name: &str| hex::decode_32(case[name].as_str().unwrap()).unwrap();
+        let key = SegmentKey::from_bytes(get("segment_key"));
+        assert_eq!(*key.aead, get("k_aead"));
+        assert_eq!(*key.commitment, get("k_commit"));
+        let kat = json::read(include_str!(
+            "../../../tests/fixtures/v2/P8/p8-aead-kat.json"
+        ))
+        .unwrap();
+        for case in kat["cases"].as_array().unwrap() {
+            let bytes = |name: &str| hex::decode(case[name].as_str().unwrap()).unwrap();
+            let cipher = Aes256GcmSiv::new_from_slice(&bytes("key")).unwrap();
+            let n: [u8; 12] = bytes("nonce").try_into().unwrap();
+            let nonce = aes_gcm_siv::Nonce::from(n);
+            let mut plaintext = bytes("plaintext");
+            let tag = cipher
+                .encrypt_inout_detached(&nonce, &bytes("aad"), plaintext.as_mut_slice().into())
+                .unwrap();
+            plaintext.extend_from_slice(&tag);
+            assert_eq!(plaintext, bytes("result"));
+        }
+    }
+}
