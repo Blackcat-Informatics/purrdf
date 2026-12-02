@@ -331,40 +331,77 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// Witness only a parsed constraint's own asserted parameter statements.
-    /// An unattached reifier or a false deactivation cannot change the model.
-    fn remember_replayed_annotations(&mut self, shape: &Term, triples: &[(&str, &Term)]) {
-        if self
+    /// Observe only a parsed constraint's own asserted parameter statements.
+    /// A false deactivation is an authored role, but cannot change a replayed model.
+    fn observe_parameter_overrides(
+        &mut self,
+        shape: &Term,
+        triples: &[(&str, &Term)],
+    ) -> Result<(), String> {
+        use crate::report::{InertRolePosition, InertRoleReason};
+        if self.data.reifiers().next().is_none() {
+            return Ok(());
+        }
+        let advisory_candidate = self.profile == ShaclProfile::REC_20170720;
+        let mut check_replay = self
             .annotation_index
             .replay
             .as_ref()
-            .is_none_or(|seen| seen.contains(shape))
-        {
-            return;
+            .is_some_and(|seen| !seen.contains(shape));
+        if !advisory_candidate && !check_replay {
+            return Ok(());
         }
         let Some(subject) = resolve_id(self.data, shape) else {
-            return;
+            return Ok(());
         };
-        let affected = triples.iter().any(|&(predicate, object)| {
-            let Some(target) = self.asserted_parameter_target(subject, predicate, object) else {
-                return false;
-            };
-            self.data.reifiers_of(target).any(|reifier| {
-                self.data
-                    .annotations_of(reifier)
-                    .any(|(key, value)| match self.data.resolve(key) {
-                        TermRef::Iri(sh::SEVERITY | sh::MESSAGE) => true,
-                        TermRef::Iri(sh::DEACTIVATED) => {
-                            let value = crate::term::term_id_to_native(self.data, value);
-                            super::node_expr::boolean_value(&value) != Some(false)
-                        }
-                        _ => false,
-                    })
-            })
-        });
-        if affected && let Some(seen) = self.annotation_index.replay.as_mut() {
-            seen.insert(shape.clone());
+        let emit_advisory = advisory_candidate && !self.is_parameter_declaration(shape);
+        if !emit_advisory && !check_replay {
+            return Ok(());
         }
+        for &(parameter, object) in triples {
+            let Some(target) = self.asserted_parameter_target(subject, parameter, object) else {
+                continue;
+            };
+            let reifiers = self
+                .data
+                .try_reifiers_of(target)
+                .map_err(|error| self.retain_native_refusal(crate::ShapesError::Storage(error)))?;
+            for reifier in reifiers {
+                for (key, value) in self.data.annotations_of(reifier) {
+                    let TermRef::Iri(predicate @ (sh::DEACTIVATED | sh::SEVERITY | sh::MESSAGE)) =
+                        self.data.resolve(key)
+                    else {
+                        continue;
+                    };
+                    if emit_advisory {
+                        self.record_inert_role(
+                            shape,
+                            predicate,
+                            InertRolePosition::ConstraintParameter {
+                                parameter: NamedNode::try_from_iri(parameter).map_err(|error| {
+                                    self.retain_native_refusal(crate::ShapesError::Storage(error))
+                                })?,
+                            },
+                            InertRoleReason::NotInProfile,
+                        )?;
+                    }
+                    if check_replay
+                        && (predicate != sh::DEACTIVATED
+                            || super::node_expr::boolean_value(&crate::term::term_id_to_native(
+                                self.data, value,
+                            )) != Some(false))
+                        && let Some(seen) = self.annotation_index.replay.as_mut()
+                    {
+                        seen.insert(shape.clone());
+                        check_replay = false;
+                        if !emit_advisory {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn asserted_parameter_target(
@@ -385,37 +422,6 @@ impl Parser<'_> {
         )
         .next()
         .map(|_| target)
-    }
-
-    fn record_inert_parameter_annotations(&self, shape: &Term, triples: &[(&str, &Term)]) {
-        use crate::report::{InertRolePosition, InertRoleReason};
-        if self.data.reifiers().next().is_none() {
-            return;
-        }
-        let Some(subject) = resolve_id(self.data, shape) else {
-            return;
-        };
-        for &(parameter, object) in triples {
-            if let Some(target) = self.asserted_parameter_target(subject, parameter, object) {
-                for reifier in self.data.reifiers_of(target) {
-                    for (predicate, _) in self.data.annotations_of(reifier) {
-                        if let TermRef::Iri(
-                            predicate @ (sh::DEACTIVATED | sh::SEVERITY | sh::MESSAGE),
-                        ) = self.data.resolve(predicate)
-                        {
-                            self.record_inert_role(
-                                shape,
-                                predicate,
-                                InertRolePosition::ConstraintParameter {
-                                    parameter: NamedNode::from(parameter),
-                                },
-                                InertRoleReason::NotInProfile,
-                            );
-                        }
-                    }
-                }
-            }
-        }
     }
 
     /// The annotation rows `(predicate, object)` on every reifier of the ASSERTED
@@ -626,9 +632,8 @@ impl Parser<'_> {
         shape: &Term,
         triples: &[(&str, &Term)],
     ) -> Result<Annotated, String> {
-        self.remember_replayed_annotations(shape, triples);
+        self.observe_parameter_overrides(shape, triples)?;
         if self.profile == ShaclProfile::REC_20170720 {
-            self.record_inert_parameter_annotations(shape, triples);
             return Ok(Annotated::Plain);
         }
         if self.annotation_index.is_empty() {

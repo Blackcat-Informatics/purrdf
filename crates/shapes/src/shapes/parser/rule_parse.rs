@@ -118,10 +118,15 @@ impl Parser<'_> {
         }
         let reads_rule_membership = self.profile.recognizes_native_role(sh::HAS_RULE);
         for (owner, _, member) in self.quads_with(None, Some(sh::HAS_RULE), None) {
+            // A linked member already executes as a shape rule. Membership
+            // of a declared rule set is handled separately below.
+            if linked.contains(&member) {
+                continue;
+            }
             if reads_rule_membership {
                 candidates.insert(member);
             } else {
-                self.record_inert_native_role(&owner, sh::HAS_RULE);
+                self.record_inert_native_role(&owner, sh::HAS_RULE)?;
             }
         }
         let mut globals: Vec<Term> = candidates
@@ -144,7 +149,7 @@ impl Parser<'_> {
                     sh::TRIPLE_RULE,
                     crate::report::InertRolePosition::ContextualForm,
                     crate::report::InertRoleReason::RequiresShapeAttachment,
-                );
+                )?;
                 continue;
             }
             global_rules.push(self.parse_rule(None, &node)?);
@@ -157,7 +162,7 @@ impl Parser<'_> {
             if reads_templates {
                 self.check_census(&template, "SPARQL rule template", &TEMPLATE_TERMS)?;
             } else {
-                self.record_inert_native_role(&template, sh::SPARQL_RULE_TEMPLATE);
+                self.record_inert_native_role(&template, sh::SPARQL_RULE_TEMPLATE)?;
             }
         }
         Ok(RuleGraph {
@@ -271,12 +276,14 @@ impl Parser<'_> {
         };
         let mut instances = ShaclInstances::new(self.data, self.profile);
         let mut out: Vec<Term> = Vec::new();
-        for (subject, _, _) in self.quads_with(None, Some(rdf::TYPE), None) {
-            if !out.contains(&subject)
-                && resolve_id(self.data, &subject)
-                    .is_some_and(|node| instances.is_instance(node, Some(class)))
+        let mut seen = ::purrdf_rdf::IdSet::default();
+        if let Some(rdf_type) = self.data.term_id_by_iri(rdf::TYPE) {
+            for quad in
+                quads_for_pattern_ids(self.data, None, Some(rdf_type), None, GraphFilter::AnyGraph)
             {
-                out.push(subject);
+                if seen.insert(quad.s) && instances.is_instance(quad.s, Some(class)) {
+                    out.push(crate::term::term_id_to_native(self.data, quad.s));
+                }
             }
         }
         crate::term::sort_terms_canonical(&mut out);
@@ -310,7 +317,10 @@ impl Parser<'_> {
         nodes.dedup();
         if !self.profile.recognizes_native_role(sh::RULE_SET) {
             for node in nodes {
-                self.record_inert_native_role(&node, sh::RULE_SET);
+                self.record_inert_native_role(&node, sh::RULE_SET)?;
+                for predicate in RULE_SET_TERMS {
+                    self.record_inert_native_property(&node, predicate)?;
+                }
             }
             return Ok(Vec::new());
         }
@@ -323,10 +333,10 @@ impl Parser<'_> {
                      instances of sh:RuleSet have an IRI\""
                 ));
             };
-            let mut rules = self.native_objects_of(&node, sh::HAS_RULE);
+            let mut rules = self.native_objects_of(&node, sh::HAS_RULE)?;
             crate::term::sort_terms_canonical(&mut rules);
             let mut includes: Vec<NamedNode> = Vec::new();
-            for value in self.native_objects_of(&node, sh::INCLUDES_RULE_SET) {
+            for value in self.native_objects_of(&node, sh::INCLUDES_RULE_SET)? {
                 let Term::NamedNode(iri) = value else {
                     return Err(format!(
                         "sh:includesRuleSet on rule set {node} must be an IRI, got {value}"
@@ -362,7 +372,7 @@ impl Parser<'_> {
     /// The `sh:ruleProcessor` values of `node`: "The values of sh:ruleProcessor are
     /// IRIs, or literals with datatype xsd:string."
     fn processors_of(&self, node: &Term) -> Result<Vec<Term>, String> {
-        let mut out = self.native_objects_of(node, sh::RULE_PROCESSOR);
+        let mut out = self.native_objects_of(node, sh::RULE_PROCESSOR)?;
         for value in &out {
             let ok = match value {
                 Term::NamedNode(_) => true,
@@ -500,7 +510,7 @@ impl Parser<'_> {
         let deactivated = self.deactivated_of(rule_node)?;
         let layer = self.numeric_of(rule_node, sh::LAYER)?;
         let order = self.numeric_of(rule_node, sh::ORDER)?;
-        let run_once = match self.native_first_object_of(rule_node, sh::RUN_ONCE) {
+        let run_once = match self.native_first_object_of(rule_node, sh::RUN_ONCE)? {
             None => false,
             Some(value) => crate::shapes::parser_boolean(&value).ok_or_else(|| {
                 format!(
@@ -597,7 +607,7 @@ impl Parser<'_> {
     /// one value for the property" `sh:deactivated`, `sh:layer`, `sh:order`, `sh:runOnce`.
     fn at_most_one(&self, node: &Term, predicates: &[&str]) -> Result<(), String> {
         for predicate in predicates {
-            if self.native_objects_of(node, predicate).len() > 1 {
+            if self.native_objects_of(node, predicate)?.len() > 1 {
                 return Err(format!(
                     "rule {node} has more than one value for <{predicate}>; SHACL 1.2 Inference \
                      Rules: \"Each rule may have at most one value\" for it"
@@ -611,7 +621,7 @@ impl Parser<'_> {
     /// xsd:decimal". A finite value only: the value partitions execution, and `NaN` or an
     /// infinity has no position.
     fn numeric_of(&self, node: &Term, predicate: &str) -> Result<Option<OrderKey>, String> {
-        let Some(value) = self.native_first_object_of(node, predicate) else {
+        let Some(value) = self.native_first_object_of(node, predicate)? else {
             return Ok(None);
         };
         let parsed = match &value {
@@ -652,7 +662,7 @@ impl Parser<'_> {
     /// value that is not an IRI names no derived triple and is refused.
     fn expected_predicates_of(&self, rule_node: &Term) -> Result<Vec<NamedNode>, String> {
         let mut predicates: Vec<NamedNode> = Vec::new();
-        for value in self.native_objects_of(rule_node, sh::EXPECTED_PREDICATE) {
+        for value in self.native_objects_of(rule_node, sh::EXPECTED_PREDICATE)? {
             let Term::NamedNode(predicate) = value else {
                 return Err(format!(
                     "sh:expectedPredicate on rule {rule_node} must be an IRI (a predicate), got \

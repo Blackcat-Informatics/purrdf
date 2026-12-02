@@ -115,10 +115,10 @@ pub(crate) fn inert_shape_target(
     data: &ShaclData,
     shape: &Term,
     profile: crate::profile::ShaclProfile,
-) -> Option<crate::report::InertProfileRole> {
+) -> Result<Option<crate::report::InertProfileRole>, purrdf_lex::allocation::StorageError> {
     (!profile.reads_explicit_shape_targets() && shape_target_subjects(data, shape).next().is_some())
         .then(|| {
-            crate::report::InertProfileRole::new(
+            crate::report::InertProfileRole::try_new(
                 sh::SHAPE,
                 shape,
                 crate::report::InertRolePosition::DataTarget,
@@ -126,6 +126,7 @@ pub(crate) fn inert_shape_target(
                 crate::report::InertRoleReason::NotInProfile,
             )
         })
+        .transpose()
 }
 
 /// The nodes of the data graph that conform to `shape`, the value of one

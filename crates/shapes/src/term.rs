@@ -73,6 +73,13 @@ purrdf_lex::constructors! {
 }
 
 impl NamedNode {
+    pub(crate) fn try_from_iri(iri: &str) -> Result<Self, purrdf_lex::allocation::StorageError> {
+        let mut resident = purrdf_lex::allocation::Resident;
+        purrdf_lex::allocation::Memory::new(&mut resident)
+            .string(iri)
+            .map(Self)
+    }
+
     /// The IRI string.
     #[inline]
     pub fn as_str(&self) -> &str {

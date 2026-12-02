@@ -519,7 +519,9 @@ impl Parser<'_> {
         // evaluate, so it is refused rather than loaded green.
         let select = self.first_string_object(id, sh::SELECT);
         let ask = self.first_string_object(id, sh::ASK);
-        let body_expression = self.native_first_object_of(id, sh::BODY_EXPRESSION);
+        let body_expression = self
+            .native_first_object_of(id, sh::BODY_EXPRESSION)
+            .map_err(|message| (None, message))?;
         // SHACL Advanced Features, "SPARQL-based Functions": "SPARQL-based functions have
         // exactly one value for either sh:ask or sh:select" (`SPARQLFunction-query`).
         const BODY_RULE: Option<&str> = Some("SPARQLFunction-query");

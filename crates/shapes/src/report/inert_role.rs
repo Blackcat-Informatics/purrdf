@@ -3,6 +3,8 @@
 
 use std::cmp::Ordering;
 
+use purrdf_lex::allocation::StorageError;
+
 use crate::profile::ShaclProfile;
 use crate::term::{NamedNode, Term};
 
@@ -47,20 +49,40 @@ pub struct InertProfileRole {
 }
 
 impl InertProfileRole {
-    pub(crate) fn new(
+    pub(crate) fn try_new(
         term: &str,
         owner: &Term,
         position: InertRolePosition,
         profile: ShaclProfile,
         reason: InertRoleReason,
-    ) -> Self {
-        Self {
-            term: NamedNode::from(term),
-            owner: owner.clone(),
+    ) -> Result<Self, StorageError> {
+        Ok(Self {
+            term: NamedNode::try_from_iri(term)?,
+            owner: owner.try_clone()?,
             position,
             profile,
             reason,
-        }
+        })
+    }
+
+    pub(crate) fn try_clone(&self) -> Result<Self, StorageError> {
+        let position = match &self.position {
+            InertRolePosition::NativeRole => InertRolePosition::NativeRole,
+            InertRolePosition::DataTarget => InertRolePosition::DataTarget,
+            InertRolePosition::ContextualForm => InertRolePosition::ContextualForm,
+            InertRolePosition::ConstraintParameter { parameter } => {
+                InertRolePosition::ConstraintParameter {
+                    parameter: NamedNode::try_from_iri(parameter.as_str())?,
+                }
+            }
+        };
+        Self::try_new(
+            self.term.as_str(),
+            &self.owner,
+            position,
+            self.profile,
+            self.reason,
+        )
     }
 
     /// The vocabulary term used in the inactive role.

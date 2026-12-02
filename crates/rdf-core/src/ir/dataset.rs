@@ -1965,18 +1965,37 @@ impl RdfDataset {
         self.reifier_rows_for_target(triple).map(|(r, _, _)| r)
     }
 
+    /// Look up reifiers of a triple term without panicking on index allocation.
+    ///
+    /// # Errors
+    /// Returns the storage refusal from preparing the target index.
+    pub fn try_reifiers_of(
+        &self,
+        triple: TermId,
+    ) -> Result<impl Iterator<Item = TermId> + '_, purrdf_lex::allocation::StorageError> {
+        self.try_reifier_rows_for_target(triple)
+            .map(|rows| rows.map(|(r, _, _)| r))
+    }
+
     fn reifier_rows_for_target(
         &self,
         triple: TermId,
     ) -> impl ExactSizeIterator<Item = ReifierRow> + '_ {
-        let order = self
-            .try_reifier_targets()
-            .expect("host cannot allocate a resident reifier index");
+        self.try_reifier_rows_for_target(triple)
+            .expect("host cannot allocate a resident reifier index")
+    }
+
+    fn try_reifier_rows_for_target(
+        &self,
+        triple: TermId,
+    ) -> Result<impl ExactSizeIterator<Item = ReifierRow> + '_, purrdf_lex::allocation::StorageError>
+    {
+        let order = self.try_reifier_targets()?;
         let start = order.partition_point(|&index| self.reifiers[index as usize].1 < triple);
         let end = order.partition_point(|&index| self.reifiers[index as usize].1 <= triple);
-        order[start..end]
+        Ok(order[start..end]
             .iter()
-            .map(|&index| self.reifiers[index as usize])
+            .map(|&index| self.reifiers[index as usize]))
     }
 
     fn try_reifier_targets(&self) -> Result<&[u32], purrdf_lex::allocation::StorageError> {
@@ -3024,7 +3043,7 @@ mod tests {
         let mut resident = Resident;
         let mut memory = Memory::new(&mut resident);
         for _ in 0..3 {
-            assert_eq!(dataset.try_reifier_targets(), Err(expected));
+            assert_eq!(dataset.try_reifiers_of(target).err(), Some(expected));
             assert_eq!(
                 dataset.warm_query_indexes_with_memory(&mut memory),
                 Err(expected)
@@ -3035,7 +3054,7 @@ mod tests {
         dataset.indexes.capacity = LocalCapacity::Native;
         dataset.warm_query_indexes_with_memory(&mut memory).unwrap();
         assert_eq!(memory.admitted_bytes(), 3 * 8 * size_of::<u32>());
-        assert_eq!(dataset.reifiers_of(target).count(), 3);
+        assert_eq!(dataset.try_reifiers_of(target).unwrap().count(), 3);
         dataset.warm_query_indexes_with_memory(&mut memory).unwrap();
         assert_eq!(memory.admitted_bytes(), 3 * 8 * size_of::<u32>());
     }

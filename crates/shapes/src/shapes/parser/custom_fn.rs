@@ -171,7 +171,11 @@ impl Parser<'_> {
             ids.dedup();
             if !self.profile.recognizes_native_role(class.iri()) {
                 for owner in ids {
-                    self.record_inert_native_role(&owner, class.iri());
+                    if class != FunctionClass::Plain
+                        || matches!(&owner, Term::NamedNode(iri) if crate::spec::native_function(iri.as_str()).is_some())
+                    {
+                        self.record_inert_native_role(&owner, class.iri())?;
+                    }
                 }
                 continue;
             }

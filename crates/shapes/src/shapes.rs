@@ -2789,7 +2789,7 @@ impl<'s> Parser<'s> {
                     && !instances.has_implicit_class_target(node)
                 {
                     let owner = crate::term::term_id_to_native(self.data, node);
-                    self.record_inert_native_role(&owner, sh::SHAPE_CLASS);
+                    self.record_inert_native_role(&owner, sh::SHAPE_CLASS)?;
                 }
                 let node_shape = instances.is_node_shape(node);
                 let property_shape = instances.is_property_shape(node);
@@ -2816,7 +2816,7 @@ impl<'s> Parser<'s> {
                 if self.profile.recognizes_native_role(pred) {
                     shape_ids.insert(subject);
                 } else {
-                    self.record_inert_native_role(&subject, pred);
+                    self.record_inert_native_role(&subject, pred)?;
                 }
             }
         }
@@ -3354,38 +3354,47 @@ impl<'s> Parser<'s> {
     }
 
     /// Read a predicate only in its built-in SHACL role.
-    fn native_objects_of(&self, subject: &Term, predicate: &str) -> Vec<Term> {
+    fn native_objects_of(&self, subject: &Term, predicate: &str) -> Result<Vec<Term>, String> {
         if self.profile.recognizes_native_role(predicate) {
-            self.objects_of(subject, predicate)
+            Ok(self.objects_of(subject, predicate))
         } else {
-            self.record_inert_native_property(subject, predicate);
-            Vec::new()
+            self.record_inert_native_property(subject, predicate)?;
+            Ok(Vec::new())
         }
     }
 
     /// Read the first object only in its built-in SHACL role.
-    fn native_first_object_of(&self, subject: &Term, predicate: &str) -> Option<Term> {
+    fn native_first_object_of(
+        &self,
+        subject: &Term,
+        predicate: &str,
+    ) -> Result<Option<Term>, String> {
         if self.profile.recognizes_native_role(predicate) {
-            self.first_object_of(subject, predicate)
+            Ok(self.first_object_of(subject, predicate))
         } else {
-            self.record_inert_native_property(subject, predicate);
-            None
+            self.record_inert_native_property(subject, predicate)?;
+            Ok(None)
         }
     }
 
-    fn record_inert_native_property(&self, owner: &Term, predicate: &str) {
-        if self.has_source_property(owner, predicate) {
-            self.record_inert_native_role(owner, predicate);
+    fn record_inert_native_property(&self, owner: &Term, predicate: &str) -> Result<(), String> {
+        if self.has_source_property(owner, predicate)
+            && !(crate::spec::census::classify(predicate)
+                .is_some_and(crate::spec::census::CensusRow::on_shape)
+                && self.is_parameter_declaration(owner))
+        {
+            self.record_inert_native_role(owner, predicate)?;
         }
+        Ok(())
     }
 
-    fn record_inert_native_role(&self, owner: &Term, term: &str) {
+    fn record_inert_native_role(&self, owner: &Term, term: &str) -> Result<(), String> {
         self.record_inert_role(
             owner,
             term,
             crate::report::InertRolePosition::NativeRole,
             crate::report::InertRoleReason::NotInProfile,
-        );
+        )
     }
 
     fn has_source_property(&self, owner: &Term, predicate: &str) -> bool {
@@ -3406,23 +3415,51 @@ impl<'s> Parser<'s> {
         .is_some()
     }
 
+    fn is_parameter_declaration(&self, owner: &Term) -> bool {
+        let Some(owner) = crate::data::resolve_id(self.data, owner) else {
+            return false;
+        };
+        if let Some(predicate) = self.data.term_id_by_iri(sh::PARAMETER_PROPERTY)
+            && crate::data::quads_for_pattern_ids(
+                self.data,
+                None,
+                Some(predicate),
+                Some(owner),
+                GraphFilter::AnyGraph,
+            )
+            .next()
+            .is_some()
+        {
+            return true;
+        }
+        self.data
+            .term_id_by_iri(sh::PARAMETER)
+            .is_some_and(|class| {
+                ShaclInstances::new(self.data, self.profile).is_instance(owner, Some(class))
+            })
+    }
+
     fn record_inert_role(
         &self,
         owner: &Term,
         term: &str,
         position: crate::report::InertRolePosition,
         reason: crate::report::InertRoleReason,
-    ) {
-        self.sparql_sources
-            .borrow_mut()
-            .inert_roles
-            .insert(crate::report::InertProfileRole::new(
-                term,
-                owner,
-                position,
-                self.profile,
-                reason,
-            ));
+    ) -> Result<(), String> {
+        use purrdf_lex::allocation::StorageError;
+        let refusal = |error| self.retain_native_refusal(ShapesError::Storage(error));
+        let role =
+            crate::report::InertProfileRole::try_new(term, owner, position, self.profile, reason)
+                .map_err(refusal)?;
+        let mut sources = self.sparql_sources.borrow_mut();
+        if !sources.inert_roles.contains(&role) {
+            sources
+                .inert_roles
+                .try_reserve(1)
+                .map_err(|_| refusal(StorageError::AllocationFailed))?;
+            sources.inert_roles.insert(role);
+        }
+        Ok(())
     }
 
     /// Return the first object for `(subject, predicate, ?)`, if any.
@@ -3800,7 +3837,7 @@ impl<'s> Parser<'s> {
         // set of nodes in a data graph DG that conform to w is a target from DG for
         // s in SG." The value is parsed the way `sh:node`'s is: one carrying
         // `sh:path` is a property shape, not a node shape whose path is discarded.
-        let mut wheres: Vec<Term> = self.native_objects_of(id, sh::TARGET_WHERE);
+        let mut wheres: Vec<Term> = self.native_objects_of(id, sh::TARGET_WHERE)?;
         crate::term::sort_terms_canonical(&mut wheres);
         for w in wheres {
             if !matches!(w, Term::NamedNode(_) | Term::BlankNode(_)) {
@@ -4153,7 +4190,7 @@ impl<'s> Parser<'s> {
 
         let box_roles = self.box_roles_of(ps_node)?;
         let reification_required_term =
-            self.native_first_object_of(ps_node, sh::REIFICATION_REQUIRED);
+            self.native_first_object_of(ps_node, sh::REIFICATION_REQUIRED)?;
         let mut reification_required = match &reification_required_term {
             None => false,
             Some(value) => parser::node_expr::boolean_value(value).ok_or_else(|| {
@@ -4164,7 +4201,8 @@ impl<'s> Parser<'s> {
             })?,
         };
 
-        let mut reifier_shape_nodes: Vec<Term> = self.native_objects_of(ps_node, sh::REIFIER_SHAPE);
+        let mut reifier_shape_nodes: Vec<Term> =
+            self.native_objects_of(ps_node, sh::REIFIER_SHAPE)?;
         crate::term::sort_terms_canonical(&mut reifier_shape_nodes);
         if (!reifier_shape_nodes.is_empty() || reification_required)
             && !matches!(path, Path::Predicate(_))
@@ -4264,17 +4302,19 @@ impl<'s> Parser<'s> {
         if predicate == sh::DEFAULT_VALUE
             && self.profile == crate::profile::ShaclProfile::REC_20170720
         {
-            if self.has_source_property(ps_node, predicate) {
+            if self.has_source_property(ps_node, predicate)
+                && !self.is_parameter_declaration(ps_node)
+            {
                 self.record_inert_role(
                     ps_node,
                     predicate,
                     crate::report::InertRolePosition::ContextualForm,
                     crate::report::InertRoleReason::MetadataOnly,
-                );
+                )?;
             }
             return Ok(None);
         }
-        let mut values: Vec<Term> = self.native_objects_of(ps_node, predicate);
+        let mut values: Vec<Term> = self.native_objects_of(ps_node, predicate)?;
         let local = if predicate == sh::VALUES {
             "sh:values"
         } else {

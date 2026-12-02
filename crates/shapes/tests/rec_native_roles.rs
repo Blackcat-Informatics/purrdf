@@ -43,6 +43,9 @@ fn complete_advisories_preserve_validation_and_survive_product_restore() {
         ex:R rdf:reifies <<( ex:S sh:nodeKind sh:Literal )>>; sh:message "draft" .
         ex:Unused rdf:reifies <<( ex:S sh:nodeKind sh:IRI )>>; sh:severity sh:Info .
         ex:Ordinary sh:minListLength 12 .
+        ex:Abstract a sh:NodeExpressionFunction .
+        ex:F a sh:SPARQLFunction; sh:parameter ex:Arg; sh:ask "ASK {}" .
+        ex:Arg sh:path ex:arg; sh:defaultValue ex:documented; sh:minListLength 1; sh:minCount 1 .
     "#;
     let control_data = turtle::data(PREFIXES, "ex:other sh:shape ex:Unknown .");
     let data = turtle::data(
@@ -50,7 +53,11 @@ fn complete_advisories_preserve_validation_and_survive_product_restore() {
         "ex:linked sh:shape ex:S . ex:other sh:shape ex:Unknown .",
     );
     let body = format!("{base}\n{roles}");
-    let parsed = Arc::new(parse(REC, &body).unwrap());
+    let rec_body = format!(
+        r#"{body}
+        ex:Doc rdf:reifies <<( ex:Arg sh:minCount 1 )>>; sh:message "documentation" ."#
+    );
+    let parsed = Arc::new(parse(REC, &rec_body).unwrap());
     let report = validate_complete_dataset(Arc::clone(&data), Arc::clone(&parsed)).unwrap();
     let control =
         validate_complete_dataset(control_data, Arc::new(parse(REC, base).unwrap())).unwrap();
@@ -564,6 +571,12 @@ fn later_rule_declarations_and_metadata_leave_attached_af_running() {
         objects
     };
     let rec = parse(REC, shapes).expect("later declarations are inert RDF");
+    let report = validate_complete_dataset(Arc::clone(&data), Arc::new(rec.clone())).unwrap();
+    assert!(
+        report.inert_roles().iter().any(|role| role.term().as_str() == sh::HAS_RULE
+            && matches!(role.owner(), Term::NamedNode(owner) if owner.as_str() == "http://example.org/Selected")),
+        "a declared rule set's membership is inactive even when the member is an attached rule",
+    );
     assert_eq!(
         run(&rec, &RuleOptions::default()),
         ["<http://example.org/attached>"],
@@ -625,6 +638,7 @@ fn rule_set_membership_on_an_attached_af_rule_is_inert_under_rec() {
     let body = r"
         ex:S sh:targetNode ex:item; sh:rule ex:R .
         ex:R a sh:TripleRule; sh:subject ex:item; sh:predicate ex:marker; sh:object ex:attached .
+        ex:Ordinary sh:hasRule ex:R .
     ";
     let annotated = format!("{body} ex:R sh:hasRule ex:Unused .");
     let data = turtle::data(PREFIXES, "");

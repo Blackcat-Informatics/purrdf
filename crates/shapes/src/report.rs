@@ -697,7 +697,7 @@ pub struct CompleteValidationReport {
     context: Arc<ReportSourceContext>,
     profile: crate::profile::ShaclProfile,
     cycles: Vec<crate::recursion::RecursionCycle>,
-    inert_roles: Box<[InertProfileRole]>,
+    inert_roles: Vec<InertProfileRole>,
 }
 
 impl CompleteValidationReport {
@@ -719,7 +719,7 @@ impl CompleteValidationReport {
             legacy,
             evidence: evidence.into_boxed_slice(),
             cycles: Vec::new(),
-            inert_roles: Box::default(),
+            inert_roles: Vec::new(),
             context,
             profile,
         }
@@ -756,7 +756,7 @@ impl CompleteValidationReport {
     pub(crate) fn with_inert_roles(mut self, mut roles: Vec<InertProfileRole>) -> Self {
         roles.sort_unstable_by(InertProfileRole::canonical_cmp);
         roles.dedup();
-        self.inert_roles = roles.into_boxed_slice();
+        self.inert_roles = roles;
         self
     }
 
