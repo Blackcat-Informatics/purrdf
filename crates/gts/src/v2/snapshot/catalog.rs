@@ -347,21 +347,24 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
             .checked_sub(MARK)
             .ok_or(SnapshotError::NotPublished)?;
         let window = self.size.min(CLOSE + MARK);
-        let count = if method == BootstrapRead::Prefetch
-            && window <= self.limits.per_request
+        let suffix = if method == BootstrapRead::Prefetch
+            && window > MARK
             && window <= self.limits.range_output
-            && window <= self.limits.physical.saturating_sub(self.usage.physical)
         {
-            window
+            // The logical suffix can intersect several smaller P4 units. The
+            // backing input admits each physical read and keeps attempted work charged.
+            match self.fetch(self.size - window, window) {
+                Err(SnapshotError::Capacity) => self.fetch(marker, MARK),
+                result => result,
+            }
         } else {
-            MARK
-        };
-        let suffix = self.fetch(self.size - count, count)?;
+            self.fetch(marker, MARK)
+        }?;
         let split = suffix.len() - MARK as usize;
         let (data, locator) = suffix.split_at(split);
         let back = distance(locator, marker)?;
         let start = marker - back;
-        if count == MARK {
+        if data.is_empty() {
             let close = self.fetch(start, back)?;
             self.check_segment(start, &close, locator, pin)
         } else {

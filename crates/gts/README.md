@@ -77,12 +77,16 @@ catalog to a non-seekable sink. The caller supplies the immutable source's
 current length and certified offers with their first eligible source positions.
 Publication groups up to 16 consecutive keys per catalog page within the
 writer's decoded frame limit. It checks the entire catalog and closing extent
-before emitting pages.
+before emitting pages. A sink error can leave a partial append. Keep the previous
+immutable extent and pin addressable until the new publication is complete and
+durable.
 Use `append_derivation` or `append_checkpoint` to issue a complete signed
 assertion segment that can also be distributed independently.
 `SnapshotReader::open` checks the publication at an immutable extent's end.
 `BootstrapRead::Exact` fetches the locator and then its bounded segment.
-`BootstrapRead::Prefetch` can fetch both in one suffix of up to 429 bytes.
+`BootstrapRead::Prefetch` can fetch both in one logical suffix of up to 429
+bytes. A declared P4 object charges the actual carrier or external ranges
+required to serve it. Exact fallback retains any reads already charged.
 `SnapshotReader::select` opens the default manifest directly or follows
 catalog pages for a named state, dataset or manifest. Supply a trusted
 publication pin to authenticate the inventory. Derivation and freshness each
@@ -90,7 +94,8 @@ require their own evidence. A missing range or exhausted budget returns an error
 
 A whole generation-two read records each verified catalog and its immutable
 prefix length in `RdfGraph::snapshot_publications`. An incremental read emits
-`forward::Event::SnapshotPublication` when its closing item arrives. The native
+`forward::Event::SnapshotPublication` for the verified prefix when its closing
+item arrives. Further items can invalidate the locator at a later extent. The native
 metadata frames advance the ordinary P1 chain and P5 ranges. The RDF fold
 retains the source data and its independently named earlier state. A misplaced
 or false locator produces a storage finding. Registry-three snapshot support is

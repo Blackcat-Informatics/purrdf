@@ -339,10 +339,11 @@ fn composite_checkpoints_fit_the_portable_frame_and_a_partial_sink_stops_the_cha
         .unwrap();
     let bytes = writer.into_inner();
     assert!(location.encoded <= super::authority::MAX_AUTHORITY_FRAME as u64);
-    assert_eq!(
-        frame(&bytes).verify(&keys).unwrap().unwrap().signer(),
-        &key_id
-    );
+    let authority = AuthorityFrame {
+        bytes: &bytes[location.start as usize..(location.start + location.encoded) as usize],
+        ..frame(&bytes)
+    };
+    assert_eq!(authority.verify(&keys).unwrap().unwrap().signer(), &key_id);
     // A sink that fits the signed frame but tears the commit cannot be reused.
     let mut short = vec![0; bytes.len() - 1];
     let mut writer = SnapshotWriter::new(short.as_mut_slice(), 0, 8192).unwrap();

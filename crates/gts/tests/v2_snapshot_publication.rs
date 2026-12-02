@@ -46,11 +46,18 @@ fn cold_and_forward_open_preserve_the_publication_during_relocation() {
             "f096a99818a3787197a37286d3c925aaecd7eefcaf1da1dfbe25669b8b3b30c3",
         ),
     ] {
-        for padding in [0, 1_u64 << 43] {
+        let tail = file.len() - 11;
+        let distance = u64::from_be_bytes(file[tail + 3..].try_into().unwrap()) as usize;
+        for (padding, per_request) in [(0, 429), (1_u64 << 43, 428)] {
+            let mut callbacks = Vec::new();
             let mut reader = SnapshotReader::new(
                 padding + file.len() as u64,
-                BOUNDS,
+                SnapshotBounds {
+                    per_request,
+                    ..BOUNDS
+                },
                 |at: u64, out: &mut [u8]| {
+                    callbacks.push((at - padding, out.len()));
                     transport(
                         file,
                         at.checked_sub(padding)
@@ -62,16 +69,22 @@ fn cold_and_forward_open_preserve_the_publication_during_relocation() {
             let catalog = reader
                 .open(BootstrapRead::Prefetch, Some(digest(pin)))
                 .unwrap();
-            assert_eq!(reader.traffic().requests, 1);
-            assert_eq!(reader.traffic().physical, 429);
+            let expected = if per_request == 429 {
+                vec![(file.len() as u64 - 429, 429)]
+            } else {
+                vec![(tail as u64, 11), ((tail - distance) as u64, distance)]
+            };
+            assert_eq!(reader.traffic().requests, expected.len() as u64);
+            assert_eq!(
+                reader.traffic().physical,
+                expected.iter().map(|(_, n)| *n as u64).sum::<u64>()
+            );
             let selection = reader.select(&catalog, None).unwrap().unwrap();
             assert_eq!(selection.counts(), [3, 1, 0]);
             assert_eq!(
                 selection.dataset(),
                 digest("eced74c6dc666e94bd25ed060c0e85cf168e5bd9b849b3a33b09a18d8f54abcc")
             );
-            let tail = file.len() - 11;
-            let distance = u64::from_be_bytes(file[tail + 3..].try_into().unwrap()) as usize;
             assert_eq!(
                 reader
                     .check_segment(
@@ -83,6 +96,7 @@ fn cold_and_forward_open_preserve_the_publication_during_relocation() {
                     .unwrap(),
                 catalog
             );
+            assert_eq!(&callbacks[..expected.len()], &expected);
         }
     }
 }
@@ -204,7 +218,7 @@ fn packed_native_reads_share_the_decode_allowance_and_reuse_one_physical_read() 
         assert_eq!(reader.traffic(), SnapshotTraffic::default());
         assert_eq!(callbacks.get(), 0);
         let selected = reader
-            .open(BootstrapRead::Exact, Some(digest(PIN)))
+            .open(BootstrapRead::Prefetch, Some(digest(PIN)))
             .and_then(|c| reader.select(&c, None));
         if limit == 2450 && encoded_limit == 1357 {
             assert_eq!(selected.unwrap().unwrap().counts(), [3, 1, 0]);
@@ -504,7 +518,7 @@ fn loose_recipe_and_external_transports_recover_the_same_frozen_row() {
         encoded: 90,
         decoded: 11,
     };
-    for (carrier, declaration, requests, physical, decoded) in [
+    for (carrier, declaration, per_request, requests, physical, decoded) in [
         (
             include_bytes!("fixtures/v2/proposals/snapshot-publication/object-inline.bin")
                 .as_slice(),
@@ -516,6 +530,7 @@ fn loose_recipe_and_external_transports_recover_the_same_frozen_row() {
                 "e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc",
                 "c803b4ba27c786f964d66dc1faeaa0711fc4bb06440fa39897296259e86d7f51",
             ),
+            1930,
             1,
             1930,
             2254,
@@ -531,6 +546,7 @@ fn loose_recipe_and_external_transports_recover_the_same_frozen_row() {
                 "a360648371a5c2a489182b5ae0126ce698b82ff454e018b48484f7e8509d7afc",
                 "bfabe433318251f71150b6e148751a44b3756ef34177dd780435ca5886519587",
             ),
+            1023,
             5,
             4288,
             4142,
@@ -546,6 +562,7 @@ fn loose_recipe_and_external_transports_recover_the_same_frozen_row() {
                 "e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc",
                 "bb74a9fb595cb5117e5ac1c230c90c2cb92200c4a57df04fac5117ca68eda3e1",
             ),
+            420,
             5,
             942,
             443,
@@ -570,9 +587,16 @@ fn loose_recipe_and_external_transports_recover_the_same_frozen_row() {
                     .map(|(_, m)| *m)
             },
         );
-        let mut reader = SnapshotReader::new(object.length, BOUNDS, source);
+        let mut reader = SnapshotReader::new(
+            object.length,
+            SnapshotBounds {
+                per_request,
+                ..BOUNDS
+            },
+            source,
+        );
         let catalog = reader
-            .open(BootstrapRead::Exact, Some(digest(PIN)))
+            .open(BootstrapRead::Prefetch, Some(digest(PIN)))
             .unwrap();
         let selected = reader.select(&catalog, None).unwrap().unwrap();
         assert_eq!(
@@ -596,8 +620,10 @@ fn whole_and_incremental_reads_keep_source_states_and_validate_the_observed_clos
     let source = include_bytes!("fixtures/v2/proposals/snapshot-publication/source.bin");
     let mut appended = [source.as_slice(), FILE].concat();
     let end = appended.len() as u64;
-    // A following complete segment makes the first publication historical.
-    appended.extend_from_slice(source);
+    // The distinct trailing segment contributes a blob and cannot recreate the original state.
+    let mut trailing = purrdf_gts::v2::SegmentWriter::new(&mut appended).unwrap();
+    trailing.add_blob(b"after publication", None).unwrap();
+    let last_state = trailing.add_commit().unwrap();
     for valid in [true, false] {
         if !valid {
             appended[end as usize - 1] ^= 1;
@@ -617,6 +643,13 @@ fn whole_and_incremental_reads_keep_source_states_and_validate_the_observed_clos
             1
         );
         assert_eq!(graph.rdf.lines().count(), 1);
+        assert!(graph.read_state(&last_state).unwrap().is_some());
+        assert!(
+            graph
+                .blobs
+                .iter()
+                .any(|blob| blob.bytes.as_ref() == b"after publication")
+        );
         assert_eq!(graph.left_out, 0);
         let mut publications = Vec::new();
         let mut stream = Stream::new(ReadCapacity::default());
