@@ -1124,81 +1124,95 @@ fn aes_byte_field_quality() {
     quality::byte_field_quality::<AesFixedHasher>("aes");
 }
 
-purrdf_testkit::harness_main!(
-    #[cfg(not(target_arch = "wasm32"))]
-    record_vectors_when_asked,
-    portable_vectors_are_reproduced,
-    portable_structured_fields_do_not_cancel,
-    short_packing_preserves_every_byte,
-    #[cfg(all(
-        any(target_arch = "x86_64", target_arch = "aarch64"),
-        target_endian = "little",
-        target_feature = "aes"
-    ))]
-    aes_vectors_are_reproduced,
-    mixed_fields_preserve_context,
-    the_selected_function_answers_its_own_vectors,
-    integers_share_one_word,
-    #[cfg(not(target_arch = "wasm32"))]
-    portable_avalanche_integers,
-    #[cfg(not(target_arch = "wasm32"))]
-    portable_avalanche_short_slices,
-    #[cfg(not(target_arch = "wasm32"))]
-    portable_avalanche_long_slices,
-    #[cfg(all(
-        any(target_arch = "x86_64", target_arch = "aarch64"),
-        target_endian = "little",
-        target_feature = "aes"
-    ))]
-    aes_avalanche_long_slices,
-    #[cfg(all(
-        any(target_arch = "x86_64", target_arch = "aarch64"),
-        target_endian = "little",
-        target_feature = "aes"
-    ))]
-    aes_has_no_integer_collisions,
-    #[cfg(all(
-        any(target_arch = "x86_64", target_arch = "aarch64"),
-        target_endian = "little",
-        target_feature = "aes"
-    ))]
-    aes_avalanche_short_slices,
-    #[cfg(all(
-        any(target_arch = "x86_64", target_arch = "aarch64"),
-        target_endian = "little",
-        target_feature = "aes"
-    ))]
-    aes_avalanche_integers,
-    #[cfg(not(target_arch = "wasm32"))]
-    portable_has_no_integer_collisions,
-    #[cfg(not(target_arch = "wasm32"))]
-    portable_has_no_sparse_key_collisions,
-    #[cfg(all(
-        any(target_arch = "x86_64", target_arch = "aarch64"),
-        target_endian = "little",
-        target_feature = "aes"
-    ))]
-    aes_has_no_sparse_key_collisions,
-    #[cfg(not(target_arch = "wasm32"))]
-    portable_is_uniform,
-    #[cfg(not(target_arch = "wasm32"))]
-    portable_terminal_hash_quality,
-    #[cfg(all(
-        any(target_arch = "x86_64", target_arch = "aarch64"),
-        target_endian = "little",
-        target_feature = "aes"
-    ))]
-    aes_terminal_hash_quality,
-    #[cfg(all(
-        any(target_arch = "x86_64", target_arch = "aarch64"),
-        target_endian = "little",
-        target_feature = "aes"
-    ))]
-    aes_is_uniform,
-    #[cfg(all(
-        any(target_arch = "x86_64", target_arch = "aarch64"),
-        target_endian = "little",
-        target_feature = "aes"
-    ))]
-    aes_byte_field_quality,
-);
+fn main() -> std::process::ExitCode {
+    use purrdf_testkit::harness::{self, Trial};
+
+    macro_rules! trial {
+        ($case:ident, $ignored:literal) => {
+            Trial::test(stringify!($case), || {
+                $case();
+                Ok(())
+            })
+            .with_ignored_flag($ignored)
+        };
+    }
+
+    harness::main([
+        #[cfg(not(target_arch = "wasm32"))]
+        trial!(record_vectors_when_asked, false),
+        trial!(portable_vectors_are_reproduced, false),
+        trial!(portable_structured_fields_do_not_cancel, false),
+        trial!(short_packing_preserves_every_byte, false),
+        #[cfg(all(
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            target_endian = "little",
+            target_feature = "aes"
+        ))]
+        trial!(aes_vectors_are_reproduced, false),
+        trial!(mixed_fields_preserve_context, false),
+        trial!(the_selected_function_answers_its_own_vectors, false),
+        trial!(integers_share_one_word, false),
+        #[cfg(not(target_arch = "wasm32"))]
+        trial!(portable_avalanche_integers, true),
+        #[cfg(not(target_arch = "wasm32"))]
+        trial!(portable_avalanche_short_slices, true),
+        #[cfg(not(target_arch = "wasm32"))]
+        trial!(portable_avalanche_long_slices, true),
+        #[cfg(all(
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            target_endian = "little",
+            target_feature = "aes"
+        ))]
+        trial!(aes_avalanche_long_slices, true),
+        #[cfg(all(
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            target_endian = "little",
+            target_feature = "aes"
+        ))]
+        trial!(aes_has_no_integer_collisions, true),
+        #[cfg(all(
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            target_endian = "little",
+            target_feature = "aes"
+        ))]
+        trial!(aes_avalanche_short_slices, true),
+        #[cfg(all(
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            target_endian = "little",
+            target_feature = "aes"
+        ))]
+        trial!(aes_avalanche_integers, true),
+        #[cfg(not(target_arch = "wasm32"))]
+        trial!(portable_has_no_integer_collisions, true),
+        #[cfg(not(target_arch = "wasm32"))]
+        trial!(portable_has_no_sparse_key_collisions, true),
+        #[cfg(all(
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            target_endian = "little",
+            target_feature = "aes"
+        ))]
+        trial!(aes_has_no_sparse_key_collisions, true),
+        #[cfg(not(target_arch = "wasm32"))]
+        trial!(portable_is_uniform, true),
+        #[cfg(not(target_arch = "wasm32"))]
+        trial!(portable_terminal_hash_quality, true),
+        #[cfg(all(
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            target_endian = "little",
+            target_feature = "aes"
+        ))]
+        trial!(aes_terminal_hash_quality, true),
+        #[cfg(all(
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            target_endian = "little",
+            target_feature = "aes"
+        ))]
+        trial!(aes_is_uniform, true),
+        #[cfg(all(
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            target_endian = "little",
+            target_feature = "aes"
+        ))]
+        trial!(aes_byte_field_quality, true),
+    ])
+}

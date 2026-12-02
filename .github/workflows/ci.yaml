@@ -504,18 +504,19 @@ jobs:
           path: target/conformance-results/sparql.json
           if-no-files-found: error
 
-  # The stable name for the sharded workspace tests: it succeeds only when every
-  # shard did.
+  # Keep the stable result tied to the workspace shards and to the full-scale
+  # FixedHasher cases that run in their own job.
   test:
-    needs: test-shard
+    needs: [test-shard, fixed-hasher-qualification]
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || !inputs.simd_projection) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Require every shard to succeed
+      - name: Require every shard and FixedHasher qualification to succeed
         env:
           MATRIX_RESULT: ${{ needs.test-shard.result }}
-        run: test "$MATRIX_RESULT" = success
+          FIXED_HASHER_RESULT: ${{ needs.fixed-hasher-qualification.result }}
+        run: test "$MATRIX_RESULT" = success && test "$FIXED_HASHER_RESULT" = success
 
   projection-oracles:
     if: github.event_name != 'workflow_dispatch' || !inputs.simd_projection
@@ -539,6 +540,22 @@ jobs:
 
       - name: W3C CSVW and independent projection oracles
         run: make projection-oracles
+
+  fixed-hasher-qualification:
+    if: github.event_name != 'workflow_dispatch' || !inputs.simd_projection
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
+        with:
+          toolchain: "nightly" # keep in sync with rust-toolchain.toml
+      - name: Qualify the portable FixedHasher on x86-64
+        run: make fixed-hasher-qualification
 
   # The C-ABI header crates/rdf-capi/include/purrdf.h is a committed,
   # SemVer-frozen contract that MUST stay a byte-exact projection of the crate's
@@ -1212,13 +1229,21 @@ jobs:
           PURRDF_REQUIRE_SIMD_PATHS: sha1:portable,sha1:aarch64-sha1,sha256:portable,sha256:aarch64-sha2,sha512:portable,sha512:aarch64-sha512,crc32:portable,crc32:aarch64-crc32,hex:aarch64-neon,blake3:portable,blake3:neon
         run: cargo test --locked -p purrdf-hash -p purrdf-hash-conformance
 
-      - name: Run the AES-round FixedHasher path on Arm
+      - name: Qualify the portable FixedHasher on Arm
+        run: make fixed-hasher-qualification
+
+      - name: Run the AES-round FixedHasher frozen vectors and dispatch checks on Arm
         # The fixed-key table hasher's AES function exists only in builds whose
         # target enables AES; this is the job that compiles and runs it on
         # AArch64, against its own frozen vectors.
         env:
           RUSTFLAGS: "-C target-feature=+aes"
         run: cargo test --locked -p purrdf-hash-conformance --test fixed_hasher
+
+      - name: Qualify both FixedHasher functions on AES-enabled Arm
+        env:
+          RUSTFLAGS: "-C target-feature=+aes"
+        run: make fixed-hasher-aes-qualification
 
       - name: Run the DEFLATE NEON kernels against the portable ones on aarch64
         # purrdf-deflate's match copy, match-length compare and window hashing

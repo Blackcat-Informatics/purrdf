@@ -335,6 +335,21 @@ test-shard: node-prerequisite ## Run one CI shard of `make test` (SHARD=lib|doc|
 		*) echo "FAIL: unknown SHARD '$(SHARD)'; expected lib, doc or integration-1..7" >&2; exit 1 ;; \
 	esac
 
+fixed_hasher_portable_cases := portable_avalanche_integers portable_avalanche_short_slices \
+	portable_avalanche_long_slices portable_has_no_integer_collisions \
+	portable_has_no_sparse_key_collisions portable_is_uniform portable_terminal_hash_quality
+fixed_hasher_aes_cases := aes_avalanche_integers aes_avalanche_short_slices aes_avalanche_long_slices \
+	aes_has_no_integer_collisions aes_has_no_sparse_key_collisions aes_is_uniform \
+	aes_terminal_hash_quality aes_byte_field_quality
+
+.PHONY: fixed-hasher-qualification fixed-hasher-aes-qualification
+fixed-hasher-aes-qualification: private fixed_hasher_extra_cases := $(fixed_hasher_aes_cases)
+fixed-hasher-qualification: ## Run the full portable FixedHasher statistics.
+fixed-hasher-aes-qualification: ## Run portable and AES FixedHasher statistics on an AES-enabled build.
+fixed-hasher-qualification fixed-hasher-aes-qualification:
+	PURRDF_TEST_REQUIRE_EXACT=1 cargo test --locked -p purrdf-hash-conformance --test fixed_hasher -- \
+		--ignored --exact $(fixed_hasher_portable_cases) $(fixed_hasher_extra_cases)
+
 lint-gts-selected-blobs: ## Lint the selected native-import production and test surfaces only.
 	cargo clippy -p purrdf-gts --lib --test bounded_keyed_blobs --locked -- -D warnings
 	cargo clippy -p purrdf-rdf --lib --test gts_selected_blobs --locked -- -D warnings

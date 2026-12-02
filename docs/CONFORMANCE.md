@@ -16,6 +16,17 @@ package/ABI qualification and focused execution are separate gates. The
 `make wasm-test` lane selects named target-sensitive cases, with their exact
 obligations and native owners documented in [WASM test ownership](WASM_TESTING.md).
 
+## FixedHasher qualification
+
+The default native tests replay the frozen FixedHasher vectors and check
+dispatch and field handling. Run `make fixed-hasher-qualification` for the
+full-scale portable avalanche, collision and distribution trials. On a host
+with AES instructions, run
+`RUSTFLAGS='-C target-feature=+aes' make fixed-hasher-aes-qualification` for
+the portable and AES trials together. Both targets require every named case
+to execute. Hosted CI runs portable qualification on x86-64 and Arm, and
+both functions on AES-enabled Arm.
+
 ## Single conformance matrix
 
 The native Rust W3C harnesses **and** the Python rdflib drop-in gate are
