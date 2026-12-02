@@ -71,3 +71,30 @@ pub fn shipped_dictionary() -> Vec<u8> {
     let refs: Vec<&[u8]> = corpus.iter().map(Vec::as_slice).collect();
     raw_content_dict(&refs, 8192).expect("the shipped dictionary builds")
 }
+
+/// Read the visible projection at a frozen fixture's selected P5 commit.
+///
+/// # Panics
+/// Panics if the hex identifier, GTS v2 input or selected projection is invalid,
+/// or if the fixture exceeds the snapshot conformance labelling allowance.
+#[must_use]
+pub fn visible_snapshot_projection(
+    file: &[u8],
+    state_hex: &str,
+) -> crate::v2::snapshot::SnapshotProjection {
+    use crate::v2::{ReadCapacity, ReadGraph, read};
+    use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
+
+    let ReadGraph::Second(source) = read(file, ReadCapacity::default()).expect("valid GTS fixture")
+    else {
+        panic!("expected GTS v2 fixture")
+    };
+    source
+        .snapshot_projection(
+            purrdf_hash::hex::decode_32(state_hex).expect("fixture commit digest"),
+            crate::v2::snapshot::ProjectionVariant::Visible,
+            Limit::new(1_000_000),
+            &mut LabellingCapacity::new(1_000_000, 16_000_000),
+        )
+        .expect("visible projection of the selected fixture commit")
+}

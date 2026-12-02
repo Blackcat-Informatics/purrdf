@@ -3,18 +3,24 @@
 
 use std::sync::Mutex;
 
-use super::account::{Account, Grant, lock};
+use super::account::{Account, Grant};
+use purrdf_core::dataset_view::lock_read_state;
 use purrdf_core::{FastMap, hash::reserve_map_with_memory};
 use purrdf_gts::v2::snapshot::native::ShardMember;
 use purrdf_gts::v2::snapshot::{
-    SnapshotBounds, SnapshotError, SnapshotRangeInput, SnapshotTraffic,
+    SnapshotBounds, SnapshotError, SnapshotLocation, SnapshotRangeInput, SnapshotTraffic,
+    VerifiedBlockLocation,
 };
 use purrdf_lex::allocation::Shared;
 
 /// Exact physical responses from one immutable transport handle. The native
 /// reader rechecks frame identity, role and both lengths whenever it decodes one.
+struct Response {
+    bytes: Vec<u8>,
+    verified: Option<VerifiedBlockLocation>,
+}
 pub(super) struct Cached<R> {
-    ranges: FastMap<(u64, u64), Vec<u8>>,
+    ranges: FastMap<(u64, u64), Response>,
     grant: Grant,
     input: R,
 }
@@ -30,6 +36,18 @@ impl<R> Cached<R> {
 }
 
 impl<R: SnapshotRangeInput> SnapshotRangeInput for Cached<R> {
+    fn verified_block(&self, location: SnapshotLocation) -> Option<VerifiedBlockLocation> {
+        self.ranges
+            .get(&(location.start, location.encoded))?
+            .verified
+    }
+    fn retain_verified_block(&mut self, pin: VerifiedBlockLocation) {
+        let location = pin.location();
+        if let Some(response) = self.ranges.get_mut(&(location.start, location.encoded)) {
+            response.verified = Some(pin);
+        }
+    }
+
     fn range(
         &mut self,
         start: u64,
@@ -41,7 +59,8 @@ impl<R: SnapshotRangeInput> SnapshotRangeInput for Cached<R> {
             return Err(SnapshotError::Capacity);
         }
         let key = (start, length);
-        if let Some(bytes) = self.ranges.get(&key) {
+        if let Some(response) = self.ranges.get(&key) {
+            let bytes = &response.bytes;
             let mut output = Vec::new();
             output.try_reserve_exact(bytes.len())?;
             output.extend_from_slice(bytes);
@@ -67,7 +86,13 @@ impl<R: SnapshotRangeInput> SnapshotRangeInput for Cached<R> {
             .reserve(&mut saved, bytes.len())
             .map_err(SnapshotError::Storage)?;
         saved.extend_from_slice(&bytes);
-        self.ranges.insert(key, saved);
+        self.ranges.insert(
+            key,
+            Response {
+                bytes: saved,
+                verified: None,
+            },
+        );
         Ok(bytes)
     }
 }
@@ -133,6 +158,12 @@ where
 
 pub(super) struct MemberInput<T>(Transport<T>);
 impl<T: SnapshotRangeInput> SnapshotRangeInput for MemberInput<T> {
+    fn verified_block(&self, location: SnapshotLocation) -> Option<VerifiedBlockLocation> {
+        lock_read_state(&self.0).verified_block(location)
+    }
+    fn retain_verified_block(&mut self, pin: VerifiedBlockLocation) {
+        lock_read_state(&self.0).retain_verified_block(pin);
+    }
     fn range(
         &mut self,
         start: u64,
@@ -140,6 +171,6 @@ impl<T: SnapshotRangeInput> SnapshotRangeInput for MemberInput<T> {
         limits: SnapshotBounds,
         usage: &mut SnapshotTraffic,
     ) -> Result<Vec<u8>, SnapshotError> {
-        lock(&self.0).range(start, length, limits, usage)
+        lock_read_state(&self.0).range(start, length, limits, usage)
     }
 }

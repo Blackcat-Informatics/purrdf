@@ -77,6 +77,19 @@ impl SnapshotLocation {
     }
 }
 
+/// A role-2 frame that the native reader authenticated at this exact occurrence.
+/// A transport can retain this receipt only alongside the original immutable bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VerifiedBlockLocation(SnapshotLocation);
+
+impl VerifiedBlockLocation {
+    /// Encoded extent, decoded size and payload digest verified by the reader.
+    #[must_use]
+    pub const fn location(self) -> SnapshotLocation {
+        self.0
+    }
+}
+
 /// Limits shared by one physical snapshot session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SnapshotBounds {
@@ -337,14 +350,19 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
         if location.encoded == 0 {
             return Err(SnapshotError::Extent);
         }
+        let new_block = role == SnapshotRole::Block
+            && self
+                .reader
+                .verified_block(location)
+                .is_none_or(|pin| pin.location() != location);
         if location.encoded > self.limits.per_encoded_frame
-            || (role == SnapshotRole::Block && self.usage.blocks >= self.limits.blocks)
+            || (new_block && self.usage.blocks >= self.limits.blocks)
         {
             return Err(SnapshotError::Capacity);
         }
         let preceding = self.usage;
         self.admit_decode(location.decoded)?;
-        if role == SnapshotRole::Block {
+        if new_block {
             self.usage.blocks += 1;
         }
         let encoded = self.fetch(location.start, location.encoded);
@@ -366,6 +384,10 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
             }
             Cow::Owned(bytes) => (0..bytes.len(), Some(bytes)),
         };
+        if new_block {
+            self.reader
+                .retain_verified_block(VerifiedBlockLocation(location));
+        }
         self.usage.verified_frames += 1;
         Ok(SnapshotBlock {
             encoded,
@@ -484,6 +506,17 @@ impl SnapshotTraffic {
 
 /// A direct byte-range callback or a resolver for an explicitly declared P4 object.
 pub trait SnapshotRangeInput {
+    /// Return the verified role-2 receipt for bytes still held at this exact
+    /// location in this immutable representation. A returned receipt promises
+    /// that the following range call serves the retained bytes without physical I/O.
+    fn verified_block(&self, _: SnapshotLocation) -> Option<VerifiedBlockLocation> {
+        None
+    }
+
+    /// Associate successful role-2 verification with the original retained bytes.
+    /// Drop this receipt whenever those bytes or the representation change.
+    fn retain_verified_block(&mut self, _: VerifiedBlockLocation) {}
+
     /// Return exactly the requested logical interval and charge every physical request and decode.
     ///
     /// # Errors

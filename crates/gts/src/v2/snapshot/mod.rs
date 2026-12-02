@@ -16,7 +16,7 @@ pub use catalog::{
 };
 pub use transport::{
     SnapshotBlock, SnapshotBounds, SnapshotError, SnapshotLocation, SnapshotReader, SnapshotRole,
-    SnapshotTraffic,
+    SnapshotTraffic, VerifiedBlockLocation,
 };
 pub use writer::{SnapshotOffer, SnapshotWriter};
 

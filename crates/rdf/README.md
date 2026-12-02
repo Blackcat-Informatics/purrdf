@@ -320,7 +320,9 @@ Open a fresh `gts::ShardDatasetView` for each query with an immutable set
 transport, a resolver for pinned member transports and `gts::ShardQueryLimits`.
 Pass the view to `NativeSparqlEngine::query_fallible_view`. The result carries
 the selected publication, cumulative physical and decoded traffic, and retained
-and peak query workspace. A withheld deciding member yields an operational
+and peak charges for cache storage, materialized rows, term guards and evaluator
+reservations. Native per-scan translation, block and evidence scratch are outside
+this workspace counter. A withheld deciding member yields an operational
 error identifying the missing partition.
 
 ## Selected GTS payloads

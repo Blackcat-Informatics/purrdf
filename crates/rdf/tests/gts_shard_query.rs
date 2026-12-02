@@ -2,16 +2,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 //! A production SPARQL join over the promoted P10 public shard exchange.
+use purrdf_gts::fixture::visible_snapshot_projection;
 use std::sync::Mutex;
 
-use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
-use purrdf_core::{DatasetView, SparqlRequest, SparqlResult, TermValue};
+use purrdf_core::{DatasetView, GraphMatch, SparqlRequest, SparqlResult, TermValue};
 use purrdf_gts::v2::snapshot::native::{NativeShardSet, ShardBound};
 use purrdf_gts::v2::snapshot::{
-    BootstrapRead, ProjectionVariant, SnapshotBounds, SnapshotError, SnapshotProjection,
-    SnapshotRangeInput, SnapshotReader,
+    BootstrapRead, SnapshotBounds, SnapshotError, SnapshotProjection, SnapshotRangeInput,
+    SnapshotReader,
 };
-use purrdf_gts::v2::{ReadCapacity, ReadGraph, read};
 use purrdf_hash::hex;
 use purrdf_rdf::gts::{
     ShardDatasetView, ShardQueryError, ShardQueryLimits, StrictShardProjection,
@@ -48,27 +47,52 @@ const EMPTY: &str = "PREFIX e: <https://example.org/> SELECT ?g WHERE { GRAPH ?g
 type Requests = Mutex<Vec<(u8, u64, usize)>>;
 
 fn object<'a>(bytes: &'a [u8], tag: u8, log: &'a Requests) -> (u64, impl SnapshotRangeInput + 'a) {
+    object_withheld(bytes, tag, log, None)
+}
+
+fn object_withheld<'a>(
+    bytes: &'a [u8],
+    tag: u8,
+    log: &'a Requests,
+    unavailable: Option<u64>,
+) -> (u64, impl SnapshotRangeInput + 'a) {
     (bytes.len() as u64, move |pos: u64, target: &mut [u8]| {
         log.lock().unwrap().push((tag, pos, target.len()));
+        if Some(pos) == unavailable {
+            return Ok(None);
+        }
         let start = usize::try_from(pos).unwrap();
         target.copy_from_slice(&bytes[start..start + target.len()]);
         Ok(Some(target.len()))
     })
 }
 
-fn projection(bytes: &[u8], state: &str) -> SnapshotProjection {
-    let ReadGraph::Second(graph) = read(bytes, ReadCapacity::default()).unwrap() else {
-        panic!("GTS v2 source")
+// The promoted exchange uses plain snapshot payloads. Inspect the actual fetched
+// frame to distinguish a role-2 occurrence from a locator or closing segment.
+fn is_role_two((tag, start, length): (u8, u64, usize)) -> bool {
+    use purrdf_gts::v2::{FrameField, Item};
+    let object = match tag {
+        0 => fixture!("set-complete"),
+        1 => fixture!("left"),
+        2 => fixture!("right"),
+        _ => unreachable!(),
     };
-    graph
-        .snapshot_projection(
-            hex::decode_32(state).unwrap(),
-            ProjectionVariant::Visible,
-            Limit::new(1_000_000),
-            &mut LabellingCapacity::new(1_000_000, 16_000_000),
-        )
-        .unwrap()
+    let start = usize::try_from(start).unwrap();
+    let bytes = &object[start..start + length];
+    let Some(item) = Item::first(bytes).unwrap() else {
+        return false;
+    };
+    if item.bytes().len() != bytes.len() {
+        return false;
+    }
+    let Some(frame) = item.frame().unwrap() else {
+        return false;
+    };
+    let payload =
+        purrdf_lex::cbor::head::read_bytes(&mut frame.field(FrameField::Payload)).unwrap();
+    payload.starts_with(&[0x82, 2])
 }
+
 fn load_set<R: SnapshotRangeInput>(
     reader: &mut SnapshotReader<R>,
     history: [u8; 32],
@@ -86,15 +110,15 @@ fn request(query: &str) -> SparqlRequest<'_> {
 
 #[test]
 fn public_join_keeps_two_solutions_for_one_global_blank_and_requires_both_members() {
-    let source = projection(
+    let source = visible_snapshot_projection(
         fixture!("source"),
         "6c52de74c3d521f609ed1fe22758605448ce8769f32d6356b57162c1cdb846ae",
     );
-    let left = projection(
+    let left = visible_snapshot_projection(
         fixture!("left-source"),
         "912ba0edebc151cf94294759201c86f16c4496a819e69f6c0cfd0794ffaacb4c",
     );
-    let right = projection(
+    let right = visible_snapshot_projection(
         fixture!("right-source"),
         "4e6b2c6560c2d6103f4e58628d9100741068a04e04851a4234bc7f0255212bce",
     );
@@ -131,6 +155,7 @@ fn public_join_keeps_two_solutions_for_one_global_blank_and_requires_both_member
         (variables, rows)
     };
     let query_log = Requests::default();
+    let mut join_blocks = 0;
     for query in [JOIN, EMPTY] {
         query_log.lock().unwrap().clear();
         let (variables, rows) = expected(query);
@@ -198,8 +223,70 @@ fn public_join_keeps_two_solutions_for_one_global_blank_and_requires_both_member
             query_log.lock().unwrap().len(),
             "each deciding physical range is fetched once per transport"
         );
+        let blocks = requests.iter().copied().filter(|r| is_role_two(*r)).count() as u64;
+        assert_eq!(answer.evidence.traffic.blocks, blocks);
+        if query == JOIN {
+            join_blocks = blocks;
+        }
         assert_eq!(answer.evidence.selection, set.identity());
         assert!(answer.evidence.peak_bytes <= LIMITS.workspace);
+    }
+
+    // The same real join succeeds at exactly the number of independently
+    // identified role-2 occurrences. Rechecking cached bytes still costs decode work.
+    let both = |m: &purrdf_gts::v2::snapshot::native::ShardMember| {
+        let (tag, bytes) = if m.state == *left.state() {
+            (1, fixture!("left"))
+        } else {
+            (2, fixture!("right"))
+        };
+        Ok(Some(object(bytes, tag, &query_log)))
+    };
+    for blocks in [join_blocks, join_blocks - 1] {
+        let limits = ShardQueryLimits {
+            transport: SnapshotBounds {
+                blocks,
+                ..LIMITS.transport
+            },
+            ..LIMITS
+        };
+        let view =
+            ShardDatasetView::new(&set, &proof, object(wire, 0, &query_log), both, limits).unwrap();
+        let result = engine.query_fallible_view(&view, request(JOIN), &QueryOptions::EMPTY);
+        if blocks == join_blocks {
+            let answer = result.unwrap();
+            assert_eq!(answer.result.solutions().unwrap().1.len(), 2);
+            assert!(answer.evidence.traffic.verified_frames > blocks);
+        } else {
+            assert!(matches!(
+                result,
+                Err(FallibleSparqlError::Operational { .. })
+            ));
+        }
+    }
+    // A broad planning question cannot spend the one-row allowance for a probe.
+    // The selective first pattern binds the subject before its second scan.
+    let selective = "PREFIX e:<https://example.org/> SELECT ?o WHERE { ?s e:q e:tail . ?s ?p ?o }";
+    let planner = NativeSparqlEngine::new();
+    for _ in 0..2 {
+        query_log.lock().unwrap().clear();
+        let limits = ShardQueryLimits { rows: 1, ..LIMITS };
+        let view =
+            ShardDatasetView::new(&set, &proof, object(wire, 0, &query_log), both, limits).unwrap();
+        assert_eq!(
+            view.cardinality_estimate(None, None, None, GraphMatch::Any),
+            set.counts()[1]
+        );
+        assert_eq!(
+            view.workspace_candidate_bound(None, None, None, GraphMatch::Any)
+                .unwrap(),
+            Some(set.counts()[1])
+        );
+        assert!(query_log.lock().unwrap().is_empty());
+        let answer = planner
+            .query_fallible_view(&view, request(selective), &QueryOptions::EMPTY)
+            .unwrap();
+        assert_eq!(answer.result.solutions().unwrap().1, expected(selective).1);
     }
 
     for row_limit in [1, 2] {
@@ -319,10 +406,19 @@ fn literal_source(language: &str) -> SnapshotProjection {
         .unwrap();
     fold.add_line(Line::Quad([subject, predicate, object], None))
         .unwrap();
+    for name in [
+        "urn:z-graph:a",
+        "urn:z-graph:b",
+        "urn:z-graph:c",
+        "urn:z-graph:d",
+    ] {
+        let graph = fold.intern_term(Term::Iri(name.into())).unwrap();
+        fold.add_line(Line::EmptyGraph(graph)).unwrap();
+    }
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
     writer.add_rdf(&fold).unwrap();
     let state = writer.add_commit().unwrap();
-    projection(&writer.into_inner(), &hex::encode(&state))
+    visible_snapshot_projection(&writer.into_inner(), &hex::encode(&state))
 }
 
 #[test]
@@ -366,7 +462,11 @@ fn strict_shards_bind_datatypes_and_nested_terms_and_refuse_even_collision_free_
                     upper: ShardBound::End,
                     blank_map: &[],
                 }],
-                NativePacking::default(),
+                NativePacking {
+                    page_records: 2,
+                    inline: false,
+                    ..NativePacking::default()
+                },
             )
             .unwrap();
         let (wire, _) = writer.publish(&[offer(set)]).unwrap();
@@ -394,6 +494,55 @@ fn strict_shards_bind_datatypes_and_nested_terms_and_refuse_even_collision_free_
             LIMITS,
         )
         .unwrap();
+        let dictionary = set.dictionary(&certified).unwrap();
+        let mut leaf = |iri| {
+            let answer = dictionary
+                .term_rank(
+                    &mut reader,
+                    purrdf_gts::v2::snapshot::native::NativeTermKey::Iri(iri),
+                )
+                .unwrap();
+            let rank = core::num::NonZeroU64::new(answer.rows[0]).unwrap();
+            log.lock().unwrap().clear();
+            let answer = dictionary
+                .graph_inventory(&mut reader, Some(rank), 1)
+                .unwrap();
+            assert_eq!(answer.rows, [(rank.get(), 0)]);
+            log.lock().unwrap().last().unwrap().1
+        };
+        let deciding = leaf("urn:z-graph:a");
+        let unrelated = leaf("urn:z-graph:d");
+        assert_ne!(deciding, unrelated);
+        let engine = NativeSparqlEngine::new();
+        for (iri, withheld, want) in [
+            ("urn:z-graph:a", unrelated, Some(true)),
+            // This IRI is in the dictionary but is not a named graph.
+            ("urn:subject", unrelated, Some(false)),
+            ("urn:z-graph:a", deciding, None),
+        ] {
+            let query = format!("ASK WHERE {{ GRAPH <{iri}> {{}} }}");
+            let narrow = ShardDatasetView::new(
+                &set,
+                &proof,
+                object_withheld(&wire, 0, &log, Some(withheld)),
+                |_| Ok(Some(object(&member, 1, &log))),
+                ShardQueryLimits { rows: 1, ..LIMITS },
+            )
+            .unwrap();
+            let result = engine.query_fallible_view(&narrow, request(&query), &QueryOptions::EMPTY);
+            if let Some(want) = want {
+                assert_eq!(result.unwrap().result.boolean(), Some(want));
+            } else {
+                let Err(FallibleSparqlError::Operational {
+                    error: ShardQueryError::Missing(missing),
+                    ..
+                }) = result
+                else {
+                    panic!("withheld named graph membership must be undecidable")
+                };
+                assert_eq!(missing[0].location.start, deciding);
+            }
+        }
         let resident = dataset_from_gts_v2_fold(source.import()).unwrap();
         assert_eq!(view.term_count(), resident.term_count() as u64);
         let mut terms = Vec::new();

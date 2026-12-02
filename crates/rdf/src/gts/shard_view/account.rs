@@ -7,12 +7,6 @@ use std::sync::{Mutex, MutexGuard};
 
 use super::ShardQueryError;
 
-pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 #[derive(Debug)]
 pub(super) struct Usage {
     pub(super) limit: u64,
@@ -41,7 +35,7 @@ impl Account {
         ))
     }
     pub(super) fn usage(&self) -> MutexGuard<'_, Usage> {
-        lock(&self.0)
+        purrdf_core::dataset_view::lock_read_state(&self.0)
     }
     pub(super) fn grant(&self) -> Grant {
         Grant {

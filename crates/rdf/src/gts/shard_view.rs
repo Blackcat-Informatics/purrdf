@@ -57,9 +57,10 @@ pub struct ShardQueryEvidence {
     pub selection: ShardSetIdentity,
     /// Physical reads and native decoding since this view was opened.
     pub traffic: SnapshotTraffic,
-    /// Current retained query workspace charged by the view and evaluator.
+    /// Current charged caches, materialized rows, term guards and evaluator reservations.
     pub live_bytes: u64,
-    /// Highest simultaneous charged workspace.
+    /// Highest simultaneous charged workspace. This excludes native decode buffers and
+    /// per-scan block, translation and evidence scratch.
     pub peak_bytes: u64,
 }
 
@@ -279,7 +280,8 @@ pub struct ShardQueryLimits {
     pub transport: SnapshotBounds,
     /// Maximum materialized rows of a single probe.
     pub rows: usize,
-    /// Maximum simultaneously admitted cache, term, result-row and evaluator workspace.
+    /// Maximum simultaneously charged cache, term, result-row and evaluator workspace.
+    /// Native per-scan block, translation and evidence scratch are outside this account.
     pub workspace: u64,
 }
 
@@ -348,6 +350,31 @@ where
             return Err(err.clone());
         }
         run(&mut op).map_err(|e| self.account.fail(e))
+    }
+    fn graph_ranks(&self, graph: Option<NonZeroU64>) -> impl Iterator<Item = ShardTermId> + '_ {
+        self.read(|op| {
+            let mut grant = self.account.grant();
+            let answer = self
+                .set
+                .dictionary(&self.proof.trust)?
+                .graph_inventory_with_row_memory(
+                    &mut op.reader,
+                    graph,
+                    self.limits.rows,
+                    &mut grant.memory(),
+                )?;
+            Ok((complete(answer)?, grant))
+        })
+        .into_iter()
+        .flat_map(|(rows, grant)| {
+            rows.into_iter().map(move |(g, _)| {
+                let _hold = &grant;
+                ShardTermId(Id::Wire(
+                    NonZeroU64::new(g).expect("verified P10 named graph rank"),
+                ))
+            })
+        })
+        .take_while(|_| self.read_error().is_none())
     }
     fn scan(
         &self,
@@ -475,6 +502,53 @@ where
     ) -> impl Iterator<Item = QuadIds<Self::Id>> + '_ {
         self.quads_for_pattern(s, p, o, g)
     }
+    fn cardinality_estimate(
+        &self,
+        s: Option<Self::Id>,
+        p: Option<Self::Id>,
+        o: Option<Self::Id>,
+        g: GraphMatch<Self::Id>,
+    ) -> u64 {
+        let [terms, quads, graphs] = self.set.counts();
+        let mut bound = match g {
+            GraphMatch::Any => graphs.saturating_add(1),
+            GraphMatch::Default => 1,
+            GraphMatch::Named(ShardTermId(Id::Wire(rank)))
+                if rank.get() <= terms && graphs != 0 =>
+            {
+                1
+            }
+            GraphMatch::Named(_) => return 0,
+        };
+        for slot in [s, p, o] {
+            match slot {
+                None => bound = bound.saturating_mul(terms),
+                Some(ShardTermId(Id::Wire(rank))) if rank.get() <= terms => {}
+                Some(_) => return 0,
+            }
+        }
+        bound.min(quads)
+    }
+    fn workspace_candidate_bound(
+        &self,
+        s: Option<Self::Id>,
+        p: Option<Self::Id>,
+        o: Option<Self::Id>,
+        g: GraphMatch<Self::Id>,
+    ) -> Result<Option<u64>, Self::ReadError> {
+        // The manifest bound is pure and includes every candidate in a strict
+        // P3 projection. One checkpoint suffices because it performs no reads.
+        let bound = self.cardinality_estimate(s, p, o, g);
+        self.read_error().map_or(Ok(Some(bound)), Err)
+    }
+    fn stats_fingerprint(&self) -> u64 {
+        // The certified manifest commits to every count used by the planner.
+        u64::from_be_bytes(
+            self.set.identity().manifest[..8]
+                .try_into()
+                .expect("manifest digests contain 32 bytes"),
+        )
+    }
     fn term_count(&self) -> u64 {
         self.proof.term_count
     }
@@ -495,29 +569,13 @@ where
         self.lookup_value(value)
     }
     fn named_graphs(&self) -> impl Iterator<Item = Self::Id> + '_ {
-        self.read(|op| {
-            let mut grant = self.account.grant();
-            let answer = self
-                .set
-                .dictionary(&self.proof.trust)?
-                .graph_inventory_with_row_memory(
-                    &mut op.reader,
-                    None,
-                    self.limits.rows,
-                    &mut grant.memory(),
-                )?;
-            Ok((complete(answer)?, grant))
-        })
-        .into_iter()
-        .flat_map(|(rows, grant)| {
-            rows.into_iter().map(move |(g, _)| {
-                let _hold = &grant;
-                ShardTermId(Id::Wire(
-                    NonZeroU64::new(g).expect("verified P10 named graph rank"),
-                ))
-            })
-        })
-        .take_while(|_| self.read_error().is_none())
+        self.graph_ranks(None)
+    }
+    fn has_named_graph(&self, graph: Self::Id) -> bool {
+        let Id::Wire(rank) = graph.0 else {
+            return false;
+        };
+        self.graph_ranks(Some(rank)).next().is_some()
     }
 }
 impl<R: SnapshotRangeInput, F, T: SnapshotRangeInput> FallibleDatasetView
