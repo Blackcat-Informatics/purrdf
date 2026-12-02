@@ -252,6 +252,10 @@ pub(in crate::v2) struct UnitDeclaration<'a> {
 }
 
 impl<'a> UnitDeclaration<'a> {
+    pub(in crate::v2) const fn is_blob(self) -> bool {
+        matches!(self.kind, UnitKind::Blob(_))
+    }
+
     pub(in crate::v2) fn read(fields: &mut Fields<'a>, blob: bool) -> Result<Self, WireError> {
         fields.record(if blob { 2 } else { 1 })?;
         let digest = *fields.fixed_bytes()?;
@@ -284,14 +288,17 @@ impl<'a> RecipeKind<&'a str> {
 
 #[derive(Clone, Copy)]
 pub(in crate::v2) struct RecipeDeclaration<'a> {
-    name: ValueName,
+    pub(in crate::v2) name: ValueName,
     kind: RecipeKind<&'a str>,
     entry_count: u64,
     count_offset: usize,
 }
 
 impl<'a> RecipeDeclaration<'a> {
-    fn read(fields: &mut Fields<'a>, blob: bool) -> Result<Self, WireError> {
+    pub(in crate::v2) const fn is_blob(self) -> bool {
+        matches!(self.kind, RecipeKind::Blob(_))
+    }
+    pub(in crate::v2) fn read(fields: &mut Fields<'a>, blob: bool) -> Result<Self, WireError> {
         fields.record(if blob { 4 } else { 3 })?;
         let digest = *fields.fixed_bytes()?;
         let length = fields.uint()?;
@@ -310,7 +317,11 @@ impl<'a> RecipeDeclaration<'a> {
         })
     }
 
-    fn entries(self, bytes: &[u8], offset: usize) -> Result<Vec<Entry>, ReadFailure> {
+    pub(in crate::v2) fn entries(
+        self,
+        bytes: &[u8],
+        offset: usize,
+    ) -> Result<Vec<Entry>, ReadFailure> {
         let mut entries = Vec::new();
         self.visit_entries(bytes, offset, |entry| {
             push(&mut entries, entry).map_err(ReadFailure::from)
@@ -894,7 +905,7 @@ impl<'a> Pack<'a> {
     }
 }
 
-fn read_external(
+pub(in crate::v2) fn read_external(
     mut content: Fields<'_>,
     registry: NonZeroU64,
 ) -> Result<ExternalBlob<'_>, ReadFailure> {

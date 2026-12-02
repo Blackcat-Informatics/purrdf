@@ -26,6 +26,7 @@ pub use references::{
 };
 mod segment;
 mod signature;
+pub mod snapshot;
 mod sparse;
 mod terms;
 mod writer;

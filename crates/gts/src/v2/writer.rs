@@ -457,6 +457,31 @@ fn write_stored_frame_body<W: Write>(
     compressed: Option<&[u8]>,
     content: impl FnOnce(&mut HashingWriter<'_, W>) -> io::Result<()>,
 ) -> io::Result<Digest> {
+    let prefix = [
+        frame_type as u8,
+        0xf4 + u8::from(frame_type.critical()),
+        0xf4 + u8::from(frame_type.transparent()),
+    ];
+    write_envelope_body(
+        sink,
+        predecessor,
+        prefix,
+        payload,
+        &payload_digest(payload),
+        compressed,
+        content,
+    )
+}
+
+fn write_envelope_body<W: Write>(
+    sink: &mut W,
+    predecessor: &Digest,
+    prefix: [u8; 3],
+    payload: &[u8],
+    digest: &Digest,
+    compressed: Option<&[u8]>,
+    content: impl FnOnce(&mut HashingWriter<'_, W>) -> io::Result<()>,
+) -> io::Result<Digest> {
     let mut hasher = frame_hasher(predecessor);
     head::write_head(sink, head::ARRAY, FRAME_FIELDS as u64)?;
     head::write_head(sink, head::UNSIGNED, FRAME_KIND)?;
@@ -465,14 +490,10 @@ fn write_stored_frame_body<W: Write>(
             sink,
             hasher: &mut hasher,
         };
-        head::write_head(&mut identity, head::UNSIGNED, u64::from(frame_type as u8))?;
-        identity.write_all(&[
-            0xf4 + u8::from(frame_type.critical()),
-            0xf4 + u8::from(frame_type.transparent()),
-        ])?;
+        identity.write_all(&prefix)?;
         content(&mut identity)?;
         head::write_head(&mut identity, head::UNSIGNED, payload.len() as u64)?;
-        head::write_bytes(&mut identity, &payload_digest(payload))?;
+        head::write_bytes(&mut identity, digest)?;
     }
     let identifier = *hasher.finalize().as_bytes();
     if let Some(compressed) = compressed {
@@ -489,6 +510,30 @@ fn write_stored_frame_body<W: Write>(
     }
     head::write_bytes(sink, &identifier)?;
     Ok(identifier)
+}
+
+pub(super) fn write_snapshot_frame<W: Write>(
+    sink: &mut W,
+    predecessor: &Digest,
+    payload: &[u8],
+) -> Result<(Digest, Digest), SegmentWriteError> {
+    let digest = payload_digest(payload);
+    let prefix = [super::snapshot::transport::TYPE, 0xf4, 0xf4];
+    let identifier = write_envelope_body(sink, predecessor, prefix, payload, &digest, None, |w| {
+        w.write_all(&[0x80])
+    })?;
+    sink.write_all(&[0x80])?;
+    Ok((digest, identifier))
+}
+
+pub(super) fn snapshot_commit(
+    sink: &mut impl Write,
+    root: &Digest,
+    tree: &Range,
+) -> io::Result<Digest> {
+    write_frame(sink, root, FrameType::Commit, &[], |w| {
+        write_commit_content(w, tree.count().get() - 1, &tree.root())
+    })
 }
 
 #[derive(Default)]

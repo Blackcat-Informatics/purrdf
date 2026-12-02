@@ -485,7 +485,7 @@ impl<'a> FrameEnvelope<'a> {
         check_type_length(known?, length, offset).err()
     }
 
-    fn check_signatures(&self, registry: NonZeroU64) -> Result<(), WireError> {
+    pub(super) fn check_signatures(&self, registry: NonZeroU64) -> Result<(), WireError> {
         if let Some(signatures) = self.elision.and_then(|fields| fields.signatures.as_ref()) {
             return if registry.get() <= REGISTRY_VERSION {
                 signatures.known_registry

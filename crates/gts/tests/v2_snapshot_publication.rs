@@ -1,0 +1,409 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! Native snapshot corpus interoperation and cumulative physical capacity.
+
+use purrdf_gts::v2::ValueName;
+use purrdf_gts::v2::snapshot::{
+    BootstrapRead, DeclaredSnapshot, ProjectionVariant, SnapshotBounds, SnapshotError,
+    SnapshotLocation, SnapshotMember, SnapshotOccurrence, SnapshotOffer, SnapshotReader,
+    SnapshotRole, SnapshotSelector, SnapshotStorage, SnapshotTraffic, SnapshotWriter,
+};
+use std::io;
+
+const FILE: &[u8] = include_bytes!("fixtures/v2/proposals/snapshot-publication/standalone.bin");
+const PACK: &[u8] = include_bytes!("fixtures/v2/proposals/snapshot-publication/object-pack.bin");
+const BOUNDS: SnapshotBounds = SnapshotBounds {
+    blocks: 16,
+    requests: 16,
+    physical: 65536,
+    per_request: 65536,
+    decoded: 65536,
+    per_frame: 65536,
+};
+const PIN: &str = "a8ea776382458f27ddbe0fc3c0557692f585a6c05198076fc8e5dcd6b5da6ae6";
+fn digest(s: &str) -> [u8; 32] {
+    purrdf_hash::hex::decode_32(s).unwrap()
+}
+fn transport(file: &[u8], offset: u64, buffer: &mut [u8]) -> io::Result<Option<usize>> {
+    let start = usize::try_from(offset).map_err(io::Error::other)?;
+    if let Some(data) = file.get(start..start + buffer.len()) {
+        buffer.copy_from_slice(data);
+        Ok(Some(data.len()))
+    } else {
+        Ok(Some(0))
+    }
+}
+
+#[test]
+fn cold_and_forward_open_preserve_the_publication_during_relocation() {
+    for (file, pin) in [
+        (FILE, PIN),
+        (
+            include_bytes!("fixtures/v2/proposals/snapshot-publication/repacked.bin").as_slice(),
+            "f096a99818a3787197a37286d3c925aaecd7eefcaf1da1dfbe25669b8b3b30c3",
+        ),
+    ] {
+        for padding in [0, 1_u64 << 43] {
+            let mut reader = SnapshotReader::new(
+                padding + file.len() as u64,
+                BOUNDS,
+                |at: u64, out: &mut [u8]| {
+                    transport(
+                        file,
+                        at.checked_sub(padding)
+                            .expect("all reads stay within the artifact"),
+                        out,
+                    )
+                },
+            );
+            let catalog = reader
+                .open(BootstrapRead::Prefetch, Some(digest(pin)))
+                .unwrap();
+            assert_eq!(reader.traffic().requests, 1);
+            assert_eq!(reader.traffic().physical, 429);
+            let selection = reader.select(&catalog, None).unwrap().unwrap();
+            assert_eq!(selection.counts(), [3, 1, 0]);
+            assert_eq!(
+                selection.dataset(),
+                digest("eced74c6dc666e94bd25ed060c0e85cf168e5bd9b849b3a33b09a18d8f54abcc")
+            );
+            let tail = file.len() - 11;
+            let distance = u64::from_be_bytes(file[tail + 3..].try_into().unwrap()) as usize;
+            assert_eq!(
+                reader
+                    .check_segment(
+                        padding + (tail - distance) as u64,
+                        &file[tail - distance..tail],
+                        &file[tail..],
+                        Some(digest(pin))
+                    )
+                    .unwrap(),
+                catalog
+            );
+        }
+    }
+}
+
+#[test]
+fn native_writer_reproduces_the_reference_close_from_existing_layout_receipts() {
+    let mut read = SnapshotReader::new(FILE.len() as u64, BOUNDS, |at: u64, out: &mut [u8]| {
+        transport(FILE, at, out)
+    });
+    let catalog = read.open(BootstrapRead::Exact, Some(digest(PIN))).unwrap();
+    let selection = read.select(&catalog, None).unwrap().unwrap();
+    let prefix =
+        (selection.binding().manifest.start + selection.binding().manifest.encoded) as usize;
+    let offer = SnapshotOffer {
+        binding: selection.binding(),
+        dataset: selection.dataset(),
+        position: (0, 2),
+    };
+    let writer = SnapshotWriter::new(Vec::new(), prefix as u64, 4096).unwrap();
+    let (bytes, pin) = writer.publish(&[offer]).unwrap();
+    assert_eq!(pin, digest(PIN));
+    assert_eq!(&FILE[prefix..], bytes);
+    // Read the explicit candidate as well as the direct default through the
+    // same bounded source and repeat with a withheld deciding catalog page.
+    let selector = Some(SnapshotSelector::State(
+        ProjectionVariant::Visible,
+        selection.binding().state,
+    ));
+    assert_eq!(
+        read.select(&catalog, selector).unwrap().unwrap().dataset(),
+        selection.dataset()
+    );
+    let mut missing = SnapshotReader::new(FILE.len() as u64, BOUNDS, |at: u64, out: &mut [u8]| {
+        if at == catalog.directory().start {
+            Ok(None)
+        } else {
+            transport(FILE, at, out)
+        }
+    });
+    assert!(matches!(
+        missing.select(&catalog, selector),
+        Err(SnapshotError::Withheld)
+    ));
+    assert!(
+        read.select(
+            &catalog,
+            Some(SnapshotSelector::State(ProjectionVariant::Visible, [0; 32]))
+        )
+        .unwrap()
+        .is_none()
+    );
+}
+
+#[test]
+fn packed_native_reads_share_the_decode_allowance_and_reuse_one_physical_read() {
+    let occurrence = SnapshotOccurrence {
+        start: 11,
+        encoded: 1357,
+        decoded: 2018,
+        segment: 0,
+        position: 0,
+        predecessor: digest("e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc"),
+        identifier: digest("e49263fee5ea3e8187a4b41ee82c7ae27b19048921b43163aca382ae8614d998"),
+    };
+    for (limit, expected_requests) in [(2017, 0), (2449, 1), (2450, 1)] {
+        let name = ValueName::of(FILE);
+        let first = ValueName::of(&FILE[..FILE.len() / 2]);
+        let second = ValueName::of(&FILE[FILE.len() / 2..]);
+        let source = DeclaredSnapshot::new(
+            name,
+            SnapshotMember {
+                frame: occurrence,
+                member: Some(0),
+            },
+            PACK.len() as u64,
+            None,
+            |object, at: u64, out: &mut [u8]| {
+                assert_eq!(object, SnapshotStorage::Carrier);
+                transport(PACK, at, out)
+            },
+            |unit| {
+                [first, second]
+                    .iter()
+                    .position(|n| *n == unit)
+                    .map(|member| SnapshotMember {
+                        frame: occurrence,
+                        member: Some(member + 1),
+                    })
+            },
+        );
+        let mut reader = SnapshotReader::new(
+            FILE.len() as u64,
+            SnapshotBounds {
+                decoded: limit,
+                ..BOUNDS
+            },
+            source,
+        );
+        let selected = reader
+            .open(BootstrapRead::Exact, Some(digest(PIN)))
+            .and_then(|c| reader.select(&c, None));
+        if limit == 2450 {
+            assert_eq!(selected.unwrap().unwrap().counts(), [3, 1, 0]);
+        } else {
+            assert!(matches!(selected, Err(SnapshotError::Capacity)));
+        }
+        assert_eq!(reader.traffic().requests, expected_requests);
+    }
+}
+
+#[test]
+fn competing_physical_occurrences_resolve_via_the_named_selector() {
+    let data = include_bytes!("fixtures/v2/proposals/snapshot-publication/competing.bin");
+    let mut reader = SnapshotReader::new(data.len() as u64, BOUNDS, |at: u64, out: &mut [u8]| {
+        transport(data, at, out)
+    });
+    let catalog = reader
+        .open(
+            BootstrapRead::Exact,
+            Some(digest(
+                "b7e01ebe8f5b0dd49a59d1633e7bbc9bc368b9598b635fb866c510d65a4e1b6f",
+            )),
+        )
+        .unwrap();
+    for hex in [
+        "3682d4a2b41a8b66f0e0e0dddd45e3dea4ee568677e326b65c3f3a60a9843f65",
+        "a5d927ed93eeea5ac28979c48eae15251037197d082507b44f5a53d85c3f37cc",
+    ] {
+        let result = reader
+            .select(
+                &catalog,
+                Some(SnapshotSelector::Manifest(
+                    ProjectionVariant::Visible,
+                    digest(hex),
+                )),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.binding().manifest.digest, digest(hex));
+        assert_eq!(result.counts(), [3, 1, 0]);
+    }
+}
+
+#[test]
+fn a_rejected_manifest_spends_no_block_or_decode_capacity_without_a_read() {
+    let source = |at: u64, out: &mut [u8]| transport(FILE, at, out);
+    let mut opener = SnapshotReader::new(FILE.len() as u64, BOUNDS, source);
+    let catalog = opener
+        .open(BootstrapRead::Exact, Some(digest(PIN)))
+        .unwrap();
+    let location = catalog.default_binding().unwrap().manifest;
+    for limits in [
+        SnapshotBounds {
+            blocks: 0,
+            ..BOUNDS
+        },
+        SnapshotBounds {
+            physical: location.encoded - 1,
+            ..BOUNDS
+        },
+        SnapshotBounds {
+            per_frame: location.decoded - 1,
+            ..BOUNDS
+        },
+    ] {
+        let mut reader = SnapshotReader::new(FILE.len() as u64, limits, source);
+        let result = reader.select(&catalog, None);
+        assert!(matches!(result, Err(SnapshotError::Capacity)));
+        assert_eq!(reader.traffic(), SnapshotTraffic::default());
+    }
+    let mut reader = SnapshotReader::new(
+        FILE.len() as u64,
+        SnapshotBounds {
+            blocks: 1,
+            physical: location.encoded,
+            decoded: location.decoded,
+            ..BOUNDS
+        },
+        source,
+    );
+    assert_eq!(
+        reader.select(&catalog, None).unwrap().unwrap().counts(),
+        [3, 1, 0]
+    );
+    assert_eq!(reader.traffic().blocks, 1);
+}
+
+fn occurrence(
+    start: u64,
+    encoded: u64,
+    decoded: u64,
+    position: u64,
+    predecessor: &str,
+    id: &str,
+) -> SnapshotMember {
+    SnapshotMember {
+        frame: SnapshotOccurrence {
+            start,
+            encoded,
+            decoded,
+            segment: 0,
+            position,
+            predecessor: digest(predecessor),
+            identifier: digest(id),
+        },
+        member: None,
+    }
+}
+
+#[test]
+fn loose_recipe_and_external_transports_recover_the_same_frozen_row() {
+    let object = ValueName::of(FILE);
+    let units = [
+        (
+            digest("19880d57b5026d8a9e5f28a0b3fbeb99b4fa8858bb8c735227574939812f056f"),
+            occurrence(
+                11,
+                1022,
+                905,
+                0,
+                "e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc",
+                "6a647beb3d29b768c315cbac4436b44b3c2651af7acf95df2341836acdeaf6e6",
+            ),
+        ),
+        (
+            digest("320dbae5095b8f43ca6265b91a31a34bd5aa8f22441e7ede2872b2ea51fc8fb7"),
+            occurrence(
+                1033,
+                1023,
+                906,
+                1,
+                "6a647beb3d29b768c315cbac4436b44b3c2651af7acf95df2341836acdeaf6e6",
+                "a360648371a5c2a489182b5ae0126ce698b82ff454e018b48484f7e8509d7afc",
+            ),
+        ),
+    ];
+    let row = SnapshotLocation {
+        digest: digest("ddf601226c90ba6e5ba8e2c7e59bc4ff70a7440b2352aab705281700de7d0117"),
+        start: 255,
+        encoded: 90,
+        decoded: 11,
+    };
+    for (carrier, declaration, requests, physical, decoded) in [
+        (
+            include_bytes!("fixtures/v2/proposals/snapshot-publication/object-inline.bin")
+                .as_slice(),
+            occurrence(
+                11,
+                1930,
+                1811,
+                0,
+                "e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc",
+                "c803b4ba27c786f964d66dc1faeaa0711fc4bb06440fa39897296259e86d7f51",
+            ),
+            1,
+            1930,
+            2254,
+        ),
+        (
+            include_bytes!("fixtures/v2/proposals/snapshot-publication/object-recipe.bin")
+                .as_slice(),
+            occurrence(
+                2056,
+                198,
+                77,
+                2,
+                "a360648371a5c2a489182b5ae0126ce698b82ff454e018b48484f7e8509d7afc",
+                "bfabe433318251f71150b6e148751a44b3756ef34177dd780435ca5886519587",
+            ),
+            5,
+            4288,
+            4142,
+        ),
+        (
+            include_bytes!("fixtures/v2/proposals/snapshot-publication/object-external.bin")
+                .as_slice(),
+            occurrence(
+                11,
+                120,
+                0,
+                0,
+                "e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc",
+                "bb74a9fb595cb5117e5ac1c230c90c2cb92200c4a57df04fac5117ca68eda3e1",
+            ),
+            5,
+            942,
+            443,
+        ),
+    ] {
+        let source = DeclaredSnapshot::new(
+            object,
+            declaration,
+            carrier.len() as u64,
+            Some(object.length),
+            |storage, at, out: &mut [u8]| match storage {
+                SnapshotStorage::Carrier => transport(carrier, at, out),
+                SnapshotStorage::External(name) => {
+                    assert_eq!(name, object);
+                    transport(FILE, at, out)
+                }
+            },
+            |unit| {
+                units
+                    .iter()
+                    .find(|(d, _)| *d == unit.digest)
+                    .map(|(_, m)| *m)
+            },
+        );
+        let mut reader = SnapshotReader::new(object.length, BOUNDS, source);
+        let catalog = reader
+            .open(BootstrapRead::Exact, Some(digest(PIN)))
+            .unwrap();
+        let selected = reader.select(&catalog, None).unwrap().unwrap();
+        assert_eq!(
+            selected.binding().manifest.digest,
+            digest("a5d927ed93eeea5ac28979c48eae15251037197d082507b44f5a53d85c3f37cc")
+        );
+        let block = reader.read_block(row, SnapshotRole::Block).unwrap();
+        assert_eq!(block.body(), [0x83, 3, 2, 0x81, 0x84, 3, 2, 1, 0]);
+        let usage = reader.traffic();
+        assert_eq!(
+            (usage.requests, usage.physical, usage.decoded),
+            (requests, physical, decoded)
+        );
+    }
+}

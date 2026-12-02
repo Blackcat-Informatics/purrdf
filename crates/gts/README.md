@@ -72,6 +72,25 @@ The answer verifies the fetched frames locally. Use a whole read to
 establish whether the index omitted matching content, or when you need the
 file's chain, committed content, or authentication.
 
+Use `v2::snapshot::SnapshotWriter` to append native layout blocks and publish a
+catalog to a non-seekable sink. The caller supplies the immutable source's
+current length and certified offers with their first eligible source positions.
+`SnapshotReader::open` checks the publication at an immutable extent's end.
+`BootstrapRead::Exact` fetches the locator and then its bounded segment.
+`BootstrapRead::Prefetch` can fetch both in one suffix of up to 429 bytes.
+`SnapshotReader::select` opens the default manifest directly or follows
+catalog pages for a named state, dataset or manifest. Supply a trusted
+publication pin to authenticate the inventory. Derivation and freshness each
+require their own evidence. A missing range or exhausted budget returns an error.
+
+The direct callback supplies exact immutable byte ranges. For a P4 blob,
+`DeclaredSnapshot` takes its certified declaration and a resolver for the
+first eligible unit occurrences. External storage also requires a caller-bound
+location and immutable extent. All sources share the request, physical byte
+and decoded byte allowances. Each requested native role-2 block consumes one
+additional block allowance. Read the actual counters through
+`SnapshotReader::traffic`.
+
 Use `v2::compact` to write canonical form 1 from a whole-file fold. It
 preserves hidden content and blob declarations, reports typed refusals
 before writing, and returns the source read's coverage alongside the outcome.
