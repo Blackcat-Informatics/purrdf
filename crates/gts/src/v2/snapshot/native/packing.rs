@@ -11,7 +11,7 @@ use super::{BoundedBytes, MANIFEST_LIMIT, NativeTermKey, QuadOrder, SnapshotErro
 use crate::v2::fields::push;
 use crate::v2::snapshot::{SnapshotLocation, SnapshotProjection, SnapshotWriter};
 
-mod directories;
+pub(super) mod directories;
 use directories::Directories;
 
 /// Physical choices for one native layout. Every packing certifies the same logical projection.
@@ -55,7 +55,22 @@ impl Key<'_> {
     }
 }
 
-impl Child<'_> {
+impl directories::DirectoryChild for Child<'_> {
+    type Family = u8;
+    const HEADER_BYTES: usize = 5;
+
+    fn location(self) -> SnapshotLocation {
+        self.location
+    }
+
+    fn prefix(out: &mut impl Write, id: u8) -> io::Result<()> {
+        out.write_all(&[0x84, 2, id])
+    }
+
+    fn parent(first: Self, _: Self, location: SnapshotLocation) -> Self {
+        Self { location, ..first }
+    }
+
     fn write(self, out: &mut impl Write, parent: u64) -> Result<(), SnapshotError> {
         out.write_all(&[0x83])?;
         head::write_head(out, UNSIGNED, self.first)?;

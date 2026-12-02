@@ -10,7 +10,7 @@ use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_gts::v2::snapshot::native::{
     NativeAnswerGrade, NativeGraphScope, NativeManifest, NativePacking, NativePattern,
-    NativeTermKey, QuadOrder,
+    NativeTermKey, QuadOrder, ShardBound, ShardInput,
 };
 use purrdf_gts::v2::snapshot::{
     BootstrapRead, DerivationScope, ProjectionVariant, SelectedSnapshot, SnapshotBinding,
@@ -56,23 +56,27 @@ fn projection() -> SnapshotProjection {
         fold.add_line(Line::Quad([s, p, o], Some(graphs[g])))
             .unwrap();
     }
+    let result = project(&fold);
+    assert_eq!(result.quad_count(), QUADS);
+    result
+}
+
+fn project(fold: &RdfFold) -> SnapshotProjection {
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
-    writer.add_rdf(&fold).unwrap();
+    writer.add_rdf(fold).unwrap();
     let state = writer.add_commit().unwrap();
     let source = writer.into_inner();
     let ReadGraph::Second(graph) = read(&source, ReadCapacity::default()).unwrap() else {
         panic!("expected a registry source")
     };
-    let result = graph
+    graph
         .snapshot_projection(
             state,
             ProjectionVariant::Visible,
             Limit::new(1 << 25),
             &mut LabellingCapacity::new(1 << 25, 1 << 28),
         )
-        .unwrap();
-    assert_eq!(result.quad_count(), QUADS);
-    result
+        .unwrap()
 }
 
 fn reader(bytes: &[u8]) -> SnapshotReader<impl SnapshotRangeInput + '_> {
@@ -214,5 +218,76 @@ fn graph_queries(bench: &mut Bench) {
     group.finish();
 }
 
-bench_group!(benches, graph_queries);
+/// Hold the selected source and caller-owned membership slice outside the measured
+/// window. The sink retains no emitted bytes, isolating the writer's actual workspace.
+fn shard_inventory(bench: &mut Bench) {
+    let mut fold = RdfFold::default();
+    for n in 0..16 {
+        let name = fold
+            .intern_term(Term::Iri(format!("https://example.org/g{n:02}").into()))
+            .unwrap();
+        fold.add_line(Line::EmptyGraph(name)).unwrap();
+    }
+    let source = project(&fold);
+    let mut member_writer = SnapshotWriter::new(Vec::new(), 0, 4096).unwrap();
+    let manifest = member_writer
+        .write_native_layout(&source, NativePacking::default(), &[])
+        .unwrap();
+    let (wire, pin) = member_writer
+        .publish(&[SnapshotOffer {
+            binding: SnapshotBinding {
+                state: *source.state(),
+                variant: source.variant(),
+                manifest,
+                authority: None,
+            },
+            dataset: *source.dataset_digest(),
+            position: (0, 1),
+        }])
+        .unwrap();
+    let mut setup = reader(&wire);
+    let catalog = setup.open(BootstrapRead::Exact, Some(pin)).unwrap();
+    let member = setup.select(&catalog, None).unwrap().unwrap();
+    let packing = NativePacking {
+        page_records: 4,
+        fanout: 4,
+        target_bytes: 4096,
+        inline: false,
+    };
+    let mut group = bench.benchmark_group("gts_v2_shard_inventory");
+    for count in [64_u64, 4096] {
+        let inputs: Vec<_> = (0..count)
+            .map(|n| ShardInput {
+                source: &source,
+                selected: &member,
+                blank_map: &[],
+                upper: if n + 1 == count {
+                    ShardBound::End
+                } else {
+                    ShardBound::Key([1, 1 + n / 256, 1 + (n / 16) % 16, n % 16])
+                },
+            })
+            .collect();
+        let write = || {
+            let mut writer = SnapshotWriter::new(io::sink(), 0, 4096).unwrap();
+            writer
+                .write_shard_set(&source, QuadOrder::Spog, &inputs, packing)
+                .unwrap();
+            writer.position()
+        };
+        let window = CurrentThreadWindow::open();
+        let output = write();
+        let cost = window.close();
+        println!(
+            "members={count} caller_input_bytes={} output_bytes={output} {cost}",
+            size_of_val(inputs.as_slice())
+        );
+        group.bench_function(BenchmarkId::new("write", count), |b| {
+            b.iter(|| black_box(write()));
+        });
+    }
+    group.finish();
+}
+
+bench_group!(benches, graph_queries, shard_inventory);
 bench_main!(benches);

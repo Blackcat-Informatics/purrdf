@@ -31,14 +31,14 @@ pub(super) fn with_member<R: SnapshotRangeInput, T: SnapshotRangeInput, V>(
     set: &mut SnapshotReader<R>,
     member: &ShardMember,
     variant: ProjectionVariant,
-    object: Option<(u64, T)>,
+    object: Result<Option<(u64, T)>, SnapshotError>,
     use_member: impl FnOnce(
         &mut SnapshotReader<T>,
         &NativeManifest<'_>,
         &mut SnapshotReader<R>,
     ) -> Result<V, SnapshotError>,
 ) -> Result<V, SnapshotError> {
-    let (size, read) = object.ok_or(SnapshotError::Withheld)?;
+    let (size, read) = object?.ok_or(SnapshotError::Withheld)?;
     if size != member.extent {
         return Err(SnapshotError::Identity);
     }
@@ -232,7 +232,7 @@ impl NativeShardSet {
                 reader,
                 &member,
                 self.identity.variant,
-                Some((size, obj)),
+                Ok(Some((size, obj))),
                 |local, layout, _| {
                     let mut expected = SourceIndex::new(part)?;
                     if !layout.matches_source(local, part, &mut expected)? {

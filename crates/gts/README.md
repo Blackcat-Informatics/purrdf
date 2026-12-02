@@ -128,7 +128,8 @@ including empty ones. For a quad pattern, `preferred_order` chooses an index
 and `scan` returns the matching ranks and their completeness evidence.
 
 Use `SnapshotWriter::write_shard_set` to publish independently pinned members
-in global rank intervals. `NativeShardSet::reconstruct` checks their source
+in global rank intervals. The inventory writer retains one pending page per height
+besides the member inputs and source indexes. `NativeShardSet::reconstruct` checks their source
 projections, partition boundaries and blank mappings against the selected set.
 The certified set exposes its global `dictionary` and `scan`. Missing deciding
 members or blocks leave an incomplete result with its verified rows. A point scan

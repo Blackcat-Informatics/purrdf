@@ -2,23 +2,48 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 use super::{
-    BoundedBytes, Child, NativePacking, SnapshotError, SnapshotLocation, SnapshotWriter,
-    frame_error,
+    BoundedBytes, NativePacking, SnapshotError, SnapshotLocation, SnapshotWriter, frame_error,
 };
 use crate::v2::fields::push;
 use crate::v2::parity::RecordingWriter;
 use purrdf_lex::cbor::head::{self, ARRAY, UNSIGNED};
 use std::io::{self, Write};
 
-#[derive(Default)]
-struct Level<'a> {
-    children: Vec<Child<'a>>,
+/// Savings against reserving nine bytes for every backward distance. Offsets from
+/// earlier pages and per-member blank maps arrive in ascending physical order.
+pub(in crate::v2::snapshot::native) fn distance_savings(
+    parent: u64,
+    count: usize,
+    mut older_than: impl FnMut(u64) -> usize,
+) -> u128 {
+    let mut saved = 8 * count as u128;
+    for (limit, extra) in [(23, 1), (255, 1), (65_535, 2), (u64::from(u32::MAX), 4)] {
+        saved -= older_than(parent.saturating_sub(limit)) as u128 * extra;
+    }
+    saved
+}
+
+/// A checked child address and the routing fences its parent must cover.
+pub(in crate::v2::snapshot::native) trait DirectoryChild:
+    Copy
+{
+    type Family: Copy;
+    /// Role and fixed directory prefix, excluding height and record count.
+    const HEADER_BYTES: usize;
+    fn location(self) -> SnapshotLocation;
+    fn write(self, out: &mut impl Write, parent: u64) -> Result<(), SnapshotError>;
+    fn prefix(out: &mut impl Write, family: Self::Family) -> io::Result<()>;
+    fn parent(first: Self, last: Self, location: SnapshotLocation) -> Self;
+}
+
+struct Level<C> {
+    children: Vec<C>,
     // Complete child records, counting each backward distance at its maximum nine bytes.
     maximum: u128,
 }
 
-impl<'a> Level<'a> {
-    fn add(&mut self, child: Child<'a>, maximum: u128) -> Result<(), SnapshotError> {
+impl<C: DirectoryChild> Level<C> {
+    fn add(&mut self, child: C, maximum: u128) -> Result<(), SnapshotError> {
         push(&mut self.children, child)?;
         self.maximum += maximum;
         Ok(())
@@ -27,28 +52,27 @@ impl<'a> Level<'a> {
     /// The children at one height are emitted in increasing physical order.
     /// Four binary searches recover the exact aggregate CBOR width of their distances.
     fn current_bytes(&self, parent: u64) -> u128 {
-        let mut bytes = self.maximum - 8 * self.children.len() as u128;
-        for (limit, extra) in [(23, 1), (255, 1), (65_535, 2), (u64::from(u32::MAX), 4)] {
-            let first = parent.saturating_sub(limit);
-            let n = self.children.partition_point(|c| c.location.start < first);
-            bytes += n as u128 * extra;
-        }
-        bytes
+        self.maximum
+            - distance_savings(parent, self.children.len(), |start| {
+                self.children
+                    .partition_point(|c| c.location().start < start)
+            })
     }
 
     fn emit<W: Write>(
         &mut self,
         writer: &mut SnapshotWriter<W>,
         page: &mut BoundedBytes,
-        id: u8,
+        id: C::Family,
         height: usize,
-    ) -> Result<Child<'a>, SnapshotError> {
+    ) -> Result<C, SnapshotError> {
         if height > 64 {
             return Err(SnapshotError::Capacity);
         }
         let first = *self.children.first().ok_or(SnapshotError::Structure)?;
+        let last = *self.children.last().ok_or(SnapshotError::Structure)?;
         page.0.clear();
-        page.write_all(&[0x84, 2, id]).map_err(frame_error)?;
+        C::prefix(page, id).map_err(frame_error)?;
         head::write_head(page, UNSIGNED, height as u64).map_err(frame_error)?;
         head::write_head(page, ARRAY, self.children.len() as u64).map_err(frame_error)?;
         let parent = writer.position();
@@ -58,21 +82,25 @@ impl<'a> Level<'a> {
         let location = writer.append_block(&page.0)?;
         self.children.clear();
         self.maximum = 0;
-        Ok(Child { location, ..first })
+        Ok(C::parent(first, last, location))
     }
 }
 
 /// One incomplete directory per height. Each full directory immediately supplies
 /// its own parent with one summary, so leaf count never sizes the retained frontier.
-pub(super) struct Directories<'a> {
-    id: u8,
+pub(in crate::v2::snapshot::native) struct Directories<C: DirectoryChild> {
+    id: C::Family,
     packing: NativePacking,
     hard: usize,
-    levels: Vec<Level<'a>>,
+    levels: Vec<Level<C>>,
 }
 
-impl<'a> Directories<'a> {
-    pub(super) fn new(id: u8, packing: NativePacking, hard: usize) -> Self {
+impl<C: DirectoryChild> Directories<C> {
+    pub(in crate::v2::snapshot::native) fn new(
+        id: C::Family,
+        packing: NativePacking,
+        hard: usize,
+    ) -> Self {
         Self {
             id,
             packing,
@@ -81,16 +109,22 @@ impl<'a> Directories<'a> {
         }
     }
 
-    pub(super) fn add<W: Write>(
+    pub(in crate::v2::snapshot::native) fn add<W: Write>(
         &mut self,
         writer: &mut SnapshotWriter<W>,
         page: &mut BoundedBytes,
         mut level: usize,
-        mut child: Child<'a>,
+        mut child: C,
     ) -> Result<(), SnapshotError> {
         loop {
             if self.levels.len() == level {
-                push(&mut self.levels, Level::default())?;
+                push(
+                    &mut self.levels,
+                    Level {
+                        children: Vec::new(),
+                        maximum: 0,
+                    },
+                )?;
             }
             let group = &mut self.levels[level];
             let parent = writer.position();
@@ -104,11 +138,12 @@ impl<'a> Directories<'a> {
                 parent,
             )?;
             let current = u128::from(current);
-            let maximum = current + 9 - head::head_len(parent - child.location.start) as u128;
+            let maximum = current + 9 - head::head_len(parent - child.location().start) as u128;
             let n = group.children.len();
             let height = level + 1;
-            let header =
-                5 + head::head_len(height as u64) as u128 + head::head_len(n as u64 + 1) as u128;
+            let header = C::HEADER_BYTES as u128
+                + head::head_len(height as u64) as u128
+                + head::head_len(n as u64 + 1) as u128;
             let future = header + group.maximum + maximum;
             let limit = if n < 2 {
                 self.hard
@@ -139,7 +174,7 @@ impl<'a> Directories<'a> {
         }
     }
 
-    pub(super) fn finish<W: Write>(
+    pub(in crate::v2::snapshot::native) fn finish<W: Write>(
         mut self,
         writer: &mut SnapshotWriter<W>,
         page: &mut BoundedBytes,
@@ -151,7 +186,7 @@ impl<'a> Directories<'a> {
             if !group.children.is_empty() {
                 // Reuse a lone completed subtree as the root. An interior root always branches.
                 if last && group.children.len() == 1 {
-                    return Ok(group.children[0].location);
+                    return Ok(group.children[0].location());
                 }
                 let parent = group.emit(writer, page, self.id, level + 1)?;
                 self.add(writer, page, level + 1, parent)?;
@@ -164,6 +199,7 @@ impl<'a> Directories<'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Child;
     use super::*;
     use crate::v2::snapshot::native::tree::Key;
 

@@ -117,7 +117,7 @@ impl NativeShardSet {
                 reader,
                 &member,
                 self.identity.variant,
-                resolve(&member)?,
+                resolve(&member),
                 |local, layout, set| {
                     push(&mut answer.verified, member.manifest)?;
                     let mut translator =

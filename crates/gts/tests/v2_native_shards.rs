@@ -14,7 +14,7 @@ use purrdf_gts::v2::snapshot::{
     SnapshotRangeInput, SnapshotReader,
 };
 use purrdf_gts::v2::snapshot::{SnapshotBinding, SnapshotOffer, SnapshotSelection, SnapshotWriter};
-use purrdf_gts::v2::{ReadCapacity, ReadGraph, read};
+use purrdf_gts::v2::{RdfFold, ReadCapacity, ReadGraph, SegmentWriter, read};
 use purrdf_hash::hex;
 use std::io;
 
@@ -208,6 +208,34 @@ fn verified_shards_preserve_global_terms_and_reject_uncovered_partitions() {
             }
         );
     }
+    for capacity in [false, true] {
+        let result = valid
+            .scan(&mut io, &certified, pattern, QuadOrder::Spog, 10, |m| {
+                if m.state == *left.state() {
+                    both(m)
+                } else if capacity {
+                    Err(SnapshotError::Capacity)
+                } else {
+                    Err(SnapshotError::Withheld)
+                }
+            })
+            .unwrap();
+        assert_eq!(result.grade, NativeAnswerGrade::Incomplete);
+        assert_eq!(result.rows, [[1, 7, 10, 0]]);
+        assert_eq!(result.missing.len(), 1);
+        assert_eq!(result.missing[0].publication, Some(b.publication()));
+        assert_eq!(result.missing[0].capacity, capacity);
+    }
+    assert!(matches!(
+        valid.scan(&mut io, &certified, pattern, QuadOrder::Spog, 10, |m| {
+            if m.state == *left.state() {
+                both(m)
+            } else {
+                Err(SnapshotError::Identity)
+            }
+        }),
+        Err(SnapshotError::Identity)
+    ));
     let dictionary = valid.dictionary(&certified).unwrap();
     let term = [0x82, 3, 0x41, 0];
     let rank = dictionary.lookup_term(&mut io, &term).unwrap();
@@ -323,7 +351,7 @@ fn verified_shards_preserve_global_terms_and_reject_uncovered_partitions() {
 }
 
 fn scalar_point_source() -> SnapshotProjection {
-    use purrdf_gts::v2::{Line, RdfFold, SegmentWriter, Term};
+    use purrdf_gts::v2::{Line, Term};
     let mut fold = RdfFold::default();
     let [g1, g2, p, o] = ["g1", "g2", "p", "o"].map(|s| {
         fold.intern_term(Term::Iri(format!("https://example.org/{s}").into()))
@@ -347,8 +375,12 @@ fn scalar_point_source() -> SnapshotProjection {
         .unwrap();
     fold.add_line(Line::Quad([unrelated, p, o], Some(g1)))
         .unwrap();
+    project_fold(&fold)
+}
+
+fn project_fold(fold: &RdfFold) -> SnapshotProjection {
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
-    writer.add_rdf(&fold).unwrap();
+    writer.add_rdf(fold).unwrap();
     let state = writer.add_commit().unwrap();
     let wire = writer.into_inner();
     let ReadGraph::Second(graph) = read(&wire, ReadCapacity::default()).unwrap() else {
@@ -382,11 +414,11 @@ fn traced<'a>(
     }
 }
 
-#[test]
-fn scalar_point_shard_scans_need_only_their_deciding_dictionary_and_quad_pages() {
-    use purrdf_gts::v2::snapshot::native::NativeTermKey;
-    let projection = scalar_point_source();
-    let offer = |manifest| SnapshotOffer {
+fn offer(
+    projection: &SnapshotProjection,
+    manifest: purrdf_gts::v2::snapshot::SnapshotLocation,
+) -> SnapshotOffer {
+    SnapshotOffer {
         binding: SnapshotBinding {
             state: *projection.state(),
             variant: projection.variant(),
@@ -395,7 +427,13 @@ fn scalar_point_shard_scans_need_only_their_deciding_dictionary_and_quad_pages()
         },
         dataset: *projection.dataset_digest(),
         position: (0, 1),
-    };
+    }
+}
+
+#[test]
+fn scalar_point_shard_scans_need_only_their_deciding_dictionary_and_quad_pages() {
+    use purrdf_gts::v2::snapshot::native::NativeTermKey;
+    let projection = scalar_point_source();
     let packing = NativePacking {
         page_records: 16,
         target_bytes: 4096,
@@ -406,7 +444,7 @@ fn scalar_point_shard_scans_need_only_their_deciding_dictionary_and_quad_pages()
     let manifest = writer
         .write_native_layout(&projection, packing, &[])
         .unwrap();
-    let (member, _) = writer.publish(&[offer(manifest)]).unwrap();
+    let (member, _) = writer.publish(&[offer(&projection, manifest)]).unwrap();
     let selected = selection(&member);
     let mut writer = SnapshotWriter::new(Vec::new(), 0, 4096).unwrap();
     let manifest = writer
@@ -422,7 +460,7 @@ fn scalar_point_shard_scans_need_only_their_deciding_dictionary_and_quad_pages()
             packing,
         )
         .unwrap();
-    let (wire, _) = writer.publish(&[offer(manifest)]).unwrap();
+    let (wire, _) = writer.publish(&[offer(&projection, manifest)]).unwrap();
 
     let member_log = Requests::default();
     let set_log = Requests::default();
@@ -533,4 +571,70 @@ fn scalar_point_shard_scans_need_only_their_deciding_dictionary_and_quad_pages()
         assert_eq!(partial.missing.len(), 1);
         assert_eq!(partial.missing[0].block.unwrap().start, deciding);
     }
+}
+
+#[test]
+fn streamed_shard_inventory_preserves_all_partition_fences_across_directory_levels() {
+    let data = scalar_point_source();
+    let empty = project_fold(&RdfFold::default());
+    let member = |projection: &SnapshotProjection| {
+        let mut writer = SnapshotWriter::new(Vec::new(), 0, 4096).unwrap();
+        let layout = writer
+            .write_native_layout(projection, NativePacking::default(), &[])
+            .unwrap();
+        let wire = writer.publish(&[offer(projection, layout)]).unwrap().0;
+        selection(&wire)
+    };
+    let empty_member = member(&empty);
+    let data_member = member(&data);
+    let mut members: Vec<_> = (1..=512)
+        .map(|n| ShardInput {
+            source: &empty,
+            selected: &empty_member,
+            blank_map: &[],
+            upper: ShardBound::Key([1, 1, n, 0]),
+        })
+        .collect();
+    members.push(ShardInput {
+        source: &data,
+        selected: &data_member,
+        blank_map: &[(0, 0)],
+        upper: ShardBound::End,
+    });
+    let packing = NativePacking {
+        page_records: 4,
+        fanout: 4,
+        inline: false,
+        target_bytes: 4096,
+    };
+    let mut writer = SnapshotWriter::new(Vec::new(), 0, 4096).unwrap();
+    let layout = writer
+        .write_shard_set(&data, QuadOrder::Spog, &members, packing)
+        .unwrap();
+    let wire = writer.publish(&[offer(&data, layout)]).unwrap().0;
+    let mut io = reader(&wire);
+    let published = set(&mut io);
+    let full = published
+        .inventory(&mut io, NativePattern::default())
+        .unwrap();
+    assert_eq!(full.members.len(), members.len());
+    let mut lower = ShardBound::First;
+    for (found, input) in full.members.into_iter().zip(&members) {
+        assert_eq!(found.interval.lower, lower);
+        assert_eq!(found.interval.upper, input.upper);
+        assert_eq!(found.publication, input.selected.publication());
+        lower = input.upper;
+    }
+    let point = NativePattern {
+        slots: [NonZeroU64::new(1), NonZeroU64::new(1), NonZeroU64::new(500)],
+        graph: NativeGraphScope::Default,
+    };
+    let mut cold = reader(&wire);
+    let found = published.inventory(&mut cold, point).unwrap();
+    assert_eq!(found.members.len(), 1);
+    assert_eq!(
+        found.members[0].interval.lower,
+        ShardBound::Key([1, 1, 500, 0])
+    );
+    assert_eq!(cold.traffic().requests, 5);
 }
