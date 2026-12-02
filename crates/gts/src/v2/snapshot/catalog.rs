@@ -129,6 +129,9 @@ impl SnapshotCatalog {
 /// Selected candidate and verified layout manifest.
 #[derive(Debug)]
 pub struct SnapshotSelection {
+    extent: u64,
+    publication: [u8; 32],
+    revision: u64,
     binding: SnapshotBinding,
     dataset: [u8; 32],
     counts: [u64; 3],
@@ -136,6 +139,24 @@ pub struct SnapshotSelection {
 }
 
 impl SnapshotSelection {
+    /// Verified representation extent supplied when its range reader opened.
+    #[must_use]
+    pub const fn extent(&self) -> u64 {
+        self.extent
+    }
+
+    /// The publication commit verified before selecting this candidate.
+    #[must_use]
+    pub const fn publication(&self) -> [u8; 32] {
+        self.publication
+    }
+
+    /// Native manifest revision recorded in the authenticated block.
+    #[must_use]
+    pub const fn layout_revision(&self) -> u64 {
+        self.revision
+    }
+
     /// Public binding obtained from the checked catalog.
     #[must_use]
     pub const fn binding(&self) -> SnapshotBinding {
@@ -453,30 +474,43 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
         };
         let manifest = self.read_block(binding.manifest, SnapshotRole::Block)?;
         let mut f = Fields::new(manifest.body());
-        f.record(7)?;
-        if f.uint()? != 0 || f.uint()? != 1 {
+        let width = f.array()?;
+        if width < 2 || f.uint()? != 0 {
+            return Err(SnapshotError::Structure);
+        }
+        let revision = f.uint()?;
+        let sharded = match revision {
+            1 => false,
+            2 => true,
+            _ => return Err(SnapshotError::UnsupportedLayout(revision)),
+        };
+        if width != 7 {
             return Err(SnapshotError::Structure);
         }
         let dataset = *f.fixed_bytes()?;
         let counts = [f.uint()?, f.uint()?, f.uint()?];
-        let mut prev = None;
-        for _ in 0..f.array()? {
-            f.record(2)?;
-            let family = f.uint()?;
-            if prev.is_some_and(|v| v >= family) {
-                return Err(SnapshotError::Structure);
-            }
-            prev = Some(family);
-            if f.remaining().first() == Some(&0x82) {
+        if sharded {
+            super::native::ShardRoots::read(&mut f, binding.manifest.start)?;
+        } else {
+            let mut prev = None;
+            for _ in 0..f.array()? {
                 f.record(2)?;
-                if f.uint()? != 3 {
+                let family = f.uint()?;
+                if prev.is_some_and(|v| v >= family) {
                     return Err(SnapshotError::Structure);
                 }
-                for _ in 0..f.array()? {
-                    f.closed_value()?;
+                prev = Some(family);
+                if f.remaining().first() == Some(&0x82) {
+                    f.record(2)?;
+                    if f.uint()? != 3 {
+                        return Err(SnapshotError::Structure);
+                    }
+                    for _ in 0..f.array()? {
+                        f.closed_value()?;
+                    }
+                } else {
+                    SnapshotLocation::parse(&mut f, binding.manifest.start)?;
                 }
-            } else {
-                SnapshotLocation::parse(&mut f, binding.manifest.start)?;
             }
         }
         f.finish()?;
@@ -497,6 +531,9 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
             }
         }
         Ok(Some(SnapshotSelection {
+            extent: self.size,
+            publication: catalog.publication(),
+            revision,
             binding,
             dataset,
             counts,

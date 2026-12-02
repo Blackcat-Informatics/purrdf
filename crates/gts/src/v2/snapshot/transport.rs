@@ -119,6 +119,8 @@ pub struct SnapshotTraffic {
 pub enum SnapshotError {
     /// This immutable extent lacks a snapshot locator.
     NotPublished,
+    /// The manifest declares a layout revision the reader does not implement.
+    UnsupportedLayout(u64),
     /// A range is outside its object, overlaps a parent or exceeds a wire bound.
     Extent,
     /// Caller resource limits refused the next range or decode.
@@ -166,6 +168,9 @@ impl fmt::Display for SnapshotError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotPublished => f.write_str("the object does not end in a snapshot publication"),
+            Self::UnsupportedLayout(revision) => {
+                write!(f, "unsupported snapshot layout revision {revision}")
+            }
             Self::Extent => f.write_str("snapshot frame extent is invalid"),
             Self::Capacity => f.write_str("snapshot operation exceeded the caller's capacity"),
             Self::Withheld => f.write_str("the requested snapshot range was withheld"),
@@ -203,6 +208,7 @@ purrdf_lex::error_source!(SnapshotError => {
 impl purrdf_hash::error::StructuredError for SnapshotError {
     purrdf_hash::error_visit! {
         NotPublished => "gts-snapshot-not-published" {},
+        UnsupportedLayout(revision) => "gts-snapshot-unsupported-layout" { "revision" => Unsigned(u128::from(*revision)) },
         Extent => "gts-snapshot-extent" {},
         Capacity => "gts-snapshot-capacity" {},
         Withheld => "gts-snapshot-withheld" {},

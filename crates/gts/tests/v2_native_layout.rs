@@ -1,0 +1,329 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! Native family writing, independent source reconstruction and bounded range scans.
+
+use core::num::NonZeroU64;
+use std::io;
+
+use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
+use purrdf_gts::v2::snapshot::native::{
+    NativeAnswerGrade, NativeGraphScope, NativeManifest, NativePacking, NativePattern,
+    NativeTermKey, QuadOrder,
+};
+use purrdf_gts::v2::snapshot::{
+    BootstrapRead, Derivation, DerivationScope, ProjectionVariant, SelectedSnapshot,
+    SnapshotBinding, SnapshotBounds, SnapshotError, SnapshotLocation, SnapshotOffer,
+    SnapshotProjection, SnapshotRangeInput, SnapshotReader, SnapshotWriter, check_derivation,
+};
+use purrdf_gts::v2::{ReadCapacity, ReadGraph, SignatureInputs, read};
+use purrdf_hash::hex;
+
+const SEVEN: &[u8] = include_bytes!("fixtures/v2/P10/snapshot-native-layout/snapshot.bin");
+const SIX: &[u8] = include_bytes!("fixtures/v2/P10/snapshot-native-layout/graph-scoped.bin");
+const FALSE: &[u8] = include_bytes!("fixtures/v2/P10/snapshot-native-layout/false-order.bin");
+const BOUNDS: SnapshotBounds = SnapshotBounds {
+    blocks: 2048,
+    requests: 2048,
+    physical: 2_000_000,
+    decoded: 2_000_000,
+    per_request: 65_536,
+    range_output: 65_536,
+    per_frame: 65_536,
+    per_encoded_frame: 65_536,
+};
+
+fn source() -> SnapshotProjection {
+    projection(
+        include_bytes!("fixtures/v2/P10/snapshot-native-layout/source.bin"),
+        "6bd587a6419d08be6fe2f864f2a8940def3291be63791d4984a24a5341e79571",
+    )
+}
+
+fn projection(file: &[u8], state: &str) -> SnapshotProjection {
+    let ReadGraph::Second(reader) = read(file, ReadCapacity::default()).unwrap() else {
+        panic!("expected v2 source")
+    };
+    let state = hex::decode_32(state).unwrap();
+    reader
+        .snapshot_projection(
+            state,
+            ProjectionVariant::Visible,
+            Limit::new(1_000_000),
+            &mut LabellingCapacity::new(1_000_000, 16_000_000),
+        )
+        .unwrap()
+}
+
+fn range(data: &[u8], deny: Option<u64>) -> SnapshotReader<impl SnapshotRangeInput + '_> {
+    bounded_range(data, BOUNDS, deny, |_| {})
+}
+
+fn bounded_range<'a>(
+    data: &'a [u8],
+    bounds: SnapshotBounds,
+    deny: Option<u64>,
+    mut observed: impl FnMut(u64) + 'a,
+) -> SnapshotReader<impl SnapshotRangeInput + 'a> {
+    SnapshotReader::new(
+        data.len() as u64,
+        bounds,
+        move |pos: u64, buf: &mut [u8]| -> io::Result<Option<usize>> {
+            observed(pos);
+            if deny == Some(pos) {
+                return Ok(None);
+            }
+            let at = usize::try_from(pos).unwrap();
+            buf.copy_from_slice(&data[at..at + buf.len()]);
+            Ok(Some(buf.len()))
+        },
+    )
+}
+
+fn close(data: &[u8], p: &SnapshotProjection, loc: SnapshotLocation) -> (Vec<u8>, [u8; 32]) {
+    let out = data.to_vec();
+    SnapshotWriter::new(out, data.len() as u64, 4096)
+        .unwrap()
+        .publish(&[SnapshotOffer {
+            binding: SnapshotBinding {
+                variant: p.variant(),
+                state: *p.state(),
+                manifest: loc,
+                authority: None,
+            },
+            dataset: *p.dataset_digest(),
+            position: (0, 1),
+        }])
+        .unwrap()
+}
+
+#[test]
+fn forward_writer_reproduces_inline_and_located_single_page_families() {
+    let p = projection(
+        include_bytes!("fixtures/v2/P10/snapshot-native-layout/tiny-source.bin"),
+        "5bb6782fbb1214d82f7b7b4dd934e226dda3c10393d5885382bc66f0227723c8",
+    );
+    for (inline, expected) in [
+        (
+            true,
+            include_bytes!("fixtures/v2/P10/snapshot-native-layout/tiny-inline.bin").as_slice(),
+        ),
+        (
+            false,
+            include_bytes!("fixtures/v2/P10/snapshot-native-layout/tiny-located.bin").as_slice(),
+        ),
+    ] {
+        let mut sink = SnapshotWriter::new(Vec::new(), 0, 65536).unwrap();
+        let loc = sink
+            .write_native_layout(
+                &p,
+                NativePacking {
+                    inline,
+                    ..NativePacking::default()
+                },
+                &[],
+            )
+            .unwrap();
+        let written = sink.into_inner();
+        assert_eq!(written.len(), expected.len());
+        assert_eq!(written, expected);
+        assert_eq!(loc.start + loc.encoded, written.len() as u64);
+    }
+}
+
+#[test]
+fn certified_scans_distinguish_a_verified_continuation_from_missing_and_false_pages() {
+    let p = source();
+    let keys = SignatureInputs::new(vec![], vec![]);
+    for (prefix, families, start, encoded, decoded, digest) in [
+        (
+            SEVEN,
+            &[0, 1, 2, 3, 4, 5, 6, 7, 8][..],
+            41_355,
+            523,
+            440,
+            "4837f5e1337b0a7afd91a7454a81e19642f97c2c04847ce0246e292a6f755bdf",
+        ),
+        (
+            FALSE,
+            &[0, 1, 2, 3, 4, 5, 6, 7, 8][..],
+            41_359,
+            523,
+            440,
+            "2fea1ad593ecd70f65a16d31ded794fa250207264a11494531e08955672f2b04",
+        ),
+        (
+            SIX,
+            &[0, 1, 2, 3, 4, 5, 9, 10][..],
+            39_226,
+            479,
+            396,
+            "2f47736e00e922413b188f45cc3134d737ccf4a0bb0b7d4f599ca7697dac8e68",
+        ),
+    ] {
+        let loc = SnapshotLocation {
+            start,
+            encoded,
+            decoded,
+            digest: hex::decode_32(digest).unwrap(),
+        };
+        let (file, pin) = close(prefix, &p, loc);
+        let mut reader = range(&file, None);
+        let catalog = reader.open(BootstrapRead::Exact, Some(pin)).unwrap();
+        let candidate = reader.select(&catalog, None).unwrap().unwrap();
+        let native = NativeManifest::open(&candidate).unwrap();
+        let expected = SelectedSnapshot {
+            scope: DerivationScope {
+                history: [77; 32],
+                projection: ProjectionVariant::Visible,
+                layout_revision: 1,
+                families,
+            },
+            state: *p.state(),
+            manifest: loc.digest,
+            dataset: candidate.dataset(),
+            quad_count: candidate.counts()[1],
+        };
+        let checked = native.reconstruct(&mut reader, expected, &p).unwrap();
+        let trust = check_derivation(
+            expected,
+            Some(candidate.manifest().payload()),
+            4096,
+            None,
+            &keys,
+            &[],
+            Some(&checked),
+        )
+        .unwrap();
+        if prefix == FALSE {
+            assert!(matches!(trust.derivation, Derivation::Contradicted));
+            continue;
+        }
+        let accepted = trust.accepted().unwrap();
+        let dictionary = native.dictionary(&accepted).unwrap();
+        let term = NativeTermKey::Iri("https://example.org/shared");
+        let found = dictionary.term_rank(&mut reader, term).unwrap();
+        assert_eq!(found.rows, [118]);
+        let id = NonZeroU64::new(118).unwrap();
+        let expanded = dictionary.resolve_term(&mut reader, id, 64).unwrap();
+        let mut raw = &expanded.rows[0][2..];
+        assert_eq!(
+            purrdf_lex::cbor::head::read_text(&mut raw).unwrap(),
+            "https://example.org/shared"
+        );
+        let quoted = b"\x84\x04\x82\x01\x75https://example.org/z\x82\x01\x75https://example.org/p\x82\x01\x75https://example.org/a";
+        if prefix == SEVEN {
+            // Each direction touches the same twenty distinct immutable frame extents.
+            // The last leaf in the forward operation is also required in reverse.
+            let cap = SnapshotBounds {
+                requests: 20,
+                ..BOUNDS
+            };
+            let last = std::cell::Cell::new(None);
+            for deny in [false, true] {
+                let withheld = deny.then(|| last.get().unwrap());
+                let mut forward = bounded_range(&file, cap, withheld, |at| last.set(Some(at)));
+                let resolved = dictionary.lookup_term(&mut forward, quoted).unwrap();
+                let mut reverse = bounded_range(&file, cap, withheld, |_| {});
+                let expanded = dictionary
+                    .resolve_term(&mut reverse, NonZeroU64::new(121).unwrap(), quoted.len())
+                    .unwrap();
+                if let Some(at) = withheld {
+                    for (grade, evidence) in [
+                        (resolved.grade, resolved.evidence),
+                        (expanded.grade, expanded.evidence),
+                    ] {
+                        assert_eq!(grade, NativeAnswerGrade::Incomplete);
+                        assert!(
+                            evidence
+                                .missing
+                                .iter()
+                                .any(|m| m.location.start == at && !m.capacity)
+                        );
+                    }
+                    assert_eq!(resolved.rows, [] as [u64; 0]);
+                    assert_eq!(expanded.rows, [] as [Vec<u8>; 0]);
+                } else {
+                    assert_eq!(resolved.rows, [121]);
+                    assert_eq!(expanded.rows, [quoted]);
+                    for traffic in [forward.traffic(), reverse.traffic()] {
+                        assert_eq!((traffic.requests, traffic.physical), (20, 3936));
+                    }
+                }
+            }
+        }
+        let limited = dictionary
+            .resolve_term(&mut reader, NonZeroU64::new(121).unwrap(), quoted.len() - 1)
+            .unwrap();
+        assert!(limited.evidence.output_limited && limited.rows.is_empty());
+        let empty = NativePattern {
+            graph: NativeGraphScope::Named(NonZeroU64::new(3).unwrap()),
+            ..NativePattern::default()
+        };
+        let inventory = dictionary
+            .graph_inventory(&mut reader, NonZeroU64::new(3), 1)
+            .unwrap();
+        assert_eq!(inventory.rows, [(3, 0)]);
+        let absence = native
+            .scan(&mut reader, &accepted, QuadOrder::Gspo, empty, 0)
+            .unwrap();
+        assert_eq!(absence.grade, NativeAnswerGrade::Absent);
+        assert_eq!(absence.evidence.verified, inventory.evidence.verified);
+        let graph = NonZeroU64::new(99).unwrap();
+        let pattern = NativePattern {
+            slots: [None, None, Some(id)],
+            graph: NativeGraphScope::Named(graph),
+        };
+        if prefix == SIX {
+            let order = native.preferred_order(pattern);
+            assert_eq!(order, QuadOrder::Gosp);
+            let result = native
+                .scan(&mut reader, &accepted, order, pattern, 10)
+                .unwrap();
+            assert_eq!(result.grade, NativeAnswerGrade::Exact);
+            assert_eq!(result.rows.len(), 5);
+            let gp = NativePattern {
+                slots: [None, NonZeroU64::new(101), None],
+                graph: NativeGraphScope::Named(graph),
+            };
+            assert_eq!(native.preferred_order(gp), QuadOrder::Gpos);
+        } else {
+            let any = NativePattern {
+                graph: NativeGraphScope::Any,
+                ..pattern
+            };
+            let mut withheld = range(&file, Some(31_191));
+            let result = native
+                .scan(&mut withheld, &accepted, QuadOrder::Ospg, any, 20)
+                .unwrap();
+            assert_eq!(result.grade, NativeAnswerGrade::Incomplete);
+            assert_eq!(result.rows.len(), 12);
+            assert_eq!(result.evidence.missing[0].location.start, 31_191);
+            let mut tiny = range(&file, None);
+            let limited = native
+                .scan(&mut tiny, &accepted, QuadOrder::Ospg, any, 1)
+                .unwrap();
+            assert_eq!(limited.grade, NativeAnswerGrade::Incomplete);
+            assert!(limited.evidence.output_limited && limited.rows.len() == 1);
+            assert!(tiny.traffic().requests < withheld.traffic().requests);
+        }
+    }
+}
+
+#[test]
+fn selection_reads_the_layout_revision_before_its_revision_specific_fields() {
+    let source = source();
+    for revision in [1, 2, 3] {
+        let mut writer = SnapshotWriter::new(Vec::new(), 0, 4096).unwrap();
+        let layout = writer.append_block(&[0x82, 0, revision]).unwrap();
+        let (file, pin) = close(&writer.into_inner(), &source, layout);
+        let mut reader = range(&file, None);
+        let catalog = reader.open(BootstrapRead::Exact, Some(pin)).unwrap();
+        let result = reader.select(&catalog, None);
+        if revision == 3 {
+            assert!(matches!(result, Err(SnapshotError::UnsupportedLayout(3))));
+        } else {
+            assert!(matches!(result, Err(SnapshotError::Structure)));
+        }
+    }
+}

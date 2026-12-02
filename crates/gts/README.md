@@ -114,6 +114,29 @@ located native frame, and each enclosing P4 frame. Each requested role-2 block c
 additional block allowance. Read the actual counters through
 `SnapshotReader::traffic`.
 
+Use `SnapshotWriter::write_native_layout` with a named P10 bytewise
+`SnapshotProjection` to write deterministic dictionary ranks, a named graph
+inventory and sorted quad indexes. Supply the returned manifest location to the
+publication writer. Page size, fanout and additional orders are writer choices.
+The writer sorts the projected rows in memory. While emitting each sorted family
+it retains one group of child addresses per directory height.
+On a selected `NativeManifest`, `reconstruct` checks every
+advertised family against the source. Supply the resulting derivation evidence
+or an authorized certification to `check_derivation`. With the accepted binding,
+`dictionary` resolves terms in either direction and enumerates named graphs,
+including empty ones. For a quad pattern, `preferred_order` chooses an index
+and `scan` returns the matching ranks and their completeness evidence.
+
+Use `SnapshotWriter::write_shard_set` to publish independently pinned members
+in global rank intervals. `NativeShardSet::reconstruct` checks their source
+projections, partition boundaries and blank mappings against the selected set.
+The certified set exposes its global `dictionary` and `scan`. Missing deciding
+members or blocks leave an incomplete result with its verified rows. A point scan
+translates bound global terms through the deciding dictionary pages. Returned
+rows need additional translations only for free slots. Blank maps are ordered
+by local position. A global blank can be found by its first verified mapping,
+but proving it absent from a member can require every blank-map page.
+
 Use `v2::compact` to write canonical form 1 from a whole-file fold. It
 preserves hidden content and blob declarations, reports typed refusals
 before writing, and returns the source read's coverage alongside the outcome.
