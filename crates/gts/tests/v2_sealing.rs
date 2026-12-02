@@ -75,7 +75,7 @@ fn hpke_opens_and_reproduces_the_frozen_segment_key_wrap() {
 }
 
 #[test]
-fn registered_seal_reopens_the_frozen_inner_frame_and_rejects_invalid_writer_input() {
+fn registered_seal_reopens_the_frozen_inner_frame_with_admitted_storage() {
     use purrdf_gts::v2::{
         FrameField, Header, Item, PayloadBudget, PayloadCapacity, PayloadRefusal, ReadCapacity,
         ReadFailure,
@@ -169,6 +169,24 @@ fn registered_seal_reopens_the_frozen_inner_frame_and_rejects_invalid_writer_inp
         |_| panic!("failed authentication cannot release content"),
     );
     assert!(matches!(rejected, Err(ReadFailure::Seal(SealError::Aead))));
+}
+
+#[test]
+fn sealing_preserves_the_inner_grammar_and_key_reservation_causes() {
+    use purrdf_gts::v2::{
+        MalformedReason, WireError,
+        sealing::{InnerFrame, InnerKind, SealAddress, SealError, SegmentKey},
+    };
+    use std::{error::Error, io};
+
+    let key = SegmentKey::from_bytes([7; 32]);
+    let address = SealAddress {
+        opener: &[3; 32],
+        key_id: &[4; 32],
+        context: b"example",
+        index: 0,
+        ordinal: 1,
+    };
     let valid = InnerFrame {
         kind: InnerKind::EmptyGraphs,
         content: &[0x81, 0x00],
@@ -178,17 +196,32 @@ fn registered_seal_reopens_the_frozen_inner_frame_and_rejects_invalid_writer_inp
         key.seal_frame(address, valid, || Ok(1 << 32)),
         Err(SealError::Usage)
     ));
-    let invalid = InnerFrame {
-        kind: InnerKind::Pack,
-        content: &[],
-        payload: &[],
-    };
+    let refusal = key
+        .seal_frame(address, valid, || {
+            Err(io::ErrorKind::PermissionDenied.into())
+        })
+        .unwrap_err();
     assert!(
-        key.seal_frame(address, invalid, || panic!(
-            "malformed content cannot reserve a use"
-        ))
-        .is_err()
+        matches!(&refusal, SealError::Reservation(cause) if cause.kind() == io::ErrorKind::PermissionDenied)
     );
+    assert!(refusal.source().unwrap().is::<io::Error>());
+    let invalid = InnerFrame {
+        content: &[0x80],
+        ..valid
+    };
+    let rejected = key
+        .seal_frame(address, invalid, || {
+            panic!("malformed content cannot reserve a use")
+        })
+        .unwrap_err();
+    assert!(matches!(
+        rejected,
+        SealError::Inner(WireError {
+            reason: MalformedReason::WrongLength,
+            offset: 0
+        })
+    ));
+    assert!(rejected.source().unwrap().is::<WireError>());
 }
 
 /// Each paired vector has one keys frame and one sealed frame. The P7 result

@@ -153,9 +153,10 @@ impl EncapsulationKey {
                 actual: bytes.len(),
             }
         })?;
-        check_public_coefficients(&encoded[..PKE_SECRET_LENGTH]).map_err(
-            |(coefficient, value)| Error::EncapsulationKeyModulus { coefficient, value },
-        )?;
+        let (rows, _rho) = encoded.as_chunks::<384>();
+        check_public_coefficients(rows).map_err(|(coefficient, value)| {
+            Error::EncapsulationKeyModulus { coefficient, value }
+        })?;
         Ok(Self(*encoded))
     }
 

@@ -6,6 +6,7 @@
 use std::collections::TryReserveError;
 use std::io::{self, Cursor, Write};
 
+use crate::v2::WireError;
 use aes_gcm::aead::{AeadInOut, KeyInit};
 use aes_gcm_siv::Aes256GcmSiv;
 use purrdf_ed25519::constant_time_eq;
@@ -85,7 +86,7 @@ impl SegmentKey {
         body.try_reserve_exact(padded + 16)?;
         inner.write(&mut body)?;
         debug_assert_eq!(body.len(), encoded);
-        if reserve()? >= 1 << 32 {
+        if reserve().map_err(SealError::Reservation)? >= 1 << 32 {
             return Err(SealError::Usage);
         }
         body.resize(padded, 0);
@@ -224,11 +225,15 @@ pub enum SealError {
     Commitment,
     /// Allocation was refused.
     Allocation(TryReserveError),
-    /// Encoding failed.
+    /// The clear inner record violates the wire grammar.
+    Inner(WireError),
+    /// Writing the encoded record or its associated data failed.
     Encoding(io::Error),
+    /// The caller could not reserve the next use of this segment key.
+    Reservation(io::Error),
 }
 
-purrdf_lex::variant_from!(SealError { Allocation(TryReserveError), Encoding(io::Error) });
+purrdf_lex::variant_from!(SealError { Allocation(TryReserveError), Encoding(io::Error), Inner(WireError) });
 
 impl std::fmt::Display for SealError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -239,7 +244,9 @@ impl std::fmt::Display for SealError {
             Self::Aead => f.write_str("sealed ciphertext authentication failed"),
             Self::Commitment => f.write_str("the synthetic commitment differs"),
             Self::Allocation(e) => e.fmt(f),
-            Self::Encoding(e) => e.fmt(f),
+            Self::Inner(e) => write!(f, "invalid inner frame ({e})"),
+            Self::Encoding(e) => write!(f, "could not encode the seal ({e})"),
+            Self::Reservation(e) => write!(f, "could not reserve a segment key use ({e})"),
         }
     }
 }
@@ -247,16 +254,23 @@ impl std::error::Error for SealError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Allocation(e) => Some(e),
-            Self::Encoding(e) => Some(e),
+            Self::Inner(e) => Some(e),
+            Self::Encoding(e) | Self::Reservation(e) => Some(e),
             _ => None,
         }
     }
 }
 impl purrdf_hash::error::StructuredError for SealError {
     purrdf_hash::error_visit! {
-        Usage=>"seal_usage"{},Context=>"seal_context"{},Length=>"seal_length"{},
-        Aead=>"aead"{},Commitment=>"commitment"{},
-        Allocation(e)=>"seal_allocation"{"cause"=>Cause(e)},Encoding(e)=>"seal_encoding"{"cause"=>Cause(e)},
+        Usage => "gts-v2-seal-usage" {},
+        Context => "gts-v2-seal-context" {},
+        Length => "gts-v2-seal-length" {},
+        Aead => "gts-v2-seal-failed" { "reason" => Code("aead") },
+        Commitment => "gts-v2-seal-failed" { "reason" => Code("commitment") },
+        Allocation(cause) => "gts-v2-seal-allocation" { "cause" => Cause(cause) },
+        Inner(cause) => "gts-v2-seal-inner" { "cause" => Cause(cause) },
+        Encoding(cause) => "gts-v2-seal-encoding" { "cause" => Cause(cause) },
+        Reservation(cause) => "gts-v2-seal-reservation" { "cause" => Cause(cause) },
     }
 }
 

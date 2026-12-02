@@ -12,9 +12,9 @@ use purrdf_hash::sha3::{Sha3_256, Sha3_512, Shake256};
 
 const SHARED_SECRET_LENGTH: usize = 32;
 
-pub(crate) fn check_public_coefficients(coefficients_bytes: &[u8]) -> Result<(), (usize, u16)> {
+pub(crate) fn check_public_coefficients(rows: &[[u8; 384]]) -> Result<(), (usize, u16)> {
     let mut coefficients = [0; math::N];
-    for (row, bytes) in coefficients_bytes.as_chunks::<384>().0.iter().enumerate() {
+    for (row, bytes) in rows.iter().enumerate() {
         crate::lattice::unpack(bytes, 12, None, &mut coefficients);
         for (column, &value) in coefficients.iter().enumerate() {
             if value >= math::Q {

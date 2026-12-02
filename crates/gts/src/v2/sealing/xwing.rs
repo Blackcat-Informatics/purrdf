@@ -54,7 +54,8 @@ impl RecipientPublicKey {
     /// # Errors
     /// Returns the first noncanonical coefficient.
     pub fn from_bytes(bytes: &[u8; 1216]) -> Result<Self, RecipientKeyError> {
-        check_public_coefficients(&bytes[..1152])
+        let (rows, _rho_and_x25519) = bytes.as_chunks::<384>();
+        check_public_coefficients(rows)
             .map_err(|(coefficient, value)| RecipientKeyError { coefficient, value })?;
         Ok(Self(*bytes))
     }

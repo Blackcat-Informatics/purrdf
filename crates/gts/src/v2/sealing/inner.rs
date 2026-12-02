@@ -9,11 +9,7 @@ use crate::v2::{
 };
 use crate::v2::{fields::Fields, frame::ContentShape, payload};
 use purrdf_lex::cbor::head;
-use std::{
-    borrow::Cow,
-    io::{self, Write},
-    num::NonZeroU64,
-};
+use std::{borrow::Cow, io::Write, num::NonZeroU64};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -93,22 +89,20 @@ pub struct InnerFrame<'a> {
     pub payload: &'a [u8],
 }
 impl InnerFrame<'_> {
-    pub(in crate::v2) fn write(self, out: &mut impl Write) -> io::Result<()> {
+    pub(in crate::v2) fn write(self, out: &mut impl Write) -> Result<(), super::SealError> {
         let mut content = Fields::new(self.content);
-        self.kind
-            .read_content(&mut content)
-            .and_then(|()| content.finish())
-            .map_err(io::Error::other)?;
+        self.kind.read_content(&mut content)?;
+        content.finish()?;
         if let Some(kind) = self.kind.frame() {
-            crate::v2::frame::check_type_length(kind, self.payload.len() as u64, 0)
-                .map_err(io::Error::other)?;
+            crate::v2::frame::check_type_length(kind, self.payload.len() as u64, 0)?;
         }
         out.write_all(&[0x86, self.kind as u8])?;
         out.write_all(self.content)?;
         head::write_head(out, head::UNSIGNED, self.payload.len() as u64)?;
         head::write_bytes(out, &payload::payload_digest(self.payload))?;
         out.write_all(&[0x81, 1])?;
-        head::write_bytes(out, self.payload)
+        head::write_bytes(out, self.payload)?;
+        Ok(())
     }
 }
 
