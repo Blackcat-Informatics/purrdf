@@ -146,10 +146,12 @@ fn code(fields: &mut Fields<'_>, expected: u64) -> Result<(), WireError> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CertifiedDerivation<'a>(pub(super) SelectedSnapshot<'a>);
 
+pub(super) const LAST_FAMILY: u8 = 10;
+
 pub(super) fn supported_families(ids: &[u8]) -> bool {
     ids.starts_with(&[0, 1, 2, 3, 4, 5])
         && ids.windows(2).all(|v| v[0] < v[1])
-        && ids.last().is_some_and(|&v| v <= 8)
+        && ids.last().is_some_and(|&v| v <= LAST_FAMILY)
 }
 
 impl<'a> SelectedSnapshot<'a> {

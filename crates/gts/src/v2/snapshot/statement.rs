@@ -7,7 +7,8 @@ use purrdf_lex::cbor::head;
 
 use super::authority::{AuthorityRejection, Digest};
 use super::trust::{
-    CertifiedDerivation, DerivationScope, PublicProjection, SelectedSnapshot, supported_families,
+    CertifiedDerivation, DerivationScope, LAST_FAMILY, PublicProjection, SelectedSnapshot,
+    supported_families,
 };
 use crate::v2::fields::Fields;
 use crate::v2::{MalformedReason, WireError};
@@ -60,16 +61,16 @@ fn read_derivation<'a>(
     fields.record(3)?;
     fields.fixed_uint(1, MalformedReason::UnregisteredValue)?;
     let count = fields.array()?;
-    if !(6..=9).contains(&count) {
+    if !(6..=u64::from(LAST_FAMILY) + 1).contains(&count) {
         return Err(AuthorityRejection::Binding);
     }
     let start = fields.remaining();
     for _ in 0..count {
-        if fields.uint()? > 8 {
+        if fields.uint()? > u64::from(LAST_FAMILY) {
             return Err(AuthorityRejection::Binding);
         }
     }
-    // Registered codes 0 through 8 each occupy exactly one deterministic CBOR byte.
+    // Registered codes 0 through 10 each occupy exactly one deterministic CBOR byte.
     let families = &start[..start.len() - fields.remaining().len()];
     if !supported_families(families) {
         return Err(AuthorityRejection::Binding);

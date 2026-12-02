@@ -113,19 +113,33 @@ fn independently_signed_derivations_distinguish_trust_rebuild_and_block_identity
                 dataset: m[2].as_bytes().unwrap().try_into().unwrap(),
                 quad_count: u64::try_from(m[4].as_integer().unwrap()).unwrap(),
             };
-            let grant = DerivationGrant {
-                signer: digest(&v["key_ids"]["certifier"]),
-                scope: DerivationScope {
-                    families: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
-                    ..scope
-                },
-            };
+            let signer = digest(&v["key_ids"]["certifier"]);
+            let family_grants: Vec<Vec<_>> = v["family_grants"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|capabilities| {
+                    capabilities.as_array().unwrap()[1]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|id| u8::try_from(id.as_u64().unwrap()).unwrap())
+                        .collect()
+                })
+                .collect();
+            let grants: Vec<_> = family_grants
+                .iter()
+                .map(|families| DerivationGrant {
+                    signer,
+                    scope: DerivationScope { families, ..scope },
+                })
+                .collect();
             let proof = row[2].as_str().map(|label| envelope(&v, label));
             // Supply the sealed native check result verified by the upstream corpus.
             // The frame-only case exhausts the available local pages.
             let local = if row[3].as_bool().unwrap() {
                 match label {
-                    "base" | "layout" | "repaginated" => Some(true),
+                    "base" | "layout" | "repaginated" | "all-orders" | "graph-scoped" => Some(true),
                     "fence" | "count" | "omission" => Some(false),
                     "manifest-only" => None,
                     other => panic!("missing native oracle for {other}"),
@@ -143,7 +157,7 @@ fn independently_signed_derivations_distinguish_trust_rebuild_and_block_identity
                 8192,
                 proof.as_deref().map(frame),
                 keys,
-                &[grant],
+                &grants,
                 local.as_ref(),
             )
             .unwrap();
@@ -154,7 +168,7 @@ fn independently_signed_derivations_distinguish_trust_rebuild_and_block_identity
                     assert_eq!(token.selection(), &selected);
                     assert_eq!(
                         token.signer(),
-                        (row[5].as_str() == Some("attested")).then_some(&grant.signer)
+                        (row[5].as_str() == Some("attested")).then_some(&signer)
                     );
                 }
                 _ => assert!(accepted.is_none()),
@@ -170,11 +184,9 @@ fn independently_signed_derivations_distinguish_trust_rebuild_and_block_identity
                 Derivation::Attested(_) => "attested",
                 Derivation::Rebuilt(certificate) => {
                     let mut issued = Vec::new();
-                    certificate
-                        .write_statement(&grant.signer, &mut issued)
-                        .unwrap();
+                    certificate.write_statement(&signer, &mut issued).unwrap();
                     assert_eq!(issued, statement(&envelope(&v, label)));
-                    assert_eq!(authority_statement_issuer(&issued).unwrap(), grant.signer);
+                    assert_eq!(authority_statement_issuer(&issued).unwrap(), signer);
                     "rebuilt"
                 }
                 Derivation::Contradicted => "contradicted",

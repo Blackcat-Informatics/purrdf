@@ -42,6 +42,51 @@
         "delegated"
       ],
       [
+        "all_orders",
+        "all-orders",
+        "all-orders",
+        false,
+        "verified",
+        "attested",
+        "delegated"
+      ],
+      [
+        "local_all_orders",
+        "all-orders",
+        "all-orders",
+        true,
+        "verified",
+        "rebuilt",
+        "local_construction"
+      ],
+      [
+        "graph_scoped",
+        "graph-scoped",
+        "graph-scoped",
+        false,
+        "verified",
+        "attested",
+        "delegated"
+      ],
+      [
+        "local_graph_scoped",
+        "graph-scoped",
+        "graph-scoped",
+        true,
+        "verified",
+        "rebuilt",
+        "local_construction"
+      ],
+      [
+        "graph_order_replay",
+        "graph-scoped",
+        "base",
+        false,
+        "verified",
+        "unestablished",
+        "statement_mismatch"
+      ],
+      [
         "local_repagination",
         "repaginated",
         null,
