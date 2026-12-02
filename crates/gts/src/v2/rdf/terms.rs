@@ -148,7 +148,7 @@ struct Entry {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct TermArena {
+pub(in crate::v2) struct TermArena {
     entries: Vec<Entry>,
     buckets: FastMap<u64, TermId>,
     value_ids: FastSet<TermId>,
@@ -156,7 +156,11 @@ pub(super) struct TermArena {
 }
 
 impl TermArena {
-    pub(super) fn terms(
+    pub(in crate::v2) fn into_terms(self) -> impl Iterator<Item = Term<'static>> {
+        self.entries.into_iter().map(|entry| entry.term)
+    }
+
+    pub(in crate::v2) fn terms(
         &self,
     ) -> impl DoubleEndedIterator<Item = &Term<'static>> + ExactSizeIterator {
         self.entries.iter().map(|entry| &entry.term)

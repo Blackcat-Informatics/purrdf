@@ -25,8 +25,9 @@ pub use authenticated::{
 mod generation_two;
 pub(crate) use generation_two::validate_v2_composites;
 pub use generation_two::{
-    GtsDatasetReadError, GtsV2Dataset, GtsV2DatasetError, dataset_from_gts_v2_fold,
-    dataset_from_gts_v2_fold_with_losses, has_gts_v2_opener, read_gts_dataset, read_gts_v2_dataset,
+    GtsDatasetReadError, GtsV2Dataset, GtsV2DatasetError, SnapshotDataset,
+    dataset_from_gts_v2_fold, dataset_from_gts_v2_fold_with_losses, dataset_from_gts_v2_snapshot,
+    has_gts_v2_opener, read_gts_dataset, read_gts_v2_dataset,
 };
 
 use crate::RdfDiagnostic;

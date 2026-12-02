@@ -446,10 +446,7 @@ pub(super) fn validate_rows_with_memory<
     // 0. The IR-boundary absoluteness invariant. Checked FIRST, and before any
     //    structural rule, because a relative IRI is a defect in the term's IDENTITY:
     //    every positional check below would report a downstream symptom of it.
-    require_absolute_iris_with_memory(builder, memory)?;
-    if let Some(cause) = builder.invalid_literal() {
-        return Err(cause.into_diagnostic_with_memory(memory)?.into());
-    }
+    builder.check_term_identities_with_memory(memory)?;
 
     // 1. Every interned triple term references in-range ids, has an IRI predicate
     //    and a non-literal subject, and the whole nesting forest is acyclic.
@@ -580,6 +577,25 @@ fn require_absolute_iris_with_memory<S: Admission + ?Sized>(
         format_args!("IRI term {iri:?} cannot be interned into the RDF IR: {err}"),
         memory,
     ))
+}
+
+impl RdfDatasetBuilder {
+    /// Check the lexical verdicts already recorded while interning IRIs and literals.
+    /// Streaming importers can identify the source of a failure immediately after insertion.
+    /// A successful check takes constant time and allocates nothing.
+    ///
+    /// # Errors
+    /// Returns the same identity or storage failure as row validation.
+    pub fn check_term_identities_with_memory<S: Admission + ?Sized>(
+        &self,
+        memory: &mut Memory<'_, S>,
+    ) -> Result<(), NativeBuildError> {
+        require_absolute_iris_with_memory(self, memory)?;
+        if let Some(cause) = self.invalid_literal() {
+            return Err(cause.into_diagnostic_with_memory(memory)?.into());
+        }
+        Ok(())
+    }
 }
 
 /// Validate every interned triple term: in-range components, IRI predicate,

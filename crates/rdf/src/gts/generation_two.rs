@@ -11,6 +11,7 @@ use purrdf_core::cdt_blank::{
     is_cdt_datatype,
 };
 use purrdf_core::{FastMap, LossLedger};
+use purrdf_gts::v2::snapshot::SnapshotProjection;
 use purrdf_gts::v2::{
     Line, LiteralDirection, RdfFold, RdfGraph, ReadCapacity, ReadError, ReadGraph, ReadLimits,
     SignatureInputs, Term, TermId as WireId, names_second_generation,
@@ -209,13 +210,71 @@ pub fn dataset_from_gts_v2_fold_with_losses(
     Ok((dataset, losses))
 }
 
+/// A strict RDF 1.2 conversion of a bytewise GTS snapshot projection.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct SnapshotDataset {
+    /// Admitted RDF terms, distinct quads and explicitly empty named graphs.
+    pub dataset: RdfDataset,
+    /// Original and normalized language tags with their projection term indices.
+    pub losses: LossLedger,
+    /// Additional bytewise quads that normalize to the same RDF quad.
+    pub coalesced_quads: usize,
+}
+
+/// Convert the projected import to RDF under P3 §10a.3.
+/// Literal lexical forms are opaque, including for recognized datatypes.
+///
+/// # Errors
+/// Returns a lexical diagnostic with its projected term index, or a storage failure.
+pub fn dataset_from_gts_v2_snapshot(
+    projection: &SnapshotProjection,
+) -> Result<SnapshotDataset, RdfDiagnostic> {
+    let mut losses = LossLedger::new();
+    let mut resident = Resident;
+    let mut memory = Memory::new(&mut resident);
+    let builder = project_v2_builder(
+        projection.import(),
+        Some(&mut losses),
+        AdmissionMode::Snapshot,
+        &mut memory,
+    )?;
+    let dataset = builder.freeze_with_memory(&mut memory)?;
+    Ok(SnapshotDataset {
+        coalesced_quads: projection.quad_count() - dataset.quad_count(),
+        dataset,
+        losses,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AdmissionMode {
+    NativeFold,
+    Snapshot,
+}
+
 fn project_v2_fold(
     fold: &RdfFold,
-    mut losses: Option<&mut LossLedger>,
+    losses: Option<&mut LossLedger>,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
     let mut resident = Resident;
     let mut memory = Memory::new(&mut resident);
-    let mut terms = used_terms(fold, &mut memory)?;
+    project_v2_builder(fold, losses, AdmissionMode::NativeFold, &mut memory)?.freeze()
+}
+
+fn project_v2_builder(
+    fold: &RdfFold,
+    mut losses: Option<&mut LossLedger>,
+    mode: AdmissionMode,
+    memory: &mut Memory<'_, Resident>,
+) -> Result<RdfDatasetBuilder, RdfDiagnostic> {
+    let mut terms = match mode {
+        AdmissionMode::NativeFold => used_terms(fold, memory)?,
+        // The projection retains exactly the transitive closure of selected line terms.
+        AdmissionMode::Snapshot => {
+            memory.collect(core::iter::repeat_n(TermSlot::Needed, fold.terms().len()))?
+        }
+    };
 
     let mut builder = RdfDatasetBuilder::new();
     let mut scopes = FastMap::default();
@@ -225,7 +284,7 @@ fn project_v2_fold(
             continue;
         }
         let native = match term {
-            Term::Iri(iri) => builder.intern_iri_with_memory(iri, &mut memory)?,
+            Term::Iri(iri) => builder.intern_iri_with_memory(iri, memory)?,
             Term::Blank { segment, label } => {
                 let scope = blank_scope(&mut scopes, *segment)?;
                 let capacity = label
@@ -237,27 +296,44 @@ fn project_v2_fold(
                 memory.reserve_string(&mut label_text, capacity)?;
                 label_text.push('b');
                 purrdf_hash::hex::encode_into(label, &mut label_text);
-                builder.intern_blank_with_memory(&label_text, scope, &mut memory)?
+                builder.intern_blank_with_memory(&label_text, scope, memory)?
             }
             Term::Typed { lexical, datatype } => {
                 let Some(Term::Iri(datatype)) = fold.term(*datatype) else {
                     return Err(term_reference_error());
                 };
-                require_blank_free_cdt(lexical, datatype, &mut memory)?;
-                builder.intern_literal_parts_bound_with_memory(
-                    lexical,
-                    Some(datatype),
-                    None,
-                    None,
-                    BlankBinding::Ambient(BlankScope::DEFAULT),
-                    &mut memory,
-                )?
+                if mode == AdmissionMode::Snapshot {
+                    builder.intern_literal_parts_with_memory(
+                        lexical,
+                        Some(datatype),
+                        None,
+                        None,
+                        memory,
+                    )?
+                } else {
+                    require_blank_free_cdt(lexical, datatype, memory)?;
+                    builder.intern_literal_parts_bound_with_memory(
+                        lexical,
+                        Some(datatype),
+                        None,
+                        None,
+                        BlankBinding::Ambient(BlankScope::DEFAULT),
+                        memory,
+                    )?
+                }
             }
             Term::Language {
                 lexical,
                 language,
                 direction,
             } => {
+                if mode == AdmissionMode::Snapshot
+                    && let Err(cause) = purrdf_iri::langtag::parse(language)
+                {
+                    let diagnostic = purrdf_core::LiteralComponentError::LanguageTag(cause)
+                        .into_diagnostic_with_memory(memory)?;
+                    return Err(at_projection_term(diagnostic, index, memory)?);
+                }
                 let direction = direction.map(|direction| match direction {
                     LiteralDirection::LeftToRight => RdfTextDirection::Ltr,
                     LiteralDirection::RightToLeft => RdfTextDirection::Rtl,
@@ -272,7 +348,7 @@ fn project_v2_fold(
                             segment: None,
                             term: index as u64,
                         },
-                        &mut memory,
+                        memory,
                     )?;
                 }
                 builder.intern_literal_parts_with_memory(
@@ -280,14 +356,14 @@ fn project_v2_fold(
                     None,
                     Some(language),
                     direction,
-                    &mut memory,
+                    memory,
                 )?
             }
             Term::Triple([s, p, o]) => builder.intern_triple_with_memory(
                 native_id(&terms, *s)?,
                 native_id(&terms, *p)?,
                 native_id(&terms, *o)?,
-                &mut memory,
+                memory,
             )?,
             _ => {
                 return Err(RdfDiagnostic::error(
@@ -296,6 +372,11 @@ fn project_v2_fold(
                 ));
             }
         };
+        if mode == AdmissionMode::Snapshot
+            && let Err(error) = builder.check_term_identities_with_memory(memory)
+        {
+            return Err(at_projection_term(error.into(), index, memory)?);
+        }
         terms[index] = TermSlot::Native(native);
     }
     memory.release_string(label_text)?;
@@ -305,15 +386,10 @@ fn project_v2_fold(
         let graph = |graph: Option<WireId>| graph.map(id).transpose();
         match line {
             Line::Quad([s, p, o], g) => {
-                builder.push_quad_with_memory(id(s)?, id(p)?, id(o)?, graph(g)?, &mut memory)?;
+                builder.push_quad_with_memory(id(s)?, id(p)?, id(o)?, graph(g)?, memory)?;
             }
             Line::ReifierBinding([r, t], g) => {
-                builder.push_reifier_in_graph_with_memory(
-                    id(r)?,
-                    id(t)?,
-                    graph(g)?,
-                    &mut memory,
-                )?;
+                builder.push_reifier_in_graph_with_memory(id(r)?, id(t)?, graph(g)?, memory)?;
             }
             Line::Annotation([r, p, o], _, g) => {
                 builder.push_annotation_in_graph_with_memory(
@@ -321,15 +397,25 @@ fn project_v2_fold(
                     id(p)?,
                     id(o)?,
                     graph(g)?,
-                    &mut memory,
+                    memory,
                 )?;
             }
-            Line::EmptyGraph(g) => builder.declare_named_graph_with_memory(id(g)?, &mut memory)?,
+            Line::EmptyGraph(g) => builder.declare_named_graph_with_memory(id(g)?, memory)?,
             _ => return Err(line_error()),
         }
     }
     memory.release_vec(terms)?;
-    builder.freeze()
+    Ok(builder)
+}
+
+fn at_projection_term(
+    mut diagnostic: RdfDiagnostic,
+    index: usize,
+    memory: &mut Memory<'_, Resident>,
+) -> Result<RdfDiagnostic, StorageError> {
+    diagnostic.location =
+        Some(memory.boxed(crate::RdfLocation::default().with_gts_term(index as u64))?);
+    Ok(diagnostic)
 }
 
 #[derive(Clone, Copy)]

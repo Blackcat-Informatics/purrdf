@@ -1,0 +1,392 @@
+{
+  "name": "snapshot/projection-fidelity",
+  "status": "derived from the text",
+  "note": "Project the named public state under P3 10a. Compare the separately labelled complete file and projected import. Zero-valued source loss counts are omitted.",
+  "section": "GIP snapshot projection fidelity",
+  "cases": [
+    {
+      "input_file": "../../P3/project__annotation-count-lost.bin",
+      "capacity": {
+        "stored_bytes_per_frame": 67108864,
+        "decoded_bytes_per_frame": 67108864,
+        "decoded_bytes_per_read": 68719476736,
+        "items_per_read": 67108864,
+        "rebuilt_bytes_per_read": 137438953472,
+        "formed_bytes_per_read": 137438953472,
+        "labelled_lines": 67108864,
+        "labelled_bytes_per_read": 137438953472,
+        "labelling_units": 0,
+        "access": "whole"
+      },
+      "state": "8cc6b4af2f14356a15ebdb013233d6011a1a65b5f5f5279507742dd20a801322",
+      "file_fold_digest": "c148d6b93699811b682a43169de251c13b0a3f909cba289065d12624a00d7749",
+      "visible": {
+        "dataset_digest": "123d7abc60846d7b7d65ee7127409af7dac727499e1fd14949a8dabf92397189",
+        "quads": 2,
+        "empty_graphs": 0,
+        "loss": {
+          "reifier_lines": 1,
+          "annotation_lines": 1,
+          "annotation_multiplicity": 1
+        }
+      },
+      "whole": {
+        "dataset_digest": "123d7abc60846d7b7d65ee7127409af7dac727499e1fd14949a8dabf92397189",
+        "quads": 2,
+        "empty_graphs": 0,
+        "loss": {
+          "reifier_lines": 1,
+          "annotation_lines": 1,
+          "annotation_multiplicity": 1
+        }
+      }
+    },
+    {
+      "input_file": "../../P3/project__reifier-annotation.bin",
+      "capacity": {
+        "stored_bytes_per_frame": 67108864,
+        "decoded_bytes_per_frame": 67108864,
+        "decoded_bytes_per_read": 68719476736,
+        "items_per_read": 67108864,
+        "rebuilt_bytes_per_read": 137438953472,
+        "formed_bytes_per_read": 137438953472,
+        "labelled_lines": 67108864,
+        "labelled_bytes_per_read": 137438953472,
+        "labelling_units": 0,
+        "access": "whole"
+      },
+      "state": "178a0846d47470f4ee60bc6516e862ca8a1ac782719f37644fb99e97959d5e63",
+      "file_fold_digest": "9426d52366404878e5ebc5ddc5ddbb2a0942bbf71093a13f5159f78d13880098",
+      "visible": {
+        "dataset_digest": "123d7abc60846d7b7d65ee7127409af7dac727499e1fd14949a8dabf92397189",
+        "quads": 2,
+        "empty_graphs": 0,
+        "loss": {
+          "reifier_lines": 1,
+          "annotation_lines": 1,
+          "annotation_multiplicity": 3
+        }
+      },
+      "whole": {
+        "dataset_digest": "123d7abc60846d7b7d65ee7127409af7dac727499e1fd14949a8dabf92397189",
+        "quads": 2,
+        "empty_graphs": 0,
+        "loss": {
+          "reifier_lines": 1,
+          "annotation_lines": 1,
+          "annotation_multiplicity": 3
+        }
+      }
+    },
+    {
+      "input_file": "../../P3/project__rich-fold.bin",
+      "capacity": {
+        "stored_bytes_per_frame": 67108864,
+        "decoded_bytes_per_frame": 67108864,
+        "decoded_bytes_per_read": 68719476736,
+        "items_per_read": 67108864,
+        "rebuilt_bytes_per_read": 137438953472,
+        "formed_bytes_per_read": 137438953472,
+        "labelled_lines": 67108864,
+        "labelled_bytes_per_read": 137438953472,
+        "labelling_units": 0,
+        "access": "whole"
+      },
+      "state": "c4f6f73a0b4cf9fbf16d33349d00495d542c1446ae893acc9a6200378c6d4acb",
+      "file_fold_digest": "f7664da4b072dbfa3167e13869ab74e769617cbf14905354e681c252fda4da63",
+      "visible": {
+        "dataset_digest": "aba4599a65f6b2c8b6191caec6ca11d1a8506b54c58d52b367620032a4510979",
+        "quads": 6,
+        "empty_graphs": 1,
+        "loss": {
+          "hidden_lines_omitted": 1,
+          "reifier_lines": 1,
+          "annotation_lines": 1,
+          "annotation_multiplicity": 3,
+          "coincident_rows": 1,
+          "typed_value_pairs": 1,
+          "bindings": 1,
+          "suppressions": 1,
+          "blob_entries": 1
+        }
+      },
+      "whole": {
+        "dataset_digest": "082c77990b33176070ab885f7de979701b2d2ca1cc8d3f8216bdd6054b118aad",
+        "quads": 7,
+        "empty_graphs": 1,
+        "loss": {
+          "reifier_lines": 1,
+          "annotation_lines": 1,
+          "annotation_multiplicity": 3,
+          "coincident_rows": 1,
+          "typed_value_pairs": 1,
+          "bindings": 1,
+          "suppressions": 1,
+          "blob_entries": 1
+        }
+      }
+    },
+    {
+      "input_file": "../../P3/project__empty-graph-hidden.bin",
+      "capacity": {
+        "stored_bytes_per_frame": 67108864,
+        "decoded_bytes_per_frame": 67108864,
+        "decoded_bytes_per_read": 68719476736,
+        "items_per_read": 67108864,
+        "rebuilt_bytes_per_read": 137438953472,
+        "formed_bytes_per_read": 137438953472,
+        "labelled_lines": 67108864,
+        "labelled_bytes_per_read": 137438953472,
+        "labelling_units": 0,
+        "access": "whole"
+      },
+      "state": "58f466c8393d658b05714958dbb77ccc8ef34e7fc617507b590d5786dcd224b0",
+      "file_fold_digest": "57ea8b2075a0141697f84490f54454bfbf5fb8316bb1a1b4ca2ede660ef6dd9d",
+      "visible": {
+        "dataset_digest": "83d3b1a1521c9fa09c59e56f546718dd289ed67fa8cfd80acf01a4a0446b6fd9",
+        "quads": 0,
+        "empty_graphs": 1,
+        "loss": {
+          "hidden_lines_omitted": 1,
+          "suppressions": 1
+        }
+      },
+      "whole": {
+        "dataset_digest": "cc7f9c49730ca0795fa1718440fc408c22e616f0ab3fdaf9ffa6f166021aae35",
+        "quads": 1,
+        "empty_graphs": 1,
+        "loss": {
+          "suppressions": 1
+        }
+      },
+      "strict_visible": {
+        "quads": 0,
+        "empty_graphs": [
+          "http://e/g2"
+        ],
+        "absent_graph": "http://e/g1"
+      }
+    },
+    {
+      "input_file": "../../P3/project__triple-term-nested.bin",
+      "capacity": {
+        "stored_bytes_per_frame": 67108864,
+        "decoded_bytes_per_frame": 67108864,
+        "decoded_bytes_per_read": 68719476736,
+        "items_per_read": 67108864,
+        "rebuilt_bytes_per_read": 137438953472,
+        "formed_bytes_per_read": 137438953472,
+        "labelled_lines": 67108864,
+        "labelled_bytes_per_read": 137438953472,
+        "labelling_units": 0,
+        "access": "whole"
+      },
+      "state": "2dcb7e7d8301e7cb9009bb7d4621268aa37bdef054490984e3e348e86a898420",
+      "file_fold_digest": "231087a03695b74e38bce808fd4031ff5b4c0a62a3dc4367f30d4cb6026fdbcd",
+      "visible": {
+        "dataset_digest": "231087a03695b74e38bce808fd4031ff5b4c0a62a3dc4367f30d4cb6026fdbcd",
+        "quads": 1,
+        "empty_graphs": 0,
+        "loss": {}
+      },
+      "whole": {
+        "dataset_digest": "231087a03695b74e38bce808fd4031ff5b4c0a62a3dc4367f30d4cb6026fdbcd",
+        "quads": 1,
+        "empty_graphs": 0,
+        "loss": {}
+      }
+    },
+    {
+      "input_file": "../queryable-snapshots/blank-nodes/source.bin",
+      "capacity": {
+        "stored_bytes_per_frame": 67108864,
+        "decoded_bytes_per_frame": 67108864,
+        "decoded_bytes_per_read": 68719476736,
+        "items_per_read": 67108864,
+        "rebuilt_bytes_per_read": 137438953472,
+        "formed_bytes_per_read": 137438953472,
+        "labelled_lines": 67108864,
+        "labelled_bytes_per_read": 137438953472,
+        "labelling_units": 0,
+        "access": "whole"
+      },
+      "state": "95f37b284259fa8208aaafa368b71f5aa90c569f5537af2d55718346968f543b",
+      "file_fold_digest": "6593a73bd35c8d029af1730a3bd6a791660ace10b3b53da98defa3dffcfdad64",
+      "visible": {
+        "dataset_digest": "6593a73bd35c8d029af1730a3bd6a791660ace10b3b53da98defa3dffcfdad64",
+        "quads": 8,
+        "empty_graphs": 1,
+        "loss": {}
+      },
+      "whole": {
+        "dataset_digest": "6593a73bd35c8d029af1730a3bd6a791660ace10b3b53da98defa3dffcfdad64",
+        "quads": 8,
+        "empty_graphs": 1,
+        "loss": {}
+      }
+    },
+    {
+      "input_file": "../../P3/project__language-case.bin",
+      "capacity": {
+        "stored_bytes_per_frame": 67108864,
+        "decoded_bytes_per_frame": 67108864,
+        "decoded_bytes_per_read": 68719476736,
+        "items_per_read": 67108864,
+        "rebuilt_bytes_per_read": 137438953472,
+        "formed_bytes_per_read": 137438953472,
+        "labelled_lines": 67108864,
+        "labelled_bytes_per_read": 137438953472,
+        "labelling_units": 0,
+        "access": "whole"
+      },
+      "state": "763c0fbb6bb4b037a7228bfe714cc3107aba6e6518373c08f7e714296c252894",
+      "file_fold_digest": "b9153a8822a3990e60dd286b0c0dfd7b31579d6f432b8d87183c19c967d5ef3d",
+      "visible": {
+        "dataset_digest": "b9153a8822a3990e60dd286b0c0dfd7b31579d6f432b8d87183c19c967d5ef3d",
+        "quads": 2,
+        "empty_graphs": 0,
+        "loss": {}
+      },
+      "whole": {
+        "dataset_digest": "b9153a8822a3990e60dd286b0c0dfd7b31579d6f432b8d87183c19c967d5ef3d",
+        "quads": 2,
+        "empty_graphs": 0,
+        "loss": {}
+      },
+      "strict_visible": {
+        "quads": 1,
+        "normalized_languages": [
+          [
+            "EN",
+            "en"
+          ]
+        ],
+        "coalesced_quads": 1
+      }
+    },
+    {
+      "input_file": "directed.bin",
+      "capacity": {
+        "stored_bytes_per_frame": 67108864,
+        "decoded_bytes_per_frame": 67108864,
+        "decoded_bytes_per_read": 68719476736,
+        "items_per_read": 67108864,
+        "rebuilt_bytes_per_read": 137438953472,
+        "formed_bytes_per_read": 137438953472,
+        "labelled_lines": 67108864,
+        "labelled_bytes_per_read": 137438953472,
+        "labelling_units": 0,
+        "access": "whole"
+      },
+      "state": "3cdd738dd17010cfa7418a0fc1a4371dc5ec71c21cee811d8a8814df7a134078",
+      "file_fold_digest": "9b6f6c26731513a1d600d075940e17f7ed33803bca3ffb70475ab85cc0721bc6",
+      "visible": {
+        "dataset_digest": "9b6f6c26731513a1d600d075940e17f7ed33803bca3ffb70475ab85cc0721bc6",
+        "quads": 3,
+        "empty_graphs": 0,
+        "loss": {}
+      },
+      "whole": {
+        "dataset_digest": "9b6f6c26731513a1d600d075940e17f7ed33803bca3ffb70475ab85cc0721bc6",
+        "quads": 3,
+        "empty_graphs": 0,
+        "loss": {}
+      },
+      "strict_visible": {
+        "quads": 2,
+        "normalized_languages": [
+          [
+            "EN",
+            "en"
+          ]
+        ],
+        "coalesced_quads": 1,
+        "directions": [
+          "ltr",
+          "rtl"
+        ]
+      }
+    },
+    {
+      "input_file": "relative-empty.bin",
+      "capacity": {
+        "stored_bytes_per_frame": 67108864,
+        "decoded_bytes_per_frame": 67108864,
+        "decoded_bytes_per_read": 68719476736,
+        "items_per_read": 67108864,
+        "rebuilt_bytes_per_read": 137438953472,
+        "formed_bytes_per_read": 137438953472,
+        "labelled_lines": 67108864,
+        "labelled_bytes_per_read": 137438953472,
+        "labelling_units": 0,
+        "access": "whole"
+      },
+      "state": "856884bb7b0795278ca32ef2acf81043506cb9b7f811eff0170f42d6d5959eb8",
+      "file_fold_digest": "9a25b274023d01e5ec0dd431d7a2a017bbe9020cc55a620d7a69d31f55ffa853",
+      "visible": {
+        "dataset_digest": "9a25b274023d01e5ec0dd431d7a2a017bbe9020cc55a620d7a69d31f55ffa853",
+        "quads": 0,
+        "empty_graphs": 1,
+        "loss": {}
+      },
+      "whole": {
+        "dataset_digest": "9a25b274023d01e5ec0dd431d7a2a017bbe9020cc55a620d7a69d31f55ffa853",
+        "quads": 0,
+        "empty_graphs": 1,
+        "loss": {}
+      },
+      "strict_visible": {
+        "refused": "invalid_iri",
+        "term": [
+          "iri",
+          "g"
+        ],
+        "site": "empty_graph"
+      }
+    },
+    {
+      "input_file": "appended.bin",
+      "capacity": {
+        "stored_bytes_per_frame": 67108864,
+        "decoded_bytes_per_frame": 67108864,
+        "decoded_bytes_per_read": 68719476736,
+        "items_per_read": 67108864,
+        "rebuilt_bytes_per_read": 137438953472,
+        "formed_bytes_per_read": 137438953472,
+        "labelled_lines": 67108864,
+        "labelled_bytes_per_read": 137438953472,
+        "labelling_units": 0,
+        "access": "whole"
+      },
+      "state": "3cdd738dd17010cfa7418a0fc1a4371dc5ec71c21cee811d8a8814df7a134078",
+      "file_fold_digest": "f95b0cac377fbf60dda4855ee8aa8d11206a1ba8265aafa21c325659664cc4fc",
+      "visible": {
+        "dataset_digest": "9b6f6c26731513a1d600d075940e17f7ed33803bca3ffb70475ab85cc0721bc6",
+        "quads": 3,
+        "empty_graphs": 0,
+        "loss": {}
+      },
+      "whole": {
+        "dataset_digest": "9b6f6c26731513a1d600d075940e17f7ed33803bca3ffb70475ab85cc0721bc6",
+        "quads": 3,
+        "empty_graphs": 0,
+        "loss": {}
+      },
+      "strict_visible": {
+        "quads": 2,
+        "normalized_languages": [
+          [
+            "EN",
+            "en"
+          ]
+        ],
+        "coalesced_quads": 1,
+        "directions": [
+          "ltr",
+          "rtl"
+        ]
+      },
+      "label": "earlier-commit-after-append"
+    }
+  ]
+}

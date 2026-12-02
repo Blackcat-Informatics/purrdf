@@ -153,7 +153,7 @@ fn has_prior_failure(fold: &RdfGraph<'_>, offset: usize) -> bool {
 }
 
 fn invalid_labels(graph: &RdfGraph<'_>, labelled: &ContentLabelling) -> io::Result<Option<usize>> {
-    let positions = labelled.blank_positions()?;
+    let positions = labelled.blank_positions(|ordinal, label| Ok((ordinal, label)))?;
     if positions.is_empty() {
         return Ok(None);
     }
