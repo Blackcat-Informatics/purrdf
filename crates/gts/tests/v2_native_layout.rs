@@ -4,9 +4,10 @@
 //! Native family writing, independent source reconstruction and bounded range scans.
 
 use core::num::NonZeroU64;
+use purrdf_gts::fixture::visible_snapshot_projection;
 use std::io;
 
-use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
+use purrdf_gts::v2::SignatureInputs;
 use purrdf_gts::v2::snapshot::native::{
     NativeAnswerGrade, NativeGraphScope, NativeManifest, NativePacking, NativePattern,
     NativeTermKey, QuadOrder,
@@ -16,7 +17,6 @@ use purrdf_gts::v2::snapshot::{
     SnapshotBinding, SnapshotBounds, SnapshotError, SnapshotLocation, SnapshotOffer,
     SnapshotProjection, SnapshotRangeInput, SnapshotReader, SnapshotWriter, check_derivation,
 };
-use purrdf_gts::v2::{ReadCapacity, ReadGraph, SignatureInputs, read};
 use purrdf_hash::hex;
 
 const SEVEN: &[u8] = include_bytes!("fixtures/v2/P10/snapshot-native-layout/snapshot.bin");
@@ -34,25 +34,10 @@ const BOUNDS: SnapshotBounds = SnapshotBounds {
 };
 
 fn source() -> SnapshotProjection {
-    projection(
+    visible_snapshot_projection(
         include_bytes!("fixtures/v2/P10/snapshot-native-layout/source.bin"),
         "6bd587a6419d08be6fe2f864f2a8940def3291be63791d4984a24a5341e79571",
     )
-}
-
-fn projection(file: &[u8], state: &str) -> SnapshotProjection {
-    let ReadGraph::Second(reader) = read(file, ReadCapacity::default()).unwrap() else {
-        panic!("expected v2 source")
-    };
-    let state = hex::decode_32(state).unwrap();
-    reader
-        .snapshot_projection(
-            state,
-            ProjectionVariant::Visible,
-            Limit::new(1_000_000),
-            &mut LabellingCapacity::new(1_000_000, 16_000_000),
-        )
-        .unwrap()
 }
 
 fn range(data: &[u8], deny: Option<u64>) -> SnapshotReader<impl SnapshotRangeInput + '_> {
@@ -99,7 +84,7 @@ fn close(data: &[u8], p: &SnapshotProjection, loc: SnapshotLocation) -> (Vec<u8>
 
 #[test]
 fn forward_writer_reproduces_inline_and_located_single_page_families() {
-    let p = projection(
+    let p = visible_snapshot_projection(
         include_bytes!("fixtures/v2/P10/snapshot-native-layout/tiny-source.bin"),
         "5bb6782fbb1214d82f7b7b4dd934e226dda3c10393d5885382bc66f0227723c8",
     );

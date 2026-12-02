@@ -42,6 +42,17 @@ pub struct SnapshotLocation {
     pub decoded: u64,
 }
 
+impl purrdf_hash::error::StructuredError for SnapshotLocation {
+    purrdf_hash::error_visit! {
+        @record self { digest, start, encoded, decoded } => "gts-snapshot-location" {
+            "digest" => Bytes(&self.digest),
+            "start" => Unsigned(u128::from(self.start)),
+            "encoded" => ByteCount(u128::from(self.encoded)),
+            "decoded" => ByteCount(u128::from(self.decoded))
+        }
+    }
+}
+
 impl SnapshotLocation {
     /// Resolve a backward address before issuing its physical read.
     ///
@@ -74,6 +85,19 @@ impl SnapshotLocation {
             fields.uint()?,
             fields.uint()?,
         )
+    }
+}
+
+/// A role-2 frame that the native reader authenticated at this exact occurrence.
+/// A transport can retain this receipt only alongside the original immutable bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VerifiedBlockLocation(SnapshotLocation);
+
+impl VerifiedBlockLocation {
+    /// Encoded extent, decoded size and payload digest verified by the reader.
+    #[must_use]
+    pub const fn location(self) -> SnapshotLocation {
+        self.0
     }
 }
 
@@ -158,6 +182,8 @@ pub enum SnapshotError {
     Resource(PayloadResourceError),
     /// Host allocation refused an admitted resident buffer.
     Allocation(TryReserveError),
+    /// Bounded storage for native rows or retained ranges failed.
+    Storage(purrdf_lex::allocation::StorageError),
     /// P1 refused this storage representation.
     PayloadRefused(PayloadRefusal),
     /// P1 found damage in the returned payload.
@@ -167,6 +193,7 @@ pub enum SnapshotError {
 impl fmt::Display for SnapshotError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Storage(e) => e.fmt(f),
             Self::NotPublished => f.write_str("the object does not end in a snapshot publication"),
             Self::UnsupportedLayout(revision) => {
                 write!(f, "unsupported snapshot layout revision {revision}")
@@ -196,6 +223,7 @@ impl fmt::Display for SnapshotError {
 }
 purrdf_lex::error_source!(SnapshotError => {
     Self::Write(e) => e,
+    Self::Storage(e) => e,
     Self::TransportContent(e) => e.as_ref(),
     Self::Damaged(PayloadDamage::DecodeFailed(e)) => e,
     Self::Io(e) => e,
@@ -207,6 +235,7 @@ purrdf_lex::error_source!(SnapshotError => {
 
 impl purrdf_hash::error::StructuredError for SnapshotError {
     purrdf_hash::error_visit! {
+        Storage(e) => "gts-snapshot-storage" { "cause" => Cause(e) },
         NotPublished => "gts-snapshot-not-published" {},
         UnsupportedLayout(revision) => "gts-snapshot-unsupported-layout" { "revision" => Unsigned(u128::from(*revision)) },
         Extent => "gts-snapshot-extent" {},
@@ -332,14 +361,19 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
         if location.encoded == 0 {
             return Err(SnapshotError::Extent);
         }
+        let new_block = role == SnapshotRole::Block
+            && self
+                .reader
+                .verified_block(location)
+                .is_none_or(|pin| pin.location() != location);
         if location.encoded > self.limits.per_encoded_frame
-            || (role == SnapshotRole::Block && self.usage.blocks >= self.limits.blocks)
+            || (new_block && self.usage.blocks >= self.limits.blocks)
         {
             return Err(SnapshotError::Capacity);
         }
         let preceding = self.usage;
         self.admit_decode(location.decoded)?;
-        if role == SnapshotRole::Block {
+        if new_block {
             self.usage.blocks += 1;
         }
         let encoded = self.fetch(location.start, location.encoded);
@@ -361,6 +395,10 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
             }
             Cow::Owned(bytes) => (0..bytes.len(), Some(bytes)),
         };
+        if new_block {
+            self.reader
+                .retain_verified_block(VerifiedBlockLocation(location));
+        }
         self.usage.verified_frames += 1;
         Ok(SnapshotBlock {
             encoded,
@@ -479,6 +517,17 @@ impl SnapshotTraffic {
 
 /// A direct byte-range callback or a resolver for an explicitly declared P4 object.
 pub trait SnapshotRangeInput {
+    /// Return the verified role-2 receipt for bytes still held at this exact
+    /// location in this immutable representation. A returned receipt promises
+    /// that the following range call serves the retained bytes without physical I/O.
+    fn verified_block(&self, _: SnapshotLocation) -> Option<VerifiedBlockLocation> {
+        None
+    }
+
+    /// Associate successful role-2 verification with the original retained bytes.
+    /// Drop this receipt whenever those bytes or the representation change.
+    fn retain_verified_block(&mut self, _: VerifiedBlockLocation) {}
+
     /// Return exactly the requested logical interval and charge every physical request and decode.
     ///
     /// # Errors

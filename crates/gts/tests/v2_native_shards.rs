@@ -5,6 +5,7 @@
 
 use core::num::NonZeroU64;
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
+use purrdf_gts::fixture::visible_snapshot_projection;
 use purrdf_gts::v2::snapshot::native::{
     NativeAnswerGrade, NativeGraphScope, NativePattern, NativeShardSet, QuadOrder, ShardMember,
 };
@@ -15,7 +16,6 @@ use purrdf_gts::v2::snapshot::{
 };
 use purrdf_gts::v2::snapshot::{SnapshotBinding, SnapshotOffer, SnapshotSelection, SnapshotWriter};
 use purrdf_gts::v2::{RdfFold, ReadCapacity, ReadGraph, SegmentWriter, read};
-use purrdf_hash::hex;
 use std::io;
 
 macro_rules! bytes {
@@ -44,19 +44,7 @@ fn ranges(data: &[u8]) -> impl SnapshotRangeInput + '_ {
 fn reader(data: &[u8]) -> SnapshotReader<impl SnapshotRangeInput + '_> {
     SnapshotReader::new(data.len() as u64, BOUNDS, ranges(data))
 }
-fn projection(file: &[u8], state: &str) -> SnapshotProjection {
-    let ReadGraph::Second(source) = read(file, ReadCapacity::default()).unwrap() else {
-        panic!("expected v2 source")
-    };
-    source
-        .snapshot_projection(
-            hex::decode_32(state).unwrap(),
-            ProjectionVariant::Visible,
-            Limit::new(1_000_000),
-            &mut LabellingCapacity::new(1_000_000, 16_000_000),
-        )
-        .unwrap()
-}
+
 fn set<R: SnapshotRangeInput>(reader: &mut SnapshotReader<R>) -> NativeShardSet {
     let catalog = reader.open(BootstrapRead::Exact, None).unwrap();
     let selection = reader.select(&catalog, None).unwrap().unwrap();
@@ -73,15 +61,15 @@ fn object(data: &'static [u8]) -> (u64, impl SnapshotRangeInput) {
 
 #[test]
 fn verified_shards_preserve_global_terms_and_reject_uncovered_partitions() {
-    let source = projection(
+    let source = visible_snapshot_projection(
         bytes!("source"),
         "6c52de74c3d521f609ed1fe22758605448ce8769f32d6356b57162c1cdb846ae",
     );
-    let left = projection(
+    let left = visible_snapshot_projection(
         bytes!("left-source"),
         "912ba0edebc151cf94294759201c86f16c4496a819e69f6c0cfd0794ffaacb4c",
     );
-    let right = projection(
+    let right = visible_snapshot_projection(
         bytes!("right-source"),
         "4e6b2c6560c2d6103f4e58628d9100741068a04e04851a4234bc7f0255212bce",
     );

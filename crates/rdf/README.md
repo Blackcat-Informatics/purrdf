@@ -308,6 +308,25 @@ the original blob digest and native codec cause; no partial rows are returned.
 These public errors are non-exhaustive. Python keeps its existing `ValueError`
 messages and attaches the native fields as `native_cause` and `native_cause_json`.
 
+## Querying public GTS snapshot shards
+
+Call `gts::StrictShardProjection::certify` with the reconstructed native shard
+set, its certificate, the selected P3 projection and a dictionary reader.
+Certification checks strict RDF admission and requires the selected terms and
+quad multiplicity to survive conversion exactly. The proof retains the binding
+and literal datatype identities. The source fold can then be released.
+
+Open a fresh `gts::ShardDatasetView` for each query with an immutable set
+transport, a resolver for pinned member transports and `gts::ShardQueryLimits`.
+Pass the view to `NativeSparqlEngine::query_fallible_view`. The result carries
+the selected publication, cumulative physical and decoded traffic, and current
+and peak charges for cache storage, materialized rows, term guards, retained
+missing-data evidence and evaluator reservations. Native per-scan translation,
+block and evidence scratch are outside this workspace counter. A withheld
+deciding member yields an operational error identifying the missing partition.
+If the remaining workspace cannot hold that evidence, the query reports a
+capacity refusal.
+
 ## Selected GTS payloads
 
 `import_gts_events_with_blobs` returns the native dataset and an explicitly
