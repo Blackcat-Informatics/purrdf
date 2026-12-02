@@ -182,9 +182,11 @@ fn independently_signed_derivations_distinguish_trust_rebuild_and_block_identity
             };
             let derivation = match evidence.derivation {
                 Derivation::Attested(_) => "attested",
-                Derivation::Rebuilt(certificate) => {
+                Derivation::Rebuilt(verified_public_layout) => {
                     let mut issued = Vec::new();
-                    certificate.write_statement(&signer, &mut issued).unwrap();
+                    verified_public_layout
+                        .write_statement(&signer, &mut issued)
+                        .unwrap();
                     assert_eq!(issued, statement(&envelope(&v, label)));
                     assert_eq!(authority_statement_issuer(&issued).unwrap(), signer);
                     "rebuilt"
