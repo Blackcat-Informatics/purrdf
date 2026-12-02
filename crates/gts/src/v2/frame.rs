@@ -159,15 +159,30 @@ pub enum FrameField {
 pub struct FrameEnvelope<'a> {
     bytes: &'a [u8],
     ends: [usize; FRAME_FIELDS],
-    payload_omitted: usize,
-    elided_content: Option<&'a ElidedContent>,
-    elided_signatures: Option<&'a ElidedSignatures>,
+    elision: Option<&'a ElidedFields>,
+}
+
+/// Original field lengths and decisions that outlive the retained wire prefix.
+#[derive(Debug, Default)]
+pub(super) struct ElidedFields {
+    pub(super) lengths: [u64; FRAME_FIELDS],
+    pub(super) content: Option<ElidedContent>,
+    pub(super) signatures: Option<ElidedSignatures>,
+    pub(super) closed_storage: Option<Result<(), WireError>>,
+    pub(super) identifier: Option<[u8; DIGEST_LENGTH]>,
+}
+
+impl ElidedFields {
+    pub(super) fn start(&self, field: FrameField) -> usize {
+        // The structural walker checked the frame extent in u64.
+        usize::try_from(2 + self.lengths[1..field as usize].iter().sum::<u64>())
+            .unwrap_or(usize::MAX)
+    }
 }
 
 /// Link evidence retained while the original content bytes passed through.
 #[derive(Debug)]
 pub(super) struct ElidedContent {
-    pub(super) omitted: usize,
     pub(super) shape: Result<(), WireError>,
     pub(super) parity: Option<ParityClaim>,
     pub(super) identities: [Option<([u8; DIGEST_LENGTH], [u8; DIGEST_LENGTH])>; 2],
@@ -176,7 +191,6 @@ pub(super) struct ElidedContent {
 /// Grammar and ordering checked against the original signature bytes.
 #[derive(Debug)]
 pub(super) struct ElidedSignatures {
-    pub(super) omitted: usize,
     known_registry: Result<(), WireError>,
     later_registry: Result<(), WireError>,
 }
@@ -204,58 +218,49 @@ impl<'a> FrameEnvelope<'a> {
         Self {
             bytes,
             ends,
-            payload_omitted: 0,
-            elided_content: None,
-            elided_signatures: None,
+            elision: None,
         }
     }
 
-    pub(super) const fn with_elision(
-        mut self,
-        payload: usize,
-        content: Option<&'a ElidedContent>,
-        signatures: Option<&'a ElidedSignatures>,
-    ) -> Self {
-        self.payload_omitted = payload;
-        self.elided_content = content;
-        self.elided_signatures = signatures;
+    pub(super) const fn with_elision(mut self, elision: &'a ElidedFields) -> Self {
+        self.elision = Some(elision);
         self
     }
 
     pub(super) const fn has_elision(&self) -> bool {
-        self.payload_omitted != 0
-            || self.elided_content.is_some()
-            || self.elided_signatures.is_some()
+        self.elision.is_some()
     }
 
-    pub(super) const fn content_elision(&self) -> Option<&ElidedContent> {
-        self.elided_content
+    pub(super) fn content_elision(&self) -> Option<&ElidedContent> {
+        self.elision?.content.as_ref()
+    }
+
+    pub(super) fn storage_shape(&self) -> Option<Result<(), WireError>> {
+        self.elision?.closed_storage
+    }
+
+    pub(super) fn stored_identifier(&self) -> Option<[u8; DIGEST_LENGTH]> {
+        self.elision
+            .and_then(|fields| fields.identifier)
+            .or_else(|| super::link::permissive_identifier(self.field(FrameField::Identifier)))
     }
 
     pub(super) const fn field_length(&self, field: FrameField) -> u64 {
         let index = field as usize;
-        let length = self.ends[index] - self.ends[index - 1];
-        let omitted = match field {
-            FrameField::Payload => self.payload_omitted,
-            FrameField::Content => match self.elided_content {
-                Some(content) => content.omitted,
-                None => 0,
-            },
-            FrameField::Signatures => match self.elided_signatures {
-                Some(signatures) => signatures.omitted,
-                None => 0,
-            },
-            _ => 0,
-        };
-        (length + omitted) as u64
+        match self.elision {
+            Some(elided) => elided.lengths[index],
+            None => (self.ends[index] - self.ends[index - 1]) as u64,
+        }
     }
 
     pub(super) const fn elided_payload_length(&self) -> Option<u64> {
-        if self.payload_omitted == 0 {
-            return None;
-        }
         let index = FrameField::Payload as usize;
-        Some((self.ends[index] - self.ends[index - 1] + self.payload_omitted) as u64)
+        let length = self.field_length(FrameField::Payload);
+        if length > (self.ends[index] - self.ends[index - 1]) as u64 {
+            Some(length)
+        } else {
+            None
+        }
     }
 
     pub(super) const fn bytes(&self) -> &'a [u8] {
@@ -273,18 +278,10 @@ impl<'a> FrameEnvelope<'a> {
         &self.bytes[self.ends[index - 1]..self.ends[index]]
     }
 
-    pub(super) const fn start(&self, field: FrameField) -> usize {
+    pub(super) fn start(&self, field: FrameField) -> usize {
         let index = field as usize;
-        let mut offset = self.ends[index - 1];
-        if index > FrameField::Content as usize
-            && let Some(content) = self.elided_content
-        {
-            offset += content.omitted;
-        }
-        if index > FrameField::Payload as usize {
-            offset += self.payload_omitted;
-        }
-        offset
+        self.elision
+            .map_or_else(|| self.ends[index - 1], |fields| fields.start(field))
     }
 
     pub(super) fn read_field(&self, field: FrameField) -> Fields<'a> {
@@ -489,7 +486,7 @@ impl<'a> FrameEnvelope<'a> {
     }
 
     fn check_signatures(&self, registry: NonZeroU64) -> Result<(), WireError> {
-        if let Some(signatures) = self.elided_signatures {
+        if let Some(signatures) = self.elision.and_then(|fields| fields.signatures.as_ref()) {
             return if registry.get() <= REGISTRY_VERSION {
                 signatures.known_registry
             } else {
@@ -507,7 +504,7 @@ impl<'a> FrameEnvelope<'a> {
         let frame_type = self.read_field(FrameField::FrameType).uint()?;
         self.read_field(FrameField::Critical).boolean()?;
         self.read_field(FrameField::Transparent).boolean()?;
-        if let Some(content) = self.elided_content {
+        if let Some(content) = self.content_elision() {
             content.shape?;
         } else {
             check_content_shape(frame_type, self.read_field(FrameField::Content))?;
@@ -559,10 +556,10 @@ fn check_signature_list(bytes: &[u8], base: usize, registry: NonZeroU64) -> Resu
     let mut previous = None;
     for _ in 0..count {
         let start = fields.offset();
+        let record = fields.remaining();
         let signature = SignatureRecord::read(&mut fields, registry)?;
-        let end =
-            fields.offset() - base - signature.value.len().saturating_sub(SIGNATURE_ORDER_PREFIX);
-        let key = &bytes[start - base..end];
+        let size = record.len() - fields.remaining().len();
+        let key = &record[..size - signature.value.len().saturating_sub(SIGNATURE_ORDER_PREFIX)];
         if previous.is_some_and(|previous| previous >= key) {
             return Err(WireError::new(MalformedReason::UnorderedOrRepeated, start));
         }

@@ -1735,7 +1735,7 @@ fn oversized_content_keeps_its_link_and_can_heal_its_predecessor() {
 }
 
 #[test]
-fn an_oversized_opaque_item_preserves_framing_and_the_predecessor() {
+fn an_oversized_opaque_item_settles_after_recovery_and_preserves_the_predecessor() {
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
     writer.add_blob(b"before", None).unwrap();
     writer.add_commit().unwrap();
@@ -1743,30 +1743,58 @@ fn an_oversized_opaque_item_preserves_framing_and_the_predecessor() {
     complete.add_blob(b"before", None).unwrap();
     complete.add_commit().unwrap();
     complete.add_blob(b"after", None).unwrap();
+    complete
+        .add_blob(&[0x73; crate::v2::RESYNC_MAX_BYTES], None)
+        .unwrap();
     let before = writer.into_inner();
     let after = complete.into_inner();
     let mut bytes = before.clone();
-    bytes.extend_from_slice(&[0x59, 0x20, 0x00]);
-    bytes.resize(bytes.len() + 8192, b'x');
+    bytes.extend_from_slice(&[0x59, 0x40, 0x00]);
+    bytes.resize(bytes.len() + 16384, b'x');
+    let failed_end = bytes.len();
     bytes.extend_from_slice(&after[before.len()..]);
+    let witness_end = failed_end
+        + Item::first(&bytes[failed_end..])
+            .unwrap()
+            .unwrap()
+            .bytes()
+            .len();
 
     let mut limits = ReadCapacity::default();
-    limits.payload.stored_bytes_per_frame = 256;
+    limits.payload.stored_bytes_per_frame = 5000;
     for width in [257, bytes.len()] {
         let mut stream = Stream::new(limits);
         let mut opaque = Vec::new();
         let mut links = Vec::new();
-        for chunk in bytes.chunks(width) {
-            stream
-                .feed(chunk, |event| match event {
-                    Event::Opaque { offset, reason, .. } => opaque.push((offset, reason)),
-                    Event::Frame { link, .. } => links.push(link.state),
-                    _ => {}
-                })
-                .unwrap();
+        for (portion, at_witness) in [
+            (&bytes[..witness_end], true),
+            (&bytes[witness_end..], false),
+        ] {
+            for chunk in portion.chunks(width) {
+                stream
+                    .feed(chunk, |event| match event {
+                        Event::Opaque { offset, reason, .. } => opaque.push((offset, reason)),
+                        Event::Frame { link, .. } => links.push(link.state),
+                        _ => {}
+                    })
+                    .unwrap();
+            }
+            if at_witness {
+                assert_eq!(stream.point(false).position, witness_end as u64);
+                assert_eq!(opaque, [] as [(u64, MalformedReason); 0]);
+                assert_eq!(links, [LinkState::Linked; 2]);
+                let mut held = Vec::new();
+                let end = stream
+                    .observe_end(&mut |frame| held.push(frame.checks.link))
+                    .unwrap()
+                    .point;
+                assert_eq!(held, [LinkState::Linked]);
+                assert_eq!(end.left_out, 1);
+                assert_eq!(end.file_end, FileEnd::AfterCommit);
+            }
         }
         assert_eq!(opaque, [(before.len() as u64, MalformedReason::WrongType)]);
-        assert_eq!(links, [LinkState::Linked; 3]);
+        assert_eq!(links, [LinkState::Linked; 4]);
         let end = stream.end_point().unwrap();
         assert_eq!(end.left_out, 1);
         assert_eq!(end.file_end, FileEnd::AfterCommit);
@@ -2964,6 +2992,171 @@ fn forward_reports_the_first_resync_violation_within_the_byte_limit() {
             } else {
                 assert_eq!(readable, [0, 1, 2]);
             }
+        }
+    }
+}
+
+#[test]
+fn oversized_fixed_fields_keep_frame_diagnostics_and_block_blob_publication() {
+    use crate::v2::forward::{BlobArchiveError, read_committed_blob};
+    use std::io::Cursor;
+    use std::num::NonZeroUsize;
+
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_blob(b"x", None).unwrap();
+    writer.add_commit().unwrap();
+    writer.add_commit().unwrap();
+    let valid = writer.into_inner();
+    let mut last = 0;
+    while let Some(item) = Item::first(&valid[last..]).unwrap() {
+        if last + item.bytes().len() == valid.len() {
+            break;
+        }
+        last += item.bytes().len();
+    }
+    let frame = Item::first(&valid[last..])
+        .unwrap()
+        .unwrap()
+        .frame()
+        .unwrap()
+        .unwrap();
+    let mut limits = ReadCapacity::default();
+    limits.payload.stored_bytes_per_frame = 64;
+    let name = crate::v2::ValueName::of(b"x");
+    let extract = |bytes: &[u8]| {
+        read_committed_blob(
+            bytes,
+            Cursor::new(Vec::new()),
+            std::io::sink(),
+            name,
+            limits,
+            NonZeroUsize::MIN,
+            &mut [0],
+        )
+    };
+    assert_eq!(extract(&valid).unwrap(), name);
+
+    for field in [FrameField::Critical, FrameField::Identifier] {
+        let start = frame.start(field);
+        let reason = if field == FrameField::Identifier {
+            MalformedReason::WrongLength
+        } else {
+            MalformedReason::WrongType
+        };
+        for length in [129_u16, 5000] {
+            let mut bytes = valid[..last + start].to_vec();
+            purrdf_lex::cbor::head::push_head(
+                &mut bytes,
+                purrdf_lex::cbor::head::BYTES,
+                u64::from(length),
+            );
+            bytes.resize(bytes.len() + usize::from(length), 0);
+            bytes.extend_from_slice(&valid[last + start + frame.field(field).len()..]);
+            assert!(
+                matches!(extract(&bytes), Err(BlobArchiveError::Wire { cause, .. }) if (cause.reason, cause.offset) == (reason, start))
+            );
+            for width in [1, bytes.len()] {
+                let mut stream = Stream::new(limits);
+                let mut findings = Vec::new();
+                for chunk in bytes.chunks(width) {
+                    stream
+                        .feed(chunk, |event| {
+                            if let Event::Fold(frame) = event
+                                && let Some(cause) = frame.findings.wire
+                            {
+                                findings.push(cause);
+                            }
+                        })
+                        .unwrap();
+                }
+                stream
+                    .result_delta(true, &mut ResultCursor::default(), |change| {
+                        if let FrameFoldChange::Set(frame) = change
+                            && let Some(cause) = frame.findings.wire
+                        {
+                            findings.push(cause);
+                        }
+                    })
+                    .unwrap();
+                assert_eq!(
+                    findings,
+                    [WireError::new(reason, start)],
+                    "{field:?} {length} {width}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn parity_after_a_late_transparency_flag_uses_the_selected_span() {
+    use crate::v2::{ReadGraph, read};
+    use purrdf_lex::cbor::head;
+
+    let source = include_bytes!("../../../../tests/fixtures/v2/P5/parity-base.bin");
+    let opener = Item::first(source).unwrap().unwrap().bytes().len();
+    let ordinary = Item::first(&source[opener..])
+        .unwrap()
+        .unwrap()
+        .frame()
+        .unwrap()
+        .unwrap();
+    let mut at = opener;
+    loop {
+        let frame = Item::first(&source[at..])
+            .unwrap()
+            .unwrap()
+            .frame()
+            .unwrap()
+            .unwrap();
+        if frame.field(FrameField::FrameType) == [FrameType::Parity as u8] {
+            break;
+        }
+        at += frame.bytes().len();
+    }
+    let mut limits = ReadCapacity::default();
+    limits.payload.stored_bytes_per_frame = 20 * 1024;
+    for transparent in [false, true] {
+        let mut input = source[..at].to_vec();
+        input.extend_from_slice(&ordinary.bytes()[..ordinary.start(FrameField::Critical)]);
+        let count = 4 * 1024 * 1024 + 7000;
+        head::push_head(&mut input, head::BYTES, count as u64);
+        input.resize(input.len() + count, 0x73);
+        input.push(if transparent { 0xf5 } else { 0xf4 });
+        input.extend_from_slice(&ordinary.bytes()[ordinary.start(FrameField::Content)..]);
+        input.extend_from_slice(&source[at..]);
+        let ReadGraph::Second(graph) = read(&input, limits).unwrap() else {
+            panic!("expected a generation 2 segment");
+        };
+        let expected = graph
+            .parity_findings
+            .iter()
+            .map(|finding| finding.kind)
+            .collect::<Vec<_>>();
+        assert_eq!(expected.is_empty(), transparent);
+        for width in [7117, input.len()] {
+            let mut stream = Stream::new(limits);
+            let mut parity = Vec::new();
+            for part in input.chunks(width) {
+                stream
+                    .feed(part, |event| {
+                        if let Event::Parity { finding, .. } = event {
+                            parity.push(finding);
+                        }
+                    })
+                    .unwrap();
+            }
+            let end = stream
+                .observe_end(&mut |frame| {
+                    parity.extend(frame.findings.parity.into_iter().flatten());
+                })
+                .unwrap();
+            if let Some(tail) = end.point.unprotected_tail {
+                parity.push(ParityFindingKind::UnprotectedTail(
+                    usize::try_from(tail.length).unwrap(),
+                ));
+            }
+            assert_eq!(parity, expected);
         }
     }
 }

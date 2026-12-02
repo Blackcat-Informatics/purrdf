@@ -220,6 +220,21 @@ fn committed_blob_reader_checks_canonical_zstandard_storage() {
     assert_eq!(verified, name);
     assert_eq!(output, source);
 
+    let short = include_bytes!("fixtures/v2/P1/zstd-output-short.bin");
+    let error = read_committed_blob(
+        short.as_slice(),
+        Cursor::new(Vec::new()),
+        io::sink(),
+        name,
+        capacity,
+        NonZeroUsize::MIN,
+        &mut [0],
+    )
+    .unwrap_err();
+    assert!(matches!(error, BlobArchiveError::Stream(failure)
+        if matches!(*failure, purrdf_gts::v2::ReadFailure::PayloadDamage(
+            purrdf_gts::v2::PayloadDamage::DecodeFailed(_)))));
+
     // The closing parity follows the verified data and its commit. A
     // forbidden signature invalidates the archive even at that final boundary.
     fn parity_parts(input: &[u8]) -> (&[u8], &[u8]) {
@@ -310,10 +325,18 @@ fn closing_hint_damage_prevents_final_blob_output() {
     let plain = writer.into_inner();
     let locator = [0x82, 3, 0x1b, 0, 0, 0, 0, 0, 0, 0, 1];
     let duplicate = [locator, locator].concat();
+    let mut long_locator = vec![0x82, 3, 0x59, 0x20, 0x00];
+    long_locator.resize(long_locator.len() + 8192, 0);
+    let mut capacity = ReadCapacity::default();
+    capacity.payload.stored_bytes_per_frame = 64;
     let offset = plain.len() as u64;
     // A false distance only disables the accelerator. A second locator
     // makes the first misplaced; an ill-typed offsets list fails at EOF.
     for (tail, expected) in [
+        (
+            long_locator.as_slice(),
+            Some((IndexStorageItem::Locator, Some(MalformedReason::WrongType))),
+        ),
         (locator.as_slice(), None),
         (
             duplicate.as_slice(),
@@ -331,7 +354,7 @@ fn closing_hint_damage_prevents_final_blob_output() {
             Cursor::new(Vec::new()),
             &mut output,
             name,
-            ReadCapacity::default(),
+            capacity,
             NonZeroUsize::MIN,
             &mut [0; 1],
         );

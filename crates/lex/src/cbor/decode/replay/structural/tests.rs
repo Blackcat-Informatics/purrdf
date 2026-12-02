@@ -24,6 +24,17 @@ fn forward_framing_resumes_and_leaves_the_following_item_untouched() {
     );
     let offset = 64 + bytes.len() as u64;
     assert_eq!(framer.offset(), offset);
+    framer.reset(64);
+    let consumed = framer
+        .advance_until(&bytes, |part| {
+            matches!(part, StructuralPart::StringBytes(b"k"))
+        })
+        .unwrap();
+    assert_eq!(consumed, 3);
+    assert_eq!(
+        framer.advance(&bytes[consumed..]).unwrap(),
+        StructuralAdvance::Complete(bytes.len() - consumed)
+    );
     framer.reset(offset);
     assert_eq!(
         framer.advance(&[0x80]).unwrap(),

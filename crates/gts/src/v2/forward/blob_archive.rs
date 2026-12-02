@@ -193,7 +193,7 @@ impl StructuredError for BlobArchiveError {
         Missing(name) => "gts-v2-blob-archive-missing" { "name" => Record(name) },
         UnitCapacity(limit) => "gts-v2-blob-archive-unit-capacity" { "limit" => Unsigned(*limit as u128) },
         SpoolLength => "gts-v2-blob-archive-spool-length" {},
-        Allocation(_cause) => "gts-v2-blob-archive-allocation" {},
+        Allocation(cause) => "gts-v2-blob-archive-allocation" { "cause" => Cause(cause) },
         Replay(cause) => "gts-v2-blob-archive-replay" { "cause" => Cause(cause.as_ref()) },
     }
 }
@@ -312,7 +312,8 @@ const fn end_code(end: FileEnd) -> &'static str {
 /// from offset zero. Supply an independent spool and staged output. The
 /// caller controls the number of in-memory unit offsets, the replay buffer,
 /// and the forward reader's frame and archive-wide capacities. In particular,
-/// `capacity.rebuilt_bytes` admits the requested recipe before replay starts.
+/// `capacity.rebuilt_bytes` bounds the total length replayed across recipes
+/// for the requested name. Each matching recipe is verified. Output is written once.
 /// `capacity.items` caps retained frame-length records and `capacity.formed_bytes`
 /// bounds formed data. Scratch needs to hold one recipe unit. Framing
 /// arbitrary CBOR also keeps one count per open indefinite-length container.
@@ -335,7 +336,7 @@ pub fn read_committed_blob(
     max_units: NonZeroUsize,
     scratch: &mut [u8],
 ) -> Result<ValueName, BlobArchiveError> {
-    let mut stream = Stream::new(capacity);
+    let mut stream = Stream::for_blob_archive(capacity);
     let mut buffer = [0; 16 * 1024];
     let mut archive = Archive {
         name,
@@ -345,7 +346,7 @@ pub fn read_committed_blob(
         units: FastMap::default(),
         next_offset: 0,
         max_units,
-        rebuilt_bytes: capacity.rebuilt_bytes,
+        remaining_rebuild: capacity.rebuilt_bytes,
         inline: None,
         written: false,
     };
@@ -415,7 +416,7 @@ struct Archive<'a, S, W> {
     units: FastMap<[u8; DIGEST_LENGTH], (u64, u64)>,
     next_offset: u64,
     max_units: NonZeroUsize,
-    rebuilt_bytes: u64,
+    remaining_rebuild: u64,
     inline: Option<(u64, u64)>,
     written: bool,
 }
@@ -451,14 +452,14 @@ impl<S: Read + Write + Seek, W: Write> Archive<'_, S, W> {
             Event::Opaque { .. } | Event::UnknownItem { .. } | Event::RecoveryCapacity { .. } => {
                 return Err(BlobArchiveError::Omitted);
             }
-            Event::Arrival(arrival, Value::Blob(record)) if !self.written => {
+            Event::Arrival(arrival, Value::Blob(record)) => {
                 let at = (arrival.position, arrival.index);
                 match record {
                     BlobRecord::Declaration {
                         kind: FrameType::Blob,
                         name,
                         ..
-                    } if name == self.name => {
+                    } if name == self.name && !self.written => {
                         self.inline = Some(at);
                     }
                     BlobRecord::Declaration {
@@ -467,13 +468,21 @@ impl<S: Read + Write + Seek, W: Write> Archive<'_, S, W> {
                         entries: Some(entries),
                         ..
                     } if name == self.name => {
-                        if name.length > self.rebuilt_bytes {
+                        let Some(remaining) = self.remaining_rebuild.checked_sub(name.length)
+                        else {
                             return Err(BlobArchiveError::stream(ReadFailure::RebuildCapacity(
                                 name,
                             )));
-                        }
+                        };
+                        self.remaining_rebuild = remaining;
                         let unit_index = &self.units;
                         let spool = &mut *self.spool;
+                        let mut discard = io::sink();
+                        let destination: &mut dyn Write = if self.written {
+                            &mut discard
+                        } else {
+                            &mut *self.output
+                        };
                         entries
                             .replay(
                                 self.scratch,
@@ -489,20 +498,20 @@ impl<S: Read + Write + Seek, W: Write> Archive<'_, S, W> {
                                     spool.read_exact(bytes)?;
                                     Ok(true)
                                 },
-                                &mut *self.output,
+                                destination,
                             )
                             .map_err(BlobArchiveError::replay)?;
                         self.written = true;
                     }
-                    BlobRecord::Unit { name, bytes }
-                        if self.inline == Some(at) && name == self.name =>
-                    {
-                        self.output
-                            .write_all(bytes)
-                            .map_err(BlobArchiveError::Output)?;
-                        self.written = true;
+                    BlobRecord::Unit { name, bytes } => {
+                        self.store(name, bytes)?;
+                        if self.inline == Some(at) && !self.written && name == self.name {
+                            self.output
+                                .write_all(bytes)
+                                .map_err(BlobArchiveError::Output)?;
+                            self.written = true;
+                        }
                     }
-                    BlobRecord::Unit { name, bytes } => self.store(name, bytes)?,
                     _ => {}
                 }
             }

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 use core::num::NonZeroU64;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use purrdf_hash::blake3::RecordHasher;
 use purrdf_lex::{allocation::try_boxed, cbor::DecodeErrorKind};
@@ -31,7 +31,7 @@ use super::content::{self, Content, ContentChecks, Input, Value};
 use super::dictionary::Values;
 use super::index::{self, Claim, PrefixClaim};
 use super::offsets::Lengths;
-use super::payload::PendingPayload;
+use super::payload::{DecodeErrors, PendingPayload};
 use super::prefix::KeptPrefix;
 use super::recovery::{CompleteRun, Recovered, RunDecision, ScanError, Scanner};
 use super::result::{
@@ -383,10 +383,11 @@ enum FramePayload {
 #[derive(Debug)]
 struct Context<'keys> {
     payload: PayloadBudget,
+    decode_errors: DecodeErrors,
     formed: FormedBudget,
     values: Values,
     visibility: VisibilityProgress,
-    signatures: Rc<SignatureInputs<'keys>>,
+    signatures: Arc<SignatureInputs<'keys>>,
 }
 
 #[derive(Debug)]
@@ -502,6 +503,7 @@ pub(super) struct EndRecovery {
 
 struct EndBudgets<'a> {
     payload: &'a mut PayloadBudget,
+    decode_errors: DecodeErrors,
     formed: FormedBudget,
     visibility: VisibilityProgress,
     skipped_registry: Option<NonZeroU64>,
@@ -562,6 +564,22 @@ impl<'a> EndExtent<'a> {
 }
 
 impl EndChain<'_> {
+    fn opaque(
+        &mut self,
+        extent: EndExtent<'_>,
+        closing: bool,
+        emit: &mut impl FnMut(StorageFinding),
+    ) -> Result<(), ReadFailure> {
+        self.storage
+            .frame(extent.offset, extent.length, None, emit)?;
+        extent.record(&mut self.spans, false)?;
+        self.next_position += 1;
+        if !closing {
+            self.file_end.observe_uncommitted();
+        }
+        Ok(())
+    }
+
     fn settle_pending(
         &mut self,
         pending: Option<&PendingFrame>,
@@ -618,10 +636,9 @@ impl EndChain<'_> {
                     prepared.verdict(),
                 )
             } else {
-                checked_payload = envelope
-                    .check_payload(wire.payload, budget.payload)
-                    .map_err(crate::v2::SegmentCheckError::Payload)
-                    .map_err(ReadFailure::Segment)?;
+                checked_payload = budget
+                    .decode_errors
+                    .checked(envelope.check_payload(wire.payload, budget.payload))?;
                 (
                     checked_payload.malformed,
                     ParityPayload::from(&checked_payload.state),
@@ -838,15 +855,20 @@ impl<'keys> Stream<'keys> {
         Self::with_signatures(limits, SignatureInputs::default())
     }
 
+    pub(super) fn for_blob_archive(limits: ReadCapacity) -> Self {
+        Self::with_shared_signatures(limits, Arc::default(), DecodeErrors::Propagate)
+    }
+
     /// Start a stream using the given capacity and caller-supplied signature inputs.
     #[must_use]
     pub fn with_signatures(limits: ReadCapacity, signatures: SignatureInputs<'keys>) -> Self {
-        Self::with_shared_signatures(limits, Rc::new(signatures))
+        Self::with_shared_signatures(limits, Arc::new(signatures), DecodeErrors::Summarize)
     }
 
     fn with_shared_signatures(
         limits: ReadCapacity,
-        signatures: Rc<SignatureInputs<'keys>>,
+        signatures: Arc<SignatureInputs<'keys>>,
+        decode_errors: DecodeErrors,
     ) -> Self {
         Self {
             input: InputItem::new(0, limits.payload.stored_bytes_per_frame),
@@ -861,6 +883,7 @@ impl<'keys> Stream<'keys> {
             span_in_flight: None,
             context: Context {
                 payload: PayloadBudget::new(limits.payload),
+                decode_errors,
                 formed: FormedBudget::new(limits.formed_bytes),
                 values: Values::default(),
                 visibility: VisibilityProgress::default(),
@@ -1179,6 +1202,7 @@ impl<'keys> Stream<'keys> {
         let mut ignore_storage = |_| {};
         let mut budget = EndBudgets {
             payload: budget,
+            decode_errors: self.context.decode_errors,
             formed: self.context.formed.clone(),
             visibility: self.context.visibility,
             skipped_registry: self.skipped_registry,
@@ -1277,15 +1301,25 @@ impl<'keys> Stream<'keys> {
                         state,
                     ));
                     next_ordinal += 1;
-                } else if let (Some(scope), Some(claim)) = (&mut scope, item.offset_claim()) {
+                } else if let (Some(scope), Some(claim)) = (&mut scope, item.storage_claim()) {
                     let prefix = &item.prefix;
-                    scope.storage.offsets(
+                    scope.storage.hint(
                         prefix.start(),
                         prefix.end() - prefix.start(),
                         claim,
                         &mut budget.output.storage,
                     )?;
                     scope.next_position += 1;
+                } else if let Some(scope) = &mut scope {
+                    let extent = EndExtent::kept(&item.prefix, self.span_in_flight);
+                    scope.opaque(
+                        extent,
+                        Item::prefix_names_closing_hint(item.prefix.bytes()),
+                        &mut budget.output.storage,
+                    )?;
+                    point.left_out += 1;
+                } else {
+                    point.left_out += u64::from(next_ordinal != 0);
                 }
             }
             FailedFrame::BrokenLink => {
@@ -1410,17 +1444,11 @@ impl<'keys> Stream<'keys> {
             }
             _ => {
                 if let Some(scope) = scope {
-                    scope.storage.frame(
-                        extent.offset,
-                        extent.length,
-                        None,
+                    scope.opaque(
+                        extent,
+                        item.names_closing_hint(),
                         &mut budget.output.storage,
                     )?;
-                    extent.record(&mut scope.spans, false)?;
-                    scope.next_position += 1;
-                    if !item.names_closing_hint() {
-                        scope.file_end.observe_uncommitted();
-                    }
                 }
                 return Ok(u64::from(*next_ordinal != 0));
             }
@@ -1549,8 +1577,11 @@ impl<'keys> Stream<'keys> {
                     Ok(_) => None,
                 };
                 let opener = recovered.start;
-                let mut projection =
-                    Self::with_shared_signatures(self.limits, Rc::clone(&self.context.signatures));
+                let mut projection = Self::with_shared_signatures(
+                    self.limits,
+                    Arc::clone(&self.context.signatures),
+                    self.context.decode_errors,
+                );
                 projection.context.payload = budget.clone();
                 projection.context.formed = self.context.formed.clone();
                 projection.observed = self.limits.items - run.remaining_items();
@@ -1568,6 +1599,7 @@ impl<'keys> Stream<'keys> {
                         let mut scope = segment.end_chain()?;
                         let mut end = EndBudgets {
                             payload: &mut projection.context.payload,
+                            decode_errors: projection.context.decode_errors,
                             formed: projection.context.formed.clone(),
                             visibility: projection.context.visibility,
                             skipped_registry: None,
@@ -1796,13 +1828,7 @@ impl<'keys> Stream<'keys> {
             spans.advance(bytes)?;
             return Ok(());
         }
-        let prefix = &self.input.prefix;
-        if prefix.whole().is_some() || !self.input.enters_span(segment.registry) {
-            return Ok(());
-        }
-        let kept_end = prefix.start() + prefix.bytes().len() as u64;
-        let Some(overlap) = kept_end.checked_sub(before) else {
-            // An earlier malformed field prevented reading the flag within the prefix.
+        let Some(inclusion) = self.input.oversized_span(segment.registry) else {
             return Ok(());
         };
         // A nontransparent witness makes the previous item's waiting spans
@@ -1811,10 +1837,9 @@ impl<'keys> Stream<'keys> {
             let previous = self.previous.as_ref().expect("the pending frame is last");
             pending.record_span(previous, spans)?;
         }
-        self.span_in_flight = Some(spans.position());
-        spans.begin_item(prefix.start());
-        spans.advance(prefix.bytes())?;
-        spans.advance(&bytes[overlap as usize..])?;
+        self.span_in_flight = self
+            .input
+            .advance_oversized_span(spans, inclusion, before, bytes)?;
         Ok(())
     }
 
@@ -2078,10 +2103,14 @@ impl<'keys> Stream<'keys> {
                 || (wire.link.state == LinkState::Broken && !Chain::can_hold(wire.link))
             {
                 let stored = capture.stored_check(segment.registry);
-                let payload = envelope
-                    .check_decoded_payload(wire.payload, stored, &mut self.context.payload)
-                    .map_err(crate::v2::SegmentCheckError::Payload)
-                    .map_err(ReadFailure::Segment)?;
+                let payload =
+                    self.context
+                        .decode_errors
+                        .checked(envelope.check_decoded_payload(
+                            wire.payload,
+                            stored,
+                            &mut self.context.payload,
+                        ))?;
                 let payload = PendingPayload::save(payload);
                 let kind = wire.frame_type.and_then(FrameType::from_code);
                 let mut file_end = segment.file_end;
@@ -2146,13 +2175,22 @@ impl<'keys> Stream<'keys> {
                     },
                 ));
             }
-            return Ok(item
-                .offset_claim()
-                .is_some_and(|claim| claim.is_err())
-                .then_some(ProvisionalItem {
+            if let Some(claim) = item.storage_claim() {
+                return Ok(claim.malformed().then_some(ProvisionalItem {
                     left_out: 0,
                     file_end,
                 }));
+            }
+            if Item::classify_prefix(item.prefix.bytes(), registry).is_err() {
+                if self.segment.is_some() && !Item::prefix_names_closing_hint(item.prefix.bytes()) {
+                    file_end.observe_uncommitted();
+                }
+                return Ok(Some(ProvisionalItem {
+                    left_out: u64::from(self.next_ordinal != 0),
+                    file_end,
+                }));
+            }
+            return Ok(None);
         };
         let Some(value) = Item::first(bytes).map_err(ReadFailure::Framing)? else {
             return Ok(None);
@@ -2384,12 +2422,7 @@ impl<'keys> Stream<'keys> {
             spans.advance(bytes)?;
             return Ok(());
         }
-        let prefix = &self.input.prefix;
-        if prefix.whole().is_some() || !self.input.enters_span(segment.registry) {
-            return Ok(());
-        }
-        let kept_end = prefix.start() + prefix.bytes().len() as u64;
-        let Some(overlap) = kept_end.checked_sub(before) else {
+        let Some(inclusion) = self.input.oversized_span(segment.registry) else {
             return Ok(());
         };
         let FailedFrame::New(failed) = &loss.frame else {
@@ -2414,10 +2447,9 @@ impl<'keys> Stream<'keys> {
             spans.begin_item(item.prefix.start());
             spans.advance(item.prefix.whole().ok_or(ReadFailure::MissingContent)?)?;
         }
-        loss.witness_span = Some(spans.position());
-        spans.begin_item(prefix.start());
-        spans.advance(prefix.bytes())?;
-        spans.advance(&bytes[overlap as usize..])?;
+        loss.witness_span = self
+            .input
+            .advance_oversized_span(spans, inclusion, before, bytes)?;
         Ok(())
     }
 
@@ -2537,7 +2569,7 @@ impl<'keys> Stream<'keys> {
         {
             return Err(ReadFailure::Generation(Generation::Unrecognized));
         }
-        let offsets = item.offset_claim();
+        let storage_claim = item.storage_claim();
         let header = item.elided_opener();
         let (prefix, capture) = item.into_parts();
         let envelope = capture.as_ref().and_then(FrameCapture::envelope);
@@ -2577,16 +2609,13 @@ impl<'keys> Stream<'keys> {
                 let framing_decided = prepared.is_some();
                 let payload = match prepared {
                     Some(payload) => payload,
-                    None => PendingPayload::save(
-                        envelope
-                            .check_decoded_payload(
-                                envelope.payload_wire(segment.registry),
-                                stored,
-                                &mut self.context.payload,
-                            )
-                            .map_err(crate::v2::SegmentCheckError::Payload)
-                            .map_err(ReadFailure::Segment)?,
-                    ),
+                    None => PendingPayload::save(self.context.decode_errors.checked(
+                        envelope.check_decoded_payload(
+                            envelope.payload_wire(segment.registry),
+                            stored,
+                            &mut self.context.payload,
+                        ),
+                    )?),
                 };
                 emit(Event::Provisional {
                     segment: segment.ordinal,
@@ -2642,12 +2671,12 @@ impl<'keys> Stream<'keys> {
             });
             return Ok(());
         }
-        if let Some(claim) = offsets
+        if let Some(claim) = storage_claim
             && let Some(segment) = &mut self.segment
         {
             segment
                 .storage
-                .offsets(start, prefix.end() - start, claim, |finding| {
+                .hint(start, prefix.end() - start, claim, |finding| {
                     emit(Event::Storage {
                         segment: segment.ordinal,
                         finding,
@@ -2978,10 +3007,15 @@ impl Segment {
         let wire = envelope.check_wire_with_link(link, self.registry);
         let payload = match evidence {
             FramePayload::Checked(prepared) => prepared.restore(&envelope)?,
-            FramePayload::Stored(stored) => envelope
-                .check_decoded_payload(wire.payload, stored, &mut context.payload)
-                .map_err(crate::v2::SegmentCheckError::Payload)
-                .map_err(ReadFailure::Segment)?,
+            FramePayload::Stored(stored) => {
+                context
+                    .decode_errors
+                    .checked(envelope.check_decoded_payload(
+                        wire.payload,
+                        stored,
+                        &mut context.payload,
+                    ))?
+            }
         };
         let checked = envelope.finish_prepared(&wire, payload, &context.payload);
         context

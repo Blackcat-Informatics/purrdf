@@ -19,11 +19,7 @@ pub(super) enum ScanError {
     Capacity { at: u64, count: u64 },
 }
 
-impl From<TryReserveError> for ScanError {
-    fn from(error: TryReserveError) -> Self {
-        Self::Reserve(error)
-    }
-}
+purrdf_lex::variant_from! { ScanError { Reserve(TryReserveError) } }
 
 #[derive(Debug)]
 pub(super) struct Recovered {

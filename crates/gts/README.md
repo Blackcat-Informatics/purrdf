@@ -54,8 +54,13 @@ recipe digest and the required frame and commit checks pass.
 Use `v2::forward::read_committed_blob` to extract one inline blob from a
 single committed generation 2 segment. It accepts plain and GTS-conforming
 Zstandard payloads. Supply an independent seekable spool, a unit-index cap,
-frame and stream capacities, and scratch for one unit. A successful return
-confirms the blob digest and final commit. Keep destination bytes staged
+frame and stream capacities, and scratch for one unit. The spool holds
+each distinct verified unit once, within the read's total decoded byte
+limit. Each recipe for the requested name consumes its declared length
+from the rebuild budget. A successful return confirms those recipes,
+the blob digest and the final commit. Forward parity checks follow P7.
+A span ending within an item larger than `stored_bytes_per_frame` receives
+the first two stages of the parity check. Keep destination bytes staged
 until that return. The heap used for a streamed blob is bounded by the supplied
 capacities. When framing arbitrary CBOR, the reader also tracks one count
 per open indefinite-length container. Conforming GTS writers use definite lengths.

@@ -84,11 +84,7 @@ impl From<WireError> for Stop {
     }
 }
 
-impl From<TryReserveError> for Stop {
-    fn from(cause: TryReserveError) -> Self {
-        Self::Reserve(cause)
-    }
-}
+purrdf_lex::variant_from! { Stop { Reserve(TryReserveError) } }
 
 impl Stop {
     fn content(error: ReadFailure) -> Self {

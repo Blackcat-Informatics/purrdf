@@ -6,6 +6,18 @@ use std::collections::TryReserveError;
 use crate::v2::fields::push;
 use crate::v2::{FrameType, IndexStorageItem, IndexStorageProblem, Item, ItemKind, WireError};
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Claim {
+    Offsets(Result<bool, WireError>),
+    Locator(Result<u64, WireError>),
+}
+
+impl Claim {
+    pub(super) fn malformed(self) -> bool {
+        matches!(self, Self::Offsets(Err(_)) | Self::Locator(Err(_)))
+    }
+}
+
 /// Placement, grammar or comparison finding for a closing hint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -90,47 +102,44 @@ impl Storage<'_> {
         offset: u64,
         item: Item<'_>,
         kind: ItemKind,
-        mut emit: impl FnMut(Finding),
+        emit: impl FnMut(Finding),
     ) -> Result<(), TryReserveError> {
-        if kind == ItemKind::Offsets {
-            let claim = item
-                .offsets_match_wire(self.preceding_lengths.iter().chain(&self.lengths).copied());
-            return self.offsets(offset, item.bytes().len() as u64, claim, emit);
-        }
-        self.lengths.try_reserve(1)?;
-        let hint = (kind == ItemKind::Locator).then_some(IndexStorageItem::Locator);
-        self.advance(hint, &mut emit);
-        if let Some(hint) = hint {
-            let placed = !self.saw_locator;
-            self.saw_locator = true;
-            if placed {
-                let claim = item.locator_distance().map(|distance| {
-                    self.last_index.and_then(|index| offset.checked_sub(index)) == Some(distance)
-                });
-                self.locator = Some(Hint::new(offset, claim));
-            } else {
-                emit(misplaced(hint, offset));
-            }
-            self.saw_hint = true;
-        }
-        self.lengths.push(item.bytes().len() as u64);
-        Ok(())
+        let claim =
+            match kind {
+                ItemKind::Offsets => Claim::Offsets(item.offsets_match_wire(
+                    self.preceding_lengths.iter().chain(&self.lengths).copied(),
+                )),
+                ItemKind::Locator => Claim::Locator(item.locator_distance()),
+                _ => return self.frame(offset, item.bytes().len() as u64, None, emit),
+            };
+        self.hint(offset, item.bytes().len() as u64, claim, emit)
     }
 
-    pub(super) fn offsets(
+    pub(super) fn hint(
         &mut self,
         offset: u64,
         length: u64,
-        claim: Result<bool, WireError>,
+        claim: Claim,
         mut emit: impl FnMut(Finding),
     ) -> Result<(), TryReserveError> {
         self.lengths.try_reserve(1)?;
-        let item = IndexStorageItem::Offsets;
+        let item = match claim {
+            Claim::Offsets(_) => IndexStorageItem::Offsets,
+            Claim::Locator(_) => IndexStorageItem::Locator,
+        };
         self.advance(Some(item), &mut emit);
-        if self.saw_hint {
-            emit(misplaced(item, offset));
-        } else {
-            self.offsets = Some(Hint::new(offset, claim));
+        match claim {
+            Claim::Offsets(claim) if !self.saw_hint => {
+                self.offsets = Some(Hint::new(offset, claim));
+            }
+            Claim::Locator(distance) if !self.saw_locator => {
+                let claim = distance.map(|distance| {
+                    self.last_index.and_then(|index| offset.checked_sub(index)) == Some(distance)
+                });
+                self.locator = Some(Hint::new(offset, claim));
+                self.saw_locator = true;
+            }
+            _ => emit(misplaced(item, offset)),
         }
         self.saw_hint = true;
         self.lengths.push(length);
@@ -234,6 +243,7 @@ mod tests {
             at += item.bytes().len();
         }
         assert_eq!(observed, [] as [Finding; 0]);
+        assert_eq!(storage.findings(), [None; 2]);
         assert_eq!(hints.len(), 2);
         storage
             .frame(at as u64, 1, None, |finding| observed.push(finding))

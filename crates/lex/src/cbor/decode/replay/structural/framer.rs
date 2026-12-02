@@ -145,7 +145,8 @@ impl StructuralFramer {
     /// Returns the structural violation or the inability to retain its state.
     /// Use [`Self::reset`] to start again after an error.
     pub fn advance(&mut self, bytes: &[u8]) -> Result<StructuralAdvance, StructuralError> {
-        self.walk::<false>(bytes, |_| {})
+        let consumed = self.walk::<false>(bytes, |_| false)?;
+        Ok(self.progress(consumed))
     }
 
     /// Advance as in [`Self::advance`], visiting heads and string fragments
@@ -158,16 +159,42 @@ impl StructuralFramer {
     pub fn advance_with<'a>(
         &mut self,
         bytes: &'a [u8],
-        visit: impl FnMut(StructuralPart<'a>),
+        mut visit: impl FnMut(StructuralPart<'a>),
     ) -> Result<StructuralAdvance, StructuralError> {
-        self.walk::<true>(bytes, visit)
+        let consumed = self.advance_until(bytes, |part| {
+            visit(part);
+            false
+        })?;
+        Ok(self.progress(consumed))
+    }
+
+    /// Visit fragments until the predicate accepts one, the item ends, or
+    /// the supplied bytes run out. Returns the number of bytes consumed.
+    /// Resume at that byte to finish delimiting the item.
+    ///
+    /// # Errors
+    /// Returns a structural or allocation failure in the consumed prefix.
+    pub fn advance_until<'a>(
+        &mut self,
+        bytes: &'a [u8],
+        stop: impl FnMut(StructuralPart<'a>) -> bool,
+    ) -> Result<usize, StructuralError> {
+        self.walk::<true>(bytes, stop)
+    }
+
+    fn progress(&self, consumed: usize) -> StructuralAdvance {
+        if self.complete() {
+            StructuralAdvance::Complete(consumed)
+        } else {
+            StructuralAdvance::InFlight
+        }
     }
 
     fn walk<'a, const VISIT: bool>(
         &mut self,
         bytes: &'a [u8],
-        mut visit: impl FnMut(StructuralPart<'a>),
-    ) -> Result<StructuralAdvance, StructuralError> {
+        mut stop: impl FnMut(StructuralPart<'a>) -> bool,
+    ) -> Result<usize, StructuralError> {
         // Bytes following the completed item belong to its caller, even when
         // their own offsets would fall outside the source address space.
         let room = usize::try_from(u64::MAX - self.offset).unwrap_or(usize::MAX);
@@ -175,30 +202,35 @@ impl StructuralFramer {
         let mut consumed = 0;
         while consumed < bytes.len() {
             if self.complete() {
-                return Ok(StructuralAdvance::Complete(consumed));
+                return Ok(consumed);
             }
             if self.body != 0 {
                 let count = self.body.min((bytes.len() - consumed) as u64);
                 self.body -= count;
                 self.offset += count;
-                visit(StructuralPart::StringBytes(
+                let stopped = stop(StructuralPart::StringBytes(
                     &bytes[consumed..consumed + count as usize],
                 ));
                 consumed += count as usize;
+                if stopped {
+                    return Ok(consumed);
+                }
             } else {
                 let byte = bytes[consumed];
                 let at = self.offset;
                 self.offset += 1;
                 consumed += 1;
-                self.byte::<VISIT>(byte, at, &mut visit)?;
+                let mut stopped = false;
+                self.byte::<VISIT>(byte, at, &mut |part| stopped = stop(part))?;
+                if stopped {
+                    return Ok(consumed);
+                }
             }
         }
-        if self.complete() {
-            Ok(StructuralAdvance::Complete(consumed))
-        } else if !excess.is_empty() {
+        if !self.complete() && !excess.is_empty() {
             Err(WalkError::new(DecodeErrorKind::TooLong, self.offset).into())
         } else {
-            Ok(StructuralAdvance::InFlight)
+            Ok(consumed)
         }
     }
 
@@ -280,6 +312,7 @@ impl StructuralFramer {
             return Ok(());
         }
         if self.expecting == 0 {
+            // The walk returns at zero outstanding children with an empty stack.
             let scope = self
                 .open
                 .last_mut()

@@ -534,6 +534,55 @@ mod tests {
     };
 
     #[test]
+    fn committed_extraction_checks_each_recipe_after_inline_output() {
+        use super::blob::{RecipeKind, recipe_content, recipe_payload};
+        use crate::v2::ValueName;
+        use crate::v2::forward::{BlobArchiveError, RecipeReplayError, read_committed_blob};
+        use std::{io::Cursor, num::NonZeroUsize};
+
+        let name = ValueName::of(b"xx");
+        let unit = ValueName::of(b"x");
+        let missing = ValueName::of(b"y");
+        for (last_unit, rebuilt_bytes) in [(unit, 4), (missing, 4), (unit, 2)] {
+            let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+            writer.add_blob(b"xx", None).unwrap();
+            writer.add_blob(b"x", None).unwrap();
+            for second in [unit, last_unit] {
+                let payload = recipe_payload([unit, second].into_iter()).unwrap();
+                writer
+                    .append(FrameType::Recipe, &payload.0, |output| {
+                        recipe_content(output, name, RecipeKind::Blob(None), 2)
+                    })
+                    .unwrap();
+            }
+            writer.add_commit().unwrap();
+            let mut output = Vec::new();
+            let result = read_committed_blob(
+                writer.into_inner().as_slice(),
+                Cursor::new(Vec::new()),
+                &mut output,
+                name,
+                ReadCapacity {
+                    rebuilt_bytes,
+                    ..ReadCapacity::default()
+                },
+                NonZeroUsize::new(2).unwrap(),
+                &mut [0],
+            );
+            if last_unit == missing {
+                assert!(matches!(result, Err(BlobArchiveError::Replay(cause))
+                    if matches!(*cause, RecipeReplayError::Missing(unit) if unit == missing)));
+            } else if rebuilt_bytes == 2 {
+                assert!(matches!(result, Err(BlobArchiveError::Stream(cause))
+                    if matches!(*cause, ReadFailure::RebuildCapacity(unit) if unit == name)));
+            } else {
+                assert_eq!(result.unwrap(), name);
+            }
+            assert_eq!(output, b"xx");
+        }
+    }
+
+    #[test]
     fn annotations_compare_written_references_before_rebuilding_values() {
         let digest = unit_digest(b"x");
         for kind in [5, 7] {

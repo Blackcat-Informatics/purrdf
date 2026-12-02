@@ -5,14 +5,14 @@ use core::num::NonZeroU64;
 use std::collections::TryReserveError;
 
 use purrdf_hash::blake3::RecordHasher;
-use purrdf_lex::cbor::{StructuralAdvance, StructuralError, StructuralFramer};
+use purrdf_lex::cbor::{StructuralAdvance, StructuralError, StructuralFramer, StructuralPart};
 
 use crate::v2::fields::Fields;
-use crate::v2::frame::{ContentShape, ElidedContent, ElidedSignatures, SignatureShape};
+use crate::v2::frame::{ContentShape, ElidedContent, ElidedFields, SignatureShape};
 use crate::v2::header::{ElidedHeader, OversizedResync};
 use crate::v2::item::MapGeneration;
 use crate::v2::link::frame_hasher;
-use crate::v2::parity::ParityClaim;
+use crate::v2::parity::{ParityClaim, forward::SpanHistory};
 use crate::v2::{
     DIGEST_LENGTH, FRAME_FIELDS, FRAME_KIND, FrameEnvelope, FrameField, FrameType, Item, ItemKind,
     RESYNC_MAX_BYTES, StoredState, WireError,
@@ -21,6 +21,7 @@ use crate::v2::{
 use super::offsets::{Lengths, OffsetClaim};
 use super::payload::StoredBytes;
 use super::prefix::KeptPrefix;
+use super::storage::Claim;
 
 type Digest = [u8; DIGEST_LENGTH];
 pub(super) type Predecessors = (Digest, Option<Digest>);
@@ -69,6 +70,9 @@ pub(super) struct ItemFramer {
     framer: StructuralFramer,
     walk: Walk,
     first_map: Option<MapGeneration>,
+    identifier: Digest,
+    identifier_length: usize,
+    indefinite_identifier: Option<bool>,
 }
 
 impl ItemFramer {
@@ -77,6 +81,9 @@ impl ItemFramer {
             framer: StructuralFramer::new(offset),
             walk: Walk::Prefix { array: false },
             first_map: None,
+            identifier: [0; DIGEST_LENGTH],
+            identifier_length: 0,
+            indefinite_identifier: None,
         }
     }
 
@@ -84,6 +91,8 @@ impl ItemFramer {
         self.framer.reset(offset);
         self.walk = Walk::Prefix { array: false };
         self.first_map = None;
+        self.identifier_length = 0;
+        self.indefinite_identifier = None;
     }
 
     pub(super) const fn offset(&self) -> u64 {
@@ -110,6 +119,21 @@ impl ItemFramer {
         let advance = match &mut self.first_map {
             Some(map) if !matches!(map, MapGeneration::Decided(_)) => {
                 self.framer.advance_with(input, |part| map.observe(part))?
+            }
+            _ if part == Part::Field(FrameField::Identifier)
+                && *self
+                    .indefinite_identifier
+                    .get_or_insert_with(|| input.first() == Some(&0x5f)) =>
+            {
+                self.framer.advance_with(input, |fragment| {
+                    if let StructuralPart::StringBytes(bytes) = fragment {
+                        let start = self.identifier_length;
+                        self.identifier_length = start.saturating_add(bytes.len());
+                        if self.identifier_length <= DIGEST_LENGTH {
+                            self.identifier[start..self.identifier_length].copy_from_slice(bytes);
+                        }
+                    }
+                })?
             }
             _ => self.framer.advance(input)?,
         };
@@ -167,11 +191,10 @@ pub(super) struct FrameCapture {
     cap: u64,
     bytes: Vec<u8>,
     ends: [usize; FRAME_FIELDS],
-    lengths: [u64; FRAME_FIELDS],
+    elision: ElidedFields,
     omitted: u16,
     identities: Option<IdentityHashes>,
-    elided_content: Option<ElidedContent>,
-    elided_signatures: Option<ElidedSignatures>,
+    storage_shape: Option<Result<ContentShape, WireError>>,
     content_shape: Option<Result<ContentShape, WireError>>,
     signature_shape: Option<SignatureShape>,
     stored: Option<StoredBytes>,
@@ -188,11 +211,10 @@ impl FrameCapture {
             cap,
             bytes,
             ends,
-            lengths: [0; FRAME_FIELDS],
+            elision: ElidedFields::default(),
             omitted: 0,
             identities: None,
-            elided_content: None,
-            elided_signatures: None,
+            storage_shape: None,
             content_shape: None,
             signature_shape: None,
             stored: None,
@@ -213,12 +235,12 @@ impl FrameCapture {
             FrameField::Payload => self.cap.saturating_add(9),
             _ => 128,
         };
-        let length = self.lengths[index];
+        let length = self.elision.lengths[index];
         let retain = limit.saturating_sub(length).min(bytes.len() as u64) as usize;
         if field == FrameField::Content && retain != bytes.len() && self.identities.is_none() {
             let start = self.ends[index - 1];
             self.content_shape = Some(self.frame_type().and_then(|frame_type| {
-                let mut shape = ContentShape::new(frame_type, start);
+                let mut shape = ContentShape::new(frame_type, self.elision.start(field));
                 shape.feed(&self.bytes[start..])?;
                 Ok(shape)
             }));
@@ -240,14 +262,23 @@ impl FrameCapture {
         {
             self.content_shape = Some(Err(cause));
         }
+        if field == FrameField::Storage && retain < bytes.len() {
+            let shape = self.storage_shape.take().unwrap_or_else(|| {
+                let mut shape = ContentShape::closed(self.elision.start(field));
+                shape.feed(&self.bytes[self.ends[index - 1]..])?;
+                Ok(shape)
+            });
+            self.storage_shape = Some(shape.and_then(|mut shape| {
+                shape.feed(bytes)?;
+                Ok(shape)
+            }));
+        }
         if field == FrameField::Signatures && retain < bytes.len() {
             let field_start = self.ends[index - 1];
             if self.omitted & (1 << index) == 0 {
-                if let Some(start) = self.signature_start() {
-                    let mut shape = SignatureShape::new(start);
-                    shape.feed(&self.bytes[field_start..])?;
-                    self.signature_shape = Some(shape);
-                }
+                let mut shape = SignatureShape::new(self.elision.start(field));
+                shape.feed(&self.bytes[field_start..])?;
+                self.signature_shape = Some(shape);
                 self.bytes.truncate(field_start);
             }
             if let Some(shape) = &mut self.signature_shape {
@@ -264,9 +295,13 @@ impl FrameCapture {
                 hash.update(bytes);
             }
         }
-        self.lengths[index] += bytes.len() as u64;
+        self.elision.lengths[index] += bytes.len() as u64;
         self.ends[index] = self.bytes.len();
         if field == FrameField::Storage && field_end {
+            self.elision.closed_storage = self
+                .storage_shape
+                .take()
+                .map(|shape| shape.and_then(ContentShape::finish));
             self.stored = StoredBytes::new(&self.bytes[self.ends[index - 1]..]);
         }
         if field == FrameField::Payload
@@ -278,35 +313,32 @@ impl FrameCapture {
             self.omitted |= 1 << index;
         }
         if field == FrameField::Signatures && field_end && self.omitted & (1 << index) != 0 {
-            self.elided_signatures = self.signature_shape.take().and_then(|shape| {
-                usize::try_from(self.lengths[index])
-                    .ok()
-                    .map(|length| shape.finish(length))
-            });
+            self.elision.signatures = self.signature_shape.take().map(SignatureShape::finish);
         }
         let content = FrameField::Content as usize;
         if field == FrameField::PayloadDigest
             && field_end
             && self.omitted & (1 << content) != 0
-            && let Ok(length) = usize::try_from(self.lengths[content])
             && let Some(identities) = self.identities.take()
             && let Some(shape) = self.content_shape.take()
         {
             let shape = shape.and_then(ContentShape::finish);
-            let start = self.ends[content - 1];
+            let start = self.elision.start(FrameField::Content);
             // A typed parity claim is at most 96 bytes. It and the valid
             // frame prefix before it both fit within the kept item prefix.
-            let parity = if shape.is_ok() && self.frame_type() == Ok(FrameType::Parity as u64) {
+            let parity = if shape.is_ok()
+                && self.frame_type() == Ok(FrameType::Parity as u64)
+                && let Ok(length) = usize::try_from(self.elision.lengths[content])
+            {
                 item_prefix
                     .get(start..start.saturating_add(length))
                     .and_then(|bytes| ParityClaim::read(&mut Fields::at(bytes, start)).ok())
             } else {
                 None
             };
-            self.elided_content = Some(ElidedContent {
+            self.elision.content = Some(ElidedContent {
                 shape,
                 parity,
-                omitted: length - (self.ends[content] - self.ends[content - 1]),
                 identities: identities.map(|candidate| {
                     candidate.map(|(before, hash)| (before, *hash.finalize().as_bytes()))
                 }),
@@ -315,52 +347,25 @@ impl FrameCapture {
         Ok(())
     }
 
-    fn signature_start(&self) -> Option<usize> {
-        let index = FrameField::Signatures as usize;
-        self.lengths[1..index]
-            .iter()
-            .try_fold(2_usize, |start, &length| {
-                start.checked_add(usize::try_from(length).ok()?)
-            })
-    }
-
     fn frame_type(&self) -> Result<u64, WireError> {
         Fields::at(&self.bytes[self.ends[0]..self.ends[1]], self.ends[0]).uint()
     }
 
     pub(super) fn envelope(&self) -> Option<FrameEnvelope<'_>> {
-        let payload = FrameField::Payload as usize;
-        let content = FrameField::Content as usize;
-        let signatures = FrameField::Signatures as usize;
-        if self.omitted & !((1 << payload) | (1 << content) | (1 << signatures)) != 0
-            || self.ends[signatures] == 0
-            || (self.omitted & (1 << content) != 0 && self.elided_content.is_none())
-            || (self.omitted & (1 << signatures) != 0 && self.elided_signatures.is_none())
-        {
+        if self.ends[FrameField::Signatures as usize] == 0 {
             return None;
         }
-        let length = usize::try_from(self.lengths[payload]).ok()?;
-        let omitted = length - (self.ends[payload] - self.ends[payload - 1]);
-        let elided_content = self.elided_content.as_ref();
-        self.bytes
-            .len()
-            .checked_add(omitted)?
-            .checked_add(elided_content.map_or(0, |content| content.omitted))?
-            .checked_add(
-                self.elided_signatures
-                    .as_ref()
-                    .map_or(0, |list| list.omitted),
-            )?;
-        Some(FrameEnvelope::new(&self.bytes, self.ends).with_elision(
-            omitted,
-            elided_content,
-            self.elided_signatures.as_ref(),
-        ))
+        let envelope = FrameEnvelope::new(&self.bytes, self.ends);
+        Some(if self.omitted == 0 {
+            envelope
+        } else {
+            envelope.with_elision(&self.elision)
+        })
     }
 
-    pub(super) fn nontransparent(&self) -> bool {
+    fn nontransparent(&self) -> Option<bool> {
         let index = FrameField::Transparent as usize;
-        self.lengths[index] != 0 && self.bytes[self.ends[index - 1]] != 0xf5
+        (self.elision.lengths[index] != 0).then(|| self.bytes[self.ends[index - 1]] != 0xf5)
     }
 
     pub(super) fn stored_check(&self, registry: NonZeroU64) -> Option<StoredState> {
@@ -370,7 +375,7 @@ impl FrameCapture {
     }
 
     pub(super) const fn length(&self, field: FrameField) -> u64 {
-        self.lengths[field as usize]
+        self.elision.lengths[field as usize]
     }
 }
 
@@ -378,6 +383,7 @@ impl FrameCapture {
 pub(super) struct InputItem {
     framer: ItemFramer,
     frame: Option<FrameCapture>,
+    uncertain_span: Option<Box<SpanHistory<'static>>>,
     pub(super) prefix: KeptPrefix,
     stored_limit: u64,
     offsets: Option<Result<OffsetClaim, WireError>>,
@@ -392,11 +398,18 @@ pub(super) enum InputStep {
     Lost(usize, StructuralError),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SpanInclusion {
+    Ordinary,
+    AwaitingFlag,
+}
+
 impl InputItem {
     pub(super) const fn new(start: u64, stored_limit: u64) -> Self {
         Self {
             framer: ItemFramer::new(start),
             frame: None,
+            uncertain_span: None,
             prefix: KeptPrefix::new(start, stored_limit.saturating_add(RESYNC_MAX_BYTES as u64)),
             stored_limit,
             offsets: None,
@@ -437,16 +450,25 @@ impl InputItem {
                 if self.frame.is_none() {
                     self.frame = Some(FrameCapture::new(self.stored_limit)?);
                 }
-                self.frame
+                let frame = self
+                    .frame
                     .as_mut()
-                    .expect("a frame field follows its prefix")
-                    .receive(
-                        field,
-                        part,
-                        step.part_end,
-                        self.prefix.bytes(),
-                        &predecessors,
-                    )?;
+                    .expect("a frame field follows its prefix");
+                frame.receive(
+                    field,
+                    part,
+                    step.part_end,
+                    self.prefix.bytes(),
+                    &predecessors,
+                )?;
+                if field == FrameField::Identifier
+                    && step.part_end
+                    && frame.omitted & (1 << field as usize) != 0
+                    && frame.bytes[frame.ends[field as usize - 1]] == 0x5f
+                    && self.framer.identifier_length == DIGEST_LENGTH
+                {
+                    frame.elision.identifier = Some(self.framer.identifier);
+                }
             } else {
                 self.observe_resync(at, part);
                 if let Some(lengths) = lengths {
@@ -494,11 +516,16 @@ impl InputItem {
         }
     }
 
-    pub(super) fn offset_claim(&self) -> Option<Result<bool, WireError>> {
-        self.offsets.as_ref().map(|claim| match claim {
-            Ok(claim) => claim.finish(),
-            Err(error) => Err(*error),
-        })
+    pub(super) fn storage_claim(&self) -> Option<Claim> {
+        if let Some(claim) = &self.offsets {
+            return Some(Claim::Offsets(match claim {
+                Ok(claim) => claim.finish(),
+                Err(error) => Err(*error),
+            }));
+        }
+        (self.prefix.whole().is_none()
+            && Item::classify_prefix(self.prefix.bytes(), NonZeroU64::MIN) == Ok(ItemKind::Locator))
+        .then(|| Claim::Locator(Item::locator_distance_prefix(self.prefix.bytes())))
     }
 
     fn observe_elided_header(&mut self, at: u64, bytes: &[u8]) {
@@ -567,16 +594,63 @@ impl InputItem {
         self.frame.as_ref()
     }
 
-    pub(super) fn enters_span(&self, registry: NonZeroU64) -> bool {
-        self.frame.as_ref().map_or_else(
+    pub(super) fn oversized_span(&mut self, registry: NonZeroU64) -> Option<SpanInclusion> {
+        if self.prefix.whole().is_some() {
+            return None;
+        }
+        let enters = self.frame.as_ref().map_or_else(
             || {
-                matches!(
+                Some(matches!(
                     Item::classify_prefix(self.prefix.bytes(), registry),
                     Err(_) | Ok(ItemKind::Unknown(_))
-                )
+                ))
             },
             FrameCapture::nontransparent,
-        )
+        );
+        match enters {
+            Some(true) => Some(SpanInclusion::Ordinary),
+            None => Some(SpanInclusion::AwaitingFlag),
+            Some(false) => {
+                self.uncertain_span = None;
+                None
+            }
+        }
+    }
+
+    pub(super) fn advance_oversized_span(
+        &mut self,
+        spans: &mut SpanHistory<'static>,
+        inclusion: SpanInclusion,
+        before: u64,
+        bytes: &[u8],
+    ) -> Result<Option<u64>, TryReserveError> {
+        let start = spans.position();
+        if let Some(branch) = &mut self.uncertain_span {
+            branch.advance(bytes)?;
+        } else {
+            let kept = self.prefix.bytes();
+            // Without a branch this is the first fragment past the kept prefix.
+            let overlap = self.prefix.start() + kept.len() as u64 - before;
+            let destination = if inclusion == SpanInclusion::Ordinary {
+                spans.begin_item(self.prefix.start());
+                &mut *spans
+            } else {
+                self.uncertain_span
+                    .insert(purrdf_lex::allocation::try_boxed(
+                        spans.ordinary_branch(self.prefix.start())?,
+                    )?)
+                    .as_mut()
+            };
+            destination.advance(kept)?;
+            destination.advance(&bytes[overlap as usize..])?;
+        }
+        if inclusion == SpanInclusion::Ordinary {
+            if let Some(branch) = self.uncertain_span.take() {
+                *spans = *branch;
+            }
+            return Ok(Some(start));
+        }
+        Ok(None)
     }
 
     pub(super) fn into_parts(self) -> (KeptPrefix, Option<FrameCapture>) {
@@ -586,6 +660,7 @@ impl InputItem {
     pub(super) fn reset(&mut self, start: u64) {
         self.framer.reset(start);
         self.frame = None;
+        self.uncertain_span = None;
         self.offsets = None;
         self.header = None;
         self.resync = None;
@@ -718,6 +793,75 @@ mod tests {
                 );
             } else {
                 assert_eq!(retained.envelope().unwrap().bytes(), frame.bytes());
+            }
+        }
+    }
+
+    #[test]
+    fn long_storage_extensions_and_segmented_identifiers_keep_their_wire_meaning() {
+        use crate::v2::MalformedReason;
+        use core::num::NonZeroU64;
+
+        let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+        writer.add_blob(b"data", None).unwrap();
+        let bytes = writer.into_inner();
+        let opener = Item::first(&bytes).unwrap().unwrap();
+        let predecessor = Header::decode(opener).unwrap().identifier().unwrap();
+        let frame = Item::first(&bytes[opener.bytes().len()..])
+            .unwrap()
+            .unwrap()
+            .frame()
+            .unwrap()
+            .unwrap();
+        let mut storage = vec![0x82, 3, 0x59, 0x20, 0x00];
+        storage.resize(storage.len() + 8192, 0);
+        let mut identifier = vec![0x5f];
+        identifier.resize(160, 0x40);
+        identifier.extend_from_slice(frame.field(FrameField::Identifier));
+        identifier.push(0xff);
+        let hidden = frame.start(FrameField::Storage);
+        let id = frame.start(FrameField::Identifier);
+        let wire = [
+            &frame.bytes()[..hidden],
+            &storage,
+            &frame.bytes()[frame.start(FrameField::Payload)..id],
+            &identifier,
+            frame.field(FrameField::Signatures),
+        ]
+        .concat();
+        let mut capture = InputItem::new(opener.bytes().len() as u64, 64);
+        for chunk in wire.chunks(7) {
+            capture.receive(chunk, (predecessor, None)).unwrap();
+        }
+        let envelope = capture.frame().unwrap().envelope().unwrap();
+        for registry in [NonZeroU64::MIN, NonZeroU64::new(2).unwrap()] {
+            let checked = envelope
+                .check(
+                    &predecessor,
+                    None,
+                    registry,
+                    &mut PayloadBudget::new(ReadCapacity::default().payload),
+                )
+                .unwrap();
+            assert_eq!(checked.link.state, LinkState::Linked);
+            if registry == NonZeroU64::MIN {
+                assert_eq!(
+                    checked.malformed.unwrap().reason,
+                    MalformedReason::UnregisteredValue
+                );
+            } else {
+                assert!(matches!(
+                    checked.payload.state,
+                    PayloadState::Unchecked(PayloadRefusal::UnknownStorage(3))
+                ));
+                let cause = checked.malformed.unwrap();
+                assert_eq!(
+                    (cause.reason, cause.offset),
+                    (
+                        MalformedReason::NotDeterministic,
+                        id + storage.len() - frame.field(FrameField::Storage).len()
+                    )
+                );
             }
         }
     }

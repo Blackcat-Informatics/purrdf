@@ -11,9 +11,32 @@ use crate::v2::fields::Fields;
 use crate::v2::payload::{STORED_CHECK_LENGTH, ZSTD, compressed_check_field, stored_hasher};
 
 use crate::v2::{
-    FrameEnvelope, FrameField, PayloadCheck, PayloadDamage, PayloadRefusal, PayloadState,
-    REGISTRY_VERSION, StoredState, WireError,
+    FrameEnvelope, FrameField, PayloadCheck, PayloadDamage, PayloadRefusal, PayloadResourceError,
+    PayloadState, REGISTRY_VERSION, ReadFailure, SegmentCheckError, StoredState, WireError,
 };
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum DecodeErrors {
+    Summarize,
+    Propagate,
+}
+
+impl DecodeErrors {
+    pub(super) fn checked(
+        self,
+        result: Result<PayloadCheck<'_>, PayloadResourceError>,
+    ) -> Result<PayloadCheck<'_>, ReadFailure> {
+        let checked = result
+            .map_err(SegmentCheckError::Payload)
+            .map_err(ReadFailure::Segment)?;
+        if matches!(self, Self::Propagate)
+            && let PayloadState::Damaged(damage @ PayloadDamage::DecodeFailed(_)) = checked.state
+        {
+            return Err(ReadFailure::PayloadDamage(damage));
+        }
+        Ok(checked)
+    }
+}
 
 /// Check the stored octets as they pass, even after payload retention stops.
 #[derive(Debug)]

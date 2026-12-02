@@ -46,7 +46,14 @@ pub(in crate::v2) struct ContentShape {
 
 impl ContentShape {
     pub(in crate::v2) const fn new(frame_type: u64, offset: usize) -> Self {
-        let frame_type = FrameType::from_code(frame_type);
+        Self::fields(FrameType::from_code(frame_type), offset)
+    }
+
+    pub(in crate::v2) const fn closed(offset: usize) -> Self {
+        Self::fields(None, offset)
+    }
+
+    const fn fields(frame_type: Option<FrameType>, offset: usize) -> Self {
         let fields: &[Field] = match frame_type {
             None => &[],
             Some(FrameType::Terms) => &[Record(4), Uint, Runs, Uint, Uint],

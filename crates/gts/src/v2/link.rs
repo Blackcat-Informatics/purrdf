@@ -58,7 +58,7 @@ impl FrameEnvelope<'_> {
             .as_ref()
             .ok()
             .map(|bytes| **bytes)
-            .or_else(|| permissive_identifier(self.field(FrameField::Identifier)));
+            .or_else(|| self.stored_identifier());
         let transparent = self.transparent();
 
         let state = if stored.is_some() && stored == computed {
@@ -69,10 +69,9 @@ impl FrameEnvelope<'_> {
                 .zip(computed.as_ref())
                 .is_some_and(|(next, computed)| {
                     next.check_identity_shape().is_ok()
-                        && next.compute_identifier(computed).is_some_and(|identifier| {
-                            permissive_identifier(next.field(FrameField::Identifier))
-                                == Some(identifier)
-                        })
+                        && next
+                            .compute_identifier(computed)
+                            .is_some_and(|identifier| next.stored_identifier() == Some(identifier))
                 })
         {
             LinkState::Healed

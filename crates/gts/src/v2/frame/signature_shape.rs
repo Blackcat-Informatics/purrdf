@@ -117,9 +117,6 @@ impl SignatureShape {
 
     fn check_head(&mut self, width: usize) -> Result<(), WireError> {
         let offset = self.head_offset;
-        offset
-            .checked_add(width)
-            .ok_or_else(|| WireError::new(MalformedReason::OutOfRange, offset))?;
         let mut fields = Fields::at(&self.head[..width], offset);
         let wrong_length = WireError::new(MalformedReason::WrongLength, offset);
         self.step = match self.step {
@@ -216,7 +213,7 @@ impl SignatureShape {
         };
     }
 
-    pub(in crate::v2) fn finish(self, omitted: usize) -> ElidedSignatures {
+    pub(in crate::v2) fn finish(self) -> ElidedSignatures {
         let later_registry = self.error.map_or_else(
             || {
                 if self.step == Step::Done {
@@ -233,7 +230,6 @@ impl SignatureShape {
             Err,
         );
         ElidedSignatures {
-            omitted,
             known_registry: self.known_error.map_or(later_registry, Err),
             later_registry,
         }
@@ -245,16 +241,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_head_outside_the_host_offset_range_is_refused() {
+    fn a_wide_stream_offset_preserves_signature_grammar() {
         let mut last = SignatureShape::new(usize::MAX - 1);
         last.feed(&[0x80]).unwrap();
-        assert_eq!(last.finish(1).known_registry, Ok(()));
+        assert_eq!(last.finish().known_registry, Ok(()));
 
-        let mut outside = SignatureShape::new(usize::MAX);
-        outside.feed(&[0x80]).unwrap();
+        let mut valid = SignatureShape::new(usize::MAX);
+        valid.feed(&[0x80]).unwrap();
+        assert_eq!(valid.finish().known_registry, Ok(()));
+        let mut invalid = SignatureShape::new(usize::MAX);
+        invalid.feed(&[0x81, 0x80]).unwrap();
         assert_eq!(
-            outside.finish(1).known_registry,
-            Err(WireError::new(MalformedReason::OutOfRange, usize::MAX))
+            invalid.finish().known_registry,
+            Err(WireError::new(MalformedReason::WrongLength, usize::MAX))
         );
     }
 }

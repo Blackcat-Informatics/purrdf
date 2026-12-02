@@ -133,6 +133,27 @@ impl SpanHistory<'_> {
             ..*self
         })
     }
+
+    /// Start the ordinary branch while a frame's transparency flag is in flight.
+    /// Beginning an ordinary item retires all previous waiting spans.
+    pub(in crate::v2) fn ordinary_branch(
+        &self,
+        offset: u64,
+    ) -> Result<SpanHistory<'static>, TryReserveError> {
+        let mut branch = SpanHistory {
+            open: Span {
+                data: self.open.data.owned_open()?,
+                ..self.open
+            },
+            waiting: Vec::new(),
+            borrowed_waiting: &[],
+            borrowed_failed: Vec::new(),
+            ..*self
+        };
+        branch.begin_item(offset);
+        Ok(branch)
+    }
+
     pub(in crate::v2) const fn new(limit: u64, opener_length: u64) -> Self {
         Self {
             limit,
@@ -297,6 +318,30 @@ impl SpanData<'_> {
                 SpanData::Shards(try_boxed(Shards {
                     earlier: &shards.digests,
                     digests: Vec::new(),
+                    current: shards.current.clone(),
+                    used: shards.used,
+                })?)
+            }
+        })
+    }
+
+    fn owned_open(&self) -> Result<SpanData<'static>, TryReserveError> {
+        Ok(match self {
+            Self::Prefix { earlier, appended } => {
+                debug_assert_eq!(*earlier, []);
+                SpanData::Prefix {
+                    earlier: &[],
+                    appended: crate::v2::fields::copy_bytes(appended)?,
+                }
+            }
+            Self::Shards(shards) => {
+                debug_assert_eq!(shards.earlier, &[] as &[ShardDigest]);
+                let mut digests = Vec::new();
+                digests.try_reserve_exact(shards.digests.len())?;
+                digests.extend_from_slice(&shards.digests);
+                SpanData::Shards(try_boxed(Shards {
+                    earlier: &[],
+                    digests,
                     current: shards.current.clone(),
                     used: shards.used,
                 })?)

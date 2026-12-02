@@ -49,7 +49,8 @@ pub(super) fn write_option<W: Write + ?Sized, T>(
 pub struct WireError {
     /// The violated grammar rule.
     pub reason: MalformedReason,
-    /// Zero-based byte offset relative to the start of the item.
+    /// Zero-based byte offset relative to the start of the item. Forward
+    /// diagnostics saturate at `usize::MAX` for larger streamed offsets.
     pub offset: usize,
 }
 
@@ -106,7 +107,7 @@ impl MalformedReason {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Fields<'a> {
     tail: &'a [u8],
-    length: usize,
+    offset: usize,
     cut: bool,
 }
 
@@ -141,7 +142,7 @@ impl<'a> Fields<'a> {
     pub(super) const fn at(bytes: &'a [u8], offset: usize) -> Self {
         Self {
             tail: bytes,
-            length: bytes.len() + offset,
+            offset,
             cut: false,
         }
     }
@@ -156,14 +157,22 @@ impl<'a> Fields<'a> {
 
     fn incomplete(self, offset: usize) -> WireError {
         if self.cut {
-            WireError::new(MalformedReason::OutOfRange, self.length)
+            WireError::new(
+                MalformedReason::OutOfRange,
+                self.offset.saturating_add(self.tail.len()),
+            )
         } else {
             WireError::new(MalformedReason::WrongLength, offset)
         }
     }
 
     pub(super) const fn offset(&self) -> usize {
-        self.length - self.tail.len()
+        self.offset
+    }
+
+    fn advance_to(&mut self, tail: &'a [u8]) {
+        self.offset = self.offset.saturating_add(self.tail.len() - tail.len());
+        self.tail = tail;
     }
 
     pub(super) const fn remaining(&self) -> &'a [u8] {
@@ -211,7 +220,7 @@ impl<'a> Fields<'a> {
         if major > head::ARRAY {
             return Err(WireError::new(MalformedReason::WrongType, offset));
         }
-        self.tail = rest;
+        self.advance_to(rest);
         Ok((major, argument))
     }
 
@@ -244,7 +253,7 @@ impl<'a> Fields<'a> {
     pub(super) fn boolean(&mut self) -> Result<bool, WireError> {
         let offset = self.offset();
         if let [value @ (0xf4 | 0xf5), tail @ ..] = self.tail {
-            self.tail = tail;
+            self.advance_to(tail);
             return Ok(*value == 0xf5);
         }
         // The shortest-head rule precedes the type check for majors 0–4.
@@ -375,7 +384,7 @@ impl<'a> Fields<'a> {
             }
             return Err(self.incomplete(offset));
         };
-        self.tail = tail;
+        self.advance_to(tail);
         Ok(bytes)
     }
 
@@ -405,7 +414,7 @@ impl<'a> Fields<'a> {
                 head::ARRAY => {
                     remaining += u128::from(self.array()?);
                 }
-                _ if matches!(*first, 0xf4 | 0xf5) => self.tail = tail,
+                _ if matches!(*first, 0xf4 | 0xf5) => self.advance_to(tail),
                 _ => {
                     self.typed_argument()?;
                     return Err(WireError::new(MalformedReason::WrongType, offset));

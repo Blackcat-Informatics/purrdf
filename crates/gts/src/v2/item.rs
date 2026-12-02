@@ -247,7 +247,13 @@ impl<'a> Item<'a> {
     }
 
     pub(super) fn locator_distance(self) -> Result<u64, WireError> {
-        let mut fields = Fields::new(self.bytes);
+        Self::locator_distance_prefix(self.bytes)
+    }
+
+    // Every valid locator fits in eleven bytes. The retained prefix also
+    // suffices to identify the first grammar violation of a longer one.
+    pub(super) fn locator_distance_prefix(bytes: &[u8]) -> Result<u64, WireError> {
+        let mut fields = Fields::new(bytes);
         fields.record(2)?;
         fields.fixed_uint(LOCATOR_KIND, MalformedReason::WrongType)?;
         let offset = fields.offset();
@@ -302,7 +308,10 @@ impl<'a> Item<'a> {
         let Some(mut map) = MapGeneration::candidate(self.bytes) else {
             return Ok(Generation::Unrecognized);
         };
-        StructuralFramer::new(0).advance_with(self.bytes, |part| map.observe(part))?;
+        StructuralFramer::new(0).advance_until(self.bytes, |part| {
+            map.observe(part);
+            matches!(map, MapGeneration::Decided(_))
+        })?;
         Ok(map.generation())
     }
 
