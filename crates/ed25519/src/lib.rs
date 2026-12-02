@@ -75,6 +75,9 @@ mod field;
 mod keys;
 mod point;
 mod scalar;
+mod x25519;
+
+pub use x25519::x25519;
 
 /// Overwrite caller-owned secret storage with default values, observe the
 /// stores through `black_box`, then issue a compiler fence before deallocation.

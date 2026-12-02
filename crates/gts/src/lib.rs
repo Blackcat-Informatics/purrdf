@@ -80,6 +80,7 @@ pub mod fixture;
 pub mod from_tar;
 mod lattice;
 pub mod mldsa65;
+mod mlkem;
 /// Native FIPS 203 ML-KEM-1024 with caller-supplied entropy.
 pub mod mlkem1024;
 pub mod mmr;

@@ -73,6 +73,7 @@ impl StructuredError for ReadFailure {
         UnitLength(name) => "gts-v2-read-unit-length" { "unit" => Record(name) },
         RebuildCapacity(name) => "gts-v2-read-rebuild-capacity" { "name" => Record(name) },
         Fold(cause) => "gts-v2-read-fold" { "cause" => Cause(cause) },
+        Seal(cause) => "gts-v2-read-seal" { "cause" => Cause(cause) },
         Signature(cause) => "gts-v2-read-signature" { "cause" => Cause(cause) },
         RecoveredResync(recovery) => "gts-v2-read-recovered-resync" { "recovery" => Record(recovery) },
         RecoveredParity(recovery) => "gts-v2-read-recovered-parity" { "recovery" => Record(recovery) },

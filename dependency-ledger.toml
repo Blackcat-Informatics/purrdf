@@ -189,9 +189,15 @@ metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, 
 
 [packages.aes-gcm]
 category = "crypto"
-reason = "AES-256-GCM for GTS COSE_Encrypt0 envelopes"
+reason = "AES-256-GCM for GTS COSE_Encrypt0 envelopes and recipient HPKE wraps"
 distinct = "AES-256-GCM authenticated encryption for GTS COSE_Encrypt0; PurRDF has no native block cipher or AEAD"
-metrics = { direct = true, exclusive_closure = 17, release = true, wasm = true, build_script = false, proc_macro = false }
+metrics = { direct = true, exclusive_closure = 2, release = true, wasm = true, build_script = false, proc_macro = false }
+
+[packages.aes-gcm-siv]
+category = "crypto"
+reason = "RFC 8452 AES-256-GCM-SIV for recipient-sealed GTS payloads"
+distinct = "Nonce-misuse-resistant authenticated encryption for GTS P8, using the same RustCrypto AES and POLYVAL implementations as the HPKE and COSE ciphers"
+metrics = { direct = true, exclusive_closure = 1, release = true, wasm = true, build_script = false, proc_macro = false }
 
 [packages.aho-corasick]
 category = "transitive:regex"

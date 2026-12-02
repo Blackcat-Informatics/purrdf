@@ -260,6 +260,26 @@ calls `private.decapsulate(&ciphertext)`. The caller supplies cryptographic
 entropy and clears its own seeds, randomizers and exported private bytes.
 The primitive adds no transport envelope or hybrid-recipient policy.
 
+The registry 2 sealing primitives live in `v2::sealing`. A recipient derives
+its X-Wing key pair with `RecipientSecretKey::from_seed`. Publish the
+encapsulation key and keep the 32-byte seed private. The sender calls
+`RecipientPublicKey::wrap` with the segment opener, independently assigned
+segment key identifier, uniform segment key and fresh encapsulation randomness.
+The recipient recovers the key with `RecipientSecretKey::unwrap_key` using
+the same opener and key identifier.
+
+`SegmentKey::seal_frame` takes a typed inner record, its segment address and a
+callback that atomically reserves the next global use of the key. The callback
+returns the zero-based use number. Reserve each use across all holders and files.
+For every file sealed under one key, assign a distinct key context from a name
+or counter the writer maintains independently of file content. Within a file,
+segments that reuse both the key and the opener digest also need distinct contexts.
+`SegmentKey::open_frame` takes the verified outer address, full commitment and
+ciphertext. It authenticates the ciphertext, verifies the full commitment, then
+checks the inner grammar, padding, type-specific fields and payload in that order
+before calling the consumer. The enclosing reader supplies the decoded-byte
+budget and enforces the failed-opening allowance across the read.
+
 Both this engine and its sibling implementations are gated against the same
 frozen, language-neutral conformance vectors, byte-exact.
 

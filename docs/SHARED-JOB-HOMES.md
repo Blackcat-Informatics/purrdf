@@ -81,8 +81,8 @@ Regenerate this reference with `make write-shared-job-homes`.
   Additional entry points are `purrdf_gts::files::media_type_for_path`, `purrdf_gts::files::media_type_for_path_among`.
 - `mldsa65` — `purrdf_gts::mldsa65::SigningKey`
   Additional entry points are `purrdf_gts::mldsa65::VerifyingKey`, `purrdf_gts::mldsa65::Signature`.
-- `mlkem1024` — `purrdf_gts::mlkem1024::DecapsulationKey`
-  Additional entry points are `purrdf_gts::mlkem1024::EncapsulationKey`, `purrdf_gts::mlkem1024::Ciphertext`, `purrdf_gts::mlkem1024::SharedSecret`.
+- `mlkem1024` — `purrdf_gts::mlkem::MlKem`
+  Additional entry points are `purrdf_gts::mlkem1024::DecapsulationKey`, `purrdf_gts::mlkem1024::EncapsulationKey`, `purrdf_gts::mlkem1024::Ciphertext`, `purrdf_gts::mlkem1024::SharedSecret`.
 
 ## `purrdf-hash`
 

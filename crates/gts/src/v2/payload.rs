@@ -102,6 +102,10 @@ impl PayloadBudget {
         Ok(())
     }
 
+    pub(super) fn charge_inner(&mut self, decoded: u64) -> Result<(), PayloadRefusal> {
+        self.charged = self.admit([0; 3], decoded)?;
+        Ok(())
+    }
     fn admit_total(&mut self, decoded: u64) -> Result<u64, u64> {
         let total = self.charged.checked_add(decoded);
         if !self.refused
@@ -521,7 +525,7 @@ pub(super) fn compressed_check_field(
     }
 }
 
-fn check_plain<'a>(
+pub(super) fn check_plain<'a>(
     length: u64,
     expected: &[u8; DIGEST_LENGTH],
     payload: &'a [u8],
@@ -561,7 +565,7 @@ pub(super) fn matches_zstd_header(length: u64, payload: &[u8]) -> bool {
         .is_some_and(|body| body.starts_with(&size.to_le_bytes()[..width]))
 }
 
-fn decode_zstd<'a>(
+pub(super) fn decode_zstd<'a>(
     mut input: &[u8],
     length: u64,
     expected: &[u8; DIGEST_LENGTH],

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! FIPS 203 Algorithms 7–8 and the eta-two PRF used by ML-KEM-1024.
+//! FIPS 203 Algorithms 7–8 and the eta-two PRF used by ML-KEM-768 and ML-KEM-1024.
 
 use super::math::{Field, N, Poly, Q};
 use purrdf_hash::SecretArray;

@@ -71,6 +71,7 @@ impl fmt::Display for WireError {
             MalformedReason::ForbiddenCombination => "a forbidden field combination",
             MalformedReason::CodecConstraint => "a nonconforming codec header",
             MalformedReason::UnorderedOrRepeated => "an out-of-order or repeated element",
+            MalformedReason::Padding => "invalid sealed padding",
             MalformedReason::InconsistentCounts => "inconsistent counts",
         };
         write!(f, "GTS v2 byte {} has {reason}", self.offset)
@@ -99,6 +100,7 @@ impl MalformedReason {
             Self::ForbiddenCombination => "forbidden_combination",
             Self::CodecConstraint => "codec_constraint",
             Self::UnorderedOrRepeated => "unordered_or_repeated",
+            Self::Padding => "padding",
             Self::InconsistentCounts => "inconsistent_counts",
         }
     }

@@ -6,7 +6,6 @@
 pub(super) use crate::lattice::{Kem as Field, N, Poly};
 use purrdf_hash::SecretArray;
 
-pub(super) const K: usize = 4;
 pub(super) const Q: i32 = Field::Q;
 
 // Algorithm 11: the modulus for pair i is `X^2 - zeta^(2 BitRev7(i) + 1)`.
