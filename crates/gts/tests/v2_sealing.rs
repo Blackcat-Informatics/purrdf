@@ -534,13 +534,12 @@ fn keyless_signed_history_hides_the_private_row_count() {
     let id = [7; 32];
     let material = SealingInputs::new(&[SegmentInput { id, key: &[42; 32] }], &[]).unwrap();
     let mut reservations = 0;
-    let mut read = |count| {
-        let context = [count];
+    let mut read = |count: u8, context: &[u8]| {
         let mut writer = RecipientWriter::new(Vec::new()).unwrap();
         writer
             .add_audience(Audience {
                 id,
-                context: &context,
+                context,
                 key: &key,
                 recipients: &[],
             })
@@ -622,7 +621,7 @@ fn keyless_signed_history_hides_the_private_row_count() {
                 .collect::<Vec<_>>(),
         )
     };
-    assert_eq!(read(1), read(12));
+    assert_eq!(read(1, b"first-file"), read(12, b"second-file"));
 }
 
 #[test]
@@ -775,9 +774,9 @@ fn complete_wire_known_answers_open_frozen_packs_and_report_keyless_coverage() {
 #[test]
 fn frozen_audiences_and_damaged_frames_match_their_recipient_visible_evidence() {
     use purrdf_gts::v2::{
-        HeldKey, PayloadOutcome, ReadGraph, ReadLimits, SignatureInputs, Visibility,
-        read_with_inputs,
-        sealing::{RecipientInput, SealingInputs, SegmentInput},
+        HeldKey, PayloadOutcome, ReadFailure, ReadGraph, ReadLimits, RebuildState, SignatureInputs,
+        Visibility, read_with_inputs,
+        sealing::{KeyFindingReason, RecipientInput, SealError, SealingInputs, SegmentInput},
     };
     use purrdf_lex::cbor;
     macro_rules! fixture {
@@ -897,7 +896,7 @@ fn frozen_audiences_and_damaged_frames_match_their_recipient_visible_evidence() 
                 ReadCapacity,
                 forward::{
                     Event, FrameFold, FrameFoldChange, OpaqueReason, PayloadVerdict, PointChange,
-                    ResultCursor, Stream,
+                    ResultCursor, SealFinding, Stream,
                 },
             };
             let mut stream = Stream::with_inputs(
@@ -932,7 +931,10 @@ fn frozen_audiences_and_damaged_frames_match_their_recipient_visible_evidence() 
                             frame_payloads.insert((segment, position), payload);
                         }
                         Event::Fold(f) => {
-                            folds.insert((f.segment, f.position), (f.state, f.checks.payload));
+                            folds.insert(
+                                (f.segment, f.position),
+                                (f.state, f.checks.payload, f.findings.sealing),
+                            );
                         }
                         Event::Arrival(arrival, _) => {
                             private_arrivals.push((arrival.segment, arrival.position));
@@ -945,7 +947,10 @@ fn frozen_audiences_and_damaged_frames_match_their_recipient_visible_evidence() 
                 .result_delta(true, &mut ResultCursor::default(), |change| {
                     if let FrameFoldChange::Set(f) = change {
                         pending_frames.push((f.segment, f.position));
-                        folds.insert((f.segment, f.position), (f.state, f.checks.payload));
+                        folds.insert(
+                            (f.segment, f.position),
+                            (f.state, f.checks.payload, f.findings.sealing),
+                        );
                     }
                 })
                 .unwrap();
@@ -980,6 +985,23 @@ fn frozen_audiences_and_damaged_frames_match_their_recipient_visible_evidence() 
                     .any(|p| p == PointChange::LeftOut(number(&file[6]))),
                 "forward omissions {label:?}"
             );
+            let whole_sealing: std::collections::BTreeMap<_, _> = g
+                .frame_failures
+                .iter()
+                .filter_map(|finding| {
+                    let sealing = match finding.failure {
+                        ReadFailure::Seal(SealError::Aead) => SealFinding::Aead,
+                        ReadFailure::Seal(SealError::Commitment) => SealFinding::Commitment,
+                        ReadFailure::FailedOpenings => SealFinding::FailedOpenings,
+                        _ => return None,
+                    };
+                    let frame = &g.frame_wire[g
+                        .frame_wire
+                        .binary_search_by_key(&finding.offset, |frame| frame.offset)
+                        .ok()?];
+                    Some(((frame.segment, frame.position as u64), sealing))
+                })
+                .collect();
             let mut actual = g.frame_wire.iter();
             let mut expected_scope = Vec::new();
             for (i, segment) in file[1].as_array().unwrap().iter().enumerate() {
@@ -1011,8 +1033,13 @@ fn frozen_audiences_and_damaged_frames_match_their_recipient_visible_evidence() 
                         }),
                         code => panic!("unexpected frozen fold {code}"),
                     };
-                    let (fold, verdict) = folds.remove(&position).unwrap();
+                    let (fold, verdict, sealing) = folds.remove(&position).unwrap();
                     assert_eq!(fold, expected_fold, "{label:?} {position:?}");
+                    assert_eq!(
+                        sealing,
+                        whole_sealing.get(&position).copied(),
+                        "forward sealing finding {label:?} {position:?}"
+                    );
                     assert_eq!(
                         verdict == PayloadVerdict::Verified,
                         number(&payload[0]) == 1,
@@ -1040,6 +1067,28 @@ fn frozen_audiences_and_damaged_frames_match_their_recipient_visible_evidence() 
                 }
             }
             assert_eq!(g.seal_scope_violations, expected_scope, "{label:?}");
+            if d["name"].as_str() == Some("p8-seal-scope") {
+                assert!(
+                    g.rebuilds.iter().any(|rebuild| {
+                        expected_scope.contains(&rebuild.offset)
+                            && rebuild.state == RebuildState::MissingUnit
+                    }),
+                    "clear seal-scope recipe rebuilt sealed-only bytes"
+                );
+            }
+            if d["name"].as_str() == Some("p8-wrap-precedence") {
+                assert_eq!(
+                    g.key_findings
+                        .iter()
+                        .filter_map(|(_, finding)| match finding.reason {
+                            KeyFindingReason::Recipient { index, .. } => Some(index),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>(),
+                    [0, 1],
+                    "recipient findings must retain their original entry indices"
+                );
+            }
             assert!(actual.next().is_none());
             assert!(folds.is_empty());
         }
@@ -1429,6 +1478,55 @@ fn private_packs_write_the_frozen_member_index_and_preserve_published_run_bounda
     assert_eq!(g.frame_wire.len(), 4);
     assert!(g.frame_failures.is_empty());
     assert_eq!(g.sealed_member_findings, []);
+}
+
+#[test]
+fn raw_sealed_rows_are_validated_before_a_key_use_is_reserved() {
+    use purrdf_gts::v2::{
+        Audience, ContentError, MalformedReason, RecipientWriter, SealedWriteError,
+        sealing::{InnerFrame, InnerKind, SegmentKey},
+    };
+    let key = SegmentKey::from_bytes([19; 32]);
+    let id = [23; 32];
+    let mut writer = RecipientWriter::new(Vec::new()).unwrap();
+    writer
+        .add_audience(Audience {
+            id,
+            key: &key,
+            recipients: &[],
+            context: b"raw-row-admission",
+        })
+        .unwrap();
+    let payload = [0x81, 0x81, 0];
+    let invalid = InnerFrame {
+        kind: InnerKind::EmptyGraphs,
+        content: &[0x81, 2],
+        payload: &payload,
+    };
+    let mut uses = 0;
+    assert!(matches!(
+        writer.add_sealed(&id, invalid, || {
+            uses += 1;
+            Ok(0)
+        }),
+        Err(SealedWriteError::Content(ContentError::Malformed(cause)))
+            if cause.reason == MalformedReason::InconsistentCounts
+    ));
+    assert_eq!(uses, 0);
+    writer
+        .add_sealed(
+            &id,
+            InnerFrame {
+                content: &[0x81, 1],
+                ..invalid
+            },
+            || {
+                uses += 1;
+                Ok(0)
+            },
+        )
+        .unwrap();
+    assert_eq!(uses, 1);
 }
 
 #[test]

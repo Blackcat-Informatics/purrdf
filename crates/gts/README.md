@@ -38,8 +38,10 @@ Use `v2::secure::observe_whole` or `v2::secure::SecureStream` for the P7
 exact-object decision. Supply the required signer identifiers, acceptable
 signature algorithms, verification keys and deployment trust. Pass the
 segment or recipient keys needed to open sealed content. At a declared end, call
-`Observation::judge` with the expected checkpoint issued by the external
-authority. Pass `None` to judge the object consumed by the reader, or supply
+`SecureStream::observe(true)` after feeding the final bytes, then call `judge`
+on the returned same-session observation and native read result. The whole-input
+entry point returns the same pair directly. Supply the expected checkpoint issued
+by the external authority. Pass `None` to judge the object consumed by the reader, or supply
 separate candidate bytes to verify their length and digest against that
 observation. The result retains all six dimensions and their ordered findings.
 
@@ -299,8 +301,10 @@ preceding history with the supplied signers.
 
 `PrivatePack::from_payload` checks a P4 pack's directory, recipes, unit
 digests and body lengths. Pass the checked packs to `add_private_packs` in
-ordinal order. The writer cuts runs by the number of chunk and blob members
-and places a sealed member index after each run's last pack.
+ordinal order. Submit every complete run in one call; do not split a run across
+calls. A later batch under the same key starts only when its first pack would
+exceed the preceding run's member limit. The writer cuts runs by the number of
+chunk and blob members and places a sealed member index after each run's last pack.
 
 Construct `SealingInputs` from direct segment keys, recipient seeds or both.
 Pass the inputs to `v2::read_with_inputs` or `forward::Stream::with_inputs`

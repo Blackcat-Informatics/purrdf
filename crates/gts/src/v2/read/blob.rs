@@ -632,10 +632,16 @@ impl<'a> GraphReader<'a, '_> {
         let (result, has_all_units) = if refused.is_some() {
             (Err(ReadFailure::RebuildCapacity(name)), false)
         } else {
-            let unit = |digest: &Digest| match segment.units.get(digest) {
-                Some(Unit::Blob(index)) => Some(self.graph.blobs[*index].bytes.as_ref()),
-                Some(Unit::Chunk(bytes)) => Some(bytes.as_ref()),
-                None => pack_unit(digest),
+            let unit = |digest: &Digest| {
+                let current_pack = pack_unit(digest);
+                if segment.opening_pack.is_none() && segment.sealed_only_units.contains(digest) {
+                    return current_pack;
+                }
+                match segment.units.get(digest) {
+                    Some(Unit::Blob(index)) => Some(self.graph.blobs[*index].bytes.as_ref()),
+                    Some(Unit::Chunk(bytes)) => Some(bytes.as_ref()),
+                    None => current_pack,
+                }
             };
             let rebuilt = Self::rebuild(entries, unit);
             let has_all_units = match &rebuilt {

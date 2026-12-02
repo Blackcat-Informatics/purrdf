@@ -103,7 +103,7 @@ fn secure_acceptance_matches_the_p7_decision_and_every_dimension() {
             .get("stream_end")
             .and_then(json::Value::as_bool)
             .unwrap_or(true);
-        let mut compare = |observation: Observation<'_>, mode: Access| {
+        let mut compare = |observation: &Observation<'_>, mode: Access| {
             assert_eq!(observation.access(), mode, "{label}");
             assert_eq!(observation.identity(), identity, "{label} {mode:?}");
             let report = observation.judge(Some(&bytes), &checkpoint).unwrap();
@@ -117,23 +117,27 @@ fn secure_acceptance_matches_the_p7_decision_and_every_dimension() {
             }
         };
         if end {
-            compare(
-                observe_whole(
-                    &source,
-                    ReadLimits::default(),
-                    &inputs(&record),
-                    None,
-                    policy,
-                )
-                .unwrap(),
-                Access::Whole,
-            );
+            let whole = observe_whole(
+                &source,
+                ReadLimits::default(),
+                &inputs(&record),
+                None,
+                policy,
+            )
+            .unwrap();
+            compare(whole.observation(), Access::Whole);
         }
         let mut stream = SecureStream::new(ReadCapacity::default(), inputs(&record), None, policy);
         for fragment in source.chunks(7) {
             stream.feed(fragment).unwrap();
         }
-        compare(stream.observe(end).unwrap(), Access::Forward { end });
+        let forward = stream.observe(end).unwrap();
+        assert_eq!(
+            forward.read_result().item_limit(),
+            ReadCapacity::default().items,
+            "{label}"
+        );
+        compare(forward.observation(), Access::Forward { end });
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -180,11 +184,17 @@ fn secure_commit_coverage_observes_ordinary_positions_and_rebuild_access() {
         for chunk in bytes.chunks(1) {
             stream.feed(chunk).unwrap();
         }
-        for (observation, expected) in [
-            (whole, whole_codes),
-            (stream.observe(true).unwrap(), forward_codes),
+        for (result, expected) in [
+            (whole.judge(None, &checkpoint).unwrap(), whole_codes),
+            (
+                stream
+                    .observe(true)
+                    .unwrap()
+                    .judge(None, &checkpoint)
+                    .unwrap(),
+                forward_codes,
+            ),
         ] {
-            let result = observation.judge(None, &checkpoint).unwrap();
             assert_eq!(result.cryptographic_validity, Dimension::Meets);
             assert_eq!(result.deployment_trust, Dimension::Meets);
             assert_eq!(
@@ -228,11 +238,16 @@ fn secure_end_requires_every_segment_to_have_its_committed_counted_prefix() {
         for fragment in bytes.chunks(13) {
             stream.feed(fragment).unwrap();
         }
-        for observation in [
-            observe_whole(&bytes, ReadLimits::default(), &verification, None, policy).unwrap(),
-            stream.observe(true).unwrap(),
+        let whole =
+            observe_whole(&bytes, ReadLimits::default(), &verification, None, policy).unwrap();
+        for result in [
+            whole.judge(None, &checkpoint).unwrap(),
+            stream
+                .observe(true)
+                .unwrap()
+                .judge(None, &checkpoint)
+                .unwrap(),
         ] {
-            let result = observation.judge(None, &checkpoint).unwrap();
             assert_eq!(
                 result.decision,
                 if expected.is_empty() {
@@ -284,19 +299,19 @@ fn secure_incomplete_observations_and_invalid_inputs_refuse_all_dimensions() {
         );
     };
     let checkpoint = policy.issue_checkpoint(bytes).unwrap();
-    let observe = |input: &[u8], policy| {
-        observe_whole(input, ReadLimits::default(), &keys, None, policy).unwrap()
+    let judge = |input: &[u8], policy, candidate: Option<&[u8]>, expected: &[u8]| {
+        observe_whole(input, ReadLimits::default(), &keys, None, policy)
+            .unwrap()
+            .judge(candidate, expected)
+            .unwrap()
     };
     assert_eq!(
-        observe(bytes, policy)
-            .judge(None, &checkpoint)
-            .unwrap()
-            .decision,
+        judge(bytes, policy, None, &checkpoint).decision,
         Decision::Accepted
     );
     let invalid = Policy::strict(keys.trusted_keys(), &[3]);
     check(
-        &observe(bytes, invalid).judge(None, &checkpoint).unwrap(),
+        &judge(bytes, invalid, None, &checkpoint),
         Code::PolicyInvalid,
     );
     let forward =
@@ -324,15 +339,11 @@ fn secure_incomplete_observations_and_invalid_inputs_refuse_all_dimensions() {
         check(&observation.judge(None, &[]).unwrap(), Code::PolicyInvalid);
     }
     check(
-        &observe(bytes, policy)
-            .judge(None, &checkpoint[1..])
-            .unwrap(),
+        &judge(bytes, policy, None, &checkpoint[1..]),
         Code::CheckpointInvalid,
     );
     check(
-        &observe(bytes, policy)
-            .judge(Some(&bytes[1..]), &checkpoint)
-            .unwrap(),
+        &judge(bytes, policy, Some(&bytes[1..]), &checkpoint),
         Code::InputNotComplete,
     );
     for source in [
@@ -342,7 +353,7 @@ fn secure_incomplete_observations_and_invalid_inputs_refuse_all_dimensions() {
         include_bytes!("fixtures/v2/P1/resync-crash-in-item.in-marker-forward.bin").as_slice(),
     ] {
         check(
-            &observe(source, policy).judge(None, &checkpoint).unwrap(),
+            &judge(source, policy, None, &checkpoint),
             Code::InputNotComplete,
         );
         let mut stream = SecureStream::new(ReadCapacity::default(), inputs(&record), None, policy);
@@ -367,6 +378,62 @@ fn secure_incomplete_observations_and_invalid_inputs_refuse_all_dimensions() {
             .unwrap(),
         Code::InputNotComplete,
     );
+}
+
+#[test]
+fn secure_observations_keep_same_session_item_capacity_results() {
+    use purrdf_gts::v2::{
+        ReadCapacity, ReadFailure, ReadGraph, ReadLimits, SignatureInputs,
+        forward::{PointChange, SecureStream, Tail},
+        secure::{Code, Policy, observe_whole},
+    };
+    let bytes = include_bytes!("fixtures/v2/P6/ed25519-honest.bin");
+    let required = [[1; 32]];
+    let policy = Policy::strict(&required, &[1]);
+    let checkpoint = policy.issue_checkpoint(bytes).unwrap();
+
+    let mut limits = ReadLimits::default();
+    limits.second_generation.items = 0;
+    let whole = observe_whole(bytes, limits, &SignatureInputs::default(), None, policy).unwrap();
+    assert!(matches!(
+        whole.read_result(),
+        Some(Err(error))
+            if error.offset == 0 && matches!(error.failure, ReadFailure::ItemCapacity(0))
+    ));
+    assert!(matches!(
+        whole.judge(None, &checkpoint).unwrap().findings.as_slice(),
+        [finding] if finding.code == Code::InputNotComplete
+    ));
+
+    limits.second_generation.items = 1;
+    let partial = observe_whole(bytes, limits, &SignatureInputs::default(), None, policy).unwrap();
+    let Some(Ok(ReadGraph::Second(graph))) = partial.read_result() else {
+        panic!("expected a generation 2 partial graph")
+    };
+    let refusal = graph
+        .item_refusal
+        .expect("the partial graph keeps its refusal");
+    assert_eq!(refusal.limit, 1);
+    assert!(refusal.offset > 0);
+
+    let capacity = ReadCapacity {
+        items: 0,
+        ..ReadCapacity::default()
+    };
+    let mut stream = SecureStream::new(capacity, SignatureInputs::default(), None, policy);
+    stream.feed(bytes).unwrap();
+    let forward = stream.observe(true).unwrap();
+    assert_eq!(forward.read_result().item_limit(), 0);
+    assert!(forward.read_result().point().unwrap().iter().any(|change| {
+        matches!(
+            change,
+            PointChange::Tail(Some(Tail::ItemCount {
+                offset: 0,
+                count: 1,
+                ..
+            }))
+        )
+    }));
 }
 
 #[test]
@@ -426,8 +493,14 @@ fn secure_acceptance_of_the_same_signed_seal_depends_on_the_held_recipient() {
         for fragment in bytes.chunks(7) {
             stream.feed(fragment).unwrap();
         }
-        for observation in [whole, stream.observe(true).unwrap()] {
-            let result = observation.judge(None, &checkpoint).unwrap();
+        for result in [
+            whole.judge(None, &checkpoint).unwrap(),
+            stream
+                .observe(true)
+                .unwrap()
+                .judge(None, &checkpoint)
+                .unwrap(),
+        ] {
             assert_eq!(result.decision, decision);
             assert_eq!(
                 result.findings.iter().map(|f| f.code).collect::<Vec<_>>(),
@@ -498,11 +571,17 @@ fn secure_integrity_includes_recipient_entries_opened_payloads_and_rebuilds() {
         for fragment in bytes.chunks(13) {
             stream.feed(fragment).unwrap();
         }
-        for (observation, intact) in [
-            (whole, whole_intact),
-            (stream.observe(true).unwrap(), false),
+        for (result, intact) in [
+            (whole.judge(None, &checkpoint).unwrap(), whole_intact),
+            (
+                stream
+                    .observe(true)
+                    .unwrap()
+                    .judge(None, &checkpoint)
+                    .unwrap(),
+                false,
+            ),
         ] {
-            let result = observation.judge(None, &checkpoint).unwrap();
             assert_eq!(
                 result
                     .findings

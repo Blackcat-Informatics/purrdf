@@ -5,14 +5,38 @@ use std::collections::TryReserveError;
 
 use purrdf_hash::blake3;
 
-use crate::v2::secure::{Access, Code, Evidence, ObjectIdentity, Observation, Policy};
+use crate::v2::secure::{Access, Code, Evidence, ObjectIdentity, Observed, Policy};
 use crate::v2::{ReadCapacity, ReadFailure, SignatureInputs};
 
 use super::session::{EndEvent, EndOutput};
 use super::{
-    ContentFinding, Event, FrameFoldResult, OpenerState, PayloadVerdict, SealNotice, SegmentOpener,
-    StorageFinding, Stream, Tail,
+    ContentFinding, Event, FrameFoldResult, OpenerState, PayloadVerdict, PointChanges,
+    ResultCursor, SealNotice, SegmentOpener, StorageFinding, Stream, Tail,
 };
+
+/// Native forward-reader output bound to strict acceptance evidence.
+#[derive(Debug)]
+pub struct ForwardReadResult {
+    point: Option<PointChanges>,
+    item_limit: u64,
+}
+
+impl ForwardReadResult {
+    /// The complete native stream-point projection from a fresh result cursor.
+    #[must_use]
+    pub const fn point(&self) -> Option<&PointChanges> {
+        self.point.as_ref()
+    }
+
+    /// The item limit used by the stream that produced this point.
+    #[must_use]
+    pub const fn item_limit(&self) -> u64 {
+        self.item_limit
+    }
+}
+
+/// One forward observation and its same-session native stream point.
+pub type ForwardObservation<'policy> = Observed<'policy, ForwardReadResult>;
 
 /// One incremental reader and its exact-byte hash under a fixed acceptance policy.
 /// Signer coverage uses two counters per required key in the current segment.
@@ -22,6 +46,7 @@ pub struct SecureStream<'keys, 'policy> {
     hash: blake3::Hasher,
     length: u64,
     evidence: Evidence<'policy>,
+    item_limit: u64,
     failed: bool,
 }
 
@@ -45,6 +70,7 @@ impl<'keys, 'policy> SecureStream<'keys, 'policy> {
             hash: blake3::Hasher::new(),
             length: 0,
             evidence,
+            item_limit: limits.items,
             failed: false,
         }
     }
@@ -95,7 +121,7 @@ impl<'keys, 'policy> SecureStream<'keys, 'policy> {
     /// suffix produces the P7 incomplete-input refusal.
     /// # Errors
     /// Returns a reader or allocation failure when the final projection cannot run.
-    pub fn observe(mut self, end: bool) -> Result<Observation<'policy>, ReadFailure> {
+    pub fn observe(mut self, end: bool) -> Result<ForwardObservation<'policy>, ReadFailure> {
         let identity = ObjectIdentity {
             length: self.length,
             digest: *self.hash.finalize().as_bytes(),
@@ -104,7 +130,13 @@ impl<'keys, 'policy> SecureStream<'keys, 'policy> {
             end: end && !self.failed,
         };
         let Some(stream) = self.stream else {
-            return Ok(self.evidence.refuse(identity, access, Code::PolicyInvalid));
+            return Ok(Observed::new(
+                self.evidence.refuse(identity, access, Code::PolicyInvalid),
+                ForwardReadResult {
+                    point: None,
+                    item_limit: self.item_limit,
+                },
+            ));
         };
         let refusal = if self.failed || !end {
             Some(Code::InputNotComplete)
@@ -114,7 +146,15 @@ impl<'keys, 'policy> SecureStream<'keys, 'policy> {
             None
         };
         if let Some(code) = refusal {
-            return Ok(self.evidence.refuse(identity, access, code));
+            let point = stream.result_delta(end, &mut ResultCursor::default(), |_| {})?;
+            let read_result = ForwardReadResult {
+                point: Some(point),
+                item_limit: self.item_limit,
+            };
+            return Ok(Observed::new(
+                self.evidence.refuse(identity, access, code),
+                read_result,
+            ));
         }
         let mut admission = Ok(());
         let observed = stream.observe_end_with(&mut EndOutput::new(&mut |event| {
@@ -134,14 +174,20 @@ impl<'keys, 'policy> SecureStream<'keys, 'policy> {
         }
         let point = observed.point;
         let incomplete = !point.end || point.position != identity.length || point.tail.is_some();
-        Ok(self.evidence.finish(
+        let observation = self.evidence.finish(
             identity,
             Access::Forward { end: point.end },
             point.file_end,
             point.left_out,
             point.visibility,
             incomplete.then_some(Code::InputNotComplete),
-        )?)
+        )?;
+        let point = stream.result_delta(true, &mut ResultCursor::default(), |_| {})?;
+        let read_result = ForwardReadResult {
+            point: Some(point),
+            item_limit: self.item_limit,
+        };
+        Ok(Observed::new(observation, read_result))
     }
 }
 

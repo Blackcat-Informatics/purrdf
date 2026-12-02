@@ -5,7 +5,9 @@
 
 use super::{Buffer, SegmentWriteError, SegmentWriter};
 use crate::v2::{
-    FrameType, RdfFold,
+    ContentError, FrameType, RdfFold,
+    fields::Fields,
+    rows::RowHeader,
     sealing::{InnerFrame, RecipientPublicKey, SealAddress, SealError, SegmentKey, WrapError},
 };
 use crate::{FastMap, cose::SigningKeyRef};
@@ -76,6 +78,8 @@ pub enum SealedWriteError {
     Wrap(WrapError),
     /// Plaintext or usage admission failed.
     Seal(SealError),
+    /// A raw row record is inconsistent with its decoded payload.
+    Content(ContentError),
     /// Header or buffer failure.
     Io(io::Error),
     /// Storage refusal.
@@ -83,7 +87,7 @@ pub enum SealedWriteError {
     /// An ordinary GTS frame write failed.
     Segment(SegmentWriteError),
 }
-purrdf_lex::variant_from!(SealedWriteError { Wrap(WrapError), Seal(SealError), Io(io::Error), Allocation(TryReserveError), Segment(SegmentWriteError) });
+purrdf_lex::variant_from!(SealedWriteError { Wrap(WrapError), Seal(SealError), Content(ContentError), Io(io::Error), Allocation(TryReserveError), Segment(SegmentWriteError) });
 
 impl std::fmt::Display for SealedWriteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -98,6 +102,7 @@ impl std::fmt::Display for SealedWriteError {
             Self::RawTerms => f.write_str("write private term definitions through add_private_rdf"),
             Self::Wrap(cause) => cause.fmt(f),
             Self::Seal(cause) => cause.fmt(f),
+            Self::Content(cause) => cause.fmt(f),
             Self::Io(cause) => cause.fmt(f),
             Self::Allocation(cause) => cause.fmt(f),
             Self::Segment(cause) => cause.fmt(f),
@@ -109,6 +114,7 @@ impl std::error::Error for SealedWriteError {
         match self {
             Self::Wrap(cause) => Some(cause),
             Self::Seal(cause) => Some(cause),
+            Self::Content(cause) => Some(cause),
             Self::Io(cause) => Some(cause),
             Self::Allocation(cause) => Some(cause),
             Self::Segment(cause) => Some(cause),
@@ -124,6 +130,7 @@ impl purrdf_hash::error::StructuredError for SealedWriteError {
         RawTerms => "gts-v2-author-raw-terms" {},
         Wrap(cause) => "gts-v2-author-wrap" { "cause" => Cause(cause) },
         Seal(cause) => "gts-v2-author-seal" { "cause" => Cause(cause) },
+        Content(cause) => "gts-v2-author-content" { "cause" => Cause(cause) },
         Io(cause) => "gts-v2-author-encoding" { "cause" => Cause(cause) },
         Allocation(cause) => "gts-v2-author-allocation" { "cause" => Cause(cause) },
         Segment(cause) => "gts-v2-author-segment" { "cause" => Cause(cause) },
@@ -298,6 +305,15 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
         if inner.kind == crate::v2::sealing::InnerKind::Terms {
             return Err(SealedWriteError::RawTerms);
         }
+        if let Some(kind) = inner.kind.frame()
+            && let Some(header) = RowHeader::read_verified(
+                kind,
+                Fields::new(inner.content),
+                std::num::NonZeroU64::new(2).expect("registry 2 is nonzero"),
+            )
+        {
+            header?.decode(inner.payload)?;
+        }
         self.seal_record(id, inner, reserve)
     }
 
@@ -323,12 +339,70 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
         if previous.is_some_and(|(_, n)| fits_member_run(n, first.units.len())) {
             return Err(SealedWriteError::PackLayout);
         }
+        self.check_member_index_sizes(
+            packs,
+            previous.map_or(0, |p| p.0),
+            matches!(&entry.declaration, Declaration::Pending { .. }),
+        )?;
         let head = self.writer.head;
         let result = self.seal_pack_runs(id, packs, previous.map_or(0, |p| p.0), &mut reserve);
         if result.is_err() && self.writer.head != head {
             self.writer.head = None;
         }
         result
+    }
+
+    fn check_member_index_sizes(
+        &self,
+        mut packs: &[PrivatePack<'_>],
+        mut previous: u64,
+        fresh: bool,
+    ) -> Result<(), SealedWriteError> {
+        let mut ordinal = self
+            .writer
+            .range
+            .count()
+            .get()
+            .checked_sub(1)
+            .and_then(|n| n.checked_add(u64::from(fresh)))
+            .ok_or(SegmentWriteError::RangeFull(crate::v2::RangeFull))?;
+        while let Some((first, tail)) = packs.split_first() {
+            let mut count = first.units.len();
+            let mut end = 1;
+            for next in tail {
+                if !fits_member_run(count, next.units.len()) {
+                    break;
+                }
+                count += next.units.len();
+                end += 1;
+            }
+            let location_count = packs[..end]
+                .iter()
+                .try_fold(0usize, |total, pack| total.checked_add(pack.units.len()))
+                .ok_or(SealError::Length)?;
+            let run_length = u64::try_from(end)
+                .map_err(|_| SegmentWriteError::RangeFull(crate::v2::RangeFull))?;
+            let next_ordinal = ordinal
+                .checked_add(run_length)
+                .ok_or(SegmentWriteError::RangeFull(crate::v2::RangeFull))?;
+            let locations = packs[..end].iter().enumerate().flat_map(|(offset, pack)| {
+                let ordinal = ordinal + offset as u64;
+                pack.units.iter().map(move |&(_, member)| (ordinal, member))
+            });
+            let payload_length = member_index_payload_length(location_count, locations)?;
+            ordinal = next_ordinal;
+            let content_length = 1usize
+                .checked_add(head::head_len(previous))
+                .and_then(|n| n.checked_add(head::head_len(count as u64)))
+                .ok_or(SealError::Length)?;
+            InnerFrame::check_size(content_length, payload_length)?;
+            previous = ordinal;
+            ordinal = ordinal
+                .checked_add(1)
+                .ok_or(SegmentWriteError::RangeFull(crate::v2::RangeFull))?;
+            packs = &packs[end..];
+        }
+        Ok(())
     }
 
     fn seal_pack_runs(
@@ -351,6 +425,31 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
                 end += 1;
             }
             locations.try_reserve_exact(count)?;
+            let fresh = self
+                .keys
+                .get(id)
+                .is_some_and(|entry| matches!(&entry.declaration, Declaration::Pending { .. }));
+            let first_ordinal = self
+                .writer
+                .range
+                .count()
+                .get()
+                .checked_sub(1)
+                .and_then(|n| n.checked_add(u64::from(fresh)))
+                .ok_or(SegmentWriteError::RangeFull(crate::v2::RangeFull))?;
+            for (offset, pack) in packs[..end].iter().enumerate() {
+                let ordinal = first_ordinal
+                    .checked_add(offset as u64)
+                    .ok_or(SegmentWriteError::RangeFull(crate::v2::RangeFull))?;
+                locations.extend(pack.units.iter().map(|&(digest, i)| (digest, ordinal, i)));
+            }
+            locations.sort_unstable();
+            let mut table = Buffer::default();
+            crate::v2::index::write_member_table(&mut table, locations.iter())?;
+            let mut content = Buffer::default();
+            content.write_all(&[0x82])?;
+            head::write_head(&mut content, head::UNSIGNED, previous)?;
+            head::write_head(&mut content, head::UNSIGNED, count as u64)?;
             for pack in &packs[..end] {
                 let mut content = Buffer::default();
                 content.write_all(&[0x82])?;
@@ -365,16 +464,7 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
                     },
                     &mut *reserve,
                 )?;
-                let ordinal = self.writer.range.count().get() - 2;
-                locations.extend(pack.units.iter().map(|&(digest, i)| (digest, ordinal, i)));
             }
-            locations.sort_unstable();
-            let mut table = Buffer::default();
-            crate::v2::index::write_member_table(&mut table, locations.iter())?;
-            let mut content = Buffer::default();
-            content.write_all(&[0x82])?;
-            head::write_head(&mut content, head::UNSIGNED, previous)?;
-            head::write_head(&mut content, head::UNSIGNED, count as u64)?;
             self.seal_record(
                 id,
                 InnerFrame {
@@ -450,6 +540,22 @@ fn fits_member_run(previous: usize, next: usize) -> bool {
     previous.saturating_add(next) <= crate::v2::sealing::MEMBERS_PER_RUN
 }
 
+fn member_index_payload_length(
+    count: usize,
+    locations: impl Iterator<Item = (u64, u64)>,
+) -> Result<usize, SealError> {
+    let count = u64::try_from(count).map_err(|_| SealError::Length)?;
+    let mut length = head::head_len(count);
+    for (ordinal, member) in locations {
+        length = length
+            .checked_add(35)
+            .and_then(|n| n.checked_add(head::head_len(ordinal)))
+            .and_then(|n| n.checked_add(head::head_len(member)))
+            .ok_or(SealError::Length)?;
+    }
+    Ok(length)
+}
+
 purrdf_hash::debug_non_exhaustive!(WrapRecipient<'_> {});
 purrdf_hash::debug_non_exhaustive!(Audience<'_> {});
 impl<W> std::fmt::Debug for RecipientWriter<'_, W> {
@@ -501,3 +607,19 @@ impl<W: Write> super::rdf::RdfFrameSink for PrivateRdf<'_, '_, W> {
 
 #[cfg(test)]
 mod partial_runs;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mandatory_member_index_size_is_refused_without_materializing_its_table() {
+        let count = 3_700_000;
+        let payload =
+            member_index_payload_length(count, std::iter::repeat((0, 0)).take(count)).unwrap();
+        assert!(matches!(
+            InnerFrame::check_size(3, payload),
+            Err(SealError::Length)
+        ));
+    }
+}

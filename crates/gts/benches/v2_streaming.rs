@@ -210,8 +210,8 @@ fn recipient_table(bench: &mut Bench) {
 
 fn forward_sealed_rows(bench: &mut Bench) {
     use purrdf_gts::v2::{
-        Audience, Line, RdfFold, RecipientWriter, SignatureInputs, Term,
-        forward::{FrameFold, PointChange},
+        Audience, FrameType, Line, RdfFold, RecipientWriter, SignatureInputs, Term,
+        forward::{ArrivalKind, ArrivalStatus, FrameFold, PointChange},
         sealing::{InnerFrame, InnerKind, SealingInputs, SegmentInput, SegmentKey},
     };
     let id = [4; 32];
@@ -256,11 +256,22 @@ fn forward_sealed_rows(bench: &mut Bench) {
                 Some(&inputs),
             );
             let mut folded = 0;
+            let mut row_arrivals = Vec::new();
+            let mut sealed_positions = Vec::new();
             stream
-                .feed(&wire, |e| {
-                    if let Event::Fold(f) = e {
-                        folded += u64::from(f.state == FrameFold::Folded);
+                .feed(&wire, |e| match e {
+                    Event::Fold(f) => folded += u64::from(f.state == FrameFold::Folded),
+                    Event::Arrival(arrival, _) if arrival.kind == ArrivalKind::Row => {
+                        row_arrivals.push((arrival.position, arrival.status));
                     }
+                    Event::Frame {
+                        position,
+                        frame_type: Some(frame_type),
+                        ..
+                    } if frame_type == FrameType::Sealed as u64 => {
+                        sealed_positions.push(position);
+                    }
+                    _ => {}
                 })
                 .unwrap();
             let point = stream
@@ -268,6 +279,14 @@ fn forward_sealed_rows(bench: &mut Bench) {
                 .unwrap();
             assert!(point.iter().any(|p| p == PointChange::LeftOut(0)));
             assert_eq!(folded, count + 3);
+            assert_eq!(
+                row_arrivals
+                    .iter()
+                    .filter(|(position, _)| sealed_positions.contains(position))
+                    .filter(|(_, status)| *status == ArrivalStatus::Folded)
+                    .count() as u64,
+                count
+            );
             stream
         };
         let window = CurrentThreadWindow::open();

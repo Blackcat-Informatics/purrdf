@@ -96,13 +96,8 @@ impl SegmentKey {
     ) -> Result<SealedPayload, SealError> {
         let mut storage = [0; 160];
         let ad = address.encode(&mut storage)?;
-        // Array and tag, digest bytes, and plain storage have fixed widths.
         let payload_length = inner.payload.len();
-        let overhead = 2 + 34 + 2 + 2 * head::head_len(payload_length as u64);
-        let encoded = payload_length
-            .checked_add(inner.content.len())
-            .and_then(|n| n.checked_add(overhead))
-            .ok_or(SealError::Length)?;
+        let encoded = super::InnerFrame::encoded_size(inner.content.len(), payload_length)?;
         let padded = padded_size(encoded)?;
         let mut body = Vec::new();
         body.try_reserve_exact(padded + 16)?;

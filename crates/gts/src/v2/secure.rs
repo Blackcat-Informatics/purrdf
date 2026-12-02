@@ -20,7 +20,7 @@ use super::{FileEnd, LinkState, SignatureCheck, SignatureStatus, Visibility};
 
 mod whole;
 pub use super::forward::SecureStream;
-pub use whole::observe_whole;
+pub use whole::{WholeObservation, WholeReadResult, observe_whole};
 
 type Digest = [u8; 32];
 
@@ -369,6 +369,58 @@ pub struct Observation<'a> {
     findings: Result<Vec<Finding>, Code>,
 }
 
+/// A strict-acceptance observation and the native read result produced by the
+/// same whole or forward session.
+#[derive(Debug)]
+pub struct Observed<'a, R> {
+    observation: Observation<'a>,
+    read_result: R,
+}
+
+impl<'a, R> Observed<'a, R> {
+    pub(in crate::v2) const fn new(observation: Observation<'a>, read_result: R) -> Self {
+        Self {
+            observation,
+            read_result,
+        }
+    }
+
+    /// The native whole-read result or forward stream point bound to this observation.
+    #[must_use]
+    pub const fn read_result(&self) -> &R {
+        &self.read_result
+    }
+
+    /// The exact-byte acceptance evidence bound to the native read result.
+    #[must_use]
+    pub const fn observation(&self) -> &Observation<'a> {
+        &self.observation
+    }
+
+    /// The access mode and forward end state of this observation.
+    #[must_use]
+    pub const fn access(&self) -> Access {
+        self.observation.access()
+    }
+
+    /// Exact identity computed by the reader.
+    #[must_use]
+    pub const fn identity(&self) -> ObjectIdentity {
+        self.observation.identity()
+    }
+
+    /// Judge the observed object while retaining its native read result for inspection.
+    /// # Errors
+    /// Returns an allocation failure if a required finding cannot be retained.
+    pub fn judge(
+        &self,
+        candidate: Option<&[u8]>,
+        expected: &[u8],
+    ) -> Result<Acceptance, TryReserveError> {
+        self.observation.judge(candidate, expected)
+    }
+}
+
 /// Access and end declaration under which the reader produced its evidence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
@@ -399,13 +451,14 @@ impl Observation<'_> {
     /// # Errors
     /// Returns an allocation failure if a required finding cannot be retained.
     pub fn judge(
-        self,
+        &self,
         candidate: Option<&[u8]>,
         expected: &[u8],
     ) -> Result<Acceptance, TryReserveError> {
-        if let Some(code) =
-            input_refusal(!matches!(self.findings, Err(Code::PolicyInvalid)), expected)
-        {
+        if let Some(code) = input_refusal(
+            !matches!(&self.findings, Err(Code::PolicyInvalid)),
+            expected,
+        ) {
             return Acceptance::refuse(code);
         }
         if self.access == (Access::Forward { end: false }) {
@@ -419,12 +472,17 @@ impl Observation<'_> {
                 return Acceptance::refuse(Code::ObservationNotBound);
             }
         }
-        match self.findings {
-            Ok(findings) => Acceptance::judge(
-                findings,
-                self.policy.checkpoint(&self.identity.digest) == expected,
-            ),
-            Err(code) => Acceptance::refuse(code),
+        match &self.findings {
+            Ok(findings) => {
+                let mut retained = Vec::new();
+                retained.try_reserve_exact(findings.len())?;
+                retained.extend_from_slice(findings);
+                Acceptance::judge(
+                    retained,
+                    self.policy.checkpoint(&self.identity.digest) == expected,
+                )
+            }
+            Err(code) => Acceptance::refuse(*code),
         }
     }
 }

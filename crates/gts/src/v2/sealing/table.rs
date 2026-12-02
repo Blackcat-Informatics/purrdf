@@ -122,9 +122,7 @@ impl<'a> KeyTable<'a> {
         next: Option<(u64, u64)>,
     ) -> Result<bool, TryReserveError> {
         let index = self.keys.len();
-        let Some((_, first_position)) =
-            next.filter(|(n, _)| *n == index as u64 && !self.prior_uses.contains(n))
-        else {
+        let Some((_, first_position)) = next.filter(|(n, _)| *n == index as u64) else {
             return Ok(false);
         };
         self.keys.try_reserve(1)?;
@@ -400,6 +398,26 @@ impl<'a> KeyTable<'a> {
     #[must_use]
     pub(in crate::v2) fn len(&self) -> usize {
         self.keys.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_transparent_use_after_a_declaration_does_not_block_its_first_ordinary_seal() {
+        let mut table = KeyTable::default();
+        let pending = PendingKey {
+            position: 1,
+            cipher: 1,
+            id: [7; 32],
+            context: Cow::Borrowed(b"file"),
+            wraps: Cow::Borrowed(&[]),
+            findings: Cow::Borrowed(&[]),
+        };
+        table.observe_seal(0).unwrap();
+        assert!(table.settle(pending, Some((0, 3))).unwrap());
     }
 }
 

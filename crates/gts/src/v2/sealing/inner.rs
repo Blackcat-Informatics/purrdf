@@ -89,6 +89,26 @@ pub struct InnerFrame<'a> {
     pub payload: &'a [u8],
 }
 impl InnerFrame<'_> {
+    pub(in crate::v2) fn encoded_size(
+        content_length: usize,
+        payload_length: usize,
+    ) -> Result<usize, super::SealError> {
+        // Array and tag, digest bytes, and plain storage have fixed widths.
+        let overhead = 2 + 34 + 2 + 2 * head::head_len(payload_length as u64);
+        payload_length
+            .checked_add(content_length)
+            .and_then(|n| n.checked_add(overhead))
+            .ok_or(super::SealError::Length)
+    }
+
+    pub(in crate::v2) fn check_size(
+        content_length: usize,
+        payload_length: usize,
+    ) -> Result<(), super::SealError> {
+        super::cipher::padded_size(Self::encoded_size(content_length, payload_length)?)?;
+        Ok(())
+    }
+
     pub(in crate::v2) fn write(self, out: &mut impl Write) -> Result<(), super::SealError> {
         let mut content = Fields::new(self.content);
         self.kind.read_content(&mut content)?;

@@ -9,7 +9,13 @@ use crate::v2::{
     read_with_inputs,
 };
 
-use super::{Access, Code, Evidence, FrameClass, ObjectIdentity, Observation, Policy};
+use super::{Access, Code, Evidence, FrameClass, ObjectIdentity, Observed, Policy};
+
+/// Native whole-reader output bound to strict acceptance evidence.
+pub type WholeReadResult<'a> = Option<Result<ReadGraph<'a>, ReadError>>;
+
+/// One whole-input observation and its same-session native read result.
+pub type WholeObservation<'input, 'policy> = Observed<'policy, WholeReadResult<'input>>;
 
 /// Read one whole candidate with caller-held verification keys and trust.
 /// The graph and byte identity come from the same immutable input.
@@ -20,23 +26,26 @@ use super::{Access, Code, Evidence, FrameClass, ObjectIdentity, Observation, Pol
     clippy::result_large_err,
     reason = "preserve the native reader failure without allocating on the failure path"
 )]
-pub fn observe_whole<'p>(
-    bytes: &[u8],
+pub fn observe_whole<'input, 'policy>(
+    bytes: &'input [u8],
     limits: ReadLimits,
     signatures: &SignatureInputs<'_>,
-    sealing: Option<&crate::v2::sealing::SealingInputs>,
-    policy: Policy<'p>,
-) -> Result<Observation<'p>, ReadError> {
+    sealing: Option<&'input crate::v2::sealing::SealingInputs>,
+    policy: Policy<'policy>,
+) -> Result<WholeObservation<'input, 'policy>, ReadError> {
     let identity = ObjectIdentity::of(bytes);
     let mut evidence = Evidence::new(policy);
     if !evidence.valid_policy {
-        return Ok(evidence.refuse(identity, Access::Whole, Code::PolicyInvalid));
+        return Ok(Observed::new(
+            evidence.refuse(identity, Access::Whole, Code::PolicyInvalid),
+            None,
+        ));
     }
     let admission = |cause: TryReserveError| ReadError {
         offset: bytes.len(),
         failure: cause.into(),
     };
-    let (end, left_out, visibility, refusal) =
+    let (read_result, end, left_out, visibility, refusal) =
         match read_with_inputs(bytes, limits, signatures, sealing) {
             Ok(ReadGraph::Second(graph)) => {
                 let incomplete = graph.item_refusal.is_some()
@@ -48,24 +57,36 @@ pub fn observe_whole<'p>(
                 if !incomplete {
                     observe_graph(&graph, &mut evidence).map_err(admission)?;
                 }
-                (
+                let result = (
                     graph.end,
                     graph.left_out,
                     graph.visibility,
                     incomplete.then_some(Code::InputNotComplete),
+                );
+                (
+                    Ok(ReadGraph::Second(graph)),
+                    result.0,
+                    result.1,
+                    result.2,
+                    result.3,
                 )
             }
-            Err(ReadError {
-                failure: ReadFailure::Empty,
-                ..
-            }) if bytes.is_empty() => (FileEnd::NoCommit, 0, Visibility::default(), None),
-            Ok(ReadGraph::First(_)) => (
+            Err(error) if matches!(error.failure, ReadFailure::Empty) && bytes.is_empty() => (
+                Err(error),
+                FileEnd::NoCommit,
+                0,
+                Visibility::default(),
+                None,
+            ),
+            Ok(graph @ ReadGraph::First(_)) => (
+                Ok(graph),
                 FileEnd::NotRead,
                 0,
                 Visibility::default(),
                 Some(Code::ReadResultInvalid),
             ),
             Err(error) if incomplete_read(&error.failure) => (
+                Err(error),
                 FileEnd::NotRead,
                 0,
                 Visibility::default(),
@@ -73,9 +94,10 @@ pub fn observe_whole<'p>(
             ),
             Err(error) => return Err(error),
         };
-    evidence
+    let observation = evidence
         .finish(identity, Access::Whole, end, left_out, visibility, refusal)
-        .map_err(admission)
+        .map_err(admission)?;
+    Ok(Observed::new(observation, Some(read_result)))
 }
 
 fn incomplete_read(failure: &ReadFailure) -> bool {
