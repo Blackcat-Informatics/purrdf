@@ -1571,6 +1571,7 @@ where
 pub struct CompletePreparedValidator {
     validator: PreparedValidator,
     context: Arc<crate::report::ReportSourceContext>,
+    inert_targets: Vec<crate::report::InertProfileRole>,
 }
 
 purrdf_hash::debug_non_exhaustive!(CompletePreparedValidator { context });
@@ -1662,12 +1663,32 @@ impl CompletePreparedValidator {
                 .validator
                 .collect_records(profile, evaluate, recursion)?;
             self.context.admit_result_sources(&records)?;
+            let roles = self
+                .validator
+                .request
+                .iter()
+                .filter(|request| request.profile == profile)
+                .filter_map(crate::profile::Request::sources)
+                .flat_map(|sources| &sources.inert_roles)
+                .chain(
+                    self.inert_targets
+                        .iter()
+                        .filter(|role| role.profile() == profile),
+                );
+            let mut inert_roles = Vec::new();
+            for role in roles {
+                inert_roles.try_reserve(1).map_err(|_| {
+                    ShapesError::Storage(purrdf_lex::allocation::StorageError::AllocationFailed)
+                })?;
+                inert_roles.push(role.try_clone().map_err(ShapesError::Storage)?);
+            }
             crate::report::CompleteValidationReport::from_records(
                 records,
                 &self.validator.shapes,
                 Arc::clone(&self.context),
                 profile,
             )
+            .with_inert_roles(inert_roles)
             .with_recursion(&outcome)
             .map_err(crate::report::CompleteValidationError::Shapes)
         })
@@ -2049,9 +2070,30 @@ impl PreparedShapes {
                 error => crate::report::CompleteValidationError::Shapes(error),
             })?;
         let validator = self.bind_admitted(data_view, request, None)?;
+        let profile = validator.profile();
+        let mut inert_targets = Vec::new();
+        if !profile.reads_explicit_shape_targets() {
+            for shape in validator
+                .shapes
+                .node_shapes
+                .iter()
+                .filter(|shape| !shape.deactivated)
+            {
+                if let Some(role) =
+                    crate::target_eval::inert_shape_target(&validator.data, &shape.id, profile)
+                        .map_err(ShapesError::Storage)?
+                {
+                    inert_targets.try_reserve(1).map_err(|_| {
+                        ShapesError::Storage(purrdf_lex::allocation::StorageError::AllocationFailed)
+                    })?;
+                    inert_targets.push(role);
+                }
+            }
+        }
         Ok(CompletePreparedValidator {
             validator,
             context: Arc::new(context),
+            inert_targets,
         })
     }
 

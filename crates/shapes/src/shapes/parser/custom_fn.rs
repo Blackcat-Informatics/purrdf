@@ -34,6 +34,7 @@ use std::sync::{Arc, OnceLock};
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
 use purrdf_lex::walk::WorkList;
 
+use crate::data::{GraphFilter, quads_for_pattern_ids};
 use crate::expression::{ArgKey, CustomFnKind, CustomFunction, FnCall, NodeExpr, ShapeArg};
 use crate::model::{rdf, sh, shnex};
 use crate::shapes::{InFlight, Parser};
@@ -154,15 +155,34 @@ impl Parser<'_> {
     /// keyed by built-in node-expression vocabulary (key clash).
     pub(crate) fn discover_custom_functions(&self) -> Result<LinkedFunctions, String> {
         let mut linked = LinkedFunctions::default();
-        for class in FunctionClass::ALL
-            .into_iter()
-            .filter(|class| self.profile.recognizes_native_role(class.iri()))
-        {
+        for class in FunctionClass::ALL {
             // A graph that never mentions the class IRI declares nothing under it;
             // answering that from the term table costs no allocation, which is what
             // keeps this pass free for the overwhelmingly common graph that declares
             // no function at all.
-            if self.data.term_id_by_iri(class.iri()).is_none() {
+            let Some(class_id) = self.data.term_id_by_iri(class.iri()) else {
+                continue;
+            };
+            if !self.profile.recognizes_native_role(class.iri()) {
+                if let Some(rdf_type) = self.data.term_id_by_iri(rdf::TYPE) {
+                    for quad in quads_for_pattern_ids(
+                        self.data,
+                        None,
+                        Some(rdf_type),
+                        Some(class_id),
+                        GraphFilter::AnyGraph,
+                    ) {
+                        if class != FunctionClass::Plain
+                            || matches!(self.data.resolve(quad.s), ::purrdf_rdf::TermRef::Iri(iri)
+                                if crate::spec::native_function(iri).is_some())
+                        {
+                            self.record_inert_native_role(
+                                &self.try_source_term(quad.s)?,
+                                class.iri(),
+                            )?;
+                        }
+                    }
+                }
                 continue;
             }
             let mut ids: Vec<Term> = self

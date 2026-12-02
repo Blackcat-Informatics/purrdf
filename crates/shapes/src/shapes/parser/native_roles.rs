@@ -7,13 +7,13 @@ use std::sync::Arc;
 
 use purrdf_rdf::FastSet;
 
-use crate::PreparationRefusal;
 use crate::expression::CustomFnKind;
 use crate::model::{rdf, sh};
 use crate::profile::ShaclProfile;
 use crate::rules::{Rule, RuleGraph};
 use crate::shapes::{Constraint, ModelOwner, Parser, Shapes, Target};
 use crate::term::Term;
+use crate::{PreparationRefusal, ShapesError};
 
 use super::shacl_instance::ShaclInstances;
 
@@ -27,8 +27,12 @@ impl Parser<'_> {
         source: &Shapes,
         retained_owner: &ModelOwner,
         retained_rules: &RuleGraph,
-    ) -> Result<(), PreparationRefusal> {
-        let templates: FastSet<Term> = self.declared_rule_templates().into_iter().collect();
+    ) -> Result<(), ShapesError> {
+        let templates: FastSet<Term> = self
+            .declared_rule_templates()
+            .map_err(|message| self.load_error(message))?
+            .into_iter()
+            .collect();
         let mut instances = ShaclInstances::new(self.data, ShaclProfile::LEGACY);
         let mut collect = |owner: &ModelOwner, graph: &RuleGraph| {
             let mut roles = Roles::default();
@@ -99,7 +103,8 @@ impl Parser<'_> {
                 profile: self.profile,
                 node: Arc::new(node.clone()),
                 term,
-            });
+            }
+            .into());
         }
         Ok(())
     }
