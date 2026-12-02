@@ -3090,73 +3090,55 @@ fn oversized_fixed_fields_keep_frame_diagnostics_and_block_blob_publication() {
 
 #[test]
 fn parity_after_a_late_transparency_flag_uses_the_selected_span() {
-    use crate::v2::{ReadGraph, read};
-    use purrdf_lex::cbor::head;
+    use std::io::Read;
 
-    let source = include_bytes!("../../../../tests/fixtures/v2/P5/parity-base.bin");
-    let opener = Item::first(source).unwrap().unwrap().bytes().len();
-    let ordinary = Item::first(&source[opener..])
-        .unwrap()
-        .unwrap()
-        .frame()
-        .unwrap()
-        .unwrap();
-    let mut at = opener;
-    loop {
-        let frame = Item::first(&source[at..])
-            .unwrap()
-            .unwrap()
-            .frame()
-            .unwrap()
-            .unwrap();
-        if frame.field(FrameField::FrameType) == [FrameType::Parity as u8] {
-            break;
-        }
-        at += frame.bytes().len();
-    }
+    use purrdf_zstd::decoding::FrameSequence;
+
+    let ordinary = include_bytes!(
+        "../../../../tests/fixtures/v2/P7/stream-parity-late-transparency.ordinary.bin.zst"
+    );
+    let transparent = include_bytes!(
+        "../../../../tests/fixtures/v2/P7/stream-parity-late-transparency.transparent.bin.zst"
+    );
     let mut limits = ReadCapacity::default();
-    limits.payload.stored_bytes_per_frame = 20 * 1024;
-    for transparent in [false, true] {
-        let mut input = source[..at].to_vec();
-        input.extend_from_slice(&ordinary.bytes()[..ordinary.start(FrameField::Critical)]);
-        let count = 4 * 1024 * 1024 + 7000;
-        head::push_head(&mut input, head::BYTES, count as u64);
-        input.resize(input.len() + count, 0x73);
-        input.push(if transparent { 0xf5 } else { 0xf4 });
-        input.extend_from_slice(&ordinary.bytes()[ordinary.start(FrameField::Content)..]);
-        input.extend_from_slice(&source[at..]);
-        let ReadGraph::Second(graph) = read(&input, limits).unwrap() else {
-            panic!("expected a generation 2 segment");
-        };
-        let expected = graph
-            .parity_findings
-            .iter()
-            .map(|finding| finding.kind)
-            .collect::<Vec<_>>();
-        assert_eq!(expected.is_empty(), transparent);
-        for width in [7117, input.len()] {
+    limits.payload.stored_bytes_per_frame = 32_768;
+    for (packed, mismatches) in [(ordinary.as_slice(), 2), (transparent.as_slice(), 1)] {
+        let mut input = Vec::new();
+        FrameSequence::new(packed, None)
+            .unwrap()
+            .read_to_end(&mut input)
+            .unwrap();
+        for (cut, width) in [(0, input.len()), (4_434_186, 7117)] {
             let mut stream = Stream::new(limits);
             let mut parity = Vec::new();
-            for part in input.chunks(width) {
-                stream
-                    .feed(part, |event| {
-                        if let Event::Parity { finding, .. } = event {
-                            parity.push(finding);
-                        }
+            let mut observe = |event: Event<'_>| {
+                if let Event::Parity { finding, .. } = event {
+                    parity.push(finding);
+                }
+            };
+            let (before_flag, rest) = input.split_at(cut);
+            for part in before_flag.chunks(width) {
+                stream.feed(part, &mut observe).unwrap();
+            }
+            if cut != 0 {
+                assert_eq!(
+                    stream.end_point().unwrap().tail,
+                    Some(Tail::Torn {
+                        offset: 240_000,
+                        length: 4_194_186
                     })
-                    .unwrap();
+                );
+            }
+            for part in rest.chunks(width) {
+                stream.feed(part, &mut observe).unwrap();
             }
             let end = stream
                 .observe_end(&mut |frame| {
                     parity.extend(frame.findings.parity.into_iter().flatten());
                 })
                 .unwrap();
-            if let Some(tail) = end.point.unprotected_tail {
-                parity.push(ParityFindingKind::UnprotectedTail(
-                    usize::try_from(tail.length).unwrap(),
-                ));
-            }
-            assert_eq!(parity, expected);
+            assert_eq!(parity, [ParityFindingKind::DataMismatch(mismatches)]);
+            assert_eq!(end.point.unprotected_tail, None);
         }
     }
 }

@@ -170,7 +170,8 @@ impl StructuralFramer {
 
     /// Visit fragments until the predicate accepts one, the item ends, or
     /// the supplied bytes run out. Returns the number of bytes consumed.
-    /// Resume at that byte to finish delimiting the item.
+    /// Resume at that byte to finish delimiting the item. To observe direct
+    /// members, use visiting methods for every slice from the item's first byte.
     ///
     /// # Errors
     /// Returns a structural or allocation failure in the consumed prefix.
