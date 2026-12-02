@@ -197,7 +197,7 @@ pub(in crate::v2) fn inspect(
         }
         FrameType::Recipe | FrameType::Value => {
             let recipe = RecipeDeclaration::read(&mut content, kind == FrameType::Recipe)?;
-            let entries = recipe.visit_entries(bytes, 0, |_| Ok(()))?;
+            let entries = recipe.visit_entries(bytes, 0, |_, _| Ok(()))?;
             deliver(0, declaration(recipe, entries))?;
         }
         FrameType::External => {
@@ -224,7 +224,7 @@ pub(in crate::v2) fn inspect(
                 );
             }
             let mut members = pack.members_with(|recipe, bytes, offset| {
-                recipe.visit_entries(bytes, offset, |_| Ok(()))
+                recipe.visit_entries(bytes, offset, |_, _| Ok(()))
             })?;
             let mut units = FastMap::default();
             let has_recipes = members

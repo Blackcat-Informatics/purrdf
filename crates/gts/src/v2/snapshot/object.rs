@@ -61,9 +61,23 @@ enum Record {
     Recipe {
         blob: bool,
         name: ValueName,
-        entries: Vec<(ValueName, usize)>,
+        entries: Vec<RecipeUnit>,
     },
     External(ValueName),
+}
+
+#[derive(Debug)]
+struct RecipeUnit {
+    name: ValueName,
+    end: u64,
+}
+
+fn index_recipe(
+    recipe: RecipeDeclaration<'_>,
+    bytes: &[u8],
+    offset: usize,
+) -> Result<Vec<RecipeUnit>, ReadFailure> {
+    recipe.collect_entries(bytes, offset, |(name, _), end| RecipeUnit { name, end })
 }
 #[derive(Debug)]
 struct Held {
@@ -257,35 +271,30 @@ where
                 entries,
             } if *name == self.object => {
                 let mut output = Vec::new();
-                let mut pos = 0;
-                for &(unit, _) in entries {
-                    let next = pos + unit.length; // P4's complete recipe check validated the total.
-                    if start < next && pos < end {
-                        let at = (self.units)(unit).ok_or(SnapshotError::MissingUnit)?;
-                        if at.frame.segment != decl.at.segment
-                            || at.frame.position > decl.at.position
-                        {
-                            return Err(SnapshotError::MissingUnit);
-                        }
-                        let held = if at.frame == decl.at {
-                            decl
-                        } else {
-                            if self.last.as_ref().is_none_or(|last| last.at != at.frame) {
-                                self.last = None;
-                                self.last = Some(self.load(at.frame, limits, usage)?);
-                            }
-                            self.last.as_ref().ok_or(SnapshotError::Structure)?
-                        };
-                        let bytes = held.unit(at.member, unit)?;
-                        let part = &bytes
-                            [start.saturating_sub(pos) as usize..(end.min(next) - pos) as usize];
-                        output.try_reserve(part.len())?;
-                        output.extend_from_slice(part);
+                let first = entries.partition_point(|unit| unit.end <= start);
+                for unit in &entries[first..] {
+                    let pos = unit.end - unit.name.length;
+                    let at = (self.units)(unit.name).ok_or(SnapshotError::MissingUnit)?;
+                    if at.frame.segment != decl.at.segment || at.frame.position > decl.at.position {
+                        return Err(SnapshotError::MissingUnit);
                     }
-                    if next >= end {
+                    let held = if at.frame == decl.at {
+                        decl
+                    } else {
+                        if self.last.as_ref().is_none_or(|last| last.at != at.frame) {
+                            self.last = None;
+                            self.last = Some(self.load(at.frame, limits, usage)?);
+                        }
+                        self.last.as_ref().ok_or(SnapshotError::Structure)?
+                    };
+                    let bytes = held.unit(at.member, unit.name)?;
+                    let part = &bytes
+                        [start.saturating_sub(pos) as usize..(end.min(unit.end) - pos) as usize];
+                    output.try_reserve(part.len())?;
+                    output.extend_from_slice(part);
+                    if unit.end >= end {
                         break;
                     }
-                    pos = next;
                 }
                 Ok(output)
             }
@@ -355,7 +364,7 @@ fn decode(
             Record::Recipe {
                 blob: true,
                 name: decl.name,
-                entries: decl.entries(data, 0)?,
+                entries: index_recipe(decl, data, 0)?,
             }
         }
         FrameType::External => Record::External(read_external(content, REGISTRY)?.name),
@@ -367,7 +376,7 @@ fn decode(
             if pack.unit_length != u128::from(length) {
                 return Err(SnapshotError::Structure);
             }
-            for member in pack.members()? {
+            for member in pack.members_with(index_recipe)? {
                 let record = match member {
                     Member::Unit(decl, bytes) => {
                         // Pack::members returns sub-slices of this same payload.

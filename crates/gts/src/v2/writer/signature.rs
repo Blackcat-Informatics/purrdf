@@ -233,6 +233,52 @@ impl<'a> Signer<'a> {
     }
 }
 
+/// Signed authority frame followed by its count-one P5 commit.
+pub(in crate::v2) struct PreparedAuthority {
+    pub(in crate::v2) bytes: Vec<u8>,
+    pub(in crate::v2) encoded: usize,
+    pub(in crate::v2) decoded: u64,
+    pub(in crate::v2) digest: Digest,
+    pub(in crate::v2) commit: Digest,
+}
+
+pub(in crate::v2) fn prepare_snapshot_authority(
+    key: SigningKeyRef<'_>,
+    header: &Digest,
+    max_decoded: u64,
+    encode: impl FnOnce(&Digest, &mut Buffer) -> io::Result<()>,
+) -> Result<PreparedAuthority, crate::v2::snapshot::SnapshotError> {
+    use crate::v2::snapshot::{SnapshotError, SnapshotRole};
+
+    let signer = Signer::from_key(key);
+    let mut payload = Buffer::default();
+    payload.write_all(&[0x82, SnapshotRole::Authority as u8])?;
+    encode(&signer.key_id, &mut payload)?;
+    let decoded = payload.0.len() as u64;
+    if decoded > max_decoded {
+        return Err(SnapshotError::Capacity);
+    }
+    let mut frame = Buffer::default();
+    let (digest, identifier) = super::snapshot_frame_body(&mut frame, header, &payload.0)?;
+    frame.write_all(&[0x81])?;
+    signer
+        .sign(header, &identifier, &mut frame)
+        .map_err(SegmentWriteError::from)?;
+    let encoded = frame.0.len();
+    let mut range = crate::v2::Range::new(header);
+    range
+        .append(&identifier)
+        .map_err(|_| SnapshotError::Extent)?;
+    let commit = super::snapshot_commit(&mut frame, &identifier, &range)?;
+    Ok(PreparedAuthority {
+        bytes: frame.0,
+        encoded,
+        decoded,
+        digest,
+        commit,
+    })
+}
+
 fn prepare_signatures(
     keys: &[SigningKeyRef<'_>],
     header: &Digest,

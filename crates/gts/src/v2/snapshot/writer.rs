@@ -4,9 +4,12 @@
 use super::catalog::{CLOSE, FANOUT, LOCATOR, PAGE, opener};
 use super::transport::HEADER;
 use super::{SnapshotBinding, SnapshotError, SnapshotLocation, SnapshotRole, SnapshotSelector};
+use crate::cose::SigningKeyRef;
 use crate::v2::fields::{Fields, write_option};
 use crate::v2::parity::RecordingWriter;
-use crate::v2::writer::{snapshot_commit, write_snapshot_frame};
+use crate::v2::writer::{
+    Buffer, prepare_snapshot_authority, snapshot_commit, write_snapshot_frame,
+};
 use crate::v2::{Range, SegmentWriteError};
 use purrdf_lex::cbor::head;
 use std::io::Write;
@@ -74,6 +77,70 @@ impl<W: Write> SnapshotWriter<W> {
     /// Returns invalid grammar, capacity or a failed sink write.
     pub fn append_block(&mut self, body: &[u8]) -> Result<SnapshotLocation, SnapshotError> {
         self.append(SnapshotRole::Block, body)
+    }
+
+    /// Publish a portable signed segment for a locally certified derivation.
+    /// The returned location names the authority frame within the segment.
+    ///
+    /// # Errors
+    /// Propagates capacity, signature preparation, extent and sink failures.
+    pub fn append_derivation(
+        &mut self,
+        certified: &super::CertifiedDerivation<'_>,
+        key: SigningKeyRef<'_>,
+    ) -> Result<SnapshotLocation, SnapshotError> {
+        self.append_authority(key, |id, sink| certified.write_statement(id, sink))
+    }
+
+    /// Publish a portable signed segment selecting a release of this history.
+    /// The returned location names the authority frame within the segment.
+    ///
+    /// # Errors
+    /// Propagates capacity, signature preparation, extent and sink failures.
+    pub fn append_checkpoint(
+        &mut self,
+        checkpoint: &super::PublicCheckpoint,
+        key: SigningKeyRef<'_>,
+    ) -> Result<SnapshotLocation, SnapshotError> {
+        self.append_authority(key, |id, sink| checkpoint.write_statement(id, sink))
+    }
+
+    fn append_authority(
+        &mut self,
+        key: SigningKeyRef<'_>,
+        encode: impl FnOnce(&[u8; 32], &mut Buffer) -> std::io::Result<()>,
+    ) -> Result<SnapshotLocation, SnapshotError> {
+        let predecessor = self.previous.ok_or(SegmentWriteError::IncompleteFrame)?;
+        let header = opener();
+        let frame = prepare_snapshot_authority(key, &header, self.max_decoded, encode)?;
+        if frame.encoded > super::authority::MAX_AUTHORITY_FRAME {
+            return Err(SnapshotError::Extent);
+        }
+        // Reuse a fresh writer's opener; an authority in an existing block run
+        // starts a new segment so its signature survives independent relocation.
+        let start = if predecessor == header {
+            self.position
+        } else {
+            self.position
+                .checked_add(HEADER.len() as u64)
+                .ok_or(SnapshotError::Extent)?
+        };
+        let end = start
+            .checked_add(frame.bytes.len() as u64)
+            .ok_or(SnapshotError::Extent)?;
+        self.previous = None;
+        if start != self.position {
+            self.sink.write_all(&HEADER)?;
+        }
+        self.sink.write_all(&frame.bytes)?;
+        self.previous = Some(frame.commit);
+        self.position = end;
+        Ok(SnapshotLocation {
+            digest: frame.digest,
+            start,
+            encoded: frame.encoded as u64,
+            decoded: frame.decoded,
+        })
     }
 
     fn append(

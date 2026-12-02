@@ -317,14 +317,19 @@ impl<'a> RecipeDeclaration<'a> {
         })
     }
 
-    pub(in crate::v2) fn entries(
+    fn entries(self, bytes: &[u8], offset: usize) -> Result<Vec<Entry>, ReadFailure> {
+        self.collect_entries(bytes, offset, |entry, _| entry)
+    }
+
+    pub(in crate::v2) fn collect_entries<T>(
         self,
         bytes: &[u8],
         offset: usize,
-    ) -> Result<Vec<Entry>, ReadFailure> {
+        mut map: impl FnMut(Entry, u64) -> T,
+    ) -> Result<Vec<T>, ReadFailure> {
         let mut entries = Vec::new();
-        self.visit_entries(bytes, offset, |entry| {
-            push(&mut entries, entry).map_err(ReadFailure::from)
+        self.visit_entries(bytes, offset, |entry, end| {
+            push(&mut entries, map(entry, end)).map_err(ReadFailure::from)
         })?;
         Ok(entries)
     }
@@ -333,7 +338,7 @@ impl<'a> RecipeDeclaration<'a> {
         self,
         bytes: &[u8],
         offset: usize,
-        mut visit: impl FnMut(Entry) -> Result<(), ReadFailure>,
+        mut visit: impl FnMut(Entry, u64) -> Result<(), ReadFailure>,
     ) -> Result<RecipeEntries<'_>, ReadFailure> {
         if self.entry_count < 1 + u64::from(matches!(self.kind, RecipeKind::Blob(_))) {
             return Err(WireError::new(MalformedReason::OutOfRange, self.count_offset).into());
@@ -360,7 +365,7 @@ impl<'a> RecipeDeclaration<'a> {
             } else {
                 overflow.get_or_insert(offset);
             }
-            visit((entry, offset))?;
+            visit((entry, offset), total)?;
         }
         fields.finish()?;
         if count != self.entry_count {
@@ -871,7 +876,7 @@ impl<'a> Pack<'a> {
         self.members_with(RecipeDeclaration::entries)
     }
 
-    fn members_with<E>(
+    pub(in crate::v2) fn members_with<E>(
         self,
         mut recipe_entries: impl FnMut(RecipeDeclaration<'a>, &'a [u8], usize) -> Result<E, ReadFailure>,
     ) -> Result<Vec<Member<'a, E>>, ReadFailure> {
