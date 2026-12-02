@@ -1,0 +1,520 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+use core::{fmt, num::NonZeroU64, ops::Range};
+use std::{borrow::Cow, collections::TryReserveError, io};
+
+use purrdf_lex::cbor::StructuralError;
+
+use crate::v2::fields::Fields;
+use crate::v2::{
+    FrameEnvelope, FrameField, Item, PayloadBudget, PayloadCapacity, PayloadCheck, PayloadDamage,
+    PayloadRefusal, PayloadResourceError, PayloadState, StoredState, WireError,
+};
+
+pub(in crate::v2) const REGISTRY: NonZeroU64 =
+    NonZeroU64::new(3).expect("registry three is nonzero");
+pub(in crate::v2) const TYPE: u8 = crate::v2::FrameType::Snapshot as u8;
+pub(super) const HEADER: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
+
+/// The role authenticated inside a snapshot frame's decoded payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SnapshotRole {
+    /// A catalog bootstrap committed by a following P5 frame.
+    Root = 1,
+    /// A layout manifest, directory or data page.
+    Block = 2,
+    /// A P6 authority statement.
+    Authority = 3,
+}
+
+/// The immutable local occurrence of a child named by a parent frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SnapshotLocation {
+    /// P1 digest of the decoded role and body.
+    pub digest: [u8; 32],
+    /// Byte offset from the start of this representation.
+    pub start: u64,
+    /// Length of the complete encoded frame.
+    pub encoded: u64,
+    /// Length of its decoded payload.
+    pub decoded: u64,
+}
+
+impl SnapshotLocation {
+    /// Resolve a backward address before issuing its physical read.
+    ///
+    /// # Errors
+    /// Rejects zero-length, overlapping or out-of-representation frames.
+    pub fn from_parent(
+        parent: u64,
+        digest: [u8; 32],
+        back: u64,
+        encoded: u64,
+        decoded: u64,
+    ) -> Result<Self, SnapshotError> {
+        if encoded == 0 || encoded > back {
+            return Err(SnapshotError::Extent);
+        }
+        Ok(Self {
+            digest,
+            start: parent.checked_sub(back).ok_or(SnapshotError::Extent)?,
+            encoded,
+            decoded,
+        })
+    }
+
+    pub(super) fn parse(fields: &mut Fields<'_>, parent: u64) -> Result<Self, SnapshotError> {
+        fields.record(4)?;
+        Self::from_parent(
+            parent,
+            *fields.fixed_bytes()?,
+            fields.uint()?,
+            fields.uint()?,
+            fields.uint()?,
+        )
+    }
+}
+
+/// Limits shared by one physical snapshot session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SnapshotBounds {
+    /// Maximum newly fetched role-2 catalog, manifest and child blocks.
+    pub blocks: u64,
+    /// Maximum physical range calls.
+    pub requests: u64,
+    /// Maximum requested bytes, including incomplete responses.
+    pub physical: u64,
+    /// Maximum length of one physical range.
+    pub per_request: u64,
+    /// Maximum logical bytes returned from one snapshot range, across all physical units.
+    pub range_output: u64,
+    /// Maximum cumulative declared decoded lengths.
+    pub decoded: u64,
+    /// Maximum encoded length of a checked bootstrap, located native, or enclosing P4 frame.
+    pub per_encoded_frame: u64,
+    /// Maximum declared decoded length per visited frame.
+    pub per_frame: u64,
+}
+
+/// Counters for actual requested ranges and admitted decode work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SnapshotTraffic {
+    /// Admitted role-2 fetches, including attempts returning a withheld range.
+    pub blocks: u64,
+    /// Number of physical callbacks invoked.
+    pub requests: u64,
+    /// Total requested bytes, including unavailable responses.
+    pub physical: u64,
+    /// Total decoded lengths admitted.
+    pub decoded: u64,
+    /// Native frames whose role and parent pin verified.
+    pub verified_frames: u64,
+}
+
+/// Failure to obtain bounded, verified snapshot data.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum SnapshotError {
+    /// This immutable extent lacks a snapshot locator.
+    NotPublished,
+    /// A range is outside its object, overlaps a parent or exceeds a wire bound.
+    Extent,
+    /// Caller resource limits refused the next range or decode.
+    Capacity,
+    /// The holder withheld the range.
+    Withheld,
+    /// The holder returned a different number of bytes than requested.
+    ResponseLength {
+        /// Number of bytes requested.
+        expected: usize,
+        /// Number returned by the callback.
+        received: usize,
+    },
+    /// Storage, role-bound digest, link, commit or caller pin disagrees.
+    Identity,
+    /// A frame, catalog or typed layout violates its required shape.
+    Structure,
+    /// The recovered manifest disagrees with the selected binding.
+    Selector,
+    /// Frame emission or signing failed.
+    Write(crate::v2::SegmentWriteError),
+    /// P4 declaration or pack member content could not be decoded.
+    TransportContent(Box<crate::v2::ReadFailure>),
+    /// The caller supplied no location for an external declaration.
+    NoLocation,
+    /// No eligible unit of a recipe was located in its declaring segment.
+    MissingUnit,
+    /// The transport could not read the occurrence.
+    Io(io::Error),
+    /// Wire grammar failed at a known byte.
+    Wire(WireError),
+    /// The CBOR sequence could not be structurally framed.
+    Framing(StructuralError),
+    /// The checked payload could not be materialized.
+    Resource(PayloadResourceError),
+    /// Host allocation refused an admitted resident buffer.
+    Allocation(TryReserveError),
+    /// P1 refused this storage representation.
+    PayloadRefused(PayloadRefusal),
+    /// P1 found damage in the returned payload.
+    Damaged(PayloadDamage),
+}
+
+impl fmt::Display for SnapshotError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotPublished => f.write_str("the object does not end in a snapshot publication"),
+            Self::Extent => f.write_str("snapshot frame extent is invalid"),
+            Self::Capacity => f.write_str("snapshot operation exceeded the caller's capacity"),
+            Self::Withheld => f.write_str("the requested snapshot range was withheld"),
+            Self::ResponseLength { expected, received } => {
+                write!(f, "expected {expected} snapshot bytes, received {received}")
+            }
+            Self::Identity => f.write_str("snapshot identity check failed"),
+            Self::Structure => f.write_str("invalid snapshot structure"),
+            Self::Selector => f.write_str("snapshot binding differs from its selector"),
+            Self::Write(e) => e.fmt(f),
+            Self::TransportContent(e) => e.fmt(f),
+            Self::NoLocation => f.write_str("no authorized location for external snapshot object"),
+            Self::MissingUnit => f.write_str("missing eligible snapshot recipe unit"),
+            Self::Io(e) => e.fmt(f),
+            Self::Wire(e) => e.fmt(f),
+            Self::Framing(e) => e.fmt(f),
+            Self::Resource(e) => e.fmt(f),
+            Self::Allocation(e) => e.fmt(f),
+            Self::PayloadRefused(e) => write!(f, "snapshot payload refused ({e:?})"),
+            Self::Damaged(e) => write!(f, "snapshot payload damaged ({e:?})"),
+        }
+    }
+}
+purrdf_lex::error_source!(SnapshotError => {
+    Self::Write(e) => e,
+    Self::TransportContent(e) => e.as_ref(),
+    Self::Damaged(PayloadDamage::DecodeFailed(e)) => e,
+    Self::Io(e) => e,
+    Self::Wire(e) => e,
+    Self::Framing(e) => e,
+    Self::Resource(e) => e,
+    Self::Allocation(e) => e,
+});
+
+impl purrdf_hash::error::StructuredError for SnapshotError {
+    purrdf_hash::error_visit! {
+        NotPublished => "gts-snapshot-not-published" {},
+        Extent => "gts-snapshot-extent" {},
+        Capacity => "gts-snapshot-capacity" {},
+        Withheld => "gts-snapshot-withheld" {},
+        ResponseLength { expected, received } => "gts-snapshot-response-length" {
+            "expected" => ByteCount(*expected as u128), "received" => ByteCount(*received as u128),
+        },
+        Identity => "gts-snapshot-identity" {},
+        Structure => "gts-snapshot-structure" {},
+        Selector => "gts-snapshot-selector" {},
+        Write(cause) => "gts-snapshot-write" { "cause" => Cause(cause) },
+        TransportContent(cause) => "gts-snapshot-transport-content" { "cause" => Cause(cause.as_ref()) },
+        NoLocation => "gts-snapshot-no-location" {},
+        MissingUnit => "gts-snapshot-missing-unit" {},
+        Io(cause) => "gts-snapshot-io" { "cause" => Cause(cause) },
+        Wire(cause) => "gts-snapshot-wire" { "cause" => Cause(cause) },
+        Framing(cause) => "gts-snapshot-framing" { "cause" => Cause(cause) },
+        Resource(cause) => "gts-snapshot-resource" { "cause" => Cause(cause) },
+        Allocation(cause) => "gts-snapshot-allocation" { "cause" => Cause(cause) },
+        PayloadRefused(cause) => "gts-snapshot-payload-refused" { "cause" => Cause(cause) },
+        Damaged(cause) => "gts-snapshot-damage" { "cause" => Cause(cause) },
+    }
+}
+purrdf_lex::variant_from!(SnapshotError { Write(crate::v2::SegmentWriteError), Io(io::Error), Wire(WireError), Framing(StructuralError), Resource(PayloadResourceError), Allocation(TryReserveError) });
+
+/// An exact encoded native frame and its verified decoded payload.
+///
+/// Plain bodies borrow the resident frame when accessed.
+#[derive(Debug)]
+pub struct SnapshotBlock {
+    encoded: Vec<u8>,
+    decompressed: Option<Vec<u8>>,
+    payload: Range<usize>,
+}
+
+impl SnapshotBlock {
+    /// Exact envelope bytes, including P6 signature entries.
+    #[must_use]
+    pub fn encoded(&self) -> &[u8] {
+        &self.encoded
+    }
+    /// Complete decoded metadata or page including its role.
+    #[must_use]
+    pub fn payload(&self) -> &[u8] {
+        self.decompressed
+            .as_deref()
+            .unwrap_or_else(|| &self.encoded[self.payload.clone()])
+    }
+    /// One deterministic CBOR value following the authenticated role tag.
+    #[must_use]
+    pub fn body(&self) -> &[u8] {
+        // A checked native payload starts with a two-item array and a one-byte role.
+        &self.payload()[2..]
+    }
+}
+
+/// A caller-owned, synchronous range reader for one immutable object.
+#[derive(Debug)]
+pub struct SnapshotReader<R> {
+    pub(super) reader: R,
+    pub(super) size: u64,
+    pub(super) limits: SnapshotBounds,
+    pub(super) usage: SnapshotTraffic,
+}
+
+impl<R: SnapshotRangeInput> SnapshotReader<R> {
+    /// Bind a checked object extent to an exact range transport and capacities.
+    pub const fn new(size: u64, limits: SnapshotBounds, read: R) -> Self {
+        Self {
+            reader: read,
+            size,
+            limits,
+            usage: SnapshotTraffic {
+                blocks: 0,
+                requests: 0,
+                physical: 0,
+                decoded: 0,
+                verified_frames: 0,
+            },
+        }
+    }
+
+    /// Return the work attempted through this reader.
+    #[must_use]
+    pub const fn traffic(&self) -> SnapshotTraffic {
+        self.usage
+    }
+
+    pub(super) fn admit_decode(&mut self, length: u64) -> Result<(), SnapshotError> {
+        self.usage.admit(self.limits, length)
+    }
+
+    pub(super) fn fetch(&mut self, start: u64, length: u64) -> Result<Vec<u8>, SnapshotError> {
+        start
+            .checked_add(length)
+            .filter(|&v| v <= self.size)
+            .ok_or(SnapshotError::Extent)?;
+        if length > self.limits.range_output {
+            return Err(SnapshotError::Capacity);
+        }
+        let bytes = self
+            .reader
+            .range(start, length, self.limits, &mut self.usage)?;
+        if bytes.len() as u64 != length {
+            return Err(SnapshotError::ResponseLength {
+                expected: usize::try_from(length).map_err(|_| SnapshotError::Capacity)?,
+                received: bytes.len(),
+            });
+        }
+        Ok(bytes)
+    }
+
+    /// Read and verify an entire native frame under its parent's location.
+    ///
+    /// # Errors
+    /// Returns the failed physical, admission, identity or role check before exposing bytes.
+    pub fn read_block(
+        &mut self,
+        location: SnapshotLocation,
+        role: SnapshotRole,
+    ) -> Result<SnapshotBlock, SnapshotError> {
+        if location.encoded == 0 {
+            return Err(SnapshotError::Extent);
+        }
+        if location.encoded > self.limits.per_encoded_frame
+            || (role == SnapshotRole::Block && self.usage.blocks >= self.limits.blocks)
+        {
+            return Err(SnapshotError::Capacity);
+        }
+        let preceding = self.usage;
+        self.admit_decode(location.decoded)?;
+        if role == SnapshotRole::Block {
+            self.usage.blocks += 1;
+        }
+        let encoded = self.fetch(location.start, location.encoded);
+        if encoded.is_err() && self.usage.requests == preceding.requests {
+            self.usage = preceding;
+        }
+        let encoded = encoded?;
+        let frame = exact_frame(&encoded)?;
+        if frame.read_field(FrameField::DecodedLength).uint()? != location.decoded
+            || frame.read_field(FrameField::PayloadDigest).fixed_bytes()? != &location.digest
+        {
+            return Err(SnapshotError::Identity);
+        }
+        let decoded = checked_native(&frame, role, location.encoded, location.decoded)?;
+        let (payload, decompressed) = match decoded {
+            Cow::Borrowed(bytes) => {
+                let end = frame.start(FrameField::Identifier);
+                (end - bytes.len()..end, None)
+            }
+            Cow::Owned(bytes) => (0..bytes.len(), Some(bytes)),
+        };
+        self.usage.verified_frames += 1;
+        Ok(SnapshotBlock {
+            encoded,
+            decompressed,
+            payload,
+        })
+    }
+}
+
+pub(super) fn exact_frame(bytes: &[u8]) -> Result<FrameEnvelope<'_>, SnapshotError> {
+    Item::first(bytes)?
+        .filter(|item| item.bytes().len() == bytes.len())
+        .ok_or(SnapshotError::Structure)?
+        .frame()?
+        .ok_or(SnapshotError::Structure)
+}
+
+pub(super) fn checked_native<'a>(
+    frame: &FrameEnvelope<'a>,
+    role: SnapshotRole,
+    encoded: u64,
+    decoded: u64,
+) -> Result<Cow<'a, [u8]>, SnapshotError> {
+    if frame.field(FrameField::FrameType) != [TYPE]
+        || frame.field(FrameField::Critical) != [0xf4]
+        || frame.field(FrameField::Transparent) != [0xf4]
+        || frame.field(FrameField::Content) != [0x80]
+    {
+        return Err(SnapshotError::Structure);
+    }
+    frame
+        .read_field(FrameField::Identifier)
+        .fixed_bytes::<32>()?;
+    frame.check_signatures(REGISTRY)?;
+    let mut budget = PayloadBudget::new(PayloadCapacity {
+        stored_bytes_per_frame: encoded,
+        decoded_bytes_per_frame: decoded,
+        decoded_bytes_per_read: decoded,
+    });
+    let wire = frame.payload_wire(REGISTRY);
+    let PayloadCheck {
+        stored,
+        state,
+        malformed,
+        ..
+    } = frame.check_payload(wire, &mut budget)?;
+    if let Some(error) = malformed {
+        return Err(error.into());
+    }
+    if stored == Some(StoredState::Mismatch) {
+        return Err(SnapshotError::Identity);
+    }
+    let payload = match state {
+        PayloadState::Verified(p) => p,
+        PayloadState::Unchecked(reason) => return Err(SnapshotError::PayloadRefused(reason)),
+        PayloadState::Damaged(reason) => return Err(SnapshotError::Damaged(reason)),
+    };
+    if frame_role(frame, &payload, wire.compressed_length().is_some())? != role {
+        return Err(SnapshotError::Structure);
+    }
+    Ok(payload)
+}
+
+/// Common role and deterministic body grammar for sparse and sequential readers.
+pub(in crate::v2) fn frame_role(
+    frame: &FrameEnvelope<'_>,
+    payload: &[u8],
+    compressed: bool,
+) -> Result<SnapshotRole, WireError> {
+    payload_role(payload).map_err(|error| {
+        let start = frame.start(FrameField::Payload);
+        let offset = if compressed {
+            start
+        } else {
+            start
+                .saturating_add(purrdf_lex::cbor::head::head_len(payload.len() as u64))
+                .saturating_add(error.offset)
+        };
+        WireError::new(error.reason, offset)
+    })
+}
+
+fn payload_role(payload: &[u8]) -> Result<SnapshotRole, WireError> {
+    let mut fields = Fields::new(payload);
+    fields.record(2)?;
+    let offset = fields.offset();
+    let role = match fields.uint()? {
+        1 => SnapshotRole::Root,
+        2 => SnapshotRole::Block,
+        3 => SnapshotRole::Authority,
+        _ => {
+            return Err(WireError::new(
+                crate::v2::MalformedReason::UnregisteredValue,
+                offset,
+            ));
+        }
+    };
+    fields.closed_value()?;
+    fields.finish()?;
+    Ok(role)
+}
+impl SnapshotTraffic {
+    pub(super) fn admit(
+        &mut self,
+        limits: SnapshotBounds,
+        length: u64,
+    ) -> Result<(), SnapshotError> {
+        self.decoded = self
+            .decoded
+            .checked_add(length)
+            .filter(|&n| n <= limits.decoded && length <= limits.per_frame)
+            .ok_or(SnapshotError::Capacity)?;
+        Ok(())
+    }
+}
+
+/// A direct byte-range callback or a resolver for an explicitly declared P4 object.
+pub trait SnapshotRangeInput {
+    /// Return exactly the requested logical interval and charge every physical request and decode.
+    ///
+    /// # Errors
+    /// Returns typed capacity, range, transport and integrity failures.
+    fn range(
+        &mut self,
+        start: u64,
+        length: u64,
+        limits: SnapshotBounds,
+        usage: &mut SnapshotTraffic,
+    ) -> Result<Vec<u8>, SnapshotError>;
+}
+impl<R: FnMut(u64, &mut [u8]) -> io::Result<Option<usize>>> SnapshotRangeInput for R {
+    fn range(
+        &mut self,
+        start: u64,
+        length: u64,
+        limits: SnapshotBounds,
+        usage: &mut SnapshotTraffic,
+    ) -> Result<Vec<u8>, SnapshotError> {
+        let physical = usage
+            .physical
+            .checked_add(length)
+            .filter(|&n| {
+                n <= limits.physical
+                    && length <= limits.per_request
+                    && usage.requests < limits.requests
+            })
+            .ok_or(SnapshotError::Capacity)?;
+        let count = usize::try_from(length).map_err(|_| SnapshotError::Capacity)?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(count)?;
+        bytes.resize(count, 0);
+        usage.physical = physical;
+        usage.requests += 1;
+        let got = self(start, &mut bytes)?.ok_or(SnapshotError::Withheld)?;
+        if got != count {
+            return Err(SnapshotError::ResponseLength {
+                expected: count,
+                received: got,
+            });
+        }
+        Ok(bytes)
+    }
+}

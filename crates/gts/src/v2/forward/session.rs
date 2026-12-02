@@ -196,6 +196,15 @@ pub enum Event<'a> {
     Arrival(Arrival, Value<'a>),
     /// Arrival of an ordinary frame identifier.
     Identifier(Arrival, Digest),
+    /// A native publication verified at this immutable prefix.
+    SnapshotPublication {
+        /// File-relative segment ordinal.
+        segment: u64,
+        /// First byte after its locator.
+        end: u64,
+        /// Checked catalog, reusable against the same immutable representation.
+        catalog: crate::v2::snapshot::SnapshotCatalog,
+    },
     /// A checked index claim differs from the observed prefix.
     IndexMismatch {
         /// File-relative segment ordinal.
@@ -618,7 +627,7 @@ impl EndChain<'_> {
         budget
             .visibility
             .observe(wire.frame_type, Some(self.registry));
-        let kind = wire.frame_type.and_then(FrameType::from_code);
+        let kind = wire.kind;
         self.storage.frame(
             extent.offset,
             extent.length,
@@ -650,6 +659,9 @@ impl EndChain<'_> {
                     PayloadVerdict::read(&checked_payload.state),
                 )
             };
+        let payload_malformed = wire
+            .decoded_snapshot_error(&envelope, decoded)
+            .or(payload_malformed);
         let (malformed, claim) = envelope.commit_claim(&wire, payload_malformed, budget.payload);
         let mut findings = FrameFindings {
             wire: malformed.filter(|_| kind != Some(FrameType::Parity)),
@@ -710,6 +722,22 @@ impl EndChain<'_> {
             .retain(link, claim)
             .map_err(crate::v2::SegmentCheckError::Range)
             .map_err(ReadFailure::Segment)?;
+        if self.registry.get() >= crate::v2::snapshot::transport::REGISTRY.get() {
+            self.storage.snapshot.frame(
+                extent.offset,
+                self.next_position,
+                &self.opener,
+                &envelope,
+                crate::v2::snapshot::linked_payload(
+                    link,
+                    decoded,
+                    matches!(verdict, PayloadVerdict::Unchecked(_)),
+                    stored,
+                    malformed,
+                ),
+                commit.map(|c| c.valid),
+            );
+        }
         let (signature_checks, authenticates) = if let Some(id) = link.effective_identifier {
             let scope = SignatureScope {
                 registry: self.registry,
@@ -1301,7 +1329,10 @@ impl<'keys> Stream<'keys> {
                         state,
                     ));
                     next_ordinal += 1;
-                } else if let (Some(scope), Some(claim)) = (&mut scope, item.storage_claim()) {
+                } else if let Some((scope, claim)) = scope
+                    .as_mut()
+                    .and_then(|s| item.storage_claim(s.registry).map(|claim| (s, claim)))
+                {
                     let prefix = &item.prefix;
                     scope.storage.hint(
                         prefix.start(),
@@ -1433,7 +1464,7 @@ impl<'keys> Stream<'keys> {
         let opener = match item.classify(registry) {
             Ok(ItemKind::Header) => Header::decode(item),
             Ok(ItemKind::Resync) => Header::decode_resync(item),
-            Ok(kind @ (ItemKind::Offsets | ItemKind::Locator)) => {
+            Ok(kind @ (ItemKind::Offsets | ItemKind::Locator | ItemKind::SnapshotLocator)) => {
                 if let Some(scope) = scope {
                     scope
                         .storage
@@ -2112,7 +2143,7 @@ impl<'keys> Stream<'keys> {
                             &mut self.context.payload,
                         ))?;
                 let payload = PendingPayload::save(payload);
-                let kind = wire.frame_type.and_then(FrameType::from_code);
+                let kind = wire.kind;
                 let mut file_end = segment.file_end;
                 record_frame_end(&mut file_end, envelope.transparent(), kind, None, false);
                 let provisional = ProvisionalItem {
@@ -2175,7 +2206,7 @@ impl<'keys> Stream<'keys> {
                     },
                 ));
             }
-            if let Some(claim) = item.storage_claim() {
+            if let Some(claim) = item.storage_claim(registry) {
                 return Ok(claim.malformed().then_some(ProvisionalItem {
                     left_out: 0,
                     file_end,
@@ -2212,7 +2243,7 @@ impl<'keys> Stream<'keys> {
                 0
             }
             _ if self.skipped_items.is_some() => 1,
-            Ok(ItemKind::Offsets | ItemKind::Locator) => 0,
+            Ok(ItemKind::Offsets | ItemKind::Locator | ItemKind::SnapshotLocator) => 0,
             _ if self.segment.is_some() => {
                 if !value.names_closing_hint() {
                     file_end.observe_uncommitted();
@@ -2434,7 +2465,7 @@ impl<'keys> Stream<'keys> {
         } else {
             match Item::classify_prefix(item.prefix.bytes(), segment.registry) {
                 Ok(ItemKind::Header | ItemKind::Resync) => return Ok(()),
-                Ok(ItemKind::Locator | ItemKind::Offsets) => false,
+                Ok(ItemKind::Locator | ItemKind::Offsets | ItemKind::SnapshotLocator) => false,
                 _ => true,
             }
         };
@@ -2569,7 +2600,11 @@ impl<'keys> Stream<'keys> {
         {
             return Err(ReadFailure::Generation(Generation::Unrecognized));
         }
-        let storage_claim = item.storage_claim();
+        let storage_claim = item.storage_claim(
+            self.segment
+                .as_ref()
+                .map_or(NonZeroU64::MAX, |s| s.registry),
+        );
         let header = item.elided_opener();
         let (prefix, capture) = item.into_parts();
         let envelope = capture.as_ref().and_then(FrameCapture::envelope);
@@ -2682,6 +2717,12 @@ impl<'keys> Stream<'keys> {
                         finding,
                     });
                 })?;
+            if matches!(
+                claim,
+                crate::v2::forward::storage::Claim::SnapshotLocator(_)
+            ) {
+                segment.emit_publication(prefix.end(), emit);
+            }
             segment.next_position += 1;
             self.previous = Some(KeptItem {
                 prefix,
@@ -2770,6 +2811,9 @@ impl<'keys> Stream<'keys> {
                                 finding,
                             });
                         })?;
+                        if kind == ItemKind::SnapshotLocator {
+                            segment.emit_publication(prefix.end(), emit);
+                        }
                         segment.next_position += 1;
                     }
                 }
@@ -2934,6 +2978,17 @@ impl<'keys> Stream<'keys> {
 }
 
 impl Segment {
+    fn emit_publication(&self, end: u64, emit: &mut impl FnMut(Event<'_>)) {
+        if let Some((valid_end, catalog)) = self.storage.snapshot.publication()
+            && valid_end == end
+        {
+            emit(Event::SnapshotPublication {
+                segment: self.ordinal,
+                end,
+                catalog,
+            });
+        }
+    }
     fn opaque_item(
         &mut self,
         prefix: &KeptPrefix,
@@ -3021,7 +3076,7 @@ impl Segment {
         context
             .visibility
             .observe(checked.frame_type, Some(self.registry));
-        let kind = checked.frame_type.and_then(FrameType::from_code);
+        let kind = checked.kind;
         debug_assert_eq!(self.next_position, position);
         self.next_position += 1;
         self.storage.frame(
@@ -3100,6 +3155,22 @@ impl Segment {
             .chain
             .retain(link, checked.commit_claim)
             .map_err(|error| ReadFailure::Segment(crate::v2::SegmentCheckError::Range(error)))?;
+        if self.registry.get() >= crate::v2::snapshot::transport::REGISTRY.get() {
+            self.storage.snapshot.frame(
+                prefix.start(),
+                position,
+                &self.opener,
+                &envelope,
+                crate::v2::snapshot::linked_payload(
+                    link,
+                    inner,
+                    matches!(checked.payload.state, PayloadState::Unchecked(_)),
+                    checked.payload.stored,
+                    checked.malformed,
+                ),
+                commit.map(|c| c.valid),
+            );
+        }
         let segment = self.ordinal;
         let (signature_checks, authenticates) = if let Some(id) = link.effective_identifier {
             let scope = SignatureScope {

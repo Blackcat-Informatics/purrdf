@@ -112,6 +112,7 @@ impl Kind {
             FrameType::Value => Self::LooseValue,
             FrameType::Chunk | FrameType::Blob | FrameType::Recipe => Self::LooseBlob,
             FrameType::Parity => Self::Parity,
+            FrameType::Snapshot => Self::Other,
         }
     }
 

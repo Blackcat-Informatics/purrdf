@@ -30,13 +30,13 @@ pub(super) fn copy_bytes(bytes: &[u8]) -> Result<Vec<u8>, TryReserveError> {
     Ok(owned)
 }
 
-pub(super) fn write_option<W: Write + ?Sized, T>(
+pub(super) fn write_option<W: Write + ?Sized, T, E: From<io::Error>>(
     writer: &mut W,
     value: Option<T>,
-    field: impl FnOnce(&mut W, T) -> io::Result<()>,
-) -> io::Result<()> {
+    field: impl FnOnce(&mut W, T) -> Result<(), E>,
+) -> Result<(), E> {
     match value {
-        None => writer.write_all(&[0x81, 1]),
+        None => Ok(writer.write_all(&[0x81, 1])?),
         Some(value) => {
             writer.write_all(&[0x82, 2])?;
             field(writer, value)

@@ -55,10 +55,12 @@ pub enum FrameType {
     Index = 15,
     /// Recovery parity.
     Parity = 16,
+    /// Native snapshot metadata or layout payload from the registry-three proposal.
+    Snapshot = 19,
 }
 
 impl FrameType {
-    /// Resolve a registry code this reader recognizes.
+    /// Resolve a type in the closed generation-two registry version one.
     #[must_use]
     pub const fn from_code(code: u64) -> Option<Self> {
         Some(match code {
@@ -82,10 +84,25 @@ impl FrameType {
         })
     }
 
+    /// Resolve core types and the snapshot type when the segment declares its registry.
+    #[must_use]
+    pub const fn from_registry(code: u64, registry: NonZeroU64) -> Option<Self> {
+        if code == Self::Snapshot as u64
+            && registry.get() >= super::snapshot::transport::REGISTRY.get()
+        {
+            Some(Self::Snapshot)
+        } else {
+            Self::from_code(code)
+        }
+    }
+
     /// The registry's critical flag.
     #[must_use]
     pub const fn critical(self) -> bool {
-        !matches!(self, Self::Commit | Self::Index | Self::Parity)
+        !matches!(
+            self,
+            Self::Commit | Self::Index | Self::Parity | Self::Snapshot
+        )
     }
 
     /// The registry's transparent flag.
@@ -108,6 +125,8 @@ pub enum UnknownFrameType {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct FrameCheck<'a> {
+    /// Registered type resolved against the segment's declared registry.
+    pub kind: Option<FrameType>,
     /// Element 1 when it is a deterministic unsigned integer.
     pub frame_type: Option<u64>,
     /// The result for an unimplemented type in a newer registry.
@@ -184,6 +203,7 @@ impl ElidedFields {
 #[derive(Debug)]
 pub(super) struct ElidedContent {
     pub(super) shape: Result<(), WireError>,
+    pub(super) empty_record: bool,
     pub(super) parity: Option<ParityClaim>,
     pub(super) identities: [Option<([u8; DIGEST_LENGTH], [u8; DIGEST_LENGTH])>; 2],
 }
@@ -196,6 +216,7 @@ pub(super) struct ElidedSignatures {
 }
 
 pub(super) struct FrameWire<'a> {
+    pub(super) kind: Option<FrameType>,
     pub(super) frame_type: Option<u64>,
     pub(super) unknown_type: Option<UnknownFrameType>,
     pub(super) link: LinkCheck,
@@ -206,6 +227,33 @@ pub(super) struct FrameWire<'a> {
 }
 
 impl FrameWire<'_> {
+    pub(super) fn decoded_snapshot_error(
+        &self,
+        envelope: &FrameEnvelope<'_>,
+        decoded: Option<&[u8]>,
+    ) -> Option<WireError> {
+        if self.kind != Some(FrameType::Snapshot) {
+            return None;
+        }
+        super::snapshot::transport::frame_role(
+            envelope,
+            decoded?,
+            self.payload.compressed_length().is_some(),
+        )
+        .err()
+    }
+
+    fn snapshot_payload_error(
+        &self,
+        envelope: &FrameEnvelope<'_>,
+        state: &PayloadState<'_>,
+    ) -> Option<WireError> {
+        match state {
+            PayloadState::Verified(bytes) => self.decoded_snapshot_error(envelope, Some(bytes)),
+            _ => None,
+        }
+    }
+
     pub(super) const fn passes_framing(&self) -> bool {
         self.malformed.is_none()
             && !self.parity_envelope_damaged
@@ -326,8 +374,12 @@ impl<'a> FrameEnvelope<'a> {
         payload: PayloadCheck<'a>,
         budget: &PayloadBudget,
     ) -> FrameCheck<'a> {
-        let (malformed, commit_claim) = self.commit_claim(wire, payload.malformed, budget);
+        let payload_error = wire
+            .snapshot_payload_error(self, &payload.state)
+            .or(payload.malformed);
+        let (malformed, commit_claim) = self.commit_claim(wire, payload_error, budget);
         FrameCheck {
+            kind: wire.kind,
             frame_type: wire.frame_type,
             unknown_type: wire.unknown_type,
             link: wire.link,
@@ -345,7 +397,7 @@ impl<'a> FrameEnvelope<'a> {
         payload_malformed: Option<WireError>,
         budget: &PayloadBudget,
     ) -> (Option<WireError>, Option<CommitClaim<'a>>) {
-        let known = wire.frame_type.and_then(FrameType::from_code);
+        let known = wire.kind;
         let mut malformed = wire
             .malformed
             .or_else(|| self.check_type_length(known))
@@ -412,7 +464,9 @@ impl<'a> FrameEnvelope<'a> {
         let frame_type = self.read_field(FrameField::FrameType).uint();
         let critical = self.read_field(FrameField::Critical).boolean();
         let transparent = self.read_field(FrameField::Transparent).boolean();
-        let known = frame_type.ok().and_then(FrameType::from_code);
+        let known = frame_type
+            .ok()
+            .and_then(|code| FrameType::from_registry(code, registry));
         let outer = self.check_outer_fields(frame_type, known, critical, transparent, registry);
         let unknown_type = match (frame_type, known, critical, transparent) {
             (Ok(code @ 1..), None, Ok(critical), Ok(_)) if registry.get() > REGISTRY_VERSION => {
@@ -437,6 +491,7 @@ impl<'a> FrameEnvelope<'a> {
                 || self.field(FrameField::Storage) != [0x81, 1]
                 || self.field_length(FrameField::Signatures) != 1);
         FrameWire {
+            kind: known,
             frame_type: frame_type.ok(),
             unknown_type,
             link,
@@ -476,6 +531,17 @@ impl<'a> FrameEnvelope<'a> {
                 self.start(FrameField::Transparent),
             ));
         }
+        if known == Some(FrameType::Snapshot)
+            && !self.content_elision().map_or_else(
+                || self.field(FrameField::Content) == [0x80],
+                |content| content.empty_record,
+            )
+        {
+            return Err(WireError::new(
+                MalformedReason::ForbiddenCombination,
+                self.start(FrameField::FrameType),
+            ));
+        }
         Ok(())
     }
 
@@ -485,7 +551,7 @@ impl<'a> FrameEnvelope<'a> {
         check_type_length(known?, length, offset).err()
     }
 
-    fn check_signatures(&self, registry: NonZeroU64) -> Result<(), WireError> {
+    pub(super) fn check_signatures(&self, registry: NonZeroU64) -> Result<(), WireError> {
         if let Some(signatures) = self.elision.and_then(|fields| fields.signatures.as_ref()) {
             return if registry.get() <= REGISTRY_VERSION {
                 signatures.known_registry
@@ -517,7 +583,9 @@ impl<'a> FrameEnvelope<'a> {
 
     pub(super) fn check_range_head(&self, registry: NonZeroU64) -> Result<(), WireError> {
         let frame_type = self.read_field(FrameField::FrameType).uint();
-        let known = frame_type.ok().and_then(FrameType::from_code);
+        let known = frame_type
+            .ok()
+            .and_then(|code| FrameType::from_registry(code, registry));
         self.check_outer_fields(
             frame_type,
             known,

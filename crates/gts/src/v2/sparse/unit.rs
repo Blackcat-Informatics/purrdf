@@ -5,7 +5,7 @@ use core::num::NonZeroU64;
 
 use crate::v2::fields::{copy_bytes, push};
 use crate::v2::read::blob::{Member, Pack, UnitDeclaration};
-use crate::v2::{DIGEST_LENGTH, FrameType, MalformedReason, ValueName};
+use crate::v2::{DIGEST_LENGTH, FrameType, ValueName};
 
 use super::frame::LocalFrame;
 use super::{RangeReason, Stop};
@@ -55,15 +55,8 @@ pub(super) fn pack_units(
     mut claimed: impl Iterator<Item = u64>,
     output: &mut Vec<RangeUnit>,
 ) -> Result<(), Stop> {
-    let invalid = Stop::Unknown(RangeReason::Payload);
-    let mut content = frame.content();
-    content.record(2)?;
-    let count = content.positive(MalformedReason::OutOfRange)?;
-    let reported_units = content.uint()?;
-    let pack = Pack::read(frame.payload(), count.get(), registry).map_err(Stop::content)?;
-    if pack.unit_length != u128::from(reported_units) {
-        return Err(invalid);
-    }
+    let pack =
+        Pack::from_frame(frame.content(), frame.payload(), registry).map_err(Stop::content)?;
     let members = pack.members().map_err(Stop::content)?;
     let mut next = claimed.next();
     for (index, member) in members.iter().enumerate() {

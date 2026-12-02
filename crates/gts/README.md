@@ -72,6 +72,48 @@ The answer verifies the fetched frames locally. Use a whole read to
 establish whether the index omitted matching content, or when you need the
 file's chain, committed content, or authentication.
 
+Use `v2::snapshot::SnapshotWriter` to append native layout blocks and publish a
+catalog to a non-seekable sink. The caller supplies the immutable source's
+current length and certified offers with their first eligible source positions.
+Publication groups up to 16 consecutive keys per catalog page within the
+writer's decoded frame limit. It checks the entire catalog and closing extent
+before emitting pages. A sink error can leave a partial append. Keep the previous
+immutable extent and pin addressable until the new publication is complete and
+durable.
+Use `append_derivation` or `append_checkpoint` to issue a complete signed
+assertion segment that can also be distributed independently.
+`SnapshotReader::open` checks the publication at an immutable extent's end.
+`BootstrapRead::Exact` fetches the locator and then its bounded segment.
+`BootstrapRead::Prefetch` can fetch both in one logical suffix of up to 429
+bytes. A declared P4 object charges the actual carrier or external ranges
+required to serve it. Exact fallback retains any reads already charged.
+`SnapshotReader::select` opens the default manifest directly or follows
+catalog pages for a named state, dataset or manifest. Supply a trusted
+publication pin to authenticate the inventory. Derivation and freshness each
+require their own evidence. A missing range or exhausted budget returns an error.
+
+A whole generation-two read records each verified catalog and its immutable
+prefix length in `RdfGraph::snapshot_publications`. An incremental read emits
+`forward::Event::SnapshotPublication` for the verified prefix when its closing
+item arrives. Further items can invalidate the locator at a later extent. The native
+metadata frames advance the ordinary P1 chain and P5 ranges. The RDF fold
+retains the source data and its independently named earlier state. A misplaced
+or false locator produces a storage finding. Registry-three snapshot support is
+an extension to the registry-one implementation. The registry coverage diagnostic
+identifies later segment registries.
+
+The direct callback supplies exact immutable byte ranges. For a P4 blob,
+`DeclaredSnapshot` takes its certified declaration and a resolver for the
+first eligible unit occurrences. External storage also requires a caller-bound
+location and immutable extent. A partial recipe read verifies its overlapping
+units. For a partial external or recipe read, verify the native role, digest
+and path against the caller's pin. All sources share the request, physical byte
+and decoded byte allowances. `SnapshotBounds::range_output` bounds the logical
+bytes assembled for one range across physical units. The per-frame encoded limit covers each closing root and commit, each
+located native frame, and each enclosing P4 frame. Each requested role-2 block consumes one
+additional block allowance. Read the actual counters through
+`SnapshotReader::traffic`.
+
 Use `v2::compact` to write canonical form 1 from a whole-file fold. It
 preserves hidden content and blob declarations, reports typed refusals
 before writing, and returns the source read's coverage alongside the outcome.

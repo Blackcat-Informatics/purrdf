@@ -4,10 +4,12 @@
 //! Cross-engine derivation and release decisions on native signed frame ranges.
 
 use super::NativeReconstruction;
+use crate::cose::SigningKeyRef;
 use crate::v2::snapshot::{
     AuthorityFrame, AuthorityRejection, CheckpointGrant, Derivation, DerivationGrant,
     DerivationScope, Freshness, ManifestIntegrity, ProjectionVariant, PublicCheckpoint,
-    SelectedSnapshot, authority_statement_issuer, check_derivation, check_freshness,
+    SelectedSnapshot, SnapshotError, SnapshotLocation, SnapshotWriter, authority_statement_issuer,
+    check_derivation, check_freshness,
 };
 use crate::v2::{FrameField, Header, HeldKey, Item, SignatureInputs};
 use purrdf_hash::hex;
@@ -56,6 +58,48 @@ fn statement(bytes: &[u8]) -> &[u8] {
         .unwrap()
         .strip_prefix(&[0x82, 3])
         .unwrap()
+}
+
+fn check_issued_frame(
+    v: &json::Value,
+    label: &str,
+    seed: u8,
+    issue: impl Fn(
+        &mut SnapshotWriter<Vec<u8>>,
+        SigningKeyRef<'_>,
+    ) -> Result<SnapshotLocation, SnapshotError>,
+) {
+    let key = purrdf_ed25519::SigningKey::from_bytes(&[seed; 32]);
+    let role = v["envelopes"][label]["key"].as_str().unwrap();
+    assert_eq!(
+        key.verifying_key().as_bytes(),
+        &digest(&v["public_keys"][role])
+    );
+    let reference = envelope(v, label);
+    let start = v["envelopes"][label]["authority_offset"].as_u64().unwrap();
+    let encoded = v["envelopes"][label]["authority_length"].as_u64().unwrap();
+    let decoded = (statement(&reference).len() + 2) as u64;
+    let mut short = SnapshotWriter::new(Vec::new(), 0, decoded - 1).unwrap();
+    assert!(matches!(
+        issue(&mut short, SigningKeyRef::Ed25519(&key)),
+        Err(SnapshotError::Capacity)
+    ));
+    assert_eq!(short.position(), start);
+    // A preparation refusal preserves the chain and the next available offset.
+    assert_eq!(short.append_block(&[0x80]).unwrap().start, start);
+    let mut exact = SnapshotWriter::new(Vec::new(), 0, decoded).unwrap();
+    let location = issue(&mut exact, SigningKeyRef::Ed25519(&key)).unwrap();
+    assert_eq!(
+        (location.start, location.encoded, location.decoded),
+        (start, encoded, decoded)
+    );
+    assert_eq!(exact.into_inner(), reference);
+    let mut embedded = SnapshotWriter::new(Vec::new(), 19, decoded).unwrap();
+    embedded.append_block(&[0x80]).unwrap();
+    let prefix = embedded.position();
+    let relocated = issue(&mut embedded, SigningKeyRef::Ed25519(&key)).unwrap();
+    assert_eq!(relocated.start, prefix + start);
+    assert_eq!(&embedded.into_inner()[(prefix - 19) as usize..], reference);
 }
 fn with_keys(v: &json::Value, test: impl FnOnce(&SignatureInputs<'_>)) {
     let roles = ["certifier", "publisher", "release"];
@@ -189,6 +233,11 @@ fn independently_signed_derivations_distinguish_trust_rebuild_and_block_identity
                         .unwrap();
                     assert_eq!(issued, statement(&envelope(&v, label)));
                     assert_eq!(authority_statement_issuer(&issued).unwrap(), signer);
+                    if label == "base" {
+                        check_issued_frame(&v, label, 1, |writer, key| {
+                            writer.append_derivation(&verified_public_layout, key)
+                        });
+                    }
                     "rebuilt"
                 }
                 Derivation::Contradicted => "contradicted",
@@ -213,15 +262,19 @@ fn release_selection_is_scoped_external_and_independent_of_proof_order() {
         history,
     };
     let mut issued = Vec::new();
-    PublicCheckpoint {
+    let selected = PublicCheckpoint {
         history,
         release: 7,
         state: digest(&v["source_state"]),
-    }
-    .write_statement(&grant.signer, &mut issued)
-    .unwrap();
+    };
+    selected
+        .write_statement(&grant.signer, &mut issued)
+        .unwrap();
     assert_eq!(issued, statement(&envelope(&v, "r7")));
     assert_eq!(authority_statement_issuer(&issued).unwrap(), grant.signer);
+    check_issued_frame(&v, "r7", 3, |writer, key| {
+        writer.append_checkpoint(&selected, key)
+    });
     issued.push(0);
     assert!(authority_statement_issuer(&issued).is_err());
     with_keys(&v, |keys| {
@@ -259,6 +312,51 @@ fn release_selection_is_scoped_external_and_independent_of_proof_order() {
             assert_eq!(row[5].as_str().unwrap(), reason, "{case:?}");
         }
     });
+}
+
+#[test]
+fn composite_checkpoints_fit_the_portable_frame_and_a_partial_sink_stops_the_chain() {
+    let key = crate::cose::composite::SigningKey::from_bytes(&[42; 64]).unwrap();
+    let public = key.verifying_key().to_bytes();
+    let algorithm = crate::v2::signature::COMPOSITE;
+    let key_id = crate::v2::signature::key_identifier(algorithm, &public);
+    let keys = SignatureInputs::new(
+        vec![key_id],
+        vec![HeldKey {
+            algorithm,
+            key_id,
+            public_key: &public,
+        }],
+    );
+    let checkpoint = PublicCheckpoint {
+        history: [1; 32],
+        release: u64::MAX,
+        state: [2; 32],
+    };
+    let mut writer = SnapshotWriter::new(Vec::new(), 0, 8192).unwrap();
+    let location = writer
+        .append_checkpoint(&checkpoint, SigningKeyRef::Composite(&key))
+        .unwrap();
+    let bytes = writer.into_inner();
+    assert!(location.encoded <= super::authority::MAX_AUTHORITY_FRAME as u64);
+    let authority = AuthorityFrame {
+        bytes: &bytes[location.start as usize..(location.start + location.encoded) as usize],
+        ..frame(&bytes)
+    };
+    assert_eq!(authority.verify(&keys).unwrap().unwrap().signer(), &key_id);
+    // A sink that fits the signed frame but tears the commit cannot be reused.
+    let mut short = vec![0; bytes.len() - 1];
+    let mut writer = SnapshotWriter::new(short.as_mut_slice(), 0, 8192).unwrap();
+    assert!(matches!(
+        writer.append_checkpoint(&checkpoint, SigningKeyRef::Composite(&key)),
+        Err(SnapshotError::Io(_))
+    ));
+    assert!(matches!(
+        writer.append_block(&[0x80]),
+        Err(SnapshotError::Write(
+            crate::v2::SegmentWriteError::IncompleteFrame
+        ))
+    ));
 }
 
 #[test]
