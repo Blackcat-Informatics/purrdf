@@ -124,6 +124,12 @@ impl NativeShardSet {
         })
     }
 
+    /// Declared global term, quad and named-graph counts, in that order.
+    #[must_use]
+    pub const fn counts(&self) -> [u64; 3] {
+        self.counts
+    }
+
     /// Selected immutable set, projection and history.
     #[must_use]
     pub const fn identity(&self) -> ShardSetIdentity {

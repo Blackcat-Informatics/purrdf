@@ -1,0 +1,551 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! A strict RDF query session over a certified P10 public shard set.
+
+mod account;
+mod ranges;
+mod terms;
+pub use terms::ShardTermGuard;
+
+use core::{fmt, num::NonZeroU64};
+use std::sync::Mutex;
+
+use purrdf_core::{
+    DatasetView, FallibleDatasetView, GraphMatch, QuadIds, ViewOperationStatus, ViewTermId,
+    WorkspaceReservation,
+};
+use purrdf_gts::v2::Term;
+use purrdf_gts::v2::snapshot::native::{
+    CertifiedShardSet, MissingShard, NativeAnswer, NativeAnswerGrade, NativeGraphScope,
+    NativePattern, NativeShardSet, NativeTermKey, QuadOrder, ShardMember, ShardSetIdentity,
+};
+use purrdf_gts::v2::snapshot::{
+    SnapshotBounds, SnapshotError, SnapshotProjection, SnapshotRangeInput, SnapshotReader,
+    SnapshotTraffic,
+};
+use purrdf_lex::allocation::{Memory, Resident, Shared, StorageError};
+
+use super::dataset_from_gts_v2_snapshot;
+use crate::{RdfDiagnostic, TermValue};
+use account::{Account, Grant};
+use ranges::{Cached, Sources};
+
+/// A global P10 rank or a datatype IRI which exists only inside literals.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct ShardTermId(Id);
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+enum Id {
+    Wire(NonZeroU64),
+    Datatype(usize),
+}
+impl ViewTermId for ShardTermId {
+    type JoinKeyAtom = u128;
+    fn encode(self) -> u128 {
+        match self.0 {
+            Id::Wire(n) => u128::from(n.get()),
+            Id::Datatype(n) => (1u128 << 64) | n as u128,
+        }
+    }
+    purrdf_core::wide_computed_join_key_method!();
+}
+
+/// Selected artifact and transport/workspace evidence for one evaluator operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShardQueryEvidence {
+    /// Publication, source state, variant, dataset, manifest and history.
+    pub selection: ShardSetIdentity,
+    /// Physical reads and native decoding since this view was opened.
+    pub traffic: SnapshotTraffic,
+    /// Current retained query workspace charged by the view and evaluator.
+    pub live_bytes: u64,
+    /// Highest simultaneous charged workspace.
+    pub peak_bytes: u64,
+}
+
+/// A typed refusal to admit or publish an RDF result.
+#[non_exhaustive]
+#[derive(Debug, Clone)]
+pub enum ShardQueryError {
+    /// The certificate, source and requested publication disagree.
+    Selection,
+    /// Strict RDF conversion refused a projected term.
+    Rdf(Shared<RdfDiagnostic>),
+    /// Normalization would change term identity or projected quad multiplicity.
+    Normalization,
+    /// A range, framing or authentication operation failed.
+    Native(Shared<SnapshotError>),
+    /// Required member intervals or authenticated blocks could not be obtained.
+    Incomplete(Shared<Vec<MissingShard>>),
+    /// A required dictionary or graph page could not be obtained.
+    Missing(Shared<Vec<purrdf_gts::v2::snapshot::native::MissingSnapshotBlock>>),
+    /// A row, workspace or output limit was reached.
+    Capacity,
+    /// Storage allocation failed.
+    Allocation,
+    /// A callback unwound before the operation completed.
+    Interrupted,
+    /// An admitted storage operation failed.
+    Storage(StorageError),
+    /// An id does not belong to this view or its certified RDF domain.
+    Term,
+}
+
+impl fmt::Display for ShardQueryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Rdf(e) => e.fmt(f),
+            Self::Native(e) => e.fmt(f),
+            Self::Incomplete(v) => write!(f, "{} deciding shard interval(s) unavailable", v.len()),
+            Self::Missing(v) => write!(f, "{} deciding snapshot block(s) unavailable", v.len()),
+            Self::Capacity => f.write_str("snapshot query capacity exceeded"),
+            Self::Allocation => f.write_str("snapshot query allocation failed"),
+            Self::Normalization => {
+                f.write_str("strict RDF conversion changes the selected bytewise snapshot")
+            }
+            Self::Selection => f.write_str("snapshot RDF proof and selection disagree"),
+            Self::Storage(e) => e.fmt(f),
+            Self::Interrupted => f.write_str("snapshot read interrupted by a panicking callback"),
+            Self::Term => f.write_str("term outside the certified snapshot RDF domain"),
+        }
+    }
+}
+impl std::error::Error for ShardQueryError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Native(e) => Some(&**e),
+            Self::Rdf(e) => Some(&**e),
+            Self::Storage(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+impl From<SnapshotError> for ShardQueryError {
+    fn from(e: SnapshotError) -> Self {
+        Shared::try_new(e).map_or(Self::Allocation, Self::Native)
+    }
+}
+purrdf_lex::variant_from!(ShardQueryError { Storage(StorageError) });
+
+impl purrdf_hash::error::StructuredError for ShardQueryError {
+    purrdf_hash::error_visit! {
+        Selection => "gts-shard-query-selection" {},
+        Normalization => "gts-shard-query-normalization" {},
+        Rdf(e) => "gts-shard-query-rdf" { "cause" => Cause(&**e) },
+        Native(e) => "gts-shard-query-native" { "cause" => Cause(&**e) },
+        Incomplete(m) => "gts-shard-query-incomplete" { "missing_intervals" => Unsigned(m.len() as u128) },
+        Missing(m) => "gts-shard-query-missing" { "missing_blocks" => Unsigned(m.len() as u128) },
+        Capacity => "gts-shard-query-capacity" {},
+        Allocation => "gts-shard-query-allocation" {},
+        Storage(e) => "gts-shard-query-storage" { "cause" => Cause(e) },
+        Interrupted => "gts-shard-query-interrupted" {},
+        Term => "gts-shard-query-term" {},
+    }
+}
+
+fn complete<T>(answer: NativeAnswer<T>) -> Result<Vec<T>, ShardQueryError> {
+    match answer.grade {
+        NativeAnswerGrade::Exact | NativeAnswerGrade::Absent => Ok(answer.rows),
+        NativeAnswerGrade::Incomplete if !answer.evidence.missing.is_empty() => {
+            Err(Shared::try_new(answer.evidence.missing)
+                .map_or(ShardQueryError::Allocation, ShardQueryError::Missing))
+        }
+        NativeAnswerGrade::Incomplete => Err(ShardQueryError::Capacity),
+        NativeAnswerGrade::UnsupportedOrder => Err(ShardQueryError::Term),
+    }
+}
+
+/// Proof that the selected bytewise source is already a strict RDF fixed point.
+/// The proof retains datatype identifiers and the binding, independently of the source fold.
+#[derive(Debug)]
+pub struct StrictShardProjection {
+    trust: CertifiedShardSet,
+    datatypes: Vec<(String, ShardTermId)>,
+    blank_prefix: String,
+    term_count: u64,
+    triples: bool,
+}
+
+impl StrictShardProjection {
+    /// Check the independently certified source under strict RDF admission, then bind
+    /// each literal datatype to its wire rank or an auxiliary RDF-only identifier.
+    ///
+    /// # Errors
+    /// Refuses divergent selections, RDF conversion losses, unavailable datatype
+    /// evidence or allocation failures.
+    pub fn certify<R: SnapshotRangeInput>(
+        set: &NativeShardSet,
+        trust: CertifiedShardSet,
+        projection: &SnapshotProjection,
+        reader: &mut SnapshotReader<R>,
+    ) -> Result<Self, ShardQueryError> {
+        let id = trust.identity();
+        if id != set.identity()
+            || id.state != *projection.state()
+            || id.variant != projection.variant()
+            || id.dataset != *projection.dataset_digest()
+        {
+            return Err(ShardQueryError::Selection);
+        }
+        let admitted = dataset_from_gts_v2_snapshot(projection).map_err(|e| {
+            Shared::try_new(e).map_or(ShardQueryError::Allocation, ShardQueryError::Rdf)
+        })?;
+        if !admitted.losses.entries().is_empty() || admitted.coalesced_quads != 0 {
+            return Err(ShardQueryError::Normalization);
+        }
+        let mut names = purrdf_core::FastMap::default();
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let mut triples = false;
+        for t in admitted.import().terms() {
+            let iri = match t {
+                Term::Typed { datatype, .. } => {
+                    let Some(Term::Iri(iri)) = admitted.import().term(*datatype) else {
+                        return Err(ShardQueryError::Term);
+                    };
+                    iri.as_ref()
+                }
+                Term::Language {
+                    direction: None, ..
+                } => purrdf_iri::vocab::rdf::LANG_STRING,
+                Term::Language { .. } => purrdf_iri::vocab::rdf::DIR_LANG_STRING,
+                Term::Triple(_) => {
+                    triples = true;
+                    continue;
+                }
+                _ => continue,
+            };
+            if !names.contains_key(iri) {
+                let required = names
+                    .len()
+                    .checked_add(1)
+                    .ok_or(ShardQueryError::Capacity)?;
+                purrdf_core::hash::reserve_map_with_memory(&mut names, required, &mut memory)?;
+                names.insert(iri, ());
+            }
+        }
+        let mut sorted = Vec::new();
+        memory.reserve(&mut sorted, names.len())?;
+        sorted.extend(names.into_keys());
+        sorted.sort_unstable();
+        let dictionary = set.dictionary(&trust)?;
+        let mut datatypes = Vec::new();
+        memory.reserve(&mut datatypes, sorted.len())?;
+        let mut extra = 0u64;
+        for name in sorted {
+            let rows = complete(dictionary.term_rank(reader, NativeTermKey::Iri(name))?)?;
+            let id = if let Some(&n) = rows.first() {
+                Id::Wire(NonZeroU64::new(n).ok_or(ShardQueryError::Term)?)
+            } else {
+                extra = extra.checked_add(1).ok_or(ShardQueryError::Capacity)?;
+                Id::Datatype(datatypes.len())
+            };
+            datatypes.push((memory.string(name)?, ShardTermId(id)));
+        }
+        let term_count = set.counts()[0]
+            .checked_add(extra)
+            .ok_or(ShardQueryError::Capacity)?;
+        // Canonical blank positions belong to the projected dataset in the selected
+        // history. A second immutable publication of that source keeps these names.
+        let mut scope = purrdf_hash::blake3::Hasher::new();
+        scope
+            .update(&id.history)
+            .update(&id.state)
+            .update(&id.dataset);
+        let mut blank_prefix = String::new();
+        memory.reserve_string(&mut blank_prefix, 65)?;
+        blank_prefix.push('b');
+        purrdf_hash::hex::encode_into(scope.finalize().as_bytes(), &mut blank_prefix);
+        Ok(Self {
+            trust,
+            datatypes,
+            blank_prefix,
+            term_count,
+            triples,
+        })
+    }
+    fn datatype(&self, name: &str) -> Option<ShardTermId> {
+        self.datatypes
+            .binary_search_by(|(k, _)| k.as_str().cmp(name))
+            .ok()
+            .map(|i| self.datatypes[i].1)
+    }
+}
+
+/// Independent limits for native transport, result rows per probe, and live query workspace.
+#[derive(Debug, Clone, Copy)]
+pub struct ShardQueryLimits {
+    /// Cumulative physical and decoded transport budgets shared across the set and every member.
+    pub transport: SnapshotBounds,
+    /// Maximum materialized rows of a single probe.
+    pub rows: usize,
+    /// Maximum simultaneously admitted cache, term, result-row and evaluator workspace.
+    pub workspace: u64,
+}
+
+struct Operation<R, F, T> {
+    reader: SnapshotReader<Cached<R>>,
+    members: Sources<F, T>,
+}
+
+/// A fresh, fallible SPARQL dataset view over a certified immutable shard set.
+/// Supply one transport for the set and resolve each pinned member to its immutable extent.
+pub struct ShardDatasetView<'a, R, F, T> {
+    set: &'a NativeShardSet,
+    proof: &'a StrictShardProjection,
+    operation: Mutex<Operation<R, F, T>>,
+    account: Account,
+    limits: ShardQueryLimits,
+}
+impl<R, F, T> fmt::Debug for ShardDatasetView<'_, R, F, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ShardDatasetView")
+            .field("selection", &self.set.identity())
+            .field("limits", &self.limits)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a, R: SnapshotRangeInput, F, T: SnapshotRangeInput> ShardDatasetView<'a, R, F, T>
+where
+    F: FnMut(&ShardMember) -> Result<Option<(u64, T)>, SnapshotError>,
+{
+    /// Start an operation with an empty range cache and fresh limits.
+    ///
+    /// # Errors
+    /// Refuses a proof for another selection or an allocation failure.
+    pub fn new(
+        set: &'a NativeShardSet,
+        proof: &'a StrictShardProjection,
+        transport: (u64, R),
+        resolve: F,
+        limits: ShardQueryLimits,
+    ) -> Result<Self, ShardQueryError> {
+        if set.identity() != proof.trust.identity() {
+            return Err(ShardQueryError::Selection);
+        }
+        let account = Account::new(limits.workspace)?;
+        let (size, ranges) = transport;
+        let reader = SnapshotReader::new(size, limits.transport, Cached::new(ranges, &account));
+        let members = Sources::new(resolve, &account);
+        Ok(Self {
+            set,
+            proof,
+            operation: Mutex::new(Operation { reader, members }),
+            account,
+            limits,
+        })
+    }
+    fn read<V>(
+        &self,
+        run: impl FnOnce(&mut Operation<R, F, T>) -> Result<V, ShardQueryError>,
+    ) -> Result<V, ShardQueryError> {
+        let mut op = self
+            .operation
+            .lock()
+            .map_err(|_| self.account.fail(ShardQueryError::Interrupted))?;
+        if let Some(err) = &self.account.usage().failure {
+            return Err(err.clone());
+        }
+        run(&mut op).map_err(|e| self.account.fail(e))
+    }
+    fn scan(
+        &self,
+        s: Option<ShardTermId>,
+        p: Option<ShardTermId>,
+        o: Option<ShardTermId>,
+        g: GraphMatch<ShardTermId>,
+    ) -> Result<(Vec<[u64; 4]>, Grant), ShardQueryError> {
+        let mut grant = self.account.grant();
+        let pattern = || {
+            let mut slots = [None; 3];
+            for (dst, term) in slots.iter_mut().zip([s, p, o]) {
+                if let Some(ShardTermId(id)) = term {
+                    let Id::Wire(n) = id else { return None };
+                    *dst = Some(n);
+                }
+            }
+            let graph = match g {
+                GraphMatch::Default => NativeGraphScope::Default,
+                GraphMatch::Any => NativeGraphScope::Any,
+                GraphMatch::Named(ShardTermId(Id::Wire(n))) => NativeGraphScope::Named(n),
+                GraphMatch::Named(_) => return None,
+            };
+            Some(NativePattern { slots, graph })
+        };
+        let Some(pattern) = pattern() else {
+            return Ok((Vec::new(), grant));
+        };
+        self.read(|op| {
+            let answer = self.set.scan_with_row_memory(
+                &mut op.reader,
+                &self.proof.trust,
+                pattern,
+                QuadOrder::Spog,
+                self.limits.rows,
+                |m| op.members.resolve(m),
+                &mut grant.memory(),
+            )?;
+            if !answer.missing.is_empty() {
+                return Err(Shared::try_new(answer.missing)
+                    .map_or(ShardQueryError::Allocation, ShardQueryError::Incomplete));
+            }
+            if answer.output_limited {
+                return Err(ShardQueryError::Capacity);
+            }
+            Ok((answer.rows, grant))
+        })
+    }
+}
+
+impl<R: SnapshotRangeInput, F, T: SnapshotRangeInput> DatasetView for ShardDatasetView<'_, R, F, T>
+where
+    F: FnMut(&ShardMember) -> Result<Option<(u64, T)>, SnapshotError>,
+{
+    type Id = ShardTermId;
+    type ReadError = ShardQueryError;
+    type ProbePlan = ();
+    type TermGuard<'a>
+        = ShardTermGuard
+    where
+        Self: 'a;
+    fn read_error(&self) -> Option<Self::ReadError> {
+        if self.operation.is_poisoned() {
+            return Some(self.account.fail(ShardQueryError::Interrupted));
+        }
+        self.account.usage().failure.clone()
+    }
+    fn reserve_workspace(
+        &self,
+        bytes: u64,
+    ) -> Result<impl WorkspaceReservation<Error = Self::ReadError> + '_, Self::ReadError> {
+        let mut grant = self.account.grant();
+        grant.resize(bytes)?;
+        Ok(grant)
+    }
+    fn reserve_owned_workspace(
+        &self,
+        bytes: u64,
+    ) -> Option<Result<purrdf_core::OwnedWorkspaceReservation<Self::ReadError>, Self::ReadError>>
+    {
+        Some(self.account.owned(bytes))
+    }
+    fn storage_live_budget(&self) -> Option<u64> {
+        Some(self.limits.workspace)
+    }
+    fn quads(&self) -> impl Iterator<Item = QuadIds<Self::Id>> + '_ {
+        self.quads_for_pattern(None, None, None, GraphMatch::Any)
+    }
+    fn quads_for_pattern(
+        &self,
+        s: Option<Self::Id>,
+        p: Option<Self::Id>,
+        o: Option<Self::Id>,
+        g: GraphMatch<Self::Id>,
+    ) -> impl Iterator<Item = QuadIds<Self::Id>> + '_ {
+        let result = self.scan(s, p, o, g);
+        result
+            .into_iter()
+            .flat_map(move |(rows, grant)| {
+                rows.into_iter().map(move |r| {
+                    let _hold = &grant;
+                    let id = |n| {
+                        ShardTermId(Id::Wire(
+                            NonZeroU64::new(n).expect("verified P10 term rank"),
+                        ))
+                    };
+                    QuadIds {
+                        s: id(r[0]),
+                        p: id(r[1]),
+                        o: id(r[2]),
+                        g: NonZeroU64::new(r[3]).map(|n| ShardTermId(Id::Wire(n))),
+                    }
+                })
+            })
+            .take_while(|_| self.read_error().is_none())
+    }
+    fn probe_plan(&self, _: bool, _: bool, _: bool, _: GraphMatch<Self::Id>) {}
+    fn quads_for_pattern_with_plan(
+        &self,
+        (): &(),
+        s: Option<Self::Id>,
+        p: Option<Self::Id>,
+        o: Option<Self::Id>,
+        g: GraphMatch<Self::Id>,
+    ) -> impl Iterator<Item = QuadIds<Self::Id>> + '_ {
+        self.quads_for_pattern(s, p, o, g)
+    }
+    fn term_count(&self) -> u64 {
+        self.proof.term_count
+    }
+    fn capabilities(&self) -> purrdf_core::RdfStoreCapabilities {
+        purrdf_core::RdfStoreCapabilities {
+            named_graphs: self.set.counts()[2] != 0,
+            quoted_triples: self.proof.triples,
+            ..purrdf_core::RdfStoreCapabilities::plain_rdf()
+        }
+    }
+    fn statement_layer_is_empty(&self) -> bool {
+        true
+    }
+    fn resolve(&self, id: Self::Id) -> Result<Self::TermGuard<'_>, Self::ReadError> {
+        self.resolve_id(id)
+    }
+    fn term_id_by_value(&self, value: &TermValue) -> Result<Option<Self::Id>, Self::ReadError> {
+        self.lookup_value(value)
+    }
+    fn named_graphs(&self) -> impl Iterator<Item = Self::Id> + '_ {
+        self.read(|op| {
+            let mut grant = self.account.grant();
+            let answer = self
+                .set
+                .dictionary(&self.proof.trust)?
+                .graph_inventory_with_row_memory(
+                    &mut op.reader,
+                    None,
+                    self.limits.rows,
+                    &mut grant.memory(),
+                )?;
+            Ok((complete(answer)?, grant))
+        })
+        .into_iter()
+        .flat_map(|(rows, grant)| {
+            rows.into_iter().map(move |(g, _)| {
+                let _hold = &grant;
+                ShardTermId(Id::Wire(
+                    NonZeroU64::new(g).expect("verified P10 named graph rank"),
+                ))
+            })
+        })
+        .take_while(|_| self.read_error().is_none())
+    }
+}
+impl<R: SnapshotRangeInput, F, T: SnapshotRangeInput> FallibleDatasetView
+    for ShardDatasetView<'_, R, F, T>
+where
+    F: FnMut(&ShardMember) -> Result<Option<(u64, T)>, SnapshotError>,
+{
+    type Error = ShardQueryError;
+    type Evidence = ShardQueryEvidence;
+    fn operation_status(&self) -> ViewOperationStatus<Self::Error, Self::Evidence> {
+        let op = self.operation.lock().unwrap_or_else(|poison| {
+            self.account.fail(ShardQueryError::Interrupted);
+            poison.into_inner()
+        });
+        let book = self.account.usage();
+        let evidence = ShardQueryEvidence {
+            selection: self.set.identity(),
+            traffic: op.reader.traffic(),
+            live_bytes: book.live,
+            peak_bytes: book.peak,
+        };
+        drop(op);
+        match &book.failure {
+            None => ViewOperationStatus::Ready { evidence },
+            Some(e) => ViewOperationStatus::Failed {
+                error: e.clone(),
+                evidence,
+            },
+        }
+    }
+}

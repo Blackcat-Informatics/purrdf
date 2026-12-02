@@ -3,6 +3,7 @@
 
 use core::num::NonZeroU64;
 use core::ops::ControlFlow;
+use purrdf_lex::allocation::{Admission, Memory};
 
 use super::source::SourceIndex;
 use super::tree::{BlockCache, Family, FamilyTree, Key, Record, Target};
@@ -241,13 +242,27 @@ impl FamilyTree<'_> {
         cache: Option<&mut BlockCache>,
         target: Target<'_>,
         max_rows: usize,
+        project: impl FnMut(u64, Record<'_>) -> Option<T>,
+    ) -> Result<NativeAnswer<T>, SnapshotError> {
+        self.answer_in(reader, cache, target, max_rows, project, |rows, row| {
+            Ok(push(rows, row)?)
+        })
+    }
+
+    fn answer_in<R: SnapshotRangeInput, T>(
+        self,
+        reader: &mut SnapshotReader<R>,
+        cache: Option<&mut BlockCache>,
+        target: Target<'_>,
+        max_rows: usize,
         mut project: impl FnMut(u64, Record<'_>) -> Option<T>,
+        mut append: impl FnMut(&mut Vec<T>, T) -> Result<(), SnapshotError>,
     ) -> Result<NativeAnswer<T>, SnapshotError> {
         let mut rows = Vec::new();
         let evidence = self.read(reader, cache, target, &mut |_, ordinal, record| {
             if let Some(row) = project(ordinal, record) {
                 if rows.len() < max_rows {
-                    push(&mut rows, row)?;
+                    append(&mut rows, row)?;
                 } else {
                     return Ok(ControlFlow::Break(()));
                 }
@@ -297,6 +312,41 @@ impl NativeDictionary<'_> {
         )
     }
 
+    /// Read one compact dictionary key. Triple terms retain their three direct
+    /// component ranks. Borrowed lexical bytes are valid only inside the visitor.
+    ///
+    /// # Errors
+    /// Returns malformed evidence, transport or allocation failure.
+    pub fn with_term_key<R: SnapshotRangeInput, T>(
+        &self,
+        reader: &mut SnapshotReader<R>,
+        rank: NonZeroU64,
+        mut visit: impl FnMut(NativeTermKey<'_>) -> T,
+    ) -> Result<NativeAnswer<T>, SnapshotError> {
+        if rank.get() > self.terms.count {
+            let mut evidence = ScanEvidence::default();
+            push(&mut evidence.verified, self.terms.manifest)?;
+            return Ok(NativeAnswer {
+                grade: NativeAnswerGrade::Absent,
+                rows: Vec::new(),
+                evidence,
+            });
+        }
+        self.terms.answer(
+            reader,
+            None,
+            Target::Rank(rank.get() - 1),
+            1,
+            |_, record| {
+                if let Record::Term(term) = record {
+                    Some(visit(term))
+                } else {
+                    None
+                }
+            },
+        )
+    }
+
     /// Enumerate named graphs and their counts, or check one exact named graph rank.
     ///
     /// # Errors
@@ -307,14 +357,46 @@ impl NativeDictionary<'_> {
         graph: Option<NonZeroU64>,
         max_rows: usize,
     ) -> Result<NativeAnswer<(u64, u64)>, SnapshotError> {
+        self.graph_inventory_by(reader, graph, max_rows, |rows, row| Ok(push(rows, row)?))
+    }
+
+    /// Read the named graph inventory with caller-admitted output row storage.
+    ///
+    /// # Errors
+    /// Returns the same failures as `graph_inventory`, or a storage refusal.
+    pub fn graph_inventory_with_row_memory<R: SnapshotRangeInput, A: Admission>(
+        &self,
+        reader: &mut SnapshotReader<R>,
+        graph: Option<NonZeroU64>,
+        max_rows: usize,
+        output: &mut Memory<'_, A>,
+    ) -> Result<NativeAnswer<(u64, u64)>, SnapshotError> {
+        self.graph_inventory_by(reader, graph, max_rows, |rows, row| {
+            output.push(rows, row).map_err(SnapshotError::Storage)
+        })
+    }
+
+    fn graph_inventory_by<R: SnapshotRangeInput>(
+        &self,
+        reader: &mut SnapshotReader<R>,
+        graph: Option<NonZeroU64>,
+        max_rows: usize,
+        append: impl FnMut(&mut Vec<(u64, u64)>, (u64, u64)) -> Result<(), SnapshotError>,
+    ) -> Result<NativeAnswer<(u64, u64)>, SnapshotError> {
         let target = graph.map_or(Target::All, |n| {
             Target::Keys(Key::Graph(n.get()), Key::Graph(n.get()))
         });
-        self.graphs
-            .answer(reader, None, target, max_rows, |_, record| match record {
+        self.graphs.answer_in(
+            reader,
+            None,
+            target,
+            max_rows,
+            |_, record| match record {
                 Record::Graph(id, count) => Some((id, count)),
                 _ => None,
-            })
+            },
+            append,
+        )
     }
 }
 

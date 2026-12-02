@@ -3,6 +3,7 @@
 
 use core::num::NonZeroU64;
 use core::ops::ControlFlow;
+use purrdf_lex::allocation::{Admission, Memory};
 
 use super::certify_set::{CertifiedShardSet, with_member};
 use super::directory::{MissingShard, ShardMember};
@@ -67,7 +68,63 @@ impl NativeShardSet {
         pattern: NativePattern,
         order: QuadOrder,
         max_rows: usize,
+        resolve: impl FnMut(&ShardMember) -> Result<Option<(u64, T)>, SnapshotError>,
+    ) -> Result<ShardAnswer, SnapshotError> {
+        self.scan_rows(
+            reader,
+            trust,
+            pattern,
+            order,
+            max_rows,
+            resolve,
+            |rows, row| Ok(push(rows, row)?),
+        )
+    }
+
+    /// Scan a certified set and admit the returned row buffer through the caller's
+    /// live account before growing it. The caller owns this admission until the
+    /// buffer is destroyed. Wire and decode work use the range reader's limits.
+    ///
+    /// # Errors
+    /// Returns the same selection and range failures as `scan`, or a storage refusal.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the scan takes the same independent inputs as scan plus its output account"
+    )]
+    pub fn scan_with_row_memory<R: SnapshotRangeInput, T: SnapshotRangeInput, A: Admission>(
+        &self,
+        reader: &mut SnapshotReader<R>,
+        trust: &CertifiedShardSet,
+        pattern: NativePattern,
+        order: QuadOrder,
+        max_rows: usize,
+        resolve: impl FnMut(&ShardMember) -> Result<Option<(u64, T)>, SnapshotError>,
+        output: &mut Memory<'_, A>,
+    ) -> Result<ShardAnswer, SnapshotError> {
+        self.scan_rows(
+            reader,
+            trust,
+            pattern,
+            order,
+            max_rows,
+            resolve,
+            |rows, row| output.push(rows, row).map_err(SnapshotError::Storage),
+        )
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "preserve the scan inputs while selecting the output storage provider"
+    )]
+    fn scan_rows<R: SnapshotRangeInput, T: SnapshotRangeInput>(
+        &self,
+        reader: &mut SnapshotReader<R>,
+        trust: &CertifiedShardSet,
+        pattern: NativePattern,
+        order: QuadOrder,
+        max_rows: usize,
         mut resolve: impl FnMut(&ShardMember) -> Result<Option<(u64, T)>, SnapshotError>,
+        mut append: impl FnMut(&mut Vec<[u64; 4]>, [u64; 4]) -> Result<(), SnapshotError>,
     ) -> Result<ShardAnswer, SnapshotError> {
         if trust.identity() != self.identity {
             return Err(SnapshotError::Selector);
@@ -197,7 +254,7 @@ impl NativeShardSet {
                                 if answer.rows.len() == max_rows {
                                     return Ok(ControlFlow::Break(()));
                                 }
-                                push(&mut answer.rows, row)?;
+                                append(&mut answer.rows, row)?;
                                 Ok(ControlFlow::Continue(()))
                             },
                         )?;

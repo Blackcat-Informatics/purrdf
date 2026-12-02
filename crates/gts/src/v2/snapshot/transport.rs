@@ -158,6 +158,8 @@ pub enum SnapshotError {
     Resource(PayloadResourceError),
     /// Host allocation refused an admitted resident buffer.
     Allocation(TryReserveError),
+    /// Bounded storage for native rows or retained ranges failed.
+    Storage(purrdf_lex::allocation::StorageError),
     /// P1 refused this storage representation.
     PayloadRefused(PayloadRefusal),
     /// P1 found damage in the returned payload.
@@ -167,6 +169,7 @@ pub enum SnapshotError {
 impl fmt::Display for SnapshotError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Storage(e) => e.fmt(f),
             Self::NotPublished => f.write_str("the object does not end in a snapshot publication"),
             Self::UnsupportedLayout(revision) => {
                 write!(f, "unsupported snapshot layout revision {revision}")
@@ -196,6 +199,7 @@ impl fmt::Display for SnapshotError {
 }
 purrdf_lex::error_source!(SnapshotError => {
     Self::Write(e) => e,
+    Self::Storage(e) => e,
     Self::TransportContent(e) => e.as_ref(),
     Self::Damaged(PayloadDamage::DecodeFailed(e)) => e,
     Self::Io(e) => e,
@@ -207,6 +211,7 @@ purrdf_lex::error_source!(SnapshotError => {
 
 impl purrdf_hash::error::StructuredError for SnapshotError {
     purrdf_hash::error_visit! {
+        Storage(e) => "gts-snapshot-storage" { "cause" => Cause(e) },
         NotPublished => "gts-snapshot-not-published" {},
         UnsupportedLayout(revision) => "gts-snapshot-unsupported-layout" { "revision" => Unsigned(u128::from(*revision)) },
         Extent => "gts-snapshot-extent" {},

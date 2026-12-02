@@ -29,7 +29,12 @@ pub use generation_two::{
     dataset_from_gts_v2_fold_with_losses, has_gts_v2_opener, read_gts_dataset, read_gts_v2_dataset,
 };
 
+mod shard_view;
 mod snapshot;
+pub use shard_view::{
+    ShardDatasetView, ShardQueryError, ShardQueryEvidence, ShardQueryLimits, ShardTermGuard,
+    ShardTermId, StrictShardProjection,
+};
 pub use snapshot::{SnapshotDataset, dataset_from_gts_v2_snapshot};
 
 use crate::RdfDiagnostic;

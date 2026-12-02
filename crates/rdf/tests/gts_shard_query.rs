@@ -1,0 +1,429 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! A production SPARQL join over the promoted P10 public shard exchange.
+use std::sync::Mutex;
+
+use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
+use purrdf_core::{DatasetView, SparqlRequest, SparqlResult, TermValue};
+use purrdf_gts::v2::snapshot::native::{NativeShardSet, ShardBound};
+use purrdf_gts::v2::snapshot::{
+    BootstrapRead, ProjectionVariant, SnapshotBounds, SnapshotError, SnapshotProjection,
+    SnapshotRangeInput, SnapshotReader,
+};
+use purrdf_gts::v2::{ReadCapacity, ReadGraph, read};
+use purrdf_hash::hex;
+use purrdf_rdf::gts::{
+    ShardDatasetView, ShardQueryError, ShardQueryLimits, StrictShardProjection,
+    dataset_from_gts_v2_fold,
+};
+use purrdf_sparql_eval::{FallibleSparqlError, NativeSparqlEngine, QueryOptions};
+
+macro_rules! fixture {
+    ($name:literal) => {
+        include_bytes!(concat!(
+            "../../gts/tests/fixtures/v2/P10/snapshot-shards/",
+            $name,
+            ".bin"
+        ))
+        .as_slice()
+    };
+}
+const LIMITS: ShardQueryLimits = ShardQueryLimits {
+    transport: SnapshotBounds {
+        blocks: 8192,
+        requests: 8192,
+        physical: 2_000_000,
+        decoded: 2_000_000,
+        per_frame: 4096,
+        per_encoded_frame: 4096,
+        per_request: 4096,
+        range_output: 4096,
+    },
+    rows: 128,
+    workspace: 16_000_000,
+};
+const JOIN: &str = "PREFIX e: <https://example.org/> SELECT ?x WHERE { ?s e:p ?x . ?x e:q e:tail }";
+const EMPTY: &str = "PREFIX e: <https://example.org/> SELECT ?g WHERE { GRAPH ?g {} } ORDER BY ?g";
+type Requests = Mutex<Vec<(u8, u64, usize)>>;
+
+fn object<'a>(bytes: &'a [u8], tag: u8, log: &'a Requests) -> (u64, impl SnapshotRangeInput + 'a) {
+    (bytes.len() as u64, move |pos: u64, target: &mut [u8]| {
+        log.lock().unwrap().push((tag, pos, target.len()));
+        let start = usize::try_from(pos).unwrap();
+        target.copy_from_slice(&bytes[start..start + target.len()]);
+        Ok(Some(target.len()))
+    })
+}
+
+fn projection(bytes: &[u8], state: &str) -> SnapshotProjection {
+    let ReadGraph::Second(graph) = read(bytes, ReadCapacity::default()).unwrap() else {
+        panic!("GTS v2 source")
+    };
+    graph
+        .snapshot_projection(
+            hex::decode_32(state).unwrap(),
+            ProjectionVariant::Visible,
+            Limit::new(1_000_000),
+            &mut LabellingCapacity::new(1_000_000, 16_000_000),
+        )
+        .unwrap()
+}
+fn load_set<R: SnapshotRangeInput>(
+    reader: &mut SnapshotReader<R>,
+    history: [u8; 32],
+) -> NativeShardSet {
+    let catalog = reader.open(BootstrapRead::Exact, None).unwrap();
+    NativeShardSet::open(&reader.select(&catalog, None).unwrap().unwrap(), history).unwrap()
+}
+fn request(query: &str) -> SparqlRequest<'_> {
+    SparqlRequest {
+        query,
+        base_iri: None,
+        substitutions: &[],
+    }
+}
+
+#[test]
+fn public_join_keeps_two_solutions_for_one_global_blank_and_requires_both_members() {
+    let source = projection(
+        fixture!("source"),
+        "6c52de74c3d521f609ed1fe22758605448ce8769f32d6356b57162c1cdb846ae",
+    );
+    let left = projection(
+        fixture!("left-source"),
+        "912ba0edebc151cf94294759201c86f16c4496a819e69f6c0cfd0794ffaacb4c",
+    );
+    let right = projection(
+        fixture!("right-source"),
+        "4e6b2c6560c2d6103f4e58628d9100741068a04e04851a4234bc7f0255212bce",
+    );
+    let wire = fixture!("set-complete");
+    let certification = Requests::default();
+    let (extent, ranges) = object(wire, 0, &certification);
+    let mut reader = SnapshotReader::new(extent, LIMITS.transport, ranges);
+    let set = load_set(&mut reader, [77; 32]);
+    let certified = set
+        .reconstruct(&mut reader, &source, |m| {
+            let (data, src) = if m.state == *left.state() {
+                (fixture!("left"), &left)
+            } else {
+                (fixture!("right"), &right)
+            };
+            let (size, input) = object(data, 1, &certification);
+            Ok(Some((size, input, src)))
+        })
+        .unwrap()
+        .unwrap();
+    let proof = StrictShardProjection::certify(&set, certified, &source, &mut reader).unwrap();
+    let resident = dataset_from_gts_v2_fold(source.import()).unwrap();
+    let engine = NativeSparqlEngine::new();
+    let expected = |query| {
+        let plan = engine.prepare_query(query, None).unwrap();
+        let SparqlResult::Solutions {
+            variables, rows, ..
+        } = engine
+            .query_prepared(&resident, &plan, &[], &QueryOptions::EMPTY)
+            .unwrap()
+        else {
+            panic!("SELECT returns solutions")
+        };
+        (variables, rows)
+    };
+    let query_log = Requests::default();
+    for query in [JOIN, EMPTY] {
+        query_log.lock().unwrap().clear();
+        let (variables, rows) = expected(query);
+        let view = ShardDatasetView::new(
+            &set,
+            &proof,
+            object(wire, 0, &query_log),
+            |m| {
+                let (tag, bytes) = if m.state == *left.state() {
+                    (1, fixture!("left"))
+                } else {
+                    (2, fixture!("right"))
+                };
+                Ok(Some(object(bytes, tag, &query_log)))
+            },
+            LIMITS,
+        )
+        .unwrap();
+        let answer = engine
+            .query_fallible_view(&view, request(query), &QueryOptions::EMPTY)
+            .unwrap();
+        let (actual_vars, actual_rows) = answer.result.solutions().unwrap();
+        assert_eq!(actual_vars, variables);
+        assert_eq!(actual_rows.len(), rows.len());
+        if query == JOIN {
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0], rows[1]);
+            assert_eq!(actual_rows[0], actual_rows[1]);
+            assert!(matches!(rows[0][0], Some(TermValue::Blank { .. })));
+            let Some(value @ TermValue::Blank { .. }) = &actual_rows[0][0] else {
+                panic!("expected projected blank")
+            };
+            assert_eq!(
+                view.term_value(view.term_id_by_value(value).unwrap().unwrap())
+                    .unwrap(),
+                *value
+            );
+        } else {
+            assert_eq!(actual_rows, rows);
+            assert_eq!(rows.len(), 3);
+            assert!(
+                rows.iter()
+                    .any(|r| r[0] == Some(TermValue::Iri("https://example.org/empty".into())))
+            );
+        }
+        let mut requests = query_log.lock().unwrap().clone();
+        assert_eq!(answer.evidence.traffic.requests, requests.len() as u64);
+        assert_eq!(
+            answer.evidence.traffic.physical,
+            requests.iter().map(|r| r.2 as u64).sum::<u64>()
+        );
+        eprintln!(
+            "{query}: rows={}, physical requests={}, physical bytes={}, decoded bytes={}, live workspace={}, peak workspace={}",
+            actual_rows.len(),
+            answer.evidence.traffic.requests,
+            answer.evidence.traffic.physical,
+            answer.evidence.traffic.decoded,
+            answer.evidence.live_bytes,
+            answer.evidence.peak_bytes
+        );
+        requests.sort_unstable();
+        requests.dedup();
+        assert_eq!(
+            requests.len(),
+            query_log.lock().unwrap().len(),
+            "each deciding physical range is fetched once per transport"
+        );
+        assert_eq!(answer.evidence.selection, set.identity());
+        assert!(answer.evidence.peak_bytes <= LIMITS.workspace);
+    }
+
+    for row_limit in [1, 2] {
+        let limits = ShardQueryLimits {
+            rows: row_limit,
+            ..LIMITS
+        };
+        let view = ShardDatasetView::new(
+            &set,
+            &proof,
+            object(wire, 0, &query_log),
+            |m| {
+                let (tag, bytes) = if m.state == *left.state() {
+                    (1, fixture!("left"))
+                } else {
+                    (2, fixture!("right"))
+                };
+                Ok(Some(object(bytes, tag, &query_log)))
+            },
+            limits,
+        )
+        .unwrap();
+        let result = engine.query_fallible_view(&view, request(JOIN), &QueryOptions::EMPTY);
+        if row_limit == 1 {
+            assert!(matches!(
+                result,
+                Err(FallibleSparqlError::Operational {
+                    error: ShardQueryError::Capacity,
+                    ..
+                })
+            ));
+        } else {
+            assert_eq!(result.unwrap().result.solutions().unwrap().1.len(), 2);
+        }
+    }
+    for mode in 0..2 {
+        let view = ShardDatasetView::new(
+            &set,
+            &proof,
+            object(wire, 0, &query_log),
+            |m| {
+                if m.state == *right.state() {
+                    if mode == 0 {
+                        return Ok(None);
+                    }
+                    return Err(SnapshotError::Identity);
+                }
+                Ok(Some(object(fixture!("left"), 1, &query_log)))
+            },
+            LIMITS,
+        )
+        .unwrap();
+        let Err(FallibleSparqlError::Operational { error, evidence }) =
+            engine.query_fallible_view(&view, request(JOIN), &QueryOptions::EMPTY)
+        else {
+            panic!("a missing or corrupt member cannot produce a complete SELECT")
+        };
+        assert_eq!(evidence.selection, set.identity());
+        match error {
+            ShardQueryError::Incomplete(missing) if mode == 0 => {
+                assert_eq!(missing.len(), 1);
+                assert_eq!(missing[0].interval.lower, ShardBound::Key([1, 7, 12, 5]));
+                assert!(missing[0].publication.is_some());
+            }
+            ShardQueryError::Native(e) if mode == 1 => {
+                assert!(matches!(*e, SnapshotError::Identity));
+            }
+            other => panic!("unexpected operational cause {other:?}"),
+        }
+        assert!(view.read_error().is_some());
+    }
+    let foreign = load_set(&mut reader, [78; 32]);
+    assert!(matches!(
+        ShardDatasetView::new(
+            &foreign,
+            &proof,
+            object(wire, 0, &query_log),
+            |_| Ok(Some(object(fixture!("left"), 1, &query_log))),
+            LIMITS
+        ),
+        Err(ShardQueryError::Selection)
+    ));
+}
+
+fn literal_source(language: &str) -> SnapshotProjection {
+    use purrdf_gts::v2::{Line, LiteralDirection, RdfFold, SegmentWriter, Term};
+    let mut fold = RdfFold::default();
+    let [subject, predicate, wire_type, aux_type] = [
+        "urn:subject",
+        "urn:predicate",
+        "urn:wire-type",
+        "urn:aux-type",
+    ]
+    .map(|s| fold.intern_term(Term::Iri(s.into())).unwrap());
+    let mut object = subject;
+    for datatype in [wire_type, aux_type] {
+        let value = fold
+            .intern_term(Term::Typed {
+                lexical: "lex".into(),
+                datatype,
+            })
+            .unwrap();
+        fold.add_line(Line::Quad([subject, predicate, value], None))
+            .unwrap();
+        object = fold
+            .intern_term(Term::Triple([subject, predicate, object]))
+            .unwrap();
+    }
+    let value = fold
+        .intern_term(Term::Language {
+            lexical: "abc".into(),
+            language: language.into(),
+            direction: Some(LiteralDirection::RightToLeft),
+        })
+        .unwrap();
+    fold.add_line(Line::Quad([subject, predicate, value], Some(wire_type)))
+        .unwrap();
+    fold.add_line(Line::Quad([subject, predicate, object], None))
+        .unwrap();
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_rdf(&fold).unwrap();
+    let state = writer.add_commit().unwrap();
+    projection(&writer.into_inner(), &hex::encode(&state))
+}
+
+#[test]
+fn strict_shards_bind_datatypes_and_nested_terms_and_refuse_even_collision_free_folding() {
+    use purrdf_core::{TermRef, ViewTermId};
+    use purrdf_gts::v2::snapshot::native::{NativePacking, QuadOrder, ShardInput};
+    use purrdf_gts::v2::snapshot::{
+        SnapshotBinding, SnapshotLocation, SnapshotOffer, SnapshotWriter,
+    };
+
+    let log = Requests::default();
+    for language in ["en", "EN"] {
+        let source = literal_source(language);
+        let offer = |manifest: SnapshotLocation| SnapshotOffer {
+            binding: SnapshotBinding {
+                manifest,
+                state: *source.state(),
+                variant: source.variant(),
+                authority: None,
+            },
+            dataset: *source.dataset_digest(),
+            position: (0, 1),
+        };
+        let mut writer = SnapshotWriter::new(Vec::new(), 0, 4096).unwrap();
+        let layout = writer
+            .write_native_layout(&source, NativePacking::default(), &[])
+            .unwrap();
+        let (member, _) = writer.publish(&[offer(layout)]).unwrap();
+        let (size, input) = object(&member, 1, &log);
+        let mut reader = SnapshotReader::new(size, LIMITS.transport, input);
+        let cat = reader.open(BootstrapRead::Exact, None).unwrap();
+        let selected = reader.select(&cat, None).unwrap().unwrap();
+        let mut writer = SnapshotWriter::new(Vec::new(), 0, 4096).unwrap();
+        let set = writer
+            .write_shard_set(
+                &source,
+                QuadOrder::Spog,
+                &[ShardInput {
+                    source: &source,
+                    selected: &selected,
+                    upper: ShardBound::End,
+                    blank_map: &[],
+                }],
+                NativePacking::default(),
+            )
+            .unwrap();
+        let (wire, _) = writer.publish(&[offer(set)]).unwrap();
+        let (extent, transport) = object(&wire, 0, &log);
+        let mut reader = SnapshotReader::new(extent, LIMITS.transport, transport);
+        let set = load_set(&mut reader, [88; 32]);
+        let certified = set
+            .reconstruct(&mut reader, &source, |_| {
+                let (size, ranges) = object(&member, 1, &log);
+                Ok(Some((size, ranges, &source)))
+            })
+            .unwrap()
+            .unwrap();
+        let proof = StrictShardProjection::certify(&set, certified, &source, &mut reader);
+        if language == "EN" {
+            assert!(matches!(proof, Err(ShardQueryError::Normalization)));
+            continue;
+        }
+        let proof = proof.unwrap();
+        let view = ShardDatasetView::new(
+            &set,
+            &proof,
+            object(&wire, 0, &log),
+            |_| Ok(Some(object(&member, 1, &log))),
+            LIMITS,
+        )
+        .unwrap();
+        let resident = dataset_from_gts_v2_fold(source.import()).unwrap();
+        assert_eq!(view.term_count(), resident.term_count() as u64);
+        let mut terms = Vec::new();
+        for q in resident.quads() {
+            for id in [Some(q.s), Some(q.p), Some(q.o), q.g].into_iter().flatten() {
+                terms.push(resident.term_value(id).unwrap());
+            }
+        }
+        for term in terms {
+            let id = view.term_id_by_value(&term).unwrap().unwrap();
+            assert_eq!(view.term_value(id).unwrap(), term);
+            if let TermValue::Literal { datatype, .. } = term {
+                let type_id = view
+                    .term_id_by_value(&TermValue::Iri(datatype.clone()))
+                    .unwrap()
+                    .unwrap();
+                assert!(
+                    view.with_term(
+                        id,
+                        |leaf| matches!(leaf,TermRef::Literal{datatype,..} if datatype==type_id)
+                    )
+                    .unwrap()
+                );
+                if datatype == "urn:wire-type" {
+                    assert!(type_id.encode() <= u128::from(u64::MAX));
+                    assert_eq!(view.named_graphs().next(), Some(type_id));
+                } else {
+                    assert!(type_id.encode() > u128::from(u64::MAX));
+                }
+            }
+        }
+    }
+}
