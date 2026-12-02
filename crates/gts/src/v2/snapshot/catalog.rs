@@ -3,7 +3,9 @@
 
 use super::transport::SnapshotRangeInput;
 use super::transport::{HEADER, REGISTRY, checked_native, exact_frame};
-use super::{SnapshotBlock, SnapshotError, SnapshotLocation, SnapshotReader, SnapshotRole};
+use super::{
+    ProjectionVariant, SnapshotBlock, SnapshotError, SnapshotLocation, SnapshotReader, SnapshotRole,
+};
 use crate::v2::fields::{Fields, OptionShape};
 use crate::v2::{FrameField, Item, LinkState, PayloadBudget, PayloadCapacity, PayloadState, Range};
 
@@ -25,30 +27,6 @@ pub enum BootstrapRead {
     Exact,
     /// Prefer one bounded suffix request when the byte limits admit it.
     Prefetch,
-}
-
-/// The public projection selected by this publication.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ProjectionVariant {
-    /// Apply the named state's resolved suppressions.
-    Visible,
-    /// Include every folded line through the naming commit.
-    Whole,
-}
-impl ProjectionVariant {
-    pub(super) const fn code(self) -> u8 {
-        match self {
-            Self::Visible => 1,
-            Self::Whole => 2,
-        }
-    }
-    fn parse(n: u64) -> Result<Self, SnapshotError> {
-        match n {
-            1 => Ok(Self::Visible),
-            2 => Ok(Self::Whole),
-            _ => Err(SnapshotError::Structure),
-        }
-    }
 }
 
 /// A scoped candidate located by the publisher.
@@ -79,7 +57,7 @@ impl SnapshotBinding {
     fn parse(f: &mut Fields<'_>, parent: u64) -> Result<Self, SnapshotError> {
         f.record(4)?;
         let state = *f.fixed_bytes()?;
-        let variant = ProjectionVariant::parse(f.uint()?)?;
+        let variant = ProjectionVariant::from_code(f.uint()?).ok_or(SnapshotError::Structure)?;
         let manifest = SnapshotLocation::parse(f, parent)?;
         if manifest.decoded > PAGE {
             return Err(SnapshotError::Structure);

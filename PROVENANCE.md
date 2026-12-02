@@ -134,6 +134,8 @@ The recovery scanner charges a correctly placed candidate before delimiting
 its tail, as specified in [P1 section 6.7](https://github.com/Blackcat-Informatics/gmeow-gts/blob/b73717edf9d2f1307419a6a592c9b285f53a20b7/docs/v2/P1.md#67-finding-a-resync-item-where-framing-is-lost).
 Signature order and the `P6/sig-order-prefix` fixtures follow
 [P6 section 1](https://github.com/Blackcat-Informatics/gmeow-gts/blob/019984b82a3580db3e2586f4b7c98c2014c98e96/docs/v2/P6.md#1-the-signature-record).
+Native public snapshot derivation and checkpoint verification use the
+[authority proposal and signed range fixtures](https://github.com/Blackcat-Informatics/gmeow-gts/tree/0ad152fde583e3086c24c5a68fb50b53440f4994/vectors/v2/proposals/snapshot-authority).
 Forward parity and its packed late-transparency cases follow
 [P7 section 3.8](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c3f53de2e708c4e179e6469bf19a35994b46d6ba/docs/v2/P7.md#38-reading-as-a-stream).
 The whole-blob writer,
@@ -150,6 +152,12 @@ then runs the shared canonical labeller with the
 [L1 context](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/L1.md).
 The frozen P3 digest cases cover raw language spelling, suppression, ground
 slots, blob records, typed values, and shared nested terms.
+Named-state snapshots project the selected run under P3 section 10a. The
+dataset digest labels the resulting import. The ten projection cases and
+their source files come from the
+[snapshot fidelity corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/be9b027603f28a2a07c934d566ec6eb0514fbb77/vectors/v2/proposals/snapshot-projection-fidelity).
+The [symmetric blank-node cases](https://github.com/Blackcat-Informatics/gmeow-gts/blob/5dcaf8c940211bf83cba15530a82a622f417a73f/vectors/v2/proposals/snapshot-projection-fidelity/twins.json)
+use the projected source identifiers when L1 assigns positions within an orbit.
 Chunked writing uses the fixed gear table and cut rule of P4, and recipe
 and value reconstruction use its unit scope.
 The graph reader takes the file capacity limits from [P7](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/P7.md)

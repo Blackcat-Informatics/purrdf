@@ -7,7 +7,7 @@ use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_lex::allocation::try_boxed;
 use purrdf_lex::cbor::head;
 
-use crate::v2::canonical::label_written_rdf;
+use crate::v2::canonical::{BlankSource, label_constructed_rdf};
 use crate::v2::fields::{push, write_option};
 use crate::v2::index::{IndexContent, TypeRuns};
 use crate::v2::item::{LOCATOR_KIND, OFFSETS_KIND};
@@ -75,8 +75,8 @@ pub fn write_indexed_rdf_segment<W: Write>(
     if fold.has_held_rows() || fold.annotation_width_exceeded() {
         return Err(SegmentWriteError::IncompleteFold);
     }
-    let labelled =
-        label_written_rdf(fold, limit, capacity).map_err(SegmentWriteError::Labelling)?;
+    let labelled = label_constructed_rdf(fold, BlankSource::Writer, limit, capacity)
+        .map_err(SegmentWriteError::Labelling)?;
     let index = try_boxed(IndexObservations::default()).map_err(io::Error::other)?;
     let parity = try_boxed(Recorder::new_closing()?).map_err(io::Error::other)?;
     let mut writer = SegmentWriter::open(sink, Some(parity), Some(index), None, None)?;

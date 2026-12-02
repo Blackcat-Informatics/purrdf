@@ -225,7 +225,10 @@ impl ContentLabelling {
         [rdf_lines as u64, records as u64, blank_nodes as u64]
     }
 
-    pub(super) fn blank_positions(&self) -> io::Result<FastMap<(u64, &[u8]), u64>> {
+    pub(super) fn blank_positions<'a, K: Eq + core::hash::Hash>(
+        &'a self,
+        mut key: impl FnMut(u64, &'a [u8]) -> io::Result<K>,
+    ) -> io::Result<FastMap<K, u64>> {
         let mut result = FastMap::default();
         for (node, placement) in self.placements.iter().enumerate() {
             let source = self.lines.source(node);
@@ -241,7 +244,7 @@ impl ContentLabelling {
                 })()
                 .map_err(io::Error::other)?;
                 result.try_reserve(1).map_err(io::Error::other)?;
-                result.insert((ordinal, label), placement.position);
+                result.insert(key(ordinal, label)?, placement.position);
             }
         }
         Ok(result)
@@ -434,8 +437,17 @@ impl<'a> RdfGraph<'a> {
     }
 }
 
-pub(super) fn label_written_rdf(
+#[derive(Clone, Copy)]
+pub(super) enum BlankSource {
+    /// The segment writer emits import term indices as eight-byte blank labels.
+    Writer,
+    /// The selected P3 run already supplies scoped source identifiers to L1.
+    SourceRun,
+}
+
+pub(super) fn label_constructed_rdf(
     fold: &RdfFold,
+    sources: BlankSource,
     limit: Limit,
     capacity: &mut LabellingCapacity,
 ) -> Result<ContentLabelling, ViewError<io::Error>> {
@@ -443,7 +455,7 @@ pub(super) fn label_written_rdf(
     let mut size = fold.lines().count() as u128 + fold.values().len() as u128;
     for (index, term) in fold.terms().enumerate() {
         match term {
-            Term::Blank { .. } => {
+            Term::Blank { .. } if matches!(sources, BlankSource::Writer) => {
                 labels
                     .try_reserve(1)
                     .map_err(io::Error::other)
@@ -467,7 +479,10 @@ pub(super) fn label_written_rdf(
             limit,
         },
         capacity,
-        |index, _, _| {
+        |index, ordinal, label| {
+            if matches!(sources, BlankSource::SourceRun) {
+                return (ordinal, label);
+            }
             let position = labels
                 .binary_search_by_key(&index, |(id, _)| *id)
                 .expect("every written blank term was assigned a label");

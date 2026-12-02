@@ -63,6 +63,14 @@ pub struct RdfFold {
 }
 
 impl RdfFold {
+    /// Consume the fold, retaining only the logical lines and their term storage.
+    pub(in crate::v2) fn into_projection_parts(mut self) -> (TermArena, Vec<Line>) {
+        self.lines.retain(
+            |line| !matches!(line, Line::EmptyGraph(graph) if self.carried_graphs.contains(graph)),
+        );
+        (self.terms, self.lines)
+    }
+
     /// Terms in handle order, with each dependency before the term that uses it.
     pub fn terms(&self) -> impl DoubleEndedIterator<Item = &Term<'static>> + ExactSizeIterator {
         self.terms.terms()

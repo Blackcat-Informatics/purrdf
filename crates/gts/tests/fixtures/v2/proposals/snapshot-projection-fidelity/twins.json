@@ -1,0 +1,38 @@
+{
+  "cases": [
+    {
+      "input_file": "twins-za.bin",
+      "state": "51488d5df7dcd83fb025728b97deb1c5941073aa774c7e2781b79b83cedb7c7c",
+      "dataset_digest": "e67e638029defb8671a290cb19db1af06ca2c4586b6b227b6a858a38230f69ea",
+      "blank_positions": [
+        [
+          0,
+          "7a",
+          1
+        ],
+        [
+          0,
+          "61",
+          0
+        ]
+      ]
+    },
+    {
+      "input_file": "twins-az.bin",
+      "state": "8791190d9c1e6fc97cfd7537632b7a0a907b7fc706ed19cb88b7fb7b42f74dd6",
+      "dataset_digest": "e67e638029defb8671a290cb19db1af06ca2c4586b6b227b6a858a38230f69ea",
+      "blank_positions": [
+        [
+          0,
+          "61",
+          0
+        ],
+        [
+          0,
+          "7a",
+          1
+        ]
+      ]
+    }
+  ]
+}

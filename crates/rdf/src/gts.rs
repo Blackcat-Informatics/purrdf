@@ -29,6 +29,9 @@ pub use generation_two::{
     dataset_from_gts_v2_fold_with_losses, has_gts_v2_opener, read_gts_dataset, read_gts_v2_dataset,
 };
 
+mod snapshot;
+pub use snapshot::{SnapshotDataset, dataset_from_gts_v2_snapshot};
+
 use crate::RdfDiagnostic;
 use crate::gts_resolve::ensure_terms_terminate;
 use crate::native_codecs::ser_model::{SerGraph, SerReifierRow, SerTerm, SerTermKind};
