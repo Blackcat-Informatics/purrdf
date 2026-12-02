@@ -6,6 +6,7 @@ use super::tree::{Family, Key, Record, Target};
 use super::{NativePattern, QuadOrder, ScanEvidence, SnapshotError, SnapshotLocation};
 use crate::v2::fields::{Fields, push};
 use crate::v2::snapshot::{SnapshotRangeInput, SnapshotReader, SnapshotRole};
+use purrdf_hash::error::{ErrorValue, StructuredError};
 
 /// Limit of a half-open shard interval, in the selected set's declared order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -16,6 +17,16 @@ pub enum ShardBound {
     Key([u64; 4]),
     /// Beyond every finite global key.
     End,
+}
+
+impl StructuredError for ShardBound {
+    purrdf_hash::error_visit! {
+        First => "gts-shard-bound-first" {},
+        Key(slots) => "gts-shard-bound-key" {
+            "ranks" => List(slots.iter().map(|&rank| ErrorValue::Unsigned(u128::from(rank))))
+        },
+        End => "gts-shard-bound-end" {}
+    }
 }
 
 impl ShardBound {
@@ -43,6 +54,14 @@ pub struct ShardInterval {
     pub lower: ShardBound,
     /// Exclusive upper fence.
     pub upper: ShardBound,
+}
+
+impl StructuredError for ShardInterval {
+    purrdf_hash::error_visit! {
+        @record self { lower, upper } => "gts-shard-interval" {
+            "lower" => Record(&self.lower), "upper" => Record(&self.upper)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -122,6 +141,17 @@ pub struct MissingShard {
     pub block: Option<SnapshotLocation>,
     /// True when the caller's limits refused the operation.
     pub capacity: bool,
+}
+
+impl StructuredError for MissingShard {
+    purrdf_hash::error_visit! {
+        @record self { interval, publication, block, capacity } => "gts-shard-missing" {
+            "interval" => Record(&self.interval),
+            "publication" => Value(self.publication.as_ref().map_or(ErrorValue::Absent, |p| ErrorValue::Bytes(p))),
+            "block" => Value(self.block.as_ref().map_or(ErrorValue::Absent, |b| ErrorValue::Record(b))),
+            "capacity" => Boolean(self.capacity)
+        }
+    }
 }
 
 /// Members whose registered intervals overlap the requested global range.

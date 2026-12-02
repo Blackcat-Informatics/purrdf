@@ -57,7 +57,7 @@ pub struct ShardQueryEvidence {
     pub selection: ShardSetIdentity,
     /// Physical reads and native decoding since this view was opened.
     pub traffic: SnapshotTraffic,
-    /// Current charged caches, materialized rows, term guards and evaluator reservations.
+    /// Current charge for caches, rows, term guards, retained missing-data evidence and evaluator reservations.
     pub live_bytes: u64,
     /// Highest simultaneous charged workspace. This excludes native decode buffers and
     /// per-scan block, translation and evidence scratch.
@@ -123,7 +123,10 @@ impl std::error::Error for ShardQueryError {
 }
 impl From<SnapshotError> for ShardQueryError {
     fn from(e: SnapshotError) -> Self {
-        Shared::try_new(e).map_or(Self::Allocation, Self::Native)
+        match e {
+            SnapshotError::Storage(cause) => Self::Storage(cause),
+            other => Shared::try_new(other).map_or(Self::Allocation, Self::Native),
+        }
     }
 }
 purrdf_lex::variant_from!(ShardQueryError { Storage(StorageError) });
@@ -134,8 +137,14 @@ impl purrdf_hash::error::StructuredError for ShardQueryError {
         Normalization => "gts-shard-query-normalization" {},
         Rdf(e) => "gts-shard-query-rdf" { "cause" => Cause(&**e) },
         Native(e) => "gts-shard-query-native" { "cause" => Cause(&**e) },
-        Incomplete(m) => "gts-shard-query-incomplete" { "missing_intervals" => Unsigned(m.len() as u128) },
-        Missing(m) => "gts-shard-query-missing" { "missing_blocks" => Unsigned(m.len() as u128) },
+        Incomplete(m) => "gts-shard-query-incomplete" {
+            "missing_intervals" => Unsigned(m.len() as u128),
+            "entries" => List(m.iter().map(|e| purrdf_hash::error::ErrorValue::Record(e)))
+        },
+        Missing(m) => "gts-shard-query-missing" {
+            "missing_blocks" => Unsigned(m.len() as u128),
+            "entries" => List(m.iter().map(|e| purrdf_hash::error::ErrorValue::Record(e)))
+        },
         Capacity => "gts-shard-query-capacity" {},
         Allocation => "gts-shard-query-allocation" {},
         Storage(e) => "gts-shard-query-storage" { "cause" => Cause(e) },
@@ -144,12 +153,19 @@ impl purrdf_hash::error::StructuredError for ShardQueryError {
     }
 }
 
-fn complete<T>(answer: NativeAnswer<T>) -> Result<Vec<T>, ShardQueryError> {
+fn complete<T>(
+    answer: NativeAnswer<T>,
+    account: Option<&Account>,
+) -> Result<Vec<T>, ShardQueryError> {
     match answer.grade {
         NativeAnswerGrade::Exact | NativeAnswerGrade::Absent => Ok(answer.rows),
         NativeAnswerGrade::Incomplete if !answer.evidence.missing.is_empty() => {
-            Err(Shared::try_new(answer.evidence.missing)
-                .map_or(ShardQueryError::Allocation, ShardQueryError::Missing))
+            let entries = answer.evidence.missing;
+            Err(match account {
+                Some(account) => account.retain_missing(entries, ShardQueryError::Missing),
+                None => Shared::try_new(entries)
+                    .map_or(ShardQueryError::Allocation, ShardQueryError::Missing),
+            })
         }
         NativeAnswerGrade::Incomplete => Err(ShardQueryError::Capacity),
         NativeAnswerGrade::UnsupportedOrder => Err(ShardQueryError::Term),
@@ -234,7 +250,10 @@ impl StrictShardProjection {
         memory.reserve(&mut datatypes, sorted.len())?;
         let mut extra = 0u64;
         for name in sorted {
-            let rows = complete(dictionary.term_rank(reader, NativeTermKey::Iri(name))?)?;
+            let rows = complete(
+                dictionary.term_rank(reader, NativeTermKey::Iri(name))?,
+                None,
+            )?;
             let id = if let Some(&n) = rows.first() {
                 Id::Wire(NonZeroU64::new(n).ok_or(ShardQueryError::Term)?)
             } else {
@@ -280,7 +299,7 @@ pub struct ShardQueryLimits {
     pub transport: SnapshotBounds,
     /// Maximum materialized rows of a single probe.
     pub rows: usize,
-    /// Maximum simultaneously charged cache, term, result-row and evaluator workspace.
+    /// Maximum charge for caches, terms, result rows, retained missing-data evidence and evaluator workspace.
     /// Native per-scan block, translation and evidence scratch are outside this account.
     pub workspace: u64,
 }
@@ -363,7 +382,7 @@ where
                     self.limits.rows,
                     &mut grant.memory(),
                 )?;
-            Ok((complete(answer)?, grant))
+            Ok((complete(answer, Some(&self.account))?, grant))
         })
         .into_iter()
         .flat_map(|(rows, grant)| {
@@ -414,8 +433,9 @@ where
                 &mut grant.memory(),
             )?;
             if !answer.missing.is_empty() {
-                return Err(Shared::try_new(answer.missing)
-                    .map_or(ShardQueryError::Allocation, ShardQueryError::Incomplete));
+                return Err(self
+                    .account
+                    .retain_missing(answer.missing, ShardQueryError::Incomplete));
             }
             if answer.output_limited {
                 return Err(ShardQueryError::Capacity);

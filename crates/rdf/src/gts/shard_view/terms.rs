@@ -12,7 +12,8 @@ use purrdf_hash::hex;
 use purrdf_iri::vocab::rdf;
 
 use super::{
-    Grant, Id, ShardDatasetView, ShardQueryError, ShardTermId, StrictShardProjection, complete,
+    Account, Grant, Id, ShardDatasetView, ShardQueryError, ShardTermId, StrictShardProjection,
+    complete,
 };
 
 /// One resolved term, retaining its admitted lexical bytes for the lifetime of the guard.
@@ -154,8 +155,21 @@ fn rank<R: SnapshotRangeInput>(
     dictionary: &NativeDictionary<'_>,
     reader: &mut SnapshotReader<R>,
     key: NativeTermKey<'_>,
+    account: &Account,
 ) -> Result<Option<ShardTermId>, ShardQueryError> {
-    match complete(dictionary.term_rank(reader, key)?)?.as_slice() {
+    let answer = match key {
+        NativeTermKey::Literal(lexical, form, tag)
+            if form != NativeLiteralForm::Typed
+                && !purrdf_iri::langtag::is_identity_folded(tag) =>
+        {
+            let mut scratch = account.grant();
+            let folded =
+                purrdf_iri::langtag::identity_fold_with_memory(tag, &mut scratch.memory())?;
+            dictionary.term_rank(reader, NativeTermKey::Literal(lexical, form, &folded))?
+        }
+        other => dictionary.term_rank(reader, other)?,
+    };
+    match complete(answer, Some(account))?.as_slice() {
         [] => Ok(None),
         [n] => Ok(Some(ShardTermId(Id::Wire(
             NonZeroU64::new(*n).ok_or(ShardQueryError::Term)?,
@@ -188,7 +202,9 @@ where
             let answer = dictionary.with_term_key(&mut op.reader, n, |key| {
                 self.proof.guard_term(key, self.account.grant())
             })?;
-            complete(answer)?.pop().ok_or(ShardQueryError::Term)?
+            complete(answer, Some(&self.account))?
+                .pop()
+                .ok_or(ShardQueryError::Term)?
         })
     }
     pub(super) fn lookup_value(
@@ -204,7 +220,7 @@ where
                     return Ok(Some(id));
                 }
                 return match self.proof.leaf_key(value) {
-                    Some(key) => rank(&dictionary, &mut op.reader, key),
+                    Some(key) => rank(&dictionary, &mut op.reader, key, &self.account),
                     None => Ok(None),
                 };
             }
@@ -228,7 +244,7 @@ where
                             return Ok(None);
                         };
                         let Some(ShardTermId(Id::Wire(n))) =
-                            rank(&dictionary, &mut op.reader, key)?
+                            rank(&dictionary, &mut op.reader, key, &self.account)?
                         else {
                             return Ok(None);
                         };
@@ -248,6 +264,7 @@ where
                             &dictionary,
                             &mut op.reader,
                             NativeTermKey::Triple(depth, [s, p, o]),
+                            &self.account,
                         )?
                         else {
                             return Ok(None);

@@ -42,6 +42,17 @@ pub struct SnapshotLocation {
     pub decoded: u64,
 }
 
+impl purrdf_hash::error::StructuredError for SnapshotLocation {
+    purrdf_hash::error_visit! {
+        @record self { digest, start, encoded, decoded } => "gts-snapshot-location" {
+            "digest" => Bytes(&self.digest),
+            "start" => Unsigned(u128::from(self.start)),
+            "encoded" => ByteCount(u128::from(self.encoded)),
+            "decoded" => ByteCount(u128::from(self.decoded))
+        }
+    }
+}
+
 impl SnapshotLocation {
     /// Resolve a backward address before issuing its physical read.
     ///

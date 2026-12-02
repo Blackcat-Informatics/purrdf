@@ -143,13 +143,13 @@ where
         let mut memory = self.grant.memory();
         reserve_map_with_memory(&mut self.members, required, &mut memory)
             .map_err(SnapshotError::Storage)?;
-        memory
-            .add_bytes(Shared::<Mutex<Cached<T>>>::allocation_layout().size())
+        let cache = memory
+            .scope(|memory| {
+                memory.add_bytes(Shared::<Mutex<Cached<T>>>::allocation_layout().size())?;
+                Shared::try_new_with(|| Mutex::new(Cached::new(input, &self.account)))
+                    .map_err(|_| purrdf_lex::allocation::StorageError::AllocationFailed)
+            })
             .map_err(SnapshotError::Storage)?;
-        let cache =
-            Shared::try_new(Mutex::new(Cached::new(input, &self.account))).map_err(|_| {
-                SnapshotError::Storage(purrdf_lex::allocation::StorageError::AllocationFailed)
-            })?;
         self.members
             .insert(member.publication, (size, cache.clone()));
         Ok(Some((size, MemberInput(cache))))

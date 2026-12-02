@@ -72,6 +72,36 @@ impl Account {
     pub(super) fn fail(&self, e: ShardQueryError) -> ShardQueryError {
         self.usage().failure.get_or_insert(e).clone()
     }
+
+    /// Transfer native scan scratch to the account's one retained failure.
+    pub(super) fn retain_missing<T>(
+        &self,
+        entries: Vec<T>,
+        error: fn(Shared<Vec<T>>) -> ShardQueryError,
+    ) -> ShardQueryError {
+        let mut grant = self.grant();
+        let mut memory = grant.memory();
+        // A Vec's allocated capacity is a valid array layout.
+        let bytes = entries.capacity() * size_of::<T>();
+        if let Err(e) = memory
+            .add_bytes(bytes)
+            .and_then(|()| memory.add_bytes(Shared::<Vec<T>>::allocation_layout().size()))
+        {
+            return self.fail(e.into());
+        }
+        let Ok(entries) = Shared::try_new(entries) else {
+            return self.fail(ShardQueryError::Allocation);
+        };
+        self.usage()
+            .failure
+            .get_or_insert_with(|| {
+                // Usage owns these bytes until it drops. Transfer the charge without
+                // storing a grant inside its own account.
+                grant.held = 0;
+                error(entries)
+            })
+            .clone()
+    }
 }
 
 #[derive(Debug)]
@@ -117,5 +147,57 @@ impl Admission for Grant {
 impl Drop for Grant {
     fn drop(&mut self) {
         self.account.usage().live -= self.held as u64;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use purrdf_gts::v2::snapshot::{SnapshotLocation, native::MissingSnapshotBlock};
+
+    #[test]
+    fn sticky_missing_evidence_owns_one_charge_and_refuses_a_byte_short() {
+        let base = Account::new(u64::MAX).unwrap().usage().live;
+        let block = MissingSnapshotBlock {
+            location: SnapshotLocation {
+                digest: [1; 32],
+                start: 80,
+                encoded: 64,
+                decoded: 32,
+            },
+            capacity: true,
+        };
+        for fits in [true, false] {
+            let mut entries = Vec::with_capacity(4);
+            entries.push(block);
+            let bytes = (entries.capacity() * size_of::<MissingSnapshotBlock>()
+                + Shared::<Vec<MissingSnapshotBlock>>::allocation_layout().size())
+                as u64;
+            let account = Account::new(base + bytes - u64::from(!fits)).unwrap();
+            let error = account.retain_missing(entries, ShardQueryError::Missing);
+            if fits {
+                assert!(
+                    matches!(error, ShardQueryError::Missing(ref found) if found[..] == [block])
+                );
+                let details = purrdf_testkit::error_capture::Capture::read(&error);
+                let record = &details.records("entries")[0];
+                use purrdf_hash::error::ErrorValue;
+                assert!(matches!(
+                    record.field("capacity"),
+                    ErrorValue::Boolean(true)
+                ));
+                assert!(
+                    matches!(record.child("location").field("digest"), ErrorValue::Bytes(pin) if pin == block.location.digest)
+                );
+                assert!(matches!(
+                    account.fail(ShardQueryError::Interrupted),
+                    ShardQueryError::Missing(_)
+                ));
+                assert_eq!(account.usage().live, base + bytes);
+            } else {
+                assert!(matches!(error, ShardQueryError::Capacity));
+                assert_eq!(account.usage().live, base);
+            }
+        }
     }
 }

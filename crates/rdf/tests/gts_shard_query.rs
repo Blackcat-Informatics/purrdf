@@ -5,7 +5,7 @@
 use purrdf_gts::fixture::visible_snapshot_projection;
 use std::sync::Mutex;
 
-use purrdf_core::{DatasetView, GraphMatch, SparqlRequest, SparqlResult, TermValue};
+use purrdf_core::{DatasetView, GraphMatch, SparqlRequest, SparqlResult, TermValue, ViewTermId};
 use purrdf_gts::v2::snapshot::native::{NativeShardSet, ShardBound};
 use purrdf_gts::v2::snapshot::{
     BootstrapRead, SnapshotBounds, SnapshotError, SnapshotProjection, SnapshotRangeInput,
@@ -188,11 +188,9 @@ fn public_join_keeps_two_solutions_for_one_global_blank_and_requires_both_member
             let Some(value @ TermValue::Blank { .. }) = &actual_rows[0][0] else {
                 panic!("expected projected blank")
             };
-            assert_eq!(
-                view.term_value(view.term_id_by_value(value).unwrap().unwrap())
-                    .unwrap(),
-                *value
-            );
+            // The promoted exchange independently identifies the shared object
+            // of the two source quads as global rank ten.
+            assert_eq!(view.term_id_by_value(value).unwrap().unwrap().encode(), 10);
         } else {
             assert_eq!(actual_rows, rows);
             assert_eq!(rows.len(), 3);
@@ -322,7 +320,7 @@ fn public_join_keeps_two_solutions_for_one_global_blank_and_requires_both_member
             assert_eq!(result.unwrap().result.solutions().unwrap().1.len(), 2);
         }
     }
-    for mode in 0..2 {
+    for mode in 0..3 {
         let view = ShardDatasetView::new(
             &set,
             &proof,
@@ -331,6 +329,11 @@ fn public_join_keeps_two_solutions_for_one_global_blank_and_requires_both_member
                 if m.state == *right.state() {
                     if mode == 0 {
                         return Ok(None);
+                    }
+                    if mode == 2 {
+                        return Err(SnapshotError::Storage(
+                            purrdf_lex::allocation::StorageError::AllocationFailed,
+                        ));
                     }
                     return Err(SnapshotError::Identity);
                 }
@@ -345,14 +348,33 @@ fn public_join_keeps_two_solutions_for_one_global_blank_and_requires_both_member
             panic!("a missing or corrupt member cannot produce a complete SELECT")
         };
         assert_eq!(evidence.selection, set.identity());
-        match error {
+        let details = purrdf_testkit::error_capture::Capture::read(&error);
+        match &error {
             ShardQueryError::Incomplete(missing) if mode == 0 => {
                 assert_eq!(missing.len(), 1);
                 assert_eq!(missing[0].interval.lower, ShardBound::Key([1, 7, 12, 5]));
-                assert!(missing[0].publication.is_some());
+                let publication = missing[0].publication.unwrap();
+                let record = &details.records("entries")[0];
+                use purrdf_hash::error::ErrorValue;
+                assert!(
+                    matches!(record.field("publication"), ErrorValue::Bytes(pin) if pin == publication)
+                );
+                assert!(matches!(
+                    record.field("capacity"),
+                    ErrorValue::Boolean(false)
+                ));
+                assert_eq!(
+                    record.child("interval").child("lower").code,
+                    "gts-shard-bound-key"
+                );
             }
             ShardQueryError::Native(e) if mode == 1 => {
-                assert!(matches!(*e, SnapshotError::Identity));
+                assert!(matches!(**e, SnapshotError::Identity));
+            }
+            ShardQueryError::Storage(purrdf_lex::allocation::StorageError::AllocationFailed)
+                if mode == 2 =>
+            {
+                assert_eq!(details.child("cause").code, "storage-allocation-failed");
             }
             other => panic!("unexpected operational cause {other:?}"),
         }
@@ -404,6 +426,11 @@ fn literal_source(language: &str) -> SnapshotProjection {
         .unwrap();
     fold.add_line(Line::Quad([subject, predicate, value], Some(wire_type)))
         .unwrap();
+    let quoted = fold
+        .intern_term(Term::Triple([subject, predicate, value]))
+        .unwrap();
+    fold.add_line(Line::Quad([subject, predicate, quoted], None))
+        .unwrap();
     fold.add_line(Line::Quad([subject, predicate, object], None))
         .unwrap();
     for name in [
@@ -423,7 +450,7 @@ fn literal_source(language: &str) -> SnapshotProjection {
 
 #[test]
 fn strict_shards_bind_datatypes_and_nested_terms_and_refuse_even_collision_free_folding() {
-    use purrdf_core::{TermRef, ViewTermId};
+    use purrdf_core::TermRef;
     use purrdf_gts::v2::snapshot::native::{NativePacking, QuadOrder, ShardInput};
     use purrdf_gts::v2::snapshot::{
         SnapshotBinding, SnapshotLocation, SnapshotOffer, SnapshotWriter,
@@ -545,6 +572,24 @@ fn strict_shards_bind_datatypes_and_nested_terms_and_refuse_even_collision_free_
         }
         let resident = dataset_from_gts_v2_fold(source.import()).unwrap();
         assert_eq!(view.term_count(), resident.term_count() as u64);
+        let caller = TermValue::Literal {
+            lexical_form: "abc".into(),
+            datatype: purrdf_iri::vocab::rdf::DIR_LANG_STRING.into(),
+            language: Some("EN".into()),
+            direction: Some(purrdf_core::RdfTextDirection::Rtl),
+        };
+        let quoted = TermValue::Triple {
+            s: purrdf_core::ir::TermBox::new(TermValue::Iri("urn:subject".into())),
+            p: purrdf_core::ir::TermBox::new(TermValue::Iri("urn:predicate".into())),
+            o: purrdf_core::ir::TermBox::new(caller.clone()),
+        };
+        for term in [caller, quoted] {
+            let expected = resident
+                .term_value(resident.term_id_by_value(&term).unwrap().unwrap())
+                .unwrap();
+            let actual = view.term_id_by_value(&term).unwrap().unwrap();
+            assert_eq!(view.term_value(actual).unwrap(), expected);
+        }
         let mut terms = Vec::new();
         for q in resident.quads() {
             for id in [Some(q.s), Some(q.p), Some(q.o), q.g].into_iter().flatten() {

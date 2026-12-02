@@ -69,6 +69,14 @@ pub struct MissingSnapshotBlock {
     pub capacity: bool,
 }
 
+impl purrdf_hash::error::StructuredError for MissingSnapshotBlock {
+    purrdf_hash::error_visit! {
+        @record self { location, capacity } => "gts-snapshot-missing-block" {
+            "location" => Record(&self.location), "capacity" => Boolean(self.capacity)
+        }
+    }
+}
+
 /// Physical evidence for a structurally checked scan within one manifest.
 #[derive(Debug, Default)]
 pub struct ScanEvidence {
