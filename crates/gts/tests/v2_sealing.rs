@@ -179,3 +179,108 @@ fn registered_seal_reopens_the_frozen_inner_frame_and_rejects_invalid_writer_inp
         .is_err()
     );
 }
+
+/// Each paired vector has one keys frame and one sealed frame. The P7 result
+/// supplies the two item positions and the verdict independently of this reader.
+fn check_inner_case(wire: &[u8], manifest: &str) {
+    use purrdf_gts::v2::{
+        FrameField, Header, Item, MalformedReason, PayloadBudget, PayloadDamage, ReadCapacity,
+        ReadFailure,
+        sealing::{InnerKind, SealAddress, SegmentKey},
+    };
+    use purrdf_lex::cbor::{self, Value, head};
+    let manifest = json::read(manifest).unwrap();
+    let case = &manifest["cases"][0];
+    let report = hex::decode(case["read_result"].as_str().unwrap()).unwrap();
+    let decoded = cbor::decode(&report, cbor::Limits::default()).unwrap();
+    fn array(v: &Value) -> &[Value] {
+        v.as_array().unwrap()
+    }
+    let n = |v: &Value| usize::try_from(v.as_integer().unwrap()).unwrap();
+    let file = array(&array(&decoded)[6]);
+    let [segment] = array(&file[1]) else {
+        panic!("expected one segment")
+    };
+    let segment = array(segment);
+    let header = Header::decode(Item::first(&wire[n(&segment[1])..]).unwrap().unwrap()).unwrap();
+    let [table, sealed] = array(&segment[16]) else {
+        panic!("expected keys and seal")
+    };
+    let envelope = |frame: &Value| {
+        Item::first(&wire[n(&array(frame)[1])..])
+            .unwrap()
+            .unwrap()
+            .frame()
+            .unwrap()
+            .unwrap()
+    };
+    let table = envelope(table);
+    let table = head::read_bytes(&mut table.field(FrameField::Payload)).unwrap();
+    let table = cbor::decode(table, cbor::Limits::default()).unwrap();
+    let entry = array(&array(&array(&table)[0])[0]);
+    let source = &case["read"]["sealing_input"]["segment_keys"][0];
+    assert_eq!(
+        entry[0].as_bytes().unwrap(),
+        &bytes::<32>(&source["key_id"])
+    );
+    let key = SegmentKey::from_bytes(bytes(&source["segment_key"]));
+    let seal = envelope(sealed);
+    let fields = cbor::decode(seal.field(FrameField::Content), cbor::Limits::default()).unwrap();
+    let fields = array(&fields);
+    let address = SealAddress {
+        opener: &header.identifier().unwrap(),
+        key_id: entry[0].as_bytes().unwrap().try_into().unwrap(),
+        context: entry[2].as_bytes().unwrap(),
+        index: fields[0].as_integer().unwrap().try_into().unwrap(),
+        ordinal: fields[1].as_integer().unwrap().try_into().unwrap(),
+    };
+    let opened = key.open_frame(
+        address,
+        fields[2].as_bytes().unwrap().try_into().unwrap(),
+        head::read_bytes(&mut seal.field(FrameField::Payload)).unwrap(),
+        header.registry_version(),
+        &mut PayloadBudget::new(ReadCapacity::default().payload),
+        |inner| inner.kind,
+    );
+    let frame = array(sealed);
+    if array(&frame[8]).len() == 1 && n(&array(&frame[8])[0]) == 1 {
+        assert_eq!(opened.unwrap(), InnerKind::Pack);
+    } else {
+        let [finding] = array(&frame[10]) else {
+            panic!("expected one rejection")
+        };
+        let finding = array(finding);
+        let expected = (n(&finding[0]), n(&array(&finding[1])[1]));
+        let actual = match opened.unwrap_err() {
+            ReadFailure::Wire(e) => (
+                7,
+                match e.reason {
+                    MalformedReason::WrongLength => 5,
+                    MalformedReason::OutOfRange => 6,
+                    MalformedReason::NotDeterministic => 3,
+                    other => panic!("unexpected inner grammar violation {other:?}"),
+                },
+            ),
+            ReadFailure::PayloadDamage(PayloadDamage::DecodeFailed(_)) => (13, 16),
+            other => panic!("unexpected inner diagnosis {other:?}"),
+        };
+        assert_eq!(actual, expected, "{}", manifest["name"].as_str().unwrap());
+    }
+}
+
+#[test]
+fn frozen_inner_frames_follow_grammar_padding_and_payload_precedence() {
+    macro_rules! check {
+        ($name:literal) => {
+            check_inner_case(
+                include_bytes!(concat!("fixtures/v2/P8/", $name, ".bin")),
+                include_str!(concat!("fixtures/v2/P8/", $name, ".json")),
+            );
+        };
+    }
+    check!("p8-inner-precedence");
+    check!("p8-inner-external-length");
+    check!("p8-inner-grammar");
+    check!("p8-inner-payload");
+    check!("p8-padding");
+}

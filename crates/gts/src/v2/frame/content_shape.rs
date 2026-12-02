@@ -101,7 +101,28 @@ impl ContentShape {
         }
     }
 
-    pub(in crate::v2) fn feed(&mut self, mut bytes: &[u8]) -> Result<(), WireError> {
+    pub(in crate::v2) fn feed(&mut self, bytes: &[u8]) -> Result<(), WireError> {
+        self.feed_bytes(bytes, false).map(|_| ())
+    }
+
+    /// Consume exactly the typed content record at the start of an inner frame field.
+    pub(in crate::v2) fn read_prefix(
+        frame_type: u64,
+        fields: &mut Fields<'_>,
+    ) -> Result<(), WireError> {
+        let mut shape = Self::new(frame_type, fields.offset());
+        let rest = shape.feed_bytes(fields.remaining(), true)?;
+        let end = shape.offset;
+        shape.finish()?;
+        *fields = Fields::at(rest, end);
+        Ok(())
+    }
+
+    fn fields_done(&self) -> bool {
+        self.closed == 0 && self.runs == 0 && !self.media_text && self.fields.is_empty()
+    }
+
+    fn feed_bytes<'a>(&mut self, mut bytes: &'a [u8], prefix: bool) -> Result<&'a [u8], WireError> {
         while !bytes.is_empty() {
             if self.body != 0 {
                 let taken = self.body.min(bytes.len() as u64) as usize;
@@ -115,6 +136,9 @@ impl ContentShape {
                 continue;
             }
             if self.token_len == 0 {
+                if prefix && self.fields_done() {
+                    break;
+                }
                 self.token_offset = self.offset;
                 self.token[0] = bytes[0];
                 self.token_len = 1;
@@ -133,7 +157,7 @@ impl ContentShape {
                 self.check_token(width)?;
             }
         }
-        Ok(())
+        Ok(bytes)
     }
 
     pub(in crate::v2) fn finish(self) -> Result<(), WireError> {
@@ -143,7 +167,7 @@ impl ContentShape {
                 self.token_offset,
             ));
         }
-        if self.closed != 0 || self.runs != 0 || self.media_text || !self.fields.is_empty() {
+        if !self.fields_done() {
             return Err(WireError::new(MalformedReason::WrongLength, self.offset));
         }
         Ok(())

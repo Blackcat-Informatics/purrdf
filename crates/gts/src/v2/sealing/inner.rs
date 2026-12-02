@@ -7,7 +7,7 @@ use crate::v2::{
     FrameType, MalformedReason, PayloadBudget, PayloadRefusal, PayloadState, ReadFailure,
     SegmentCheckError, WireError,
 };
-use crate::v2::{fields::Fields, frame::check_content_shape, payload};
+use crate::v2::{fields::Fields, frame::ContentShape, payload};
 use purrdf_lex::cbor::head;
 use std::{
     borrow::Cow,
@@ -70,15 +70,14 @@ impl InnerKind {
             _ => return None,
         })
     }
-    fn shape(self, content: &[u8]) -> Result<(), WireError> {
+    fn read_content(self, fields: &mut Fields<'_>) -> Result<(), WireError> {
         if let Some(kind) = self.frame() {
-            check_content_shape(u64::from(kind as u8), Fields::new(content))
+            ContentShape::read_prefix(u64::from(kind as u8), fields)
         } else {
-            let mut f = Fields::new(content);
-            f.record(2)?;
-            f.uint()?;
-            f.uint()?;
-            f.finish()
+            fields.record(2)?;
+            fields.uint()?;
+            fields.uint()?;
+            Ok(())
         }
     }
 }
@@ -95,13 +94,15 @@ pub struct InnerFrame<'a> {
 }
 impl InnerFrame<'_> {
     pub(in crate::v2) fn write(self, out: &mut impl Write) -> io::Result<()> {
-        if self.kind == InnerKind::External && !self.payload.is_empty() {
-            return Err(io::Error::other(WireError::new(
-                MalformedReason::ForbiddenCombination,
-                0,
-            )));
+        let mut content = Fields::new(self.content);
+        self.kind
+            .read_content(&mut content)
+            .and_then(|()| content.finish())
+            .map_err(io::Error::other)?;
+        if let Some(kind) = self.kind.frame() {
+            crate::v2::frame::check_type_length(kind, self.payload.len() as u64, 0)
+                .map_err(io::Error::other)?;
         }
-        self.kind.shape(self.content).map_err(io::Error::other)?;
         out.write_all(&[0x86, self.kind as u8])?;
         out.write_all(self.content)?;
         head::write_head(out, head::UNSIGNED, self.payload.len() as u64)?;
@@ -140,37 +141,17 @@ impl<'a> OpenedInner<'a> {
             return Err(WireError::new(MalformedReason::UnregisteredValue, kind_at).into());
         }
         let start = f.offset();
-        f.closed_value()?;
-        let content = &plain[start..f.offset()];
         if let Some(kind) = kind {
-            kind.shape(content)?;
+            kind.read_content(&mut f)?;
+        } else {
+            f.closed_value()?;
         }
+        let content = &plain[start..f.offset()];
+        let length_at = f.offset();
         let length = f.uint()?;
-        let length_end = f.offset();
         let digest = f.fixed_bytes()?;
-        let at = f.offset();
-        let count = f.array()?;
-        let storage = f.uint()?;
-        let codec = match (storage, count) {
-            (1, 1) => None,
-            (2, 2) => {
-                let at = f.offset();
-                let codec = f.positive(MalformedReason::UnregisteredValue)?.get();
-                if registry.get() <= 2 && codec != 1 {
-                    return Err(WireError::new(MalformedReason::UnregisteredValue, at).into());
-                }
-                Some(codec)
-            }
-            (1 | 2, _) => return Err(WireError::new(MalformedReason::WrongLength, at).into()),
-            (0, _) => return Err(WireError::new(MalformedReason::UnregisteredValue, at).into()),
-            (_, _) if registry.get() > 2 && count != 0 => {
-                for _ in 1..count {
-                    f.closed_value()?;
-                }
-                Some(0)
-            }
-            _ => return Err(WireError::new(MalformedReason::UnregisteredValue, at).into()),
-        };
+        let storage = read_storage(&mut f, registry)?;
+        let body_at = f.offset();
         let body = f.bytes()?;
         let n = f.offset();
         if super::cipher::padded_size(n).ok() != Some(plain.len())
@@ -178,22 +159,31 @@ impl<'a> OpenedInner<'a> {
         {
             return Err(WireError::new(MalformedReason::Padding, n).into());
         }
-        if kind == Some(InnerKind::External) && length != 0 {
-            return Err(WireError::new(MalformedReason::ForbiddenCombination, length_end).into());
+        if let Some(kind) = kind.and_then(InnerKind::frame) {
+            crate::v2::frame::check_type_length(kind, length, length_at)?;
         }
         budget
             .charge_inner(length)
             .map_err(ReadFailure::PayloadRefusal)?;
-        let data = match codec {
-            None => payload::check_plain(length, digest, body),
-            Some(1) if payload::matches_zstd_header(length, body) => {
+        let data = match storage {
+            InnerStorage::Plain => payload::check_plain(length, digest, body),
+            InnerStorage::Compressed(payload::ZSTD)
+                if payload::matches_zstd_header(length, body) =>
+            {
                 payload::decode_zstd(body, length, digest)
                     .map_err(|e| ReadFailure::Segment(SegmentCheckError::Payload(e)))?
             }
-            Some(1) => return Err(WireError::new(MalformedReason::CodecConstraint, at).into()),
-            Some(codec) => {
+            InnerStorage::Compressed(payload::ZSTD) => {
+                return Err(WireError::new(MalformedReason::CodecConstraint, body_at).into());
+            }
+            InnerStorage::Compressed(code) => {
                 return Err(ReadFailure::PayloadRefusal(PayloadRefusal::UnknownCodec(
-                    codec,
+                    code,
+                )));
+            }
+            InnerStorage::Unknown(tag) => {
+                return Err(ReadFailure::PayloadRefusal(PayloadRefusal::UnknownStorage(
+                    tag,
                 )));
             }
         };
@@ -213,5 +203,123 @@ impl<'a> OpenedInner<'a> {
     }
 }
 
+enum InnerStorage {
+    Plain,
+    Compressed(u64),
+    Unknown(u64),
+}
+
+fn read_storage(fields: &mut Fields<'_>, registry: NonZeroU64) -> Result<InnerStorage, WireError> {
+    let start = fields.offset();
+    let count = fields.array()?;
+    let wrong_length = WireError::new(MalformedReason::WrongLength, start);
+    if count == 0 {
+        return Err(wrong_length);
+    }
+    let tag_at = fields.offset();
+    match fields.uint()? {
+        1 if count == 1 => Ok(InnerStorage::Plain),
+        2 if count == 2 => {
+            let at = fields.offset();
+            let code = fields.positive(MalformedReason::UnregisteredValue)?.get();
+            if code != payload::ZSTD && registry.get() <= 2 {
+                return Err(WireError::new(MalformedReason::UnregisteredValue, at));
+            }
+            Ok(InnerStorage::Compressed(code))
+        }
+        1 | 2 => Err(wrong_length),
+        tag if tag != 0 && registry.get() > 2 => {
+            for _ in 1..count {
+                fields.closed_value()?;
+            }
+            Ok(InnerStorage::Unknown(tag))
+        }
+        _ => Err(WireError::new(MalformedReason::UnregisteredValue, tag_at)),
+    }
+}
+
 purrdf_hash::debug_non_exhaustive!(InnerFrame<'_> {});
 purrdf_hash::debug_non_exhaustive!(OpenedInner<'_> {});
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::v2::ReadCapacity;
+
+    #[test]
+    fn storage_extensions_preserve_the_wire_value_and_follow_the_grammar_and_capacity_checks() {
+        let open = |storage: &[u8], version: u64, limit: u64| {
+            let mut plain = vec![0x86, InnerKind::EmptyGraphs as u8, 0x81, 0, 1];
+            head::write_bytes(&mut plain, &payload::payload_digest(&[0x80])).unwrap();
+            plain.extend_from_slice(storage);
+            head::write_bytes(&mut plain, &[0x80]).unwrap();
+            plain.resize(super::super::cipher::padded_size(plain.len()).unwrap(), 0);
+            let mut capacity = ReadCapacity::default().payload;
+            capacity.decoded_bytes_per_read = limit;
+            OpenedInner::decode(
+                &plain,
+                NonZeroU64::new(version).unwrap(),
+                &mut PayloadBudget::new(capacity),
+            )
+            .map(|inner| inner.payload.into_owned())
+        };
+        assert_eq!(open(&[0x81, 1], 2, 1).unwrap(), [0x80]);
+        assert!(matches!(
+            open(&[0x80], 3, 1),
+            Err(ReadFailure::Wire(WireError {
+                reason: MalformedReason::WrongLength,
+                ..
+            }))
+        ));
+        for storage in [&[0x82, 2, 19][..], &[0x82, 17, 0x80][..]] {
+            assert!(matches!(
+                open(storage, 2, 1),
+                Err(ReadFailure::Wire(WireError {
+                    reason: MalformedReason::UnregisteredValue,
+                    ..
+                }))
+            ));
+            assert!(matches!(
+                open(storage, 3, 0),
+                Err(ReadFailure::PayloadRefusal(PayloadRefusal::TotalDecoded(1)))
+            ));
+        }
+        assert!(matches!(
+            open(&[0x82, 2, 19], 3, 1),
+            Err(ReadFailure::PayloadRefusal(PayloadRefusal::UnknownCodec(
+                19
+            )))
+        ));
+        assert!(matches!(
+            open(&[0x82, 17, 0x80], 3, 1),
+            Err(ReadFailure::PayloadRefusal(PayloadRefusal::UnknownStorage(
+                17
+            )))
+        ));
+        assert!(matches!(
+            open(&[0x82, 17, 0xf6], 3, 0),
+            Err(ReadFailure::Wire(WireError {
+                reason: MalformedReason::WrongType,
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn content_shape_reports_the_earliest_typed_violation() {
+        let plain = [0x86, InnerKind::Pack as u8, 0x83, 0, 0, 0x18, 0];
+        let failure = OpenedInner::decode(
+            &plain,
+            NonZeroU64::MIN,
+            &mut PayloadBudget::new(ReadCapacity::default().payload),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            failure,
+            ReadFailure::Wire(WireError {
+                reason: MalformedReason::WrongLength,
+                offset: 2
+            })
+        ));
+    }
+}
