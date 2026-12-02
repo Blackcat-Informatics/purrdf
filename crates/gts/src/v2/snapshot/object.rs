@@ -172,6 +172,9 @@ where
         {
             return Err(SnapshotError::Extent);
         }
+        if at.encoded > limits.per_encoded_frame {
+            return Err(SnapshotError::Capacity);
+        }
         let preceding = *usage;
         usage.admit(limits, at.decoded)?;
         let mut read = |off, out: &mut [u8]| (self.read)(SnapshotStorage::Carrier, off, out);
@@ -204,10 +207,7 @@ where
             PayloadState::Damaged(e) => return Err(SnapshotError::Damaged(e)),
             PayloadState::Unchecked(e) => return Err(SnapshotError::PayloadRefused(e)),
         };
-        let kind = checked
-            .frame_type
-            .and_then(FrameType::from_code)
-            .ok_or(SnapshotError::Structure)?;
+        let kind = checked.kind.ok_or(SnapshotError::Structure)?;
         let base = match &data {
             Cow::Borrowed(p) => frame.start(FrameField::Identifier) - p.len(),
             Cow::Owned(_) => 0,

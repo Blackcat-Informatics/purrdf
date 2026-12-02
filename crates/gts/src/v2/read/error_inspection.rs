@@ -101,6 +101,7 @@ impl StructuredError for ItemKind {
         Frame => "frame" {},
         Offsets => "offsets" {},
         Locator => "locator" {},
+        SnapshotLocator => "snapshot-locator" {},
         Resync => "resync" {},
         Unknown(code) => "unknown_item" { "code" => Unsigned(u128::from(*code)) },
     }

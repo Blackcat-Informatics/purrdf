@@ -12,8 +12,9 @@ use crate::v2::{
     PayloadRefusal, PayloadResourceError, PayloadState, StoredState, WireError,
 };
 
-pub(super) const REGISTRY: NonZeroU64 = NonZeroU64::new(3).expect("registry three is nonzero");
-pub(in crate::v2) const TYPE: u8 = 19;
+pub(in crate::v2) const REGISTRY: NonZeroU64 =
+    NonZeroU64::new(3).expect("registry three is nonzero");
+pub(in crate::v2) const TYPE: u8 = crate::v2::FrameType::Snapshot as u8;
 pub(super) const HEADER: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
 
 /// The role authenticated inside a snapshot frame's decoded payload.
@@ -89,7 +90,7 @@ pub struct SnapshotBounds {
     pub per_request: u64,
     /// Maximum cumulative declared decoded lengths.
     pub decoded: u64,
-    /// Maximum encoded native frame assembled from direct or declared storage.
+    /// Maximum encoded length of a checked bootstrap, located native, or enclosing P4 frame.
     pub per_encoded_frame: u64,
     /// Maximum declared decoded length per visited frame.
     pub per_frame: u64,
@@ -402,14 +403,31 @@ pub(super) fn checked_native<'a>(
         PayloadState::Unchecked(reason) => return Err(SnapshotError::PayloadRefused(reason)),
         PayloadState::Damaged(reason) => return Err(SnapshotError::Damaged(reason)),
     };
-    let mut fields = Fields::new(&payload);
-    fields.record(2)?;
-    if fields.uint()? != role as u64 {
+    if payload_role(&payload)? != role {
         return Err(SnapshotError::Structure);
     }
+    Ok(payload)
+}
+
+/// Common role and deterministic body grammar for sparse and sequential readers.
+pub(in crate::v2) fn payload_role(payload: &[u8]) -> Result<SnapshotRole, WireError> {
+    let mut fields = Fields::new(payload);
+    fields.record(2)?;
+    let offset = fields.offset();
+    let role = match fields.uint()? {
+        1 => SnapshotRole::Root,
+        2 => SnapshotRole::Block,
+        3 => SnapshotRole::Authority,
+        _ => {
+            return Err(WireError::new(
+                crate::v2::MalformedReason::UnregisteredValue,
+                offset,
+            ));
+        }
+    };
     fields.closed_value()?;
     fields.finish()?;
-    Ok(payload)
+    Ok(role)
 }
 impl SnapshotTraffic {
     pub(super) fn admit(

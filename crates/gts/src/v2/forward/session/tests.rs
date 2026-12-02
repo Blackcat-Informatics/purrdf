@@ -2789,7 +2789,7 @@ fn stream_projection_delivers_terms_then_rows_then_suppression_entries() {
                     Event::Opaque { segment, position, offset, reason } => {
                         panic!("intact input has an opaque item at {segment}/{position}, byte {offset}: {reason:?}");
                     }
-                    Event::UnknownItem { .. } => panic!("the fixture has no unknown items"),
+                    Event::UnknownItem { .. } | Event::SnapshotPublication { .. } => panic!("this fixture has neither an unknown item nor a snapshot publication"),
                     Event::Signatures { .. } => panic!("the fixture has no signatures"),
                     Event::Storage { segment, finding } => {
                         panic!("unexpected storage finding in segment {segment}: {finding:?}");

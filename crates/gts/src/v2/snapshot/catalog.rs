@@ -181,6 +181,141 @@ impl SnapshotSelection {
     }
 }
 
+fn parse_root(
+    origin: u64,
+    body: &[u8],
+) -> Result<(Option<SnapshotBinding>, SnapshotLocation), SnapshotError> {
+    let mut f = Fields::new(body);
+    f.record(3)?;
+    if f.uint()? != 1 {
+        return Err(SnapshotError::Structure);
+    }
+    let default = option(&mut f, |f| SnapshotBinding::parse(f, origin))?;
+    let directory = SnapshotLocation::parse(&mut f, origin)?;
+    if directory.encoded > PAGE || directory.decoded > PAGE {
+        return Err(SnapshotError::Structure);
+    }
+    f.finish()?;
+    Ok((default, directory))
+}
+
+/// Publication evidence acquired from successive top-level items. A later item in
+/// the same segment invalidates the claim that the locator closed that segment.
+#[derive(Debug, Clone, Copy, Default)]
+pub(in crate::v2) enum ObservedClose {
+    #[default]
+    Other,
+    Root {
+        start: u64,
+        default: Option<SnapshotBinding>,
+        directory: SnapshotLocation,
+    },
+    Committed {
+        start: u64,
+        catalog: SnapshotCatalog,
+    },
+    Published {
+        end: u64,
+        catalog: SnapshotCatalog,
+    },
+}
+
+/// Payload and identifier certified by the general reader for a publication item.
+pub(in crate::v2) fn linked_payload(
+    link: crate::v2::LinkCheck,
+    decoded: Option<&[u8]>,
+    stored: Option<crate::v2::StoredState>,
+    malformed: Option<crate::v2::WireError>,
+) -> Option<(&[u8], [u8; 32])> {
+    if malformed.is_some()
+        || link.state != LinkState::Linked
+        || stored == Some(crate::v2::StoredState::Mismatch)
+    {
+        return None;
+    }
+    Some((decoded?, link.effective_identifier?))
+}
+
+impl ObservedClose {
+    pub(in crate::v2) fn frame(
+        &mut self,
+        offset: u64,
+        position: u64,
+        opener_id: &[u8; 32],
+        frame: &crate::v2::FrameEnvelope<'_>,
+        verified: Option<(&[u8], [u8; 32])>,
+        valid_commit: bool,
+    ) {
+        if position > 2 && matches!(self, Self::Other) {
+            return;
+        }
+        let old = core::mem::take(self);
+        let Some((decoded, id)) = verified else {
+            return;
+        };
+        if frame.field(FrameField::Storage) != [0x81, 1]
+            || frame.field(FrameField::Signatures) != [0x80]
+        {
+            return;
+        }
+        if position == 1
+            && frame.field(FrameField::FrameType) == [super::transport::TYPE]
+            && opener_id == &opener()
+            && let Some(start) = offset.checked_sub(HEADER.len() as u64)
+            && let Some(body) = decoded.strip_prefix(&[0x82, 1])
+            && let Ok((default, directory)) = parse_root(offset, body)
+        {
+            *self = Self::Root {
+                start,
+                default,
+                directory,
+            };
+        } else if position == 2
+            && valid_commit
+            && let Self::Root {
+                start,
+                default,
+                directory,
+            } = old
+        {
+            *self = Self::Committed {
+                start,
+                catalog: SnapshotCatalog {
+                    publication: id,
+                    default,
+                    directory,
+                },
+            };
+        }
+    }
+
+    pub(in crate::v2) fn locate(
+        &mut self,
+        marker: u64,
+        position: u64,
+        back: u64,
+    ) -> Option<SnapshotCatalog> {
+        let Self::Committed { start, catalog } = core::mem::take(self) else {
+            return None;
+        };
+        if position != 3 || back == 0 || back > CLOSE || marker.checked_sub(back) != Some(start) {
+            return None;
+        }
+        *self = Self::Published {
+            end: marker.checked_add(MARK)?,
+            catalog,
+        };
+        Some(catalog)
+    }
+
+    pub(in crate::v2) const fn publication(self) -> Option<(u64, SnapshotCatalog)> {
+        match self {
+            Self::Published { end, catalog } => Some((end, catalog)),
+            _ => None,
+        }
+    }
+}
+
 fn distance(bytes: &[u8], marker: u64) -> Result<u64, SnapshotError> {
     let tail = bytes
         .strip_prefix(&LOCATOR)
@@ -250,7 +385,11 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
             .strip_prefix(&HEADER)
             .ok_or(SnapshotError::Structure)?;
         let item = Item::first(frames)?.ok_or(SnapshotError::Structure)?;
-        let root = exact_frame(item.bytes())?;
+        let (root_bytes, commit_bytes) = frames.split_at(item.bytes().len());
+        if root_bytes.len().max(commit_bytes.len()) as u64 > self.limits.per_encoded_frame {
+            return Err(SnapshotError::Capacity);
+        }
+        let root = item.frame()?.ok_or(SnapshotError::Structure)?;
         if root.field(FrameField::Storage) != [0x81, 1]
             || root.field(FrameField::Signatures) != [0x80]
         {
@@ -272,19 +411,8 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
             item.bytes().len() as u64,
             decoded,
         )?;
-        let mut f = Fields::new(&payload[2..]);
-        f.record(3)?;
-        if f.uint()? != 1 {
-            return Err(SnapshotError::Structure);
-        }
-        let origin = start + HEADER.len() as u64;
-        let default = option(&mut f, |f| SnapshotBinding::parse(f, origin))?;
-        let directory = SnapshotLocation::parse(&mut f, origin)?;
-        if directory.encoded > PAGE || directory.decoded > PAGE {
-            return Err(SnapshotError::Structure);
-        }
-        f.finish()?;
-        let publication = check_commit(&frames[item.bytes().len()..], &root_id)?;
+        let (default, directory) = parse_root(start + HEADER.len() as u64, &payload[2..])?;
+        let publication = check_commit(commit_bytes, &root_id)?;
         if pin.is_some_and(|p| p != publication) {
             return Err(SnapshotError::Identity);
         }

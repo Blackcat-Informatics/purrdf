@@ -146,7 +146,12 @@ fn packed_native_reads_share_the_decode_allowance_and_reuse_one_physical_read() 
         predecessor: digest("e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc"),
         identifier: digest("e49263fee5ea3e8187a4b41ee82c7ae27b19048921b43163aca382ae8614d998"),
     };
-    for (limit, expected_requests) in [(2017, 0), (2449, 1), (2450, 1)] {
+    for (limit, encoded_limit, expected_requests) in [
+        (2017, 1357, 0),
+        (2450, 1356, 0),
+        (2449, 1357, 1),
+        (2450, 1357, 1),
+    ] {
         let name = ValueName::of(FILE);
         let first = ValueName::of(&FILE[..FILE.len() / 2]);
         let second = ValueName::of(&FILE[FILE.len() / 2..]);
@@ -176,7 +181,7 @@ fn packed_native_reads_share_the_decode_allowance_and_reuse_one_physical_read() 
             FILE.len() as u64,
             SnapshotBounds {
                 decoded: limit,
-                per_encoded_frame: 383,
+                per_encoded_frame: encoded_limit,
                 ..BOUNDS
             },
             source,
@@ -187,7 +192,7 @@ fn packed_native_reads_share_the_decode_allowance_and_reuse_one_physical_read() 
             SnapshotLocation {
                 digest: [0; 32],
                 start: 0,
-                encoded: 384,
+                encoded: encoded_limit + 1,
                 decoded: 2,
             },
             SnapshotRole::Block,
@@ -197,7 +202,7 @@ fn packed_native_reads_share_the_decode_allowance_and_reuse_one_physical_read() 
         let selected = reader
             .open(BootstrapRead::Exact, Some(digest(PIN)))
             .and_then(|c| reader.select(&c, None));
-        if limit == 2450 {
+        if limit == 2450 && encoded_limit == 1357 {
             assert_eq!(selected.unwrap().unwrap().counts(), [3, 1, 0]);
         } else {
             assert!(matches!(selected, Err(SnapshotError::Capacity)));
@@ -242,6 +247,26 @@ fn competing_physical_occurrences_resolve_via_the_named_selector() {
 #[test]
 fn a_rejected_manifest_spends_no_block_or_decode_capacity_without_a_read() {
     let source = |at: u64, out: &mut [u8]| transport(FILE, at, out);
+    // The root is 213 encoded bytes, and its following commit is 114 bytes.
+    // Cold discovery learns both lengths only after fetching the closing segment.
+    for encoded in [212, 213] {
+        let mut reader = SnapshotReader::new(
+            FILE.len() as u64,
+            SnapshotBounds {
+                per_encoded_frame: encoded,
+                ..BOUNDS
+            },
+            source,
+        );
+        let close = reader.open(BootstrapRead::Exact, Some(digest(PIN)));
+        assert_eq!(reader.traffic().requests, 2);
+        if encoded == 212 {
+            assert!(matches!(close, Err(SnapshotError::Capacity)));
+            assert_eq!(reader.traffic().decoded, 0);
+        } else {
+            assert_eq!(close.unwrap().publication(), digest(PIN));
+        }
+    }
     let mut opener = SnapshotReader::new(FILE.len() as u64, BOUNDS, source);
     let catalog = opener
         .open(BootstrapRead::Exact, Some(digest(PIN)))
@@ -420,5 +445,123 @@ fn loose_recipe_and_external_transports_recover_the_same_frozen_row() {
             (usage.requests, usage.physical, usage.decoded),
             (requests, physical, decoded)
         );
+    }
+}
+
+#[test]
+fn whole_and_incremental_reads_keep_source_states_and_validate_the_observed_close() {
+    use purrdf_gts::v2::forward::{Event, Stream};
+    use purrdf_gts::v2::{IndexStorageItem, IndexStorageProblem, ReadCapacity, ReadGraph, read};
+    let source = include_bytes!("fixtures/v2/proposals/snapshot-publication/source.bin");
+    let mut appended = [source.as_slice(), FILE].concat();
+    let end = appended.len() as u64;
+    // A following complete segment makes the first publication historical.
+    appended.extend_from_slice(source);
+    for valid in [true, false] {
+        if !valid {
+            appended[end as usize - 1] ^= 1;
+        }
+        let ReadGraph::Second(graph) = read(&appended, ReadCapacity::default()).unwrap() else {
+            panic!("generation two");
+        };
+        let state = digest("554eb5e79a31d24a6e915dd0a32568bce2d3b950dd8da4f014ffb36fba1a1d62");
+        assert_eq!(
+            graph
+                .read_state(&state)
+                .unwrap()
+                .unwrap()
+                .rdf
+                .lines()
+                .count(),
+            1
+        );
+        assert_eq!(graph.rdf.lines().count(), 1);
+        assert_eq!(graph.left_out, 0);
+        let mut publications = Vec::new();
+        let mut stream = Stream::new(ReadCapacity::default());
+        for part in appended.chunks(13) {
+            stream
+                .feed(part, |event| {
+                    if let Event::SnapshotPublication { end, catalog, .. } = event {
+                        publications.push((end, catalog));
+                    }
+                })
+                .unwrap();
+        }
+        assert_eq!(graph.snapshot_publications, publications);
+        if valid {
+            assert_eq!(publications.len(), 1);
+            assert_eq!(
+                (publications[0].0, publications[0].1.publication()),
+                (end, digest(PIN))
+            );
+            assert_eq!(graph.index_storage_findings, []);
+            assert!(graph.read_state(&digest(PIN)).unwrap().is_some());
+        } else {
+            assert_eq!(publications, []);
+            assert!(
+                graph
+                    .index_storage_findings
+                    .iter()
+                    .any(|f| f.item == IndexStorageItem::SnapshotLocator
+                        && f.problem == IndexStorageProblem::ClaimMismatch)
+            );
+        }
+    }
+}
+
+#[test]
+fn registry_controls_the_native_type_and_critical_flag() {
+    use core::num::NonZeroU64;
+    use purrdf_gts::v2::{
+        FrameType, Header, Item, MalformedReason, PayloadBudget, PayloadCapacity, UnknownFrameType,
+    };
+    let opener = Item::first(FILE).unwrap().unwrap();
+    let predecessor = Header::decode(opener).unwrap().identifier().unwrap();
+    let item = Item::first(&FILE[opener.bytes().len()..]).unwrap().unwrap();
+    for (registry, critical, kind, unknown, malformed) in [
+        (3, false, Some(FrameType::Snapshot), None, None),
+        (
+            3,
+            true,
+            Some(FrameType::Snapshot),
+            None,
+            Some(MalformedReason::ForbiddenCombination),
+        ),
+        (
+            2,
+            false,
+            None,
+            Some(UnknownFrameType::Noncritical(19)),
+            None,
+        ),
+        (2, true, None, Some(UnknownFrameType::Critical(19)), None),
+    ] {
+        let mut bytes = item.bytes().to_vec();
+        bytes[3] = if critical { 0xf5 } else { 0xf4 };
+        // Setting the critical bit also changes the identifier. This assertion
+        // concerns the registered envelope and unknown-type findings before linking.
+        let frame = Item::first(&bytes)
+            .unwrap()
+            .unwrap()
+            .frame()
+            .unwrap()
+            .unwrap();
+        let mut budget = PayloadBudget::new(PayloadCapacity {
+            stored_bytes_per_frame: 4096,
+            decoded_bytes_per_frame: 4096,
+            decoded_bytes_per_read: 4096,
+        });
+        let check = frame
+            .check(
+                &predecessor,
+                None,
+                NonZeroU64::new(registry).unwrap(),
+                &mut budget,
+            )
+            .unwrap();
+        assert_eq!(check.kind, kind);
+        assert_eq!(check.unknown_type, unknown);
+        assert_eq!(check.malformed.map(|cause| cause.reason), malformed);
     }
 }

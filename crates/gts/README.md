@@ -83,12 +83,21 @@ catalog pages for a named state, dataset or manifest. Supply a trusted
 publication pin to authenticate the inventory. Derivation and freshness each
 require their own evidence. A missing range or exhausted budget returns an error.
 
+A whole generation-two read records each verified catalog and its immutable
+prefix length in `RdfGraph::snapshot_publications`. An incremental read emits
+`forward::Event::SnapshotPublication` when its closing item arrives. The native
+metadata frames advance the ordinary P1 chain and P5 ranges. The RDF fold
+retains the source data and its independently named earlier state. A misplaced
+or false locator produces a storage finding. Registry-three snapshot support is
+an extension to the registry-one implementation. The registry coverage diagnostic
+identifies later segment registries.
+
 The direct callback supplies exact immutable byte ranges. For a P4 blob,
 `DeclaredSnapshot` takes its certified declaration and a resolver for the
 first eligible unit occurrences. External storage also requires a caller-bound
 location and immutable extent. All sources share the request, physical byte
-and decoded byte allowances. The per-frame encoded limit also bounds a native
-frame assembled from recipe units held in memory. Each requested role-2 block consumes one
+and decoded byte allowances. The per-frame encoded limit covers each closing root and commit, each
+located native frame, and each enclosing P4 frame. Each requested role-2 block consumes one
 additional block allowance. Read the actual counters through
 `SnapshotReader::traffic`.
 

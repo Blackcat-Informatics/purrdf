@@ -4,6 +4,7 @@
 //! Native snapshot frames and bounded publication discovery.
 
 mod catalog;
+pub(in crate::v2) use catalog::{ObservedClose, linked_payload};
 mod object;
 pub use object::{DeclaredSnapshot, SnapshotMember, SnapshotOccurrence, SnapshotStorage};
 pub use transport::SnapshotRangeInput;

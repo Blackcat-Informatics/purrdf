@@ -210,6 +210,7 @@ impl StructuredError for StorageFinding {
             ErrorValue::Code(match self.item {
                 IndexStorageItem::Offsets => "offsets",
                 IndexStorageItem::Locator => "locator",
+                IndexStorageItem::SnapshotLocator => "snapshot locator",
             }),
         );
         visitor.value(

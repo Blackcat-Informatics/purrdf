@@ -239,6 +239,8 @@ pub enum IndexStorageItem {
     Offsets,
     /// The distance back to the closing index.
     Locator,
+    /// The distance to the opener of the dedicated snapshot publication.
+    SnapshotLocator,
 }
 
 /// A storage accelerator's claim or placement failed.
@@ -325,6 +327,7 @@ impl StorageIndex {
                             || (last_item_is_locator
                                 && last_position.checked_sub(1) == Some(claim.position)))
                 }
+                IndexStorageItem::SnapshotLocator => last && index == 0 && claim.position == 3,
                 IndexStorageItem::Locator => {
                     let placed = last && !locator_seen;
                     locator_seen = true;

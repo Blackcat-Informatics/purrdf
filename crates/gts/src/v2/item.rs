@@ -45,6 +45,8 @@ pub enum ItemKind {
     Offsets,
     /// A locator item.
     Locator,
+    /// A snapshot publication locator in registry three and later.
+    SnapshotLocator,
     /// A resync opener, possibly with invalid fields.
     Resync,
     /// An item kind this reader does not hold, in a newer registry.
@@ -164,6 +166,9 @@ impl<'a> Item<'a> {
             FRAME_KIND => Err(MalformedReason::WrongLength),
             OFFSETS_KIND => Ok(ItemKind::Offsets),
             LOCATOR_KIND => Ok(ItemKind::Locator),
+            6 if registry_version.get() >= super::snapshot::transport::REGISTRY.get() => {
+                Ok(ItemKind::SnapshotLocator)
+            }
             kind if registry_version.get() > REGISTRY_VERSION => Ok(ItemKind::Unknown(kind)),
             _ => Err(MalformedReason::UnregisteredValue),
         }
@@ -207,6 +212,7 @@ impl<'a> Item<'a> {
                 .is_some_and(|frame| frame.passes_framing_test(predecessor, witness, registry))),
             (ItemKind::Offsets, Some(_)) => Ok(self.offsets_match(core::iter::empty()).is_ok()),
             (ItemKind::Locator, Some(_)) => Ok(self.locator_distance().is_ok()),
+            (ItemKind::SnapshotLocator, Some(_)) => Ok(self.snapshot_distance().is_ok()),
             _ => Ok(true),
         }
     }
@@ -253,9 +259,17 @@ impl<'a> Item<'a> {
     // Every valid locator fits in eleven bytes. The retained prefix also
     // suffices to identify the first grammar violation of a longer one.
     pub(super) fn locator_distance_prefix(bytes: &[u8]) -> Result<u64, WireError> {
+        Self::read_locator(bytes, LOCATOR_KIND)
+    }
+
+    pub(super) fn snapshot_distance(self) -> Result<u64, WireError> {
+        Self::read_locator(self.bytes, 6)
+    }
+
+    pub(super) fn read_locator(bytes: &[u8], kind: u64) -> Result<u64, WireError> {
         let mut fields = Fields::new(bytes);
         fields.record(2)?;
-        fields.fixed_uint(LOCATOR_KIND, MalformedReason::WrongType)?;
+        fields.fixed_uint(kind, MalformedReason::WrongType)?;
         let offset = fields.offset();
         let mut distance = fields.remaining();
         let value = head::read_argument(&mut distance, head::UNSIGNED)
