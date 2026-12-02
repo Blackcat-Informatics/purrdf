@@ -166,6 +166,7 @@ simply not narrated here:
   a synthetic `EL` terminology at three signature sizes, since classification
   cost is superlinear in the signature rather than in the axiom count.
 - `crates/gts/benches/authoring.rs` — GTS container authoring.
+- `crates/gts/benches/v2_native_snapshot.rs` — snapshot packing and graph-scoped range query costs.
 - `crates/rdf-wasm/benches/query_engine_reuse.rs` — package-root
   `QueryEngine` reuse vs. fresh-engine construction.
 - `crates/iri/benches/parse.rs` — IRI parse/validate hot path over a mixed
@@ -684,6 +685,7 @@ here.
 | `crates/entail/benches/chase.rs` | RDFS materialization scaling on subclass chains, measured through the whole `materialize` path: clause-program lowering plus `purrdf-datalog`'s semi-naive fixpoint. |
 | `crates/entail/benches/classify.rs` | OWL-Direct classification latency over a synthetic `EL` terminology at three signature sizes; classification cost is superlinear in the signature rather than the axiom count. |
 | `crates/gts/benches/authoring.rs` | GTS container authoring: append, hash, and CBOR-log construction throughput. |
+| `crates/gts/benches/v2_native_snapshot.rs` | Native snapshot writer workspace, physical requests, decoded bytes and output allocations across page sizes and quad orders. |
 | `crates/rdf-wasm/benches/query_engine_reuse.rs` | Binding-level SELECT overhead for reused package-root `QueryEngine` instances vs. fresh construction. |
 | `crates/iri/benches/parse.rs` | `purrdf_iri::parse` component validation across scheme, authority, path, query, and fragment classes. |
 | `crates/sparql-eval/benches/regex_eval.rs` | Constant REGEX/REPLACE and per-row unique patterns over matched 1,000- and 10,000-row fixtures under compatibility and both dated native laws; compatibility literal-prefilter costs on long inputs. |

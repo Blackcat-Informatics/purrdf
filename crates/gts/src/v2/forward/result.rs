@@ -353,7 +353,7 @@ impl FrameFold {
         parity_unknown: bool,
     ) -> Self {
         use OpaqueReason as Reason;
-        let kind = wire.frame_type.and_then(FrameType::from_code);
+        let kind = wire.kind;
         if kind == Some(FrameType::Parity) && !parity_unknown {
             return Self::NotContent;
         }
@@ -383,7 +383,10 @@ impl FrameFold {
         if wire.unknown_type.is_some() || parity_unknown {
             return Self::Opaque(Reason::UnknownFrameType);
         }
-        if matches!(kind, Some(FrameType::Commit | FrameType::Index)) {
+        if matches!(
+            kind,
+            Some(FrameType::Commit | FrameType::Index | FrameType::Snapshot)
+        ) {
             Self::NotContent
         } else {
             Self::Folded

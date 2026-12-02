@@ -146,7 +146,7 @@ fn framing_test_checks_shape_before_content_values_or_codecs() {
 fn framing_test_checks_closing_item_grammar_and_version_one_classification() {
     let link = Some((NonZeroU64::MIN, &[0; 32]));
     let newer = Some((NonZeroU64::new(4).unwrap(), &[0; 32]));
-    let unknown = first(&[0x81, 6]);
+    let unknown = first(&[0x81, 7]);
     assert!(!unknown.passes_framing_test(link, None).unwrap());
     assert!(unknown.passes_framing_test(newer, None).unwrap());
     assert!(unknown.passes_framing_test(None, None).unwrap());
@@ -275,8 +275,8 @@ fn segment_classification_keeps_malformed_openers_and_complete_envelopes() {
     }
     let newer_registry = NonZeroU64::new(4).unwrap();
     assert_eq!(
-        first(&[0x81, 6]).classify(newer_registry),
-        Ok(ItemKind::Unknown(6))
+        first(&[0x81, 7]).classify(newer_registry),
+        Ok(ItemKind::Unknown(7))
     );
     assert_eq!(
         first(&[0x81, 0]).classify(newer_registry),

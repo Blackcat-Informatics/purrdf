@@ -1517,7 +1517,7 @@ fn newer_registry_reports_opaque_items_and_checks_unknown_signature_algorithms()
     let signed = include_bytes!("fixtures/v2/P2/registry__signature__unknown.bin");
     let signed = registry::future_segment(signed);
     let mut bytes = opener.clone();
-    bytes.extend_from_slice(&[0x81, 6]);
+    bytes.extend_from_slice(&[0x81, 7]);
     bytes.extend_from_slice(&signed[opener.len()..]);
     let graph = second(&bytes);
     assert_eq!(graph.unsupported_registries, [(0, version)]);
@@ -1527,7 +1527,7 @@ fn newer_registry_reports_opaque_items_and_checks_unknown_signature_algorithms()
     assert_eq!(opaque.offset, opener.len());
     assert!(matches!(
         opaque.failure,
-        ReadFailure::Item(ItemKind::Unknown(6))
+        ReadFailure::Item(ItemKind::Unknown(7))
     ));
     assert_eq!(graph.blobs.len(), 1);
     assert_eq!(graph.end, FileEnd::AtValidCommit);

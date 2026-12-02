@@ -3,10 +3,13 @@
 
 //! GTS v2 checks for stored bytes, bounded decoding and decoded payloads.
 
+use purrdf_gts::v2 as fixture_v2;
 use purrdf_gts::v2::{
     FrameCheck, FrameField, Header, Item, LinkState, MalformedReason, PayloadBudget,
     PayloadCapacity, PayloadDamage, PayloadRefusal, PayloadState, StoredState,
 };
+#[path = "support/registry.rs"]
+mod registry;
 
 const STANDARD_CAPACITY: PayloadCapacity = PayloadCapacity {
     stored_bytes_per_frame: 1 << 26,
@@ -107,11 +110,9 @@ fn stored_check_runs_for_unchecked_payloads() {
         PayloadState::Unchecked(PayloadRefusal::StoredSize(276))
     ));
 
-    let unknown = check_single(
-        include_bytes!("fixtures/v2/P1/payload-unknown-codec.bin"),
-        STANDARD_CAPACITY,
-    )
-    .payload;
+    let future =
+        registry::future_segment(include_bytes!("fixtures/v2/P1/payload-unknown-codec.bin"));
+    let unknown = check_single(&future, STANDARD_CAPACITY).payload;
     assert_eq!(unknown.stored, Some(StoredState::Matches));
     assert!(matches!(
         unknown.state,

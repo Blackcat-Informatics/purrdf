@@ -96,6 +96,10 @@ name = "v2_streaming"
 harness = false
 
 [[bench]]
+name = "v2_native_snapshot"
+harness = false
+
+[[bench]]
 # RFC 3339 `modified` stamps (files/tar profiles): parse and format, one call
 # per archive entry. Report-only; excluded from check.
 name = "rfc3339"

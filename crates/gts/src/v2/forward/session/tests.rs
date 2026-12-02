@@ -343,6 +343,8 @@ fn end_point_replays_the_recovered_suffix_without_advancing_the_live_stream() {
             finding: Some(StorageFinding {
                 item: crate::v2::IndexStorageItem::Locator,
                 offset: recovered_locator,
+                length: 11,
+                position: 1,
                 problem: crate::v2::IndexStorageProblem::ClaimMismatch,
             }),
         }));
@@ -355,6 +357,8 @@ fn end_point_replays_the_recovered_suffix_without_advancing_the_live_stream() {
             Some(StorageFinding {
                 item: crate::v2::IndexStorageItem::Locator,
                 offset: locator,
+                length: 11,
+                position: 3,
                 problem: crate::v2::IndexStorageProblem::ClaimMismatch,
             }),
         ]
@@ -423,6 +427,8 @@ fn closing_hint_behind_an_unresolved_failure_is_projected_without_arrival() {
         Some(StorageFinding {
             item: crate::v2::IndexStorageItem::Locator,
             offset,
+            length: 11,
+            position: 4,
             problem: crate::v2::IndexStorageProblem::ClaimMismatch,
         }),
     ]);
@@ -454,6 +460,8 @@ fn closing_hint_behind_an_unresolved_failure_is_projected_without_arrival() {
             finding: Some(StorageFinding {
                 item: crate::v2::IndexStorageItem::Locator,
                 offset,
+                length: 11,
+                position: 4,
                 problem: crate::v2::IndexStorageProblem::Misplaced,
             }),
         }));
@@ -2792,7 +2800,7 @@ fn stream_projection_delivers_terms_then_rows_then_suppression_entries() {
                     Event::Opaque { segment, position, offset, reason } => {
                         panic!("intact input has an opaque item at {segment}/{position}, byte {offset}: {reason:?}");
                     }
-                    Event::UnknownItem { .. } => panic!("the fixture has no unknown items"),
+                    Event::UnknownItem { .. } | Event::SnapshotPublication { .. } => panic!("this fixture has neither an unknown item nor a snapshot publication"),
                     Event::Signatures { .. } => panic!("the fixture has no signatures"),
                     Event::Storage { segment, finding } => {
                         panic!("unexpected storage finding in segment {segment}: {finding:?}");

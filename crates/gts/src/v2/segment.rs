@@ -319,7 +319,7 @@ impl SegmentVerifier {
             }
             commit
         });
-        let frame_type = checked.frame_type.and_then(FrameType::from_code);
+        let frame_type = checked.kind;
         let mut index_fold = None;
         let mut index_declared_digest = None;
         let index = if frame_type == Some(FrameType::Index) {

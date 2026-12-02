@@ -41,6 +41,7 @@ pub use rdf::{rdf_segment_bytes, write_rdf_segment};
 pub(super) use references::ReferenceRecords;
 pub use sealing::{Audience, PrivatePack, RecipientWriter, SealedWriteError, WrapRecipient};
 pub use signature::SignatureWriteError;
+pub(super) use signature::prepare_snapshot_authority;
 
 type Digest = [u8; DIGEST_LENGTH];
 
@@ -471,6 +472,31 @@ fn write_stored_frame_body<W: Write>(
     compressed: Option<&[u8]>,
     content: impl FnOnce(&mut HashingWriter<'_, W>) -> io::Result<()>,
 ) -> io::Result<Digest> {
+    let prefix = [
+        frame_type as u8,
+        0xf4 + u8::from(frame_type.critical()),
+        0xf4 + u8::from(frame_type.transparent()),
+    ];
+    write_envelope_body(
+        sink,
+        predecessor,
+        prefix,
+        payload,
+        &payload_digest(payload),
+        compressed,
+        content,
+    )
+}
+
+fn write_envelope_body<W: Write>(
+    sink: &mut W,
+    predecessor: &Digest,
+    prefix: [u8; 3],
+    payload: &[u8],
+    digest: &Digest,
+    compressed: Option<&[u8]>,
+    content: impl FnOnce(&mut HashingWriter<'_, W>) -> io::Result<()>,
+) -> io::Result<Digest> {
     let mut hasher = frame_hasher(predecessor);
     head::write_head(sink, head::ARRAY, FRAME_FIELDS as u64)?;
     head::write_head(sink, head::UNSIGNED, FRAME_KIND)?;
@@ -479,14 +505,10 @@ fn write_stored_frame_body<W: Write>(
             sink,
             hasher: &mut hasher,
         };
-        head::write_head(&mut identity, head::UNSIGNED, u64::from(frame_type as u8))?;
-        identity.write_all(&[
-            0xf4 + u8::from(frame_type.critical()),
-            0xf4 + u8::from(frame_type.transparent()),
-        ])?;
+        identity.write_all(&prefix)?;
         content(&mut identity)?;
         head::write_head(&mut identity, head::UNSIGNED, payload.len() as u64)?;
-        head::write_bytes(&mut identity, &payload_digest(payload))?;
+        head::write_bytes(&mut identity, digest)?;
     }
     let identifier = *hasher.finalize().as_bytes();
     if let Some(compressed) = compressed {
@@ -505,8 +527,41 @@ fn write_stored_frame_body<W: Write>(
     Ok(identifier)
 }
 
+pub(super) fn write_snapshot_frame<W: Write>(
+    sink: &mut W,
+    predecessor: &Digest,
+    payload: &[u8],
+) -> Result<(Digest, Digest), SegmentWriteError> {
+    let (digest, identifier) = snapshot_frame_body(sink, predecessor, payload)?;
+    sink.write_all(&[0x80])?;
+    Ok((digest, identifier))
+}
+
+fn snapshot_frame_body(
+    sink: &mut impl Write,
+    predecessor: &Digest,
+    payload: &[u8],
+) -> io::Result<(Digest, Digest)> {
+    let digest = payload_digest(payload);
+    let prefix = [super::snapshot::transport::TYPE, 0xf4, 0xf4];
+    let identifier = write_envelope_body(sink, predecessor, prefix, payload, &digest, None, |w| {
+        w.write_all(&[0x80])
+    })?;
+    Ok((digest, identifier))
+}
+
+pub(super) fn snapshot_commit(
+    sink: &mut impl Write,
+    root: &Digest,
+    tree: &Range,
+) -> io::Result<Digest> {
+    write_frame(sink, root, FrameType::Commit, &[], |w| {
+        write_commit_content(w, tree.count().get() - 1, &tree.root())
+    })
+}
+
 #[derive(Default)]
-struct Buffer(Vec<u8>);
+pub(in crate::v2) struct Buffer(Vec<u8>);
 
 impl Write for Buffer {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -546,6 +601,291 @@ mod tests {
     use crate::v2::{
         ContentError, MalformedReason, RdfFold, ReadCapacity, ReadFailure, ReadGraph, Term, read,
     };
+
+    #[test]
+    fn invalid_native_role_locates_plain_bytes_and_the_compressed_payload_field() {
+        use crate::v2::forward::{Event, Stream};
+        use crate::v2::snapshot::{SnapshotWriter, transport::REGISTRY};
+        use crate::v2::{FrameField, Header, Item, PayloadBudget};
+        let opener = SnapshotWriter::new(Vec::new(), 0, 4096)
+            .unwrap()
+            .into_inner();
+        let predecessor = Header::decode(Item::first(&opener).unwrap().unwrap())
+            .unwrap()
+            .identifier()
+            .unwrap();
+        for (compressed, role) in [(false, 4), (true, 4), (false, 2), (true, 2)] {
+            let mut data = vec![0x82, role, 0x58, 96];
+            data.resize(100, 0);
+            let params = super::CompressionParameters::builder(super::CompressionLevel::Level(3))
+                .window_log(26)
+                .build()
+                .unwrap();
+            let stored = compressed.then(|| super::compress_with_parameters(&data, &params));
+            let mut raw = Vec::new();
+            super::write_stored_frame_body(
+                &mut raw,
+                &predecessor,
+                FrameType::Snapshot,
+                &data,
+                stored.as_deref(),
+                |out| out.write_all(&[0x80]),
+            )
+            .unwrap();
+            raw.push(0x80);
+            let frame = Item::first(&raw)
+                .unwrap()
+                .unwrap()
+                .frame()
+                .unwrap()
+                .unwrap();
+            let check = frame
+                .check(
+                    &predecessor,
+                    None,
+                    REGISTRY,
+                    &mut PayloadBudget::new(ReadCapacity::default().payload),
+                )
+                .unwrap();
+            let payload_start = frame.start(FrameField::Payload);
+            let expected = (role == 4).then(|| {
+                crate::v2::WireError::new(
+                    MalformedReason::UnregisteredValue,
+                    if compressed {
+                        payload_start
+                    } else {
+                        payload_start + head::head_len(data.len() as u64) + 1
+                    },
+                )
+            });
+            assert_eq!(check.malformed, expected);
+            let mut stream = Stream::new(ReadCapacity::default());
+            let mut received = Vec::new();
+            for part in [opener.as_slice(), raw.as_slice(), opener.as_slice()]
+                .concat()
+                .chunks(7)
+            {
+                stream
+                    .feed(part, |e| {
+                        if let Event::Fold(result) = e {
+                            received.push(result.findings.wire);
+                        }
+                    })
+                    .unwrap();
+            }
+            assert_eq!(received, [expected]);
+        }
+    }
+
+    fn record_snapshot_member(
+        writer: &mut SegmentWriter<Vec<u8>>,
+        decoded: usize,
+        append: impl FnOnce(&mut SegmentWriter<Vec<u8>>) -> Result<super::Digest, SegmentWriteError>,
+    ) -> crate::v2::snapshot::SnapshotMember {
+        use crate::v2::snapshot::{SnapshotMember, SnapshotOccurrence};
+        let predecessor = *writer.head().unwrap();
+        let start = writer.sink.len() as u64;
+        let position = writer.range.count().get();
+        let identifier = append(writer).unwrap();
+        SnapshotMember {
+            frame: SnapshotOccurrence {
+                start,
+                encoded: writer.sink.len() as u64 - start,
+                decoded: decoded as u64,
+                segment: 0,
+                position,
+                predecessor,
+                identifier,
+            },
+            member: None,
+        }
+    }
+
+    fn snapshot_recipe(
+        writer: &mut SegmentWriter<Vec<u8>>,
+        object: crate::v2::ValueName,
+        units: &[crate::v2::ValueName],
+    ) -> crate::v2::snapshot::SnapshotMember {
+        use super::blob::{RecipeKind, recipe_content, recipe_payload};
+        let payload = recipe_payload(units.iter().copied()).unwrap();
+        record_snapshot_member(writer, payload.0.len(), |w| {
+            w.append(FrameType::Recipe, &payload.0, |out| {
+                recipe_content(out, object, RecipeKind::Blob(None), units.len() as u64)
+            })
+        })
+    }
+
+    #[test]
+    fn prefetch_charges_the_two_recipe_units_covering_the_logical_suffix_once() {
+        use crate::v2::ValueName;
+        use crate::v2::snapshot::{
+            BootstrapRead, DeclaredSnapshot, SnapshotBounds, SnapshotError, SnapshotReader,
+            SnapshotStorage,
+        };
+        let file =
+            include_bytes!("../../tests/fixtures/v2/proposals/snapshot-publication/standalone.bin");
+        let (prefix, suffix) = file.split_at(file.len() - 429);
+        let (first, last) = suffix.split_at(215);
+        let chunks = [prefix, first, last];
+        let names = chunks.map(ValueName::of);
+        let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+        let members = chunks.map(|bytes| {
+            record_snapshot_member(&mut writer, bytes.len(), |w| {
+                w.append_chunk(bytes, &ValueName::of(bytes).digest)
+            })
+        });
+        let object = ValueName::of(file);
+        let decl = snapshot_recipe(&mut writer, object, &names);
+        let bytes = writer.into_inner();
+        let pin = purrdf_hash::hex::decode_32(
+            "a8ea776382458f27ddbe0fc3c0557692f585a6c05198076fc8e5dcd6b5da6ae6",
+        )
+        .unwrap();
+        for (method, range_output, requests, succeeds) in [
+            (BootstrapRead::Prefetch, 429, 3, true),
+            (BootstrapRead::Prefetch, 428, 4, true),
+            (BootstrapRead::Exact, 429, 3, false),
+            (BootstrapRead::Exact, 429, 4, true),
+        ] {
+            let mut callbacks = Vec::new();
+            let source = DeclaredSnapshot::new(
+                object,
+                decl,
+                bytes.len() as u64,
+                None,
+                |storage, at, out: &mut [u8]| {
+                    assert_eq!(storage, SnapshotStorage::Carrier);
+                    callbacks.push((at, out.len() as u64));
+                    out.copy_from_slice(&bytes[at as usize..at as usize + out.len()]);
+                    Ok(Some(out.len()))
+                },
+                |unit| names.iter().position(|&n| n == unit).map(|i| members[i]),
+            );
+            let limits = SnapshotBounds {
+                blocks: 8,
+                requests,
+                per_request: 420,
+                physical: 4096,
+                range_output,
+                per_frame: 4096,
+                decoded: 8192,
+                per_encoded_frame: 4096,
+            };
+            let mut reader = SnapshotReader::new(object.length, limits, source);
+            let result = reader.open(method, Some(pin));
+            let actual_requests = reader.traffic().requests;
+            assert_eq!(
+                result.as_ref().is_ok(),
+                succeeds,
+                "{method:?}, {callbacks:?}"
+            );
+            if succeeds {
+                assert_eq!(result.unwrap().publication(), pin);
+            } else {
+                assert!(matches!(result, Err(SnapshotError::Capacity)));
+            }
+            let sequence = if method == BootstrapRead::Prefetch && range_output == 429 {
+                vec![decl, members[1], members[2]]
+            } else {
+                vec![decl, members[2], members[1], members[2]]
+            };
+            assert_eq!(
+                callbacks,
+                sequence
+                    .iter()
+                    .take(requests as usize)
+                    .map(|m| (m.frame.start, m.frame.encoded))
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(actual_requests, requests);
+        }
+    }
+
+    #[test]
+    fn ranges_at_a_long_recipes_final_boundary_resolve_only_their_units() {
+        use crate::v2::ValueName;
+        use crate::v2::snapshot::{
+            DeclaredSnapshot, SnapshotBounds, SnapshotRangeInput, SnapshotStorage, SnapshotTraffic,
+        };
+        const PREFIX: usize = 4096;
+        let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+        let prefix = ValueName::of(b"ab");
+        writer.append_chunk(b"ab", &prefix.digest).unwrap();
+        let mut names = vec![prefix; PREFIX];
+        let mut units = Vec::new();
+        let mut original = b"ab".repeat(PREFIX);
+        for bytes in [b"cd", b"ef"] {
+            let name = ValueName::of(bytes);
+            units.push(record_snapshot_member(&mut writer, bytes.len(), |w| {
+                w.append_chunk(bytes, &name.digest)
+            }));
+            names.push(name);
+            original.extend_from_slice(bytes);
+        }
+        let object = ValueName::of(&original);
+        let declaration = snapshot_recipe(&mut writer, object, &names);
+        let start = declaration.frame.start;
+        let file = writer.into_inner();
+        let mut resolved = Vec::new();
+        let mut fetched = Vec::new();
+        let mut source = DeclaredSnapshot::new(
+            object,
+            declaration,
+            file.len() as u64,
+            None,
+            |storage, at, out: &mut [u8]| {
+                assert_eq!(storage, SnapshotStorage::Carrier);
+                fetched.push(at);
+                out.copy_from_slice(&file[at as usize..at as usize + out.len()]);
+                Ok(Some(out.len()))
+            },
+            |unit| {
+                resolved.push(unit);
+                names[PREFIX..]
+                    .iter()
+                    .position(|&n| n == unit)
+                    .map(|index| units[index])
+            },
+        );
+        let limits = SnapshotBounds {
+            blocks: 8,
+            requests: 8,
+            physical: 1 << 20,
+            per_request: 1 << 20,
+            range_output: 3,
+            decoded: 1 << 20,
+            per_encoded_frame: 1 << 20,
+            per_frame: 1 << 20,
+        };
+        let mut traffic = SnapshotTraffic::default();
+        let end = object.length;
+        assert!(matches!(
+            source.range(0, end, limits, &mut traffic),
+            Err(crate::v2::snapshot::SnapshotError::Capacity)
+        ));
+        assert_eq!(traffic, SnapshotTraffic::default());
+        assert_eq!(
+            source.range(end - 2, 2, limits, &mut traffic).unwrap(),
+            b"ef"
+        );
+        assert_eq!(
+            source.range(end - 3, 3, limits, &mut traffic).unwrap(),
+            b"def"
+        );
+        assert_eq!(
+            resolved,
+            [names[PREFIX + 1], names[PREFIX], names[PREFIX + 1]]
+        );
+        assert_eq!(
+            fetched,
+            [
+                start,
+                units[1].frame.start,
+                units[0].frame.start,
+                units[1].frame.start
+            ]
+        );
+    }
 
     #[test]
     fn committed_extraction_checks_each_recipe_after_inline_output() {

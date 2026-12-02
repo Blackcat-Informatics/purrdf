@@ -313,6 +313,8 @@ pub struct RdfGraph<'a> {
     pub index_checks: Vec<GraphIndexCheck>,
     /// False or misplaced offsets items and locators.
     pub index_storage_findings: Vec<IndexStorageFinding>,
+    /// Complete native catalog publications and the immutable prefix length at each locator.
+    pub snapshot_publications: Vec<(u64, super::snapshot::SnapshotCatalog)>,
     /// Signature checks on retained frames, in file order.
     pub signatures: Vec<FrameSignatures>,
     /// Authentication of each readable segment, in file order.
@@ -1265,6 +1267,7 @@ struct Segment<'a> {
     unit_usage: UnitUsage,
     parity: ParityStream<'a>,
     index_storage: StorageIndex,
+    snapshot: super::snapshot::ObservedClose,
     index_content: IndexContent,
     pending_rows: Vec<PendingRows>,
     references: PendingReferences,
@@ -2468,10 +2471,17 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         segment
             .index_storage
             .finish(
+                segment.file_ordinal,
                 segment.parity.item_count(),
                 &mut self.graph.index_storage_findings,
             )
             .map_err(read_error)?;
+        if let Some(publication) = segment.snapshot.publication()
+            && publication.0 == end as u64
+        {
+            super::fields::push(&mut self.graph.snapshot_publications, publication)
+                .map_err(read_error)?;
+        }
         segment
             .unit_usage
             .report(&mut self.graph.unreferenced_units)
@@ -2512,7 +2522,13 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         let offset = extent.start;
         segment
             .index_storage
-            .observe(offset, segment.parity.item_count(), item, claim)
+            .observe(
+                offset,
+                extent.len(),
+                segment.parity.item_count(),
+                item,
+                claim,
+            )
             .and_then(|()| segment.parity.other_item(extent))
             .map_err(|error| ReadError {
                 offset,
@@ -2716,7 +2732,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 };
                 if !framed {
                     // Independent payload checks occur before an attempted scan.
-                    let kind = frame.checked.frame_type.and_then(FrameType::from_code);
+                    let kind = frame.checked.kind;
                     let failure = match kind {
                         Some(kind @ (FrameType::Index | FrameType::Parity)) => {
                             ReadFailure::Frame(kind)
@@ -2740,11 +2756,22 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     self.deliver_frame(frame, segment)?;
                 }
             }
-            ItemKind::Offsets | ItemKind::Locator => {
+            ItemKind::Offsets | ItemKind::Locator | ItemKind::SnapshotLocator => {
+                self.deliver_held(held.take(), segment)?;
                 let (item, claim) = if kind == ItemKind::Offsets {
                     (
                         IndexStorageItem::Offsets,
                         item.offsets_match(segment.parity.item_lengths()),
+                    )
+                } else if kind == ItemKind::SnapshotLocator {
+                    (
+                        IndexStorageItem::SnapshotLocator,
+                        item.snapshot_distance().map(|distance| {
+                            segment
+                                .snapshot
+                                .locate(offset as u64, segment.parity.item_count() as u64, distance)
+                                .is_ok()
+                        }),
                     )
                 } else {
                     (
@@ -2762,7 +2789,6 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                         opener: false,
                     }));
                 }
-                self.deliver_held(held.take(), segment)?;
                 self.settle_keys(segment, None)
                     .map_err(|failure| ReadError { offset, failure })?;
                 Self::observe_storage_claim(extent, item, claim, segment)?;
@@ -2811,7 +2837,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             envelope,
             checked,
         } = frame;
-        let kind = checked.frame_type.and_then(FrameType::from_code);
+        let kind = checked.kind;
         if segment.registry.get() >= 2 && matches!(kind, Some(FrameType::Sealed | FrameType::Keys))
         {
             self.begin_sealed_layout(segment)
@@ -2984,7 +3010,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         segment: &mut Segment<'a>,
     ) -> Result<bool, ReadFailure> {
         let mut checked = checked;
-        let kind = checked.frame_type.and_then(FrameType::from_code);
+        let kind = checked.kind;
         let forbidden_index = kind == Some(FrameType::Index) && segment.seal_layout.sealed;
         if forbidden_index {
             checked
@@ -3026,6 +3052,25 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             .verifier
             .accept_checked(&frame, checked, &self.payload, Some(&segment.index_content))
             .map_err(ReadFailure::Segment)?;
+        if segment.registry.get() >= super::snapshot::transport::REGISTRY.get() {
+            segment.snapshot.frame(
+                offset as u64,
+                segment.parity.item_count() as u64,
+                &segment.header_identifier,
+                &frame,
+                super::snapshot::linked_payload(
+                    checked.frame.link,
+                    match &checked.frame.payload.state {
+                        PayloadState::Verified(bytes) => Some(bytes),
+                        _ => None,
+                    },
+                    matches!(checked.frame.payload.state, PayloadState::Unchecked(_)),
+                    checked.frame.payload.stored,
+                    checked.frame.malformed,
+                ),
+                checked.commit.map(|c| c.valid),
+            );
+        }
         let omitted = if kind == Some(FrameType::Parity) {
             matches!(checked.parity, Some(ParityCheck::UnknownGeometry { .. }))
         } else {
@@ -3252,6 +3297,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     result => result?,
                 }
             }
+            FrameType::Snapshot => {}
             FrameType::Commit if checked.commit.is_some() => {
                 return Ok(committed);
             }
@@ -3392,9 +3438,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             Ok(decoded) => decoded,
             Err(failure @ ReadFailure::Content(ContentError::Malformed(_))) => {
                 segment.verifier.omit_row_order(&checked);
-                segment
-                    .index_content
-                    .opaque_frame(checked.frame.frame_type.and_then(FrameType::from_code));
+                segment.index_content.opaque_frame(checked.frame.kind);
                 self.graph.left_out += 1;
                 self.graph.retain_content_failure(offset, failure)?;
                 return Ok(());
@@ -3628,6 +3672,7 @@ fn segment_from_header(
         sealed_only_units: crate::FastSet::default(),
         unit_usage: UnitUsage::default(),
         index_storage: StorageIndex::default(),
+        snapshot: super::snapshot::ObservedClose::default(),
         index_content: IndexContent::default(),
         pending_rows: Vec::new(),
         references: PendingReferences::default(),

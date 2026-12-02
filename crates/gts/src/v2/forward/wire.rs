@@ -338,6 +338,8 @@ impl FrameCapture {
             };
             self.elision.content = Some(ElidedContent {
                 shape,
+                empty_record: self.elision.lengths[content] == 1
+                    && item_prefix.get(start) == Some(&0x80),
                 parity,
                 identities: identities.map(|candidate| {
                     candidate.map(|(before, hash)| (before, *hash.finalize().as_bytes()))
@@ -516,16 +518,26 @@ impl InputItem {
         }
     }
 
-    pub(super) fn storage_claim(&self) -> Option<Claim> {
+    pub(super) fn storage_claim(&self, registry: NonZeroU64) -> Option<Claim> {
         if let Some(claim) = &self.offsets {
             return Some(Claim::Offsets(match claim {
                 Ok(claim) => claim.finish(),
                 Err(error) => Err(*error),
             }));
         }
-        (self.prefix.whole().is_none()
-            && Item::classify_prefix(self.prefix.bytes(), NonZeroU64::MIN) == Ok(ItemKind::Locator))
-        .then(|| Claim::Locator(Item::locator_distance_prefix(self.prefix.bytes())))
+        if self.prefix.whole().is_some() {
+            return None;
+        }
+        match Item::classify_prefix(self.prefix.bytes(), registry).ok()? {
+            ItemKind::Locator => Some(Claim::Locator(Item::locator_distance_prefix(
+                self.prefix.bytes(),
+            ))),
+            ItemKind::SnapshotLocator => Some(Claim::SnapshotLocator(Item::read_locator(
+                self.prefix.bytes(),
+                6,
+            ))),
+            _ => None,
+        }
     }
 
     fn observe_elided_header(&mut self, at: u64, bytes: &[u8]) {

@@ -253,6 +253,10 @@ pub(in crate::v2) struct UnitDeclaration<'a> {
 }
 
 impl<'a> UnitDeclaration<'a> {
+    pub(in crate::v2) const fn is_blob(self) -> bool {
+        matches!(self.kind, UnitKind::Blob(_))
+    }
+
     pub(in crate::v2) fn read(fields: &mut Fields<'a>, blob: bool) -> Result<Self, WireError> {
         fields.record(if blob { 2 } else { 1 })?;
         let digest = *fields.fixed_bytes()?;
@@ -285,14 +289,17 @@ impl<'a> RecipeKind<&'a str> {
 
 #[derive(Clone, Copy)]
 pub(in crate::v2) struct RecipeDeclaration<'a> {
-    name: ValueName,
+    pub(in crate::v2) name: ValueName,
     kind: RecipeKind<&'a str>,
     entry_count: u64,
     count_offset: usize,
 }
 
 impl<'a> RecipeDeclaration<'a> {
-    fn read(fields: &mut Fields<'a>, blob: bool) -> Result<Self, WireError> {
+    pub(in crate::v2) const fn is_blob(self) -> bool {
+        matches!(self.kind, RecipeKind::Blob(_))
+    }
+    pub(in crate::v2) fn read(fields: &mut Fields<'a>, blob: bool) -> Result<Self, WireError> {
         fields.record(if blob { 4 } else { 3 })?;
         let digest = *fields.fixed_bytes()?;
         let length = fields.uint()?;
@@ -312,9 +319,18 @@ impl<'a> RecipeDeclaration<'a> {
     }
 
     fn entries(self, bytes: &[u8], offset: usize) -> Result<Vec<Entry>, ReadFailure> {
+        self.collect_entries(bytes, offset, |entry, _| entry)
+    }
+
+    pub(in crate::v2) fn collect_entries<T>(
+        self,
+        bytes: &[u8],
+        offset: usize,
+        mut map: impl FnMut(Entry, u64) -> T,
+    ) -> Result<Vec<T>, ReadFailure> {
         let mut entries = Vec::new();
-        self.visit_entries(bytes, offset, |entry| {
-            push(&mut entries, entry).map_err(ReadFailure::from)
+        self.visit_entries(bytes, offset, |entry, end| {
+            push(&mut entries, map(entry, end)).map_err(ReadFailure::from)
         })?;
         Ok(entries)
     }
@@ -323,7 +339,7 @@ impl<'a> RecipeDeclaration<'a> {
         self,
         bytes: &[u8],
         offset: usize,
-        mut visit: impl FnMut(Entry) -> Result<(), ReadFailure>,
+        mut visit: impl FnMut(Entry, u64) -> Result<(), ReadFailure>,
     ) -> Result<RecipeEntries<'_>, ReadFailure> {
         if self.entry_count < 1 + u64::from(matches!(self.kind, RecipeKind::Blob(_))) {
             return Err(WireError::new(MalformedReason::OutOfRange, self.count_offset).into());
@@ -350,7 +366,7 @@ impl<'a> RecipeDeclaration<'a> {
             } else {
                 overflow.get_or_insert(offset);
             }
-            visit((entry, offset))?;
+            visit((entry, offset), total)?;
         }
         fields.finish()?;
         if count != self.entry_count {
@@ -715,20 +731,13 @@ impl<'a> GraphReader<'a, '_> {
 
     fn read_pack<'p>(
         &mut self,
-        mut content: Fields<'_>,
+        content: Fields<'_>,
         bytes: &'p [u8],
         (offset, position): (usize, u64),
         segment: &mut Segment<'a>,
         retain: impl Fn(&'p [u8]) -> Result<Cow<'a, [u8]>, ReadFailure>,
     ) -> Result<(), ReadFailure> {
-        content.record(2)?;
-        let count = content.positive(MalformedReason::OutOfRange)?;
-        let length_offset = content.offset();
-        let unit_length = content.uint()?;
-        let pack = Pack::read(bytes, count.get(), segment.registry)?;
-        if pack.unit_length != u128::from(unit_length) {
-            return Err(WireError::new(MalformedReason::InconsistentCounts, length_offset).into());
-        }
+        let pack = Pack::from_frame(content, bytes, segment.registry)?;
         let mut members = pack.members()?;
         if self.stop_after_segment
             && segment.canonical_claim
@@ -841,23 +850,30 @@ pub(in crate::v2) struct Pack<'a> {
     directory: Vec<DirectoryEntry<'a>>,
     bodies: &'a [u8],
     body_offset: usize,
-    pub(in crate::v2) unit_length: u128,
 }
 
 impl<'a> Pack<'a> {
-    pub(in crate::v2) fn read(
+    pub(in crate::v2) fn from_frame(
+        mut content: Fields<'_>,
         bytes: &'a [u8],
-        declared_count: u64,
         registry: NonZeroU64,
     ) -> Result<Self, ReadFailure> {
-        Self::decode(bytes, Some(declared_count), registry)
+        content.record(2)?;
+        let declared_count = content.positive(MalformedReason::OutOfRange)?.get();
+        let length_offset = content.offset();
+        let declared_length = content.uint()?;
+        let (pack, unit_length) = Self::decode(bytes, Some(declared_count), registry)?;
+        if unit_length != u128::from(declared_length) {
+            return Err(WireError::new(MalformedReason::InconsistentCounts, length_offset).into());
+        }
+        Ok(pack)
     }
 
     fn decode(
         bytes: &'a [u8],
         declared_count: Option<u64>,
         registry: NonZeroU64,
-    ) -> Result<Self, ReadFailure> {
+    ) -> Result<(Self, u128), ReadFailure> {
         let mut fields = Fields::new(bytes);
         fields.record(2)?;
         let count_offset = fields.offset();
@@ -899,28 +915,34 @@ impl<'a> Pack<'a> {
         if total != bodies.len() as u128 {
             return Err(WireError::new(MalformedReason::InconsistentCounts, bodies_offset).into());
         }
-        Ok(Self {
-            directory,
-            bodies,
-            body_offset,
+        Ok((
+            Self {
+                directory,
+                bodies,
+                body_offset,
+            },
             unit_length,
-        })
+        ))
     }
 
     /// Derive the pack content and member-index addresses from the directory and verified bodies.
     pub(in crate::v2) fn for_sealing(
         bytes: &'a [u8],
     ) -> Result<(u64, u64, PackUnitLocations), ReadFailure> {
-        let pack = Self::decode(bytes, None, NonZeroU64::MIN)?;
+        let (pack, unit_length) = Self::decode(bytes, None, NonZeroU64::MIN)?;
         let count = pack.directory.len() as u64;
         if count == 0 {
             return Err(WireError::new(MalformedReason::OutOfRange, 0).into());
         }
-        let length = u64::try_from(pack.unit_length)
+        let length = u64::try_from(unit_length)
             .map_err(|_| WireError::new(MalformedReason::OutOfRange, 0))?;
         let mut units = Vec::new();
         pack.visit_members(
-            |recipe, bytes, offset| recipe.visit_entries(bytes, offset, |_| Ok(())).map(|_| ()),
+            |recipe, bytes, offset| {
+                recipe
+                    .visit_entries(bytes, offset, |_, _| Ok(()))
+                    .map(|_| ())
+            },
             |i, member| {
                 if let Member::Unit(unit, body) = member {
                     if ValueName::of(body).digest != unit.digest {
@@ -938,7 +960,7 @@ impl<'a> Pack<'a> {
         self.members_with(RecipeDeclaration::entries)
     }
 
-    fn members_with<E>(
+    pub(in crate::v2) fn members_with<E>(
         self,
         recipe_entries: impl FnMut(RecipeDeclaration<'a>, &'a [u8], usize) -> Result<E, ReadFailure>,
     ) -> Result<Vec<Member<'a, E>>, ReadFailure> {
@@ -984,7 +1006,7 @@ impl<'a> Pack<'a> {
     }
 }
 
-fn read_external(
+pub(in crate::v2) fn read_external(
     mut content: Fields<'_>,
     registry: NonZeroU64,
 ) -> Result<(ValueName, Option<&str>), ReadFailure> {

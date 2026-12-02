@@ -85,7 +85,7 @@ impl Content {
         if checked.link.state == LinkState::Broken && !envelope.transparent() {
             self.dictionary.mark_broken_link();
         }
-        let Some(kind) = checked.frame_type.and_then(FrameType::from_code) else {
+        let Some(kind) = checked.kind else {
             return Ok(());
         };
         self.rows.opaque(kind);
@@ -294,7 +294,7 @@ impl Content {
                         Ok(())
                     })?;
             }
-            FrameType::Commit | FrameType::Index | FrameType::Parity => {}
+            FrameType::Commit | FrameType::Index | FrameType::Parity | FrameType::Snapshot => {}
             _ => return Err(ReadFailure::Frame(kind)),
         }
         Ok(checks)
@@ -359,7 +359,7 @@ pub(super) fn check_held(
                     Ok(())
                 })?;
         }
-        FrameType::Commit | FrameType::Index | FrameType::Parity => {}
+        FrameType::Commit | FrameType::Index | FrameType::Parity | FrameType::Snapshot => {}
         _ => return Err(ReadFailure::Frame(kind)),
     }
     Ok(checks)

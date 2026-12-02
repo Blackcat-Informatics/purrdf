@@ -106,7 +106,7 @@ impl RowHeader {
             return None;
         }
         Self::read_verified(
-            frame.frame_type.and_then(FrameType::from_code)?,
+            frame.kind?,
             envelope.read_field(FrameField::Content),
             registry,
         )

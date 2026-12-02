@@ -195,10 +195,19 @@ preserve their upstream paths and bytes from `vectors/v2`. Their SHA-256
 values match the upstream manifests. The `P1/frame-test-array-long-form.bin`
 fixture comes from the revision cited for P1. The header identity expectation
 follows P1 section 10.2.
+The native publication fixtures in `crates/gts/tests/fixtures/v2/proposals/snapshot-publication`
+come verbatim from the [publication corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/837b112b33694dae8951dab5ef367c5ae27a321e/vectors/v2/proposals/snapshot-publication).
+Publication, catalog selection, P4 ranges and signed assertion segments follow
+[P10 sections 5 and 10](https://github.com/Blackcat-Informatics/gmeow-gts/blob/e26896aa92a2af7aa695caacd9260687e9bc2b5b/docs/v2/P10.md).
 The full-span parity writer uses the field, matrix and shard geometry of P5
 sections 6.1 through 6.5. Its byte identity expectation is the BLAKE3 digest
 of the decoded `P5/parity-placement.crossing.bin.zst` fixture at that
 revision, checked against the upstream SHA-256 manifest.
+
+Native snapshot dictionary, graph and permutation fixtures are byte copies of the upstream
+[P10 revision-one layout corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/9c28b9fdabe78db9ba66b167358917deebaa0b0b/vectors/v2/P10/snapshot-native-layout).
+The independent member publications and their global blank mappings come from the
+[P10 revision-two shard corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/9c28b9fdabe78db9ba66b167358917deebaa0b0b/vectors/v2/P10/snapshot-shards).
 
 Extraction policy:
 

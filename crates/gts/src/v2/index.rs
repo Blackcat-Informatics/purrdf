@@ -182,7 +182,7 @@ fn index_frame_type(
 ) -> Result<u64, ContentError> {
     let offset = fields.offset();
     let code = fields.uint()?;
-    let known = FrameType::from_code(code);
+    let known = FrameType::from_registry(code, registry);
     if let Some(reason) = FrameType::registry_error(code, known, registry) {
         return Err(WireError::new(reason, offset).into());
     }
@@ -250,6 +250,8 @@ pub enum IndexStorageItem {
     Offsets,
     /// The distance back to the closing index.
     Locator,
+    /// The distance to the opener of the dedicated snapshot publication.
+    SnapshotLocator,
 }
 
 /// A storage accelerator's claim or placement failed.
@@ -268,8 +270,14 @@ pub enum IndexStorageProblem {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct IndexStorageFinding {
+    /// File-relative segment ordinal.
+    pub segment: u64,
+    /// Item position within the segment, counting the opener as zero.
+    pub position: u64,
     /// Physical offset of the accelerator item.
     pub offset: usize,
+    /// Number of encoded bytes in the closing hint.
+    pub length: usize,
     /// The accelerator that produced this diagnostic.
     pub item: IndexStorageItem,
     /// The claim or placement failure.
@@ -278,6 +286,7 @@ pub struct IndexStorageFinding {
 
 struct StorageClaim {
     offset: usize,
+    length: usize,
     position: usize,
     item: IndexStorageItem,
     claim: Result<bool, WireError>,
@@ -302,6 +311,7 @@ impl StorageIndex {
     pub(super) fn observe(
         &mut self,
         offset: usize,
+        length: usize,
         position: usize,
         item: IndexStorageItem,
         claim: Result<bool, WireError>,
@@ -310,6 +320,7 @@ impl StorageIndex {
             &mut self.claims,
             StorageClaim {
                 offset,
+                length,
                 position,
                 item,
                 claim,
@@ -319,6 +330,7 @@ impl StorageIndex {
 
     pub(super) fn finish(
         &self,
+        segment: u64,
         item_count: usize,
         findings: &mut Vec<IndexStorageFinding>,
     ) -> Result<(), TryReserveError> {
@@ -335,6 +347,10 @@ impl StorageIndex {
                         && (last
                             || (last_item_is_locator
                                 && last_position.checked_sub(1) == Some(claim.position)))
+                }
+                IndexStorageItem::SnapshotLocator => {
+                    locator_seen = true;
+                    last && index == 0 && claim.position == super::snapshot::LOCATOR_POSITION
                 }
                 IndexStorageItem::Locator => {
                     let placed = last && !locator_seen;
@@ -354,7 +370,10 @@ impl StorageIndex {
             push(
                 findings,
                 IndexStorageFinding {
+                    segment,
+                    position: claim.position as u64,
                     offset: claim.offset,
+                    length: claim.length,
                     item: claim.item,
                     problem,
                 },
