@@ -1,0 +1,35 @@
+{
+ "name": "p8-members-lookup",
+ "status": "derived from the text",
+ "note": "one sealed segment under one key: the keys frame, two sealed packs, a member index with first 0 over them, a third pack, a member index with first 3 over it, and two sealed terms frames; both member indexes are admitted by P8-62 and every entry is borne out (P8-44), so no layout or claim finding is made for them; the second terms frame repeats the first id range, is malformed by the rules of its own type with inconsistent_counts, and is the one sealed frame not opened",
+ "cases": [
+  {
+   "label": "",
+   "input_file": "p8-members-lookup.bin",
+   "read_result": "870102808a1a040000001a04000000001a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200001906d78101820258203cf2458070a868d293d9daf5266129e819988dd9d36f2f615c87e58a03b63735820202820201810103030800008085f4820205820205820205810182025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e888b010b188182021101810181018081018081871181018101820201810181018202088b02188c18ed8202120181018101808101808187182c810181018202028101810181018b0319017918ed8202120181018101808101808187182c810181018202038101810181018b0419026618fd820212018101810180810180808b0519036318ed8202120181018101808101808187182c810181018202058101810181018b0619045018dd820212018101810180810180808b0719052d18d5820212018101810180810180808b0819060218d58202120181018101808203028081870782020981018202088202190602820218d58101808082025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e84020001000401",
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 0,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read": {
+    "sealing_input": {
+     "segment_keys": [
+      {
+       "key_id": "1111111111111111111111111111111111111111111111111111111111111111",
+       "segment_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      }
+     ],
+     "recipient_keys": []
+    }
+   }
+  }
+ ]
+}

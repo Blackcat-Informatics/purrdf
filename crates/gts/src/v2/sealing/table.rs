@@ -398,7 +398,7 @@ impl<'a> KeyTable<'a> {
 
     /// Number of admitted entries, used for the clear index check even for keyless reads.
     #[must_use]
-    pub(super) fn len(&self) -> usize {
+    pub(in crate::v2) fn len(&self) -> usize {
         self.keys.len()
     }
 }

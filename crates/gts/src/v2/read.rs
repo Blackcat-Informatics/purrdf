@@ -2853,16 +2853,30 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             )
             .map_err(|failure| ReadError { offset, failure })?;
         }
+        let ordinal = segment.verifier.ordinary_count();
+        if segment.registry.get() >= 2 && !envelope.transparent() {
+            segment
+                .members
+                .layout
+                .envelope(
+                    checked.link.effective_identifier.map(|_| ordinal),
+                    kind == Some(FrameType::Sealed),
+                    seal_index,
+                    segment.keys.len(),
+                )
+                .map_err(|e| ReadError {
+                    offset,
+                    failure: e.into(),
+                })?;
+        }
         if let Some(index) = seal_index {
             if self
                 .sealing
                 .is_some_and(|inputs| segment.keys.can_open(index, inputs))
-                && !envelope.transparent()
-                && checked.link.effective_identifier.is_some()
             {
                 segment
                     .members
-                    .envelope(index, segment.verifier.ordinary_count(), offset)
+                    .envelope(index, ordinal, offset)
                     .map_err(|e| ReadError {
                         offset,
                         failure: e.into(),

@@ -807,6 +807,10 @@ fn frozen_audiences_and_damaged_frames_match_their_recipient_visible_evidence() 
         fixture!("p8-wrap-precedence"),
         fixture!("p8-state-sealed-blob"),
         fixture!("p8-layout-early-use"),
+        fixture!("p8-members"),
+        fixture!("p8-members-lookup"),
+        fixture!("p8-members-first-below-boundary"),
+        fixture!("p8-members-first-names-neighbour"),
         fixture!("p8-members-grammar"),
         fixture!("p8-members-layout-empty"),
         fixture!("p8-members-layout-misplaced"),
@@ -1144,7 +1148,10 @@ fn compare_sealing_findings(
     };
     for f in &g.frame_failures {
         match &f.failure {
-            ReadFailure::Wire(wire) => at_offset(f.offset, 7, Some(malformed(wire.reason)), true),
+            ReadFailure::Wire(wire)
+            | ReadFailure::Content(purrdf_gts::v2::ContentError::Malformed(wire)) => {
+                at_offset(f.offset, 7, Some(malformed(wire.reason)), true);
+            }
             ReadFailure::Seal(SealError::Aead) => at_offset(f.offset, 52, Some(97), true),
             ReadFailure::Seal(SealError::Commitment) => at_offset(f.offset, 52, Some(98), true),
             ReadFailure::FailedOpenings => at_offset(f.offset, 20, Some(96), true),

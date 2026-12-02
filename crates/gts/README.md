@@ -300,6 +300,11 @@ commit roots and signatures. `read_state` returns a fold only for a commit
 whose run the reader could verify and fold. The public fold and visibility
 report show which history a keyless reader can use.
 
+The forward reader checks private member-index placement with fixed storage
+per segment key. The whole reader also compares an index's entries with its
+covered packs and reports missing run indexes when it opened every seal under
+that key.
+
 Both this engine and its sibling implementations are gated against the same
 frozen, language-neutral conformance vectors, byte-exact.
 

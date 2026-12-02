@@ -117,7 +117,7 @@ pub struct OpenedInner<'a> {
 }
 
 impl<'a> OpenedInner<'a> {
-    /// Validate one authenticated padded plaintext through P8 step nine.
+    /// Validate through P8 step nine. Report a resolved inner type before step ten can refuse it.
     ///
     /// # Errors
     /// Returns an inner grammar, padding, codec, integrity or resource refusal.
@@ -125,6 +125,7 @@ impl<'a> OpenedInner<'a> {
         plain: &'a [u8],
         registry: NonZeroU64,
         budget: &mut PayloadBudget,
+        resolved: impl FnOnce(Option<InnerKind>),
     ) -> Result<Self, ReadFailure> {
         let mut f = Fields::new(plain);
         f.record(6)?;
@@ -186,6 +187,7 @@ impl<'a> OpenedInner<'a> {
             PayloadState::Damaged(cause) => return Err(ReadFailure::PayloadDamage(cause)),
             PayloadState::Unchecked(cause) => return Err(ReadFailure::PayloadRefusal(cause)),
         };
+        resolved(kind);
         let kind = kind.ok_or(ReadFailure::UnknownFrame(
             crate::v2::UnknownFrameType::Critical(18),
         ))?;
@@ -254,6 +256,7 @@ mod tests {
                 &plain,
                 NonZeroU64::new(version).unwrap(),
                 &mut PayloadBudget::new(capacity),
+                |_| {},
             )
             .map(|inner| inner.payload.into_owned())
         };
@@ -306,6 +309,7 @@ mod tests {
             &plain,
             NonZeroU64::MIN,
             &mut PayloadBudget::new(ReadCapacity::default().payload),
+            |_| {},
         )
         .unwrap_err();
         assert!(matches!(

@@ -6,6 +6,7 @@
 mod cipher;
 mod inner;
 mod keys;
+mod member_layout;
 mod members;
 mod open;
 mod table;
@@ -18,6 +19,7 @@ pub use wrap::{WrapError, WrappedKey};
 pub use xwing::{RecipientKeyError, RecipientPublicKey, RecipientSecretKey};
 
 pub use keys::{InputError, InputRefusal, RecipientInput, SealingInputs, SegmentInput};
+pub(in crate::v2) use member_layout::MemberLayout;
 pub use members::MemberFinding;
 pub(in crate::v2) use members::{MEMBERS_PER_RUN, MemberHistory};
 pub(in crate::v2) use open::{NO_KEYS, OpeningCounts, envelope_index};

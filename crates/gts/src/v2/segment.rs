@@ -293,6 +293,7 @@ impl SegmentVerifier {
         let rows = RowHeader::read_verified(kind, content, self.registry);
         let row_order = self.accept_dictionary(Some(kind), terms.as_ref(), rows.as_ref());
         let mut frame = outer.frame;
+        frame.kind = Some(kind);
         frame.frame_type = Some(kind as u64);
         frame.payload.state = PayloadState::Verified(bytes);
         Ok(SegmentFrame {

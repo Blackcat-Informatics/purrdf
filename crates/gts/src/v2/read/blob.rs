@@ -762,10 +762,12 @@ impl<'a> GraphReader<'a, '_> {
             push(&mut self.graph.pack_regions, (offset, region))?;
         }
         let mut units = FastMap::default();
+        let mut private_unit_count = 0;
         for (member_index, member) in members.iter_mut().enumerate() {
             if let Member::Unit(unit, bytes) = member {
                 segment.unit_usage.unit(*unit, offset, Some(member_index))?;
                 if let Some(key) = segment.opening_pack {
+                    private_unit_count += 1;
                     segment
                         .members
                         .unit(key, unit.digest, position, member_index)?;
@@ -791,6 +793,9 @@ impl<'a> GraphReader<'a, '_> {
                     *member = Member::DamagedUnit(*unit, bytes);
                 }
             }
+        }
+        if segment.opening_pack.is_some() {
+            segment.members.layout.pack_count(private_unit_count);
         }
         for (member_index, member) in members.into_iter().enumerate() {
             match member {

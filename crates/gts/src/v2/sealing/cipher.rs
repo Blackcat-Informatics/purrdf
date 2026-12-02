@@ -150,7 +150,7 @@ impl SegmentKey {
         let plain = self
             .open_padded(address, synthetic, ciphertext)
             .map_err(crate::v2::ReadFailure::Seal)?;
-        super::OpenedInner::decode(&plain, registry, budget).map(consume)
+        super::OpenedInner::decode(&plain, registry, budget, |_| {}).map(consume)
     }
 
     /// Authenticate the ciphertext and the complete synthetic value before interpreting the plaintext.

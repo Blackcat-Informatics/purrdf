@@ -498,3 +498,6 @@ impl<W: Write> super::rdf::RdfFrameSink for PrivateRdf<'_, '_, W> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod partial_runs;

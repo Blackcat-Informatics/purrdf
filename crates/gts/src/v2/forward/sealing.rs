@@ -12,7 +12,7 @@ use crate::v2::{
     ReadFailure, UnknownFrameType,
     fields::Fields,
     sealing::{
-        InnerKind, KeyTable, MemberHistory, OpenedInner, OpeningCounts, PendingKey, SealError,
+        InnerKind, KeyTable, MemberLayout, OpenedInner, OpeningCounts, PendingKey, SealError,
         SealingInputs, TableError, envelope_index,
     },
 };
@@ -25,7 +25,7 @@ pub(super) struct Seals<'a> {
     admitted_indexes: u64,
     sealed: bool,
     table: KeyTable<'a>,
-    members: MemberHistory,
+    members: MemberLayout,
     pending: Option<(PendingKey<'a>, FrameFoldResult, Option<[u8; 32]>)>,
 }
 
@@ -104,7 +104,7 @@ impl<'a> Seals<'a> {
             admitted_indexes: 0,
             sealed: false,
             table: KeyTable::incremental(),
-            members: MemberHistory::default(),
+            members: MemberLayout::default(),
             pending: None,
         }
     }
@@ -158,7 +158,7 @@ impl<'a> Seals<'a> {
             admitted_indexes: self.admitted_indexes,
             sealed: self.sealed,
             table: self.table.snapshot()?,
-            members: self.members.snapshot_layout()?,
+            members: self.members.snapshot()?,
             pending: self
                 .pending
                 .as_ref()
@@ -254,8 +254,9 @@ impl<'a> Seals<'a> {
             frame,
             body,
         )?;
-        let opened = OpenedInner::decode(&plain, scope.registry, scope.budget)?;
-        self.members.opened(key, opened.kind);
+        let opened = OpenedInner::decode(&plain, scope.registry, scope.budget, |kind| {
+            self.members.opened(kind);
+        })?;
         let content = Fields::new(opened.content);
         if let Some(kind) = opened.kind.frame() {
             let (result, count) = inspect(Input {
@@ -264,12 +265,12 @@ impl<'a> Seals<'a> {
                 bytes: &opened.payload,
             })?;
             if kind == FrameType::Pack {
-                self.members.pack_count(key, count);
+                self.members.pack_count(count);
             }
             Ok((opened.kind, Some(result)))
         } else {
             self.members
-                .check(key, scope.ordinal, content, &opened.payload, false)?;
+                .check(key, scope.ordinal, content, &opened.payload)?;
             Ok((opened.kind, None))
         }
     }
@@ -278,20 +279,20 @@ impl<'a> Seals<'a> {
         &mut self,
         frame: &FrameEnvelope<'_>,
         registry: NonZeroU64,
-        ordinal: u64,
-        offset: u64,
-        inputs: Option<&SealingInputs>,
+        ordinal: Option<u64>,
     ) -> Result<(), ReadFailure> {
-        if registry.get() >= 2
-            && let Some(key) = envelope_index(frame)
-        {
-            self.table.observe_seal(key)?;
-            if !frame.transparent() && inputs.is_some_and(|inputs| self.table.can_open(key, inputs))
-            {
+        if registry.get() >= 2 {
+            let key = envelope_index(frame);
+            if let Some(key) = key {
+                self.table.observe_seal(key)?;
+            }
+            if !frame.transparent() {
                 self.members.envelope(
-                    key,
                     ordinal,
-                    usize::try_from(offset).unwrap_or(usize::MAX),
+                    frame.read_field(FrameField::FrameType).uint().ok()
+                        == Some(FrameType::Sealed as u64),
+                    key,
+                    self.table.len(),
                 )?;
             }
         }

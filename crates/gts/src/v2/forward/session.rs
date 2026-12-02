@@ -809,9 +809,7 @@ impl EndChain<'_> {
         self.seals.note_envelope(
             &envelope,
             self.registry,
-            ordinary,
-            extent.offset,
-            link.effective_identifier.map(|_| budget.sealing),
+            link.effective_identifier.map(|_| ordinary),
         )?;
         if fold == FrameFold::Folded
             && let (Some(kind), Some(bytes)) = (kind, decoded)
@@ -3523,9 +3521,7 @@ impl Segment {
         self.seals.note_envelope(
             &envelope,
             self.registry,
-            ordinary,
-            prefix.start(),
-            link.effective_identifier.map(|_| context.sealing),
+            link.effective_identifier.map(|_| ordinary),
         )?;
         if fold == FrameFold::Folded
             && let (Some(kind), Some(bytes)) = (kind, inner)

@@ -145,9 +145,11 @@ impl<'a> GraphReader<'a, '_> {
                 body,
             )
             .and_then(|(key, plain)| {
-                let opened = OpenedInner::decode(&plain, segment.registry, &mut self.payload)?;
+                let opened =
+                    OpenedInner::decode(&plain, segment.registry, &mut self.payload, |kind| {
+                        segment.members.opened(key, kind);
+                    })?;
                 let kind = opened.kind;
-                segment.members.opened(key, kind);
                 let before = self.graph.left_out;
                 let content = Fields::new(opened.content);
                 match kind {
@@ -196,7 +198,7 @@ impl<'a> GraphReader<'a, '_> {
                     InnerKind::Members => {
                         segment
                             .members
-                            .check(key, ordinal, content, &opened.payload, true)?;
+                            .check(key, ordinal, content, &opened.payload)?;
                     }
                 }
                 if self.graph.left_out == before {

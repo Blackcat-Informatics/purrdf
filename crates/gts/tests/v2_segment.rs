@@ -147,7 +147,7 @@ fn checked_frames_with_registry(
     let header = Header::decode(opener).unwrap();
     let mut verifier = SegmentVerifier::new(
         header.identifier().unwrap(),
-        registry.unwrap_or(header.registry_version()),
+        registry.unwrap_or_else(|| header.registry_version()),
     );
     let mut budget = PayloadBudget::new(CAPACITY);
     let mut tail = &bytes[opener.bytes().len()..];
