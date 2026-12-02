@@ -77,7 +77,8 @@ fn hpke_opens_and_reproduces_the_frozen_segment_key_wrap() {
 #[test]
 fn registered_seal_reopens_the_frozen_inner_frame_and_rejects_invalid_writer_input() {
     use purrdf_gts::v2::{
-        FrameField, Header, Item, PayloadBudget, ReadCapacity,
+        FrameField, Header, Item, PayloadBudget, PayloadCapacity, PayloadRefusal, ReadCapacity,
+        ReadFailure,
         sealing::{InnerFrame, InnerKind, SealAddress, SealError, SegmentKey},
     };
     use purrdf_lex::cbor::head;
@@ -104,7 +105,20 @@ fn registered_seal_reopens_the_frozen_inner_frame_and_rejects_invalid_writer_inp
     let synthetic = sealed.field(FrameField::Content)[5..].try_into().unwrap();
     let ciphertext = head::read_bytes(&mut sealed.field(FrameField::Payload)).unwrap();
     let key = SegmentKey::from_bytes(std::array::from_fn(|i| i as u8));
-    let mut budget = PayloadBudget::new(ReadCapacity::default().payload);
+    let stored = ciphertext.len() as u64;
+    let budget_for = |limit| {
+        PayloadBudget::new(PayloadCapacity {
+            stored_bytes_per_frame: limit,
+            ..ReadCapacity::default().payload
+        })
+    };
+    let mut short = budget_for(stored - 1);
+    assert!(matches!(
+        key.open_frame(address, synthetic, ciphertext, h.registry_version(), &mut short, |_| ()),
+        Err(ReadFailure::PayloadRefusal(PayloadRefusal::StoredSize(length))) if length == stored
+    ));
+    assert_eq!(short.charged(), 0);
+    let mut budget = budget_for(stored);
     let result = key
         .open_frame(
             address,
@@ -142,7 +156,7 @@ fn registered_seal_reopens_the_frozen_inner_frame_and_rejects_invalid_writer_inp
     );
     assert!(matches!(
         rejected,
-        Err(purrdf_gts::v2::ReadFailure::Seal(SealError::Commitment))
+        Err(ReadFailure::Seal(SealError::Commitment))
     ));
     let mut altered = ciphertext.to_vec();
     altered[0] ^= 1;
@@ -154,10 +168,7 @@ fn registered_seal_reopens_the_frozen_inner_frame_and_rejects_invalid_writer_inp
         &mut budget,
         |_| panic!("failed authentication cannot release content"),
     );
-    assert!(matches!(
-        rejected,
-        Err(purrdf_gts::v2::ReadFailure::Seal(SealError::Aead))
-    ));
+    assert!(matches!(rejected, Err(ReadFailure::Seal(SealError::Aead))));
     let valid = InnerFrame {
         kind: InnerKind::EmptyGraphs,
         content: &[0x81, 0x00],

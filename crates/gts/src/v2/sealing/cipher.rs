@@ -105,7 +105,8 @@ impl SegmentKey {
     /// Open a P8 ciphertext and lend the authenticated, decoded frame to its consumer.
     ///
     /// The caller supplies the address after verifying the envelope and admitting its key.
-    /// The containing reader enforces the per-read failed-opening allowance.
+    /// The ciphertext must fit the stored-byte limit before decryption. The containing reader
+    /// checks the other envelope fields and enforces the per-read failed-opening allowance.
     /// # Errors
     /// Returns authentication, commitment, grammar, padding, capacity or content-integrity failure.
     pub fn open_frame<T>(
@@ -117,6 +118,12 @@ impl SegmentKey {
         budget: &mut crate::v2::PayloadBudget,
         consume: impl FnOnce(super::OpenedInner<'_>) -> T,
     ) -> Result<T, crate::v2::ReadFailure> {
+        let stored_length = ciphertext.len() as u64;
+        if !budget.admits_content(stored_length) {
+            return Err(crate::v2::ReadFailure::PayloadRefusal(
+                crate::v2::PayloadRefusal::StoredSize(stored_length),
+            ));
+        }
         let plain = self
             .open_padded(address, synthetic, ciphertext)
             .map_err(crate::v2::ReadFailure::Seal)?;
