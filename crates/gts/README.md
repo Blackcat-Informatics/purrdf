@@ -204,10 +204,13 @@ the same opener and key identifier.
 
 `SegmentKey::seal_frame` takes a typed inner record, its segment address and a
 callback that atomically reserves the next global use of the key. The callback
-returns the zero-based use number. Reserve each use across all holders and files,
-and give each segment with the same header and key a distinct context.
+returns the zero-based use number. Reserve each use across all holders and files.
+For every file sealed under one key, assign a distinct key context from a name
+or counter the writer maintains independently of file content. Within a file,
+segments that reuse both the key and the opener digest also need distinct contexts.
 `SegmentKey::open_frame` takes the verified outer address, full commitment and
-ciphertext. It checks the cipher, commitment, padding, inner grammar and payload
+ciphertext. It authenticates the ciphertext, verifies the full commitment, then
+checks the inner grammar, padding, type-specific fields and payload in that order
 before calling the consumer. The enclosing reader supplies the decoded-byte
 budget and enforces the failed-opening allowance across the read.
 
