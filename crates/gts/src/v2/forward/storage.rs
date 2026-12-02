@@ -136,6 +136,7 @@ impl Storage<'_> {
             Claim::SnapshotLocator(_) => IndexStorageItem::SnapshotLocator,
         };
         self.advance(Some(item), &mut emit);
+        let position = self.preceding_lengths.len() + self.lengths.len();
         match claim {
             Claim::Offsets(claim) if !self.saw_hint => {
                 self.offsets = Some(Hint::new(offset, claim));
@@ -147,12 +148,15 @@ impl Storage<'_> {
                 self.locator = Some((item, Hint::new(offset, claim)));
                 self.saw_locator = true;
             }
-            Claim::SnapshotLocator(distance) if !self.saw_hint => {
-                let position = (self.preceding_lengths.len() + self.lengths.len()) as u64;
-                let claim =
-                    distance.map(|back| self.snapshot.locate(offset, position, back).is_some());
+            Claim::SnapshotLocator(distance)
+                if !self.saw_hint && position == crate::v2::snapshot::LOCATOR_POSITION =>
+            {
+                let claim = distance.map(|back| {
+                    self.snapshot
+                        .locate(offset, position as u64, back)
+                        .is_some()
+                });
                 self.locator = Some((item, Hint::new(offset, claim)));
-                self.saw_locator = true;
             }
             _ => emit(misplaced(item, offset)),
         }

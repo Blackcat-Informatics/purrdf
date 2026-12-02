@@ -508,6 +508,46 @@ fn whole_and_incremental_reads_keep_source_states_and_validate_the_observed_clos
             );
         }
     }
+    // A snapshot locator immediately after its opener cannot close a publication.
+    // A subsequent index locator still has its own P1 placement and target checks.
+    for index_locator in [false, true] {
+        let mut file = FILE[..11].to_vec();
+        let mut locator = [0x82, 6, 0x1b, 0, 0, 0, 0, 0, 0, 0, 11];
+        file.extend(locator);
+        if index_locator {
+            locator[1] = 3;
+            file.extend(locator);
+        }
+        file.extend(source);
+        let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+            panic!("generation two");
+        };
+        let mut expected = vec![(
+            IndexStorageItem::SnapshotLocator,
+            IndexStorageProblem::Misplaced,
+        )];
+        if index_locator {
+            expected.push((
+                IndexStorageItem::Locator,
+                IndexStorageProblem::ClaimMismatch,
+            ));
+        }
+        let whole: Vec<_> = graph
+            .index_storage_findings
+            .iter()
+            .map(|f| (f.item, f.problem))
+            .collect();
+        assert_eq!(whole, expected);
+        let mut live = Vec::new();
+        Stream::new(ReadCapacity::default())
+            .feed(&file, |e| {
+                if let Event::Storage { finding, .. } = e {
+                    live.push((finding.item, finding.problem));
+                }
+            })
+            .unwrap();
+        assert_eq!(live, expected);
+    }
 }
 
 #[test]

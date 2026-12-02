@@ -327,7 +327,9 @@ impl StorageIndex {
                             || (last_item_is_locator
                                 && last_position.checked_sub(1) == Some(claim.position)))
                 }
-                IndexStorageItem::SnapshotLocator => last && index == 0 && claim.position == 3,
+                IndexStorageItem::SnapshotLocator => {
+                    last && index == 0 && claim.position == super::snapshot::LOCATOR_POSITION
+                }
                 IndexStorageItem::Locator => {
                     let placed = last && !locator_seen;
                     locator_seen = true;

@@ -11,6 +11,7 @@ pub(super) const PAGE: u64 = 4096;
 pub(super) const CLOSE: u64 = 418;
 pub(super) const LOCATOR: [u8; 3] = [0x82, 6, 0x1b];
 pub(super) const MARK: u64 = 11;
+pub(in crate::v2) const LOCATOR_POSITION: usize = 3;
 pub(super) const FANOUT: usize = 16;
 
 pub(super) fn opener() -> [u8; 32] {
@@ -298,7 +299,11 @@ impl ObservedClose {
         let Self::Committed { start, catalog } = core::mem::take(self) else {
             return None;
         };
-        if position != 3 || back == 0 || back > CLOSE || marker.checked_sub(back) != Some(start) {
+        if position != LOCATOR_POSITION as u64
+            || back == 0
+            || back > CLOSE
+            || marker.checked_sub(back) != Some(start)
+        {
             return None;
         }
         *self = Self::Published {
