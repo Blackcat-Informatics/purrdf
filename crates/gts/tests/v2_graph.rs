@@ -4347,9 +4347,56 @@ fn the_whole_envelope_passes_through_the_original_legacy_result() {
         .unwrap();
     let record = cbor::decode_deterministic(&record, cbor::Limits::default()).unwrap();
     let fields = record.as_array().unwrap();
+    assert_eq!(fields[0], 2_u64.into());
     assert_eq!(
         fields[6],
         Value::Array(vec![1_u64.into(), Value::Bytes(encoded_legacy)])
+    );
+}
+
+#[test]
+fn second_only_whole_dispatch_stops_at_the_first_legacy_item() {
+    use fixture_v2::{
+        FileFinding, SignatureInputs, WholeFileRead, read_second_only_with_file_outcome,
+        read_with_file_outcome,
+    };
+    use purrdf_lex::cbor;
+
+    // This is the same frozen input used for both P9 reader claims.
+    let legacy = include_bytes!("fixtures/v2/P9/reader__first-and-second.bin");
+    let signatures = SignatureInputs::default();
+    let limits = ReadLimits::default();
+    let result = read_second_only_with_file_outcome(legacy, limits, &signatures, None).unwrap();
+    let WholeFileRead::Unopened(unopened) = &result else {
+        panic!("a second-only reader must not open a generation 1 file");
+    };
+    assert_eq!(
+        unopened.finding(),
+        FileFinding::UnsupportedGeneration { length: 162 }
+    );
+    let report = encode_whole_file(&result);
+    let fields = report.as_array().unwrap();
+    assert_eq!(fields[0], 1_u64.into());
+    let expected =
+        purrdf_hash::hex::decode("870280818703810181018101820200820218a2810181018201000400")
+            .unwrap();
+    // The body is the frozen result. The reader still advertises its own
+    // registry version and profile capabilities in the envelope.
+    assert_eq!(
+        fields[6],
+        cbor::decode_deterministic(&expected, cbor::Limits::DEFAULT).unwrap()
+    );
+
+    let v2 = include_bytes!("fixtures/v2/P7/file-end-at-valid-commit.bin");
+    let only = encode_whole_file(
+        &read_second_only_with_file_outcome(v2, limits, &signatures, None).unwrap(),
+    );
+    let both = encode_whole_file(&read_with_file_outcome(v2, limits, &signatures, None).unwrap());
+    assert_eq!(only.as_array().unwrap()[0], 1_u64.into());
+    assert_eq!(both.as_array().unwrap()[0], 2_u64.into());
+    assert_eq!(
+        &only.as_array().unwrap()[1..],
+        &both.as_array().unwrap()[1..]
     );
 }
 

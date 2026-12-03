@@ -78,9 +78,10 @@ pub use read::{
     RebuildResult, RebuildState, RecoveryRefusal, ResyncOpener, ResyncPast, ResyncReach,
     Resynchronization, SegmentDurability, SegmentExtent, SkippedSegment, SourceReadFailure,
     StateFold, UncommittedTail, UnopenedFile, UnprotectedTail, UnreferencedUnit, VerifiedBlob,
-    Visibility, WholeFileRead, detect_generation_with_capacity, read, read_v2_with_failed_source,
-    read_with_file_outcome, read_with_inputs, read_with_limits,
-    read_with_limits_and_signature_inputs, read_with_signature_inputs,
+    Visibility, WholeFileRead, detect_generation_with_capacity, read,
+    read_second_only_with_file_outcome, read_v2_with_failed_source, read_with_file_outcome,
+    read_with_inputs, read_with_limits, read_with_limits_and_signature_inputs,
+    read_with_signature_inputs,
 };
 pub use rows::{DecodedRows, Row, RowHeader, RowOrder};
 pub use segment::{SegmentCheckError, SegmentFrame, SegmentVerifier};

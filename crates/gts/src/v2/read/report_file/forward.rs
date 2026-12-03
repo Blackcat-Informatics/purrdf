@@ -419,7 +419,7 @@ mod tests {
     use crate::v2::forward::{
         Event, ItemFindingChange, PointChange, ResultCursor, SegmentProgressChange, Stream,
     };
-    use crate::v2::read::report_header::ReportHeader;
+    use crate::v2::read::report_header::{ReaderClaim, ReportHeader};
     use crate::v2::{
         MalformedReason, ReadCapacity, ReadLabellingLimits, SegmentWriter, SignatureInputs,
     };
@@ -471,6 +471,7 @@ mod tests {
         let labelling = ReadLabellingLimits::default();
         let mut envelope = Vec::new();
         ReportHeader {
+            readers: ReaderClaim::FirstAndSecond,
             read: ReadCapacity::default(),
             labelling,
             signatures: &SignatureInputs::default(),

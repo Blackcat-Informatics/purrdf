@@ -7,7 +7,7 @@ use crate::model::Graph;
 use crate::v2::read::file_findings::{
     FileReportFinding, write_legacy_result, write_unopened_result,
 };
-use crate::v2::read::report_header::ReportHeader;
+use crate::v2::read::report_header::{ReaderClaim, ReportHeader};
 use crate::v2::{FileEnd, RESYNC_MAX_BYTES, ReadFailure, ReadLabellingLimits};
 
 use super::{DispatchRejection, EndEvent, EndOutput, RecoveryFinding, Stream, Tail};
@@ -39,6 +39,7 @@ impl Stream<'_> {
             )
         })?;
         let header = ReportHeader {
+            readers: ReaderClaim::FirstAndSecond,
             read: self.limits,
             labelling,
             signatures: &self.context.signatures,
@@ -85,6 +86,7 @@ impl Stream<'_> {
             return Ok(false);
         }
         let header = ReportHeader {
+            readers: ReaderClaim::FirstAndSecond,
             read: self.limits,
             labelling,
             signatures: &self.context.signatures,

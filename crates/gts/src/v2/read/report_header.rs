@@ -8,9 +8,17 @@ use purrdf_lex::cbor::head;
 use super::{ReadCapacity, ReadLabellingLimits, SignatureInputs};
 use crate::v2::{ProfileCapability, REGISTRY_VERSION, WHOLE_PROFILE_CAPABILITIES, forward};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::v2) enum ReaderClaim {
+    SecondOnly = 1,
+    #[default]
+    FirstAndSecond = 2,
+}
+
 /// The first six fields of a P7 read result.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::v2) struct ReportHeader<'keys> {
+    pub(in crate::v2) readers: ReaderClaim,
     pub(in crate::v2) read: ReadCapacity,
     pub(in crate::v2) labelling: ReadLabellingLimits,
     pub(in crate::v2) signatures: &'keys SignatureInputs<'keys>,
@@ -34,7 +42,7 @@ impl ReportHeader<'_> {
         let uint = |sink: &mut W, value| head::write_head(sink, 0, value);
         let array = |sink: &mut W, length| head::write_head(sink, 4, length);
         array(sink, 7)?;
-        uint(sink, 2)?; // This reader implements both generations.
+        uint(sink, self.readers as u64)?;
         uint(sink, REGISTRY_VERSION)?;
         array(sink, profiles.len() as u64)?;
         for capability in profiles {

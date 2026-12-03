@@ -1148,6 +1148,7 @@ struct InitialReadEvidence {
     first_item_bytes: Option<usize>,
     recovery: Option<(FileFinding, CandidateRefusal)>,
     source_failure: Option<SourceReadFailure>,
+    readers: report_header::ReaderClaim,
 }
 
 /// Read a whole slice, retaining a typed file finding even when no segment opens.
@@ -1165,7 +1166,37 @@ pub fn read_with_file_outcome<'a, 'keys>(
     signatures: &'keys SignatureInputs<'keys>,
     sealing: Option<&'a super::sealing::SealingInputs>,
 ) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
-    whole_file_outcome(bytes, limits, signatures, sealing, None)
+    whole_file_outcome(
+        bytes,
+        limits,
+        signatures,
+        sealing,
+        None,
+        report_header::ReaderClaim::FirstAndSecond,
+    )
+}
+
+/// Read a generation 2 whole slice without dispatching to the legacy reader.
+///
+/// A first-generation opener produces an unsupported-generation finding whose
+/// length is the first item. This reader does not inspect its remaining items.
+///
+/// # Errors
+/// Returns a native failure that has no unopened-file result.
+pub fn read_second_only_with_file_outcome<'a, 'keys>(
+    bytes: &'a [u8],
+    limits: ReadLimits,
+    signatures: &'keys SignatureInputs<'keys>,
+    sealing: Option<&'a super::sealing::SealingInputs>,
+) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
+    whole_file_outcome(
+        bytes,
+        limits,
+        signatures,
+        sealing,
+        None,
+        report_header::ReaderClaim::SecondOnly,
+    )
 }
 
 /// Produce the whole generation 2 read result after an input request failed.
@@ -1195,7 +1226,14 @@ pub fn read_v2_with_failed_source<'a, 'keys>(
             },
         });
     }
-    whole_file_outcome(prefix, limits, signatures, sealing, Some(failure))
+    whole_file_outcome(
+        prefix,
+        limits,
+        signatures,
+        sealing,
+        Some(failure),
+        report_header::ReaderClaim::FirstAndSecond,
+    )
 }
 
 fn whole_file_outcome<'a, 'keys>(
@@ -1204,17 +1242,20 @@ fn whole_file_outcome<'a, 'keys>(
     signatures: &'keys SignatureInputs<'keys>,
     sealing: Option<&'a super::sealing::SealingInputs>,
     source_failure: Option<SourceReadFailure>,
+    readers: report_header::ReaderClaim,
 ) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
     let labelling = *limits
         .labelling
         .get_or_insert_with(ReadLabellingLimits::default);
     let header = report_header::ReportHeader {
+        readers,
         read: limits.second_generation,
         labelling,
         signatures,
     };
     let mut evidence = InitialReadEvidence {
         source_failure,
+        readers,
         ..InitialReadEvidence::default()
     };
     match read_and_label(bytes, limits, signatures, sealing, &mut evidence) {
@@ -1382,6 +1423,12 @@ fn read_whole_graph<'a>(
     };
     evidence.first_item_bytes = Some(opener.bytes().len());
     match generation {
+        Generation::First if evidence.readers == report_header::ReaderClaim::SecondOnly => {
+            Err(ReadError {
+                offset: 0,
+                failure: ReadFailure::Generation(Generation::Unsupported(1)),
+            })
+        }
         Generation::First if evidence.source_failure.is_some() => Err(ReadError {
             offset: 0,
             failure: ReadFailure::Generation(generation),
