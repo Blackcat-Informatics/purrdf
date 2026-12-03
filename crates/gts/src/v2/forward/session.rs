@@ -1615,8 +1615,9 @@ impl<'keys> Stream<'keys> {
                     budget.skipped_registry = state.registry();
                     (budget.output.deliver)(EndEvent::Opener(SegmentOpener::skipped(
                         next_ordinal,
-                        item.prefix.start(),
+                        (item.prefix.start(), item.prefix.end() - item.prefix.start()),
                         state,
+                        item.prefix.bytes(),
                     )));
                     next_ordinal += 1;
                 } else if let Some((scope, claim)) = scope
@@ -1822,7 +1823,7 @@ impl<'keys> Stream<'keys> {
         let observation = match opener {
             Ok(header) => SegmentOpener::read(
                 ordinal,
-                extent.offset,
+                (extent.offset, extent.length),
                 header,
                 scope.as_ref().map(|s| (*s.chain.head(), s.lineage_ordinal)),
                 Resynchronization::read(
@@ -1833,9 +1834,12 @@ impl<'keys> Stream<'keys> {
                     self.limits.payload.decoded_bytes_per_read,
                 ),
             ),
-            Err(cause) => {
-                SegmentOpener::skipped(ordinal, extent.offset, OpenerState::Unreadable(cause))
-            }
+            Err(cause) => SegmentOpener::skipped(
+                ordinal,
+                (extent.offset, extent.length),
+                OpenerState::Unreadable(cause),
+                item.bytes(),
+            ),
         };
         (budget.output.deliver)(EndEvent::Opener(observation));
         *scope = if let Ok(header) = opener
@@ -2391,8 +2395,13 @@ impl<'keys> Stream<'keys> {
             &past,
             self.limits.payload.decoded_bytes_per_read,
         );
-        let mut observation =
-            SegmentOpener::read(self.next_ordinal, start, opener, previous, resync);
+        let mut observation = SegmentOpener::read(
+            self.next_ordinal,
+            (start, length as u64),
+            opener,
+            previous,
+            resync,
+        );
         observation.preceding_damage = damage;
         self.open(opener, encoded_opener, observation, emit)?;
         self.past = past.clone();
@@ -3068,7 +3077,12 @@ impl<'keys> Stream<'keys> {
         let start = prefix.start();
         if let Some(state) = header {
             self.open_unreadable(
-                SegmentOpener::skipped(self.next_ordinal, start, state),
+                SegmentOpener::skipped(
+                    self.next_ordinal,
+                    (start, prefix.end() - start),
+                    state,
+                    prefix.bytes(),
+                ),
                 emit,
             );
             self.previous = Some(KeptItem {
@@ -3208,7 +3222,7 @@ impl<'keys> Stream<'keys> {
                 );
                 let observation = SegmentOpener::read(
                     self.next_ordinal,
-                    start,
+                    (start, prefix.end() - start),
                     opener,
                     self.previous_link(),
                     resync,
@@ -3216,7 +3230,12 @@ impl<'keys> Stream<'keys> {
                 self.open(opener, bytes, observation, emit)?;
             }
             Err(cause) => self.open_unreadable(
-                SegmentOpener::skipped(self.next_ordinal, start, OpenerState::Unreadable(cause)),
+                SegmentOpener::skipped(
+                    self.next_ordinal,
+                    (start, prefix.end() - start),
+                    OpenerState::Unreadable(cause),
+                    bytes,
+                ),
                 emit,
             ),
         }
@@ -3292,7 +3311,7 @@ impl<'keys> Stream<'keys> {
         };
         let registry = opener.registry_version();
         let stream = opener.profile().is_some_and(is_stream);
-        let opener_length = bytes.len() as u64;
+        let opener_length = observation.length;
         let mut spans = SpanHistory::new(self.limits.payload.stored_bytes_per_frame, opener_length);
         spans.begin_item(observation.offset);
         spans.advance(bytes)?;

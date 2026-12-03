@@ -709,6 +709,27 @@ fn observing_end_can_find_a_resync_inside_the_incomplete_item_without_delivering
             ..
         })
     ));
+    let changes = stream
+        .result_delta(true, &mut ResultCursor::default(), |_| {})
+        .unwrap();
+    let [crate::v2::forward::OpenerChange::Set(opener)] = changes.openers().collect::<Vec<_>>()[..]
+    else {
+        panic!("expected one projected opener");
+    };
+    assert_eq!(
+        (opener.offset, opener.length),
+        (199, bytes.len() as u64 - 199)
+    );
+    assert_eq!(
+        opener.preceding_damage,
+        Some(Tail::Torn {
+            offset: 114,
+            length: 85,
+        })
+    );
+    let mut encoded = Vec::new();
+    opener.write_read_result_fields(&mut encoded).unwrap();
+    assert_eq!(&encoded[..6], &[0x85, 2, 2, 0xf4, 1, 0]);
     assert_eq!(stream.point(false), expected);
     assert_eq!(stream.context.payload.charged(), charged);
     stream
@@ -3177,6 +3198,7 @@ fn forward_reports_the_first_resync_violation_within_the_byte_limit() {
         assert_eq!(Header::decode_resync(whole).err(), expected);
 
         let mut bytes = opener.to_vec();
+        let resync_length = resync.len() as u64;
         bytes.extend(resync);
         bytes.extend(opener);
         head::push_head(&mut bytes, head::BYTES, cap as u64);
@@ -3188,11 +3210,22 @@ fn forward_reports_the_first_resync_violation_within_the_byte_limit() {
             for chunk in bytes.chunks(width) {
                 stream
                     .feed(chunk, |event| match event {
-                        Event::Opener(SegmentOpener {
-                            segment: 1,
-                            state: OpenerState::Unreadable(cause),
-                            ..
-                        }) => unreadable = Some(cause),
+                        Event::Opener(
+                            opener @ SegmentOpener {
+                                segment: 1,
+                                state: OpenerState::Unreadable(cause),
+                                ..
+                            },
+                        ) => {
+                            assert_eq!(opener.length, resync_length);
+                            let mut encoded = Vec::new();
+                            opener.write_read_result_fields(&mut encoded).unwrap();
+                            assert_eq!(
+                                encoded,
+                                [0x85, 2, 1, 0xf5, 1, 0, 0x81, 1, 0x81, 1, 0x81, 1, 0x81, 1]
+                            );
+                            unreadable = Some(cause);
+                        }
                         Event::Opener(SegmentOpener {
                             segment,
                             state: OpenerState::Readable { .. },

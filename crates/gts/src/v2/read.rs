@@ -46,7 +46,7 @@ mod frame_wire;
 mod labelling_size;
 mod own_segment;
 mod references;
-mod report_file;
+pub(in crate::v2) mod report_file;
 mod report_frame;
 pub(in crate::v2) mod report_header;
 mod report_records;

@@ -185,28 +185,23 @@ impl RdfGraph<'_> {
             .first()
             .and_then(|entry| entry.unreadable_resync_displaced)
             {
-                return sink.write_all(&[0x85, 2, 1, 0xf4 + u8::from(displaced), 1, 0]);
+                return write_resync_opener(
+                    sink,
+                    ResyncReach::Walked,
+                    displaced,
+                    ResyncPast::Absent,
+                    0,
+                );
             }
             return sink.write_all(&[0x81, 1]);
         };
-        let reach = match resync.reach {
-            ResyncReach::Walked => 1,
-            ResyncReach::Scanned => 2,
-        };
-        let past = match resync.past {
-            ResyncPast::Absent => 1,
-            ResyncPast::Matches => 2,
-            ResyncPast::Differs => 3,
-            ResyncPast::NotChecked => 4,
-        };
-        sink.write_all(&[
-            0x85,
-            2,
-            reach,
-            0xf4 + u8::from(resync.declared_offset != resync.offset as u64),
-            past,
-        ])?;
-        uint(sink, resync.marks_ignored)
+        write_resync_opener(
+            sink,
+            resync.reach,
+            resync.declared_offset != resync.offset as u64,
+            resync.past,
+            resync.marks_ignored,
+        )
     }
 
     fn segment_integrity(
@@ -453,7 +448,28 @@ impl RdfGraph<'_> {
     }
 }
 
-fn write_opener_fields<W: Write + ?Sized>(
+pub(in crate::v2) fn write_resync_opener<W: Write + ?Sized>(
+    sink: &mut W,
+    reach: ResyncReach,
+    displaced: bool,
+    past: ResyncPast,
+    marks_ignored: u64,
+) -> io::Result<()> {
+    let reach = match reach {
+        ResyncReach::Walked => 1,
+        ResyncReach::Scanned => 2,
+    };
+    let past = match past {
+        ResyncPast::Absent => 1,
+        ResyncPast::Matches => 2,
+        ResyncPast::Differs => 3,
+        ResyncPast::NotChecked => 4,
+    };
+    sink.write_all(&[0x85, 2, reach, 0xf4 + u8::from(displaced), past])?;
+    uint(sink, marks_ignored)
+}
+
+pub(in crate::v2) fn write_opener_fields<W: Write + ?Sized>(
     sink: &mut W,
     opener: Option<OpenerState>,
 ) -> io::Result<()> {

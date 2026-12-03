@@ -228,7 +228,7 @@ mod tests {
                 )
                 .unwrap()
         );
-        assert!(report.is_empty());
+        assert_eq!(report, [] as [u8; 0]);
     }
 
     #[test]
@@ -245,9 +245,10 @@ mod tests {
                 "870280818702810181018101820200820201810181018201000400",
             ),
         ] {
-            let mut limits = ReadCapacity::default();
-            limits.items = 1;
-            let mut stream = Stream::new(limits);
+            let mut stream = Stream::new(ReadCapacity {
+                items: 1,
+                ..ReadCapacity::default()
+            });
             assert!(matches!(
                 stream.feed(&input, |_| {}),
                 Err(ReadFailure::Generation(actual)) if actual == generation
