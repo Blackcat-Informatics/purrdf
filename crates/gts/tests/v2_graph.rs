@@ -2525,6 +2525,263 @@ fn frame_read_record_encodes_the_minimal_commit() {
     assert_eq!(record, expected);
 }
 
+const P7_CANONICAL_OPENER: [u8; 12] = [0x87, 1, 2, 1, 1, 0x81, 1, 0x82, 2, 1, 0x81, 1];
+
+fn encode_whole_file(outcome: &fixture_v2::WholeFileRead<'_, '_>) -> purrdf_lex::cbor::Value {
+    let mut bytes = Vec::new();
+    outcome
+        .write_read_result(&mut bytes, |_| panic!("not the legacy read path"))
+        .unwrap();
+    purrdf_lex::cbor::decode_deterministic(&bytes, purrdf_lex::cbor::Limits::default()).unwrap()
+}
+
+#[test]
+fn whole_source_failure_preserves_the_extent_and_unchecks_all_canonical_levels() {
+    use fixture_v2::{
+        CanonicalLabellingCheck, CanonicalLabellingUnchecked, CanonicalStorageCheck,
+        CanonicalStructureCheck, FileFinding, OpenedFile, SignatureInputs, SourceReadFailure,
+        WholeFileRead, read_v2_with_failed_source, read_with_file_outcome,
+    };
+
+    let signatures = SignatureInputs::default();
+    let failure = SourceReadFailure {
+        offset: 12,
+        length: 64,
+    };
+    let prefix = &P7_CANONICAL_OPENER;
+    let clean = read_with_file_outcome(prefix, ReadLimits::default(), &signatures, None).unwrap();
+    let failed =
+        read_v2_with_failed_source(prefix, failure, ReadLimits::default(), &signatures, None)
+            .unwrap();
+    let WholeFileRead::Opened(OpenedFile {
+        graph: ReadGraph::Second(graph),
+        ..
+    }) = &failed
+    else {
+        panic!("the complete canonical opener is observed");
+    };
+    assert_eq!(graph.source_read_failure(), Some(failure));
+    assert_eq!(
+        graph.framing_findings().unwrap(),
+        [FileFinding::ReadFailed(failure)]
+    );
+    assert_eq!(graph.segment_extents().collect::<Vec<_>>(), [(0, 0..12)]);
+    assert_eq!((graph.end, graph.left_out), (FileEnd::NotRead, 0));
+    let report = graph.read_labelling().unwrap();
+    assert!(report.file.as_ref().unwrap().is_none());
+    let [segment] = report.segments.as_slice() else {
+        panic!("only one segment opened");
+    };
+    assert_eq!(
+        segment.canonical.structure,
+        CanonicalStructureCheck::ReadFailed
+    );
+    assert_eq!(
+        segment.canonical.labelling,
+        CanonicalLabellingCheck::Unchecked(CanonicalLabellingUnchecked::ReadFailed)
+    );
+    assert_eq!(segment.canonical.storage, CanonicalStorageCheck::ReadFailed);
+    assert_eq!(segment.canonical.first_difference, None);
+    assert!(segment.content_digest.as_ref().unwrap().is_none());
+
+    let read = encode_whole_file(&failed);
+    let file = read.as_array().unwrap()[6].as_array().unwrap();
+    let segment = file[1].as_array().unwrap()[0].as_array().unwrap();
+    let value = |hex| {
+        purrdf_lex::cbor::decode_deterministic(
+            &purrdf_hash::hex::decode(hex).unwrap(),
+            purrdf_lex::cbor::Limits::default(),
+        )
+        .unwrap()
+    };
+    assert_eq!(file[2], value("81870a81018101810182020c820218408101"));
+    assert_eq!(segment[14], value("85f58202078202078202078101"));
+    assert_eq!(segment[15..], [value("8101"), value("80"), value("80")]);
+    let read = encode_whole_file(&clean);
+    let file = read.as_array().unwrap()[6].as_array().unwrap();
+    let segment = file[1].as_array().unwrap()[0].as_array().unwrap();
+    assert_eq!(file[5], 4_u64.into());
+    assert_eq!(segment[14].as_array().unwrap()[1], value("8103"));
+}
+
+#[test]
+fn whole_source_failure_is_not_a_legacy_dispatch_a_tear_or_the_item_ceiling() {
+    use fixture_v2::{
+        FileFinding, SignatureInputs, SourceReadFailure, WholeFileRead, read_v2_with_failed_source,
+        read_with_file_outcome,
+    };
+
+    let signatures = SignatureInputs::default();
+    for prefix in [&[][..], &P7_CANONICAL_OPENER[..6], &[0xff, 0][..]] {
+        let failure = SourceReadFailure {
+            offset: prefix.len() as u64,
+            length: 64,
+        };
+        let WholeFileRead::Unopened(failed) =
+            read_v2_with_failed_source(prefix, failure, ReadLimits::default(), &signatures, None)
+                .unwrap()
+        else {
+            panic!("none of the prefixes opens a segment");
+        };
+        assert_eq!(failed.finding(), FileFinding::ReadFailed(failure));
+        assert_eq!(failed.end(), FileEnd::NotRead);
+        assert_eq!(
+            failed.framing_before_failure(),
+            prefix
+                .starts_with(&[0xff])
+                .then_some(FramingDamage::Undelimitable {
+                    offset: 0,
+                    length: prefix.len(),
+                }),
+        );
+        let WholeFileRead::Unopened(clean) =
+            read_with_file_outcome(prefix, ReadLimits::default(), &signatures, None).unwrap()
+        else {
+            panic!("none of the complete slices opens a segment");
+        };
+        assert_eq!(
+            clean.end(),
+            match prefix {
+                [] => FileEnd::NoCommit,
+                [0xff, ..] => FileEnd::Undelimitable,
+                _ => FileEnd::Torn,
+            },
+        );
+    }
+
+    let mut prefix = P7_CANONICAL_OPENER.to_vec();
+    prefix.extend_from_slice(&P7_CANONICAL_OPENER);
+    let mut limits = ReadLimits::default();
+    limits.second_generation.items = 1;
+    let exact = SourceReadFailure {
+        offset: 12,
+        length: 64,
+    };
+    let WholeFileRead::Opened(file) =
+        read_v2_with_failed_source(&P7_CANONICAL_OPENER, exact, limits, &signatures, None).unwrap()
+    else {
+        panic!("the only delivered opener was admitted");
+    };
+    let ReadGraph::Second(graph) = file.graph else {
+        panic!("the file is generation 2");
+    };
+    assert_eq!(
+        graph.framing_findings().unwrap(),
+        [FileFinding::ReadFailed(exact)]
+    );
+    assert!(matches!(
+        read_v2_with_failed_source(&prefix, exact, limits, &signatures, None).unwrap_err().failure,
+        ReadFailure::InvalidSourceReadExtent { failure, .. } if failure == exact,
+    ));
+    let failure = SourceReadFailure {
+        offset: prefix.len() as u64,
+        length: 64,
+    };
+    let WholeFileRead::Opened(file) =
+        read_v2_with_failed_source(&prefix, failure, limits, &signatures, None).unwrap()
+    else {
+        panic!("the first opener was admitted");
+    };
+    let ReadGraph::Second(graph) = file.graph else {
+        panic!("the file is generation 2");
+    };
+    assert!(matches!(
+        graph.framing_findings().unwrap().as_slice(),
+        [FileFinding::ItemCount(_)]
+    ));
+    assert_eq!(graph.source_read_failure(), None);
+
+    let legacy = purrdf_gts::writer::Writer::new("generic").into_bytes();
+    let failure = SourceReadFailure {
+        offset: legacy.len() as u64,
+        length: 64,
+    };
+    assert!(matches!(
+        read_v2_with_failed_source(&legacy, failure, ReadLimits::default(), &signatures, None)
+            .unwrap_err()
+            .failure,
+        ReadFailure::Generation(fixture_v2::Generation::First),
+    ));
+    assert!(matches!(
+        read_with_file_outcome(&legacy, ReadLimits::default(), &signatures, None).unwrap(),
+        WholeFileRead::Opened(fixture_v2::OpenedFile {
+            graph: ReadGraph::First(_),
+            ..
+        }),
+    ));
+}
+
+#[test]
+fn whole_source_failure_keeps_prefix_wire_and_structural_index_evidence_without_content() {
+    use fixture_v2::{
+        CanonicalStructureCheck, SignatureInputs, SourceReadFailure, WholeFileRead,
+        read_v2_with_failed_source,
+    };
+    let first = include_bytes!("fixtures/v2/P7/canonical__labels-automorphic.bin");
+    let mut second_segment = SegmentWriter::new(Vec::new()).unwrap();
+    second_segment
+        .add_blob(b"verified but not published", None)
+        .unwrap();
+    second_segment.add_blob(b"wire evidence", None).unwrap();
+    let mut second_segment = second_segment.into_inner();
+    let identifier_end = second_segment.len() - 1;
+    second_segment[identifier_end - 1] ^= 1;
+    let mut prefix = [first.as_slice(), second_segment.as_slice()].concat();
+    let wire = {
+        let complete = second(&prefix);
+        assert_eq!(complete.frame_wire.last().unwrap().link, LinkState::Broken);
+        assert_ne!(complete.rdf.lines().count(), 0);
+        assert!(!complete.blobs.is_empty());
+        assert!(complete.index_checks[0].prefix.is_ok());
+        complete.frame_wire
+    };
+    let admitted_end = prefix.len();
+    prefix.push(0x82);
+    let signatures = SignatureInputs::default();
+    let failure = SourceReadFailure {
+        offset: prefix.len() as u64,
+        length: 64,
+    };
+    let WholeFileRead::Opened(file) =
+        read_v2_with_failed_source(&prefix, failure, ReadLimits::default(), &signatures, None)
+            .unwrap()
+    else {
+        panic!("both openers were admitted");
+    };
+    let ReadGraph::Second(graph) = file.graph else {
+        panic!("this is generation 2");
+    };
+    assert_eq!(graph.frame_wire, wire);
+    assert_eq!(
+        graph.segment_extents().collect::<Vec<_>>(),
+        [(0, 0..first.len()), (1, first.len()..admitted_end)]
+    );
+    assert_eq!(graph.framing_tail, None);
+    assert!(graph.index_checks[0].prefix.is_ok());
+    assert_eq!(graph.rdf.terms().count(), 0);
+    assert_eq!(graph.rdf.lines().count(), 0);
+    assert!(graph.blobs.is_empty() && graph.blob_set.is_empty());
+    assert_eq!(graph.references.bindings.as_slice(), &[]);
+    let report = graph.read_labelling().unwrap();
+    assert_eq!(
+        report.segments[0].canonical.structure,
+        CanonicalStructureCheck::ReadFailed
+    );
+    assert_eq!(
+        report.segments[1].canonical.structure,
+        CanonicalStructureCheck::NotClaimed
+    );
+    assert!(
+        report
+            .segments
+            .iter()
+            .all(|segment| segment.closing_index.is_none())
+    );
+    assert!(
+        matches!(graph.into_complete_rdf().unwrap_err().failure, ReadFailure::SourceRead(actual) if actual == failure)
+    );
+}
+
 #[test]
 fn whole_file_result_body_matches_the_minimal_committed_segment() {
     use fixture_v2::{OpenedFile, SignatureInputs, WholeFileRead, read_with_file_outcome};

@@ -115,18 +115,22 @@ impl GraphReader<'_, '_> {
             FrameType::Bindings => {
                 let entries = decode_bindings(payload, count, segment.registry)
                     .map_err(ReadFailure::Content)?;
-                segment.labelling.rows_or_entries(entries.len());
-                for entry in &entries {
-                    segment.labelling.leaf(entry.term)?;
+                if self.source_failure.is_none() {
+                    segment.labelling.rows_or_entries(entries.len());
+                    for entry in &entries {
+                        segment.labelling.leaf(entry.term)?;
+                    }
                 }
                 segment.references.bindings(at, entries, &terms)
             }
             FrameType::Suppress => {
                 let entries = decode_suppressions(payload, count, segment.registry)
                     .map_err(ReadFailure::Content)?;
-                segment.labelling.rows_or_entries(entries.len());
-                for entry in &entries {
-                    entry.try_map(|leaf| segment.labelling.leaf(leaf))?;
+                if self.source_failure.is_none() {
+                    segment.labelling.rows_or_entries(entries.len());
+                    for entry in &entries {
+                        entry.try_map(|leaf| segment.labelling.leaf(leaf))?;
+                    }
                 }
                 segment.references.suppressions(at, entries, &terms)
             }
@@ -141,6 +145,9 @@ impl GraphReader<'_, '_> {
         committed: bool,
         offset: usize,
     ) -> Result<(), ReadError> {
+        if self.source_failure.is_some() {
+            return Ok(());
+        }
         let first_new = self.graph.reference_findings.len();
         segment
             .references

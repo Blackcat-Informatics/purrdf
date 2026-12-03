@@ -11,6 +11,15 @@ use super::{
 };
 use crate::v2::fields::{push, write_option, write_uint};
 
+/// The extent of an input request that failed rather than delivering bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceReadFailure {
+    /// File-relative start of the failed request.
+    pub offset: u64,
+    /// Number of bytes requested, not a count of bytes delivered.
+    pub length: u64,
+}
+
 /// A file-level dispatch or framing finding from a whole read over a byte slice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -31,6 +40,8 @@ pub enum FileFinding {
     Damage(FramingDamage),
     /// The unread suffix after the item-count ceiling.
     ItemCount(ItemRefusal),
+    /// The actual input request that failed.
+    ReadFailed(SourceReadFailure),
     /// A recovery opener in a file with no segment exceeded the decoded budget.
     RecoveryCapacity {
         /// Original file offset of the refused candidate.
@@ -46,6 +57,7 @@ pub enum FileFinding {
 #[derive(Clone, Copy, Debug)]
 pub struct UnopenedFile<'keys> {
     pub(super) finding: FileFinding,
+    pub(super) earlier_damage: Option<FramingDamage>,
     pub(super) recovery: Option<FileFinding>,
     pub(super) header: ReportHeader<'keys>,
 }
@@ -55,6 +67,12 @@ impl UnopenedFile<'_> {
     #[must_use]
     pub const fn finding(self) -> FileFinding {
         self.finding
+    }
+
+    /// Independently undelimitable bytes received before a source failure.
+    #[must_use]
+    pub const fn framing_before_failure(self) -> Option<FramingDamage> {
+        self.earlier_damage
     }
 
     /// A separately reported refusal to inspect an initial recovery opener.
@@ -69,7 +87,7 @@ impl UnopenedFile<'_> {
         match self.finding {
             FileFinding::Damage(FramingDamage::TornTail { .. }) => FileEnd::Torn,
             FileFinding::Damage(FramingDamage::Undelimitable { .. }) => FileEnd::Undelimitable,
-            FileFinding::ItemCount(_) => FileEnd::NotRead,
+            FileFinding::ItemCount(_) | FileFinding::ReadFailed(_) => FileEnd::NotRead,
             _ => FileEnd::NoCommit,
         }
     }
@@ -83,6 +101,9 @@ impl UnopenedFile<'_> {
             sink,
             [
                 Some(self.finding.into()),
+                self.earlier_damage
+                    .map(FileFinding::Damage)
+                    .map(FileReportFinding::from),
                 self.recovery.map(FileReportFinding::from),
             ],
             self.end(),
@@ -167,6 +188,7 @@ impl From<FileFinding> for FileReportFinding {
                 length: refusal.length as u64,
                 count: refusal.limit.saturating_add(1),
             },
+            FileFinding::ReadFailed(failure) => Self::ReadFailed(failure.offset, failure.length),
             FileFinding::RecoveryCapacity {
                 offset,
                 length,
@@ -326,6 +348,15 @@ impl UnprotectedTail {
 }
 
 impl RdfGraph<'_> {
+    /// The request that ended this whole read, when the source failed.
+    #[must_use]
+    pub const fn source_read_failure(&self) -> Option<SourceReadFailure> {
+        match self.failed_source {
+            Some((failure, _)) => Some(failure),
+            None => None,
+        }
+    }
+
     /// Return the R10 segment finding, which has no frame position.
     #[must_use]
     pub fn unprotected_tail(&self, segment: &super::SegmentExtent) -> Option<UnprotectedTail> {
@@ -369,6 +400,9 @@ impl RdfGraph<'_> {
         }
         if let Some(refusal) = self.item_refusal {
             push(&mut findings, FileFinding::ItemCount(refusal))?;
+        }
+        if let Some(failure) = self.source_read_failure() {
+            push(&mut findings, FileFinding::ReadFailed(failure))?;
         }
         findings.sort_unstable_by_key(|finding| finding.wire_fields());
         Ok(findings)

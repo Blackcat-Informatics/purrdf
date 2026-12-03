@@ -25,6 +25,7 @@ impl SegmentCanonicalCheck {
             CanonicalStructureCheck::Verified => &[0x81, 1],
             CanonicalStructureCheck::NotClaimed => &[0x82, 2, 5],
             CanonicalStructureCheck::ExceedsCapacity => &[0x82, 2, 2],
+            CanonicalStructureCheck::ReadFailed => &[0x82, 2, 7],
             CanonicalStructureCheck::Failed { .. } => &[0x81, 3],
         })?;
         sink.write_all(match self.labelling {
@@ -36,6 +37,9 @@ impl SegmentCanonicalCheck {
             CanonicalLabellingCheck::Unchecked(CanonicalLabellingUnchecked::LabellingRefused) => {
                 &[0x82, 2, 3]
             }
+            CanonicalLabellingCheck::Unchecked(CanonicalLabellingUnchecked::ReadFailed) => {
+                &[0x82, 2, 7]
+            }
             CanonicalLabellingCheck::Unchecked(CanonicalLabellingUnchecked::NotClaimed) => {
                 &[0x82, 2, 5]
             }
@@ -44,6 +48,7 @@ impl SegmentCanonicalCheck {
             CanonicalStorageCheck::NotClaimed => 5,
             CanonicalStorageCheck::ExceedsCapacity => 2,
             CanonicalStorageCheck::EncoderNotHeld => 4,
+            CanonicalStorageCheck::ReadFailed => 7,
         };
         sink.write_all(&[0x82, 2, storage])?;
         write_option(sink, self.first_difference, |sink, difference| {

@@ -209,6 +209,8 @@ impl RdfGraph<'_> {
         let mut recoveries = self.resynchronizations.iter().peekable();
         let last_end = if let Some(refusal) = self.item_refusal {
             refusal.offset
+        } else if let Some((_, admitted_end)) = self.failed_source {
+            admitted_end
         } else if let Some(damage) = self.framing_tail {
             damage.offset()
         } else {
@@ -332,6 +334,9 @@ impl<'a> GraphReader<'a, '_> {
             ),
         )
         .map_err(error)?;
+        if self.source_failure.is_some() {
+            return Ok(());
+        }
         let wire = self.graph.frame_wire.len();
         let segment = OwnSegment {
             ordinal: segment.file_ordinal,

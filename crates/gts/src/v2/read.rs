@@ -57,7 +57,7 @@ mod state;
 
 use blob::{BlobClaim, RebuildBudget, UnitUsage};
 pub use blob::{BlobEntry, ExternalBlob, RebuildResult, RebuildState, UnreferencedUnit};
-pub use file_findings::{FileFinding, UnopenedFile, UnprotectedTail};
+pub use file_findings::{FileFinding, SourceReadFailure, UnopenedFile, UnprotectedTail};
 pub(in crate::v2) use frame_wire::FrameProfileFacts;
 pub use frame_wire::{FrameWireFindings, FrameWireResult, PayloadOutcome, PayloadUnchecked};
 use labelling_size::LabellingSize;
@@ -347,6 +347,8 @@ pub struct RdfGraph<'a> {
     pub framing_tail: Option<FramingDamage>,
     /// The first position left unread when the item limit is reached.
     pub item_refusal: Option<ItemRefusal>,
+    // The source request and last admitted segment boundary are distinct.
+    failed_source: Option<(SourceReadFailure, usize)>,
     /// Commits that cannot verify the ordinary prefix across a parity recovery.
     pub interrupted_commits: Vec<(usize, CommitCheck)>,
     /// Commit checks that failed on a fully walked ordinary prefix.
@@ -407,6 +409,12 @@ impl RdfGraph<'_> {
     /// # Errors
     /// Retains the cause of the omission, width refusal, item refusal, recovery or trailing damage.
     pub fn into_complete_rdf(self) -> Result<RdfFold, ReadError> {
+        if let Some((failure, _)) = self.failed_source {
+            return Err(ReadError {
+                offset: failure.offset as usize,
+                failure: ReadFailure::SourceRead(failure),
+            });
+        }
         if let Some(refused) = self.item_refusal {
             return Err(ReadError {
                 offset: refused.offset,
@@ -762,6 +770,15 @@ pub enum ReadFailure {
     Framing(StructuralError),
     /// The item is outside the item count capacity.
     ItemCapacity(u64),
+    /// The source stopped on an actual failed range request.
+    SourceRead(SourceReadFailure),
+    /// The caller's failed request does not follow the delivered prefix.
+    InvalidSourceReadExtent {
+        /// The supplied failed range.
+        failure: SourceReadFailure,
+        /// Number of bytes actually supplied to the reader.
+        prefix_length: usize,
+    },
     /// Generation detection needs more opener bytes than admitted.
     DetectionBytes {
         /// First encoded byte beyond the capacity.
@@ -904,6 +921,19 @@ impl fmt::Display for ReadFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Framing(error) => error.fmt(f),
+            Self::SourceRead(failure) => write!(
+                f,
+                "the source could not deliver {} bytes at offset {}",
+                failure.length, failure.offset,
+            ),
+            Self::InvalidSourceReadExtent {
+                failure,
+                prefix_length,
+            } => write!(
+                f,
+                "the failed {}-byte range at offset {} does not follow the {}-byte prefix",
+                failure.length, failure.offset, prefix_length,
+            ),
             Self::Wire(error) => error.fmt(f),
             Self::Segment(error) => error.fmt(f),
             Self::ParityRepair(error) => error.fmt(f),
@@ -1117,6 +1147,7 @@ pub fn read_with_inputs<'a>(
 struct InitialReadEvidence {
     first_item_bytes: Option<usize>,
     recovery: Option<(FileFinding, CandidateRefusal)>,
+    source_failure: Option<SourceReadFailure>,
 }
 
 /// Read a whole slice, retaining a typed file finding even when no segment opens.
@@ -1130,9 +1161,49 @@ struct InitialReadEvidence {
 /// Returns a native failure that has no unopened-file result.
 pub fn read_with_file_outcome<'a, 'keys>(
     bytes: &'a [u8],
+    limits: ReadLimits,
+    signatures: &'keys SignatureInputs<'keys>,
+    sealing: Option<&'a super::sealing::SealingInputs>,
+) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
+    whole_file_outcome(bytes, limits, signatures, sealing, None)
+}
+
+/// Produce the whole generation 2 read result after an input request failed.
+///
+/// Supply the actual failed request and the contiguous bytes before it, not a
+/// padded image or a slice treated as EOF. This generation 2 entry point never
+/// dispatches an incomplete source to a generation 1 slice reader.
+///
+/// # Errors
+/// Returns an invalid extent, a recognized generation 1 handoff, or a native
+/// failure for which there is no P7 result.
+pub fn read_v2_with_failed_source<'a, 'keys>(
+    prefix: &'a [u8],
+    failure: SourceReadFailure,
+    limits: ReadLimits,
+    signatures: &'keys SignatureInputs<'keys>,
+    sealing: Option<&'a super::sealing::SealingInputs>,
+) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
+    if u64::try_from(prefix.len()).ok() != Some(failure.offset)
+        || failure.offset.checked_add(failure.length).is_none()
+    {
+        return Err(ReadError {
+            offset: prefix.len(),
+            failure: ReadFailure::InvalidSourceReadExtent {
+                failure,
+                prefix_length: prefix.len(),
+            },
+        });
+    }
+    whole_file_outcome(prefix, limits, signatures, sealing, Some(failure))
+}
+
+fn whole_file_outcome<'a, 'keys>(
+    bytes: &'a [u8],
     mut limits: ReadLimits,
     signatures: &'keys SignatureInputs<'keys>,
     sealing: Option<&'a super::sealing::SealingInputs>,
+    source_failure: Option<SourceReadFailure>,
 ) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
     let labelling = *limits
         .labelling
@@ -1142,7 +1213,10 @@ pub fn read_with_file_outcome<'a, 'keys>(
         labelling,
         signatures,
     };
-    let mut evidence = InitialReadEvidence::default();
+    let mut evidence = InitialReadEvidence {
+        source_failure,
+        ..InitialReadEvidence::default()
+    };
     match read_and_label(bytes, limits, signatures, sealing, &mut evidence) {
         Ok(graph) => Ok(WholeFileRead::Opened(OpenedFile { graph, header })),
         Err(error) => {
@@ -1162,8 +1236,20 @@ pub fn read_with_file_outcome<'a, 'keys>(
                     None,
                 )
             };
+            let (finding, earlier_damage) = match (source_failure, finding) {
+                (
+                    Some(failure),
+                    FileFinding::Damage(earlier @ FramingDamage::Undelimitable { .. }),
+                ) => (FileFinding::ReadFailed(failure), Some(earlier)),
+                (
+                    Some(failure),
+                    FileFinding::EmptyInput | FileFinding::Damage(FramingDamage::TornTail { .. }),
+                ) => (FileFinding::ReadFailed(failure), None),
+                (_, finding) => (finding, None),
+            };
             Ok(WholeFileRead::Unopened(UnopenedFile {
                 finding,
+                earlier_damage,
                 recovery,
                 header,
             }))
@@ -1289,12 +1375,17 @@ fn read_whole_graph<'a>(
                 signatures,
             )
             .with_sealing(sealing)
+            .with_source_failure(evidence.source_failure)
             .recover_initial(error, None, evidence)
             .map(ReadGraph::Second);
         }
     };
     evidence.first_item_bytes = Some(opener.bytes().len());
     match generation {
+        Generation::First if evidence.source_failure.is_some() => Err(ReadError {
+            offset: 0,
+            failure: ReadFailure::Generation(generation),
+        }),
         Generation::First => crate::reader::read_with_limits(
             bytes,
             crate::reader::ReadOptions::new(true, None),
@@ -1315,6 +1406,7 @@ fn read_whole_graph<'a>(
                 signatures,
             )
             .with_sealing(sealing)
+            .with_source_failure(evidence.source_failure)
             .read_first(opener, generation, evidence)
             .map(ReadGraph::Second)
         }
@@ -1596,6 +1688,7 @@ impl<'a> HeldItems<'a> {
 
 struct GraphReader<'a, 'keys> {
     bytes: &'a [u8],
+    source_failure: Option<SourceReadFailure>,
     scan: ResyncScan<'a>,
     initial_scan: Option<ResyncScan<'a>>,
     initial_end: Option<usize>,
@@ -1678,6 +1771,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         );
         Self {
             bytes,
+            source_failure: None,
             scan,
             initial_scan,
             initial_end,
@@ -1715,6 +1809,11 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
 
     fn with_sealing(mut self, sealing: Option<&'a super::sealing::SealingInputs>) -> Self {
         self.sealing = sealing;
+        self
+    }
+
+    fn with_source_failure(mut self, failure: Option<SourceReadFailure>) -> Self {
+        self.source_failure = failure;
         self
     }
 
@@ -2496,6 +2595,13 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                             let Some(damage) = framing_damage(&error, self.bytes.len()) else {
                                 return Err(error);
                             };
+                            if self.source_failure.is_some()
+                                && matches!(damage, FramingDamage::TornTail { .. })
+                            {
+                                // The partial item could not finish because
+                                // the source failed, not because it ended.
+                                break;
+                            }
                             self.graph.framing_tail = Some(damage);
                             if let ReadFailure::Framing(cause) = error.failure {
                                 self.graph.framing_tail_cause = Some(cause);
@@ -2608,6 +2714,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             previous_start = offset;
             offset = end;
         }
+        if self.graph.item_refusal.is_none() {
+            self.graph.failed_source = self.source_failure.map(|failure| (failure, offset));
+        }
         if let Some(current) = segment.as_mut()
             && (!self.stop_after_segment || self.graph.segment_durability.is_empty())
         {
@@ -2616,8 +2725,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             }
             self.finish_segment(current, offset, None)?;
         }
-        self.graph.end = match (self.graph.item_refusal, self.graph.framing_tail) {
-            (Some(_), _) => {
+        let withheld = self.graph.item_refusal.is_some() || self.graph.failed_source.is_some();
+        self.graph.end = match (withheld, self.graph.framing_tail) {
+            (true, _) => {
                 self.graph.rdf = RdfFold::default();
                 self.graph.annotation_width_offset = None;
                 self.graph.blobs.clear();
@@ -2635,7 +2745,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             (_, Some(FramingDamage::TornTail { .. })) => FileEnd::Torn,
             (_, None) => segment.map_or(FileEnd::NoCommit, |segment| segment.end),
         };
-        if self.graph.item_refusal.is_none() {
+        if !withheld {
             self.graph.labelling_size = Some(self.labelling_size);
             self.fold_blob_claims().map_err(|error| ReadError {
                 offset,
@@ -2656,6 +2766,12 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         } else {
             self.graph.state_source = StateSource::default();
             self.graph.own_segments = OwnSegments::default();
+            if self.source_failure.is_some() {
+                self.graph.blob_set.clear();
+                self.graph.blob_length_conflicts.clear();
+                self.graph.snapshot_publications.clear();
+                self.graph.repaired = None;
+            }
         }
         self.graph.visibility = self.visibility.finish_with(None);
         self.graph.order_content_findings();
@@ -2708,8 +2824,6 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         self.flush_rows(segment, false)?;
         self.settle_reference_frames(segment, false, offset)?;
         self.visibility.settle(&segment.authentication);
-        let size = segment.labelling.size(self.blob_claims.len());
-        self.labelling_size += size;
         let end = if matches!(
             self.graph.framing_tail,
             Some(FramingDamage::Undelimitable { .. })
@@ -2720,12 +2834,16 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             // before framing failed. Compare that item at its full extent.
             complete_prefix_end.map_or(offset, |end| end.max(offset))
         };
-        self.graph.own_segments.finish(
-            segment.file_ordinal,
-            size,
-            self.graph.frame_wire.len(),
-            end,
-        );
+        if self.source_failure.is_none() {
+            let size = segment.labelling.size(self.blob_claims.len());
+            self.labelling_size += size;
+            self.graph.own_segments.finish(
+                segment.file_ordinal,
+                size,
+                self.graph.frame_wire.len(),
+                end,
+            );
+        }
         let read_error = |error: std::collections::TryReserveError| ReadError {
             offset,
             failure: error.into(),
@@ -3733,7 +3851,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         };
         let reservation = checked.terms.as_ref().ok_or(ReadFailure::MissingContent)?;
         let record_labels = terms.is_some() && self.stop_after_segment && segment.canonical_claim;
-        if let Some(decoded) = &terms {
+        if let Some(decoded) = &terms
+            && self.source_failure.is_none()
+        {
             segment.labelling.terms(reservation, decoded)?;
         }
         let findings = segment
@@ -3767,10 +3887,11 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             self.graph.left_out += 1;
             self.graph.retain_content_failure(offset, failure)?;
         }
-        if findings.ill_formed_term
-            || findings.forward_reference
-            || findings.position_constraint
-            || !findings.missing_values.is_empty()
+        if self.source_failure.is_none()
+            && (findings.ill_formed_term
+                || findings.forward_reference
+                || findings.position_constraint
+                || !findings.missing_values.is_empty())
         {
             self.graph
                 .retain_content_failure(offset, ReadFailure::Definitions(findings))?;
@@ -3818,7 +3939,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             }
             Err(failure) => return Err(failure),
         };
-        segment.labelling.rows_or_entries(decoded.rows.len());
+        if self.source_failure.is_none() {
+            segment.labelling.rows_or_entries(decoded.rows.len());
+        }
         segment
             .index_content
             .record_rows(decoded.rows.iter().copied(), position)?;
@@ -3829,16 +3952,12 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         }
         let scope = segment.dictionary.row_scope();
         if scope.waits_for_commit() || !segment.pending_rows.is_empty() {
-            for &row in &decoded.rows {
-                if let Row::Quad([_, predicate, _], _) = row
-                    && matches!(
-                        segment.dictionary.resolve_scoped_row(row, scope),
-                        super::rdf::RowDisposition::Accepted(_)
-                    )
-                {
-                    segment.index_content.pending_predicates.record(predicate)?;
-                }
-            }
+            record_admitted_predicates(
+                &segment.dictionary,
+                &mut segment.index_content.pending_predicates,
+                &decoded.rows,
+                scope,
+            )?;
             return super::fields::push(
                 &mut segment.pending_rows,
                 PendingRows {
@@ -3947,6 +4066,11 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         scope: RowScope,
         offset: usize,
     ) -> Result<(), ReadFailure> {
+        if self.source_failure.is_some() {
+            // The structural index still compares the prefix. Admit row
+            // predicates for it without constructing the file RDF lines.
+            return record_admitted_predicates(dictionary, predicates, rows, scope);
+        }
         let findings = dictionary
             .fold_scoped_rows(&mut self.graph.rdf, rows, scope, |predicate| {
                 predicates.record(predicate).map_err(FoldError::from)
@@ -3961,6 +4085,25 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         }
         Ok(())
     }
+}
+
+fn record_admitted_predicates(
+    dictionary: &SegmentDictionary,
+    predicates: &mut PredicateCounts,
+    rows: &[Row],
+    scope: RowScope,
+) -> Result<(), ReadFailure> {
+    for &row in rows {
+        if let Row::Quad([_, predicate, _], _) = row
+            && matches!(
+                dictionary.resolve_scoped_row(row, scope),
+                super::rdf::RowDisposition::Accepted(_)
+            )
+        {
+            predicates.record(predicate)?;
+        }
+    }
+    Ok(())
 }
 
 fn verified_payload(state: PayloadState<'_>) -> Result<Cow<'_, [u8]>, ReadFailure> {

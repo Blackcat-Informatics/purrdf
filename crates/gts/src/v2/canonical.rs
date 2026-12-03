@@ -124,12 +124,12 @@ pub struct ReadContentLabelling {
 }
 
 impl SegmentContentLabelling {
-    const fn without_fold(segment: u64, claimed: bool) -> Self {
+    const fn without_fold(segment: u64, claimed: bool, read_failed: bool) -> Self {
         Self {
             segment,
             content_digest: Ok(None),
             closing_index: None,
-            canonical: SegmentCanonicalCheck::without_fold(claimed),
+            canonical: SegmentCanonicalCheck::without_fold(claimed, read_failed),
         }
     }
 }
@@ -278,16 +278,18 @@ impl<'a> RdfGraph<'a> {
             let mut claims = self.claimed_segments.iter().copied().peekable();
             segments.extend(self.segment_durability.iter().map(|segment| {
                 let claimed = claims.next_if_eq(&segment.segment).is_some();
-                SegmentContentLabelling::without_fold(segment.segment, claimed)
+                SegmentContentLabelling::without_fold(
+                    segment.segment,
+                    claimed,
+                    self.source_read_failure().is_some(),
+                )
             }));
             Ok(None)
         };
         if !self.skipped_segments.is_empty() {
-            segments.extend(
-                self.skipped_segments
-                    .iter()
-                    .map(|segment| SegmentContentLabelling::without_fold(segment.ordinal, false)),
-            );
+            segments.extend(self.skipped_segments.iter().map(|segment| {
+                SegmentContentLabelling::without_fold(segment.ordinal, false, false)
+            }));
             segments.sort_unstable_by_key(|segment| segment.segment);
         }
         Ok(ReadContentLabelling { segments, file })

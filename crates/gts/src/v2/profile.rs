@@ -276,12 +276,13 @@ pub(super) fn evaluate_whole(graph: &mut RdfGraph<'_>) -> Result<(), TryReserveE
             _ => {}
         }
     }
-    if let Some(segment) = graph
-        .profile_declarations
-        .iter()
-        .rev()
-        .find(|declaration| declaration.profile == Profile::Evidence)
-        .map(|declaration| declaration.segment)
+    if graph.source_read_failure().is_none()
+        && let Some(segment) = graph
+            .profile_declarations
+            .iter()
+            .rev()
+            .find(|declaration| declaration.profile == Profile::Evidence)
+            .map(|declaration| declaration.segment)
     {
         let unauthenticated = match graph.visibility {
             Visibility::Complete {
