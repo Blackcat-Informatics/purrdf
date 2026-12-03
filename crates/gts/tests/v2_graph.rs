@@ -1822,6 +1822,12 @@ fn newer_registry_reports_opaque_items_and_checks_unknown_signature_algorithms()
         graph.signatures[0].checks[0].status,
         SignatureStatus::Unverified(SignatureUnverified::UnknownAlgorithm)
     );
+    let mut record = Vec::new();
+    graph.signatures[0].checks[0]
+        .write_read_result(&mut record)
+        .unwrap();
+    // Preserve the unknown algorithm code and the unverified reason independently.
+    assert_eq!(&record[..7], &[0x87, 3, 0x82, 2, 0x18, 53, 3]);
     assert!(graph.into_complete_rdf().is_err());
 
     bytes[opener.len() + 1] = 0;
@@ -4424,6 +4430,9 @@ fn refused_value_remains_a_candidate_for_later_terms() {
             count: result.name.length
         }
     );
+    let mut record = Vec::new();
+    result.write_read_result(&mut record).unwrap();
+    assert_eq!(record, [0x82, 0x81, 1, 0x81, 3]);
 
     let recipe = include_bytes!("fixtures/v2/P4/rebuild-unit-after-recipe.units-first.bin");
     let mut writer = SegmentWriter::new(recipe.to_vec()).unwrap();
@@ -4877,6 +4886,12 @@ fn recipes_use_prior_frames_and_every_unit_in_their_own_pack() {
             (result.member, result.state),
             (Some(member), RebuildState::Verified)
         );
+        let mut record = Vec::new();
+        result.write_read_result(&mut record).unwrap();
+        assert_eq!(
+            record,
+            [0x82, 0x82, 2, u8::try_from(member).unwrap(), 0x81, 1]
+        );
         assert_eq!(packed.blobs[0].name, earlier.blobs[0].name);
         assert_eq!(packed.blobs[0].bytes, earlier.blobs[0].bytes);
     }
@@ -4889,6 +4904,9 @@ fn recipes_use_prior_frames_and_every_unit_in_their_own_pack() {
     };
     assert!(matches!(error.failure, ReadFailure::MissingUnit(_)));
     assert_eq!(graph.rebuilds[0].state, RebuildState::MissingUnit);
+    let mut record = Vec::new();
+    graph.rebuilds[0].write_read_result(&mut record).unwrap();
+    assert_eq!(record, [0x82, 0x81, 1, 0x82, 2, 0x18, 24]);
 
     let malformed = include_bytes!("fixtures/v2/P4/pack-recipe-trailing-count.bin");
     let graph = second(malformed);

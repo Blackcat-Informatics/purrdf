@@ -47,6 +47,7 @@ mod labelling_size;
 mod own_segment;
 mod references;
 mod report_header;
+mod report_records;
 mod resync;
 mod sealing;
 mod state;
