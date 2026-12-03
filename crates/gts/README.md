@@ -30,8 +30,10 @@ sink. The `reader` and `writer` modules below provide the generation 1
 interfaces.
 
 Generation 2 commit and snapshot signatures use the ML-DSA-65 and Ed25519 composite.
-Default signing methods use the host CSPRNG supplied to `v2::with_composite_randomness`
-on the calling thread. A missing source is a signing error. Pass a mutable
+Default signing methods draw fresh randomness for each signature from the host CSPRNG
+configured on its key with `cose::composite::SigningKey::with_randomness`. A key imported
+from bytes needs its callback supplied again. A missing or failed source is a signing error.
+Pass a mutable
 `writer::RandomnessProvider` to a `_with_mode` method for per-call hedging. Select
 `v2::CompositeSigning::Deterministic` explicitly when fixed bytes are necessary.
 

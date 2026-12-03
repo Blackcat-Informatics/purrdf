@@ -274,7 +274,7 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
         &mut self,
         signers: &[SigningKeyRef<'_>],
     ) -> Result<[u8; 32], SegmentWriteError> {
-        self.add_signed_commit_with_mode(signers, &mut super::signature::configured_randomizer)
+        self.add_signed_commit_with_mode(signers, super::CompositeSigning::KeyRandomness)
     }
 
     /// Sign with the supplied ML-DSA mode. The caller can supply a fresh

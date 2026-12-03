@@ -15,44 +15,11 @@ use crate::mldsa65;
 use crate::v2::signature::{COMPOSITE, SignatureRecord, key_identifier, signature_message};
 use crate::v2::{HeldKey, SignatureInputs, SignatureStatus};
 
-type FillRandomizer = fn(&mut [u8; 32]) -> Result<(), crate::writer::RandomnessError>;
-
-std::thread_local! {
-    static SIGNING_SOURCE: std::cell::Cell<Option<FillRandomizer>> = const { std::cell::Cell::new(None) };
-}
-
-/// Use a host cryptographic randomness source for default composite signing
-/// on this thread during `operation`. Every draw must fill all 32 bytes with
-/// fresh cryptographic randomness. Nested operations restore the previous
-/// source on return or unwind. For stateful sources use a mode-taking method.
-pub fn with_composite_randomness<T>(
-    source: fn(&mut [u8; 32]) -> Result<(), crate::writer::RandomnessError>,
-    operation: impl FnOnce() -> T,
-) -> T {
-    struct Restore(Option<FillRandomizer>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            SIGNING_SOURCE.set(self.0);
-        }
-    }
-    let _restore = Restore(SIGNING_SOURCE.replace(Some(source)));
-    operation()
-}
-
-pub(in crate::v2) fn configured_randomizer(
-    bytes: &mut [u8; 32],
-) -> Result<(), crate::writer::RandomnessError> {
-    let source = SIGNING_SOURCE.get().ok_or_else(|| {
-        crate::writer::RandomnessError::new(
-            "hedged signing requires with_composite_randomness or a per-call randomness provider",
-        )
-    })?;
-    source(bytes)
-}
-
 /// Randomness for composite authorship. Pass a caller-owned random source to
 /// a signing API for hedged ML-DSA. Select deterministic output explicitly.
 pub enum CompositeSigning<'a> {
+    /// Hedge each signature with the host source configured on its signing key.
+    KeyRandomness,
     /// Obtain a fresh 32-byte randomizer for each signature.
     Hedged(&'a mut dyn crate::writer::RandomnessProvider),
     /// FIPS 204 deterministic signing for reproducible vectors.
@@ -157,7 +124,7 @@ impl<W: Write> SegmentWriter<W> {
         &mut self,
         signers: &[SigningKeyRef<'_>],
     ) -> Result<Digest, SegmentWriteError> {
-        self.add_signed_commit_with_mode(signers, &mut configured_randomizer)
+        self.add_signed_commit_with_mode(signers, CompositeSigning::KeyRandomness)
     }
 
     /// Sign with the supplied ML-DSA mode. The caller can supply a fresh
@@ -259,15 +226,14 @@ impl<'a> Signer<'a> {
         mode: &mut CompositeSigning<'_>,
     ) -> Result<(), SignatureWriteError> {
         let message = signature_message(COMPOSITE, &self.key_id, header, frame);
-        let sig = match mode {
-            CompositeSigning::Hedged(rng) => {
-                let mut rnd = purrdf_hash::SecretArray::new([0; 32]);
-                rng.fill_randomizer(&mut rnd)
-                    .map_err(SignatureWriteError::Randomness)?;
-                self.key.sign_hedged(&message, &rnd)?
-            }
-            CompositeSigning::Deterministic => self.key.sign_deterministic(&message)?,
-        };
+        let mut rnd = purrdf_hash::SecretArray::new([0; 32]);
+        match mode {
+            CompositeSigning::KeyRandomness => self.key.fill_randomizer(&mut rnd),
+            CompositeSigning::Hedged(rng) => rng.fill_randomizer(&mut rnd),
+            CompositeSigning::Deterministic => Ok(()),
+        }
+        .map_err(SignatureWriteError::Randomness)?;
+        let sig = self.key.sign_hedged(&message, &rnd)?;
         self.verify_record(
             header,
             frame,

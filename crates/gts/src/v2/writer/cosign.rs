@@ -135,7 +135,7 @@ pub fn append_cosigned_commit(
     file: &mut Vec<u8>,
     signers: &[SigningKeyRef<'_>],
 ) -> Result<Digest, CoSignError> {
-    append_cosigned_commit_with_mode(file, signers, &mut super::signature::configured_randomizer)
+    append_cosigned_commit_with_mode(file, signers, super::CompositeSigning::KeyRandomness)
 }
 
 /// Sign with the supplied ML-DSA mode. The caller can supply a fresh

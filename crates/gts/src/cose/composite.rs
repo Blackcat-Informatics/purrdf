@@ -183,6 +183,9 @@ impl VerifyingKey {
     }
 }
 
+/// A host CSPRNG function that fills a fresh randomizer for one signature.
+pub type SigningRandomness = fn(&mut [u8; 32]) -> Result<(), crate::writer::RandomnessError>;
+
 /// Owned dedicated component keys and private seeds. Debug is public-only;
 /// cloning explicitly duplicates owned secrets with the same drop discipline.
 #[derive(Clone)]
@@ -191,6 +194,7 @@ pub struct SigningKey {
     mldsa: mldsa65::SigningKey,
     ed25519: ed25519::SigningKey,
     public: VerifyingKey,
+    randomness: Option<SigningRandomness>,
 }
 purrdf_hash::debug_non_exhaustive!(SigningKey { public });
 
@@ -222,7 +226,30 @@ impl SigningKey {
             mldsa,
             ed25519,
             public,
+            randomness: None,
         })
+    }
+
+    /// Supply this key's host randomness source for default GTS v2 signatures.
+    /// Each successful call must fill all 32 bytes with fresh cryptographic
+    /// randomness. Clones retain the callback. Exporting and importing the
+    /// key transfers only its dedicated seeds.
+    #[must_use]
+    pub fn with_randomness(mut self, source: SigningRandomness) -> Self {
+        self.randomness = Some(source);
+        self
+    }
+
+    pub(crate) fn fill_randomizer(
+        &self,
+        bytes: &mut [u8; 32],
+    ) -> Result<(), crate::writer::RandomnessError> {
+        let source = self.randomness.ok_or_else(|| {
+            crate::writer::RandomnessError::new(
+                "supply a randomness source on the composite key or to the signing method",
+            )
+        })?;
+        source(bytes)
     }
 
     /// Export to caller-owned secret storage; the caller must clear it.

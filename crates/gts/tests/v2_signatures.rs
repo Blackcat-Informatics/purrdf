@@ -1198,14 +1198,12 @@ fn a_randomness_refusal_does_not_publish_a_deterministic_signature() {
     assert_eq!(graph.end, FileEnd::AtAuthenticatedCommit);
 
     let mut cosigned = bytes;
-    purrdf_gts::v2::with_composite_randomness(
-        |out| {
-            out.fill(17);
-            Ok(())
-        },
-        || purrdf_gts::v2::append_cosigned_commit(&mut cosigned, &signers),
-    )
-    .unwrap();
+    let configured = key.clone().with_randomness(|out| {
+        out.fill(17);
+        Ok(())
+    });
+    purrdf_gts::v2::append_cosigned_commit(&mut cosigned, &[SigningKeyRef::Composite(&configured)])
+        .unwrap();
     let ReadGraph::Second(graph) =
         read_with_signature_inputs(&cosigned, ReadCapacity::default(), &inputs(&record)).unwrap()
     else {
@@ -1213,5 +1211,20 @@ fn a_randomness_refusal_does_not_publish_a_deterministic_signature() {
     };
     assert_eq!(graph.end, FileEnd::AtAuthenticatedCommit);
     assert_eq!(graph.signatures.len(), 2);
-    assert!(purrdf_gts::v2::append_cosigned_commit(&mut cosigned, &signers).is_err());
+    let mut seeds = [0; composite::SECRET_KEY_LENGTH];
+    configured.export_seeds(&mut seeds);
+    let imported = composite::SigningKey::from_bytes(&seeds).unwrap();
+    assert_eq!(
+        imported.verifying_key().to_bytes(),
+        key.verifying_key().to_bytes()
+    );
+    let length = cosigned.len();
+    assert!(
+        purrdf_gts::v2::append_cosigned_commit(
+            &mut cosigned,
+            &[SigningKeyRef::Composite(&imported)]
+        )
+        .is_err()
+    );
+    assert_eq!(cosigned.len(), length);
 }

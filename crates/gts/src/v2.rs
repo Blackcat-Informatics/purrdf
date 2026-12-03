@@ -105,8 +105,7 @@ pub use writer::{
     ContainerExportCommits, ContainerWriteError, SegmentWriteError, SegmentWriter,
     SignatureWriteError, append_container_export, append_cosigned_commit,
     append_cosigned_commit_with_mode, compact, compact_segment, rdf_segment_bytes,
-    with_composite_randomness, write_indexed_rdf_segment, write_live_indexed_rdf_segment,
-    write_rdf_segment,
+    write_indexed_rdf_segment, write_live_indexed_rdf_segment, write_rdf_segment,
 };
 
 /// The reason a wire value violates the GTS v2 grammar.

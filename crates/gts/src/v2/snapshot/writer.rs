@@ -91,11 +91,7 @@ impl<W: Write> SnapshotWriter<W> {
         certified: &CertifiedDerivation<'_>,
         key: SigningKeyRef<'_>,
     ) -> Result<SnapshotLocation, SnapshotError> {
-        self.append_derivation_with_mode(
-            certified,
-            key,
-            &mut crate::v2::writer::configured_randomizer,
-        )
+        self.append_derivation_with_mode(certified, key, crate::v2::CompositeSigning::KeyRandomness)
     }
 
     /// Sign with the supplied ML-DSA mode. The caller can supply a fresh
@@ -131,7 +127,7 @@ impl<W: Write> SnapshotWriter<W> {
         self.append_checkpoint_with_mode(
             checkpoint,
             key,
-            &mut crate::v2::writer::configured_randomizer,
+            crate::v2::CompositeSigning::KeyRandomness,
         )
     }
 
