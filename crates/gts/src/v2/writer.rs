@@ -41,8 +41,8 @@ pub use index::{write_indexed_rdf_segment, write_live_indexed_rdf_segment};
 pub use rdf::{rdf_segment_bytes, write_rdf_segment};
 pub(super) use references::ReferenceRecords;
 pub use sealing::{Audience, PrivatePack, RecipientWriter, SealedWriteError, WrapRecipient};
-pub use signature::SignatureWriteError;
 pub(super) use signature::prepare_snapshot_authority;
+pub use signature::{CompositeSigning, SignatureWriteError};
 
 type Digest = [u8; DIGEST_LENGTH];
 
@@ -563,6 +563,21 @@ fn write_envelope_body<W: Write>(
     Ok(identifier)
 }
 
+/// Encode the unique three-item segment for this certification payload.
+pub(super) fn certification_segment(payload: &[u8]) -> io::Result<Vec<u8>> {
+    let header = &super::snapshot::transport::HEADER;
+    let opener = purrdf_hash::blake3::derive_key(HEADER_CONTEXT, header);
+    let mut out = Buffer::default();
+    out.write_all(header)?;
+    let id = write_frame(&mut out, &opener, FrameType::Certification, payload, |w| {
+        w.write_all(&[0x80])
+    })?;
+    let mut range = Range::new(&opener);
+    range.append(&id).map_err(io::Error::other)?;
+    snapshot_commit(&mut out, &id, &range)?;
+    Ok(out.0)
+}
+
 pub(super) fn write_snapshot_frame<W: Write>(
     sink: &mut W,
     predecessor: &Digest,
@@ -746,14 +761,17 @@ mod tests {
         use crate::v2::secure::{Decision, Policy, SecureStream, observe_whole};
         use crate::v2::{HeldKey, Profile, ReadLimits, SignatureInputs};
 
-        let key = purrdf_ed25519::SigningKey::from_bytes(&[17; 32]);
+        let key = crate::cose::composite::SigningKey::from_bytes(&[17; 64]).unwrap();
         let mut writer =
             SegmentWriter::open(Vec::new(), None, None, Some(Profile::Stream), None).unwrap();
         for _ in 0..201 {
             writer.add_blob(b"overlong live interval", None).unwrap();
         }
         writer
-            .add_signed_commit(&[SigningKeyRef::Ed25519(&key)])
+            .add_signed_commit(
+                &[SigningKeyRef::Composite(&key)],
+                crate::v2::CompositeSigning::Deterministic,
+            )
             .unwrap();
         let bytes = writer.into_inner();
 
@@ -775,13 +793,13 @@ mod tests {
                 vec![key_id],
                 vec![HeldKey {
                     key_id,
-                    algorithm: 1,
+                    algorithm: 2,
                     public_key: &public,
                 }],
             )
         };
         let required = [key_id];
-        let algorithms = [1];
+        let algorithms = [2];
         let policy = Policy::strict(&required, &algorithms);
         let checkpoint = policy.issue_checkpoint(&bytes).unwrap();
         let whole = observe_whole(&bytes, ReadLimits::default(), &inputs(), None, policy)

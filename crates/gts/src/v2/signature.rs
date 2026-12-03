@@ -5,7 +5,6 @@
 
 use core::num::NonZeroU64;
 
-use purrdf_ed25519 as ed25519;
 use purrdf_hash::blake3::Hasher;
 use purrdf_lex::cbor::head;
 
@@ -16,7 +15,6 @@ use super::fields::{Fields, push};
 use super::{DIGEST_LENGTH, MalformedReason, REGISTRY_VERSION, ReadFailure, WireError};
 
 type Digest = [u8; DIGEST_LENGTH];
-pub(super) const ED25519: u64 = 1;
 pub(super) const COMPOSITE: u64 = 2;
 
 /// The claimed identity, algorithm and public bytes of a caller-held key.
@@ -35,7 +33,7 @@ impl HeldKey<'_> {
     /// algorithm and public-key bytes.
     #[must_use]
     pub fn identifier_matches_material(&self) -> bool {
-        matches!(self.algorithm, ED25519 | COMPOSITE)
+        self.algorithm == COMPOSITE
             && key_identifier(self.algorithm, self.public_key) == self.key_id
     }
 }
@@ -142,7 +140,7 @@ impl<'a> SignatureInputs<'a> {
     ) -> Result<SignatureStatus, mldsa65::Error> {
         use SignatureStatus as Status;
 
-        if !matches!(record.algorithm, ED25519 | COMPOSITE) {
+        if record.algorithm != COMPOSITE {
             return Ok(Status::Unverified(SignatureUnverified::UnknownAlgorithm));
         }
         let first = held.partition_point(|key| key.key_id < *record.key_id);
@@ -158,31 +156,12 @@ impl<'a> SignatureInputs<'a> {
         else {
             return Ok(Status::Invalid(SignatureInvalid::KeyMismatch));
         };
-        let (key_length, value_length) = if record.algorithm == ED25519 {
-            (ed25519::PUBLIC_KEY_LENGTH, ed25519::SIGNATURE_LENGTH)
-        } else {
-            (composite::PUBLIC_KEY_LENGTH, composite::SIGNATURE_LENGTH)
-        };
-        if key.public_key.len() != key_length || record.value.len() != value_length {
+        if key.public_key.len() != composite::PUBLIC_KEY_LENGTH
+            || record.value.len() != composite::SIGNATURE_LENGTH
+        {
             return Ok(Status::Invalid(SignatureInvalid::ValueLength));
         }
         let message = signature_message(record.algorithm, record.key_id, header, frame);
-        if record.algorithm == ED25519 {
-            let (Ok(public), Ok(value)) = (key.public_key.try_into(), record.value.try_into())
-            else {
-                return Ok(Status::Invalid(SignatureInvalid::ValueLength));
-            };
-            return Ok(
-                match ed25519::VerifyingKey::verify_encoded_strict(
-                    public,
-                    &message,
-                    &ed25519::Signature::from_bytes(value),
-                ) {
-                    Ok(()) => Status::Valid,
-                    Err(error) => Status::Invalid(SignatureInvalid::Ed25519(error)),
-                },
-            );
-        }
         Ok(
             match composite::verify_components(key.public_key, &message, record.value) {
                 Ok(()) => Status::Valid,
@@ -219,8 +198,6 @@ pub enum SignatureInvalid {
     KeyMismatch,
     /// The key or signature had the wrong encoded length.
     ValueLength,
-    /// The first failed Ed25519 check.
-    Ed25519(ed25519::EncodedVerificationError),
     /// The classical component of the composite did not verify.
     CompositeClassical,
     /// The post-quantum component of the composite did not verify.
@@ -251,7 +228,6 @@ impl purrdf_hash::error::StructuredError for SignatureInvalid {
     purrdf_hash::error_visit! {
         KeyMismatch => "gts-v2-signature-key-mismatch" {},
         ValueLength => "gts-v2-signature-value-length" {},
-        Ed25519(cause) => "gts-v2-signature-ed25519" { "cause" => Cause(cause) },
         CompositeClassical => "gts-v2-signature-composite-classical" {},
         CompositePostQuantum => "gts-v2-signature-composite-post-quantum" {},
     }
@@ -470,7 +446,7 @@ pub(super) fn signature_algorithm(
     registry: NonZeroU64,
     offset: usize,
 ) -> Result<u64, WireError> {
-    if algorithm == 0 || (algorithm > COMPOSITE && registry.get() <= REGISTRY_VERSION) {
+    if algorithm < COMPOSITE || (algorithm > COMPOSITE && registry.get() <= REGISTRY_VERSION) {
         return Err(WireError::new(MalformedReason::UnregisteredValue, offset));
     }
     Ok(algorithm)
@@ -512,36 +488,21 @@ pub(super) fn hash_head(hash: &mut Hasher, major: u8, value: u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{COMPOSITE, ED25519, HeldKey, key_identifier};
+    use super::{COMPOSITE, HeldKey, key_identifier};
 
     #[test]
-    fn held_key_binding_accepts_derived_ids_and_refuses_one_bit_mutations() {
-        let ed25519 = [7; purrdf_ed25519::PUBLIC_KEY_LENGTH];
-        let composite = [11; crate::cose::composite::PUBLIC_KEY_LENGTH];
-        for (algorithm, public_key) in [
-            (ED25519, ed25519.as_slice()),
-            (COMPOSITE, composite.as_slice()),
-        ] {
-            let key_id = key_identifier(algorithm, public_key);
-            assert!(
-                HeldKey {
-                    key_id,
-                    algorithm,
-                    public_key,
-                }
-                .identifier_matches_material()
-            );
-
-            let mut mutated = key_id;
-            mutated[0] ^= 1;
-            assert!(
-                !HeldKey {
-                    key_id: mutated,
-                    algorithm,
-                    public_key,
-                }
-                .identifier_matches_material()
-            );
-        }
+    fn held_key_binding_requires_a_registered_algorithm_and_its_derived_id() {
+        let public_key = &[11; crate::cose::composite::PUBLIC_KEY_LENGTH];
+        let mut key = HeldKey {
+            algorithm: COMPOSITE,
+            public_key,
+            key_id: key_identifier(COMPOSITE, public_key),
+        };
+        assert!(key.identifier_matches_material());
+        key.key_id[0] ^= 1;
+        assert!(!key.identifier_matches_material());
+        key.algorithm = 1;
+        key.key_id = key_identifier(1, public_key);
+        assert!(!key.identifier_matches_material());
     }
 }

@@ -1,7 +1,7 @@
 {
  "name": "p8-wrap-precedence",
  "status": "built and matches",
- "note": "two recipient findings with unordered_or_repeated; no wrong_length or out_of_range finding",
+ "note": "one recipient entry: wrong_length, then out_of_range, then unordered_or_repeated (9.3)",
  "cases": [
   {
    "label": "",

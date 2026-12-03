@@ -3525,7 +3525,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     result => result?,
                 }
             }
-            FrameType::Snapshot => {}
+            FrameType::Snapshot | FrameType::Certification => {}
             FrameType::Commit if checked.commit.is_some() => {
                 return Ok(committed);
             }

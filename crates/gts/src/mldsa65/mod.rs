@@ -168,49 +168,7 @@ impl VerifyingKey {
         context: &[u8],
         signature: &Signature,
     ) -> Result<(), Error> {
-        let mu = representative(&self.public_hash(), message, context)?;
-        let matrix = sampling::matrix(&self.0[..32])?;
-        let mut response = signature.response();
-        // Public signature data uses the same transform/multiplication home.
-        response.transform();
-        let mut approximation = matrix_product(&matrix, &response.0);
-        drop(response);
-        let mut challenge = sampling::challenge(&signature.0[..codec::CHALLENGE_LENGTH])?;
-        challenge.transform();
-        let mut high = SecretArray::new([0; N]);
-        for (row, poly) in approximation.0.iter_mut().enumerate() {
-            codec::unpack(
-                &self.0[32 + row * 320..32 + (row + 1) * 320],
-                10,
-                None,
-                &mut high,
-            );
-            for value in high.iter_mut() {
-                *value <<= 13;
-            }
-            math::Field::ntt(&mut high);
-            for ((value, c), t) in poly.iter_mut().zip(&challenge.0[0]).zip(high.iter()) {
-                *value = math::Field::sub(*value, math::Field::mul(*c, *t));
-            }
-            math::Field::inverse(poly);
-        }
-        drop(high);
-        drop(challenge);
-        let hints = codec::hints_decode(&signature.0[codec::HINT_START..])?;
-        for (poly, hints) in approximation.0.iter_mut().zip(&hints.0) {
-            for (value, hint) in poly.iter_mut().zip(hints) {
-                *value = math::use_hint(*hint, *value);
-            }
-        }
-        drop(hints);
-        let expected = commitment(&mu[..], &approximation.0);
-        drop(approximation);
-        drop(mu);
-        if constant_time_eq(&expected.0, &signature.0[..codec::CHALLENGE_LENGTH]) {
-            Ok(())
-        } else {
-            Err(Error::InvalidSignature)
-        }
+        verify_pure(&self.0, message, context, &signature.0, &ML65)
     }
 
     fn public_hash(&self) -> [u8; 64] {
@@ -335,7 +293,7 @@ impl SigningKey {
         );
         let mut secrets = decode_secret(&self.encoded.0);
         secrets.transform();
-        let matrix = sampling::matrix(&self.encoded.0[..32])?;
+        let matrix = sampling::matrix(&self.encoded.0[..32], K, L)?;
         let mut nonce = 0u32;
         loop {
             let mask = sampling::mask(&private_seed.0, take_nonce(&mut nonce)?);
@@ -352,8 +310,8 @@ impl SigningKey {
                     *out = math::decompose(*value).0;
                 }
             }
-            let commitment = commitment(&mu[..], &w_high.0);
-            let mut challenge = sampling::challenge(&commitment.0)?;
+            let commitment = commitment(&mu[..], &w_high.0, codec::CHALLENGE_LENGTH);
+            let mut challenge = sampling::challenge(&commitment.0, 49)?;
             challenge.transform();
             let products = challenge_products(&challenge.0[0], &secrets.0);
             // The challenge is public on successful output, but rejected
@@ -450,8 +408,8 @@ impl Signature {
     /// Decode canonical hints and require the strict ML-DSA-65 response bound.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
         let signature = Self(bytes.try_into().map_err(|_| Error::InvalidSignature)?);
-        codec::hints_decode(&signature.0[codec::HINT_START..])?;
-        if math::norm_fails(&signature.response().0, GAMMA1 - BETA) {
+        codec::hints_decode(&signature.0[codec::HINT_START..], codec::OMEGA)?;
+        if math::norm_fails(&response(&signature.0, &ML65).0, GAMMA1 - BETA) {
             return Err(Error::InvalidSignature);
         }
         Ok(signature)
@@ -462,20 +420,118 @@ impl Signature {
     pub const fn as_bytes(&self) -> &[u8; SIGNATURE_LENGTH] {
         &self.0
     }
+}
 
-    fn response(&self) -> SecretPolys {
-        let mut response = SecretPolys::zeros(L);
-        for (index, poly) in response.0.iter_mut().enumerate() {
-            let start = codec::CHALLENGE_LENGTH + index * codec::RESPONSE_BYTES;
-            codec::unpack(
-                &self.0[start..start + codec::RESPONSE_BYTES],
-                20,
-                Some(GAMMA1),
-                poly,
-            );
-        }
-        response
+struct VerifyParams {
+    rows: usize,
+    columns: usize,
+    weight: usize,
+    beta: i32,
+    omega: usize,
+    challenge_bytes: usize,
+}
+impl VerifyParams {
+    fn hint_start(&self) -> usize {
+        self.challenge_bytes + self.columns * codec::RESPONSE_BYTES
     }
+}
+
+const ML65: VerifyParams = VerifyParams {
+    rows: K,
+    columns: L,
+    weight: 49,
+    beta: BETA,
+    omega: codec::OMEGA,
+    challenge_bytes: codec::CHALLENGE_LENGTH,
+};
+const ML87: VerifyParams = VerifyParams {
+    rows: 8,
+    columns: 7,
+    weight: 60,
+    beta: 120,
+    omega: 75,
+    challenge_bytes: 64,
+};
+
+pub(crate) fn verify87(public: &[u8], message: &[u8], signature: &[u8]) -> Result<(), Error> {
+    verify_pure(public, message, b"", signature, &ML87)
+}
+
+fn verify_pure(
+    pk: &[u8],
+    message: &[u8],
+    context: &[u8],
+    signature: &[u8],
+    params: &VerifyParams,
+) -> Result<(), Error> {
+    if pk.len() != 32 + params.rows * 320 {
+        return Err(Error::InvalidPublicKey);
+    }
+    if signature.len() != params.hint_start() + params.omega + params.rows {
+        return Err(Error::InvalidSignature);
+    }
+    let mut tr = [0; 64];
+    sampling::hash(&[pk], &mut tr);
+    let mu = representative(&tr, message, context)?;
+    let matrix = sampling::matrix(&pk[..32], params.rows, params.columns)?;
+    let mut response = response(signature, params);
+    if math::norm_fails(&response.0, GAMMA1 - params.beta) {
+        return Err(Error::InvalidSignature);
+    }
+    // Public signature data uses the same transform/multiplication home.
+    response.transform();
+    let mut approximation = matrix_product(&matrix, &response.0);
+    drop(response);
+    let mut challenge = sampling::challenge(&signature[..params.challenge_bytes], params.weight)?;
+    challenge.transform();
+    let mut high = SecretArray::new([0; N]);
+    for (row, poly) in approximation.0.iter_mut().enumerate() {
+        codec::unpack(
+            &pk[32 + row * 320..32 + (row + 1) * 320],
+            10,
+            None,
+            &mut high,
+        );
+        for value in high.iter_mut() {
+            *value <<= 13;
+        }
+        math::Field::ntt(&mut high);
+        for ((value, c), t) in poly.iter_mut().zip(&challenge.0[0]).zip(high.iter()) {
+            *value = math::Field::sub(*value, math::Field::mul(*c, *t));
+        }
+        math::Field::inverse(poly);
+    }
+    drop(high);
+    drop(challenge);
+    let hints = codec::hints_decode(&signature[params.hint_start()..], params.omega)?;
+    for (poly, hints) in approximation.0.iter_mut().zip(&hints.0) {
+        for (value, hint) in poly.iter_mut().zip(hints) {
+            *value = math::use_hint(*hint, *value);
+        }
+    }
+    drop(hints);
+    let expected = commitment(&mu[..], &approximation.0, params.challenge_bytes);
+    drop(approximation);
+    drop(mu);
+    if constant_time_eq(&expected.0, &signature[..params.challenge_bytes]) {
+        Ok(())
+    } else {
+        Err(Error::InvalidSignature)
+    }
+}
+
+fn response(signature: &[u8], params: &VerifyParams) -> SecretPolys {
+    let mut response = SecretPolys::zeros(params.columns);
+    for (index, poly) in response.0.iter_mut().enumerate() {
+        let start = params.challenge_bytes + index * codec::RESPONSE_BYTES;
+        codec::unpack(
+            &signature[start..start + codec::RESPONSE_BYTES],
+            20,
+            Some(GAMMA1),
+            poly,
+        );
+    }
+    response
 }
 
 fn decode_secret(bytes: &[u8]) -> SecretPolys {
@@ -501,12 +557,13 @@ fn decode_secret(bytes: &[u8]) -> SecretPolys {
 }
 
 fn matrix_product(matrix: &[Poly], vector: &[Poly]) -> SecretPolys {
-    let mut output = SecretPolys::zeros(K);
+    let columns = vector.len();
+    let mut output = SecretPolys::zeros(matrix.len() / columns);
     for (row, poly) in output.0.iter_mut().enumerate() {
-        for column in 0..L {
+        for column in 0..columns {
             for ((out, a), s) in poly
                 .iter_mut()
-                .zip(&matrix[row * L + column])
+                .zip(&matrix[row * columns + column])
                 .zip(&vector[column])
             {
                 *out = math::Field::add(*out, math::Field::mul(*a, *s));
@@ -517,7 +574,7 @@ fn matrix_product(matrix: &[Poly], vector: &[Poly]) -> SecretPolys {
 }
 
 fn derive_public(rho: &[u8], secrets: &[Poly]) -> Result<(VerifyingKey, SecretPolys), Error> {
-    let matrix = sampling::matrix(rho)?;
+    let matrix = sampling::matrix(rho, K, L)?;
     let mut s1 = SecretPolys(secrets[..L].to_vec());
     s1.transform();
     let mut t = matrix_product(&matrix, &s1.0);
@@ -569,8 +626,8 @@ fn representative(tr: &[u8], message: &[u8], context: &[u8]) -> Result<SecretArr
     Ok(mu)
 }
 
-fn commitment(mu: &[u8], highs: &[Poly]) -> SecretBytes {
-    let mut encoded = SecretBytes::zeros(128 * K);
+fn commitment(mu: &[u8], highs: &[Poly], length: usize) -> SecretBytes {
+    let mut encoded = SecretBytes::zeros(128 * highs.len());
     for (index, poly) in highs.iter().enumerate() {
         codec::pack(
             poly,
@@ -579,7 +636,7 @@ fn commitment(mu: &[u8], highs: &[Poly]) -> SecretBytes {
             &mut encoded.0[index * 128..(index + 1) * 128],
         );
     }
-    let mut commitment = SecretBytes::zeros(codec::CHALLENGE_LENGTH);
+    let mut commitment = SecretBytes::zeros(length);
     sampling::hash(&[mu, &encoded.0], &mut commitment.0);
     commitment
 }

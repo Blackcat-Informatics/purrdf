@@ -1,0 +1,223 @@
+{
+  "schema": 1,
+  "producer": "OpenSSL 4.1.0 23 Oct 2026 (Library: OpenSSL 4.1.0 23 Oct 2026)",
+  "archive": "ff7ab130fab83caacd2356b4036df67d845bb6bb5a82341ab320598e06fea581",
+  "purpose": "archived publication",
+  "root": "root.der",
+  "tsa": "tsa.der",
+  "crls": [
+    "issuer.crl.der"
+  ],
+  "authorization": {
+    "aligned": [
+      [
+        "ml-1"
+      ]
+    ],
+    "archival": [
+      [
+        "ml-1",
+        "slh-1"
+      ],
+      [
+        "ml-2",
+        "slh-2"
+      ]
+    ]
+  },
+  "cms_attributes": [
+    "contentType",
+    "messageDigest"
+  ],
+  "cms_content_type": "1.2.840.113549.1.7.1",
+  "timestamp_policy": "1.3.6.1.4.1.32473.1",
+  "certificates": {
+    "root": {
+      "algorithm": "RSA-4096",
+      "serial": 1,
+      "certificate_file": "root.der",
+      "cert_sha512": "72b7dfd266e99914d0ce8bef1cd3aa74b7c05d71610882e3d261fe9aaa5da90f421f98ed9ec8a05fae3448e8b0e88308d418eb955d2447f9895a1f000e407a5d",
+      "spki_sha512": "eae1fec98109f9ba93376bdf4e8176627503f50e4054a23e0a4067d430c7cae276169e2a274f5cd3de601f33342e239461e43b63b68b1c91b086b257ece7d1cd",
+      "not_before": "2026-12-03T17:53:06+00:00",
+      "not_after": "2036-11-30T17:53:06+00:00"
+    },
+    "ml-1": {
+      "algorithm": "ML-DSA-87",
+      "serial": 2,
+      "certificate_file": "ml-1.der",
+      "cert_sha512": "b4e4cbcc0b9a53d3c5850f8cf7ce9b22974cc4fc744d8a7d71cfb037671e04cc333f6220b53e107aeb56b6009c4c84edd0d0ea55e773aa79e1163cf7d8c09cb8",
+      "spki_sha512": "51498989116d5ff8244e4f15a170ce73a27d33db6affa3b58d0cc3482c5959b8f2cb1b39c70c670dc47e485fd1269d3165ee03befe6dec502517ed7882299fc0",
+      "not_before": "2026-12-03T17:53:07+00:00",
+      "not_after": "2036-11-20T17:53:07+00:00"
+    },
+    "slh-1": {
+      "algorithm": "SLH-DSA-SHA2-256s",
+      "serial": 3,
+      "certificate_file": "slh-1.der",
+      "cert_sha512": "4cfd779c8f77d4bf32bec222e86c83ac80397dfaee1fb91b5982c0d40bce6c7745a1915d1cdb8bc8022b5852cd685b6f6ba2abb20251b5be313ee42e48e1e3b7",
+      "spki_sha512": "b494186f8dc6b4e623056140eb35674cf261f900a1d13ba990c18f08c96433b29f9bc15b22499d9eda02e3bd6cd28363e80c1e4e701aaf3bb594f87241da7337",
+      "not_before": "2026-12-03T17:53:07+00:00",
+      "not_after": "2036-11-20T17:53:07+00:00"
+    },
+    "tsa": {
+      "algorithm": "RSA",
+      "serial": 4,
+      "certificate_file": "tsa.der",
+      "cert_sha512": "06c1e57f6af2b7c4c632f2fa94faa761ba1140c8ca7a5b73608d88fecf4469b73a60ce02d7fb49324f8159ae54d5678efaa64cac3040919d103513c8f351e692",
+      "spki_sha512": "cf75322c76404eb71a8ac3ffadfb5dc6e268784717300c33f699bf1136018d9630ab3a3fb7d0d4fa4176584b20acb098eb12e84ea244cee2aac1bcce3a66da6e",
+      "not_before": "2026-12-03T17:53:07+00:00",
+      "not_after": "2036-11-20T17:53:07+00:00"
+    },
+    "ml-2": {
+      "algorithm": "ML-DSA-87",
+      "serial": 5,
+      "certificate_file": "ml-2.der",
+      "cert_sha512": "008b184f5b7e1fb1061a46ace0d25b8943b0eee9c54b9fe8826fa1351738fbed1501818cb3216c2c33e033d43adb580658ad9f14eeabef42287e68dafbfe1718",
+      "spki_sha512": "d032e23df10bab61daf6c93a4ee10640cc0b2bd6ac831d8b595971df399780a8eac23ca3199abf2dfad6861501f5d5d76ea42be44a72e329ee1c82391dc20e93",
+      "not_before": "2026-12-03T17:53:07+00:00",
+      "not_after": "2036-11-20T17:53:07+00:00"
+    },
+    "slh-2": {
+      "algorithm": "SLH-DSA-SHA2-256s",
+      "serial": 6,
+      "certificate_file": "slh-2.der",
+      "cert_sha512": "50280873510bbcf7290359cd55ba29f2c9ea37d535ee27e862e99a49d51211a8ae85134ee96da90358e5c3f32748e092c4f9eb9ee5ce10ae0c1e14e93f6f01fd",
+      "spki_sha512": "e6a0c4aedb4fb6a74e70031e65adf673c79d61f774632afec9a9aeb14757455698872c9443362aa083e4ea18126d6a7a8dde28a6b27c72b40a172e523f4cb9b9",
+      "not_before": "2026-12-03T17:53:08+00:00",
+      "not_after": "2036-11-20T17:53:08+00:00"
+    }
+  },
+  "cases": [
+    {
+      "name": "aligned",
+      "wire": "aligned.gts",
+      "source_extent": 125,
+      "carrier_size": 9406,
+      "case_size": 9531,
+      "seq": 1,
+      "mode": 1,
+      "signer_names": [
+        "ml-1"
+      ],
+      "signer_cert_sha512": [
+        "b4e4cbcc0b9a53d3c5850f8cf7ce9b22974cc4fc744d8a7d71cfb037671e04cc333f6220b53e107aeb56b6009c4c84edd0d0ea55e773aa79e1163cf7d8c09cb8"
+      ],
+      "parent": null,
+      "head": [
+        125,
+        9406,
+        "62a11c76d0131315aaeb3d947747d20c0de235f424aa3abc668f4b9ecd200b76480ff46b27d6f034204da213b38c7c170e05963fc47c4bb29911756f05da1965",
+        "c40933c06baf402fc43f7ddc8d5823fdc9c94da4b128a70d912391fd0f31eeb1805f828b9b128883e3d98fcb1977b0a8ffd1f9c3bdd10650a45a783336286816"
+      ],
+      "hashes": [
+        "4e99b0ff8199a5802df75e25577351129675700bcd1ccc321274e922ce4bc88861abd9ce1025dfd1a5dfc10cf892d51d4d07845500515d73418e23d5197ba988"
+      ],
+      "file_sha256": "c2031eb78cdf582e01ec4c9b66bc867b7be4169ff080a424580be51d34aa7820",
+      "timestamp_imprint_sha512": null,
+      "timestamp": null
+    },
+    {
+      "name": "archival-1",
+      "wire": "archival-1.gts",
+      "source_extent": 125,
+      "carrier_size": 44185,
+      "case_size": 44310,
+      "seq": 1,
+      "mode": 2,
+      "signer_names": [
+        "ml-1",
+        "slh-1"
+      ],
+      "signer_cert_sha512": [
+        "b4e4cbcc0b9a53d3c5850f8cf7ce9b22974cc4fc744d8a7d71cfb037671e04cc333f6220b53e107aeb56b6009c4c84edd0d0ea55e773aa79e1163cf7d8c09cb8",
+        "4cfd779c8f77d4bf32bec222e86c83ac80397dfaee1fb91b5982c0d40bce6c7745a1915d1cdb8bc8022b5852cd685b6f6ba2abb20251b5be313ee42e48e1e3b7"
+      ],
+      "parent": null,
+      "head": [
+        125,
+        44185,
+        "be5fedf5c0dc48b3f46fa9e5bf1403bf14effd981e6f29544812056c1d5e2e784333db6e749d3b39e2a6a29202a8d7d268a28308cc1a85dfed9758185c133e7f",
+        "cf7140b16c2952269397760eb1cb4b2ebb456227400cd1a739f77a083b76302390efef82958ef88d22a934b8fcf438364becbfec2cd82aeec2f84051c29976a4"
+      ],
+      "hashes": [
+        "4e99b0ff8199a5802df75e25577351129675700bcd1ccc321274e922ce4bc88861abd9ce1025dfd1a5dfc10cf892d51d4d07845500515d73418e23d5197ba988",
+        "a89225f0a958dc3b890b53d74ef1796dce10270abf0fc9095e909c245b8d9a8c7510bf42a6dd1977e388b46c2abd38c797f131c2f54df89a87f9f7e148009681"
+      ],
+      "file_sha256": "6e82d6bb45a63ef5092809f8960208d8988a6d339a1c6e903679c4ca8c4fb4a2",
+      "timestamp_imprint_sha512": "196ada13768362fe00fa800d37d9415c529eb8aae4813fdb94de70a3b24eb673da8576c9646c4d1f6fb759ae35b88373f9023a6fd99f819aac8bd53f7952fc58",
+      "timestamp": "Time stamp: Dec  3 17:53:08 2026 GMT"
+    },
+    {
+      "name": "archival-2",
+      "wire": "archival-2.gts",
+      "source_extent": 44435,
+      "carrier_size": 44324,
+      "case_size": 88759,
+      "seq": 2,
+      "mode": 2,
+      "signer_names": [
+        "ml-1",
+        "slh-1"
+      ],
+      "signer_cert_sha512": [
+        "b4e4cbcc0b9a53d3c5850f8cf7ce9b22974cc4fc744d8a7d71cfb037671e04cc333f6220b53e107aeb56b6009c4c84edd0d0ea55e773aa79e1163cf7d8c09cb8",
+        "4cfd779c8f77d4bf32bec222e86c83ac80397dfaee1fb91b5982c0d40bce6c7745a1915d1cdb8bc8022b5852cd685b6f6ba2abb20251b5be313ee42e48e1e3b7"
+      ],
+      "parent": [
+        125,
+        44185,
+        "be5fedf5c0dc48b3f46fa9e5bf1403bf14effd981e6f29544812056c1d5e2e784333db6e749d3b39e2a6a29202a8d7d268a28308cc1a85dfed9758185c133e7f",
+        "cf7140b16c2952269397760eb1cb4b2ebb456227400cd1a739f77a083b76302390efef82958ef88d22a934b8fcf438364becbfec2cd82aeec2f84051c29976a4"
+      ],
+      "head": [
+        44435,
+        44324,
+        "6f641287267ef0abd50e3ebb7d327a072861c0697d7ed256f264687a873bde5b098f36d950e61786e8b3da724875ef682b778af31fe624a14362819e3fdf1808",
+        "154443fc26104bc46702b924231d3f2760f7bf51ade8ccc1d05fae2f00e5fbe3190bb644d63ad24685b7fa21281159f55a77175d096da9d15f32fadffcfbb10b"
+      ],
+      "hashes": [
+        "d80fd45ff97ae89e63bda1e0f3735ef68a62c09f8d62d7a36ea5760f8c4e420764de2ed3b92f34c57bd5f22f47120e330a7bb8c52bd30bb624af5030ddc9d5ca",
+        "8ab7356c70a2a400a1e8b16dbdec9550c0719303983e2982e4e4036f2ce68a6965fb12079e8bba22ca09007f01e888a89b8596f1fedd9ccf411927873fe7ce0c"
+      ],
+      "file_sha256": "be2052fd2a01bd4681c332955145bf77e54e8e3ff8a28c1b99c07f3c1d020231",
+      "timestamp_imprint_sha512": "cc8dad02f06ed6a7e8bdfe8838c746cbd36d519e96187745ba37a1887968c4b6cd44feeceab5c147e158045d5229e61bc0043ae3d8fa087b1fad374b459adf16",
+      "timestamp": "Time stamp: Dec  3 17:53:08 2026 GMT"
+    },
+    {
+      "name": "archival-3-rotation",
+      "wire": "archival-3-rotation.gts",
+      "source_extent": 88759,
+      "carrier_size": 44327,
+      "case_size": 133086,
+      "seq": 3,
+      "mode": 2,
+      "signer_names": [
+        "ml-2",
+        "slh-2"
+      ],
+      "signer_cert_sha512": [
+        "008b184f5b7e1fb1061a46ace0d25b8943b0eee9c54b9fe8826fa1351738fbed1501818cb3216c2c33e033d43adb580658ad9f14eeabef42287e68dafbfe1718",
+        "50280873510bbcf7290359cd55ba29f2c9ea37d535ee27e862e99a49d51211a8ae85134ee96da90358e5c3f32748e092c4f9eb9ee5ce10ae0c1e14e93f6f01fd"
+      ],
+      "parent": [
+        44435,
+        44324,
+        "6f641287267ef0abd50e3ebb7d327a072861c0697d7ed256f264687a873bde5b098f36d950e61786e8b3da724875ef682b778af31fe624a14362819e3fdf1808",
+        "154443fc26104bc46702b924231d3f2760f7bf51ade8ccc1d05fae2f00e5fbe3190bb644d63ad24685b7fa21281159f55a77175d096da9d15f32fadffcfbb10b"
+      ],
+      "head": [
+        88759,
+        44327,
+        "02225a58cd9a08cec4ad71176bd685f57bef3486b95475e8b127925057701a1919f37a45b60a6f62b6b907012964c91af80e47c29d85dba10a5d7a1c30ff00d7",
+        "23bc9e586e87257811d3e5167cadf357d29248e12fbf0f0727df01dc110ca144ed8013b2847ea8d9ae36c1937b60c268185014f334bdb470a519c9eca25b5404"
+      ],
+      "hashes": [
+        "ddffcabc534fe249d8606702f96f42cb0e5d7ea0a6d6765db58366ec22e2399e1d63df6496b92c71a930d377628d95bec422533a7e0a2c1253baafcbcc570e99",
+        "57699e4c37bdcf3c14de09abe31c63cbe61d331252bb6f697e2a93f4303177872ed12881ef3af36a2b69ad2600bfdf6ff829119bf2ea413963d8574dd340ef18"
+      ],
+      "file_sha256": "42c5bc07433f6f09401f74d8f57f2e6a43685d583a266dde58bac3807bebbef1",
+      "timestamp_imprint_sha512": "3e1ce81adc831b0744b92112bd9d3460fc11889ae1f9a19889d26d9584798f6bf5c7c22030fd5dde6750b1c00c7ffc25b6f8ec6cbe7d031eabf22672917c38ba",
+      "timestamp": "Time stamp: Dec  3 17:53:09 2026 GMT"
+    }
+  ]
+}

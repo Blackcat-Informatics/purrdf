@@ -244,6 +244,12 @@ impl<'a> ResyncScan<'a> {
 
 impl<'a> Header<'a> {
     pub(in crate::v2) fn decode_resync(item: Item<'a>) -> Result<Self, WireError> {
+        Self::decode_resync_with_stored(item).map(|(header, _)| header)
+    }
+
+    pub(in crate::v2) fn decode_resync_with_stored(
+        item: Item<'a>,
+    ) -> Result<(Self, &'a [u8]), WireError> {
         let bytes = item.bytes();
         if bytes.len() > RESYNC_MAX_BYTES {
             let (prefix, tail) = bytes.split_at(RESYNC_MAX_BYTES);
@@ -253,7 +259,7 @@ impl<'a> Header<'a> {
         }
         ResyncPrefix::read(bytes, false)
             .and_then(|prefix| prefix.read_tail(bytes, &mut None))
-            .map(|(header, _, _)| header)
+            .map(|(header, stored, _)| (header, stored))
     }
 }
 

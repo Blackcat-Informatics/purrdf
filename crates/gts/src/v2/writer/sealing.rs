@@ -270,11 +270,12 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
     /// Append a P5 commit with the caller's P6 signers.
     /// # Errors
     /// Propagates preparation and sink failures.
-    pub fn add_signed_commit(
+    pub fn add_signed_commit<'a>(
         &mut self,
         signers: &[SigningKeyRef<'_>],
+        mode: impl Into<super::CompositeSigning<'a>>,
     ) -> Result<[u8; 32], SegmentWriteError> {
-        self.writer.add_signed_commit(signers)
+        self.writer.add_signed_commit(signers, mode)
     }
     /// Recover the underlying sink.
     #[must_use]

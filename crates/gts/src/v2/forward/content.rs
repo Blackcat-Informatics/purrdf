@@ -301,7 +301,11 @@ impl Content {
                         Ok(())
                     })?;
             }
-            FrameType::Commit | FrameType::Index | FrameType::Parity | FrameType::Snapshot => {}
+            FrameType::Commit
+            | FrameType::Index
+            | FrameType::Parity
+            | FrameType::Snapshot
+            | FrameType::Certification => {}
             _ => return Err(ReadFailure::Frame(kind)),
         }
         Ok(checks)
@@ -373,7 +377,11 @@ pub(super) fn check_held(
                     Ok(())
                 })?;
         }
-        FrameType::Commit | FrameType::Index | FrameType::Parity | FrameType::Snapshot => {}
+        FrameType::Commit
+        | FrameType::Index
+        | FrameType::Parity
+        | FrameType::Snapshot
+        | FrameType::Certification => {}
         _ => return Err(ReadFailure::Frame(kind)),
     }
     Ok(checks)

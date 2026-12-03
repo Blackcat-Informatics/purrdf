@@ -167,13 +167,16 @@ fn end_point_includes_a_held_commit_when_the_scan_keeps_the_original_segment() {
     use crate::cose::SigningKeyRef;
     use crate::v2::{Authenticity, HeldKey, SignatureStatus, SignatureUnverified};
 
-    let key = purrdf_ed25519::SigningKey::from_bytes(&[7; 32]);
+    let key = crate::cose::composite::SigningKey::from_bytes(&[7; 64]).unwrap();
     let public = key.verifying_key().to_bytes();
-    let key_id = crate::v2::signature::key_identifier(1, &public);
+    let key_id = crate::v2::signature::key_identifier(2, &public);
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
     writer.add_blob(b"before commit", None).unwrap();
     writer
-        .add_signed_commit(&[SigningKeyRef::Ed25519(&key)])
+        .add_signed_commit(
+            &[SigningKeyRef::Composite(&key)],
+            crate::v2::CompositeSigning::Deterministic,
+        )
         .unwrap();
     let mut bytes = writer.into_inner();
     let opener = Item::first(&bytes).unwrap().unwrap().bytes().len();
@@ -190,7 +193,7 @@ fn end_point_includes_a_held_commit_when_the_scan_keeps_the_original_segment() {
             vec![key_id],
             vec![HeldKey {
                 key_id,
-                algorithm: 1,
+                algorithm: 2,
                 public_key: &public,
             }],
         ),
@@ -1480,16 +1483,17 @@ fn oversized_signature_lists_preserve_order() {
 
     for (algorithm, count, value_length, increasing) in [
         (1, 1, 128, false),
-        (1, 2, 128, false),
+        (2, 1, 128, false),
+        (2, 2, 128, false),
         (3, 1, 128, false),
         // The first value fits in the recovery prefix, the second crosses it.
         // Order depends on the last byte in both records.
-        (1, 2, 3000, true),
-        (1, 2, 3000, false),
+        (2, 2, 3000, true),
+        (2, 2, 3000, false),
         // The last pair is beyond the recovery prefix. Each value still
         // fits exactly in the signature field's storage.
-        (1, 64, 64, true),
-        (1, 64, 64, false),
+        (2, 64, 64, true),
+        (2, 64, 64, false),
     ] {
         let mut bytes = frame.bytes()[..signatures].to_vec();
         purrdf_lex::cbor::head::push_head(
@@ -1520,7 +1524,7 @@ fn oversized_signature_lists_preserve_order() {
             .frame()
             .unwrap()
             .unwrap();
-        if algorithm == 1 && count == 1 {
+        if algorithm == 2 && count == 1 {
             let limits = ReadCapacity {
                 payload: capacity,
                 ..ReadCapacity::default()
@@ -1561,7 +1565,8 @@ fn oversized_signature_lists_preserve_order() {
                 let expected = check(&original);
                 assert_eq!(
                     expected.is_some(),
-                    (count > 1 && !increasing)
+                    algorithm == 1
+                        || (count > 1 && !increasing)
                         || (algorithm == 3 && registry.get() <= crate::v2::REGISTRY_VERSION)
                 );
                 assert_eq!(check(&bounded), expected);
@@ -2194,13 +2199,16 @@ fn a_trusted_commit_authenticates_the_arrived_prefix() {
     use crate::cose::SigningKeyRef;
     use crate::v2::{Authenticity, HeldKey, SignatureStatus};
 
-    let key = purrdf_ed25519::SigningKey::from_bytes(&[7; 32]);
+    let key = crate::cose::composite::SigningKey::from_bytes(&[7; 64]).unwrap();
     let public = key.verifying_key().to_bytes();
-    let key_id = crate::v2::signature::key_identifier(1, &public);
+    let key_id = crate::v2::signature::key_identifier(2, &public);
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
     writer.add_blob(b"verified unit", None).unwrap();
     writer
-        .add_signed_commit(&[SigningKeyRef::Ed25519(&key)])
+        .add_signed_commit(
+            &[SigningKeyRef::Composite(&key)],
+            crate::v2::CompositeSigning::Deterministic,
+        )
         .unwrap();
     let bytes = writer.into_inner();
     let mut stream = Stream::with_signatures(
@@ -2209,7 +2217,7 @@ fn a_trusted_commit_authenticates_the_arrived_prefix() {
             vec![key_id],
             vec![HeldKey {
                 key_id,
-                algorithm: 1,
+                algorithm: 2,
                 public_key: &public,
             }],
         ),

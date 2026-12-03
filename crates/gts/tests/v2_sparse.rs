@@ -77,7 +77,7 @@ fn sparse_budget_charges_ranges_once_and_also_charges_compressed_output() {
             },
         );
         assert_eq!(read_bytes.into_iter().filter(|&read| read).count(), 501);
-        let policy = purrdf_gts::v2::secure::Policy::strict(&[[0; 32]], &[1]);
+        let policy = purrdf_gts::v2::secure::Policy::strict(&[[0; 32]], &[2]);
         let secure =
             purrdf_gts::v2::secure::Acceptance::from_sparse(&answer, policy, &[0; 32]).unwrap();
         assert_eq!(

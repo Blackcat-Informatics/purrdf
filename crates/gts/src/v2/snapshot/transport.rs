@@ -15,7 +15,7 @@ use crate::v2::{
 pub(in crate::v2) const REGISTRY: NonZeroU64 =
     NonZeroU64::new(3).expect("registry three is nonzero");
 pub(in crate::v2) const TYPE: u8 = crate::v2::FrameType::Snapshot as u8;
-pub(super) const HEADER: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
+pub(in crate::v2) const HEADER: [u8; 11] = [0x87, 1, 2, 3, 1, 0x81, 1, 0x81, 1, 0x81, 1];
 
 /// The role authenticated inside a snapshot frame's decoded payload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

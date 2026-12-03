@@ -131,9 +131,10 @@ purrdf_lex::variant_from!(CoSignError { Write(SegmentWriteError) });
 /// Returns a typed refusal for unreadable framing or final header, an
 /// unavailable link hash or registry, a final resync scope, or a signing or allocation
 /// failure. A refusal leaves the file bytes unchanged.
-pub fn append_cosigned_commit(
+pub fn append_cosigned_commit<'a>(
     file: &mut Vec<u8>,
     signers: &[SigningKeyRef<'_>],
+    mode: impl Into<super::CompositeSigning<'a>>,
 ) -> Result<Digest, CoSignError> {
     if signers.is_empty() {
         return Err(CoSignError::NoSigner);
@@ -142,7 +143,13 @@ pub fn append_cosigned_commit(
     if prefix.range.count().get() == u64::MAX {
         return Err(SegmentWriteError::RangeFull(RangeFull).into());
     }
-    let commit = SignedCommit::prepare(&prefix.opener, &prefix.head, &prefix.range, signers)?;
+    let commit = SignedCommit::prepare(
+        &prefix.opener,
+        &prefix.head,
+        &prefix.range,
+        signers,
+        mode.into(),
+    )?;
     let additional = commit
         .body()
         .len()

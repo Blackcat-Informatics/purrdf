@@ -12,15 +12,32 @@ use super::{
 };
 use crate::cose::{SigningKeyRef, composite};
 use crate::mldsa65;
-use crate::v2::signature::{
-    COMPOSITE, ED25519, SignatureRecord, key_identifier, signature_message,
-};
+use crate::v2::signature::{COMPOSITE, SignatureRecord, key_identifier, signature_message};
 use crate::v2::{HeldKey, SignatureInputs, SignatureStatus};
+
+/// Randomness for composite authorship. Pass a caller-owned random source to
+/// a signing API for hedged ML-DSA. Select deterministic output explicitly.
+pub enum CompositeSigning<'a> {
+    /// Obtain a fresh 32-byte randomizer for each signature.
+    Hedged(&'a mut dyn crate::writer::RandomnessProvider),
+    /// FIPS 204 deterministic signing for reproducible vectors.
+    Deterministic,
+}
+purrdf_hash::debug_non_exhaustive!(['a] CompositeSigning<'a> {});
+impl<'a, P: crate::writer::RandomnessProvider> From<&'a mut P> for CompositeSigning<'a> {
+    fn from(rng: &'a mut P) -> Self {
+        Self::Hedged(rng)
+    }
+}
 
 /// Failure preparing a signature list before a commit is appended.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum SignatureWriteError {
+    /// The supplied key has no GTS v2 signature algorithm.
+    UnsupportedKey,
+    /// The host could not supply a fresh randomizer.
+    Randomness(crate::writer::RandomnessError),
     /// The same algorithm and public key were supplied twice.
     DuplicateKey {
         /// GTS registry algorithm code.
@@ -41,6 +58,12 @@ pub enum SignatureWriteError {
 impl fmt::Display for SignatureWriteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Randomness(error) => {
+                write!(f, "could not obtain composite signing randomness ({error})")
+            }
+            Self::UnsupportedKey => {
+                f.write_str("GTS v2 signing requires an ML-DSA-65 and Ed25519 composite key")
+            }
             Self::DuplicateKey { algorithm, key_id } => write!(
                 f,
                 "duplicate GTS signature key {} for algorithm {algorithm}",
@@ -61,6 +84,7 @@ impl fmt::Display for SignatureWriteError {
 }
 
 purrdf_lex::error_source!(SignatureWriteError {
+    Randomness,
     Preparation,
     Signing,
     Verification
@@ -68,6 +92,8 @@ purrdf_lex::error_source!(SignatureWriteError {
 
 impl purrdf_hash::error::StructuredError for SignatureWriteError {
     purrdf_hash::error_visit! {
+        Randomness(cause) => "gts-v2-randomness" {"cause" => Cause(cause)},
+        UnsupportedKey => "gts-v2-signature-unsupported-key" {},
         DuplicateKey { algorithm, key_id } => "gts-v2-duplicate-signing-key" {
             "algorithm" => Unsigned(u128::from(*algorithm)), "key_id" => Bytes(key_id),
         },
@@ -84,7 +110,7 @@ purrdf_lex::variant_from!(SignatureWriteError {
 purrdf_lex::variant_from!(SegmentWriteError { Signature(SignatureWriteError) });
 
 impl<W: Write> SegmentWriter<W> {
-    /// Append a commit with deterministic, individually self-verified signatures.
+    /// Append a commit with individually self-verified composite signatures.
     ///
     /// Supply dedicated component keys for composite signers. The signature
     /// records are written in deterministic order. An empty signer list
@@ -92,16 +118,23 @@ impl<W: Write> SegmentWriter<W> {
     /// # Errors
     /// A preparation failure leaves the current head and sink intact. A
     /// failed sink write prevents further appends.
-    pub fn add_signed_commit(
+    pub fn add_signed_commit<'a>(
         &mut self,
         signers: &[SigningKeyRef<'_>],
+        mode: impl Into<CompositeSigning<'a>>,
     ) -> Result<Digest, SegmentWriteError> {
         if signers.is_empty() {
             return self.add_commit();
         }
 
         let predecessor = self.append_head()?;
-        let commit = SignedCommit::prepare(&self.opener, &predecessor, &self.range, signers)?;
+        let commit = SignedCommit::prepare(
+            &self.opener,
+            &predecessor,
+            &self.range,
+            signers,
+            mode.into(),
+        )?;
         self.append_with(FrameType::Commit, |sink, _| {
             sink.write_all(commit.body())?;
             sink.write_all(commit.signatures())?;
@@ -123,6 +156,7 @@ impl SignedCommit {
         predecessor: &Digest,
         range: &crate::v2::Range,
         signers: &[SigningKeyRef<'_>],
+        mode: CompositeSigning<'_>,
     ) -> Result<Self, SegmentWriteError> {
         let count = range.count().get() - 1;
         let root = range.root();
@@ -135,7 +169,7 @@ impl SignedCommit {
         })
         .map_err(SignatureWriteError::Preparation)?;
         let remaining = tail.len();
-        let signatures = prepare_signatures(signers, opener, &identifier)?;
+        let signatures = prepare_signatures(signers, opener, &identifier, mode)?;
         Ok(Self {
             body_length: body.len() - remaining,
             body,
@@ -154,28 +188,19 @@ impl SignedCommit {
 }
 
 struct Signer<'a> {
-    algorithm: u64,
     key_id: Digest,
-    key: SigningKeyRef<'a>,
+    key: &'a composite::SigningKey,
 }
 
 impl<'a> Signer<'a> {
-    fn from_key(key: SigningKeyRef<'a>) -> Self {
-        let (algorithm, key_id) = match key {
-            SigningKeyRef::Ed25519(key) => (
-                ED25519,
-                key_identifier(ED25519, key.verifying_key().as_bytes()),
-            ),
-            SigningKeyRef::Composite(key) => (
-                COMPOSITE,
-                key_identifier(COMPOSITE, &key.verifying_key().to_bytes()),
-            ),
+    fn from_key(key: SigningKeyRef<'a>) -> Result<Self, SignatureWriteError> {
+        let SigningKeyRef::Composite(key) = key else {
+            return Err(SignatureWriteError::UnsupportedKey);
         };
-        Self {
-            algorithm,
-            key_id,
+        Ok(Self {
+            key_id: key_identifier(COMPOSITE, &key.verifying_key().to_bytes()),
             key,
-        }
+        })
     }
 
     fn sign(
@@ -183,24 +208,25 @@ impl<'a> Signer<'a> {
         header: &Digest,
         frame: &Digest,
         output: &mut Buffer,
+        mode: &mut CompositeSigning<'_>,
     ) -> Result<(), SignatureWriteError> {
-        let message = signature_message(self.algorithm, &self.key_id, header, frame);
-        match self.key {
-            SigningKeyRef::Ed25519(key) => self.verify_record(
-                header,
-                frame,
-                key.verifying_key().as_bytes(),
-                &key.sign(&message).to_bytes(),
-                output,
-            ),
-            SigningKeyRef::Composite(key) => self.verify_record(
-                header,
-                frame,
-                &key.verifying_key().to_bytes(),
-                &key.sign_deterministic(&message)?.to_bytes(),
-                output,
-            ),
-        }
+        let message = signature_message(COMPOSITE, &self.key_id, header, frame);
+        let sig = match mode {
+            CompositeSigning::Hedged(rng) => {
+                let mut rnd = purrdf_hash::SecretArray::new([0; 32]);
+                rng.fill_randomizer(&mut rnd)
+                    .map_err(SignatureWriteError::Randomness)?;
+                self.key.sign_hedged(&message, &rnd)?
+            }
+            CompositeSigning::Deterministic => self.key.sign_deterministic(&message)?,
+        };
+        self.verify_record(
+            header,
+            frame,
+            &self.key.verifying_key().to_bytes(),
+            &sig.to_bytes(),
+            output,
+        )
     }
 
     fn verify_record(
@@ -213,11 +239,11 @@ impl<'a> Signer<'a> {
     ) -> Result<(), SignatureWriteError> {
         let held = HeldKey {
             key_id: self.key_id,
-            algorithm: self.algorithm,
+            algorithm: COMPOSITE,
             public_key,
         };
         let record = SignatureRecord {
-            algorithm: self.algorithm,
+            algorithm: COMPOSITE,
             key_id: &self.key_id,
             value,
         };
@@ -226,7 +252,7 @@ impl<'a> Signer<'a> {
             return Err(SignatureWriteError::Rejected(status));
         }
         head::write_head(output, head::ARRAY, 3)?;
-        head::write_head(output, head::UNSIGNED, self.algorithm)?;
+        head::write_head(output, head::UNSIGNED, COMPOSITE)?;
         head::write_bytes(output, &self.key_id)?;
         head::write_bytes(output, value)?;
         Ok(())
@@ -246,11 +272,12 @@ pub(in crate::v2) fn prepare_snapshot_authority(
     key: SigningKeyRef<'_>,
     header: &Digest,
     max_decoded: u64,
+    mut mode: CompositeSigning<'_>,
     encode: impl FnOnce(&Digest, &mut Buffer) -> io::Result<()>,
 ) -> Result<PreparedAuthority, crate::v2::snapshot::SnapshotError> {
     use crate::v2::snapshot::{SnapshotError, SnapshotRole};
 
-    let signer = Signer::from_key(key);
+    let signer = Signer::from_key(key).map_err(SegmentWriteError::from)?;
     let mut payload = Buffer::default();
     payload.write_all(&[0x82, SnapshotRole::Authority as u8])?;
     encode(&signer.key_id, &mut payload)?;
@@ -262,7 +289,7 @@ pub(in crate::v2) fn prepare_snapshot_authority(
     let (digest, identifier) = super::snapshot_frame_body(&mut frame, header, &payload.0)?;
     frame.write_all(&[0x81])?;
     signer
-        .sign(header, &identifier, &mut frame)
+        .sign(header, &identifier, &mut frame, &mut mode)
         .map_err(SegmentWriteError::from)?;
     let encoded = frame.0.len();
     let mut range = crate::v2::Range::new(header);
@@ -283,17 +310,20 @@ fn prepare_signatures(
     keys: &[SigningKeyRef<'_>],
     header: &Digest,
     frame: &Digest,
+    mut mode: CompositeSigning<'_>,
 ) -> Result<Buffer, SignatureWriteError> {
     let mut signers = Vec::new();
     signers
         .try_reserve_exact(keys.len())
         .map_err(io::Error::other)?;
-    signers.extend(keys.iter().copied().map(Signer::from_key));
-    signers.sort_unstable_by_key(|signer| (signer.algorithm, signer.key_id));
+    for &key in keys {
+        signers.push(Signer::from_key(key)?);
+    }
+    signers.sort_unstable_by_key(|signer| signer.key_id);
     for pair in signers.windows(2) {
-        if pair[0].algorithm == pair[1].algorithm && pair[0].key_id == pair[1].key_id {
+        if pair[0].key_id == pair[1].key_id {
             return Err(SignatureWriteError::DuplicateKey {
-                algorithm: pair[0].algorithm,
+                algorithm: COMPOSITE,
                 key_id: pair[0].key_id,
             });
         }
@@ -301,14 +331,14 @@ fn prepare_signatures(
     let mut output = Buffer::default();
     head::write_head(&mut output, head::ARRAY, keys.len() as u64)?;
     for signer in &signers {
-        signer.sign(header, frame, &mut output)?;
+        signer.sign(header, frame, &mut output, &mut mode)?;
     }
     Ok(output)
 }
 
 #[cfg(test)]
 mod tests {
-    use purrdf_ed25519::SigningKey;
+    use crate::cose::composite::SigningKey;
     use purrdf_testkit::error_capture::Capture;
 
     use crate::v2::{Item, ReadCapacity, ReadGraph, read_with_signature_inputs};
@@ -320,8 +350,8 @@ mod tests {
 
     #[test]
     fn a_failed_self_check_exposes_its_native_status_before_writing() {
-        let key = SigningKey::from_bytes(&[7; 32]);
-        let signer = Signer::from_key(SigningKeyRef::Ed25519(&key));
+        let key = SigningKey::from_bytes(&[7; 64]).unwrap();
+        let signer = Signer::from_key(SigningKeyRef::Composite(&key)).unwrap();
         let header = [1; 32];
         let frame = [2; 32];
         let mut bytes = Buffer::default();
@@ -329,7 +359,7 @@ mod tests {
             .verify_record(
                 &header,
                 &frame,
-                key.verifying_key().as_bytes(),
+                &key.verifying_key().to_bytes(),
                 &[0; 63],
                 &mut bytes,
             )
@@ -338,14 +368,21 @@ mod tests {
         assert_eq!(status.code, "gts-v2-signature-invalid");
         assert_eq!(status.child("reason").code, "gts-v2-signature-value-length");
         assert_eq!(bytes.0, [] as [u8; 0]);
-        signer.sign(&header, &frame, &mut bytes).unwrap();
+        signer
+            .sign(
+                &header,
+                &frame,
+                &mut bytes,
+                &mut super::CompositeSigning::Deterministic,
+            )
+            .unwrap();
         assert_ne!(bytes.0, [] as [u8; 0]);
     }
 
     #[test]
     fn an_unidentified_item_preserves_non_commit_signature_coverage() {
-        let key = SigningKey::from_bytes(&[9; 32]);
-        let signer = Signer::from_key(SigningKeyRef::Ed25519(&key));
+        let key = SigningKey::from_bytes(&[9; 64]).unwrap();
+        let signer = Signer::from_key(SigningKeyRef::Composite(&key)).unwrap();
         let mut writer = SegmentWriter::new(Vec::new()).unwrap();
         writer.add_blob(b"first", None).unwrap();
         let second = writer.sink.len();
@@ -353,7 +390,12 @@ mod tests {
         let mut signatures = Buffer::default();
         head::write_head(&mut signatures, head::ARRAY, 1).unwrap();
         signer
-            .sign(&writer.opener, writer.head().unwrap(), &mut signatures)
+            .sign(
+                &writer.opener,
+                writer.head().unwrap(),
+                &mut signatures,
+                &mut super::CompositeSigning::Deterministic,
+            )
             .unwrap();
         let mut bytes = writer.into_inner();
         assert_eq!(bytes.pop(), Some(0x80));
@@ -374,7 +416,7 @@ mod tests {
         let inputs = SignatureInputs::new(
             vec![signer.key_id],
             vec![HeldKey {
-                algorithm: signer.algorithm,
+                algorithm: super::COMPOSITE,
                 key_id: signer.key_id,
                 public_key: &public,
             }],

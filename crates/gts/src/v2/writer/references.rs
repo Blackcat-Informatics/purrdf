@@ -212,10 +212,10 @@ fn variant(output: &mut impl Write, tag: u64) -> io::Result<()> {
 mod tests {
     use std::borrow::Cow;
 
-    use purrdf_ed25519::SigningKey;
+    use crate::cose::composite::SigningKey;
 
     use crate::cose::SigningKeyRef;
-    use crate::v2::signature::{ED25519, key_identifier};
+    use crate::v2::signature::{COMPOSITE, key_identifier};
     use crate::v2::{
         HeldKey, ReadCapacity, ReadGraph, Referent, ResolvedLeaf, SignatureInputs, Term,
         Visibility, read, read_with_signature_inputs,
@@ -293,17 +293,20 @@ mod tests {
         writer
             .add_rdf_with_references(&original.rdf, &original.references)
             .unwrap();
-        let key = SigningKey::from_bytes(&[42; 32]);
+        let key = SigningKey::from_bytes(&[42; 64]).unwrap();
         writer
-            .add_signed_commit(&[SigningKeyRef::Ed25519(&key)])
+            .add_signed_commit(
+                &[SigningKeyRef::Composite(&key)],
+                crate::v2::CompositeSigning::Deterministic,
+            )
             .unwrap();
         let bytes = writer.into_inner();
         let public_key = key.verifying_key().to_bytes();
-        let key_id = key_identifier(ED25519, &public_key);
+        let key_id = key_identifier(COMPOSITE, &public_key);
         let keys = SignatureInputs::new(
             vec![key_id],
             vec![HeldKey {
-                algorithm: ED25519,
+                algorithm: COMPOSITE,
                 key_id,
                 public_key: &public_key,
             }],

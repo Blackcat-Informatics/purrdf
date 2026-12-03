@@ -56,7 +56,7 @@ impl ContentShape {
     const fn fields(frame_type: Option<FrameType>, offset: usize) -> Self {
         let fields: &[Field] = match frame_type {
             None => &[],
-            Some(FrameType::Snapshot) => &[Record(0)],
+            Some(FrameType::Snapshot | FrameType::Certification) => &[Record(0)],
             Some(FrameType::Terms) => &[Record(4), Uint, Runs, Uint, Uint],
             Some(
                 FrameType::Quads

@@ -20,16 +20,16 @@ pub(super) fn hash(parts: &[&[u8]], out: &mut [u8]) {
     sponge.finalize().squeeze(out);
 }
 
-pub(super) fn matrix(rho: &[u8]) -> Result<Vec<Poly>, Error> {
-    let mut matrix = vec![[0; N]; K * L];
-    for row in 0..K {
-        for column in 0..L {
+pub(super) fn matrix(rho: &[u8], rows: usize, columns: usize) -> Result<Vec<Poly>, Error> {
+    let mut matrix = vec![[0; N]; rows * columns];
+    for row in 0..rows {
+        for column in 0..columns {
             let mut sponge = Shake128::new();
             sponge.update(rho);
             sponge.update(&[column as u8, row as u8]);
             uniform(
                 &mut sponge.finalize(),
-                &mut matrix[row * L + column],
+                &mut matrix[row * columns + column],
                 CANDIDATE_LIMIT,
             )?;
         }
@@ -122,11 +122,11 @@ pub(super) fn mask(seed: &[u8], nonce: u16) -> SecretPolys {
     polys
 }
 
-pub(super) fn challenge(seed: &[u8]) -> Result<SecretPolys, Error> {
-    challenge_with_budget(seed, CANDIDATE_LIMIT)
+pub(super) fn challenge(seed: &[u8], weight: usize) -> Result<SecretPolys, Error> {
+    challenge_with_budget(seed, weight, CANDIDATE_LIMIT)
 }
 
-fn challenge_with_budget(seed: &[u8], budget: usize) -> Result<SecretPolys, Error> {
+fn challenge_with_budget(seed: &[u8], weight: usize, budget: usize) -> Result<SecretPolys, Error> {
     let mut sponge = Shake256::new();
     sponge.update(seed);
     let mut reader = sponge.finalize();
@@ -142,7 +142,7 @@ fn challenge_with_budget(seed: &[u8], budget: usize) -> Result<SecretPolys, Erro
         let mut challenge = SecretPolys::zeros(1);
         let poly = &mut challenge.0[0];
         let mut attempts = 0;
-        for index in N - 49..N {
+        for index in N - weight..N {
             let position = loop {
                 if attempts == budget {
                     return Err(Error::SamplingExhausted);
@@ -158,7 +158,7 @@ fn challenge_with_budget(seed: &[u8], budget: usize) -> Result<SecretPolys, Erro
             // Challenge positions depend on the commitment hash, which is part of
             // the public signature, not on a private polynomial coefficient.
             poly[index] = poly[position];
-            poly[position] = 1 - 2 * ((signs[0] >> (index + 49 - N)) & 1) as i32;
+            poly[position] = 1 - 2 * ((signs[0] >> (index + weight - N)) & 1) as i32;
         }
         Ok(challenge)
     })();
@@ -192,7 +192,7 @@ mod tests {
             Err(Error::SamplingExhausted)
         );
         assert!(matches!(
-            challenge_with_budget(&[0; 48], 1),
+            challenge_with_budget(&[0; 48], 49, 1),
             Err(Error::SamplingExhausted)
         ));
         assert_eq!(public, [0; N]);
@@ -211,14 +211,14 @@ mod tests {
                 assert_eq!(bounded_result, Ok(()));
                 assert!(public.iter().all(|&x| (0..Q).contains(&x)));
                 assert!(private.iter().all(|&x| (-4..=4).contains(&x)));
-                assert!(challenge_with_budget(&[0xa5; 48], budget).is_ok());
+                assert!(challenge_with_budget(&[0xa5; 48], 49, budget).is_ok());
             } else {
                 assert_eq!(uniform_result, Err(Error::SamplingExhausted));
                 assert_eq!(bounded_result, Err(Error::SamplingExhausted));
                 assert_eq!(public, [0; N]);
                 assert_eq!(private, [0; N]);
                 assert!(matches!(
-                    challenge_with_budget(&[0xa5; 48], budget),
+                    challenge_with_budget(&[0xa5; 48], 49, budget),
                     Err(Error::SamplingExhausted)
                 ));
             }

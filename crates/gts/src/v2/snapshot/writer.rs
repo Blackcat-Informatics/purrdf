@@ -86,12 +86,18 @@ impl<W: Write> SnapshotWriter<W> {
     ///
     /// # Errors
     /// Propagates capacity, signature preparation, extent and sink failures.
-    pub fn append_derivation(
+    pub fn append_derivation<'a>(
         &mut self,
         certified: &CertifiedDerivation<'_>,
         key: SigningKeyRef<'_>,
+        mode: impl Into<crate::v2::CompositeSigning<'a>>,
     ) -> Result<SnapshotLocation, SnapshotError> {
-        self.append_authority(certified, key, CertifiedDerivation::write_statement)
+        self.append_authority(
+            certified,
+            key,
+            mode.into(),
+            CertifiedDerivation::write_statement,
+        )
     }
 
     /// Publish a portable signed segment selecting a release of this history.
@@ -99,25 +105,33 @@ impl<W: Write> SnapshotWriter<W> {
     ///
     /// # Errors
     /// Propagates capacity, signature preparation, extent and sink failures.
-    pub fn append_checkpoint(
+    pub fn append_checkpoint<'a>(
         &mut self,
         checkpoint: &PublicCheckpoint,
         key: SigningKeyRef<'_>,
+        mode: impl Into<crate::v2::CompositeSigning<'a>>,
     ) -> Result<SnapshotLocation, SnapshotError> {
-        self.append_authority(checkpoint, key, PublicCheckpoint::write_statement)
+        self.append_authority(
+            checkpoint,
+            key,
+            mode.into(),
+            PublicCheckpoint::write_statement,
+        )
     }
 
     fn append_authority<T>(
         &mut self,
         statement: &T,
         key: SigningKeyRef<'_>,
+        mode: crate::v2::CompositeSigning<'_>,
         encode: impl FnOnce(&T, &[u8; 32], &mut Buffer) -> std::io::Result<()>,
     ) -> Result<SnapshotLocation, SnapshotError> {
         let predecessor = self.previous.ok_or(SegmentWriteError::IncompleteFrame)?;
         let header = opener();
-        let frame = prepare_snapshot_authority(key, &header, self.max_decoded, |id, sink| {
-            encode(statement, id, sink)
-        })?;
+        let frame =
+            prepare_snapshot_authority(key, &header, self.max_decoded, mode, |id, sink| {
+                encode(statement, id, sink)
+            })?;
         if frame.encoded > super::authority::MAX_AUTHORITY_FRAME {
             return Err(SnapshotError::Extent);
         }

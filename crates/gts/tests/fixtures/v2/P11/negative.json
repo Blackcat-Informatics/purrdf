@@ -1,0 +1,260 @@
+{
+  "schema": 1,
+  "verification_time": "2027-01-01T00:00:00Z",
+  "mode": 2,
+  "cases": [
+    {
+      "name": "prefix-sha512",
+      "source": "archival-2",
+      "patches": [
+        [
+          44457,
+          "d497a58fcf2a469cee8b1a4af1dbd6f6a19214017cd0762b8aa98b5f874ae7bd"
+        ],
+        [
+          44787,
+          "cb"
+        ],
+        [
+          88612,
+          "60d0e6bd88bd06c37388998496ccbd64ffcdd3c06cb641c3813d6d9d5e1c738b"
+        ],
+        [
+          88654,
+          "8261b17aa2684d19fef58c962f37d23078531147418911a925ce79547be1262e"
+        ],
+        [
+          88726,
+          "0d700605d421e4556fcedae1bd2f8ecabeab465b12eea9d273948268b58db596"
+        ]
+      ],
+      "sha256": "c9a9cd9af0314013d97d93203b01d65102dc78f2015c99f2288f000aa9338fc5",
+      "expect": {
+        "status": "invalid",
+        "head": "archival-1"
+      }
+    },
+    {
+      "name": "prefix-sha3-512",
+      "source": "archival-2",
+      "patches": [
+        [
+          44457,
+          "79a6c84fdcb56725b71c3c6887f81d8c4762f832a1ec170bda9187c441ad3d96"
+        ],
+        [
+          44855,
+          "0d"
+        ],
+        [
+          88612,
+          "6c163e394acf4c6734f1523f958dccc17abc0bacaa51c901d1b32d1f77f934af"
+        ],
+        [
+          88654,
+          "726be60b451d1cfa6eaf014a2e46f2ea69da98048b5208bb31bf6d77af955740"
+        ],
+        [
+          88726,
+          "949005a46b2f94845eb320f604a2507bab4039e594e5826cde8f74bdde53d553"
+        ]
+      ],
+      "sha256": "86987e3a8ffe08fb128cb37b6e957f235c512bcecdc362a3944eee97d1f59b93",
+      "expect": {
+        "status": "invalid",
+        "head": "archival-1"
+      }
+    },
+    {
+      "name": "wrong-predecessor-sha3-512",
+      "source": "archival-2",
+      "patches": [
+        [
+          44457,
+          "9fcd844957a962e15263b35deb68bdc41035cdb104f5efb467768fa8ce624828"
+        ],
+        [
+          44715,
+          "a5"
+        ],
+        [
+          88612,
+          "be10dbedc9b90d5374bdc744ac192b1e4ba2144f52ad61ab31c26489f5a87f91"
+        ],
+        [
+          88654,
+          "888fdd19040c2d9a637dde60d1c5d64fee339ee121f46a7fd2682ed16aad203e"
+        ],
+        [
+          88726,
+          "053d740e9a1efce0caba32c28310d19056def6f90352bfe7434b9fbb9bc90196"
+        ]
+      ],
+      "sha256": "30a4812d1532ec4e3c09e8a20ea0fe1a47e43786e80929dee7a41b93c055c981",
+      "expect": {
+        "status": "invalid",
+        "head": "archival-1"
+      }
+    },
+    {
+      "name": "aligned-signature",
+      "source": "aligned",
+      "mode": 1,
+      "patches": [
+        [
+          147,
+          "882b8249b39cb325b024f30f912cd67af680f8a26bba2028ac4a5884f719846a"
+        ],
+        [
+          8691,
+          "43"
+        ],
+        [
+          9384,
+          "98ac6c64a590493cc2b3b264474d77c36bfc572aa6ddb34dacf34c4f6523fa5e"
+        ],
+        [
+          9426,
+          "b833ed167c18ab56f3dda3232ef162dd6dfcc4853b87e2ecee5af3f5d5af5ff2"
+        ],
+        [
+          9498,
+          "87513187e25301aa7dc91bdf69b693d626ceaf8006364749b2329960dc760edb"
+        ]
+      ],
+      "sha256": "285723388a036511bc6b65e1adae5d5ce07f92adc7f6644fcc0446ed9835c23f",
+      "expect": {
+        "status": "invalid",
+        "head": null
+      }
+    },
+    {
+      "name": "timestamp-signature",
+      "source": "archival-1",
+      "patches": [
+        [
+          147,
+          "078c4a906925bd6739a0b2f80ec53c28d8dda7a7852c4cf7081661400c569610"
+        ],
+        [
+          43472,
+          "38"
+        ],
+        [
+          44163,
+          "4c18963e5b6468894ef5c318f9a7b09306ce9e0b4891ef25bd9234619262546c"
+        ],
+        [
+          44205,
+          "8a51cbd6254093572fa11ca6c5b3f01ed3fb02ffa72bb7424b145faa51c96d0b"
+        ],
+        [
+          44277,
+          "c2689eee607da955fa38809371aab6a5b6994afa5f22cc85512f674bc4ea071a"
+        ]
+      ],
+      "sha256": "c3cc4acb4d81c66d96f3e02ec14cbf8dff0b5d25d2d861fb933c0b7c1963d33d",
+      "expect": {
+        "status": "invalid",
+        "head": null
+      }
+    },
+    {
+      "name": "ml-grant-absent",
+      "source": "archival-3-rotation",
+      "omit_grant": "ml-2",
+      "sha256": "42c5bc07433f6f09401f74d8f57f2e6a43685d583a266dde58bac3807bebbef1",
+      "expect": {
+        "status": "untrusted",
+        "head": "archival-2"
+      }
+    },
+    {
+      "name": "slh-grant-absent",
+      "source": "archival-3-rotation",
+      "omit_grant": "slh-2",
+      "sha256": "42c5bc07433f6f09401f74d8f57f2e6a43685d583a266dde58bac3807bebbef1",
+      "expect": {
+        "status": "untrusted",
+        "head": "archival-2"
+      }
+    },
+    {
+      "name": "aligned-downgrade",
+      "source": "aligned",
+      "sha256": "c2031eb78cdf582e01ec4c9b66bc867b7be4169ff080a424580be51d34aa7820",
+      "expect": {
+        "status": "absent",
+        "head": null
+      }
+    },
+    {
+      "name": "torn-successor",
+      "source": "archival-2",
+      "truncate": 88758,
+      "sha256": "8a4c681b4227e2fdac39e5cec1881c05326656062b6516ba931c6586c6fd30fb",
+      "expect": {
+        "status": "torn",
+        "head": "archival-1"
+      }
+    },
+    {
+      "name": "withheld-successor",
+      "source": "archival-1",
+      "checkpoint": "archival-2",
+      "sha256": "6e82d6bb45a63ef5092809f8960208d8988a6d339a1c6e903679c4ca8c4fb4a2",
+      "expect": {
+        "status": "checkpoint_mismatch",
+        "head": "archival-1"
+      }
+    },
+    {
+      "name": "link-limit",
+      "source": "archival-2",
+      "limits": {
+        "links": 1
+      },
+      "sha256": "be2052fd2a01bd4681c332955145bf77e54e8e3ff8a28c1b99c07f3c1d020231",
+      "expect": {
+        "status": "refused",
+        "head": "archival-1"
+      }
+    },
+    {
+      "name": "no-crypto-budget",
+      "source": "archival-1",
+      "limits": {
+        "crypto_operations": 0
+      },
+      "sha256": "6e82d6bb45a63ef5092809f8960208d8988a6d339a1c6e903679c4ca8c4fb4a2",
+      "expect": {
+        "status": "refused",
+        "head": null
+      }
+    },
+    {
+      "name": "no-crl-budget",
+      "source": "archival-1",
+      "limits": {
+        "crls": 0
+      },
+      "sha256": "6e82d6bb45a63ef5092809f8960208d8988a6d339a1c6e903679c4ca8c4fb4a2",
+      "expect": {
+        "status": "refused",
+        "head": null
+      }
+    },
+    {
+      "name": "evidence-size-limit",
+      "source": "archival-1",
+      "limits": {
+        "evidence_bytes": 4096
+      },
+      "sha256": "6e82d6bb45a63ef5092809f8960208d8988a6d339a1c6e903679c4ca8c4fb4a2",
+      "expect": {
+        "status": "refused",
+        "head": null
+      }
+    }
+  ]
+}

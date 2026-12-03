@@ -61,6 +61,8 @@ pub enum FrameType {
     Sealed = 18,
     /// Native snapshot metadata or layout payload from the registry-three proposal.
     Snapshot = 19,
+    /// Advanced certification of exact archive bytes.
+    Certification = 20,
 }
 
 impl FrameType {
@@ -107,13 +109,14 @@ impl FrameType {
     /// Resolve core types and the snapshot type when the segment declares its registry.
     #[must_use]
     pub const fn from_registry(code: u64, registry: NonZeroU64) -> Option<Self> {
-        if code == Self::Snapshot as u64
-            && registry.get() >= super::snapshot::transport::REGISTRY.get()
-        {
-            Some(Self::Snapshot)
-        } else {
-            Self::from_code(code)
+        if registry.get() >= super::snapshot::transport::REGISTRY.get() {
+            match code {
+                19 => return Some(Self::Snapshot),
+                20 => return Some(Self::Certification),
+                _ => {}
+            }
         }
+        Self::from_code(code)
     }
 
     /// The registry's critical flag.
@@ -121,7 +124,12 @@ impl FrameType {
     pub const fn critical(self) -> bool {
         !matches!(
             self,
-            Self::Commit | Self::Index | Self::Parity | Self::Keys | Self::Snapshot
+            Self::Commit
+                | Self::Index
+                | Self::Parity
+                | Self::Keys
+                | Self::Snapshot
+                | Self::Certification
         )
     }
 
@@ -548,7 +556,7 @@ impl<'a> FrameEnvelope<'a> {
                 self.start(FrameField::Transparent),
             ));
         }
-        if known == Some(FrameType::Snapshot)
+        if matches!(known, Some(FrameType::Snapshot | FrameType::Certification))
             && !self.content_elision().map_or_else(
                 || self.field(FrameField::Content) == [0x80],
                 |content| content.empty_record,

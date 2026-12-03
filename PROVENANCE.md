@@ -151,11 +151,18 @@ The whole-blob writer,
 range commitments and signature verification follow [P4](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/P4.md),
 [P5](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/P5.md)
 and [P6](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/P6.md)
-at `c646f9d98be7ff31ceb0cb96695ee5ccc75db04a`. Signature verification and deterministic commit signing
+at `c646f9d98be7ff31ceb0cb96695ee5ccc75db04a`. Composite signature verification and commit signing
 use the P6 key identifier, signed subject, failure order, coverage and caller
 trust rules. Term
 reservations, dictionary payloads, row
 columns and RDF resolution follow [P3](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/P3.md).
+The independent certification reader verifies ML-DSA-87 and SLH-DSA-SHA2-256s
+using the public verification algorithms in [FIPS 204](https://doi.org/10.6028/NIST.FIPS.204)
+and [FIPS 205](https://doi.org/10.6028/NIST.FIPS.205). Detached signed attribute
+processing follows [RFC 9882](https://www.rfc-editor.org/rfc/rfc9882) and
+[RFC 9814](https://www.rfc-editor.org/rfc/rfc9814). The offline host adapter checks
+[RFC 3161](https://www.rfc-editor.org/rfc/rfc3161) timestamps and historical
+revocation evidence. The `P11` fixtures are frozen bytes from the GTS conformance corpus.
 GTS file-fold labelling uses the P3 record bodies and source identifiers,
 then runs the shared canonical labeller with the
 [L1 context](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/L1.md).

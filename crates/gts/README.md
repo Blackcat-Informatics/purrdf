@@ -29,6 +29,30 @@ reading. `v2::SegmentWriter` writes generation 2 segments to a caller-owned
 sink. The `reader` and `writer` modules below provide the generation 1
 interfaces.
 
+Generation 2 commit and snapshot signatures use the ML-DSA-65 and Ed25519 composite.
+Pass a mutable `writer::RandomnessProvider` for hedged signing. Select
+`v2::CompositeSigning::Deterministic` explicitly when fixed bytes are necessary.
+
+Use `v2::certification::Stream` or `verify` with an independently chosen archive,
+purpose, policy, verification time and resource limits. The CNSA-algorithm signing
+policy verifies a detached ML-DSA-87 CMS signature over a SHA-512 prefix digest.
+The archival policy checks ML-DSA-87 and SLH-DSA-SHA2-256s over both SHA-512 and
+SHA3-512, a trusted RFC 3161 timestamp and the immediately preceding archival carrier.
+An `Evidence` provider validates historical trust paths, revocation evidence, the
+timestamp authority and signer grants. Compare the returned head and extent with
+an independently retained checkpoint. After a complete forward read, use
+`into_prefix`, sign its `statement`, obtain the timestamp, and call `certify` to
+verify and serialize the complete append off-sink.
+
+The `verify_certification` example checks an immutable archive using OpenSSL.
+Run it with the file, an independently trusted configuration directory and a fresh
+scratch directory path. Supply the issuing CA as `root.der`. Its `policy.json`
+names the archive as 32-byte hex, the purpose, `mode` (`aligned` or `archival`),
+Unix `verification_time`, DER certificate filenames in the `ml` and `slh` arrays,
+and the checkpoint's `sequence`, `offset`, `length`, `sha512` and `sha3_512`.
+Archival configuration also names the DER TSA certificate in `tsa` and the
+hexadecimal DER OID contents of its timestamp policy in `tsa_policy_der_oid`.
+
 The generation 2 reader reports false canonical term and row order
 declarations at their frame offsets and retains the decoded content.
 It reports chunk declarations with no reference in their segment, including

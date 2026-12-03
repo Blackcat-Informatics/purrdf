@@ -78,7 +78,10 @@ fn authenticated_v2_rows_fixture() -> (Vec<u8>, String, String) {
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
     writer.add_rdf(&fold).unwrap();
     let head = writer
-        .add_signed_commit(&[SigningKeyRef::Composite(&signing_key)])
+        .add_signed_commit(
+            &[SigningKeyRef::Composite(&signing_key)],
+            purrdf_gts::v2::CompositeSigning::Deterministic,
+        )
         .unwrap();
     let bytes = writer.into_inner();
     let ReadGraph::Second(graph) = purrdf_gts::v2::read(&bytes, ReadCapacity::default()).unwrap()
