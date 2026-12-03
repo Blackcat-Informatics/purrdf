@@ -13,6 +13,7 @@ mod item;
 mod link;
 mod parity;
 mod payload;
+mod profile;
 mod range;
 mod rdf;
 mod read;
@@ -57,6 +58,10 @@ pub use parity::{
 pub use payload::{
     PayloadBudget, PayloadCapacity, PayloadCheck, PayloadDamage, PayloadRefusal,
     PayloadResourceError, PayloadState, StoredState,
+};
+pub use profile::{
+    DistributionCheck, EvidenceCheck, ProfileCapability, ProfileCheck, ProfileViolation,
+    StreamCheck, WHOLE_PROFILE_CAPABILITIES,
 };
 pub use range::{CommitCheck, CommitClaim, Range, RangeFull};
 pub use rdf::{

@@ -10,13 +10,13 @@ use purrdf_core::canonical_labelling::{
 };
 use purrdf_gts::reader::GtsReadResource;
 use purrdf_gts::v2::{
-    ContentError, ContentLabellingRefusal, DetectionCapacity, FileEnd, FrameField, FramingDamage,
-    Header, IndexStorageItem, IndexStorageProblem, Item, ItemKind, Line, Lineage, LineageFinding,
-    LinkState, MalformedReason, ParityFindingKind, ParityRepairFailure, PayloadDamage,
-    PayloadOutcome, PayloadRefusal, PayloadUnchecked, RdfFold, RdfGraph, ReadCapacity, ReadFailure,
-    ReadGraph, ReadLimits, RebuildState, ResyncPast, ResyncReach, SegmentWriteError, SegmentWriter,
-    SignatureStatus, SignatureUnverified, Term, UnknownFrameType, ValueName, read,
-    read_with_limits, write_header, write_indexed_rdf_segment,
+    ContentError, ContentLabellingRefusal, DetectionCapacity, DistributionCheck, FileEnd,
+    FrameField, FramingDamage, Header, IndexStorageItem, IndexStorageProblem, Item, ItemKind, Line,
+    Lineage, LineageFinding, LinkState, MalformedReason, ParityFindingKind, ParityRepairFailure,
+    PayloadDamage, PayloadOutcome, PayloadRefusal, PayloadUnchecked, ProfileCheck, RdfFold,
+    RdfGraph, ReadCapacity, ReadFailure, ReadGraph, ReadLimits, RebuildState, ResyncPast,
+    ResyncReach, SegmentWriteError, SegmentWriter, SignatureStatus, SignatureUnverified, Term,
+    UnknownFrameType, ValueName, read, read_with_limits, write_header, write_indexed_rdf_segment,
 };
 use purrdf_lex::cbor::{DecodeErrorKind, StructuralError, head};
 
@@ -78,23 +78,33 @@ fn long_form_envelope_stays_opaque_and_preserves_the_opener_link() {
 }
 
 #[test]
-fn unchecked_profiles_are_reported_once_per_readable_segment() {
+fn implemented_profiles_are_checked_and_unknown_profiles_remain_unchecked() {
     let dist = include_bytes!("fixtures/v2/P7/profile__not-checked.profile-dist.bin");
     let unknown = include_bytes!("fixtures/v2/P7/profile__not-checked.profile-99.bin");
     let plain = SegmentWriter::new(Vec::new()).unwrap().into_inner();
     let bytes = [dist.as_slice(), &plain, unknown.as_slice()].concat();
     let graph = second(&bytes);
-    let [first, last] = graph.unchecked_profiles.as_slice() else {
-        panic!("the dist and unknown profiles are unchecked");
+    let [unchecked] = graph.unchecked_profiles.as_slice() else {
+        panic!("only the unknown profile remains unchecked");
     };
     assert_eq!(
-        (first.segment, first.offset, first.profile.get()),
-        (0, 0, 1)
-    );
-    assert_eq!(
-        (last.segment, last.offset, last.profile.get()),
+        (unchecked.segment, unchecked.offset, unchecked.profile.get()),
         (2, dist.len() + plain.len(), 99),
     );
+    let not_alone = graph
+        .profile_violations
+        .iter()
+        .find(|finding| {
+            finding.segment == 0
+                && finding.check == ProfileCheck::Distribution(DistributionCheck::NotAlone)
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "the distribution segment reports the other file segments: {:?}",
+                graph.profile_violations
+            )
+        });
+    assert_eq!(not_alone.count, Some(3));
     assert_eq!(graph.unsupported_registries, [] as [(usize, NonZeroU64); 0]);
     assert!(graph.into_complete_rdf().unwrap().lines().count() > 0);
 }
