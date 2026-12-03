@@ -56,6 +56,10 @@ pub use secure::{ForwardObservation, ForwardReadResult, SecureStream};
 pub use session::{Event, Resynchronization, Stream, Tail};
 pub use storage::Finding as StorageFinding;
 
+/// Numbered profile checks available in a forward read.
+pub const PROFILE_CAPABILITIES: &[crate::v2::ProfileCapability] =
+    &[crate::v2::profile::STREAM_CAPABILITY];
+
 mod arrival;
 mod blob_archive;
 mod chain;

@@ -6,6 +6,8 @@ use std::collections::TryReserveError;
 use crate::v2::fields::push;
 use crate::v2::{FrameType, IndexStorageItem, IndexStorageProblem, Item, ItemKind, WireError};
 
+use super::offsets::{LengthView, ProfileLength};
+
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Claim {
     Offsets(Result<bool, WireError>),
@@ -40,14 +42,52 @@ pub struct Finding {
 
 #[derive(Debug)]
 pub(super) struct Storage<'a> {
-    preceding_lengths: &'a [u64],
-    lengths: Vec<u64>,
+    preceding_lengths: LengthView<'a>,
+    lengths: LengthList,
+    first_pending_span_item: Option<usize>,
+    borrowed_span_item: Option<(usize, u64)>,
     last_index: Option<u64>,
     saw_hint: bool,
     saw_locator: bool,
     offsets: Option<Hint>,
     locator: Option<(IndexStorageItem, Hint)>,
     pub(super) snapshot: crate::v2::snapshot::ObservedClose,
+}
+
+#[derive(Debug)]
+enum LengthList {
+    Plain(Vec<u64>),
+    Stream(Vec<ProfileLength>),
+}
+
+impl LengthList {
+    const fn new(stream: bool) -> Self {
+        if stream {
+            Self::Stream(Vec::new())
+        } else {
+            Self::Plain(Vec::new())
+        }
+    }
+
+    const fn view(&self) -> LengthView<'_> {
+        match self {
+            Self::Plain(lengths) => LengthView::Plain(lengths.as_slice()),
+            Self::Stream(lengths) => LengthView::Stream(lengths.as_slice()),
+        }
+    }
+
+    fn push(&mut self, length: u64) -> Result<(), TryReserveError> {
+        match self {
+            Self::Plain(lengths) => push(lengths, length),
+            Self::Stream(lengths) => push(
+                lengths,
+                ProfileLength {
+                    length,
+                    missing_spans: 0,
+                },
+            ),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -85,12 +125,14 @@ impl Hint {
 }
 
 impl Storage<'_> {
-    pub(super) fn new(length: u64) -> Result<Self, TryReserveError> {
-        let mut lengths = Vec::new();
-        push(&mut lengths, length)?;
+    pub(super) fn new(length: u64, stream: bool) -> Result<Self, TryReserveError> {
+        let mut lengths = LengthList::new(stream);
+        lengths.push(length)?;
         Ok(Self {
-            preceding_lengths: &[],
+            preceding_lengths: LengthView::Plain(&[]),
             lengths,
+            first_pending_span_item: None,
+            borrowed_span_item: None,
             last_index: None,
             saw_hint: false,
             saw_locator: false,
@@ -107,12 +149,11 @@ impl Storage<'_> {
         kind: Option<FrameType>,
         mut emit: impl FnMut(Finding),
     ) -> Result<(), TryReserveError> {
-        self.lengths.try_reserve(1)?;
+        self.lengths.push(length)?;
         self.advance(None, &mut emit);
         if kind == Some(FrameType::Index) {
             self.last_index = Some(offset);
         }
-        self.lengths.push(length);
         Ok(())
     }
 
@@ -123,15 +164,18 @@ impl Storage<'_> {
         kind: ItemKind,
         emit: impl FnMut(Finding),
     ) -> Result<(), TryReserveError> {
-        let claim =
-            match kind {
-                ItemKind::Offsets => Claim::Offsets(item.offsets_match_wire(
-                    self.preceding_lengths.iter().chain(&self.lengths).copied(),
-                )),
-                ItemKind::Locator => Claim::Locator(item.locator_distance()),
-                ItemKind::SnapshotLocator => Claim::SnapshotLocator(item.snapshot_distance()),
-                _ => return self.frame(offset, item.bytes().len() as u64, None, emit),
-            };
+        let claim = match kind {
+            ItemKind::Offsets => Claim::Offsets(
+                item.offsets_match_wire(
+                    self.preceding_lengths
+                        .iter()
+                        .chain(self.lengths.view().iter()),
+                ),
+            ),
+            ItemKind::Locator => Claim::Locator(item.locator_distance()),
+            ItemKind::SnapshotLocator => Claim::SnapshotLocator(item.snapshot_distance()),
+            _ => return self.frame(offset, item.bytes().len() as u64, None, emit),
+        };
         self.hint(offset, item.bytes().len() as u64, claim, emit)
     }
 
@@ -142,14 +186,14 @@ impl Storage<'_> {
         claim: Claim,
         mut emit: impl FnMut(Finding),
     ) -> Result<(), TryReserveError> {
-        self.lengths.try_reserve(1)?;
+        let position = (self.preceding_lengths.len() + self.lengths.view().len()) as u64;
+        self.lengths.push(length)?;
         let item = match claim {
             Claim::Offsets(_) => IndexStorageItem::Offsets,
             Claim::Locator(_) => IndexStorageItem::Locator,
             Claim::SnapshotLocator(_) => IndexStorageItem::SnapshotLocator,
         };
         self.advance(Some(item), &mut emit);
-        let position = (self.preceding_lengths.len() + self.lengths.len()) as u64;
         match claim {
             Claim::Offsets(claim) if !self.saw_hint => {
                 self.offsets = Some(Hint::new(position, offset, length, claim));
@@ -171,8 +215,47 @@ impl Storage<'_> {
         }
         self.saw_hint = true;
         self.saw_locator |= item != IndexStorageItem::Offsets;
-        self.lengths.push(length);
         Ok(())
+    }
+
+    /// Key an unresolved opaque item's span count by its length-list slot.
+    /// The forward cursor needs no separately retained result history.
+    pub(super) fn hold_missing_spans(&mut self, (position, count): (u64, u64)) {
+        // The cadence only refers to items already admitted to the length list.
+        let index = position as usize;
+        let prefix = self.preceding_lengths.len();
+        if let LengthList::Stream(lengths) = &mut self.lengths {
+            if index < prefix {
+                // Only the last reaching item can be changed by a projection.
+                debug_assert!(self.borrowed_span_item.is_none());
+                self.borrowed_span_item = Some((index, count));
+            } else {
+                lengths[index - prefix].missing_spans = count;
+            }
+            self.first_pending_span_item.get_or_insert(index);
+        }
+    }
+
+    pub(super) fn due_spans(&mut self, mut report: impl FnMut(u64, u64)) {
+        let Some(start) = self.first_pending_span_item.take() else {
+            return;
+        };
+        let prefix = self.preceding_lengths.len();
+        let own = self.lengths.view();
+        let updated = self.borrowed_span_item.take();
+        for index in start..prefix + own.len() {
+            let stored = if index < prefix {
+                self.preceding_lengths.missing_spans(index)
+            } else {
+                own.missing_spans(index - prefix)
+            };
+            let count = updated
+                .filter(|(at, _)| index == *at)
+                .map_or(stored, |(_, count)| count);
+            if count != 0 {
+                report(index as u64, count);
+            }
+        }
     }
 
     pub(super) fn findings(&self) -> [Option<Finding>; 2] {
@@ -222,7 +305,9 @@ impl Storage<'static> {
     pub(super) fn snapshot(&self) -> Storage<'_> {
         Storage {
             preceding_lengths: self.lengths(),
-            lengths: Vec::new(),
+            lengths: LengthList::new(matches!(self.lengths, LengthList::Stream(_))),
+            first_pending_span_item: self.first_pending_span_item,
+            borrowed_span_item: None,
             last_index: self.last_index,
             saw_hint: self.saw_hint,
             saw_locator: self.saw_locator,
@@ -232,8 +317,8 @@ impl Storage<'static> {
         }
     }
 
-    pub(super) fn lengths(&self) -> &[u64] {
-        &self.lengths
+    pub(super) const fn lengths(&self) -> LengthView<'_> {
+        self.lengths.view()
     }
 }
 
@@ -260,7 +345,7 @@ mod tests {
         let bytes = include_bytes!("../../../tests/fixtures/v2/P7/idx-suppress.true.bin");
         let first = Item::first(bytes).unwrap().unwrap();
         let mut at = first.bytes().len();
-        let mut storage = Storage::new(at as u64).unwrap();
+        let mut storage = Storage::new(at as u64, false).unwrap();
         let mut observed = Vec::new();
         let mut hints = Vec::new();
         while at < bytes.len() {
