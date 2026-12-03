@@ -1315,6 +1315,60 @@ fn compaction_matches_the_frozen_canonical_head_and_index() {
 }
 
 #[test]
+fn stream_profile_does_not_change_canonical_item_order() {
+    use purrdf_gts::v2::{
+        CanonicalLabellingCheck, CanonicalStructureCheck, CompactionOutcome, FrameType, Profile,
+        compact,
+    };
+
+    let source = second(include_bytes!("fixtures/v2/P7/canonical__construction.bin"));
+    let summarize = |profile: Option<Profile>| {
+        let mut capacity = LabellingCapacity::new(u64::MAX, u64::MAX);
+        let limit = Limit::new(0);
+        let output = compact(&source, profile, limit, &mut capacity, Vec::new()).unwrap();
+        let CompactionOutcome::Written(bytes) = output.outcome else {
+            panic!("the canonical construction fold admits compaction");
+        };
+        let header = Header::decode(Item::first(&bytes).unwrap().unwrap()).unwrap();
+        assert_eq!(
+            header.profile().map(NonZeroU64::get),
+            profile.map(|code| code as u64)
+        );
+        let graph = second(&bytes);
+        assert_eq!(graph.invalid_commits, []);
+        assert_eq!(graph.profile_violations, []);
+        let report = graph
+            .label_read(limit, &mut LabellingCapacity::new(u64::MAX, u64::MAX))
+            .unwrap();
+        assert_eq!(
+            report.segments[0].canonical.structure,
+            CanonicalStructureCheck::Verified
+        );
+        assert_eq!(
+            report.segments[0].canonical.labelling,
+            CanonicalLabellingCheck::Verified
+        );
+        let digest = report.file.unwrap().unwrap().content_digest.unwrap();
+        let frames: Vec<_> = graph
+            .frame_wire
+            .iter()
+            .map(|frame| (frame.position, frame.frame_type.unwrap()))
+            .collect();
+        let kinds = frames.iter().map(|&(_, kind)| kind).collect::<Vec<_>>();
+        assert_eq!(
+            kinds
+                .iter()
+                .filter(|&&kind| kind == FrameType::Commit as u64)
+                .count(),
+            1
+        );
+        assert!(kinds.ends_with(&[FrameType::Index as u64, FrameType::Parity as u64]));
+        (header.registry_version(), frames, digest)
+    };
+    assert_eq!(summarize(None), summarize(Some(Profile::Stream)));
+}
+
+#[test]
 fn compaction_externalizes_values_at_the_frozen_storage_thresholds() {
     for fixture in [
         include_bytes!("fixtures/v2/P7/canonical__constants__threshold.octets-524287.output.bin")
