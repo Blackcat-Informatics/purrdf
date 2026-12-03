@@ -71,32 +71,6 @@ impl SegmentedSession {
         Ok(search.start + relative)
     }
 
-    fn posting_range(&self, stream: Stream, key: Key) -> Result<Range<u64>, SegmentedError> {
-        let family = self.posting_family(stream, key)?;
-        let start = self.posting_start(stream, key, &family)?;
-        let length = format::partition_point(family.end - start, |offset| {
-            Ok::<_, SegmentedError>(self.read_posting(stream, start + offset)?.key() <= key)
-        })?;
-        Ok(start..start + length)
-    }
-
-    pub(in crate::ir::segmented) fn statement_posting_count(
-        &self,
-        key: Key,
-    ) -> Result<u64, SegmentedError> {
-        let count = || {
-            let stream = self
-                .header
-                .statement_postings
-                .ok_or(SegmentedError::Corrupt(
-                    "indexed cardinality requested without its posting stream",
-                ))?;
-            self.posting_range(stream, key)
-                .map(|range| range.end - range.start)
-        };
-        count().or_else(|error| self.fail(error))
-    }
-
     pub(in crate::ir::segmented) fn indexed_statement_rows(
         &self,
         key: Key,

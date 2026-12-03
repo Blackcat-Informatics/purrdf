@@ -448,12 +448,29 @@ fn statement_probes_keep_graph_scope_and_later_removals() {
         ))?;
         let target = view.term_id_by_value(&triple("urn:probe:left"))?.unwrap();
         let graph = GraphMatch::Named(view.term_id_by_value(&graph_value)?.unwrap());
-        let matches = view.reifier_quads_for_target(target, graph).count();
-        view.check_ready()?;
-        let ViewOperationStatus::Ready { evidence } = view.operation_status() else {
-            panic!("a successful bounded probe retains its request evidence");
+        let reads = || -> Result<u32, SegmentedError> {
+            view.check_ready()?;
+            let ViewOperationStatus::Ready { evidence } = view.operation_status() else {
+                panic!("a successful bounded probe retains its request evidence");
+            };
+            Ok(u32::try_from(evidence.request_count()).unwrap())
         };
-        Ok((matches, u32::try_from(evidence.request_count()).unwrap()))
+        let before = reads()?;
+        assert!(
+            view.statement_cardinality_estimate(
+                ProbePattern {
+                    s: None,
+                    p: None,
+                    o: Some(target),
+                    g: graph,
+                },
+                [None; 3],
+            )
+            .is_some_and(|bound| bound >= 1)
+        );
+        assert_eq!(reads()?, before, "the planner must not spend requests");
+        let matches = view.reifier_quads_for_target(target, graph).count();
+        Ok((matches, reads()?))
     };
     let (matches, required) = bounded(limits().requests()).unwrap();
     assert_eq!(matches, 1);

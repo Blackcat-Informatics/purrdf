@@ -135,11 +135,15 @@ still take precedence. No posting exposes a different access scope from the
 original image.
 
 The stack advertises the indexed access supported by all applicable layers.
-Its planner uses certified posting-range lengths as upper bounds, with graph
-and visibility restrictions left to the original row walk. An earlier layer
-without statements contributes zero without a read. An earlier layer with
-statements prevents a posting estimate. Header-only publication does not
-load a historical posting or row.
+Adopting a resident head prepares its statement orders before publication.
+An allocation refusal prevents adoption. Any order prepared before that
+refusal remains a valid cache entry on the shared frozen dataset.
+The optional planner estimate uses certified stream populations and the
+resident statement count as an upper bound. It does not read the provider or
+spend the execution request grant. Graph and visibility restrictions can
+lower the result. An earlier layer without statements contributes zero.
+An earlier layer with statements does not advertise a posting estimate.
+Header-only publication does not load a historical posting or row.
 
 ## Ordered subject joins
 

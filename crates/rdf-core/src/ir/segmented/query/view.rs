@@ -753,56 +753,6 @@ impl SegmentedStackQuery<'_> {
             )
     }
 
-    fn estimate_sealed_statements(
-        &self,
-        source: &super::super::SegmentedSession,
-        origin: SegmentedStackSource,
-        pattern: ProbePattern<GlobalTermId>,
-        components: [Option<GlobalTermId>; 3],
-    ) -> Result<u64, SegmentedError> {
-        let reifiers = source.stream_row_count(Stream::Reifier as usize);
-        let annotations = source.stream_row_count(Stream::Annotation as usize);
-        if reifiers == 0 && annotations == 0 {
-            return Ok(0);
-        }
-        let Some(local) =
-            self.translate_pattern(source, origin, pattern, sealed_term_id, |error| error)?
-        else {
-            return Ok(0);
-        };
-        // Unselected or residual ranges use physical populations as bounds.
-        let mut bound_reifiers = reifiers;
-        let mut bound_annotations = annotations;
-        if local.s.is_none() {
-            if reifiers != 0 {
-                let key = if let Some(target) = local.o {
-                    Some(Key::target(target.index()))
-                } else {
-                    match translate_components(components, |id| {
-                        self.translate_term(source, origin, id, sealed_term_id, |error| error)
-                    })? {
-                        Some(components) => Key::components(components),
-                        None => {
-                            bound_reifiers = 0;
-                            None
-                        }
-                    }
-                };
-                if let Some(key) = key {
-                    bound_reifiers = source.statement_posting_count(key)?;
-                }
-            }
-            if annotations != 0
-                && let Some(key) = Key::annotation(local.p, local.o)
-            {
-                bound_annotations = source.statement_posting_count(key)?;
-            }
-        }
-        bound_reifiers
-            .checked_add(bound_annotations)
-            .ok_or(SegmentedError::AddressExhausted)
-    }
-
     fn reifiers_to(
         &self,
         pattern: ProbePattern<GlobalTermId>,
@@ -1223,48 +1173,35 @@ impl DatasetView for SegmentedStackQuery<'_> {
 
     fn statement_cardinality_estimate(
         &self,
-        pattern: ProbePattern<Self::Id>,
-        components: [Option<Self::Id>; 3],
+        _pattern: ProbePattern<Self::Id>,
+        _components: [Option<Self::Id>; 3],
     ) -> Option<u64> {
-        // Earlier statement-bearing profiles have no posting estimates.
-        // An earlier layer without statements contributes zero without a read.
+        // Optional planning refinements must not spend the request grant.
+        // The authenticated headers are already open, and the resident
+        // population needs neither term translation nor a provider read.
+        self.operation.ready().ok()?;
         let support = self.statement_indexes();
         if !support.reifier_targets || !support.annotation_values {
             return None;
         }
-        let estimate = || {
-            self.operation.ready()?;
-            let mut total = 0_u64;
-            for (index, source) in self.sessions.iter().enumerate() {
-                let count = self.estimate_sealed_statements(
-                    source,
-                    SegmentedStackSource::Layer(index),
-                    pattern,
-                    components,
-                )?;
-                total = total
-                    .checked_add(count)
-                    .ok_or(SegmentedError::AddressExhausted)?;
-            }
-            let origin = SegmentedStackSource::Head;
-            if let Some(head) = self.resident(origin)
-                && (head.reifiers().next().is_some() || head.annotations().next().is_some())
-                && let Some(local) = self.translate_resident_pattern(head, origin, pattern)?
-            {
-                let components = translate_components(components, |id| {
-                    self.translate_term(head, origin, id, resident_term_id, |error| match error {})
-                })?
-                .unwrap_or([None; 3]);
-                let count = head
-                    .statement_cardinality_estimate(local, components)
-                    .ok_or(SegmentedError::AddressExhausted)?;
-                total = total
-                    .checked_add(count)
-                    .ok_or(SegmentedError::AddressExhausted)?;
-            }
-            Ok(total)
+        let sealed = self.sessions.iter().try_fold(0_u64, |count, layer| {
+            count
+                .checked_add(layer.stream_row_count(Stream::Reifier as usize))?
+                .checked_add(layer.stream_row_count(Stream::Annotation as usize))
+        })?;
+        let head = match self.resident(SegmentedStackSource::Head) {
+            Some(head) => head.statement_cardinality_estimate(
+                ProbePattern {
+                    s: None,
+                    p: None,
+                    o: None,
+                    g: GraphMatch::Any,
+                },
+                [None; 3],
+            )?,
+            None => 0,
         };
-        estimate().or_else(|error| self.operation.fail(error)).ok()
+        sealed.checked_add(head)
     }
 
     fn reifier_quads_for_components(
