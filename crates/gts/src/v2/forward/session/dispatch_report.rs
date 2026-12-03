@@ -11,8 +11,48 @@ use crate::v2::read::report_header::ReportHeader;
 use crate::v2::{FileEnd, RESYNC_MAX_BYTES, ReadFailure, ReadLabellingLimits};
 
 use super::{DispatchRejection, EndEvent, EndOutput, RecoveryFinding, Stream, Tail};
+use crate::v2::forward::{ForwardSegmentReport, ResultCursor};
+use crate::v2::read::report_file::write_forward_file_body;
 
 impl Stream<'_> {
+    /// Write a populated forward read result from a caller's result point.
+    ///
+    /// Use the cursor after calling [`Self::result_delta`] on this stream,
+    /// together with the segment records retained for that same point.
+    /// The writer uses the captured point without scanning or replaying input.
+    /// For a result with no segment, use [`Self::write_dispatch_read_result`].
+    ///
+    /// # Errors
+    /// Returns an error if the cursor has no populated point, the segments
+    /// disagree with the point, the report evidence is incomplete or the sink fails.
+    pub fn write_segmented_read_result<W: Write + ?Sized>(
+        &self,
+        cursor: &ResultCursor,
+        segments: &[ForwardSegmentReport<'_>],
+        labelling: ReadLabellingLimits,
+        sink: &mut W,
+    ) -> io::Result<()> {
+        let point = cursor.observed_point().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "GTS result cursor has no observed point",
+            )
+        })?;
+        let header = ReportHeader {
+            read: self.limits,
+            labelling,
+            signatures: &self.context.signatures,
+        };
+        write_forward_file_body(
+            sink,
+            |sink| header.write_forward(sink),
+            segments,
+            (point.segment_count, point.segment_end),
+            [point.damage_before_failure, point.tail],
+            (point.visibility, point.file_end, point.left_out),
+        )
+    }
+
     /// Write the forward P7 read result before second-generation segments open.
     ///
     /// Returns `false` without writing when this point contains a segment,
@@ -62,7 +102,7 @@ impl Stream<'_> {
             return Ok(true);
         }
 
-        let (initial, file_end, left_out, recovered_capacity) =
+        let (initial, extra_damage, file_end, left_out, recovered_capacity) =
             if let Some(rejection) = self.dispatch_rejection {
                 // No ordinary item after a rejected first item can open the file.
                 // Only a resync accepted by the recovery scan can replace R1.
@@ -81,6 +121,7 @@ impl Stream<'_> {
                 }
                 (
                     Some(rejection.finding()),
+                    None,
                     FileEnd::NoCommit,
                     0,
                     recovery_capacity(recovery),
@@ -99,11 +140,12 @@ impl Stream<'_> {
                     return Ok(false);
                 }
                 let point = observation.point;
-                let initial = point.tail.map(tail_finding).or_else(|| {
+                let initial = point.tail.map(FileReportFinding::from).or_else(|| {
                     (point.end && point.position == 0).then_some(FileReportFinding::Empty)
                 });
                 (
                     initial,
+                    point.damage_before_failure.map(FileReportFinding::from),
                     point.file_end,
                     point.left_out,
                     recovery_capacity(observation.recovery),
@@ -118,7 +160,7 @@ impl Stream<'_> {
                     count,
                 });
         header.write_forward(sink)?;
-        write_unopened_result(sink, [initial, recovery], file_end, left_out)?;
+        write_unopened_result(sink, [initial, extra_damage, recovery], file_end, left_out)?;
         Ok(true)
     }
 }
@@ -136,23 +178,6 @@ impl DispatchRejection {
             Self::Foreign(length) => FileReportFinding::Foreign(length),
             Self::Unsupported(length) => FileReportFinding::Unsupported(length),
         }
-    }
-}
-
-const fn tail_finding(tail: Tail) -> FileReportFinding {
-    match tail {
-        Tail::Undelimitable { offset, length } => FileReportFinding::Undelimitable(offset, length),
-        Tail::Torn { offset, length } => FileReportFinding::Torn(offset, length),
-        Tail::ReadFailed { offset, length } => FileReportFinding::ReadFailed(offset, length),
-        Tail::ItemCount {
-            offset,
-            length,
-            count,
-        } => FileReportFinding::ItemCount {
-            offset,
-            length,
-            count,
-        },
     }
 }
 
@@ -188,6 +213,20 @@ mod tests {
 
     fn expected(body: &str) -> Vec<u8> {
         hex::decode(&[HEADER, body].concat()).unwrap()
+    }
+
+    #[test]
+    fn failed_dispatch_keeps_an_already_undelimitable_prefix() {
+        let mut stream = Stream::new(ReadCapacity::default());
+        stream.feed(&[0xff, 0], |_| {}).unwrap();
+        stream.read_failed(5);
+        assert_eq!(
+            result(&stream, false),
+            expected(concat!(
+                "8702808287088101810181018202008202028101",
+                "870a810181018101820202820205810181018201000700",
+            ))
+        );
     }
 
     #[test]

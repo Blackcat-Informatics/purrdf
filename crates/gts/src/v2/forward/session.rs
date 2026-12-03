@@ -519,6 +519,8 @@ pub(super) struct Point {
     pub(super) visibility: Visibility,
     pub(super) position: u64,
     pub(super) segment_end: Option<u64>,
+    pub(super) segment_count: u64,
+    pub(super) damage_before_failure: Option<Tail>,
     pub(super) committed_frames: u64,
     uncommitted_tail: Option<(u64, UncommittedFrameTail)>,
     pub(super) tail: Option<Tail>,
@@ -1342,6 +1344,12 @@ impl<'keys> Stream<'keys> {
             left_out: self.left_out + pending_left_out + tail.map_or(0, Tail::left_out),
             position,
             segment_end: (self.next_ordinal != 0).then(|| segment_end_at(tail, boundary)),
+            segment_count: self.next_ordinal,
+            damage_before_failure: if matches!(tail, Some(Tail::ReadFailed { .. })) {
+                damaged
+            } else {
+                None
+            },
             visibility: visibility
                 .finish_with(self.segment.as_ref().map(|segment| &segment.authentication)),
             committed_frames: self
@@ -1793,6 +1801,7 @@ impl<'keys> Stream<'keys> {
                 });
             }
         }
+        point.segment_count = next_ordinal;
         point.segment_end = (next_ordinal != 0)
             .then(|| segment_end_at(point.tail, loss.run.last_complete_boundary()));
         if let Some(record) = scope
@@ -2003,7 +2012,12 @@ impl<'keys> Stream<'keys> {
         ) {
             Ok((_, None)) => Ok(None),
             Err(ScanError::Capacity { at, count }) => {
-                if let Some(refusal) = self.placed_recovery_refusal(failed.start(), at, count) {
+                let refusal = if self.complete_loss.is_some() {
+                    self.placed_complete_recovery_refusal(failed, at, count)
+                } else {
+                    self.placed_recovery_refusal(failed.start(), at, count)
+                };
+                if let Some(refusal) = refusal {
                     (output.deliver)(EndEvent::SegmentRecoveryRefusal(refusal));
                 }
                 Ok(Some(EndRecovery {
@@ -2424,6 +2438,28 @@ impl<'keys> Stream<'keys> {
             self.consume(initial, emit)?;
         }
         Ok(())
+    }
+
+    fn placed_complete_recovery_refusal(
+        &self,
+        failed: &KeptPrefix,
+        offset: u64,
+        count: u64,
+    ) -> Option<SegmentRecoveryRefusal> {
+        if self.next_ordinal == 0
+            && failed.start() == 0
+            && Item::opener_generation_prefix(failed.bytes()) == Some(Generation::Second)
+        {
+            // The complete recognized opener still defines a segment when no
+            // candidate can be admitted. The refused candidate is inside it.
+            return Some(SegmentRecoveryRefusal {
+                segment: 0,
+                position: 0,
+                offset,
+                count,
+            });
+        }
+        self.placed_recovery_refusal(failed.start(), offset, count)
     }
 
     fn placed_recovery_refusal(
@@ -3083,13 +3119,13 @@ impl<'keys> Stream<'keys> {
                 return self.consume(&held[at.saturating_sub(failed_end) as usize..], emit);
             }
             Some(Err(ScanError::Capacity { at, count })) => {
-                if self.next_ordinal == 0 {
+                let refusal = self.placed_complete_recovery_refusal(failed, at, count);
+                if let Some(refusal) = refusal {
+                    emit(Event::SegmentRecoveryRefusal(refusal));
+                } else if self.next_ordinal == 0 {
                     self.initial_recovery_refusal = Some((at, count));
                 }
                 emit(Event::RecoveryCapacity { offset: at, count });
-                if let Some(refusal) = self.placed_recovery_refusal(failed_start, at, count) {
-                    emit(Event::SegmentRecoveryRefusal(refusal));
-                }
             }
             Some(Err(ScanError::Reserve(cause))) => return Err(cause.into()),
             Some(Err(ScanError::Frame(cause))) => return Err(ReadFailure::Framing(cause)),

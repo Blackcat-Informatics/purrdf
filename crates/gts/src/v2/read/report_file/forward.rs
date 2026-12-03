@@ -5,9 +5,10 @@ use std::io::{self, Write};
 
 use crate::v2::forward::{
     ContentFinding, FrameFoldResult, ItemFinding, OpenerState, SegmentOpener, SegmentProgress,
-    SegmentRecoveryRefusal, StorageFinding, UncommittedFrameTail,
+    SegmentRecoveryRefusal, StorageFinding, Tail, UncommittedFrameTail,
 };
-use crate::v2::{CanonicalForm, FrameType, ProfileViolation};
+use crate::v2::read::file_findings::FileReportFinding;
+use crate::v2::{CanonicalForm, FileEnd, FrameType, ProfileViolation, Visibility};
 
 use super::{
     Authenticity, FrameClass, LineageFinding, LinkState, PayloadOutcome, WireFinding, WireSubject,
@@ -19,7 +20,7 @@ use super::{
 ///
 /// Use the records at one input point. A temporary record replaces the live
 /// record of the same position for as long as it is present.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct ForwardSegmentReport<'a> {
     /// The opener at this point.
@@ -208,10 +209,7 @@ impl ForwardSegmentReport<'_> {
         }
         if findings.iter().any(|(_, finding)| finding.code == 7)
             || self.next_opener.is_some_and(|opener| {
-                matches!(
-                    opener.preceding_damage,
-                    Some(crate::v2::forward::Tail::Undelimitable { .. })
-                )
+                matches!(opener.preceding_damage, Some(Tail::Undelimitable { .. }))
             })
         {
             return 3;
@@ -354,6 +352,64 @@ impl ForwardSegmentReport<'_> {
     }
 }
 
+pub(in crate::v2) fn write_forward_file_body<W: Write + ?Sized>(
+    sink: &mut W,
+    header: impl FnOnce(&mut W) -> io::Result<()>,
+    segments: &[ForwardSegmentReport<'_>],
+    (segment_count, segment_end): (u64, Option<u64>),
+    tail_findings: [Option<Tail>; 2],
+    (visibility, file_end, left_out): (Visibility, FileEnd, u64),
+) -> io::Result<()> {
+    if segments.is_empty()
+        || segments.len() as u64 != segment_count
+        || segments.last().map(|segment| segment.end) != segment_end
+        || segments.iter().enumerate().any(|(index, segment)| {
+            segment.opener.segment != index as u64
+                || segment.next_opener.is_some_and(|next| {
+                    segments.get(index + 1).map(|entry| entry.opener) != Some(next)
+                })
+        })
+        || segments
+            .windows(2)
+            .any(|pair| pair[1].opener.preceding_segment_end() != Some(pair[0].end))
+    {
+        return Err(missing(
+            "GTS populated file segments do not match the result point",
+        ));
+    }
+    let mut findings = Vec::new();
+    // The opener already records damage that led to its acceptance. In
+    // particular an end-only recovery may also announce the same damage as
+    // a point change. Take it from the opener only, including for ordinal zero.
+    let damage = segments
+        .iter()
+        .filter_map(|segment| segment.opener.preceding_damage);
+    for tail in damage.chain(tail_findings.into_iter().flatten()) {
+        push(&mut findings, FileReportFinding::from(tail).wire_fields()).map_err(allocation)?;
+    }
+    findings.sort_unstable();
+
+    header(sink)?;
+    sink.write_all(&[0x87, 2])?;
+    array(sink, segments.len())?;
+    for (index, segment) in segments.iter().enumerate() {
+        ForwardSegmentReport {
+            next_opener: segments.get(index + 1).map(|entry| entry.opener),
+            ..*segment
+        }
+        .write(sink)?;
+    }
+    array(sink, findings.len())?;
+    for finding in findings {
+        finding.write(sink)?;
+    }
+    // Forward access forms no own fold and has no content digest.
+    sink.write_all(&[0x81, 1])?;
+    visibility.write_read_result(sink)?;
+    sink.write_all(&[file_end.wire_code()])?;
+    uint(sink, left_out)
+}
+
 #[cfg(test)]
 mod tests {
     use purrdf_hash::hex;
@@ -362,7 +418,10 @@ mod tests {
     use crate::v2::forward::{
         Event, ItemFindingChange, PointChange, ResultCursor, SegmentProgressChange, Stream,
     };
-    use crate::v2::{MalformedReason, ReadCapacity, SegmentWriter};
+    use crate::v2::read::report_header::ReportHeader;
+    use crate::v2::{
+        MalformedReason, ReadCapacity, ReadLabellingLimits, SegmentWriter, SignatureInputs,
+    };
 
     #[test]
     fn folded_held_and_dropped_rows_match_the_frozen_segment_result() {
@@ -377,8 +436,9 @@ mod tests {
                 _ => {}
             })
             .unwrap();
+        let mut cursor = ResultCursor::default();
         let changes = stream
-            .result_delta(true, &mut ResultCursor::default(), |frame| {
+            .result_delta(true, &mut cursor, |frame| {
                 panic!("the fixture's frame must already be settled: {frame:?}")
             })
             .unwrap();
@@ -406,6 +466,46 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(encoded, expected);
+
+        let labelling = ReadLabellingLimits::default();
+        let mut envelope = Vec::new();
+        ReportHeader {
+            read: ReadCapacity::default(),
+            labelling,
+            signatures: &SignatureInputs::default(),
+        }
+        .write_forward(&mut envelope)
+        .unwrap();
+        let mut expected_file = envelope;
+        expected_file.extend_from_slice(&[0x87, 2, 0x81]);
+        expected_file.extend_from_slice(&expected);
+        let file_summary_at = expected_file.len();
+        expected_file.extend_from_slice(&[0x80, 0x81, 1, 0x82, 1, 0, 4, 0]);
+        let mut encoded_file = Vec::new();
+        stream
+            .write_segmented_read_result(&cursor, &[report], labelling, &mut encoded_file)
+            .unwrap();
+        assert_eq!(encoded_file, expected_file);
+
+        // The bad bytes are known before the source fails. Neither record
+        // extends the segment, and the failing range is not a torn item.
+        stream.feed(&[0xff, 0], |_| {}).unwrap();
+        stream.read_failed(5);
+        stream.result_delta(false, &mut cursor, |_| {}).unwrap();
+        expected_file.truncate(file_summary_at);
+        expected_file.extend_from_slice(
+            &hex::decode(concat!(
+                "82870881018101810182021901098202028101",
+                "870a810181018101820219010b8202058101",
+                "81018201000700",
+            ))
+            .unwrap(),
+        );
+        encoded_file.clear();
+        stream
+            .write_segmented_read_result(&cursor, &[report], labelling, &mut encoded_file)
+            .unwrap();
+        assert_eq!(encoded_file, expected_file);
     }
 
     #[test]

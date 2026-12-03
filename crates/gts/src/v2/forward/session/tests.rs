@@ -509,7 +509,7 @@ fn end_point_replays_the_recovered_suffix_without_advancing_the_live_stream() {
         storage: [None; 2],
     };
     let initial = stream.result_delta(false, &mut cursor, |_| {}).unwrap();
-    assert_eq!(initial.iter().count(), 11);
+    assert_eq!(initial.iter().count(), 12);
     apply_point_changes(&mut delivered, &initial);
     assert_eq!(delivered.point, live);
     assert!(
@@ -681,6 +681,10 @@ fn apply_point_changes(observation: &mut Observation, changes: &PointChanges) {
             PointChange::Visibility(value) => observation.point.visibility = value,
             PointChange::Position(value) => observation.point.position = value,
             PointChange::SegmentEnd(value) => observation.point.segment_end = value,
+            PointChange::SegmentCount(value) => observation.point.segment_count = value,
+            PointChange::DamageBeforeFailure(value) => {
+                observation.point.damage_before_failure = value;
+            }
             PointChange::CommittedFrames(value) => observation.point.committed_frames = value,
             PointChange::Tail(value) => observation.point.tail = value,
             PointChange::UnprotectedTail(value) => observation.point.unprotected_tail = value,
@@ -700,6 +704,9 @@ fn apply_point_changes(observation: &mut Observation, changes: &PointChanges) {
 
 #[test]
 fn observing_end_can_find_a_resync_inside_the_incomplete_item_without_delivering_it() {
+    use crate::v2::ReadLabellingLimits;
+    use crate::v2::forward::{ForwardSegmentReport, SegmentProgressChange};
+
     let bytes = include_bytes!(
         "../../../../tests/fixtures/v2/P1/resync-incomplete-item-not-counted.ends-at-candidate.bin"
     );
@@ -707,10 +714,15 @@ fn observing_end_can_find_a_resync_inside_the_incomplete_item_without_delivering
         items: 3,
         ..ReadCapacity::default()
     });
+    let mut first_opener = None;
+    let mut frames = Vec::new();
     for chunk in bytes.chunks(19) {
         stream
-            .feed(chunk, |event| {
-                assert!(!matches!(event, Event::Recovered { .. }));
+            .feed(chunk, |event| match event {
+                Event::Recovered { .. } => panic!("recovery must not settle during feed"),
+                Event::Opener(opener) => first_opener = Some(opener),
+                Event::Fold(frame) => frames.push(frame),
+                _ => {}
             })
             .unwrap();
     }
@@ -734,8 +746,13 @@ fn observing_end_can_find_a_resync_inside_the_incomplete_item_without_delivering
             ..
         })
     ));
+    let mut cursor = ResultCursor::default();
     let changes = stream
-        .result_delta(true, &mut ResultCursor::default(), |_| {})
+        .result_delta(true, &mut cursor, |change| {
+            if let FrameFoldChange::Set(frame) = change {
+                frames.push(frame.try_clone().unwrap());
+            }
+        })
         .unwrap();
     let [crate::v2::forward::OpenerChange::Set(opener)] = changes.openers().collect::<Vec<_>>()[..]
     else {
@@ -761,6 +778,43 @@ fn observing_end_can_find_a_resync_inside_the_incomplete_item_without_delivering
     let mut encoded = Vec::new();
     opener.write_read_result_fields(&mut encoded).unwrap();
     assert_eq!(&encoded[..6], &[0x85, 2, 2, 0xf4, 1, 0]);
+    let [
+        SegmentProgressChange::Set(first),
+        SegmentProgressChange::Set(second),
+    ] = changes.segments().collect::<Vec<_>>()[..]
+    else {
+        panic!("expected progress for both segments");
+    };
+    let mut first_report = ForwardSegmentReport::new(first_opener.unwrap(), 114, Some(first));
+    first_report.frames = &frames;
+    first_report.uncommitted = changes.iter().find_map(|change| match change {
+        PointChange::UncommittedTail { segment: 0, tail } => tail,
+        _ => None,
+    });
+    let second_report = ForwardSegmentReport::new(opener, bytes.len() as u64, Some(second));
+    encoded.clear();
+    assert!(
+        stream
+            .write_segmented_read_result(
+                &cursor,
+                &[second_report],
+                ReadLabellingLimits::default(),
+                &mut encoded,
+            )
+            .is_err()
+    );
+    assert_eq!(encoded, [] as [u8; 0]);
+    stream
+        .write_segmented_read_result(
+            &cursor,
+            &[first_report, second_report],
+            ReadLabellingLimits::default(),
+            &mut encoded,
+        )
+        .unwrap();
+    let footer =
+        purrdf_hash::hex::decode("8187098101810181018202187282021855810181018201000401").unwrap();
+    assert_eq!(&encoded[encoded.len() - footer.len()..], footer);
     assert_eq!(stream.point(false), expected);
     assert_eq!(stream.context.payload.charged(), charged);
     stream
@@ -769,6 +823,55 @@ fn observing_end_can_find_a_resync_inside_the_incomplete_item_without_delivering
         })
         .unwrap();
     assert_eq!(stream.point(false).position, bytes.len() as u64 + 1);
+}
+
+#[test]
+fn a_refused_scan_in_the_first_unreadable_opener_belongs_to_segment_zero() {
+    let source = include_bytes!(
+        "../../../../tests/fixtures/v2/P1/resync-incomplete-item-not-counted.ends-at-candidate.bin"
+    );
+    // A complete generation 2 opener whose canonical field is a byte string
+    // instead of an option. Its bytes contain a resync candidate at 199.
+    let mut bytes = vec![0x87, 1, 2, 1, 1, 0x81, 1, 0x81, 1, 0x59, 0, 0];
+    let candidate = 199;
+    let prefix_len = bytes.len();
+    let string_len = u16::try_from(source.len() - prefix_len).unwrap();
+    bytes[10..prefix_len].copy_from_slice(&string_len.to_be_bytes());
+    bytes.resize(candidate, 0);
+    bytes.extend_from_slice(&source[candidate..]);
+    let mut capacity = ReadCapacity::default();
+    capacity.payload.decoded_bytes_per_read = 4095;
+    let mut stream = Stream::new(capacity);
+    stream.feed(&bytes, |_| {}).unwrap();
+    let mut cursor = ResultCursor::default();
+    let changes = stream.result_delta(true, &mut cursor, |_| {}).unwrap();
+    let [crate::v2::forward::OpenerChange::Set(opener)] = changes.openers().collect::<Vec<_>>()[..]
+    else {
+        panic!("the complete opener defines a segment despite failing grammar");
+    };
+    assert!(matches!(opener.state, OpenerState::Unreadable(_)));
+    let expected = SegmentRecoveryRefusal {
+        segment: 0,
+        position: 0,
+        offset: candidate as u64,
+        count: 4096,
+    };
+    assert!(
+        changes
+            .iter()
+            .any(|change| change == PointChange::SegmentRecoveryRefusal(Some(expected)))
+    );
+    let mut witness = vec![0x59, 0x10, 0];
+    witness.resize(4099, 0);
+    let mut settled = None;
+    stream
+        .feed(&witness, |event| {
+            if let Event::SegmentRecoveryRefusal(refusal) = event {
+                settled = Some(refusal);
+            }
+        })
+        .unwrap();
+    assert_eq!(settled, Some(expected));
 }
 
 #[test]

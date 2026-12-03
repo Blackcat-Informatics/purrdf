@@ -23,6 +23,7 @@ use crate::v2::{
 
 mod forward;
 pub use forward::ForwardSegmentReport;
+pub(in crate::v2) use forward::write_forward_file_body;
 
 impl WholeFileRead<'_, '_> {
     /// Write the whole P7 read envelope with the inputs used by the reader.

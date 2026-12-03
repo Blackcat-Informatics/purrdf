@@ -250,7 +250,11 @@ impl FrameFoldResult {
         Ok(())
     }
 
-    pub(super) fn try_clone(&self) -> Result<Self, std::collections::TryReserveError> {
+    /// Retain a frame for a caller-owned report after its callback ends.
+    ///
+    /// # Errors
+    /// Returns an allocation refusal when the report data cannot be retained.
+    pub fn try_clone(&self) -> Result<Self, std::collections::TryReserveError> {
         let mut signatures = Vec::new();
         signatures.try_reserve_exact(self.signatures.len())?;
         signatures.extend_from_slice(&self.signatures);
@@ -409,6 +413,13 @@ pub(super) struct CursorProjection {
 }
 
 impl ResultCursor {
+    pub(super) const fn observed_point(&self) -> Option<Point> {
+        match self.previous {
+            Some(observation) => Some(observation.point),
+            None => None,
+        }
+    }
+
     fn prepare_tails(
         &self,
         tails: &[(u64, UncommittedFrameTail)],
@@ -737,7 +748,7 @@ pub enum RecoveryFinding {
 /// Summary changes at one input point, in reporting order.
 #[derive(Debug)]
 pub struct PointChanges {
-    summary: [Option<PointChange>; 12],
+    summary: [Option<PointChange>; 14],
     projections: Vec<PointChange>,
     openers: Vec<OpenerChange>,
     segments: Vec<SegmentProgressChange>,
@@ -856,6 +867,10 @@ pub enum PointChange {
     /// This excludes a torn or unread remainder, even when the input
     /// position has advanced into it.
     SegmentEnd(Option<u64>),
+    /// Number of segment openers in this result, including temporary recovery.
+    SegmentCount(u64),
+    /// An already observed undelimitable remainder before a source failed.
+    DamageBeforeFailure(Option<Tail>),
     /// Ordinary frames through and including the current segment’s latest valid commit.
     CommittedFrames(u64),
     /// Current incomplete or unreadable tail.
@@ -919,6 +934,16 @@ impl Observation {
                     before.map(|p| p.segment_end),
                     point.segment_end,
                     PointChange::SegmentEnd,
+                ),
+                change(
+                    before.map(|p| p.segment_count),
+                    point.segment_count,
+                    PointChange::SegmentCount,
+                ),
+                change(
+                    Some(before.and_then(|p| p.damage_before_failure)),
+                    point.damage_before_failure,
+                    PointChange::DamageBeforeFailure,
                 ),
                 change(
                     before.map(|p| p.committed_frames),

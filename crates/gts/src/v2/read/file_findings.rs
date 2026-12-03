@@ -100,16 +100,18 @@ impl UnopenedFile<'_> {
     }
 }
 
-pub(in crate::v2) fn write_unopened_result<W: Write + ?Sized>(
+pub(in crate::v2) fn write_unopened_result<W: Write + ?Sized, const N: usize>(
     sink: &mut W,
-    findings: [Option<FileReportFinding>; 2],
+    findings: [Option<FileReportFinding>; N],
     end: FileEnd,
     left_out: u64,
 ) -> io::Result<()> {
-    let count = u8::from(findings[0].is_some()) + u8::from(findings[1].is_some());
-    sink.write_all(&[0x87, 2, 0x80, 0x80 + count])?;
+    let mut findings = findings.map(|entry| entry.map(FileReportFinding::wire_fields));
+    findings.sort_unstable();
+    sink.write_all(&[0x87, 2, 0x80])?;
+    head::write_head(sink, 4, findings.iter().flatten().count() as u64)?;
     for finding in findings.into_iter().flatten() {
-        finding.wire_fields().write(sink)?;
+        finding.write(sink)?;
     }
     // No content digest and no suppressions before a segment opens.
     sink.write_all(&[0x81, 1])?;
@@ -178,8 +180,28 @@ impl From<FileFinding> for FileReportFinding {
     }
 }
 
+impl From<crate::v2::forward::Tail> for FileReportFinding {
+    fn from(tail: crate::v2::forward::Tail) -> Self {
+        use crate::v2::forward::Tail;
+        match tail {
+            Tail::Undelimitable { offset, length } => Self::Undelimitable(offset, length),
+            Tail::Torn { offset, length } => Self::Torn(offset, length),
+            Tail::ReadFailed { offset, length } => Self::ReadFailed(offset, length),
+            Tail::ItemCount {
+                offset,
+                length,
+                count,
+            } => Self::ItemCount {
+                offset,
+                length,
+                count,
+            },
+        }
+    }
+}
+
 impl FileReportFinding {
-    const fn wire_fields(self) -> WireFinding {
+    pub(super) const fn wire_fields(self) -> WireFinding {
         let (code, reason, offset, length, count) = match self {
             Self::Empty => (1, None, None, None, None),
             Self::Foreign(length) => (2, None, Some(0), Some(length), None),
