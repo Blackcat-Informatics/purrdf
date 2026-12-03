@@ -9,8 +9,8 @@ use crate::v2::fields::push;
 use crate::v2::parity::RecordingWriter;
 use crate::v2::references::LeafNode;
 use crate::v2::{
-    FrameType, Line, LiteralValue, RdfGraph, ResolvedLeaf, RowOrder, Suppression, Term, TermId,
-    TermOrder, ValueName,
+    FrameType, Line, LiteralValue, RdfFold, ReferenceFold, ResolvedLeaf, RowOrder, Suppression,
+    Term, TermId, TermOrder, ValueName,
 };
 
 use super::rdf::{BlankLabel, Definition, Form, line_kind, wire_row, write_value};
@@ -39,32 +39,11 @@ pub(super) struct Dictionary<'a> {
 
 impl<'a> Dictionary<'a> {
     pub(super) fn new(
-        graph: &'a RdfGraph<'_>,
+        rdf: &'a RdfFold,
+        references: &ReferenceFold,
         blank_label: impl Fn(u64, &'a [u8]) -> Result<BlankLabel<'a>, SegmentWriteError>,
     ) -> Result<Self, SegmentWriteError> {
-        let mut slots = Vec::new();
-        let count = graph.rdf.terms().len();
-        slots.try_reserve_exact(count).map_err(io::Error::other)?;
-        slots.resize(count, Slot::default());
-        mark_roots(graph, &mut slots)?;
-
-        // A fold's arena defines every dependency before the term that uses it.
-        for (index, term) in graph.rdf.terms().enumerate().rev() {
-            if !slots[index].used {
-                continue;
-            }
-            match term {
-                Term::Typed { datatype, .. } if slots[index].value.is_none() => {
-                    mark(&mut slots, *datatype)?;
-                }
-                Term::Triple(terms) => {
-                    for &term in terms {
-                        mark(&mut slots, term)?;
-                    }
-                }
-                _ => {}
-            }
-        }
+        let (slots, _) = marked_slots(rdf, references)?;
 
         let count = slots.iter().filter(|slot| slot.used).count();
         let mut dictionary = Self {
@@ -77,7 +56,7 @@ impl<'a> Dictionary<'a> {
             .try_reserve_exact(count)
             .map_err(io::Error::other)?;
         let mut iris = Vec::new();
-        for (index, term) in graph.rdf.terms().enumerate() {
+        for (index, term) in rdf.terms().enumerate() {
             if dictionary.slots[index].used
                 && let Term::Iri(text) = term
             {
@@ -91,7 +70,7 @@ impl<'a> Dictionary<'a> {
 
         let mut literals_and_blanks = Vec::new();
         let mut triples = Vec::new();
-        for (index, term) in graph.rdf.terms().enumerate() {
+        for (index, term) in rdf.terms().enumerate() {
             let slot = dictionary.slots[index];
             if !slot.used || slot.wire_id.is_some() {
                 continue;
@@ -180,7 +159,7 @@ impl<'a> Dictionary<'a> {
 
     pub(super) fn write_rdf<W: Write>(
         &self,
-        graph: &RdfGraph<'_>,
+        rdf: &RdfFold,
         writer: &mut SegmentWriter<W>,
     ) -> Result<(), SegmentWriteError> {
         let mut start = 0;
@@ -205,7 +184,7 @@ impl<'a> Dictionary<'a> {
             FrameType::Annotations,
             FrameType::EmptyGraphs,
         ] {
-            for line in graph.rdf.lines().filter(|&line| line_kind(line) == kind) {
+            for line in rdf.lines().filter(|&line| line_kind(line) == kind) {
                 // All line handles were checked and marked before assigning IDs.
                 let row = wire_row(line, |term| {
                     self.slots[term.index()]
@@ -250,11 +229,60 @@ fn mark(slots: &mut [Slot<'_>], term: TermId) -> Result<(), SegmentWriteError> {
     Ok(())
 }
 
+fn marked_slots<'a>(
+    rdf: &'a RdfFold,
+    references: &ReferenceFold,
+) -> Result<(Vec<Slot<'a>>, bool), SegmentWriteError> {
+    let mut slots = Vec::new();
+    let count = rdf.terms().len();
+    slots.try_reserve_exact(count).map_err(io::Error::other)?;
+    slots.resize(count, Slot::default());
+    let all_named = mark_roots(rdf, references, &mut slots)?;
+
+    // A fold's arena defines every dependency before the term that uses it.
+    for (index, term) in rdf.terms().enumerate().rev() {
+        if !slots[index].used {
+            continue;
+        }
+        match term {
+            Term::Typed { datatype, .. } if slots[index].value.is_none() => {
+                mark(&mut slots, *datatype)?;
+            }
+            Term::Triple(terms) => {
+                for &term in terms {
+                    mark(&mut slots, term)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok((slots, all_named))
+}
+
+/// Count the sized dictionary declarations of a constructed conversion
+/// fold. Its references are term handles, so no reference leaf carries an
+/// inline nested triple. Used arena entries match the canonical writer.
+pub(super) fn constructed_term_size(
+    rdf: &RdfFold,
+    references: &ReferenceFold,
+) -> Result<u128, SegmentWriteError> {
+    let (slots, all_named) = marked_slots(rdf, references)?;
+    if !all_named {
+        return Err(SegmentWriteError::IncompleteFold);
+    }
+    Ok(rdf.terms().zip(slots).filter(|(term, slot)| {
+        slot.used
+            && (slot.value.is_some()
+                || matches!(term, Term::Triple([_, _, object]) if matches!(rdf.term(*object), Some(Term::Triple(_)))))
+    }).count() as u128)
+}
+
 fn mark_roots<'a>(
-    graph: &'a RdfGraph<'_>,
+    rdf: &'a RdfFold,
+    references: &ReferenceFold,
     slots: &mut [Slot<'a>],
-) -> Result<(), SegmentWriteError> {
-    for line in graph.rdf.lines() {
+) -> Result<bool, SegmentWriteError> {
+    for line in rdf.lines() {
         let (terms, graph): (&[TermId], _) = match &line {
             Line::Quad(terms, graph) | Line::Annotation(terms, _, graph) => (terms, *graph),
             Line::ReifierBinding(terms, graph) => (terms, *graph),
@@ -264,11 +292,13 @@ fn mark_roots<'a>(
             mark(slots, term)?;
         }
     }
-    for (term, value) in graph.rdf.values() {
+    for (term, value) in rdf.values() {
         mark(slots, *term)?;
         slots[term.index()].value = Some(value);
     }
+    let mut all_named = true;
     let mut leaf = |leaf: &ResolvedLeaf| -> Result<(), SegmentWriteError> {
+        all_named &= matches!(leaf, ResolvedLeaf::Named(_));
         leaf.visit(
             |node| {
                 if let LeafNode::Term(term) = node {
@@ -279,10 +309,10 @@ fn mark_roots<'a>(
             |cause| io::Error::other(cause).into(),
         )
     };
-    for binding in &graph.references.bindings {
+    for binding in &references.bindings {
         leaf(&binding.term)?;
     }
-    for claim in &graph.references.suppressions {
+    for claim in &references.suppressions {
         let (terms, graph): (&[ResolvedLeaf], _) = match &claim.entry {
             Suppression::Term(term) | Suppression::Reifier(term) | Suppression::Graph(term) => {
                 (core::slice::from_ref(term), None)
@@ -298,7 +328,7 @@ fn mark_roots<'a>(
             leaf(term)?;
         }
     }
-    Ok(())
+    Ok(all_named)
 }
 
 fn weight_of(term: Definition<'_>) -> io::Result<u128> {

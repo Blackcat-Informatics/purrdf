@@ -7,14 +7,14 @@ use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_lex::allocation::try_boxed;
 
 use crate::FastMap;
-use crate::v2::canonical::PackRegion;
+use crate::v2::canonical::{PackRegion, label_constructed_content};
 use crate::v2::parity::Recorder;
 use crate::v2::{
     BlobEntry, CanonicalForm, ContentError, ContentLabelling, ContentLabellingRefusal, FileEnd,
-    Profile, RdfGraph, ReadFailure, ReadLabellingError, RebuildState,
+    Profile, RdfFold, RdfGraph, ReadFailure, ReadLabellingError, RebuildState, ReferenceFold,
 };
 
-use super::dictionary::Dictionary;
+use super::dictionary::{Dictionary, constructed_term_size};
 use super::index::IndexObservations;
 use super::packs::{write_blobs, write_values};
 use super::rdf::BlankLabel;
@@ -172,8 +172,29 @@ fn compact_fold<W: Write>(
         Ok(blobs) => blobs,
         Err(stop) => return Ok(report(Stopped(stop))),
     };
+    write_canonical_parts(
+        &graph.rdf,
+        &graph.references,
+        &blobs,
+        profile,
+        blank_scope,
+        sink,
+        &labelled,
+    )
+    .map(|sink| report(Written(sink)))
+}
+
+fn write_canonical_parts<W: Write>(
+    rdf: &RdfFold,
+    references: &ReferenceFold,
+    blobs: &[(&BlobEntry<'_>, Option<&[u8]>)],
+    profile: Option<Profile>,
+    blank_scope: Option<u64>,
+    sink: W,
+    labelled: &ContentLabelling,
+) -> Result<W, SegmentWriteError> {
     let positions = labelled.blank_positions(|ordinal, label| Ok((ordinal, label)))?;
-    let dictionary = Dictionary::new(graph, |segment, label| {
+    let dictionary = Dictionary::new(rdf, references, |segment, label| {
         positions
             .get(&(blank_scope.unwrap_or(segment), label))
             .copied()
@@ -189,13 +210,76 @@ fn compact_fold<W: Write>(
         profile,
         Some(CanonicalForm::V1),
     )?;
-    write_prefix(graph, dictionary, &blobs, &mut writer, |_, _| {})?;
-    writer
-        .finish_indexed(&labelled)
-        .map(|sink| report(Written(sink)))
+    write_prefix(rdf, references, dictionary, blobs, &mut writer, |_, _| {})?;
+    writer.finish_indexed(labelled)
 }
 
 type BlobPlan<'a, 'file> = Vec<(&'a BlobEntry<'file>, Option<&'a [u8]>)>;
+
+/// A complete typed conversion fold with distinct resolved reference entries
+/// and present blob declarations in qualified-name order.
+pub(crate) struct ConstructedCanonical<'a> {
+    pub(crate) rdf: &'a RdfFold,
+    pub(crate) references: &'a ReferenceFold,
+    pub(crate) blobs: &'a [(&'a BlobEntry<'a>, Option<&'a [u8]>)],
+}
+
+impl ConstructedCanonical<'_> {
+    pub(crate) fn size(&self) -> Result<u128, SegmentWriteError> {
+        let terms = constructed_term_size(self.rdf, self.references)?;
+        let rows = self.rdf.lines().count() as u128;
+        let references =
+            self.references.bindings.len() as u128 + self.references.suppressions.len() as u128;
+        let blobs: u128 = self
+            .blobs
+            .iter()
+            .map(|(blob, _)| blob.media_types.len().max(1) as u128)
+            .sum();
+        Ok(terms + rows + references + blobs)
+    }
+
+    pub(crate) fn label(
+        &self,
+        limit: Limit,
+        capacity: &mut LabellingCapacity,
+    ) -> Result<ContentLabelling, SegmentWriteError> {
+        if self.rdf.has_held_rows() {
+            return Err(SegmentWriteError::IncompleteFold);
+        }
+        label_constructed_content(
+            self.rdf,
+            self.references,
+            self.blobs.iter().map(|(entry, _)| *entry),
+            self.size()?,
+            limit,
+            capacity,
+        )
+        .map_err(SegmentWriteError::Labelling)
+    }
+
+    pub(crate) fn write<W: Write>(
+        &self,
+        labelled: &ContentLabelling,
+        sink: W,
+    ) -> Result<W, SegmentWriteError> {
+        if self
+            .blobs
+            .iter()
+            .any(|(entry, bytes)| !entry.present || bytes.is_none())
+        {
+            return Err(SegmentWriteError::IncompleteFold);
+        }
+        write_canonical_parts(
+            self.rdf,
+            self.references,
+            self.blobs,
+            None,
+            None,
+            sink,
+            labelled,
+        )
+    }
+}
 
 // Re-form only the ordinary frames, preserving the source blank labels
 // and the actual opener as the wire anchor. The sink sees one flush per
@@ -208,10 +292,19 @@ pub(in crate::v2) fn write_structure<W: Write>(
     region: impl Fn(&mut W, PackRegion),
 ) -> Result<W, SegmentWriteError> {
     let blobs = plan_blobs(graph)?.map_err(|_| SegmentWriteError::IncompleteFold)?;
-    let dictionary = Dictionary::new(graph, |_, label| Ok(BlankLabel::Stored(label)))?;
+    let dictionary = Dictionary::new(&graph.rdf, &graph.references, |_, label| {
+        Ok(BlankLabel::Stored(label))
+    })?;
     let index = try_boxed(IndexObservations::default()).map_err(io::Error::other)?;
     let mut writer = SegmentWriter::from_opener(sink, opener, index);
-    write_prefix(graph, dictionary, &blobs, &mut writer, region)?;
+    write_prefix(
+        &graph.rdf,
+        &graph.references,
+        dictionary,
+        &blobs,
+        &mut writer,
+        region,
+    )?;
     writer.append_index(
         labelled.map_or([0; 3], ContentLabelling::index_counts),
         labelled.and_then(|labels| labels.content_digest.as_ref()),
@@ -220,18 +313,19 @@ pub(in crate::v2) fn write_structure<W: Write>(
 }
 
 fn write_prefix<W: Write>(
-    graph: &RdfGraph<'_>,
+    rdf: &RdfFold,
+    references: &ReferenceFold,
     mut dictionary: Dictionary<'_>,
     blobs: &[(&BlobEntry<'_>, Option<&[u8]>)],
     writer: &mut SegmentWriter<W>,
     region: impl Fn(&mut W, PackRegion),
 ) -> Result<(), SegmentWriteError> {
-    let references = ReferenceRecords::new(&graph.references, |term| dictionary.id(term))?;
+    let references = ReferenceRecords::new(references, |term| dictionary.id(term))?;
     region(&mut writer.sink, PackRegion::Value);
     write_values(writer, &mut dictionary.values)?;
     region(&mut writer.sink, PackRegion::Blob);
     write_blobs(writer, blobs)?;
-    dictionary.write_rdf(graph, writer)?;
+    dictionary.write_rdf(rdf, writer)?;
     references.write(writer)?;
     writer.add_commit()?;
     Ok(())
@@ -292,5 +386,82 @@ fn blob_stop(graph: &RdfGraph<'_>, entry: &BlobEntry<'_>, mut length: bool) -> C
         CompactionStop::MissingChunk
     } else {
         CompactionStop::BlobDigest
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::v2::{
+        Binding, Line, ReadCapacity, ReadGraph, Referent, ResolvedLeaf, Suppression,
+        SuppressionClaim, Term, TypedValue, ValueName, read,
+    };
+    use purrdf_core::canonical_labelling::{LoweringRefusal, ViewError};
+
+    #[test]
+    fn constructed_canonical_size_matches_the_read_of_its_written_records() {
+        let mut rdf = RdfFold::default();
+        let subject = rdf
+            .intern_term(Term::Blank {
+                segment: 9,
+                label: (&b"b"[..]).into(),
+            })
+            .unwrap();
+        let predicate = rdf.intern_term(Term::Iri("urn:p".into())).unwrap();
+        let literal = rdf.intern_typed_value(TypedValue::Boolean(true)).unwrap();
+        let child = rdf
+            .intern_term(Term::Triple([subject, predicate, literal]))
+            .unwrap();
+        let parent = rdf
+            .intern_term(Term::Triple([subject, predicate, child]))
+            .unwrap();
+        let _unused = rdf
+            .intern_term(Term::Triple([subject, predicate, parent]))
+            .unwrap();
+        rdf.add_line(Line::Quad([subject, predicate, parent], None))
+            .unwrap();
+        let bytes = b"held blob";
+        let blob = BlobEntry {
+            name: ValueName::of(bytes),
+            present: true,
+            media_types: vec!["text/plain".into()],
+        };
+        let mut references = ReferenceFold::default();
+        references.bindings.push(Binding {
+            term: ResolvedLeaf::Named(subject),
+            referent: Referent::Blob(blob.name.digest),
+        });
+        references.suppressions.push(SuppressionClaim {
+            offset: 0,
+            entry: Suppression::Term(ResolvedLeaf::Named(parent)),
+        });
+        let constructed = ConstructedCanonical {
+            rdf: &rdf,
+            references: &references,
+            blobs: &[(&blob, Some(bytes))],
+        };
+        let limit = Limit::new(u64::MAX);
+        assert_eq!(constructed.size().unwrap(), 6);
+        assert!(matches!(
+            constructed.label(limit, &mut LabellingCapacity::new(5, u64::MAX)),
+            Err(SegmentWriteError::Labelling(ViewError::Lowering(
+                LoweringRefusal::Size { .. }
+            )))
+        ));
+        let prepared = constructed
+            .label(limit, &mut LabellingCapacity::new(6, u64::MAX))
+            .unwrap();
+        let file = constructed.write(&prepared, Vec::new()).unwrap();
+        let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
+            panic!("constructed canonical file is generation 2");
+        };
+        assert_eq!(graph.labelling_size(), Some(6));
+        let reread = graph
+            .label_read(limit, &mut LabellingCapacity::new(6, u64::MAX))
+            .unwrap();
+        assert_eq!(
+            reread.file.unwrap().unwrap().content_digest,
+            prepared.content_digest
+        );
     }
 }

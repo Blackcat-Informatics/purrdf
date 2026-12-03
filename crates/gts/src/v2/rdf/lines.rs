@@ -92,6 +92,14 @@ impl RdfFold {
         self.terms.intern(term)
     }
 
+    /// Admit a constructed literal together with its typed VALUES entry.
+    pub(crate) fn intern_typed_value(
+        &mut self,
+        value: TypedValue<'_>,
+    ) -> Result<TermId, FoldError> {
+        self.terms.intern_value(value)
+    }
+
     /// Merge one line into the fold.
     ///
     /// # Errors
