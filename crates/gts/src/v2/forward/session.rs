@@ -992,6 +992,9 @@ impl EndChain<'_> {
             authenticated: self.authentication.authenticated_frames(),
             segment: self.ordinal,
             position: self.next_position,
+            offset: extent.offset,
+            length: extent.length,
+            frame_type: wire.frame_type,
             state: fold,
             checks: FrameChecks {
                 link: link.state,
@@ -3808,6 +3811,9 @@ impl Segment {
             authenticated: self.authentication.authenticated_frames(),
             segment,
             position,
+            offset: prefix.start(),
+            length: prefix.end() - prefix.start(),
+            frame_type: checked.frame_type,
             state: fold,
             checks: FrameChecks {
                 link: link.state,

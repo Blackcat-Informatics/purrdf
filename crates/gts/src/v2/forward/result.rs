@@ -36,6 +36,12 @@ pub struct FrameFoldResult {
     pub segment: u64,
     /// Item position within the segment.
     pub position: u64,
+    /// File-relative byte offset of the original frame.
+    pub offset: u64,
+    /// Length of the original encoded frame in bytes.
+    pub length: u64,
+    /// Frame type code as read, including unknown codes.
+    pub frame_type: Option<u64>,
     /// Frame fold state.
     pub state: FrameFold,
     /// Independent verification or admission results.
@@ -228,6 +234,9 @@ impl FrameFoldResult {
             authenticated: self.authenticated,
             segment: self.segment,
             position: self.position,
+            offset: self.offset,
+            length: self.length,
+            frame_type: self.frame_type,
             state: self.state,
             checks: self.checks,
             findings: self.findings,

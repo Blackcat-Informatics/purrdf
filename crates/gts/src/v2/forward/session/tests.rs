@@ -124,6 +124,9 @@ fn a_pending_frame_counts_as_broken_until_healed() {
                 temporary = Some((
                     frame.segment,
                     frame.position,
+                    frame.offset,
+                    frame.length,
+                    frame.frame_type,
                     frame.checks.link,
                     frame.state,
                 ));
@@ -135,6 +138,9 @@ fn a_pending_frame_counts_as_broken_until_healed() {
         Some((
             0,
             1,
+            opener_end as u64,
+            (pending_end - opener_end) as u64,
+            Some(FrameType::Commit as u64),
             LinkState::Broken,
             FrameFold::Opaque(OpaqueReason::ChainBreak)
         ))
@@ -145,7 +151,30 @@ fn a_pending_frame_counts_as_broken_until_healed() {
             .any(|change| change == PointChange::LeftOut(1))
     );
     assert_eq!(stream.end_point().unwrap().left_out, 1);
-    stream.feed(&bytes[pending_end..], |_| {}).unwrap();
+    let mut settled = None;
+    stream
+        .feed(&bytes[pending_end..], |event| {
+            if let Event::Fold(frame) = event
+                && frame.position == 1
+            {
+                settled = Some((
+                    frame.offset,
+                    frame.length,
+                    frame.frame_type,
+                    frame.checks.link,
+                ));
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        settled,
+        Some((
+            opener_end as u64,
+            (pending_end - opener_end) as u64,
+            Some(FrameType::Commit as u64),
+            LinkState::Healed,
+        ))
+    );
     let mut removed = None;
     let healed = stream
         .result_delta(false, &mut cursor, |change| {
