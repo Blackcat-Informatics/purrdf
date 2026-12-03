@@ -24,6 +24,7 @@ use super::{
 
 mod blob;
 mod compact;
+mod container;
 mod cosign;
 mod dictionary;
 mod index;
@@ -36,6 +37,9 @@ mod signature;
 pub(crate) use compact::ConstructedCanonical;
 pub(super) use compact::write_structure;
 pub use compact::{Compaction, CompactionOutcome, CompactionStop, compact, compact_segment};
+pub use container::{
+    ContainerBlob, ContainerExportCommits, ContainerWriteError, append_container_export,
+};
 pub use cosign::{CoSignError, append_cosigned_commit};
 pub use index::{write_indexed_rdf_segment, write_live_indexed_rdf_segment};
 pub use rdf::{rdf_segment_bytes, write_rdf_segment};
@@ -616,14 +620,18 @@ pub(in crate::v2) struct Buffer(Vec<u8>);
 
 impl Write for Buffer {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.try_reserve(bytes.len()).map_err(io::Error::other)?;
-        self.0.extend_from_slice(bytes);
-        Ok(bytes.len())
+        write_buffer(&mut self.0, bytes)
     }
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+fn write_buffer(buffer: &mut Vec<u8>, bytes: &[u8]) -> io::Result<usize> {
+    buffer.try_reserve(bytes.len()).map_err(io::Error::other)?;
+    buffer.extend_from_slice(bytes);
+    Ok(bytes.len())
 }
 
 struct HashingWriter<'a, W> {

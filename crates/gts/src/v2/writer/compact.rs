@@ -408,7 +408,7 @@ mod tests {
             })
             .unwrap();
         let predicate = rdf.intern_term(Term::Iri("urn:p".into())).unwrap();
-        let literal = rdf.intern_typed_value(TypedValue::Boolean(true)).unwrap();
+        let literal = rdf.intern_literal_value(TypedValue::Boolean(true)).unwrap();
         let child = rdf
             .intern_term(Term::Triple([subject, predicate, literal]))
             .unwrap();

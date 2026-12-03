@@ -80,6 +80,15 @@ emits parity after each item that completes a full span and commits after
 and final parity. Declaring the stream profile when compacting does not
 change the canonical frame order or insert additional commits.
 
+Use `v2::append_container_export` to add one container archive export to
+an empty byte vector or to a readable generation 2 archive. Supply the
+export and observation fold, the export term handle, and any inline or
+external blob declarations. The writer derives the previous export from
+the stored history and returns both the commit named by the export and the
+closing commit. Blob transport media text is independent of the archive
+vocabulary's typed media octets. If validation rejects the append, the
+destination bytes remain unchanged.
+
 Use `v2::forward::Stream` to feed consecutive byte chunks and receive
 settled frame and content events. A `ResultCursor` tracks temporary frame
 results and summary changes at the current prefix or a declared end.

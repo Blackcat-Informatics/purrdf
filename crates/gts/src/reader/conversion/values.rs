@@ -126,7 +126,7 @@ impl<'a> Vocabulary<'a> {
         )?;
         match &blob.digest {
             DigestField::Bytes(digest) => {
-                let value = self.fold.intern_typed_value(TypedValue::Octets(digest))?;
+                let value = self.fold.intern_literal_value(TypedValue::Octets(digest))?;
                 self.relation(node, gtsc!("digest"), value)?;
             }
             DigestField::Text(text) => {
@@ -219,7 +219,7 @@ impl<'a> Vocabulary<'a> {
             }
             Selection::Frame(digest) | Selection::Blob(digest) => {
                 if let Some(bytes) = digests.bytes(digest) {
-                    let value = self.fold.intern_typed_value(TypedValue::Octets(bytes))?;
+                    let value = self.fold.intern_literal_value(TypedValue::Octets(bytes))?;
                     self.relation(node, gtsc!("targetDigest"), value)?;
                 } else if let DigestField::Text(text) = digest {
                     let value = self.literal(text, XSD_STRING)?;
@@ -256,7 +256,7 @@ impl<'a> Vocabulary<'a> {
         self.class(segment, gtsc!("Segment"))?;
         let ordinal = self
             .fold
-            .intern_typed_value(TypedValue::Integer(i128::from(ordinal)))?;
+            .intern_literal_value(TypedValue::Integer(i128::from(ordinal)))?;
         self.relation(segment, gtsc!("ordinal"), ordinal)?;
         let profile = self.literal(&header.profile, XSD_STRING)?;
         self.relation(segment, gtsc!("profile"), profile)?;
@@ -324,7 +324,7 @@ impl<'a> Vocabulary<'a> {
 
     fn integer(&mut self, value: u64) -> Result<TermId, FoldError> {
         self.fold
-            .intern_typed_value(TypedValue::Integer(i128::from(value)))
+            .intern_literal_value(TypedValue::Integer(i128::from(value)))
     }
 
     fn relation(
@@ -342,9 +342,11 @@ impl<'a> Vocabulary<'a> {
             Value::Text(text) => self.literal(text, XSD_STRING)?,
             Value::Integer(number) => self
                 .fold
-                .intern_typed_value(TypedValue::Integer(i128::from(*number)))?,
-            Value::Bool(value) => self.fold.intern_typed_value(TypedValue::Boolean(*value))?,
-            Value::Bytes(bytes) => self.fold.intern_typed_value(TypedValue::Octets(bytes))?,
+                .intern_literal_value(TypedValue::Integer(i128::from(*number)))?,
+            Value::Bool(value) => self
+                .fold
+                .intern_literal_value(TypedValue::Boolean(*value))?,
+            Value::Bytes(bytes) => self.fold.intern_literal_value(TypedValue::Octets(bytes))?,
             Value::Float(value) => {
                 self.literal(&format!("{:016X}", value.to_bits()), gtsc!("Float64"))?
             }
@@ -359,7 +361,7 @@ impl<'a> Vocabulary<'a> {
                 self.class(node, gtsc!("Tagged"))?;
                 let number = self
                     .fold
-                    .intern_typed_value(TypedValue::Integer(i128::from(*tag)))?;
+                    .intern_literal_value(TypedValue::Integer(i128::from(*tag)))?;
                 let predicate = self.iri(gtsc!("tag"))?;
                 self.statement(node, predicate, number)?;
                 links.try_reserve(1).map_err(FoldError::from)?;

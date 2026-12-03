@@ -7,7 +7,9 @@ use std::collections::TryReserveError;
 
 use purrdf_lex::walk::WorkList;
 
-use crate::v2::{Line, LiteralValue, RdfGraph, Referent, ResolvedLeaf, Term, TermId, fields::push};
+use crate::v2::{
+    Line, LiteralValue, RdfFold, RdfGraph, Referent, ResolvedLeaf, Term, TermId, fields::push,
+};
 use crate::{FastMap, FastSet};
 
 macro_rules! iri {
@@ -19,9 +21,15 @@ macro_rules! iri {
 macro_rules! properties {
     ($($variant:ident => $local:literal),+ $(,)?) => {
         #[derive(Clone, Copy, PartialEq, Eq)]
-        pub(super) enum Property { $($variant),+ }
+        pub(in crate::v2) enum Property { $($variant),+ }
 
         impl Property {
+            pub(in crate::v2) const fn iri(self) -> &'static str {
+                match self {
+                    $(Self::$variant => iri!($local),)+
+                }
+            }
+
             fn recognize(value: &str) -> Option<Self> {
                 match value {
                     $(iri!($local) => Some(Self::$variant),)+
@@ -78,9 +86,9 @@ impl Kind {
 }
 
 #[derive(Default)]
-pub(super) struct Subject {
-    pub(super) export: bool,
-    pub(super) observation: bool,
+pub(in crate::v2) struct Subject {
+    pub(in crate::v2) export: bool,
+    pub(in crate::v2) observation: bool,
     pub(super) properties: Vec<(Property, TermId)>,
     pub(super) binding: Binding,
 }
@@ -110,19 +118,19 @@ impl Binding {
 }
 
 impl Subject {
-    pub(super) fn objects(&self, field: Property) -> impl Iterator<Item = TermId> + '_ {
+    pub(in crate::v2) fn objects(&self, field: Property) -> impl Iterator<Item = TermId> + '_ {
         self.properties
             .iter()
             .filter_map(move |&(key, value)| (key == field).then_some(value))
     }
 
-    pub(super) fn one(&self, field: Property) -> Option<TermId> {
+    pub(in crate::v2) fn one(&self, field: Property) -> Option<TermId> {
         let mut objects = self.objects(field);
         let first = objects.next()?;
         objects.next().is_none().then_some(first)
     }
 
-    pub(super) fn count(&self, field: Property) -> usize {
+    pub(in crate::v2) fn count(&self, field: Property) -> usize {
         self.objects(field).count()
     }
 }
@@ -136,8 +144,8 @@ pub(super) struct BlankUse {
 }
 
 #[derive(Default)]
-pub(super) struct Facts<'a> {
-    pub(super) subjects: FastMap<TermId, Subject>,
+pub(in crate::v2) struct Facts<'a> {
+    pub(in crate::v2) subjects: FastMap<TermId, Subject>,
     pub(super) values: FastMap<TermId, &'a LiteralValue>,
     pub(super) graphs: FastSet<TermId>,
     pub(super) named_blanks: FastSet<(TermId, TermId)>,
@@ -147,17 +155,37 @@ pub(super) struct Facts<'a> {
 
 impl<'a> Facts<'a> {
     pub(super) fn read(file: &'a RdfGraph<'_>) -> Result<Self, TryReserveError> {
-        let mut result = Self::default();
-        result.values.try_reserve(file.rdf.values().len())?;
-        result
-            .values
-            .extend(file.rdf.values().iter().map(|(id, value)| (*id, value)));
-        for line in file
+        let lines = file
             .rdf
             .lines()
-            .filter(|&line| !file.references.visible.hides_line(line))
-        {
-            result.observe_line(file, line)?;
+            .filter(|&line| !file.references.visible.hides_line(line));
+        let mut result = Self::index(&file.rdf, lines)?;
+        for (position, binding) in file.references.bindings.iter().enumerate() {
+            if file.references.visible.hides_binding(position) {
+                continue;
+            }
+            if let ResolvedLeaf::Named(id) = binding.term
+                && let Some(subject) = result.subjects.get_mut(&id)
+            {
+                subject.binding.observe(binding.referent);
+            }
+        }
+        Ok(result)
+    }
+
+    /// Index the staged export with all of its authored lines.
+    pub(in crate::v2) fn authoring(rdf: &'a RdfFold) -> Result<Self, TryReserveError> {
+        Self::index(rdf, rdf.lines())
+    }
+
+    fn index(rdf: &'a RdfFold, lines: impl Iterator<Item = Line>) -> Result<Self, TryReserveError> {
+        let mut result = Self::default();
+        result.values.try_reserve(rdf.values().len())?;
+        result
+            .values
+            .extend(rdf.values().iter().map(|(id, value)| (*id, value)));
+        for line in lines {
+            result.observe_line(rdf, line)?;
         }
         // Only observations can name a graph. The type statement and the
         // name statement can appear in either order in the fold.
@@ -172,32 +200,22 @@ impl<'a> Facts<'a> {
                 }
             }
         }
-        for (position, binding) in file.references.bindings.iter().enumerate() {
-            if file.references.visible.hides_binding(position) {
-                continue;
-            }
-            if let ResolvedLeaf::Named(id) = binding.term
-                && let Some(subject) = result.subjects.get_mut(&id)
-            {
-                subject.binding.observe(binding.referent);
-            }
-        }
         Ok(result)
     }
 
-    fn observe_line(&mut self, file: &RdfGraph<'_>, line: Line) -> Result<(), TryReserveError> {
+    fn observe_line(&mut self, rdf: &RdfFold, line: Line) -> Result<(), TryReserveError> {
         match line {
             Line::Quad(terms @ [subject, predicate, object], graph) => {
                 let mention = if graph.is_none() {
-                    self.observe_property(file, subject, predicate, object)?
+                    self.observe_property(rdf, subject, predicate, object)?
                 } else {
                     None
                 };
-                self.observe_graph(file, graph, terms, mention)
+                self.observe_graph(rdf, graph, terms, mention)
             }
-            Line::ReifierBinding(terms, graph) => self.observe_graph(file, graph, terms, None),
-            Line::Annotation(terms, _, graph) => self.observe_graph(file, graph, terms, None),
-            Line::EmptyGraph(graph) => self.observe_graph(file, Some(graph), [], None),
+            Line::ReifierBinding(terms, graph) => self.observe_graph(rdf, graph, terms, None),
+            Line::Annotation(terms, _, graph) => self.observe_graph(rdf, graph, terms, None),
+            Line::EmptyGraph(graph) => self.observe_graph(rdf, Some(graph), [], None),
         }
     }
 
@@ -205,16 +223,16 @@ impl<'a> Facts<'a> {
     /// all observation type statements have been seen.
     fn observe_property(
         &mut self,
-        file: &RdfGraph<'_>,
+        rdf: &RdfFold,
         subject: TermId,
         predicate: TermId,
         object: TermId,
     ) -> Result<Option<TermId>, TryReserveError> {
-        let Some(Term::Iri(iri)) = file.rdf.term(predicate) else {
+        let Some(Term::Iri(iri)) = rdf.term(predicate) else {
             return Ok(None);
         };
         if iri == purrdf_iri::vocab::rdf::TYPE
-            && let Some(Term::Iri(class)) = file.rdf.term(object)
+            && let Some(Term::Iri(class)) = rdf.term(object)
         {
             match class.as_ref() {
                 iri!("Export") => slot(&mut self.subjects, subject)?.export = true,
@@ -229,7 +247,7 @@ impl<'a> Facts<'a> {
             &mut slot(&mut self.subjects, subject)?.properties,
             (field, object),
         )?;
-        if field == Property::Graph && matches!(file.rdf.term(object), Some(Term::Blank { .. })) {
+        if field == Property::Graph && matches!(rdf.term(object), Some(Term::Blank { .. })) {
             slot(&mut self.blanks, object)?.graph_name_use = true;
             return Ok(Some(object));
         }
@@ -238,7 +256,7 @@ impl<'a> Facts<'a> {
 
     fn observe_graph(
         &mut self,
-        file: &RdfGraph<'_>,
+        rdf: &RdfFold,
         graph: Option<TermId>,
         terms: impl IntoIterator<Item = TermId>,
         mention: Option<TermId>,
@@ -248,7 +266,7 @@ impl<'a> Facts<'a> {
         }
         for term in terms.into_iter().chain(graph) {
             if mention != Some(term) {
-                self.observe_blanks(file, graph, term)?;
+                self.observe_blanks(rdf, graph, term)?;
             }
         }
         Ok(())
@@ -256,13 +274,13 @@ impl<'a> Facts<'a> {
 
     fn observe_blanks(
         &mut self,
-        file: &RdfGraph<'_>,
+        rdf: &RdfFold,
         graph: Option<TermId>,
         term: TermId,
     ) -> Result<(), TryReserveError> {
         let mut pending = WorkList::<TermId, 8>::with(term);
         while let Some(id) = pending.pop() {
-            match file.rdf.term(id) {
+            match rdf.term(id) {
                 Some(Term::Blank { .. }) => {
                     let usage = slot(&mut self.blanks, id)?;
                     if let Some(graph) = graph {
