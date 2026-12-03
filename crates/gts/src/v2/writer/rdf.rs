@@ -79,7 +79,7 @@ pub(super) trait RdfFrameSink {
         let head = self.segment().head;
         let result = self
             .write_terms(fold, base)
-            .and_then(|()| self.write_lines(fold, base));
+            .and_then(|()| self.write_lines(|| fold.lines(), base));
         if result.is_err() && self.segment().head != head {
             self.segment().head = None;
         }
@@ -163,15 +163,18 @@ pub(super) trait RdfFrameSink {
         Ok(())
     }
 
-    fn write_lines(&mut self, fold: &RdfFold, base: u64) -> Result<(), Self::Error> {
+    fn write_lines<I: Iterator<Item = Line>>(
+        &mut self,
+        lines: impl Fn() -> I,
+        base: u64,
+    ) -> Result<(), Self::Error> {
         for kind in [
             FrameType::Quads,
             FrameType::ReifierBindings,
             FrameType::Annotations,
             FrameType::EmptyGraphs,
         ] {
-            let mut rows = fold
-                .lines()
+            let mut rows = lines()
                 .filter(|row| line_kind(*row) == kind)
                 .map(|line| wire_row(line, |id| wire_id(base, id)));
             let mut batch = Vec::new();
