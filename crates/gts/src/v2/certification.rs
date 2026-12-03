@@ -220,17 +220,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Error<E> {
     }
 }
 
-impl<E> From<WireError> for Error<E> {
-    fn from(error: WireError) -> Self {
-        Self::Wire(error)
-    }
-}
-
-impl<E> From<io::Error> for Error<E> {
-    fn from(error: io::Error) -> Self {
-        Self::Io(error)
-    }
-}
+purrdf_lex::variant_from!(impl<E> Error<E> { Wire(WireError), Io(io::Error) });
 
 /// An implementation uses its own trust anchors, historical policy and key
 /// grants. Presented certificates and CRLs are untrusted until validated.
