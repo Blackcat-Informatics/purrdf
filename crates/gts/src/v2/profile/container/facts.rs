@@ -90,7 +90,7 @@ pub(super) enum Binding {
     #[default]
     None,
     OneBlob,
-    OneState,
+    OneState([u8; crate::v2::DIGEST_LENGTH]),
     OneOther,
     Several,
 }
@@ -100,7 +100,7 @@ impl Binding {
         *self = if *self == Self::None {
             match referent {
                 Referent::Blob(_) => Self::OneBlob,
-                Referent::State(_) => Self::OneState,
+                Referent::State(digest) => Self::OneState(digest),
                 _ => Self::OneOther,
             }
         } else {

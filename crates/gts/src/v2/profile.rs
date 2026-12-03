@@ -9,7 +9,7 @@ use super::canonical::{CanonicalLabellingCheck, CanonicalStructureCheck};
 use super::fields::push;
 use super::link::FrameClass;
 use super::parity::SPAN_BYTES;
-use super::{FrameType, Profile, RdfGraph, Visibility};
+use super::{FrameType, Profile, RdfGraph, ReadError, Visibility};
 
 mod container;
 pub use container::ContainerCheck;
@@ -47,7 +47,7 @@ pub const WHOLE_PROFILE_CAPABILITIES: &[ProfileCapability] = &[
     STREAM_CAPABILITY,
     ProfileCapability {
         profile: Profile::Container,
-        checks: 14,
+        checks: 17,
     },
 ];
 
@@ -278,17 +278,27 @@ pub(super) const fn implemented_whole(profile: NonZeroU64) -> Option<Profile> {
     }
 }
 
-pub(super) fn evaluate_whole(graph: &mut RdfGraph<'_>) -> Result<(), TryReserveError> {
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve native replay failures without allocating on the refusal path"
+)]
+pub(super) fn evaluate_whole(graph: &mut RdfGraph<'_>, offset: usize) -> Result<(), ReadError> {
+    let storage = |error: TryReserveError| ReadError {
+        offset,
+        failure: error.into(),
+    };
     let mut findings = std::mem::take(&mut graph.profile_violations);
     let segment_count = graph.segment_authentication.len() + graph.skipped_segments.len();
     for declaration in graph.profile_declarations.iter().copied() {
         match declaration.profile {
-            Profile::Dist => distribution(graph, declaration, segment_count, &mut findings)?,
-            Profile::Evidence => evidence(graph, declaration, &mut findings)?,
+            Profile::Dist => {
+                distribution(graph, declaration, segment_count, &mut findings).map_err(storage)?;
+            }
+            Profile::Evidence => evidence(graph, declaration, &mut findings).map_err(storage)?,
             _ => {}
         }
     }
-    container::evaluate(graph, &mut findings)?;
+    container::evaluate(graph, &mut findings, offset)?;
     if let Some(segment) = graph
         .profile_declarations
         .iter()
@@ -314,7 +324,8 @@ pub(super) fn evaluate_whole(graph: &mut RdfGraph<'_>) -> Result<(), TryReserveE
                     None,
                     Some(unauthenticated),
                 ),
-            )?;
+            )
+            .map_err(storage)?;
         }
     }
     findings.sort_by_key(|finding| finding.key());
@@ -732,7 +743,7 @@ mod tests {
         oversized.signatures_length = SIZE_CEILING + 4;
         graph.frame_wire.push(oversized);
 
-        evaluate_whole(&mut graph).unwrap();
+        evaluate_whole(&mut graph, 0).unwrap();
 
         assert_eq!(graph.profile_violations.len(), 3);
         assert_eq!(
@@ -769,7 +780,7 @@ mod tests {
         commit.profile.signatures_valid = false;
         graph.frame_wire.push(commit);
 
-        evaluate_whole(&mut graph).unwrap();
+        evaluate_whole(&mut graph, 0).unwrap();
 
         assert_eq!(
             graph.profile_violations,
@@ -792,7 +803,7 @@ mod tests {
         commit.profile.valid_commit = true;
         graph.frame_wire.push(commit);
 
-        evaluate_whole(&mut graph).unwrap();
+        evaluate_whole(&mut graph, 0).unwrap();
 
         assert_eq!(
             graph.profile_violations,
@@ -815,7 +826,7 @@ mod tests {
             .frame_wire
             .extend((1..=1_030).map(|position| frame(position, FrameType::Blob as u64)));
 
-        evaluate_whole(&mut graph).unwrap();
+        evaluate_whole(&mut graph, 0).unwrap();
 
         assert!(
             graph
@@ -852,7 +863,7 @@ mod tests {
             }],
         });
 
-        evaluate_whole(&mut graph).unwrap();
+        evaluate_whole(&mut graph, 0).unwrap();
 
         assert_eq!(graph.profile_violations, []);
     }

@@ -1067,10 +1067,7 @@ pub fn read_with_inputs<'a>(
 
 fn evaluate_profiles(mut result: ReadGraph<'_>, offset: usize) -> Result<ReadGraph<'_>, ReadError> {
     if let ReadGraph::Second(graph) = &mut result {
-        super::profile::evaluate_whole(graph).map_err(|error| ReadError {
-            offset,
-            failure: error.into(),
-        })?;
+        super::profile::evaluate_whole(graph, offset)?;
     }
     Ok(result)
 }
@@ -1288,6 +1285,7 @@ struct Segment<'a> {
     end: FileEnd,
     units: FastMap<[u8; 32], Unit<'a>>,
     sealed_only_units: crate::FastSet<[u8; 32]>,
+    refused_state_recipes: Vec<blob::RefusedStateRecipe>,
     unit_usage: UnitUsage,
     parity: ParityStream<'a>,
     stream_cadence: Option<super::profile::Cadence>,
@@ -2563,6 +2561,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             .unit_usage
             .report(&mut self.graph.unreferenced_units)
             .map_err(read_error)?;
+        self.settle_state_recipe_units(segment);
         super::fields::push(
             &mut self.graph.segment_authentication,
             segment.authentication.summary(segment.file_ordinal),
@@ -3793,6 +3792,7 @@ fn segment_from_header(
         end: FileEnd::NoCommit,
         units: FastMap::default(),
         sealed_only_units: crate::FastSet::default(),
+        refused_state_recipes: Vec::new(),
         unit_usage: UnitUsage::default(),
         index_storage: StorageIndex::default(),
         snapshot: super::snapshot::ObservedClose::default(),

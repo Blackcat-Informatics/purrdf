@@ -5,12 +5,13 @@
 
 use std::collections::TryReserveError;
 
-use crate::v2::{FileEnd, LiteralValue, Profile, RdfGraph, Term, TermId, fields::push};
+use crate::v2::{FileEnd, LiteralValue, Profile, RdfGraph, ReadError, Term, TermId, fields::push};
 use crate::{FastMap, FastSet};
 
 use super::{ProfileCheck, ProfileViolation};
 
 mod facts;
+mod late;
 use facts::{Binding, Facts, Kind, Property, Subject, remember, slot};
 
 macro_rules! checks {
@@ -60,18 +61,33 @@ checks! {
     OutsideRoot = 13, "container_outside_root";
     /// A declaring segment also claims canonical form.
     CanonicalClaim = 14, "container_canonical_claim";
+    /// An observation line was not included in its export state.
+    ObservationLate = 15, "container_observation_late";
+    /// A resource graph line was not included in its export state.
+    GraphLate = 16, "container_graph_late";
+    /// A blob binding or its declared bytes were not included in its export state.
+    BlobLate = 17, "container_blob_late";
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve native replay failures without allocating on the refusal path"
+)]
 pub(super) fn evaluate(
     graph: &RdfGraph<'_>,
     findings: &mut Vec<ProfileViolation>,
-) -> Result<(), TryReserveError> {
+    offset: usize,
+) -> Result<(), ReadError> {
     let declarations = graph
         .profile_declarations
         .iter()
         .filter(|entry| entry.profile == Profile::Container);
     let Some(reporting) = declarations.clone().next_back().map(|entry| entry.segment) else {
         return Ok(());
+    };
+    let storage = |error: TryReserveError| ReadError {
+        offset,
+        failure: error.into(),
     };
     let mut emit = |segment, check, count| -> Result<(), TryReserveError> {
         if count != Some(0) {
@@ -93,19 +109,21 @@ pub(super) fn evaluate(
         reporting,
         ContainerCheck::SuppressFrame,
         Some(graph.profile_suppressions),
-    )?;
+    )
+    .map_err(storage)?;
     for declaring in declarations.filter(|entry| entry.canonical_claimed) {
-        emit(declaring.segment, ContainerCheck::CanonicalClaim, None)?;
+        emit(declaring.segment, ContainerCheck::CanonicalClaim, None).map_err(storage)?;
     }
     // A stopped whole read still knows which envelopes and headers it admitted.
     // It has no file fold against which to run the content checks.
     if graph.end == FileEnd::NotRead {
         return Ok(());
     }
-    let facts = Facts::read(graph)?;
-    let counts = content_checks(graph, &facts)?;
-    for (check, count) in counts {
-        emit(reporting, check, Some(count as u64))?;
+    let facts = Facts::read(graph).map_err(storage)?;
+    let counts = content_checks(graph, &facts).map_err(storage)?;
+    let late_counts = late::checks(graph, &facts, offset)?;
+    for (check, count) in counts.into_iter().chain(late_counts) {
+        emit(reporting, check, Some(count as u64)).map_err(storage)?;
     }
     Ok(())
 }
@@ -122,7 +140,7 @@ fn content_checks(
     let mut kind_content = 0;
     for (&id, subject) in &facts.subjects {
         if subject.export {
-            export_state += usize::from(subject.binding != Binding::OneState);
+            export_state += usize::from(!matches!(subject.binding, Binding::OneState(_)));
             export_properties += usize::from(
                 !matches!(graph.rdf.term(id), Some(Term::Iri(_)))
                     || !properties_ok(graph, facts, subject, &EXPORT_PROPERTIES),
@@ -597,7 +615,7 @@ mod tests {
         graph.rdf.add_line(invalid).unwrap();
         let assess_overlap = |graph: &RdfGraph<'_>| {
             let mut emitted = Vec::new();
-            evaluate(graph, &mut emitted).unwrap();
+            evaluate(graph, &mut emitted, 0).unwrap();
             emitted
                 .into_iter()
                 .filter_map(|finding| match finding.check {

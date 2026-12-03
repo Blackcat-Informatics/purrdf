@@ -5,7 +5,8 @@
 
 use purrdf_gts::v2::{
     ContainerCheck as Check, FrameField, FrameType, Item, PayloadOutcome, Profile, ProfileCheck,
-    RdfGraph, ReadCapacity, ReadGraph, ReadLimits, SegmentWriter, read, read_with_limits,
+    RdfGraph, ReadCapacity, ReadGraph, ReadLimits, RebuildState, SegmentWriter, read,
+    read_with_limits,
 };
 
 macro_rules! vector {
@@ -89,9 +90,88 @@ fn frozen_container_structural_controls_preserve_counts_and_reporting_scope() {
         assert!(
             file.profile_capabilities
                 .iter()
-                .any(|entry| { entry.profile == Profile::Container && entry.checks == 14 })
+                .any(|entry| { entry.profile == Profile::Container && entry.checks == 17 })
         );
     }
+}
+
+#[test]
+fn export_state_requires_the_observation_and_its_graph_at_the_naming_commit() {
+    let cases: &[(&[u8], &[Finding])] = &[
+        (
+            vector!("late-content"),
+            &[
+                (0, Check::ObservationLate, Some(1)),
+                (0, Check::GraphLate, Some(1)),
+            ],
+        ),
+        (
+            vector!("late-reifier"),
+            &[(0, Check::ObservationLate, Some(1))],
+        ),
+        (
+            vector!("late-empty-graph"),
+            &[(0, Check::GraphLate, Some(1))],
+        ),
+    ];
+    for (source, expected) in cases {
+        let file = second(read(source, ReadCapacity::default()).unwrap());
+        assert_eq!(container_findings(&file), *expected);
+    }
+}
+
+#[test]
+fn export_state_distinguishes_incomplete_blobs_from_budget_refusals() {
+    let incomplete =
+        second(read(vector!("blob-present-late-unit"), ReadCapacity::default()).unwrap());
+    assert!(
+        incomplete
+            .rebuilds
+            .iter()
+            .any(|r| r.state == RebuildState::MissingUnit)
+    );
+    assert_eq!(
+        container_findings(&incomplete),
+        [(0, Check::BlobLate, Some(1))]
+    );
+
+    let rebuilt_limit = |source, limit| {
+        let mut limits = ReadLimits::default();
+        limits.second_generation.rebuilt_bytes = limit;
+        second(read_with_limits(source, limits).unwrap())
+    };
+    let refused_cases: &[(&[u8], &[Finding])] = &[
+        (
+            vector!("blob-present-late-unit"),
+            &[(0, Check::BlobLate, Some(1))],
+        ),
+        (vector!("blob-unchecked"), &[]),
+    ];
+    for &(source, expected) in refused_cases {
+        let refused = rebuilt_limit(source, 10);
+        assert!(
+            refused
+                .rebuilds
+                .iter()
+                .any(|r| matches!(r.state, RebuildState::Refused { .. }))
+        );
+        assert_eq!(container_findings(&refused), expected);
+    }
+    let complete = rebuilt_limit(vector!("blob-unchecked"), 11);
+    assert!(
+        complete
+            .rebuilds
+            .iter()
+            .any(|r| r.state == RebuildState::Verified)
+    );
+    assert_eq!(container_findings(&complete), []);
+}
+
+#[test]
+fn export_state_rejects_a_later_change_to_the_blob_entry() {
+    let file = second(read(vector!("blob-entry-grows"), ReadCapacity::default()).unwrap());
+    assert_eq!(file.blob_length_conflicts.len(), 1);
+    assert_eq!(container_findings(&file), [(0, Check::BlobLate, Some(1))]);
 }
 
 #[test]
