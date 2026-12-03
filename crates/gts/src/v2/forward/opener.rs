@@ -157,6 +157,20 @@ impl SegmentOpener {
         }
     }
 
+    /// Exclusive end of the preceding segment, if one precedes this opener.
+    ///
+    /// A torn item before a scanned resync opener does not extend that segment.
+    #[must_use]
+    pub const fn preceding_segment_end(&self) -> Option<u64> {
+        if self.segment == 0 {
+            return None;
+        }
+        Some(match self.preceding_damage {
+            Some(super::Tail::Torn { offset, .. }) => offset,
+            _ => self.offset,
+        })
+    }
+
     /// Write the five consecutive P7 segment fields from opener through profile.
     ///
     /// # Errors

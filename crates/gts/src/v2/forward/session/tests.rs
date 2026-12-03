@@ -507,7 +507,7 @@ fn end_point_replays_the_recovered_suffix_without_advancing_the_live_stream() {
         storage: [None; 2],
     };
     let initial = stream.result_delta(false, &mut cursor, |_| {}).unwrap();
-    assert_eq!(initial.iter().count(), 10);
+    assert_eq!(initial.iter().count(), 11);
     apply_point_changes(&mut delivered, &initial);
     assert_eq!(delivered.point, live);
     assert!(
@@ -657,6 +657,7 @@ fn apply_point_changes(observation: &mut Observation, changes: &PointChanges) {
             PointChange::LeftOut(value) => observation.point.left_out = value,
             PointChange::Visibility(value) => observation.point.visibility = value,
             PointChange::Position(value) => observation.point.position = value,
+            PointChange::SegmentEnd(value) => observation.point.segment_end = value,
             PointChange::CommittedFrames(value) => observation.point.committed_frames = value,
             PointChange::Tail(value) => observation.point.tail = value,
             PointChange::UnprotectedTail(value) => observation.point.unprotected_tail = value,
@@ -726,6 +727,12 @@ fn observing_end_can_find_a_resync_inside_the_incomplete_item_without_delivering
             offset: 114,
             length: 85,
         })
+    );
+    assert_eq!(opener.preceding_segment_end(), Some(114));
+    assert!(
+        changes
+            .iter()
+            .any(|change| change == PointChange::SegmentEnd(Some(bytes.len() as u64)))
     );
     let mut encoded = Vec::new();
     opener.write_read_result_fields(&mut encoded).unwrap();
@@ -846,6 +853,7 @@ fn oversized_held_witness_recovers_at_the_byte_that_loses_framing() {
             length: (offset + 1 - end) as u64
         })
     );
+    assert_eq!(stream.point(false).segment_end, Some(end as u64));
     let mut recovered = None;
     let mut past = None;
     for chunk in bytes[offset + 1..].chunks(17) {
@@ -855,10 +863,17 @@ fn oversized_held_witness_recovers_at_the_byte_that_loses_framing() {
                     damaged_start,
                     opener,
                 } => recovered = Some((damaged_start, opener)),
-                Event::Opener(SegmentOpener {
-                    resync: Some(resync),
-                    ..
-                }) => past = Some(resync.past),
+                Event::Opener(
+                    opener @ SegmentOpener {
+                        resync: Some(resync),
+                        ..
+                    },
+                ) => {
+                    // The resync head caused the failure but is not part of
+                    // the proper prefix that precedes the recovered opener.
+                    assert_eq!(opener.preceding_segment_end(), Some(end as u64));
+                    past = Some(resync.past);
+                }
                 _ => {}
             })
             .unwrap();
@@ -866,6 +881,7 @@ fn oversized_held_witness_recovers_at_the_byte_that_loses_framing() {
     assert_eq!(recovered, Some((end as u64, offset as u64)));
     assert_eq!(past, Some(ResyncPast::Matches));
     assert_eq!(stream.point(false).tail, None);
+    assert_eq!(stream.point(false).segment_end, Some(bytes.len() as u64));
 }
 
 #[test]
@@ -2675,7 +2691,14 @@ fn declared_end_is_observational_and_item_and_source_stops_are_distinct() {
         })
     );
     assert_eq!(stream.point(true).committed_frames, 0);
-    stream.result_delta(false, &mut cursor, |_| {}).unwrap();
+    let boundary = (opener + blob) as u64;
+    assert!(
+        stream
+            .result_delta(false, &mut cursor, |_| {})
+            .unwrap()
+            .iter()
+            .any(|change| change == PointChange::SegmentEnd(Some(boundary)))
+    );
     assert!(
         stream
             .result_delta(true, &mut cursor, |_| {})
@@ -2692,36 +2715,45 @@ fn declared_end_is_observational_and_item_and_source_stops_are_distinct() {
             .iter()
             .any(|change| change == PointChange::CommittedFrames(2))
     );
+    assert!(
+        delta
+            .iter()
+            .any(|change| change == PointChange::SegmentEnd(Some(bytes.len() as u64)))
+    );
     assert_eq!(stream.point(true).committed_frames, 2);
     assert_eq!(stream.point(true).tail, None);
 
     let mut failed = Stream::new(ReadCapacity::default());
-    failed.feed(&bytes[..opener], |_| {}).unwrap();
+    failed.feed(&bytes[..=opener], |_| {}).unwrap();
     failed.read_failed(17);
     assert_eq!(
         failed.point(true).tail,
         Some(Tail::ReadFailed {
-            offset: opener as u64,
+            offset: opener as u64 + 1,
             length: 17
         })
     );
     assert!(!failed.point(true).end);
     assert_eq!(failed.point(true).left_out, 0);
+    assert_eq!(failed.point(true).segment_end, Some(opener as u64));
 
     let mut damaged = Stream::new(ReadCapacity::default());
     damaged.feed(&bytes[..opener], |_| {}).unwrap();
     damaged.feed(&[0xff], |_| {}).unwrap();
     assert_eq!(damaged.point(false).left_out, 0);
+    assert_eq!(damaged.point(false).segment_end, Some(opener as u64));
     damaged.read_failed(17);
     let end = damaged.end_point().unwrap();
     assert_eq!(end.file_end, FileEnd::NotRead);
     assert_eq!(end.left_out, 0);
+    assert_eq!(end.segment_end, Some(opener as u64));
 
     let mut capped = Stream::new(ReadCapacity {
         items: 1,
         ..ReadCapacity::default()
     });
     capped.feed(&bytes, |_| {}).unwrap();
+    assert_eq!(capped.end_point().unwrap().segment_end, Some(opener as u64));
     assert_eq!(
         capped.point(false).tail,
         Some(Tail::ItemCount {

@@ -209,8 +209,8 @@ impl RdfGraph<'_> {
         let mut recoveries = self.resynchronizations.iter().peekable();
         let last_end = if let Some(refusal) = self.item_refusal {
             refusal.offset
-        } else if let Some(FramingDamage::TornTail { offset, .. }) = self.framing_tail {
-            offset
+        } else if let Some(damage) = self.framing_tail {
+            damage.offset()
         } else {
             self.state_source.input().map_or(0, <[u8]>::len)
         };

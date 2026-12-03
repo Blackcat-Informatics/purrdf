@@ -509,6 +509,7 @@ pub(super) struct Point {
     pub(super) left_out: u64,
     pub(super) visibility: Visibility,
     pub(super) position: u64,
+    pub(super) segment_end: Option<u64>,
     pub(super) committed_frames: u64,
     uncommitted_tail: Option<(u64, UncommittedFrameTail)>,
     pub(super) tail: Option<Tail>,
@@ -533,6 +534,17 @@ fn file_end_at(tail: Option<Tail>, settled: FileEnd) -> FileEnd {
         Some(Tail::Undelimitable { .. }) => FileEnd::Undelimitable,
         Some(Tail::Torn { .. }) => FileEnd::Torn,
         None => settled,
+    }
+}
+
+fn segment_end_at(tail: Option<Tail>, boundary: u64) -> u64 {
+    match tail {
+        Some(
+            Tail::ItemCount { offset, .. }
+            | Tail::Torn { offset, .. }
+            | Tail::Undelimitable { offset, .. },
+        ) => offset,
+        Some(Tail::ReadFailed { .. }) | None => boundary,
     }
 }
 
@@ -1260,11 +1272,19 @@ impl<'keys> Stream<'keys> {
                 );
             }
         }
+        let boundary = if let Some(lost) = &self.lost {
+            lost.offset
+        } else if let Some(loss) = &self.complete_loss {
+            loss.run.last_complete_boundary()
+        } else {
+            self.input.prefix.start()
+        };
         Point {
             end,
             file_end: file_end_at(tail, settled_end),
             left_out: self.left_out + pending_left_out + tail.map_or(0, Tail::left_out),
             position,
+            segment_end: (self.next_ordinal != 0).then(|| segment_end_at(tail, boundary)),
             visibility: visibility
                 .finish_with(self.segment.as_ref().map(|segment| &segment.authentication)),
             committed_frames: self
@@ -1690,7 +1710,7 @@ impl<'keys> Stream<'keys> {
                 )?;
                 past.update(current.bytes());
             }
-            if point.end {
+            if point.end && self.stop.is_none() {
                 let length = bytes.len() as u64;
                 point.tail = (length != 0).then_some(if damaged {
                     Tail::Undelimitable { offset, length }
@@ -1699,6 +1719,8 @@ impl<'keys> Stream<'keys> {
                 });
             }
         }
+        point.segment_end = (next_ordinal != 0)
+            .then(|| segment_end_at(point.tail, loss.run.last_complete_boundary()));
         if let Some(record) = scope
             .as_ref()
             .map(|s| s.seals.project_pending())

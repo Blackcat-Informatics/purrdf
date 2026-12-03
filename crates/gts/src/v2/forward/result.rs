@@ -584,7 +584,7 @@ pub enum RecoveryFinding {
 /// Summary changes at one input point, in reporting order.
 #[derive(Debug)]
 pub struct PointChanges {
-    summary: [Option<PointChange>; 11],
+    summary: [Option<PointChange>; 12],
     projections: Vec<PointChange>,
     openers: Vec<OpenerChange>,
 }
@@ -683,6 +683,11 @@ pub enum PointChange {
     Visibility(Visibility),
     /// Current input byte position.
     Position(u64),
+    /// Exclusive byte end of the last segment in the result, if it has one.
+    ///
+    /// This excludes a torn or unread remainder, even when the input
+    /// position has advanced into it.
+    SegmentEnd(Option<u64>),
     /// Ordinary frames through and including the current segment’s latest valid commit.
     CommittedFrames(u64),
     /// Current incomplete or unreadable tail.
@@ -739,6 +744,11 @@ impl Observation {
                     before.map(|p| p.position),
                     point.position,
                     PointChange::Position,
+                ),
+                change(
+                    before.map(|p| p.segment_end),
+                    point.segment_end,
+                    PointChange::SegmentEnd,
                 ),
                 change(
                     before.map(|p| p.committed_frames),

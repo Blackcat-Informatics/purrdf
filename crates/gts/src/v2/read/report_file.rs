@@ -216,8 +216,7 @@ impl RdfGraph<'_> {
             _ => return 3,
         }
         if findings.iter().any(|(_, finding)| finding.code == 7)
-            || self.framing_tail.into_iter()
-                .chain(self.resynchronizations.iter().filter_map(|entry| entry.damage))
+            || self.resynchronizations.iter().filter_map(|entry| entry.damage)
                 .chain(self.parity_recoveries.iter().map(|entry| entry.damage))
                 .any(|damage| matches!(damage, FramingDamage::Undelimitable { offset, .. } if segment.bytes.contains(&offset)))
         {

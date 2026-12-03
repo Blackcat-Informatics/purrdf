@@ -4130,6 +4130,31 @@ fn a_partial_recovery_scan_does_not_exhaust_the_larger_detection_window() {
 }
 
 #[test]
+fn undelimitable_remainder_is_outside_the_last_segment() {
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_commit().unwrap();
+    let mut bytes = writer.into_inner();
+    let boundary = bytes.len();
+    bytes.extend([0xff, 0]);
+
+    let ReadGraph::Second(graph) = read(&bytes, ReadCapacity::default()).unwrap() else {
+        panic!("the intact prefix opens a second-generation segment");
+    };
+    assert_eq!(graph.end, FileEnd::Undelimitable);
+    assert_eq!(
+        graph.framing_tail,
+        Some(FramingDamage::Undelimitable {
+            offset: boundary,
+            length: 2,
+        })
+    );
+    assert_eq!(
+        graph.segments_with_extents().next().unwrap().bytes,
+        0..boundary
+    );
+}
+
+#[test]
 fn scanned_openers_preserve_the_difference_between_torn_and_undelimitable_prefixes() {
     let foreign = include_bytes!("fixtures/v2/P1/resync-first-byte-foreign.whole.bin");
     let torn = include_bytes!("fixtures/v2/P1/resync-first-item-torn.whole.bin");
