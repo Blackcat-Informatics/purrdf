@@ -42,7 +42,7 @@ use super::result::{
 use super::sealing::{self, Seals};
 use super::storage::{Finding as StorageFinding, Storage};
 use super::wire::{FrameCapture, InputItem, InputStep, Predecessors};
-use super::{OpenerState, SegmentOpener, UncommittedFrameTail};
+use super::{OpenerState, SegmentOpener, SegmentProgress, UncommittedFrameTail};
 
 mod dispatch_report;
 use crate::v2::sealing::{InnerKind, NO_KEYS, OpeningCounts, SealingInputs};
@@ -59,6 +59,8 @@ pub enum Event<'a> {
     Sealing(super::SealNotice),
     /// A segment begins with the reported opener state and findings.
     Opener(SegmentOpener),
+    /// Final durability and coverage of a readable segment before the next opener.
+    SegmentClosed(SegmentProgress),
     /// An ordinary frame awaits a link witness.
     Provisional {
         /// File-relative segment ordinal.
@@ -568,6 +570,7 @@ struct EndBudgets<'a> {
 pub(super) enum EndEvent {
     Profile(ProfileViolation),
     Opener(SegmentOpener),
+    SegmentProgress(SegmentProgress),
     Frame(FrameFoldResult),
     Storage(StorageFinding),
     UncommittedTail(u64, UncommittedFrameTail),
@@ -605,6 +608,25 @@ impl<'a> EndOutput<'a> {
         if let Some(tail) = chain.tail() {
             (self.deliver)(EndEvent::UncommittedTail(segment, tail));
         }
+    }
+}
+
+fn segment_progress(
+    ordinal: u64,
+    chain: &Chain,
+    authentication: &AuthenticationProgress,
+    spans: &SpanHistory<'_>,
+    recovery_damage: Option<Tail>,
+) -> SegmentProgress {
+    let suffix = match recovery_damage {
+        Some(Tail::Undelimitable { offset, length }) => Some((offset, length)),
+        _ => None,
+    };
+    SegmentProgress {
+        anchored_frames: chain.anchored(),
+        committed_frames: chain.committed(),
+        authentication: authentication.summary(ordinal),
+        unprotected_tail: spans.unprotected_tail_with_suffix(suffix),
     }
 }
 
@@ -664,7 +686,14 @@ impl<'a> EndExtent<'a> {
 }
 
 impl EndChain<'_> {
-    fn project_interval(&self, output: &mut EndOutput<'_>) {
+    fn project_progress(&self, output: &mut EndOutput<'_>, damage: Option<Tail>) {
+        (output.deliver)(EndEvent::SegmentProgress(segment_progress(
+            self.ordinal,
+            &self.chain,
+            &self.authentication,
+            &self.spans,
+            damage,
+        )));
         if let Some(finding) = self
             .cadence
             .and_then(|cadence| cadence.finding(self.ordinal))
@@ -1336,6 +1365,7 @@ impl<'keys> Stream<'keys> {
         let mut admission = Ok(());
         let mut storage = Vec::new();
         let mut openers = Vec::new();
+        let mut segments = Vec::new();
         let mut sealing = Vec::new();
         let mut profile = Vec::new();
         let mut tails = Vec::new();
@@ -1343,6 +1373,10 @@ impl<'keys> Stream<'keys> {
             if admission.is_ok() {
                 admission = match item {
                     EndEvent::Opener(opener) => crate::v2::fields::push(&mut openers, opener),
+                    EndEvent::SegmentProgress(progress) => {
+                        crate::v2::fields::push(&mut segments, progress)
+                    }
+
                     EndEvent::Frame(frame) => crate::v2::fields::push(&mut folds, frame),
                     EndEvent::Storage(finding) => crate::v2::fields::push(&mut storage, finding),
                     EndEvent::MalformedItem => Ok(()),
@@ -1370,6 +1404,7 @@ impl<'keys> Stream<'keys> {
                 folds,
                 storage,
                 openers,
+                segments,
                 sealing,
                 profile,
                 tails,
@@ -1513,6 +1548,9 @@ impl<'keys> Stream<'keys> {
         let point = &mut observation.point;
         let pending = self.pending.is_some() || self.complete_loss.is_some();
         if !pending {
+            if let Some(segment) = &self.segment {
+                (output.deliver)(EndEvent::SegmentProgress(segment.progress(None)));
+            }
             if let Some(record) = self
                 .segment
                 .as_ref()
@@ -1566,7 +1604,7 @@ impl<'keys> Stream<'keys> {
                 point.visibility = budget.visibility.finish_with(Some(&scope.authentication));
                 point.unprotected_tail = scope.spans.unprotected_tail();
                 point.file_end = file_end_at(point.tail, scope.file_end);
-                scope.project_interval(&mut budget.output);
+                scope.project_progress(&mut budget.output, None);
             }
             return Ok(observation);
         };
@@ -1620,7 +1658,7 @@ impl<'keys> Stream<'keys> {
                     )?;
                 } else if let Some(state) = item.elided_opener() {
                     if let Some(previous) = scope.take() {
-                        previous.project_interval(&mut budget.output);
+                        previous.project_progress(&mut budget.output, None);
                         budget
                             .output
                             .uncommitted_tail(previous.ordinal, &previous.chain);
@@ -1754,7 +1792,7 @@ impl<'keys> Stream<'keys> {
             .as_ref()
             .map_or([None; 2], |scope| scope.storage.findings());
         if let Some(scope) = scope {
-            scope.project_interval(&mut budget.output);
+            scope.project_progress(&mut budget.output, None);
         }
         Ok(observation)
     }
@@ -1827,7 +1865,7 @@ impl<'keys> Stream<'keys> {
             }
         };
         if let Some(previous) = scope.as_ref() {
-            previous.project_interval(&mut budget.output);
+            previous.project_progress(&mut budget.output, None);
             budget
                 .output
                 .uncommitted_tail(previous.ordinal, &previous.chain);
@@ -1995,10 +2033,11 @@ impl<'keys> Stream<'keys> {
                         projection.context.visibility = end.visibility;
                         projection.context.visibility.settle(&scope.authentication);
                         previous = Some((*scope.chain.head(), scope.lineage_ordinal));
-                        scope.project_interval(output);
+                        scope.project_progress(output, damage);
                         output.uncommitted_tail(scope.ordinal, &scope.chain);
                         scope.storage.findings()
                     } else {
+                        (output.deliver)(EndEvent::SegmentProgress(segment.progress(damage)));
                         if let Some(finding) = segment
                             .cadence
                             .and_then(|cadence| cadence.finding(segment.ordinal))
@@ -2022,6 +2061,10 @@ impl<'keys> Stream<'keys> {
                     Event::Sealing(notice) => (output.deliver)(EndEvent::Sealing(notice)),
                     Event::Profile(finding) => (output.deliver)(EndEvent::Profile(finding)),
                     Event::Opener(opener) => (output.deliver)(EndEvent::Opener(opener)),
+                    Event::SegmentClosed(progress) => {
+                        (output.deliver)(EndEvent::SegmentProgress(progress));
+                    }
+
                     Event::Fold(frame) => (output.deliver)(EndEvent::Frame(frame)),
                     Event::Storage { finding, .. } => output.storage(finding),
                     Event::UncommittedTail { segment, tail } => {
@@ -3338,7 +3381,7 @@ impl<'keys> Stream<'keys> {
         spans.begin_item(observation.offset);
         spans.advance(bytes)?;
         spans.finish_item(true);
-        let ordinal = self.advance_segment(emit);
+        let ordinal = self.advance_segment(observation.preceding_damage, emit);
         self.skipped_items = None;
         self.skipped_registry = None;
         self.segment = Some(Segment {
@@ -3368,7 +3411,7 @@ impl<'keys> Stream<'keys> {
     }
 
     fn open_unreadable(&mut self, opener: SegmentOpener, emit: &mut impl FnMut(Event<'_>)) {
-        self.advance_segment(emit);
+        self.advance_segment(opener.preceding_damage, emit);
         self.skipped_items = Some(1);
         self.skipped_registry = opener.state.registry();
         emit(Event::Opener(opener));
@@ -3408,8 +3451,14 @@ impl<'keys> Stream<'keys> {
         Ok(())
     }
 
-    fn advance_segment(&mut self, emit: &mut impl FnMut(Event<'_>)) -> u64 {
+    fn advance_segment(
+        &mut self,
+        preceding_damage: Option<Tail>,
+        emit: &mut impl FnMut(Event<'_>),
+    ) -> u64 {
         if let Some(previous) = self.segment.take() {
+            let progress = previous.progress(preceding_damage);
+            emit(Event::SegmentClosed(progress));
             if let Some(finding) = previous
                 .cadence
                 .and_then(|cadence| cadence.finding(previous.ordinal))
@@ -3423,7 +3472,7 @@ impl<'keys> Stream<'keys> {
                     finding,
                 });
             }
-            if let Some(tail) = previous.spans.unprotected_tail() {
+            if let Some(tail) = progress.unprotected_tail {
                 emit(Event::UnprotectedTail {
                     segment: previous.ordinal,
                     tail,
@@ -3443,6 +3492,16 @@ impl<'keys> Stream<'keys> {
 }
 
 impl Segment {
+    fn progress(&self, damage: Option<Tail>) -> SegmentProgress {
+        segment_progress(
+            self.ordinal,
+            &self.chain,
+            &self.authentication,
+            &self.spans,
+            damage,
+        )
+    }
+
     fn emit_publication(&self, end: u64, emit: &mut impl FnMut(Event<'_>)) {
         if let Some((valid_end, catalog)) = self.storage.snapshot.publication()
             && valid_end == end

@@ -166,7 +166,9 @@ impl<'keys, 'policy> SecureStream<'keys, 'policy> {
                     EndEvent::Storage(finding) => storage(&mut self.evidence, finding),
                     EndEvent::MalformedItem => self.evidence.damage(),
                     // Neither report field changes secure acceptance.
-                    EndEvent::Profile(_) | EndEvent::UncommittedTail(..) => {}
+                    EndEvent::Profile(_)
+                    | EndEvent::UncommittedTail(..)
+                    | EndEvent::SegmentProgress(_) => {}
                 }
             }
         }))?;

@@ -25,6 +25,8 @@ pub(super) struct Chain {
     range: Range,
     pending: Option<LinkCheck>,
     committed: u64,
+    anchored: u64,
+    broken: bool,
     tail: Option<UncommittedFrameTail>,
 }
 
@@ -35,6 +37,8 @@ impl Chain {
             range: Range::new(&opener),
             pending: None,
             committed: 0,
+            anchored: 0,
+            broken: false,
             tail: None,
         }
     }
@@ -58,6 +62,10 @@ impl Chain {
 
     pub(super) const fn committed(&self) -> u64 {
         self.committed
+    }
+
+    pub(super) const fn anchored(&self) -> u64 {
+        self.anchored
     }
 
     pub(super) const fn tail(&self) -> Option<UncommittedFrameTail> {
@@ -133,6 +141,10 @@ impl Chain {
         if let Some(identifier) = link.effective_identifier {
             self.range.append(&identifier)?;
             self.head = identifier;
+        }
+        if class.has_ordinary_ordinal() {
+            self.broken |= link.state == LinkState::Broken;
+            self.anchored += u64::from(!self.broken);
         }
         if commit.is_some_and(|check| check.valid) {
             // The range includes the opener and the valid commit.

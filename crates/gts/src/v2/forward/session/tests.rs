@@ -448,6 +448,8 @@ fn end_point_includes_a_held_commit_when_the_scan_keeps_the_original_segment() {
 
 #[test]
 fn end_point_replays_the_recovered_suffix_without_advancing_the_live_stream() {
+    use crate::v2::forward::SegmentProgressChange;
+
     let source =
         include_bytes!("../../../../tests/fixtures/v2/P1/resync-order-decision-point.forward.bin");
     let resync_offset = 199;
@@ -519,6 +521,21 @@ fn end_point_replays_the_recovered_suffix_without_advancing_the_live_stream() {
             .is_none()
     );
     let changed = stream.result_delta(true, &mut cursor, |_| {}).unwrap();
+    let projected = changed
+        .segments()
+        .find_map(|change| match change {
+            SegmentProgressChange::Set(progress) if progress.authentication.segment == 2 => {
+                Some(progress)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        (projected.anchored_frames, projected.committed_frames),
+        (2, 2)
+    );
+    assert_eq!(projected.authentication, end.authentication.unwrap());
+
     assert!(changed.iter().any(|change| change
         == PointChange::ProjectedStorage {
             offset: recovered_locator,
@@ -563,6 +580,12 @@ fn end_point_replays_the_recovered_suffix_without_advancing_the_live_stream() {
     assert_eq!(stream.point(false).position, end.position + 1);
     assert_eq!(stream.point(false).committed_frames, 0);
     let reopened = stream.result_delta(false, &mut cursor, |_| {}).unwrap();
+    assert!(
+        reopened
+            .segments()
+            .any(|change| change == SegmentProgressChange::Remove(2))
+    );
+
     assert!(reopened.iter().any(|change| change
         == PointChange::ProjectedStorage {
             offset: recovered_locator,
@@ -2478,6 +2501,124 @@ fn a_trusted_commit_authenticates_the_arrived_prefix() {
     let summary = stream.point(false).authentication.unwrap();
     assert_eq!(summary.authenticated_frames, 2);
     assert_eq!(summary.authenticity, Authenticity::Authenticated);
+
+    let mut cursor = ResultCursor::default();
+    let before = stream.result_delta(false, &mut cursor, |_| {}).unwrap();
+    let [crate::v2::forward::SegmentProgressChange::Set(progress)] =
+        before.segments().collect::<Vec<_>>()[..]
+    else {
+        panic!("expected initial progress for the readable segment");
+    };
+    assert_eq!(
+        (progress.anchored_frames, progress.committed_frames),
+        (2, 2)
+    );
+    assert_eq!(progress.authentication, summary);
+    let next = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+    let mut closed = None;
+    stream
+        .feed(&next, |event| match event {
+            Event::SegmentClosed(summary) => closed = Some(summary),
+            Event::Opener(_) => assert_eq!(closed, Some(progress)),
+            _ => {}
+        })
+        .unwrap();
+    assert_eq!(closed, Some(progress));
+    let after = stream.result_delta(false, &mut cursor, |_| {}).unwrap();
+    let [
+        crate::v2::forward::SegmentProgressChange::Remove(0),
+        crate::v2::forward::SegmentProgressChange::Set(next),
+    ] = after.segments().collect::<Vec<_>>()[..]
+    else {
+        panic!("the next opener withdraws only the temporary coverage");
+    };
+    assert_eq!(next.authentication.segment, 1);
+    assert_eq!((next.anchored_frames, next.committed_frames), (0, 0));
+}
+
+#[test]
+fn ordinary_anchor_counts_skip_a_frame_without_an_effective_identifier() {
+    use crate::v2::forward::SegmentProgressChange;
+
+    let uncounted =
+        include_bytes!("../../../../tests/fixtures/v2/P7/end-frame-no-effective-identifier.bin");
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_commit().unwrap();
+    let committed = writer.into_inner();
+    let opener = Item::first(&committed).unwrap().unwrap().bytes().len();
+    let mut remaining = uncounted.as_slice();
+    let mut last = &remaining[..0];
+    while let Some(item) = Item::first(remaining).unwrap() {
+        last = item.bytes();
+        remaining = &remaining[last.len()..];
+    }
+    let mut bytes = committed[..opener].to_vec();
+    bytes.extend_from_slice(last);
+    bytes.extend_from_slice(&committed[opener..]);
+
+    let mut stream = Stream::new(ReadCapacity::default());
+    stream.feed(&bytes, |_| {}).unwrap();
+    let mut links = Vec::new();
+    let changes = stream
+        .result_delta(true, &mut ResultCursor::default(), |change| {
+            if let FrameFoldChange::Set(frame) = change {
+                links.push((frame.checks.link, frame.class.has_ordinary_ordinal()));
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        links,
+        [(LinkState::Broken, false), (LinkState::Linked, true)]
+    );
+    let [SegmentProgressChange::Set(progress)] = changes.segments().collect::<Vec<_>>()[..] else {
+        panic!("expected one readable segment");
+    };
+    assert_eq!(
+        (progress.anchored_frames, progress.committed_frames),
+        (1, 1)
+    );
+}
+
+#[test]
+fn accepted_undelimitable_region_extends_the_preceding_parity_tail() {
+    let source = include_bytes!("../../../../tests/fixtures/v2/P5/parity-base.bin");
+    let mut stream = Stream::new(ReadCapacity::default());
+    stream.feed(source, |_| {}).unwrap();
+    assert_eq!(stream.point(false).unprotected_tail, None);
+    let damage_offset = source.len() as u64;
+    let damage = [0xff, 0];
+    stream.feed(&damage, |_| {}).unwrap();
+    assert_eq!(stream.point(false).unprotected_tail, None);
+
+    let mut resync = crate::v2::header::ResyncMarker::BYTES.to_vec();
+    resync.extend_from_slice(&[1, 1, 0x81, 1, 0x81, 1]);
+    purrdf_lex::cbor::head::push_head(
+        &mut resync,
+        purrdf_lex::cbor::head::UNSIGNED,
+        damage_offset + damage.len() as u64,
+    );
+    resync.extend_from_slice(&[0x81, 1, 0x80, 0x58, 32]);
+    let digest_start = resync.len();
+    resync.resize(digest_start + DIGEST_LENGTH, 0);
+    let opener = Item::first(&resync).unwrap().unwrap();
+    let identifier = Header::decode_resync(opener).unwrap().identifier().unwrap();
+    resync[digest_start..].copy_from_slice(&identifier);
+
+    let mut closed = None;
+    let mut reported_tail = None;
+    stream
+        .feed(&resync, |event| match event {
+            Event::SegmentClosed(progress) => closed = Some(progress),
+            Event::UnprotectedTail { segment: 0, tail } => reported_tail = Some(tail),
+            _ => {}
+        })
+        .unwrap();
+    let expected = Some(UnprotectedTail {
+        offset: damage_offset,
+        length: damage.len() as u64,
+    });
+    assert_eq!(closed.unwrap().unprotected_tail, expected);
+    assert_eq!(reported_tail, expected);
 }
 
 #[test]
@@ -3031,7 +3172,7 @@ fn stream_projection_delivers_terms_then_rows_then_suppression_entries() {
                     Event::UnprotectedTail { .. } => {
                         panic!("the fixture makes no parity claim");
                     }
-                    Event::UncommittedTail { .. } => {
+                    Event::UncommittedTail { .. } | Event::SegmentClosed(_) => {
                         panic!("the fixture does not close a segment during feed");
                     }
                     Event::Recovered { .. } | Event::RecoveryCapacity { .. } => {

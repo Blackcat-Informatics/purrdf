@@ -135,7 +135,7 @@ impl RdfGraph<'_> {
         )?;
         let anchored = frames
             .iter()
-            .filter(|frame| frame.class != FrameClass::Transparent)
+            .filter(|frame| frame.class.has_ordinary_ordinal())
             .take_while(|frame| !frame.detached && frame.link != LinkState::Broken)
             .count();
         uint(sink, anchored as u64)?;

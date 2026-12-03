@@ -302,6 +302,35 @@ pub struct UncommittedFrameTail {
     pub count: u64,
 }
 
+/// Durability, authentication, and parity-tail evidence for a readable segment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SegmentProgress {
+    /// Ordinary frames before the first broken ordinary link.
+    pub anchored_frames: u64,
+    /// Ordinary frames through the last valid commit.
+    pub committed_frames: u64,
+    /// The segment ordinal and its signature-based coverage.
+    pub authentication: SegmentAuthentication,
+    /// Bytes beyond the last protected span.
+    pub unprotected_tail: Option<UnprotectedTail>,
+}
+
+impl SegmentProgress {
+    pub(super) const fn segment(self) -> u64 {
+        self.authentication.segment
+    }
+}
+
+/// Change to a readable segment's temporary progress at an observed point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegmentProgressChange {
+    /// Insert or replace progress for a segment ordinal.
+    Set(SegmentProgress),
+    /// Withdraw temporary progress. Settled progress for that segment stays available.
+    Remove(u64),
+}
+
 /// Previous result view owned by one consumer of a stream.
 #[derive(Debug, Default)]
 pub struct ResultCursor {
@@ -309,6 +338,7 @@ pub struct ResultCursor {
     folds: Vec<FrameFoldResult>,
     projected_storage: Vec<StorageFinding>,
     openers: Vec<super::SegmentOpener>,
+    segments: Vec<SegmentProgress>,
     sealing: Vec<super::SealNotice>,
     profile: Vec<crate::v2::ProfileViolation>,
     tails: Vec<(u64, UncommittedFrameTail)>,
@@ -318,6 +348,7 @@ pub(super) struct CursorProjection {
     pub(super) folds: Vec<FrameFoldResult>,
     pub(super) storage: Vec<StorageFinding>,
     pub(super) openers: Vec<super::SegmentOpener>,
+    pub(super) segments: Vec<SegmentProgress>,
     pub(super) sealing: Vec<super::SealNotice>,
     pub(super) profile: Vec<crate::v2::ProfileViolation>,
     pub(super) tails: Vec<(u64, UncommittedFrameTail)>,
@@ -366,6 +397,33 @@ impl ResultCursor {
         Ok(profile)
     }
 
+    fn prepare_segments(
+        &self,
+        segments: &[SegmentProgress],
+        changes: &mut PointChanges,
+    ) -> Result<(), ReadFailure> {
+        debug_assert!(
+            segments
+                .windows(2)
+                .all(|pair| pair[0].segment() < pair[1].segment())
+        );
+        let mut previous = self.segments.iter().peekable();
+        let mut push = |change| crate::v2::fields::push(&mut changes.segments, change);
+        for &progress in segments {
+            let segment = progress.segment();
+            while let Some(old) = previous.next_if(|old| old.segment() < segment) {
+                push(SegmentProgressChange::Remove(old.segment()))?;
+            }
+            if previous.next_if(|old| old.segment() == segment) != Some(&progress) {
+                push(SegmentProgressChange::Set(progress))?;
+            }
+        }
+        for old in previous {
+            push(SegmentProgressChange::Remove(old.segment()))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn advance(
         &mut self,
         observation: &Observation,
@@ -376,6 +434,7 @@ impl ResultCursor {
             folds,
             mut storage,
             openers,
+            segments,
             mut sealing,
             profile,
             tails,
@@ -383,6 +442,7 @@ impl ResultCursor {
         storage.sort_unstable_by_key(|finding| finding.offset);
         let mut changes = observation.changes(self.previous.as_ref());
         self.prepare_tails(&tails, &mut changes)?;
+        self.prepare_segments(&segments, &mut changes)?;
         let mut previous = self.projected_storage.iter().peekable();
         for finding in &storage {
             while let Some(old) = previous.next_if(|old| old.offset < finding.offset) {
@@ -450,6 +510,7 @@ impl ResultCursor {
         self.folds = folds;
         self.projected_storage = storage;
         self.openers = openers;
+        self.segments = segments;
         self.sealing = sealing;
         self.profile = profile;
         self.tails = tails;
@@ -587,6 +648,7 @@ pub struct PointChanges {
     summary: [Option<PointChange>; 12],
     projections: Vec<PointChange>,
     openers: Vec<OpenerChange>,
+    segments: Vec<SegmentProgressChange>,
 }
 
 /// Change to a temporary segment opener at an observed input point.
@@ -603,6 +665,14 @@ impl PointChanges {
     pub fn openers(&self) -> impl Iterator<Item = OpenerChange> + '_ {
         self.openers.iter().copied()
     }
+    /// Temporary progress changes for readable segments, in segment order.
+    ///
+    /// A segment with an unreadable opener has zero coverage and no progress record.
+    /// Keep live closure events separately from these temporary replacements.
+    pub fn segments(&self) -> impl Iterator<Item = SegmentProgressChange> + '_ {
+        self.segments.iter().copied()
+    }
+
     /// Iterate over the fields that changed.
     pub fn iter(&self) -> impl Iterator<Item = PointChange> + '_ {
         self.summary
@@ -789,6 +859,7 @@ impl Observation {
             ],
             projections: Vec::new(),
             openers: Vec::new(),
+            segments: Vec::new(),
         }
     }
 }
