@@ -2249,6 +2249,36 @@ fn walked_resync_past_uses_its_own_decoded_byte_count() {
 }
 
 #[test]
+fn frame_read_record_encodes_the_minimal_commit() {
+    use purrdf_gts::v2::{FrameRecordParts, forward::FrameFold};
+
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_commit().unwrap();
+    let bytes = writer.into_inner();
+    let graph = second(&bytes);
+    let [frame] = graph.frame_wire.as_slice() else {
+        panic!("the minimal segment contains one frame");
+    };
+    assert_eq!(graph.end, FileEnd::AtValidCommit);
+    let mut record = Vec::new();
+    frame
+        .write_read_result(
+            FrameRecordParts {
+                signatures: &[],
+                fold: FrameFold::NotContent,
+                rebuilds: &[],
+                findings: &[],
+            },
+            &mut record,
+        )
+        .unwrap();
+    assert_eq!(
+        record,
+        purrdf_hash::hex::decode("8b010b187282020e01810181018081028080").unwrap()
+    );
+}
+
+#[test]
 fn file_end_uses_the_last_valid_commit_and_retained_item_classes() {
     for (input, expected_end, expected_left_out) in [
         (
