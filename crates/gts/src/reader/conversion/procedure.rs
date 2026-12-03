@@ -1042,6 +1042,38 @@ mod tests {
     }
 
     #[test]
+    fn term_target_matches_a_reified_whole_triple_but_not_a_different_triple() {
+        let mut writer = Writer::new("generic");
+        writer.add_frame(
+            "terms",
+            Some(Value::Array(vec![
+                term(2, "reifier"),
+                term(2, "subject"),
+                term(0, "urn:predicate"),
+                term(0, "urn:matched"),
+                term(0, "urn:other"),
+                triple(1, 2, 3),
+            ])),
+            None,
+            None,
+            None,
+        );
+        writer.add_frame(
+            "reifies",
+            Some(Value::Array(vec![
+                Value::Array(vec![0_u64.into(), 1_u64.into(), 2_u64.into(), 3_u64.into()]),
+                Value::Array(vec![0_u64.into(), 1_u64.into(), 2_u64.into(), 4_u64.into()]),
+            ])),
+            None,
+            None,
+            None,
+        );
+        writer.add_suppress(vec![target("term", "id", 5_u64.into())], None, None);
+
+        convert(&writer.into_bytes(), ConversionCapacity::default()).unwrap();
+    }
+
+    #[test]
     fn metadata_frame_target_does_not_hide_bytes_held_by_another_frame() {
         let content = b"held in another frame";
         let digest = blake3::hash(content);

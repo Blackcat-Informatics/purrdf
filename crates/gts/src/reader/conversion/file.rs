@@ -523,7 +523,7 @@ mod tests {
         let source = writer.into_bytes();
         let mut file = SourceFile::default();
         let mut items = ConversionItems::new(&source);
-        let mut codecs = Default::default();
+        let mut codecs = crate::FastMap::default();
         while let Some(item) = items.next() {
             let ConversionItem::Complete {
                 extent,

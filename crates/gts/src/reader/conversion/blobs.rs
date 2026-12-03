@@ -44,95 +44,6 @@ impl DigestField {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::reader::conversion::SOURCE_LIMITS;
-
-    fn frame(publication: &[(Value, Value)]) -> Vec<u8> {
-        let value = Value::Map(vec![("pub".into(), Value::Map(publication.to_vec()))]);
-        let mut bytes = Vec::new();
-        purrdf_lex::cbor::write_canonical_wide(&value, &mut bytes).unwrap();
-        bytes
-    }
-
-    fn item(bytes: &[u8]) -> StructuralItem<'_> {
-        StructuralItem::parse(bytes, SOURCE_LIMITS).unwrap()
-    }
-
-    #[test]
-    fn invalid_publication_text_precedes_an_invalid_external_digest_in_the_same_item() {
-        let bad_digest_and_text = b"\xa1\x63pub\xa2\x66digest\xf4\x63rep\x61\xff";
-        let bad_digest_only = b"\xa1\x63pub\xa2\x66digest\xf4\x63rep\x61r";
-        let valid = b"\xa1\x63pub\xa2\x66digest\x61d\x63rep\x61r";
-        assert!(matches!(
-            Declaration::frame(item(bad_digest_and_text), None),
-            Err(Failure::Semantic(Finding::Shape))
-        ));
-        assert!(matches!(
-            Declaration::frame(item(bad_digest_only), None),
-            Err(Failure::Semantic(Finding::FrameShape))
-        ));
-        assert!(Declaration::frame(item(valid), None).is_ok());
-    }
-
-    #[test]
-    fn forward_digest_text_merges_into_inline_blob_without_parsing_text() {
-        let content: &[u8] = b"held bytes";
-        let digest = *blake3::hash(content).as_bytes();
-        let spelling = digest_text(&digest);
-        let early = frame(&[
-            ("digest".into(), spelling.as_str().into()),
-            ("rep".into(), "full".into()),
-            (1_u64.into(), 2_u64.into()),
-        ]);
-        let inline = frame(&[("mt".into(), "".into()), (1_u64.into(), 3_u64.into())]);
-        let wrong_spelling = spelling.to_ascii_uppercase();
-        let different = frame(&[("digest".into(), wrong_spelling.as_str().into())]);
-        assert!(matches!(
-            Declaration::frame(item(&different), Some(Cow::Borrowed(content))),
-            Err(Failure::Semantic(Finding::BlobDigest))
-        ));
-        let early = Declaration::frame(item(&early), None).unwrap();
-        let inline = Declaration::frame(item(&inline), Some(Cow::Borrowed(content))).unwrap();
-        let different = Declaration::frame(item(&different), None).unwrap();
-        let mut key = Vec::new();
-        purrdf_lex::cbor::write_canonical_wide(&Value::Bytes(digest.to_vec()), &mut key).unwrap();
-        let same_snapshot = Declaration::snapshot(item(&key), Cow::Borrowed(content)).unwrap();
-        let mut digests = HeldDigests::default();
-        for source in [&early, &inline, &different, &same_snapshot] {
-            source.hold(&mut digests).unwrap();
-        }
-        let mut fold = Blobs::default();
-        assert_eq!(fold.observe(early, &digests).unwrap(), 0);
-        assert_eq!(fold.observe(inline, &digests).unwrap(), 0);
-        assert_eq!(fold.observe(different, &digests).unwrap(), 1);
-        assert_eq!(fold.observe(same_snapshot, &digests).unwrap(), 0);
-        let mapped = fold.finish().unwrap();
-        assert_eq!(mapped[0].digest, DigestField::Bytes(digest));
-        assert_eq!(
-            mapped[0].held,
-            Some((ValueName::of(content), Cow::Borrowed(content)))
-        );
-        assert_eq!(mapped[0].representation.as_deref(), Some("full"));
-        assert_eq!(mapped[0].media_type.as_deref(), Some(""));
-        assert_eq!(
-            mapped[0].other,
-            Some(Value::Map(vec![(1_u64.into(), 3_u64.into())]))
-        );
-        assert!(matches!(&mapped[1].digest, DigestField::Text(text) if text == &wrong_spelling));
-        assert!(mapped[1].held.is_none());
-        let mut rdf = crate::v2::RdfFold::default();
-        let mut vocabulary = super::super::values::Vocabulary::new(&mut rdf).unwrap();
-        let declaration = vocabulary.blob(&mapped[0]).unwrap().unwrap();
-        let external = vocabulary.blob(&mapped[1]).unwrap().unwrap();
-        assert_ne!(declaration, external);
-        assert!(rdf.terms().any(|term| matches!(term,
-            crate::v2::Term::Typed { lexical, .. } if lexical == &wrong_spelling
-        )));
-    }
-}
-
 fn digest_text(digest: &Digest) -> String {
     format!("blake3:{}", Lower(digest))
 }
@@ -333,5 +244,94 @@ impl<'a> Blobs<'a> {
             });
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::reader::conversion::SOURCE_LIMITS;
+
+    fn frame(publication: &[(Value, Value)]) -> Vec<u8> {
+        let value = Value::Map(vec![("pub".into(), Value::Map(publication.to_vec()))]);
+        let mut bytes = Vec::new();
+        purrdf_lex::cbor::write_canonical_wide(&value, &mut bytes).unwrap();
+        bytes
+    }
+
+    fn item(bytes: &[u8]) -> StructuralItem<'_> {
+        StructuralItem::parse(bytes, SOURCE_LIMITS).unwrap()
+    }
+
+    #[test]
+    fn invalid_publication_text_precedes_an_invalid_external_digest_in_the_same_item() {
+        let bad_digest_and_text = b"\xa1\x63pub\xa2\x66digest\xf4\x63rep\x61\xff";
+        let bad_digest_only = b"\xa1\x63pub\xa2\x66digest\xf4\x63rep\x61r";
+        let valid = b"\xa1\x63pub\xa2\x66digest\x61d\x63rep\x61r";
+        assert!(matches!(
+            Declaration::frame(item(bad_digest_and_text), None),
+            Err(Failure::Semantic(Finding::Shape))
+        ));
+        assert!(matches!(
+            Declaration::frame(item(bad_digest_only), None),
+            Err(Failure::Semantic(Finding::FrameShape))
+        ));
+        assert!(Declaration::frame(item(valid), None).is_ok());
+    }
+
+    #[test]
+    fn forward_digest_text_merges_into_inline_blob_without_parsing_text() {
+        let content: &[u8] = b"held bytes";
+        let digest = *blake3::hash(content).as_bytes();
+        let spelling = digest_text(&digest);
+        let early = frame(&[
+            ("digest".into(), spelling.as_str().into()),
+            ("rep".into(), "full".into()),
+            (1_u64.into(), 2_u64.into()),
+        ]);
+        let inline = frame(&[("mt".into(), "".into()), (1_u64.into(), 3_u64.into())]);
+        let wrong_spelling = spelling.to_ascii_uppercase();
+        let different = frame(&[("digest".into(), wrong_spelling.as_str().into())]);
+        assert!(matches!(
+            Declaration::frame(item(&different), Some(Cow::Borrowed(content))),
+            Err(Failure::Semantic(Finding::BlobDigest))
+        ));
+        let early = Declaration::frame(item(&early), None).unwrap();
+        let inline = Declaration::frame(item(&inline), Some(Cow::Borrowed(content))).unwrap();
+        let different = Declaration::frame(item(&different), None).unwrap();
+        let mut key = Vec::new();
+        purrdf_lex::cbor::write_canonical_wide(&Value::Bytes(digest.to_vec()), &mut key).unwrap();
+        let same_snapshot = Declaration::snapshot(item(&key), Cow::Borrowed(content)).unwrap();
+        let mut digests = HeldDigests::default();
+        for source in [&early, &inline, &different, &same_snapshot] {
+            source.hold(&mut digests).unwrap();
+        }
+        let mut fold = Blobs::default();
+        assert_eq!(fold.observe(early, &digests).unwrap(), 0);
+        assert_eq!(fold.observe(inline, &digests).unwrap(), 0);
+        assert_eq!(fold.observe(different, &digests).unwrap(), 1);
+        assert_eq!(fold.observe(same_snapshot, &digests).unwrap(), 0);
+        let mapped = fold.finish().unwrap();
+        assert_eq!(mapped[0].digest, DigestField::Bytes(digest));
+        assert_eq!(
+            mapped[0].held,
+            Some((ValueName::of(content), Cow::Borrowed(content)))
+        );
+        assert_eq!(mapped[0].representation.as_deref(), Some("full"));
+        assert_eq!(mapped[0].media_type.as_deref(), Some(""));
+        assert_eq!(
+            mapped[0].other,
+            Some(Value::Map(vec![(1_u64.into(), 3_u64.into())]))
+        );
+        assert!(matches!(&mapped[1].digest, DigestField::Text(text) if text == &wrong_spelling));
+        assert!(mapped[1].held.is_none());
+        let mut rdf = crate::v2::RdfFold::default();
+        let mut vocabulary = super::super::values::Vocabulary::new(&mut rdf).unwrap();
+        let declaration = vocabulary.blob(&mapped[0]).unwrap().unwrap();
+        let external = vocabulary.blob(&mapped[1]).unwrap().unwrap();
+        assert_ne!(declaration, external);
+        assert!(rdf.terms().any(|term| matches!(term,
+            crate::v2::Term::Typed { lexical, .. } if lexical == &wrong_spelling
+        )));
     }
 }

@@ -180,7 +180,7 @@ mod tests {
             rdf.fold(RdfKind::Snapshot, item(invalid), 20),
             Err(Failure::Semantic(Finding::Reference)),
         ));
-        assert!(rdf.terms.entries().is_empty());
+        assert_eq!(rdf.terms.entries(), []);
         assert!(rdf.statements.is_empty());
         let valid = b"\xa1\x65terms\x81\xa1\x61k\x02";
         rdf.fold(RdfKind::Snapshot, item(valid), 26).unwrap();

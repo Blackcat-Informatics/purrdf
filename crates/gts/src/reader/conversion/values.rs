@@ -5,6 +5,7 @@
 
 use std::{borrow::Cow, fmt};
 
+use purrdf_core::collections::{ListVocab, try_build_rdf_list};
 use purrdf_iri::vocab::rdf;
 use purrdf_lex::cbor::Value;
 use purrdf_xsd::datatype::XSD_STRING;
@@ -58,6 +59,12 @@ struct Link<'a> {
     subject: TermId,
     predicate: TermId,
     value: &'a Value,
+}
+
+#[derive(Clone, Copy)]
+enum ListPart<'a> {
+    Term(TermId),
+    Value(&'a Value),
 }
 
 pub(super) struct Vocabulary<'a> {
@@ -166,7 +173,7 @@ impl<'a> Vocabulary<'a> {
             self.relation(node, gtsc!("reason"), value)?;
         }
         if let Some(author) = directive.author {
-            self.relation(node, gtsc!("by"), source_term(terms, author)?)?;
+            self.relation(node, gtsc!("by"), map_rdf::mapped(terms, author)?)?;
         }
         self.extension(node, directive.extension.as_ref())?;
         for (ordinal, target) in directive.targets.iter().enumerate() {
@@ -190,7 +197,7 @@ impl<'a> Vocabulary<'a> {
         self.relation(node, gtsc!("targetOrdinal"), ordinal)?;
         let kind = match &target.selection {
             Selection::Term(id) | Selection::Reifier(id) => {
-                self.relation(node, gtsc!("targetTerm"), source_term(terms, *id)?)?;
+                self.relation(node, gtsc!("targetTerm"), map_rdf::mapped(terms, *id)?)?;
                 if matches!(target.selection, Selection::Term(_)) {
                     "term"
                 } else {
@@ -199,14 +206,14 @@ impl<'a> Vocabulary<'a> {
             }
             Selection::Quad([s, p, o], graph) => {
                 let triple = [
-                    source_term(terms, *s)?,
-                    source_term(terms, *p)?,
-                    source_term(terms, *o)?,
+                    map_rdf::mapped(terms, *s)?,
+                    map_rdf::mapped(terms, *p)?,
+                    map_rdf::mapped(terms, *o)?,
                 ];
                 let triple = self.fold.intern_term(Term::Triple(triple))?;
                 self.relation(node, gtsc!("targetTerm"), triple)?;
                 if let Some(graph) = graph {
-                    self.relation(node, gtsc!("targetGraph"), source_term(terms, *graph)?)?;
+                    self.relation(node, gtsc!("targetGraph"), map_rdf::mapped(terms, *graph)?)?;
                 }
                 "quad"
             }
@@ -371,26 +378,44 @@ impl<'a> Vocabulary<'a> {
         items: &'v [Value],
         links: &mut Vec<Link<'v>>,
     ) -> Result<TermId, Failure> {
-        let first = self.iri(rdf::FIRST)?;
-        let rest = self.iri(rdf::REST)?;
-        let nil = self.iri(rdf::NIL)?;
-        let root = self.fresh()?;
-        let mut cell = root;
-        links.try_reserve(items.len()).map_err(FoldError::from)?;
-        for (index, value) in items.iter().enumerate() {
-            let next = if index + 1 == items.len() {
-                nil
-            } else {
-                self.fresh()?
-            };
-            self.statement(cell, rest, next)?;
-            links.push(Link {
-                subject: cell,
-                predicate: first,
-                value,
-            });
-            cell = next;
+        let vocab = ListVocab {
+            first: ListPart::Term(self.iri(rdf::FIRST)?),
+            rest: ListPart::Term(self.iri(rdf::REST)?),
+            nil: ListPart::Term(self.iri(rdf::NIL)?),
+        };
+        let mut cells = Vec::new();
+        cells
+            .try_reserve_exact(items.len())
+            .map_err(FoldError::from)?;
+        for _ in items {
+            cells.push(self.fresh()?);
         }
+        links.try_reserve(items.len()).map_err(FoldError::from)?;
+        let root = try_build_rdf_list(
+            items.iter().map(ListPart::Value),
+            &vocab,
+            |index| Ok::<_, Failure>(ListPart::Term(cells[index])),
+            |subject, predicate, object| -> Result<(), Failure> {
+                let (ListPart::Term(subject), ListPart::Term(predicate)) = (subject, predicate)
+                else {
+                    unreachable!(
+                        "the shared RDF list builder supplies term subjects and predicates"
+                    )
+                };
+                match object {
+                    ListPart::Term(object) => self.statement(subject, predicate, object)?,
+                    ListPart::Value(value) => links.push(Link {
+                        subject,
+                        predicate,
+                        value,
+                    }),
+                }
+                Ok(())
+            },
+        )?;
+        let ListPart::Term(root) = root else {
+            unreachable!("a non-empty RDF list starts at an allocated term")
+        };
         Ok(root)
     }
 
@@ -455,10 +480,6 @@ impl<'a> Vocabulary<'a> {
         self.fold
             .add_line(Line::Quad([subject, predicate, object], Some(self.graph)))
     }
-}
-
-fn source_term(terms: &[TermId], id: usize) -> Result<TermId, Failure> {
-    terms.get(id).copied().ok_or(Failure::MissingSourceTerm(id))
 }
 
 fn generated(fold: &mut RdfFold, id: u64) -> Result<TermId, FoldError> {
@@ -535,7 +556,7 @@ mod tests {
         let mut fold = RdfFold::default();
         Vocabulary::new(&mut fold).unwrap().emit(&source).unwrap();
         assert_eq!(fold.lines().count(), 2 * length + 1);
-        assert!(fold.values().is_empty());
+        assert_eq!(fold.values(), []);
     }
 
     #[test]

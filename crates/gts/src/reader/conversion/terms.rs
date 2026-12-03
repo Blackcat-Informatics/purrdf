@@ -6,6 +6,7 @@
 use std::collections::TryReserveError;
 use std::fmt;
 
+use purrdf_events::TextDirection;
 use purrdf_lex::cbor::{DecodeError, StructuralItem, head};
 
 use crate::model::TermKind;
@@ -239,6 +240,134 @@ impl SourceTerms {
     }
 }
 
+pub(super) fn number(item: StructuralItem<'_>) -> Result<Option<i128>, DecodeError> {
+    if item.major() > head::NEGATIVE {
+        return Ok(None);
+    }
+    item.decode()
+        .map(|value| value.as_integer().map(i128::from))
+}
+
+fn reference(item: StructuralItem<'_>, base: TermIdBase, before: usize) -> Result<usize, Failure> {
+    let raw = number(item)?.ok_or(Finding::Shape)?;
+    prior_id(raw, base, before).ok_or_else(|| Finding::Reference.into())
+}
+
+pub(super) fn prior_id(raw: i128, base: TermIdBase, before: usize) -> Option<usize> {
+    base.integer_value(Some(raw))
+        .ok()
+        .flatten()
+        .and_then(|id| usize::try_from(id).ok())
+        .filter(|&id| id < before)
+}
+
+fn text(item: Option<StructuralItem<'_>>) -> Result<Option<String>, Failure> {
+    let Some(item) = item else { return Ok(None) };
+    let chunks = item.text_chunks().ok_or(Finding::Shape)?;
+    let mut value = String::new();
+    value.try_reserve_exact(chunks.byte_len())?;
+    for piece in chunks {
+        value.push_str(str::from_utf8(piece).map_err(|_| Finding::Shape)?);
+    }
+    Ok(Some(value))
+}
+
+fn blank(item: Option<StructuralItem<'_>>, id: usize) -> Result<Blank, Failure> {
+    let Some(item) = item else {
+        return Ok(Blank::Anonymous(id));
+    };
+    let chunks = item.text_chunks().ok_or(Finding::Shape)?;
+    let len = chunks.byte_len();
+    if len == 0 {
+        return Ok(Blank::Anonymous(id));
+    }
+    let mut label = Vec::new();
+    label.try_reserve_exact(len)?;
+    label.extend(chunks.flatten().copied());
+    Ok(Blank::Named(label))
+}
+
+fn read_term<'a>(
+    raw: StructuralItem<'_>,
+    id: usize,
+    base: TermIdBase,
+    scope: u64,
+    prior: impl Fn(usize) -> Option<&'a SourceTerm>,
+) -> Result<SourceTerm, Failure> {
+    let kind = number(raw.get("k")?.ok_or(Finding::Shape)?)?;
+    if !matches!(kind, Some(0..=3)) {
+        return Err(Finding::Shape.into());
+    }
+    Ok(match TermKind::from_wire(kind) {
+        TermKind::Iri => SourceTerm::Iri(text(raw.get("v")?)?.ok_or(Finding::Shape)?),
+        TermKind::Bnode => SourceTerm::Blank {
+            scope,
+            label: blank(raw.get("v")?, id)?,
+        },
+        TermKind::Literal => {
+            let datatype = raw
+                .get("dt")?
+                .map(|dt| reference(dt, base, id))
+                .transpose()?;
+            let lexical = text(raw.get("v")?)?.ok_or(Finding::Shape)?;
+            let language = text(raw.get("l")?)?;
+            let direction = match text(raw.get("dir")?)? {
+                None => None,
+                Some(_) if language.is_none() => return Err(Finding::Shape.into()),
+                Some(token) => match TextDirection::from_str_token(&token) {
+                    Some(TextDirection::Ltr) => Some(LiteralDirection::LeftToRight),
+                    Some(TextDirection::Rtl) => Some(LiteralDirection::RightToLeft),
+                    None => return Err(Finding::Shape.into()),
+                },
+            };
+            if let Some(datatype) = datatype {
+                let Some(SourceTerm::Iri(iri)) = prior(datatype) else {
+                    return Err(Finding::Shape.into());
+                };
+                if language.is_some()
+                    && iri != purrdf_iri::vocab::language_datatype_iri(direction.is_some())
+                {
+                    return Err(Finding::Shape.into());
+                }
+            }
+            SourceTerm::Literal {
+                lexical,
+                datatype,
+                language,
+                direction,
+            }
+        }
+        TermKind::Triple => {
+            let mut nodes = raw
+                .get("tt")?
+                .and_then(StructuralItem::array)
+                .ok_or(Finding::Shape)?;
+            let mut triple = [0; 3];
+            let mut malformed = false;
+            for node in &mut triple {
+                match nodes
+                    .next()
+                    .transpose()?
+                    .map(|item| reference(item, base, id))
+                {
+                    Some(Ok(id)) => *node = id,
+                    Some(Err(Failure::Semantic(Finding::Shape))) | None => malformed = true,
+                    Some(Err(error)) => return Err(error),
+                }
+            }
+            if malformed || nodes.next().transpose()?.is_some() {
+                return Err(Finding::Shape.into());
+            }
+            if !prior(triple[0]).is_some_and(SourceTerm::is_resource)
+                || !matches!(prior(triple[1]), Some(SourceTerm::Iri(_)))
+            {
+                return Err(Finding::Position.into());
+            }
+            SourceTerm::Triple(triple)
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,7 +470,7 @@ mod tests {
             terms.append_bytes(both, 20, 0, false),
             Err(Failure::Semantic(Finding::Reference))
         ));
-        assert!(terms.entries().is_empty());
+        assert_eq!(terms.entries(), []);
         let adjacent = b"\x82\xa2\x61k\x02\x61v\x60\xa1\x61k\x02";
         terms.append_bytes(adjacent, 20, 0, false).unwrap();
         assert_eq!(
@@ -359,129 +488,4 @@ mod tests {
             })
         );
     }
-}
-
-pub(super) fn number(item: StructuralItem<'_>) -> Result<Option<i128>, DecodeError> {
-    if item.major() > head::NEGATIVE {
-        return Ok(None);
-    }
-    item.decode()
-        .map(|value| value.as_integer().map(i128::from))
-}
-
-fn reference(item: StructuralItem<'_>, base: TermIdBase, before: usize) -> Result<usize, Failure> {
-    let raw = number(item)?.ok_or(Finding::Shape)?;
-    prior_id(raw, base, before).ok_or_else(|| Finding::Reference.into())
-}
-
-pub(super) fn prior_id(raw: i128, base: TermIdBase, before: usize) -> Option<usize> {
-    base.integer_value(Some(raw))
-        .ok()
-        .flatten()
-        .and_then(|id| usize::try_from(id).ok())
-        .filter(|&id| id < before)
-}
-
-fn text(item: Option<StructuralItem<'_>>) -> Result<Option<String>, Failure> {
-    let Some(item) = item else { return Ok(None) };
-    let chunks = item.text_chunks().ok_or(Finding::Shape)?;
-    let mut value = String::new();
-    value.try_reserve_exact(chunks.byte_len())?;
-    for piece in chunks {
-        value.push_str(str::from_utf8(piece).map_err(|_| Finding::Shape)?);
-    }
-    Ok(Some(value))
-}
-
-fn blank(item: Option<StructuralItem<'_>>, id: usize) -> Result<Blank, Failure> {
-    let Some(item) = item else {
-        return Ok(Blank::Anonymous(id));
-    };
-    let chunks = item.text_chunks().ok_or(Finding::Shape)?;
-    let len = chunks.byte_len();
-    if len == 0 {
-        return Ok(Blank::Anonymous(id));
-    }
-    let mut label = Vec::new();
-    label.try_reserve_exact(len)?;
-    label.extend(chunks.flatten().copied());
-    Ok(Blank::Named(label))
-}
-
-fn read_term<'a>(
-    raw: StructuralItem<'_>,
-    id: usize,
-    base: TermIdBase,
-    scope: u64,
-    prior: impl Fn(usize) -> Option<&'a SourceTerm>,
-) -> Result<SourceTerm, Failure> {
-    let kind = number(raw.get("k")?.ok_or(Finding::Shape)?)?;
-    if !matches!(kind, Some(0..=3)) {
-        return Err(Finding::Shape.into());
-    }
-    Ok(match TermKind::from_wire(kind) {
-        TermKind::Iri => SourceTerm::Iri(text(raw.get("v")?)?.ok_or(Finding::Shape)?),
-        TermKind::Bnode => SourceTerm::Blank {
-            scope,
-            label: blank(raw.get("v")?, id)?,
-        },
-        TermKind::Literal => {
-            let datatype = raw
-                .get("dt")?
-                .map(|dt| reference(dt, base, id))
-                .transpose()?;
-            let lexical = text(raw.get("v")?)?.ok_or(Finding::Shape)?;
-            let language = text(raw.get("l")?)?;
-            let direction = match text(raw.get("dir")?)?.as_deref() {
-                None => None,
-                Some("ltr") if language.is_some() => Some(LiteralDirection::LeftToRight),
-                Some("rtl") if language.is_some() => Some(LiteralDirection::RightToLeft),
-                Some(_) => return Err(Finding::Shape.into()),
-            };
-            if let Some(datatype) = datatype {
-                let Some(SourceTerm::Iri(iri)) = prior(datatype) else {
-                    return Err(Finding::Shape.into());
-                };
-                if language.is_some()
-                    && iri != purrdf_iri::vocab::language_datatype_iri(direction.is_some())
-                {
-                    return Err(Finding::Shape.into());
-                }
-            }
-            SourceTerm::Literal {
-                lexical,
-                datatype,
-                language,
-                direction,
-            }
-        }
-        TermKind::Triple => {
-            let mut nodes = raw
-                .get("tt")?
-                .and_then(StructuralItem::array)
-                .ok_or(Finding::Shape)?;
-            let mut triple = [0; 3];
-            let mut malformed = false;
-            for node in &mut triple {
-                match nodes
-                    .next()
-                    .transpose()?
-                    .map(|item| reference(item, base, id))
-                {
-                    Some(Ok(id)) => *node = id,
-                    Some(Err(Failure::Semantic(Finding::Shape))) | None => malformed = true,
-                    Some(Err(error)) => return Err(error),
-                }
-            }
-            if malformed || nodes.next().transpose()?.is_some() {
-                return Err(Finding::Shape.into());
-            }
-            if !prior(triple[0]).is_some_and(SourceTerm::is_resource)
-                || !matches!(prior(triple[1]), Some(SourceTerm::Iri(_)))
-            {
-                return Err(Finding::Position.into());
-            }
-            SourceTerm::Triple(triple)
-        }
-    })
 }

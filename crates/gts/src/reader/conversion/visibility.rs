@@ -47,14 +47,7 @@ fn source_hides_row(
             for target in &directive.targets {
                 let hides = match &target.selection {
                     Selection::Term(id) => {
-                        let mut hides = false;
-                        for row_id in row_ids(row) {
-                            if term_contains(row_segment, row_id, directive_segment, *id)? {
-                                hides = true;
-                                break;
-                            }
-                        }
-                        hides
+                        row_contains_term(row_segment, row, directive_segment, *id)?
                     }
                     Selection::Quad(terms, graph) => match row {
                         Row::Quad {
@@ -99,6 +92,26 @@ fn source_hides_row(
                     return Ok(true);
                 }
             }
+        }
+    }
+    Ok(false)
+}
+
+fn row_contains_term(
+    row_segment: &SegmentWitness,
+    row: &Row,
+    target_segment: &SegmentWitness,
+    target_id: usize,
+) -> Result<bool, TryReserveError> {
+    if let Row::Reifies { triple, .. } = row
+        && let Some(SourceTerm::Triple(target)) = target_segment.terms.get(target_id)
+        && equal_triple(row_segment, *triple, target_segment, *target)?
+    {
+        return Ok(true);
+    }
+    for row_id in row_ids(row) {
+        if term_contains(row_segment, row_id, target_segment, target_id)? {
+            return Ok(true);
         }
     }
     Ok(false)
