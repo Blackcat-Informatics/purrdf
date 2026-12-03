@@ -4,8 +4,8 @@
 use crate::v2::forward::OpaqueReason;
 use crate::v2::forward::{FrameFold, PayloadVerdict};
 use crate::v2::{
-    ContentError, FrameCheck, FrameType, LinkState, PayloadRefusal, PayloadState, ReadFailure,
-    StoredState, UnknownFrameType, WireError,
+    ContentError, FrameCheck, LinkState, PayloadRefusal, PayloadState, ReadFailure, StoredState,
+    UnknownFrameType, WireError,
 };
 
 use super::RdfGraph;
@@ -59,6 +59,7 @@ pub struct FrameWireResult {
     pub(in crate::v2) class: crate::v2::link::FrameClass,
     pub(in crate::v2) detached: bool,
     pub(in crate::v2) malformed: bool,
+    pub(in crate::v2) critical: Option<bool>,
     /// File-relative segment ordinal.
     pub segment: u64,
     /// Item position within the segment, with its opener at zero.
@@ -89,6 +90,14 @@ pub struct FrameWireResult {
 }
 
 impl FrameWireResult {
+    pub(super) const fn unknown_content_type(self) -> Option<UnknownFrameType> {
+        match (self.critical, self.frame_type) {
+            (Some(true), Some(code)) => Some(UnknownFrameType::Critical(code)),
+            (Some(false), Some(code)) => Some(UnknownFrameType::Noncritical(code)),
+            _ => None,
+        }
+    }
+
     pub(super) fn record_opaque(&mut self, reason: OpaqueReason) {
         // Content is only interpreted after the wire checks. Index grammar
         // and the delayed layout checks can independently establish malformed.
@@ -127,11 +136,10 @@ impl RdfGraph<'_> {
                 };
                 let frame = &mut self.frame_wire[index];
                 frame.record_opaque(
-                    if frame
-                        .frame_type
-                        .and_then(FrameType::from_code)
-                        .is_some_and(FrameType::critical)
-                    {
+                    if matches!(
+                        frame.unknown_content_type(),
+                        Some(UnknownFrameType::Critical(_))
+                    ) {
                         Reason::UnsupportedCritical
                     } else {
                         Reason::UnknownFrameType

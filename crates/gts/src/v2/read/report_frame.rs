@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-use std::io::{self, Write};
+use std::{
+    collections::TryReserveError,
+    io::{self, Write},
+};
 
 use purrdf_lex::cbor::head;
 
@@ -10,9 +13,9 @@ use crate::v2::fields::write_option;
 use crate::v2::forward::{FrameFold, OpaqueReason, PayloadVerdict};
 use crate::v2::link::FrameClass;
 use crate::v2::{
-    FrameType, FrameWireResult, LinkState, MalformedReason, ParityFindingKind, ParityRepairFailure,
-    PayloadOutcome, PayloadRefusal, PayloadUnchecked, RdfGraph, RebuildResult, SignatureCheck,
-    StoredState, UnknownFrameType,
+    ContentError, FrameType, FrameWireResult, LinkState, MalformedReason, ParityFindingKind,
+    ParityRepairFailure, PayloadOutcome, PayloadRefusal, PayloadUnchecked, RdfGraph, RebuildResult,
+    SignatureCheck, StoredState, UnknownFrameType,
 };
 
 /// A finding at a retained frame's position.
@@ -25,9 +28,9 @@ pub enum FrameRecordFinding {
     HealedLink,
     /// The stored-byte check differed.
     StoredCheckMismatch,
-    /// A wire field or the compressed payload header violates its grammar.
+    /// A wire field or decoded content violates its grammar.
     Malformed(MalformedReason),
-    /// The reader does not recognize the declared frame type.
+    /// The reader does not recognize the declared frame type or an enum in its content.
     UnknownType(UnknownFrameType),
     /// A decoded payload was refused or uses an unsupported encoding.
     PayloadUnchecked(PayloadRefusal),
@@ -47,6 +50,10 @@ pub enum FrameRecordFinding {
     RepairFailed(ParityRepairFailure),
     /// This many shards contributed to an accepted repair.
     Repaired(usize),
+    /// The content would exceed the total formed-byte capacity at this count.
+    FormedCapacity(u64),
+    /// Terms or rows do not hold the order declared by their frame.
+    DeclaredOrder,
 }
 
 /// Damage to the decoded payload, excluding grammar diagnostics.
@@ -62,6 +69,70 @@ pub enum PayloadDamageReason {
 }
 
 impl RdfGraph<'_> {
+    pub(super) fn record_content_finding(
+        &mut self,
+        offset: usize,
+        finding: FrameRecordFinding,
+    ) -> Result<(), TryReserveError> {
+        crate::v2::fields::push(&mut self.frame_content_observations, (offset, finding))
+    }
+
+    pub(super) fn record_content_error(
+        &mut self,
+        offset: usize,
+        error: &ContentError,
+    ) -> Result<(), TryReserveError> {
+        let finding = match error {
+            ContentError::Malformed(error) => FrameRecordFinding::Malformed(error.reason),
+            ContentError::FormedCapacity(total) => FrameRecordFinding::FormedCapacity(*total),
+            ContentError::UnknownEnumeration { .. } => {
+                let Some(kind) = self
+                    .frame_wire
+                    .binary_search_by_key(&offset, |frame| frame.offset)
+                    .ok()
+                    .and_then(|index| self.frame_wire[index].unknown_content_type())
+                else {
+                    return Ok(());
+                };
+                FrameRecordFinding::UnknownType(kind)
+            }
+            ContentError::Resource(_) => return Ok(()),
+        };
+        self.record_content_finding(offset, finding)
+    }
+
+    pub(super) fn order_content_findings(&mut self) {
+        self.frame_content_observations
+            .sort_unstable_by_key(|&(offset, finding)| (offset, finding_fields(finding)));
+    }
+
+    /// Project R11 content findings for a retained frame in encoding order.
+    ///
+    /// Envelope and payload-integrity findings are separate. A dropped or
+    /// held term or row belongs to the fold step, not to this projection.
+    pub fn frame_content_findings(
+        &self,
+        segment: u64,
+        position: usize,
+    ) -> Option<impl Iterator<Item = FrameRecordFinding> + '_> {
+        let index = self
+            .frame_wire
+            .binary_search_by_key(&(segment, position), |frame| {
+                (frame.segment, frame.position)
+            })
+            .ok()?;
+        let offset = self.frame_wire[index].offset;
+        let start = self
+            .frame_content_observations
+            .partition_point(|&(at, _)| at < offset);
+        Some(
+            self.frame_content_observations[start..]
+                .iter()
+                .take_while(move |&&(at, _)| at == offset)
+                .map(|&(_, finding)| finding),
+        )
+    }
+
     /// Project the known non-parity frame's envelope findings in P7 step order.
     ///
     /// Returns no result for an absent frame or a parity frame, whose findings
@@ -306,9 +377,9 @@ type FindingFields = (u64, Option<u64>, Option<(u64, u64)>, bool, Option<u64>);
 
 const fn finding_fields(finding: FrameRecordFinding) -> FindingFields {
     use FrameRecordFinding::{
-        ChainBreak, HealedLink, Malformed, ParityDamaged, ParityDataMismatch, ParityShardMismatch,
-        ParityStale, ParityUnexplained, PayloadDamaged, PayloadUnchecked, RepairFailed, Repaired,
-        StoredCheckMismatch, UnknownType,
+        ChainBreak, DeclaredOrder, FormedCapacity, HealedLink, Malformed, ParityDamaged,
+        ParityDataMismatch, ParityShardMismatch, ParityStale, ParityUnexplained, PayloadDamaged,
+        PayloadUnchecked, RepairFailed, Repaired, StoredCheckMismatch, UnknownType,
     };
     match finding {
         ChainBreak => (11, None, None, true, None),
@@ -352,6 +423,8 @@ const fn finding_fields(finding: FrameRecordFinding) -> FindingFields {
             (34, Some(reason), None, false, None)
         }
         Repaired(count) => (35, None, None, false, Some(count as u64)),
+        FormedCapacity(count) => (20, Some(90), None, true, Some(count)),
+        DeclaredOrder => (21, None, None, false, None),
     }
 }
 

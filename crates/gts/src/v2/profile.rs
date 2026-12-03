@@ -689,6 +689,7 @@ mod tests {
             class: FrameClass::Counted,
             detached: false,
             malformed: false,
+            critical: Some(false),
             segment: 0,
             position,
             offset: position,

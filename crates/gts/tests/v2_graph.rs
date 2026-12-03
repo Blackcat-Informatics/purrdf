@@ -2072,6 +2072,8 @@ fn a_stopped_newer_parity_geometry_is_opaque_without_a_geometry_finding() {
 
 #[test]
 fn newer_enumerations_in_critical_blob_content_stop_the_current_segment() {
+    use fixture_v2::{FrameRecordFinding, FrameType};
+
     let original = include_bytes!("fixtures/v2/P4/external-ok.bin");
     let original_header = Item::first(original).unwrap().unwrap();
     let external = Item::first(&original[original_header.bytes().len()..])
@@ -2103,8 +2105,29 @@ fn newer_enumerations_in_critical_blob_content_stop_the_current_segment() {
         let identifier = relink_frame(frame, &predecessor);
         bytes.extend_from_slice(blob);
         relink_frame(&mut bytes[blob_offset..], &identifier);
+        let graph = second(&bytes);
+        let operation = graph
+            .frame_wire
+            .iter()
+            .find(|frame| frame.offset == newer.len())
+            .unwrap();
+        let expected = match code {
+            0 => Some(FrameRecordFinding::Malformed(
+                MalformedReason::UnregisteredValue,
+            )),
+            2 => Some(FrameRecordFinding::UnknownType(UnknownFrameType::Critical(
+                FrameType::External as u64,
+            ))),
+            _ => None,
+        };
+        assert!(
+            graph
+                .frame_content_findings(operation.segment, operation.position)
+                .unwrap()
+                .eq(expected),
+            "enumeration {code}"
+        );
         if code == 0 {
-            let graph = second(&bytes);
             assert!(graph.external_blobs.is_empty());
             assert_eq!(graph.blobs.len(), 1);
             let error = graph.into_complete_rdf().unwrap_err();
@@ -2112,21 +2135,18 @@ fn newer_enumerations_in_critical_blob_content_stop_the_current_segment() {
                 error.failure,
                 ReadFailure::Wire(wire) if wire.reason == MalformedReason::UnregisteredValue
             ));
+        } else if code == 1 {
+            assert_eq!(graph.external_blobs.len(), 1);
+            assert_eq!(graph.blobs.len(), 1);
+            graph.into_complete_rdf().unwrap();
         } else {
-            let graph = second(&bytes);
-            if code == 1 {
-                assert_eq!(graph.external_blobs.len(), 1);
-                assert_eq!(graph.blobs.len(), 1);
-                graph.into_complete_rdf().unwrap();
-            } else {
-                assert_eq!(graph.external_blobs.len(), 0);
-                assert_eq!(graph.blobs.len(), 0);
-                assert_eq!(graph.stopped_frames, [blob_offset]);
-                assert!(matches!(
-                    graph.into_complete_rdf().unwrap_err().failure,
-                    ReadFailure::Content(ContentError::UnknownEnumeration { code: 2, .. })
-                ));
-            }
+            assert_eq!(graph.external_blobs.len(), 0);
+            assert_eq!(graph.blobs.len(), 0);
+            assert_eq!(graph.stopped_frames, [blob_offset]);
+            assert!(matches!(
+                graph.into_complete_rdf().unwrap_err().failure,
+                ReadFailure::Content(ContentError::UnknownEnumeration { code: 2, .. })
+            ));
         }
     }
 
@@ -2935,6 +2955,8 @@ fn a_damaged_ordinary_payload_remains_opaque_through_parity_repair() {
 #[test]
 fn a_formed_capacity_refusal_reserves_unreadable_terms_for_later_rows() {
     use fixture_v2::forward::{FrameFold, OpaqueReason};
+    use fixture_v2::{FrameRecordParts, FrameType};
+    use purrdf_lex::cbor::{self, Value};
 
     let bytes = include_bytes!("fixtures/v2/P7/canonical__compaction__formed-refused.bin");
     let accepted = second(bytes);
@@ -2947,7 +2969,7 @@ fn a_formed_capacity_refusal_reserves_unreadable_terms_for_later_rows() {
             .fold
     };
     assert_eq!(
-        fold_at(&accepted, fixture_v2::FrameType::Terms as u64),
+        fold_at(&accepted, FrameType::Terms as u64),
         FrameFold::Folded
     );
     assert_eq!(accepted.into_complete_rdf().unwrap().lines().count(), 1);
@@ -2969,12 +2991,48 @@ fn a_formed_capacity_refusal_reserves_unreadable_terms_for_later_rows() {
     ));
     assert_eq!(graph.left_out, 1);
     assert_eq!(
-        fold_at(&graph, fixture_v2::FrameType::Terms as u64),
+        fold_at(&graph, FrameType::Terms as u64),
         FrameFold::Opaque(OpaqueReason::ExceedsCapacity)
     );
+    assert_eq!(fold_at(&graph, FrameType::Quads as u64), FrameFold::Folded);
+    let terms = graph
+        .frame_wire
+        .iter()
+        .find(|frame| frame.frame_type == Some(FrameType::Terms as u64))
+        .unwrap();
+    let mut record = Vec::new();
+    let findings: Vec<_> = graph
+        .frame_content_findings(terms.segment, terms.position)
+        .unwrap()
+        .collect();
+    terms
+        .write_read_result(
+            FrameRecordParts {
+                signatures: &[],
+                rebuilds: &[],
+                findings: &findings,
+            },
+            &mut record,
+        )
+        .unwrap();
+    let record = cbor::decode_deterministic(&record, cbor::Limits::default()).unwrap();
+    let absent = Value::Array(vec![1_u64.into()]);
+    let present = |value: u64| Value::Array(vec![2_u64.into(), value.into()]);
+    let expected = Value::Array(vec![
+        20_u64.into(),
+        present(90),
+        absent,
+        present(terms.position as u64),
+        present(terms.offset as u64),
+        present(terms.length as u64),
+        present(9),
+    ]);
     assert_eq!(
-        fold_at(&graph, fixture_v2::FrameType::Quads as u64),
-        FrameFold::Folded
+        record.as_array().unwrap()[10]
+            .as_array()
+            .unwrap()
+            .as_slice(),
+        &[expected]
     );
     assert!(matches!(
         graph.into_complete_rdf().unwrap_err().failure,
@@ -4774,6 +4832,18 @@ fn a_broken_order_claim_is_reported_and_the_rows_still_fold() {
     ));
     assert_eq!(graph.row_order_violations.len(), 1);
     assert_eq!(graph.rdf.lines().count(), 2);
+    let frame = graph
+        .frame_wire
+        .iter()
+        .find(|frame| frame.offset == graph.row_order_violations[0])
+        .unwrap();
+    assert_eq!(frame.fold, fixture_v2::forward::FrameFold::Folded);
+    assert!(
+        graph
+            .frame_content_findings(frame.segment, frame.position)
+            .unwrap()
+            .eq([fixture_v2::FrameRecordFinding::DeclaredOrder])
+    );
 }
 
 #[test]

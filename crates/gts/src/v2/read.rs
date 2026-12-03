@@ -276,6 +276,7 @@ pub struct RdfGraph<'a> {
     pub frame_wire: Vec<FrameWireResult>,
     /// Independent envelope findings, kept in file and item order.
     pub frame_wire_findings: Vec<FrameWireFindings>,
+    frame_content_observations: Vec<(usize, FrameRecordFinding)>,
     /// Number of opaque frames, omitted items and framing regions in the checked prefix.
     pub left_out: u64,
     /// Verified blob declarations in file order. Empty after an item refusal.
@@ -479,6 +480,13 @@ impl RdfGraph<'_> {
         failure: ReadFailure,
     ) -> Result<(), std::collections::TryReserveError> {
         self.record_fold_failure(offset, &failure);
+        match &failure {
+            ReadFailure::Content(error) => self.record_content_error(offset, error)?,
+            ReadFailure::Wire(error) if error.reason != MalformedReason::CodecConstraint => {
+                self.record_content_finding(offset, FrameRecordFinding::Malformed(error.reason))?;
+            }
+            _ => {}
+        }
         self.note_content_omission(offset);
         super::fields::push(&mut self.frame_failures, ReadError { offset, failure })
     }
@@ -2010,6 +2018,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 class: super::link::FrameClass::Transparent,
                 detached: false,
                 malformed: false,
+                critical: Some(false),
                 segment: segment.file_ordinal,
                 position: segment.parity.item_count(),
                 offset,
@@ -2618,6 +2627,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             self.graph.own_segments = OwnSegments::default();
         }
         self.graph.visibility = self.visibility.finish_with(None);
+        self.graph.order_content_findings();
         self.graph.frame_failures.sort_unstable_by_key(|error| {
             let detail = match error.failure {
                 ReadFailure::UnknownFrame(_) => 2,
@@ -3143,6 +3153,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             detached: segment.verifier.predecessor() != segment.verifier.head(),
             malformed: checked.malformed.is_some()
                 && checked.frame_type != Some(FrameType::Parity as u64),
+            critical: envelope.read_field(FrameField::Critical).boolean().ok(),
             segment: segment.file_ordinal,
             position: segment.parity.item_count(),
             offset,
@@ -3350,6 +3361,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             Some(Err(ContentError::UnknownEnumeration { .. }))
         ) {
             report.record_opaque(OpaqueReason::UnknownFrameType);
+        }
+        if let Some(Err(error)) = &checked.index {
+            self.graph.record_content_error(offset, error)?;
         }
         if let Some(findings) = FrameWireFindings::from_check(
             segment.file_ordinal,
@@ -3708,6 +3722,8 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         }
         if findings.declared_order_violated {
             super::fields::push(&mut self.graph.term_order_violations, offset)?;
+            self.graph
+                .record_content_finding(offset, FrameRecordFinding::DeclaredOrder)?;
         }
         if let Some(failure) = failure {
             self.graph.left_out += 1;
@@ -3770,6 +3786,8 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             .record_rows(decoded.rows.iter().copied(), position)?;
         if decoded.declared_order_violated {
             super::fields::push(&mut self.graph.row_order_violations, offset)?;
+            self.graph
+                .record_content_finding(offset, FrameRecordFinding::DeclaredOrder)?;
         }
         let scope = segment.dictionary.row_scope();
         if scope.waits_for_commit() || !segment.pending_rows.is_empty() {
