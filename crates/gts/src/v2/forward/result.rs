@@ -897,7 +897,7 @@ pub enum PointChange {
     },
     /// Authentication summary of the current segment.
     Authentication(Option<SegmentAuthentication>),
-    /// Current EOF-only recovery finding.
+    /// Recovery observed in this point but not settled in the live stream.
     EndRecovery(Option<RecoveryFinding>),
     /// Replace or withdraw the temporary candidate charge in the preceding segment.
     SegmentRecoveryRefusal(Option<SegmentRecoveryRefusal>),

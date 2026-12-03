@@ -703,6 +703,50 @@ fn apply_point_changes(observation: &mut Observation, changes: &PointChanges) {
 }
 
 #[test]
+fn live_point_replaces_a_complete_failed_item_without_delivering_recovery() {
+    use crate::v2::forward::OpenerChange;
+
+    let bytes = include_bytes!("../../../../tests/fixtures/v2/P7/resync-stream-end-declared.bin");
+    let mut stream = Stream::new(ReadCapacity::default());
+    let mut cursor = ResultCursor::default();
+    stream.feed(&bytes[..270], |_| {}).unwrap();
+    let before = stream.result_delta(false, &mut cursor, |_| {}).unwrap();
+    assert!(!before.openers().any(|change| matches!(
+        change,
+        OpenerChange::Set(opener) if opener.offset == 206
+    )));
+    stream
+        .feed(&bytes[270..271], |event| {
+            assert!(!matches!(event, Event::Recovered { .. }));
+        })
+        .unwrap();
+    let charged = stream.context.payload.charged();
+    let mut withdrew_frame = false;
+    let at_candidate = stream
+        .result_delta(false, &mut cursor, |change| {
+            withdrew_frame |= matches!(
+                change,
+                FrameFoldChange::Remove {
+                    segment: 0,
+                    position: 2,
+                }
+            );
+        })
+        .unwrap();
+    assert!(withdrew_frame);
+    assert!(at_candidate.openers().any(|change| matches!(
+        change,
+        OpenerChange::Set(opener)
+            if (opener.segment, opener.offset, opener.length) == (1, 206, 65)
+                && opener.preceding_damage == Some(Tail::Torn { offset: 114, length: 92 })
+    )));
+    assert_eq!(cursor.observed_point().unwrap().segment_count, 2);
+    assert!(!cursor.observed_point().unwrap().end);
+    assert_eq!(stream.next_ordinal, 1);
+    assert_eq!(stream.context.payload.charged(), charged);
+}
+
+#[test]
 fn observing_end_can_find_a_resync_inside_the_incomplete_item_without_delivering_it() {
     use crate::v2::ReadLabellingLimits;
     use crate::v2::forward::{ForwardSegmentReport, SegmentProgressChange};
@@ -746,6 +790,12 @@ fn observing_end_can_find_a_resync_inside_the_incomplete_item_without_delivering
             ..
         })
     ));
+    let mut live_cursor = ResultCursor::default();
+    let live = stream
+        .result_delta(false, &mut live_cursor, |_| {})
+        .unwrap();
+    assert_eq!(live.openers().count(), 0);
+    assert_eq!(live_cursor.observed_point().unwrap().segment_count, 1);
     let mut cursor = ResultCursor::default();
     let changes = stream
         .result_delta(true, &mut cursor, |change| {

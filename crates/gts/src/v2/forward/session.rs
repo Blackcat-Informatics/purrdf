@@ -592,13 +592,19 @@ pub(super) enum EndEvent {
 pub(super) struct EndOutput<'a> {
     deliver: &'a mut dyn FnMut(EndEvent),
     project_storage: bool,
+    end: bool,
 }
 
 impl<'a> EndOutput<'a> {
     pub(super) fn new(deliver: &'a mut dyn FnMut(EndEvent)) -> Self {
+        Self::at_point(true, deliver)
+    }
+
+    fn at_point(end: bool, deliver: &'a mut dyn FnMut(EndEvent)) -> Self {
         Self {
             deliver,
             project_storage: true,
+            end,
         }
     }
 
@@ -606,6 +612,7 @@ impl<'a> EndOutput<'a> {
         EndOutput {
             deliver: self.deliver,
             project_storage: self.project_storage && project_storage,
+            end: self.end,
         }
     }
 
@@ -1424,12 +1431,8 @@ impl<'keys> Stream<'keys> {
                 };
             }
         };
-        let mut output = EndOutput::new(&mut record);
-        let observation = if end {
-            self.observe_end_with(&mut output)?
-        } else {
-            self.retained_observation(false, &mut self.context.payload.clone(), &mut output)?
-        };
+        let mut output = EndOutput::at_point(end, &mut record);
+        let observation = self.observe_point_with(&mut output)?;
         admission?;
         if let Some(tail) = observation.point.uncommitted_tail {
             crate::v2::fields::push(&mut tails, tail)?;
@@ -1469,11 +1472,20 @@ impl<'keys> Stream<'keys> {
         &self,
         output: &mut EndOutput<'_>,
     ) -> Result<Observation, ReadFailure> {
+        self.observe_point_with(output)
+    }
+
+    fn observe_point_with(&self, output: &mut EndOutput<'_>) -> Result<Observation, ReadFailure> {
         let mut budget = self.context.payload.clone();
-        let recovery = self.end_recovery_with(&mut budget, output)?;
+        let recovery = self.project_recovery(&mut budget, output)?;
         let mut observation = match recovery.and_then(|recovery| recovery.projection) {
             Some(projection) => projection,
-            None => self.retained_observation(true, &mut budget, output)?,
+            None => {
+                if !output.end {
+                    budget = self.context.payload.clone();
+                }
+                self.retained_observation(output.end, &mut budget, output)?
+            }
         };
         observation.recovery = recovery.map(|recovery| recovery.finding);
         Ok(observation)
@@ -1493,13 +1505,13 @@ impl<'keys> Stream<'keys> {
     /// The active cursor, pending link and arrival listing keep their state.
     #[cfg(test)]
     fn end_recovery(&self) -> Result<Option<EndRecovery>, ReadFailure> {
-        self.end_recovery_with(
+        self.project_recovery(
             &mut self.context.payload.clone(),
             &mut EndOutput::new(&mut |_| {}),
         )
     }
 
-    fn end_recovery_with(
+    fn project_recovery(
         &self,
         budget: &mut PayloadBudget,
         output: &mut EndOutput<'_>,
@@ -1538,6 +1550,12 @@ impl<'keys> Stream<'keys> {
                 budget,
                 output,
             );
+        }
+        // A live result can replace a known failed item with a complete
+        // resync candidate, without settling the arrival listing. A merely
+        // incomplete item, however, cannot lose framing until declared end.
+        if !output.end {
+            return Ok(None);
         }
         if let Some(pending) = &self.pending
             && !pending.framing_decided
@@ -2005,6 +2023,7 @@ impl<'keys> Stream<'keys> {
             Some(following.end()),
         ) {
             Ok((_, None)) => Ok(None),
+            Err(ScanError::Capacity { .. }) if !output.end => Ok(None),
             Err(ScanError::Capacity { at, count }) => {
                 let refusal = if self.complete_loss.is_some() {
                     self.placed_complete_recovery_refusal(failed, at, count)
@@ -2146,7 +2165,7 @@ impl<'keys> Stream<'keys> {
                         resync,
                     },
                     projection: Some(projection.retained_observation(
-                        true,
+                        output.end,
                         &mut projection.context.payload.clone(),
                         output,
                     )?),

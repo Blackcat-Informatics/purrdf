@@ -57,7 +57,7 @@ impl Stream<'_> {
     /// Write the forward P7 read result before second-generation segments open.
     ///
     /// Returns `false` without writing when this point contains a segment,
-    /// including one found by an end-only recovery. Otherwise it writes the
+    /// including a temporary recovery projection. Otherwise it writes the
     /// no-segment result or passes the first-generation graph to the supplied
     /// result encoder. Its optional tail is the original source read failure
     /// when present. The stream does not reinterpret the encoder's bytes.
@@ -108,10 +108,10 @@ impl Stream<'_> {
             if let Some(rejection) = self.dispatch_rejection {
                 // No ordinary item after a rejected first item can open the file.
                 // Only a resync accepted by the recovery scan can replace R1.
-                let recovery = if end && !self.dispatch_stopped {
-                    self.end_recovery_with(
+                let recovery = if !self.dispatch_stopped {
+                    self.project_recovery(
                         &mut self.context.payload.clone(),
-                        &mut EndOutput::new(&mut |_| {}),
+                        &mut EndOutput::at_point(end, &mut |_| {}),
                     )
                     .map_err(io::Error::other)?
                     .map(|recovery| recovery.finding)
@@ -131,13 +131,10 @@ impl Stream<'_> {
             } else {
                 let mut opened = false;
                 let mut opener = |event| opened |= matches!(event, EndEvent::Opener(_));
-                let mut output = EndOutput::new(&mut opener);
-                let observation = if end {
-                    self.observe_end_with(&mut output)
-                } else {
-                    self.retained_observation(false, &mut self.context.payload.clone(), &mut output)
-                }
-                .map_err(io::Error::other)?;
+                let mut output = EndOutput::at_point(end, &mut opener);
+                let observation = self
+                    .observe_point_with(&mut output)
+                    .map_err(io::Error::other)?;
                 if opened {
                     return Ok(false);
                 }
