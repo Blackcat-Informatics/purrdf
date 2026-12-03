@@ -48,7 +48,7 @@ mod own_segment;
 mod references;
 mod report_file;
 mod report_frame;
-mod report_header;
+pub(in crate::v2) mod report_header;
 mod report_records;
 mod resync;
 mod sealing;

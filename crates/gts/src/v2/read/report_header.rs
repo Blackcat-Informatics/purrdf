@@ -30,21 +30,7 @@ impl ReportHeader<'_> {
             uint(sink, u64::from(capability.checks))?;
         }
 
-        array(sink, 10)?;
-        for value in [
-            self.read.payload.stored_bytes_per_frame,
-            self.read.payload.decoded_bytes_per_frame,
-            self.labelling.work.get(),
-            self.labelling.lines_per_fold,
-            self.read.payload.decoded_bytes_per_read,
-            self.read.items,
-            self.read.rebuilt_bytes,
-            self.read.formed_bytes,
-            self.labelling.bytes_per_read,
-            1, // Whole access.
-        ] {
-            uint(sink, value)?;
-        }
+        write_capacity(sink, self.read, self.labelling, ReportAccess::Whole)?;
 
         sink.write_all(&[0x81, 1])?; // This entry point honors no marks.
         array(sink, 2)?;
@@ -63,4 +49,34 @@ impl ReportHeader<'_> {
         }
         Ok(())
     }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::v2) enum ReportAccess {
+    Whole = 1,
+    Sparse = 3,
+}
+
+pub(in crate::v2) fn write_capacity<W: Write + ?Sized>(
+    sink: &mut W,
+    read: ReadCapacity,
+    labelling: ReadLabellingLimits,
+    access: ReportAccess,
+) -> io::Result<()> {
+    head::write_head(sink, 4, 10)?;
+    for value in [
+        read.payload.stored_bytes_per_frame,
+        read.payload.decoded_bytes_per_frame,
+        labelling.work.get(),
+        labelling.lines_per_fold,
+        read.payload.decoded_bytes_per_read,
+        read.items,
+        read.rebuilt_bytes,
+        read.formed_bytes,
+        labelling.bytes_per_read,
+        access as u64,
+    ] {
+        head::write_head(sink, 0, value)?;
+    }
+    Ok(())
 }

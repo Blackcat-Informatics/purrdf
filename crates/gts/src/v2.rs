@@ -89,7 +89,7 @@ pub use signature::{
 };
 pub use sparse::{
     RangeAnswer, RangeContent, RangeGraph, RangeQuery, RangeReadError, RangeReason, RangeRow,
-    RangeScope, RangeTarget, RangeTerm, RangeUnit, read_range,
+    RangeScope, RangeTarget, RangeTerm, RangeUnit, read_range, read_range_with_limits,
 };
 pub use terms::{
     ContentError, DecodedTerms, FormedBudget, LiteralForm, TermDefinition, TermOrder,
