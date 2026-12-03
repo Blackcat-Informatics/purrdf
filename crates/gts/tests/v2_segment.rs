@@ -83,7 +83,7 @@ fn commit_count_and_root_use_the_observed_ordinary_prefix() {
 
 #[test]
 fn a_well_formed_signature_still_damages_the_parity_envelope() {
-    let bytes = include_bytes!("fixtures/v2/P1/parity-signature.bin");
+    let bytes = include_bytes!("fixtures/v2/P1/composite/parity-signature.bin");
     let opener = Item::first(bytes).unwrap().unwrap();
     let header = Header::decode(opener).unwrap();
     let mut verifier =
