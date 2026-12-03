@@ -2929,6 +2929,96 @@ fn a_broken_link_reports_chain_break_only_without_a_malformed_envelope() {
 }
 
 #[test]
+fn a_broken_transparent_link_is_reported_without_changing_its_successor() {
+    use fixture_v2::FrameRecordFinding::{ChainBreak, UnknownType};
+    use fixture_v2::forward::{
+        Event, FrameFold, FrameFoldChange, FrameFoldResult, OpaqueReason, ResultCursor, Stream,
+    };
+    use purrdf_lex::cbor::{self, Value};
+
+    let mut bytes = registry::future_segment(include_bytes!(
+        "fixtures/v2/P1/frame-unknown-transparent.bin"
+    ));
+    let opener = Item::first(&bytes).unwrap().unwrap();
+    let first_offset = opener.bytes().len();
+    let first = Item::first(&bytes[first_offset..]).unwrap().unwrap();
+    let transparent = Item::first(&bytes[first_offset + first.bytes().len()..])
+        .unwrap()
+        .unwrap()
+        .frame()
+        .unwrap()
+        .unwrap();
+    let identifier_end = transparent
+        .field(FrameField::Identifier)
+        .as_ptr_range()
+        .end
+        .addr();
+    let last = identifier_end - bytes.as_ptr().addr() - 1;
+    let unknown = UnknownType(UnknownFrameType::Noncritical(99));
+
+    for (link, expected, codes) in [
+        (LinkState::Linked, &[unknown][..], &[5_u64][..]),
+        (
+            LinkState::Broken,
+            &[unknown, ChainBreak][..],
+            &[5_u64, 11][..],
+        ),
+    ] {
+        if link == LinkState::Broken {
+            bytes[last] ^= 1;
+        }
+        let graph = second(&bytes);
+        assert_eq!(graph.frame_wire[1].link, link);
+        assert_eq!(graph.frame_wire[2].link, LinkState::Linked);
+        assert_eq!(
+            graph
+                .frame_envelope_findings(0, 2)
+                .unwrap()
+                .collect::<Vec<_>>(),
+            expected,
+        );
+
+        let mut stream = Stream::new(ReadCapacity::default());
+        let mut wire = Vec::new();
+        let mut write_frame = |frame: &FrameFoldResult| {
+            if frame.position == 2 {
+                assert_eq!(frame.checks.link, link);
+                assert_eq!(
+                    frame.state,
+                    FrameFold::Opaque(OpaqueReason::UnknownFrameType)
+                );
+                wire.clear();
+                frame.write_read_result(None, &[], &mut wire).unwrap();
+            }
+        };
+        stream
+            .feed(&bytes, |event| {
+                if let Event::Fold(frame) = event {
+                    write_frame(&frame);
+                }
+            })
+            .unwrap();
+        stream
+            .result_delta(true, &mut ResultCursor::default(), |change| {
+                if let FrameFoldChange::Set(frame) = change {
+                    write_frame(frame);
+                }
+            })
+            .unwrap();
+        let Value::Array(ref record) = cbor::decode(&wire, cbor::Limits::default()).unwrap() else {
+            panic!("expected a frame result");
+        };
+        let Value::Array(findings) = &record[10] else {
+            panic!("expected the frame findings");
+        };
+        assert!(findings.iter().zip(codes).all(|(finding, &code)| {
+            matches!(finding, Value::Array(fields) if fields[0] == Value::from(code))
+        }));
+        assert_eq!(findings.len(), codes.len());
+    }
+}
+
+#[test]
 fn a_malformed_envelope_keeps_an_independent_payload_failure() {
     use purrdf_lex::cbor::{self, Value};
 

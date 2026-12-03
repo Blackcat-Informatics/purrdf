@@ -16,7 +16,6 @@ use crate::v2::forward::{
     ContentFinding, FrameFold, FrameFoldResult, OpaqueReason, PayloadVerdict, PrefixClaim,
     SealFinding, SealNotice, UncommittedFrameTail,
 };
-use crate::v2::link::FrameClass;
 use crate::v2::references::{MissingReferent, SuppressionKind};
 use crate::v2::sealing::{FORBIDDEN_INDEX, KeyFindingReason};
 use crate::v2::{
@@ -537,7 +536,7 @@ impl RdfGraph<'_> {
         )
     }
 
-    /// Project the known non-parity frame's envelope findings in P7 step order.
+    /// Project a non-parity frame's envelope findings in P7 step order.
     ///
     /// Returns no result for an absent frame or a parity frame, whose findings
     /// are governed separately by P5. Content, commit and rebuild findings do
@@ -559,7 +558,6 @@ impl RdfGraph<'_> {
             .map(|index| self.frame_wire_findings[index]);
         Some(
             FrameReport::from(wire).envelope_findings(
-                wire.class,
                 detail.and_then(|entry| entry.unknown_type),
                 detail
                     .and_then(|entry| entry.malformed)
@@ -1032,7 +1030,6 @@ impl FrameFoldResult {
         let report = FrameReport::from(self);
         (self.frame_type != Some(FrameType::Parity as u64)).then(|| {
             report.envelope_findings(
-                self.class,
                 self.checks.unknown_type,
                 self.findings
                     .sealing_wire
@@ -1107,16 +1104,13 @@ impl From<&FrameFoldResult> for FrameReport {
 impl FrameReport {
     fn envelope_findings(
         self,
-        class: FrameClass,
         unknown: Option<UnknownFrameType>,
         malformed: Option<MalformedReason>,
         payload: Option<PayloadVerdict>,
     ) -> impl Iterator<Item = FrameRecordFinding> {
         use FrameRecordFinding as Finding;
         let link = match self.link {
-            LinkState::Broken if malformed.is_none() && class != FrameClass::Transparent => {
-                Some(Finding::ChainBreak)
-            }
+            LinkState::Broken if malformed.is_none() => Some(Finding::ChainBreak),
             LinkState::Healed => Some(Finding::HealedLink),
             _ => None,
         };
