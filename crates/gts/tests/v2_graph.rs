@@ -186,6 +186,20 @@ fn stream_profile_retracts_the_overlong_projection_when_a_commit_heals() {
     assert_eq!(expected.position, Some(201));
     assert_eq!(expected.count, Some(201));
 
+    for (end, overlong) in [(commit.offset, false), (cut, true)] {
+        let prefix = &bytes[..end];
+        let signatures = fixture_v2::SignatureInputs::default();
+        let result =
+            fixture_v2::read_with_file_outcome(prefix, ReadLimits::default(), &signatures, None)
+                .unwrap();
+        let mut whole = Vec::new();
+        result
+            .write_read_result(&mut whole, |_| panic!("expected a generation 2 report"))
+            .unwrap();
+        assert_stream_profile_wire(&whole, 1, overlong);
+        assert_stream_profile_wire(&stream_profile_prefix_report(prefix), 2, overlong);
+    }
+
     let mut stream = Stream::new(ReadCapacity::default());
     let mut cursor = ResultCursor::default();
     let no_settled_finding = |event: Event<'_>| assert!(!matches!(event, Event::Profile(_)));
@@ -220,6 +234,113 @@ fn stream_profile_retracts_the_overlong_projection_when_a_commit_heals() {
             finding: *expected,
             present: true,
         }));
+}
+
+fn stream_profile_prefix_report(prefix: &[u8]) -> Vec<u8> {
+    use fixture_v2::ReadLabellingLimits;
+    use fixture_v2::forward::{
+        Event, ForwardSegmentReport, FrameFoldChange, PointChange, ResultCursor,
+        SegmentProgressChange, Stream,
+    };
+
+    let mut stream = Stream::new(ReadCapacity::default());
+    let mut opener = None;
+    let mut frames = Vec::new();
+    stream
+        .feed(prefix, |event| match event {
+            Event::Opener(value) => opener = Some(value),
+            Event::Fold(frame) => frames.push(frame),
+            _ => {}
+        })
+        .unwrap();
+    let mut cursor = ResultCursor::default();
+    let changes = stream
+        .result_delta(true, &mut cursor, |change| {
+            if let FrameFoldChange::Set(frame) = change {
+                frames.push(frame.try_clone().unwrap());
+            }
+        })
+        .unwrap();
+    let [SegmentProgressChange::Set(progress)] = changes.segments().collect::<Vec<_>>()[..] else {
+        panic!("expected one readable segment");
+    };
+    let mut report =
+        ForwardSegmentReport::new(opener.unwrap(), prefix.len() as u64, Some(progress));
+    report.frames = &frames;
+    let mut profiles = Vec::new();
+    for change in changes.iter() {
+        match change {
+            PointChange::Profile {
+                finding,
+                present: true,
+            } => profiles.push(finding),
+            PointChange::UncommittedTail { segment: 0, tail } => report.uncommitted = tail,
+            _ => {}
+        }
+    }
+    report.profiles = &profiles;
+    let mut wire = Vec::new();
+    stream
+        .write_segmented_read_result(
+            &cursor,
+            &[report],
+            ReadLabellingLimits::default(),
+            &mut wire,
+        )
+        .unwrap();
+    wire
+}
+
+fn assert_stream_profile_wire(wire: &[u8], access: u64, overlong: bool) {
+    use purrdf_lex::cbor::{Limits, Value, decode_deterministic};
+
+    let decoded = decode_deterministic(wire, Limits::default()).unwrap();
+    let record = decoded.as_array().unwrap();
+    let file = record[6].as_array().unwrap();
+    let [segment] = file[1].as_array().unwrap().as_slice() else {
+        panic!("expected one segment");
+    };
+    let segment = segment.as_array().unwrap();
+    assert_eq!(record[1], Value::from(2_u64));
+    assert_eq!(segment[5], Value::Array(vec![2_u64.into(), 1_u64.into()]));
+    assert_eq!(segment[7], Value::Array(vec![2_u64.into(), 3_u64.into()]));
+    assert_eq!(record[3].as_array().unwrap()[9], Value::from(access));
+    let capability = Value::Array(vec![3_u64.into(), 2_u64.into()]);
+    assert!(
+        record[2]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.as_array().unwrap()[0] == Value::from(3_u64))
+            .eq([&capability])
+    );
+
+    let is_profile = |finding: &Value| finding.as_array().unwrap()[0] == Value::from(46_u64);
+    assert!(!file[2].as_array().unwrap().iter().any(is_profile));
+    assert!(!segment[17].as_array().unwrap().iter().any(is_profile));
+    let findings: Vec<_> = segment[16]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|frame| {
+            let fields = frame.as_array().unwrap();
+            fields[10]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|finding| is_profile(finding))
+                .map(|finding| (&fields[0], finding))
+        })
+        .collect();
+    if overlong {
+        // P7 R21: code, absent reason, profile/check, item position, absent extent, count.
+        let expected =
+            purrdf_hash::hex::decode("87182e81018202830403820201820218c981018101820218c9").unwrap();
+        let expected = decode_deterministic(&expected, Limits::default()).unwrap();
+        assert_eq!(findings, [(&Value::from(201_u64), &expected)]);
+    } else {
+        assert_eq!(findings, [] as [(&Value, &Value); 0]);
+    }
 }
 
 #[test]
