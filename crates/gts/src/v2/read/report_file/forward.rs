@@ -635,7 +635,7 @@ mod tests {
             .write(&mut output)
             .expect_err("a transparent frame is still required evidence");
         assert_eq!(failure.kind(), io::ErrorKind::InvalidData);
-        assert!(output.is_empty());
+        assert_eq!(output, [] as [u8; 0]);
     }
 
     #[test]
@@ -719,7 +719,7 @@ mod tests {
             .write_segmented_read_result(&cursor, &[report], labelling, &mut after)
             .expect_err("a later frame cannot replace saved temporary evidence");
         assert_eq!(failure.kind(), io::ErrorKind::InvalidData);
-        assert!(after.is_empty());
+        assert_eq!(after, [] as [u8; 0]);
     }
 
     #[test]
