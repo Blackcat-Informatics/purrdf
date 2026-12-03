@@ -40,20 +40,21 @@ use crate::{FastMap, model::Graph};
 
 pub(super) mod blob;
 mod error_inspection;
+mod file_findings;
 mod frame_wire;
-mod framing_findings;
 mod labelling_size;
 mod own_segment;
 mod references;
+mod report_header;
 mod resync;
 mod sealing;
 mod state;
 
 use blob::{BlobClaim, RebuildBudget, UnitUsage};
 pub use blob::{BlobEntry, ExternalBlob, RebuildResult, RebuildState, UnreferencedUnit};
+pub use file_findings::{FileFinding, UnopenedFile};
 pub(in crate::v2) use frame_wire::FrameProfileFacts;
 pub use frame_wire::{FrameWireResult, PayloadOutcome, PayloadUnchecked};
-pub use framing_findings::FramingFinding;
 use labelling_size::LabellingSize;
 pub(super) use own_segment::OwnSegment;
 use own_segment::OwnSegments;
@@ -234,6 +235,20 @@ pub enum ReadGraph<'a> {
     First(Graph),
     /// The resolved GTS v2 RDF lines and blob declarations.
     Second(RdfGraph<'a>),
+}
+
+/// The graph or the file finding when a whole slice read opens no segments.
+#[derive(Debug)]
+#[non_exhaustive]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "retain the native read result by value without allocating on success"
+)]
+pub enum WholeFileRead<'a, 'keys> {
+    /// The native reader result, including the unchanged first-generation result.
+    Opened(ReadGraph<'a>),
+    /// The file-level dispatch or framing finding when no segment was opened.
+    Unopened(UnopenedFile<'keys>),
 }
 
 /// The RDF and blob declaration projection of a generation 2 file.
@@ -525,6 +540,18 @@ pub struct ItemRefusal {
 }
 
 impl FileEnd {
+    const fn wire_code(self) -> u8 {
+        match self {
+            Self::AtAuthenticatedCommit => 1,
+            Self::AtValidCommit => 2,
+            Self::AfterCommit => 3,
+            Self::NoCommit => 4,
+            Self::Torn => 5,
+            Self::Undelimitable => 6,
+            Self::NotRead => 7,
+        }
+    }
+
     pub(super) const fn observe_uncommitted(&mut self) {
         if matches!(self, Self::AtAuthenticatedCommit | Self::AtValidCommit) {
             *self = Self::AfterCommit;
@@ -1042,7 +1069,83 @@ pub fn read_with_inputs<'a>(
     signatures: &SignatureInputs<'_>,
     sealing: Option<&'a super::sealing::SealingInputs>,
 ) -> Result<ReadGraph<'a>, ReadError> {
-    let mut result = read_whole_graph(bytes, limits, signatures, sealing)?;
+    read_and_label(bytes, limits, signatures, sealing, &mut None)
+}
+
+/// Read a whole slice, retaining a typed file finding even when no segment opens.
+///
+/// Uses the same bounded dispatch, recovery and labelling as
+/// [`read_with_inputs`], with default labelling capacities when not
+/// supplied. Host failures and resource refusals without a P7 file
+/// finding remain errors.
+///
+/// # Errors
+/// Returns a native failure that has no unopened-file result.
+pub fn read_with_file_outcome<'a, 'keys>(
+    bytes: &'a [u8],
+    mut limits: ReadLimits,
+    signatures: &'keys SignatureInputs<'keys>,
+    sealing: Option<&'a super::sealing::SealingInputs>,
+) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
+    let labelling = *limits
+        .labelling
+        .get_or_insert_with(ReadLabellingLimits::default);
+    let mut first_item_bytes = None;
+    match read_and_label(bytes, limits, signatures, sealing, &mut first_item_bytes) {
+        Ok(graph) => Ok(WholeFileRead::Opened(graph)),
+        Err(error) => unopened_finding(&error, bytes.len(), first_item_bytes)
+            .map(|finding| {
+                WholeFileRead::Unopened(UnopenedFile {
+                    finding,
+                    header: report_header::ReportHeader {
+                        read: limits.second_generation,
+                        labelling,
+                        signatures,
+                    },
+                })
+            })
+            .ok_or(error),
+    }
+}
+
+fn unopened_finding(
+    error: &ReadError,
+    input_length: usize,
+    first_item_bytes: Option<usize>,
+) -> Option<FileFinding> {
+    match &error.failure {
+        ReadFailure::Empty => Some(FileFinding::EmptyInput),
+        ReadFailure::Generation(Generation::Unrecognized) => {
+            first_item_bytes.map(|length| FileFinding::NotThisFormat { length })
+        }
+        ReadFailure::Generation(Generation::Unsupported(_)) => {
+            first_item_bytes.map(|length| FileFinding::UnsupportedGeneration { length })
+        }
+        ReadFailure::Framing(_) if first_item_bytes.is_none() && error.offset == 0 => {
+            framing_damage(error, input_length).map(FileFinding::Damage)
+        }
+        ReadFailure::ItemCapacity(limit) => input_length
+            .checked_sub(error.offset)
+            .filter(|&length| length != 0)
+            .map(|length| {
+                FileFinding::ItemCount(ItemRefusal {
+                    offset: error.offset,
+                    length,
+                    limit: *limit,
+                })
+            }),
+        _ => None,
+    }
+}
+
+fn read_and_label<'a>(
+    bytes: &'a [u8],
+    limits: ReadLimits,
+    signatures: &SignatureInputs<'_>,
+    sealing: Option<&'a super::sealing::SealingInputs>,
+    first_item_bytes: &mut Option<usize>,
+) -> Result<ReadGraph<'a>, ReadError> {
+    let mut result = read_whole_graph(bytes, limits, signatures, sealing, first_item_bytes)?;
     if let (Some(limits), ReadGraph::Second(graph)) = (limits.labelling, &mut result) {
         let mut capacity = LabellingCapacity::new(limits.lines_per_fold, limits.bytes_per_read);
         let report = graph
@@ -1098,6 +1201,7 @@ fn read_whole_graph<'a>(
     limits: ReadLimits,
     signatures: &SignatureInputs<'_>,
     sealing: Option<&'a super::sealing::SealingInputs>,
+    first_item_bytes: &mut Option<usize>,
 ) -> Result<ReadGraph<'a>, ReadError> {
     let capacity = limits.second_generation;
     let mut detection_work = 0;
@@ -1126,6 +1230,7 @@ fn read_whole_graph<'a>(
             .map(ReadGraph::Second);
         }
     };
+    *first_item_bytes = Some(opener.bytes().len());
     match generation {
         Generation::First => crate::reader::read_with_limits(
             bytes,

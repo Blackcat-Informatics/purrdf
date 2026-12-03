@@ -2971,7 +2971,7 @@ fn a_parity_candidate_resumes_across_a_lost_item_and_repairs_its_bytes() {
     );
     assert_eq!(
         graph.framing_findings().unwrap(),
-        [purrdf_gts::v2::FramingFinding::Damage(recovery.damage)]
+        [purrdf_gts::v2::FileFinding::Damage(recovery.damage)]
     );
     assert_eq!(graph.blobs.len(), 1);
     assert!(graph.index_checks.is_empty());
@@ -3579,6 +3579,95 @@ fn bounded_framing_reports_the_item_start_and_retains_the_native_offset() {
         .and_then(|source| source.downcast_ref::<StructuralError>())
         .expect("the malformed body item retains its native framing refusal");
     assert_eq!(cause.offset(), 2);
+}
+
+#[test]
+fn unopened_file_results_keep_the_first_item_extent() {
+    use purrdf_gts::v2::{SignatureInputs, WholeFileRead, read_with_file_outcome};
+
+    let signatures = SignatureInputs::default();
+    let opener = include_bytes!("fixtures/v2/P1/header-minimal.bin");
+    let mut future = opener.to_vec();
+    future[2] = 3;
+    future.push(0);
+    for (input, expected) in [
+        (
+            [].as_slice(),
+            "87028081870181018101810181018101810181018201000400",
+        ),
+        (
+            &[0x18, 0x18, 0],
+            "870280818702810181018101820200820202810181018201000400",
+        ),
+        (
+            future.as_slice(),
+            "87028081870381018101810182020082020c810181018201000400",
+        ),
+        (
+            &[0x82, 0x01],
+            "870280818709810181018101820200820202810181018201000501",
+        ),
+    ] {
+        let WholeFileRead::Unopened(result) =
+            read_with_file_outcome(input, ReadLimits::default(), &signatures, None).unwrap()
+        else {
+            panic!("the input must not open a segment");
+        };
+        let mut record = Vec::new();
+        result.write(&mut record).unwrap();
+        assert_eq!(record, purrdf_hash::hex::decode(expected).unwrap());
+    }
+
+    let recovered = include_bytes!("fixtures/v2/P1/resync-first-item-torn.whole.bin");
+    let WholeFileRead::Opened(ReadGraph::Second(graph)) =
+        read_with_file_outcome(recovered, ReadLimits::default(), &signatures, None).unwrap()
+    else {
+        panic!("the initial framing loss must not conceal an accepted resync opener");
+    };
+    assert!(matches!(graph.rdf.lines().next(), Some(Line::Quad(..))));
+}
+
+#[test]
+fn unopened_read_result_records_the_used_capabilities_and_inputs() {
+    use purrdf_gts::v2::{
+        HeldKey, ReadLabellingLimits, SignatureInputs, WholeFileRead, read_with_file_outcome,
+    };
+
+    let mut limits = ReadLimits::default();
+    limits.second_generation.payload.stored_bytes_per_frame = 1;
+    limits.second_generation.payload.decoded_bytes_per_frame = 2;
+    limits.labelling = Some(ReadLabellingLimits {
+        work: Limit::new(3),
+        lines_per_fold: 4,
+        bytes_per_read: 9,
+    });
+    limits.second_generation.payload.decoded_bytes_per_read = 5;
+    limits.second_generation.items = 6;
+    limits.second_generation.rebuilt_bytes = 7;
+    limits.second_generation.formed_bytes = 8;
+    let held = HeldKey {
+        key_id: [0x20; 32],
+        algorithm: 1,
+        public_key: &[1, 2],
+    };
+    let inputs = SignatureInputs::new(vec![[0x10; 32]; 2], vec![held; 2]);
+
+    let WholeFileRead::Unopened(result) =
+        read_with_file_outcome(&[], limits, &inputs, None).unwrap()
+    else {
+        panic!("an empty input has no segments");
+    };
+    let mut bytes = Vec::new();
+    result.write_read_result(&mut bytes).unwrap();
+    let expected = concat!(
+        "870202838201058202088203028a01020304050607080901810182815820",
+        "1010101010101010101010101010101010101010101010101010101010101010",
+        "81835820",
+        "2020202020202020202020202020202020202020202020202020202020202020",
+        "01420102",
+        "87028081870181018101810181018101810181018201000400"
+    );
+    assert_eq!(bytes, purrdf_hash::hex::decode(expected).unwrap());
 }
 
 #[test]
@@ -4507,7 +4596,7 @@ fn the_item_limit_applies_before_framing_an_opener() {
         second_at_capacity(bytes, capacity)
             .framing_findings()
             .unwrap(),
-        [] as [purrdf_gts::v2::FramingFinding; 0]
+        [] as [purrdf_gts::v2::FileFinding; 0]
     );
     let mut with_suffix = bytes.to_vec();
     with_suffix.push(0);
