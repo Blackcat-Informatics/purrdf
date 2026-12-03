@@ -8,7 +8,8 @@ use std::{
 
 use purrdf_lex::cbor::head;
 
-use super::file_findings::WireFinding;
+use super::file_findings::{WireFinding, WireSubject};
+use super::report_records::{canonical_check_code, status_fields};
 use crate::v2::fields::{push, write_option};
 use crate::v2::forward::{FrameFold, OpaqueReason, PayloadVerdict};
 use crate::v2::link::FrameClass;
@@ -106,6 +107,186 @@ pub enum PayloadDamageReason {
 }
 
 impl RdfGraph<'_> {
+    /// Encode the P7 frame record from the whole reader's retained observations.
+    ///
+    /// # Errors
+    /// Returns an error if the frame is absent, the findings cannot be
+    /// collected, or the sink cannot write the record.
+    pub fn write_frame_read_result<W: Write + ?Sized>(
+        &self,
+        segment: u64,
+        position: usize,
+        sink: &mut W,
+    ) -> io::Result<()> {
+        let wire = self.report_frame(segment, position).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "no retained GTS frame at this position",
+            )
+        })?;
+        let signatures = self
+            .signatures
+            .binary_search_by_key(&(segment, position), |signature| {
+                (signature.segment, signature.position)
+            })
+            .ok()
+            .map_or(&[][..], |index| self.signatures[index].checks.as_slice());
+        let rebuilds = at_offset(&self.rebuilds, wire.offset, |rebuild| rebuild.offset);
+        let findings = self.ordered_frame_findings(wire, signatures)?;
+        wire.write_frame_record(signatures, rebuilds, findings.into_iter(), sink)
+    }
+
+    fn ordered_frame_findings(
+        &self,
+        wire: FrameWireResult,
+        signatures: &[SignatureCheck],
+    ) -> io::Result<Vec<WireFinding>> {
+        let (segment, position) = (wire.segment, wire.position);
+        let mut findings = Vec::new();
+        let allocation = |error: TryReserveError| io::Error::new(io::ErrorKind::OutOfMemory, error);
+        let rebuild = self
+            .frame_rebuild_findings(segment, position)
+            .map_err(allocation)?;
+        let resolution = self
+            .frame_resolution_findings(segment, position)
+            .map_err(allocation)?;
+        let early = self
+            .frame_envelope_findings(segment, position)
+            .into_iter()
+            .flatten()
+            .chain(
+                self.frame_parity_findings(segment, position)
+                    .into_iter()
+                    .flatten(),
+            )
+            .chain(
+                self.frame_content_findings(segment, position)
+                    .into_iter()
+                    .flatten(),
+            )
+            .chain(
+                self.frame_commit_findings(segment, position)
+                    .into_iter()
+                    .flatten(),
+            )
+            .chain(rebuild.into_iter().flatten())
+            .chain(
+                self.frame_fold_findings(segment, position)
+                    .into_iter()
+                    .flatten(),
+            )
+            .chain(resolution.into_iter().flatten())
+            .map(|finding| frame_finding(wire, finding));
+        for finding in early.chain(self.index_report_findings(wire)) {
+            push(&mut findings, finding).map_err(allocation)?;
+        }
+        let start = findings.len();
+        for signature in signatures {
+            let (status, reason) = status_fields(signature.status)?;
+            if reason.is_some() {
+                push(
+                    &mut findings,
+                    WireFinding {
+                        reason,
+                        subject: Some(WireSubject::Code(3, signature.algorithm)),
+                        ..bare_frame_finding(wire, status + 38)
+                    },
+                )
+                .map_err(allocation)?;
+            }
+        }
+        findings[start..].sort_unstable();
+        let start = findings.len();
+        let key = (wire.segment, Some(wire.position as u64));
+        let first = self
+            .profile_violations
+            .partition_point(|violation| (violation.segment, violation.position) < key);
+        for violation in self.profile_violations[first..]
+            .iter()
+            .take_while(|entry| (entry.segment, entry.position) == key)
+        {
+            push(
+                &mut findings,
+                WireFinding {
+                    subject: Some(WireSubject::Profile(
+                        violation.check.profile() as u64,
+                        Some(violation.check.number()),
+                    )),
+                    offset: violation.offset,
+                    length: violation.length,
+                    count: violation.count,
+                    ..bare_frame_finding(wire, 46)
+                },
+            )
+            .map_err(allocation)?;
+        }
+        findings[start..].sort_unstable();
+        if let Some(difference) = self
+            .segment_labelling(wire.segment)
+            .and_then(|label| label.canonical.first_difference)
+            .filter(|difference| difference.position == wire.position)
+        {
+            push(
+                &mut findings,
+                WireFinding {
+                    reason: Some(64 + u64::from(canonical_check_code(difference.reason))),
+                    ..bare_frame_finding(wire, 27)
+                },
+            )
+            .map_err(allocation)?;
+        }
+        Ok(findings)
+    }
+
+    fn segment_labelling(&self, segment: u64) -> Option<&crate::v2::SegmentContentLabelling> {
+        let labels = &self.read_labelling()?.segments;
+        labels
+            .binary_search_by_key(&segment, |label| label.segment)
+            .ok()
+            .map(|index| &labels[index])
+    }
+
+    fn index_report_findings(&self, wire: FrameWireResult) -> impl Iterator<Item = WireFinding> {
+        let prefix = self
+            .index_checks
+            .binary_search_by_key(&wire.offset, |check| check.offset)
+            .ok()
+            .and_then(|index| self.index_checks[index].prefix.as_ref().ok());
+        let closing = self
+            .segment_labelling(wire.segment)
+            .and_then(|label| label.closing_index)
+            .filter(|index| index.offset == wire.offset);
+        [
+            prefix
+                .is_some_and(|check| !check.head_matches)
+                .then_some(17),
+            prefix
+                .is_some_and(|check| !check.root_matches)
+                .then_some(18),
+            closing
+                .is_some_and(|check| !check.content_digest_matches)
+                .then_some(20),
+            prefix
+                .is_some_and(|check| check.pack_members_match == Some(false))
+                .then_some(21),
+            prefix
+                .is_some_and(|check| !check.type_runs_match)
+                .then_some(22),
+            prefix
+                .is_some_and(|check| check.graph_directory_matches == Some(false))
+                .then_some(22),
+            closing
+                .is_some_and(|check| !check.statistics_match)
+                .then_some(22),
+        ]
+        .into_iter()
+        .flatten()
+        .map(move |reason| WireFinding {
+            reason: Some(reason),
+            ..bare_frame_finding(wire, 18)
+        })
+    }
+
     /// Native rebuild outcomes for this frame in declaration or member order.
     #[must_use]
     pub fn frame_rebuilds(&self, segment: u64, position: usize) -> Option<&[RebuildResult]> {
@@ -508,6 +689,24 @@ impl FrameWireResult {
         parts: FrameRecordParts<'_>,
         sink: &mut W,
     ) -> io::Result<()> {
+        self.write_frame_record(
+            parts.signatures,
+            parts.rebuilds,
+            parts
+                .findings
+                .iter()
+                .map(|&finding| frame_finding(self, finding)),
+            sink,
+        )
+    }
+
+    fn write_frame_record<W: Write + ?Sized>(
+        self,
+        signatures: &[SignatureCheck],
+        rebuilds: &[RebuildResult],
+        findings: impl ExactSizeIterator<Item = WireFinding>,
+        sink: &mut W,
+    ) -> io::Result<()> {
         head::write_head(sink, 4, 11)?;
         write_uint(sink, self.position as u64)?;
         write_uint(sink, self.offset as u64)?;
@@ -536,18 +735,18 @@ impl FrameWireResult {
                 },
             )
         })?;
-        head::write_head(sink, 4, parts.signatures.len() as u64)?;
-        for signature in parts.signatures {
+        head::write_head(sink, 4, signatures.len() as u64)?;
+        for signature in signatures {
             signature.write_read_result(sink)?;
         }
         write_fold(sink, self.fold)?;
-        head::write_head(sink, 4, parts.rebuilds.len() as u64)?;
-        for rebuild in parts.rebuilds {
+        head::write_head(sink, 4, rebuilds.len() as u64)?;
+        for rebuild in rebuilds {
             rebuild.write_read_result(sink)?;
         }
-        head::write_head(sink, 4, parts.findings.len() as u64)?;
-        for &finding in parts.findings {
-            write_finding(sink, self, finding)?;
+        head::write_head(sink, 4, findings.len() as u64)?;
+        for finding in findings {
+            finding.write(sink)?;
         }
         Ok(())
     }
@@ -578,22 +777,29 @@ fn write_fold<W: Write + ?Sized>(sink: &mut W, fold: FrameFold) -> io::Result<()
     }
 }
 
-fn write_finding<W: Write + ?Sized>(
-    sink: &mut W,
-    wire: FrameWireResult,
-    finding: FrameRecordFinding,
-) -> io::Result<()> {
+fn frame_finding(wire: FrameWireResult, finding: FrameRecordFinding) -> WireFinding {
     let (code, reason, subject, has_extent, count) = finding_fields(finding);
     WireFinding {
         code,
         reason,
-        subject,
+        subject: subject.map(|(kind, value)| WireSubject::Code(kind, value)),
         position: Some(wire.position as u64),
         offset: has_extent.then_some(wire.offset as u64),
         length: has_extent.then_some(wire.length as u64),
         count,
     }
-    .write(sink)
+}
+
+const fn bare_frame_finding(wire: FrameWireResult, code: u64) -> WireFinding {
+    WireFinding {
+        code,
+        reason: None,
+        subject: None,
+        position: Some(wire.position as u64),
+        offset: None,
+        length: None,
+        count: None,
+    }
 }
 
 type FindingFields = (u64, Option<u64>, Option<(u64, u64)>, bool, Option<u64>);

@@ -53,7 +53,7 @@ impl SegmentCanonicalCheck {
     }
 }
 
-const fn canonical_check_code(reason: CanonicalDifferenceReason) -> u8 {
+pub(super) const fn canonical_check_code(reason: CanonicalDifferenceReason) -> u8 {
     use CanonicalLabellingDifference::{BlankLabels, ContentDigest};
     use CanonicalStructureDifference::{
         Bindings, BlobRegion, Commit, FrameSequence, Header, Index, Rows, Suppression, Terms,
@@ -151,7 +151,7 @@ impl SignatureCheck {
     }
 }
 
-fn status_fields(status: SignatureStatus) -> io::Result<(u64, Option<u64>)> {
+pub(super) fn status_fields(status: SignatureStatus) -> io::Result<(u64, Option<u64>)> {
     let invalid = match status {
         SignatureStatus::Valid => return Ok((1, None)),
         SignatureStatus::Unverified(reason) => {

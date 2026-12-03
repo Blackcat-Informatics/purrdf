@@ -164,10 +164,18 @@ impl WireFinding {
         head::write_head(sink, 4, 7)?;
         uint(sink, self.code)?;
         write_option(sink, self.reason, uint)?;
-        write_option(sink, self.subject, |sink, (kind, value)| {
-            head::write_head(sink, 4, 2)?;
-            uint(sink, kind)?;
-            uint(sink, value)
+        write_option(sink, self.subject, |sink, subject| match subject {
+            WireSubject::Code(kind, value) => {
+                head::write_head(sink, 4, 2)?;
+                uint(sink, kind)?;
+                uint(sink, value)
+            }
+            WireSubject::Profile(profile, check) => {
+                head::write_head(sink, 4, 3)?;
+                uint(sink, 4)?;
+                uint(sink, profile)?;
+                write_option(sink, check, uint)
+            }
         })?;
         write_option(sink, self.position, uint)?;
         write_option(sink, self.offset, uint)?;
@@ -176,11 +184,17 @@ impl WireFinding {
     }
 }
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum WireSubject {
+    Code(u64, u64),
+    Profile(u64, Option<u64>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct WireFinding {
     pub(super) code: u64,
     pub(super) reason: Option<u64>,
-    pub(super) subject: Option<(u64, u64)>,
+    pub(super) subject: Option<WireSubject>,
     pub(super) position: Option<u64>,
     pub(super) offset: Option<u64>,
     pub(super) length: Option<u64>,

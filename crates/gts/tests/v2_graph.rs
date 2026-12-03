@@ -1526,6 +1526,7 @@ fn indexed_writer_places_full_parity_before_rows_and_short_parity_after_index() 
 
 #[test]
 fn closing_indexes_compare_digest_and_statistics_independently() {
+    use purrdf_lex::cbor::{self, Value};
     let cases: &[(&[u8], bool, bool)] = &[
         (
             include_bytes!("fixtures/v2/P5/index-each-claim.content_digest.bin"),
@@ -1544,13 +1545,12 @@ fn closing_indexes_compare_digest_and_statistics_independently() {
         ),
     ];
     for &(bytes, statistics_match, content_digest_matches) in cases {
-        let graph = second(bytes);
-        let report = graph
-            .label_read(
-                Limit::new(0),
-                &mut LabellingCapacity::new(u64::MAX, u64::MAX),
-            )
-            .unwrap();
+        let mut limits = ReadLimits::default();
+        limits.labelling = Some(fixture_v2::ReadLabellingLimits::default());
+        let ReadGraph::Second(graph) = read_with_limits(bytes, limits).unwrap() else {
+            panic!("fixture uses generation 2");
+        };
+        let report = graph.read_labelling().unwrap();
         let comparison = report.segments[0].closing_index.unwrap();
         assert_eq!(
             (
@@ -1560,6 +1560,34 @@ fn closing_indexes_compare_digest_and_statistics_independently() {
             (statistics_match, content_digest_matches),
         );
         assert_eq!(comparison.offset, graph.index_checks[0].offset);
+        let wire = graph
+            .frame_wire
+            .iter()
+            .find(|wire| wire.offset == comparison.offset)
+            .unwrap();
+        let mut bytes = Vec::new();
+        graph
+            .write_frame_read_result(wire.segment, wire.position, &mut bytes)
+            .unwrap();
+        let record = cbor::decode_deterministic(&bytes, cbor::Limits::default()).unwrap();
+        let present = |n: u64| Value::Array(vec![2_u64.into(), n.into()]);
+        let absent = || Value::Array(vec![1_u64.into()]);
+        let finding = Value::Array(vec![
+            18_u64.into(),
+            present(if statistics_match { 20 } else { 22 }),
+            absent(),
+            present(wire.position as u64),
+            absent(),
+            absent(),
+            absent(),
+        ]);
+        assert_eq!(
+            record.as_array().unwrap()[10]
+                .as_array()
+                .unwrap()
+                .as_slice(),
+            &[finding]
+        );
     }
 }
 

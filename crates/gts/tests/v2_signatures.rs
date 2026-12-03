@@ -655,30 +655,16 @@ fn signature_outcomes_follow_the_pinned_reader_vectors() {
         let mut wire = Vec::new();
         actual.write_read_result(&mut wire).unwrap();
         assert_eq!(wire, cbor::encode(expected_wire));
-        if manifest["name"].as_str() == Some("ed25519-honest") {
-            use purrdf_gts::v2::FrameRecordParts;
-
-            let observed = graph
-                .frame_wire
-                .iter()
-                .find(|wire| (wire.segment, wire.position) == (frame.segment, frame.position))
-                .unwrap();
-            let mut encoded = Vec::new();
-            observed
-                .write_read_result(
-                    FrameRecordParts {
-                        signatures: &frame.checks,
-                        rebuilds: &[],
-                        findings: &[],
-                    },
-                    &mut encoded,
-                )
-                .unwrap();
-            assert_eq!(
-                encoded,
-                cbor::encode(&cbor::Value::Array(expected_frame.clone()))
-            );
-        }
+        let mut encoded = Vec::new();
+        graph
+            .write_frame_read_result(frame.segment, frame.position, &mut encoded)
+            .unwrap();
+        assert_eq!(
+            encoded,
+            cbor::encode(&cbor::Value::Array(expected_frame.clone())),
+            "{}",
+            manifest["name"].as_str().unwrap()
+        );
         let expected = case["result"]["result"].as_array().unwrap();
         assert_eq!(
             actual.status,
