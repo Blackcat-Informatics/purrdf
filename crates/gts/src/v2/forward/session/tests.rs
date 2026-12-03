@@ -746,27 +746,55 @@ fn live_point_replaces_a_complete_failed_item_without_delivering_recovery() {
     assert_eq!(stream.context.payload.charged(), charged);
 }
 
-#[test]
-fn successive_live_recoveries_use_the_same_retained_suffix() {
-    use crate::v2::{SegmentWriter, forward::OpenerChange, header::HEADER_CONTEXT};
+fn rebased_resync(offset: u64) -> Vec<u8> {
+    use crate::v2::header::HEADER_CONTEXT;
     use purrdf_lex::cbor::{Limits, Value, decode_deterministic, encode};
 
     let pinned = include_bytes!("../../../../tests/fixtures/v2/P7/resync-stream-end-declared.bin");
     let template = decode_deterministic(&pinned[206..271], Limits::DEFAULT).unwrap();
-    let mut bytes = SegmentWriter::new(Vec::new()).unwrap().into_inner();
-    let offsets = [(); 2].map(|()| {
-        let mut fields = template.as_array().unwrap().clone();
-        // One byte string consumes the marker's first byte. The resulting
-        // complete non-frame item fails before the rest of the opener.
-        bytes.push(0x41);
+    let mut fields = template.into_array().unwrap();
+    fields[7] = offset.into();
+    let material = encode(&Value::Array(fields[..10].to_vec()));
+    fields[10] = Value::Bytes(purrdf_hash::blake3::derive_key(HEADER_CONTEXT, &material).to_vec());
+    encode(&Value::Array(fields))
+}
+
+fn projected_resync_offsets(stream: &Stream<'_>, end: bool) -> Vec<u64> {
+    use crate::v2::forward::OpenerChange;
+
+    stream
+        .result_delta(end, &mut ResultCursor::default(), |_| {})
+        .unwrap()
+        .openers()
+        .filter_map(|change| match change {
+            OpenerChange::Set(opener)
+                if opener
+                    .resync
+                    .is_some_and(|resync| resync.reach == ResyncReach::Scanned) =>
+            {
+                Some(opener.offset)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn successive_recoveries_use_the_same_retained_suffix() {
+    use crate::v2::forward::OpenerChange;
+
+    let append = |bytes: &mut Vec<u8>, head: &[u8]| {
+        bytes.extend_from_slice(head);
         let offset = bytes.len() as u64;
-        fields[7] = offset.into();
-        let material = encode(&Value::Array(fields[..10].to_vec()));
-        fields[10] =
-            Value::Bytes(purrdf_hash::blake3::derive_key(HEADER_CONTEXT, &material).to_vec());
-        bytes.extend(encode(&Value::Array(fields)));
+        bytes.extend(rebased_resync(offset));
         offset
-    });
+    };
+    let mut bytes = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+    // A one-byte byte string consumes the marker's first byte, making a
+    // complete non-frame item that fails before the rest of the opener.
+    let first = append(&mut bytes, &[0x41]);
+    let split = bytes.len();
+    let offsets = [first, append(&mut bytes, &[0x41])];
     let mut stream = Stream::new(ReadCapacity::default());
     let mut opened = Vec::new();
     let last = bytes.len() - 1;
@@ -776,31 +804,85 @@ fn successive_live_recoveries_use_the_same_retained_suffix() {
         }
     };
     stream.feed(&bytes[..last], &mut record).unwrap();
-    let projected = |stream: &Stream<'_>, end| {
-        let point = stream
-            .result_delta(end, &mut ResultCursor::default(), |_| {})
-            .unwrap();
-        point
-            .openers()
-            .filter_map(|change| match change {
-                OpenerChange::Set(opener)
-                    if opener
-                        .resync
-                        .is_some_and(|resync| resync.reach == ResyncReach::Scanned) =>
-                {
-                    Some(opener.offset)
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(projected(&stream, false), offsets[..1]);
+    assert_eq!(projected_resync_offsets(&stream, false), offsets[..1]);
     stream.feed(&bytes[last..], &mut record).unwrap();
-    assert_eq!(projected(&stream, false), offsets);
-    assert_eq!(projected(&stream, true), offsets);
+    assert_eq!(projected_resync_offsets(&stream, false), offsets);
+    assert_eq!(projected_resync_offsets(&stream, true), offsets);
     assert_eq!(stream.next_ordinal, 1);
     stream.feed(&[0; 4096], &mut record).unwrap();
     assert_eq!(opened, offsets);
+
+    bytes.truncate(split);
+    // This time the byte string stays incomplete at the end of input.
+    let last = append(&mut bytes, &[0x59, 0x01, 0x00]);
+    let mut stream = Stream::new(ReadCapacity::default());
+    stream
+        .feed(&bytes, |event| {
+            assert!(!matches!(event, Event::Recovered { .. }));
+        })
+        .unwrap();
+    assert_eq!(projected_resync_offsets(&stream, false), [first]);
+    let charged = stream.context.payload.charged();
+    let observed = stream.observed;
+    let mut cursor = ResultCursor::default();
+    let terminal = stream.result_delta(true, &mut cursor, |_| {}).unwrap();
+    assert_eq!(cursor.observed_point().unwrap().segment_count, 3);
+    let damage = terminal.openers().find_map(|change| match change {
+        OpenerChange::Set(opener) if opener.offset == last => opener.preceding_damage,
+        _ => None,
+    });
+    assert_eq!(
+        damage,
+        Some(Tail::Torn {
+            offset: split as u64,
+            length: 3
+        })
+    );
+    assert_eq!(stream.context.payload.charged(), charged);
+    assert_eq!(stream.observed, observed);
+    assert_eq!(stream.next_ordinal, 1);
+}
+
+#[test]
+fn recovered_suffix_checks_its_pending_frame_at_declared_end() {
+    let mut bytes = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+    bytes.push(0x41);
+    let first = bytes.len() as u64;
+    bytes.extend(rebased_resync(first));
+
+    // Write a valid blob under another header and attach just its frame.
+    // Its payload verifies, but its link fails against the recovered opener.
+    let blob_frame = |payload: &[u8]| {
+        let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+        writer.add_blob(payload, None).unwrap();
+        let bytes = writer.into_inner();
+        let header = Item::first(&bytes).unwrap().unwrap().bytes().len();
+        bytes[header..].to_vec()
+    };
+    let placeholder = [0xaa; 65];
+    let skeleton = blob_frame(&placeholder);
+    let inside = skeleton
+        .windows(placeholder.len())
+        .position(|part| part == placeholder)
+        .unwrap();
+    let second = (bytes.len() + inside) as u64;
+    let candidate = rebased_resync(second);
+    let frame = blob_frame(&candidate);
+    assert_eq!(
+        &frame[inside..inside + candidate.len()],
+        candidate.as_slice()
+    );
+    bytes.extend(frame);
+
+    let mut stream = Stream::new(ReadCapacity::default());
+    stream
+        .feed(&bytes, |event| {
+            assert!(!matches!(event, Event::Recovered { .. }));
+        })
+        .unwrap();
+    assert_eq!(projected_resync_offsets(&stream, false), [first]);
+    assert_eq!(projected_resync_offsets(&stream, true), [first, second]);
+    assert_eq!(stream.next_ordinal, 1);
 }
 
 #[test]

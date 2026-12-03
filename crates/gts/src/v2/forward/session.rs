@@ -2160,9 +2160,16 @@ impl<'keys> Stream<'keys> {
         end: bool,
         emit: &mut impl FnMut(Event<'_>),
     ) -> Result<(), ReadFailure> {
-        while self.stop.is_none()
-            && let Some(loss) = &self.complete_loss
-        {
+        while self.stop.is_none() && self.lost.is_none() && self.legacy.is_none() {
+            let Some(loss) = &self.complete_loss else {
+                if end
+                    && (self.project_pending_recovery(emit)?
+                        || self.project_incomplete_recovery(emit)?)
+                {
+                    continue;
+                }
+                break;
+            };
             let mut budget = self.context.payload.clone();
             let (failed, failed_past, preceding) = self.complete_loss_prefix(loss);
             let following = if loss.run.needs_witness() {
@@ -2212,6 +2219,102 @@ impl<'keys> Stream<'keys> {
             }
         }
         Ok(())
+    }
+
+    fn project_pending_recovery(
+        &mut self,
+        emit: &mut impl FnMut(Event<'_>),
+    ) -> Result<bool, ReadFailure> {
+        let Some(pending) = self.pending.as_ref().filter(|frame| !frame.framing_decided) else {
+            return Ok(false);
+        };
+        // A pending frame without a witness fails at declared end. It is
+        // the first framing loss, before any item still in flight.
+        let last = self.previous.as_ref().expect("the pending frame was last");
+        let input = &self.input.prefix;
+        let Some((failed, after)) = last.prefix.whole().zip(input.whole()) else {
+            return Ok(false);
+        };
+        let end = input.end();
+        let run = CompleteRun::new(last.prefix.end(), self.limits.items - self.observed);
+        let offset = last.prefix.start();
+        let (start, before, past) =
+            self.scan_prefix(&last.prefix, &last.past, pending.before.as_ref(), false);
+        let mut budget = self.context.payload.clone();
+        let scan = run.scan(start, [before, failed, after], past, &mut budget, Some(end));
+        self.context.payload = budget;
+        match scan {
+            Ok((at, Some(recovered))) => {
+                let loss = CompleteLoss {
+                    run,
+                    frame: FailedFrame::BrokenLink,
+                    held: KeptPrefix::new(end, 0),
+                    previous_heals: false,
+                    witness_span: None,
+                };
+                self.apply_complete_recovery(loss, start, at, recovered, emit)?;
+                Ok(true)
+            }
+            Ok((_, None)) => Ok(false),
+            Err(ScanError::Capacity { at, count }) => {
+                if let Some(refusal) = self.placed_recovery_refusal(offset, at, count) {
+                    emit(Event::SegmentRecoveryRefusal(refusal));
+                }
+                Ok(false)
+            }
+            Err(ScanError::Reserve(cause)) => Err(cause.into()),
+            Err(ScanError::Frame(cause)) => Err(ReadFailure::Framing(cause)),
+        }
+    }
+
+    fn project_incomplete_recovery(
+        &mut self,
+        emit: &mut impl FnMut(Event<'_>),
+    ) -> Result<bool, ReadFailure> {
+        let input = &self.input.prefix;
+        let offset = input.start();
+        if self.context.payload.total_refused() || offset == input.end() {
+            return Ok(false);
+        }
+        let Some(bytes) = input.whole() else {
+            return Ok(false);
+        };
+        let run = CompleteRun::new(input.end(), self.limits.items - self.observed);
+        let preceding = self.previous.as_ref().filter(|_| self.pending.is_none());
+        let (start, before, past) = self.scan_prefix(input, &self.item_past, preceding, false);
+        let mut budget = self.context.payload.clone();
+        let accepted = match run.scan(start, [before, bytes], past, &mut budget, Some(input.end()))
+        {
+            Ok((at, Some(recovered))) => Some((
+                at,
+                recovery_damage(bytes, offset, recovered.start.saturating_sub(offset))?,
+                recovered,
+            )),
+            Ok((_, None)) => None,
+            Err(ScanError::Capacity { at, count }) => {
+                if let Some(refusal) = self.placed_recovery_refusal(offset, at, count) {
+                    emit(Event::SegmentRecoveryRefusal(refusal));
+                }
+                None
+            }
+            Err(ScanError::Reserve(cause)) => return Err(cause.into()),
+            Err(ScanError::Frame(cause)) => return Err(ReadFailure::Framing(cause)),
+        };
+        self.context.payload = budget;
+        let Some((at, damage, recovered)) = accepted else {
+            return Ok(false);
+        };
+        // The in-flight item never becomes a counted item or a frame.
+        self.settle_pending(None, emit)?;
+        self.span_in_flight = None;
+        let replaced = core::mem::replace(
+            &mut self.input,
+            InputItem::new(offset, self.limits.payload.stored_bytes_per_frame),
+        );
+        let preceding = self.previous.take().map(|item| item.prefix);
+        self.resume(offset, damage, recovered, self.previous_link(), emit)?;
+        self.replay_recovery_prefix(start, at, [preceding, Some(replaced.prefix)], emit)?;
+        Ok(true)
     }
 
     fn complete_loss_prefix<'a>(
@@ -3226,14 +3329,29 @@ impl<'keys> Stream<'keys> {
             length,
         });
         self.resume(failed_start, damage, recovered, self.previous_link(), emit)?;
-        for prefix in [
-            previous.map(|previous| previous.prefix),
-            Some(failed),
-            Some(held),
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|prefix| prefix.end() > start)
+        self.replay_recovery_prefix(
+            start,
+            at,
+            [
+                previous.map(|previous| previous.prefix),
+                Some(failed),
+                Some(held),
+            ],
+            emit,
+        )
+    }
+
+    fn replay_recovery_prefix(
+        &mut self,
+        start: u64,
+        at: u64,
+        prefixes: impl IntoIterator<Item = Option<KeptPrefix>>,
+        emit: &mut impl FnMut(Event<'_>),
+    ) -> Result<(), ReadFailure> {
+        for prefix in prefixes
+            .into_iter()
+            .flatten()
+            .filter(|prefix| prefix.end() > start)
         {
             let bytes = prefix.whole().ok_or(ReadFailure::MissingContent)?;
             let skip = at.saturating_sub(prefix.start()).min(bytes.len() as u64) as usize;
