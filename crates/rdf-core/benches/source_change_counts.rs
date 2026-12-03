@@ -19,6 +19,11 @@
 //!   carriers and a newer resident reinsertion.
 //! * `reifier_scan_head` and `reifier_scan_image`: one-source stack scans over
 //!   distinct reifier bindings built from a shared roster of terms.
+//! * `statement_target_probe` and `statement_annotation_probe`: one matching
+//!   binding or annotation in a named-graph stack with three annotations per
+//!   reifier and a resident head over a sealed layer. The read is opened and
+//!   the graph and probe terms are bound before the window. The fixture and
+//!   read owner are released after the window.
 //! * `feed_layers`: the change feed after replacing that image with one whose
 //!   middle row changed.
 //! * `feed_head`: the same change in a resident head.
@@ -51,26 +56,28 @@ use std::sync::Arc;
 use purrdf_alloc_probe::CountingAllocator;
 use purrdf_core::source::SourceVisit;
 use purrdf_core::{
-    ContentIdentified, DatasetMut, DatasetView, MutableDataset, QuadValues, RdfDataset,
+    ContentIdentified, DatasetMut, DatasetView, GraphMatch, MutableDataset, QuadValues, RdfDataset,
     RdfDatasetBuilder, RdfLiteral, SegmentedBuildLimits, SegmentedBuilder, SegmentedLayer,
-    SegmentedLayerMetadata, SegmentedReadLimits, SegmentedResidentHead, SegmentedStack, TermId,
-    TripleDatasetBuilder,
+    SegmentedLayerMetadata, SegmentedReadLimits, SegmentedResidentHead, SegmentedStack,
+    TermFactory, TermId, TermValue, TripleDatasetBuilder,
 };
 
 #[path = "../tests/support/source_snapshot.rs"]
 mod source_snapshot;
 
-use purrdf_testkit::bench::counter::{CountRows, CountWork, run_count_rows};
+use purrdf_testkit::bench::counter::{CountRows, CountWindow, CountWork, run_prepared_count_rows};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
 
-const ROWS: [&str; 13] = [
+const ROWS: [&str; 15] = [
     "seal",
     "capture",
     "removal_visibility",
     "reifier_scan_head",
     "reifier_scan_image",
+    "statement_target_probe",
+    "statement_annotation_probe",
     "feed_layers",
     "feed_head",
     "feed_regroup",
@@ -214,9 +221,81 @@ fn prepare_reifier_scan(count: usize, image: bool) -> CountWork {
     })
 }
 
-/// Prepare one row outside the window; the returned closure is the measured
-/// work and returns its witness.
-fn prepare(row: &str, count: usize) -> CountWork {
+fn run_statement_probe(count: usize, annotation: bool, window: &CountWindow<'_>) -> (u64, String) {
+    assert!(count >= 2, "statement probe needs two nonempty layers");
+    let graph_value = TermValue::iri("urn:statement-probe:graph");
+    let subject = TermValue::iri("urn:statement-probe:subject");
+    let predicate = TermValue::iri("urn:statement-probe:predicate");
+    let annotations: [_; 3] =
+        std::array::from_fn(|index| TermValue::iri(format!("urn:statement-probe:note:{index}")));
+    let object = |index| TermValue::iri(format!("urn:statement-probe:object:{index}"));
+    let build = |indices: std::ops::Range<usize>| {
+        let mut rows = RdfDatasetBuilder::new();
+        let graph = rows.intern_value(&graph_value).unwrap();
+        let s = rows.intern_value(&subject).unwrap();
+        let p = rows.intern_value(&predicate).unwrap();
+        let notes = annotations
+            .each_ref()
+            .map(|value| rows.intern_value(value).unwrap());
+        for index in indices {
+            let o = rows.intern_value(&object(index)).unwrap();
+            let triple = rows.intern_triple(s, p, o).unwrap();
+            let reifier = rows
+                .intern_iri(&format!("urn:statement-probe:reifier:{index}"))
+                .unwrap();
+            rows.push_reifier_in_graph(reifier, triple, Some(graph))
+                .unwrap();
+            for note in notes {
+                rows.push_annotation_in_graph(reifier, note, o, Some(graph))
+                    .unwrap();
+            }
+            rows.push_quad(reifier, notes[0], s, Some(graph)).unwrap();
+        }
+        rows.freeze().unwrap()
+    };
+    let mut stack = SegmentedStack::default();
+    let split = count / 2;
+    stack
+        .publish(vec![layer(&build(0..split))], limits())
+        .unwrap();
+    stack.set_head(Some(head(build(split..count))));
+    let snapshot = stack.snapshot().unwrap();
+    let chosen = object(split - 1);
+    let target = TermValue::Triple {
+        s: subject.into(),
+        p: predicate.into(),
+        o: chosen.clone().into(),
+    };
+    let [note, ..] = annotations;
+    let query = snapshot.query(limits()).unwrap();
+    let id = |value| query.term_id_by_value(value).unwrap().unwrap();
+    let graph = GraphMatch::Named(id(&graph_value));
+    let predicate = annotation.then(|| id(&note));
+    let key = if annotation { id(&chosen) } else { id(&target) };
+    window(Box::new(|| {
+        let emitted = if let Some(predicate) = predicate {
+            query
+                .annotation_quads_for_pattern(Some(predicate), Some(key), graph)
+                .count()
+        } else {
+            query.reifier_quads_for_target(key, graph).count()
+        };
+        query.check_ready().unwrap();
+        assert_eq!(emitted, 1);
+        black_box(1)
+    }))
+}
+
+fn run_row(row: &str, count: usize, window: &CountWindow<'_>) -> (u64, String) {
+    match row {
+        "statement_target_probe" | "statement_annotation_probe" => {
+            run_statement_probe(count, row == "statement_annotation_probe", window)
+        }
+        _ => window(prepare_unanchored(row, count)),
+    }
+}
+
+fn prepare_unanchored(row: &str, count: usize) -> CountWork {
     match row {
         "reifier_scan_head" => return prepare_reifier_scan(count, false),
         "reifier_scan_image" => return prepare_reifier_scan(count, true),
@@ -286,7 +365,7 @@ fn prepare(row: &str, count: usize) -> CountWork {
                     .quads()
                     .find(|row| {
                         dataset.term_value(row.s)
-                            == purrdf_core::TermValue::iri(format!("urn:source:{}", count / 2))
+                            == TermValue::iri(format!("urn:source:{}", count / 2))
                     })
                     .unwrap();
                 QuadValues {
@@ -408,5 +487,7 @@ const SPEC: CountRows<'static> = CountRows {
 
 /// Run this target's rows through the shared count runner.
 fn main() {
-    run_count_rows(&SPEC, &prepare, &purrdf_alloc_probe::whole_process_report);
+    run_prepared_count_rows(&SPEC, &run_row, &|work| {
+        purrdf_alloc_probe::whole_process_report(work)
+    });
 }

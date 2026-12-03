@@ -4,6 +4,7 @@
 //! Effective chronological streams over source-local, lazily addressed values.
 
 use super::super::SegmentedTermGuard;
+use super::super::statement_index::Key;
 use super::{
     DatasetView, GlobalTermId, HashTable, QueryStorage, SegmentedError, SegmentedOperation,
     SegmentedStackQuery, SegmentedStackSnapshot, SegmentedStackSource, StorageError, TermId,
@@ -11,8 +12,8 @@ use super::{
 };
 use crate::ir::mutable::{StatementKind, classify_statement};
 use crate::{
-    FallibleDatasetView, GraphMatch, ProbePattern, QuadIds, RdfStoreCapabilities, TermGuard,
-    TermRef, ViewOperationStatus,
+    FallibleDatasetView, GraphMatch, ProbePattern, QuadIds, RdfStoreCapabilities,
+    StatementIndexSupport, StatisticsStream, TermGuard, TermRef, ViewOperationStatus,
 };
 
 #[derive(Debug)]
@@ -58,6 +59,10 @@ fn resident_term_id(index: u64) -> Result<TermId, SegmentedError> {
     TermId::from_index(index).map_err(|error| StorageError::from(error).into())
 }
 
+fn sealed_term_id(index: u64) -> Result<GlobalTermId, SegmentedError> {
+    GlobalTermId::from_index(index).map_err(|error| StorageError::from(error).into())
+}
+
 fn translate_probe<I>(
     pattern: ProbePattern<GlobalTermId>,
     mut lookup: impl FnMut(usize, GlobalTermId) -> Result<Option<I>, SegmentedError>,
@@ -86,6 +91,54 @@ fn translate_probe<I>(
         o: o.flatten(),
         g,
     }))
+}
+
+type StructuralProbe<I> = (GraphMatch<I>, [Option<I>; 3]);
+
+fn translate_structural<I>(
+    pattern: ProbePattern<GlobalTermId>,
+    components: [Option<GlobalTermId>; 3],
+    mut lookup: impl FnMut(GlobalTermId) -> Result<Option<I>, SegmentedError>,
+) -> Result<Option<StructuralProbe<I>>, SegmentedError> {
+    let Some(pattern) = translate_probe(pattern, |_, id| lookup(id))? else {
+        return Ok(None);
+    };
+    Ok(translate_components(components, lookup)?.map(|components| (pattern.g, components)))
+}
+
+// A physical origin has only one backing reader, and a keyed probe uses
+// either the posting cursor or a scan. Keep the alternatives out of the
+// same iterator frame, including when compiled without optimization.
+enum SelectedRows<A, B> {
+    First(A),
+    Second(B),
+}
+
+impl<A: Iterator, B: Iterator<Item = A::Item>> Iterator for SelectedRows<A, B> {
+    type Item = A::Item;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::First(rows) => rows.next(),
+            Self::Second(rows) => rows.next(),
+        }
+    }
+}
+
+fn translate_components<I>(
+    components: [Option<GlobalTermId>; 3],
+    mut lookup: impl FnMut(GlobalTermId) -> Result<Option<I>, SegmentedError>,
+) -> Result<Option<[Option<I>; 3]>, SegmentedError> {
+    let mut translated = [const { None }; 3];
+    for (slot, component) in translated.iter_mut().zip(components) {
+        if let Some(component) = component {
+            let Some(id) = lookup(component)? else {
+                return Ok(None);
+            };
+            *slot = Some(id);
+        }
+    }
+    Ok(Some(translated))
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -236,11 +289,11 @@ impl SegmentedStackQuery<'_> {
         Ok(translated)
     }
 
-    fn rows_from<'a, I: crate::ViewTermId, R: Iterator<Item = QuadIds<I>> + 'a>(
+    fn rows_from<'a, I: crate::ViewTermId, P: 'a, R: Iterator<Item = QuadIds<I>> + 'a>(
         &'a self,
         origin: SegmentedStackSource,
-        rows: impl Fn(ProbePattern<I>) -> R + 'a,
-        pattern: Result<Option<ProbePattern<I>>, SegmentedError>,
+        rows: impl Fn(P) -> R + 'a,
+        pattern: Result<Option<P>, SegmentedError>,
         index: impl Fn(I) -> u64 + Copy + 'a,
     ) -> impl Iterator<Item = QuadIds<GlobalTermId>> + 'a {
         let pattern = pattern
@@ -284,65 +337,109 @@ impl SegmentedStackQuery<'_> {
         pattern: ProbePattern<GlobalTermId>,
         values: Option<R>,
     ) -> impl Iterator<Item = QuadIds<GlobalTermId>> + 'a {
-        let session = match origin {
-            SegmentedStackSource::Layer(index) => self.sessions.get(index),
-            _ => None,
-        };
-        session
-            .into_iter()
-            // The authenticated table count decides emptiness before a bound
-            // pattern needs any dictionary or reverse-index reads.
-            .filter(move |source| {
-                self.operation.ready().is_ok() && source.has_stream_rows(stream as usize)
-            })
-            .flat_map(move |source| {
-                let values = values.clone();
-                let translated = self.translate_pattern(
-                    source,
-                    origin,
-                    pattern,
-                    |index| {
-                        GlobalTermId::from_index(index)
-                            .map_err(|error| StorageError::from(error).into())
-                    },
-                    |error| error,
-                );
-                self.rows_from(
-                    origin,
-                    move |pattern| {
-                        source.stream_range(
-                            stream as usize,
-                            (pattern.s, pattern.p, pattern.o, pattern.g),
-                            values.clone(),
-                        )
-                    },
-                    translated,
-                    GlobalTermId::index,
-                )
-            })
-            .chain(
-                self.resident(origin)
+        if let SegmentedStackSource::Layer(index) = origin {
+            return SelectedRows::First(
+                self.sessions
+                    .get(index)
                     .into_iter()
+                    // The authenticated table count decides emptiness before a bound
+                    // pattern needs any dictionary or reverse-index reads.
                     .filter(move |source| {
-                        self.operation.ready().is_ok()
-                            && match stream {
-                                Stream::Ordinary => source.quad_count() != 0,
-                                Stream::Reifier => source.reifiers().next().is_some(),
-                                Stream::Annotation => source.annotations().next().is_some(),
-                            }
+                        self.operation.ready().is_ok() && source.has_stream_rows(stream as usize)
                     })
                     .flat_map(move |source| {
-                        let translated = self.translate_resident_pattern(source, origin, pattern);
+                        let values = values.clone();
+                        let translated = self.translate_pattern(
+                            source,
+                            origin,
+                            pattern,
+                            sealed_term_id,
+                            |error| error,
+                        );
                         self.rows_from(
                             origin,
                             move |pattern| {
-                                let dataset = source;
-                                let matches = move |row: &QuadIds| {
-                                    pattern.s.is_none_or(|id| row.s == id)
-                                        && pattern.p.is_none_or(|id| row.p == id)
-                                        && pattern.o.is_none_or(|id| row.o == id)
-                                        && pattern.g.matches(row.g)
+                                let key = if values.is_some() || pattern.s.is_some() {
+                                    None
+                                } else {
+                                    match stream {
+                                        Stream::Ordinary => None,
+                                        Stream::Reifier => {
+                                            pattern.o.map(|id| Key::target(id.index()))
+                                        }
+                                        Stream::Annotation => Key::annotation(pattern.p, pattern.o),
+                                    }
                                 };
+                                if let Some(indexed) = key
+                                    .and_then(|key| source.indexed_statement_rows(key, pattern.g))
+                                {
+                                    SelectedRows::First(
+                                        indexed.filter(move |row| {
+                                            pattern.p.is_none_or(|id| row.p == id)
+                                        }),
+                                    )
+                                } else {
+                                    SelectedRows::Second(source.stream_range(
+                                        stream as usize,
+                                        (pattern.s, pattern.p, pattern.o, pattern.g),
+                                        values.clone(),
+                                    ))
+                                }
+                            },
+                            translated,
+                            GlobalTermId::index,
+                        )
+                    }),
+            );
+        }
+        SelectedRows::Second(
+            self.resident(origin)
+                .into_iter()
+                .filter(move |source| {
+                    self.operation.ready().is_ok()
+                        && match stream {
+                            Stream::Ordinary => source.quad_count() != 0,
+                            Stream::Reifier => source.reifiers().next().is_some(),
+                            Stream::Annotation => source.annotations().next().is_some(),
+                        }
+                })
+                .flat_map(move |source| {
+                    let translated = self.translate_resident_pattern(source, origin, pattern);
+                    self.rows_from(
+                        origin,
+                        move |pattern| {
+                            let dataset = source;
+                            let ordered = match (origin, stream, pattern.s) {
+                                (SegmentedStackSource::Head, Stream::Reifier, None)
+                                    if pattern.o.is_some() =>
+                                {
+                                    Some(StatisticsStream::Reifiers)
+                                }
+                                (SegmentedStackSource::Head, Stream::Annotation, None)
+                                    if pattern.p.is_some() || pattern.o.is_some() =>
+                                {
+                                    Some(StatisticsStream::Annotations)
+                                }
+                                _ => None,
+                            };
+                            if let Some(stream) = ordered {
+                                let indexed = dataset.native_ordered_subject_quads(
+                                    stream, None, None, pattern.p, pattern.o, pattern.g,
+                                );
+                                if indexed.is_none() {
+                                    let _: Result<(), _> = self.operation.fail(
+                                        SegmentedError::Corrupt("resident statement order missing"),
+                                    );
+                                }
+                                return SelectedRows::First(indexed.into_iter().flatten());
+                            }
+                            let matches = move |row: &QuadIds| {
+                                pattern.s.is_none_or(|id| row.s == id)
+                                    && pattern.p.is_none_or(|id| row.p == id)
+                                    && pattern.o.is_none_or(|id| row.o == id)
+                                    && pattern.g.matches(row.g)
+                            };
+                            SelectedRows::Second(
                                 (stream == Stream::Ordinary)
                                     .then_some(())
                                     .into_iter()
@@ -409,13 +506,14 @@ impl SegmentedStackQuery<'_> {
                                                     )
                                                     .filter(matches)
                                             }),
-                                    )
-                            },
-                            translated,
-                            local_index,
-                        )
-                    }),
-            )
+                                    ),
+                            )
+                        },
+                        translated,
+                        local_index,
+                    )
+                }),
+        )
     }
 
     fn visible_at(&self, layer: usize, row: QuadIds<GlobalTermId>, prefix: usize) -> bool {
@@ -437,6 +535,25 @@ impl SegmentedStackQuery<'_> {
             [Stream::Ordinary, Stream::Reifier, Stream::Annotation]
                 .into_iter()
                 .any(|stream| self.physical_rows(origin, stream, pattern).next().is_some())
+        })
+    }
+
+    fn shadowed_by_ordinary(
+        &self,
+        layer: usize,
+        row: QuadIds<GlobalTermId>,
+        prefix: usize,
+    ) -> bool {
+        let pattern = ProbePattern {
+            s: Some(row.s),
+            p: Some(row.p),
+            o: Some(row.o),
+            g: row.g.map_or(GraphMatch::Default, GraphMatch::Named),
+        };
+        (layer + 1..=prefix).any(|newer| {
+            self.physical_rows(self.source_at(newer), Stream::Ordinary, pattern)
+                .next()
+                .is_some()
         })
     }
 
@@ -489,12 +606,18 @@ impl SegmentedStackQuery<'_> {
     ) -> impl Iterator<Item = QuadIds<GlobalTermId>> + 'a {
         let mut seen = Seen::new(&self.operation);
         let end = sources.saturating_sub(1);
+        let indexed_annotations = kind == Some(StatementKind::Annotation)
+            && pattern.s.is_none()
+            && (pattern.p.is_some() || pattern.o.is_some())
+            && values.is_none()
+            && self.statement_indexes().annotation_values;
         (0..sources)
             .rev()
             .flat_map(move |layer| {
                 let values = values.clone();
                 [Stream::Annotation, Stream::Ordinary]
                     .into_iter()
+                    .filter(move |stream| !indexed_annotations || *stream != Stream::Ordinary)
                     .flat_map(move |stream| {
                         self.physical_rows_range(
                             self.source_at(layer),
@@ -513,6 +636,12 @@ impl SegmentedStackQuery<'_> {
                     }
                     let seen = seen.as_mut().map_err(|error| error.clone())?;
                     if !seen.insert(row)? {
+                        return Ok(None);
+                    }
+                    // Same-layer annotations win. After visibility, any
+                    // exact ordinary duplicate in a newer layer still shadows
+                    // this row: a later removal of it would remove this row too.
+                    if indexed_annotations && self.shadowed_by_ordinary(layer, row, end) {
                         return Ok(None);
                     }
                     let Some(kind) = kind else {
@@ -546,11 +675,149 @@ impl SegmentedStackQuery<'_> {
         self.reifiers_to(pattern, self.source_count())
     }
 
+    fn physical_reifier_components(
+        &self,
+        origin: SegmentedStackSource,
+        components: [Option<GlobalTermId>; 3],
+        graph: GraphMatch<GlobalTermId>,
+    ) -> impl Iterator<Item = QuadIds<GlobalTermId>> + '_ {
+        let pattern = ProbePattern {
+            s: None,
+            p: None,
+            o: None,
+            g: graph,
+        };
+        let bounded = components.iter().any(Option::is_some);
+        let sealed = match origin {
+            SegmentedStackSource::Layer(index) if bounded => self
+                .sessions
+                .get(index)
+                .filter(|source| source.has_statement_postings()),
+            _ => None,
+        };
+        let head = (bounded && origin == SegmentedStackSource::Head)
+            .then(|| self.resident(origin))
+            .flatten();
+        let scan = (sealed.is_none() && head.is_none()).then_some(());
+        scan.into_iter()
+            .flat_map(move |()| self.physical_rows(origin, Stream::Reifier, pattern))
+            .chain(
+                sealed
+                    .into_iter()
+                    .filter(move |source| {
+                        self.operation.ready().is_ok()
+                            && source.has_stream_rows(Stream::Reifier as usize)
+                    })
+                    .flat_map(move |source| {
+                        let translated = translate_structural(pattern, components, |id| {
+                            self.translate_term(source, origin, id, sealed_term_id, |error| error)
+                        });
+                        self.rows_from(
+                            origin,
+                            move |(graph, components)| {
+                                Key::components(components)
+                                    .and_then(|key| source.indexed_statement_rows(key, graph))
+                                    .into_iter()
+                                    .flatten()
+                            },
+                            translated,
+                            GlobalTermId::index,
+                        )
+                    }),
+            )
+            .chain(
+                head.into_iter()
+                    .filter(move |source| {
+                        self.operation.ready().is_ok() && source.reifiers().next().is_some()
+                    })
+                    .flat_map(move |source| {
+                        let translated = translate_structural(pattern, components, |id| {
+                            self.translate_term(source, origin, id, resident_term_id, |error| {
+                                match error {}
+                            })
+                        });
+                        self.rows_from(
+                            origin,
+                            move |(graph, components)| {
+                                source
+                                    .try_reifier_quads_for_components(components, graph)
+                                    .or_else(|error| self.operation.fail(error.into()))
+                                    .ok()
+                                    .into_iter()
+                                    .flatten()
+                            },
+                            translated,
+                            local_index,
+                        )
+                    }),
+            )
+    }
+
+    fn estimate_sealed_statements(
+        &self,
+        source: &super::super::SegmentedSession,
+        origin: SegmentedStackSource,
+        pattern: ProbePattern<GlobalTermId>,
+        components: [Option<GlobalTermId>; 3],
+    ) -> Result<u64, SegmentedError> {
+        let reifiers = source.stream_row_count(Stream::Reifier as usize);
+        let annotations = source.stream_row_count(Stream::Annotation as usize);
+        if reifiers == 0 && annotations == 0 {
+            return Ok(0);
+        }
+        let Some(local) =
+            self.translate_pattern(source, origin, pattern, sealed_term_id, |error| error)?
+        else {
+            return Ok(0);
+        };
+        // Unselected or residual ranges use physical populations as bounds.
+        let mut bound_reifiers = reifiers;
+        let mut bound_annotations = annotations;
+        if local.s.is_none() {
+            if reifiers != 0 {
+                let key = if let Some(target) = local.o {
+                    Some(Key::target(target.index()))
+                } else {
+                    match translate_components(components, |id| {
+                        self.translate_term(source, origin, id, sealed_term_id, |error| error)
+                    })? {
+                        Some(components) => Key::components(components),
+                        None => {
+                            bound_reifiers = 0;
+                            None
+                        }
+                    }
+                };
+                if let Some(key) = key {
+                    bound_reifiers = source.statement_posting_count(key)?;
+                }
+            }
+            if annotations != 0
+                && let Some(key) = Key::annotation(local.p, local.o)
+            {
+                bound_annotations = source.statement_posting_count(key)?;
+            }
+        }
+        bound_reifiers
+            .checked_add(bound_annotations)
+            .ok_or(SegmentedError::AddressExhausted)
+    }
+
     fn reifiers_to(
         &self,
         pattern: ProbePattern<GlobalTermId>,
         sources: usize,
     ) -> impl Iterator<Item = QuadIds<GlobalTermId>> + '_ {
+        self.merge_reifier_layers(sources, move |origin| {
+            self.physical_rows(origin, Stream::Reifier, pattern)
+        })
+    }
+
+    fn merge_reifier_layers<'a, R: Iterator<Item = QuadIds<GlobalTermId>> + 'a>(
+        &'a self,
+        sources: usize,
+        rows: impl Fn(SegmentedStackSource) -> R + 'a,
+    ) -> impl Iterator<Item = QuadIds<GlobalTermId>> + 'a {
         // Each source stores each reifier binding once. Its unique RDF term
         // identities remain distinct after translation into the query's IDs.
         // Only overlapping sources can repeat a complete binding.
@@ -558,10 +825,7 @@ impl SegmentedStackQuery<'_> {
         let end = sources.saturating_sub(1);
         (0..sources)
             .rev()
-            .flat_map(move |layer| {
-                self.physical_rows(self.source_at(layer), Stream::Reifier, pattern)
-                    .map(move |row| (layer, row))
-            })
+            .flat_map(move |layer| rows(self.source_at(layer)).map(move |row| (layer, row)))
             .filter_map(move |(layer, row)| {
                 let mut select = || {
                     self.operation.ready()?;
@@ -930,6 +1194,89 @@ impl DatasetView for SegmentedStackQuery<'_> {
         })
     }
 
+    fn reifier_quads_for_target(
+        &self,
+        target: Self::Id,
+        graph: GraphMatch<Self::Id>,
+    ) -> impl Iterator<Item = QuadIds<Self::Id>> + '_ {
+        self.reifiers(ProbePattern {
+            s: None,
+            p: None,
+            o: Some(target),
+            g: graph,
+        })
+    }
+
+    fn statement_indexes(&self) -> StatementIndexSupport {
+        let indexed = |stream: Stream| {
+            self.sessions.iter().all(|source| {
+                source.has_statement_postings() || !source.has_stream_rows(stream as usize)
+            })
+        };
+        let reifiers = indexed(Stream::Reifier);
+        StatementIndexSupport {
+            reifier_targets: reifiers,
+            reifier_components: reifiers,
+            annotation_values: indexed(Stream::Annotation),
+        }
+    }
+
+    fn statement_cardinality_estimate(
+        &self,
+        pattern: ProbePattern<Self::Id>,
+        components: [Option<Self::Id>; 3],
+    ) -> Option<u64> {
+        // Earlier statement-bearing profiles have no posting estimates.
+        // An earlier layer without statements contributes zero without a read.
+        let support = self.statement_indexes();
+        if !support.reifier_targets || !support.annotation_values {
+            return None;
+        }
+        let estimate = || {
+            self.operation.ready()?;
+            let mut total = 0_u64;
+            for (index, source) in self.sessions.iter().enumerate() {
+                let count = self.estimate_sealed_statements(
+                    source,
+                    SegmentedStackSource::Layer(index),
+                    pattern,
+                    components,
+                )?;
+                total = total
+                    .checked_add(count)
+                    .ok_or(SegmentedError::AddressExhausted)?;
+            }
+            let origin = SegmentedStackSource::Head;
+            if let Some(head) = self.resident(origin)
+                && (head.reifiers().next().is_some() || head.annotations().next().is_some())
+                && let Some(local) = self.translate_resident_pattern(head, origin, pattern)?
+            {
+                let components = translate_components(components, |id| {
+                    self.translate_term(head, origin, id, resident_term_id, |error| match error {})
+                })?
+                .unwrap_or([None; 3]);
+                let count = head
+                    .statement_cardinality_estimate(local, components)
+                    .ok_or(SegmentedError::AddressExhausted)?;
+                total = total
+                    .checked_add(count)
+                    .ok_or(SegmentedError::AddressExhausted)?;
+            }
+            Ok(total)
+        };
+        estimate().or_else(|error| self.operation.fail(error)).ok()
+    }
+
+    fn reifier_quads_for_components(
+        &self,
+        components: [Option<Self::Id>; 3],
+        graph: GraphMatch<Self::Id>,
+    ) -> impl Iterator<Item = QuadIds<Self::Id>> + '_ {
+        self.merge_reifier_layers(self.source_count(), move |origin| {
+            self.physical_reifier_components(origin, components, graph)
+        })
+    }
+
     fn annotation_quads(&self) -> impl Iterator<Item = QuadIds<Self::Id>> + '_ {
         self.annotation_quads_in_graph(GraphMatch::Any)
     }
@@ -961,6 +1308,23 @@ impl DatasetView for SegmentedStackQuery<'_> {
                 p: None,
                 o: None,
                 g,
+            },
+        )
+    }
+
+    fn annotation_quads_for_pattern(
+        &self,
+        predicate: Option<Self::Id>,
+        object: Option<Self::Id>,
+        graph: GraphMatch<Self::Id>,
+    ) -> impl Iterator<Item = QuadIds<Self::Id>> + '_ {
+        self.logical_rows(
+            StatementKind::Annotation,
+            ProbePattern {
+                s: None,
+                p: predicate,
+                o: object,
+                g: graph,
             },
         )
     }

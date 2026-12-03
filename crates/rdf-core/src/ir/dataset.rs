@@ -2196,20 +2196,34 @@ impl RdfDataset {
         components: [Option<TermId>; 3],
         graph: GraphMatch,
     ) -> impl Iterator<Item = QuadIds> + '_ {
+        std::iter::once(()).flat_map(move |()| {
+            self.try_reifier_quads_for_components(components, graph)
+                .expect("host cannot allocate a resident component index")
+        })
+    }
+
+    pub(in crate::ir) fn try_reifier_quads_for_components(
+        &self,
+        components: [Option<TermId>; 3],
+        graph: GraphMatch,
+    ) -> Result<impl Iterator<Item = QuadIds> + '_, purrdf_lex::allocation::StorageError> {
         self.assert_reifier_table_invariant();
-        self.rdf_reifies_id()
-            .into_iter()
-            .flat_map(move |predicate| {
+        let indexed = self
+            .rdf_reifies_id()
+            .map(|predicate| {
                 self.try_reifier_components(components)
-                    .expect("host cannot allocate a resident component index")
-                    .filter(move |row| graph.matches(row.2))
-                    .map(move |(reifier, triple, g)| QuadIds {
-                        s: reifier,
-                        p: predicate,
-                        o: triple,
-                        g,
-                    })
+                    .map(|rows| (predicate, rows))
             })
+            .transpose()?;
+        Ok(indexed.into_iter().flat_map(move |(predicate, rows)| {
+            rows.filter(move |row| graph.matches(row.2))
+                .map(move |(reifier, triple, g)| QuadIds {
+                    s: reifier,
+                    p: predicate,
+                    o: triple,
+                    g,
+                })
+        }))
     }
 
     /// Annotation rows in the matching predicate/object run and graph scope.
@@ -2560,6 +2574,39 @@ impl RdfDataset {
             .checked_add(histogram)
     }
 
+    /// Prepare the secondary statement orders without building ordinary or
+    /// statement-graph indexes. A segmented head does this before queries.
+    pub(in crate::ir) fn warm_statement_orders(
+        &self,
+    ) -> Result<(), purrdf_lex::allocation::StorageError> {
+        if !self.reifiers.is_empty() || !self.annotations.is_empty() {
+            self.try_reifier_targets()?;
+        }
+        if !self.reifiers.is_empty() {
+            for (index, cell) in self.reifier_components.iter().enumerate() {
+                masked_permutation(
+                    cell,
+                    &self.reifiers,
+                    self.indexes.capacity,
+                    index + 1,
+                    |row| self.dictionary.triple_components(row.1),
+                )?;
+            }
+        }
+        if !self.annotations.is_empty() {
+            for (index, cell) in self.annotation_orders.iter().enumerate() {
+                masked_permutation(
+                    cell,
+                    &self.annotations,
+                    self.indexes.capacity,
+                    (index + 1) << 1,
+                    annotation_components,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     /// Materialize all lazy query-output indexes while its execution admission
     /// is still held. Consumers then borrow a frozen allocation under its lease.
     ///
@@ -2577,32 +2624,8 @@ impl RdfDataset {
                 .map_err(QueryIndexAllocationError::Permutation)?;
         }
         if !self.reifiers.is_empty() || !self.annotations.is_empty() {
-            self.try_reifier_targets()
+            self.warm_statement_orders()
                 .map_err(QueryIndexAllocationError::Permutation)?;
-            if !self.reifiers.is_empty() {
-                for (index, cell) in self.reifier_components.iter().enumerate() {
-                    masked_permutation(
-                        cell,
-                        &self.reifiers,
-                        self.indexes.capacity,
-                        index + 1,
-                        |row| self.dictionary.triple_components(row.1),
-                    )
-                    .map_err(QueryIndexAllocationError::Permutation)?;
-                }
-            }
-            if !self.annotations.is_empty() {
-                for (index, cell) in self.annotation_orders.iter().enumerate() {
-                    masked_permutation(
-                        cell,
-                        &self.annotations,
-                        self.indexes.capacity,
-                        (index + 1) << 1,
-                        annotation_components,
-                    )
-                    .map_err(QueryIndexAllocationError::Permutation)?;
-                }
-            }
             self.try_statement_graph_rows()
                 .map_err(QueryIndexAllocationError::StatementHistogram)?;
         }

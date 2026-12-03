@@ -872,7 +872,7 @@ exists; the engine raises it itself.
   pack embeds as `stream:contentRefoldDigest` stays the RDFC-1.0 digest, because
   the GTS wire format is governed in `gmeow-gts`; both writers author the same
   pack bytes.
-- **Segmented images.** The writer emits format version `8` (`PURRSEG8`), whose
+- **Segmented images.** The 5.0 writer emits format version `8` (`PURRSEG8`), whose
   source checkpoint stream holds the canonical BLAKE3 Merkle node of every
   source-directory branch of at least 32 members instead of additive prefix
   sums. The header layout is unchanged apart from its magic and version. The

@@ -95,10 +95,51 @@ output omits resident image contents.
 
 Query-local representatives grow through the existing amortized admission home.
 A bound ID originally imported from the same source retains that source's local
-address; a cross-source probe still compares exact values. Bound reifier and
-annotation probes use the existing subject-sorted stream. The statement-layer
+address; a cross-source probe still compares exact values. Subject-bound
+reifier and annotation probes use the subject-sorted stream. The statement-layer
 consumer can stop the traversal before another row is translated, so an
 ordinary positive LIMIT need not intern every reifier in the image.
+
+## Statement posting ranges
+
+The writer emits profile 9 (`PURRSEG9`). This profile appends a statement
+posting descriptor to the padded header and a fixed-record directory after
+the overflow section. It does not
+change the dictionary, RDF row streams or source checkpoint law. Profiles
+7 and 8 stay readable and retain their original probe paths. An older
+reader does not interpret a profile 9 image as an earlier profile.
+
+Each 29-byte posting contains an access-family byte, three eight-byte
+source-local term IDs and a four-byte row ordinal. Integers are little-endian.
+The logical sort key is access family, numeric IDs, then ordinal. Family zero
+indexes exact reifier targets. Families one through seven index masks over
+the subject, predicate and object of the target triple term. Families eight
+through ten index masks over the annotation predicate and object. A mask
+sets its low bit for the first position. Unbound and unused fields are zero.
+The family selects the original reifier or annotation row stream. A run with
+the same key preserves the physical order of its matching rows.
+
+Certification derives the complete directory from the validated RDF rows
+and compares its canonical records with the stored bytes. The profile,
+dictionary, RDF streams and directory share the image's authenticated identity.
+Readers search only the certified interval for the selected family, then
+stream matching records in physical row order. An exact target uses its
+dictionary position as a page hint. The stored keys on that page bound the
+remaining search, so the hint cannot decide membership. Reads use the
+original block admission and fetch the selected RDF rows by ordinal. A read
+or admission failure does not become an empty result or a scan. The stack
+applies the ordinary chronological removal, statement classification and
+deduplication rules before emitting a row. An indexed annotation candidate
+checks only exact ordinary duplicates in newer layers. Same-layer annotations
+still take precedence. No posting exposes a different access scope from the
+original image.
+
+The stack advertises the indexed access supported by all applicable layers.
+Its planner uses certified posting-range lengths as upper bounds, with graph
+and visibility restrictions left to the original row walk. An earlier layer
+without statements contributes zero without a read. An earlier layer with
+statements prevents a posting estimate. Header-only publication does not
+load a historical posting or row.
 
 ## Ordered subject joins
 
@@ -179,7 +220,7 @@ choosing rows can build two different sets with equal sums and populations.
 They remain only for content fingerprints and for agreement between two values
 the same process built.
 
-Format version 8 (`PURRSEG8`) stores sparse checkpoints in a separate
+Format versions 8 (`PURRSEG8`) and 9 (`PURRSEG9`) store sparse checkpoints in a separate
 authenticated fixed-record stream: one 40-byte record per branch of at least
 32 members, holding the little-endian ordinal of the branch's first right-hand
 member and its node, in ascending ordinal order. A digest-prefix range of at

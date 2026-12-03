@@ -292,10 +292,51 @@ pub fn run_count_rows(
     prepare: &dyn Fn(&str, usize) -> CountWork,
     measure: &dyn Fn(CountWork) -> (u64, String),
 ) {
+    run_count_rows_protocol(
+        spec,
+        &|row, size| measure(prepare(row, size)),
+        &|row, size| count_child(prepare(row, size)),
+    );
+}
+
+/// The measurement window for a probe borrowing its prepared input.
+pub type CountWindow<'a> =
+    dyn for<'work> Fn(Box<dyn FnOnce() -> u64 + 'work>) -> (u64, String) + 'a;
+
+/// Prepare a named row, then call its measurement window with the operation.
+pub type PreparedCountRow<'a> = dyn Fn(&str, usize, &CountWindow<'_>) -> (u64, String) + 'a;
+
+/// Run the shared counter protocol for work borrowing state prepared by its caller.
+/// The caller opens the window only after setup; teardown happens after it returns.
+///
+/// # Panics
+/// Panics on the same invalid inputs or failed samples as [`run_count_rows`].
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_prepared_count_rows(
+    spec: &CountRows<'_>,
+    run: &PreparedCountRow<'_>,
+    measure: &CountWindow<'_>,
+) {
+    run_count_rows_protocol(spec, &|row, size| run(row, size, measure), &|row, size| {
+        run(row, size, &|work| (count_child(work), String::new())).0
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_count_rows_protocol(
+    spec: &CountRows<'_>,
+    run_local: &dyn Fn(&str, usize) -> (u64, String),
+    run_child: &dyn Fn(&str, usize) -> u64,
+) {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--child") {
         #[cfg(target_os = "linux")]
-        count_child(prepare(&args[1], args[2].parse().expect("the row size")));
+        {
+            let witness = run_child(&args[1], args[2].parse().expect("the row size"));
+            println!("witness={witness}");
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = run_child;
         return;
     }
     let instructions = args.iter().any(|arg| arg == "--counts");
@@ -309,7 +350,7 @@ pub fn run_count_rows(
         if !filters.is_empty() && !filters.iter().any(|filter| row.contains(filter.as_str())) {
             continue;
         }
-        let (witness, report) = measure(prepare(row, size));
+        let (witness, report) = run_local(row, size);
         println!(
             "[{}] {row}: rows={size} witness={witness} {report}",
             spec.bench
@@ -325,12 +366,17 @@ pub fn run_count_rows(
 
 /// One child sample: the counter is enabled around the work alone.
 #[cfg(target_os = "linux")]
-fn count_child(work: CountWork) {
+fn count_child(work: impl FnOnce() -> u64) -> u64 {
     let mut control = CounterControl::required().expect("admitted instruction counter");
     control.command(CounterCommand::Enable).expect("enable");
     let witness = work();
     control.command(CounterCommand::Disable).expect("disable");
-    println!("witness={witness}");
+    witness
+}
+
+#[cfg(all(not(target_os = "linux"), not(target_arch = "wasm32")))]
+fn count_child(_: impl FnOnce() -> u64) -> u64 {
+    unreachable!("native instruction counting requires Linux perf")
 }
 
 #[cfg(target_os = "linux")]

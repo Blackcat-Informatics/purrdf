@@ -3,6 +3,8 @@
 
 //! Bounded resident fixture construction and complete untrusted-image validation.
 
+mod statement_validation;
+
 use super::super::statistics::{LocalStatistics, StatisticsMergeError, StatisticsSection};
 use core::ops::Range;
 use purrdf_lex::allocation::{CapacitySpace, Memory, Resident, StorageError};
@@ -357,7 +359,8 @@ impl SegmentedImage {
             header.source_checkpoints,
             header.overflow,
         ]
-        .iter()
+        .into_iter()
+        .chain(header.statement_postings)
         .try_fold(1_u64, |n, stream| {
             n.checked_add(stream.blocks)
                 .ok_or(SegmentedError::AddressExhausted)
@@ -507,7 +510,7 @@ fn encode_dataset(
 ) -> Result<Vec<u8>, SegmentedError> {
     let mut resident = Resident;
     dataset.with_prepared_statistics(&mut Memory::new(&mut resident), |statistics, _| {
-        encode_prepared_dataset(dataset, statistics, limits)
+        encode_prepared_dataset(dataset, statistics, limits, format::INDEXED_VERSION)
     })
 }
 
@@ -516,9 +519,10 @@ struct ImagePages<'a> {
     data: Option<&'a mut [u8]>,
     block_bytes: usize,
     next: usize,
-    sections: Option<[Stream; 15]>,
+    sections: Option<&'a [Stream]>,
     claimed: usize,
     auxiliary: Option<(Stream, Stream)>,
+    overflow: Option<Stream>,
 }
 impl ImagePages<'_> {
     fn block(&mut self, slot: usize) -> Result<&mut [u8], SegmentedError> {
@@ -605,10 +609,7 @@ impl ImagePages<'_> {
         parts: [&[u8]; 5],
     ) -> Result<(), SegmentedError> {
         let stream = self
-            .sections
-            .as_ref()
-            .and_then(|sections| sections.last())
-            .copied()
+            .overflow
             .ok_or(SegmentedError::Corrupt("missing planned overflow section"))?;
         let end = span
             .first
@@ -661,6 +662,7 @@ fn encode_prepared_dataset(
     dataset: &RdfDataset,
     source_statistics: &LocalStatistics,
     limits: SegmentedBuildLimits,
+    version: u32,
 ) -> Result<Vec<u8>, SegmentedError> {
     let block_bytes =
         usize::try_from(limits.block_bytes).map_err(|_| SegmentedError::AddressExhausted)?;
@@ -673,6 +675,7 @@ fn encode_prepared_dataset(
         sections: None,
         claimed: 0,
         auxiliary: None,
+        overflow: None,
     };
     let mut term_data = prepare_dictionary(dataset, limits)?;
     let statistics =
@@ -684,11 +687,12 @@ fn encode_prepared_dataset(
         &mut sizing,
         &mut term_data,
         &statistics,
+        version,
     )?;
-    let count = planned
-        .overflow
+    let last = planned.statement_postings.unwrap_or(planned.overflow);
+    let count = last
         .first
-        .checked_add(planned.overflow.blocks)
+        .checked_add(last.blocks)
         .ok_or(SegmentedError::AddressExhausted)?;
     let leaves = count
         .checked_next_power_of_two()
@@ -724,7 +728,9 @@ fn encode_prepared_dataset(
         planned.effective_directory,
         planned.source_checkpoints,
         planned.overflow,
+        planned.statement_postings.unwrap_or_default(),
     ];
+    let sections = &sections[..sections.len() - usize::from(planned.statement_postings.is_none())];
     let mut output = ImagePages {
         data: Some(data),
         block_bytes,
@@ -732,6 +738,7 @@ fn encode_prepared_dataset(
         sections: Some(sections),
         claimed: 0,
         auxiliary: Some((planned.summaries, planned.value_ranges)),
+        overflow: Some(planned.overflow),
     };
     let actual = emit_image(
         dataset,
@@ -740,6 +747,7 @@ fn encode_prepared_dataset(
         &mut output,
         &mut term_data,
         &statistics,
+        version,
     )?;
     if output.claimed != sections.len()
         || output.next != usize::try_from(count).map_err(|_| SegmentedError::AddressExhausted)?
@@ -823,6 +831,7 @@ fn emit_image(
     blocks: &mut ImagePages<'_>,
     term_data: &mut PreparedDictionary,
     prepared_statistics: &LocalStatistics<GlobalTermId>,
+    version: u32,
 ) -> Result<Header, SegmentedError> {
     let block_bytes = blocks.block_bytes;
     let records_per_block =
@@ -952,12 +961,15 @@ fn emit_image(
         usize::try_from(overflow_rows).map_err(|_| SegmentedError::AddressExhausted)?,
         usize::try_from(overflow_blocks).map_err(|_| SegmentedError::AddressExhausted)?,
     )?;
+    let statement_postings = (version == format::INDEXED_VERSION)
+        .then(|| append_statement_postings(dataset, limits.first_term_index, blocks))
+        .transpose()?;
     let caps = dataset.capabilities();
     let flags = u8::from(caps.quoted_triples)
         | (u8::from(caps.reifiers) << 1)
         | (u8::from(caps.annotations) << 2);
     Ok(Header {
-        version: format::VERSION,
+        version,
         block_bytes: limits.block_bytes,
         records_per_block: limits.records_per_block,
         first_term_index: limits.first_term_index,
@@ -973,9 +985,44 @@ fn emit_image(
         effective_directory,
         source_checkpoints,
         overflow,
+        statement_postings,
         flags,
         source_union: source_statistics.source_union(),
     })
+}
+
+fn append_statement_postings(
+    dataset: &RdfDataset,
+    first: u64,
+    blocks: &mut ImagePages<'_>,
+) -> Result<Stream, SegmentedError> {
+    use super::statement_index::{WIDTH, count, postings};
+
+    if blocks.data.is_none() {
+        return fixed_layout(blocks, count(dataset)?, WIDTH);
+    }
+    let mut resident = Resident;
+    let mut memory = Memory::new(&mut resident);
+    let postings = postings(dataset, first, &mut memory)?;
+    let block_bytes = blocks.block_bytes;
+    let stream = append_fixed(
+        blocks,
+        postings.len(),
+        format::STATEMENT_POSTINGS,
+        WIDTH,
+        block_bytes,
+        |range, _, payload| {
+            for (&posting, encoded) in postings[range]
+                .iter()
+                .zip(payload.as_chunks_mut::<WIDTH>().0)
+            {
+                *encoded = posting.encode();
+            }
+            Ok(())
+        },
+    )?;
+    memory.release_vec(postings)?;
+    Ok(stream)
 }
 
 fn prepare_ordered_quads(
@@ -1989,6 +2036,7 @@ fn validate_content(bytes: &[u8], header: &Header) -> Result<(), SegmentedError>
     let dataset = builder
         .freeze()
         .map_err(|error| SegmentedError::from_rdf(error, "RDF reference/role validation failed"))?;
+    statement_validation::validate_statement_postings(bytes, header, &dataset)?;
     validate_statistics(bytes, header, &dataset)?;
     Ok(())
 }
@@ -2579,6 +2627,96 @@ mod certification_tests {
         builder.seal().unwrap()
     }
 
+    #[test]
+    fn indexed_profile_writes_statement_postings_without_changing_legacy_rows() {
+        use crate::{
+            DatasetView, GraphMatch, SegmentedLayer, SegmentedLayerMetadata, SegmentedStack,
+            StatementIndexSupport,
+        };
+
+        let limits = SegmentedBuildLimits::new(12, 2048, 8, 512, 4)
+            .unwrap()
+            .with_first_term_index(41)
+            .unwrap();
+        let mut rows = RdfDatasetBuilder::new();
+        let reifier = rows.intern_iri("urn:posting:reifier").unwrap();
+        let subject = rows.intern_iri("urn:posting:subject").unwrap();
+        let predicate = rows.intern_iri("urn:posting:predicate").unwrap();
+        let object = rows.intern_iri("urn:posting:object").unwrap();
+        let graph = rows.intern_iri("urn:posting:graph").unwrap();
+        let triple = rows.intern_triple(subject, predicate, object).unwrap();
+        rows.push_reifier_in_graph(reifier, triple, Some(graph))
+            .unwrap();
+        rows.push_annotation_in_graph(reifier, predicate, object, Some(graph))
+            .unwrap();
+        let dataset = rows.freeze().unwrap();
+        let encode = |version| {
+            dataset.with_prepared_statistics(&mut Memory::new(&mut Resident), |statistics, _| {
+                encode_prepared_dataset(&dataset, statistics, limits, version)
+            })
+        };
+        let old = encode(format::VERSION).unwrap();
+        let indexed = encode(format::INDEXED_VERSION).unwrap();
+        let old_header = Header::decode(&old).unwrap();
+        let new_header = Header::decode(&indexed).unwrap();
+        assert_eq!(old_header.statement_postings, None);
+        assert_eq!(new_header.streams, old_header.streams);
+        for stream in old_header.streams {
+            for slot in stream.first..stream.first + stream.blocks {
+                assert_eq!(
+                    block(&indexed, &new_header, slot).unwrap(),
+                    block(&old, &old_header, slot).unwrap()
+                );
+            }
+        }
+        let directory = new_header.statement_postings.unwrap();
+        assert_eq!(directory.rows, 11);
+        let data = fixed_records(
+            block(&indexed, &new_header, directory.first).unwrap(),
+            format::STATEMENT_POSTINGS,
+            super::super::statement_index::WIDTH,
+        )
+        .unwrap();
+        assert_eq!(data[0], 0);
+        assert_eq!(
+            crate::bytes::read_u64_le(data, 1),
+            Some(map_id(triple, limits.first_term_index).index())
+        );
+        assert_eq!(crate::bytes::read_u32_le(data, 25), Some(0));
+        let read = SegmentedReadLimits::new(1_000_000, 4, 1_000, 1_000_000, 8);
+        for (bytes, expected_support) in [
+            (old, StatementIndexSupport::default()),
+            (indexed, StatementIndexSupport::INDEXED),
+        ] {
+            let image = SegmentedImage::certify(bytes).unwrap();
+            let layer = SegmentedLayer::new(
+                Arc::new(image.provider()),
+                image.receipt().clone(),
+                SegmentedLayerMetadata::default(),
+            )
+            .unwrap();
+            let mut stack = SegmentedStack::default();
+            stack.publish(vec![Arc::new(layer)], read).unwrap();
+            let snapshot = stack.snapshot().unwrap();
+            let view = snapshot.query(read).unwrap();
+            let id = |iri| {
+                view.term_id_by_value(&TermValue::iri(iri))
+                    .unwrap()
+                    .unwrap()
+            };
+            let graph = GraphMatch::Named(id("urn:posting:graph"));
+            assert_eq!(view.statement_indexes(), expected_support);
+            let mut annotations = view.annotation_quads_for_pattern(
+                Some(id("urn:posting:predicate")),
+                Some(id("urn:posting:object")),
+                graph,
+            );
+            assert_eq!(annotations.next().unwrap().s, id("urn:posting:reifier"));
+            assert!(annotations.next().is_none());
+            view.check_ready().unwrap();
+        }
+    }
+
     // This attacker recomputes every leaf, internal node, and the root. Full
     // certification must still reject semantic lies; byte integrity alone cannot
     // authorize index pruning or establish RDF reference closure.
@@ -2793,7 +2931,8 @@ mod certification_tests {
             let mut false_header = header;
             false_header.overflow.rows += 1;
             let mut bytes = image.bytes().to_vec();
-            bytes[..format::HEADER_BYTES].copy_from_slice(&false_header.encode());
+            let encoded = false_header.encode();
+            bytes[..encoded.len()].copy_from_slice(&encoded);
             rehash(&mut bytes, image.receipt());
             assert!(matches!(
                 SegmentedImage::certify(bytes),
@@ -2841,7 +2980,7 @@ mod certification_tests {
 
         let image = directory_image(1025);
         let header = Header::decode(image.bytes()).unwrap();
-        assert_eq!(header.version, format::VERSION);
+        assert_eq!(header.version, format::INDEXED_VERSION);
         let count = header.effective_directory.rows;
         let compact = header.effective_directory.blocks + header.source_checkpoints.blocks;
         let previous = count.div_ceil((u64::from(header.block_bytes) - 9) / 88);
@@ -2945,7 +3084,7 @@ mod certification_tests {
         let image = image();
         assert_eq!(
             Header::decode(image.bytes()).unwrap().version,
-            format::VERSION
+            format::INDEXED_VERSION
         );
         let refusal = SegmentedError::Corrupt(
             "unsupported segmented format/profile; regenerate the image from RDF input",

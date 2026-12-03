@@ -14,14 +14,16 @@ use super::{
 
 /// The written format version: source checkpoints hold canonical Merkle nodes.
 pub(super) const VERSION: u32 = 8;
+/// Profile with a canonical statement posting stream in the source address space.
+pub(super) const INDEXED_VERSION: u32 = 9;
 /// The readable earlier version, whose source checkpoints are additive sums.
 pub(super) const ADDITIVE_VERSION: u32 = 7;
 
 const fn magic(version: u32) -> &'static [u8; 8] {
-    if version == ADDITIVE_VERSION {
-        b"PURRSEG7"
-    } else {
-        b"PURRSEG8"
+    match version {
+        ADDITIVE_VERSION => b"PURRSEG7",
+        INDEXED_VERSION => b"PURRSEG9",
+        _ => b"PURRSEG8",
     }
 }
 pub(super) const HEADER_BYTES: usize = 456;
@@ -40,6 +42,7 @@ pub(super) const SOURCE_DIRECTORY: u8 = 10;
 pub(super) const SOURCE_CHECKPOINTS: u8 = 11;
 pub(super) const SPANNED_DICTIONARY: u8 = 12;
 pub(super) const OVERFLOW: u8 = 13;
+pub(super) const STATEMENT_POSTINGS: u8 = 15;
 
 pub(super) const fn statistics_kind(section: super::super::statistics::StatisticsSection) -> u8 {
     6 + section.index() as u8
@@ -87,6 +90,7 @@ pub(super) struct Header {
     pub effective_directory: Stream,
     pub source_checkpoints: Stream,
     pub overflow: Stream,
+    pub statement_postings: Option<Stream>,
     pub flags: u8,
     pub source_union: purrdf_hash::multiset::Multiset256,
 }
@@ -101,7 +105,8 @@ impl Header {
     }
 
     pub(super) fn encode(self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(HEADER_BYTES);
+        let mut out =
+            Vec::with_capacity(HEADER_BYTES + 24 * usize::from(self.statement_postings.is_some()));
         out.extend_from_slice(magic(self.version));
         out.extend_from_slice(&self.version.to_le_bytes());
         out.extend_from_slice(&self.block_bytes.to_le_bytes());
@@ -134,12 +139,17 @@ impl Header {
         }
         out.extend_from_slice(&self.source_union.population().to_le_bytes());
         out.extend_from_slice(self.source_union.sum());
+        if let Some(stream) = self.statement_postings {
+            for value in [stream.first, stream.blocks, stream.rows] {
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+        }
         out
     }
 
     pub(super) fn decode(bytes: &[u8]) -> Result<Self, SegmentedError> {
         let version = match read_u32_le(bytes, 8) {
-            Some(version @ (ADDITIVE_VERSION | VERSION))
+            Some(version @ (ADDITIVE_VERSION | VERSION | INDEXED_VERSION))
                 if bytes.get(..8) == Some(magic(version).as_slice()) =>
             {
                 version
@@ -186,6 +196,15 @@ impl Header {
             .take(32)?
             .try_into()
             .map_err(|_| SegmentedError::Corrupt("truncated source sum"))?;
+        let statement_postings = if version == INDEXED_VERSION {
+            Some(Stream {
+                first: input.u64()?,
+                blocks: input.u64()?,
+                rows: input.u64()?,
+            })
+        } else {
+            None
+        };
         let header = Self {
             version,
             block_bytes,
@@ -204,6 +223,7 @@ impl Header {
             effective_directory: streams[12],
             source_checkpoints: streams[13],
             overflow: streams[14],
+            statement_postings,
             source_union: purrdf_hash::multiset::Multiset256::from_parts(
                 source_sum,
                 source_population,
@@ -282,6 +302,14 @@ impl Header {
         if header.overflow.rows > terms || header.overflow.blocks < header.overflow.rows {
             return Err(SegmentedError::Corrupt("invalid overflow population"));
         }
+        if let Some(stream) = statement_postings {
+            let per_block = (u64::from(block_bytes) - 9) / super::statement_index::WIDTH as u64;
+            if stream.blocks != stream.rows.div_ceil(per_block) {
+                return Err(SegmentedError::Corrupt(
+                    "statement posting block count mismatch",
+                ));
+            }
+        }
         Ok(header)
     }
 
@@ -303,7 +331,10 @@ impl Header {
             self.effective_directory,
             self.source_checkpoints,
             self.overflow,
-        ] {
+        ]
+        .into_iter()
+        .chain(self.statement_postings)
+        {
             if stream.first != next || (stream.blocks == 0) != (stream.rows == 0) {
                 return Err(SegmentedError::Corrupt("non-contiguous block directory"));
             }

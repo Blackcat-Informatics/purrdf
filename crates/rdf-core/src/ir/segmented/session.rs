@@ -26,6 +26,7 @@ use super::{SegmentedError, SegmentedProvider, SegmentedReceipt, SegmentedSnapsh
 mod cache;
 #[cfg(test)]
 mod cache_control;
+mod statement_probes;
 mod statistics;
 
 /// Read an identifier ordinal without allocating a decoded reverse dictionary.
@@ -953,6 +954,7 @@ impl SegmentedOperation {
                 effective_directory: Stream::default(),
                 source_checkpoints: Stream::default(),
                 overflow: Stream::default(),
+                statement_postings: None,
                 flags: 0,
                 source_union: purrdf_hash::multiset::Multiset256::default(),
             },
@@ -1827,7 +1829,11 @@ impl SegmentedSession {
             .is_none_or(|summary| summary.statement_count() != 0))
     }
     pub(super) const fn has_stream_rows(&self, table: usize) -> bool {
-        self.header.streams[table].rows != 0
+        self.stream_row_count(table) != 0
+    }
+
+    pub(super) const fn stream_row_count(&self, table: usize) -> u64 {
+        self.header.streams[table].rows
     }
 
     pub(super) fn stream(
