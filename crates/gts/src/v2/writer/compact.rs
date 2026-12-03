@@ -172,14 +172,7 @@ fn compact_fold<W: Write>(
         Ok(blobs) => blobs,
         Err(stop) => return Ok(report(Stopped(stop))),
     };
-    let positions = labelled.blank_positions(|ordinal, label| Ok((ordinal, label)))?;
-    let dictionary = Dictionary::new(graph, |segment, label| {
-        positions
-            .get(&(blank_scope.unwrap_or(segment), label))
-            .copied()
-            .map(BlankLabel::position)
-            .ok_or(SegmentWriteError::IncompleteFold)
-    })?;
+    let dictionary = Dictionary::with_positions(graph, &labelled, blank_scope)?;
     let index = try_boxed(IndexObservations::default()).map_err(io::Error::other)?;
     let parity = try_boxed(Recorder::new_closing()?).map_err(io::Error::other)?;
     let mut writer = SegmentWriter::open(

@@ -36,6 +36,7 @@ mod signature;
 pub(super) use compact::write_structure;
 pub use compact::{Compaction, CompactionOutcome, CompactionStop, compact, compact_segment};
 pub use cosign::{CoSignError, append_cosigned_commit};
+pub(super) use dictionary::Dictionary;
 pub use index::{write_indexed_rdf_segment, write_live_indexed_rdf_segment};
 pub use rdf::{rdf_segment_bytes, write_rdf_segment};
 pub(super) use references::ReferenceRecords;
