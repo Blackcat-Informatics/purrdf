@@ -41,7 +41,7 @@ use crate::{FastMap, model::Graph};
 
 pub(super) mod blob;
 mod error_inspection;
-mod file_findings;
+pub(in crate::v2) mod file_findings;
 mod frame_wire;
 mod labelling_size;
 mod own_segment;

@@ -43,6 +43,8 @@ use super::sealing::{self, Seals};
 use super::storage::{Finding as StorageFinding, Storage};
 use super::wire::{FrameCapture, InputItem, InputStep, Predecessors};
 use super::{OpenerState, SegmentOpener, UncommittedFrameTail};
+
+mod dispatch_report;
 use crate::v2::sealing::{InnerKind, NO_KEYS, OpeningCounts, SealingInputs};
 
 type Digest = [u8; DIGEST_LENGTH];
@@ -254,8 +256,17 @@ pub struct Stream<'keys> {
     previous: Option<KeptItem>,
     legacy: Option<LegacyInput>,
     retain_legacy: bool,
+    dispatch_rejection: Option<DispatchRejection>,
+    dispatch_stopped: bool,
+    initial_recovery_refusal: Option<(u64, u64)>,
     past: RecordHasher,
     item_past: RecordHasher,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum DispatchRejection {
+    Foreign(u64),
+    Unsupported(u64),
 }
 
 /// Once the first item selects generation one, its native input limit applies.
@@ -1163,6 +1174,9 @@ impl<'keys> Stream<'keys> {
             previous: None,
             legacy: None,
             retain_legacy: true,
+            dispatch_rejection: None,
+            dispatch_stopped: false,
+            initial_recovery_refusal: None,
             past: RecordHasher::new_derive_key(UNIT_CONTEXT),
             item_past: RecordHasher::new_derive_key(UNIT_CONTEXT),
         }
@@ -2066,6 +2080,7 @@ impl<'keys> Stream<'keys> {
             return Err(ReadFailure::ForwardStopped);
         }
         let result = self.consume(bytes, &mut emit);
+        self.dispatch_stopped = matches!(&result, Err(ReadFailure::Generation(_)));
         self.feed_failed = result.is_err();
         result
     }
@@ -2312,6 +2327,9 @@ impl<'keys> Stream<'keys> {
                 Err(ScanError::Reserve(cause)) => return Err(cause.into()),
                 Err(ScanError::Frame(cause)) => return Err(ReadFailure::Framing(cause)),
                 Err(ScanError::Capacity { at, count }) => {
+                    if self.next_ordinal == 0 {
+                        self.initial_recovery_refusal = Some((at, count));
+                    }
                     emit(Event::RecoveryCapacity { offset: at, count });
                     run.scanner = None;
                     (bytes.len(), None)
@@ -2413,8 +2431,13 @@ impl<'keys> Stream<'keys> {
                     );
                     return Ok(());
                 }
-                Generation::Unsupported(_) => return Err(ReadFailure::Generation(generation)),
+                Generation::Unsupported(_) => {
+                    self.dispatch_rejection =
+                        Some(DispatchRejection::Unsupported(item.prefix.end()));
+                    return Err(ReadFailure::Generation(generation));
+                }
                 Generation::Unrecognized => {
+                    self.dispatch_rejection = Some(DispatchRejection::Foreign(item.prefix.end()));
                     if item.prefix.whole().is_none() || self.observed == self.limits.items {
                         return Err(ReadFailure::Generation(generation));
                     }
@@ -2909,6 +2932,9 @@ impl<'keys> Stream<'keys> {
                 return self.consume(&held[at.saturating_sub(failed_end) as usize..], emit);
             }
             Some(Err(ScanError::Capacity { at, count })) => {
+                if self.next_ordinal == 0 {
+                    self.initial_recovery_refusal = Some((at, count));
+                }
                 emit(Event::RecoveryCapacity { offset: at, count });
             }
             Some(Err(ScanError::Reserve(cause))) => return Err(cause.into()),

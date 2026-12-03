@@ -6,31 +6,44 @@ use std::io::{self, Write};
 use purrdf_lex::cbor::head;
 
 use super::{ReadCapacity, ReadLabellingLimits, SignatureInputs};
-use crate::v2::{REGISTRY_VERSION, WHOLE_PROFILE_CAPABILITIES};
+use crate::v2::{ProfileCapability, REGISTRY_VERSION, WHOLE_PROFILE_CAPABILITIES, forward};
 
-/// The first six fields of a P7 whole-read result.
+/// The first six fields of a P7 read result.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct ReportHeader<'keys> {
-    pub(super) read: ReadCapacity,
-    pub(super) labelling: ReadLabellingLimits,
-    pub(super) signatures: &'keys SignatureInputs<'keys>,
+pub(in crate::v2) struct ReportHeader<'keys> {
+    pub(in crate::v2) read: ReadCapacity,
+    pub(in crate::v2) labelling: ReadLabellingLimits,
+    pub(in crate::v2) signatures: &'keys SignatureInputs<'keys>,
 }
 
 impl ReportHeader<'_> {
     pub(super) fn write<W: Write + ?Sized>(self, sink: &mut W) -> io::Result<()> {
+        self.write_for(sink, ReportAccess::Whole, WHOLE_PROFILE_CAPABILITIES)
+    }
+
+    pub(in crate::v2) fn write_forward<W: Write + ?Sized>(self, sink: &mut W) -> io::Result<()> {
+        self.write_for(sink, ReportAccess::Forward, forward::PROFILE_CAPABILITIES)
+    }
+
+    fn write_for<W: Write + ?Sized>(
+        self,
+        sink: &mut W,
+        access: ReportAccess,
+        profiles: &[ProfileCapability],
+    ) -> io::Result<()> {
         let uint = |sink: &mut W, value| head::write_head(sink, 0, value);
         let array = |sink: &mut W, length| head::write_head(sink, 4, length);
         array(sink, 7)?;
         uint(sink, 2)?; // This reader implements both generations.
         uint(sink, REGISTRY_VERSION)?;
-        array(sink, WHOLE_PROFILE_CAPABILITIES.len() as u64)?;
-        for capability in WHOLE_PROFILE_CAPABILITIES {
+        array(sink, profiles.len() as u64)?;
+        for capability in profiles {
             array(sink, 2)?;
             uint(sink, capability.profile as u64)?;
             uint(sink, u64::from(capability.checks))?;
         }
 
-        write_capacity(sink, self.read, self.labelling, ReportAccess::Whole)?;
+        write_capacity(sink, self.read, self.labelling, access)?;
 
         sink.write_all(&[0x81, 1])?; // This entry point honors no marks.
         array(sink, 2)?;
@@ -54,6 +67,7 @@ impl ReportHeader<'_> {
 #[derive(Clone, Copy)]
 pub(in crate::v2) enum ReportAccess {
     Whole = 1,
+    Forward = 2,
     Sparse = 3,
 }
 

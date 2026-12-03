@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use purrdf_core::canonical_labelling::{LoweringRefusal, Refusal};
 use purrdf_lex::cbor::head;
 
-use super::file_findings::{WireFinding, WireSubject};
+use super::file_findings::{WireFinding, WireSubject, write_legacy_result};
 use super::report_frame::{at_offset, malformed_code};
 use super::report_records::canonical_check_code;
 use super::{
@@ -42,9 +42,7 @@ impl WholeFileRead<'_, '_> {
             Self::Opened(file) => match &file.graph {
                 ReadGraph::First(graph) => {
                     let bytes = legacy(graph)?;
-                    file.header.write(sink)?;
-                    sink.write_all(&[0x82, 1])?;
-                    head::write_bytes(sink, &bytes)
+                    write_legacy_result(sink, |sink| file.header.write(sink), &bytes)
                 }
                 ReadGraph::Second(graph) => {
                     file.header.write(sink)?;

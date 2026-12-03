@@ -9,7 +9,7 @@ use purrdf_lex::cbor::head;
 use super::{
     FileEnd, FramingDamage, ItemRefusal, RdfGraph, Visibility, report_header::ReportHeader,
 };
-use crate::v2::fields::{push, write_option};
+use crate::v2::fields::{push, write_option, write_uint};
 
 /// A file-level dispatch or framing finding from a whole read over a byte slice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,18 +79,15 @@ impl UnopenedFile<'_> {
     /// # Errors
     /// Returns the sink error if the record cannot be written.
     pub fn write<W: Write + ?Sized>(self, sink: &mut W) -> io::Result<()> {
-        let left_out = u8::from(matches!(self.finding, FileFinding::Damage(_)));
-        // The second-generation result has no segments. The dispatch or
-        // framing finding has no position, so it precedes a recovery finding.
-        sink.write_all(&[0x87, 2, 0x80, 0x81 + u8::from(self.recovery.is_some())])?;
-        self.finding.write(sink)?;
-        if let Some(recovery) = self.recovery {
-            recovery.write(sink)?;
-        }
-        // The content digest is absent and visibility is complete with no suppressions.
-        sink.write_all(&[0x81, 1])?;
-        Visibility::default().write_read_result(sink)?;
-        sink.write_all(&[self.end().wire_code(), left_out])
+        write_unopened_result(
+            sink,
+            [
+                Some(self.finding.into()),
+                self.recovery.map(FileReportFinding::from),
+            ],
+            self.end(),
+            u64::from(matches!(self.finding, FileFinding::Damage(_))),
+        )
     }
 
     /// Write the whole P7 read record with the capabilities and inputs used.
@@ -103,36 +100,103 @@ impl UnopenedFile<'_> {
     }
 }
 
-impl FileFinding {
-    pub(super) const fn wire_fields(self) -> WireFinding {
-        let (code, reason, offset, length, count) = match self {
-            Self::EmptyInput => (1, None, None, None, None),
-            Self::NotThisFormat { length } => (2, None, Some(0), Some(length as u64), None),
-            Self::UnsupportedGeneration { length } => (3, None, Some(0), Some(length as u64), None),
-            Self::Damage(FramingDamage::Undelimitable { offset, length }) => {
-                (8, None, Some(offset as u64), Some(length as u64), None)
+pub(in crate::v2) fn write_unopened_result<W: Write + ?Sized>(
+    sink: &mut W,
+    findings: [Option<FileReportFinding>; 2],
+    end: FileEnd,
+    left_out: u64,
+) -> io::Result<()> {
+    let count = u8::from(findings[0].is_some()) + u8::from(findings[1].is_some());
+    sink.write_all(&[0x87, 2, 0x80, 0x80 + count])?;
+    for finding in findings.into_iter().flatten() {
+        finding.wire_fields().write(sink)?;
+    }
+    // No content digest and no suppressions before a segment opens.
+    sink.write_all(&[0x81, 1])?;
+    Visibility::default().write_read_result(sink)?;
+    sink.write_all(&[end.wire_code()])?;
+    write_uint(sink, left_out)
+}
+
+pub(in crate::v2) fn write_legacy_result<W: Write + ?Sized>(
+    sink: &mut W,
+    header: impl FnOnce(&mut W) -> io::Result<()>,
+    bytes: &[u8],
+) -> io::Result<()> {
+    header(sink)?;
+    sink.write_all(&[0x82, 1])?;
+    head::write_bytes(sink, bytes)
+}
+
+/// File findings share wire fields across the whole and forward readers.
+pub(in crate::v2) enum FileReportFinding {
+    Empty,
+    Foreign(u64),
+    Unsupported(u64),
+    Undelimitable(u64, u64),
+    Torn(u64, u64),
+    ReadFailed(u64, u64),
+    ItemCount {
+        offset: u64,
+        length: u64,
+        count: u64,
+    },
+    RecoveryCapacity {
+        offset: u64,
+        length: u64,
+        count: u64,
+    },
+}
+
+impl From<FileFinding> for FileReportFinding {
+    fn from(finding: FileFinding) -> Self {
+        match finding {
+            FileFinding::EmptyInput => Self::Empty,
+            FileFinding::NotThisFormat { length } => Self::Foreign(length as u64),
+            FileFinding::UnsupportedGeneration { length } => Self::Unsupported(length as u64),
+            FileFinding::Damage(FramingDamage::Undelimitable { offset, length }) => {
+                Self::Undelimitable(offset as u64, length as u64)
             }
-            Self::Damage(FramingDamage::TornTail { offset, length }) => {
-                (9, None, Some(offset as u64), Some(length as u64), None)
+            FileFinding::Damage(FramingDamage::TornTail { offset, length }) => {
+                Self::Torn(offset as u64, length as u64)
             }
-            Self::ItemCount(refusal) => (
-                20,
-                Some(87),
-                Some(refusal.offset as u64),
-                Some(refusal.length as u64),
-                Some(refusal.limit.saturating_add(1)),
-            ),
-            Self::RecoveryCapacity {
+            FileFinding::ItemCount(refusal) => Self::ItemCount {
+                offset: refusal.offset as u64,
+                length: refusal.length as u64,
+                count: refusal.limit.saturating_add(1),
+            },
+            FileFinding::RecoveryCapacity {
                 offset,
                 length,
                 requested_total,
-            } => (
-                20,
-                Some(86),
-                Some(offset as u64),
-                Some(length as u64),
-                Some(requested_total),
-            ),
+            } => Self::RecoveryCapacity {
+                offset: offset as u64,
+                length: length as u64,
+                count: requested_total,
+            },
+        }
+    }
+}
+
+impl FileReportFinding {
+    const fn wire_fields(self) -> WireFinding {
+        let (code, reason, offset, length, count) = match self {
+            Self::Empty => (1, None, None, None, None),
+            Self::Foreign(length) => (2, None, Some(0), Some(length), None),
+            Self::Unsupported(length) => (3, None, Some(0), Some(length), None),
+            Self::Undelimitable(offset, length) => (8, None, Some(offset), Some(length), None),
+            Self::Torn(offset, length) => (9, None, Some(offset), Some(length), None),
+            Self::ReadFailed(offset, length) => (10, None, Some(offset), Some(length), None),
+            Self::ItemCount {
+                offset,
+                length,
+                count,
+            } => (20, Some(87), Some(offset), Some(length), Some(count)),
+            Self::RecoveryCapacity {
+                offset,
+                length,
+                count,
+            } => (20, Some(86), Some(offset), Some(length), Some(count)),
         };
         WireFinding {
             code,
@@ -147,6 +211,12 @@ impl FileFinding {
             length,
             count,
         }
+    }
+}
+
+impl FileFinding {
+    pub(super) fn wire_fields(self) -> WireFinding {
+        FileReportFinding::from(self).wire_fields()
     }
 
     /// Write the deterministic seven-field P7 finding record.
