@@ -221,7 +221,8 @@ impl SegmentedResidentHead {
     ///
     /// # Errors
     /// Refuses allocation or arithmetic failure while certifying the original
-    /// expanded-term footprint. The certificate is retained across snapshots.
+    /// expanded-term footprint or preparing the frozen statement orders.
+    /// The certificate and orders are retained across snapshots.
     pub fn new(
         dataset: Arc<RdfDataset>,
         metadata: SegmentedLayerMetadata,
@@ -229,6 +230,7 @@ impl SegmentedResidentHead {
         let max_owned_term_bytes =
             super::build::resident_owned_term_bound(&dataset)?.max(metadata.max_owned_term_bytes());
         let statistics = prepare_resident_statistics(&dataset)?;
+        dataset.warm_statement_orders()?;
         Ok(Self {
             statistics_revision: purrdf_hash::fixed::hash_one(&(
                 resident_statistics_revision(&dataset)?,

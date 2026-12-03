@@ -280,8 +280,8 @@ and caller-owned outputs have separate memory obligations. The kernel performs
 no filesystem or network I/O. See the [storage contract](./crates/rdf-core/STORAGE.md)
 and [4.0 migration guide](./docs/MIGRATION-4.0.md) for the exact boundaries and
 stored-artifact rebuild requirements. `SegmentedBuilder` writes segmented image
-format version 8 (`PURRSEG8`), whose source checkpoints carry BLAKE3 Merkle
-nodes; version 7 images still certify and open.
+format version 9 (`PURRSEG9`) with indexes for reifier and annotation lookups.
+Version 7 and 8 images still certify and open.
 
 Rust's `explain_query_fallible_view` measures the operational view directly and
 returns its explanation with final storage evidence. Its options and stop-signal

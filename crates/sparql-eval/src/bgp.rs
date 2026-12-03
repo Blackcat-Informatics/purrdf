@@ -2311,16 +2311,17 @@ fn provider_cardinality_captured<D: DatasetView>(
         let components = components_of(&pattern.o, constant_of);
         let mut count = statistics.structural_pattern(probe, components)?;
         if dataset.statement_indexes().reifier_components {
-            let indexed = input
-                .map_or_else(
-                    || dataset.cardinality_estimate(probe.s, probe.p, probe.o, probe.g),
-                    |input| input.cardinality,
-                )
-                .saturating_add(input.map_or_else(
-                    || dataset.statement_cardinality_estimate(probe, components),
-                    |input| input.statements,
-                )?);
-            count.value = count.value.min(indexed);
+            let ordinary = input.map_or_else(
+                || dataset.cardinality_estimate(probe.s, probe.p, probe.o, probe.g),
+                |input| input.cardinality,
+            );
+            // A source can index reifiers without a combined statement estimate.
+            if let Some(statements) = input.map_or_else(
+                || dataset.statement_cardinality_estimate(probe, components),
+                |input| input.statements,
+            ) {
+                count.value = count.value.min(ordinary.saturating_add(statements));
+            }
         }
         return Some(count);
     }
@@ -2328,16 +2329,16 @@ fn provider_cardinality_captured<D: DatasetView>(
     if count.accuracy == purrdf_core::StatisticsAccuracy::UpperBound
         && dataset.statement_indexes() == purrdf_core::StatementIndexSupport::INDEXED
     {
-        let indexed = input
-            .map_or_else(
-                || dataset.cardinality_estimate(probe.s, probe.p, probe.o, probe.g),
-                |input| input.cardinality,
-            )
-            .saturating_add(input.map_or_else(
-                || dataset.statement_cardinality_estimate(probe, [None; 3]),
-                |input| input.statements,
-            )?);
-        count.value = count.value.min(indexed);
+        let ordinary = input.map_or_else(
+            || dataset.cardinality_estimate(probe.s, probe.p, probe.o, probe.g),
+            |input| input.cardinality,
+        );
+        if let Some(statements) = input.map_or_else(
+            || dataset.statement_cardinality_estimate(probe, [None; 3]),
+            |input| input.statements,
+        ) {
+            count.value = count.value.min(ordinary.saturating_add(statements));
+        }
     }
     Some(count)
 }
@@ -5691,6 +5692,42 @@ mod tests {
 
     fn cp(s: Pos, p: Pos, o: Pos) -> CompiledPattern {
         CompiledPattern { s, p, o }
+    }
+
+    #[test]
+    fn structural_statistics_survive_missing_statement_refinement() {
+        let dataset = reified_graph();
+        let predicate = dataset
+            .term_id_by_value(&TermValue::iri(purrdf_iri::vocab::rdf::REIFIES))
+            .unwrap()
+            .unwrap();
+        let pattern = cp(
+            Pos::Slot(0),
+            Pos::Bound(predicate),
+            Pos::Triple(
+                Box::new(TriplePos {
+                    s: Pos::Slot(1),
+                    p: Pos::Slot(2),
+                    o: Pos::Slot(3),
+                })
+                .into(),
+            ),
+        );
+        let probe = purrdf_core::ProbePattern {
+            s: None,
+            p: Some(predicate),
+            o: None,
+            g: GraphMatch::Default,
+        };
+        let mut input = forecast::physical_input(&*dataset, &pattern, probe.g);
+        assert!(input.statements.is_some());
+        for statements in [input.statements, None] {
+            input.statements = statements;
+            let count = provider_cardinality_captured(&*dataset, &pattern, probe, Some(&input))
+                .expect("the source supplied a structural count");
+            assert_eq!(count.value, 1);
+            assert_eq!(count.accuracy, purrdf_core::StatisticsAccuracy::UpperBound);
+        }
     }
 
     /// Plan a hand-built BGP over `ds` (default-graph scope `Any`, so estimates equal

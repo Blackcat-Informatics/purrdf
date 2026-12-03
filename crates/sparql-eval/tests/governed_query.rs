@@ -1868,7 +1868,7 @@ fn statement_queries_charge_matching_ranges_and_forecast_statement_rows() {
 }
 
 #[test]
-fn statement_scan_defaults_remain_visible_in_explain() {
+fn statement_access_paths_are_visible_in_explain() {
     use purrdf_core::{
         PackBuilder, PackView, SegmentedBuildLimits, SegmentedImage, SegmentedLayer,
         SegmentedLayerMetadata, SegmentedReadLimits, SegmentedSession, SegmentedStack,
@@ -1928,7 +1928,12 @@ fn statement_scan_defaults_remain_visible_in_explain() {
         let measured = engine
             .explain_query_fallible_view(&stacked, query, None)
             .unwrap();
-        assert_scanning_statement_indexes(&measured.0, matches);
+        assert_eq!(
+            measured.0.statement_indexes(),
+            purrdf_core::StatementIndexSupport::INDEXED
+        );
+        assert!(measured.0.render().contains("statement-indexes reifier-target=range reifier-components=range annotation-values=range"));
+        assert_eq!(candidate_quads(&measured.0), matches);
     }
 }
 

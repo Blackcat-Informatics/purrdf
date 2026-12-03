@@ -15,6 +15,7 @@ mod format;
 mod query;
 mod session;
 mod stack;
+mod statement_index;
 pub(crate) use query::SegmentedSourceVersion;
 
 pub use build::{SegmentedBuildLimits, SegmentedBuilder, SegmentedImage};

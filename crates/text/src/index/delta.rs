@@ -945,16 +945,16 @@ mod tests {
             let point_blocks = blocks(&query);
             assert_eq!(rows.len(), 2);
 
-            // Use a distinct operation with a cold cache for the independent
-            // whole-source oracle. No warmed pages are credited to either path.
-            // Profile 7's larger authenticated summary directory exceeds the
-            // old full-scan request allowance at 2,048 documents. Admit that
-            // reference scan without changing the subject lookup's limit.
+            // Start the independent whole-source oracle cold, but retain the
+            // blocks it visits. Charge each certified block and its Merkle proof
+            // once rather than letting eviction dominate the scan baseline.
+            let cache_blocks = u32::try_from(image.receipt().block_count()).unwrap();
+            let requests_per_block = cache_blocks.next_power_of_two().ilog2() + 1;
             let full_query = snapshot
                 .query(purrdf_core::SegmentedReadLimits::new(
                     128_000_000,
-                    8,
-                    400_000,
+                    cache_blocks,
+                    cache_blocks.checked_mul(requests_per_block).unwrap(),
                     128_000_000,
                     16,
                 ))
@@ -963,6 +963,10 @@ mod tests {
             let (all_rows, _) = collect_rows(&full_query, &config()).unwrap();
             let full_reads = requests(&full_query) - before;
             let full_blocks = blocks(&full_query);
+            let ViewOperationStatus::Ready { evidence } = full_query.operation_status() else {
+                panic!("the whole-source oracle must retain complete read evidence");
+            };
+            assert_eq!(evidence.evictions(), 0);
             assert_eq!(all_rows.len(), count as usize * 2);
             let expected: Vec<_> = all_rows
                 .into_iter()
