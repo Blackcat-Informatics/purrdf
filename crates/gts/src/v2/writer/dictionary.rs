@@ -487,11 +487,13 @@ mod tests {
         let source = writer.into_inner();
         let keys = SignatureInputs::default();
         let ranks = |lines_per_fold| {
-            let mut limits = ReadLimits::default();
-            limits.labelling = Some(ReadLabellingLimits {
-                lines_per_fold,
-                ..ReadLabellingLimits::default()
-            });
+            let limits = ReadLimits {
+                labelling: Some(ReadLabellingLimits {
+                    lines_per_fold,
+                    ..ReadLabellingLimits::default()
+                }),
+                ..ReadLimits::default()
+            };
             let result =
                 read_with_file_outcome(&source, limits, &keys, None).expect("the source opens");
             let content = result

@@ -1083,7 +1083,9 @@ impl FrameReport {
     ) -> impl Iterator<Item = FrameRecordFinding> {
         use FrameRecordFinding as Finding;
         let link = match self.link {
-            LinkState::Broken if class != FrameClass::Transparent => Some(Finding::ChainBreak),
+            LinkState::Broken if malformed.is_none() && class != FrameClass::Transparent => {
+                Some(Finding::ChainBreak)
+            }
             LinkState::Healed => Some(Finding::HealedLink),
             _ => None,
         };

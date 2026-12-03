@@ -2640,6 +2640,38 @@ fn file_end_uses_the_last_valid_commit_and_retained_item_classes() {
 }
 
 #[test]
+fn a_broken_link_reports_chain_break_only_without_a_malformed_envelope() {
+    use purrdf_gts::v2::FrameRecordFinding::{ChainBreak, Malformed};
+
+    let input = include_bytes!("fixtures/v2/P7/read__frame-type-ill-typed.bin");
+    let graph = second(input);
+    assert_eq!(graph.frame_wire[0].link, LinkState::Broken);
+    let findings: Vec<_> = graph.frame_envelope_findings(0, 1).unwrap().collect();
+    assert_eq!(findings, [Malformed(MalformedReason::WrongType)]);
+
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_blob(b"well-typed link control", None).unwrap();
+    let mut bytes = writer.into_inner();
+    let opener = Item::first(&bytes).unwrap().unwrap();
+    let item = Item::first(&bytes[opener.bytes().len()..])
+        .unwrap()
+        .unwrap();
+    let frame = item.frame().unwrap().unwrap();
+    let identifier_end = frame
+        .field(FrameField::Identifier)
+        .as_ptr_range()
+        .end
+        .addr();
+    let last = identifier_end - bytes.as_ptr().addr() - 1;
+    bytes[last] ^= 1;
+
+    let graph = second(&bytes);
+    assert_eq!(graph.frame_wire[0].link, LinkState::Broken);
+    let findings: Vec<_> = graph.frame_envelope_findings(0, 1).unwrap().collect();
+    assert_eq!(findings, [ChainBreak]);
+}
+
+#[test]
 fn a_malformed_envelope_keeps_an_independent_payload_failure() {
     use purrdf_lex::cbor::{self, Value};
 

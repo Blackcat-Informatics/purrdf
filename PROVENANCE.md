@@ -146,6 +146,8 @@ Forward parity and its packed late-transparency cases follow
 Whole-file content order and its `read__content-order` fixtures follow the
 [P7 specification](https://github.com/Blackcat-Informatics/gmeow-gts/blob/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/docs/v2/P7.md)
 and the [frozen P7 vectors](https://github.com/Blackcat-Informatics/gmeow-gts/tree/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/vectors/v2/P7).
+The `read__frame-type-ill-typed` fixture is from those frozen P7 vectors.
+Its link findings follow [P1 section 5.2](https://github.com/Blackcat-Informatics/gmeow-gts/blob/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/docs/v2/P1.md#52-healing).
 The `fold-delivery-order` fixture comes from the
 [frozen P3 vectors](https://github.com/Blackcat-Informatics/gmeow-gts/tree/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/vectors/v2/P3).
 Exact-object secure acceptance follows
