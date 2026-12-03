@@ -11,6 +11,9 @@ use super::link::FrameClass;
 use super::parity::SPAN_BYTES;
 use super::{FrameType, Profile, RdfGraph, Visibility};
 
+mod container;
+pub use container::ContainerCheck;
+
 const SIZE_CEILING: u64 = 1 << 26;
 const EVIDENCE_COMMIT_CADENCE: u64 = 1_024;
 const EVIDENCE_ALGORITHM: u64 = 2;
@@ -42,6 +45,10 @@ pub const WHOLE_PROFILE_CAPABILITIES: &[ProfileCapability] = &[
         checks: 8,
     },
     STREAM_CAPABILITY,
+    ProfileCapability {
+        profile: Profile::Container,
+        checks: 14,
+    },
 ];
 
 /// Check numbers in the distribution-file profile.
@@ -147,6 +154,8 @@ pub enum ProfileCheck {
     Evidence(EvidenceCheck),
     /// Live event stream profile.
     Stream(StreamCheck),
+    /// Container archive profile.
+    Container(ContainerCheck),
 }
 
 impl ProfileCheck {
@@ -157,6 +166,7 @@ impl ProfileCheck {
             Self::Distribution(_) => Profile::Dist,
             Self::Evidence(_) => Profile::Evidence,
             Self::Stream(_) => Profile::Stream,
+            Self::Container(_) => Profile::Container,
         }
     }
 
@@ -167,6 +177,7 @@ impl ProfileCheck {
             Self::Distribution(check) => check as u64,
             Self::Evidence(check) => check as u64,
             Self::Stream(check) => check as u64,
+            Self::Container(check) => check as u64,
         }
     }
 }
@@ -262,6 +273,7 @@ pub(super) const fn implemented_whole(profile: NonZeroU64) -> Option<Profile> {
     match profile.get() {
         value if value == Profile::Dist as u64 => Some(Profile::Dist),
         value if value == Profile::Evidence as u64 => Some(Profile::Evidence),
+        value if value == Profile::Container as u64 => Some(Profile::Container),
         _ => None,
     }
 }
@@ -276,6 +288,7 @@ pub(super) fn evaluate_whole(graph: &mut RdfGraph<'_>) -> Result<(), TryReserveE
             _ => {}
         }
     }
+    container::evaluate(graph, &mut findings)?;
     if let Some(segment) = graph
         .profile_declarations
         .iter()

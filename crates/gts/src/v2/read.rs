@@ -284,6 +284,7 @@ pub struct RdfGraph<'a> {
     pub profile_capabilities: &'static [super::ProfileCapability],
     /// Failed profile checks in segment and item order.
     pub profile_violations: Vec<super::ProfileViolation>,
+    pub(super) profile_suppressions: u64,
     pub(super) profile_declarations: Vec<super::profile::ProfileDeclaration>,
     pub(super) canonical_claim: bool,
     pub(super) claimed_segments: Vec<u64>,
@@ -2142,7 +2143,11 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                         segment: file_ordinal,
                         profile,
                         lineage_checked: checked_lineage,
-                        canonical_claimed: segment.canonical_claim,
+                        canonical_claimed: if profile == super::Profile::Container {
+                            header.canonical().is_some()
+                        } else {
+                            segment.canonical_claim
+                        },
                     },
                 )
                 .map_err(|error| ReadError {
@@ -2758,6 +2763,8 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 && let Some(envelope) = item.frame().map_err(framing_error)?
             {
                 let code = envelope.read_field(FrameField::FrameType).uint().ok();
+                self.graph.profile_suppressions +=
+                    u64::from(code == Some(FrameType::Suppress as u64));
                 self.visibility.observe(code, self.skipped_registry);
             }
             self.count_skipped_item();
@@ -2961,6 +2968,8 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         }
         self.visibility
             .observe(checked.frame_type, Some(segment.registry));
+        self.graph.profile_suppressions +=
+            u64::from(checked.frame_type == Some(FrameType::Suppress as u64));
         let wire = self.graph.frame_wire.len();
         self.retain_frame_wire(FrameWireResult {
             class: checked
