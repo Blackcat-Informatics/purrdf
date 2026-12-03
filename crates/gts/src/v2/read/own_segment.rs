@@ -13,7 +13,8 @@ use crate::v2::{FrameType, Item, SignatureInputs};
 
 use super::state::ReadPoint;
 use super::{
-    GraphReader, HeldItems, RdfGraph, ReadError, ReadFailure, ResyncReach, Segment, decode_opener,
+    FramingDamage, GraphReader, HeldItems, RdfGraph, ReadError, ReadFailure, ResyncReach, Segment,
+    decode_opener,
 };
 
 enum CachedNext<'a> {
@@ -166,6 +167,53 @@ impl<'a> OwnSegment<'a> {
 }
 
 impl RdfGraph<'_> {
+    /// P7 segment ordinals and byte ranges in file order, including unreadable
+    /// openers. Torn bytes and the suffix left unread at the item limit are
+    /// excluded. Undelimitable regions within a segment are included.
+    pub fn segment_extents(&self) -> impl Iterator<Item = (u64, Range<usize>)> + '_ {
+        let mut readable = self
+            .own_segments()
+            .map(|segment| (segment.ordinal, segment.offset()))
+            .peekable();
+        let mut skipped = self
+            .skipped_segments
+            .iter()
+            .map(|segment| (segment.ordinal, segment.opener.offset))
+            .peekable();
+        let mut next_opener = move || match (readable.peek(), skipped.peek()) {
+            (Some((left, _)), Some((right, _))) if right < left => skipped.next(),
+            (Some(_), _) => readable.next(),
+            _ => skipped.next(),
+        };
+        let mut current = next_opener();
+        let mut recoveries = self.resynchronizations.iter().peekable();
+        let last_end = if let Some(refusal) = self.item_refusal {
+            refusal.offset
+        } else if let Some(FramingDamage::TornTail { offset, .. }) = self.framing_tail {
+            offset
+        } else {
+            self.state_source.input().map_or(0, <[u8]>::len)
+        };
+        core::iter::from_fn(move || {
+            let (ordinal, start) = current?;
+            current = next_opener();
+            let end = current.map_or(last_end, |(_, next)| {
+                while recoveries
+                    .next_if(|recovery| recovery.offset < next)
+                    .is_some()
+                {}
+                match recoveries.next_if(|recovery| recovery.offset == next) {
+                    Some(recovery) => match recovery.damage {
+                        Some(FramingDamage::TornTail { offset, .. }) => offset,
+                        _ => next,
+                    },
+                    None => next,
+                }
+            });
+            Some((ordinal, start..end))
+        })
+    }
+
     /// File ordinal containing a finding, including unreadable segment openers.
     pub(in crate::v2) fn segment_at_offset(&self, offset: usize) -> Option<usize> {
         let readable = self

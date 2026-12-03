@@ -729,6 +729,11 @@ fn canonical_structure_counts_only_segment_items_when_the_file_ends_torn() {
     let read = |bytes| {
         let graph = second(bytes);
         assert_eq!(graph.end, FileEnd::Torn);
+        let extents: Vec<_> = graph.segment_extents().collect();
+        assert_eq!(extents[0], (0, 0..fixture.len()));
+        assert_eq!(extents[1].0, 1);
+        assert_eq!(extents[1].1.start, fixture.len());
+        assert!(extents[1].1.end < bytes.len());
         graph
             .label_read(
                 Limit::new(0),
@@ -1381,8 +1386,14 @@ fn unreadable_openers_and_unavailable_hashes_delimit_their_own_segments() {
         }
         bytes.extend_from_slice(&written[written_opener.bytes().len()..]);
         bytes.push(0);
+        let second_opener = bytes.len();
         bytes.extend_from_slice(supported);
         let graph = second(&bytes);
+        assert!(
+            graph
+                .segment_extents()
+                .eq([(0, 0..second_opener), (1, second_opener..bytes.len())])
+        );
 
         let [segment] = graph.skipped_segments.as_slice() else {
             panic!("expected one skipped segment");
@@ -3679,6 +3690,11 @@ fn a_later_torn_item_leaves_the_last_slot_for_the_resync_opener() {
         panic!("the input contains one scanned opener");
     };
     assert_eq!(resumed.offset, 199);
+    assert!(
+        graph
+            .segment_extents()
+            .eq([(0, 0..114), (1, 199..bytes.len())])
+    );
     assert_eq!(
         resumed.damage,
         Some(FramingDamage::TornTail {
