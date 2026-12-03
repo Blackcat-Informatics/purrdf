@@ -31,15 +31,6 @@ impl RdfGraph<'_> {
     /// Returns an error if the native report is missing required evidence,
     /// cannot retain the findings, or the sink cannot write the result.
     pub fn write_file_read_result<W: Write + ?Sized>(&self, sink: &mut W) -> io::Result<()> {
-        if self
-            .resync_openers
-            .iter()
-            .any(|opener| opener.mark_count != 0)
-        {
-            return Err(missing(
-                "GTS file result requires mark applicability evidence",
-            ));
-        }
         let report = self
             .read_labelling()
             .ok_or_else(|| missing("GTS file result needs whole-read labelling"))?;
@@ -181,8 +172,8 @@ impl RdfGraph<'_> {
             reach,
             0xf4 + u8::from(resync.declared_offset != resync.offset as u64),
             past,
-            0,
-        ])
+        ])?;
+        uint(sink, resync.marks_ignored)
     }
 
     fn segment_integrity(

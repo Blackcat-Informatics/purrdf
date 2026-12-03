@@ -5740,6 +5740,62 @@ fn a_duplicate_resync_mark_is_reported_at_its_start() {
     }
 }
 
+#[test]
+fn whole_resync_report_counts_only_inapplicable_advice() {
+    use purrdf_lex::cbor::{self, Value};
+
+    let marker = purrdf_hash::blake3::derive_key("gts2 header", &[0x81, 5]);
+    let mut opener = vec![0x8b, 5, 2];
+    head::write_bytes(&mut opener, &marker[..16]).unwrap();
+    // This opener was moved below its declared offset. Applicability of a
+    // byte target still uses the declared offset, not its physical place.
+    opener.extend([1, 1, 0x81, 1, 0x81, 1, 10, 0x81, 1]);
+    let mut marks: [&[u8]; 10] = [
+        &[0x84, 1, 0x81, 1, 1, 0x80],
+        &[0x84, 1, 0x81, 1, 1, 0x82, 0x82, 2, 0, 0x82, 1, 0],
+        &[0x85, 2, 0x83, 2, 2, 3, 0x18, 50, 0x82, 2, 0x18, 98, 0],
+        &[0x85, 2, 0x83, 2, 2, 3, 0x18, 54, 0x81, 1, 0],
+        &[0x85, 2, 0x83, 2, 2, 3, 0x18, 50, 0x81, 0, 0],
+        &[0x82, 3, 0x83, 2, 4, 6],
+        &[0x82, 3, 0x83, 2, 4, 7],
+        &[0x82, 3, 0x83, 2, 4, 0],
+        &[0x82, 3, 0x81, 1],
+        &[0x81, 4],
+    ];
+    marks.sort_unstable();
+    head::write_head(&mut opener, head::ARRAY, marks.len() as u64).unwrap();
+    for mark in marks {
+        opener.extend_from_slice(mark);
+    }
+    head::write_bytes(&mut opener, &[0; 32]).unwrap();
+    let mut limits = ReadLimits::default();
+    limits.labelling = Some(fixture_v2::ReadLabellingLimits::default());
+    let ReadGraph::Second(graph) = read_with_limits(&opener, limits).unwrap() else {
+        panic!("the marked opener uses generation 2");
+    };
+    let [resync] = graph.resync_openers.as_slice() else {
+        panic!("expected one readable resync opener");
+    };
+    assert_eq!(resync.marks_ignored, 7);
+    let mut encoded = Vec::new();
+    graph.write_file_read_result(&mut encoded).unwrap();
+    let result = cbor::decode_deterministic(&encoded, cbor::Limits::default()).unwrap();
+    let segment = result.as_array().unwrap()[1].as_array().unwrap()[0]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        segment[3],
+        Value::Array(vec![
+            2_u64.into(),
+            1_u64.into(),
+            Value::Bool(true),
+            1_u64.into(),
+            7_u64.into()
+        ])
+    );
+    assert_eq!(segment[17], Value::Array(Vec::new()));
+}
+
 fn assert_walked_resync_finding(mut bytes: Vec<u8>, reason: MalformedReason, offset: usize) {
     use purrdf_gts::v2::forward::{Event, OpenerState, SegmentOpener, Stream};
     let mut limits = ReadCapacity::default();

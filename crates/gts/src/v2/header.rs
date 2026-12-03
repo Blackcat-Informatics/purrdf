@@ -59,7 +59,7 @@ pub struct Lineage<D> {
 pub(in crate::v2) struct ResyncDeclaration<'a> {
     pub(in crate::v2) offset: u64,
     pub(in crate::v2) past: Option<&'a [u8]>,
-    pub(in crate::v2) mark_count: u64,
+    pub(in crate::v2) marks_ignored: u64,
 }
 
 /// An accepted P1 §2.4 header and its original lineage digest bytes.

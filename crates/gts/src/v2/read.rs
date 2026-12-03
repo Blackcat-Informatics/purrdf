@@ -2257,7 +2257,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     declared_offset: declaration.offset,
                     reach,
                     past,
-                    mark_count: declaration.mark_count,
+                    marks_ignored: declaration.marks_ignored,
                 },
             )
             .map_err(|error| ReadError {
