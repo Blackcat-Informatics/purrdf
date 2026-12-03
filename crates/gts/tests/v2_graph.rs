@@ -2969,6 +2969,10 @@ fn a_parity_candidate_resumes_across_a_lost_item_and_repairs_its_bytes() {
             length: parity_offset - index_offset,
         }
     );
+    assert_eq!(
+        graph.framing_findings().unwrap(),
+        [purrdf_gts::v2::FramingFinding::Damage(recovery.damage)]
+    );
     assert_eq!(graph.blobs.len(), 1);
     assert!(graph.index_checks.is_empty());
     assert_eq!(graph.repaired.as_deref(), Some(intact.as_slice()));
@@ -3956,6 +3960,14 @@ fn a_later_torn_item_leaves_the_last_slot_for_the_resync_opener() {
             length: 85
         })
     );
+    let findings = graph.framing_findings().unwrap();
+    let mut record = Vec::new();
+    assert_eq!(findings.len(), 1);
+    findings[0].write(&mut record).unwrap();
+    assert_eq!(
+        record,
+        purrdf_hash::hex::decode("870981018101810182021872820218558101").unwrap()
+    );
 }
 
 #[test]
@@ -4491,7 +4503,24 @@ fn the_item_limit_applies_before_framing_an_opener() {
         ..capacity
     };
     let bytes = include_bytes!("fixtures/v2/P1/header-minimal.bin");
-    assert!(matches!(read(bytes, capacity), Ok(ReadGraph::Second(_))));
+    assert_eq!(
+        second_at_capacity(bytes, capacity)
+            .framing_findings()
+            .unwrap(),
+        [] as [purrdf_gts::v2::FramingFinding; 0]
+    );
+    let mut with_suffix = bytes.to_vec();
+    with_suffix.push(0);
+    let findings = second_at_capacity(&with_suffix, capacity)
+        .framing_findings()
+        .unwrap();
+    let mut record = Vec::new();
+    assert_eq!(findings.len(), 1);
+    findings[0].write(&mut record).unwrap();
+    assert_eq!(
+        record,
+        purrdf_hash::hex::decode("8714820218578101810182020c820201820202").unwrap()
+    );
 
     let mut limits = ReadLimits::default();
     limits.second_generation.items = 0;
