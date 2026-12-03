@@ -122,26 +122,12 @@ impl<'a> Declaration<'a> {
                 .and_then(|value| DigestField::from_value(value).map_err(Failure::from)),
         };
         let digest = keep(&mut finding, digest)?;
-        let publication = keep(
-            &mut finding,
-            publication
-                .map(|item| {
-                    carried(item)?
-                        .into_map()
-                        .map_err(|_| Failure::from(Finding::FrameShape))
-                })
-                .transpose(),
-        )?
-        .flatten()
-        .unwrap_or_default();
+        let publication = keep(&mut finding, publication.map(read_publication).transpose())?
+            .flatten()
+            .unwrap_or_default();
         let digest = digest.ok_or_else(|| finding.unwrap_or(Finding::FrameShape))?;
         if let Some(finding) = finding {
             return Err(finding.into());
-        }
-        if publication.iter().any(|(key, value)| {
-            matches!(key.as_text(), Some("mt" | "rep")) && value.as_text().is_none()
-        }) {
-            return Err(Finding::FrameShape.into());
         }
         Ok(Self {
             digest,
@@ -163,6 +149,32 @@ impl<'a> Declaration<'a> {
             digests.hold(digest)?;
         }
         Ok(())
+    }
+}
+
+fn read_publication(item: StructuralItem<'_>) -> Result<Vec<(Value, Value)>, Failure> {
+    let pairs = item.map().ok_or(Finding::FrameShape)?;
+    let mut finding = None;
+    let mut entries = Vec::new();
+    for pair in pairs {
+        let (key, value) = pair?;
+        let Some(key) = keep(&mut finding, carried(key))? else {
+            continue;
+        };
+        // A mistyped publication field has no carried text, even when
+        // that value contains nested strings.
+        if matches!(key.as_text(), Some("mt" | "rep")) && value.text_chunks().is_none() {
+            finding.get_or_insert(Finding::FrameShape);
+            continue;
+        }
+        if let Some(value) = keep(&mut finding, carried(value))? {
+            entries.try_reserve(1)?;
+            entries.push((key, value));
+        }
+    }
+    match finding {
+        Some(finding) => Err(finding.into()),
+        None => Ok(entries),
     }
 }
 
@@ -290,6 +302,37 @@ mod tests {
             Err(Failure::Semantic(Finding::FrameShape))
         ));
         assert!(Declaration::frame(item(valid), None).is_ok());
+    }
+
+    #[test]
+    fn a_nontext_publication_field_is_not_converted_as_nested_text() {
+        for field in ["rep", "mt"] {
+            let mut prefix = b"\xa1\x63pub\xa2\x66digest\x61d".to_vec();
+            purrdf_lex::cbor::head::write_text(&mut prefix, field).unwrap();
+            for (value, finding) in [
+                (b"\x81\x61\xff".as_slice(), Some(Finding::FrameShape)),
+                (b"\x61\xff".as_slice(), Some(Finding::Shape)),
+                (b"\x61r".as_slice(), None),
+            ] {
+                let bytes = [prefix.as_slice(), value].concat();
+                let actual = Declaration::frame(item(&bytes), None);
+                if let Some(expected) = finding {
+                    assert!(
+                        matches!(actual, Err(Failure::Semantic(actual)) if actual == expected),
+                        "expected {expected:?} for {field}",
+                    );
+                } else {
+                    assert!(actual.is_ok());
+                }
+            }
+        }
+        // The wrong shape of one field does not hide an earlier-rule fault
+        // in another value that the conversion would actually carry.
+        let other_bad_text = b"\xa1\x63pub\xa3\x66digest\x61d\x63rep\x81\x61\xff\x61x\x61\xff";
+        assert!(matches!(
+            Declaration::frame(item(other_bad_text), None),
+            Err(Failure::Semantic(Finding::Shape))
+        ));
     }
 
     #[test]
