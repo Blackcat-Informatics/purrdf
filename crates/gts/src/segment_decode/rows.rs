@@ -4,6 +4,8 @@
 //! Replay of accepted numeric row events through the one CBOR-head codec.
 
 use crate::dictionary::DictionaryError;
+use purrdf_core::{QuadIds, RdfDatasetBuilder, TermId};
+use purrdf_lex::allocation::StorageError;
 use purrdf_lex::cbor::{
     ReplayStorage,
     head::{self, ARRAY, UNSIGNED},
@@ -11,6 +13,72 @@ use purrdf_lex::cbor::{
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 const ROW_BYTES: usize = 64;
+
+/// Caller-owned staging for accepted and resolved native quads. The native
+/// indices belong to a single builder, even when the input spans segments.
+pub struct NativeQuadReplay(Rows<3>);
+
+impl core::fmt::Debug for NativeQuadReplay {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("NativeQuadReplay")
+            .field("row_count", &self.0.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl NativeQuadReplay {
+    /// Pin the row ledger at the storage's current position.
+    ///
+    /// # Errors
+    /// Returns the original scratch storage error.
+    pub fn new(storage: Box<dyn ReplayStorage>) -> io::Result<Self> {
+        Rows::external(storage).map(Self)
+    }
+
+    /// Stage a quad whose handles have already been resolved in the consumer.
+    ///
+    /// # Errors
+    /// Returns a scratch storage or address failure.
+    pub fn push(&mut self, segment: u64, row: QuadIds) -> io::Result<()> {
+        self.0.push(
+            segment,
+            [row.s, row.p, row.o].map(TermId::index),
+            row.g.map(TermId::index),
+        )
+    }
+
+    /// Reserve from the accepted occurrence count, replay through native
+    /// deduplication and release the scratch after a complete replay.
+    ///
+    /// # Errors
+    /// Preserves scratch errors through `io_failure` and reports native
+    /// identity or storage errors. A failed caller must not publish the builder.
+    pub fn replay_into<E: From<StorageError>>(
+        self,
+        builder: &mut RdfDatasetBuilder,
+        io_failure: impl Fn(io::Error) -> E,
+    ) -> Result<(), E> {
+        let count = self.0.len();
+        let mut rows = self.0.into_iter();
+        let term = |id| -> Result<TermId, StorageError> {
+            TermId::from_index(u32::try_from(id).map_err(|_| StorageError::SizeOverflow)?)
+                .map_err(StorageError::from)
+        };
+        builder.replay_quads::<E>(
+            count,
+            rows.by_ref().map(|record| {
+                let (_, [s, p, o], g) = record.map_err(&io_failure)?;
+                Ok(QuadIds {
+                    s: term(s)?,
+                    p: term(p)?,
+                    o: term(o)?,
+                    g: g.map(term).transpose()?,
+                })
+            }),
+        )?;
+        rows.into_empty(true).finish().map_err(io_failure)
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Rows<const N: usize> {

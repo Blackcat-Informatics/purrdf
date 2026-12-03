@@ -239,15 +239,7 @@ impl Files {
     }
     pub(super) fn replay(&self) -> [Box<dyn ReplayStorage>; 3] {
         std::array::from_fn(|index| {
-            Box::new(Scratch(
-                OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .open(self.root.join(format!("replay-{index}")))
-                    .expect("open native row replay"),
-            )) as Box<dyn ReplayStorage>
+            scratch(&self.root.join(format!("replay-{index}"))).expect("open native row replay")
         })
     }
     pub(super) fn corrupt(&self, key: TermKey) {
@@ -273,6 +265,16 @@ impl Write for InterruptedWrite<'_> {
 }
 
 struct Scratch(File);
+
+pub(super) fn scratch(path: &Path) -> std::io::Result<Box<dyn ReplayStorage>> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)?;
+    Ok(Box::new(Scratch(file)))
+}
 impl Read for Scratch {
     fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
         self.0.read(bytes)
