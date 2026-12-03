@@ -37,7 +37,7 @@ pub enum Value<'a> {
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct ContentChecks {
-    pub(super) rebuild_not_run: bool,
+    pub(super) skipped_rebuilds: Vec<Option<u64>>,
     /// Term-definition admission findings.
     pub terms: Option<DefinitionFindings>,
     /// Row and reference admission findings.
@@ -47,6 +47,15 @@ pub struct ContentChecks {
     /// Number of unit declarations whose bytes have a different digest.
     pub unit_mismatches: u64,
     pub(super) unit_count: u64,
+}
+
+impl ContentChecks {
+    fn skip_rebuild(&mut self, packed: bool, index: u64) -> Result<(), ReadFailure> {
+        Ok(crate::v2::fields::push(
+            &mut self.skipped_rebuilds,
+            packed.then_some(index),
+        )?)
+    }
 }
 
 #[derive(Debug)]
@@ -269,6 +278,7 @@ impl Content {
             | FrameType::Value
             | FrameType::Pack
             | FrameType::External => {
+                let packed = kind == FrameType::Pack;
                 checks.unit_mismatches =
                     blobs::inspect(kind, content, bytes, self.registry, |index, record| {
                         if matches!(record, Record::Unit { .. } | Record::UnitMismatch(_)) {
@@ -281,7 +291,9 @@ impl Content {
                                 entries,
                                 ..
                             } => {
-                                checks.rebuild_not_run |= entries.is_some();
+                                if entries.is_some() {
+                                    checks.skip_rebuild(packed, index)?;
+                                }
                                 if kind == FrameType::Value {
                                     values.declare(name)?;
                                 }
@@ -358,14 +370,16 @@ pub(super) fn check_held(
         | FrameType::Pack
         | FrameType::External => {
             checks.unit_mismatches =
-                blobs::inspect(kind, content, bytes, registry, |_, record| {
-                    checks.rebuild_not_run |= matches!(
+                blobs::inspect(kind, content, bytes, registry, |index, record| {
+                    if matches!(
                         record,
                         Record::Declaration {
                             entries: Some(_),
                             ..
                         }
-                    );
+                    ) {
+                        checks.skip_rebuild(kind == FrameType::Pack, index)?;
+                    }
                     checks.unit_count += u64::from(matches!(
                         record,
                         Record::Unit { .. } | Record::UnitMismatch(_)

@@ -31,6 +31,7 @@ pub enum FrameFold {
 pub struct FrameFoldResult {
     pub(super) class: crate::v2::link::FrameClass,
     pub(super) authenticated: u64,
+    pub(super) skipped_rebuilds: Vec<Option<u64>>,
     /// File-relative segment ordinal.
     pub segment: u64,
     /// Item position within the segment.
@@ -188,10 +189,40 @@ impl ContentFinding {
 }
 
 impl FrameFoldResult {
+    /// Declarations that forward access did not rebuild, in charge order.
+    /// Standalone declarations have no member index.
+    pub fn skipped_rebuilds(&self) -> &[Option<u64>] {
+        &self.skipped_rebuilds
+    }
+
+    /// Write the P7 list of rebuild results for this forward frame.
+    ///
+    /// # Errors
+    /// Returns the sink error if the records cannot be written.
+    pub fn write_rebuild_results<W: std::io::Write + ?Sized>(
+        &self,
+        sink: &mut W,
+    ) -> std::io::Result<()> {
+        use purrdf_lex::cbor::head::write_head;
+
+        write_head(sink, 4, self.skipped_rebuilds.len() as u64)?;
+        for &member in self.skipped_rebuilds() {
+            sink.write_all(&[0x82])?;
+            crate::v2::fields::write_option(sink, member, |sink, index| {
+                write_head(sink, 0, index)
+            })?;
+            sink.write_all(&[0x81, 4])?;
+        }
+        Ok(())
+    }
+
     pub(super) fn try_clone(&self) -> Result<Self, std::collections::TryReserveError> {
         let mut signatures = Vec::new();
         signatures.try_reserve_exact(self.signatures.len())?;
         signatures.extend_from_slice(&self.signatures);
+        let mut skipped_rebuilds = Vec::new();
+        skipped_rebuilds.try_reserve_exact(self.skipped_rebuilds.len())?;
+        skipped_rebuilds.extend_from_slice(&self.skipped_rebuilds);
         Ok(Self {
             class: self.class,
             authenticated: self.authenticated,
@@ -201,6 +232,7 @@ impl FrameFoldResult {
             checks: self.checks,
             findings: self.findings,
             signatures,
+            skipped_rebuilds,
         })
     }
     const fn key(&self) -> (u64, u64) {

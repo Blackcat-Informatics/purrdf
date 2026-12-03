@@ -5307,6 +5307,48 @@ fn recipes_use_prior_frames_and_every_unit_in_their_own_pack() {
 }
 
 #[test]
+fn forward_rebuild_records_keep_the_declaration_member_index() {
+    use purrdf_gts::v2::forward::{Event, FrameFoldChange, ResultCursor, Stream};
+
+    for (bytes, expected) in [
+        (
+            include_bytes!("fixtures/v2/P4/rebuild-unit-after-recipe.units-first.bin").as_slice(),
+            [0x81, 0x82, 0x81, 1, 0x81, 4].as_slice(),
+        ),
+        (
+            include_bytes!("fixtures/v2/P4/rebuild-unit-after-recipe.pack-recipe-last.bin")
+                .as_slice(),
+            [0x81, 0x82, 0x82, 2, 2, 0x81, 4].as_slice(),
+        ),
+    ] {
+        let mut stream = Stream::new(ReadCapacity::default());
+        let mut records = Vec::new();
+        let mut collect = |frame: &purrdf_gts::v2::forward::FrameFoldResult| {
+            if !frame.skipped_rebuilds().is_empty() {
+                let mut record = Vec::new();
+                frame.write_rebuild_results(&mut record).unwrap();
+                records.push(record);
+            }
+        };
+        stream
+            .feed(bytes, |event| {
+                if let Event::Fold(frame) = event {
+                    collect(&frame);
+                }
+            })
+            .unwrap();
+        stream
+            .result_delta(true, &mut ResultCursor::default(), |change| {
+                if let FrameFoldChange::Set(frame) = change {
+                    collect(frame);
+                }
+            })
+            .unwrap();
+        assert_eq!(records, [expected]);
+    }
+}
+
+#[test]
 fn failed_pack_unit_digests_leave_other_declarations_and_the_commit_readable() {
     let one = include_bytes!("fixtures/v2/P4/pack-member-digest.one-failing.bin");
     let named_blob = second(one).blobs[0].name;

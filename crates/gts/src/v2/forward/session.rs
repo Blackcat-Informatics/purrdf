@@ -741,6 +741,7 @@ impl EndChain<'_> {
             .decoded_snapshot_error(&envelope, decoded)
             .or(payload_malformed);
         let (malformed, claim) = envelope.commit_claim(&wire, payload_malformed, budget.payload);
+        let mut skipped_rebuilds = Vec::new();
         let mut findings = FrameFindings {
             wire: malformed.filter(|_| kind != Some(FrameType::Parity)),
             ..FrameFindings::default()
@@ -952,7 +953,8 @@ impl EndChain<'_> {
             match result {
                 Ok(Some(checks)) => {
                     findings.unit_mismatches = checks.unit_mismatches;
-                    findings.rebuild_not_run = checks.rebuild_not_run;
+                    findings.rebuild_not_run = !checks.skipped_rebuilds.is_empty();
+                    skipped_rebuilds = checks.skipped_rebuilds;
                 }
                 Ok(None) => {}
                 Err(error) if matches!(kind, FrameType::Sealed | FrameType::Keys) => {
@@ -1000,6 +1002,7 @@ impl EndChain<'_> {
             },
             findings,
             signatures: signature_checks,
+            skipped_rebuilds,
         };
         if let Some(key) = pending_key {
             self.seals.wait(key, result, link.effective_identifier);
@@ -3674,6 +3677,7 @@ impl Segment {
                 stopped,
             )?;
         }
+        let mut skipped_rebuilds = Vec::new();
         let mut findings = FrameFindings {
             wire: checked
                 .malformed
@@ -3773,8 +3777,9 @@ impl Segment {
                     if suppression {
                         self.authentication.count_folded_suppression(authenticates);
                     }
-                    if let Some(checks) = checks {
-                        findings.rebuild_not_run = checks.rebuild_not_run;
+                    if let Some(mut checks) = checks {
+                        findings.rebuild_not_run = !checks.skipped_rebuilds.is_empty();
+                        skipped_rebuilds = std::mem::take(&mut checks.skipped_rebuilds);
                         findings.unit_mismatches = checks.unit_mismatches;
                         emit(Event::Content {
                             segment,
@@ -3813,6 +3818,7 @@ impl Segment {
             },
             findings,
             signatures: signature_checks,
+            skipped_rebuilds,
         };
         if let Some(key) = pending_key {
             self.seals.wait(key, result, link.effective_identifier);
