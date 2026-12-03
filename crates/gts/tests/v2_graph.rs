@@ -1179,6 +1179,16 @@ fn canonical_structure_counts_an_unreferenced_packed_chunk_before_a_bad_commit()
         },
     );
     assert_eq!(limited.item_refusal.unwrap().offset, commit_offset);
+    let extents: Vec<_> = limited.segments_with_extents().collect();
+    let [extent] = extents.as_slice() else {
+        panic!("the readable segment survives the item cutoff");
+    };
+    assert_eq!(extent.ordinal, 0);
+    assert_eq!(extent.bytes, 0..commit_offset);
+    assert!(matches!(
+        extent.opener,
+        Some(fixture_v2::forward::OpenerState::Readable { .. })
+    ));
     assert_eq!(limited.unreferenced_units, [*unit]);
     let report = graph
         .label_read(

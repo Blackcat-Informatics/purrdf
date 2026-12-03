@@ -365,6 +365,7 @@ pub struct RdfGraph<'a> {
     labelling_size: Option<u128>,
     read_labelling: Option<Box<ReadContentLabelling>>,
     ordinary_folds: Vec<Option<bool>>,
+    readable_openers: Vec<(u64, usize, OpenerState)>,
     own_segments: OwnSegments<'a>,
     state_source: StateSource<'a>,
 }

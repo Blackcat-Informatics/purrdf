@@ -111,7 +111,6 @@ pub(in crate::v2) struct OwnSegment<'a> {
     lookahead: Lookahead<'a>,
     wire: Range<usize>,
     size: u128,
-    state: OpenerState,
 }
 
 /// Original extent and accepted opener evidence of a whole-read segment.
@@ -192,8 +191,9 @@ impl RdfGraph<'_> {
     /// Native opener observations and P7 segment extents, in file order.
     pub fn segments_with_extents(&self) -> impl Iterator<Item = SegmentExtent> + '_ {
         let mut readable = self
-            .own_segments()
-            .map(|segment| (segment.ordinal, segment.offset(), Some(segment.state)))
+            .readable_openers
+            .iter()
+            .map(|&(ordinal, offset, state)| (ordinal, offset, Some(state)))
             .peekable();
         let mut skipped = self
             .skipped_segments
@@ -318,6 +318,17 @@ impl<'a> GraphReader<'a, '_> {
             offset: opener.start,
             failure: cause.into(),
         };
+        // Report the opener even if an item ceiling later discards this
+        // segment's replay checkpoint and the file's fold.
+        push(
+            &mut self.graph.readable_openers,
+            (
+                segment.file_ordinal,
+                opener.start,
+                OpenerState::from_header(header),
+            ),
+        )
+        .map_err(error)?;
         let wire = self.graph.frame_wire.len();
         let segment = OwnSegment {
             ordinal: segment.file_ordinal,
@@ -328,7 +339,6 @@ impl<'a> GraphReader<'a, '_> {
             lookahead: Lookahead::capture(items, segment.file_ordinal, opener.start)?,
             wire: wire..wire,
             size: 0,
-            state: OpenerState::from_header(header),
         };
         push(&mut self.graph.own_segments.0, segment).map_err(error)
     }
