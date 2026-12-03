@@ -7,8 +7,8 @@ use crate::FastMap;
 use crate::v2::references::StateCatalog;
 use crate::v2::{
     BlobEntry, DIGEST_LENGTH, ExternalBlob, FormedBudget, Item, PayloadBudget, RdfFold,
-    ReadCapacity, ReadError, ReadFailure, ReferenceFindings, ReferenceFold, ResyncReach,
-    SignatureInputs, StateLocation, VerifiedBlob,
+    ReadCapacity, ReadError, ReadFailure, RebuildResult, ReferenceFindings, ReferenceFold,
+    ResyncReach, SignatureInputs, StateLocation, VerifiedBlob,
 };
 
 use super::{GraphReader, HeldItems, RdfGraph, RebuildBudget, decode_opener};
@@ -29,6 +29,7 @@ pub struct StateFold<'a> {
     pub external_blobs: Vec<ExternalBlob<'a>>,
     /// Folded blob declarations grouped by name.
     pub blob_set: Vec<BlobEntry<'a>>,
+    pub(in crate::v2) rebuilds: Vec<RebuildResult>,
 }
 
 #[derive(Default)]
@@ -168,6 +169,7 @@ impl<'a> StateSource<'a> {
             blobs: graph.blobs,
             external_blobs: graph.external_blobs,
             blob_set: graph.blob_set,
+            rebuilds: graph.rebuilds,
         })
     }
 }

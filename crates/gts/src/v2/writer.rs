@@ -638,6 +638,49 @@ mod tests {
     };
 
     #[test]
+    fn refused_recipe_observes_units_through_each_naming_commit() {
+        use super::blob::{RecipeKind, recipe_content, recipe_payload};
+        use crate::v2::{RebuildState, ValueName};
+
+        let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+        let first = ValueName::of(b"prefix");
+        let later = ValueName::of(b"later");
+        writer.append_chunk(b"prefix", &first.digest).unwrap();
+        let payload = recipe_payload([first, later].into_iter()).unwrap();
+        let name = ValueName::of(b"prefixlater");
+        writer
+            .append(FrameType::Recipe, &payload.0, |out| {
+                recipe_content(out, name, RecipeKind::Blob(None), 2)
+            })
+            .unwrap();
+        let before_unit = writer.add_commit().unwrap();
+        writer.append_chunk(b"later", &later.digest).unwrap();
+        let after_unit = writer.add_commit().unwrap();
+
+        let bytes = writer.into_inner();
+        let capacity = ReadCapacity {
+            rebuilt_bytes: 10,
+            ..ReadCapacity::default()
+        };
+        let ReadGraph::Second(file) = read(&bytes, capacity).unwrap() else {
+            panic!("expected generation 2");
+        };
+        let [body] = file.rebuilds.as_slice() else {
+            panic!("expected one whole-read recipe result");
+        };
+        assert_eq!(body.state, RebuildState::Refused { count: 11 });
+        assert!(!body.has_all_units);
+        for (commit, all_units) in [(before_unit, false), (after_unit, true)] {
+            let state = file.read_state(&commit).unwrap().unwrap();
+            let [recipe] = state.rebuilds.as_slice() else {
+                panic!("expected one state recipe result");
+            };
+            assert_eq!(recipe.state, body.state);
+            assert_eq!(recipe.has_all_units, all_units);
+        }
+    }
+
+    #[test]
     fn stream_profile_counts_through_a_linked_commit_with_an_invalid_count() {
         use crate::v2::forward::{Event, ResultCursor, Stream};
         use crate::v2::{Profile, ProfileCheck, StreamCheck};

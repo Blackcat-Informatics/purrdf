@@ -96,13 +96,22 @@ impl VisibilityProgress {
 
 impl GraphReader<'_, '_> {
     pub(super) fn observe_reference_frame(
-        &self,
+        &mut self,
         kind: FrameType,
         mut content: Fields<'_>,
         payload: &[u8],
         offset: usize,
         segment: &mut Segment<'_>,
     ) -> Result<(), ReadFailure> {
+        // This path receives a decoded inner reference frame before its
+        // body is judged. The outer envelope has already been recorded.
+        if kind == FrameType::Suppress
+            && self.graph.frame_wire.last().is_some_and(|outer| {
+                outer.offset == offset && outer.frame_type == Some(FrameType::Sealed as u64)
+            })
+        {
+            self.graph.profile_suppressions += 1;
+        }
         content.record(1)?;
         let count = content.uint()?;
         let at = ReferenceLocation {
