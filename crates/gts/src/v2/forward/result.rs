@@ -234,12 +234,20 @@ pub struct ResultCursor {
     profile: Vec<crate::v2::ProfileViolation>,
 }
 
+pub(super) struct CursorProjection {
+    pub(super) folds: Vec<FrameFoldResult>,
+    pub(super) storage: Vec<StorageFinding>,
+    pub(super) openers: Vec<super::SegmentOpener>,
+    pub(super) sealing: Vec<super::SealNotice>,
+    pub(super) profile: Vec<crate::v2::ProfileViolation>,
+}
+
 impl ResultCursor {
-    pub(super) fn advance_profile(
-        &mut self,
+    fn prepare_profile(
+        &self,
         mut profile: Vec<crate::v2::ProfileViolation>,
         changes: &mut PointChanges,
-    ) -> Result<(), ReadFailure> {
+    ) -> Result<Vec<crate::v2::ProfileViolation>, ReadFailure> {
         profile.sort_unstable_by_key(|finding| finding.key());
         let mut previous = self.profile.iter().peekable();
         for &finding in &profile {
@@ -253,19 +261,22 @@ impl ResultCursor {
         for old in previous {
             changes.profile(*old, false)?;
         }
-        self.profile = profile;
-        Ok(())
+        Ok(profile)
     }
 
     pub(super) fn advance(
         &mut self,
         observation: &Observation,
-        folds: Vec<FrameFoldResult>,
-        mut storage: Vec<StorageFinding>,
-        openers: Vec<super::SegmentOpener>,
-        mut sealing: Vec<super::SealNotice>,
+        projection: CursorProjection,
         mut deliver: impl FnMut(FrameFoldChange<'_>),
     ) -> Result<PointChanges, ReadFailure> {
+        let CursorProjection {
+            folds,
+            mut storage,
+            openers,
+            mut sealing,
+            profile,
+        } = projection;
         storage.sort_unstable_by_key(|finding| finding.offset);
         let mut changes = observation.changes(self.previous.as_ref());
         let mut previous = self.projected_storage.iter().peekable();
@@ -301,7 +312,6 @@ impl ResultCursor {
         for old in previous {
             changes.seal_notice(*old, false)?;
         }
-        self.sealing = sealing;
         let mut previous = self.openers.iter().peekable();
         for opener in &openers {
             while let Some(old) = previous.next_if(|old| old.segment < opener.segment) {
@@ -314,6 +324,7 @@ impl ResultCursor {
         for old in previous {
             crate::v2::fields::push(&mut changes.openers, OpenerChange::Remove(old.segment))?;
         }
+        let profile = self.prepare_profile(profile, &mut changes)?;
         let mut previous = self.folds.iter().peekable();
         for frame in &folds {
             while let Some(old) = previous.next_if(|old| old.key() < frame.key()) {
@@ -335,6 +346,8 @@ impl ResultCursor {
         self.folds = folds;
         self.projected_storage = storage;
         self.openers = openers;
+        self.sealing = sealing;
+        self.profile = profile;
         self.previous = Some(*observation);
         Ok(changes)
     }

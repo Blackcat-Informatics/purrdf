@@ -1299,10 +1299,17 @@ impl<'keys> Stream<'keys> {
             self.retained_observation(false, &mut self.context.payload.clone(), &mut output)?
         };
         admission?;
-        let mut changes =
-            cursor.advance(&observation, folds, storage, openers, sealing, deliver)?;
-        cursor.advance_profile(profile, &mut changes)?;
-        Ok(changes)
+        cursor.advance(
+            &observation,
+            crate::v2::forward::result::CursorProjection {
+                folds,
+                storage,
+                openers,
+                sealing,
+                profile,
+            },
+            deliver,
+        )
     }
 
     /// Supply the current EOF summary and the fold states of frames considered
