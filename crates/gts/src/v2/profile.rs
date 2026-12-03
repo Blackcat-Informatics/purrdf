@@ -567,6 +567,105 @@ fn report_interval(
     Ok(())
 }
 
+/// The current interval's check is provisional until a valid commit or EOF.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Cadence {
+    count: u64,
+    first_excess: Option<u64>,
+}
+
+impl Cadence {
+    pub(super) fn frame(
+        &mut self,
+        segment: u64,
+        position: u64,
+        valid_commit: bool,
+    ) -> Option<ProfileViolation> {
+        if valid_commit {
+            return self.close(segment);
+        }
+        // A counted frame has a distinct positive position in this interval.
+        self.count += 1;
+        if self.count == COMMIT_CADENCE + 1 {
+            self.first_excess = Some(position);
+        }
+        None
+    }
+
+    pub(super) fn finding(self, segment: u64) -> Option<ProfileViolation> {
+        self.first_excess.map(|position| {
+            ProfileViolation::stream(segment, StreamCheck::CommitInterval, position, self.count)
+        })
+    }
+
+    pub(super) fn close(&mut self, segment: u64) -> Option<ProfileViolation> {
+        std::mem::take(self).finding(segment)
+    }
+}
+
+/// Only the last reaching item can accept parity.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct ParityCadence {
+    reaching: Option<Reached>,
+}
+
+impl ParityCadence {
+    /// Return a completed parity count. It becomes a finding only when a
+    /// subsequent ordinary frame makes the preceding item's spans due.
+    pub(super) fn advance(&mut self, position: u64, extent: Range<u64>) -> Option<(u64, u64)> {
+        std::mem::replace(&mut self.reaching, Reached::new(position, extent))
+            .and_then(Reached::missing)
+    }
+
+    pub(super) fn parity(&mut self, position: u64, span: Range<u64>) {
+        if let Some(last) = &mut self.reaching {
+            last.observe(position, span);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Reached {
+    position: u64,
+    first: u64,
+    count: u64,
+    covered: u64,
+}
+
+impl Reached {
+    fn new(position: u64, extent: Range<u64>) -> Option<Self> {
+        let span = SPAN_BYTES as u64;
+        let first = extent.start / span;
+        let count = extent.end / span - first;
+        (count != 0).then_some(Self {
+            position,
+            first,
+            count,
+            covered: 0,
+        })
+    }
+
+    fn observe(&mut self, position: u64, span: Range<u64>) {
+        let bytes = SPAN_BYTES as u64;
+        let Some(slot) = position
+            .checked_sub(self.position)
+            .and_then(|distance| distance.checked_sub(1))
+            .filter(|&slot| slot < self.count)
+        else {
+            return;
+        };
+        let start = (self.first + slot) * bytes;
+        if span == (start..start + bytes) {
+            self.covered += 1;
+        }
+    }
+
+    fn missing(self) -> Option<(u64, u64)> {
+        let count = self.count - self.covered;
+        (count != 0).then_some((self.position, count))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -742,104 +841,6 @@ mod tests {
 
         evaluate_whole(&mut graph).unwrap();
 
-        assert!(graph.profile_violations.is_empty());
-    }
-}
-/// The current interval's check is provisional until a valid commit or EOF.
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Cadence {
-    count: u64,
-    first_excess: Option<u64>,
-}
-
-impl Cadence {
-    pub(super) fn frame(
-        &mut self,
-        segment: u64,
-        position: u64,
-        valid_commit: bool,
-    ) -> Option<ProfileViolation> {
-        if valid_commit {
-            return self.close(segment);
-        }
-        // A counted frame has a distinct positive position in this interval.
-        self.count += 1;
-        if self.count == COMMIT_CADENCE + 1 {
-            self.first_excess = Some(position);
-        }
-        None
-    }
-
-    pub(super) fn finding(self, segment: u64) -> Option<ProfileViolation> {
-        self.first_excess.map(|position| {
-            ProfileViolation::stream(segment, StreamCheck::CommitInterval, position, self.count)
-        })
-    }
-
-    pub(super) fn close(&mut self, segment: u64) -> Option<ProfileViolation> {
-        std::mem::take(self).finding(segment)
-    }
-}
-
-/// Only the last reaching item can accept parity.
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct ParityCadence {
-    reaching: Option<Reached>,
-}
-
-impl ParityCadence {
-    /// Return a completed parity count. It becomes a finding only when a
-    /// subsequent ordinary frame makes the preceding item's spans due.
-    pub(super) fn advance(&mut self, position: u64, extent: Range<u64>) -> Option<(u64, u64)> {
-        std::mem::replace(&mut self.reaching, Reached::new(position, extent))
-            .and_then(Reached::missing)
-    }
-
-    pub(super) fn parity(&mut self, position: u64, span: Range<u64>) {
-        if let Some(last) = &mut self.reaching {
-            last.observe(position, span);
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Reached {
-    position: u64,
-    first: u64,
-    count: u64,
-    covered: u64,
-}
-
-impl Reached {
-    fn new(position: u64, extent: Range<u64>) -> Option<Self> {
-        let span = SPAN_BYTES as u64;
-        let first = extent.start / span;
-        let count = extent.end / span - first;
-        (count != 0).then_some(Self {
-            position,
-            first,
-            count,
-            covered: 0,
-        })
-    }
-
-    fn observe(&mut self, position: u64, span: Range<u64>) {
-        let bytes = SPAN_BYTES as u64;
-        let Some(slot) = position
-            .checked_sub(self.position)
-            .and_then(|distance| distance.checked_sub(1))
-            .filter(|&slot| slot < self.count)
-        else {
-            return;
-        };
-        let start = (self.first + slot) * bytes;
-        if span == (start..start + bytes) {
-            self.covered += 1;
-        }
-    }
-
-    fn missing(self) -> Option<(u64, u64)> {
-        let count = self.count - self.covered;
-        (count != 0).then_some((self.position, count))
+        assert_eq!(graph.profile_violations, []);
     }
 }
