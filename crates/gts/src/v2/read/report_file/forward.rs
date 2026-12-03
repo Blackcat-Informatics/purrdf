@@ -199,6 +199,9 @@ impl ForwardSegmentReport<'_> {
         let Some(progress) = self.progress else {
             return Ok(());
         };
+        if self.frames.len() as u64 != progress.frame_records {
+            return Err(missing("GTS segment coverage has incomplete frame records"));
+        }
         let mut ordinary = 0;
         let mut committed = 0;
         for frame in self.frames {
@@ -584,6 +587,139 @@ mod tests {
             .write(&mut output)
             .expect("complete commit coverage is valid");
         assert_ne!(output, [0_u8; 0]);
+    }
+
+    #[test]
+    fn segment_coverage_requires_transparent_frame_records() {
+        use crate::v2::{RdfFold, write_indexed_rdf_segment};
+        use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
+
+        let bytes = write_indexed_rdf_segment(
+            &RdfFold::default(),
+            Limit::new(0),
+            &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+            Vec::new(),
+        )
+        .expect("an empty RDF fold can close with parity");
+        let mut stream = Stream::new(ReadCapacity::default());
+        let mut opener = None;
+        let mut frames = Vec::new();
+        stream
+            .feed(&bytes, |event| match event {
+                Event::Opener(item) => opener = Some(item),
+                Event::Fold(frame) => frames.push(frame),
+                _ => {}
+            })
+            .unwrap();
+        let changes = stream
+            .result_delta(true, &mut ResultCursor::default(), |_| {
+                panic!("all authored frames have settled")
+            })
+            .unwrap();
+        let [SegmentProgressChange::Set(progress)] = changes.segments().collect::<Vec<_>>()[..]
+        else {
+            panic!("expected progress for one segment");
+        };
+        let mut report =
+            ForwardSegmentReport::new(opener.unwrap(), bytes.len() as u64, Some(progress));
+        report.frames = &frames;
+        report
+            .write(&mut Vec::new())
+            .expect("complete report is valid");
+
+        let len = frames.len();
+        assert_eq!(frames[len - 1].class, FrameClass::Transparent);
+        report.frames = &frames[..len - 1];
+        let mut output = Vec::new();
+        let failure = report
+            .write(&mut output)
+            .expect_err("a transparent frame is still required evidence");
+        assert_eq!(failure.kind(), io::ErrorKind::InvalidData);
+        assert!(output.is_empty());
+    }
+
+    #[test]
+    fn saved_point_rejects_a_later_healed_frame_at_the_same_extent() {
+        use crate::v2::forward::FrameFoldChange;
+        use crate::v2::{FrameField, Item};
+
+        let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+        writer.add_blob(b"first frame", None).unwrap();
+        writer.add_blob(b"healing witness", None).unwrap();
+        let mut bytes = writer.into_inner();
+        let first = Item::first(&bytes).unwrap().unwrap().bytes().len();
+        let item = Item::first(&bytes[first..]).unwrap().unwrap();
+        let end = first + item.bytes().len();
+        let frame = item.frame().unwrap().unwrap();
+        let identifier = first + frame.start(FrameField::Identifier) + 2;
+        bytes[identifier] ^= 1;
+
+        let mut stream = Stream::new(ReadCapacity::default());
+        let mut opener = None;
+        stream
+            .feed(&bytes[..end], |event| {
+                if let Event::Opener(item) = event {
+                    opener = Some(item);
+                }
+            })
+            .unwrap();
+        let mut cursor = ResultCursor::default();
+        let mut broken = None;
+        let point = stream
+            .result_delta(false, &mut cursor, |change| {
+                if let FrameFoldChange::Set(frame) = change {
+                    broken = Some(frame.try_clone().unwrap());
+                }
+            })
+            .unwrap();
+        let [SegmentProgressChange::Set(progress)] = point.segments().collect::<Vec<_>>()[..]
+        else {
+            panic!("expected saved progress for one segment");
+        };
+        let broken = broken.expect("broken frame is temporary evidence");
+        assert_eq!(broken.checks.link, LinkState::Broken);
+        let mut report = ForwardSegmentReport::new(opener.unwrap(), end as u64, Some(progress));
+        report.uncommitted = point.iter().find_map(|change| match change {
+            PointChange::UncommittedTail { segment: 0, tail } => tail,
+            _ => None,
+        });
+        report.frames = core::slice::from_ref(&broken);
+        let labelling = ReadLabellingLimits::default();
+        let mut before = Vec::new();
+        stream
+            .write_segmented_read_result(&cursor, &[report], labelling, &mut before)
+            .expect("the original captured report is valid");
+
+        let mut healed = None;
+        stream
+            .feed(&bytes[end..], |event| {
+                if let Event::Fold(frame) = event
+                    && frame.position == broken.position
+                {
+                    healed = Some(frame);
+                }
+            })
+            .unwrap();
+        let healed = healed.expect("the witness settles the healed frame");
+        assert_eq!(healed.checks.link, LinkState::Healed);
+        assert_eq!(
+            (healed.offset, healed.length),
+            (broken.offset, broken.length)
+        );
+
+        let mut after = Vec::new();
+        stream
+            .write_segmented_read_result(&cursor, &[report], labelling, &mut after)
+            .expect("a saved point is independent of later input");
+        assert_eq!(after, before);
+
+        report.frames = core::slice::from_ref(&healed);
+        after.clear();
+        let failure = stream
+            .write_segmented_read_result(&cursor, &[report], labelling, &mut after)
+            .expect_err("a later frame cannot replace saved temporary evidence");
+        assert_eq!(failure.kind(), io::ErrorKind::InvalidData);
+        assert!(after.is_empty());
     }
 
     #[test]

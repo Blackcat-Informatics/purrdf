@@ -318,6 +318,7 @@ pub struct UncommittedFrameTail {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SegmentProgress {
+    pub(in crate::v2) frame_records: u64,
     /// Ordinary frames before the first broken ordinary link.
     pub anchored_frames: u64,
     /// Ordinary frames through the last valid commit.
@@ -426,6 +427,10 @@ impl ResultCursor {
             Some(observation) => Some(observation.point),
             None => None,
         }
+    }
+
+    pub(super) fn projected_frames(&self) -> &[FrameFoldResult] {
+        &self.folds
     }
 
     fn prepare_tails(

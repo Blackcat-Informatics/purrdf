@@ -669,6 +669,7 @@ fn segment_progress(
         _ => None,
     };
     SegmentProgress {
+        frame_records: chain.frame_records(),
         anchored_frames: chain.anchored(),
         committed_frames: chain.committed(),
         authentication: authentication.summary(ordinal),
@@ -1565,13 +1566,11 @@ impl<'keys> Stream<'keys> {
                 output,
             );
         }
-        // A live result can replace a known failed item with a complete
-        // resync candidate, without settling the arrival listing. A merely
-        // incomplete item, however, cannot lose framing until declared end.
-        if !output.end || self.stop.is_some() {
-            return Ok(None);
-        }
-        if let Some(pending) = &self.pending
+        // A failed read decides a complete frame that still needs a witness.
+        // An incomplete item does not itself lose framing without declared end.
+        let read_failed = matches!(self.stop, Some(Tail::ReadFailed { .. }));
+        if (output.end || read_failed)
+            && let Some(pending) = &self.pending
             && !pending.framing_decided
         {
             let last = self.previous.as_ref().expect("the pending frame was last");
@@ -1588,7 +1587,7 @@ impl<'keys> Stream<'keys> {
                 return Ok(result);
             }
         }
-        if input.start() == input.end() {
+        if !output.end || read_failed || input.start() == input.end() {
             return Ok(None);
         }
         let run = CompleteRun::new(input.end(), remaining);
@@ -2207,9 +2206,8 @@ impl<'keys> Stream<'keys> {
     ) -> Result<(), ReadFailure> {
         while self.stop.is_none() && self.lost.is_none() && self.legacy.is_none() {
             let Some(loss) = &self.complete_loss else {
-                if end
-                    && (self.project_pending_recovery(emit)?
-                        || self.project_incomplete_recovery(emit)?)
+                if ((end || read_failed) && self.project_pending_recovery(emit)?)
+                    || (end && self.project_incomplete_recovery(emit)?)
                 {
                     continue;
                 }
@@ -2268,8 +2266,8 @@ impl<'keys> Stream<'keys> {
         let Some(pending) = self.pending.as_ref().filter(|frame| !frame.framing_decided) else {
             return Ok(false);
         };
-        // A pending frame without a witness fails at declared end. It is
-        // the first framing loss, before any item still in flight.
+        // A pending frame without a witness fails at declared end or a
+        // failed read. It is the first framing loss, before any item in flight.
         let last = self.previous.as_ref().expect("the pending frame was last");
         let input = &self.input.prefix;
         let Some((failed, after)) = last.prefix.whole().zip(input.whole()) else {

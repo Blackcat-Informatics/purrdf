@@ -38,6 +38,24 @@ impl Stream<'_> {
                 "GTS result cursor has no observed point",
             )
         })?;
+        if cursor.projected_frames().iter().any(|projected| {
+            let supplied = usize::try_from(projected.segment)
+                .ok()
+                .and_then(|ordinal| segments.get(ordinal))
+                .and_then(|segment| {
+                    segment
+                        .frames
+                        .binary_search_by_key(&projected.position, |frame| frame.position)
+                        .ok()
+                        .map(|index| &segment.frames[index])
+                });
+            supplied != Some(projected)
+        }) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "GTS supplied frame records disagree with the captured projection",
+            ));
+        }
         let header = ReportHeader {
             readers: ReaderClaim::FirstAndSecond,
             read: self.limits,

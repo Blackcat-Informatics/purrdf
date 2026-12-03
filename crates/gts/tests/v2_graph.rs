@@ -3511,10 +3511,26 @@ fn a_recovered_closing_index_reports_a_disagreement_without_admitting_its_claim(
         .unwrap();
     let clean = include_bytes!("fixtures/v2/P5/parity-base.bin");
     let signatures = fixture_v2::SignatureInputs::default();
-    for (bytes, recovered) in [(recovered.as_slice(), true), (clean.as_slice(), false)] {
-        let outcome =
+    for (bytes, recovered, failed) in [
+        (recovered.as_slice(), true, false),
+        (recovered.as_slice(), true, true),
+        (clean.as_slice(), false, false),
+    ] {
+        let outcome = if failed {
+            fixture_v2::read_v2_with_failed_source(
+                bytes,
+                fixture_v2::SourceReadFailure {
+                    offset: bytes.len() as u64,
+                    length: 64,
+                },
+                ReadLimits::default(),
+                &signatures,
+                None,
+            )
+        } else {
             fixture_v2::read_with_file_outcome(bytes, ReadLimits::default(), &signatures, None)
-                .unwrap();
+        }
+        .unwrap();
         let fixture_v2::WholeFileRead::Opened(file) = outcome else {
             panic!("the fixture opens a file");
         };
@@ -3543,7 +3559,7 @@ fn a_recovered_closing_index_reports_a_disagreement_without_admitting_its_claim(
                 fields[0] == Value::from(18_u64) && fields[1] == digest_finding
             })
             .count();
-        assert_eq!(count, usize::from(recovered));
+        assert_eq!(count, usize::from(recovered && !failed));
         if recovered {
             assert_eq!(index.position, 6);
         }

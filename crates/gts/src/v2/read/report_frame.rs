@@ -223,7 +223,7 @@ impl RdfGraph<'_> {
             push(&mut findings, report.finding(finding)).map_err(allocation)?;
         }
         self.append_sealing_findings(wire, report, detail, keys, &mut findings)?;
-        findings[content_start..].sort_unstable();
+        order_report_content(&mut findings, content_start);
         let scope = self
             .seal_scope_violations
             .binary_search(&wire.offset)
@@ -363,7 +363,8 @@ impl RdfGraph<'_> {
             .filter(|index| index.offset == wire.offset);
         let digest_mismatch = closing.is_some_and(|check| !check.content_digest_matches)
             || observed.is_some_and(|index| {
-                index.fold_claims.is_none()
+                self.source_read_failure().is_none()
+                    && index.fold_claims.is_none()
                     && prefix.is_some()
                     && label.is_some_and(|label| {
                         label.content_digest.as_ref().is_ok_and(|digest| {
@@ -1023,7 +1024,7 @@ impl FrameFoldResult {
         {
             push(&mut findings, finding).map_err(super::report_file::allocation)?;
         }
-        findings[content_start..].sort_unstable();
+        order_report_content(&mut findings, content_start);
 
         for finding in self.after_content_findings(tail, forbidden) {
             push(&mut findings, report.finding(finding)).map_err(super::report_file::allocation)?;
@@ -1374,6 +1375,16 @@ const fn bare_frame_finding(position: u64, code: u64) -> WireFinding {
         offset: None,
         length: None,
         count: None,
+    }
+}
+
+fn order_report_content(findings: &mut Vec<WireFinding>, start: usize) {
+    let content = &mut findings[start..];
+    content.sort_unstable();
+    // A later layout decision can make a broken frame malformed. Keep its
+    // link state and independent checks but do not issue a second finding.
+    if content.iter().any(|finding| finding.code == 7) {
+        findings.retain(|finding| finding.code != 11);
     }
 }
 

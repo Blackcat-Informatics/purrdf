@@ -193,7 +193,7 @@ impl RdfGraph<'_> {
         let mut readable = self
             .readable_openers
             .iter()
-            .map(|&(ordinal, offset, state)| (ordinal, offset, Some(state)))
+            .map(|(ordinal, extent, state)| (*ordinal, extent.start, Some(*state)))
             .peekable();
         let mut skipped = self
             .skipped_segments
@@ -329,7 +329,7 @@ impl<'a> GraphReader<'a, '_> {
             &mut self.graph.readable_openers,
             (
                 segment.file_ordinal,
-                opener.start,
+                opener.clone(),
                 OpenerState::from_header(header),
             ),
         )

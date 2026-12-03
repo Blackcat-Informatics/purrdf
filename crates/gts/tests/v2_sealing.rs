@@ -781,35 +781,42 @@ fn a_late_keys_envelope_reports_the_earlier_clear_index() {
         input = &input[item.len()..];
         item
     });
-    let reordered = [header, index, keys].concat();
-    let ReadGraph::Second(graph) = read_with_limits(&reordered, ReadLimits::default()).unwrap()
-    else {
-        panic!("expected a generation two graph")
-    };
-    assert_eq!(
-        graph.frame_wire[0].frame_type,
-        Some(FrameType::Index as u64)
-    );
-    assert_eq!(graph.frame_wire[1].frame_type, Some(FrameType::Keys as u64));
-    let mut encoded = Vec::new();
-    graph.write_frame_read_result(0, 1, &mut encoded).unwrap();
-    let decoded = cbor::decode_deterministic(&encoded, cbor::Limits::DEFAULT).unwrap();
-    let frame = decoded.as_array().unwrap();
     let unsigned = |value: &Value| value.as_integer().and_then(|n| u64::try_from(n).ok());
     let present = |value: &Value| value.as_array().unwrap().get(1).and_then(unsigned);
-    let mut forbidden = frame[10]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| f.as_array().unwrap())
-        .filter(|f| unsigned(&f[0]) == Some(7) && present(&f[1]) == Some(10));
-    let finding = forbidden
-        .next()
-        .expect("late seal keeps the earlier index finding");
-    assert_eq!(present(&finding[3]), Some(1));
-    assert_eq!(present(&finding[4]), Some(header.len() as u64));
-    assert_eq!(present(&finding[5]), Some(index.len() as u64));
-    assert!(forbidden.next().is_none());
+    for (suffix, sealed) in [(&[][..], false), (keys, true)] {
+        let reordered = [header, index, suffix].concat();
+        let ReadGraph::Second(graph) = read_with_limits(&reordered, ReadLimits::default()).unwrap()
+        else {
+            panic!("expected a generation two graph")
+        };
+        assert_eq!(
+            graph.frame_wire[0].frame_type,
+            Some(FrameType::Index as u64)
+        );
+        let mut encoded = Vec::new();
+        graph.write_frame_read_result(0, 1, &mut encoded).unwrap();
+        let decoded = cbor::decode_deterministic(&encoded, cbor::Limits::DEFAULT).unwrap();
+        let frame = decoded.as_array().unwrap();
+        assert_eq!(unsigned(&frame[4]), Some(3), "the link stays broken");
+        let findings = frame[10].as_array().unwrap();
+        let breaks = findings
+            .iter()
+            .filter(|f| unsigned(&f.as_array().unwrap()[0]) == Some(11));
+        assert_eq!(breaks.count(), usize::from(!sealed));
+        let mut forbidden = findings
+            .iter()
+            .map(|f| f.as_array().unwrap())
+            .filter(|f| unsigned(&f[0]) == Some(7) && present(&f[1]) == Some(10));
+        if sealed {
+            let finding = forbidden
+                .next()
+                .expect("late seal keeps the earlier index finding");
+            assert_eq!(present(&finding[3]), Some(1));
+            assert_eq!(present(&finding[4]), Some(header.len() as u64));
+            assert_eq!(present(&finding[5]), Some(index.len() as u64));
+        }
+        assert!(forbidden.next().is_none());
+    }
 }
 
 #[test]
@@ -1371,6 +1378,36 @@ fn compare_sealing_findings(
         "whole encoded findings {label}"
     );
     let observed_segments = segments(&report);
+    for &(ordinal, offset) in &g.sealed_canonical_headers {
+        let index = usize::try_from(ordinal).unwrap();
+        let opener_findings = |item: &Value| {
+            item.as_array().unwrap()[17]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|f| {
+                    let fields = f.as_array().unwrap();
+                    number(&fields[0]) == 7
+                        && optional(&fields[1]) == Some(10)
+                        && optional(&fields[3]) == Some(0)
+                        && optional(&fields[4]) == Some(offset as u64)
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let expected = opener_findings(&segments(file)[index]);
+        assert_eq!(expected.len(), 1, "{label}");
+        assert_eq!(
+            opener_findings(&observed_segments[index]),
+            expected,
+            "{label}"
+        );
+        assert_eq!(
+            number(&observed_segments[index].as_array().unwrap()[8]),
+            3,
+            "{label}"
+        );
+    }
     for (ordinal, finding) in &g.key_findings {
         if matches!(finding.reason, KeyFindingReason::Recipient { .. }) {
             let segment = observed_segments[usize::try_from(*ordinal).unwrap()]

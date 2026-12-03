@@ -11,7 +11,7 @@ use super::report_frame::{at_offset, malformed_code};
 use super::report_records::canonical_check_code;
 use super::{
     FramingDamage, LineageFinding, RdfGraph, ReadFailure, ReadGraph, ResyncPast, ResyncReach,
-    SegmentExtent, WholeFileRead,
+    SegmentExtent, UnprotectedTail, WholeFileRead,
 };
 use crate::v2::fields::{push, write_option, write_uint as uint};
 use crate::v2::forward::{FrameFold, OpaqueReason, OpenerState};
@@ -146,7 +146,7 @@ impl RdfGraph<'_> {
         sink: &mut W,
     ) -> io::Result<()> {
         let frames = at_offset(&self.frame_wire, segment.ordinal, |frame| frame.segment);
-        let findings = self.segment_report_findings(segment, label, frames)?;
+        let findings = self.segment_report_findings(segment, label, frames, parity_by_offset)?;
         array(sink, 18)?;
         uint(sink, segment.ordinal)?;
         uint(sink, segment.bytes.start as u64)?;
@@ -321,6 +321,7 @@ impl RdfGraph<'_> {
         segment: &SegmentExtent,
         label: &SegmentContentLabelling,
         frames: &[FrameWireResult],
+        parity_by_offset: &[usize],
     ) -> io::Result<Vec<(u8, WireFinding)>> {
         let mut findings = Vec::new();
         let mut emit = |step, finding| push(&mut findings, (step, finding)).map_err(allocation);
@@ -341,8 +342,42 @@ impl RdfGraph<'_> {
                 },
             )?;
         }
-        if let Some(tail) = self.unprotected_tail(segment) {
+        let first = parity_by_offset
+            .partition_point(|&index| self.parity_findings[index].offset < segment.bytes.start);
+        let in_segment = parity_by_offset[first..]
+            .partition_point(|&index| self.parity_findings[index].offset < segment.bytes.end);
+        let tail = parity_by_offset[first..first + in_segment]
+            .iter()
+            .filter_map(|&index| {
+                UnprotectedTail::from_parity_finding(&self.parity_findings[index])
+                    .map(|tail| (index, tail))
+            })
+            // Keep the first native finding if several land in this extent.
+            .min_by_key(|&(index, _)| index);
+        if let Some((_, tail)) = tail {
             emit(10, tail.wire_fields())?;
+        }
+        if let Some(&(_, offset)) = at_offset(
+            &self.sealed_canonical_headers,
+            segment.ordinal,
+            |&(ordinal, _)| ordinal,
+        )
+        .first()
+        {
+            let opener = at_offset(&self.readable_openers, segment.ordinal, |entry| entry.0)
+                .first()
+                .map(|(_, extent, _)| extent)
+                .filter(|extent| extent.start == offset)
+                .ok_or_else(|| missing("GTS sealed layout finding has no retained opener"))?;
+            emit(
+                11,
+                malformed(
+                    malformed_code(MalformedReason::ForbiddenCombination),
+                    0,
+                    offset,
+                    opener.len(),
+                ),
+            )?;
         }
         if let Err(refusal) = &label.content_digest {
             emit(15, labelling_finding(refusal)?)?;

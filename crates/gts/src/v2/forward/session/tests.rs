@@ -902,14 +902,14 @@ fn successive_recoveries_use_the_same_retained_suffix() {
 }
 
 #[test]
-fn recovered_suffix_checks_its_pending_frame_at_declared_end() {
+fn complete_pending_frames_can_recover_when_the_input_stops() {
     let mut bytes = SegmentWriter::new(Vec::new()).unwrap().into_inner();
     bytes.push(0x41);
     let first = bytes.len() as u64;
     bytes.extend(rebased_resync(first));
 
-    // Write a valid blob under another header and attach just its frame.
-    // Its payload verifies, but its link fails against the recovered opener.
+    // The blob was written under another header. Its payload verifies, but
+    // its link fails against the resync opener.
     let blob_frame = |payload: &[u8]| {
         let mut writer = SegmentWriter::new(Vec::new()).unwrap();
         writer.add_blob(payload, None).unwrap();
@@ -923,24 +923,45 @@ fn recovered_suffix_checks_its_pending_frame_at_declared_end() {
         .windows(placeholder.len())
         .position(|part| part == placeholder)
         .unwrap();
-    let second = (bytes.len() + inside) as u64;
-    let candidate = rebased_resync(second);
-    let frame = blob_frame(&candidate);
-    assert_eq!(
-        &frame[inside..inside + candidate.len()],
-        candidate.as_slice()
-    );
-    bytes.extend(frame);
 
-    let mut stream = Stream::new(ReadCapacity::default());
-    stream
-        .feed(&bytes, |event| {
-            assert!(!matches!(event, Event::Recovered { .. }));
-        })
-        .unwrap();
-    assert_eq!(projected_resync_offsets(&stream, false), [first]);
-    assert_eq!(projected_resync_offsets(&stream, true), [first, second]);
-    assert_eq!(stream.next_ordinal, 1);
+    // Exercise both a pending frame on the live stream and one in the
+    // private replay after the first scanned recovery.
+    for (mut bytes, mut offsets) in [(rebased_resync(0), vec![]), (bytes, vec![first])] {
+        let last = (bytes.len() + inside) as u64;
+        let candidate = rebased_resync(last);
+        let frame = blob_frame(&candidate);
+        assert_eq!(&frame[inside..inside + candidate.len()], &candidate);
+        bytes.extend(frame);
+        let mut stream = Stream::new(ReadCapacity::default());
+        stream
+            .feed(&bytes, |event| {
+                assert!(!matches!(event, Event::Recovered { .. }));
+            })
+            .unwrap();
+        assert_eq!(projected_resync_offsets(&stream, false), offsets);
+        offsets.push(last);
+        assert_eq!(projected_resync_offsets(&stream, true), offsets);
+
+        let position = bytes.len() as u64;
+        let charged = stream.context.payload.charged();
+        stream.read_failed(5);
+        let mut cursor = ResultCursor::default();
+        stream.result_delta(false, &mut cursor, |_| {}).unwrap();
+        let point = cursor.observed_point().unwrap();
+        assert_eq!(projected_resync_offsets(&stream, false), offsets);
+        assert_eq!(point.position, position);
+        assert_eq!(point.file_end, FileEnd::NotRead);
+        assert_eq!(
+            point.tail,
+            Some(Tail::ReadFailed {
+                offset: position,
+                length: 5
+            })
+        );
+        assert!(!point.end);
+        assert_eq!(stream.context.payload.charged(), charged);
+        assert_eq!(stream.next_ordinal, 1);
+    }
 }
 
 #[test]

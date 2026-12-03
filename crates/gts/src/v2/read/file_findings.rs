@@ -329,6 +329,16 @@ pub struct UnprotectedTail {
 }
 
 impl UnprotectedTail {
+    pub(super) const fn from_parity_finding(finding: &crate::v2::ParityFinding) -> Option<Self> {
+        match finding.kind {
+            crate::v2::ParityFindingKind::UnprotectedTail(length) => Some(Self {
+                offset: finding.offset,
+                length,
+            }),
+            _ => None,
+        }
+    }
+
     /// Write the deterministic P7 segment finding for this tail.
     ///
     /// # Errors
@@ -365,17 +375,8 @@ impl RdfGraph<'_> {
     pub fn unprotected_tail(&self, segment: &super::SegmentExtent) -> Option<UnprotectedTail> {
         self.parity_findings
             .iter()
-            .find_map(|finding| match finding.kind {
-                crate::v2::ParityFindingKind::UnprotectedTail(length)
-                    if segment.bytes.contains(&finding.offset) =>
-                {
-                    Some(UnprotectedTail {
-                        offset: finding.offset,
-                        length,
-                    })
-                }
-                _ => None,
-            })
+            .filter(|finding| segment.bytes.contains(&finding.offset))
+            .find_map(UnprotectedTail::from_parity_finding)
     }
 
     /// Project whole-read framing findings for the file's P7 finding list.

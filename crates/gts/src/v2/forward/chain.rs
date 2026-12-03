@@ -25,6 +25,7 @@ pub(super) struct Chain {
     range: Range,
     pending: Option<LinkCheck>,
     committed: u64,
+    frame_records: u64,
     anchored: u64,
     broken: bool,
     tail: Option<UncommittedFrameTail>,
@@ -37,6 +38,7 @@ impl Chain {
             range: Range::new(&opener),
             pending: None,
             committed: 0,
+            frame_records: 0,
             anchored: 0,
             broken: false,
             tail: None,
@@ -62,6 +64,10 @@ impl Chain {
 
     pub(super) const fn committed(&self) -> u64 {
         self.committed
+    }
+
+    pub(super) const fn frame_records(&self) -> u64 {
+        self.frame_records
     }
 
     pub(super) const fn anchored(&self) -> u64 {
@@ -142,6 +148,9 @@ impl Chain {
             self.range.append(&identifier)?;
             self.head = identifier;
         }
+        // Every retained envelope has a frame record, even without an
+        // ordinary ordinal. The read's item budget already admits this frame.
+        self.frame_records += 1;
         if class.has_ordinary_ordinal() {
             self.broken |= link.state == LinkState::Broken;
             self.anchored += u64::from(!self.broken);
