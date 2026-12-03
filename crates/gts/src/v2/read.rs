@@ -55,7 +55,7 @@ use blob::{BlobClaim, RebuildBudget, UnitUsage};
 pub use blob::{BlobEntry, ExternalBlob, RebuildResult, RebuildState, UnreferencedUnit};
 pub use file_findings::{FileFinding, UnopenedFile};
 pub(in crate::v2) use frame_wire::FrameProfileFacts;
-pub use frame_wire::{FrameWireResult, PayloadOutcome, PayloadUnchecked};
+pub use frame_wire::{FrameWireFindings, FrameWireResult, PayloadOutcome, PayloadUnchecked};
 use labelling_size::LabellingSize;
 pub(super) use own_segment::OwnSegment;
 use own_segment::OwnSegments;
@@ -271,6 +271,8 @@ pub struct RdfGraph<'a> {
     pub end: FileEnd,
     /// Independent wire checks of the retained frames, in file order.
     pub frame_wire: Vec<FrameWireResult>,
+    /// Independent envelope findings, kept in file and item order.
+    pub frame_wire_findings: Vec<FrameWireFindings>,
     /// Number of opaque frames, omitted items and framing regions in the checked prefix.
     pub left_out: u64,
     /// Verified blob declarations in file order. Empty after an item refusal.
@@ -3279,6 +3281,13 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             .verifier
             .accept_checked(&frame, checked, &self.payload, Some(&segment.index_content))
             .map_err(ReadFailure::Segment)?;
+        if let Some(findings) = FrameWireFindings::from_check(
+            segment.file_ordinal,
+            segment.parity.item_count(),
+            &checked.frame,
+        ) {
+            super::fields::push(&mut self.graph.frame_wire_findings, findings)?;
+        }
         if segment.registry.get() >= super::snapshot::transport::REGISTRY.get() {
             segment.snapshot.frame(
                 offset as u64,

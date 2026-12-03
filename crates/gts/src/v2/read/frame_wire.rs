@@ -1,7 +1,52 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-use crate::v2::{LinkState, PayloadRefusal, PayloadState, StoredState};
+use crate::v2::forward::PayloadVerdict;
+use crate::v2::{
+    FrameCheck, LinkState, PayloadRefusal, PayloadState, StoredState, UnknownFrameType, WireError,
+};
+
+/// Independent wire findings for one frame in a whole read.
+///
+/// The record is absent for frames without these findings. A frame may have
+/// multiple findings, regardless of which one determines its fold state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FrameWireFindings {
+    /// File-relative segment ordinal.
+    pub segment: u64,
+    /// Item position within the segment.
+    pub position: usize,
+    /// First envelope grammar error when one was found.
+    pub malformed: Option<WireError>,
+    /// Type or criticality of a frame whose type the reader does not hold.
+    pub unknown_type: Option<UnknownFrameType>,
+    /// Payload damage or refusal, independent of grammar and link findings.
+    pub payload: Option<PayloadVerdict>,
+}
+
+impl FrameWireFindings {
+    pub(super) const fn from_check(
+        segment: u64,
+        position: usize,
+        check: &FrameCheck<'_>,
+    ) -> Option<Self> {
+        let payload = match check.payload.state {
+            PayloadState::Verified(_) => None,
+            _ => Some(PayloadVerdict::read(&check.payload.state)),
+        };
+        if check.malformed.is_none() && check.unknown_type.is_none() && payload.is_none() {
+            return None;
+        }
+        Some(Self {
+            segment,
+            position,
+            malformed: check.malformed,
+            unknown_type: check.unknown_type,
+            payload,
+        })
+    }
+}
 
 /// The independently checked envelope of a retained generation 2 frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

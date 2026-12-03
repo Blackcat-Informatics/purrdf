@@ -71,14 +71,14 @@ pub use rdf::{
 };
 pub use read::{
     BlobEntry, DetectionCapacity, ExternalBlob, FileEnd, FileFinding, FrameSignatures,
-    FrameWireResult, FramingDamage, GraphIndexCheck, ItemRefusal, LineageFinding, ParityRecovery,
-    PayloadOutcome, PayloadUnchecked, ProfileNotChecked, RdfGraph, ReadCapacity, ReadError,
-    ReadFailure, ReadGraph, ReadLabellingLimits, ReadLimits, RebuildResult, RebuildState,
-    RecoveryRefusal, ResyncOpener, ResyncPast, ResyncReach, Resynchronization, SegmentDurability,
-    SegmentExtent, SkippedSegment, StateFold, UncommittedTail, UnopenedFile, UnreferencedUnit,
-    VerifiedBlob, Visibility, WholeFileRead, detect_generation_with_capacity, read,
-    read_with_file_outcome, read_with_inputs, read_with_limits,
-    read_with_limits_and_signature_inputs, read_with_signature_inputs,
+    FrameWireFindings, FrameWireResult, FramingDamage, GraphIndexCheck, ItemRefusal,
+    LineageFinding, ParityRecovery, PayloadOutcome, PayloadUnchecked, ProfileNotChecked, RdfGraph,
+    ReadCapacity, ReadError, ReadFailure, ReadGraph, ReadLabellingLimits, ReadLimits,
+    RebuildResult, RebuildState, RecoveryRefusal, ResyncOpener, ResyncPast, ResyncReach,
+    Resynchronization, SegmentDurability, SegmentExtent, SkippedSegment, StateFold,
+    UncommittedTail, UnopenedFile, UnreferencedUnit, VerifiedBlob, Visibility, WholeFileRead,
+    detect_generation_with_capacity, read, read_with_file_outcome, read_with_inputs,
+    read_with_limits, read_with_limits_and_signature_inputs, read_with_signature_inputs,
 };
 pub use rows::{DecodedRows, Row, RowHeader, RowOrder};
 pub use segment::{SegmentCheckError, SegmentFrame, SegmentVerifier};

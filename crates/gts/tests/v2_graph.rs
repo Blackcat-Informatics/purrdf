@@ -1865,6 +1865,7 @@ fn unknown_critical_frame_stops_only_its_segment_and_keeps_payload_checks() {
             panic!("expected one unsupported frame type");
         };
         assert!(matches!(frame.failure, ReadFailure::UnknownFrame(kind) if kind == expected));
+        assert_eq!(fixture.frame_wire_findings[0].unknown_type, Some(expected));
 
         let unknown = Item::first(&source[frame.offset..]).unwrap().unwrap();
         let unknown_envelope = unknown.frame().unwrap().unwrap();
@@ -2353,6 +2354,18 @@ fn a_malformed_envelope_keeps_an_independent_payload_failure() {
     assert_eq!(wire.link, LinkState::Linked);
     assert_eq!(wire.payload, PayloadOutcome::Damaged);
     assert_eq!(wire.stored, None);
+    let [findings] = graph.frame_wire_findings.as_slice() else {
+        panic!("both verdicts belong to the same retained frame");
+    };
+    assert_eq!((findings.segment, findings.position), (0, 1));
+    assert_eq!(
+        findings.malformed.unwrap().reason,
+        MalformedReason::WrongType
+    );
+    assert_eq!(
+        findings.payload,
+        Some(purrdf_gts::v2::forward::PayloadVerdict::PayloadDigest)
+    );
     assert_eq!(
         (envelope.offset, payload.offset),
         (frame_offset, frame_offset)
@@ -4572,6 +4585,10 @@ fn a_stored_mismatch_does_not_refuse_verified_payload() {
     damaged_check[storage_end - 1] ^= 1;
     let graph = second(&damaged_check);
     assert_eq!(graph.stored_digest_mismatches.len(), 1);
+    assert_eq!(
+        graph.frame_wire_findings,
+        [] as [purrdf_gts::v2::FrameWireFindings; 0]
+    );
     assert_eq!(graph.blobs[0].bytes, second(source).blobs[0].bytes);
 
     let damaged_payload = include_bytes!("fixtures/v2/P1/stored-mismatch.bin");

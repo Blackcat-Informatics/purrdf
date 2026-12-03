@@ -127,7 +127,7 @@ impl PayloadVerdict {
         }
     }
 
-    pub(super) const fn read(payload: &PayloadState<'_>) -> Self {
+    pub(in crate::v2) const fn read(payload: &PayloadState<'_>) -> Self {
         match payload {
             PayloadState::Verified(_) => Self::Verified,
             PayloadState::Unchecked(reason) => Self::Unchecked(*reason),
