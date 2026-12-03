@@ -747,6 +747,63 @@ fn live_point_replaces_a_complete_failed_item_without_delivering_recovery() {
 }
 
 #[test]
+fn successive_live_recoveries_use_the_same_retained_suffix() {
+    use crate::v2::{SegmentWriter, forward::OpenerChange, header::HEADER_CONTEXT};
+    use purrdf_lex::cbor::{Limits, Value, decode_deterministic, encode};
+
+    let pinned = include_bytes!("../../../../tests/fixtures/v2/P7/resync-stream-end-declared.bin");
+    let template = decode_deterministic(&pinned[206..271], Limits::DEFAULT).unwrap();
+    let mut bytes = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+    let offsets = [(); 2].map(|()| {
+        let mut fields = template.as_array().unwrap().clone();
+        // One byte string consumes the marker's first byte. The resulting
+        // complete non-frame item fails before the rest of the opener.
+        bytes.push(0x41);
+        let offset = bytes.len() as u64;
+        fields[7] = offset.into();
+        let material = encode(&Value::Array(fields[..10].to_vec()));
+        fields[10] =
+            Value::Bytes(purrdf_hash::blake3::derive_key(HEADER_CONTEXT, &material).to_vec());
+        bytes.extend(encode(&Value::Array(fields)));
+        offset
+    });
+    let mut stream = Stream::new(ReadCapacity::default());
+    let mut opened = Vec::new();
+    let last = bytes.len() - 1;
+    let mut record = |event: Event<'_>| {
+        if let Event::Recovered { opener, .. } = event {
+            opened.push(opener);
+        }
+    };
+    stream.feed(&bytes[..last], &mut record).unwrap();
+    let projected = |stream: &Stream<'_>, end| {
+        let point = stream
+            .result_delta(end, &mut ResultCursor::default(), |_| {})
+            .unwrap();
+        point
+            .openers()
+            .filter_map(|change| match change {
+                OpenerChange::Set(opener)
+                    if opener
+                        .resync
+                        .is_some_and(|resync| resync.reach == ResyncReach::Scanned) =>
+                {
+                    Some(opener.offset)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(projected(&stream, false), offsets[..1]);
+    stream.feed(&bytes[last..], &mut record).unwrap();
+    assert_eq!(projected(&stream, false), offsets);
+    assert_eq!(projected(&stream, true), offsets);
+    assert_eq!(stream.next_ordinal, 1);
+    stream.feed(&[0; 4096], &mut record).unwrap();
+    assert_eq!(opened, offsets);
+}
+
+#[test]
 fn observing_end_can_find_a_resync_inside_the_incomplete_item_without_delivering_it() {
     use crate::v2::ReadLabellingLimits;
     use crate::v2::forward::{ForwardSegmentReport, SegmentProgressChange};

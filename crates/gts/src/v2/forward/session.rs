@@ -1522,21 +1522,7 @@ impl<'keys> Stream<'keys> {
         let remaining = self.limits.items - self.observed;
         let input = &self.input.prefix;
         if let Some(loss) = &self.complete_loss {
-            let failed = match &loss.frame {
-                FailedFrame::New(failed) => {
-                    (&failed.item.prefix, &failed.past, self.previous.as_ref())
-                }
-                FailedFrame::BrokenLink => {
-                    let last = self.previous.as_ref().expect("the pending frame was last");
-                    (
-                        &last.prefix,
-                        &last.past,
-                        self.pending
-                            .as_ref()
-                            .and_then(|pending| pending.before.as_ref()),
-                    )
-                }
-            };
+            let failed = self.complete_loss_prefix(loss);
             let following = if loss.run.needs_witness() {
                 input
             } else {
@@ -2003,18 +1989,8 @@ impl<'keys> Stream<'keys> {
         let Some((failed_bytes, after)) = failed.whole().zip(following.whole()) else {
             return Ok(None);
         };
-        let preceding = preceding
-            .filter(|item| {
-                !item.healed && !previous_heals && item.prefix.end() > self.last_scanned_end
-            })
-            .and_then(|item| item.prefix.whole().map(|bytes| (item, bytes)));
-        let (start, before, past) = if let Some((item, bytes)) = preceding {
-            let mut past = item.past.clone();
-            past.update(&bytes[..1]);
-            (item.prefix.start() + 1, &bytes[1..], past)
-        } else {
-            (failed.start(), &[][..], failed_past.clone())
-        };
+        let (start, before, past) =
+            self.scan_prefix(failed, failed_past, preceding, previous_heals);
         match run.scan(
             start,
             [before, failed_bytes, after],
@@ -2129,6 +2105,7 @@ impl<'keys> Stream<'keys> {
                         .filter(|finding| finding.offset < opener)
                         .for_each(|f| output.storage(f));
                 }
+                let end = output.end;
                 let mut project = |event: Event<'_>| match event {
                     Event::Sealing(notice) => (output.deliver)(EndEvent::Sealing(notice)),
                     Event::Profile(finding) => (output.deliver)(EndEvent::Profile(finding)),
@@ -2158,6 +2135,7 @@ impl<'keys> Stream<'keys> {
                     let skip = at.saturating_sub(start).min(bytes.len() as u64) as usize;
                     projection.consume(&bytes[skip..], &mut project)?;
                 }
+                projection.project_recovered_suffix(end, &mut project)?;
                 Ok(Some(EndRecovery {
                     finding: RecoveryFinding::Recovered {
                         opener,
@@ -2171,6 +2149,108 @@ impl<'keys> Stream<'keys> {
                     )?),
                 }))
             }
+        }
+    }
+
+    // Reuse the same private stream for each further recovery. Its values
+    // overlay continues to borrow the original stream's settled values.
+    // Starting another private stream here would retain a stack of overlays.
+    fn project_recovered_suffix(
+        &mut self,
+        end: bool,
+        emit: &mut impl FnMut(Event<'_>),
+    ) -> Result<(), ReadFailure> {
+        while self.stop.is_none()
+            && let Some(loss) = &self.complete_loss
+        {
+            let mut budget = self.context.payload.clone();
+            let (failed, failed_past, preceding) = self.complete_loss_prefix(loss);
+            let following = if loss.run.needs_witness() {
+                &self.input.prefix
+            } else {
+                &loss.held
+            };
+            let Some((failed_bytes, after)) = failed.whole().zip(following.whole()) else {
+                break;
+            };
+            let (start, before, past) =
+                self.scan_prefix(failed, failed_past, preceding, loss.previous_heals);
+            match loss.run.scan(
+                start,
+                [before, failed_bytes, after],
+                past,
+                &mut budget,
+                Some(following.end()),
+            ) {
+                Ok((at, Some(recovered))) => {
+                    let loss = self
+                        .complete_loss
+                        .take()
+                        .expect("the scan found a recovery");
+                    self.context.payload = budget;
+                    self.apply_complete_recovery(loss, start, at, recovered, emit)?;
+                }
+                Ok((_, None)) => {
+                    if end {
+                        self.context.payload = budget;
+                    }
+                    break;
+                }
+                Err(ScanError::Capacity { at, count }) => {
+                    if end {
+                        if let Some(refusal) =
+                            self.placed_complete_recovery_refusal(failed, at, count)
+                        {
+                            emit(Event::SegmentRecoveryRefusal(refusal));
+                        }
+                        self.context.payload = budget;
+                    }
+                    break;
+                }
+                Err(ScanError::Reserve(cause)) => return Err(cause.into()),
+                Err(ScanError::Frame(cause)) => return Err(ReadFailure::Framing(cause)),
+            }
+        }
+        Ok(())
+    }
+
+    fn complete_loss_prefix<'a>(
+        &'a self,
+        loss: &'a CompleteLoss,
+    ) -> (&'a KeptPrefix, &'a RecordHasher, Option<&'a KeptItem>) {
+        match &loss.frame {
+            FailedFrame::New(failed) => (&failed.item.prefix, &failed.past, self.previous.as_ref()),
+            FailedFrame::BrokenLink => {
+                let last = self.previous.as_ref().expect("the pending frame was last");
+                (
+                    &last.prefix,
+                    &last.past,
+                    self.pending
+                        .as_ref()
+                        .and_then(|pending| pending.before.as_ref()),
+                )
+            }
+        }
+    }
+
+    fn scan_prefix<'a>(
+        &self,
+        failed: &KeptPrefix,
+        failed_past: &RecordHasher,
+        preceding: Option<&'a KeptItem>,
+        previous_heals: bool,
+    ) -> (u64, &'a [u8], RecordHasher) {
+        let preceding = preceding
+            .filter(|item| {
+                !item.healed && !previous_heals && item.prefix.end() > self.last_scanned_end
+            })
+            .and_then(|item| item.prefix.whole().map(|bytes| (item, bytes)));
+        if let Some((item, bytes)) = preceding {
+            let mut past = item.past.clone();
+            past.update(&bytes[..1]);
+            (item.prefix.start() + 1, &bytes[1..], past)
+        } else {
+            (failed.start(), &[], failed_past.clone())
         }
     }
 
@@ -3054,86 +3134,20 @@ impl<'keys> Stream<'keys> {
         emit: &mut impl FnMut(Event<'_>),
     ) -> Result<(), ReadFailure> {
         let held = loss.held.whole().ok_or(ReadFailure::MissingContent)?;
-        let (failed, failed_past, preceding) = match &loss.frame {
-            FailedFrame::New(failed) => (&failed.item.prefix, &failed.past, self.previous.as_ref()),
-            FailedFrame::BrokenLink => {
-                let last = self.previous.as_ref().expect("the pending frame was last");
-                (
-                    &last.prefix,
-                    &last.past,
-                    self.pending
-                        .as_ref()
-                        .and_then(|pending| pending.before.as_ref()),
-                )
-            }
-        };
-        let failed_start = failed.start();
+        let (failed, failed_past, preceding) = self.complete_loss_prefix(&loss);
         let failed_end = failed.end();
-        let preceding = preceding
-            .filter(|item| {
-                !item.healed && !loss.previous_heals && item.prefix.end() > self.last_scanned_end
-            })
-            .and_then(|item| item.prefix.whole().map(|bytes| (item, bytes)));
-        let (start, before, past) = if let Some((item, bytes)) = preceding {
-            let mut past = item.past.clone();
-            past.update(&bytes[..1]);
-            (item.prefix.start() + 1, &bytes[1..], past)
-        } else {
-            (failed_start, &[][..], failed_past.clone())
-        };
+        let (start, before, past) =
+            self.scan_prefix(failed, failed_past, preceding, loss.previous_heals);
+        // The kept prefixes borrow only retained input, not the active ledger.
+        let mut budget = self.context.payload.clone();
         let scan = failed.whole().map(|failed| {
-            loss.run.scan(
-                start,
-                [before, failed, held],
-                past,
-                &mut self.context.payload,
-                None,
-            )
+            loss.run
+                .scan(start, [before, failed, held], past, &mut budget, None)
         });
         match scan {
             Some(Ok((at, Some(recovered)))) => {
-                let (previous, failed) = match loss.frame {
-                    FailedFrame::New(failed) => {
-                        self.settle_pending(None, emit)?;
-                        (self.previous.take(), failed.item.prefix)
-                    }
-                    FailedFrame::BrokenLink => {
-                        let pending = self.pending.take().expect("the failed frame was pending");
-                        let segment = self
-                            .segment
-                            .as_mut()
-                            .expect("a pending frame belongs to a segment");
-                        segment.chain.decide(None);
-                        let last = self.previous.take().expect("the pending frame was last");
-                        (pending.before, last.prefix)
-                    }
-                };
-                self.span_in_flight = None;
-                self.observed = self.limits.items - loss.run.remaining_items();
-                let length = recovered.start.saturating_sub(failed_start);
-                // A candidate strictly inside this complete CBOR item leaves a
-                // proper prefix of the item before it. That prefix is torn.
-                let damage = (length != 0).then_some(Tail::Torn {
-                    offset: failed_start,
-                    length,
-                });
-                self.resume(failed_start, damage, recovered, self.previous_link(), emit)?;
-                if start < failed_start {
-                    let bytes = previous
-                        .as_ref()
-                        .and_then(|item| item.prefix.whole())
-                        .expect("the scan used the preceding item");
-                    self.consume(
-                        &bytes[(at.min(failed_start) - (start - 1)) as usize..],
-                        emit,
-                    )?;
-                }
-                let failed = failed.whole().expect("the scan used the failed item");
-                self.consume(
-                    &failed[(at.clamp(failed_start, failed_end) - failed_start) as usize..],
-                    emit,
-                )?;
-                return self.consume(&held[at.saturating_sub(failed_end) as usize..], emit);
+                self.context.payload = budget;
+                return self.apply_complete_recovery(loss, start, at, recovered, emit);
             }
             Some(Err(ScanError::Capacity { at, count })) => {
                 let refusal = self.placed_complete_recovery_refusal(failed, at, count);
@@ -3149,6 +3163,7 @@ impl<'keys> Stream<'keys> {
             Some(Ok((at, None))) if at > start => self.last_scanned_end = failed_end,
             _ => {}
         }
+        self.context.payload = budget;
         match loss.frame {
             FailedFrame::New(failed) => {
                 let FailedItem {
@@ -3162,6 +3177,69 @@ impl<'keys> Stream<'keys> {
             FailedFrame::BrokenLink => self.settle_pending(None, emit)?,
         }
         self.consume(held, emit)
+    }
+
+    fn apply_complete_recovery(
+        &mut self,
+        loss: CompleteLoss,
+        start: u64,
+        at: u64,
+        recovered: Recovered,
+        emit: &mut impl FnMut(Event<'_>),
+    ) -> Result<(), ReadFailure> {
+        let held = if loss.run.needs_witness() {
+            // A result projection can regard the retained witness prefix as
+            // its input end. The permanent reader always has a full witness.
+            let end = self.input.prefix.end();
+            core::mem::replace(
+                &mut self.input,
+                InputItem::new(end, self.limits.payload.stored_bytes_per_frame),
+            )
+            .prefix
+        } else {
+            loss.held
+        };
+        let (previous, failed) = match loss.frame {
+            FailedFrame::New(failed) => {
+                self.settle_pending(None, emit)?;
+                (self.previous.take(), failed.item.prefix)
+            }
+            FailedFrame::BrokenLink => {
+                let pending = self.pending.take().expect("the failed frame was pending");
+                let segment = self
+                    .segment
+                    .as_mut()
+                    .expect("a pending frame belongs to a segment");
+                segment.chain.decide(None);
+                let last = self.previous.take().expect("the pending frame was last");
+                (pending.before, last.prefix)
+            }
+        };
+        self.span_in_flight = None;
+        self.observed = self.limits.items - loss.run.remaining_items();
+        let failed_start = failed.start();
+        let length = recovered.start.saturating_sub(failed_start);
+        // A candidate strictly inside this complete CBOR item leaves a
+        // proper prefix of the item before it. That prefix is torn.
+        let damage = (length != 0).then_some(Tail::Torn {
+            offset: failed_start,
+            length,
+        });
+        self.resume(failed_start, damage, recovered, self.previous_link(), emit)?;
+        for prefix in [
+            previous.map(|previous| previous.prefix),
+            Some(failed),
+            Some(held),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|prefix| prefix.end() > start)
+        {
+            let bytes = prefix.whole().ok_or(ReadFailure::MissingContent)?;
+            let skip = at.saturating_sub(prefix.start()).min(bytes.len() as u64) as usize;
+            self.consume(&bytes[skip..], emit)?;
+        }
+        Ok(())
     }
 
     fn accept(
