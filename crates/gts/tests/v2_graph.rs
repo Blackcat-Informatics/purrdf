@@ -3129,6 +3129,12 @@ fn a_malformed_envelope_keeps_an_independent_payload_failure() {
 
 #[test]
 fn offsets_and_locators_compare_against_the_walked_sequence() {
+    use purrdf_lex::cbor::Value;
+
+    fn fields(value: &Value) -> &[Value] {
+        value.as_array().unwrap()
+    }
+
     let intact = include_bytes!("fixtures/v2/P5/index-intact.bin");
     let graph = second(intact);
     assert_eq!(graph.index_storage_findings, []);
@@ -3154,6 +3160,34 @@ fn offsets_and_locators_compare_against_the_walked_sequence() {
             (finding.offset, finding.item, finding.problem),
             (offset, kind, IndexStorageProblem::ClaimMismatch)
         );
+    }
+
+    // An offsets claim is compared while placed. A following opaque item
+    // changes that same offsets item to a placement finding, not a failed claim.
+    let mut prefix = wrong_length[..714].to_vec();
+    for (code, reason) in [(18_u64, 19_u64), (7, 8)] {
+        if code == 7 {
+            prefix.push(0);
+        }
+        let graph = second(&prefix);
+        let [hint] = graph.index_storage_findings.as_slice() else {
+            panic!("expected one offsets finding");
+        };
+        let signatures = fixture_v2::SignatureInputs::default();
+        let outcome =
+            fixture_v2::read_with_file_outcome(&prefix, ReadLimits::default(), &signatures, None)
+                .unwrap();
+        let record = encode_whole_file(&outcome);
+        let file = fields(&fields(&record)[6]);
+        let segment = fields(&fields(&file[1])[0]);
+        let place = Value::Array(vec![2_u64.into(), hint.position.into()]);
+        let at_hint = |finding: &&Value| fields(finding)[3] == place;
+        let matches: Vec<_> = fields(&segment[17]).iter().filter(at_hint).collect();
+        let [finding] = matches.as_slice() else {
+            panic!("expected one encoded finding at the offsets item: {matches:?}");
+        };
+        assert_eq!(fields(finding)[0], code.into());
+        assert_eq!(fields(&fields(finding)[1]), [2_u64.into(), reason.into()]);
     }
 }
 

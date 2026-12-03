@@ -18,7 +18,7 @@ use crate::v2::forward::OpenerState;
 use crate::v2::link::FrameClass;
 use crate::v2::{
     Authenticity, ContentLabellingRefusal, FrameWireResult, IndexStorageItem, IndexStorageProblem,
-    ItemKind, LinkState, PayloadOutcome, RebuildState, SegmentContentLabelling,
+    ItemKind, LinkState, MalformedReason, PayloadOutcome, RebuildState, SegmentContentLabelling,
 };
 
 mod forward;
@@ -442,7 +442,15 @@ fn storage_record(
             4,
             malformed_extent(malformed_code(error.reason), position, offset, length),
         ),
-        IndexStorageProblem::Misplaced => (4, malformed_extent(10, position, offset, length)),
+        IndexStorageProblem::Misplaced => (
+            4,
+            malformed_extent(
+                malformed_code(MalformedReason::UnorderedOrRepeated),
+                position,
+                offset,
+                length,
+            ),
+        ),
         IndexStorageProblem::ClaimMismatch => {
             let (step, reason) = match item {
                 IndexStorageItem::Offsets => (4, 19),
