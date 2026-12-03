@@ -45,8 +45,8 @@ pub(crate) mod term_decode;
 use encoded_frame::{BlobBytes, Payload, StreamItem};
 mod conversion;
 pub use conversion::{
-    ConversionCapacity, ConversionError, ConversionOutcome, ConversionProof, ConversionReason,
-    ConversionStop, convert,
+    ConversionCapacity, ConversionError, ConversionOutcome, ConversionProof, ConversionProofCheck,
+    ConversionProofChecks, ConversionReason, ConversionStop, convert, verify_conversion_proof,
 };
 
 use crate::codec::{Codec, CodecError};

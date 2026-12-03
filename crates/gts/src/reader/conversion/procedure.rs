@@ -98,6 +98,58 @@ pub struct ConversionProof {
     pub source_signatures: u64,
 }
 
+/// The four independent checks available to a holder of both files and a
+/// conversion proof.
+///
+/// These fields correspond, in order, to P9 section 7.2. Call
+/// [`Self::holds`] when a single fail-closed decision is sufficient.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConversionProofChecks {
+    /// The context-derived digest of the exact source bytes agrees.
+    pub source_bytes: ConversionProofCheck,
+    /// The source reader's segment and signature-field counts agree.
+    pub source_structure: ConversionProofCheck,
+    /// The supplied result is an admitted canonical result with the proved content.
+    pub result_content: ConversionProofCheck,
+    /// The mapped source fold has the proved content.
+    pub mapped_content: ConversionProofCheck,
+}
+
+/// The outcome of one independent proof-holder check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ConversionProofCheck {
+    /// The supplied evidence agrees with the independently computed value.
+    Holds,
+    /// The supplied evidence does not agree or the input is not admissible.
+    Fails,
+}
+
+impl ConversionProofCheck {
+    /// Whether this individual check holds.
+    #[must_use]
+    pub const fn holds(self) -> bool {
+        matches!(self, Self::Holds)
+    }
+}
+
+impl From<bool> for ConversionProofCheck {
+    fn from(holds: bool) -> Self {
+        if holds { Self::Holds } else { Self::Fails }
+    }
+}
+
+impl ConversionProofChecks {
+    /// Whether all four proof-holder checks hold.
+    #[must_use]
+    pub const fn holds(self) -> bool {
+        self.source_bytes.holds()
+            && self.source_structure.holds()
+            && self.result_content.holds()
+            && self.mapped_content.holds()
+    }
+}
+
 /// The canonical bytes and the proof published atomically after verification.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ConversionOutcome {
@@ -223,6 +275,58 @@ pub fn convert(
             source_segments,
             source_signatures,
         },
+    })
+}
+
+/// Check a conversion proof against the exact source and result bytes.
+///
+/// This is the holder-side P9 section 7.2 procedure. It reads the supplied
+/// result and independently maps the supplied source; it does not call
+/// [`convert`] or compare the result with bytes emitted by a new conversion.
+/// Source mapping stops make the source-structure and mapped-content checks
+/// false. Physical failures remain errors.
+pub fn verify_conversion_proof(
+    source: &[u8],
+    result: &[u8],
+    proof: ConversionProof,
+    capacity: ConversionCapacity,
+) -> Result<ConversionProofChecks, ConversionError> {
+    let source_bytes = blake3::derive_key(SOURCE_BYTES_CONTEXT, source) == proof.source_bytes;
+    let result_content = match read_result(result, capacity) {
+        Ok(content) => content == proof.content,
+        Err(ConversionError::Stopped(_)) => false,
+        Err(error @ ConversionError::Physical(_)) => return Err(error),
+    };
+    let (source_structure, mapped_content) =
+        match fold_source(read_source(source)?, source, capacity) {
+            Ok((mapped, segments, signatures)) => (
+                segments == proof.source_segments && signatures == proof.source_signatures,
+                mapped_content_digest(&mapped, capacity)? == proof.content,
+            ),
+            Err(ConversionError::Stopped(_)) => (false, false),
+            Err(error @ ConversionError::Physical(_)) => return Err(error),
+        };
+
+    Ok(ConversionProofChecks {
+        source_bytes: ConversionProofCheck::from(source_bytes),
+        source_structure: ConversionProofCheck::from(source_structure),
+        result_content: ConversionProofCheck::from(result_content),
+        mapped_content: ConversionProofCheck::from(mapped_content),
+    })
+}
+
+fn mapped_content_digest(
+    mapped: &super::file::MappedFile<'_>,
+    capacity: ConversionCapacity,
+) -> Result<[u8; 32], ConversionError> {
+    mapped.canonical(|constructed| {
+        let mut source_capacity =
+            LabellingCapacity::new(capacity.labelled_lines, capacity.labelled_bytes_per_read);
+        constructed
+            .label(Limit::new(u64::MAX), &mut source_capacity)
+            .map_err(map_write_error)?
+            .content_digest
+            .ok_or_else(|| stop(ConversionReason::ContentMismatch, 0))
     })
 }
 
@@ -699,6 +803,83 @@ mod tests {
         assert_eq!(
             read_result(&converted.result, ConversionCapacity::default()).unwrap(),
             converted.proof.content
+        );
+        assert!(
+            verify_conversion_proof(
+                &source,
+                &converted.result,
+                converted.proof,
+                ConversionCapacity::default()
+            )
+            .unwrap()
+            .holds()
+        );
+    }
+
+    #[test]
+    fn proof_verification_reports_tampered_source_and_result_independently() {
+        let mut first = Writer::new("generic");
+        first.add_blob(b"nine lives", Some("text/plain"), None);
+        let first_source = first.into_bytes();
+        let first = convert(&first_source, ConversionCapacity::default()).unwrap();
+
+        let mut second = Writer::new("generic");
+        second.add_blob(b"eight lives", Some("text/plain"), None);
+        let second_source = second.into_bytes();
+        let second = convert(&second_source, ConversionCapacity::default()).unwrap();
+
+        let changed_result = verify_conversion_proof(
+            &first_source,
+            &second.result,
+            first.proof,
+            ConversionCapacity::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            changed_result,
+            ConversionProofChecks {
+                source_bytes: ConversionProofCheck::Holds,
+                source_structure: ConversionProofCheck::Holds,
+                result_content: ConversionProofCheck::Fails,
+                mapped_content: ConversionProofCheck::Holds,
+            }
+        );
+
+        let changed_source = verify_conversion_proof(
+            &second_source,
+            &first.result,
+            first.proof,
+            ConversionCapacity::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            changed_source,
+            ConversionProofChecks {
+                source_bytes: ConversionProofCheck::Fails,
+                source_structure: ConversionProofCheck::Holds,
+                result_content: ConversionProofCheck::Holds,
+                mapped_content: ConversionProofCheck::Fails,
+            }
+        );
+
+        let wrong_counts = verify_conversion_proof(
+            &first_source,
+            &first.result,
+            ConversionProof {
+                source_segments: first.proof.source_segments + 1,
+                ..first.proof
+            },
+            ConversionCapacity::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            wrong_counts,
+            ConversionProofChecks {
+                source_bytes: ConversionProofCheck::Holds,
+                source_structure: ConversionProofCheck::Fails,
+                result_content: ConversionProofCheck::Holds,
+                mapped_content: ConversionProofCheck::Holds,
+            }
         );
     }
 

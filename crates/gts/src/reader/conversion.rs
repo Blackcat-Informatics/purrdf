@@ -28,8 +28,8 @@ mod visibility;
 
 mod procedure;
 pub use procedure::{
-    ConversionCapacity, ConversionError, ConversionOutcome, ConversionProof, ConversionReason,
-    ConversionStop, convert,
+    ConversionCapacity, ConversionError, ConversionOutcome, ConversionProof, ConversionProofCheck,
+    ConversionProofChecks, ConversionReason, ConversionStop, convert, verify_conversion_proof,
 };
 
 const SOURCE_LIMITS: cbor::Limits = cbor::Limits {
