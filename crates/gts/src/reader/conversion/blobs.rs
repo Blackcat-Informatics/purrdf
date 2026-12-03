@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 
 use purrdf_hash::{blake3, hex::Lower};
-use purrdf_lex::cbor::{StructuralItem, Value};
+use purrdf_lex::cbor::{StructuralItem, Value, head};
 
 use crate::{FastMap, v2::ValueName};
 
@@ -117,6 +117,7 @@ impl<'a> Declaration<'a> {
         let digest = match inline.as_ref() {
             Some(inline) => inline_digest(digest, inline.digest),
             None => digest
+                .filter(|item| matches!(item.major(), head::BYTES | head::TEXT))
                 .ok_or_else(|| Finding::FrameShape.into())
                 .and_then(carried)
                 .and_then(|value| DigestField::from_value(value).map_err(Failure::from)),
@@ -161,6 +162,10 @@ fn read_publication(item: StructuralItem<'_>) -> Result<Vec<(Value, Value)>, Fai
         let Some(key) = keep(&mut finding, carried(key))? else {
             continue;
         };
+        // The digest is judged separately and is not a carried map entry.
+        if key.as_text() == Some("digest") {
+            continue;
+        }
         // A mistyped publication field has no carried text, even when
         // that value contains nested strings.
         if matches!(key.as_text(), Some("mt" | "rep")) && value.text_chunks().is_none() {
@@ -250,7 +255,6 @@ impl<'a> Blobs<'a> {
             other.try_reserve_exact(publication.len())?;
             for (key, value) in publication {
                 match key.as_text() {
-                    Some("digest") => {}
                     Some("mt") => {
                         media_type = Some(value.into_text().map_err(|_| Finding::FrameShape)?);
                     }
@@ -289,26 +293,44 @@ mod tests {
     }
 
     #[test]
-    fn invalid_publication_text_precedes_an_invalid_external_digest_in_the_same_item() {
-        let bad_digest_and_text = b"\xa1\x63pub\xa2\x66digest\xf4\x63rep\x61\xff";
-        let bad_digest_only = b"\xa1\x63pub\xa2\x66digest\xf4\x63rep\x61r";
-        let valid = b"\xa1\x63pub\xa2\x66digest\x61d\x63rep\x61r";
-        assert!(matches!(
-            Declaration::frame(item(bad_digest_and_text), None),
-            Err(Failure::Semantic(Finding::Shape))
-        ));
-        assert!(matches!(
-            Declaration::frame(item(bad_digest_only), None),
-            Err(Failure::Semantic(Finding::FrameShape))
-        ));
-        assert!(Declaration::frame(item(valid), None).is_ok());
+    fn blob_digest_and_carried_text_follow_item_rule_order() {
+        let malformed = b"\xa1\x63pub\xa2\x66digest\x81\x61\xff\x63rep\x61r";
+        let malformed_and_text = b"\xa1\x63pub\xa2\x66digest\x81\x61\xff\x63rep\x61\xff";
+        let invalid_text_digest = b"\xa1\x63pub\xa1\x66digest\x61\xff";
+        for (bytes, inline, expected) in [
+            (malformed.as_slice(), false, Finding::FrameShape),
+            (malformed_and_text.as_slice(), false, Finding::Shape),
+            (invalid_text_digest.as_slice(), false, Finding::Shape),
+            (malformed_and_text.as_slice(), true, Finding::BlobDigest),
+        ] {
+            let inline = inline.then(|| Inline::new(Cow::Borrowed(b"held bytes")));
+            let error = Declaration::frame(item(bytes), inline).err();
+            assert!(
+                matches!(error, Some(Failure::Semantic(actual)) if actual == expected),
+                "expected {expected:?}, got {error:?}"
+            );
+        }
+
+        for digest in [
+            DigestField::Text("d".into()),
+            DigestField::Bytes([0x12; 32]),
+        ] {
+            let value = match &digest {
+                DigestField::Text(text) => Value::from(text.as_str()),
+                DigestField::Bytes(bytes) => Value::Bytes(bytes.to_vec()),
+            };
+            let valid = frame(&[("digest".into(), value), ("rep".into(), "r".into())]);
+            let declaration = Declaration::frame(item(&valid), None).unwrap();
+            assert_eq!(declaration.digest, digest);
+            assert!(!declaration.has_bytes());
+        }
     }
 
     #[test]
     fn a_nontext_publication_field_is_not_converted_as_nested_text() {
         for field in ["rep", "mt"] {
             let mut prefix = b"\xa1\x63pub\xa2\x66digest\x61d".to_vec();
-            purrdf_lex::cbor::head::write_text(&mut prefix, field).unwrap();
+            head::write_text(&mut prefix, field).unwrap();
             for (value, finding) in [
                 (b"\x81\x61\xff".as_slice(), Some(Finding::FrameShape)),
                 (b"\x61\xff".as_slice(), Some(Finding::Shape)),
