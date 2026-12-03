@@ -1108,6 +1108,42 @@ impl RdfDatasetBuilder {
         Ok(())
     }
 
+    /// Replay already-interned local quads from a source with a known row
+    /// count. Reserve the row buffer and deduplication index from that count
+    /// before replay, without geometric growth at the count boundary. Each
+    /// occurrence still uses the same store-once admission as [`Self::push_quad`].
+    ///
+    /// The count is an upper bound on distinct rows. If it is outside the
+    /// builder's row address space, replay may still fit through deduplication.
+    /// This method does not publish a partial dataset. As with
+    /// [`Self::extend_quads`], the caller must discard the builder if a failed
+    /// replay must not retain its accepted prefix.
+    ///
+    /// # Errors
+    /// Returns the source's original failure or a native capacity or storage
+    /// refusal.
+    pub fn replay_quads<E>(
+        &mut self,
+        count: usize,
+        rows: impl IntoIterator<Item = Result<QuadIds, E>>,
+    ) -> Result<(), E>
+    where
+        E: From<StorageError>,
+    {
+        reserve_store_once(
+            &mut self.quads,
+            &mut self.quad_index,
+            count,
+            self.interner.capacity,
+            CapacitySpace::Quads,
+        )?;
+        for row in rows {
+            let row = row?;
+            self.push_quad(row.s, row.p, row.o, row.g)?;
+        }
+        Ok(())
+    }
+
     /// Intern borrowed values while retaining their original allocation grant.
     ///
     /// # Errors
@@ -4196,6 +4232,28 @@ mod native_graph_birth_tests {
             assert_eq!(LocalCapacity::Native.hint(space, last, 1), last);
             assert_eq!(LocalCapacity::Native.required(space, last - 1, 1), Ok(last));
         }
+    }
+
+    #[test]
+    fn counted_quad_replay_avoids_growth_at_the_row_bound_without_losing_deduplication() {
+        let mut builder = RdfDatasetBuilder::new();
+        let s = builder.intern_iri("urn:replay:subject").unwrap();
+        let p = builder.intern_iri("urn:replay:predicate").unwrap();
+        let mut rows: Vec<_> = (0..18)
+            .map(|index| {
+                let o = builder
+                    .intern_iri(&format!("urn:replay:object:{index}"))
+                    .unwrap();
+                QuadIds { s, p, o, g: None }
+            })
+            .collect();
+        rows.push(rows[0]);
+        let count = rows.len();
+        builder
+            .replay_quads(count, rows.into_iter().map(Ok::<_, StorageError>))
+            .unwrap();
+        assert_eq!(builder.quads.capacity(), count);
+        assert_eq!(builder.freeze().unwrap().quad_count(), count - 1);
     }
 
     #[test]

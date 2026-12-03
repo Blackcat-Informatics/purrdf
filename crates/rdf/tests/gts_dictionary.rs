@@ -107,6 +107,135 @@ fn render(dataset: &purrdf_rdf::ir::RdfDataset) -> Vec<u8> {
     lines.join("\n").into_bytes()
 }
 
+#[test]
+fn strict_selected_replay_composes_transformed_frames_and_exact_native_rows() {
+    use purrdf_gts::reader::GtsReadLimits;
+    use purrdf_gts::writer::FrameOptions;
+    use purrdf_lex::cbor::Value;
+    use purrdf_rdf::{
+        GtsBlobLimits, GtsBlobSelector, GtsSelectedImportReplay,
+        import_gts_events_with_blobs_and_read_limits, import_gts_events_with_blobs_and_replay,
+    };
+
+    let source = fixture::source(3, true);
+    let (items, torn) = purrdf_gts::wire::iter_items(&source);
+    assert!(torn.is_none());
+    let selected = b"selected payload";
+    let mut first = Writer::new("rdf12");
+    for (_, frame) in items.iter().skip(1) {
+        let Value::Map(entries) = frame else {
+            panic!("shared fixture frame");
+        };
+        let kind = purrdf_gts::wire::map_get(entries, "t")
+            .and_then(Value::as_text)
+            .unwrap();
+        let mut payload = purrdf_gts::wire::map_get(entries, "d").cloned();
+        if kind == "snapshot" {
+            let Some(Value::Map(sections)) = payload.as_mut() else {
+                panic!("snapshot payload map");
+            };
+            let (_, Value::Array(terms)) = sections
+                .iter_mut()
+                .find(|(key, _)| key.as_text() == Some("terms"))
+                .unwrap()
+            else {
+                panic!("snapshot terms");
+            };
+            let Value::Map(literal) = terms.last_mut().unwrap() else {
+                panic!("directional literal");
+            };
+            let (_, tag) = literal
+                .iter_mut()
+                .find(|(key, _)| key.as_text() == Some("l"))
+                .unwrap();
+            *tag = "EN".into();
+        }
+        first
+            .add_frame_with_options(
+                kind,
+                FrameOptions {
+                    payload,
+                    transform: if kind == "snapshot" {
+                        vec!["zstd".into()]
+                    } else {
+                        Vec::new()
+                    },
+                    ..FrameOptions::default()
+                },
+            )
+            .unwrap();
+    }
+    first.add_blob(selected, None, None);
+    first.add_blob(b"unselected payload", None, None);
+    let second = fixture::source(1, false);
+    let bytes = [first.into_bytes(), second].concat();
+    let digest = purrdf_gts::wire::digest_str(selected);
+    let selectors = [GtsBlobSelector::Digest(&digest)];
+    let limits = GtsBlobLimits::new(4096, 4096);
+    let expected = import_gts_events_with_blobs_and_read_limits(
+        &bytes,
+        &selectors,
+        limits,
+        GtsReadLimits::default(),
+    )
+    .unwrap();
+
+    let root = purrdf_testkit::temp_dir!().unwrap();
+    let files = storage::Files::new(&root.path().join("rows"));
+    let frame_calls = std::cell::Cell::new(0);
+    let mut frames = || {
+        let index = frame_calls.get();
+        frame_calls.set(index + 1);
+        storage::scratch(&root.path().join(format!("frame-{index}")))
+    };
+    let actual = import_gts_events_with_blobs_and_replay(
+        &bytes,
+        &selectors,
+        limits,
+        GtsReadLimits::default(),
+        GtsSelectedImportReplay::new(
+            &mut frames,
+            files.replay(),
+            storage::scratch(&root.path().join("native")).unwrap(),
+        ),
+    )
+    .unwrap();
+    assert!(
+        frame_calls.get() > 0,
+        "the transformed snapshot must use caller scratch"
+    );
+    assert_eq!(
+        render(&actual.bundle.dataset),
+        render(&expected.bundle.dataset)
+    );
+    assert_eq!(
+        actual.bundle.dataset.quad_count(),
+        expected.bundle.dataset.quad_count()
+    );
+    assert!(!expected.bundle.envelope.losses.is_empty());
+    assert_eq!(actual.bundle.envelope, expected.bundle.envelope);
+    let [blob] = actual.blobs.as_slice() else {
+        panic!("only the selected blob may be retained");
+    };
+    assert_eq!(&*blob.bytes, selected);
+    let mut unavailable = || Err(std::io::Error::other("frame storage unavailable"));
+    assert!(
+        import_gts_events_with_blobs_and_replay(
+            &bytes,
+            &selectors,
+            limits,
+            GtsReadLimits::default(),
+            GtsSelectedImportReplay::new(
+                &mut unavailable,
+                files.replay(),
+                storage::scratch(&root.path().join("native-refusal")).unwrap(),
+            ),
+        )
+        .is_err(),
+        "a failed caller scratch must not fall back to a resident import",
+    );
+}
+
 fn anonymous_blank_segment(labels: &[Option<&str>], selected_blob: bool) -> Vec<u8> {
     let mut writer = Writer::new("rdf12");
     let mut terms = vec![

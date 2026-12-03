@@ -11,6 +11,10 @@ use purrdf_lex::cbor::DecodeErrorKind;
 pub(in crate::v2) struct ParityResumption<'a> {
     pub(in crate::v2) length: usize,
     pub(in crate::v2) payload_end: usize,
+    pub(in crate::v2) decoded_length: u64,
+    pub(in crate::v2) content_length: u64,
+    pub(in crate::v2) payload_length: u64,
+    pub(in crate::v2) signatures_length: u64,
     pub(in crate::v2) anchor: Digest,
     pub(in crate::v2) table: ParityTable<'a>,
 }
@@ -18,6 +22,10 @@ pub(in crate::v2) struct ParityResumption<'a> {
 struct Candidate<'a> {
     length: usize,
     payload_end: usize,
+    decoded_length: u64,
+    content_length: u64,
+    payload_length: u64,
+    signatures_length: u64,
     identity: &'a [u8],
     identifier: &'a Digest,
     payload: &'a [u8],
@@ -40,12 +48,15 @@ impl<'a> Candidate<'a> {
         {
             return None;
         }
+        let content_start = fields.offset();
         let claim = ParityClaim::read(&mut fields).ok()?;
+        let content_length = u64::try_from(fields.offset() - content_start).ok()?;
         if claim.geometry != GEOMETRY_ONE || history.blocks(claim.first) {
             return None;
         }
         let geometry = Geometry::for_span(claim.first, claim.end)?;
-        if fields.uint().ok()? != geometry.payload_length() as u64 {
+        let decoded_length = fields.uint().ok()?;
+        if decoded_length != geometry.payload_length() as u64 {
             return None;
         }
         let digest = fields.fixed_bytes().ok()?;
@@ -54,16 +65,24 @@ impl<'a> Candidate<'a> {
         if fields.uint().ok()? != 1 {
             return None;
         }
+        let payload_start = fields.offset();
         let payload = fields.bytes().ok()?;
+        let payload_length = u64::try_from(fields.offset() - payload_start).ok()?;
         if payload.len() != geometry.payload_length() {
             return None;
         }
         let payload_end = fields.offset();
         let identifier = fields.fixed_bytes().ok()?;
+        let signatures_start = fields.offset();
         fields.record(0).ok()?;
+        let signatures_length = u64::try_from(fields.offset() - signatures_start).ok()?;
         Some(Self {
             length: fields.offset(),
             payload_end,
+            decoded_length,
+            content_length,
+            payload_length,
+            signatures_length,
             identity,
             identifier,
             payload,
@@ -124,6 +143,10 @@ impl ParityHistory {
             .map(|table| ParityResumption {
                 length: candidate.length,
                 payload_end: candidate.payload_end,
+                decoded_length: candidate.decoded_length,
+                content_length: candidate.content_length,
+                payload_length: candidate.payload_length,
+                signatures_length: candidate.signatures_length,
                 anchor: candidate.claim.anchor,
                 table,
             }))

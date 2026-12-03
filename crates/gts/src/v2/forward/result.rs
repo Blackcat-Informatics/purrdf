@@ -231,18 +231,52 @@ pub struct ResultCursor {
     projected_storage: Vec<StorageFinding>,
     openers: Vec<super::SegmentOpener>,
     sealing: Vec<super::SealNotice>,
+    profile: Vec<crate::v2::ProfileViolation>,
+}
+
+pub(super) struct CursorProjection {
+    pub(super) folds: Vec<FrameFoldResult>,
+    pub(super) storage: Vec<StorageFinding>,
+    pub(super) openers: Vec<super::SegmentOpener>,
+    pub(super) sealing: Vec<super::SealNotice>,
+    pub(super) profile: Vec<crate::v2::ProfileViolation>,
 }
 
 impl ResultCursor {
+    fn prepare_profile(
+        &self,
+        mut profile: Vec<crate::v2::ProfileViolation>,
+        changes: &mut PointChanges,
+    ) -> Result<Vec<crate::v2::ProfileViolation>, ReadFailure> {
+        profile.sort_unstable_by_key(|finding| finding.key());
+        let mut previous = self.profile.iter().peekable();
+        for &finding in &profile {
+            while let Some(old) = previous.next_if(|old| old.key() < finding.key()) {
+                changes.profile(*old, false)?;
+            }
+            if previous.next_if(|old| old.key() == finding.key()) != Some(&finding) {
+                changes.profile(finding, true)?;
+            }
+        }
+        for old in previous {
+            changes.profile(*old, false)?;
+        }
+        Ok(profile)
+    }
+
     pub(super) fn advance(
         &mut self,
         observation: &Observation,
-        folds: Vec<FrameFoldResult>,
-        mut storage: Vec<StorageFinding>,
-        openers: Vec<super::SegmentOpener>,
-        mut sealing: Vec<super::SealNotice>,
+        projection: CursorProjection,
         mut deliver: impl FnMut(FrameFoldChange<'_>),
     ) -> Result<PointChanges, ReadFailure> {
+        let CursorProjection {
+            folds,
+            mut storage,
+            openers,
+            mut sealing,
+            profile,
+        } = projection;
         storage.sort_unstable_by_key(|finding| finding.offset);
         let mut changes = observation.changes(self.previous.as_ref());
         let mut previous = self.projected_storage.iter().peekable();
@@ -278,7 +312,6 @@ impl ResultCursor {
         for old in previous {
             changes.seal_notice(*old, false)?;
         }
-        self.sealing = sealing;
         let mut previous = self.openers.iter().peekable();
         for opener in &openers {
             while let Some(old) = previous.next_if(|old| old.segment < opener.segment) {
@@ -291,6 +324,7 @@ impl ResultCursor {
         for old in previous {
             crate::v2::fields::push(&mut changes.openers, OpenerChange::Remove(old.segment))?;
         }
+        let profile = self.prepare_profile(profile, &mut changes)?;
         let mut previous = self.folds.iter().peekable();
         for frame in &folds {
             while let Some(old) = previous.next_if(|old| old.key() < frame.key()) {
@@ -312,6 +346,8 @@ impl ResultCursor {
         self.folds = folds;
         self.projected_storage = storage;
         self.openers = openers;
+        self.sealing = sealing;
+        self.profile = profile;
         self.previous = Some(*observation);
         Ok(changes)
     }
@@ -459,6 +495,17 @@ impl PointChanges {
         )?)
     }
 
+    fn profile(
+        &mut self,
+        finding: crate::v2::ProfileViolation,
+        present: bool,
+    ) -> Result<(), ReadFailure> {
+        Ok(crate::v2::fields::push(
+            &mut self.projections,
+            PointChange::Profile { finding, present },
+        )?)
+    }
+
     fn project_storage(
         &mut self,
         offset: u64,
@@ -476,6 +523,14 @@ impl PointChanges {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PointChange {
+    /// Replace or withdraw a temporary profile finding. A withdrawal does
+    /// not erase a settled event for the same segment, position and check.
+    Profile {
+        /// The affected segment, item and check, with its observed count.
+        finding: crate::v2::ProfileViolation,
+        /// True to set the projection and false to withdraw it.
+        present: bool,
+    },
     /// Replace or withdraw temporary sealing evidence. Withdrawal reveals the settled event, if any.
     Sealing {
         /// The affected segment and earlier item or indexes.
