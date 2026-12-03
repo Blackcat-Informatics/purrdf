@@ -73,13 +73,17 @@ pub use rdf::{
 };
 pub(crate) use read::ConversionRead;
 pub use read::{
-    BlobEntry, DetectionCapacity, ExternalBlob, FileEnd, FrameSignatures, FrameWireResult,
-    FramingDamage, GraphIndexCheck, ItemRefusal, LineageFinding, ParityRecovery, PayloadOutcome,
-    PayloadUnchecked, ProfileNotChecked, RdfGraph, ReadCapacity, ReadError, ReadFailure, ReadGraph,
-    ReadLabellingLimits, ReadLimits, RebuildResult, RebuildState, RecoveryRefusal, ResyncOpener,
-    ResyncPast, ResyncReach, Resynchronization, SegmentDurability, SkippedSegment, StateFold,
-    UncommittedTail, UnreferencedUnit, VerifiedBlob, Visibility, detect_generation_with_capacity,
-    read, read_with_inputs, read_with_limits, read_with_limits_and_signature_inputs,
+    BlobEntry, DetectionCapacity, ExternalBlob, FileEnd, FileFinding, FrameRecordFinding,
+    FrameRecordParts, FrameSignatures, FrameWireFindings, FrameWireResult, FramingDamage,
+    GraphIndexCheck, ItemRefusal, LineageFinding, OpenedFile, OrderedContent, ParityRecovery,
+    PayloadDamageReason, PayloadOutcome, PayloadUnchecked, ProfileNotChecked, RdfGraph,
+    ReadCapacity, ReadError, ReadFailure, ReadGraph, ReadLabellingLimits, ReadLimits,
+    RebuildResult, RebuildState, RecoveryRefusal, ResyncOpener, ResyncPast, ResyncReach,
+    Resynchronization, SegmentDurability, SegmentExtent, SkippedSegment, SourceReadFailure,
+    StateFold, UncommittedTail, UnopenedFile, UnprotectedTail, UnreferencedUnit, VerifiedBlob,
+    Visibility, WholeFileRead, detect_generation_with_capacity, read,
+    read_second_only_with_file_outcome, read_v2_with_failed_source, read_with_file_outcome,
+    read_with_inputs, read_with_limits, read_with_limits_and_signature_inputs,
     read_with_signature_inputs,
 };
 pub use rows::{DecodedRows, Row, RowHeader, RowOrder};
@@ -90,7 +94,7 @@ pub use signature::{
 };
 pub use sparse::{
     RangeAnswer, RangeContent, RangeGraph, RangeQuery, RangeReadError, RangeReason, RangeRow,
-    RangeScope, RangeTarget, RangeTerm, RangeUnit, read_range,
+    RangeScope, RangeTarget, RangeTerm, RangeUnit, read_range, read_range_with_limits,
 };
 pub use terms::{
     ContentError, DecodedTerms, FormedBudget, LiteralForm, TermDefinition, TermOrder,

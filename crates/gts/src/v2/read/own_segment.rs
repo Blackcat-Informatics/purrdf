@@ -8,12 +8,14 @@ use std::collections::{TryReserveError, VecDeque};
 use purrdf_lex::cbor::StructuralError;
 
 use crate::v2::fields::push;
+use crate::v2::forward::OpenerState;
 use crate::v2::index::IndexFoldClaims;
-use crate::v2::{FrameType, Item, SignatureInputs};
+use crate::v2::{FrameType, FrameWireResult, Header, Item, SignatureInputs};
 
 use super::state::ReadPoint;
 use super::{
-    GraphReader, HeldItems, RdfGraph, ReadError, ReadFailure, ResyncReach, Segment, decode_opener,
+    FramingDamage, GraphReader, HeldItems, RdfGraph, ReadError, ReadFailure, ResyncReach, Segment,
+    decode_opener,
 };
 
 enum CachedNext<'a> {
@@ -111,6 +113,18 @@ pub(in crate::v2) struct OwnSegment<'a> {
     size: u128,
 }
 
+/// Original extent and accepted opener evidence of a whole-read segment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SegmentExtent {
+    /// Zero-based segment ordinal.
+    pub ordinal: u64,
+    /// File-relative byte range counted in the segment's P7 length.
+    pub bytes: Range<usize>,
+    /// Admitted opener fields or a wire error, absent if classification failed.
+    pub opener: Option<OpenerState>,
+}
+
 impl<'a> OwnSegment<'a> {
     pub(in crate::v2) const fn offset(&self) -> usize {
         self.opener.start
@@ -166,6 +180,66 @@ impl<'a> OwnSegment<'a> {
 }
 
 impl RdfGraph<'_> {
+    /// P7 segment ordinals and byte ranges in file order, including unreadable
+    /// openers. Torn bytes and the suffix left unread at the item limit are
+    /// excluded. Undelimitable regions within a segment are included.
+    pub fn segment_extents(&self) -> impl Iterator<Item = (u64, Range<usize>)> + '_ {
+        self.segments_with_extents()
+            .map(|segment| (segment.ordinal, segment.bytes))
+    }
+
+    /// Native opener observations and P7 segment extents, in file order.
+    pub fn segments_with_extents(&self) -> impl Iterator<Item = SegmentExtent> + '_ {
+        let mut readable = self
+            .readable_openers
+            .iter()
+            .map(|(ordinal, extent, state)| (*ordinal, extent.start, Some(*state)))
+            .peekable();
+        let mut skipped = self
+            .skipped_segments
+            .iter()
+            .map(|segment| (segment.ordinal, segment.opener.offset, segment.state))
+            .peekable();
+        let mut next_opener = move || match (readable.peek(), skipped.peek()) {
+            (Some((left, ..)), Some((right, ..))) if right < left => skipped.next(),
+            (Some(_), _) => readable.next(),
+            _ => skipped.next(),
+        };
+        let mut current = next_opener();
+        let mut recoveries = self.resynchronizations.iter().peekable();
+        let last_end = if let Some(refusal) = self.item_refusal {
+            refusal.offset
+        } else if let Some((_, admitted_end)) = self.failed_source {
+            admitted_end
+        } else if let Some(damage) = self.framing_tail {
+            damage.offset()
+        } else {
+            self.state_source.input().map_or(0, <[u8]>::len)
+        };
+        core::iter::from_fn(move || {
+            let (ordinal, start, opener) = current?;
+            current = next_opener();
+            let end = current.map_or(last_end, |(_, next, _)| {
+                while recoveries
+                    .next_if(|recovery| recovery.offset < next)
+                    .is_some()
+                {}
+                match recoveries.next_if(|recovery| recovery.offset == next) {
+                    Some(recovery) => match recovery.damage {
+                        Some(FramingDamage::TornTail { offset, .. }) => offset,
+                        _ => next,
+                    },
+                    None => next,
+                }
+            });
+            Some(SegmentExtent {
+                ordinal,
+                bytes: start..end,
+                opener,
+            })
+        })
+    }
+
     /// File ordinal containing a finding, including unreadable segment openers.
     pub(in crate::v2) fn segment_at_offset(&self, offset: usize) -> Option<usize> {
         let readable = self
@@ -179,18 +253,7 @@ impl RdfGraph<'_> {
     }
 
     pub(in crate::v2) fn own_closing_index(&self) -> Option<(usize, IndexFoldClaims)> {
-        let mut ordinary = self
-            .frame_wire
-            .iter()
-            .zip(&self.ordinary_folds)
-            .rev()
-            .filter_map(|(frame, admission)| admission.map(|admission| (frame, admission)));
-        let (last, _) = ordinary.next()?;
-        if last.frame_type != Some(FrameType::Index as u64)
-            || ordinary.any(|(_, admitted)| !admitted)
-        {
-            return None;
-        }
+        let last = admitted_closing_index_frame(&self.frame_wire, &self.ordinary_folds)?;
         let at = self
             .index_checks
             .binary_search_by_key(&last.offset, |check| check.offset)
@@ -199,6 +262,20 @@ impl RdfGraph<'_> {
         index.prefix.as_ref().ok()?;
         Some((last.offset, index.fold_claims?))
     }
+}
+
+pub(super) fn admitted_closing_index_frame<'a>(
+    frames: &'a [FrameWireResult],
+    ordinary_folds: &[Option<bool>],
+) -> Option<&'a FrameWireResult> {
+    let mut ordinary = frames
+        .iter()
+        .zip(ordinary_folds)
+        .rev()
+        .filter_map(|(frame, admission)| admission.map(|admission| (frame, admission)));
+    let (last, _) = ordinary.next()?;
+    (last.frame_type == Some(FrameType::Index as u64) && ordinary.all(|(_, admitted)| admitted))
+        .then_some(last)
 }
 
 #[derive(Default)]
@@ -234,6 +311,7 @@ impl<'a> GraphReader<'a, '_> {
     pub(super) fn remember_own_segment(
         &mut self,
         segment: Option<&Segment<'a>>,
+        header: Header<'_>,
         opener: Range<usize>,
         reach: ResyncReach,
         items: &HeldItems<'a>,
@@ -245,6 +323,20 @@ impl<'a> GraphReader<'a, '_> {
             offset: opener.start,
             failure: cause.into(),
         };
+        // Report the opener even if an item ceiling later discards this
+        // segment's replay checkpoint and the file's fold.
+        push(
+            &mut self.graph.readable_openers,
+            (
+                segment.file_ordinal,
+                opener.clone(),
+                OpenerState::from_header(header),
+            ),
+        )
+        .map_err(error)?;
+        if self.source_failure.is_some() {
+            return Ok(());
+        }
         let wire = self.graph.frame_wire.len();
         let segment = OwnSegment {
             ordinal: segment.file_ordinal,

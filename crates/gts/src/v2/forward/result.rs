@@ -5,7 +5,7 @@ use crate::v2::frame::FrameWire;
 use crate::v2::parity::{ParityPayload, forward::UnprotectedTail};
 use crate::v2::{
     CommitCheck, ContentError, FileEnd, FrameEnvelope, FrameType, LinkState, ParityFindingKind,
-    PayloadDamage, PayloadRefusal, PayloadState, ReadFailure, SegmentAuthentication,
+    PayloadDamage, PayloadRefusal, PayloadState, ReadFailure, RowFindings, SegmentAuthentication,
     SignatureCheck, StoredState, UnknownFrameType, Visibility, WireError,
 };
 
@@ -29,12 +29,19 @@ pub enum FrameFold {
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FrameFoldResult {
-    pub(super) class: crate::v2::link::FrameClass,
+    pub(in crate::v2) class: crate::v2::link::FrameClass,
     pub(super) authenticated: u64,
+    pub(super) skipped_rebuilds: Vec<Option<u64>>,
     /// File-relative segment ordinal.
     pub segment: u64,
     /// Item position within the segment.
     pub position: u64,
+    /// File-relative byte offset of the original frame.
+    pub offset: u64,
+    /// Length of the original encoded frame in bytes.
+    pub length: u64,
+    /// Frame type code as read, including unknown codes.
+    pub frame_type: Option<u64>,
     /// Frame fold state.
     pub state: FrameFold,
     /// Independent verification or admission results.
@@ -51,7 +58,10 @@ pub struct FrameFoldResult {
 pub struct FrameFindings {
     /// Failure to authenticate or admit a private opening.
     pub sealing: Option<super::SealFinding>,
+    pub(in crate::v2) sealing_wire: Option<(Option<WireError>, WireError)>,
+    pub(in crate::v2) inner_payload: bool,
     pub(super) rebuild_not_run: bool,
+    pub(in crate::v2) admission: AdmissionFindings,
     /// One payload digest finding for each damaged unit in this frame.
     pub unit_mismatches: u64,
     /// First wire grammar violation, when reported.
@@ -64,6 +74,39 @@ pub struct FrameFindings {
     // stale or unexplained placement evidence.
     /// Parity findings in check order.
     pub parity: [Option<ParityFindingKind>; 4],
+}
+
+/// The bounded, frame-local findings from the dictionary and row admission.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::v2) struct AdmissionFindings {
+    pub(in crate::v2) order_violated: bool,
+    pub(in crate::v2) rows: RowFindings,
+    pub(in crate::v2) missing_values: usize,
+    pub(in crate::v2) ill_formed_term: bool,
+}
+
+impl FrameFindings {
+    pub(super) fn mark_sealing_wire(&mut self, cause: WireError) {
+        let outer = self.sealing_wire.map_or(self.wire, |(outer, _)| outer);
+        self.sealing_wire = Some((outer, cause));
+        self.wire = Some(cause);
+    }
+
+    pub(super) fn retain_content(&mut self, checks: &mut super::ContentChecks) -> Vec<Option<u64>> {
+        let skipped = std::mem::take(&mut checks.skipped_rebuilds);
+        self.rebuild_not_run = !skipped.is_empty();
+        self.unit_mismatches = checks.unit_mismatches;
+        self.admission.rows = checks.rows;
+        self.admission.order_violated = checks.order_violated;
+        if let Some(terms) = &checks.terms {
+            self.admission.order_violated |= terms.declared_order_violated;
+            self.admission.rows.forward_reference |= terms.forward_reference;
+            self.admission.rows.position_constraint |= terms.position_constraint;
+            self.admission.missing_values = terms.missing_values.len();
+            self.admission.ill_formed_term = terms.ill_formed_term;
+        }
+        skipped
+    }
 }
 
 /// Independent verification results of a frame.
@@ -105,7 +148,7 @@ pub enum PayloadVerdict {
 }
 
 impl PayloadVerdict {
-    pub(super) const fn outcome(self) -> crate::v2::PayloadOutcome {
+    pub(in crate::v2) const fn outcome(self) -> crate::v2::PayloadOutcome {
         use crate::v2::{PayloadOutcome, PayloadUnchecked};
         match self {
             Self::Verified => PayloadOutcome::Verified,
@@ -117,7 +160,7 @@ impl PayloadVerdict {
         }
     }
 
-    pub(super) const fn damaged(damage: &PayloadDamage) -> Self {
+    pub(in crate::v2) const fn damaged(damage: &PayloadDamage) -> Self {
         match damage {
             PayloadDamage::Malformed => Self::Malformed,
             PayloadDamage::DecodeFailed(_) => Self::DecodeFailed,
@@ -127,7 +170,7 @@ impl PayloadVerdict {
         }
     }
 
-    pub(super) const fn read(payload: &PayloadState<'_>) -> Self {
+    pub(in crate::v2) const fn read(payload: &PayloadState<'_>) -> Self {
         match payload {
             PayloadState::Verified(_) => Self::Verified,
             PayloadState::Unchecked(reason) => Self::Unchecked(*reason),
@@ -188,19 +231,57 @@ impl ContentFinding {
 }
 
 impl FrameFoldResult {
-    pub(super) fn try_clone(&self) -> Result<Self, std::collections::TryReserveError> {
+    /// Declarations that forward access did not rebuild, in charge order.
+    /// Standalone declarations have no member index.
+    pub fn skipped_rebuilds(&self) -> &[Option<u64>] {
+        &self.skipped_rebuilds
+    }
+
+    /// Write the P7 list of rebuild results for this forward frame.
+    ///
+    /// # Errors
+    /// Returns the sink error if the records cannot be written.
+    pub fn write_rebuild_results<W: std::io::Write + ?Sized>(
+        &self,
+        sink: &mut W,
+    ) -> std::io::Result<()> {
+        use purrdf_lex::cbor::head::write_head;
+
+        write_head(sink, 4, self.skipped_rebuilds.len() as u64)?;
+        for &member in self.skipped_rebuilds() {
+            sink.write_all(&[0x82])?;
+            crate::v2::fields::write_option(sink, member, |sink, index| {
+                write_head(sink, 0, index)
+            })?;
+            sink.write_all(&[0x81, 4])?;
+        }
+        Ok(())
+    }
+
+    /// Retain a frame for a caller-owned report after its callback ends.
+    ///
+    /// # Errors
+    /// Returns an allocation refusal when the report data cannot be retained.
+    pub fn try_clone(&self) -> Result<Self, std::collections::TryReserveError> {
         let mut signatures = Vec::new();
         signatures.try_reserve_exact(self.signatures.len())?;
         signatures.extend_from_slice(&self.signatures);
+        let mut skipped_rebuilds = Vec::new();
+        skipped_rebuilds.try_reserve_exact(self.skipped_rebuilds.len())?;
+        skipped_rebuilds.extend_from_slice(&self.skipped_rebuilds);
         Ok(Self {
             class: self.class,
             authenticated: self.authenticated,
             segment: self.segment,
             position: self.position,
+            offset: self.offset,
+            length: self.length,
+            frame_type: self.frame_type,
             state: self.state,
             checks: self.checks,
             findings: self.findings,
             signatures,
+            skipped_rebuilds,
         })
     }
     const fn key(&self) -> (u64, u64) {
@@ -223,6 +304,96 @@ pub enum FrameFoldChange<'a> {
     },
 }
 
+/// The counted ordinary frames of a segment beyond its latest valid commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct UncommittedFrameTail {
+    /// Item position of the first counted frame after the commit, or opener.
+    pub position: u64,
+    /// Counted frames in the tail. Index and transparent frames do not count.
+    pub count: u64,
+}
+
+/// Durability, authentication, and parity-tail evidence for a readable segment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SegmentProgress {
+    pub(in crate::v2) frame_records: u64,
+    /// Ordinary frames before the first broken ordinary link.
+    pub anchored_frames: u64,
+    /// Ordinary frames through the last valid commit.
+    pub committed_frames: u64,
+    /// The segment ordinal and its signature-based coverage.
+    pub authentication: SegmentAuthentication,
+    /// Bytes beyond the last protected span.
+    pub unprotected_tail: Option<UnprotectedTail>,
+}
+
+impl SegmentProgress {
+    pub(super) const fn segment(self) -> u64 {
+        self.authentication.segment
+    }
+}
+
+/// Change to a readable segment's temporary progress at an observed point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegmentProgressChange {
+    /// Insert or replace progress for a segment ordinal.
+    Set(SegmentProgress),
+    /// Withdraw temporary progress. Settled progress for that segment stays available.
+    Remove(u64),
+}
+
+/// One complete item outside the opener, frame and closing-hint grammars.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ItemFinding {
+    /// File-relative segment ordinal.
+    pub segment: u64,
+    /// Item position within that segment.
+    pub position: u64,
+    /// Byte offset of the original item.
+    pub offset: u64,
+    /// Length of the original item.
+    pub length: u64,
+    /// Why the item was not understood.
+    pub classification: Result<u64, crate::v2::MalformedReason>,
+}
+
+impl ItemFinding {
+    const fn key(self) -> (u64, u64) {
+        (self.segment, self.position)
+    }
+}
+
+/// A replacement to an item finding seen only in a projected result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemFindingChange {
+    /// Insert or replace the finding for this item.
+    Set(ItemFinding),
+    /// Withdraw the projected finding for the given segment and position.
+    Remove {
+        /// File-relative segment ordinal.
+        segment: u64,
+        /// Item position within the segment.
+        position: u64,
+    },
+}
+
+/// A refused decoded-byte charge for a resync candidate within a segment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SegmentRecoveryRefusal {
+    /// File-relative ordinal of the preceding segment.
+    pub segment: u64,
+    /// Position of the item or region that contains the candidate.
+    pub position: u64,
+    /// Byte offset of the candidate.
+    pub offset: u64,
+    /// Requested aggregate decoded-byte charge.
+    pub count: u64,
+}
+
 /// Previous result view owned by one consumer of a stream.
 #[derive(Debug, Default)]
 pub struct ResultCursor {
@@ -230,19 +401,59 @@ pub struct ResultCursor {
     folds: Vec<FrameFoldResult>,
     projected_storage: Vec<StorageFinding>,
     openers: Vec<super::SegmentOpener>,
+    segments: Vec<SegmentProgress>,
+    items: Vec<ItemFinding>,
+    recovery_refusal: Option<SegmentRecoveryRefusal>,
     sealing: Vec<super::SealNotice>,
     profile: Vec<crate::v2::ProfileViolation>,
+    tails: Vec<(u64, UncommittedFrameTail)>,
 }
 
 pub(super) struct CursorProjection {
     pub(super) folds: Vec<FrameFoldResult>,
     pub(super) storage: Vec<StorageFinding>,
     pub(super) openers: Vec<super::SegmentOpener>,
+    pub(super) segments: Vec<SegmentProgress>,
+    pub(super) items: Vec<ItemFinding>,
+    pub(super) recovery_refusal: Option<SegmentRecoveryRefusal>,
     pub(super) sealing: Vec<super::SealNotice>,
     pub(super) profile: Vec<crate::v2::ProfileViolation>,
+    pub(super) tails: Vec<(u64, UncommittedFrameTail)>,
 }
 
 impl ResultCursor {
+    pub(super) const fn observed_point(&self) -> Option<Point> {
+        match self.previous {
+            Some(observation) => Some(observation.point),
+            None => None,
+        }
+    }
+
+    pub(super) fn projected_frames(&self) -> &[FrameFoldResult] {
+        &self.folds
+    }
+
+    fn prepare_tails(
+        &self,
+        tails: &[(u64, UncommittedFrameTail)],
+        changes: &mut PointChanges,
+    ) -> Result<(), ReadFailure> {
+        debug_assert!(tails.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        let mut previous = self.tails.iter().peekable();
+        for &(segment, tail) in tails {
+            while let Some(&(old, _)) = previous.next_if(|(old, _)| *old < segment) {
+                changes.uncommitted_tail(old, None)?;
+            }
+            if previous.next_if(|(old, _)| *old == segment) != Some(&(segment, tail)) {
+                changes.uncommitted_tail(segment, Some(tail))?;
+            }
+        }
+        for &(segment, _) in previous {
+            changes.uncommitted_tail(segment, None)?;
+        }
+        Ok(())
+    }
+
     fn prepare_profile(
         &self,
         mut profile: Vec<crate::v2::ProfileViolation>,
@@ -264,6 +475,60 @@ impl ResultCursor {
         Ok(profile)
     }
 
+    fn prepare_segments(
+        &self,
+        segments: &[SegmentProgress],
+        changes: &mut PointChanges,
+    ) -> Result<(), ReadFailure> {
+        debug_assert!(
+            segments
+                .windows(2)
+                .all(|pair| pair[0].segment() < pair[1].segment())
+        );
+        let mut previous = self.segments.iter().peekable();
+        let mut push = |change| crate::v2::fields::push(&mut changes.segments, change);
+        for &progress in segments {
+            let segment = progress.segment();
+            while let Some(old) = previous.next_if(|old| old.segment() < segment) {
+                push(SegmentProgressChange::Remove(old.segment()))?;
+            }
+            if previous.next_if(|old| old.segment() == segment) != Some(&progress) {
+                push(SegmentProgressChange::Set(progress))?;
+            }
+        }
+        for old in previous {
+            push(SegmentProgressChange::Remove(old.segment()))?;
+        }
+        Ok(())
+    }
+
+    fn prepare_items(
+        &self,
+        items: &[ItemFinding],
+        changes: &mut PointChanges,
+    ) -> Result<(), ReadFailure> {
+        let mut previous = self.items.iter().peekable();
+        let mut push = |change| crate::v2::fields::push(&mut changes.items, change);
+        for &item in items {
+            while let Some(old) = previous.next_if(|old| old.key() < item.key()) {
+                push(ItemFindingChange::Remove {
+                    segment: old.segment,
+                    position: old.position,
+                })?;
+            }
+            if previous.next_if(|old| old.key() == item.key()) != Some(&item) {
+                push(ItemFindingChange::Set(item))?;
+            }
+        }
+        for old in previous {
+            push(ItemFindingChange::Remove {
+                segment: old.segment,
+                position: old.position,
+            })?;
+        }
+        Ok(())
+    }
+
     pub(super) fn advance(
         &mut self,
         observation: &Observation,
@@ -274,11 +539,24 @@ impl ResultCursor {
             folds,
             mut storage,
             openers,
+            segments,
+            items,
+            recovery_refusal,
             mut sealing,
             profile,
+            tails,
         } = projection;
         storage.sort_unstable_by_key(|finding| finding.offset);
         let mut changes = observation.changes(self.previous.as_ref());
+        self.prepare_tails(&tails, &mut changes)?;
+        self.prepare_segments(&segments, &mut changes)?;
+        self.prepare_items(&items, &mut changes)?;
+        if self.recovery_refusal != recovery_refusal {
+            crate::v2::fields::push(
+                &mut changes.projections,
+                PointChange::SegmentRecoveryRefusal(recovery_refusal),
+            )?;
+        }
         let mut previous = self.projected_storage.iter().peekable();
         for finding in &storage {
             while let Some(old) = previous.next_if(|old| old.offset < finding.offset) {
@@ -346,8 +624,12 @@ impl ResultCursor {
         self.folds = folds;
         self.projected_storage = storage;
         self.openers = openers;
+        self.segments = segments;
+        self.items = items;
+        self.recovery_refusal = recovery_refusal;
         self.sealing = sealing;
         self.profile = profile;
+        self.tails = tails;
         self.previous = Some(*observation);
         Ok(changes)
     }
@@ -393,15 +675,34 @@ impl FrameFold {
         envelope: &FrameEnvelope<'_>,
         parity_unknown: bool,
     ) -> Self {
+        Self::wire_checks(
+            wire.kind,
+            wire.unknown_type,
+            (!envelope.transparent()).then_some(wire.link.state),
+            malformed,
+            payload,
+            stopped,
+            parity_unknown,
+        )
+    }
+
+    pub(in crate::v2) const fn wire_checks(
+        kind: Option<FrameType>,
+        unknown_type: Option<UnknownFrameType>,
+        ordinary_link: Option<LinkState>,
+        malformed: bool,
+        payload: ParityPayload,
+        stopped: bool,
+        parity_unknown: bool,
+    ) -> Self {
         use OpaqueReason as Reason;
-        let kind = wire.kind;
-        if kind == Some(FrameType::Parity) && !parity_unknown {
+        if matches!(kind, Some(FrameType::Parity)) && !parity_unknown {
             return Self::NotContent;
         }
         if malformed {
             return Self::Opaque(Reason::Malformed);
         }
-        if wire.link.state == LinkState::Broken && !envelope.transparent() {
+        if matches!(ordinary_link, Some(LinkState::Broken)) {
             return Self::Opaque(Reason::ChainBreak);
         }
         if stopped {
@@ -410,7 +711,7 @@ impl FrameFold {
         if matches!(payload, ParityPayload::Damaged) {
             return Self::Opaque(Reason::Damaged);
         }
-        if matches!(wire.unknown_type, Some(UnknownFrameType::Critical(_))) {
+        if matches!(unknown_type, Some(UnknownFrameType::Critical(_))) {
             return Self::Opaque(Reason::UnsupportedCritical);
         }
         if let ParityPayload::Unchecked(refusal) = payload {
@@ -421,7 +722,7 @@ impl FrameFold {
                 _ => Reason::ExceedsCapacity,
             });
         }
-        if wire.unknown_type.is_some() || parity_unknown {
+        if unknown_type.is_some() || parity_unknown {
             return Self::Opaque(Reason::UnknownFrameType);
         }
         if matches!(
@@ -465,9 +766,11 @@ pub enum RecoveryFinding {
 /// Summary changes at one input point, in reporting order.
 #[derive(Debug)]
 pub struct PointChanges {
-    summary: [Option<PointChange>; 11],
+    summary: [Option<PointChange>; 14],
     projections: Vec<PointChange>,
     openers: Vec<OpenerChange>,
+    segments: Vec<SegmentProgressChange>,
+    items: Vec<ItemFindingChange>,
 }
 
 /// Change to a temporary segment opener at an observed input point.
@@ -484,6 +787,19 @@ impl PointChanges {
     pub fn openers(&self) -> impl Iterator<Item = OpenerChange> + '_ {
         self.openers.iter().copied()
     }
+    /// Temporary progress changes for readable segments, in segment order.
+    ///
+    /// A segment with an unreadable opener has zero coverage and no progress record.
+    /// Keep live closure events separately from these temporary replacements.
+    pub fn segments(&self) -> impl Iterator<Item = SegmentProgressChange> + '_ {
+        self.segments.iter().copied()
+    }
+
+    /// Temporary item finding changes, in segment and position order.
+    pub fn items(&self) -> impl Iterator<Item = ItemFindingChange> + '_ {
+        self.items.iter().copied()
+    }
+
     /// Iterate over the fields that changed.
     pub fn iter(&self) -> impl Iterator<Item = PointChange> + '_ {
         self.summary
@@ -522,6 +838,17 @@ impl PointChanges {
         )?;
         Ok(())
     }
+
+    fn uncommitted_tail(
+        &mut self,
+        segment: u64,
+        tail: Option<UncommittedFrameTail>,
+    ) -> Result<(), ReadFailure> {
+        Ok(crate::v2::fields::push(
+            &mut self.projections,
+            PointChange::UncommittedTail { segment, tail },
+        )?)
+    }
 }
 
 /// Replacement for one field of the incremental read summary.
@@ -553,16 +880,37 @@ pub enum PointChange {
     Visibility(Visibility),
     /// Current input byte position.
     Position(u64),
+    /// Exclusive byte end of the last segment in the result, if it has one.
+    ///
+    /// This excludes a torn or unread remainder, even when the input
+    /// position has advanced into it.
+    SegmentEnd(Option<u64>),
+    /// Number of segment openers in this result, including temporary recovery.
+    SegmentCount(u64),
+    /// An already observed undelimitable remainder before a source failed.
+    DamageBeforeFailure(Option<Tail>),
     /// Ordinary frames through and including the current segment’s latest valid commit.
     CommittedFrames(u64),
     /// Current incomplete or unreadable tail.
     Tail(Option<Tail>),
     /// Current segment’s bytes beyond used parity.
     UnprotectedTail(Option<UnprotectedTail>),
+    /// Set or withdraw the projected uncommitted tail for a segment.
+    ///
+    /// Withdrawing a projection does not discard the tail published when
+    /// that segment closed in the live stream.
+    UncommittedTail {
+        /// File-relative segment ordinal.
+        segment: u64,
+        /// New tail and its finding position, if present at this point.
+        tail: Option<UncommittedFrameTail>,
+    },
     /// Authentication summary of the current segment.
     Authentication(Option<SegmentAuthentication>),
-    /// Current EOF-only recovery finding.
+    /// Recovery observed in this point but not settled in the live stream.
     EndRecovery(Option<RecoveryFinding>),
+    /// Replace or withdraw the temporary candidate charge in the preceding segment.
+    SegmentRecoveryRefusal(Option<SegmentRecoveryRefusal>),
     /// Provisional offsets and locator findings at the observed segment's end.
     /// The slots are cleared when the claims settle or become misplaced.
     Storage([Option<StorageFinding>; 2]),
@@ -599,6 +947,21 @@ impl Observation {
                     before.map(|p| p.position),
                     point.position,
                     PointChange::Position,
+                ),
+                change(
+                    before.map(|p| p.segment_end),
+                    point.segment_end,
+                    PointChange::SegmentEnd,
+                ),
+                change(
+                    before.map(|p| p.segment_count),
+                    point.segment_count,
+                    PointChange::SegmentCount,
+                ),
+                change(
+                    Some(before.and_then(|p| p.damage_before_failure)),
+                    point.damage_before_failure,
+                    PointChange::DamageBeforeFailure,
                 ),
                 change(
                     before.map(|p| p.committed_frames),
@@ -639,6 +1002,8 @@ impl Observation {
             ],
             projections: Vec::new(),
             openers: Vec::new(),
+            segments: Vec::new(),
+            items: Vec::new(),
         }
     }
 }

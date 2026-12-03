@@ -383,6 +383,12 @@ struct ResyncPrefix<'a> {
     fields: Fields<'a>,
 }
 
+pub(in crate::v2) fn resync_offset_from_prefix(bytes: &[u8]) -> Option<u64> {
+    ResyncPrefix::read(bytes, false)
+        .ok()
+        .map(|prefix| prefix.place)
+}
+
 impl<'a> ResyncPrefix<'a> {
     fn read(bytes: &'a [u8], require_held_hash: bool) -> Result<Self, WireError> {
         Self::read_fields(Fields::new(bytes), require_held_hash)
@@ -426,11 +432,12 @@ impl<'a> ResyncPrefix<'a> {
         let past = self
             .fields
             .option(|fields| read_digest(fields, holds_hash))?;
+        let marks_ignored = read_marks(&mut self.fields, comparison, self.place)?;
         self.header.resync = Some(ResyncDeclaration {
             offset: self.place,
             past,
+            marks_ignored,
         });
-        read_marks(&mut self.fields, comparison)?;
         let identifier_offset = self.fields.offset();
         let stored = read_digest(&mut self.fields, holds_hash)?;
         let len = self.fields.offset();
@@ -447,8 +454,10 @@ impl<'a> ResyncPrefix<'a> {
 fn read_marks(
     fields: &mut Fields<'_>,
     comparison: &mut Option<MarkComparison>,
-) -> Result<(), WireError> {
+    declared_offset: u64,
+) -> Result<u64, WireError> {
     let count = fields.array()?;
+    let mut ignored = 0;
     let mut previous: Option<(usize, &[u8])> = None;
     for index in 0..count {
         let offset = fields.offset();
@@ -477,9 +486,69 @@ fn read_marks(
             }
         }
         fields.closed_value()?;
-        previous = Some((offset, &remaining[..fields.offset() - offset]));
+        let mark = &remaining[..fields.offset() - offset];
+        // Advisory grammar never changes the opener outcome. Only the
+        // report uses this judgement, after closed grammar and list order.
+        ignored += u64::from(applicable_mark(mark, declared_offset).is_none());
+        previous = Some((offset, mark));
     }
-    Ok(())
+    Ok(ignored)
+}
+
+fn applicable_mark(mark: &[u8], declared_offset: u64) -> Option<()> {
+    let mut fields = Fields::new(mark);
+    let length = fields.array().ok()?;
+    let kind = fields.uint().ok()?;
+    let bytes = mark_target(&mut fields, declared_offset)?;
+    match (kind, length) {
+        (1, 4) => {
+            capacity_field(&mut fields)?;
+            let mut previous = 0;
+            for _ in 0..fields.array().ok()? {
+                fields.record(2).ok()?;
+                let field = capacity_field(&mut fields)?;
+                if field <= previous {
+                    return None;
+                }
+                previous = field;
+                fields.uint().ok()?;
+            }
+        }
+        (2, 5) if bytes => {
+            // P2 and P8 assign contiguous finding and reason ranges for
+            // the registry this reader reports, regardless of the opener's.
+            if !(1..=53).contains(&fields.uint().ok()?)
+                || fields
+                    .option(Fields::uint)
+                    .ok()?
+                    .is_some_and(|reason| !(1..=98).contains(&reason))
+            {
+                return None;
+            }
+            fields.uint().ok()?;
+        }
+        (3, 2) if bytes => {}
+        _ => return None,
+    }
+    fields.finish().ok()
+}
+
+fn mark_target(fields: &mut Fields<'_>, declared_offset: u64) -> Option<bool> {
+    match (fields.array().ok()?, fields.uint().ok()?) {
+        (1, 1) => Some(false),
+        (3, 2) => {
+            let start = fields.uint().ok()?;
+            let length = fields.uint().ok()?;
+            (length != 0 && start.checked_add(length)? <= declared_offset).then_some(true)
+        }
+        _ => None,
+    }
+}
+
+fn capacity_field(fields: &mut Fields<'_>) -> Option<u64> {
+    let field = fields.uint().ok()?;
+    // P2 capacity_field names the nine numeric fields, not access.
+    (1..=9).contains(&field).then_some(field)
 }
 
 fn mark_shape(mut fields: Fields<'_>, index: u64) -> Result<(), WireError> {

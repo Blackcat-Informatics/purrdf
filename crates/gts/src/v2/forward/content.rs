@@ -9,8 +9,8 @@ use crate::v2::references::{
     EntryAdmission, Leaf, LeafNode, LocalTerms, decode_bindings, decode_suppressions,
 };
 use crate::v2::{
-    Binding, DefinitionFindings, FormedBudget, FrameCheck, FrameEnvelope, FrameField, FrameType,
-    LinkState, PayloadBudget, ReadFailure, RowFindings, RowHeader, Suppression,
+    Binding, DefinitionFindings, FormedBudget, FrameEnvelope, FrameField, FrameType, LinkState,
+    PayloadBudget, ReadFailure, RowFindings, RowHeader, Suppression,
 };
 
 use super::arrival::{Arrival, ArrivalKind, ArrivalStatus, finality};
@@ -37,7 +37,7 @@ pub enum Value<'a> {
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct ContentChecks {
-    pub(super) rebuild_not_run: bool,
+    pub(super) skipped_rebuilds: Vec<Option<u64>>,
     /// Term-definition admission findings.
     pub terms: Option<DefinitionFindings>,
     /// Row and reference admission findings.
@@ -49,15 +49,24 @@ pub struct ContentChecks {
     pub(super) unit_count: u64,
 }
 
+impl ContentChecks {
+    fn skip_rebuild(&mut self, packed: bool, index: u64) -> Result<(), ReadFailure> {
+        Ok(crate::v2::fields::push(
+            &mut self.skipped_rebuilds,
+            packed.then_some(index),
+        )?)
+    }
+}
+
 #[derive(Debug)]
-pub(super) struct Content {
+pub(super) struct Content<'a> {
     segment: u64,
     registry: NonZeroU64,
-    dictionary: Dictionary,
+    dictionary: Dictionary<'a>,
     rows: Rows,
 }
 
-impl Content {
+impl Content<'_> {
     pub(super) fn new(segment: u64, registry: NonZeroU64) -> Self {
         Self {
             segment,
@@ -67,8 +76,13 @@ impl Content {
         }
     }
 
-    pub(super) fn next_term(&self) -> u128 {
-        self.dictionary.terms().next_id()
+    pub(super) fn suffix(&self) -> Content<'_> {
+        Content {
+            segment: self.segment,
+            registry: self.registry,
+            dictionary: self.dictionary.suffix(),
+            rows: self.rows,
+        }
     }
 
     pub(super) fn mark_doubt(&mut self) {
@@ -78,26 +92,28 @@ impl Content {
     pub(super) fn omit(
         &mut self,
         envelope: &FrameEnvelope<'_>,
-        checked: &FrameCheck<'_>,
+        (kind, link, verified): (Option<FrameType>, LinkState, bool),
         budget: &PayloadBudget,
-        values: &mut Values,
+        values: &mut Values<'_>,
         stopped: bool,
     ) -> Result<(), ReadFailure> {
-        if checked.link.state == LinkState::Broken && !envelope.transparent() {
+        if link == LinkState::Broken && !envelope.transparent() {
             self.dictionary.mark_broken_link();
         }
-        let Some(kind) = checked.kind else {
+        let Some(kind) = kind else {
             return Ok(());
         };
         self.rows.opaque(kind);
         if kind == FrameType::Terms && !stopped {
-            let reservation = crate::v2::terms::reserve(
-                envelope,
-                checked,
+            if !budget.admits_content(envelope.field_length(FrameField::Content)) {
+                self.dictionary.forget_term_order();
+                return Ok(());
+            }
+            let reservation = crate::v2::terms::reserve_content(
+                envelope.read_field(FrameField::Content),
                 self.dictionary.terms().next_id(),
                 self.registry,
-                budget.admits_content(envelope.field_length(FrameField::Content)),
-                false,
+                verified && link != LinkState::Broken,
             )
             .map_err(ReadFailure::Framing)?;
             self.dictionary
@@ -111,9 +127,29 @@ impl Content {
         &mut self,
         position: u64,
         input: Input<'_>,
-        values: &mut Values,
+        values: &mut Values<'_>,
         formed: &mut FormedBudget,
-        mut emit: impl FnMut(Arrival, Value<'_>),
+        emit: impl FnMut(Arrival, Value<'_>),
+    ) -> Result<ContentChecks, ReadFailure> {
+        self.admit(position, input, values, formed, Some(emit))
+    }
+
+    pub(super) fn check(
+        &mut self,
+        input: Input<'_>,
+        values: &mut Values<'_>,
+        formed: &mut FormedBudget,
+    ) -> Result<ContentChecks, ReadFailure> {
+        self.admit(0, input, values, formed, None::<fn(Arrival, Value<'_>)>)
+    }
+
+    fn admit(
+        &mut self,
+        position: u64,
+        input: Input<'_>,
+        values: &mut Values<'_>,
+        formed: &mut FormedBudget,
+        mut emit: Option<impl FnMut(Arrival, Value<'_>)>,
     ) -> Result<ContentChecks, ReadFailure> {
         let Input {
             kind,
@@ -121,18 +157,21 @@ impl Content {
             bytes,
         } = input;
         let segment = self.segment;
+        let arrivals = emit.is_some();
         let mut deliver = |index, category, source, status, foreign, value: Value<'_>| {
-            emit(
-                Arrival {
-                    kind: category,
-                    segment,
-                    position,
-                    index,
-                    status,
-                    finality: finality(category, status, source, foreign),
-                },
-                value,
-            );
+            if let Some(emit) = &mut emit {
+                emit(
+                    Arrival {
+                        kind: category,
+                        segment,
+                        position,
+                        index,
+                        status,
+                        finality: finality(category, status, source, foreign),
+                    },
+                    value,
+                );
+            }
         };
         let mut checks = ContentChecks::default();
         if let Some(rows) = RowHeader::read_verified(kind, content, self.registry) {
@@ -148,7 +187,7 @@ impl Content {
                 row_header,
                 bytes,
                 &mut self.dictionary,
-                |index, row, status| {
+                arrivals.then_some(|index, row, status| {
                     deliver(
                         index,
                         ArrivalKind::Row,
@@ -157,7 +196,7 @@ impl Content {
                         false,
                         Value::Row(row),
                     );
-                },
+                }),
             )?;
             checks.order_violated = order;
             checks.rows = rows;
@@ -197,22 +236,24 @@ impl Content {
                         .observe(values, &reservation, Some(decoded))
                         .map_err(ReadFailure::Fold)?,
                 );
-                for at in reservation.start..reservation.end {
-                    let id = at as u64;
-                    let value = self.dictionary.term(id);
-                    let status = match value {
-                        Some(TermValue::Resolved(..)) => ArrivalStatus::Folded,
-                        Some(TermValue::ByReference(_)) => ArrivalStatus::ByReference,
-                        None => ArrivalStatus::Unreadable,
-                    };
-                    deliver(
-                        (at - reservation.start) as u64,
-                        ArrivalKind::Term,
-                        kind,
-                        status,
-                        false,
-                        Value::Term(id, value),
-                    );
+                if arrivals {
+                    for at in reservation.start..reservation.end {
+                        let id = at as u64;
+                        let value = self.dictionary.term(id);
+                        let status = match value {
+                            Some(TermValue::Resolved(..)) => ArrivalStatus::Folded,
+                            Some(TermValue::ByReference(_)) => ArrivalStatus::ByReference,
+                            None => ArrivalStatus::Unreadable,
+                        };
+                        deliver(
+                            (at - reservation.start) as u64,
+                            ArrivalKind::Term,
+                            kind,
+                            status,
+                            false,
+                            Value::Term(id, value),
+                        );
+                    }
                 }
             }
             FrameType::Bindings => {
@@ -269,6 +310,7 @@ impl Content {
             | FrameType::Value
             | FrameType::Pack
             | FrameType::External => {
+                let packed = kind == FrameType::Pack;
                 checks.unit_mismatches =
                     blobs::inspect(kind, content, bytes, self.registry, |index, record| {
                         if matches!(record, Record::Unit { .. } | Record::UnitMismatch(_)) {
@@ -281,7 +323,9 @@ impl Content {
                                 entries,
                                 ..
                             } => {
-                                checks.rebuild_not_run |= entries.is_some();
+                                if entries.is_some() {
+                                    checks.skip_rebuild(packed, index)?;
+                                }
                                 if kind == FrameType::Value {
                                     values.declare(name)?;
                                 }
@@ -314,77 +358,8 @@ impl Content {
     fn local_terms(&self) -> LocalTerms<'_> {
         let dictionary = self.dictionary.terms();
         LocalTerms::new(dictionary, dictionary.row_scope(), &self.dictionary.fold)
+            .with_prefix(self.dictionary.prefix)
     }
-}
-
-/// Check content that a declared end exposes while recovery holds its arrivals.
-pub(super) fn check_held(
-    input: Input<'_>,
-    registry: NonZeroU64,
-    next_term: &mut u128,
-    formed: &mut FormedBudget,
-) -> Result<ContentChecks, ReadFailure> {
-    let mut checks = ContentChecks::default();
-    let Input {
-        kind,
-        mut content,
-        bytes,
-    } = input;
-    if let Some(header) = RowHeader::read_verified(kind, content, registry) {
-        header
-            .and_then(|header| header.decode(bytes))
-            .map_err(ReadFailure::Content)?;
-        return Ok(checks);
-    }
-    match kind {
-        FrameType::Terms => {
-            let reservation = crate::v2::terms::reserve_verified(content, *next_term, registry)
-                .map_err(ReadFailure::Framing)?;
-            *next_term = reservation.end;
-            reservation
-                .content
-                .ok_or(ReadFailure::Frame(kind))?
-                .and_then(|header| header.decode(bytes, formed).map(drop))
-                .map_err(ReadFailure::Content)?;
-        }
-        FrameType::Bindings => {
-            content.record(1)?;
-            decode_bindings(bytes, content.uint()?, registry).map_err(ReadFailure::Content)?;
-        }
-        FrameType::Suppress => {
-            content.record(1)?;
-            decode_suppressions(bytes, content.uint()?, registry).map_err(ReadFailure::Content)?;
-        }
-        FrameType::Chunk
-        | FrameType::Blob
-        | FrameType::Recipe
-        | FrameType::Value
-        | FrameType::Pack
-        | FrameType::External => {
-            checks.unit_mismatches =
-                blobs::inspect(kind, content, bytes, registry, |_, record| {
-                    checks.rebuild_not_run |= matches!(
-                        record,
-                        Record::Declaration {
-                            entries: Some(_),
-                            ..
-                        }
-                    );
-                    checks.unit_count += u64::from(matches!(
-                        record,
-                        Record::Unit { .. } | Record::UnitMismatch(_)
-                    ));
-                    Ok(())
-                })?;
-        }
-        FrameType::Commit
-        | FrameType::Index
-        | FrameType::Parity
-        | FrameType::Snapshot
-        | FrameType::Certification => {}
-        _ => return Err(ReadFailure::Frame(kind)),
-    }
-    Ok(checks)
 }
 
 #[derive(Clone, Copy)]

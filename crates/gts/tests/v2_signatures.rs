@@ -660,6 +660,33 @@ fn signature_outcomes_follow_the_pinned_reader_vectors() {
         let [actual] = frame.checks.as_slice() else {
             panic!("expected one signature on the frame");
         };
+        let file = report.as_array().unwrap()[6].as_array().unwrap();
+        let segment = file[1].as_array().unwrap()[frame.segment as usize]
+            .as_array()
+            .unwrap();
+        let expected_frame = segment[16]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|frame| frame.as_array().unwrap())
+            .find(|frame_record| frame_record[0] == cbor::Value::from(frame.position as u64))
+            .unwrap();
+        let [expected_wire] = expected_frame[7].as_array().unwrap().as_slice() else {
+            panic!("the frozen frame must have one signature result");
+        };
+        let mut wire = Vec::new();
+        actual.write_read_result(&mut wire).unwrap();
+        assert_eq!(wire, cbor::encode(expected_wire));
+        let mut encoded = Vec::new();
+        graph
+            .write_frame_read_result(frame.segment, frame.position, &mut encoded)
+            .unwrap();
+        assert_eq!(
+            encoded,
+            cbor::encode(&cbor::Value::Array(expected_frame.clone())),
+            "{}",
+            manifest["name"].as_str().unwrap()
+        );
         let expected = case["result"]["result"].as_array().unwrap();
         assert_eq!(
             actual.status,

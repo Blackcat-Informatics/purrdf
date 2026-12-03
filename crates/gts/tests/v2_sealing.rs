@@ -782,10 +782,114 @@ fn complete_wire_known_answers_open_frozen_packs_and_report_keyless_coverage() {
 }
 
 #[test]
+fn a_late_keys_envelope_reports_the_earlier_clear_index() {
+    use purrdf_gts::v2::{FrameType, Item, ReadGraph, ReadLimits, read_with_limits};
+    use purrdf_lex::cbor::{self, Value};
+    let mut input: &[u8] = include_bytes!("fixtures/v2/P8/p8-canonical.bin");
+    let [header, keys, _, index] = core::array::from_fn(|_| {
+        let item = Item::first(input).unwrap().unwrap().bytes();
+        input = &input[item.len()..];
+        item
+    });
+    let unsigned = |value: &Value| value.as_integer().and_then(|n| u64::try_from(n).ok());
+    let present = |value: &Value| value.as_array().unwrap().get(1).and_then(unsigned);
+    for (suffix, sealed) in [(&[][..], false), (keys, true)] {
+        let reordered = [header, index, suffix].concat();
+        let ReadGraph::Second(graph) = read_with_limits(&reordered, ReadLimits::default()).unwrap()
+        else {
+            panic!("expected a generation two graph")
+        };
+        assert_eq!(
+            graph.frame_wire[0].frame_type,
+            Some(FrameType::Index as u64)
+        );
+        let mut encoded = Vec::new();
+        graph.write_frame_read_result(0, 1, &mut encoded).unwrap();
+        let decoded = cbor::decode_deterministic(&encoded, cbor::Limits::DEFAULT).unwrap();
+        let frame = decoded.as_array().unwrap();
+        assert_eq!(unsigned(&frame[4]), Some(3), "the link stays broken");
+        let findings = frame[10].as_array().unwrap();
+        let breaks = findings
+            .iter()
+            .filter(|f| unsigned(&f.as_array().unwrap()[0]) == Some(11));
+        assert_eq!(breaks.count(), usize::from(!sealed));
+        let mut forbidden = findings
+            .iter()
+            .map(|f| f.as_array().unwrap())
+            .filter(|f| unsigned(&f[0]) == Some(7) && present(&f[1]) == Some(10));
+        if sealed {
+            let finding = forbidden
+                .next()
+                .expect("late seal keeps the earlier index finding");
+            assert_eq!(present(&finding[3]), Some(1));
+            assert_eq!(present(&finding[4]), Some(header.len() as u64));
+            assert_eq!(present(&finding[5]), Some(index.len() as u64));
+        }
+        assert!(forbidden.next().is_none());
+    }
+}
+
+#[test]
+fn whole_sealed_frame_reports_the_inner_decoded_limit() {
+    use purrdf_gts::v2::{
+        ReadGraph, ReadLimits, SignatureInputs, read_with_inputs,
+        sealing::{SealingInputs, SegmentInput},
+    };
+    use purrdf_lex::cbor::{self, Value};
+    let wire = include_bytes!("fixtures/v2/P7/read__capacity__total-sealed.bin");
+    let key = core::array::from_fn(|index| u8::try_from(index).unwrap());
+    let direct = [SegmentInput {
+        id: [0x11; 32],
+        key: &key,
+    }];
+    let keys = SealingInputs::new(&direct, &[]).unwrap();
+    let unsigned = |value: &Value| value.as_integer().and_then(|n| u64::try_from(n).ok());
+    for (limit, refused_count) in [(109, Some(110)), (114, Some(115)), (115, None)] {
+        let mut limits = ReadLimits::default();
+        limits.second_generation.payload.decoded_bytes_per_read = limit;
+        let ReadGraph::Second(graph) =
+            read_with_inputs(wire, limits, &SignatureInputs::default(), Some(&keys)).unwrap()
+        else {
+            panic!("expected a generation two graph")
+        };
+        let mut encoded = Vec::new();
+        graph.write_frame_read_result(0, 2, &mut encoded).unwrap();
+        let frame = cbor::decode_deterministic(&encoded, cbor::Limits::DEFAULT).unwrap();
+        let record = frame.as_array().unwrap();
+        let state = record[5].as_array().unwrap();
+        let expected_state: &[u64] = if refused_count.is_some() {
+            &[3, 2]
+        } else {
+            &[1]
+        };
+        assert!(
+            state
+                .iter()
+                .map(unsigned)
+                .eq(expected_state.iter().copied().map(Some))
+        );
+        let findings = record[10].as_array().unwrap();
+        let mut capacity = findings.iter().filter(|finding| {
+            let fields = finding.as_array().unwrap();
+            unsigned(&fields[0]) == Some(20)
+                && fields[1].as_array().unwrap().get(1).and_then(unsigned) == Some(86)
+        });
+        if let Some(count) = refused_count {
+            // Both refusals name the enclosing frame and the respective full charge.
+            let mut expected = hex::decode("87148202185681018202028202188c820218b5820218").unwrap();
+            expected.push(count);
+            let expected = cbor::decode_deterministic(&expected, cbor::Limits::DEFAULT).unwrap();
+            assert_eq!(capacity.next(), Some(&expected), "decoded limit {limit}");
+        }
+        assert!(capacity.next().is_none(), "decoded limit {limit}");
+    }
+}
+
+#[test]
 fn frozen_audiences_and_damaged_frames_match_their_recipient_visible_evidence() {
     use purrdf_gts::v2::{
-        HeldKey, PayloadOutcome, ReadFailure, ReadGraph, ReadLimits, RebuildState, SignatureInputs,
-        Visibility, read_with_inputs,
+        HeldKey, PayloadOutcome, ReadFailure, ReadGraph, ReadLabellingLimits, ReadLimits,
+        RebuildState, SignatureInputs, Visibility, read_with_inputs,
         sealing::{KeyFindingReason, RecipientInput, SealError, SealingInputs, SegmentInput},
     };
     use purrdf_lex::cbor;
@@ -801,6 +905,7 @@ fn frozen_audiences_and_damaged_frames_match_their_recipient_visible_evidence() 
         fixture!("p8-audiences"),
         fixture!("p8-audiences-suppress"),
         fixture!("p8-wrap-kat"),
+        fixture!("p8-inner-payload"),
         fixture!("p8-aead"),
         fixture!("p8-commitment"),
         fixture!("p8-seal-scope"),
@@ -880,12 +985,14 @@ fn frozen_audiences_and_damaged_frames_match_their_recipient_visible_evidence() 
                 .map(|(id, key)| SegmentInput { id: *id, key })
                 .collect();
             let keys = SealingInputs::new(&direct, &wrapped).unwrap();
+            let mut limits = ReadLimits::default();
+            limits.labelling = Some(ReadLabellingLimits::default());
             let ReadGraph::Second(g) =
-                read_with_inputs(wire, ReadLimits::default(), &signatures, Some(&keys)).unwrap()
+                read_with_inputs(wire, limits, &signatures, Some(&keys)).unwrap()
             else {
                 panic!("v2")
             };
-            compare_sealing_findings(&g, &record[6], d["name"].as_str().unwrap());
+            compare_sealing_findings(&g, &record[6], &format!("{label:?}"));
             let file = record[6].as_array().unwrap();
             let number = |v: &cbor::Value| u64::try_from(v.as_integer().unwrap()).unwrap();
             let visible: Vec<_> = file[4].as_array().unwrap().iter().map(number).collect();
@@ -903,7 +1010,7 @@ fn frozen_audiences_and_damaged_frames_match_their_recipient_visible_evidence() 
             assert_eq!(g.visibility, expected, "{label:?}");
             assert_eq!(g.left_out, number(&file[6]), "{label:?}");
             use purrdf_gts::v2::{
-                ReadCapacity,
+                FrameType, ReadCapacity,
                 forward::{
                     Event, FrameFold, FrameFoldChange, OpaqueReason, PayloadVerdict, PointChange,
                     ResultCursor, SealFinding, Stream,
@@ -917,6 +1024,15 @@ fn frozen_audiences_and_damaged_frames_match_their_recipient_visible_evidence() 
                 ),
                 Some(&keys),
             );
+            let report_kind = match d["name"].as_str().unwrap() {
+                "p8-aead" | "p8-commitment" | "p8-wrap-tamper" => Some(FrameType::Sealed),
+                "p8-canonical" => Some(FrameType::Index),
+                "p8-clear-precedence" | "p8-wrap-precedence" => Some(FrameType::Keys),
+                _ => None,
+            };
+            let mut report_opener = None;
+            let mut report_frames = std::collections::BTreeMap::new();
+            let mut report_notices = Vec::new();
             let mut live_keys = std::collections::BTreeMap::new();
             let mut temporary_keys = std::collections::BTreeMap::new();
             let mut folds = std::collections::BTreeMap::new();
@@ -926,11 +1042,18 @@ fn frozen_audiences_and_damaged_frames_match_their_recipient_visible_evidence() 
             for part in wire.chunks(37) {
                 stream
                     .feed(part, |event| match event {
-                        Event::Sealing(purrdf_gts::v2::forward::SealNotice::Key {
-                            segment,
-                            finding,
-                        }) => {
-                            live_keys.insert(key_finding_slot(segment, finding), finding);
+                        Event::Opener(opener) if report_kind.is_some() => {
+                            report_opener = Some(opener);
+                        }
+                        Event::Sealing(notice) => {
+                            if report_kind.is_some() {
+                                report_notices.push(notice);
+                            }
+                            if let purrdf_gts::v2::forward::SealNotice::Key { segment, finding } =
+                                notice
+                            {
+                                live_keys.insert(key_finding_slot(segment, finding), finding);
+                            }
                         }
                         Event::Frame {
                             segment,
@@ -945,6 +1068,9 @@ fn frozen_audiences_and_damaged_frames_match_their_recipient_visible_evidence() 
                                 (f.segment, f.position),
                                 (f.state, f.checks.payload, f.findings.sealing),
                             );
+                            if report_kind.is_some() {
+                                report_frames.insert((f.segment, f.position), f);
+                            }
                         }
                         Event::Arrival(arrival, _) => {
                             private_arrivals.push((arrival.segment, arrival.position));
@@ -961,18 +1087,52 @@ fn frozen_audiences_and_damaged_frames_match_their_recipient_visible_evidence() 
                             (f.segment, f.position),
                             (f.state, f.checks.payload, f.findings.sealing),
                         );
+                        if report_kind.is_some() {
+                            report_frames.insert((f.segment, f.position), f.try_clone().unwrap());
+                        }
                     }
                 })
                 .unwrap();
             for change in final_point.iter() {
-                if let PointChange::Sealing {
-                    notice: purrdf_gts::v2::forward::SealNotice::Key { segment, finding },
-                    present,
-                } = change
-                {
+                if let PointChange::Sealing { notice, present } = change {
                     assert!(present);
-                    temporary_keys.insert(key_finding_slot(segment, finding), finding);
+                    if report_kind.is_some() {
+                        report_notices.push(notice);
+                    }
+                    if let purrdf_gts::v2::forward::SealNotice::Key { segment, finding } = notice {
+                        temporary_keys.insert(key_finding_slot(segment, finding), finding);
+                    }
                 }
+            }
+            if let Some(kind) = report_kind {
+                use purrdf_gts::v2::forward::{ForwardSegmentReport, SegmentProgressChange};
+
+                let frames: Vec<_> = report_frames.into_values().collect();
+                let [SegmentProgressChange::Set(progress)] =
+                    final_point.segments().collect::<Vec<_>>()[..]
+                else {
+                    panic!("expected one readable segment: {label:?}");
+                };
+                let end = final_point
+                    .iter()
+                    .find_map(|change| match change {
+                        PointChange::SegmentEnd(end) => end,
+                        _ => None,
+                    })
+                    .unwrap();
+                let mut segment =
+                    ForwardSegmentReport::new(report_opener.unwrap(), end, Some(progress));
+                segment.frames = &frames;
+                segment.sealing = &report_notices;
+                segment.uncommitted = final_point.iter().find_map(|change| match change {
+                    PointChange::UncommittedTail { segment: 0, tail } => tail,
+                    _ => None,
+                });
+                let mut encoded = Vec::new();
+                segment.write(&mut encoded).unwrap();
+                let actual = cbor::decode(&encoded, cbor::Limits::default()).unwrap();
+                let frozen = &file[1].as_array().unwrap()[0];
+                compare_report_frame_type(&actual, frozen, kind, label);
             }
             live_keys.extend(temporary_keys);
             assert_eq!(
@@ -1105,6 +1265,32 @@ fn frozen_audiences_and_damaged_frames_match_their_recipient_visible_evidence() 
     }
 }
 
+fn compare_report_frame_type(
+    actual: &purrdf_lex::cbor::Value,
+    frozen: &purrdf_lex::cbor::Value,
+    kind: purrdf_gts::v2::FrameType,
+    label: (&json::Value, &json::Value),
+) {
+    let frames = |segment: &purrdf_lex::cbor::Value| {
+        segment.as_array().unwrap()[16]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|frame| {
+                let tag = frame.as_array().unwrap()[3].as_array().unwrap();
+                tag.get(1)
+                    .and_then(purrdf_lex::cbor::Value::as_integer)
+                    .and_then(|number| u64::try_from(number).ok())
+                    == Some(kind as u64)
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let expected = frames(frozen);
+    assert!(!expected.is_empty(), "{label:?}");
+    assert_eq!(frames(actual), expected, "forward frame records {label:?}");
+}
+
 fn key_finding_slot(
     segment: u64,
     finding: purrdf_gts::v2::sealing::KeyFinding,
@@ -1158,35 +1344,90 @@ fn compare_sealing_findings(
             other => panic!("unrecognized fixture reason {other:?}"),
         }
     }
-    let mut expected = Vec::new();
-    for (i, segment) in file.as_array().unwrap()[1]
-        .as_array()
-        .unwrap()
-        .iter()
-        .enumerate()
-    {
-        for frame in segment.as_array().unwrap()[16].as_array().unwrap() {
-            let frame = frame.as_array().unwrap();
-            for finding in frame[10].as_array().unwrap() {
-                let finding = finding.as_array().unwrap();
-                let code = number(&finding[0]);
-                let reason = optional(&finding[1]);
-                if matches!(code, 7 | 49..=53)
-                    || matches!((code, reason), (18, Some(95)) | (20, Some(96)))
-                {
-                    let pos = optional(&finding[3]).unwrap();
-                    assert_eq!(pos, number(&frame[0]));
-                    expected.push((
-                        i as u64,
-                        pos,
-                        code,
-                        reason,
-                        optional(&finding[4]),
-                        optional(&finding[5]),
-                        optional(&finding[6]),
-                    ));
+    fn segments(result: &Value) -> &[Value] {
+        result.as_array().unwrap()[1].as_array().unwrap()
+    }
+    let report_findings = |result: &Value, inner_payload: bool| {
+        let mut observations = Vec::new();
+        for (i, segment) in segments(result).iter().enumerate() {
+            for frame in segment.as_array().unwrap()[16].as_array().unwrap() {
+                let frame = frame.as_array().unwrap();
+                for finding in frame[10].as_array().unwrap() {
+                    let finding = finding.as_array().unwrap();
+                    let code = number(&finding[0]);
+                    let reason = optional(&finding[1]);
+                    if matches!(code, 7 | 49..=53)
+                        || matches!((code, reason), (18, Some(95)) | (20, Some(96)))
+                        || (inner_payload && code == 13)
+                    {
+                        let pos = optional(&finding[3]).unwrap();
+                        assert_eq!(pos, number(&frame[0]));
+                        observations.push((
+                            i as u64,
+                            pos,
+                            code,
+                            reason,
+                            optional(&finding[4]),
+                            optional(&finding[5]),
+                            optional(&finding[6]),
+                        ));
+                    }
                 }
             }
+        }
+        observations
+    };
+    let mut expected = report_findings(file, false);
+    let mut encoded = Vec::new();
+    g.write_file_read_result(&mut encoded).unwrap();
+    let report = purrdf_lex::cbor::decode(&encoded, purrdf_lex::cbor::Limits::default()).unwrap();
+    let inner_payload = label.contains("p8-inner-payload");
+    assert_eq!(
+        report_findings(&report, inner_payload),
+        report_findings(file, inner_payload),
+        "whole encoded findings {label}"
+    );
+    let observed_segments = segments(&report);
+    for &(ordinal, offset) in &g.sealed_canonical_headers {
+        let index = usize::try_from(ordinal).unwrap();
+        let opener_findings = |item: &Value| {
+            item.as_array().unwrap()[17]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|f| {
+                    let fields = f.as_array().unwrap();
+                    number(&fields[0]) == 7
+                        && optional(&fields[1]) == Some(10)
+                        && optional(&fields[3]) == Some(0)
+                        && optional(&fields[4]) == Some(offset as u64)
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let expected = opener_findings(&segments(file)[index]);
+        assert_eq!(expected.len(), 1, "{label}");
+        assert_eq!(
+            opener_findings(&observed_segments[index]),
+            expected,
+            "{label}"
+        );
+        assert_eq!(
+            number(&observed_segments[index].as_array().unwrap()[8]),
+            3,
+            "{label}"
+        );
+    }
+    for (ordinal, finding) in &g.key_findings {
+        if matches!(finding.reason, KeyFindingReason::Recipient { .. }) {
+            let segment = observed_segments[usize::try_from(*ordinal).unwrap()]
+                .as_array()
+                .unwrap();
+            assert_eq!(
+                number(&segment[8]),
+                3,
+                "malformed recipient integrity {label}"
+            );
         }
     }
     let mut actual = Vec::new();

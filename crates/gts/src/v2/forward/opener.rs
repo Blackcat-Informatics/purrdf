@@ -3,7 +3,13 @@
 
 use core::num::NonZeroU64;
 
-use crate::v2::{DIGEST_LENGTH, Header, Lineage, LineageFinding, REGISTRY_VERSION, WireError};
+use std::io::{self, Write};
+
+use crate::v2::read::report_file::{write_opener_fields, write_resync_opener};
+use crate::v2::{
+    DIGEST_LENGTH, Header, Item, ItemKind, Lineage, LineageFinding, REGISTRY_VERSION, ResyncPast,
+    ResyncReach, WireError,
+};
 
 use super::Resynchronization;
 
@@ -44,47 +50,11 @@ pub enum OpenerState {
 }
 
 impl OpenerState {
-    pub(super) const fn registry(self) -> Option<NonZeroU64> {
-        match self {
-            Self::Readable { registry, .. } | Self::LinksUnavailable { registry, .. } => {
-                Some(registry)
-            }
-            Self::Unreadable(_) => None,
-        }
-    }
-}
-
-/// Judgement of one segment opener, including its findings at this input point.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SegmentOpener {
-    pub(super) preceding_damage: Option<super::Tail>,
-    /// File-relative ordinal.
-    pub segment: u64,
-    /// Offset of the first opener byte.
-    pub offset: u64,
-    /// Fields admitted by the opener grammar.
-    pub state: OpenerState,
-    /// Recovery evidence for a resynchronization opener.
-    pub resync: Option<Resynchronization>,
-    lineage_findings: [Option<LineageFinding>; 2],
-}
-
-impl SegmentOpener {
-    pub(super) fn read(
-        segment: u64,
-        offset: u64,
-        header: Header<'_>,
-        previous: Option<([u8; DIGEST_LENGTH], Option<u64>)>,
-        resync: Option<Resynchronization>,
-    ) -> Self {
+    pub(in crate::v2) fn from_header(header: Header<'_>) -> Self {
         let registry = header.registry_version();
         let hash_algorithm = header.hash_algorithm();
-        let (lineage_findings, _) = header.check_lineage(
-            segment,
-            previous.as_ref().map(|(head, ordinal)| (head, *ordinal)),
-        );
-        let state = match header.identifier() {
-            Some(identifier) => OpenerState::Readable {
+        match header.identifier() {
+            Some(identifier) => Self::Readable {
                 registry,
                 hash_algorithm,
                 identifier,
@@ -98,34 +68,128 @@ impl SegmentOpener {
                     ordinal: lineage.ordinal,
                 }),
             },
-            None => OpenerState::LinksUnavailable {
+            None => Self::LinksUnavailable {
                 registry,
                 hash_algorithm,
                 profile: header.profile(),
                 canonical: header.canonical(),
                 lineage_ordinal: header.lineage().map(|link| link.ordinal),
             },
-        };
+        }
+    }
+
+    pub(super) const fn registry(self) -> Option<NonZeroU64> {
+        match self {
+            Self::Readable { registry, .. } | Self::LinksUnavailable { registry, .. } => {
+                Some(registry)
+            }
+            Self::Unreadable(_) => None,
+        }
+    }
+}
+
+/// Judgement of one segment opener, including its findings at this input point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SegmentOpener {
+    /// Framing damage before a scanned opener, when it ended a damaged region.
+    pub preceding_damage: Option<super::Tail>,
+    /// File-relative ordinal.
+    pub segment: u64,
+    /// Offset of the first opener byte.
+    pub offset: u64,
+    /// Number of bytes in the encoded opener item.
+    pub length: u64,
+    /// Fields admitted by the opener grammar.
+    pub state: OpenerState,
+    /// Recovery evidence for a resynchronization opener.
+    pub resync: Option<Resynchronization>,
+    lineage_findings: [Option<LineageFinding>; 2],
+    unreadable_resync_displaced: Option<bool>,
+    marks_ignored: u64,
+}
+
+impl SegmentOpener {
+    pub(super) fn read(
+        segment: u64,
+        (offset, length): (u64, u64),
+        header: Header<'_>,
+        previous: Option<([u8; DIGEST_LENGTH], Option<u64>)>,
+        resync: Option<Resynchronization>,
+    ) -> Self {
+        let (lineage_findings, _) = header.check_lineage(
+            segment,
+            previous.as_ref().map(|(head, ordinal)| (head, *ordinal)),
+        );
         Self {
             preceding_damage: None,
             segment,
             offset,
-            state,
+            length,
+            state: OpenerState::from_header(header),
             resync,
             lineage_findings,
+            unreadable_resync_displaced: None,
+            marks_ignored: header.resync().map_or(0, |decl| decl.marks_ignored),
         }
     }
 
-    pub(super) const fn skipped(segment: u64, offset: u64, state: OpenerState) -> Self {
+    pub(super) fn skipped(
+        segment: u64,
+        (offset, length): (u64, u64),
+        state: OpenerState,
+        prefix: &[u8],
+    ) -> Self {
         // An elided, well-formed header has a present lineage under an unavailable hash.
         Self {
             preceding_damage: None,
             segment,
             offset,
+            length,
             state,
             resync: None,
             lineage_findings: [None; 2],
+            unreadable_resync_displaced: matches!(
+                Item::classify_prefix(prefix, NonZeroU64::MIN),
+                Ok(ItemKind::Resync)
+            )
+            .then(|| crate::v2::header::resync_offset_from_prefix(prefix) != Some(offset)),
+            marks_ignored: 0,
         }
+    }
+
+    /// Exclusive end of the preceding segment, if one precedes this opener.
+    ///
+    /// A torn item before a scanned resync opener does not extend that segment.
+    #[must_use]
+    pub const fn preceding_segment_end(&self) -> Option<u64> {
+        if self.segment == 0 {
+            return None;
+        }
+        Some(match self.preceding_damage {
+            Some(super::Tail::Torn { offset, .. }) => offset,
+            _ => self.offset,
+        })
+    }
+
+    /// Write the five consecutive P7 segment fields from opener through profile.
+    ///
+    /// # Errors
+    /// Returns the sink error if the fields cannot be written.
+    pub fn write_read_result_fields<W: Write + ?Sized>(&self, sink: &mut W) -> io::Result<()> {
+        if let Some(resync) = self.resync {
+            write_resync_opener(
+                sink,
+                resync.reach,
+                resync.declared_offset != self.offset,
+                resync.past,
+                self.marks_ignored,
+            )?;
+        } else if let Some(displaced) = self.unreadable_resync_displaced {
+            write_resync_opener(sink, ResyncReach::Walked, displaced, ResyncPast::Absent, 0)?;
+        } else {
+            sink.write_all(&[0x81, 1])?;
+        }
+        write_opener_fields(sink, Some(self.state))
     }
 
     /// The unsupported registry version reported for this opener.

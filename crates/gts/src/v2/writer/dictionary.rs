@@ -9,8 +9,8 @@ use crate::v2::fields::push;
 use crate::v2::parity::RecordingWriter;
 use crate::v2::references::LeafNode;
 use crate::v2::{
-    FrameType, Line, LiteralValue, RdfFold, ReferenceFold, ResolvedLeaf, RowOrder, Suppression,
-    Term, TermId, TermOrder, ValueName,
+    ContentLabelling, FrameType, Line, LiteralValue, RdfFold, RdfGraph, ReferenceFold,
+    ResolvedLeaf, Row, RowOrder, Suppression, Term, TermId, TermOrder, ValueName,
 };
 
 use super::rdf::{BlankLabel, Definition, Form, line_kind, wire_row, write_value};
@@ -22,6 +22,12 @@ pub(super) const ROW_COUNT: usize = 1_048_576;
 const RESTART_GROUP: usize = 64;
 const LEXICAL_THRESHOLD: usize = 1_048_576;
 const OCTETS_THRESHOLD: usize = 524_288;
+const ROW_KINDS: [FrameType; 4] = [
+    FrameType::Quads,
+    FrameType::ReifierBindings,
+    FrameType::Annotations,
+    FrameType::EmptyGraphs,
+];
 
 #[derive(Clone, Copy, Default)]
 struct Slot<'a> {
@@ -31,17 +37,54 @@ struct Slot<'a> {
     value: Option<&'a LiteralValue>,
 }
 
-pub(super) struct Dictionary<'a> {
+pub(in crate::v2) struct Dictionary<'a> {
     slots: Vec<Slot<'a>>,
     terms: Vec<Definition<'a>>,
     pub(super) values: Vec<(ValueName, &'a [u8])>,
 }
 
 impl<'a> Dictionary<'a> {
-    pub(super) fn new(
+    pub(in crate::v2) fn for_delivery(
+        graph: &'a RdfGraph<'_>,
+        labels: Option<&ContentLabelling>,
+    ) -> Result<Self, SegmentWriteError> {
+        let Some(labels) = labels else {
+            return Self::build(
+                &graph.rdf,
+                &graph.references,
+                |_, label| Ok(BlankLabel::Stored(label)),
+                true,
+            );
+        };
+        Self::with_positions(&graph.rdf, &graph.references, labels, None)
+    }
+
+    pub(super) fn with_positions(
+        rdf: &'a RdfFold,
+        references: &ReferenceFold,
+        labels: &ContentLabelling,
+        scope: Option<u64>,
+    ) -> Result<Self, SegmentWriteError> {
+        let positions = labels.blank_positions(|ordinal, label| Ok((ordinal, label)))?;
+        Self::build(
+            rdf,
+            references,
+            |ordinal, label| {
+                positions
+                    .get(&(scope.unwrap_or(ordinal), label))
+                    .copied()
+                    .map(BlankLabel::position)
+                    .ok_or(SegmentWriteError::IncompleteFold)
+            },
+            false,
+        )
+    }
+
+    pub(super) fn build(
         rdf: &'a RdfFold,
         references: &ReferenceFold,
         blank_label: impl Fn(u64, &'a [u8]) -> Result<BlankLabel<'a>, SegmentWriteError>,
+        source_order: bool,
     ) -> Result<Self, SegmentWriteError> {
         let (slots, _) = marked_slots(rdf, references)?;
 
@@ -103,7 +146,22 @@ impl<'a> Dictionary<'a> {
             };
             push(&mut literals_and_blanks, (index, definition)).map_err(io::Error::other)?;
         }
-        literals_and_blanks.sort_unstable_by(|(_, left), (_, right)| compare(*left, *right));
+        literals_and_blanks.sort_unstable_by(|&(a, left), &(b, right)| {
+            if source_order
+                && let (Definition::Blank(left), Definition::Blank(right)) = (left, right)
+            {
+                // The array head is common. Shortest uints sort numerically, and
+                // the definite byte-string head sorts by length before its bytes.
+                let left = left.bytes();
+                let right = right.bytes();
+                let ordinal = |index| match rdf.term(TermId::from_index(index)) {
+                    Some(Term::Blank { segment, .. }) => *segment,
+                    _ => unreachable!("a blank definition comes from a blank term"),
+                };
+                return (ordinal(a), left.len(), left).cmp(&(ordinal(b), right.len(), right));
+            }
+            compare(left, right)
+        });
         for (index, definition) in literals_and_blanks {
             dictionary.assign(index, definition);
         }
@@ -150,11 +208,58 @@ impl<'a> Dictionary<'a> {
         Ok(name)
     }
 
-    pub(super) fn id(&self, term: TermId) -> Result<u64, SegmentWriteError> {
+    pub(in crate::v2) fn id(&self, term: TermId) -> Result<u64, SegmentWriteError> {
         self.slots
             .get(term.index())
             .and_then(|slot| slot.wire_id)
             .ok_or_else(|| foreign_term(term))
+    }
+
+    pub(in crate::v2) fn into_places(self) -> Result<Vec<Option<u64>>, io::Error> {
+        let mut places = Vec::new();
+        places
+            .try_reserve_exact(self.slots.len())
+            .map_err(io::Error::other)?;
+        places.extend(self.slots.into_iter().map(|slot| slot.wire_id));
+        Ok(places)
+    }
+
+    pub(in crate::v2) fn ordered_lines(&self, graph: &RdfGraph<'_>) -> io::Result<Vec<Line>> {
+        let mut lines = Vec::new();
+        for kind in ROW_KINDS {
+            Self::append_rows(
+                &graph.rdf,
+                kind,
+                &mut lines,
+                |line| line,
+                |line| self.wire(*line),
+            )?;
+        }
+        Ok(lines)
+    }
+
+    fn wire(&self, line: Line) -> Row {
+        wire_row(line, |term| {
+            // Every line member was checked and marked before assigning IDs.
+            self.slots[term.index()]
+                .wire_id
+                .expect("a line member has an assigned ID")
+        })
+    }
+
+    fn append_rows<T>(
+        rdf: &RdfFold,
+        kind: FrameType,
+        output: &mut Vec<T>,
+        project: impl Fn(Line) -> T,
+        wire: impl Fn(&T) -> Row,
+    ) -> io::Result<()> {
+        let start = output.len();
+        for line in rdf.lines().filter(|&line| line_kind(line) == kind) {
+            push(output, project(line)).map_err(io::Error::other)?;
+        }
+        output[start..].sort_unstable_by_key(|item| wire(item).order_key());
+        Ok(())
     }
 
     pub(super) fn write_rdf<W: Write>(
@@ -178,22 +283,8 @@ impl<'a> Dictionary<'a> {
         }
 
         let mut batch = Vec::new();
-        for kind in [
-            FrameType::Quads,
-            FrameType::ReifierBindings,
-            FrameType::Annotations,
-            FrameType::EmptyGraphs,
-        ] {
-            for line in rdf.lines().filter(|&line| line_kind(line) == kind) {
-                // All line handles were checked and marked before assigning IDs.
-                let row = wire_row(line, |term| {
-                    self.slots[term.index()]
-                        .wire_id
-                        .expect("a line member has an assigned ID")
-                });
-                push(&mut batch, row).map_err(io::Error::other)?;
-            }
-            batch.sort_unstable_by_key(|row| row.order_key());
+        for kind in ROW_KINDS {
+            Self::append_rows(rdf, kind, &mut batch, |line| self.wire(line), |row| *row)?;
             for rows in batch.chunks(ROW_COUNT) {
                 writer.write_row_batch(kind, rows, RowOrder::Canonical)?;
             }
@@ -395,5 +486,58 @@ fn value_order(value: &LiteralValue) -> ValueOrder<'_> {
         LiteralValue::Integer(value) => ValueOrder::Integer(*value),
         LiteralValue::Time(seconds, nanoseconds) => ValueOrder::Time(*seconds, *nanoseconds),
         LiteralValue::Octets(bytes) => ValueOrder::Octets(bytes),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::v2::{ReadLabellingLimits, ReadLimits, SignatureInputs, read_with_file_outcome};
+
+    #[test]
+    fn refused_delivery_compares_encoded_blank_names_not_raw_labels() {
+        let mut writer = SegmentWriter::new(Vec::new()).expect("the header writes");
+        writer
+            .write_term_batch(
+                &[
+                    Definition::Iri("http://example.org/p"),
+                    Definition::Iri("http://example.org/o"),
+                    Definition::Blank(BlankLabel::Stored(b"aa")),
+                    Definition::Blank(BlankLabel::Stored(b"b")),
+                ],
+                0,
+                TermOrder::Arrival,
+                1,
+            )
+            .expect("the source terms write");
+        writer
+            .write_row_batch(
+                FrameType::Quads,
+                &[Row::Quad([2, 0, 1], None), Row::Quad([1, 0, 3], None)],
+                RowOrder::Unordered,
+            )
+            .expect("the source rows write");
+        writer.add_commit().expect("the source closes");
+        let source = writer.into_inner();
+        let keys = SignatureInputs::default();
+        let ranks = |lines_per_fold| {
+            let limits = ReadLimits {
+                labelling: Some(ReadLabellingLimits {
+                    lines_per_fold,
+                    ..ReadLabellingLimits::default()
+                }),
+                ..ReadLimits::default()
+            };
+            let result =
+                read_with_file_outcome(&source, limits, &keys, None).expect("the source opens");
+            let content = result
+                .ordered_content()
+                .expect("the content orders")
+                .expect("the fold exists");
+            [TermId::from_index(2), TermId::from_index(3)].map(|id| content.term_place(id))
+        };
+        // The byte-string heads (length 1 versus 2) decide before the label bytes.
+        assert_eq!(ranks(1), [Some(3), Some(2)]);
+        assert_eq!(ranks(2), [Some(2), Some(3)]);
     }
 }

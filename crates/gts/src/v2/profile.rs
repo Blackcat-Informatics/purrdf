@@ -299,12 +299,13 @@ pub(super) fn evaluate_whole(graph: &mut RdfGraph<'_>, offset: usize) -> Result<
         }
     }
     container::evaluate(graph, &mut findings, offset)?;
-    if let Some(segment) = graph
-        .profile_declarations
-        .iter()
-        .rev()
-        .find(|declaration| declaration.profile == Profile::Evidence)
-        .map(|declaration| declaration.segment)
+    if graph.source_read_failure().is_none()
+        && let Some(segment) = graph
+            .profile_declarations
+            .iter()
+            .rev()
+            .find(|declaration| declaration.profile == Profile::Evidence)
+            .map(|declaration| declaration.segment)
     {
         let unauthenticated = match graph.visibility {
             Visibility::Complete {
@@ -713,6 +714,7 @@ mod tests {
             class: FrameClass::Counted,
             detached: false,
             malformed: false,
+            critical: Some(false),
             segment: 0,
             position,
             offset: position,
@@ -729,6 +731,7 @@ mod tests {
             link: LinkState::Linked,
             payload: PayloadOutcome::Verified,
             stored: None,
+            fold: crate::v2::forward::FrameFold::Folded,
         }
     }
 

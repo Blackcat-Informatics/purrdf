@@ -32,6 +32,8 @@ pub enum CanonicalStorageCheck {
     NotClaimed,
     /// The item, stored-payload or decoded-payload capacity prevented comparison.
     ExceedsCapacity,
+    /// The input source failed before storage could be compared.
+    ReadFailed,
     /// The reader does not hold the format's reference encoder.
     EncoderNotHeld,
 }
@@ -59,18 +61,24 @@ pub enum CanonicalDifferenceReason {
 }
 
 impl SegmentCanonicalCheck {
-    pub(super) const fn without_fold(claimed: bool) -> Self {
-        let (structure, labelling, storage) = if claimed {
-            (
-                CanonicalStructureCheck::ExceedsCapacity,
-                CanonicalLabellingUnchecked::ExceedsCapacity,
-                CanonicalStorageCheck::ExceedsCapacity,
-            )
-        } else {
+    pub(super) const fn without_fold(claimed: bool, read_failed: bool) -> Self {
+        let (structure, labelling, storage) = if !claimed {
             (
                 CanonicalStructureCheck::NotClaimed,
                 CanonicalLabellingUnchecked::NotClaimed,
                 CanonicalStorageCheck::NotClaimed,
+            )
+        } else if read_failed {
+            (
+                CanonicalStructureCheck::ReadFailed,
+                CanonicalLabellingUnchecked::ReadFailed,
+                CanonicalStorageCheck::ReadFailed,
+            )
+        } else {
+            (
+                CanonicalStructureCheck::ExceedsCapacity,
+                CanonicalLabellingUnchecked::ExceedsCapacity,
+                CanonicalStorageCheck::ExceedsCapacity,
             )
         };
         Self {

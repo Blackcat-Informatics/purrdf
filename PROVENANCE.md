@@ -143,6 +143,19 @@ Native public snapshot derivation and checkpoint verification use the
 [authority proposal and signed range fixtures](https://github.com/Blackcat-Informatics/gmeow-gts/tree/0ad152fde583e3086c24c5a68fb50b53440f4994/vectors/v2/proposals/snapshot-authority).
 Forward parity and its packed late-transparency cases follow
 [P7 section 3.8](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c3f53de2e708c4e179e6469bf19a35994b46d6ba/docs/v2/P7.md#38-reading-as-a-stream).
+Whole-file content order and its `read__content-order` fixtures follow the
+[P7 specification](https://github.com/Blackcat-Informatics/gmeow-gts/blob/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/docs/v2/P7.md)
+and the [frozen P7 vectors](https://github.com/Blackcat-Informatics/gmeow-gts/tree/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/vectors/v2/P7).
+The `read__frame-type-ill-typed` fixture is from those frozen P7 vectors.
+Its link findings follow [P1 section 5.2](https://github.com/Blackcat-Informatics/gmeow-gts/blob/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/docs/v2/P1.md#52-healing).
+The `resync-stream-end-declared` fixture is from the same P7 vectors.
+Its live point projects the recovered prefix without settling arrivals.
+The `read__capacity__total-sealed` fixture is from the same P7 vectors.
+Its pair uses the same input bytes on both sides of the decoded limit.
+The packed `read__three-accesses-after-region` fixture is from the same
+P7 vectors. Its whole-read index findings follow [P5 section 4.3](https://github.com/Blackcat-Informatics/gmeow-gts/blob/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/docs/v2/P5.md#43-checking-an-index).
+The `fold-delivery-order` fixture comes from the
+[frozen P3 vectors](https://github.com/Blackcat-Informatics/gmeow-gts/tree/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/vectors/v2/P3).
 Exact-object secure acceptance follows
 [P7 section 8](https://github.com/Blackcat-Informatics/gmeow-gts/blob/ad94bd5a80a550a7a54e92bc8129e0727ef35bbc/docs/v2/P7.md#8-secure-acceptance-of-an-authenticated-checkpoint).
 The acceptance manifest and its binary inputs come from the

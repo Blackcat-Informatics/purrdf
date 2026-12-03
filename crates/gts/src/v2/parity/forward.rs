@@ -199,10 +199,27 @@ impl SpanHistory<'_> {
     }
 
     pub(in crate::v2) fn unprotected_tail(&self) -> Option<UnprotectedTail> {
-        (self.saw_parity && self.settled_position > self.protected_end).then(|| UnprotectedTail {
-            offset: self.tail_offset,
-            length: self.settled_position - self.protected_end,
-        })
+        self.unprotected_tail_with_suffix(None)
+    }
+
+    /// An accepted resync can close the span with an undelimitable region.
+    /// No later parity frame can protect this suffix, so its bytes need not
+    /// be retained or hashed to determine the tail.
+    pub(in crate::v2) fn unprotected_tail_with_suffix(
+        &self,
+        suffix: Option<(u64, u64)>,
+    ) -> Option<UnprotectedTail> {
+        if !self.saw_parity {
+            return None;
+        }
+        if self.settled_position > self.protected_end {
+            return Some(UnprotectedTail {
+                offset: self.tail_offset,
+                length: self.settled_position - self.protected_end
+                    + suffix.map_or(0, |(_, length)| length),
+            });
+        }
+        suffix.map(|(offset, length)| UnprotectedTail { offset, length })
     }
 
     pub(in crate::v2) fn advance(&mut self, mut bytes: &[u8]) -> Result<(), TryReserveError> {

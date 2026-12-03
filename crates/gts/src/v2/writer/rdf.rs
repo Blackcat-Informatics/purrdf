@@ -7,6 +7,7 @@ use purrdf_lex::cbor::head::{self, write_bytes, write_text};
 
 use super::{Buffer, FrameType, SegmentWriteError, SegmentWriter};
 use crate::FastMap;
+use crate::v2::fields::write_uint as uint;
 use crate::v2::{
     Line, LiteralDirection, LiteralValue, RdfFold, Row, RowOrder, Term, TermId, TermOrder,
     ValueName,
@@ -654,10 +655,6 @@ fn list<T>(
 
 pub(super) fn array(output: &mut (impl Write + ?Sized), length: u64) -> io::Result<()> {
     head::write_head(output, head::ARRAY, length)
-}
-
-pub(super) fn uint(output: &mut (impl Write + ?Sized), value: u64) -> io::Result<()> {
-    head::write_head(output, head::UNSIGNED, value)
 }
 
 fn int(output: &mut impl Write, value: i128) -> io::Result<()> {

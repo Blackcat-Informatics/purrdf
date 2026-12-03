@@ -64,7 +64,7 @@ pub enum SealNotice {
 }
 
 impl SealNotice {
-    pub(super) fn key(self) -> (u64, u64, u8, u64) {
+    pub(in crate::v2) fn key(self) -> (u64, u64, u8, u64) {
         use crate::v2::sealing::KeyFindingReason as Reason;
         match self {
             Self::ClearIndexLayout { segment, .. } => (segment, 0, 0, 0),
@@ -79,7 +79,7 @@ impl SealNotice {
             }
         }
     }
-    pub(super) fn count(self) -> u64 {
+    pub(in crate::v2) fn count(self) -> u64 {
         if let Self::Key {
             finding:
                 crate::v2::sealing::KeyFinding {
@@ -311,7 +311,9 @@ pub(super) struct Scope<'a> {
 
 fn mark_layout_failure(result: &mut FrameFoldResult) {
     result.state = FrameFold::Opaque(OpaqueReason::Malformed);
-    result.findings.wire = Some(crate::v2::sealing::KEY_LAYOUT_ERROR);
+    result
+        .findings
+        .mark_sealing_wire(crate::v2::sealing::KEY_LAYOUT_ERROR);
 }
 
 pub(super) fn refusal(
@@ -335,10 +337,12 @@ pub(super) fn refusal(
             OpaqueReason::Damaged
         }
         ReadFailure::PayloadDamage(e) => {
+            findings.inner_payload = true;
             *verdict = PayloadVerdict::damaged(&e);
             OpaqueReason::Damaged
         }
         ReadFailure::PayloadRefusal(cause) => {
+            findings.inner_payload = true;
             *verdict = PayloadVerdict::Unchecked(cause);
             if matches!(
                 cause,
@@ -353,7 +357,7 @@ pub(super) fn refusal(
             if cause.reason == MalformedReason::CodecConstraint {
                 *verdict = PayloadVerdict::Malformed;
             }
-            findings.wire = Some(cause);
+            findings.mark_sealing_wire(cause);
             OpaqueReason::Malformed
         }
         ReadFailure::UnknownFrame(kind) => {

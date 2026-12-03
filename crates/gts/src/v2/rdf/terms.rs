@@ -149,6 +149,7 @@ struct Entry {
 
 #[derive(Debug, Default)]
 pub(in crate::v2) struct TermArena {
+    base_len: usize,
     entries: Vec<Entry>,
     buckets: FastMap<u64, TermId>,
     value_ids: FastSet<TermId>,
@@ -156,6 +157,14 @@ pub(in crate::v2) struct TermArena {
 }
 
 impl TermArena {
+    /// Start a local suffix whose new IDs do not overlap the borrowed prefix.
+    pub(super) fn suffix(&self) -> Self {
+        Self {
+            base_len: self.base_len + self.entries.len(),
+            ..Self::default()
+        }
+    }
+
     pub(in crate::v2) fn into_terms(self) -> impl Iterator<Item = Term<'static>> {
         self.entries.into_iter().map(|entry| entry.term)
     }
@@ -167,7 +176,9 @@ impl TermArena {
     }
 
     pub(super) fn get(&self, id: TermId) -> Option<&Term<'static>> {
-        self.entries.get(id.index()).map(|entry| &entry.term)
+        self.entries
+            .get(id.index().checked_sub(self.base_len)?)
+            .map(|entry| &entry.term)
     }
 
     pub(super) fn values(&self) -> &[(TermId, LiteralValue)] {
@@ -180,7 +191,7 @@ impl TermArena {
 
     fn find_chain(&self, term: &Term<'_>, mut candidate: Option<TermId>) -> Option<TermId> {
         while let Some(id) = candidate {
-            let entry = &self.entries[id.index()];
+            let entry = &self.entries[id.index() - self.base_len];
             if &entry.term == term {
                 return Some(id);
             }
@@ -190,25 +201,42 @@ impl TermArena {
     }
 
     pub(super) fn intern(&mut self, term: Term<'_>) -> Result<TermId, FoldError> {
+        self.intern_after(None, term)
+    }
+
+    pub(super) fn find_after(&self, prefix: Option<&Self>, term: &Term<'_>) -> Option<TermId> {
+        self.find(term).or_else(|| prefix?.find(term))
+    }
+
+    pub(super) fn intern_after(
+        &mut self,
+        prefix: Option<&Self>,
+        term: Term<'_>,
+    ) -> Result<TermId, FoldError> {
         let hash = hash_one(&term);
         let next = self.buckets.get(&hash).copied();
-        if let Some(id) = self.find_chain(&term, next) {
+        if let Some(id) = self.find_chain(&term, next).or_else(|| prefix?.find(&term)) {
             return Ok(id);
         }
         self.entries.try_reserve(1)?;
         self.buckets.try_reserve(1)?;
         let term = term.into_owned()?;
-        let id = TermId(self.entries.len());
+        let id = TermId(self.base_len + self.entries.len());
         self.entries.push(Entry { term, hash, next });
         self.buckets.insert(hash, id);
         Ok(id)
     }
 
-    pub(super) fn intern_value(&mut self, value: TypedValue<'_>) -> Result<TermId, FoldError> {
+    pub(super) fn intern_value_after(
+        &mut self,
+        prefix: Option<&Self>,
+        value: TypedValue<'_>,
+    ) -> Result<TermId, FoldError> {
         let (datatype, lexical) = value_lexical(value)?;
-        let datatype = self.intern(Term::Iri(Cow::Borrowed(datatype)))?;
-        let id = self.intern(Term::Typed { lexical, datatype })?;
-        if !self.value_ids.contains(&id) {
+        let datatype = self.intern_after(prefix, Term::Iri(Cow::Borrowed(datatype)))?;
+        let id = self.intern_after(prefix, Term::Typed { lexical, datatype })?;
+        if !self.value_ids.contains(&id) && !prefix.is_some_and(|base| base.value_ids.contains(&id))
+        {
             self.value_ids.try_reserve(1)?;
             self.values.try_reserve(1)?;
             self.values.push((id, LiteralValue::copy(value)?));
@@ -217,16 +245,24 @@ impl TermArena {
         Ok(id)
     }
 
-    pub(super) fn find_value(&self, value: TypedValue<'_>) -> Result<Option<TermId>, FoldError> {
+    pub(super) fn find_value_after(
+        &self,
+        prefix: Option<&Self>,
+        value: TypedValue<'_>,
+    ) -> Result<Option<TermId>, FoldError> {
         if let TypedValue::Octets(octets) = value {
-            return Ok(self.values.iter().find_map(|(id, value)| {
-                matches!(value, LiteralValue::Octets(stored) if stored == octets).then_some(*id)
-            }));
+            return Ok(self
+                .values
+                .iter()
+                .chain(prefix.into_iter().flat_map(|base| base.values.iter()))
+                .find_map(|(id, value)| {
+                    matches!(value, LiteralValue::Octets(stored) if stored == octets).then_some(*id)
+                }));
         }
         let (datatype, lexical) = value_lexical(value)?;
         Ok(self
-            .find(&Term::Iri(Cow::Borrowed(datatype)))
-            .and_then(|datatype| self.find(&Term::Typed { lexical, datatype })))
+            .find_after(prefix, &Term::Iri(Cow::Borrowed(datatype)))
+            .and_then(|datatype| self.find_after(prefix, &Term::Typed { lexical, datatype })))
     }
 
     pub(super) const fn checkpoint(&self) -> (usize, usize) {

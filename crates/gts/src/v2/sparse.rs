@@ -23,6 +23,7 @@ mod frame;
 mod graph;
 mod input;
 mod opening;
+mod report;
 mod unit;
 
 use claims::Claims;
@@ -158,6 +159,8 @@ pub struct RangeAnswer<'a> {
     pub registry_version: u64,
     /// The capacities applied to this read.
     pub capacity: ReadCapacity,
+    /// Labelling capacities carried in the answer but not applied to a sparse read.
+    pub labelling: super::ReadLabellingLimits,
     /// The original query.
     pub query: RangeQuery<'a>,
     /// Segment and index evidence available before any refusal.
@@ -221,6 +224,32 @@ pub fn read_range(
     capacity: ReadCapacity,
     reader: impl FnMut(u64, &mut [u8]) -> io::Result<()>,
 ) -> Result<RangeAnswer<'_>, RangeReadError> {
+    read_range_with_limits(
+        length,
+        query,
+        super::ReadLimits {
+            second_generation: capacity,
+            ..super::ReadLimits::default()
+        },
+        reader,
+    )
+}
+
+/// Answer a range query with the caller's numeric P7 capacity fields.
+///
+/// Sparse reads do not perform generation dispatch, whole-file labelling or
+/// rebuilds. Their answer retains the unused labelling and rebuild capacities
+/// without applying them to selected ranges.
+///
+/// # Errors
+/// Returns a host resource error when the read cannot produce an answer.
+pub fn read_range_with_limits(
+    length: u64,
+    query: RangeQuery<'_>,
+    limits: super::ReadLimits,
+    reader: impl FnMut(u64, &mut [u8]) -> io::Result<()>,
+) -> Result<RangeAnswer<'_>, RangeReadError> {
+    let capacity = limits.second_generation;
     let mut read = QueryRead {
         input: Input::new(reader, capacity.payload.decoded_bytes_per_read),
         length,
@@ -240,6 +269,7 @@ pub fn read_range(
     Ok(RangeAnswer {
         registry_version: crate::v2::REGISTRY_VERSION,
         capacity,
+        labelling: limits.labelling.unwrap_or_default(),
         query,
         scope: read.scope,
         outcome,

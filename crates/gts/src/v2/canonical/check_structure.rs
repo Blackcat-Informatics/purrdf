@@ -40,6 +40,8 @@ pub enum CanonicalStructureCheck {
     NotClaimed,
     /// Read capacity prevented the comparison.
     ExceedsCapacity,
+    /// The input source failed before the complete segment could be checked.
+    ReadFailed,
 }
 
 /// The part of the canonical structure that differs.
