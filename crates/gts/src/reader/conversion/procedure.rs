@@ -264,7 +264,7 @@ pub fn convert(
     if result_content != source_content {
         return Err(stop(ConversionReason::ContentMismatch, 0));
     }
-    if let Some(offset) = visibility::mismatch_offset(&mapped) {
+    if let Some(offset) = visibility::mismatch_offset(&mapped)? {
         return Err(stop(ConversionReason::UnrepresentableTerm, offset));
     }
     Ok(ConversionOutcome {
@@ -382,19 +382,16 @@ fn fold_source<'a>(
     let mut segments = 0_u64;
     let mut signatures = 0_u64;
     let mut saw_header = false;
+    if let Some(offset) = first_item_capacity_violation(&read.items, capacity.read) {
+        return Err(stop(ConversionReason::SourceExceedsCapacity, offset));
+    }
     let layout_stop = first_streamable_layout_violation(&read.items)?;
 
-    for (ordinal, item) in read.items.into_iter().enumerate() {
+    for item in read.items {
         let extent = match &item {
             SourceItem::Complete(item) => &item.extent,
             SourceItem::Unframed(extent) => extent,
         };
-        let stored = extent.end.saturating_sub(extent.start);
-        if ordinal as u64 >= capacity.read.items
-            || stored > capacity.read.payload.stored_bytes_per_frame
-        {
-            return Err(stop(ConversionReason::SourceExceedsCapacity, extent.start));
-        }
         let SourceItem::Complete(item) = item else {
             return Err(stop(ConversionReason::SourceDamaged, extent.start));
         };
@@ -473,6 +470,21 @@ fn fold_source<'a>(
     }
     let mapped = file.map().map_err(map_file_error)?;
     Ok((mapped, segments, signatures))
+}
+
+fn first_item_capacity_violation(
+    items: &[SourceItem<'_>],
+    capacity: v2::ReadCapacity,
+) -> Option<u64> {
+    items.iter().enumerate().find_map(|(ordinal, item)| {
+        let extent = match item {
+            SourceItem::Complete(item) => &item.extent,
+            SourceItem::Unframed(extent) => extent,
+        };
+        let stored = extent.end.saturating_sub(extent.start);
+        ((ordinal as u64 >= capacity.items) || stored > capacity.payload.stored_bytes_per_frame)
+            .then_some(extent.start)
+    })
 }
 
 fn first_streamable_layout_violation(
@@ -785,6 +797,39 @@ impl From<TryReserveError> for ConversionError {
 mod tests {
     use super::*;
     use crate::writer::Writer;
+    use purrdf_hash::hex::Lower;
+    use purrdf_lex::cbor::Value;
+
+    fn map(entries: Vec<(&str, Value)>) -> Value {
+        Value::Map(
+            entries
+                .into_iter()
+                .map(|(key, value)| (key.into(), value))
+                .collect(),
+        )
+    }
+
+    fn term(kind: u64, value: &str) -> Value {
+        map(vec![("k", kind.into()), ("v", value.into())])
+    }
+
+    fn row(object: u64) -> Value {
+        Value::Array(vec![0_u64.into(), 1_u64.into(), object.into()])
+    }
+
+    fn triple(subject: u64, predicate: u64, object: u64) -> Value {
+        map(vec![
+            ("k", 3_u64.into()),
+            (
+                "tt",
+                Value::Array(vec![subject.into(), predicate.into(), object.into()]),
+            ),
+        ])
+    }
+
+    fn target(kind: &str, field: &str, value: Value) -> Value {
+        map(vec![("kind", kind.into()), (field, value)])
+    }
 
     #[test]
     fn conversion_publishes_only_the_verified_result_and_proof() {
@@ -884,6 +929,170 @@ mod tests {
     }
 
     #[test]
+    fn frame_target_hides_equal_rows_in_other_frames_but_not_different_rows() {
+        let mut writer = Writer::new("generic");
+        writer.add_frame(
+            "terms",
+            Some(Value::Array(vec![
+                term(2, "s"),
+                term(0, "urn:p"),
+                term(0, "urn:one"),
+                term(0, "urn:two"),
+            ])),
+            None,
+            None,
+            None,
+        );
+        let selected =
+            writer.add_frame("quads", Some(Value::Array(vec![row(2)])), None, None, None);
+        writer.add_frame(
+            "quads",
+            Some(Value::Array(vec![row(2), row(3)])),
+            None,
+            None,
+            None,
+        );
+        writer.add_suppress(
+            vec![target("frame", "id", Value::Bytes(selected))],
+            None,
+            None,
+        );
+
+        convert(&writer.into_bytes(), ConversionCapacity::default()).unwrap();
+    }
+
+    #[test]
+    fn term_target_compares_literals_after_datatype_defaulting() {
+        let literal = |entries| map(entries);
+        let mut writer = Writer::new("generic");
+        writer.add_frame(
+            "terms",
+            Some(Value::Array(vec![
+                term(2, "s"),
+                term(0, "urn:p"),
+                term(0, purrdf_xsd::datatype::XSD_STRING),
+                term(1, "text"),
+                literal(vec![
+                    ("k", 1_u64.into()),
+                    ("v", "text".into()),
+                    ("dt", 2_u64.into()),
+                ]),
+                term(0, purrdf_iri::vocab::rdf::LANG_STRING),
+                literal(vec![
+                    ("k", 1_u64.into()),
+                    ("v", "text".into()),
+                    ("l", "en".into()),
+                ]),
+                literal(vec![
+                    ("k", 1_u64.into()),
+                    ("v", "text".into()),
+                    ("l", "en".into()),
+                    ("dt", 5_u64.into()),
+                ]),
+                term(0, purrdf_iri::vocab::rdf::DIR_LANG_STRING),
+                literal(vec![
+                    ("k", 1_u64.into()),
+                    ("v", "text".into()),
+                    ("l", "en".into()),
+                    ("dir", "ltr".into()),
+                ]),
+                literal(vec![
+                    ("k", 1_u64.into()),
+                    ("v", "text".into()),
+                    ("l", "en".into()),
+                    ("dir", "ltr".into()),
+                    ("dt", 8_u64.into()),
+                ]),
+                term(0, "http://www.w3.org/2001/XMLSchema#integer"),
+                literal(vec![
+                    ("k", 1_u64.into()),
+                    ("v", "text".into()),
+                    ("dt", 11_u64.into()),
+                ]),
+            ])),
+            None,
+            None,
+            None,
+        );
+        writer.add_frame(
+            "quads",
+            Some(Value::Array(vec![
+                row(3),
+                row(4),
+                row(6),
+                row(7),
+                row(9),
+                row(10),
+                row(12),
+            ])),
+            None,
+            None,
+            None,
+        );
+        writer.add_suppress(
+            [3_u64, 6, 9]
+                .into_iter()
+                .map(|id| target("term", "id", id.into()))
+                .collect(),
+            None,
+            None,
+        );
+
+        convert(&writer.into_bytes(), ConversionCapacity::default()).unwrap();
+    }
+
+    #[test]
+    fn metadata_frame_target_does_not_hide_bytes_held_by_another_frame() {
+        let content = b"held in another frame";
+        let digest = blake3::hash(content);
+        let mut writer = Writer::new("generic");
+        let metadata = writer.add_frame(
+            "blob",
+            None,
+            None,
+            None,
+            Some(map(vec![
+                (
+                    "digest",
+                    format!("blake3:{}", Lower(digest.as_bytes())).into(),
+                ),
+                ("rep", "full".into()),
+            ])),
+        );
+        writer.add_blob(content, Some("text/plain"), None);
+        writer.add_suppress(
+            vec![target("frame", "id", Value::Bytes(metadata))],
+            None,
+            None,
+        );
+
+        convert(&writer.into_bytes(), ConversionCapacity::default()).unwrap();
+    }
+
+    #[test]
+    fn deeply_nested_term_visibility_uses_bounded_iterative_traversal() {
+        let mut terms = vec![term(2, "s"), term(0, "urn:p"), term(0, "urn:needle")];
+        let mut object = 2_u64;
+        for _ in 0..8_192 {
+            terms.push(triple(0, 1, object));
+            object = u64::try_from(terms.len() - 1).unwrap();
+        }
+
+        let mut writer = Writer::new("generic");
+        writer.add_frame("terms", Some(Value::Array(terms)), None, None, None);
+        writer.add_frame(
+            "quads",
+            Some(Value::Array(vec![row(object)])),
+            None,
+            None,
+            None,
+        );
+        writer.add_suppress(vec![target("term", "id", 2_u64.into())], None, None);
+
+        convert(&writer.into_bytes(), ConversionCapacity::default()).unwrap();
+    }
+
+    #[test]
     fn item_capacity_precedes_source_semantics() {
         let error = convert(
             &[0xff],
@@ -902,6 +1111,32 @@ mod tests {
                 reason: ConversionReason::SourceExceedsCapacity,
                 offset: 0
             })
+        ));
+
+        let writer = Writer::new("generic");
+        let mut source = writer.into_bytes();
+        let refused_offset = u64::try_from(source.len()).unwrap();
+        source.extend(cbor::encode(&map(vec![
+            ("t", "terms".into()),
+            ("t", "quads".into()),
+        ])));
+        let error = convert(
+            &source,
+            ConversionCapacity {
+                read: v2::ReadCapacity {
+                    items: 1,
+                    ..v2::ReadCapacity::default()
+                },
+                ..ConversionCapacity::default()
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            ConversionError::Stopped(ConversionStop {
+                reason: ConversionReason::SourceExceedsCapacity,
+                offset
+            }) if offset == refused_offset
         ));
     }
 }
