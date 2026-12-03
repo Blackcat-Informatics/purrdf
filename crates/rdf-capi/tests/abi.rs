@@ -3435,25 +3435,19 @@ fn gts_v2_abi_admits_complete_rdf_and_reports_a_torn_tail() {
 #[test]
 fn authenticated_gts_c_abi_publishes_evidence_or_withholds_every_output() {
     unsafe {
-        let signed = purrdf_hash::hex::decode_canonical("87010201018101810181018b0209f5f4825820aed9c3796c4d24e1e9f62276ec6d12f473f7b556d4ce8c7722eb5bc91f69a511810118195820bf7c77ab6065e6df5cac5256b37a5f0b2072d6265d76819adbd25a4315a76af18101581961757468656e7469636174656420524446206361727269657258206a677f9e0065b7d4e626c5851133cbc4d2f1861ac7d5da1c0f4117a53c8163cf808b020ef4f482015820f733a13df0147a3b287b67766b9bffd703ffe388bdb11a51928507e429d677710058203509b2354ccb23077193aa8d11f579a6d31f8490068cb9663d801d4492379251810140582073a855b48ee9eceedb836f2f507ac31741bc9ffe8a795eeb36822a77d63b97908183015820d519e4273f46432028dcc1e5368194b2928c393f3ea5e9bea846df682976440f584072a5c12bf3715c6df5e3fb71f618335f8505beccaa95caac330e992e91a7c409fc63ddfc376072a72340c5e5b5c82957f9e7174f605461a3386b9eed94712305").unwrap();
-        let expected_head: [u8; 32] = purrdf_hash::hex::decode_canonical(
-            "73a855b48ee9eceedb836f2f507ac31741bc9ffe8a795eeb36822a77d63b9790",
-        )
-        .unwrap()
-        .try_into()
-        .unwrap();
-        let key_id = purrdf_hash::hex::decode_canonical(
-            "d519e4273f46432028dcc1e5368194b2928c393f3ea5e9bea846df682976440f",
-        )
-        .unwrap();
-        let public_key = purrdf_hash::hex::decode_canonical(
-            "a6d2455ea3a5771aba9fcb037924114c92f9f325049f6b4269e739d9048bb869",
-        )
-        .unwrap();
+        let signed = include_bytes!("../../gts/tests/fixtures/v2/P6/composite-honest.bin");
+        let (head, key) = include_str!("../../gts/tests/fixtures/v2/P6/composite-honest.host.txt")
+            .trim_end()
+            .split_once('\n')
+            .unwrap();
+        let (key_id, public_key) = key.split_once(":composite:").unwrap();
+        let expected_head = purrdf_hash::hex::decode_32(head).unwrap();
+        let key_id = purrdf_hash::hex::decode_32(key_id).unwrap();
+        let public_key = purrdf_hash::hex::decode_canonical(public_key).unwrap();
         let key = PurrdfGtsTrustedKeyV1 {
             key_id: key_id.as_ptr(),
             key_id_len: key_id.len(),
-            algorithm: 1,
+            algorithm: 2,
             public_key: public_key.as_ptr(),
             public_key_len: public_key.len(),
         };
