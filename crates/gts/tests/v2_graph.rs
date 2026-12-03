@@ -2354,6 +2354,8 @@ fn file_end_uses_the_last_valid_commit_and_retained_item_classes() {
 
 #[test]
 fn a_malformed_envelope_keeps_an_independent_payload_failure() {
+    use purrdf_lex::cbor::{self, Value};
+
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
     writer.add_blob(b"verified blob", None).unwrap();
     let mut bytes = writer.into_inner();
@@ -2407,6 +2409,38 @@ fn a_malformed_envelope_keeps_an_independent_payload_failure() {
     assert_eq!(
         findings.payload,
         Some(purrdf_gts::v2::forward::PayloadVerdict::PayloadDigest)
+    );
+    let projected: Vec<_> = graph.frame_envelope_findings(0, 1).unwrap().collect();
+    let mut encoded = Vec::new();
+    wire.write_read_result(
+        fixture_v2::FrameRecordParts {
+            signatures: &[],
+            fold: fixture_v2::forward::FrameFold::Opaque(
+                fixture_v2::forward::OpaqueReason::Malformed,
+            ),
+            rebuilds: &[],
+            findings: &projected,
+        },
+        &mut encoded,
+    )
+    .unwrap();
+    let record = cbor::decode_deterministic(&encoded, cbor::Limits::default()).unwrap();
+    let some = |value| Value::Array(vec![2_u64.into(), Value::from(value)]);
+    let absent = || Value::Array(vec![1_u64.into()]);
+    let expected = [(7_u64, 4_u64), (13, 12)].map(|(code, reason)| {
+        Value::Array(vec![
+            code.into(),
+            some(reason),
+            absent(),
+            some(1),
+            some(frame_offset as u64),
+            some((bytes.len() - frame_offset) as u64),
+            absent(),
+        ])
+    });
+    assert_eq!(
+        record.as_array().unwrap()[10],
+        Value::Array(expected.into())
     );
     assert_eq!(
         (envelope.offset, payload.offset),
