@@ -9,13 +9,14 @@ use std::{
 use purrdf_lex::cbor::head;
 
 use super::file_findings::WireFinding;
-use crate::v2::fields::write_option;
+use crate::v2::fields::{push, write_option};
 use crate::v2::forward::{FrameFold, OpaqueReason, PayloadVerdict};
 use crate::v2::link::FrameClass;
+use crate::v2::references::{MissingReferent, SuppressionKind};
 use crate::v2::{
     ContentError, FrameType, FrameWireResult, LinkState, MalformedReason, ParityFindingKind,
     ParityRepairFailure, PayloadOutcome, PayloadRefusal, PayloadUnchecked, RdfGraph, ReadFailure,
-    RebuildResult, SignatureCheck, StoredState, UnknownFrameType,
+    RebuildResult, RebuildState, SignatureCheck, StoredState, UnknownFrameType,
 };
 
 /// A finding at a retained frame's position.
@@ -72,6 +73,24 @@ pub enum FrameRecordFinding {
     OpaqueTerm,
     /// A blob declaration does not use the minimum length of its digest.
     ConflictingDeclaration,
+    /// A stored unit's bytes do not have its declared digest.
+    UnitDigestMismatch,
+    /// A rebuild failed its declared length check.
+    RebuildLengthMismatch,
+    /// A rebuild failed its declared digest check.
+    RebuildDigestMismatch,
+    /// A rebuild stopped at an unavailable chunk.
+    MissingChunk,
+    /// The total rebuild budget refused a declaration at this count.
+    RebuiltCapacity(u64),
+    /// A folded chunk declaration had no reference in its segment.
+    UnreferencedUnit,
+    /// A binding referred to a missing or unavailable object.
+    UnresolvedReferent(MissingReferent),
+    /// A suppression entry of this kind matched nothing.
+    UnmatchedSuppression(SuppressionKind),
+    /// A binding leaf names no node.
+    BindingUnanchored,
 }
 
 /// Damage to the decoded payload, excluding grammar diagnostics.
@@ -87,6 +106,89 @@ pub enum PayloadDamageReason {
 }
 
 impl RdfGraph<'_> {
+    /// Native rebuild outcomes for this frame in declaration or member order.
+    #[must_use]
+    pub fn frame_rebuilds(&self, segment: u64, position: usize) -> Option<&[RebuildResult]> {
+        let offset = self.report_frame(segment, position)?.offset;
+        Some(at_offset(&self.rebuilds, offset, |rebuild| rebuild.offset))
+    }
+
+    /// Project R14 unit and rebuild findings for a retained frame.
+    ///
+    /// Unit and declaration observations retain their multiplicity. Findings
+    /// are sorted by deterministic encoding.
+    ///
+    /// # Errors
+    /// Returns an allocation error if the findings cannot be retained.
+    pub fn frame_rebuild_findings(
+        &self,
+        segment: u64,
+        position: usize,
+    ) -> Result<Option<Vec<FrameRecordFinding>>, TryReserveError> {
+        use FrameRecordFinding as Finding;
+        let Some(frame) = self.report_frame(segment, position) else {
+            return Ok(None);
+        };
+        let offset = frame.offset;
+        let mut findings = Vec::new();
+        for _ in at_offset(&self.damaged_unit_offsets, offset, |at| *at) {
+            push(&mut findings, Finding::UnitDigestMismatch)?;
+        }
+        for result in at_offset(&self.rebuilds, offset, |rebuild| rebuild.offset) {
+            let finding = match result.state {
+                RebuildState::Verified => continue,
+                RebuildState::MissingUnit => Finding::MissingChunk,
+                RebuildState::BlobLength => Finding::RebuildLengthMismatch,
+                RebuildState::BlobDigest => Finding::RebuildDigestMismatch,
+                RebuildState::Refused { count } => Finding::RebuiltCapacity(count),
+            };
+            push(&mut findings, finding)?;
+        }
+        for _ in at_offset(&self.unreferenced_units, offset, |unit| unit.offset) {
+            push(&mut findings, Finding::UnreferencedUnit)?;
+        }
+        findings.sort_unstable_by_key(|&finding| finding_fields(finding));
+        Ok(Some(findings))
+    }
+
+    /// Project R17 referent and suppression findings for a retained frame.
+    ///
+    /// Distinct missing referents with the same reason remain separate
+    /// findings. A suppression kind appears at most once per frame.
+    ///
+    /// # Errors
+    /// Returns an allocation error if the findings cannot be retained.
+    pub fn frame_resolution_findings(
+        &self,
+        segment: u64,
+        position: usize,
+    ) -> Result<Option<Vec<FrameRecordFinding>>, TryReserveError> {
+        use FrameRecordFinding as Finding;
+        let Some(frame) = self.report_frame(segment, position) else {
+            return Ok(None);
+        };
+        let offset = frame.offset;
+        let mut findings = Vec::new();
+        for &(_, _, reason) in at_offset(&self.references.missing, offset, |(at, _, _)| at.offset) {
+            push(&mut findings, Finding::UnresolvedReferent(reason))?;
+        }
+        for unmatched in at_offset(&self.references.visible.unmatched, offset, |finding| {
+            finding.offset
+        }) {
+            push(&mut findings, Finding::UnmatchedSuppression(unmatched.kind))?;
+        }
+        if self
+            .references
+            .unanchored
+            .binary_search_by_key(&offset, |at| at.offset)
+            .is_ok()
+        {
+            push(&mut findings, Finding::BindingUnanchored)?;
+        }
+        findings.sort_unstable_by_key(|&finding| finding_fields(finding));
+        Ok(Some(findings))
+    }
+
     fn report_frame(&self, segment: u64, position: usize) -> Option<FrameWireResult> {
         self.frame_wire
             .binary_search_by_key(&(segment, position), |frame| {
@@ -101,7 +203,7 @@ impl RdfGraph<'_> {
         offset: usize,
         finding: FrameRecordFinding,
     ) -> Result<(), TryReserveError> {
-        crate::v2::fields::push(&mut self.frame_content_observations, (offset, finding))
+        push(&mut self.frame_content_observations, (offset, finding))
     }
 
     pub(super) fn record_content_error(
@@ -143,13 +245,9 @@ impl RdfGraph<'_> {
         position: usize,
     ) -> Option<impl Iterator<Item = FrameRecordFinding> + '_> {
         let offset = self.report_frame(segment, position)?.offset;
-        let start = self
-            .frame_content_observations
-            .partition_point(|&(at, _)| at < offset);
         Some(
-            self.frame_content_observations[start..]
+            at_offset(&self.frame_content_observations, offset, |&(at, _)| at)
                 .iter()
-                .take_while(move |&&(at, _)| at == offset)
                 .map(|&(_, finding)| finding),
         )
     }
@@ -212,13 +310,7 @@ impl RdfGraph<'_> {
             mut ill_formed,
             mut opaque,
         ] = [false; 4];
-        let start = self
-            .frame_failures
-            .partition_point(|error| error.offset < offset);
-        for error in self.frame_failures[start..]
-            .iter()
-            .take_while(|error| error.offset == offset)
-        {
+        for error in at_offset(&self.frame_failures, offset, |error| error.offset) {
             match &error.failure {
                 ReadFailure::Definitions(terms) => {
                     missing += terms.missing_values.len();
@@ -242,10 +334,7 @@ impl RdfGraph<'_> {
             forward |= references.forward_reference;
             opaque |= references.opaque_term;
         }
-        let first = self
-            .blob_length_conflicts
-            .partition_point(|&at| at < offset);
-        let conflicts = self.blob_length_conflicts[first..].partition_point(|&at| at == offset);
+        let conflicts = at_offset(&self.blob_length_conflicts, offset, |at| *at).len();
         Some(
             core::iter::repeat_n(Finding::MissingValue, missing)
                 .chain(
@@ -374,6 +463,12 @@ impl RdfGraph<'_> {
         }
         Some(ordered.into_iter().flatten())
     }
+}
+
+fn at_offset<T>(observations: &[T], offset: usize, at: impl Fn(&T) -> usize) -> &[T] {
+    let first = observations.partition_point(|observation| at(observation) < offset);
+    let equal = observations[first..].partition_point(|observation| at(observation) == offset);
+    &observations[first..first + equal]
 }
 
 fn payload_finding(verdict: PayloadVerdict) -> Option<FrameRecordFinding> {
@@ -562,6 +657,41 @@ const fn finding_fields(finding: FrameRecordFinding) -> FindingFields {
         FrameRecordFinding::IllFormedTerm => (24, None, None, false, None),
         FrameRecordFinding::OpaqueTerm => (25, None, None, false, None),
         FrameRecordFinding::ConflictingDeclaration => (45, None, None, false, None),
+        FrameRecordFinding::UnitDigestMismatch => (13, Some(12), None, true, None),
+        FrameRecordFinding::RebuildLengthMismatch => (13, Some(14), None, true, None),
+        FrameRecordFinding::RebuildDigestMismatch => (13, Some(15), None, true, None),
+        FrameRecordFinding::MissingChunk => (19, Some(24), None, false, None),
+        FrameRecordFinding::RebuiltCapacity(count) => (20, Some(89), None, true, Some(count)),
+        FrameRecordFinding::UnreferencedUnit => (44, None, None, false, None),
+        FrameRecordFinding::UnresolvedReferent(reason) => (
+            19,
+            Some(match reason {
+                MissingReferent::Blob => 27,
+                MissingReferent::Frame => 28,
+                MissingReferent::State => 29,
+                MissingReferent::StateUnavailable => 88,
+            }),
+            None,
+            false,
+            None,
+        ),
+        FrameRecordFinding::UnmatchedSuppression(kind) => (
+            28,
+            Some(match kind {
+                SuppressionKind::Term => 25,
+                SuppressionKind::Blob => 27,
+                SuppressionKind::Quad => 34,
+                SuppressionKind::Reifier => 35,
+                SuppressionKind::Graph => 36,
+                SuppressionKind::ReifierBinding => 37,
+                SuppressionKind::Annotation => 38,
+                SuppressionKind::Binding => 39,
+            }),
+            None,
+            false,
+            None,
+        ),
+        FrameRecordFinding::BindingUnanchored => (29, None, None, false, None),
     }
 }
 

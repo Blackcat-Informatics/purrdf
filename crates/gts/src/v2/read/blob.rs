@@ -513,6 +513,7 @@ impl<'a> GraphReader<'a, '_> {
         if name.digest == unit.digest {
             Ok(Some(name))
         } else {
+            push(&mut self.graph.damaged_unit_offsets, offset)?;
             self.graph
                 .retain_content_failure(offset, ReadFailure::BlobDigest)?;
             Ok(None)

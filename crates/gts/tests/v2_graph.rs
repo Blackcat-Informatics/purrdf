@@ -5168,6 +5168,22 @@ fn recipes_use_prior_frames_and_every_unit_in_their_own_pack() {
     };
     assert!(matches!(error.failure, ReadFailure::MissingUnit(_)));
     assert_eq!(graph.rebuilds[0].state, RebuildState::MissingUnit);
+    let frame = graph
+        .frame_wire
+        .iter()
+        .find(|frame| frame.offset == error.offset)
+        .unwrap();
+    assert_eq!(
+        graph
+            .frame_rebuild_findings(frame.segment, frame.position)
+            .unwrap()
+            .unwrap(),
+        [fixture_v2::FrameRecordFinding::MissingChunk]
+    );
+    assert_eq!(
+        graph.frame_rebuilds(frame.segment, frame.position).unwrap(),
+        graph.rebuilds
+    );
     let mut record = Vec::new();
     graph.rebuilds[0].write_read_result(&mut record).unwrap();
     assert_eq!(record, [0x82, 0x81, 1, 0x82, 2, 0x18, 24]);
@@ -5198,6 +5214,20 @@ fn failed_pack_unit_digests_leave_other_declarations_and_the_commit_readable() {
     ] {
         let graph = second(bytes);
         assert_eq!(graph.frame_failures.len(), failed);
+        let pack = graph
+            .frame_wire
+            .iter()
+            .find(|frame| frame.offset == graph.frame_failures[0].offset)
+            .unwrap();
+        let mut expected = vec![fixture_v2::FrameRecordFinding::UnitDigestMismatch; failed];
+        expected.push(fixture_v2::FrameRecordFinding::UnreferencedUnit);
+        assert_eq!(
+            graph
+                .frame_rebuild_findings(pack.segment, pack.position)
+                .unwrap()
+                .unwrap(),
+            expected
+        );
         assert!(graph.frame_failures.iter().all(|finding| {
             finding.offset == graph.frame_failures[0].offset
                 && matches!(finding.failure, ReadFailure::BlobDigest)
@@ -5216,6 +5246,71 @@ fn failed_pack_unit_digests_leave_other_declarations_and_the_commit_readable() {
             ReadFailure::BlobDigest
         ));
     }
+}
+
+#[test]
+fn separate_missing_referents_encode_equal_findings_in_the_same_frame() {
+    use fixture_v2::{
+        Binding, FrameRecordFinding, FrameRecordParts, FrameType, MissingReferent, ReferenceFold,
+        Referent, ResolvedLeaf,
+    };
+    use purrdf_lex::cbor::{self, Value};
+    use std::borrow::Cow;
+
+    let known = ValueName::of(b"known");
+    let mut fold = RdfFold::default();
+    let term = fold
+        .intern_term(Term::Iri(Cow::Borrowed("urn:bound")))
+        .unwrap();
+    let mut references = ReferenceFold::default();
+    for digest in [[1; 32], known.digest, [2; 32]] {
+        references.bindings.push(Binding {
+            term: ResolvedLeaf::Named(term),
+            referent: Referent::Blob(digest),
+        });
+    }
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_external_blob(known, None).unwrap();
+    writer.add_rdf_with_references(&fold, &references).unwrap();
+    let bytes = writer.into_inner();
+    let graph = second(&bytes);
+    let wire = graph
+        .frame_wire
+        .iter()
+        .find(|frame| frame.frame_type == Some(FrameType::Bindings as u64))
+        .unwrap();
+    let findings = graph
+        .frame_resolution_findings(wire.segment, wire.position)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        findings,
+        [FrameRecordFinding::UnresolvedReferent(MissingReferent::Blob); 2]
+    );
+    let mut encoded = Vec::new();
+    wire.write_read_result(
+        FrameRecordParts {
+            signatures: &[],
+            rebuilds: &[],
+            findings: &findings,
+        },
+        &mut encoded,
+    )
+    .unwrap();
+    let record = cbor::decode_deterministic(&encoded, cbor::Limits::default()).unwrap();
+    let findings = record.as_array().unwrap()[10].as_array().unwrap();
+    let absent = || Value::Array(vec![1_u64.into()]);
+    let present = |n: u64| Value::Array(vec![2_u64.into(), n.into()]);
+    let finding = Value::Array(vec![
+        19_u64.into(),
+        present(27),
+        absent(),
+        present(wire.position as u64),
+        absent(),
+        absent(),
+        absent(),
+    ]);
+    assert_eq!(findings.as_slice(), &[finding.clone(), finding]);
 }
 
 #[test]

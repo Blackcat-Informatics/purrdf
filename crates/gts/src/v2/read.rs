@@ -291,6 +291,7 @@ pub struct RdfGraph<'a> {
     pub rebuilds: Vec<RebuildResult>,
     /// Chunk declarations with no reference in their segment, in file order.
     pub unreferenced_units: Vec<UnreferencedUnit>,
+    damaged_unit_offsets: Vec<usize>,
     /// File offsets of terms frames whose canonical order declaration fails.
     pub term_order_violations: Vec<usize>,
     /// File offsets of row frames whose declared order differs from their rows.
