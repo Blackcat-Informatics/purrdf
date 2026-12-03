@@ -967,10 +967,8 @@ impl EndChain<'_> {
                 .map(|(checks, _)| Some(checks)),
             };
             match result {
-                Ok(Some(checks)) => {
-                    findings.unit_mismatches = checks.unit_mismatches;
-                    findings.rebuild_not_run = !checks.skipped_rebuilds.is_empty();
-                    skipped_rebuilds = checks.skipped_rebuilds;
+                Ok(Some(mut checks)) => {
+                    skipped_rebuilds = findings.retain_content(&mut checks);
                 }
                 Ok(None) => {}
                 Err(error) if matches!(kind, FrameType::Sealed | FrameType::Keys) => {
@@ -3811,9 +3809,7 @@ impl Segment {
                         self.authentication.count_folded_suppression(authenticates);
                     }
                     if let Some(mut checks) = checks {
-                        findings.rebuild_not_run = !checks.skipped_rebuilds.is_empty();
-                        skipped_rebuilds = std::mem::take(&mut checks.skipped_rebuilds);
-                        findings.unit_mismatches = checks.unit_mismatches;
+                        skipped_rebuilds = findings.retain_content(&mut checks);
                         emit(Event::Content {
                             segment,
                             position,

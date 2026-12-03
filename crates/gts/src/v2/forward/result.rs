@@ -5,7 +5,7 @@ use crate::v2::frame::FrameWire;
 use crate::v2::parity::{ParityPayload, forward::UnprotectedTail};
 use crate::v2::{
     CommitCheck, ContentError, FileEnd, FrameEnvelope, FrameType, LinkState, ParityFindingKind,
-    PayloadDamage, PayloadRefusal, PayloadState, ReadFailure, SegmentAuthentication,
+    PayloadDamage, PayloadRefusal, PayloadState, ReadFailure, RowFindings, SegmentAuthentication,
     SignatureCheck, StoredState, UnknownFrameType, Visibility, WireError,
 };
 
@@ -59,6 +59,7 @@ pub struct FrameFindings {
     /// Failure to authenticate or admit a private opening.
     pub sealing: Option<super::SealFinding>,
     pub(super) rebuild_not_run: bool,
+    pub(in crate::v2) admission: AdmissionFindings,
     /// One payload digest finding for each damaged unit in this frame.
     pub unit_mismatches: u64,
     /// First wire grammar violation, when reported.
@@ -71,6 +72,33 @@ pub struct FrameFindings {
     // stale or unexplained placement evidence.
     /// Parity findings in check order.
     pub parity: [Option<ParityFindingKind>; 4],
+}
+
+/// The bounded, frame-local findings from the dictionary and row admission.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::v2) struct AdmissionFindings {
+    pub(in crate::v2) order_violated: bool,
+    pub(in crate::v2) rows: RowFindings,
+    pub(in crate::v2) missing_values: usize,
+    pub(in crate::v2) ill_formed_term: bool,
+}
+
+impl FrameFindings {
+    pub(super) fn retain_content(&mut self, checks: &mut super::ContentChecks) -> Vec<Option<u64>> {
+        let skipped = std::mem::take(&mut checks.skipped_rebuilds);
+        self.rebuild_not_run = !skipped.is_empty();
+        self.unit_mismatches = checks.unit_mismatches;
+        self.admission.rows = checks.rows;
+        self.admission.order_violated = checks.order_violated;
+        if let Some(terms) = &checks.terms {
+            self.admission.order_violated |= terms.declared_order_violated;
+            self.admission.rows.forward_reference |= terms.forward_reference;
+            self.admission.rows.position_constraint |= terms.position_constraint;
+            self.admission.missing_values = terms.missing_values.len();
+            self.admission.ill_formed_term = terms.ill_formed_term;
+        }
+        skipped
+    }
 }
 
 /// Independent verification results of a frame.

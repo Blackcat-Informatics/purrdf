@@ -14,8 +14,6 @@ use crate::v2::forward::rows::{RowValue, TypedRow};
 
 #[test]
 fn forward_frame_tail_counts_stopped_frames_but_not_an_index_or_parity() {
-    use fixture_v2::FrameRecordFinding;
-
     let original = include_bytes!("../../../../tests/fixtures/v2/P7/stream-frame-items.bin");
     // The pinned report is for reader registry 1. Rebase the opener and link
     // claims to exercise the same future-registry branch under this reader.
@@ -60,7 +58,6 @@ fn forward_frame_tail_counts_stopped_frames_but_not_an_index_or_parity() {
             .any(|change| matches!(change, PointChange::UncommittedTail { .. }))
     );
 
-    let tail = current.unwrap();
     for (position, expected) in [
         (
             1,
@@ -79,12 +76,8 @@ fn forward_frame_tail_counts_stopped_frames_but_not_an_index_or_parity() {
             .iter()
             .find(|frame| frame.position == position)
             .unwrap();
-        let mut findings = frame.envelope_read_findings().unwrap().collect::<Vec<_>>();
-        if frame.position == tail.position {
-            findings.push(FrameRecordFinding::UncommittedTail(tail.count));
-        }
         let mut wire = Vec::new();
-        frame.write_read_result(&findings, &mut wire).unwrap();
+        frame.write_read_result(current, &[], &mut wire).unwrap();
         assert_eq!(wire, purrdf_hash::hex::decode(expected).unwrap());
     }
 }
@@ -2052,9 +2045,15 @@ fn row_arrivals_distinguish_typed_lines_from_refused_columns() {
     let bytes = include_bytes!("../../../../tests/fixtures/v2/P7/stream-row-values.bin");
     let mut stream = Stream::new(ReadCapacity::default());
     let mut statuses = Vec::new();
+    let mut report = Vec::new();
     for chunk in bytes.chunks(13) {
         stream
             .feed(chunk, |event| {
+                if let Event::Fold(frame) = &event
+                    && frame.frame_type == Some(FrameType::Quads as u64)
+                {
+                    frame.write_read_result(None, &[], &mut report).unwrap();
+                }
                 let Event::Arrival(arrival, Value::Row(row)) = event else {
                     return;
                 };
@@ -2099,6 +2098,12 @@ fn row_arrivals_distinguish_typed_lines_from_refused_columns() {
             (2, ArrivalStatus::Dropped),
         ]
     );
+    let expected = purrdf_hash::hex::decode(concat!(
+        "8b0218a6186382020201810181018081018082871681018101820202810181018101",
+        "87181981018101820202810181018101"
+    ))
+    .unwrap();
+    assert_eq!(report, expected);
 }
 
 #[test]

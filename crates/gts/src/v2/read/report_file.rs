@@ -522,7 +522,7 @@ fn labelling_finding(refusal: &ContentLabellingRefusal) -> io::Result<WireFindin
     Ok(finding(26, Some(reason)))
 }
 
-fn allocation(error: std::collections::TryReserveError) -> io::Error {
+pub(super) fn allocation(error: std::collections::TryReserveError) -> io::Error {
     io::Error::new(io::ErrorKind::OutOfMemory, error)
 }
 

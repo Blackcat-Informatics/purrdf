@@ -2397,7 +2397,7 @@ fn frame_read_record_encodes_the_minimal_commit() {
     stream
         .feed(&bytes, |event| {
             if let Event::Fold(frame) = event {
-                frame.write_read_result(&[], &mut record).unwrap();
+                frame.write_read_result(None, &[], &mut record).unwrap();
             }
         })
         .unwrap();

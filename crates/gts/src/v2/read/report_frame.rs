@@ -11,13 +11,17 @@ use purrdf_lex::cbor::head;
 use super::file_findings::{WireFinding, WireSubject};
 use super::report_records::{canonical_check_code, status_fields};
 use crate::v2::fields::{push, write_option, write_uint};
-use crate::v2::forward::{FrameFold, FrameFoldResult, OpaqueReason, PayloadVerdict, PrefixClaim};
+use crate::v2::forward::{
+    ContentFinding, FrameFold, FrameFoldResult, OpaqueReason, PayloadVerdict, PrefixClaim,
+    UncommittedFrameTail,
+};
 use crate::v2::link::FrameClass;
 use crate::v2::references::{MissingReferent, SuppressionKind};
 use crate::v2::{
-    ContentError, FrameType, FrameWireResult, LinkState, MalformedReason, ParityFindingKind,
-    ParityRepairFailure, PayloadOutcome, PayloadRefusal, PayloadUnchecked, RdfGraph, ReadFailure,
-    RebuildResult, RebuildState, SignatureCheck, StoredState, UnknownFrameType,
+    CommitCheck, ContentError, FrameType, FrameWireResult, LinkState, MalformedReason,
+    ParityFindingKind, ParityRepairFailure, PayloadOutcome, PayloadRefusal, PayloadUnchecked,
+    ProfileViolation, RdfGraph, ReadFailure, RebuildResult, RebuildState, SignatureCheck,
+    StoredState, UnknownFrameType,
 };
 
 /// A finding at a retained frame's position.
@@ -195,47 +199,19 @@ impl RdfGraph<'_> {
         for finding in early.chain(self.index_report_findings(wire)) {
             push(&mut findings, finding).map_err(allocation)?;
         }
-        let start = findings.len();
-        for signature in signatures {
-            let (status, reason) = status_fields(signature.status)?;
-            if reason.is_some() {
-                push(
-                    &mut findings,
-                    WireFinding {
-                        reason,
-                        subject: Some(WireSubject::Code(3, signature.algorithm)),
-                        ..bare_frame_finding(wire, status + 38)
-                    },
-                )
-                .map_err(allocation)?;
-            }
-        }
-        findings[start..].sort_unstable();
-        let start = findings.len();
-        let key = (wire.segment, Some(wire.position as u64));
+        let position = wire.position as u64;
+        append_signature_findings(&mut findings, position, signatures)?;
+        let key = (wire.segment, Some(position));
         let first = self
             .profile_violations
             .partition_point(|violation| (violation.segment, violation.position) < key);
-        for violation in self.profile_violations[first..]
-            .iter()
-            .take_while(|entry| (entry.segment, entry.position) == key)
-        {
-            push(
-                &mut findings,
-                WireFinding {
-                    subject: Some(WireSubject::Profile(
-                        violation.check.profile() as u64,
-                        Some(violation.check.number()),
-                    )),
-                    offset: violation.offset,
-                    length: violation.length,
-                    count: violation.count,
-                    ..bare_frame_finding(wire, 46)
-                },
-            )
-            .map_err(allocation)?;
-        }
-        findings[start..].sort_unstable();
+        append_profile_findings(
+            &mut findings,
+            (wire.segment, position),
+            self.profile_violations[first..]
+                .iter()
+                .take_while(|entry| (entry.segment, entry.position) == key),
+        )?;
         if let Some(difference) = self
             .segment_labelling(wire.segment)
             .and_then(|label| label.canonical.first_difference)
@@ -245,7 +221,7 @@ impl RdfGraph<'_> {
                 &mut findings,
                 WireFinding {
                     reason: Some(64 + u64::from(canonical_check_code(difference.reason))),
-                    ..bare_frame_finding(wire, 27)
+                    ..bare_frame_finding(position, 27)
                 },
             )
             .map_err(allocation)?;
@@ -448,7 +424,6 @@ impl RdfGraph<'_> {
         segment: u64,
         position: usize,
     ) -> Option<impl Iterator<Item = FrameRecordFinding>> {
-        use FrameRecordFinding as Finding;
         let offset = self.report_frame(segment, position)?.offset;
         let commit = [&self.invalid_commits, &self.interrupted_commits]
             .into_iter()
@@ -464,19 +439,7 @@ impl RdfGraph<'_> {
             .ok()
             .and_then(|index| self.segment_durability[index].uncommitted_tail)
             .filter(|tail| tail.position == position);
-        Some(
-            [
-                commit
-                    .filter(|check| !check.count_matches)
-                    .map(|check| Finding::CommitCountMismatch(check.actual_count)),
-                commit
-                    .filter(|check| !check.root_matches)
-                    .map(|_| Finding::CommitRootMismatch),
-                tail.map(|tail| Finding::UncommittedTail(tail.count)),
-            ]
-            .into_iter()
-            .flatten(),
-        )
+        Some(commit_findings(commit, tail.map(|tail| tail.count)))
     }
 
     /// Project the R16 findings of the whole-file fold, in encoding order.
@@ -583,49 +546,23 @@ impl RdfGraph<'_> {
         segment: u64,
         position: usize,
     ) -> Option<impl Iterator<Item = FrameRecordFinding>> {
-        use FrameRecordFinding as Finding;
-        use ParityFindingKind as Kind;
-
         let key = (segment, position);
         let wire = self.report_frame(segment, position)?;
         if wire.frame_type != Some(FrameType::Parity as u64) {
             return None;
         }
-        // R7 precedes R8 and R9. Within R8, P2 codes order damage, the two
-        // mismatch reasons, unexplained shards, and stale placement.
-        let mut ordered = [None; 9];
-        ordered[1] = self
+        let payload = self
             .frame_wire_findings
             .binary_search_by_key(&key, |frame| (frame.segment, frame.position))
             .ok()
-            .and_then(|index| self.frame_wire_findings[index].payload)
-            .and_then(payload_finding);
-        for finding in self
-            .parity_findings
-            .iter()
-            .filter(|finding| finding.offset == wire.offset)
-        {
-            let (slot, finding) = match finding.kind {
-                Kind::UnknownGeometry(_) => (
-                    0,
-                    Finding::UnknownType(UnknownFrameType::Noncritical(FrameType::Parity as u64)),
-                ),
-                Kind::Unchecked(refusal) => (1, Finding::PayloadUnchecked(refusal)),
-                Kind::Damaged => {
-                    ordered[1] = None;
-                    (2, Finding::ParityDamaged)
-                }
-                Kind::DataMismatch(count) => (3, Finding::ParityDataMismatch(count)),
-                Kind::ParityMismatch(count) => (4, Finding::ParityShardMismatch(count)),
-                Kind::Unexplained(count) => (5, Finding::ParityUnexplained(count)),
-                Kind::Stale => (6, Finding::ParityStale),
-                Kind::RepairFailed(cause) => (7, Finding::RepairFailed(cause)),
-                Kind::Repaired(count) => (8, Finding::Repaired(count)),
-                Kind::UnprotectedTail(_) => continue,
-            };
-            ordered[slot] = Some(finding);
-        }
-        Some(ordered.into_iter().flatten())
+            .and_then(|index| self.frame_wire_findings[index].payload);
+        Some(parity_findings(
+            payload,
+            self.parity_findings
+                .iter()
+                .filter(move |finding| finding.offset == wire.offset)
+                .map(|finding| finding.kind),
+        ))
     }
 }
 
@@ -650,6 +587,111 @@ fn payload_finding(verdict: PayloadVerdict) -> Option<FrameRecordFinding> {
         }
         _ => None,
     }
+}
+
+fn parity_findings(
+    payload: Option<PayloadVerdict>,
+    native: impl IntoIterator<Item = ParityFindingKind>,
+) -> impl Iterator<Item = FrameRecordFinding> {
+    use FrameRecordFinding as Finding;
+    use ParityFindingKind as Kind;
+
+    // R7 precedes R8 and R9. Within R8, order by P2 code and reason.
+    let mut ordered = [None; 9];
+    ordered[1] = payload.and_then(payload_finding);
+    for finding in native {
+        let (slot, finding) = match finding {
+            Kind::UnknownGeometry(_) => (
+                0,
+                Finding::UnknownType(UnknownFrameType::Noncritical(FrameType::Parity as u64)),
+            ),
+            Kind::Unchecked(refusal) => (1, Finding::PayloadUnchecked(refusal)),
+            Kind::Damaged => {
+                ordered[1] = None;
+                (2, Finding::ParityDamaged)
+            }
+            Kind::DataMismatch(count) => (3, Finding::ParityDataMismatch(count)),
+            Kind::ParityMismatch(count) => (4, Finding::ParityShardMismatch(count)),
+            Kind::Unexplained(count) => (5, Finding::ParityUnexplained(count)),
+            Kind::Stale => (6, Finding::ParityStale),
+            Kind::RepairFailed(cause) => (7, Finding::RepairFailed(cause)),
+            Kind::Repaired(count) => (8, Finding::Repaired(count)),
+            Kind::UnprotectedTail(_) => continue,
+        };
+        ordered[slot] = Some(finding);
+    }
+    ordered.into_iter().flatten()
+}
+
+fn commit_findings(
+    commit: Option<CommitCheck>,
+    tail: Option<u64>,
+) -> impl Iterator<Item = FrameRecordFinding> {
+    use FrameRecordFinding as Finding;
+    [
+        commit
+            .filter(|check| !check.count_matches)
+            .map(|check| Finding::CommitCountMismatch(check.actual_count)),
+        commit
+            .filter(|check| !check.root_matches)
+            .map(|_| Finding::CommitRootMismatch),
+        tail.map(Finding::UncommittedTail),
+    ]
+    .into_iter()
+    .flatten()
+}
+
+fn append_signature_findings(
+    findings: &mut Vec<WireFinding>,
+    position: u64,
+    signatures: &[SignatureCheck],
+) -> io::Result<()> {
+    let start = findings.len();
+    for signature in signatures {
+        let (status, reason) = status_fields(signature.status)?;
+        if let Some(reason) = reason {
+            push(
+                findings,
+                WireFinding {
+                    reason: Some(reason),
+                    subject: Some(WireSubject::Code(3, signature.algorithm)),
+                    ..bare_frame_finding(position, status + 38)
+                },
+            )
+            .map_err(super::report_file::allocation)?;
+        }
+    }
+    findings[start..].sort_unstable();
+    Ok(())
+}
+
+fn append_profile_findings<'a>(
+    findings: &mut Vec<WireFinding>,
+    (segment, position): (u64, u64),
+    profiles: impl IntoIterator<Item = &'a ProfileViolation>,
+) -> io::Result<()> {
+    let start = findings.len();
+    for violation in profiles {
+        if (violation.segment, violation.position) != (segment, Some(position)) {
+            continue;
+        }
+        push(
+            findings,
+            WireFinding {
+                subject: Some(WireSubject::Profile(
+                    violation.check.profile() as u64,
+                    Some(violation.check.number()),
+                )),
+                offset: violation.offset,
+                length: violation.length,
+                count: violation.count,
+                ..bare_frame_finding(position, 46)
+            },
+        )
+        .map_err(super::report_file::allocation)?;
+    }
+    findings[start..].sort_unstable();
+    Ok(())
 }
 
 /// Checked fields of a P7 frame record not supplied by its wire observation.
@@ -689,10 +731,91 @@ impl FrameWireResult {
 }
 
 impl FrameFoldResult {
+    /// Encode a forward frame with its native findings and point context.
+    ///
+    /// Supply the tail of this segment and the active stream profile findings
+    /// at the same point as this frame. Sealing evidence is delivered separately.
+    /// A temporary projection may have only checked decoded grammar when it
+    /// has not yet admitted the frame's terms and rows.
+    ///
+    /// # Errors
+    /// Returns an error from collecting findings or writing the frame record.
+    pub fn write_read_result<W: Write + ?Sized>(
+        &self,
+        tail: Option<UncommittedFrameTail>,
+        profiles: &[ProfileViolation],
+        sink: &mut W,
+    ) -> io::Result<()> {
+        let report = FrameReport::from(self);
+        let mut findings = Vec::new();
+        for finding in self.observed_findings(tail) {
+            push(&mut findings, report.finding(finding)).map_err(super::report_file::allocation)?;
+        }
+        append_signature_findings(&mut findings, self.position, &self.signatures)?;
+        append_profile_findings(&mut findings, (self.segment, self.position), profiles)?;
+        report.write(
+            sink,
+            &self.signatures,
+            |sink| self.write_rebuild_results(sink),
+            findings.into_iter(),
+        )
+    }
+
+    fn observed_findings(
+        &self,
+        tail: Option<UncommittedFrameTail>,
+    ) -> impl Iterator<Item = FrameRecordFinding> {
+        use FrameRecordFinding as Finding;
+        let content_error = self.findings.content.map(|finding| match finding {
+            ContentFinding::Malformed(error) => Finding::Malformed(error.reason),
+            ContentFinding::Unknown { kind, .. } => Finding::UnknownType(kind),
+            ContentFinding::FormedCapacity(total) => Finding::FormedCapacity(total),
+        });
+        let admission = self.findings.admission;
+        let parity = (self.frame_type == Some(FrameType::Parity as u64)).then(|| {
+            parity_findings(
+                Some(self.checks.payload),
+                self.findings.parity.into_iter().flatten(),
+            )
+        });
+        let tail = tail
+            .filter(|tail| tail.position == self.position)
+            .map(|tail| tail.count);
+        self.envelope_read_findings()
+            .into_iter()
+            .flatten()
+            .chain(parity.into_iter().flatten())
+            .chain(content_error)
+            .chain(admission.order_violated.then_some(Finding::DeclaredOrder))
+            .chain(commit_findings(self.checks.commit, tail))
+            .chain((0..self.findings.unit_mismatches).map(|_| Finding::UnitDigestMismatch))
+            .chain(core::iter::repeat_n(
+                Finding::MissingValue,
+                admission.missing_values,
+            ))
+            .chain(
+                [
+                    admission
+                        .rows
+                        .forward_reference
+                        .then_some(Finding::ForwardReference),
+                    admission
+                        .rows
+                        .position_constraint
+                        .then_some(Finding::PositionConstraint),
+                    admission.ill_formed_term.then_some(Finding::IllFormedTerm),
+                    admission.rows.opaque_term.then_some(Finding::OpaqueTerm),
+                ]
+                .into_iter()
+                .flatten(),
+            )
+            .chain(self.index_read_findings())
+    }
+
     /// Report R4 through R7 for a retained forward frame, in P7 order.
     ///
     /// Parity frames have separate findings and do not enter this projection.
-    pub fn envelope_read_findings(&self) -> Option<impl Iterator<Item = FrameRecordFinding>> {
+    fn envelope_read_findings(&self) -> Option<impl Iterator<Item = FrameRecordFinding>> {
         let report = FrameReport::from(self);
         (self.frame_type != Some(FrameType::Parity as u64)).then(|| {
             report.envelope_findings(
@@ -708,7 +831,7 @@ impl FrameFoldResult {
     ///
     /// Forward access compares only the observed count, head and range root.
     /// Count and head mismatches give one finding even if both fail.
-    pub fn index_read_findings(&self) -> impl Iterator<Item = FrameRecordFinding> {
+    pub(in crate::v2) fn index_read_findings(&self) -> impl Iterator<Item = FrameRecordFinding> {
         let claims = self.findings.index_mismatches;
         [
             (claims.contains(&Some(PrefixClaim::FrameCount))
@@ -720,28 +843,6 @@ impl FrameFoldResult {
         ]
         .into_iter()
         .flatten()
-    }
-
-    /// Write the observed fields of a P7 forward frame and its ordered findings.
-    ///
-    /// The caller supplies findings in P7 section 1.4 order, including any
-    /// findings assigned to this frame at later stream points. The observed
-    /// fields and the rebuild records are taken directly from this frame.
-    ///
-    /// # Errors
-    /// Returns a sink error if the record cannot be written.
-    pub fn write_read_result<W: Write + ?Sized>(
-        &self,
-        findings: &[FrameRecordFinding],
-        sink: &mut W,
-    ) -> io::Result<()> {
-        let report = FrameReport::from(self);
-        report.write(
-            sink,
-            &self.signatures,
-            |sink| self.write_rebuild_results(sink),
-            findings.iter().map(|&finding| report.finding(finding)),
-        )
     }
 }
 
@@ -913,12 +1014,12 @@ fn frame_finding(wire: FrameWireResult, finding: FrameRecordFinding) -> WireFind
     FrameReport::from(wire).finding(finding)
 }
 
-const fn bare_frame_finding(wire: FrameWireResult, code: u64) -> WireFinding {
+const fn bare_frame_finding(position: u64, code: u64) -> WireFinding {
     WireFinding {
         code,
         reason: None,
         subject: None,
-        position: Some(wire.position as u64),
+        position: Some(position),
         offset: None,
         length: None,
         count: None,
