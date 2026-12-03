@@ -36,7 +36,7 @@ use super::read::OwnSegment;
 use super::references::{LeafNode, write_blob_name, write_referent};
 use super::{
     Binding, BlobEntry, Line, LiteralDirection, LiteralValue, RdfFold, RdfGraph, ReadError,
-    ResolvedLeaf, Suppression, Term, TermId,
+    ReferenceFold, ResolvedLeaf, Suppression, Term, TermId,
 };
 
 /// Canonical lines and positions for a GTS file fold.
@@ -401,24 +401,7 @@ impl<'a> RdfGraph<'a> {
         let Some(size) = self.labelling_size() else {
             return Ok(None);
         };
-        let records = self
-            .references
-            .bindings
-            .iter()
-            .map(Record::Binding)
-            .chain(
-                self.references
-                    .suppressions
-                    .iter()
-                    .map(|claim| Record::Suppression(&claim.entry)),
-            )
-            .chain(self.blob_set.iter().map(Record::Blob))
-            .chain(
-                self.rdf
-                    .values()
-                    .iter()
-                    .map(|(literal, value)| Record::Value(*literal, value)),
-            );
+        let records = content_records(&self.rdf, &self.references, self.blob_set.iter());
         let limits = FoldLabelling {
             size,
             annotation_width: self.rdf.annotation_width_exceeded(),
@@ -437,6 +420,50 @@ impl<'a> RdfGraph<'a> {
         }
         Ok(Some(result))
     }
+}
+
+fn content_records<'a>(
+    rdf: &'a RdfFold,
+    references: &'a ReferenceFold,
+    blobs: impl Iterator<Item = &'a BlobEntry<'a>> + Clone,
+) -> impl Iterator<Item = Record<'a>> + Clone {
+    references
+        .bindings
+        .iter()
+        .map(Record::Binding)
+        .chain(
+            references
+                .suppressions
+                .iter()
+                .map(|claim| Record::Suppression(&claim.entry)),
+        )
+        .chain(blobs.map(Record::Blob))
+        .chain(
+            rdf.values()
+                .iter()
+                .map(|(literal, value)| Record::Value(*literal, value)),
+        )
+}
+
+pub(super) fn label_constructed_content<'a>(
+    rdf: &'a RdfFold,
+    references: &'a ReferenceFold,
+    blobs: impl Iterator<Item = &'a BlobEntry<'a>> + Clone,
+    size: u128,
+    limit: Limit,
+    capacity: &mut LabellingCapacity,
+) -> Result<ContentLabelling, ViewError<io::Error>> {
+    label_rdf(
+        rdf,
+        content_records(rdf, references, blobs),
+        FoldLabelling {
+            size,
+            annotation_width: rdf.annotation_width_exceeded(),
+            limit,
+        },
+        capacity,
+        |_, scope, label| (scope, label),
+    )
 }
 
 #[derive(Clone, Copy)]

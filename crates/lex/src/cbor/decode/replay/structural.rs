@@ -261,7 +261,7 @@ impl StructuralRange {
             return Err(WalkError::new(DecodeErrorKind::TooLong, self.start).into());
         }
         let mut source = StructuralSource::new(reader, self.start, self.end)?;
-        let value = decode_item_to(&mut source, self.limits, false, &mut OwnedOutput)?;
+        let value = decode_item_to(&mut source, self.limits, false, &mut OwnedOutput::<false>)?;
         if source.position != self.end {
             return Err(WalkError::new(DecodeErrorKind::Trailing, source.position).into());
         }

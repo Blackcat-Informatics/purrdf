@@ -56,12 +56,13 @@ pub struct VisibleFold {
     hidden_lines: FastSet<LineKey>,
     hidden_bindings: FastSet<usize>,
     hidden_blobs: FastSet<Digest>,
+    hidden_terms: FastSet<TermId>,
     /// Unmatched entries grouped by originating frame and kind.
     pub unmatched: Vec<SuppressionUnmatched>,
 }
 
 impl VisibleFold {
-    pub(in crate::v2) fn apply(
+    pub(crate) fn apply(
         fold: &RdfFold,
         bindings: &[Binding<ResolvedLeaf>],
         blobs: impl IntoIterator<Item = Digest>,
@@ -91,6 +92,12 @@ impl VisibleFold {
             }
         }
         index.mark_term_targets(fold);
+        for (target, matched) in &index.targets {
+            if *matched && let Target::Term(term) = target {
+                result.hidden_terms.try_reserve(1)?;
+                result.hidden_terms.insert(*term);
+            }
+        }
         for claim in claims {
             if !claim
                 .entry
@@ -129,6 +136,12 @@ impl VisibleFold {
     #[must_use]
     pub fn hides_blob(&self, digest: &Digest) -> bool {
         self.hidden_blobs.contains(digest)
+    }
+
+    /// Whether a matched term entry hides this term's occurrences.
+    #[must_use]
+    pub(crate) fn hides_term(&self, term: TermId) -> bool {
+        self.hidden_terms.contains(&term)
     }
 }
 

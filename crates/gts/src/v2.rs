@@ -33,6 +33,7 @@ pub mod snapshot;
 mod sparse;
 mod terms;
 mod writer;
+pub(crate) use writer::ConstructedCanonical;
 pub use writer::{Audience, PrivatePack, RecipientWriter, SealedWriteError, WrapRecipient};
 
 pub use canonical::{
@@ -60,8 +61,8 @@ pub use payload::{
     PayloadResourceError, PayloadState, StoredState,
 };
 pub use profile::{
-    DistributionCheck, EvidenceCheck, ProfileCapability, ProfileCheck, ProfileViolation,
-    StreamCheck, WHOLE_PROFILE_CAPABILITIES,
+    ContainerCheck, DistributionCheck, EvidenceCheck, ProfileCapability, ProfileCheck,
+    ProfileViolation, StreamCheck, WHOLE_PROFILE_CAPABILITIES,
 };
 pub use range::{CommitCheck, CommitClaim, Range, RangeFull};
 pub use rdf::{
@@ -69,6 +70,7 @@ pub use rdf::{
     LiteralValue, RdfFold, RowDisposition, RowFindings, SegmentDictionary, Term, TermId, ValueName,
     ValueStore,
 };
+pub(crate) use read::ConversionRead;
 pub use read::{
     BlobEntry, DetectionCapacity, ExternalBlob, FileEnd, FileFinding, FrameRecordFinding,
     FrameRecordParts, FrameSignatures, FrameWireFindings, FrameWireResult, FramingDamage,

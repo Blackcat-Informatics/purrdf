@@ -6,6 +6,7 @@ use core::num::NonZeroU64;
 use super::dictionary::Position::{self, Any, Iri, Subject, Triple};
 use super::terms::TermArena;
 use super::{FoldError, LiteralValue, Term, TermId, ValueName};
+use crate::v2::TypedValue;
 use crate::{FastMap, FastSet};
 
 /// A resolved line of the file fold.
@@ -105,6 +106,14 @@ impl RdfFold {
             _ => {}
         }
         self.terms.intern(term)
+    }
+
+    /// Admit a constructed literal together with its typed VALUES entry.
+    pub(crate) fn intern_typed_value(
+        &mut self,
+        value: TypedValue<'_>,
+    ) -> Result<TermId, FoldError> {
+        self.terms.intern_value(value)
     }
 
     /// Merge one line into the fold.

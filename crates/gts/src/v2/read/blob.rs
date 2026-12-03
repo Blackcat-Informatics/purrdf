@@ -123,6 +123,12 @@ pub struct RebuildResult {
     pub(in crate::v2) has_all_units: bool,
 }
 
+pub(super) struct RefusedStateRecipe {
+    result: usize,
+    missing: FastSet<Digest>,
+    opened_pack: bool,
+}
+
 /// A chunk declaration whose digest has no reference in its segment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -601,6 +607,16 @@ impl<'a> GraphReader<'a, '_> {
         Ok(output)
     }
 
+    pub(super) fn settle_state_recipe_units(&mut self, segment: &mut Segment<'_>) {
+        for recipe in segment.refused_state_recipes.drain(..) {
+            self.graph.rebuilds[recipe.result].has_all_units =
+                recipe.missing.iter().all(|digest| {
+                    segment.units.contains_key(digest)
+                        && (recipe.opened_pack || !segment.sealed_only_units.contains(digest))
+                });
+        }
+    }
+
     fn rebuild_and_store<'p>(
         &mut self,
         name: ValueName,
@@ -630,20 +646,34 @@ impl<'a> GraphReader<'a, '_> {
             self.claim_blob(name, true, media_type, offset)?;
         }
         let refused = self.rebuilt.charge(name.length).err();
+        let unit = |digest: &Digest| {
+            let current_pack = pack_unit(digest);
+            if segment.opening_pack.is_none() && segment.sealed_only_units.contains(digest) {
+                return current_pack;
+            }
+            match segment.units.get(digest) {
+                Some(Unit::Blob(index)) => Some(self.graph.blobs[*index].bytes.as_ref()),
+                Some(Unit::Chunk(bytes)) => Some(bytes.as_ref()),
+                None => current_pack,
+            }
+        };
+        let mut missing = FastSet::default();
         let (result, has_all_units) = if refused.is_some() {
-            (Err(ReadFailure::RebuildCapacity(name)), false)
+            // A refused recipe did not rebuild. For the named state's
+            // classification, its segment's unit index runs through the commit.
+            if self.state_replay && !is_value {
+                for (entry, _) in entries {
+                    if !missing.contains(&entry.digest) && unit(&entry.digest).is_none() {
+                        missing.try_reserve(1)?;
+                        missing.insert(entry.digest);
+                    }
+                }
+            }
+            (
+                Err(ReadFailure::RebuildCapacity(name)),
+                self.state_replay && !is_value && missing.is_empty(),
+            )
         } else {
-            let unit = |digest: &Digest| {
-                let current_pack = pack_unit(digest);
-                if segment.opening_pack.is_none() && segment.sealed_only_units.contains(digest) {
-                    return current_pack;
-                }
-                match segment.units.get(digest) {
-                    Some(Unit::Blob(index)) => Some(self.graph.blobs[*index].bytes.as_ref()),
-                    Some(Unit::Chunk(bytes)) => Some(bytes.as_ref()),
-                    None => current_pack,
-                }
-            };
             let rebuilt = Self::rebuild(entries, unit);
             let has_all_units = match &rebuilt {
                 Ok(_) => true,
@@ -694,6 +724,7 @@ impl<'a> GraphReader<'a, '_> {
                 state
             }
         };
+        let rebuild_index = self.graph.rebuilds.len();
         push(
             &mut self.graph.rebuilds,
             RebuildResult {
@@ -705,6 +736,16 @@ impl<'a> GraphReader<'a, '_> {
                 has_all_units,
             },
         )?;
+        if !missing.is_empty() {
+            push(
+                &mut segment.refused_state_recipes,
+                RefusedStateRecipe {
+                    result: rebuild_index,
+                    missing,
+                    opened_pack: segment.opening_pack.is_some(),
+                },
+            )?;
+        }
         Ok(())
     }
 

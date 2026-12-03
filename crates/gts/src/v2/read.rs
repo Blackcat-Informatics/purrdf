@@ -28,14 +28,14 @@ use super::references::{
 };
 use super::signature::{AuthenticationProgress, SignatureScope};
 use super::{
-    CommitCheck, ContentError, DIGEST_LENGTH, DefinitionFindings, FoldError, FormedBudget,
-    FrameCheck, FrameEnvelope, FrameField, FrameType, Generation, Header, IndexPrefixCheck,
-    IndexStorageFinding, IndexStorageItem, Item, ItemKind, LinkState, MalformedReason, ParityCheck,
-    ParityFinding, ParitySolveError, PayloadBudget, PayloadCapacity, PayloadDamage, PayloadRefusal,
-    PayloadState, RESYNC_MAX_BYTES, RdfFold, ResyncCandidate, ResyncRefusal, ResyncScan, Row,
-    RowFindings, SegmentAuthentication, SegmentCheckError, SegmentDictionary, SegmentFrame,
-    SegmentVerifier, SignatureCheck, SignatureInputs, StoredState, UnknownFrameType, ValueName,
-    ValueStore, WireError,
+    CanonicalLabellingCheck, CanonicalStructureCheck, CommitCheck, ContentError, DIGEST_LENGTH,
+    DefinitionFindings, FoldError, FormedBudget, FrameCheck, FrameEnvelope, FrameField, FrameType,
+    Generation, Header, IndexPrefixCheck, IndexStorageFinding, IndexStorageItem, Item, ItemKind,
+    LinkState, MalformedReason, ParityCheck, ParityFinding, ParitySolveError, PayloadBudget,
+    PayloadCapacity, PayloadDamage, PayloadRefusal, PayloadState, RESYNC_MAX_BYTES, RdfFold,
+    ResyncCandidate, ResyncRefusal, ResyncScan, Row, RowFindings, SegmentAuthentication,
+    SegmentCheckError, SegmentDictionary, SegmentFrame, SegmentVerifier, SignatureCheck,
+    SignatureInputs, StoredState, UnknownFrameType, ValueName, ValueStore, WireError,
 };
 use crate::{FastMap, model::Graph};
 
@@ -324,6 +324,7 @@ pub struct RdfGraph<'a> {
     pub profile_capabilities: &'static [super::ProfileCapability],
     /// Failed profile checks in segment and item order.
     pub profile_violations: Vec<super::ProfileViolation>,
+    pub(super) profile_suppressions: u64,
     pub(super) profile_declarations: Vec<super::profile::ProfileDeclaration>,
     pub(super) canonical_claim: bool,
     pub(super) claimed_segments: Vec<u64>,
@@ -386,7 +387,113 @@ pub struct RdfGraph<'a> {
     state_source: StateSource<'a>,
 }
 
+pub(crate) enum ConversionRead {
+    Capacity,
+    Mismatch,
+    Verified([u8; DIGEST_LENGTH]),
+}
+
 impl RdfGraph<'_> {
+    pub(crate) fn conversion_read(&self) -> ConversionRead {
+        if self.item_refusal.is_some()
+            || self.frame_wire.iter().any(|frame| {
+                frame.payload == PayloadOutcome::Unchecked(PayloadUnchecked::ExceedsCapacity)
+            })
+            || self
+                .rebuilds
+                .iter()
+                .any(|rebuild| matches!(rebuild.state, RebuildState::Refused { .. }))
+            || self.frame_failures.iter().any(|failure| {
+                matches!(
+                    failure.failure,
+                    ReadFailure::Content(ContentError::FormedCapacity(_))
+                )
+            })
+        {
+            return ConversionRead::Capacity;
+        }
+        let Some(report) = self.read_labelling() else {
+            return ConversionRead::Mismatch;
+        };
+        let [segment] = report.segments.as_slice() else {
+            return ConversionRead::Mismatch;
+        };
+        let segment_digest = match segment.content_digest {
+            Ok(Some(digest)) => digest,
+            Ok(None) => return ConversionRead::Mismatch,
+            Err(_) => return ConversionRead::Capacity,
+        };
+        let file = match &report.file {
+            Ok(Some(file)) => file,
+            Ok(None) => return ConversionRead::Mismatch,
+            Err(_) => return ConversionRead::Capacity,
+        };
+        let Some(file_digest) = file.content_digest else {
+            return ConversionRead::Mismatch;
+        };
+        let canonical = &segment.canonical;
+        if canonical.structure == CanonicalStructureCheck::ExceedsCapacity
+            || matches!(
+                canonical.labelling,
+                CanonicalLabellingCheck::Unchecked(
+                    crate::v2::CanonicalLabellingUnchecked::ExceedsCapacity
+                        | crate::v2::CanonicalLabellingUnchecked::LabellingRefused
+                )
+            )
+        {
+            return ConversionRead::Capacity;
+        }
+        if !canonical.claimed
+            || canonical.structure != CanonicalStructureCheck::Verified
+            || canonical.labelling != CanonicalLabellingCheck::Verified
+            || segment_digest != file_digest
+            || !matches!(self.visibility, Visibility::Complete { .. })
+        {
+            return ConversionRead::Mismatch;
+        }
+        let intact_wire = self.frame_wire.iter().all(|frame| {
+            !frame.detached
+                && !frame.malformed
+                && frame.link == LinkState::Linked
+                && frame.payload == PayloadOutcome::Verified
+                && frame.stored != Some(StoredState::Mismatch)
+        });
+        let intact = intact_wire
+            && self.claimed_segments.len() == 1
+            && self.left_out == 0
+            && self.seal_scope_violations.is_empty()
+            && self.sealed_member_findings.is_empty()
+            && self.key_findings.is_empty()
+            && self.blob_length_conflicts.is_empty()
+            && self
+                .rebuilds
+                .iter()
+                .all(|rebuild| rebuild.state == RebuildState::Verified)
+            && self.term_order_violations.is_empty()
+            && self.row_order_violations.is_empty()
+            && self.stored_digest_mismatches.is_empty()
+            && self.frame_failures.is_empty()
+            && self.opaque_items.is_empty()
+            && self.unsupported_registries.is_empty()
+            && self.skipped_segments.is_empty()
+            && self.lineage_findings.is_empty()
+            && self.stopped_frames.is_empty()
+            && self.resynchronizations.is_empty()
+            && self.parity_recoveries.is_empty()
+            && self.recovery_refusal.is_none()
+            && self.framing_tail.is_none()
+            && self.interrupted_commits.is_empty()
+            && self.invalid_commits.is_empty()
+            && self.index_checks.iter().all(|index| index.prefix.is_ok())
+            && self.index_storage_findings.is_empty()
+            && self.reference_findings.is_empty();
+        if intact {
+            ConversionRead::Verified(file_digest)
+        } else {
+            ConversionRead::Mismatch
+        }
+    }
+
     /// The P3 size of the file fold before set union, including rejected
     /// entries of folded frames. An item capacity refusal withholds the fold.
     #[must_use]
@@ -1361,10 +1468,7 @@ fn read_and_label<'a>(
 
 fn evaluate_profiles(mut result: ReadGraph<'_>, offset: usize) -> Result<ReadGraph<'_>, ReadError> {
     if let ReadGraph::Second(graph) = &mut result {
-        super::profile::evaluate_whole(graph).map_err(|error| ReadError {
-            offset,
-            failure: error.into(),
-        })?;
+        super::profile::evaluate_whole(graph, offset)?;
     }
     Ok(result)
 }
@@ -1596,6 +1700,7 @@ struct Segment<'a> {
     end: FileEnd,
     units: FastMap<[u8; 32], Unit<'a>>,
     sealed_only_units: crate::FastSet<[u8; 32]>,
+    refused_state_recipes: Vec<blob::RefusedStateRecipe>,
     unit_usage: UnitUsage,
     parity: ParityStream<'a>,
     stream_cadence: Option<super::profile::Cadence>,
@@ -2481,7 +2586,11 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                         segment: file_ordinal,
                         profile,
                         lineage_checked: checked_lineage,
-                        canonical_claimed: segment.canonical_claim,
+                        canonical_claimed: if profile == super::Profile::Container {
+                            header.canonical().is_some()
+                        } else {
+                            segment.canonical_claim
+                        },
                     },
                 )
                 .map_err(|error| ReadError {
@@ -2938,6 +3047,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             .unit_usage
             .report(&mut self.graph.unreferenced_units)
             .map_err(read_error)?;
+        self.settle_state_recipe_units(segment);
         super::fields::push(
             &mut self.graph.segment_authentication,
             segment.authentication.summary(segment.file_ordinal),
@@ -3145,6 +3255,8 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 && let Some(envelope) = item.frame().map_err(framing_error)?
             {
                 let code = envelope.read_field(FrameField::FrameType).uint().ok();
+                self.graph.profile_suppressions +=
+                    u64::from(code == Some(FrameType::Suppress as u64));
                 self.visibility.observe(code, self.skipped_registry);
             }
             self.count_skipped_item();
@@ -3348,6 +3460,8 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         }
         self.visibility
             .observe(checked.frame_type, Some(segment.registry));
+        self.graph.profile_suppressions +=
+            u64::from(checked.frame_type == Some(FrameType::Suppress as u64));
         let wire = self.graph.frame_wire.len();
         self.retain_frame_wire(FrameWireResult {
             class: checked
@@ -4235,6 +4349,7 @@ fn segment_from_header(
         end: FileEnd::NoCommit,
         units: FastMap::default(),
         sealed_only_units: crate::FastSet::default(),
+        refused_state_recipes: Vec::new(),
         unit_usage: UnitUsage::default(),
         index_storage: StorageIndex::default(),
         snapshot: super::snapshot::ObservedClose::default(),

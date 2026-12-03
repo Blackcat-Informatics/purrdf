@@ -296,7 +296,7 @@ impl ItemRange {
             &mut RangeSource::new(reader, self)?,
             self.limits,
             false,
-            &mut OwnedOutput,
+            &mut OwnedOutput::<false>,
         )
         .map_err(Into::into)
     }

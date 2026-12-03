@@ -10,11 +10,13 @@ use std::io::{self, Read};
 use super::{Integer, Value};
 
 mod replay;
+mod structural_item;
 pub use replay::{
     ByteRangeReader, ItemRange, MapRangeCursor, RangeCursor, ReplayBuffer, ReplayStorage,
     SpooledItem, StructuralAdvance, StructuralCursor, StructuralError, StructuralFramer,
     StructuralPart, StructuralRange, spool_item,
 };
+pub use structural_item::{StructuralItem, structural_prefix};
 
 /// The resource bounds of one decode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -401,6 +403,7 @@ type WalkSpan = (u64, u64);
 
 trait DecodeOutput {
     const WIDE: bool = false;
+    const BITWISE_FLOATS: bool = false;
     type Item;
     type Array: Default;
     type Map: Default;
@@ -413,9 +416,10 @@ trait DecodeOutput {
     fn tag(&mut self, tag: u64, item: Self::Item, span: WalkSpan, depth: usize) -> Self::Item;
 }
 
-struct OwnedOutput;
+struct OwnedOutput<const BITWISE: bool>;
 
-impl DecodeOutput for OwnedOutput {
+impl<const BITWISE: bool> DecodeOutput for OwnedOutput<BITWISE> {
+    const BITWISE_FLOATS: bool = BITWISE;
     type Item = Value;
     type Array = Vec<Value>;
     type Map = Vec<(Value, Value)>;
@@ -514,7 +518,7 @@ fn string_value<S: Source, B: DecodeOutput + ?Sized>(
     Ok(output.scalar(value, (at, source.offset()), depth))
 }
 
-impl<S: Source> DecodeString<S> for OwnedOutput {}
+impl<S: Source, const BITWISE: bool> DecodeString<S> for OwnedOutput<BITWISE> {}
 impl<S: Source, F: FnMut(WalkSpan)> DecodeString<S> for SpanOutput<'_, F, false> {
     fn string(
         &mut self,
@@ -593,7 +597,7 @@ fn decode_item<S: Source>(
     limits: Limits,
     deterministic: bool,
 ) -> Result<Value, DecodeError> {
-    decode_item_to(source, limits, deterministic, &mut OwnedOutput).map_err(Into::into)
+    decode_item_to(source, limits, deterministic, &mut OwnedOutput::<false>).map_err(Into::into)
 }
 
 /// Visit complete item spans at `depth`, where the root has depth zero.
@@ -846,7 +850,7 @@ fn decode_item_to<S: Source, B: DecodeString<S>>(
             }
             (7, Some(n)) => scalar(
                 output,
-                simple_or_float(initial, n, at, deterministic)?,
+                simple_or_float(initial, n, at, deterministic, B::BITWISE_FLOATS)?,
                 source.offset(),
             ),
             (0 | 1 | 6 | 7, None) => {
@@ -937,6 +941,15 @@ fn f16_to_f64(half: u16) -> f64 {
         _ => sign | ((exponent + 1023 - 15) << 52) | (mantissa << 42),
     };
     f64::from_bits(bits)
+}
+
+fn f32_to_f64_bits(single: u32) -> u64 {
+    let bits = u64::from(single);
+    if bits & 0x7f80_0000 == 0x7f80_0000 {
+        ((bits & 0x8000_0000) << 32) | (0x7ff << 52) | ((bits & 0x007f_ffff) << 29)
+    } else {
+        f64::from(f32::from_bits(single)).to_bits()
+    }
 }
 
 /// A string's bytes: definite, or the concatenation of an indefinite string's
@@ -1030,6 +1043,7 @@ fn simple_or_float(
     argument: u64,
     at: u64,
     deterministic: bool,
+    bitwise_floats: bool,
 ) -> Result<Value, WalkError> {
     let value = match initial & 31 {
         20 => Value::Bool(false),
@@ -1038,6 +1052,7 @@ fn simple_or_float(
         info @ (0..=19 | 23) => Value::Simple(info),
         24 => Value::Simple(long_simple(argument, at)?),
         25 => Value::Float(f16_to_f64(argument as u16)),
+        26 if bitwise_floats => Value::Float(f64::from_bits(f32_to_f64_bits(argument as u32))),
         26 => Value::Float(f64::from(f32::from_bits(argument as u32))),
         _ => Value::Float(f64::from_bits(argument)),
     };
@@ -1224,6 +1239,7 @@ pub struct BorrowedItem<'a> {
 pub struct ByteChunks<'a> {
     pending: Option<&'a [u8]>,
     encoded: &'a [u8],
+    major: u8,
 }
 
 purrdf_hash::debug_non_exhaustive!(['a] ByteChunks<'a> {});
@@ -1234,6 +1250,7 @@ impl<'a> ByteChunks<'a> {
         Self {
             pending: Some(bytes),
             encoded: &[],
+            major: super::head::BYTES,
         }
     }
     /// Exact remaining payload length, excluding CBOR chunk heads.
@@ -1264,11 +1281,11 @@ impl<'a> Iterator for ByteChunks<'a> {
         if self.encoded.is_empty() {
             return None;
         }
-        // Initial admission established that every indefinite byte-string
+        // Initial framing established that every indefinite string
         // child is a complete definite byte string of this same major type.
         Some(
-            super::head::read_bytes(&mut self.encoded)
-                .expect("INVARIANT: admitted byte-string chunks have definite byte heads"),
+            super::head::read_string_bytes(&mut self.encoded, self.major)
+                .expect("INVARIANT: framed string chunks have definite string heads"),
         )
     }
 }
@@ -1309,18 +1326,23 @@ pub fn borrowed_prefix(
 impl<'a> BorrowedItem<'a> {
     /// Borrow the chunks of an admitted byte string without flattening them.
     pub fn byte_chunks(self) -> Option<ByteChunks<'a>> {
-        if self.major() != super::head::BYTES {
+        self.string_chunks(super::head::BYTES)
+    }
+
+    pub(super) fn string_chunks(self, major: u8) -> Option<ByteChunks<'a>> {
+        if self.major() != major {
             return None;
         }
         if self.encoded[0] & 31 == 31 {
             return Some(ByteChunks {
                 pending: None,
                 encoded: &self.encoded[1..self.encoded.len() - 1],
+                major,
             });
         }
         let mut encoded = self.encoded;
-        let bytes = super::head::read_bytes(&mut encoded)
-            .expect("INVARIANT: admitted definite byte strings have their declared extent");
+        let bytes = super::head::read_string_bytes(&mut encoded, major)
+            .expect("INVARIANT: framed definite strings have their declared extent");
         Some(ByteChunks::from_slice(bytes))
     }
     /// The exact original encoding, including indefinite and non-shortest forms.
