@@ -1864,6 +1864,8 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 profile: FrameProfileFacts {
                     valid_commit: false,
                     signatures_valid: true,
+                    // A recovered parity frame verifies an uncompressed payload.
+                    stored_payload_length: Some(candidate.decoded_length),
                 },
                 link: LinkState::Linked,
                 payload: PayloadOutcome::Verified,
@@ -2989,6 +2991,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             profile: FrameProfileFacts {
                 valid_commit: false,
                 signatures_valid: checked.signatures_valid,
+                stored_payload_length: envelope.stored_payload_length(),
             },
             link: checked.link.state,
             payload: PayloadOutcome::from(&checked.payload.state),

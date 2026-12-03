@@ -14,7 +14,7 @@ use super::{FrameType, Profile, RdfGraph, ReadError, Visibility};
 mod container;
 pub use container::ContainerCheck;
 
-const SIZE_CEILING: u64 = 1 << 26;
+pub(super) const DIST_SIZE_CEILING: u64 = 1 << 26;
 const EVIDENCE_COMMIT_CADENCE: u64 = 1_024;
 const EVIDENCE_ALGORITHM: u64 = 2;
 pub(super) const COMMIT_CADENCE: u64 = 200;
@@ -386,8 +386,14 @@ fn distribution(
         .frame_wire
         .partition_point(|frame| frame.segment <= declaration.segment);
     for frame in &graph.frame_wire[first..end] {
+        let Some(frame_type) = frame.frame_type else {
+            continue;
+        };
         let position = Some(frame.position as u64);
-        if let Some(decoded) = frame.decoded_length.filter(|&length| length > SIZE_CEILING) {
+        if let Some(decoded) = frame
+            .decoded_length
+            .filter(|&length| length > DIST_SIZE_CEILING)
+        {
             push(
                 findings,
                 ProfileViolation::distribution(
@@ -399,12 +405,13 @@ fn distribution(
             )?;
         }
         if let Some(stored) = [
-            frame.payload_length,
-            frame.content_length,
-            frame.signatures_length,
+            frame.profile.stored_payload_length,
+            Some(frame.content_length),
+            Some(frame.signatures_length),
         ]
         .into_iter()
-        .find(|&length| length > SIZE_CEILING)
+        .flatten()
+        .find(|&length| length > DIST_SIZE_CEILING)
         {
             push(
                 findings,
@@ -416,10 +423,7 @@ fn distribution(
                 ),
             )?;
         }
-        if matches!(
-            frame.frame_type,
-            Some(code) if code == FrameType::Keys as u64 || code == FrameType::Sealed as u64
-        ) {
+        if frame_type == FrameType::Keys as u64 || frame_type == FrameType::Sealed as u64 {
             push(
                 findings,
                 ProfileViolation::distribution(
@@ -723,6 +727,7 @@ mod tests {
             payload_length: 1,
             signatures_length: 1,
             profile: FrameProfileFacts {
+                stored_payload_length: Some(0),
                 valid_commit: false,
                 signatures_valid: true,
             },
@@ -737,11 +742,22 @@ mod tests {
         let mut graph = RdfGraph::default();
         graph.profile_declarations.push(declaration(Profile::Dist));
         let mut oversized = frame(1, FrameType::Sealed as u64);
-        oversized.decoded_length = Some(SIZE_CEILING + 1);
-        oversized.payload_length = SIZE_CEILING + 2;
-        oversized.content_length = SIZE_CEILING + 3;
-        oversized.signatures_length = SIZE_CEILING + 4;
+        oversized.decoded_length = Some(DIST_SIZE_CEILING + 1);
+        oversized.payload_length = DIST_SIZE_CEILING + 7;
+        oversized.profile.stored_payload_length = Some(DIST_SIZE_CEILING + 2);
+        oversized.content_length = DIST_SIZE_CEILING + 3;
+        oversized.signatures_length = DIST_SIZE_CEILING + 4;
         graph.frame_wire.push(oversized);
+        let mut at_ceiling = frame(2, FrameType::Terms as u64);
+        at_ceiling.decoded_length = Some(DIST_SIZE_CEILING);
+        at_ceiling.payload_length = DIST_SIZE_CEILING + 5;
+        at_ceiling.profile.stored_payload_length = Some(DIST_SIZE_CEILING);
+        graph.frame_wire.push(at_ceiling);
+        graph.frame_wire.push(FrameWireResult {
+            position: 3,
+            frame_type: None,
+            ..oversized
+        });
 
         evaluate_whole(&mut graph, 0).unwrap();
 
@@ -752,7 +768,7 @@ mod tests {
                 0,
                 DistributionCheck::DecodedSize,
                 Some(1),
-                Some(SIZE_CEILING + 1),
+                Some(DIST_SIZE_CEILING + 1),
             )
         );
         assert_eq!(
@@ -761,7 +777,7 @@ mod tests {
                 0,
                 DistributionCheck::StoredSize,
                 Some(1),
-                Some(SIZE_CEILING + 2),
+                Some(DIST_SIZE_CEILING + 2),
             )
         );
         assert_eq!(

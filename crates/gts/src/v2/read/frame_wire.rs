@@ -40,6 +40,8 @@ pub struct FrameWireResult {
 /// Already-checked frame facts needed only by declared profile policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::v2) struct FrameProfileFacts {
+    /// Raw stored byte string length, excluding its CBOR head.
+    pub(in crate::v2) stored_payload_length: Option<u64>,
     /// Whether this frame is a valid P5 commit.
     pub(in crate::v2) valid_commit: bool,
     /// Whether the signatures element has the P6 record grammar.
