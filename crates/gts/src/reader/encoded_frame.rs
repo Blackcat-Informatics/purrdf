@@ -3,7 +3,7 @@
 
 //! Encoded frame ownership and source-backed RDF payload selection.
 
-use purrdf_lex::cbor::{self, BorrowedItem, EncodedItem, Value, ValueRef};
+use purrdf_lex::cbor::{self, BorrowedItem, EncodedItem, StructuralItem, Value, ValueRef};
 
 #[derive(Debug)]
 pub(super) enum StreamItem<'a> {
@@ -27,12 +27,15 @@ impl FrameItem<'_> {
 }
 
 pub(super) fn classify(item: FrameItem<'_>) -> Result<StreamItem<'_>, cbor::DecodeError> {
-    let raw = ValueRef::Encoded(item.view());
-    let inner = raw.tag().map_or(raw, |(_, item)| item);
-    if inner.is_map() && inner.get("gts")?.is_some() && inner.get("t")?.is_none() {
+    if is_header(item.view().into())? {
         return item.view().decode().map(StreamItem::Header);
     }
     Ok(StreamItem::Frame(item))
+}
+
+pub(super) fn is_header(raw: StructuralItem<'_>) -> Result<bool, cbor::DecodeError> {
+    let inner = raw.tag().map_or(raw, |(_, item)| item);
+    Ok(inner.get("gts")?.is_some() && inner.get("t")?.is_none())
 }
 
 pub(super) struct Frame<'a> {

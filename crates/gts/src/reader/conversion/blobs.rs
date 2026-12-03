@@ -1,0 +1,337 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! File-wide generation 1 blob declarations and their conversion identities.
+
+use std::borrow::Cow;
+
+use purrdf_hash::{blake3, hex::Lower};
+use purrdf_lex::cbor::{StructuralItem, Value};
+
+use crate::{FastMap, v2::ValueName};
+
+use super::{
+    metadata::{Metadata, carried},
+    terms::{Failure, Finding, keep},
+};
+
+pub(super) type Digest = [u8; 32];
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum DigestField {
+    Bytes(Digest),
+    Text(String),
+}
+
+impl DigestField {
+    pub(super) fn from_value(value: Value) -> Result<Self, Finding> {
+        if let Some(bytes) = value.as_bytes() {
+            return Digest::try_from(bytes)
+                .map(Self::Bytes)
+                .map_err(|_| Finding::FrameShape);
+        }
+        value
+            .into_text()
+            .map(Self::Text)
+            .map_err(|_| Finding::FrameShape)
+    }
+
+    fn matches(&self, digest: &Digest) -> bool {
+        match self {
+            Self::Bytes(written) => written == digest,
+            Self::Text(written) => *written == digest_text(digest),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::reader::conversion::SOURCE_LIMITS;
+
+    fn frame(publication: &[(Value, Value)]) -> Vec<u8> {
+        let value = Value::Map(vec![("pub".into(), Value::Map(publication.to_vec()))]);
+        let mut bytes = Vec::new();
+        purrdf_lex::cbor::write_canonical_wide(&value, &mut bytes).unwrap();
+        bytes
+    }
+
+    fn item(bytes: &[u8]) -> StructuralItem<'_> {
+        StructuralItem::parse(bytes, SOURCE_LIMITS).unwrap()
+    }
+
+    #[test]
+    fn invalid_publication_text_precedes_an_invalid_external_digest_in_the_same_item() {
+        let bad_digest_and_text = b"\xa1\x63pub\xa2\x66digest\xf4\x63rep\x61\xff";
+        let bad_digest_only = b"\xa1\x63pub\xa2\x66digest\xf4\x63rep\x61r";
+        let valid = b"\xa1\x63pub\xa2\x66digest\x61d\x63rep\x61r";
+        assert!(matches!(
+            Declaration::frame(item(bad_digest_and_text), None),
+            Err(Failure::Semantic(Finding::Shape))
+        ));
+        assert!(matches!(
+            Declaration::frame(item(bad_digest_only), None),
+            Err(Failure::Semantic(Finding::FrameShape))
+        ));
+        assert!(Declaration::frame(item(valid), None).is_ok());
+    }
+
+    #[test]
+    fn forward_digest_text_merges_into_inline_blob_without_parsing_text() {
+        let content: &[u8] = b"held bytes";
+        let digest = *blake3::hash(content).as_bytes();
+        let spelling = digest_text(&digest);
+        let early = frame(&[
+            ("digest".into(), spelling.as_str().into()),
+            ("rep".into(), "full".into()),
+            (1_u64.into(), 2_u64.into()),
+        ]);
+        let inline = frame(&[("mt".into(), "".into()), (1_u64.into(), 3_u64.into())]);
+        let wrong_spelling = spelling.to_ascii_uppercase();
+        let different = frame(&[("digest".into(), wrong_spelling.as_str().into())]);
+        assert!(matches!(
+            Declaration::frame(item(&different), Some(Cow::Borrowed(content))),
+            Err(Failure::Semantic(Finding::BlobDigest))
+        ));
+        let early = Declaration::frame(item(&early), None).unwrap();
+        let inline = Declaration::frame(item(&inline), Some(Cow::Borrowed(content))).unwrap();
+        let different = Declaration::frame(item(&different), None).unwrap();
+        let mut key = Vec::new();
+        purrdf_lex::cbor::write_canonical_wide(&Value::Bytes(digest.to_vec()), &mut key).unwrap();
+        let same_snapshot = Declaration::snapshot(item(&key), Cow::Borrowed(content)).unwrap();
+        let mut digests = HeldDigests::default();
+        for source in [&early, &inline, &different, &same_snapshot] {
+            source.hold(&mut digests).unwrap();
+        }
+        let mut fold = Blobs::default();
+        assert_eq!(fold.observe(early, &digests).unwrap(), 0);
+        assert_eq!(fold.observe(inline, &digests).unwrap(), 0);
+        assert_eq!(fold.observe(different, &digests).unwrap(), 1);
+        assert_eq!(fold.observe(same_snapshot, &digests).unwrap(), 0);
+        let mapped = fold.finish().unwrap();
+        assert_eq!(mapped[0].digest, DigestField::Bytes(digest));
+        assert_eq!(
+            mapped[0].held,
+            Some((ValueName::of(content), Cow::Borrowed(content)))
+        );
+        assert_eq!(mapped[0].representation.as_deref(), Some("full"));
+        assert_eq!(mapped[0].media_type.as_deref(), Some(""));
+        assert_eq!(
+            mapped[0].other,
+            Some(Value::Map(vec![(1_u64.into(), 3_u64.into())]))
+        );
+        assert!(matches!(&mapped[1].digest, DigestField::Text(text) if text == &wrong_spelling));
+        assert!(mapped[1].held.is_none());
+        let mut rdf = crate::v2::RdfFold::default();
+        let mut vocabulary = super::super::values::Vocabulary::new(&mut rdf).unwrap();
+        let declaration = vocabulary.blob(&mapped[0]).unwrap().unwrap();
+        let external = vocabulary.blob(&mapped[1]).unwrap().unwrap();
+        assert_ne!(declaration, external);
+        assert!(rdf.terms().any(|term| matches!(term,
+            crate::v2::Term::Typed { lexical, .. } if lexical == &wrong_spelling
+        )));
+    }
+}
+
+fn digest_text(digest: &Digest) -> String {
+    format!("blake3:{}", Lower(digest))
+}
+
+/// Contains generated spellings of every digest whose bytes the source holds.
+/// A source spelling is only a lookup key, never an input to a hex decoder.
+#[derive(Default)]
+pub(super) struct HeldDigests(FastMap<String, Digest>);
+
+impl HeldDigests {
+    pub(super) fn hold(&mut self, digest: Digest) -> Result<(), Failure> {
+        self.0.try_reserve(1)?;
+        self.0.insert(digest_text(&digest), digest);
+        Ok(())
+    }
+
+    pub(super) fn resolve(&self, field: DigestField) -> DigestField {
+        match field {
+            DigestField::Text(text) => self
+                .0
+                .get(&text)
+                .copied()
+                .map_or(DigestField::Text(text), DigestField::Bytes),
+            field @ DigestField::Bytes(_) => field,
+        }
+    }
+
+    pub(super) fn bytes<'a>(&'a self, field: &'a DigestField) -> Option<&'a Digest> {
+        match field {
+            DigestField::Bytes(digest) => Some(digest),
+            DigestField::Text(text) => self.0.get(text),
+        }
+    }
+}
+
+pub(super) struct Declaration<'a> {
+    digest: DigestField,
+    bytes: Option<Cow<'a, [u8]>>,
+    publication: Vec<(Value, Value)>,
+}
+
+impl<'a> Declaration<'a> {
+    pub(super) const fn has_bytes(&self) -> bool {
+        self.bytes.is_some()
+    }
+
+    pub(super) fn frame(
+        fields: StructuralItem<'_>,
+        bytes: Option<Cow<'a, [u8]>>,
+    ) -> Result<Self, Failure> {
+        let publication = fields.get("pub")?;
+        let digest = publication
+            .map(|item| item.get("digest"))
+            .transpose()?
+            .flatten();
+        let mut finding = None;
+        let digest = match bytes.as_deref() {
+            Some(bytes) => inline_digest(digest, bytes),
+            None => digest
+                .ok_or_else(|| Finding::FrameShape.into())
+                .and_then(carried)
+                .and_then(|value| DigestField::from_value(value).map_err(Failure::from)),
+        };
+        let digest = keep(&mut finding, digest)?;
+        let publication = keep(
+            &mut finding,
+            publication
+                .map(|item| {
+                    carried(item)?
+                        .into_map()
+                        .map_err(|_| Failure::from(Finding::FrameShape))
+                })
+                .transpose(),
+        )?
+        .flatten()
+        .unwrap_or_default();
+        let digest = digest.ok_or_else(|| finding.unwrap_or(Finding::FrameShape))?;
+        if let Some(finding) = finding {
+            return Err(finding.into());
+        }
+        if publication.iter().any(|(key, value)| {
+            matches!(key.as_text(), Some("mt" | "rep")) && value.as_text().is_none()
+        }) {
+            return Err(Finding::FrameShape.into());
+        }
+        Ok(Self {
+            digest,
+            bytes,
+            publication,
+        })
+    }
+
+    pub(super) fn snapshot(key: StructuralItem<'_>, bytes: Cow<'a, [u8]>) -> Result<Self, Failure> {
+        Ok(Self {
+            digest: inline_digest(Some(key), &bytes)?,
+            bytes: Some(bytes),
+            publication: Vec::new(),
+        })
+    }
+
+    pub(super) fn hold(&self, digests: &mut HeldDigests) -> Result<(), Failure> {
+        if let DigestField::Bytes(digest) = self.digest {
+            digests.hold(digest)?;
+        }
+        Ok(())
+    }
+}
+
+fn inline_digest(item: Option<StructuralItem<'_>>, bytes: &[u8]) -> Result<DigestField, Failure> {
+    let digest = *blake3::hash(bytes).as_bytes();
+    if let Some(item) = item {
+        let claim = match carried(item) {
+            Ok(value) => DigestField::from_value(value).map_err(|_| Finding::BlobDigest)?,
+            Err(Failure::Semantic(Finding::Shape)) => return Err(Finding::BlobDigest.into()),
+            Err(failure) => return Err(failure),
+        };
+        if !claim.matches(&digest) {
+            return Err(Finding::BlobDigest.into());
+        }
+    }
+    Ok(DigestField::Bytes(digest))
+}
+
+struct Merged<'a> {
+    index: usize,
+    bytes: Option<Cow<'a, [u8]>>,
+    publication: Metadata,
+}
+
+#[derive(Default)]
+pub(super) struct Blobs<'a> {
+    entries: FastMap<DigestField, Merged<'a>>,
+}
+
+/// A source blob after its publication metadata has been folded in file order.
+pub(super) struct Blob<'a> {
+    pub(super) digest: DigestField,
+    pub(super) held: Option<(ValueName, Cow<'a, [u8]>)>,
+    pub(super) media_type: Option<String>,
+    pub(super) representation: Option<String>,
+    pub(super) other: Option<Value>,
+}
+
+impl<'a> Blobs<'a> {
+    /// Ingest only after collecting all held digests, including suppression
+    /// targets and stored frame identifiers, through the source item pass.
+    pub(super) fn observe(
+        &mut self,
+        declaration: Declaration<'a>,
+        digests: &HeldDigests,
+    ) -> Result<usize, Failure> {
+        let key = digests.resolve(declaration.digest);
+        let index = self.entries.len();
+        self.entries.try_reserve(1)?;
+        let merged = self.entries.entry(key).or_insert_with(|| Merged {
+            index,
+            bytes: None,
+            publication: Metadata::default(),
+        });
+        if merged.bytes.is_none() {
+            merged.bytes = declaration.bytes;
+        }
+        merged.publication.merge_entries(declaration.publication)?;
+        Ok(merged.index)
+    }
+
+    pub(super) fn finish(self) -> Result<Vec<Blob<'a>>, Failure> {
+        let mut result = Vec::new();
+        let mut entries = Vec::new();
+        result.try_reserve_exact(self.entries.len())?;
+        entries.try_reserve_exact(self.entries.len())?;
+        entries.extend(self.entries);
+        entries.sort_unstable_by_key(|(_, entry)| entry.index);
+        for (digest, entry) in entries {
+            let mut media_type = None;
+            let mut representation = None;
+            let publication = entry.publication.into_entries()?;
+            let mut other = Vec::new();
+            other.try_reserve_exact(publication.len())?;
+            for (key, value) in publication {
+                match key.as_text() {
+                    Some("digest") => {}
+                    Some("mt") => {
+                        media_type = Some(value.into_text().map_err(|_| Finding::FrameShape)?);
+                    }
+                    Some("rep") => {
+                        representation = Some(value.into_text().map_err(|_| Finding::FrameShape)?);
+                    }
+                    _ => other.push((key, value)),
+                }
+            }
+            result.push(Blob {
+                digest,
+                held: entry.bytes.map(|bytes| (ValueName::of(&bytes), bytes)),
+                media_type,
+                representation,
+                other: (!other.is_empty()).then_some(Value::Map(other)),
+            });
+        }
+        Ok(result)
+    }
+}

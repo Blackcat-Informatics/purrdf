@@ -32,6 +32,7 @@ pub mod snapshot;
 mod sparse;
 mod terms;
 mod writer;
+pub(crate) use writer::ConstructedCanonical;
 pub use writer::{Audience, PrivatePack, RecipientWriter, SealedWriteError, WrapRecipient};
 
 pub use canonical::{
@@ -64,6 +65,7 @@ pub use rdf::{
     LiteralValue, RdfFold, RowDisposition, RowFindings, SegmentDictionary, Term, TermId, ValueName,
     ValueStore,
 };
+pub(crate) use read::ConversionRead;
 pub use read::{
     BlobEntry, DetectionCapacity, ExternalBlob, FileEnd, FrameSignatures, FrameWireResult,
     FramingDamage, GraphIndexCheck, ItemRefusal, LineageFinding, ParityRecovery, PayloadOutcome,

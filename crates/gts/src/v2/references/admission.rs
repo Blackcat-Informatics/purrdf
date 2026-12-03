@@ -233,7 +233,7 @@ impl<L> Binding<L> {
 }
 
 impl<L> Suppression<L> {
-    pub(in crate::v2) fn try_map<M, E>(
+    pub(crate) fn try_map<M, E>(
         self,
         mut leaf: impl FnMut(L) -> Result<M, E>,
     ) -> Result<Suppression<M>, E> {

@@ -33,6 +33,7 @@ mod references;
 mod sealing;
 mod signature;
 
+pub(crate) use compact::ConstructedCanonical;
 pub(super) use compact::write_structure;
 pub use compact::{Compaction, CompactionOutcome, CompactionStop, compact, compact_segment};
 pub use cosign::{CoSignError, append_cosigned_commit};

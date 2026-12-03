@@ -1,0 +1,334 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! Segment-local source statements, metadata and frame envelope records.
+
+use std::fmt;
+
+use purrdf_lex::cbor::{StructuralItem, Value, head};
+
+use super::{
+    fields::{Frame, FrameKind, Header},
+    metadata::{Keys, Metadata},
+    rdf_fold::{FrameRows, RdfKind, SourceRdf},
+    rows::Kind,
+    suppress::Directive,
+    terms::{Failure, Finding, SourceTerms, keep},
+    values::{self, Vocabulary},
+};
+
+pub(super) struct Segment {
+    ordinal: u64,
+    header: Header,
+    meta: Metadata,
+    rdf: SourceRdf,
+    frames: Vec<Frame>,
+    directives: Vec<Directive>,
+}
+
+impl Segment {
+    pub(super) fn new(
+        ordinal: u64,
+        offset: u64,
+        fields: StructuralItem<'_>,
+    ) -> Result<Self, Failure> {
+        Ok(Self {
+            ordinal,
+            header: Header::read(fields)?,
+            meta: Metadata::default(),
+            rdf: SourceRdf::new(offset),
+            frames: Vec::new(),
+            directives: Vec::new(),
+        })
+    }
+
+    /// Record the RDF and metadata evidence of a source frame. Blob and
+    /// suppression declarations have their own file-wide fold. This method
+    /// preserves their frame envelopes without deciding what they refer to.
+    pub(super) fn observe(
+        &mut self,
+        kind: FrameKind,
+        offset: u64,
+        fields: StructuralItem<'_>,
+        payload: Option<StructuralItem<'_>>,
+    ) -> Result<(), Failure> {
+        let mut issue = (kind == FrameKind::Index
+            && payload.is_none_or(|item| item.major() != head::MAP))
+        .then_some(Finding::Payload);
+        let frame = self.frame_content(kind, fields, payload);
+        let frame = keep(&mut issue, frame)?;
+        let directive = if kind == FrameKind::Suppress {
+            keep(
+                &mut issue,
+                payload
+                    .ok_or_else(|| Finding::FrameShape.into())
+                    .and_then(|item| {
+                        Directive::read(item, self.frames.len() as u64, (&self.rdf.terms).into())
+                    }),
+            )?
+        } else {
+            None
+        };
+        let rdf = match kind {
+            FrameKind::Terms => Some(RdfKind::Terms),
+            FrameKind::Quads => Some(RdfKind::Rows(Kind::Quad)),
+            FrameKind::Reifies => Some(RdfKind::Rows(Kind::Reifies)),
+            FrameKind::Annot => Some(RdfKind::Rows(Kind::Annotation)),
+            FrameKind::Snapshot => Some(RdfKind::Snapshot),
+            _ => None,
+        };
+        if let Some(rdf) = rdf {
+            let result = payload
+                .ok_or_else(|| Finding::Payload.into())
+                .and_then(|item| self.rdf.fold(rdf, item, offset));
+            keep(&mut issue, result)?;
+        }
+        if let Some(meta) = match kind {
+            FrameKind::Meta => keep(
+                &mut issue,
+                payload.ok_or_else(|| Finding::FrameShape.into()),
+            )?,
+            FrameKind::Snapshot => payload.map(|item| item.get("meta")).transpose()?.flatten(),
+            _ => None,
+        } {
+            keep(&mut issue, self.meta.merge(meta, Keys::Text))?;
+        }
+        if let Some(issue) = issue {
+            return Err(issue.into());
+        }
+        self.frames.try_reserve(1)?;
+        if let Some(directive) = directive {
+            self.directives.try_reserve(1)?;
+            self.directives.push(directive);
+        }
+        if let Some(frame) = frame {
+            self.frames.push(frame);
+        }
+        Ok(())
+    }
+
+    fn frame_content(
+        &self,
+        kind: FrameKind,
+        fields: StructuralItem<'_>,
+        payload: Option<StructuralItem<'_>>,
+    ) -> Result<Frame, Failure> {
+        Frame::read(
+            fields,
+            payload,
+            kind,
+            self.frames.len() as u64,
+            self.rdf.terms.entries().len(),
+        )
+    }
+
+    /// Map the segment node and each source RDF occurrence. The caller uses
+    /// the returned term map for the segment's suppression directives.
+    pub(super) fn map(self, vocabulary: &mut Vocabulary<'_>) -> Result<MapResult, MapFailure> {
+        let terms = vocabulary.rdf(&self.rdf).map_err(values::Failure::from)?;
+        let metadata = self.meta.into_entries()?;
+        let metadata = (!metadata.is_empty()).then_some(Value::Map(metadata));
+        let node = vocabulary.segment(&self.header, self.ordinal, metadata.as_ref())?;
+        for frame in &self.frames {
+            vocabulary.frame(frame, node, &terms)?;
+        }
+        Ok(MapResult {
+            node,
+            terms,
+            directives: self.directives,
+            statements: self.rdf.statements,
+            source_terms: self.rdf.terms,
+        })
+    }
+}
+
+pub(super) struct MapResult {
+    pub(super) node: crate::v2::TermId,
+    pub(super) terms: Vec<crate::v2::TermId>,
+    pub(super) directives: Vec<Directive>,
+    pub(super) statements: Vec<FrameRows>,
+    pub(super) source_terms: SourceTerms,
+}
+
+#[derive(Debug)]
+pub(super) enum MapFailure {
+    Source(Failure),
+    Value(values::Failure),
+}
+
+purrdf_lex::variant_from!(MapFailure { Source(Failure), Value(values::Failure) });
+purrdf_hash::error_sources!(MapFailure, Source, Value);
+
+impl fmt::Display for MapFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Source(error) => error.fmt(f),
+            Self::Value(error) => error.fmt(f),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::reader::{
+        conversion::{
+            ConversionItem, ConversionItems, ConversionPayload, SOURCE_LIMITS, blobs::HeldDigests,
+            catalog, decode_payload,
+        },
+        payload::FixedTransformAdmission,
+    };
+    use crate::v2::{Line, RdfFold, Term};
+    use crate::writer::{FrameOptions, Writer};
+
+    #[test]
+    fn index_payload_shape_fails_as_unreadable_instead_of_unrepresentable() {
+        let header = StructuralItem::parse(b"\xa0", SOURCE_LIMITS).unwrap();
+        let fields = StructuralItem::parse(b"\xa1\x61t\x65index", SOURCE_LIMITS).unwrap();
+        let mut segment = Segment::new(0, 0, header).unwrap();
+        let scalar = StructuralItem::parse(b"\x01", SOURCE_LIMITS).unwrap();
+        for payload in [None, Some(scalar)] {
+            assert!(matches!(
+                segment.observe(FrameKind::Index, 1, fields, payload),
+                Err(Failure::Semantic(Finding::Payload))
+            ));
+        }
+        segment
+            .observe(FrameKind::Index, 1, fields, Some(header))
+            .unwrap();
+    }
+
+    #[test]
+    fn transformed_snapshot_feeds_source_rows_and_merged_metadata_to_one_conversion_graph() {
+        let mut writer = Writer::new("generic");
+        let meta = |value: &str| Value::Map(vec![("message".into(), value.into())]);
+        writer.add_frame("meta", Some(meta("overwritten")), None, None, None);
+        let payload = Value::Map(vec![
+            (
+                "terms".into(),
+                Value::Array(
+                    ["urn:s", "urn:p", "urn:o"]
+                        .map(|iri| {
+                            Value::Map(vec![("k".into(), 0_u64.into()), ("v".into(), iri.into())])
+                        })
+                        .into(),
+                ),
+            ),
+            (
+                "quads".into(),
+                Value::Array(vec![Value::Array(vec![
+                    0_u64.into(),
+                    1_u64.into(),
+                    2_u64.into(),
+                ])]),
+            ),
+            ("meta".into(), meta("kept")),
+        ]);
+        writer
+            .add_frame_with_options(
+                "snapshot",
+                FrameOptions {
+                    payload: Some(payload),
+                    pub_meta: Some("envelope".into()),
+                    transform: vec!["zstd".into()],
+                    ..FrameOptions::default()
+                },
+            )
+            .unwrap();
+        writer.add_frame(
+            "suppress",
+            Some(Value::Map(vec![
+                ("reason".into(), "snapshot row".into()),
+                (
+                    "targets".into(),
+                    Value::Array(vec![Value::Map(vec![
+                        ("kind".into(), "quad".into()),
+                        (
+                            "q".into(),
+                            Value::Array(vec![0_u64.into(), 1_u64.into(), 2_u64.into()]),
+                        ),
+                        ("digest".into(), "extension, not another selection".into()),
+                    ])]),
+                ),
+            ])),
+            None,
+            None,
+            None,
+        );
+        let bytes = writer.into_bytes();
+        let mut items = ConversionItems::new(&bytes);
+        let Some(ConversionItem::Complete {
+            fields,
+            header: true,
+            extent,
+            ..
+        }) = items.next()
+        else {
+            panic!("source header");
+        };
+        let catalog = catalog(fields).unwrap();
+        let mut segment = Segment::new(0, extent.start, fields).unwrap();
+        while let Some(item) = items.next() {
+            let ConversionItem::Complete {
+                fields,
+                header: false,
+                extent,
+                ..
+            } = item
+            else {
+                panic!("source frame");
+            };
+            let name = fields.get("t").unwrap().unwrap().decode().unwrap();
+            let kind = FrameKind::from_name(name.as_text().unwrap()).unwrap();
+            let payload = decode_payload(
+                fields,
+                &catalog,
+                false,
+                &mut FixedTransformAdmission::new(4096),
+            )
+            .unwrap();
+            let decoded = match &payload {
+                ConversionPayload::Inline(item) => *item,
+                ConversionPayload::Transformed(bytes) => {
+                    Some(StructuralItem::parse(bytes, SOURCE_LIMITS).unwrap())
+                }
+                ConversionPayload::Blob(_) => panic!("RDF frame is not a blob"),
+            };
+            segment
+                .observe(kind, extent.start, fields, decoded)
+                .unwrap();
+        }
+        let mut fold = RdfFold::default();
+        let mut vocabulary = Vocabulary::new(&mut fold).unwrap();
+        let mapped = segment.map(&mut vocabulary).unwrap();
+        assert_eq!(mapped.directives.len(), 1);
+        let mut digests = HeldDigests::default();
+        for directive in &mapped.directives {
+            directive.hold(&mut digests).unwrap();
+            vocabulary
+                .directive(directive, mapped.node, &mapped.terms, &digests)
+                .unwrap();
+        }
+        assert_eq!(mapped.terms.len(), 3);
+        assert!(fold.terms().any(|term| matches!(
+            term, Term::Triple(ids) if ids.as_slice() == mapped.terms
+        )));
+        assert!(fold.lines().any(|line| matches!(
+            line, Line::Quad(terms, None) if terms.as_slice() == mapped.terms
+        )));
+        assert!(matches!(fold.term(mapped.node), Some(Term::Blank { .. })));
+        assert!(
+            fold.terms()
+                .any(|term| matches!(term, Term::Typed { lexical, .. } if lexical == "kept"))
+        );
+        assert!(
+            fold.terms()
+                .any(|term| matches!(term, Term::Typed { lexical, .. } if lexical == "envelope"))
+        );
+        assert!(
+            !fold.terms().any(
+                |term| matches!(term, Term::Typed { lexical, .. } if lexical == "overwritten")
+            )
+        );
+    }
+}
