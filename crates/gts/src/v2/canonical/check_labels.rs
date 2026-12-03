@@ -51,6 +51,8 @@ pub enum CanonicalLabellingUnchecked {
     NotClaimed,
     /// A capacity refusal prevented a comparison.
     ExceedsCapacity,
+    /// The input source failed and no own fold was formed.
+    ReadFailed,
     /// The own fold could not be labelled.
     LabellingRefused,
 }

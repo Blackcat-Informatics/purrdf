@@ -157,6 +157,10 @@ impl CompleteRun {
         self.first
     }
 
+    pub(super) const fn last_complete_boundary(&self) -> u64 {
+        self.following_start
+    }
+
     pub(super) const fn region_start(&self) -> Option<u64> {
         if self.cursor.is_none() {
             Some(self.following_start)

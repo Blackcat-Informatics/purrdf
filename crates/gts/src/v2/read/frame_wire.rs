@@ -1,7 +1,56 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-use crate::v2::{LinkState, PayloadRefusal, PayloadState, StoredState};
+use crate::v2::forward::OpaqueReason;
+use crate::v2::forward::{FrameFold, PayloadVerdict};
+use crate::v2::{
+    ContentError, FrameCheck, LinkState, PayloadRefusal, PayloadState, ReadFailure, StoredState,
+    UnknownFrameType, WireError,
+};
+
+use super::RdfGraph;
+
+/// Independent wire findings for one frame in a whole read.
+///
+/// The record is absent for frames without these findings. A frame may have
+/// multiple findings, regardless of which one determines its fold state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FrameWireFindings {
+    /// File-relative segment ordinal.
+    pub segment: u64,
+    /// Item position within the segment.
+    pub position: usize,
+    /// First envelope grammar error when one was found.
+    pub malformed: Option<WireError>,
+    /// Type or criticality of a frame whose type the reader does not hold.
+    pub unknown_type: Option<UnknownFrameType>,
+    /// Payload damage or refusal, independent of grammar and link findings.
+    pub payload: Option<PayloadVerdict>,
+}
+
+impl FrameWireFindings {
+    pub(super) const fn from_check(
+        segment: u64,
+        position: usize,
+        check: &FrameCheck<'_>,
+    ) -> Option<Self> {
+        let payload = match check.payload.state {
+            PayloadState::Verified(_) => None,
+            _ => Some(PayloadVerdict::read(&check.payload.state)),
+        };
+        if check.malformed.is_none() && check.unknown_type.is_none() && payload.is_none() {
+            return None;
+        }
+        Some(Self {
+            segment,
+            position,
+            malformed: check.malformed,
+            unknown_type: check.unknown_type,
+            payload,
+        })
+    }
+}
 
 /// The independently checked envelope of a retained generation 2 frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10,6 +59,7 @@ pub struct FrameWireResult {
     pub(in crate::v2) class: crate::v2::link::FrameClass,
     pub(in crate::v2) detached: bool,
     pub(in crate::v2) malformed: bool,
+    pub(in crate::v2) critical: Option<bool>,
     /// File-relative segment ordinal.
     pub segment: u64,
     /// Item position within the segment, with its opener at zero.
@@ -35,6 +85,79 @@ pub struct FrameWireResult {
     pub payload: PayloadOutcome,
     /// Verdict of the stored check when the storage form provides one.
     pub stored: Option<StoredState>,
+    /// Whether the whole reader folded this frame, after content admission.
+    pub fold: FrameFold,
+}
+
+impl FrameWireResult {
+    pub(super) const fn unknown_content_type(self) -> Option<UnknownFrameType> {
+        match (self.critical, self.frame_type) {
+            (Some(true), Some(code)) => Some(UnknownFrameType::Critical(code)),
+            (Some(false), Some(code)) => Some(UnknownFrameType::Noncritical(code)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn record_opaque(&mut self, reason: OpaqueReason) {
+        // Content is only interpreted after the wire checks. Index grammar
+        // and the delayed layout checks can independently establish malformed.
+        if reason == OpaqueReason::Malformed || !matches!(self.fold, FrameFold::Opaque(_)) {
+            self.fold = FrameFold::Opaque(reason);
+        }
+    }
+}
+
+impl RdfGraph<'_> {
+    pub(super) fn record_fold_failure(&mut self, offset: usize, failure: &ReadFailure) {
+        use crate::v2::sealing::SealError;
+        use OpaqueReason as Reason;
+        let reason = match failure {
+            ReadFailure::Wire(_) | ReadFailure::Content(ContentError::Malformed(_)) => {
+                Reason::Malformed
+            }
+            ReadFailure::SegmentKeyUnavailable => Reason::MissingKey,
+            ReadFailure::FailedOpenings | ReadFailure::Content(ContentError::FormedCapacity(_)) => {
+                Reason::ExceedsCapacity
+            }
+            ReadFailure::PayloadDamage(_)
+            | ReadFailure::Seal(SealError::Aead | SealError::Commitment) => Reason::Damaged,
+            ReadFailure::PayloadRefusal(
+                PayloadRefusal::UnknownCodec(_) | PayloadRefusal::UnknownStorage(_),
+            ) => Reason::UnknownCodec,
+            ReadFailure::PayloadRefusal(_) => Reason::ExceedsCapacity,
+            ReadFailure::UnknownFrame(UnknownFrameType::Critical(_)) => Reason::UnsupportedCritical,
+            ReadFailure::UnknownFrame(UnknownFrameType::Noncritical(_)) => Reason::UnknownFrameType,
+            ReadFailure::Content(ContentError::UnknownEnumeration { .. }) => {
+                let Ok(index) = self
+                    .frame_wire
+                    .binary_search_by_key(&offset, |frame| frame.offset)
+                else {
+                    return;
+                };
+                let frame = &mut self.frame_wire[index];
+                frame.record_opaque(
+                    if matches!(
+                        frame.unknown_content_type(),
+                        Some(UnknownFrameType::Critical(_))
+                    ) {
+                        Reason::UnsupportedCritical
+                    } else {
+                        Reason::UnknownFrameType
+                    },
+                );
+                return;
+            }
+            // Rebuild, missing dependency and term/row findings do not
+            // make the containing frame opaque.
+            _ => return,
+        };
+        if let Ok(index) = self
+            .frame_wire
+            .binary_search_by_key(&offset, |frame| frame.offset)
+        {
+            self.frame_wire[index].record_opaque(reason);
+        }
+    }
 }
 
 /// Already-checked frame facts needed only by declared profile policy.

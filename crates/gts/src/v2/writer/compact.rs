@@ -193,14 +193,7 @@ fn write_canonical_parts<W: Write>(
     sink: W,
     labelled: &ContentLabelling,
 ) -> Result<W, SegmentWriteError> {
-    let positions = labelled.blank_positions(|ordinal, label| Ok((ordinal, label)))?;
-    let dictionary = Dictionary::new(rdf, references, |segment, label| {
-        positions
-            .get(&(blank_scope.unwrap_or(segment), label))
-            .copied()
-            .map(BlankLabel::position)
-            .ok_or(SegmentWriteError::IncompleteFold)
-    })?;
+    let dictionary = Dictionary::with_positions(rdf, references, labelled, blank_scope)?;
     let index = try_boxed(IndexObservations::default()).map_err(io::Error::other)?;
     let parity = try_boxed(Recorder::new_closing()?).map_err(io::Error::other)?;
     let mut writer = SegmentWriter::open(
@@ -292,9 +285,12 @@ pub(in crate::v2) fn write_structure<W: Write>(
     region: impl Fn(&mut W, PackRegion),
 ) -> Result<W, SegmentWriteError> {
     let blobs = plan_blobs(graph)?.map_err(|_| SegmentWriteError::IncompleteFold)?;
-    let dictionary = Dictionary::new(&graph.rdf, &graph.references, |_, label| {
-        Ok(BlankLabel::Stored(label))
-    })?;
+    let dictionary = Dictionary::build(
+        &graph.rdf,
+        &graph.references,
+        |_, label| Ok(BlankLabel::Stored(label)),
+        false,
+    )?;
     let index = try_boxed(IndexObservations::default()).map_err(io::Error::other)?;
     let mut writer = SegmentWriter::from_opener(sink, opener, index);
     write_prefix(

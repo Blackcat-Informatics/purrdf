@@ -11,7 +11,7 @@ use crate::v2::{
     ValueReference,
 };
 
-use super::{LiteralFields, Run, SegmentDictionary};
+use super::{DictionaryPrefix, LiteralFields, SegmentDictionary, reserved_kind};
 
 // Variant order and field order are the keys of P3 §11.1.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -60,12 +60,25 @@ type LastKey = Key<Vec<u8>>;
 
 #[derive(Debug, Default)]
 pub(super) struct History {
-    pub(super) last: Option<LastKey>,
+    last: Option<LastKey>,
+    inherit_last: bool,
     depths: FastMap<u64, u64>,
     unreadable_iris: FastMap<u64, Vec<u8>>,
 }
 
 impl History {
+    pub(super) fn suffix() -> Self {
+        Self {
+            inherit_last: true,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn set_last(&mut self, last: Option<LastKey>) {
+        self.last = last;
+        self.inherit_last = false;
+    }
+
     pub(super) fn rollback(&mut self, start: u128) {
         self.depths.retain(|id, _| u128::from(*id) < start);
         self.unreadable_iris.retain(|id, _| u128::from(*id) < start);
@@ -78,6 +91,7 @@ impl SegmentDictionary {
         fold: &RdfFold,
         decoded: &DecodedTerms<'_>,
         canonical: bool,
+        prefix: Option<DictionaryPrefix<'_>>,
     ) -> Result<(bool, Option<LastKey>), FoldError> {
         let base = self.next;
         let wire_id = |index: usize| {
@@ -87,6 +101,12 @@ impl SegmentDictionary {
         let current_term = |id| {
             let index = u128::from(id).checked_sub(base)?;
             decoded.terms.get(usize::try_from(index).ok()?)
+        };
+        let readable_after = |id| {
+            self.readable
+                .get(&id)
+                .or_else(|| prefix?.dictionary.readable.get(&id))
+                .copied()
         };
         let iri_text = |id| {
             if u128::from(id) >= base {
@@ -98,10 +118,13 @@ impl SegmentDictionary {
             self.order
                 .unreadable_iris
                 .get(&id)
+                .or_else(|| prefix?.dictionary.order.unreadable_iris.get(&id))
                 .map(Vec::as_slice)
-                .or_else(|| match fold.term(*self.readable.get(&id)?)? {
-                    Term::Iri(text) => Some(text.as_bytes()),
-                    _ => None,
+                .or_else(|| {
+                    match fold.term_after(readable_after(id)?, prefix.map(|base| base.fold))? {
+                        Term::Iri(text) => Some(text.as_bytes()),
+                        _ => None,
+                    }
                 })
         };
         let is_atom = |id| {
@@ -112,11 +135,18 @@ impl SegmentDictionary {
             // A readable triple has a depth, because its components were
             // readable in ID order. A failed depth lookup therefore leaves
             // only atoms among the earlier readable IDs.
-            self.readable.contains_key(&id)
+            readable_after(id).is_some()
                 || self.order.unreadable_iris.contains_key(&id)
-                || reserved_atom(&self.runs, id)
+                || prefix
+                    .is_some_and(|base| base.dictionary.order.unreadable_iris.contains_key(&id))
+                || reserved_kind(&self.runs, id, prefix).is_some_and(|kind| kind != TRIPLE_KIND)
         };
-        let previous = self.order.last.as_ref().map(|key| {
+        let previous = if self.order.inherit_last {
+            prefix.and_then(|base| base.dictionary.order.last.as_ref())
+        } else {
+            self.order.last.as_ref()
+        }
+        .map(|key| {
             key.map(|bytes| Ok::<_, Infallible>(bytes.as_slice()))
                 .unwrap_or_else(|never| match never {})
         });
@@ -129,7 +159,13 @@ impl SegmentDictionary {
             }
             let id = wire_id(index);
             let key = if let TermDefinition::Triple(ids) = definition {
-                let Some(depth) = triple_depth(depths, id, *ids, is_atom) else {
+                let depth_for = |id| {
+                    depths
+                        .get(&id)
+                        .or_else(|| prefix?.dictionary.order.depths.get(&id))
+                        .copied()
+                };
+                let Some(depth) = triple_depth(depth_for, id, *ids, is_atom) else {
                     continue;
                 };
                 depths.try_reserve(1)?;
@@ -168,13 +204,8 @@ impl SegmentDictionary {
     }
 }
 
-fn reserved_atom(runs: &[Run], id: u64) -> bool {
-    runs.get(runs.partition_point(|run| run.end <= u128::from(id)))
-        .is_some_and(|run| run.kind != TRIPLE_KIND)
-}
-
 fn triple_depth(
-    depths: &FastMap<u64, u64>,
+    depth_for: impl Fn(u64) -> Option<u64>,
     id: u64,
     ids: [u64; 3],
     is_atom: impl Fn(u64) -> bool,
@@ -184,7 +215,7 @@ fn triple_depth(
         if member >= id {
             return None;
         }
-        if let Some(&child) = depths.get(&member) {
+        if let Some(child) = depth_for(member) {
             depth = depth.max(child);
         } else if !is_atom(member) {
             return None;

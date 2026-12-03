@@ -5,6 +5,7 @@ use purrdf_hash::error::{ErrorValue, StructuredError};
 
 use super::{
     FramingDamage, ParityRecovery, ReadError, ReadFailure, RecoveryRefusal, Resynchronization,
+    SourceReadFailure,
 };
 use crate::v2::{
     DefinitionFindings, Generation, ItemKind, PayloadDamage, PayloadRefusal, ReferenceFindings,
@@ -44,6 +45,10 @@ impl StructuredError for ReadFailure {
         },
         FirstGenerationCapacity(cause) => "gts-read-first-generation-capacity" { "cause" => Cause(cause) },
         ItemCapacity(limit) => "gts-v2-read-item-capacity" { "limit" => Unsigned(u128::from(*limit)) },
+        SourceRead(failure) => "gts-v2-source-read-failed" { "extent" => Record(failure) },
+        InvalidSourceReadExtent { failure, prefix_length } => "gts-v2-invalid-source-read-extent" {
+            "extent" => Record(failure), "prefix_length" => ByteCount(*prefix_length as u128),
+        },
         Classification(reason) => "gts-v2-read-classification" { "reason" => Code(reason.code()) },
         Wire(cause) => "gts-v2-read-wire" { "cause" => Cause(cause) },
         Registry(version) => "gts-v2-read-registry" { "version" => Unsigned(u128::from(*version)) },
@@ -87,6 +92,15 @@ impl StructuredError for ReadFailure {
         OmittedContent => "gts-v2-read-omitted-content" {},
         ForwardStopped => "gts-v2-read-forward-stopped" {},
         ForwardInputTooLong => "gts-v2-read-forward-input-too-long" {},
+    }
+}
+
+impl StructuredError for SourceReadFailure {
+    purrdf_hash::error_visit! {
+        @record self { offset, length } => "gts-v2-source-read-failure" {
+            "offset" => ByteCount(u128::from(self.offset)),
+            "length" => ByteCount(u128::from(self.length)),
+        }
     }
 }
 

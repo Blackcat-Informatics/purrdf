@@ -4,10 +4,10 @@
 use std::collections::TryReserveError;
 
 use crate::FastSet;
-use crate::v2::rdf::dictionary::ByReferenceTerms;
+use crate::v2::rdf::dictionary::{ByReferenceTerms, DictionaryPrefix};
 use crate::v2::{
     ByReferenceTerm, DecodedTerms, DefinitionFindings, FoldError, RdfFold, Row, RowDisposition,
-    SegmentDictionary, Term, TermId, TermReservation, ValueName, ValueStore,
+    SegmentDictionary, Term, TermId, TermReservation, ValueName,
 };
 
 /// Readable form of a local term.
@@ -28,13 +28,14 @@ pub struct ResolvedTerm<'a> {
     /// The term represented by the handle.
     pub term: &'a Term<'a>,
     arena: &'a RdfFold,
+    prefix: Option<&'a RdfFold>,
 }
 
 impl<'a> ResolvedTerm<'a> {
     /// Look up a datatype or child handle in the same arena.
     #[must_use]
     pub fn resolve(self, handle: TermId) -> Option<&'a Term<'a>> {
-        self.arena.term(handle)
+        self.arena.term_after(handle, self.prefix)
     }
 }
 
@@ -49,31 +50,70 @@ impl core::fmt::Debug for ResolvedTerm<'_> {
 
 /// Declarations seen earlier in the file and pairs already reported missing.
 #[derive(Debug, Default)]
-pub(super) struct Values {
+pub(super) struct Values<'a> {
+    prefix: Option<&'a Self>,
     declared: FastSet<ValueName>,
     reported_missing: FastSet<ValueName>,
 }
 
-impl Values {
+impl Values<'_> {
+    pub(super) fn suffix(&self) -> Values<'_> {
+        Values {
+            prefix: Some(self),
+            ..Values::default()
+        }
+    }
+
+    fn was_declared(&self, name: ValueName) -> bool {
+        core::iter::successors(Some(self), |values| values.prefix)
+            .any(|values| values.declared.contains(&name))
+    }
+
+    fn mark_missing(&mut self, name: ValueName) -> bool {
+        if core::iter::successors(self.prefix, |values| values.prefix)
+            .any(|values| values.reported_missing.contains(&name))
+        {
+            return false;
+        }
+        self.reported_missing.insert(name)
+    }
+
     pub(super) fn declare(&mut self, name: ValueName) -> Result<(), TryReserveError> {
-        self.declared.try_reserve(1)?;
-        self.declared.insert(name);
+        if !self.was_declared(name) {
+            self.declared.try_reserve(1)?;
+            self.declared.insert(name);
+        }
         Ok(())
     }
 }
 
 #[derive(Debug)]
-pub(super) struct Dictionary {
+pub(super) struct Dictionary<'a> {
+    pub(super) prefix: Option<DictionaryPrefix<'a>>,
     terms: SegmentDictionary,
     pub(super) fold: RdfFold,
     pub(super) references: ByReferenceTerms,
 }
 
-impl Dictionary {
+impl Dictionary<'_> {
     pub(super) fn new(segment: u64) -> Self {
         Self {
+            prefix: None,
             terms: SegmentDictionary::new(segment),
             fold: RdfFold::default(),
+            references: ByReferenceTerms::default(),
+        }
+    }
+
+    pub(super) fn suffix(&self) -> Dictionary<'_> {
+        Dictionary {
+            prefix: Some(DictionaryPrefix {
+                dictionary: &self.terms,
+                fold: &self.fold,
+                references: &self.references,
+            }),
+            terms: self.terms.suffix(),
+            fold: self.fold.suffix(),
             references: ByReferenceTerms::default(),
         }
     }
@@ -83,7 +123,12 @@ impl Dictionary {
     }
 
     pub(super) fn check_annotations(&mut self, rows: &[Row]) -> Result<(), FoldError> {
-        self.terms.check_annotations(&self.fold, rows)
+        self.terms
+            .check_annotations_after(&self.fold, rows, self.terms.row_scope(), self.prefix)
+    }
+
+    pub(super) fn forget_term_order(&mut self) {
+        self.terms.forget_term_order();
     }
 
     pub(super) fn mark_doubt(&mut self) {
@@ -95,47 +140,50 @@ impl Dictionary {
     }
 
     pub(super) fn term(&self, id: u64) -> Option<TermValue<'_>> {
-        if let Some(term) = self.references.get(id, self.terms.row_scope()) {
+        let scope = self.terms.row_scope();
+        if let Some(term) = self
+            .references
+            .get(id, scope)
+            .or_else(|| self.prefix?.references.get(id, scope))
+        {
             return Some(TermValue::ByReference(term));
         }
-        let handle = self.terms.readable_term(id)?;
+        let handle = self.terms.readable_after(id, self.prefix)?;
+        let prefix = self.prefix.map(|base| base.fold);
         Some(TermValue::Resolved(ResolvedTerm {
             handle,
-            term: self.fold.term(handle)?,
+            term: self.fold.term_after(handle, prefix)?,
             arena: &self.fold,
+            prefix,
         }))
     }
 
     pub(super) fn observe(
         &mut self,
-        values: &mut Values,
+        values: &mut Values<'_>,
         reservation: &TermReservation<'_>,
         decoded: Option<DecodedTerms<'_>>,
     ) -> Result<DefinitionFindings, FoldError> {
-        let mut findings = if let Some(decoded) = decoded {
-            self.terms.observe_referenced_terms(
-                &mut self.fold,
-                reservation,
-                decoded,
-                &mut self.references,
-                |name| values.declared.contains(&name),
-            )?
-        } else {
-            self.terms
-                .observe_terms(&mut self.fold, reservation, None, &ValueStore::default())?
-        };
+        let mut findings = self.terms.observe_suffix(
+            &mut self.fold,
+            reservation,
+            decoded,
+            &mut self.references,
+            |name| values.was_declared(name),
+            self.prefix,
+        )?;
         values
             .reported_missing
             .try_reserve(findings.missing_values.len())?;
         findings
             .missing_values
-            .retain(|&name| values.reported_missing.insert(name));
+            .retain(|&name| values.mark_missing(name));
         Ok(findings)
     }
 
     pub(super) fn row(&self, row: Row) -> Result<bool, RowDisposition> {
         self.terms
-            .admit_referenced_row(row, self.terms.row_scope(), &self.references)
+            .admit_row_after(row, self.terms.row_scope(), &self.references, self.prefix)
     }
 }
 
@@ -148,6 +196,67 @@ mod tests {
     use crate::v2::{Row, RowDisposition, TermDefinition, ValueReference};
 
     use super::*;
+
+    #[test]
+    fn projected_terms_borrow_value_declarations_and_only_report_new_missing_pairs() {
+        let declared = ValueName::of(b"declared before the held region");
+        let missing = ValueName::of(b"already reported missing");
+        let new_missing = ValueName::of(b"not reported until the held region");
+        let observe =
+            |dictionary: &mut Dictionary<'_>, values: &mut Values<'_>, id, name: ValueName| {
+                let content = [0x84, id, 0x81, 0x82, 7, 1, 1, 1];
+                let reservation =
+                    reserve_verified(Fields::new(&content), u128::from(id), NonZeroU64::MIN)
+                        .unwrap();
+                dictionary
+                    .observe(
+                        values,
+                        &reservation,
+                        Some(DecodedTerms {
+                            terms: vec![TermDefinition::ValueRef(ValueReference {
+                                digest: &name.digest,
+                                length: name.length,
+                            })],
+                            languages: Vec::new(),
+                        }),
+                    )
+                    .unwrap()
+            };
+
+        let mut values = Values::default();
+        values.declare(declared).unwrap();
+        let mut settled = Dictionary::new(0);
+        assert_eq!(
+            observe(&mut settled, &mut values, 0, missing).missing_values,
+            [missing]
+        );
+
+        let mut held_values = values.suffix();
+        let mut held = settled.suffix();
+        assert_eq!(
+            observe(&mut held, &mut held_values, 1, declared).missing_values,
+            [] as [ValueName; 0]
+        );
+        assert!(matches!(held.term(1), Some(TermValue::ByReference(_))));
+        assert_eq!(
+            observe(&mut held, &mut held_values, 2, missing).missing_values,
+            [] as [ValueName; 0]
+        );
+        assert_eq!(
+            observe(&mut held, &mut held_values, 3, new_missing).missing_values,
+            [new_missing]
+        );
+        assert_eq!(
+            observe(&mut held, &mut held_values, 4, new_missing).missing_values,
+            [] as [ValueName; 0]
+        );
+
+        assert_eq!(settled.terms().next_id(), 1);
+        assert_eq!(
+            observe(&mut settled, &mut values, 1, new_missing).missing_values,
+            [new_missing]
+        );
+    }
 
     #[test]
     fn forward_terms_use_only_preceding_value_declarations_and_report_a_missing_pair_once() {

@@ -30,6 +30,10 @@ pub(super) fn copy_bytes(bytes: &[u8]) -> Result<Vec<u8>, TryReserveError> {
     Ok(owned)
 }
 
+pub(super) fn write_uint<W: Write + ?Sized>(writer: &mut W, value: u64) -> io::Result<()> {
+    head::write_head(writer, head::UNSIGNED, value)
+}
+
 pub(super) fn write_option<W: Write + ?Sized, T, E: From<io::Error>>(
     writer: &mut W,
     value: Option<T>,

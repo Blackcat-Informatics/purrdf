@@ -5,7 +5,7 @@ use crate::FastMap;
 use crate::v2::fields::push;
 use crate::v2::{FoldError, RdfFold, Term, ValueName};
 
-use super::{DefinitionKey, ReferenceForm, RowScope, SegmentDictionary};
+use super::{DefinitionKey, DictionaryPrefix, ReferenceForm, RowScope, SegmentDictionary};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Shape<'a> {
@@ -55,10 +55,15 @@ impl<'a> Aliases<'a> {
         dictionary: &'a SegmentDictionary,
         fold: &'a RdfFold,
         scope: RowScope,
+        prefix: Option<DictionaryPrefix<'a>>,
     ) -> Result<Self, FoldError> {
-        let normalize = |id| dictionary.scoped_definition_id(id, scope);
+        let normalize = |id| dictionary.scoped_definition_id(id, scope, prefix);
         let mut definitions = Vec::new();
-        for (key, &id) in &dictionary.definitions {
+        for (key, &id) in dictionary.definitions.iter().chain(
+            prefix
+                .into_iter()
+                .flat_map(|base| &base.dictionary.definitions),
+        ) {
             if !scope.defines(id) {
                 continue;
             }
@@ -68,12 +73,20 @@ impl<'a> Aliases<'a> {
                     Shape::Literal(text, *datatype)
                 }
                 DefinitionKey::Atom(2, handle) => {
-                    let Some(Term::Typed { lexical, datatype }) = fold.term(*handle) else {
+                    let Some(Term::Typed { lexical, datatype }) =
+                        fold.term_after(*handle, prefix.map(|base| base.fold))
+                    else {
                         continue;
                     };
                     let datatype = dictionary
                         .definitions
                         .get(&DefinitionKey::Atom(1, *datatype))
+                        .or_else(|| {
+                            prefix?
+                                .dictionary
+                                .definitions
+                                .get(&DefinitionKey::Atom(1, *datatype))
+                        })
                         .ok_or(FoldError::Definitions)?;
                     Shape::Literal(lexical.as_bytes(), *datatype)
                 }
@@ -81,7 +94,11 @@ impl<'a> Aliases<'a> {
             };
             Self::record(&mut definitions, id, shape.map_ids(normalize))?;
         }
-        for (&(value, form), &id) in &dictionary.references {
+        for (&(value, form), &id) in dictionary.references.iter().chain(
+            prefix
+                .into_iter()
+                .flat_map(|base| &base.dictionary.references),
+        ) {
             if let ReferenceForm::Typed(datatype) = form
                 && scope.defines(id)
             {

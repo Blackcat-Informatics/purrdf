@@ -108,6 +108,15 @@ struct Run {
     kind: u64,
 }
 
+fn reserved_kind(runs: &[Run], id: u64, prefix: Option<DictionaryPrefix<'_>>) -> Option<u64> {
+    let id = u128::from(id);
+    let runs = prefix
+        .filter(|base| id < base.dictionary.next)
+        .map_or(runs, |base| base.dictionary.runs.as_slice());
+    runs.get(runs.partition_point(|run| run.end <= id))
+        .map(|run| run.kind)
+}
+
 #[derive(Debug, PartialEq, Eq, Hash)]
 enum DefinitionKey {
     Atom(u64, TermId),
@@ -146,6 +155,14 @@ pub struct SegmentDictionary {
     broken_prefix: u128,
 }
 
+/// The settled definitions and arena visible to a temporary suffix.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::v2) struct DictionaryPrefix<'a> {
+    pub(in crate::v2) dictionary: &'a SegmentDictionary,
+    pub(in crate::v2) fold: &'a RdfFold,
+    pub(in crate::v2) references: &'a ByReferenceTerms,
+}
+
 impl SegmentDictionary {
     /// Begin the term scope at the given file-relative segment ordinal.
     #[must_use]
@@ -164,6 +181,17 @@ impl SegmentDictionary {
             order: order::History::default(),
             in_doubt: false,
             broken_prefix: 0,
+        }
+    }
+
+    pub(in crate::v2) fn suffix(&self) -> Self {
+        Self {
+            next: self.next,
+            in_doubt: self.in_doubt,
+            broken_prefix: self.broken_prefix,
+            first_forward_definition: self.first_forward_definition,
+            order: order::History::suffix(),
+            ..Self::new(self.segment)
         }
     }
 
@@ -191,8 +219,17 @@ impl SegmentDictionary {
         self.readable.get(&id).copied()
     }
 
+    pub(in crate::v2) fn readable_after(
+        &self,
+        id: u64,
+        prefix: Option<DictionaryPrefix<'_>>,
+    ) -> Option<TermId> {
+        self.readable_term(id)
+            .or_else(|| prefix?.dictionary.readable_term(id))
+    }
+
     pub(in crate::v2) fn forget_term_order(&mut self) {
-        self.order.last = None;
+        self.order.set_last(None);
     }
 
     /// Add a reservation and resolve definitions when the frame is folded.
@@ -214,6 +251,7 @@ impl SegmentDictionary {
             reservation,
             decoded,
             DefinitionValues::Rebuilt(values),
+            None,
         )
     }
 
@@ -230,6 +268,25 @@ impl SegmentDictionary {
             reservation,
             Some(decoded),
             DefinitionValues::Referenced(terms, &names_value),
+            None,
+        )
+    }
+
+    pub(in crate::v2) fn observe_suffix(
+        &mut self,
+        fold: &mut RdfFold,
+        reservation: &TermReservation<'_>,
+        decoded: Option<DecodedTerms<'_>>,
+        terms: &mut ByReferenceTerms,
+        names_value: impl Fn(ValueName) -> bool,
+        prefix: Option<DictionaryPrefix<'_>>,
+    ) -> Result<DefinitionFindings, FoldError> {
+        self.observe_definitions(
+            fold,
+            reservation,
+            decoded,
+            DefinitionValues::Referenced(terms, &names_value),
+            prefix,
         )
     }
 
@@ -239,6 +296,7 @@ impl SegmentDictionary {
         reservation: &TermReservation<'_>,
         decoded: Option<DecodedTerms<'_>>,
         mut values: DefinitionValues<'_>,
+        prefix: Option<DictionaryPrefix<'_>>,
     ) -> Result<DefinitionFindings, FoldError> {
         let start = reservation.start;
         let end = reservation.reserved_end();
@@ -262,7 +320,8 @@ impl SegmentDictionary {
             usize::try_from(reservation.run_count()).map_err(|_| FoldError::Definitions)?,
         )?;
         let runs_before = self.runs.len();
-        let languages_before = self.reference_languages.len();
+        let languages_before = self.reference_languages.len()
+            + prefix.map_or(0, |base| base.dictionary.reference_languages.len());
         let forward_before = self.first_forward_definition;
         let terms_before = fold.terms.checkpoint();
         let mut run_end = start;
@@ -277,14 +336,21 @@ impl SegmentDictionary {
                     .as_ref()
                     .is_ok_and(|header| header.order == TermOrder::Canonical)
             });
-            let result =
-                self.check_order(fold, &decoded, canonical)
-                    .and_then(|(violated, last)| {
-                        findings.declared_order_violated = violated;
-                        self.resolve_terms(fold, decoded, &mut values, &mut findings, canonical)?;
-                        self.order.last = last;
-                        Ok(())
-                    });
+            let result = self
+                .check_order(fold, &decoded, canonical, prefix)
+                .and_then(|(violated, last)| {
+                    findings.declared_order_violated = violated;
+                    self.resolve_terms(
+                        fold,
+                        decoded,
+                        &mut values,
+                        &mut findings,
+                        canonical,
+                        prefix,
+                    )?;
+                    self.order.set_last(last);
+                    Ok(())
+                });
             if let Err(error) = result {
                 self.runs.truncate(runs_before);
                 self.order.rollback(start);
@@ -318,6 +384,7 @@ impl SegmentDictionary {
         values: &mut DefinitionValues<'_>,
         findings: &mut DefinitionFindings,
         canonical: bool,
+        prefix: Option<DictionaryPrefix<'_>>,
     ) -> Result<(), FoldError> {
         let empty = ValueStore::default();
         let (values, mut references) = match values {
@@ -327,6 +394,7 @@ impl SegmentDictionary {
         let context = Definitions {
             languages: &decoded.languages,
             values,
+            prefix,
         };
         let mut literals = FastMap::default();
         for (index, definition) in decoded.terms.into_iter().enumerate() {
@@ -337,15 +405,24 @@ impl SegmentDictionary {
             }
             let kind = definition_kind(&definition);
             let components = match &definition {
-                TermDefinition::Triple(ids) => Some(ids.map(|id| self.definition_id(id))),
+                TermDefinition::Triple(ids) => {
+                    Some(ids.map(|id| self.definition_id_after(id, prefix)))
+                }
                 _ => None,
             };
             // Repeated annotation rows compare the written name and form even
             // when no declaration supplies bytes for the reference.
-            let reference = self.reference_key(&definition, context.languages)?;
+            let reference = self.reference_key(&definition, &context)?;
             let mut unreadable_atom = None;
             let by_reference = if let Some((terms, names)) = &mut references {
-                terms.preserve(self, id, &definition, context.languages, *names, findings)?
+                terms.preserve(
+                    self,
+                    id,
+                    &definition,
+                    (context.languages, prefix),
+                    *names,
+                    findings,
+                )?
             } else {
                 false
             };
@@ -372,12 +449,23 @@ impl SegmentDictionary {
             }
             let first = if let Some(reference) = reference {
                 self.references.try_reserve(1)?;
-                *self.references.entry(reference).or_insert(id)
+                if let Some(&first) =
+                    prefix.and_then(|base| base.dictionary.references.get(&reference))
+                {
+                    first
+                } else {
+                    *self.references.entry(reference).or_insert(id)
+                }
             } else if let Some(key) = unreadable_atom
                 .or_else(|| components.map(DefinitionKey::Triple))
                 .or_else(|| term.map(|term| DefinitionKey::Atom(kind, term)))
             {
-                *self.definitions.entry(key).or_insert(id)
+                if let Some(&first) = prefix.and_then(|base| base.dictionary.definitions.get(&key))
+                {
+                    first
+                } else {
+                    *self.definitions.entry(key).or_insert(id)
+                }
             } else {
                 id
             };
@@ -389,18 +477,34 @@ impl SegmentDictionary {
         Ok(())
     }
 
-    fn definition_id(&self, id: u64) -> u64 {
-        self.aliases.get(&id).copied().unwrap_or(id)
+    fn definition_id_after(&self, id: u64, prefix: Option<DictionaryPrefix<'_>>) -> u64 {
+        self.aliases
+            .get(&id)
+            .or_else(|| prefix?.dictionary.aliases.get(&id))
+            .copied()
+            .unwrap_or(id)
     }
 
-    fn prior_atom(&self, kind: u64, handle: Option<TermId>) -> Option<DefinitionKey> {
+    fn prior_atom(
+        &self,
+        kind: u64,
+        handle: Option<TermId>,
+        prefix: Option<DictionaryPrefix<'_>>,
+    ) -> Option<DefinitionKey> {
         let key = DefinitionKey::Atom(kind, handle?);
-        self.definitions.contains_key(&key).then_some(key)
+        (self.definitions.contains_key(&key)
+            || prefix.is_some_and(|base| base.dictionary.definitions.contains_key(&key)))
+        .then_some(key)
     }
 
-    fn scoped_definition_id(&self, raw: u64, scope: RowScope) -> u64 {
+    fn scoped_definition_id(
+        &self,
+        raw: u64,
+        scope: RowScope,
+        prefix: Option<DictionaryPrefix<'_>>,
+    ) -> u64 {
         if scope.defines(raw) {
-            self.definition_id(raw)
+            self.definition_id_after(raw, prefix)
         } else {
             raw
         }
@@ -409,11 +513,14 @@ impl SegmentDictionary {
     fn reference_key(
         &mut self,
         definition: &TermDefinition<'_>,
-        languages: &[&str],
+        context: &Definitions<'_>,
     ) -> Result<Option<(ValueName, ReferenceForm)>, FoldError> {
         let key = match definition {
             TermDefinition::LiteralRef(reference, form) => {
-                let form = self.written_form(LiteralFields::read(*form, languages)?)?;
+                let form = self.written_form(
+                    LiteralFields::read(*form, context.languages)?,
+                    context.prefix,
+                )?;
                 ((*reference).into(), form)
             }
             TermDefinition::ValueRef(reference) => ((*reference).into(), ReferenceForm::TypedValue),
@@ -422,18 +529,29 @@ impl SegmentDictionary {
         Ok(Some(key))
     }
 
-    fn written_form(&mut self, form: LiteralFields<'_>) -> Result<ReferenceForm, FoldError> {
+    fn written_form(
+        &mut self,
+        form: LiteralFields<'_>,
+        prefix: Option<DictionaryPrefix<'_>>,
+    ) -> Result<ReferenceForm, FoldError> {
         Ok(match form {
-            LiteralFields::Typed(datatype) => ReferenceForm::Typed(self.definition_id(datatype)),
+            LiteralFields::Typed(datatype) => {
+                ReferenceForm::Typed(self.definition_id_after(datatype, prefix))
+            }
             LiteralFields::Language(text, direction) => {
-                let id = if let Some(&id) = self.reference_languages.get(text) {
+                let id = if let Some(&id) = self
+                    .reference_languages
+                    .get(text)
+                    .or_else(|| prefix?.dictionary.reference_languages.get(text))
+                {
                     id
                 } else {
                     let mut owned = String::new();
                     owned.try_reserve_exact(text.len())?;
                     owned.push_str(text);
                     self.reference_languages.try_reserve(1)?;
-                    let id = self.reference_languages.len();
+                    let id = self.reference_languages.len()
+                        + prefix.map_or(0, |base| base.dictionary.reference_languages.len());
                     self.reference_languages.insert(owned, id);
                     id
                 };
@@ -451,6 +569,8 @@ impl SegmentDictionary {
         findings: &mut DefinitionFindings,
         unreadable_atom: &mut Option<DefinitionKey>,
     ) -> Result<Option<TermId>, FoldError> {
+        let prefix = context.prefix;
+        let arena = prefix.map(|base| &base.fold.terms);
         let term = match definition {
             TermDefinition::Iri(TermText::Text(text)) => Term::Iri(text),
             TermDefinition::Iri(TermText::Invalid(bytes)) => {
@@ -464,7 +584,7 @@ impl SegmentDictionary {
             },
             TermDefinition::Triple(ids) => {
                 let required = [Position::Subject, Position::Iri, Position::Any];
-                let Some(terms) = self.dependencies(id, ids, required, findings) else {
+                let Some(terms) = self.dependencies(id, ids, required, findings, prefix) else {
                     return Ok(None);
                 };
                 Term::Triple(terms)
@@ -475,26 +595,28 @@ impl SegmentDictionary {
                     findings.ill_formed_term = true;
                     *unreadable_atom = Some(DefinitionKey::UnreadableLiteral(
                         copy_bytes(text.bytes())?,
-                        self.written_form(fields)?,
+                        self.written_form(fields, prefix)?,
                     ));
                     return Ok(None);
                 };
-                let Some(form) = self.resolve_literal_form(id, fields, findings) else {
+                let Some(form) = self.resolve_literal_form(id, fields, findings, prefix) else {
                     *unreadable_atom = Some(DefinitionKey::UnreadableLiteral(
                         copy_bytes(text.as_bytes())?,
-                        self.written_form(fields)?,
+                        self.written_form(fields, prefix)?,
                     ));
                     return Ok(None);
                 };
                 if self.in_doubt {
                     let term = form.term(Cow::Borrowed(&text));
                     *unreadable_atom = Some(
-                        if let Some(key) = self.prior_atom(2, fold.terms.find(&term)) {
+                        if let Some(key) =
+                            self.prior_atom(2, fold.terms.find_after(arena, &term), prefix)
+                        {
                             key
                         } else {
                             DefinitionKey::UnreadableLiteral(
                                 copy_bytes(text.as_bytes())?,
-                                self.written_form(fields)?,
+                                self.written_form(fields, prefix)?,
                             )
                         },
                     );
@@ -518,6 +640,7 @@ impl SegmentDictionary {
                                         form,
                                         context.languages,
                                         &mut DefinitionFindings::default(),
+                                        prefix,
                                     )?
                                     .is_some();
                             }
@@ -527,7 +650,9 @@ impl SegmentDictionary {
                     },
                     _ => None,
                 };
-                let Some(form) = self.literal_form(id, form, context.languages, findings)? else {
+                let Some(form) =
+                    self.literal_form(id, form, context.languages, findings, prefix)?
+                else {
                     return Ok(None);
                 };
                 findings.capacity_refused_value |= state_refused;
@@ -540,7 +665,9 @@ impl SegmentDictionary {
             TermDefinition::Value(value) => {
                 if self.in_doubt {
                     *unreadable_atom = Some(
-                        if let Some(key) = self.prior_atom(6, fold.terms.find_value(value)?) {
+                        if let Some(key) =
+                            self.prior_atom(6, fold.terms.find_value_after(arena, value)?, prefix)
+                        {
                             key
                         } else {
                             DefinitionKey::UnreadableValue(LiteralValue::copy(value)?)
@@ -548,7 +675,7 @@ impl SegmentDictionary {
                     );
                     return Ok(None);
                 }
-                return self.intern_value(fold, value);
+                return self.intern_value(fold, value, prefix);
             }
             TermDefinition::ValueRef(reference) => {
                 let name = reference.into();
@@ -558,20 +685,24 @@ impl SegmentDictionary {
                     note_missing(fold, name, candidate, findings)?;
                     return Ok(None);
                 };
-                return self.intern_value(fold, TypedValue::Octets(bytes));
+                return self.intern_value(fold, TypedValue::Octets(bytes), prefix);
             }
         };
         if self.in_doubt {
             *unreadable_atom = match &term {
                 Term::Iri(text) => Some(
-                    if let Some(key) = self.prior_atom(1, fold.terms.find(&term)) {
+                    if let Some(key) =
+                        self.prior_atom(1, fold.terms.find_after(arena, &term), prefix)
+                    {
                         key
                     } else {
                         DefinitionKey::UnreadableIri(copy_bytes(text.as_bytes())?)
                     },
                 ),
                 Term::Blank { label, .. } => Some(
-                    if let Some(key) = self.prior_atom(3, fold.terms.find(&term)) {
+                    if let Some(key) =
+                        self.prior_atom(3, fold.terms.find_after(arena, &term), prefix)
+                    {
                         key
                     } else {
                         DefinitionKey::UnreadableBlank(copy_bytes(label)?)
@@ -581,7 +712,7 @@ impl SegmentDictionary {
             };
             Ok(None)
         } else {
-            fold.terms.intern(term).map(Some)
+            fold.terms.intern_after(arena, term).map(Some)
         }
     }
 
@@ -589,11 +720,14 @@ impl SegmentDictionary {
         &self,
         fold: &mut RdfFold,
         value: TypedValue<'_>,
+        prefix: Option<DictionaryPrefix<'_>>,
     ) -> Result<Option<TermId>, FoldError> {
         if self.in_doubt {
             Ok(None)
         } else {
-            fold.terms.intern_value(value).map(Some)
+            fold.terms
+                .intern_value_after(prefix.map(|base| &base.fold.terms), value)
+                .map(Some)
         }
     }
 
@@ -603,9 +737,10 @@ impl SegmentDictionary {
         form: LiteralForm,
         languages: &'a [&'a str],
         findings: &mut DefinitionFindings,
+        prefix: Option<DictionaryPrefix<'_>>,
     ) -> Result<Option<ResolvedForm<'a>>, FoldError> {
         let fields = LiteralFields::read(form, languages)?;
-        Ok(self.resolve_literal_form(id, fields, findings))
+        Ok(self.resolve_literal_form(id, fields, findings, prefix))
     }
 
     fn resolve_literal_form<'a>(
@@ -613,10 +748,11 @@ impl SegmentDictionary {
         id: u64,
         form: LiteralFields<'a>,
         findings: &mut DefinitionFindings,
+        prefix: Option<DictionaryPrefix<'_>>,
     ) -> Option<ResolvedForm<'a>> {
         match form {
             LiteralFields::Typed(datatype) => self
-                .dependencies(id, [datatype], [Position::Iri], findings)
+                .dependencies(id, [datatype], [Position::Iri], findings, prefix)
                 .map(|[datatype]| ResolvedForm::Typed(datatype)),
             LiteralFields::Language(language, direction) => {
                 Some(ResolvedForm::Language(language, direction))
@@ -630,6 +766,7 @@ impl SegmentDictionary {
         ids: [u64; N],
         required: [Position; N],
         findings: &mut DefinitionFindings,
+        prefix: Option<DictionaryPrefix<'_>>,
     ) -> Option<[TermId; N]> {
         if ids.iter().any(|id| *id >= definition_id) {
             findings.forward_reference = true;
@@ -638,23 +775,25 @@ impl SegmentDictionary {
         if ids
             .into_iter()
             .zip(required)
-            .any(|(id, position)| self.wrong_kind(id, position))
+            .any(|(id, position)| self.wrong_kind_after(id, position, prefix))
         {
             findings.position_constraint = true;
             return None;
         }
-        let terms = ids.map(|id| self.readable_term(id));
+        let terms = ids.map(|id| self.readable_after(id, prefix));
         if terms.iter().any(Option::is_none) {
             return None;
         }
         Some(terms.map(|id| id.expect("every dependency was readable")))
     }
 
-    fn wrong_kind(&self, id: u64, position: Position) -> bool {
-        let index = self.runs.partition_point(|run| run.end <= u128::from(id));
-        self.runs
-            .get(index)
-            .is_some_and(|run| !position.admits(run.kind))
+    fn wrong_kind_after(
+        &self,
+        id: u64,
+        position: Position,
+        prefix: Option<DictionaryPrefix<'_>>,
+    ) -> bool {
+        reserved_kind(&self.runs, id, prefix).is_some_and(|kind| !position.admits(kind))
     }
 
     /// Resolve one row before applying line union.
@@ -672,7 +811,7 @@ impl SegmentDictionary {
     }
 
     pub(in crate::v2) fn resolve_scoped_row(&self, row: Row, scope: RowScope) -> RowDisposition {
-        if let Err(disposition) = self.admit_row(row_references(row), scope, |id| {
+        if let Err(disposition) = self.admit_row(row_references(row), scope, None, |id| {
             self.readable_term(id).is_some()
         }) {
             return disposition;
@@ -699,10 +838,23 @@ impl SegmentDictionary {
         scope: RowScope,
         terms: &ByReferenceTerms,
     ) -> Result<bool, RowDisposition> {
+        self.admit_row_after(row, scope, terms, None)
+    }
+
+    pub(in crate::v2) fn admit_row_after(
+        &self,
+        row: Row,
+        scope: RowScope,
+        terms: &ByReferenceTerms,
+        prefix: Option<DictionaryPrefix<'_>>,
+    ) -> Result<bool, RowDisposition> {
         let references = row_references(row);
-        let by_reference = |id| terms.get(id, scope).is_some();
-        self.admit_row(references, scope, |id| {
-            self.readable_term(id).is_some() || by_reference(id)
+        let by_reference = |id| {
+            terms.get(id, scope).is_some()
+                || prefix.is_some_and(|base| base.references.get(id, scope).is_some())
+        };
+        self.admit_row(references, scope, prefix, |id| {
+            self.readable_after(id, prefix).is_some() || by_reference(id)
         })?;
         Ok(references
             .into_iter()
@@ -714,6 +866,7 @@ impl SegmentDictionary {
         &self,
         references: [Option<(u64, Position)>; 4],
         scope: RowScope,
+        prefix: Option<DictionaryPrefix<'_>>,
         readable: impl Fn(u64) -> bool,
     ) -> Result<(), RowDisposition> {
         if references
@@ -733,7 +886,7 @@ impl SegmentDictionary {
         if references
             .into_iter()
             .flatten()
-            .any(|(id, position)| self.wrong_kind(id, position))
+            .any(|(id, position)| self.wrong_kind_after(id, position, prefix))
         {
             return Err(RowDisposition::PositionConstraint);
         }
@@ -754,9 +907,9 @@ impl SegmentDictionary {
         if Self::has_annotations(&decoded.rows) {
             let aliases = self
                 .compares_written_annotations(scope)
-                .then(|| written::Aliases::new(self, fold, scope)?.representatives())
+                .then(|| written::Aliases::new(self, fold, scope, None)?.representatives())
                 .transpose()?;
-            self.check_annotation_keys(&decoded.rows, scope, aliases.as_ref())?;
+            self.check_annotation_keys(&decoded.rows, scope, aliases.as_ref(), None)?;
         }
         self.fold_scoped_rows(fold, &decoded.rows, scope, |_| Ok(()))
     }
@@ -812,17 +965,34 @@ impl SegmentDictionary {
         rows: &[Row],
         scope: RowScope,
     ) -> Result<(), FoldError> {
+        self.check_annotations_after(fold, rows, scope, None)
+    }
+
+    pub(in crate::v2) fn check_annotations_after(
+        &mut self,
+        fold: &RdfFold,
+        rows: &[Row],
+        scope: RowScope,
+        prefix: Option<DictionaryPrefix<'_>>,
+    ) -> Result<(), FoldError> {
         if !Self::has_annotations(rows) {
             return Ok(());
         }
         let compare_written = self.compares_written_annotations(scope);
+        if compare_written
+            && let Some((frontier, aliases)) =
+                prefix.and_then(|base| base.dictionary.annotation_aliases.as_ref())
+            && *frontier == scope.next
+        {
+            return self.check_annotation_keys(rows, scope, Some(aliases), prefix);
+        }
         if compare_written
             && self
                 .annotation_aliases
                 .as_ref()
                 .is_none_or(|(end, _)| *end != scope.next)
         {
-            let aliases = written::Aliases::new(self, fold, scope)?.representatives()?;
+            let aliases = written::Aliases::new(self, fold, scope, prefix)?.representatives()?;
             self.annotation_aliases = Some((scope.next, aliases));
         }
         let aliases = self
@@ -830,7 +1000,7 @@ impl SegmentDictionary {
             .as_ref()
             .filter(|_| compare_written)
             .map(|(_, aliases)| aliases);
-        self.check_annotation_keys(rows, scope, aliases)
+        self.check_annotation_keys(rows, scope, aliases, prefix)
     }
 
     fn has_annotations(rows: &[Row]) -> bool {
@@ -849,11 +1019,12 @@ impl SegmentDictionary {
         rows: &[Row],
         scope: RowScope,
         aliases: Option<&FastMap<u64, u64>>,
+        prefix: Option<DictionaryPrefix<'_>>,
     ) -> Result<(), FoldError> {
         let mut keys = FastSet::default();
         keys.try_reserve(rows.len())?;
         let id = |raw| {
-            let base = self.scoped_definition_id(raw, scope);
+            let base = self.scoped_definition_id(raw, scope, prefix);
             aliases
                 .and_then(|aliases| aliases.get(&base).copied())
                 .unwrap_or(base)
@@ -886,6 +1057,7 @@ enum DefinitionValues<'a> {
 struct Definitions<'a> {
     languages: &'a [&'a str],
     values: &'a ValueStore,
+    prefix: Option<DictionaryPrefix<'a>>,
 }
 
 #[derive(Clone, Copy)]
@@ -1017,7 +1189,83 @@ mod tests {
         TypedValue, ValueStore,
     };
 
-    use super::SegmentDictionary;
+    use super::{ByReferenceTerms, DictionaryPrefix, SegmentDictionary};
+
+    #[test]
+    fn held_canonical_order_uses_the_reserved_kind_of_skipped_prefix_ids() {
+        let atom_frame = [0x84, 1, 0x81, 0x82, 1, 1, 1, 1];
+        let triple_frame = [0x84, 2, 0x81, 0x82, 4, 2, 1, 1];
+        let atom = || DecodedTerms {
+            terms: vec![TermDefinition::Iri(TermText::Text(Cow::Borrowed(
+                "https://example.org/p",
+            )))],
+            languages: Vec::new(),
+        };
+        let triples = || DecodedTerms {
+            terms: vec![
+                TermDefinition::Triple([1, 1, 1]),
+                TermDefinition::Triple([0, 1, 1]),
+            ],
+            languages: Vec::new(),
+        };
+        for (kind, expect_violation) in [(4, false), (3, true)] {
+            let skipped = [0x84, 0, 0x81, 0x82, kind, 1, 1, 1];
+            let reservation = |bytes, start| {
+                crate::v2::terms::reserve_verified(Fields::new(bytes), start, NonZeroU64::MIN)
+                    .unwrap()
+            };
+            let first = reservation(&skipped, 0);
+            let second = reservation(&atom_frame, 1);
+            let third = reservation(&triple_frame, 2);
+            let mut prefix = SegmentDictionary::new(0);
+            let mut fold = RdfFold::default();
+            let values = ValueStore::default();
+            prefix
+                .observe_terms(&mut fold, &first, None, &values)
+                .unwrap();
+
+            let mut held = prefix.suffix();
+            let mut held_fold = RdfFold::default();
+            let mut held_references = ByReferenceTerms::default();
+            let references = ByReferenceTerms::default();
+            let base = Some(DictionaryPrefix {
+                dictionary: &prefix,
+                fold: &fold,
+                references: &references,
+            });
+            held.observe_suffix(
+                &mut held_fold,
+                &second,
+                Some(atom()),
+                &mut held_references,
+                |_| false,
+                base,
+            )
+            .unwrap();
+            let observed = held
+                .observe_suffix(
+                    &mut held_fold,
+                    &third,
+                    Some(triples()),
+                    &mut held_references,
+                    |_| false,
+                    base,
+                )
+                .unwrap();
+
+            prefix
+                .observe_terms(&mut fold, &second, Some(atom()), &values)
+                .unwrap();
+            let settled = prefix
+                .observe_terms(&mut fold, &third, Some(triples()), &values)
+                .unwrap();
+            assert_eq!(
+                observed.declared_order_violated,
+                settled.declared_order_violated
+            );
+            assert_eq!(settled.declared_order_violated, expect_violation);
+        }
+    }
 
     #[test]
     fn annotation_repetition_compares_unreadable_iri_bytes() {

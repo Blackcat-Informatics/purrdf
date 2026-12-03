@@ -186,6 +186,20 @@ fn stream_profile_retracts_the_overlong_projection_when_a_commit_heals() {
     assert_eq!(expected.position, Some(201));
     assert_eq!(expected.count, Some(201));
 
+    for (end, overlong) in [(commit.offset, false), (cut, true)] {
+        let prefix = &bytes[..end];
+        let signatures = fixture_v2::SignatureInputs::default();
+        let result =
+            fixture_v2::read_with_file_outcome(prefix, ReadLimits::default(), &signatures, None)
+                .unwrap();
+        let mut whole = Vec::new();
+        result
+            .write_read_result(&mut whole, |_| panic!("expected a generation 2 report"))
+            .unwrap();
+        assert_stream_profile_wire(&whole, 1, overlong);
+        assert_stream_profile_wire(&stream_profile_prefix_report(prefix), 2, overlong);
+    }
+
     let mut stream = Stream::new(ReadCapacity::default());
     let mut cursor = ResultCursor::default();
     let no_settled_finding = |event: Event<'_>| assert!(!matches!(event, Event::Profile(_)));
@@ -220,6 +234,114 @@ fn stream_profile_retracts_the_overlong_projection_when_a_commit_heals() {
             finding: *expected,
             present: true,
         }));
+}
+
+fn stream_profile_prefix_report(prefix: &[u8]) -> Vec<u8> {
+    use fixture_v2::ReadLabellingLimits;
+    use fixture_v2::forward::{
+        Event, ForwardSegmentReport, FrameFoldChange, PointChange, ResultCursor,
+        SegmentProgressChange, Stream,
+    };
+
+    let mut stream = Stream::new(ReadCapacity::default());
+    let mut opener = None;
+    let mut frames = Vec::new();
+    stream
+        .feed(prefix, |event| match event {
+            Event::Opener(value) => opener = Some(value),
+            Event::Fold(frame) => frames.push(frame),
+            _ => {}
+        })
+        .unwrap();
+    let mut cursor = ResultCursor::default();
+    let changes = stream
+        .result_delta(true, &mut cursor, |change| {
+            if let FrameFoldChange::Set(frame) = change {
+                frames.push(frame.try_clone().unwrap());
+            }
+        })
+        .unwrap();
+    let [SegmentProgressChange::Set(progress)] = changes.segments().collect::<Vec<_>>()[..] else {
+        panic!("expected one readable segment");
+    };
+    let mut report =
+        ForwardSegmentReport::new(opener.unwrap(), prefix.len() as u64, Some(progress));
+    report.frames = &frames;
+    let mut profiles = Vec::new();
+    for change in changes.iter() {
+        match change {
+            PointChange::Profile {
+                finding,
+                present: true,
+            } => profiles.push(finding),
+            PointChange::UncommittedTail { segment: 0, tail } => report.uncommitted = tail,
+            _ => {}
+        }
+    }
+    report.profiles = &profiles;
+    let mut wire = Vec::new();
+    stream
+        .write_segmented_read_result(
+            &cursor,
+            &[report],
+            ReadLabellingLimits::default(),
+            &mut wire,
+        )
+        .unwrap();
+    wire
+}
+
+fn assert_stream_profile_wire(wire: &[u8], access: u64, overlong: bool) {
+    use purrdf_lex::cbor::{Limits, Value, decode_deterministic};
+
+    let decoded = decode_deterministic(wire, Limits::default()).unwrap();
+    let record = decoded.as_array().unwrap();
+    let file = record[6].as_array().unwrap();
+    let [segment] = file[1].as_array().unwrap().as_slice() else {
+        panic!("expected one segment");
+    };
+    let segment = segment.as_array().unwrap();
+    assert_eq!(record[1], Value::from(2_u64));
+    assert_eq!(segment[5], Value::Array(vec![2_u64.into(), 1_u64.into()]));
+    assert_eq!(segment[7], Value::Array(vec![2_u64.into(), 3_u64.into()]));
+    assert_eq!(record[3].as_array().unwrap()[9], Value::from(access));
+    let capability = Value::Array(vec![3_u64.into(), 2_u64.into()]);
+    assert!(
+        record[2]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.as_array().unwrap()[0] == Value::from(3_u64))
+            .eq([&capability])
+    );
+
+    let is_profile = |finding: &Value| finding.as_array().unwrap()[0] == Value::from(46_u64);
+    assert!(!file[2].as_array().unwrap().iter().any(is_profile));
+    assert!(!segment[17].as_array().unwrap().iter().any(is_profile));
+    let findings: Vec<_> = segment[16]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|frame| {
+            let fields = frame.as_array().unwrap();
+            fields[10]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|finding| is_profile(finding))
+                .map(|finding| (&fields[0], finding))
+        })
+        .collect();
+    if overlong {
+        // The P7 finding records its code, profile and check, item position,
+        // and count. Its reason and byte extent are absent.
+        let expected =
+            purrdf_hash::hex::decode("87182e81018202830403820201820218c981018101820218c9").unwrap();
+        let expected = decode_deterministic(&expected, Limits::default()).unwrap();
+        assert_eq!(findings, [(&Value::from(201_u64), &expected)]);
+    } else {
+        assert_eq!(findings, [] as [(&Value, &Value); 0]);
+    }
 }
 
 #[test]
@@ -983,6 +1105,11 @@ fn canonical_structure_counts_only_segment_items_when_the_file_ends_torn() {
     let read = |bytes| {
         let graph = second(bytes);
         assert_eq!(graph.end, FileEnd::Torn);
+        let extents: Vec<_> = graph.segment_extents().collect();
+        assert_eq!(extents[0], (0, 0..fixture.len()));
+        assert_eq!(extents[1].0, 1);
+        assert_eq!(extents[1].1.start, fixture.len());
+        assert!(extents[1].1.end < bytes.len());
         graph
             .label_read(
                 Limit::new(0),
@@ -1099,6 +1226,12 @@ fn canonical_structure_counts_a_dropped_binding_at_its_frame() {
     }
     let graph = second(&bytes);
     assert!(graph.reference_findings[0].forward_reference);
+    assert!(
+        graph
+            .frame_fold_findings(0, 2)
+            .unwrap()
+            .eq([fixture_v2::FrameRecordFinding::ForwardReference])
+    );
     let report = graph
         .label_read(
             Limit::new(0),
@@ -1134,6 +1267,28 @@ fn canonical_structure_counts_an_unreferenced_packed_chunk_before_a_bad_commit()
 
     let graph = second(&bytes);
     assert_eq!(graph.invalid_commits[0].0, commit_offset);
+    let first = graph
+        .frame_wire
+        .iter()
+        .find(|wire| wire.offset == pack_offset)
+        .unwrap();
+    let commit = graph
+        .frame_wire
+        .iter()
+        .find(|wire| wire.offset == commit_offset)
+        .unwrap();
+    assert!(
+        graph
+            .frame_commit_findings(first.segment, first.position)
+            .unwrap()
+            .eq([fixture_v2::FrameRecordFinding::UncommittedTail(2)])
+    );
+    assert!(
+        graph
+            .frame_commit_findings(commit.segment, commit.position)
+            .unwrap()
+            .eq([fixture_v2::FrameRecordFinding::CommitRootMismatch])
+    );
     let [unit] = graph.unreferenced_units.as_slice() else {
         panic!("the folded pack has one unreferenced member");
     };
@@ -1146,6 +1301,16 @@ fn canonical_structure_counts_an_unreferenced_packed_chunk_before_a_bad_commit()
         },
     );
     assert_eq!(limited.item_refusal.unwrap().offset, commit_offset);
+    let extents: Vec<_> = limited.segments_with_extents().collect();
+    let [extent] = extents.as_slice() else {
+        panic!("the readable segment survives the item cutoff");
+    };
+    assert_eq!(extent.ordinal, 0);
+    assert_eq!(extent.bytes, 0..commit_offset);
+    assert!(matches!(
+        extent.opener,
+        Some(fixture_v2::forward::OpenerState::Readable { .. })
+    ));
     assert_eq!(limited.unreferenced_units, [*unit]);
     let report = graph
         .label_read(
@@ -1229,18 +1394,20 @@ fn canonical_labelling_observes_claim_and_capacity_before_comparing() {
     let refused = include_bytes!("fixtures/v2/P7/canonical__check__refused.bin");
     let mut small = ReadCapacity::default();
     small.payload.decoded_bytes_per_frame = 203;
-    for (graph, expected, structure, storage) in [
+    for (graph, expected, structure, storage, expected_wire) in [
         (
             second(not_claimed),
             CanonicalLabellingUnchecked::NotClaimed,
             CanonicalStructureCheck::NotClaimed,
             CanonicalStorageCheck::NotClaimed,
+            "85f48202058202058202058101",
         ),
         (
             second_at_capacity(index, small),
             CanonicalLabellingUnchecked::ExceedsCapacity,
             CanonicalStructureCheck::ExceedsCapacity,
             CanonicalStorageCheck::ExceedsCapacity,
+            "85f58202028202028202028101",
         ),
         (
             second(refused),
@@ -1251,6 +1418,7 @@ fn canonical_labelling_observes_claim_and_capacity_before_comparing() {
                 difference: purrdf_gts::v2::CanonicalStructureDifference::Terms,
             },
             CanonicalStorageCheck::EncoderNotHeld,
+            "85f581038202038202048202820301",
         ),
     ] {
         let report = graph
@@ -1263,6 +1431,9 @@ fn canonical_labelling_observes_claim_and_capacity_before_comparing() {
         assert_eq!(canonical.labelling, Unchecked(expected));
         assert_eq!(canonical.structure, structure);
         assert_eq!(canonical.storage, storage);
+        let mut wire = Vec::new();
+        canonical.write_read_result(&mut wire).unwrap();
+        assert_eq!(wire, purrdf_hash::hex::decode(expected_wire).unwrap());
     }
 }
 
@@ -1531,31 +1702,54 @@ fn indexed_writer_places_full_parity_before_rows_and_short_parity_after_index() 
 
 #[test]
 fn closing_indexes_compare_digest_and_statistics_independently() {
-    let cases: &[(&[u8], bool, bool)] = &[
+    use purrdf_lex::cbor::{self, Value};
+
+    let bad_statistics = include_bytes!("fixtures/v2/P5/index-each-claim.statistics-lines.bin");
+    let index_offset = second(bad_statistics).index_checks[0].offset;
+    let item = Item::first(&bad_statistics[index_offset..])
+        .unwrap()
+        .unwrap();
+    let frame = item.frame().unwrap().unwrap();
+    let payload = head::read_bytes(&mut frame.field(FrameField::Payload)).unwrap();
+    let payload_at = payload.as_ptr().addr() - bad_statistics.as_ptr().addr();
+    let digest_field = frame.field(FrameField::PayloadDigest);
+    let digest_end =
+        digest_field.as_ptr().addr() - bad_statistics.as_ptr().addr() + digest_field.len();
+    let content = frame.field(FrameField::Content);
+    let predecessor = content[content.len() - 32..].try_into().unwrap();
+    let mut two_directory_errors = bad_statistics[..index_offset + item.bytes().len()].to_vec();
+    assert_eq!(&payload[..5], &[0x86, 0x84, 0x82, 1, 1]);
+    two_directory_errors[payload_at + 3] = fixture_v2::FrameType::ReifierBindings as u8;
+    let digest = purrdf_hash::blake3::derive_key(
+        "gts2 payload",
+        &two_directory_errors[payload_at..payload_at + payload.len()],
+    );
+    two_directory_errors[digest_end - 32..digest_end].copy_from_slice(&digest);
+    relink_frame(&mut two_directory_errors[index_offset..], predecessor);
+
+    let cases: &[(&[u8], bool, bool, bool)] = &[
         (
             include_bytes!("fixtures/v2/P5/index-each-claim.content_digest.bin"),
             true,
             false,
-        ),
-        (
-            include_bytes!("fixtures/v2/P5/index-each-claim.statistics-lines.bin"),
-            false,
             true,
         ),
+        (bad_statistics, false, true, true),
         (
             include_bytes!("fixtures/v2/P5/index-each-claim.statistics-records.bin"),
             false,
             true,
+            true,
         ),
+        (&two_directory_errors, false, true, false),
     ];
-    for &(bytes, statistics_match, content_digest_matches) in cases {
-        let graph = second(bytes);
-        let report = graph
-            .label_read(
-                Limit::new(0),
-                &mut LabellingCapacity::new(u64::MAX, u64::MAX),
-            )
-            .unwrap();
+    for &(bytes, statistics_match, content_digest_matches, type_runs_match) in cases {
+        let mut limits = ReadLimits::default();
+        limits.labelling = Some(fixture_v2::ReadLabellingLimits::default());
+        let ReadGraph::Second(graph) = read_with_limits(bytes, limits).unwrap() else {
+            panic!("fixture uses generation 2");
+        };
+        let report = graph.read_labelling().unwrap();
         let comparison = report.segments[0].closing_index.unwrap();
         assert_eq!(
             (
@@ -1565,6 +1759,42 @@ fn closing_indexes_compare_digest_and_statistics_independently() {
             (statistics_match, content_digest_matches),
         );
         assert_eq!(comparison.offset, graph.index_checks[0].offset);
+        assert_eq!(
+            graph.index_checks[0]
+                .prefix
+                .as_ref()
+                .unwrap()
+                .type_runs_match,
+            type_runs_match
+        );
+        let wire = graph
+            .frame_wire
+            .iter()
+            .find(|wire| wire.offset == comparison.offset)
+            .unwrap();
+        let mut bytes = Vec::new();
+        graph
+            .write_frame_read_result(wire.segment, wire.position, &mut bytes)
+            .unwrap();
+        let record = cbor::decode_deterministic(&bytes, cbor::Limits::default()).unwrap();
+        let present = |n: u64| Value::Array(vec![2_u64.into(), n.into()]);
+        let absent = || Value::Array(vec![1_u64.into()]);
+        let finding = Value::Array(vec![
+            18_u64.into(),
+            present(if statistics_match { 20 } else { 22 }),
+            absent(),
+            present(wire.position as u64),
+            absent(),
+            absent(),
+            absent(),
+        ]);
+        assert_eq!(
+            record.as_array().unwrap()[10]
+                .as_array()
+                .unwrap()
+                .as_slice(),
+            &[finding]
+        );
     }
 }
 
@@ -1671,6 +1901,8 @@ fn index_fold_claims_stay_uncompared_without_an_eligible_own_fold() {
 
 #[test]
 fn unreadable_openers_and_unavailable_hashes_delimit_their_own_segments() {
+    use purrdf_gts::v2::forward::OpenerState;
+
     let malformed = include_bytes!("fixtures/v2/P1/header-outcome-unreadable-first.bin");
     let unavailable = include_bytes!("fixtures/v2/P1/lineage-previous-links-unavailable.bin");
     let first = Item::first(unavailable).unwrap().unwrap();
@@ -1689,8 +1921,34 @@ fn unreadable_openers_and_unavailable_hashes_delimit_their_own_segments() {
         }
         bytes.extend_from_slice(&written[written_opener.bytes().len()..]);
         bytes.push(0);
+        let second_opener = bytes.len();
         bytes.extend_from_slice(supported);
         let graph = second(&bytes);
+        assert!(
+            graph
+                .segment_extents()
+                .eq([(0, 0..second_opener), (1, second_opener..bytes.len())])
+        );
+        let segments: Vec<_> = graph.segments_with_extents().collect();
+        if unavailable_hash {
+            assert!(matches!(
+                segments[0].opener,
+                Some(OpenerState::LinksUnavailable { registry, hash_algorithm, .. })
+                    if registry == version && hash_algorithm.get() == 9
+            ));
+        } else {
+            assert!(matches!(
+                segments[0].opener,
+                Some(OpenerState::Unreadable(error))
+                    if error.reason == MalformedReason::UnregisteredValue
+            ));
+        }
+        assert!(matches!(
+            segments[1].opener,
+            Some(OpenerState::Readable { identifier, .. }) if Some(identifier) ==
+                Header::decode(Item::first(supported).unwrap().unwrap())
+                    .unwrap().identifier()
+        ));
 
         let [segment] = graph.skipped_segments.as_slice() else {
             panic!("expected one skipped segment");
@@ -1843,6 +2101,12 @@ fn newer_registry_reports_opaque_items_and_checks_unknown_signature_algorithms()
         graph.signatures[0].checks[0].status,
         SignatureStatus::Unverified(SignatureUnverified::UnknownAlgorithm)
     );
+    let mut record = Vec::new();
+    graph.signatures[0].checks[0]
+        .write_read_result(&mut record)
+        .unwrap();
+    // Preserve the unknown algorithm code and the unverified reason independently.
+    assert_eq!(&record[..7], &[0x87, 3, 0x82, 2, 0x18, 53, 3]);
     assert!(graph.into_complete_rdf().is_err());
 
     bytes[opener.len() + 1] = 0;
@@ -1886,6 +2150,7 @@ fn unknown_critical_frame_stops_only_its_segment_and_keeps_payload_checks() {
             panic!("expected one unsupported frame type");
         };
         assert!(matches!(frame.failure, ReadFailure::UnknownFrame(kind) if kind == expected));
+        assert_eq!(fixture.frame_wire_findings[0].unknown_type, Some(expected));
 
         let unknown = Item::first(&source[frame.offset..]).unwrap().unwrap();
         let unknown_envelope = unknown.frame().unwrap().unwrap();
@@ -2080,6 +2345,8 @@ fn a_stopped_newer_parity_geometry_is_opaque_without_a_geometry_finding() {
 
 #[test]
 fn newer_enumerations_in_critical_blob_content_stop_the_current_segment() {
+    use fixture_v2::{FrameRecordFinding, FrameType};
+
     let original = include_bytes!("fixtures/v2/P4/external-ok.bin");
     let original_header = Item::first(original).unwrap().unwrap();
     let external = Item::first(&original[original_header.bytes().len()..])
@@ -2111,8 +2378,29 @@ fn newer_enumerations_in_critical_blob_content_stop_the_current_segment() {
         let identifier = relink_frame(frame, &predecessor);
         bytes.extend_from_slice(blob);
         relink_frame(&mut bytes[blob_offset..], &identifier);
+        let graph = second(&bytes);
+        let operation = graph
+            .frame_wire
+            .iter()
+            .find(|frame| frame.offset == newer.len())
+            .unwrap();
+        let expected = match code {
+            0 => Some(FrameRecordFinding::Malformed(
+                MalformedReason::UnregisteredValue,
+            )),
+            2 => Some(FrameRecordFinding::UnknownType(UnknownFrameType::Critical(
+                FrameType::External as u64,
+            ))),
+            _ => None,
+        };
+        assert!(
+            graph
+                .frame_content_findings(operation.segment, operation.position)
+                .unwrap()
+                .eq(expected),
+            "enumeration {code}"
+        );
         if code == 0 {
-            let graph = second(&bytes);
             assert!(graph.external_blobs.is_empty());
             assert_eq!(graph.blobs.len(), 1);
             let error = graph.into_complete_rdf().unwrap_err();
@@ -2120,21 +2408,18 @@ fn newer_enumerations_in_critical_blob_content_stop_the_current_segment() {
                 error.failure,
                 ReadFailure::Wire(wire) if wire.reason == MalformedReason::UnregisteredValue
             ));
+        } else if code == 1 {
+            assert_eq!(graph.external_blobs.len(), 1);
+            assert_eq!(graph.blobs.len(), 1);
+            graph.into_complete_rdf().unwrap();
         } else {
-            let graph = second(&bytes);
-            if code == 1 {
-                assert_eq!(graph.external_blobs.len(), 1);
-                assert_eq!(graph.blobs.len(), 1);
-                graph.into_complete_rdf().unwrap();
-            } else {
-                assert_eq!(graph.external_blobs.len(), 0);
-                assert_eq!(graph.blobs.len(), 0);
-                assert_eq!(graph.stopped_frames, [blob_offset]);
-                assert!(matches!(
-                    graph.into_complete_rdf().unwrap_err().failure,
-                    ReadFailure::Content(ContentError::UnknownEnumeration { code: 2, .. })
-                ));
-            }
+            assert_eq!(graph.external_blobs.len(), 0);
+            assert_eq!(graph.blobs.len(), 0);
+            assert_eq!(graph.stopped_frames, [blob_offset]);
+            assert!(matches!(
+                graph.into_complete_rdf().unwrap_err().failure,
+                ReadFailure::Content(ContentError::UnknownEnumeration { code: 2, .. })
+            ));
         }
     }
 
@@ -2257,6 +2542,384 @@ fn walked_resync_past_uses_its_own_decoded_byte_count() {
 }
 
 #[test]
+fn frame_read_record_encodes_the_minimal_commit() {
+    use purrdf_gts::v2::FrameRecordParts;
+    use purrdf_gts::v2::forward::{Event, Stream};
+
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_commit().unwrap();
+    let bytes = writer.into_inner();
+    let graph = second(&bytes);
+    let [frame] = graph.frame_wire.as_slice() else {
+        panic!("the minimal segment contains one frame");
+    };
+    assert_eq!(graph.end, FileEnd::AtValidCommit);
+    let mut record = Vec::new();
+    frame
+        .write_read_result(
+            FrameRecordParts {
+                signatures: &[],
+                rebuilds: &[],
+                findings: &[],
+            },
+            &mut record,
+        )
+        .unwrap();
+    let expected = purrdf_hash::hex::decode("8b010b187282020e01810181018081028080").unwrap();
+    assert_eq!(record, expected);
+
+    let mut stream = Stream::new(ReadCapacity::default());
+    let mut record = Vec::new();
+    stream
+        .feed(&bytes, |event| {
+            if let Event::Fold(frame) = event {
+                frame.write_read_result(None, &[], &mut record).unwrap();
+            }
+        })
+        .unwrap();
+    assert_eq!(record, expected);
+}
+
+const P7_CANONICAL_OPENER: [u8; 12] = [0x87, 1, 2, 1, 1, 0x81, 1, 0x82, 2, 1, 0x81, 1];
+
+fn encode_whole_file(outcome: &fixture_v2::WholeFileRead<'_, '_>) -> purrdf_lex::cbor::Value {
+    let mut bytes = Vec::new();
+    outcome
+        .write_read_result(&mut bytes, |_| panic!("not the legacy read path"))
+        .unwrap();
+    purrdf_lex::cbor::decode_deterministic(&bytes, purrdf_lex::cbor::Limits::default()).unwrap()
+}
+
+#[test]
+fn whole_source_failure_preserves_the_extent_and_unchecks_all_canonical_levels() {
+    use fixture_v2::{
+        CanonicalLabellingCheck, CanonicalLabellingUnchecked, CanonicalStorageCheck,
+        CanonicalStructureCheck, FileFinding, OpenedFile, SignatureInputs, SourceReadFailure,
+        WholeFileRead, read_v2_with_failed_source, read_with_file_outcome,
+    };
+
+    let signatures = SignatureInputs::default();
+    let failure = SourceReadFailure {
+        offset: 12,
+        length: 64,
+    };
+    let prefix = &P7_CANONICAL_OPENER;
+    let clean = read_with_file_outcome(prefix, ReadLimits::default(), &signatures, None).unwrap();
+    let failed =
+        read_v2_with_failed_source(prefix, failure, ReadLimits::default(), &signatures, None)
+            .unwrap();
+    let WholeFileRead::Opened(OpenedFile {
+        graph: ReadGraph::Second(graph),
+        ..
+    }) = &failed
+    else {
+        panic!("the complete canonical opener is observed");
+    };
+    assert_eq!(graph.source_read_failure(), Some(failure));
+    assert_eq!(
+        graph.framing_findings().unwrap(),
+        [FileFinding::ReadFailed(failure)]
+    );
+    assert_eq!(graph.segment_extents().collect::<Vec<_>>(), [(0, 0..12)]);
+    assert_eq!((graph.end, graph.left_out), (FileEnd::NotRead, 0));
+    let report = graph.read_labelling().unwrap();
+    assert!(report.file.as_ref().unwrap().is_none());
+    let [segment] = report.segments.as_slice() else {
+        panic!("only one segment opened");
+    };
+    assert_eq!(
+        segment.canonical.structure,
+        CanonicalStructureCheck::ReadFailed
+    );
+    assert_eq!(
+        segment.canonical.labelling,
+        CanonicalLabellingCheck::Unchecked(CanonicalLabellingUnchecked::ReadFailed)
+    );
+    assert_eq!(segment.canonical.storage, CanonicalStorageCheck::ReadFailed);
+    assert_eq!(segment.canonical.first_difference, None);
+    assert!(segment.content_digest.as_ref().unwrap().is_none());
+
+    let read = encode_whole_file(&failed);
+    let file = read.as_array().unwrap()[6].as_array().unwrap();
+    let segment = file[1].as_array().unwrap()[0].as_array().unwrap();
+    let value = |hex| {
+        purrdf_lex::cbor::decode_deterministic(
+            &purrdf_hash::hex::decode(hex).unwrap(),
+            purrdf_lex::cbor::Limits::default(),
+        )
+        .unwrap()
+    };
+    assert_eq!(file[2], value("81870a81018101810182020c820218408101"));
+    assert_eq!(segment[14], value("85f58202078202078202078101"));
+    assert_eq!(segment[15..], [value("8101"), value("80"), value("80")]);
+    let read = encode_whole_file(&clean);
+    let file = read.as_array().unwrap()[6].as_array().unwrap();
+    let segment = file[1].as_array().unwrap()[0].as_array().unwrap();
+    assert_eq!(file[5], 4_u64.into());
+    assert_eq!(segment[14].as_array().unwrap()[1], value("8103"));
+}
+
+#[test]
+fn whole_source_failure_is_not_a_legacy_dispatch_a_tear_or_the_item_ceiling() {
+    use fixture_v2::{
+        FileFinding, SignatureInputs, SourceReadFailure, WholeFileRead, read_v2_with_failed_source,
+        read_with_file_outcome,
+    };
+
+    let signatures = SignatureInputs::default();
+    for prefix in [&[][..], &P7_CANONICAL_OPENER[..6], &[0xff, 0][..]] {
+        let failure = SourceReadFailure {
+            offset: prefix.len() as u64,
+            length: 64,
+        };
+        let WholeFileRead::Unopened(failed) =
+            read_v2_with_failed_source(prefix, failure, ReadLimits::default(), &signatures, None)
+                .unwrap()
+        else {
+            panic!("none of the prefixes opens a segment");
+        };
+        assert_eq!(failed.finding(), FileFinding::ReadFailed(failure));
+        assert_eq!(failed.end(), FileEnd::NotRead);
+        assert_eq!(
+            failed.framing_before_failure(),
+            prefix
+                .starts_with(&[0xff])
+                .then_some(FramingDamage::Undelimitable {
+                    offset: 0,
+                    length: prefix.len(),
+                }),
+        );
+        let WholeFileRead::Unopened(clean) =
+            read_with_file_outcome(prefix, ReadLimits::default(), &signatures, None).unwrap()
+        else {
+            panic!("none of the complete slices opens a segment");
+        };
+        assert_eq!(
+            clean.end(),
+            match prefix {
+                [] => FileEnd::NoCommit,
+                [0xff, ..] => FileEnd::Undelimitable,
+                _ => FileEnd::Torn,
+            },
+        );
+    }
+
+    let mut prefix = P7_CANONICAL_OPENER.to_vec();
+    prefix.extend_from_slice(&P7_CANONICAL_OPENER);
+    let mut limits = ReadLimits::default();
+    limits.second_generation.items = 1;
+    let exact = SourceReadFailure {
+        offset: 12,
+        length: 64,
+    };
+    let WholeFileRead::Opened(file) =
+        read_v2_with_failed_source(&P7_CANONICAL_OPENER, exact, limits, &signatures, None).unwrap()
+    else {
+        panic!("the only delivered opener was admitted");
+    };
+    let ReadGraph::Second(graph) = file.graph else {
+        panic!("the file is generation 2");
+    };
+    assert_eq!(
+        graph.framing_findings().unwrap(),
+        [FileFinding::ReadFailed(exact)]
+    );
+    assert!(matches!(
+        read_v2_with_failed_source(&prefix, exact, limits, &signatures, None).unwrap_err().failure,
+        ReadFailure::InvalidSourceReadExtent { failure, .. } if failure == exact,
+    ));
+    let failure = SourceReadFailure {
+        offset: prefix.len() as u64,
+        length: 64,
+    };
+    let WholeFileRead::Opened(file) =
+        read_v2_with_failed_source(&prefix, failure, limits, &signatures, None).unwrap()
+    else {
+        panic!("the first opener was admitted");
+    };
+    let ReadGraph::Second(graph) = file.graph else {
+        panic!("the file is generation 2");
+    };
+    assert!(matches!(
+        graph.framing_findings().unwrap().as_slice(),
+        [FileFinding::ItemCount(_)]
+    ));
+    assert_eq!(graph.source_read_failure(), None);
+
+    let legacy = purrdf_gts::writer::Writer::new("generic").into_bytes();
+    let failure = SourceReadFailure {
+        offset: legacy.len() as u64,
+        length: 64,
+    };
+    assert!(matches!(
+        read_v2_with_failed_source(&legacy, failure, ReadLimits::default(), &signatures, None)
+            .unwrap_err()
+            .failure,
+        ReadFailure::Generation(fixture_v2::Generation::First),
+    ));
+    assert!(matches!(
+        read_with_file_outcome(&legacy, ReadLimits::default(), &signatures, None).unwrap(),
+        WholeFileRead::Opened(fixture_v2::OpenedFile {
+            graph: ReadGraph::First(_),
+            ..
+        }),
+    ));
+}
+
+#[test]
+fn whole_source_failure_keeps_prefix_wire_and_structural_index_evidence_without_content() {
+    use fixture_v2::{
+        CanonicalStructureCheck, SignatureInputs, SourceReadFailure, WholeFileRead,
+        read_v2_with_failed_source,
+    };
+    let first = include_bytes!("fixtures/v2/P7/canonical__labels-automorphic.bin");
+    let mut second_segment = SegmentWriter::new(Vec::new()).unwrap();
+    second_segment
+        .add_blob(b"verified but not published", None)
+        .unwrap();
+    second_segment.add_blob(b"wire evidence", None).unwrap();
+    let mut second_segment = second_segment.into_inner();
+    let identifier_end = second_segment.len() - 1;
+    second_segment[identifier_end - 1] ^= 1;
+    let mut prefix = [first.as_slice(), second_segment.as_slice()].concat();
+    let wire = {
+        let complete = second(&prefix);
+        assert_eq!(complete.frame_wire.last().unwrap().link, LinkState::Broken);
+        assert_ne!(complete.rdf.lines().count(), 0);
+        assert!(!complete.blobs.is_empty());
+        assert!(complete.index_checks[0].prefix.is_ok());
+        complete.frame_wire
+    };
+    let admitted_end = prefix.len();
+    prefix.push(0x82);
+    let signatures = SignatureInputs::default();
+    let failure = SourceReadFailure {
+        offset: prefix.len() as u64,
+        length: 64,
+    };
+    let WholeFileRead::Opened(file) =
+        read_v2_with_failed_source(&prefix, failure, ReadLimits::default(), &signatures, None)
+            .unwrap()
+    else {
+        panic!("both openers were admitted");
+    };
+    let ReadGraph::Second(graph) = file.graph else {
+        panic!("this is generation 2");
+    };
+    assert_eq!(graph.frame_wire, wire);
+    assert_eq!(
+        graph.segment_extents().collect::<Vec<_>>(),
+        [(0, 0..first.len()), (1, first.len()..admitted_end)]
+    );
+    assert_eq!(graph.framing_tail, None);
+    assert!(graph.index_checks[0].prefix.is_ok());
+    assert_eq!(graph.rdf.terms().count(), 0);
+    assert_eq!(graph.rdf.lines().count(), 0);
+    assert!(graph.blobs.is_empty() && graph.blob_set.is_empty());
+    assert_eq!(graph.references.bindings.as_slice(), &[]);
+    let report = graph.read_labelling().unwrap();
+    assert_eq!(
+        report.segments[0].canonical.structure,
+        CanonicalStructureCheck::ReadFailed
+    );
+    assert_eq!(
+        report.segments[1].canonical.structure,
+        CanonicalStructureCheck::NotClaimed
+    );
+    assert!(
+        report
+            .segments
+            .iter()
+            .all(|segment| segment.closing_index.is_none())
+    );
+    assert!(
+        matches!(graph.into_complete_rdf().unwrap_err().failure, ReadFailure::SourceRead(actual) if actual == failure)
+    );
+}
+
+#[test]
+fn whole_file_result_body_matches_the_minimal_committed_segment() {
+    use fixture_v2::{OpenedFile, SignatureInputs, WholeFileRead, read_with_file_outcome};
+
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_commit().unwrap();
+    let bytes = writer.into_inner();
+    let signatures = SignatureInputs::default();
+    let outcome = read_with_file_outcome(&bytes, ReadLimits::default(), &signatures, None).unwrap();
+    let WholeFileRead::Opened(OpenedFile {
+        graph: ReadGraph::Second(graph),
+        ..
+    }) = &outcome
+    else {
+        panic!("the fixture uses generation 2");
+    };
+    let mut record = Vec::new();
+    graph.write_file_read_result(&mut record).unwrap();
+    let expected = concat!(
+        "870281920000187d810182025820e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc",
+        "820201820201810101030101008085f4820205820205820205810182025820bf4b40a613c1cc97ababeccefc1c1",
+        "c810dde52818d8928603f2180376f06fb5e818b010b187282020e01810181018081028080808082025820bf4b40",
+        "a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e8201000200"
+    );
+    assert_eq!(record, purrdf_hash::hex::decode(expected).unwrap());
+    let mut envelope = Vec::new();
+    outcome
+        .write_read_result(&mut envelope, |_| {
+            panic!("generation 2 cannot call the legacy encoder")
+        })
+        .unwrap();
+    let prefix = concat!(
+        "870202848201058202088203028206118a1a040000001a04000000001a040000001b0000001000000000",
+        "1a040000001b00000020000000001b00000020000000001b0000002000000000018101828080"
+    );
+    let mut expected_envelope = purrdf_hash::hex::decode(prefix).unwrap();
+    expected_envelope.extend_from_slice(&purrdf_hash::hex::decode(expected).unwrap());
+    assert_eq!(envelope, expected_envelope);
+}
+
+#[test]
+fn file_result_rejects_opaque_items_that_no_longer_match_retained_locations() {
+    use fixture_v2::{OpenedFile, SignatureInputs, WholeFileRead, read_with_file_outcome};
+
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_commit().unwrap();
+    let mut bytes = writer.into_inner();
+    bytes.extend_from_slice(&[0, 0]);
+    let signatures = SignatureInputs::default();
+    let WholeFileRead::Opened(OpenedFile {
+        graph: ReadGraph::Second(mut graph),
+        ..
+    }) = read_with_file_outcome(&bytes, ReadLimits::default(), &signatures, None).unwrap()
+    else {
+        panic!("the segment opens before both unclassifiable items");
+    };
+    assert_eq!(graph.opaque_items.len(), 2);
+    graph.write_file_read_result(&mut Vec::new()).unwrap();
+
+    let mut report = Vec::new();
+    graph.opaque_items.swap(0, 1);
+    assert_eq!(
+        graph
+            .write_file_read_result(&mut report)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    assert_eq!(report, [0_u8; 0]);
+
+    graph.opaque_items.swap(0, 1);
+    graph.opaque_items.truncate(1);
+    assert_eq!(
+        graph
+            .write_file_read_result(&mut report)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    assert_eq!(report, [0_u8; 0]);
+}
+
+#[test]
 fn file_end_uses_the_last_valid_commit_and_retained_item_classes() {
     for (input, expected_end, expected_left_out) in [
         (
@@ -2331,7 +2994,131 @@ fn file_end_uses_the_last_valid_commit_and_retained_item_classes() {
 }
 
 #[test]
+fn a_broken_link_reports_chain_break_only_without_a_malformed_envelope() {
+    use purrdf_gts::v2::FrameRecordFinding::{ChainBreak, Malformed};
+
+    let input = include_bytes!("fixtures/v2/P7/read__frame-type-ill-typed.bin");
+    let graph = second(input);
+    assert_eq!(graph.frame_wire[0].link, LinkState::Broken);
+    let findings: Vec<_> = graph.frame_envelope_findings(0, 1).unwrap().collect();
+    assert_eq!(findings, [Malformed(MalformedReason::WrongType)]);
+
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_blob(b"well-typed link control", None).unwrap();
+    let mut bytes = writer.into_inner();
+    let opener = Item::first(&bytes).unwrap().unwrap();
+    let item = Item::first(&bytes[opener.bytes().len()..])
+        .unwrap()
+        .unwrap();
+    let frame = item.frame().unwrap().unwrap();
+    let identifier_end = frame
+        .field(FrameField::Identifier)
+        .as_ptr_range()
+        .end
+        .addr();
+    let last = identifier_end - bytes.as_ptr().addr() - 1;
+    bytes[last] ^= 1;
+
+    let graph = second(&bytes);
+    assert_eq!(graph.frame_wire[0].link, LinkState::Broken);
+    let findings: Vec<_> = graph.frame_envelope_findings(0, 1).unwrap().collect();
+    assert_eq!(findings, [ChainBreak]);
+}
+
+#[test]
+fn a_broken_transparent_link_is_reported_without_changing_its_successor() {
+    use fixture_v2::FrameRecordFinding::{ChainBreak, UnknownType};
+    use fixture_v2::forward::{
+        Event, FrameFold, FrameFoldChange, FrameFoldResult, OpaqueReason, ResultCursor, Stream,
+    };
+    use purrdf_lex::cbor::{self, Value};
+
+    let mut bytes = registry::future_segment(include_bytes!(
+        "fixtures/v2/P1/frame-unknown-transparent.bin"
+    ));
+    let opener = Item::first(&bytes).unwrap().unwrap();
+    let first_offset = opener.bytes().len();
+    let first = Item::first(&bytes[first_offset..]).unwrap().unwrap();
+    let transparent = Item::first(&bytes[first_offset + first.bytes().len()..])
+        .unwrap()
+        .unwrap()
+        .frame()
+        .unwrap()
+        .unwrap();
+    let identifier_end = transparent
+        .field(FrameField::Identifier)
+        .as_ptr_range()
+        .end
+        .addr();
+    let last = identifier_end - bytes.as_ptr().addr() - 1;
+    let unknown = UnknownType(UnknownFrameType::Noncritical(99));
+
+    for (link, expected, codes) in [
+        (LinkState::Linked, &[unknown][..], &[5_u64][..]),
+        (
+            LinkState::Broken,
+            &[unknown, ChainBreak][..],
+            &[5_u64, 11][..],
+        ),
+    ] {
+        if link == LinkState::Broken {
+            bytes[last] ^= 1;
+        }
+        let graph = second(&bytes);
+        assert_eq!(graph.frame_wire[1].link, link);
+        assert_eq!(graph.frame_wire[2].link, LinkState::Linked);
+        assert_eq!(
+            graph
+                .frame_envelope_findings(0, 2)
+                .unwrap()
+                .collect::<Vec<_>>(),
+            expected,
+        );
+
+        let mut stream = Stream::new(ReadCapacity::default());
+        let mut wire = Vec::new();
+        let mut write_frame = |frame: &FrameFoldResult| {
+            if frame.position == 2 {
+                assert_eq!(frame.checks.link, link);
+                assert_eq!(
+                    frame.state,
+                    FrameFold::Opaque(OpaqueReason::UnknownFrameType)
+                );
+                wire.clear();
+                frame.write_read_result(None, &[], &mut wire).unwrap();
+            }
+        };
+        stream
+            .feed(&bytes, |event| {
+                if let Event::Fold(frame) = event {
+                    write_frame(&frame);
+                }
+            })
+            .unwrap();
+        stream
+            .result_delta(true, &mut ResultCursor::default(), |change| {
+                if let FrameFoldChange::Set(frame) = change {
+                    write_frame(frame);
+                }
+            })
+            .unwrap();
+        let Value::Array(ref record) = cbor::decode(&wire, cbor::Limits::default()).unwrap() else {
+            panic!("expected a frame result");
+        };
+        let Value::Array(findings) = &record[10] else {
+            panic!("expected the frame findings");
+        };
+        assert!(findings.iter().zip(codes).all(|(finding, &code)| {
+            matches!(finding, Value::Array(fields) if fields[0] == Value::from(code))
+        }));
+        assert_eq!(findings.len(), codes.len());
+    }
+}
+
+#[test]
 fn a_malformed_envelope_keeps_an_independent_payload_failure() {
+    use purrdf_lex::cbor::{self, Value};
+
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
     writer.add_blob(b"verified blob", None).unwrap();
     let mut bytes = writer.into_inner();
@@ -2374,6 +3161,51 @@ fn a_malformed_envelope_keeps_an_independent_payload_failure() {
     assert_eq!(wire.link, LinkState::Linked);
     assert_eq!(wire.payload, PayloadOutcome::Damaged);
     assert_eq!(wire.stored, None);
+    let [findings] = graph.frame_wire_findings.as_slice() else {
+        panic!("both verdicts belong to the same retained frame");
+    };
+    assert_eq!((findings.segment, findings.position), (0, 1));
+    assert_eq!(
+        findings.malformed.unwrap().reason,
+        MalformedReason::WrongType
+    );
+    assert_eq!(
+        findings.payload,
+        Some(purrdf_gts::v2::forward::PayloadVerdict::PayloadDigest)
+    );
+    let projected: Vec<_> = graph.frame_envelope_findings(0, 1).unwrap().collect();
+    let mut encoded = Vec::new();
+    wire.write_read_result(
+        fixture_v2::FrameRecordParts {
+            signatures: &[],
+            rebuilds: &[],
+            findings: &projected,
+        },
+        &mut encoded,
+    )
+    .unwrap();
+    let record = cbor::decode_deterministic(&encoded, cbor::Limits::default()).unwrap();
+    assert_eq!(
+        record.as_array().unwrap()[8],
+        Value::Array(vec![3_u64.into(), 2_u64.into()])
+    );
+    let some = |value| Value::Array(vec![2_u64.into(), Value::from(value)]);
+    let absent = || Value::Array(vec![1_u64.into()]);
+    let expected = [(7_u64, 4_u64), (13, 12)].map(|(code, reason)| {
+        Value::Array(vec![
+            code.into(),
+            some(reason),
+            absent(),
+            some(1),
+            some(frame_offset as u64),
+            some((bytes.len() - frame_offset) as u64),
+            absent(),
+        ])
+    });
+    assert_eq!(
+        record.as_array().unwrap()[10],
+        Value::Array(expected.into())
+    );
     assert_eq!(
         (envelope.offset, payload.offset),
         (frame_offset, frame_offset)
@@ -2394,6 +3226,12 @@ fn a_malformed_envelope_keeps_an_independent_payload_failure() {
 
 #[test]
 fn offsets_and_locators_compare_against_the_walked_sequence() {
+    use purrdf_lex::cbor::Value;
+
+    fn fields(value: &Value) -> &[Value] {
+        value.as_array().unwrap()
+    }
+
     let intact = include_bytes!("fixtures/v2/P5/index-intact.bin");
     let graph = second(intact);
     assert_eq!(graph.index_storage_findings, []);
@@ -2419,6 +3257,34 @@ fn offsets_and_locators_compare_against_the_walked_sequence() {
             (finding.offset, finding.item, finding.problem),
             (offset, kind, IndexStorageProblem::ClaimMismatch)
         );
+    }
+
+    // An offsets claim is compared while placed. A following opaque item
+    // changes that same offsets item to a placement finding, not a failed claim.
+    let mut prefix = wrong_length[..714].to_vec();
+    for (code, reason) in [(18_u64, 19_u64), (7, 8)] {
+        if code == 7 {
+            prefix.push(0);
+        }
+        let graph = second(&prefix);
+        let [hint] = graph.index_storage_findings.as_slice() else {
+            panic!("expected one offsets finding");
+        };
+        let signatures = fixture_v2::SignatureInputs::default();
+        let outcome =
+            fixture_v2::read_with_file_outcome(&prefix, ReadLimits::default(), &signatures, None)
+                .unwrap();
+        let record = encode_whole_file(&outcome);
+        let file = fields(&fields(&record)[6]);
+        let segment = fields(&fields(&file[1])[0]);
+        let place = Value::Array(vec![2_u64.into(), hint.position.into()]);
+        let at_hint = |finding: &&Value| fields(finding)[3] == place;
+        let matches: Vec<_> = fields(&segment[17]).iter().filter(at_hint).collect();
+        let [finding] = matches.as_slice() else {
+            panic!("expected one encoded finding at the offsets item: {matches:?}");
+        };
+        assert_eq!(fields(finding)[0], code.into());
+        assert_eq!(fields(&fields(finding)[1]), [2_u64.into(), reason.into()]);
     }
 }
 
@@ -2631,6 +3497,76 @@ fn resync_opener_at(offset: u16) -> Vec<u8> {
 }
 
 #[test]
+fn a_recovered_closing_index_reports_a_disagreement_without_admitting_its_claim() {
+    use std::io::Read;
+
+    use purrdf_lex::cbor::{Limits, Value, decode_deterministic};
+    use purrdf_zstd::decoding::FrameSequence;
+
+    let packed = include_bytes!("fixtures/v2/P7/read__three-accesses-after-region.bin.zst");
+    let mut recovered = Vec::new();
+    FrameSequence::new(packed.as_slice(), None)
+        .unwrap()
+        .read_to_end(&mut recovered)
+        .unwrap();
+    let clean = include_bytes!("fixtures/v2/P5/parity-base.bin");
+    let signatures = fixture_v2::SignatureInputs::default();
+    for (bytes, recovered, failed) in [
+        (recovered.as_slice(), true, false),
+        (recovered.as_slice(), true, true),
+        (clean.as_slice(), false, false),
+    ] {
+        let outcome = if failed {
+            fixture_v2::read_v2_with_failed_source(
+                bytes,
+                fixture_v2::SourceReadFailure {
+                    offset: bytes.len() as u64,
+                    length: 64,
+                },
+                ReadLimits::default(),
+                &signatures,
+                None,
+            )
+        } else {
+            fixture_v2::read_with_file_outcome(bytes, ReadLimits::default(), &signatures, None)
+        }
+        .unwrap();
+        let fixture_v2::WholeFileRead::Opened(file) = outcome else {
+            panic!("the fixture opens a file");
+        };
+        let ReadGraph::Second(graph) = file.graph else {
+            panic!("the fixture opens a generation 2 file");
+        };
+        let index = graph
+            .frame_wire
+            .iter()
+            .find(|wire| wire.frame_type == Some(fixture_v2::FrameType::Index as u64))
+            .unwrap();
+        let label = &graph.read_labelling().unwrap().segments[0];
+        assert_eq!(label.closing_index.is_none(), recovered);
+        let mut encoded = Vec::new();
+        graph
+            .write_frame_read_result(index.segment, index.position, &mut encoded)
+            .unwrap();
+        let record = decode_deterministic(&encoded, Limits::DEFAULT).unwrap();
+        let digest_finding = Value::Array(vec![2_u64.into(), 20_u64.into()]);
+        let count = record.as_array().unwrap()[10]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|finding| {
+                let fields = finding.as_array().unwrap();
+                fields[0] == Value::from(18_u64) && fields[1] == digest_finding
+            })
+            .count();
+        assert_eq!(count, usize::from(recovered && !failed));
+        if recovered {
+            assert_eq!(index.position, 6);
+        }
+    }
+}
+
+#[test]
 fn the_graph_reader_admits_a_closing_index_before_parity() {
     let intact = include_bytes!("fixtures/v2/P5/parity-base.bin");
     let graph = second(intact);
@@ -2767,6 +3703,8 @@ fn a_tail_can_overlap_a_preceding_segments_retained_parity_frame() {
 
 #[test]
 fn repaired_data_requires_rechecking_its_frame_with_the_shared_budget() {
+    use purrdf_lex::cbor::{self, Value};
+
     let intact = include_bytes!("fixtures/v2/P5/parity-base.bin");
     let mut damaged = intact.to_vec();
     damaged[479] ^= 1;
@@ -2786,6 +3724,48 @@ fn repaired_data_requires_rechecking_its_frame_with_the_shared_budget() {
             (mismatch.offset, mismatch.kind),
             (481, ParityFindingKind::DataMismatch(1))
         );
+        let wire = graph
+            .frame_wire
+            .iter()
+            .find(|wire| wire.offset == mismatch.offset)
+            .unwrap();
+        let findings: Vec<_> = graph
+            .frame_parity_findings(wire.segment, wire.position)
+            .unwrap()
+            .collect();
+        let mut encoded = Vec::new();
+        wire.write_read_result(
+            fixture_v2::FrameRecordParts {
+                signatures: &[],
+                rebuilds: &[],
+                findings: &findings,
+            },
+            &mut encoded,
+        )
+        .unwrap();
+        let record = cbor::decode_deterministic(&encoded, cbor::Limits::default()).unwrap();
+        let some = |n: u64| Value::Array(vec![2_u64.into(), n.into()]);
+        let absent = || Value::Array(vec![1_u64.into()]);
+        let finding = |code: u64, reason: Option<u64>, count: Option<u64>| {
+            Value::Array(vec![
+                code.into(),
+                reason.map_or_else(absent, some),
+                absent(),
+                some(wire.position as u64),
+                absent(),
+                absent(),
+                count.map_or_else(absent, some),
+            ])
+        };
+        let expected = Value::Array(vec![
+            finding(31, Some(40), Some(1)),
+            if budget == 674 {
+                finding(35, None, Some(1))
+            } else {
+                finding(34, Some(43), None)
+            },
+        ]);
+        assert_eq!(record.as_array().unwrap().last(), Some(&expected));
         if budget == 674 {
             assert_eq!(repair.kind, ParityFindingKind::Repaired(1));
             assert_eq!(graph.repaired.as_deref(), Some(intact.as_slice()));
@@ -2822,8 +3802,24 @@ fn a_damaged_ordinary_payload_remains_opaque_through_parity_repair() {
 
 #[test]
 fn a_formed_capacity_refusal_reserves_unreadable_terms_for_later_rows() {
+    use fixture_v2::forward::{FrameFold, OpaqueReason};
+    use fixture_v2::{FrameRecordParts, FrameType};
+    use purrdf_lex::cbor::{self, Value};
+
     let bytes = include_bytes!("fixtures/v2/P7/canonical__compaction__formed-refused.bin");
     let accepted = second(bytes);
+    let fold_at = |graph: &RdfGraph<'_>, kind| {
+        graph
+            .frame_wire
+            .iter()
+            .find(|frame| frame.frame_type == Some(kind))
+            .unwrap()
+            .fold
+    };
+    assert_eq!(
+        fold_at(&accepted, FrameType::Terms as u64),
+        FrameFold::Folded
+    );
     assert_eq!(accepted.into_complete_rdf().unwrap().lines().count(), 1);
 
     let capacity = ReadCapacity {
@@ -2842,6 +3838,50 @@ fn a_formed_capacity_refusal_reserves_unreadable_terms_for_later_rows() {
                 && matches!(row.failure, ReadFailure::Rows(findings) if findings.opaque_term)
     ));
     assert_eq!(graph.left_out, 1);
+    assert_eq!(
+        fold_at(&graph, FrameType::Terms as u64),
+        FrameFold::Opaque(OpaqueReason::ExceedsCapacity)
+    );
+    assert_eq!(fold_at(&graph, FrameType::Quads as u64), FrameFold::Folded);
+    let terms = graph
+        .frame_wire
+        .iter()
+        .find(|frame| frame.frame_type == Some(FrameType::Terms as u64))
+        .unwrap();
+    let mut record = Vec::new();
+    let findings: Vec<_> = graph
+        .frame_content_findings(terms.segment, terms.position)
+        .unwrap()
+        .collect();
+    terms
+        .write_read_result(
+            FrameRecordParts {
+                signatures: &[],
+                rebuilds: &[],
+                findings: &findings,
+            },
+            &mut record,
+        )
+        .unwrap();
+    let record = cbor::decode_deterministic(&record, cbor::Limits::default()).unwrap();
+    let absent = Value::Array(vec![1_u64.into()]);
+    let present = |value: u64| Value::Array(vec![2_u64.into(), value.into()]);
+    let expected = Value::Array(vec![
+        20_u64.into(),
+        present(90),
+        absent,
+        present(terms.position as u64),
+        present(terms.offset as u64),
+        present(terms.length as u64),
+        present(9),
+    ]);
+    assert_eq!(
+        record.as_array().unwrap()[10]
+            .as_array()
+            .unwrap()
+            .as_slice(),
+        &[expected]
+    );
     assert!(matches!(
         graph.into_complete_rdf().unwrap_err().failure,
         ReadFailure::Content(ContentError::FormedCapacity(9))
@@ -3011,6 +4051,10 @@ fn a_parity_candidate_resumes_across_a_lost_item_and_repairs_its_bytes() {
             offset: index_offset,
             length: parity_offset - index_offset,
         }
+    );
+    assert_eq!(
+        graph.framing_findings().unwrap(),
+        [purrdf_gts::v2::FileFinding::Damage(recovery.damage)]
     );
     assert_eq!(graph.blobs.len(), 1);
     assert!(graph.index_checks.is_empty());
@@ -3318,10 +4362,16 @@ fn changing_ordinary_storage_makes_short_parity_stale_before_the_shard_check() {
 
 #[test]
 fn damaged_parity_leaves_a_logical_tail_after_the_opener() {
+    use purrdf_lex::cbor;
+
     let bytes = include_bytes!(
         "fixtures/v2/P5/parity-condition-six-first-by-case.own-version-geometry-zero.bin"
     );
-    let graph = second(bytes);
+    let mut limits = ReadLimits::default();
+    limits.labelling = Some(fixture_v2::ReadLabellingLimits::default());
+    let ReadGraph::Second(graph) = read_with_limits(bytes, limits).unwrap() else {
+        panic!("the fixture is a generation 2 segment");
+    };
     let [first, second, tail] = graph.parity_findings.as_slice() else {
         panic!(
             "expected damage to both parity frames and an unprotected tail: {:?}",
@@ -3340,6 +4390,40 @@ fn damaged_parity_leaves_a_logical_tail_after_the_opener() {
         (tail.offset, tail.kind),
         (11, ParityFindingKind::UnprotectedTail(198))
     );
+    let segment = graph.segments_with_extents().next().unwrap();
+    let tail = graph.unprotected_tail(&segment).unwrap();
+    let mut record = Vec::new();
+    tail.write(&mut record).unwrap();
+    // Code 36, no reason, subject or position, physical offset 11,
+    // logical length 198, and no count.
+    assert_eq!(
+        record,
+        [
+            0x87, 0x18, 36, 0x81, 1, 0x81, 1, 0x81, 1, 0x82, 2, 11, 0x82, 2, 0x18, 198, 0x81, 1
+        ]
+    );
+
+    let mut report = Vec::new();
+    graph.write_file_read_result(&mut report).unwrap();
+    let report = cbor::decode_deterministic(&report, cbor::Limits::DEFAULT).unwrap();
+    let segment = report.as_array().unwrap()[1].as_array().unwrap()[0]
+        .as_array()
+        .unwrap();
+    let damaged_offsets: Vec<_> = segment[16]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|frame| frame.as_array().unwrap())
+        .filter(|frame| {
+            frame[10]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|finding| finding.as_array().unwrap()[0] == 30_u64.into())
+        })
+        .map(|frame| frame[1].clone())
+        .collect();
+    assert_eq!(damaged_offsets, [209_u64.into(), 762_u64.into()]);
 }
 
 #[test]
@@ -3382,6 +4466,78 @@ fn legacy_opener_delegates_the_entire_input() {
             bytes.len() - 1,
             bytes.len(),
         )
+    );
+}
+
+#[test]
+fn the_whole_envelope_passes_through_the_original_legacy_result() {
+    use fixture_v2::{SignatureInputs, read_with_file_outcome};
+    use purrdf_lex::cbor::{self, Value};
+
+    let bytes = include_bytes!("fixtures/v2/P9/reader__first-and-second.bin");
+    let direct = purrdf_gts::reader::read(bytes, true, None);
+    let signatures = SignatureInputs::default();
+    let result = read_with_file_outcome(bytes, ReadLimits::default(), &signatures, None).unwrap();
+    let encoded_legacy = vec![0, 0xff, 0x42];
+    let mut record = Vec::new();
+    result
+        .write_read_result(&mut record, |graph| {
+            assert_eq!(format!("{graph:?}"), format!("{direct:?}"));
+            Ok(encoded_legacy.clone())
+        })
+        .unwrap();
+    let record = cbor::decode_deterministic(&record, cbor::Limits::default()).unwrap();
+    let fields = record.as_array().unwrap();
+    assert_eq!(fields[0], 2_u64.into());
+    assert_eq!(
+        fields[6],
+        Value::Array(vec![1_u64.into(), Value::Bytes(encoded_legacy)])
+    );
+}
+
+#[test]
+fn second_only_whole_dispatch_stops_at_the_first_legacy_item() {
+    use fixture_v2::{
+        FileFinding, SignatureInputs, WholeFileRead, read_second_only_with_file_outcome,
+        read_with_file_outcome,
+    };
+    use purrdf_lex::cbor;
+
+    // This is the same frozen input used for both P9 reader claims.
+    let legacy = include_bytes!("fixtures/v2/P9/reader__first-and-second.bin");
+    let signatures = SignatureInputs::default();
+    let limits = ReadLimits::default();
+    let result = read_second_only_with_file_outcome(legacy, limits, &signatures, None).unwrap();
+    let WholeFileRead::Unopened(unopened) = &result else {
+        panic!("a second-only reader must not open a generation 1 file");
+    };
+    assert_eq!(
+        unopened.finding(),
+        FileFinding::UnsupportedGeneration { length: 162 }
+    );
+    let report = encode_whole_file(&result);
+    let fields = report.as_array().unwrap();
+    assert_eq!(fields[0], 1_u64.into());
+    let expected =
+        purrdf_hash::hex::decode("870280818703810181018101820200820218a2810181018201000400")
+            .unwrap();
+    // The body is the frozen result. The reader still advertises its own
+    // registry version and profile capabilities in the envelope.
+    assert_eq!(
+        fields[6],
+        cbor::decode_deterministic(&expected, cbor::Limits::DEFAULT).unwrap()
+    );
+
+    let v2 = include_bytes!("fixtures/v2/P7/file-end-at-valid-commit.bin");
+    let only = encode_whole_file(
+        &read_second_only_with_file_outcome(v2, limits, &signatures, None).unwrap(),
+    );
+    let both = encode_whole_file(&read_with_file_outcome(v2, limits, &signatures, None).unwrap());
+    assert_eq!(only.as_array().unwrap()[0], 1_u64.into());
+    assert_eq!(both.as_array().unwrap()[0], 2_u64.into());
+    assert_eq!(
+        &only.as_array().unwrap()[1..],
+        &both.as_array().unwrap()[1..]
     );
 }
 
@@ -3621,6 +4777,115 @@ fn bounded_framing_reports_the_item_start_and_retains_the_native_offset() {
 }
 
 #[test]
+fn unopened_file_results_keep_the_first_item_extent() {
+    use purrdf_gts::v2::{SignatureInputs, WholeFileRead, read_with_file_outcome};
+
+    let signatures = SignatureInputs::default();
+    let opener = include_bytes!("fixtures/v2/P1/header-minimal.bin");
+    let mut future = opener.to_vec();
+    future[2] = 3;
+    future.push(0);
+    for (input, expected) in [
+        (
+            [].as_slice(),
+            "87028081870181018101810181018101810181018201000400",
+        ),
+        (
+            &[0x18, 0x18, 0],
+            "870280818702810181018101820200820202810181018201000400",
+        ),
+        (
+            future.as_slice(),
+            "87028081870381018101810182020082020c810181018201000400",
+        ),
+        (
+            &[0x82, 0x01],
+            "870280818709810181018101820200820202810181018201000501",
+        ),
+        (
+            &[0xff, 0],
+            "870280818708810181018101820200820202810181018201000600",
+        ),
+    ] {
+        let WholeFileRead::Unopened(result) =
+            read_with_file_outcome(input, ReadLimits::default(), &signatures, None).unwrap()
+        else {
+            panic!("the input must not open a segment");
+        };
+        let mut record = Vec::new();
+        result.write(&mut record).unwrap();
+        assert_eq!(record, purrdf_hash::hex::decode(expected).unwrap());
+    }
+
+    let recovered = include_bytes!("fixtures/v2/P1/resync-first-item-torn.whole.bin");
+    let WholeFileRead::Opened(fixture_v2::OpenedFile {
+        graph: ReadGraph::Second(graph),
+        ..
+    }) = read_with_file_outcome(recovered, ReadLimits::default(), &signatures, None).unwrap()
+    else {
+        panic!("the initial framing loss must not conceal an accepted resync opener");
+    };
+    assert!(matches!(graph.rdf.lines().next(), Some(Line::Quad(..))));
+
+    let mut limited = ReadLimits::default();
+    limited.second_generation.items = 1;
+    for input in [[0, 0], [0, 0xff]] {
+        let WholeFileRead::Unopened(result) =
+            read_with_file_outcome(&input, limited, &signatures, None).unwrap()
+        else {
+            panic!("the first item is foreign regardless of the suffix");
+        };
+        assert_eq!(
+            result.finding(),
+            purrdf_gts::v2::FileFinding::NotThisFormat { length: 1 }
+        );
+    }
+}
+
+#[test]
+fn unopened_read_result_records_the_used_capabilities_and_inputs() {
+    use purrdf_gts::v2::{
+        HeldKey, ReadLabellingLimits, SignatureInputs, WholeFileRead, read_with_file_outcome,
+    };
+
+    let mut limits = ReadLimits::default();
+    limits.second_generation.payload.stored_bytes_per_frame = 1;
+    limits.second_generation.payload.decoded_bytes_per_frame = 2;
+    limits.labelling = Some(ReadLabellingLimits {
+        work: Limit::new(3),
+        lines_per_fold: 4,
+        bytes_per_read: 9,
+    });
+    limits.second_generation.payload.decoded_bytes_per_read = 5;
+    limits.second_generation.items = 6;
+    limits.second_generation.rebuilt_bytes = 7;
+    limits.second_generation.formed_bytes = 8;
+    let held = HeldKey {
+        key_id: [0x20; 32],
+        algorithm: 1,
+        public_key: &[1, 2],
+    };
+    let inputs = SignatureInputs::new(vec![[0x10; 32]; 2], vec![held; 2]);
+
+    let WholeFileRead::Unopened(result) =
+        read_with_file_outcome(&[], limits, &inputs, None).unwrap()
+    else {
+        panic!("an empty input has no segments");
+    };
+    let mut bytes = Vec::new();
+    result.write_read_result(&mut bytes).unwrap();
+    let expected = concat!(
+        "870202848201058202088203028206118a01020304050607080901810182815820",
+        "1010101010101010101010101010101010101010101010101010101010101010",
+        "81835820",
+        "2020202020202020202020202020202020202020202020202020202020202020",
+        "01420102",
+        "87028081870181018101810181018101810181018201000400"
+    );
+    assert_eq!(bytes, purrdf_hash::hex::decode(expected).unwrap());
+}
+
+#[test]
 fn a_partial_recovery_scan_does_not_exhaust_the_larger_detection_window() {
     let bytes = [0x00, 0x00, 0x00];
     let mut limits = ReadLimits::default();
@@ -3642,6 +4907,32 @@ fn a_partial_recovery_scan_does_not_exhaust_the_larger_detection_window() {
             ..
         }
     ));
+}
+
+#[test]
+fn undelimitable_remainder_is_outside_the_last_segment() {
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_commit().unwrap();
+    let mut bytes = writer.into_inner();
+    let boundary = bytes.len();
+    bytes.extend([0xff, 0]);
+
+    let ReadGraph::Second(graph) = read(&bytes, ReadCapacity::default()).unwrap() else {
+        panic!("the intact prefix opens a second-generation segment");
+    };
+    assert_eq!(graph.end, FileEnd::Undelimitable);
+    assert_eq!(
+        graph.framing_tail,
+        Some(FramingDamage::Undelimitable {
+            offset: boundary,
+            length: 2,
+        })
+    );
+    assert_eq!(graph.left_out, 0);
+    assert_eq!(
+        graph.segments_with_extents().next().unwrap().bytes,
+        0..boundary
+    );
 }
 
 #[test]
@@ -3680,6 +4971,14 @@ fn scanned_openers_preserve_the_difference_between_torn_and_undelimitable_prefix
         };
         assert_eq!(resumed.offset, opener_offset);
         assert_eq!(resumed.damage, Some(prefix));
+        assert_eq!(
+            graph
+                .segments_with_extents()
+                .map(|segment| (segment.ordinal, segment.bytes))
+                .collect::<Vec<_>>(),
+            [(0, opener_offset..bytes.len())]
+        );
+        assert_eq!(graph.left_out, 1);
         assert!(matches!(graph.rdf.lines().next(), Some(Line::Quad(..))));
         let capacity = ReadCapacity {
             items: items - 1,
@@ -3697,6 +4996,8 @@ fn scanned_openers_preserve_the_difference_between_torn_and_undelimitable_prefix
 
 #[test]
 fn resync_charges_a_true_place_before_reading_a_truncated_candidate_tail() {
+    use purrdf_gts::v2::{FileFinding, SignatureInputs, WholeFileRead, read_with_file_outcome};
+
     let bytes = include_bytes!("fixtures/v2/P1/resync-first-byte-foreign.whole.bin");
     let start = 2;
     let end = start + Item::first(&bytes[start..]).unwrap().unwrap().bytes().len();
@@ -3709,6 +5010,31 @@ fn resync_charges_a_true_place_before_reading_a_truncated_candidate_tail() {
         refusal.failure,
         ReadFailure::PayloadRefusal(PayloadRefusal::TotalDecoded(4_096))
     ));
+    let signatures = SignatureInputs::default();
+    let mut limits = ReadLimits::default();
+    limits.second_generation = capacity;
+    let WholeFileRead::Unopened(report) =
+        read_with_file_outcome(truncated, limits, &signatures, None).unwrap()
+    else {
+        panic!("a refused candidate must not open a segment");
+    };
+    assert_eq!(
+        report.finding(),
+        FileFinding::Damage(FramingDamage::Undelimitable {
+            offset: 0,
+            length: truncated.len(),
+        })
+    );
+    let mut record = Vec::new();
+    report
+        .recovery_finding()
+        .unwrap()
+        .write(&mut record)
+        .unwrap();
+    assert_eq!(
+        record,
+        purrdf_hash::hex::decode("871482021856810182020082020282021910008202191000").unwrap()
+    );
 
     capacity.payload.decoded_bytes_per_read = 4_096;
     let error = read(truncated, capacity).unwrap_err();
@@ -3717,6 +5043,12 @@ fn resync_charges_a_true_place_before_reading_a_truncated_candidate_tail() {
     assert_eq!(graph.resynchronizations.len(), 1);
     assert_eq!(graph.resynchronizations[0].offset, start);
     assert!(graph.recovery_refusal.is_none());
+    limits.second_generation = capacity;
+    assert!(matches!(
+        read_with_file_outcome(&bytes[..end], limits, &signatures, None).unwrap(),
+        WholeFileRead::Opened(fixture_v2::OpenedFile { graph: ReadGraph::Second(graph), .. })
+            if graph.resynchronizations.len() == 1
+    ));
 }
 
 #[test]
@@ -3987,12 +5319,25 @@ fn a_later_torn_item_leaves_the_last_slot_for_the_resync_opener() {
         panic!("the input contains one scanned opener");
     };
     assert_eq!(resumed.offset, 199);
+    assert!(
+        graph
+            .segment_extents()
+            .eq([(0, 0..114), (1, 199..bytes.len())])
+    );
     assert_eq!(
         resumed.damage,
         Some(FramingDamage::TornTail {
             offset: 114,
             length: 85
         })
+    );
+    let findings = graph.framing_findings().unwrap();
+    let mut record = Vec::new();
+    assert_eq!(findings.len(), 1);
+    findings[0].write(&mut record).unwrap();
+    assert_eq!(
+        record,
+        purrdf_hash::hex::decode("870981018101810182021872820218558101").unwrap()
     );
 }
 
@@ -4220,7 +5565,25 @@ fn value_rebuild_precedes_term_resolution_across_segments() {
             .as_slice(),
         include_bytes!("fixtures/v2/P3/terms-literal-ref-length-cross-segment.bin").as_slice(),
     ] {
-        let error = second(bytes).into_complete_rdf().unwrap_err();
+        let graph = second(bytes);
+        let at = graph
+            .frame_failures
+            .iter()
+            .find(|error| matches!(error.failure, ReadFailure::Definitions(_)))
+            .unwrap()
+            .offset;
+        let frame = graph
+            .frame_wire
+            .iter()
+            .find(|frame| frame.offset == at)
+            .unwrap();
+        assert!(
+            graph
+                .frame_fold_findings(frame.segment, frame.position)
+                .unwrap()
+                .eq([fixture_v2::FrameRecordFinding::MissingValue])
+        );
+        let error = graph.into_complete_rdf().unwrap_err();
         assert!(matches!(
             error.failure,
             ReadFailure::Definitions(findings) if findings.missing_values.len() == 1
@@ -4280,6 +5643,9 @@ fn refused_value_remains_a_candidate_for_later_terms() {
             count: result.name.length
         }
     );
+    let mut record = Vec::new();
+    result.write_read_result(&mut record).unwrap();
+    assert_eq!(record, [0x82, 0x81, 1, 0x81, 3]);
 
     let recipe = include_bytes!("fixtures/v2/P4/rebuild-unit-after-recipe.units-first.bin");
     let mut writer = SegmentWriter::new(recipe.to_vec()).unwrap();
@@ -4473,6 +5839,18 @@ fn a_broken_order_claim_is_reported_and_the_rows_still_fold() {
     ));
     assert_eq!(graph.row_order_violations.len(), 1);
     assert_eq!(graph.rdf.lines().count(), 2);
+    let frame = graph
+        .frame_wire
+        .iter()
+        .find(|frame| frame.offset == graph.row_order_violations[0])
+        .unwrap();
+    assert_eq!(frame.fold, fixture_v2::forward::FrameFold::Folded);
+    assert!(
+        graph
+            .frame_content_findings(frame.segment, frame.position)
+            .unwrap()
+            .eq([fixture_v2::FrameRecordFinding::DeclaredOrder])
+    );
 }
 
 #[test]
@@ -4487,6 +5865,10 @@ fn a_stored_mismatch_does_not_refuse_verified_payload() {
     damaged_check[storage_end - 1] ^= 1;
     let graph = second(&damaged_check);
     assert_eq!(graph.stored_digest_mismatches.len(), 1);
+    assert_eq!(
+        graph.frame_wire_findings,
+        [] as [purrdf_gts::v2::FrameWireFindings; 0]
+    );
     assert_eq!(graph.blobs[0].bytes, second(source).blobs[0].bytes);
 
     let damaged_payload = include_bytes!("fixtures/v2/P1/stored-mismatch.bin");
@@ -4529,7 +5911,24 @@ fn the_item_limit_applies_before_framing_an_opener() {
         ..capacity
     };
     let bytes = include_bytes!("fixtures/v2/P1/header-minimal.bin");
-    assert!(matches!(read(bytes, capacity), Ok(ReadGraph::Second(_))));
+    assert_eq!(
+        second_at_capacity(bytes, capacity)
+            .framing_findings()
+            .unwrap(),
+        [] as [purrdf_gts::v2::FileFinding; 0]
+    );
+    let mut with_suffix = bytes.to_vec();
+    with_suffix.push(0);
+    let findings = second_at_capacity(&with_suffix, capacity)
+        .framing_findings()
+        .unwrap();
+    let mut record = Vec::new();
+    assert_eq!(findings.len(), 1);
+    findings[0].write(&mut record).unwrap();
+    assert_eq!(
+        record,
+        purrdf_hash::hex::decode("8714820218578101810182020c820201820202").unwrap()
+    );
 
     let mut limits = ReadLimits::default();
     limits.second_generation.items = 0;
@@ -4712,6 +6111,12 @@ fn recipes_use_prior_frames_and_every_unit_in_their_own_pack() {
             (result.member, result.state),
             (Some(member), RebuildState::Verified)
         );
+        let mut record = Vec::new();
+        result.write_read_result(&mut record).unwrap();
+        assert_eq!(
+            record,
+            [0x82, 0x82, 2, u8::try_from(member).unwrap(), 0x81, 1]
+        );
         assert_eq!(packed.blobs[0].name, earlier.blobs[0].name);
         assert_eq!(packed.blobs[0].bytes, earlier.blobs[0].bytes);
     }
@@ -4724,6 +6129,25 @@ fn recipes_use_prior_frames_and_every_unit_in_their_own_pack() {
     };
     assert!(matches!(error.failure, ReadFailure::MissingUnit(_)));
     assert_eq!(graph.rebuilds[0].state, RebuildState::MissingUnit);
+    let frame = graph
+        .frame_wire
+        .iter()
+        .find(|frame| frame.offset == error.offset)
+        .unwrap();
+    assert_eq!(
+        graph
+            .frame_rebuild_findings(frame.segment, frame.position)
+            .unwrap()
+            .unwrap(),
+        [fixture_v2::FrameRecordFinding::MissingChunk]
+    );
+    assert_eq!(
+        graph.frame_rebuilds(frame.segment, frame.position).unwrap(),
+        graph.rebuilds
+    );
+    let mut record = Vec::new();
+    graph.rebuilds[0].write_read_result(&mut record).unwrap();
+    assert_eq!(record, [0x82, 0x81, 1, 0x82, 2, 0x18, 24]);
 
     let malformed = include_bytes!("fixtures/v2/P4/pack-recipe-trailing-count.bin");
     let graph = second(malformed);
@@ -4735,6 +6159,48 @@ fn recipes_use_prior_frames_and_every_unit_in_their_own_pack() {
         error.failure,
         ReadFailure::Wire(wire) if wire.reason == MalformedReason::WrongLength
     ));
+}
+
+#[test]
+fn forward_rebuild_records_keep_the_declaration_member_index() {
+    use purrdf_gts::v2::forward::{Event, FrameFoldChange, ResultCursor, Stream};
+
+    for (bytes, expected) in [
+        (
+            include_bytes!("fixtures/v2/P4/rebuild-unit-after-recipe.units-first.bin").as_slice(),
+            [0x81, 0x82, 0x81, 1, 0x81, 4].as_slice(),
+        ),
+        (
+            include_bytes!("fixtures/v2/P4/rebuild-unit-after-recipe.pack-recipe-last.bin")
+                .as_slice(),
+            [0x81, 0x82, 0x82, 2, 2, 0x81, 4].as_slice(),
+        ),
+    ] {
+        let mut stream = Stream::new(ReadCapacity::default());
+        let mut records = Vec::new();
+        let mut collect = |frame: &purrdf_gts::v2::forward::FrameFoldResult| {
+            if !frame.skipped_rebuilds().is_empty() {
+                let mut record = Vec::new();
+                frame.write_rebuild_results(&mut record).unwrap();
+                records.push(record);
+            }
+        };
+        stream
+            .feed(bytes, |event| {
+                if let Event::Fold(frame) = event {
+                    collect(&frame);
+                }
+            })
+            .unwrap();
+        stream
+            .result_delta(true, &mut ResultCursor::default(), |change| {
+                if let FrameFoldChange::Set(frame) = change {
+                    collect(frame);
+                }
+            })
+            .unwrap();
+        assert_eq!(records, [expected]);
+    }
 }
 
 #[test]
@@ -4751,6 +6217,20 @@ fn failed_pack_unit_digests_leave_other_declarations_and_the_commit_readable() {
     ] {
         let graph = second(bytes);
         assert_eq!(graph.frame_failures.len(), failed);
+        let pack = graph
+            .frame_wire
+            .iter()
+            .find(|frame| frame.offset == graph.frame_failures[0].offset)
+            .unwrap();
+        let mut expected = vec![fixture_v2::FrameRecordFinding::UnitDigestMismatch; failed];
+        expected.push(fixture_v2::FrameRecordFinding::UnreferencedUnit);
+        assert_eq!(
+            graph
+                .frame_rebuild_findings(pack.segment, pack.position)
+                .unwrap()
+                .unwrap(),
+            expected
+        );
         assert!(graph.frame_failures.iter().all(|finding| {
             finding.offset == graph.frame_failures[0].offset
                 && matches!(finding.failure, ReadFailure::BlobDigest)
@@ -4769,6 +6249,71 @@ fn failed_pack_unit_digests_leave_other_declarations_and_the_commit_readable() {
             ReadFailure::BlobDigest
         ));
     }
+}
+
+#[test]
+fn separate_missing_referents_encode_equal_findings_in_the_same_frame() {
+    use fixture_v2::{
+        Binding, FrameRecordFinding, FrameRecordParts, FrameType, MissingReferent, ReferenceFold,
+        Referent, ResolvedLeaf,
+    };
+    use purrdf_lex::cbor::{self, Value};
+    use std::borrow::Cow;
+
+    let known = ValueName::of(b"known");
+    let mut fold = RdfFold::default();
+    let term = fold
+        .intern_term(Term::Iri(Cow::Borrowed("urn:bound")))
+        .unwrap();
+    let mut references = ReferenceFold::default();
+    for digest in [[1; 32], known.digest, [2; 32]] {
+        references.bindings.push(Binding {
+            term: ResolvedLeaf::Named(term),
+            referent: Referent::Blob(digest),
+        });
+    }
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_external_blob(known, None).unwrap();
+    writer.add_rdf_with_references(&fold, &references).unwrap();
+    let bytes = writer.into_inner();
+    let graph = second(&bytes);
+    let wire = graph
+        .frame_wire
+        .iter()
+        .find(|frame| frame.frame_type == Some(FrameType::Bindings as u64))
+        .unwrap();
+    let findings = graph
+        .frame_resolution_findings(wire.segment, wire.position)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        findings,
+        [FrameRecordFinding::UnresolvedReferent(MissingReferent::Blob); 2]
+    );
+    let mut encoded = Vec::new();
+    wire.write_read_result(
+        FrameRecordParts {
+            signatures: &[],
+            rebuilds: &[],
+            findings: &findings,
+        },
+        &mut encoded,
+    )
+    .unwrap();
+    let record = cbor::decode_deterministic(&encoded, cbor::Limits::default()).unwrap();
+    let findings = record.as_array().unwrap()[10].as_array().unwrap();
+    let absent = || Value::Array(vec![1_u64.into()]);
+    let present = |n: u64| Value::Array(vec![2_u64.into(), n.into()]);
+    let finding = Value::Array(vec![
+        19_u64.into(),
+        present(27),
+        absent(),
+        present(wire.position as u64),
+        absent(),
+        absent(),
+        absent(),
+    ]);
+    assert_eq!(findings.as_slice(), &[finding.clone(), finding]);
 }
 
 #[test]
@@ -4823,6 +6368,13 @@ fn blob_declarations_union_by_digest_and_keep_the_smallest_length() {
         graph.blob_length_conflicts,
         [Item::first(&bytes).unwrap().unwrap().bytes().len()]
     );
+    assert!(
+        graph
+            .frame_fold_findings(0, 1)
+            .unwrap()
+            .eq([fixture_v2::FrameRecordFinding::ConflictingDeclaration])
+    );
+    assert_eq!(graph.frame_fold_findings(0, 2).unwrap().count(), 0);
 }
 
 #[test]
@@ -5130,6 +6682,62 @@ fn a_duplicate_resync_mark_is_reported_at_its_start() {
             assert_walked_resync_finding(bytes, reason, offset);
         }
     }
+}
+
+#[test]
+fn whole_resync_report_counts_only_inapplicable_advice() {
+    use purrdf_lex::cbor::{self, Value};
+
+    let marker = purrdf_hash::blake3::derive_key("gts2 header", &[0x81, 5]);
+    let mut opener = vec![0x8b, 5, 2];
+    head::write_bytes(&mut opener, &marker[..16]).unwrap();
+    // This opener was moved below its declared offset. Applicability of a
+    // byte target still uses the declared offset, not its physical place.
+    opener.extend([1, 1, 0x81, 1, 0x81, 1, 10, 0x81, 1]);
+    let mut marks: [&[u8]; 10] = [
+        &[0x84, 1, 0x81, 1, 1, 0x80],
+        &[0x84, 1, 0x81, 1, 1, 0x82, 0x82, 2, 0, 0x82, 1, 0],
+        &[0x85, 2, 0x83, 2, 2, 3, 0x18, 50, 0x82, 2, 0x18, 98, 0],
+        &[0x85, 2, 0x83, 2, 2, 3, 0x18, 54, 0x81, 1, 0],
+        &[0x85, 2, 0x83, 2, 2, 3, 0x18, 50, 0x81, 0, 0],
+        &[0x82, 3, 0x83, 2, 4, 6],
+        &[0x82, 3, 0x83, 2, 4, 7],
+        &[0x82, 3, 0x83, 2, 4, 0],
+        &[0x82, 3, 0x81, 1],
+        &[0x81, 4],
+    ];
+    marks.sort_unstable();
+    head::write_head(&mut opener, head::ARRAY, marks.len() as u64).unwrap();
+    for mark in marks {
+        opener.extend_from_slice(mark);
+    }
+    head::write_bytes(&mut opener, &[0; 32]).unwrap();
+    let mut limits = ReadLimits::default();
+    limits.labelling = Some(fixture_v2::ReadLabellingLimits::default());
+    let ReadGraph::Second(graph) = read_with_limits(&opener, limits).unwrap() else {
+        panic!("the marked opener uses generation 2");
+    };
+    let [resync] = graph.resync_openers.as_slice() else {
+        panic!("expected one readable resync opener");
+    };
+    assert_eq!(resync.marks_ignored, 7);
+    let mut encoded = Vec::new();
+    graph.write_file_read_result(&mut encoded).unwrap();
+    let result = cbor::decode_deterministic(&encoded, cbor::Limits::default()).unwrap();
+    let segment = result.as_array().unwrap()[1].as_array().unwrap()[0]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        segment[3],
+        Value::Array(vec![
+            2_u64.into(),
+            1_u64.into(),
+            Value::Bool(true),
+            1_u64.into(),
+            7_u64.into()
+        ])
+    );
+    assert_eq!(segment[17], Value::Array(Vec::new()));
 }
 
 fn assert_walked_resync_finding(mut bytes: Vec<u8>, reason: MalformedReason, offset: usize) {

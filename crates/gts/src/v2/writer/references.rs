@@ -5,13 +5,14 @@ use std::io::{self, Write};
 
 use purrdf_lex::cbor::head;
 
+use crate::v2::fields::write_uint as uint;
 use crate::v2::references::{LeafNode, write_blob_name, write_referent};
 use crate::v2::{
     Binding, FoldError, FrameType, RdfFold, ReferenceFold, ResolvedLeaf, Suppression, TermId,
 };
 
 use super::dictionary::ROW_COUNT;
-use super::rdf::{array, uint};
+use super::rdf::array;
 use super::{Buffer, SegmentWriteError, SegmentWriter};
 
 impl<W: Write> SegmentWriter<W> {
@@ -53,14 +54,14 @@ impl<W: Write> SegmentWriter<W> {
     fn write_reference_section(
         &mut self,
         kind: FrameType,
-        entries: &[Vec<u8>],
+        entries: &[OrderedRecord],
     ) -> Result<(), SegmentWriteError> {
         let mut payload = Buffer::default();
         for batch in entries.chunks(ROW_COUNT) {
             payload.0.clear();
             array(&mut payload, batch.len() as u64)?;
             for entry in batch {
-                payload.write_all(entry)?;
+                payload.write_all(&entry.bytes)?;
             }
             self.append(kind, &payload.0, |output| {
                 array(output, 1)?;
@@ -73,8 +74,21 @@ impl<W: Write> SegmentWriter<W> {
 
 #[derive(PartialEq, Eq)]
 pub(in crate::v2) struct ReferenceRecords {
-    bindings: Vec<Vec<u8>>,
-    suppressions: Vec<Vec<u8>>,
+    bindings: Vec<OrderedRecord>,
+    suppressions: Vec<OrderedRecord>,
+}
+
+#[derive(Eq)]
+struct OrderedRecord {
+    bytes: Vec<u8>,
+    original: usize,
+}
+
+impl PartialEq for OrderedRecord {
+    fn eq(&self, other: &Self) -> bool {
+        // Canonical label checking compares the encoded record sets.
+        self.bytes == other.bytes
+    }
 }
 
 impl ReferenceRecords {
@@ -101,22 +115,37 @@ impl ReferenceRecords {
         writer.write_reference_section(FrameType::Bindings, &self.bindings)?;
         writer.write_reference_section(FrameType::Suppress, &self.suppressions)
     }
+
+    pub(in crate::v2) fn binding_indices(&self) -> impl ExactSizeIterator<Item = usize> + '_ {
+        self.bindings.iter().map(|record| record.original)
+    }
+
+    pub(in crate::v2) fn suppression_indices(&self) -> impl ExactSizeIterator<Item = usize> + '_ {
+        self.suppressions.iter().map(|record| record.original)
+    }
 }
 
 fn sorted_records<T>(
     entries: &[T],
     mut encode: impl FnMut(&mut Buffer, &T) -> Result<(), SegmentWriteError>,
-) -> Result<Vec<Vec<u8>>, SegmentWriteError> {
+) -> Result<Vec<OrderedRecord>, SegmentWriteError> {
     let mut records = Vec::new();
     records
         .try_reserve_exact(entries.len())
         .map_err(io::Error::other)?;
-    for entry in entries {
+    for (original, entry) in entries.iter().enumerate() {
         let mut encoded = Buffer::default();
         encode(&mut encoded, entry)?;
-        records.push(encoded.0);
+        records.push(OrderedRecord {
+            bytes: encoded.0,
+            original,
+        });
     }
-    records.sort_unstable();
+    records.sort_unstable_by(|a, b| {
+        a.bytes
+            .cmp(&b.bytes)
+            .then_with(|| a.original.cmp(&b.original))
+    });
     records.dedup();
     Ok(records)
 }

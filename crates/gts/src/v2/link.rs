@@ -49,6 +49,12 @@ pub(super) enum FrameClass {
     Counted,
 }
 
+impl FrameClass {
+    pub(super) const fn has_ordinary_ordinal(self) -> bool {
+        matches!(self, Self::Index | Self::Counted)
+    }
+}
+
 impl LinkCheck {
     pub(super) const fn frame_class(&self, transparent: bool, kind: Option<u64>) -> FrameClass {
         if transparent {

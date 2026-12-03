@@ -75,10 +75,11 @@ impl<'a> GraphReader<'a, '_> {
         let first_offset = self.graph.frame_wire[start].offset;
         let mut ordinary_index = false;
         for (frame, ordinary) in self.graph.frame_wire[start..]
-            .iter()
+            .iter_mut()
             .zip(&mut self.graph.ordinary_folds[start..])
         {
             if frame.frame_type == Some(FrameType::Index as u64) {
+                frame.record_opaque(crate::v2::forward::OpaqueReason::Malformed);
                 if let Some(fold) = ordinary {
                     *fold = false;
                     ordinary_index = true;
@@ -243,7 +244,9 @@ impl<'a> GraphReader<'a, '_> {
             }
             self.graph.left_out += 1;
             self.graph.note_content_omission(offset);
-            if !matches!(failure, ReadFailure::SegmentKeyUnavailable) {
+            if matches!(failure, ReadFailure::SegmentKeyUnavailable) {
+                self.graph.record_fold_failure(offset, &failure);
+            } else {
                 self.graph.retain_content_failure(offset, failure)?;
             }
         }
