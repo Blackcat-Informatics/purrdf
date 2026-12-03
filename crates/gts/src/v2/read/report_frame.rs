@@ -14,8 +14,8 @@ use crate::v2::forward::{FrameFold, OpaqueReason, PayloadVerdict};
 use crate::v2::link::FrameClass;
 use crate::v2::{
     ContentError, FrameType, FrameWireResult, LinkState, MalformedReason, ParityFindingKind,
-    ParityRepairFailure, PayloadOutcome, PayloadRefusal, PayloadUnchecked, RdfGraph, RebuildResult,
-    SignatureCheck, StoredState, UnknownFrameType,
+    ParityRepairFailure, PayloadOutcome, PayloadRefusal, PayloadUnchecked, RdfGraph, ReadFailure,
+    RebuildResult, SignatureCheck, StoredState, UnknownFrameType,
 };
 
 /// A finding at a retained frame's position.
@@ -54,6 +54,24 @@ pub enum FrameRecordFinding {
     FormedCapacity(u64),
     /// Terms or rows do not hold the order declared by their frame.
     DeclaredOrder,
+    /// A commit count disagrees with the observed ordinary count.
+    CommitCountMismatch(u64),
+    /// A commit root disagrees with the observed ordinary prefix.
+    CommitRootMismatch,
+    /// The frame begins the uncommitted tail of this many ordinary frames.
+    UncommittedTail(u64),
+    /// One distinct value pair had no preceding declaration.
+    MissingValue,
+    /// A term, row, binding or suppression entry refers forward.
+    ForwardReference,
+    /// A term has a kind disallowed in its position.
+    PositionConstraint,
+    /// A term could not be read as UTF-8.
+    IllFormedTerm,
+    /// A row, binding or suppression entry holds an unreadable term.
+    OpaqueTerm,
+    /// A blob declaration does not use the minimum length of its digest.
+    ConflictingDeclaration,
 }
 
 /// Damage to the decoded payload, excluding grammar diagnostics.
@@ -69,6 +87,15 @@ pub enum PayloadDamageReason {
 }
 
 impl RdfGraph<'_> {
+    fn report_frame(&self, segment: u64, position: usize) -> Option<FrameWireResult> {
+        self.frame_wire
+            .binary_search_by_key(&(segment, position), |frame| {
+                (frame.segment, frame.position)
+            })
+            .ok()
+            .map(|index| self.frame_wire[index])
+    }
+
     pub(super) fn record_content_finding(
         &mut self,
         offset: usize,
@@ -115,13 +142,7 @@ impl RdfGraph<'_> {
         segment: u64,
         position: usize,
     ) -> Option<impl Iterator<Item = FrameRecordFinding> + '_> {
-        let index = self
-            .frame_wire
-            .binary_search_by_key(&(segment, position), |frame| {
-                (frame.segment, frame.position)
-            })
-            .ok()?;
-        let offset = self.frame_wire[index].offset;
+        let offset = self.report_frame(segment, position)?.offset;
         let start = self
             .frame_content_observations
             .partition_point(|&(at, _)| at < offset);
@@ -130,6 +151,117 @@ impl RdfGraph<'_> {
                 .iter()
                 .take_while(move |&&(at, _)| at == offset)
                 .map(|&(_, finding)| finding),
+        )
+    }
+
+    /// Project R13 findings whose position names a frame, in encoding order.
+    ///
+    /// Snapshot-locator findings belong to the segment's list.
+    pub fn frame_commit_findings(
+        &self,
+        segment: u64,
+        position: usize,
+    ) -> Option<impl Iterator<Item = FrameRecordFinding>> {
+        use FrameRecordFinding as Finding;
+        let offset = self.report_frame(segment, position)?.offset;
+        let commit = [&self.invalid_commits, &self.interrupted_commits]
+            .into_iter()
+            .find_map(|checks| {
+                checks
+                    .binary_search_by_key(&offset, |&(at, _)| at)
+                    .ok()
+                    .map(|index| checks[index].1)
+            });
+        let tail = self
+            .segment_durability
+            .binary_search_by_key(&segment, |durability| durability.segment)
+            .ok()
+            .and_then(|index| self.segment_durability[index].uncommitted_tail)
+            .filter(|tail| tail.position == position);
+        Some(
+            [
+                commit
+                    .filter(|check| !check.count_matches)
+                    .map(|check| Finding::CommitCountMismatch(check.actual_count)),
+                commit
+                    .filter(|check| !check.root_matches)
+                    .map(|_| Finding::CommitRootMismatch),
+                tail.map(|tail| Finding::UncommittedTail(tail.count)),
+            ]
+            .into_iter()
+            .flatten(),
+        )
+    }
+
+    /// Project the R16 findings of the whole-file fold, in encoding order.
+    ///
+    /// Per-frame term and row flags produce at most one finding per code.
+    /// Distinct missing value pairs and conflicting declarations retain their
+    /// multiplicity even when they encode to identical records.
+    pub fn frame_fold_findings(
+        &self,
+        segment: u64,
+        position: usize,
+    ) -> Option<impl Iterator<Item = FrameRecordFinding>> {
+        use FrameRecordFinding as Finding;
+        let offset = self.report_frame(segment, position)?.offset;
+        let mut missing = 0;
+        let [
+            mut forward,
+            mut position_constraint,
+            mut ill_formed,
+            mut opaque,
+        ] = [false; 4];
+        let start = self
+            .frame_failures
+            .partition_point(|error| error.offset < offset);
+        for error in self.frame_failures[start..]
+            .iter()
+            .take_while(|error| error.offset == offset)
+        {
+            match &error.failure {
+                ReadFailure::Definitions(terms) => {
+                    missing += terms.missing_values.len();
+                    forward |= terms.forward_reference;
+                    position_constraint |= terms.position_constraint;
+                    ill_formed |= terms.ill_formed_term;
+                }
+                ReadFailure::Rows(rows) => {
+                    forward |= rows.forward_reference;
+                    position_constraint |= rows.position_constraint;
+                    opaque |= rows.opaque_term;
+                }
+                _ => {}
+            }
+        }
+        if let Ok(index) = self
+            .reference_findings
+            .binary_search_by_key(&offset, |finding| finding.at.offset)
+        {
+            let references = self.reference_findings[index];
+            forward |= references.forward_reference;
+            opaque |= references.opaque_term;
+        }
+        let first = self
+            .blob_length_conflicts
+            .partition_point(|&at| at < offset);
+        let conflicts = self.blob_length_conflicts[first..].partition_point(|&at| at == offset);
+        Some(
+            core::iter::repeat_n(Finding::MissingValue, missing)
+                .chain(
+                    [
+                        forward.then_some(Finding::ForwardReference),
+                        position_constraint.then_some(Finding::PositionConstraint),
+                        ill_formed.then_some(Finding::IllFormedTerm),
+                        opaque.then_some(Finding::OpaqueTerm),
+                    ]
+                    .into_iter()
+                    .flatten(),
+                )
+                .chain(core::iter::repeat_n(
+                    Finding::ConflictingDeclaration,
+                    conflicts,
+                )),
         )
     }
 
@@ -146,12 +278,10 @@ impl RdfGraph<'_> {
         use FrameRecordFinding as Finding;
 
         let key = (segment, position);
-        let wire = self
-            .frame_wire
-            .binary_search_by_key(&key, |frame| (frame.segment, frame.position))
-            .ok()
-            .map(|index| self.frame_wire[index])
-            .filter(|frame| frame.frame_type != Some(FrameType::Parity as u64))?;
+        let wire = self.report_frame(segment, position)?;
+        if wire.frame_type == Some(FrameType::Parity as u64) {
+            return None;
+        }
         let detail = self
             .frame_wire_findings
             .binary_search_by_key(&key, |frame| (frame.segment, frame.position))
@@ -204,12 +334,10 @@ impl RdfGraph<'_> {
         use ParityFindingKind as Kind;
 
         let key = (segment, position);
-        let wire = self
-            .frame_wire
-            .binary_search_by_key(&key, |frame| (frame.segment, frame.position))
-            .ok()
-            .map(|index| self.frame_wire[index])
-            .filter(|frame| frame.frame_type == Some(FrameType::Parity as u64))?;
+        let wire = self.report_frame(segment, position)?;
+        if wire.frame_type != Some(FrameType::Parity as u64) {
+            return None;
+        }
         // R7 precedes R8 and R9. Within R8, P2 codes order damage, the two
         // mismatch reasons, unexplained shards, and stale placement.
         let mut ordered = [None; 9];
@@ -425,6 +553,15 @@ const fn finding_fields(finding: FrameRecordFinding) -> FindingFields {
         Repaired(count) => (35, None, None, false, Some(count as u64)),
         FormedCapacity(count) => (20, Some(90), None, true, Some(count)),
         DeclaredOrder => (21, None, None, false, None),
+        FrameRecordFinding::CommitCountMismatch(count) => (15, None, None, false, Some(count)),
+        FrameRecordFinding::CommitRootMismatch => (16, None, None, false, None),
+        FrameRecordFinding::UncommittedTail(count) => (17, None, None, false, Some(count)),
+        FrameRecordFinding::MissingValue => (19, Some(26), None, false, None),
+        FrameRecordFinding::ForwardReference => (22, None, None, false, None),
+        FrameRecordFinding::PositionConstraint => (23, None, None, false, None),
+        FrameRecordFinding::IllFormedTerm => (24, None, None, false, None),
+        FrameRecordFinding::OpaqueTerm => (25, None, None, false, None),
+        FrameRecordFinding::ConflictingDeclaration => (45, None, None, false, None),
     }
 }
 

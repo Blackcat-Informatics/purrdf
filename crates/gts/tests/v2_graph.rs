@@ -1104,6 +1104,12 @@ fn canonical_structure_counts_a_dropped_binding_at_its_frame() {
     }
     let graph = second(&bytes);
     assert!(graph.reference_findings[0].forward_reference);
+    assert!(
+        graph
+            .frame_fold_findings(0, 2)
+            .unwrap()
+            .eq([fixture_v2::FrameRecordFinding::ForwardReference])
+    );
     let report = graph
         .label_read(
             Limit::new(0),
@@ -1139,6 +1145,28 @@ fn canonical_structure_counts_an_unreferenced_packed_chunk_before_a_bad_commit()
 
     let graph = second(&bytes);
     assert_eq!(graph.invalid_commits[0].0, commit_offset);
+    let first = graph
+        .frame_wire
+        .iter()
+        .find(|wire| wire.offset == pack_offset)
+        .unwrap();
+    let commit = graph
+        .frame_wire
+        .iter()
+        .find(|wire| wire.offset == commit_offset)
+        .unwrap();
+    assert!(
+        graph
+            .frame_commit_findings(first.segment, first.position)
+            .unwrap()
+            .eq([fixture_v2::FrameRecordFinding::UncommittedTail(2)])
+    );
+    assert!(
+        graph
+            .frame_commit_findings(commit.segment, commit.position)
+            .unwrap()
+            .eq([fixture_v2::FrameRecordFinding::CommitRootMismatch])
+    );
     let [unit] = graph.unreferenced_units.as_slice() else {
         panic!("the folded pack has one unreferenced member");
     };
@@ -4576,7 +4604,25 @@ fn value_rebuild_precedes_term_resolution_across_segments() {
             .as_slice(),
         include_bytes!("fixtures/v2/P3/terms-literal-ref-length-cross-segment.bin").as_slice(),
     ] {
-        let error = second(bytes).into_complete_rdf().unwrap_err();
+        let graph = second(bytes);
+        let at = graph
+            .frame_failures
+            .iter()
+            .find(|error| matches!(error.failure, ReadFailure::Definitions(_)))
+            .unwrap()
+            .offset;
+        let frame = graph
+            .frame_wire
+            .iter()
+            .find(|frame| frame.offset == at)
+            .unwrap();
+        assert!(
+            graph
+                .frame_fold_findings(frame.segment, frame.position)
+                .unwrap()
+                .eq([fixture_v2::FrameRecordFinding::MissingValue])
+        );
+        let error = graph.into_complete_rdf().unwrap_err();
         assert!(matches!(
             error.failure,
             ReadFailure::Definitions(findings) if findings.missing_values.len() == 1
@@ -5224,6 +5270,13 @@ fn blob_declarations_union_by_digest_and_keep_the_smallest_length() {
         graph.blob_length_conflicts,
         [Item::first(&bytes).unwrap().unwrap().bytes().len()]
     );
+    assert!(
+        graph
+            .frame_fold_findings(0, 1)
+            .unwrap()
+            .eq([fixture_v2::FrameRecordFinding::ConflictingDeclaration])
+    );
+    assert_eq!(graph.frame_fold_findings(0, 2).unwrap().count(), 0);
 }
 
 #[test]
