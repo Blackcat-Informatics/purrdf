@@ -4,11 +4,13 @@
 use std::io::{self, Write};
 
 use crate::v2::forward::{
-    ContentFinding, FrameFoldResult, ItemFinding, OpenerState, SegmentOpener, SegmentProgress,
-    SegmentRecoveryRefusal, StorageFinding, Tail, UncommittedFrameTail,
+    ContentFinding, FrameFoldResult, ItemFinding, OpenerState, SealNotice, SegmentOpener,
+    SegmentProgress, SegmentRecoveryRefusal, StorageFinding, Tail, UncommittedFrameTail,
 };
 use crate::v2::read::file_findings::FileReportFinding;
-use crate::v2::{CanonicalForm, FileEnd, FrameType, ProfileViolation, Visibility};
+use crate::v2::read::report_frame::SealingReport;
+use crate::v2::sealing::FORBIDDEN_INDEX;
+use crate::v2::{CanonicalForm, FileEnd, ProfileViolation, Visibility};
 
 use super::{
     Authenticity, FrameClass, LineageFinding, LinkState, PayloadOutcome, WireFinding, WireSubject,
@@ -41,6 +43,8 @@ pub struct ForwardSegmentReport<'a> {
     pub recovery_refusal: Option<SegmentRecoveryRefusal>,
     /// Stream profile findings for this segment, including those at frames.
     pub profiles: &'a [ProfileViolation],
+    /// Settled sealing notices and temporary replacements active at this point.
+    pub sealing: &'a [SealNotice],
     /// The uncommitted frame tail, if any.
     pub uncommitted: Option<UncommittedFrameTail>,
 }
@@ -61,6 +65,7 @@ impl ForwardSegmentReport<'_> {
             storage: &[],
             recovery_refusal: None,
             profiles: &[],
+            sealing: &[],
             uncommitted: None,
         }
     }
@@ -68,8 +73,8 @@ impl ForwardSegmentReport<'_> {
     /// Encode the deterministic forward segment result.
     ///
     /// # Errors
-    /// Returns an error for inconsistent observations, a segment requiring
-    /// sealing report evidence, a reservation failure, or a sink failure.
+    /// Returns an error for inconsistent observations, a reservation failure,
+    /// or a sink failure.
     pub fn write<W: Write + ?Sized>(&self, sink: &mut W) -> io::Result<()> {
         let opener = self.opener;
         let length = self
@@ -118,26 +123,14 @@ impl ForwardSegmentReport<'_> {
                 "GTS segment observations do not agree on the opener or frame order",
             ));
         }
-        if matches!(opener.state, OpenerState::Readable { registry, .. } if registry.get() >= 2)
-            && self.frames.iter().any(|frame| {
-                frame.checks.unknown_type.is_none()
-                    && matches!(
-                        frame.frame_type.and_then(FrameType::from_code),
-                        Some(FrameType::Keys | FrameType::Sealed)
-                    )
-            })
-        {
-            return Err(missing(
-                "GTS forward segment result needs sealing report evidence",
-            ));
-        }
-        let findings = self.findings()?;
+        let sealing = SealingReport::new(opener.segment, self.sealing).map_err(allocation)?;
+        let findings = self.findings(&sealing)?;
         array(sink, 18)?;
         uint(sink, opener.segment)?;
         uint(sink, opener.offset)?;
         uint(sink, length)?;
         opener.write_read_result_fields(sink)?;
-        uint(sink, self.integrity(&findings))?;
+        uint(sink, self.integrity(&findings, &sealing))?;
         uint(
             sink,
             self.progress
@@ -192,7 +185,7 @@ impl ForwardSegmentReport<'_> {
         ])?;
         array(sink, self.frames.len())?;
         for frame in self.frames {
-            frame.write_read_result(self.uncommitted, self.profiles, sink)?;
+            frame.write_forward_frame(self.uncommitted, self.profiles, &sealing, sink)?;
         }
         array(sink, findings.len())?;
         for (_, finding) in findings {
@@ -201,13 +194,14 @@ impl ForwardSegmentReport<'_> {
         Ok(())
     }
 
-    fn integrity(&self, findings: &[(u8, WireFinding)]) -> u64 {
+    fn integrity(&self, findings: &[(u8, WireFinding)], sealing: &SealingReport) -> u64 {
         match self.opener.state {
             OpenerState::LinksUnavailable { .. } => return 4,
             OpenerState::Unreadable(_) => return 3,
             OpenerState::Readable { .. } => {}
         }
-        if findings.iter().any(|(_, finding)| finding.code == 7)
+        if sealing.malformed_recipient()
+            || findings.iter().any(|(_, finding)| finding.code == 7)
             || self.next_opener.is_some_and(|opener| {
                 matches!(opener.preceding_damage, Some(Tail::Undelimitable { .. }))
             })
@@ -224,6 +218,7 @@ impl ForwardSegmentReport<'_> {
             if frame.checks.link == LinkState::Broken
                 || payload == PayloadOutcome::Damaged
                 || frame.findings.wire.is_some()
+                || sealing.forbids_index(frame)
                 || matches!(frame.findings.content, Some(ContentFinding::Malformed(_)))
                 || frame.findings.unit_mismatches != 0
             {
@@ -239,7 +234,7 @@ impl ForwardSegmentReport<'_> {
         if unchecked { 2 } else { 1 }
     }
 
-    fn findings(&self) -> io::Result<Vec<(u8, WireFinding)>> {
+    fn findings(&self, sealing: &SealingReport) -> io::Result<Vec<(u8, WireFinding)>> {
         let opener = self.opener;
         let mut findings = Vec::new();
         let mut emit = |step, finding| push(&mut findings, (step, finding)).map_err(allocation);
@@ -313,6 +308,12 @@ impl ForwardSegmentReport<'_> {
                     length: Some(tail.length),
                     ..finding(36, None)
                 },
+            )?;
+        }
+        if let Some((offset, length)) = sealing.canonical_header {
+            emit(
+                11,
+                malformed_extent(malformed_code(FORBIDDEN_INDEX.reason), 0, offset, length),
             )?;
         }
         if let Some(profile) = opener.unchecked_profile() {

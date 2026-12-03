@@ -13,10 +13,11 @@ use super::report_records::{canonical_check_code, status_fields};
 use crate::v2::fields::{push, write_option, write_uint};
 use crate::v2::forward::{
     ContentFinding, FrameFold, FrameFoldResult, OpaqueReason, PayloadVerdict, PrefixClaim,
-    UncommittedFrameTail,
+    SealFinding, SealNotice, UncommittedFrameTail,
 };
 use crate::v2::link::FrameClass;
 use crate::v2::references::{MissingReferent, SuppressionKind};
+use crate::v2::sealing::{FORBIDDEN_INDEX, KeyFindingReason};
 use crate::v2::{
     CommitCheck, ContentError, FrameType, FrameWireResult, LinkState, MalformedReason,
     ParityFindingKind, ParityRepairFailure, PayloadOutcome, PayloadRefusal, PayloadUnchecked,
@@ -730,13 +731,95 @@ impl FrameWireResult {
     }
 }
 
+/// Point-local sealing notices in native identity order. Keep different
+/// recipient indexes even when their P7 representations are identical.
+pub(super) struct SealingReport {
+    keys: Vec<SealNotice>,
+    earlier_indexes: bool,
+    pub(super) canonical_header: Option<(u64, u64)>,
+}
+
+impl SealingReport {
+    pub(super) fn new(segment: u64, notices: &[SealNotice]) -> Result<Self, TryReserveError> {
+        let mut report = Self {
+            keys: Vec::new(),
+            earlier_indexes: false,
+            canonical_header: None,
+        };
+        for &notice in notices.iter().filter(|notice| notice.key().0 == segment) {
+            match notice {
+                SealNotice::Key { .. } => push(&mut report.keys, notice)?,
+                SealNotice::ClearIndexLayout {
+                    canonical_header,
+                    earlier_indexes,
+                    ..
+                } => {
+                    report.canonical_header = canonical_header.or(report.canonical_header);
+                    report.earlier_indexes |= earlier_indexes;
+                }
+            }
+        }
+        report
+            .keys
+            .sort_unstable_by_key(|notice| (notice.key(), notice.count()));
+        report.keys.dedup_by(|newer, older| {
+            if newer.key() == older.key() {
+                *older = *newer;
+                true
+            } else {
+                false
+            }
+        });
+        Ok(report)
+    }
+
+    pub(super) const fn forbids_index(&self, frame: &FrameFoldResult) -> bool {
+        self.earlier_indexes
+            && matches!(frame.frame_type, Some(code) if code == FrameType::Index as u64)
+    }
+
+    pub(super) fn malformed_recipient(&self) -> bool {
+        self.keys.iter().any(|notice| {
+            matches!(
+                notice, SealNotice::Key { finding, .. }
+                    if matches!(finding.reason, KeyFindingReason::Recipient { .. })
+            )
+        })
+    }
+
+    fn findings(&self, frame: FrameReport) -> impl Iterator<Item = WireFinding> + '_ {
+        let start = self
+            .keys
+            .partition_point(|notice| notice.key().1 < frame.position);
+        self.keys[start..]
+            .iter()
+            .take_while(move |notice| notice.key().1 == frame.position)
+            .filter_map(move |notice| {
+                let SealNotice::Key { finding, .. } = notice else {
+                    return None;
+                };
+                Some(match finding.reason {
+                    KeyFindingReason::Recipient { reason, .. } => {
+                        frame.finding(FrameRecordFinding::Malformed(reason))
+                    }
+                    KeyFindingReason::UnwrapFailed { .. } => bare_frame_finding(frame.position, 50),
+                    KeyFindingReason::KeyConflict => bare_frame_finding(frame.position, 51),
+                    KeyFindingReason::SegmentKeyNotHeld { count } => WireFinding {
+                        count: Some(count),
+                        ..bare_frame_finding(frame.position, 49)
+                    },
+                })
+            })
+    }
+}
+
 impl FrameFoldResult {
     /// Encode a forward frame with its native findings and point context.
     ///
     /// Supply the tail of this segment and the active stream profile findings
-    /// at the same point as this frame. Sealing evidence is delivered separately.
-    /// A temporary projection may have only checked decoded grammar when it
-    /// has not yet admitted the frame's terms and rows.
+    /// at the same point as this frame. Use [`Self::write_read_result_with_sealing`]
+    /// to include notices delivered separately. A temporary projection may have
+    /// checked decoded grammar without admitting the frame's terms and rows.
     ///
     /// # Errors
     /// Returns an error from collecting findings or writing the frame record.
@@ -746,9 +829,68 @@ impl FrameFoldResult {
         profiles: &[ProfileViolation],
         sink: &mut W,
     ) -> io::Result<()> {
-        let report = FrameReport::from(self);
+        self.write_read_result_with_sealing(tail, profiles, &[], sink)
+    }
+
+    /// Encode this frame with the sealing notices active at the result point.
+    ///
+    /// Supply settled notices and temporary replacements that still apply.
+    /// Findings for other frames are ignored.
+    ///
+    /// # Errors
+    /// Returns an error from collecting findings or writing the frame record.
+    pub fn write_read_result_with_sealing<W: Write + ?Sized>(
+        &self,
+        tail: Option<UncommittedFrameTail>,
+        profiles: &[ProfileViolation],
+        notices: &[SealNotice],
+        sink: &mut W,
+    ) -> io::Result<()> {
+        let sealing =
+            SealingReport::new(self.segment, notices).map_err(super::report_file::allocation)?;
+        self.write_forward_frame(tail, profiles, &sealing, sink)
+    }
+
+    pub(super) fn write_forward_frame<W: Write + ?Sized>(
+        &self,
+        tail: Option<UncommittedFrameTail>,
+        profiles: &[ProfileViolation],
+        sealing: &SealingReport,
+        sink: &mut W,
+    ) -> io::Result<()> {
+        let mut report = FrameReport::from(self);
+        let forbidden = sealing.forbids_index(self);
+        if forbidden {
+            report.fold = FrameFold::Opaque(OpaqueReason::Malformed);
+        }
         let mut findings = Vec::new();
-        for finding in self.observed_findings(tail) {
+        let mut emit =
+            |finding| push(&mut findings, finding).map_err(super::report_file::allocation);
+        let parity = (self.frame_type == Some(FrameType::Parity as u64)).then(|| {
+            parity_findings(
+                Some(self.checks.payload),
+                self.findings.parity.into_iter().flatten(),
+            )
+        });
+        for finding in self
+            .envelope_read_findings()
+            .into_iter()
+            .flatten()
+            .chain(parity.into_iter().flatten())
+        {
+            emit(report.finding(finding))?;
+        }
+
+        let content_start = findings.len();
+        for finding in self
+            .content_findings(report, forbidden)
+            .chain(sealing.findings(report))
+        {
+            push(&mut findings, finding).map_err(super::report_file::allocation)?;
+        }
+        findings[content_start..].sort_unstable();
+
+        for finding in self.after_content_findings(tail, forbidden) {
             push(&mut findings, report.finding(finding)).map_err(super::report_file::allocation)?;
         }
         append_signature_findings(&mut findings, self.position, &self.signatures)?;
@@ -761,33 +903,68 @@ impl FrameFoldResult {
         )
     }
 
-    fn observed_findings(
+    fn content_findings(
+        &self,
+        report: FrameReport,
+        forbidden: bool,
+    ) -> impl Iterator<Item = WireFinding> {
+        use FrameRecordFinding as Finding;
+        let content = if forbidden {
+            None
+        } else {
+            self.findings.content.map(|finding| match finding {
+                ContentFinding::Malformed(error) => Finding::Malformed(error.reason),
+                ContentFinding::Unknown { kind, .. } => Finding::UnknownType(kind),
+                ContentFinding::FormedCapacity(total) => Finding::FormedCapacity(total),
+            })
+        };
+        let wire = self
+            .findings
+            .sealing_wire
+            .map(|(_, p8)| p8)
+            .or_else(|| forbidden.then_some(FORBIDDEN_INDEX));
+        [
+            content,
+            self.findings
+                .admission
+                .order_violated
+                .then_some(Finding::DeclaredOrder),
+            wire.map(|error| Finding::Malformed(error.reason)),
+            self.findings
+                .inner_payload
+                .then(|| payload_finding(self.checks.payload))
+                .flatten(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(move |finding| report.finding(finding))
+        .chain(self.findings.sealing.map(move |finding| {
+            let (code, reason, count) = match finding {
+                SealFinding::Aead => (52, 97, None),
+                SealFinding::Commitment => (52, 98, None),
+                SealFinding::FailedOpenings => (20, 96, Some(1024)),
+            };
+            WireFinding {
+                reason: Some(reason),
+                offset: Some(report.offset),
+                length: Some(report.length),
+                count,
+                ..bare_frame_finding(report.position, code)
+            }
+        }))
+    }
+
+    fn after_content_findings(
         &self,
         tail: Option<UncommittedFrameTail>,
+        forbidden: bool,
     ) -> impl Iterator<Item = FrameRecordFinding> {
         use FrameRecordFinding as Finding;
-        let content_error = self.findings.content.map(|finding| match finding {
-            ContentFinding::Malformed(error) => Finding::Malformed(error.reason),
-            ContentFinding::Unknown { kind, .. } => Finding::UnknownType(kind),
-            ContentFinding::FormedCapacity(total) => Finding::FormedCapacity(total),
-        });
         let admission = self.findings.admission;
-        let parity = (self.frame_type == Some(FrameType::Parity as u64)).then(|| {
-            parity_findings(
-                Some(self.checks.payload),
-                self.findings.parity.into_iter().flatten(),
-            )
-        });
         let tail = tail
             .filter(|tail| tail.position == self.position)
             .map(|tail| tail.count);
-        self.envelope_read_findings()
-            .into_iter()
-            .flatten()
-            .chain(parity.into_iter().flatten())
-            .chain(content_error)
-            .chain(admission.order_violated.then_some(Finding::DeclaredOrder))
-            .chain(commit_findings(self.checks.commit, tail))
+        commit_findings(self.checks.commit, tail)
             .chain((0..self.findings.unit_mismatches).map(|_| Finding::UnitDigestMismatch))
             .chain(core::iter::repeat_n(
                 Finding::MissingValue,
@@ -809,7 +986,12 @@ impl FrameFoldResult {
                 .into_iter()
                 .flatten(),
             )
-            .chain(self.index_read_findings())
+            .chain(
+                (!forbidden)
+                    .then(|| self.index_read_findings())
+                    .into_iter()
+                    .flatten(),
+            )
     }
 
     /// Report R4 through R7 for a retained forward frame, in P7 order.
@@ -821,8 +1003,11 @@ impl FrameFoldResult {
             report.envelope_findings(
                 self.class,
                 self.checks.unknown_type,
-                self.findings.wire.map(|error| error.reason),
-                Some(self.checks.payload),
+                self.findings
+                    .sealing_wire
+                    .map_or(self.findings.wire, |(outer, _)| outer)
+                    .map(|error| error.reason),
+                (!self.findings.inner_payload).then_some(self.checks.payload),
             )
         })
     }

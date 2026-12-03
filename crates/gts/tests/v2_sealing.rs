@@ -893,7 +893,7 @@ fn frozen_audiences_and_damaged_frames_match_their_recipient_visible_evidence() 
             assert_eq!(g.visibility, expected, "{label:?}");
             assert_eq!(g.left_out, number(&file[6]), "{label:?}");
             use purrdf_gts::v2::{
-                ReadCapacity,
+                FrameType, ReadCapacity,
                 forward::{
                     Event, FrameFold, FrameFoldChange, OpaqueReason, PayloadVerdict, PointChange,
                     ResultCursor, SealFinding, Stream,
@@ -907,6 +907,15 @@ fn frozen_audiences_and_damaged_frames_match_their_recipient_visible_evidence() 
                 ),
                 Some(&keys),
             );
+            let report_kind = match d["name"].as_str().unwrap() {
+                "p8-aead" | "p8-commitment" | "p8-wrap-tamper" => Some(FrameType::Sealed),
+                "p8-canonical" => Some(FrameType::Index),
+                "p8-clear-precedence" | "p8-wrap-precedence" => Some(FrameType::Keys),
+                _ => None,
+            };
+            let mut report_opener = None;
+            let mut report_frames = std::collections::BTreeMap::new();
+            let mut report_notices = Vec::new();
             let mut live_keys = std::collections::BTreeMap::new();
             let mut temporary_keys = std::collections::BTreeMap::new();
             let mut folds = std::collections::BTreeMap::new();
@@ -916,11 +925,18 @@ fn frozen_audiences_and_damaged_frames_match_their_recipient_visible_evidence() 
             for part in wire.chunks(37) {
                 stream
                     .feed(part, |event| match event {
-                        Event::Sealing(purrdf_gts::v2::forward::SealNotice::Key {
-                            segment,
-                            finding,
-                        }) => {
-                            live_keys.insert(key_finding_slot(segment, finding), finding);
+                        Event::Opener(opener) if report_kind.is_some() => {
+                            report_opener = Some(opener);
+                        }
+                        Event::Sealing(notice) => {
+                            if report_kind.is_some() {
+                                report_notices.push(notice);
+                            }
+                            if let purrdf_gts::v2::forward::SealNotice::Key { segment, finding } =
+                                notice
+                            {
+                                live_keys.insert(key_finding_slot(segment, finding), finding);
+                            }
                         }
                         Event::Frame {
                             segment,
@@ -935,6 +951,9 @@ fn frozen_audiences_and_damaged_frames_match_their_recipient_visible_evidence() 
                                 (f.segment, f.position),
                                 (f.state, f.checks.payload, f.findings.sealing),
                             );
+                            if report_kind.is_some() {
+                                report_frames.insert((f.segment, f.position), f);
+                            }
                         }
                         Event::Arrival(arrival, _) => {
                             private_arrivals.push((arrival.segment, arrival.position));
@@ -951,18 +970,52 @@ fn frozen_audiences_and_damaged_frames_match_their_recipient_visible_evidence() 
                             (f.segment, f.position),
                             (f.state, f.checks.payload, f.findings.sealing),
                         );
+                        if report_kind.is_some() {
+                            report_frames.insert((f.segment, f.position), f.try_clone().unwrap());
+                        }
                     }
                 })
                 .unwrap();
             for change in final_point.iter() {
-                if let PointChange::Sealing {
-                    notice: purrdf_gts::v2::forward::SealNotice::Key { segment, finding },
-                    present,
-                } = change
-                {
+                if let PointChange::Sealing { notice, present } = change {
                     assert!(present);
-                    temporary_keys.insert(key_finding_slot(segment, finding), finding);
+                    if report_kind.is_some() {
+                        report_notices.push(notice);
+                    }
+                    if let purrdf_gts::v2::forward::SealNotice::Key { segment, finding } = notice {
+                        temporary_keys.insert(key_finding_slot(segment, finding), finding);
+                    }
                 }
+            }
+            if let Some(kind) = report_kind {
+                use purrdf_gts::v2::forward::{ForwardSegmentReport, SegmentProgressChange};
+
+                let frames: Vec<_> = report_frames.into_values().collect();
+                let [SegmentProgressChange::Set(progress)] =
+                    final_point.segments().collect::<Vec<_>>()[..]
+                else {
+                    panic!("expected one readable segment: {label:?}");
+                };
+                let end = final_point
+                    .iter()
+                    .find_map(|change| match change {
+                        PointChange::SegmentEnd(end) => end,
+                        _ => None,
+                    })
+                    .unwrap();
+                let mut segment =
+                    ForwardSegmentReport::new(report_opener.unwrap(), end, Some(progress));
+                segment.frames = &frames;
+                segment.sealing = &report_notices;
+                segment.uncommitted = final_point.iter().find_map(|change| match change {
+                    PointChange::UncommittedTail { segment: 0, tail } => tail,
+                    _ => None,
+                });
+                let mut encoded = Vec::new();
+                segment.write(&mut encoded).unwrap();
+                let actual = cbor::decode(&encoded, cbor::Limits::default()).unwrap();
+                let frozen = &file[1].as_array().unwrap()[0];
+                compare_report_frame_type(&actual, frozen, kind, label);
             }
             live_keys.extend(temporary_keys);
             assert_eq!(
@@ -1093,6 +1146,32 @@ fn frozen_audiences_and_damaged_frames_match_their_recipient_visible_evidence() 
             assert!(folds.is_empty());
         }
     }
+}
+
+fn compare_report_frame_type(
+    actual: &purrdf_lex::cbor::Value,
+    frozen: &purrdf_lex::cbor::Value,
+    kind: purrdf_gts::v2::FrameType,
+    label: (&json::Value, &json::Value),
+) {
+    let frames = |segment: &purrdf_lex::cbor::Value| {
+        segment.as_array().unwrap()[16]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|frame| {
+                let tag = frame.as_array().unwrap()[3].as_array().unwrap();
+                tag.get(1)
+                    .and_then(purrdf_lex::cbor::Value::as_integer)
+                    .and_then(|number| u64::try_from(number).ok())
+                    == Some(kind as u64)
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let expected = frames(frozen);
+    assert!(!expected.is_empty(), "{label:?}");
+    assert_eq!(frames(actual), expected, "forward frame records {label:?}");
 }
 
 fn key_finding_slot(

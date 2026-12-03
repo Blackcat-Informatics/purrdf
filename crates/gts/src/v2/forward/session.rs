@@ -964,7 +964,7 @@ impl EndChain<'_> {
             authenticates,
         );
         let mut fold = if forbidden {
-            findings.wire = Some(crate::v2::sealing::FORBIDDEN_INDEX);
+            findings.mark_sealing_wire(crate::v2::sealing::FORBIDDEN_INDEX);
             FrameFold::Opaque(OpaqueReason::Malformed)
         } else {
             FrameFold::checked(
@@ -3995,7 +3995,7 @@ impl Segment {
             }
         }
         if forbidden {
-            findings.wire = Some(crate::v2::sealing::FORBIDDEN_INDEX);
+            findings.mark_sealing_wire(crate::v2::sealing::FORBIDDEN_INDEX);
             fold = FrameFold::Opaque(OpaqueReason::Malformed);
         }
         let mut pending_key = None;

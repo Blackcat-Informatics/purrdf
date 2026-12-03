@@ -58,6 +58,8 @@ pub struct FrameFoldResult {
 pub struct FrameFindings {
     /// Failure to authenticate or admit a private opening.
     pub sealing: Option<super::SealFinding>,
+    pub(in crate::v2) sealing_wire: Option<(Option<WireError>, WireError)>,
+    pub(in crate::v2) inner_payload: bool,
     pub(super) rebuild_not_run: bool,
     pub(in crate::v2) admission: AdmissionFindings,
     /// One payload digest finding for each damaged unit in this frame.
@@ -84,6 +86,12 @@ pub(in crate::v2) struct AdmissionFindings {
 }
 
 impl FrameFindings {
+    pub(super) fn mark_sealing_wire(&mut self, cause: WireError) {
+        let outer = self.sealing_wire.map_or(self.wire, |(outer, _)| outer);
+        self.sealing_wire = Some((outer, cause));
+        self.wire = Some(cause);
+    }
+
     pub(super) fn retain_content(&mut self, checks: &mut super::ContentChecks) -> Vec<Option<u64>> {
         let skipped = std::mem::take(&mut checks.skipped_rebuilds);
         self.rebuild_not_run = !skipped.is_empty();

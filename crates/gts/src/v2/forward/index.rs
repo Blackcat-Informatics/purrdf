@@ -203,6 +203,8 @@ mod tests {
 
     #[test]
     fn prefix_and_eof_count_a_held_index_with_malformed_decoded_grammar() {
+        use purrdf_lex::cbor::{Limits, decode};
+
         let bytes = include_bytes!("../../../tests/fixtures/v2/P5/index-intact.bin");
         let opener = Item::first(bytes).unwrap().unwrap();
         let mut predecessor = Header::decode(opener).unwrap().identifier().unwrap();
@@ -254,10 +256,21 @@ mod tests {
             .unwrap();
         let mut cursor = ResultCursor::default();
         let mut live = None;
+        let mut sealed_report = Vec::new();
         let before = stream
             .result_delta(false, &mut cursor, |change| {
                 if let FrameFoldChange::Set(frame) = change {
                     live = Some(frame.findings);
+                    // Apply the reporter's independent late-layout notice to
+                    // this native index record without changing its wire checks.
+                    let notice = crate::v2::forward::SealNotice::ClearIndexLayout {
+                        segment: frame.segment,
+                        canonical_header: None,
+                        earlier_indexes: true,
+                    };
+                    frame
+                        .write_read_result_with_sealing(None, &[], &[notice], &mut sealed_report)
+                        .unwrap();
                 }
             })
             .unwrap();
@@ -277,6 +290,18 @@ mod tests {
         assert_eq!(live.as_ref(), Some(index));
         assert_eq!(index.wire, None);
         assert!(matches!(index.content, Some(ContentFinding::Malformed(_))));
+        let record = decode(&sealed_report, Limits::default()).unwrap();
+        let fields = record.as_array().unwrap();
+        assert_eq!(fields[8], decode(&[0x82, 3, 2], Limits::default()).unwrap());
+        let [layout] = fields[10].as_array().unwrap().as_slice() else {
+            panic!("the late layout must replace the earlier content finding");
+        };
+        let fields = layout.as_array().unwrap();
+        assert_eq!(fields[0], decode(&[7], Limits::default()).unwrap());
+        assert_eq!(
+            fields[1],
+            decode(&[0x82, 2, 10], Limits::default()).unwrap()
+        );
         let after = stream.result_delta(false, &mut cursor, |_| {}).unwrap();
         assert!(after.iter().next().is_none());
     }
