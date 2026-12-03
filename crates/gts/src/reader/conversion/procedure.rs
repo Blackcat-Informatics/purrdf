@@ -382,16 +382,19 @@ fn fold_source<'a>(
     let mut segments = 0_u64;
     let mut signatures = 0_u64;
     let mut saw_header = false;
-    if let Some(offset) = first_item_capacity_violation(&read.items, capacity.read) {
-        return Err(stop(ConversionReason::SourceExceedsCapacity, offset));
-    }
     let layout_stop = first_streamable_layout_violation(&read.items)?;
 
-    for item in read.items {
+    for (ordinal, item) in read.items.into_iter().enumerate() {
         let extent = match &item {
             SourceItem::Complete(item) => &item.extent,
             SourceItem::Unframed(extent) => extent,
         };
+        let stored = extent.end.saturating_sub(extent.start);
+        if ordinal as u64 >= capacity.read.items
+            || stored > capacity.read.payload.stored_bytes_per_frame
+        {
+            return Err(stop(ConversionReason::SourceExceedsCapacity, extent.start));
+        }
         let SourceItem::Complete(item) = item else {
             return Err(stop(ConversionReason::SourceDamaged, extent.start));
         };
@@ -422,26 +425,47 @@ fn fold_source<'a>(
             return Err(stop(ConversionReason::SourceDamaged, offset));
         }
         let kind = frame_kind(item.fields);
-        let transformed = field(item.fields, "x", offset)?;
-        if transformed.is_some_and(|chain| chain.array().is_none()) {
-            return Err(stop(ConversionReason::SourceNotDecodable, offset));
-        }
-        let limit =
-            usize::try_from(capacity.read.payload.decoded_bytes_per_frame).unwrap_or(usize::MAX);
-        let mut admission = FixedTransformAdmission::new(limit);
-        let payload = decode_payload(
-            item.fields,
-            &current_catalog,
-            matches!(kind, Ok(FrameKind::Blob)),
-            &mut admission,
-        )
-        .map_err(|error| map_payload_error(error, offset))?;
-        let decoded = u64::try_from(payload.decoded_len()).unwrap_or(u64::MAX);
-        decoded_total = decoded_total.saturating_add(decoded);
-        if decoded > capacity.read.payload.decoded_bytes_per_frame
-            || decoded_total > capacity.read.payload.decoded_bytes_per_read
-        {
-            return Err(stop(ConversionReason::SourceExceedsCapacity, offset));
+        let chain = field(item.fields, "x", offset)?;
+        let mut charge = |len| {
+            let decoded = u64::try_from(len).unwrap_or(u64::MAX);
+            decoded_total = decoded_total.saturating_add(decoded);
+            if decoded > capacity.read.payload.decoded_bytes_per_frame
+                || decoded_total > capacity.read.payload.decoded_bytes_per_read
+            {
+                return Err(stop(ConversionReason::SourceExceedsCapacity, offset));
+            }
+            Ok(())
+        };
+        let payload = if chain.is_none_or(|chain| chain.array().is_some()) {
+            let limit = usize::try_from(capacity.read.payload.decoded_bytes_per_frame)
+                .unwrap_or(usize::MAX);
+            let mut admission = FixedTransformAdmission::new(limit);
+            match decode_payload(
+                item.fields,
+                &current_catalog,
+                matches!(kind, Ok(FrameKind::Blob)),
+                &mut admission,
+            ) {
+                Ok(payload) => {
+                    charge(payload.decoded_len())?;
+                    Some(payload)
+                }
+                Err(error @ (PayloadError::Unavailable { .. } | PayloadError::Damaged(_))) => {
+                    if let Some(decoded) = error.decoded_extent() {
+                        charge(decoded)?;
+                    }
+                    None
+                }
+                Err(error) => return Err(map_payload_error(error, offset)),
+            }
+        } else {
+            None
+        };
+        // The decode attempt above determines the capacity outcome. If no
+        // limit refused the item, structural and link damage precede any
+        // transform or decoded payload refusal.
+        if matches!(kind, Err(ConversionReason::SourceDamaged)) {
+            return Err(stop(ConversionReason::SourceDamaged, offset));
         }
         let id = identity(
             item.fields,
@@ -453,6 +477,7 @@ fn fold_source<'a>(
         if actual_previous.as_ref() != previous.as_ref() {
             return Err(stop(ConversionReason::SourceDamaged, offset));
         }
+        let payload = payload.ok_or_else(|| stop(ConversionReason::SourceNotDecodable, offset))?;
         let kind = kind.map_err(|reason| stop(reason, offset))?;
         if kind == FrameKind::Index {
             validate_index(&payload, &segment_ids).map_err(|reason| stop(reason, offset))?;
@@ -470,21 +495,6 @@ fn fold_source<'a>(
     }
     let mapped = file.map().map_err(map_file_error)?;
     Ok((mapped, segments, signatures))
-}
-
-fn first_item_capacity_violation(
-    items: &[SourceItem<'_>],
-    capacity: v2::ReadCapacity,
-) -> Option<u64> {
-    items.iter().enumerate().find_map(|(ordinal, item)| {
-        let extent = match item {
-            SourceItem::Complete(item) => &item.extent,
-            SourceItem::Unframed(extent) => extent,
-        };
-        let stored = extent.end.saturating_sub(extent.start);
-        ((ordinal as u64 >= capacity.items) || stored > capacity.payload.stored_bytes_per_frame)
-            .then_some(extent.start)
-    })
 }
 
 fn first_streamable_layout_violation(
@@ -587,6 +597,9 @@ fn validate_index(
     else {
         return Err(ConversionReason::SourceNotDecodable);
     };
+    if payload.major() != head::MAP {
+        return Err(ConversionReason::SourceNotDecodable);
+    }
     let count_field = payload
         .get("count")
         .map_err(|_| ConversionReason::SourceDamaged)?;
@@ -829,6 +842,68 @@ mod tests {
 
     fn target(kind: &str, field: &str, value: Value) -> Value {
         map(vec![("kind", kind.into()), (field, value)])
+    }
+
+    #[test]
+    fn index_payload_shape_and_durability_claims_have_distinct_stops() {
+        let offset = Writer::new("generic").into_bytes().len() as u64;
+        for (payload, expected) in [
+            (
+                Value::Array(Vec::new()),
+                Some(ConversionReason::SourceNotDecodable),
+            ),
+            (map(vec![("count", 0_u64.into())]), None),
+            (
+                map(vec![("count", 1_u64.into())]),
+                Some(ConversionReason::SourceDamaged),
+            ),
+        ] {
+            let mut writer = Writer::new("generic");
+            writer.add_frame("index", Some(payload), None, None, None);
+            let result = convert(&writer.into_bytes(), ConversionCapacity::default());
+            if let Some(reason) = expected {
+                let expected = ConversionStop { reason, offset };
+                assert!(matches!(result, Err(ConversionError::Stopped(stop)) if stop == expected));
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_broken_source_link_precedes_a_refused_transform_after_capacity() {
+        let header = Writer::new("generic").into_bytes();
+        let offset = header.len() as u64;
+        let Some(ConversionItem::Complete { fields, .. }) = ConversionItems::new(&header).next()
+        else {
+            panic!("the source starts with a complete writer header");
+        };
+        let head = digest_field(field(fields, "id", 0).unwrap()).unwrap();
+        for (prev, invalid_transform, decoded_limit, reason) in [
+            (head, true, u64::MAX, ConversionReason::SourceNotDecodable),
+            ([0; 32], true, u64::MAX, ConversionReason::SourceDamaged),
+            ([0; 32], false, 0, ConversionReason::SourceExceedsCapacity),
+        ] {
+            let mut frame = vec![
+                ("t".into(), "terms".into()),
+                ("prev".into(), Value::Bytes(prev.to_vec())),
+                ("d".into(), Value::Array(Vec::new())),
+            ];
+            if invalid_transform {
+                frame.push(("x".into(), 0_u64.into()));
+            }
+            let id = crate::wire::content_id(&frame);
+            frame.push(("id".into(), Value::Bytes(id)));
+            let mut source = header.clone();
+            source.extend(cbor::encode(&Value::Map(frame)));
+            let mut capacity = ConversionCapacity::default();
+            capacity.read.payload.decoded_bytes_per_frame = decoded_limit;
+            let expected = ConversionStop { reason, offset };
+            assert!(matches!(
+                convert(&source, capacity),
+                Err(ConversionError::Stopped(stop)) if stop == expected
+            ));
+        }
     }
 
     #[test]
@@ -1125,6 +1200,48 @@ mod tests {
     }
 
     #[test]
+    fn an_extra_triple_component_is_checked_for_damage_before_shape() {
+        for (extra, reason) in [
+            (None, None),
+            (Some(0_u64), Some(ConversionReason::UnrepresentableTerm)),
+            (Some(3_u64), Some(ConversionReason::SourceDamaged)),
+        ] {
+            let mut writer = Writer::new("generic");
+            let mut ids = vec![0_u64.into(), 1_u64.into(), 2_u64.into()];
+            ids.extend(extra.map(Value::from));
+            writer.add_frame(
+                "terms",
+                Some(Value::Array(vec![
+                    term(0, "urn:subject"),
+                    term(0, "urn:predicate"),
+                    term(0, "urn:object"),
+                    map(vec![("k", 3_u64.into()), ("tt", Value::Array(ids))]),
+                ])),
+                None,
+                None,
+                None,
+            );
+            writer.add_frame("quads", Some(Value::Array(vec![row(3)])), None, None, None);
+            let source = writer.into_bytes();
+            let Some(ConversionItem::Complete { extent, .. }) =
+                ConversionItems::new(&source).next()
+            else {
+                panic!("the source starts with a complete writer header");
+            };
+            let outcome = convert(&source, ConversionCapacity::default());
+            if let Some(reason) = reason {
+                let expected = ConversionStop {
+                    reason,
+                    offset: extent.end,
+                };
+                assert!(matches!(outcome, Err(ConversionError::Stopped(stop)) if stop == expected));
+            } else {
+                outcome.unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn item_capacity_precedes_source_semantics() {
         let error = convert(
             &[0xff],
@@ -1147,28 +1264,41 @@ mod tests {
 
         let writer = Writer::new("generic");
         let mut source = writer.into_bytes();
-        let refused_offset = u64::try_from(source.len()).unwrap();
+        let header_len = source.len();
+        let refused_offset = u64::try_from(header_len).unwrap();
         source.extend(cbor::encode(&map(vec![
             ("t", "terms".into()),
             ("t", "quads".into()),
+            ("d", Value::Bytes(vec![0; header_len])),
         ])));
-        let error = convert(
-            &source,
-            ConversionCapacity {
-                read: v2::ReadCapacity {
-                    items: 1,
-                    ..v2::ReadCapacity::default()
-                },
-                ..ConversionCapacity::default()
-            },
-        )
-        .unwrap_err();
-        assert!(matches!(
-            error,
-            ConversionError::Stopped(ConversionStop {
-                reason: ConversionReason::SourceExceedsCapacity,
-                offset
-            }) if offset == refused_offset
-        ));
+        let mut damaged = source.clone();
+        let magic = damaged[..header_len]
+            .windows(4)
+            .position(|field| field == b"GTS1")
+            .unwrap();
+        damaged[magic + 3] = b'2';
+
+        let mut item_limit = ConversionCapacity::default();
+        item_limit.read.items = 1;
+        let mut stored_limit = ConversionCapacity::default();
+        stored_limit.read.payload.stored_bytes_per_frame = refused_offset;
+        for capacity in [item_limit, stored_limit] {
+            let error = convert(&source, capacity).unwrap_err();
+            assert!(matches!(
+                error,
+                ConversionError::Stopped(ConversionStop {
+                    reason: ConversionReason::SourceExceedsCapacity,
+                    offset
+                }) if offset == refused_offset
+            ));
+            let error = convert(&damaged, capacity).unwrap_err();
+            assert!(matches!(
+                error,
+                ConversionError::Stopped(ConversionStop {
+                    reason: ConversionReason::SourceDamaged,
+                    offset: 0
+                })
+            ));
+        }
     }
 }

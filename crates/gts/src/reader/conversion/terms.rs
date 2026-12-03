@@ -338,24 +338,28 @@ fn read_term<'a>(
             }
         }
         TermKind::Triple => {
-            let mut nodes = raw
+            let nodes = raw
                 .get("tt")?
                 .and_then(StructuralItem::array)
                 .ok_or(Finding::Shape)?;
             let mut triple = [0; 3];
+            let mut slots = triple.iter_mut();
             let mut malformed = false;
-            for node in &mut triple {
-                match nodes
-                    .next()
-                    .transpose()?
-                    .map(|item| reference(item, base, id))
-                {
-                    Some(Ok(id)) => *node = id,
-                    Some(Err(Failure::Semantic(Finding::Shape))) | None => malformed = true,
-                    Some(Err(error)) => return Err(error),
+            for node in nodes {
+                let slot = slots.next();
+                match reference(node?, base, id) {
+                    Ok(id) => {
+                        if let Some(slot) = slot {
+                            *slot = id;
+                        } else {
+                            malformed = true;
+                        }
+                    }
+                    Err(Failure::Semantic(Finding::Shape)) => malformed = true,
+                    Err(error) => return Err(error),
                 }
             }
-            if malformed || nodes.next().transpose()?.is_some() {
+            if malformed || slots.next().is_some() {
                 return Err(Finding::Shape.into());
             }
             if !prior(triple[0]).is_some_and(SourceTerm::is_resource)
