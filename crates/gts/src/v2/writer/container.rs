@@ -3,19 +3,16 @@
 
 //! Physical emission of a validated container export.
 
-use std::io;
+use std::io::{self, Write};
 
 use crate::FastMap;
 use crate::v2::{
-    Binding, Line, Profile, RdfFold, ReferenceFold, Referent, ResolvedLeaf, Term, TermId,
-    ValueName,
+    Binding, Line, RdfFold, ReferenceFold, Referent, ResolvedLeaf, Term, TermId, ValueName,
     fields::push,
     profile::container::facts::{Facts, Property},
 };
 
-use super::{
-    Buffer, Digest, ReferenceRecords, SegmentWriteError, SegmentWriter, rdf::RdfFrameSink,
-};
+use super::{Digest, ReferenceRecords, SegmentWriteError, SegmentWriter, rdf::RdfFrameSink};
 
 mod archive;
 pub use archive::{ContainerWriteError, append_container_export};
@@ -90,11 +87,6 @@ struct PreparedExport<'a> {
     id: TermId,
     observations: Vec<Observation<'a>>,
     export_rows: Vec<Line>,
-}
-
-struct EncodedExport {
-    bytes: Vec<u8>,
-    commits: ContainerExportCommits,
 }
 
 /// The commits emitted by a successful append.
@@ -245,21 +237,10 @@ fn prepare<'a>(
     })
 }
 
-fn encode(export: &PreparedExport<'_>) -> Result<EncodedExport, SegmentWriteError> {
-    let writer = SegmentWriter::open(
-        Buffer::default(),
-        None,
-        None,
-        Some(Profile::Container),
-        None,
-    )?;
-    write_export(export, writer)
-}
-
-fn write_export(
+fn write_export<W: Write>(
     export: &PreparedExport<'_>,
-    mut writer: SegmentWriter<Buffer>,
-) -> Result<EncodedExport, SegmentWriteError> {
+    mut writer: SegmentWriter<W>,
+) -> Result<ContainerExportCommits, SegmentWriteError> {
     // Every row and binding uses the same dictionary. In particular, the
     // blank graph in an observation row is the name emitted in its graph rows.
     if export.fold.has_held_rows() || export.fold.annotation_width_exceeded() {
@@ -285,14 +266,11 @@ fn write_export(
     writer.write_lines(|| export.export_rows.iter().copied(), 0)?;
     bind(&mut writer, export.id, Referent::State(state))?;
     let closing = writer.add_commit()?;
-    Ok(EncodedExport {
-        bytes: writer.into_inner().0,
-        commits: ContainerExportCommits { state, closing },
-    })
+    Ok(ContainerExportCommits { state, closing })
 }
 
 fn bind(
-    writer: &mut SegmentWriter<Buffer>,
+    writer: &mut SegmentWriter<impl Write>,
     id: TermId,
     referent: Referent,
 ) -> Result<(), SegmentWriteError> {
@@ -315,7 +293,7 @@ fn bind(
 mod tests {
     use super::*;
     use crate::v2::{
-        ContainerCheck, FrameType, Header, Item, LiteralValue, ProfileCheck, ReadCapacity,
+        ContainerCheck, FrameType, Header, Item, LiteralValue, Profile, ProfileCheck, ReadCapacity,
         ReadGraph, ReadLimits, TypedValue, read,
     };
 
@@ -444,14 +422,24 @@ mod tests {
 
     #[test]
     fn named_export_state_contains_the_ordered_graph_and_blob_before_its_metadata() {
+        let mut archive = Vec::new();
         let (fold, id, blob) = authored_export("first", None);
-        let prepared = prepare(fold, id, &blob).unwrap();
-        let encoded = encode(&prepared).unwrap();
-        let opener = Header::decode(Item::first(&encoded.bytes).unwrap().unwrap()).unwrap();
+        let mut limits = ReadLimits::default();
+        limits.second_generation.items = 1;
+        assert!(matches!(
+            append_container_export(&mut archive, fold, id, &blob, limits),
+            Err(ContainerWriteError::History { .. })
+        ));
+        assert_eq!(archive, [] as [u8; 0]);
+
+        let (fold, id, blob) = authored_export("first", None);
+        let commits =
+            append_container_export(&mut archive, fold, id, &blob, ReadLimits::default()).unwrap();
+        let opener = Header::decode(Item::first(&archive).unwrap().unwrap()).unwrap();
         assert_eq!(opener.registry_version().get(), 1);
         assert_eq!(opener.profile().unwrap().get(), Profile::Container as u64);
         assert!(opener.canonical().is_none());
-        let ReadGraph::Second(file) = read(&encoded.bytes, ReadCapacity::default()).unwrap() else {
+        let ReadGraph::Second(file) = read(&archive, ReadCapacity::default()).unwrap() else {
             panic!("expected generation 2 archive");
         };
         assert_eq!(file.profile_violations, []);
@@ -502,7 +490,7 @@ mod tests {
             ]
             .map(|kind| kind as u64)
         );
-        let state = file.read_state(&encoded.commits.state).unwrap().unwrap();
+        let state = file.read_state(&commits.state).unwrap().unwrap();
         assert!(
             state
                 .rdf
@@ -526,21 +514,22 @@ mod tests {
                 .iter()
                 .all(|b| matches!(b.referent, Referent::Blob(_)))
         );
-        let closed = file.read_state(&encoded.commits.closing).unwrap().unwrap();
+        let closed = file.read_state(&commits.closing).unwrap().unwrap();
         assert!(
             closed
                 .references
                 .bindings
                 .iter()
-                .any(|b| b.referent == Referent::State(encoded.commits.state))
+                .any(|b| b.referent == Referent::State(commits.state))
         );
     }
 
     #[test]
     fn incompatible_blob_update_leaves_prefix_unchanged_and_append_uses_its_own_registry() {
         let (fold, id, blob) = authored_export("first", None);
+        let mut archive = Vec::new();
         let writer = SegmentWriter::open_registry(
-            Buffer::default(),
+            &mut archive,
             2,
             None,
             None,
@@ -548,9 +537,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let mut archive = write_export(&prepare(fold, id, &blob).unwrap(), writer)
-            .unwrap()
-            .bytes;
+        write_export(&prepare(fold, id, &blob).unwrap(), writer).unwrap();
         let opener = Header::decode(Item::first(&archive).unwrap().unwrap()).unwrap();
         assert_eq!(opener.registry_version().get(), 2);
         let prefix = archive.clone();

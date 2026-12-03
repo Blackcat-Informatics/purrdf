@@ -3,7 +3,11 @@
 
 //! One-shot validation of the actual destination archive and its proposed suffix.
 
-use std::{collections::TryReserveError, fmt};
+use std::{
+    collections::TryReserveError,
+    fmt,
+    io::{self, Write},
+};
 
 use purrdf_hash::{error::ErrorValue, hex::Lower};
 
@@ -17,7 +21,10 @@ use crate::v2::{
     read_with_limits,
 };
 
-use super::{ContainerBlob, ContainerExportCommits, SegmentWriteError, encode, prepare};
+use super::{
+    ContainerBlob, ContainerExportCommits, SegmentWriteError, SegmentWriter, prepare, write_export,
+};
+use crate::v2::writer::write_buffer;
 
 /// An export could not be appended to the archive.
 #[derive(Debug)]
@@ -236,7 +243,9 @@ fn line_parts(line: &Line) -> impl ExactSizeIterator<Item = ErrorValue<'_>> {
 /// destination prefix is rewritten.
 ///
 /// The native whole reader checks the existing bytes and the candidate with
-/// `limits`. A failed append leaves the contents of `archive` unchanged.
+/// `limits`. These are read limits, not an allocation budget for the writer.
+/// The writer appends directly to the destination without staging another
+/// encoded suffix. A failed append leaves the contents of `archive` unchanged.
 /// # Errors
 /// Returns a native read, write, fold or storage failure, an invalid authored
 /// export, or incompatible archive history.
@@ -272,28 +281,55 @@ pub fn append_container_export(
     }
 
     let plan = prepare(fold, export, blobs)?;
-    let encoded = encode(&plan).map_err(ContainerWriteError::Write)?;
-    let prefix_length = archive.len();
-    archive.try_reserve(encoded.bytes.len())?;
-    archive.extend_from_slice(&encoded.bytes);
-    let state = Referent::State(encoded.commits.state);
-    let checked = match read_archive(archive, limits) {
-        Ok(graph)
-            if matches!(
-                graph.references.referents.get(&state),
-                Some(ResolvedReferent::State(_))
-            ) =>
-        {
-            Ok(())
-        }
-        Ok(_) => Err(ContainerWriteError::Binding(state)),
-        Err(error) => Err(error),
-    };
-    if let Err(error) = checked {
-        archive.truncate(prefix_length);
-        return Err(error);
+    let mut append = UncommittedAppend::new(archive);
+    let writer = SegmentWriter::open(&mut append, None, None, Some(Profile::Container), None)
+        .map_err(SegmentWriteError::from)
+        .map_err(ContainerWriteError::Write)?;
+    let commits = write_export(&plan, writer).map_err(ContainerWriteError::Write)?;
+    let state = Referent::State(commits.state);
+    let graph = read_archive(append.archive, limits)?;
+    if !matches!(
+        graph.references.referents.get(&state),
+        Some(ResolvedReferent::State(_))
+    ) {
+        return Err(ContainerWriteError::Binding(state));
     }
-    Ok(encoded.commits)
+    append.committed = true;
+    Ok(commits)
+}
+
+struct UncommittedAppend<'a> {
+    archive: &'a mut Vec<u8>,
+    prefix_length: usize,
+    committed: bool,
+}
+
+impl<'a> UncommittedAppend<'a> {
+    fn new(archive: &'a mut Vec<u8>) -> Self {
+        Self {
+            prefix_length: archive.len(),
+            archive,
+            committed: false,
+        }
+    }
+}
+
+impl Write for UncommittedAppend<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        write_buffer(self.archive, bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for UncommittedAppend<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.archive.truncate(self.prefix_length);
+        }
+    }
 }
 
 #[expect(

@@ -604,14 +604,18 @@ pub(in crate::v2) struct Buffer(Vec<u8>);
 
 impl Write for Buffer {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.try_reserve(bytes.len()).map_err(io::Error::other)?;
-        self.0.extend_from_slice(bytes);
-        Ok(bytes.len())
+        write_buffer(&mut self.0, bytes)
     }
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+fn write_buffer(buffer: &mut Vec<u8>, bytes: &[u8]) -> io::Result<usize> {
+    buffer.try_reserve(bytes.len()).map_err(io::Error::other)?;
+    buffer.extend_from_slice(bytes);
+    Ok(bytes.len())
 }
 
 struct HashingWriter<'a, W> {
