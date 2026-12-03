@@ -481,7 +481,9 @@ fn apply_point_changes(observation: &mut Observation, changes: &PointChanges) {
             PointChange::Authentication(value) => observation.point.authentication = value,
             PointChange::EndRecovery(value) => observation.recovery = value,
             PointChange::Storage(value) => observation.storage = value,
-            PointChange::ProjectedStorage { .. } | PointChange::Sealing { .. } => {}
+            PointChange::ProjectedStorage { .. }
+            | PointChange::Sealing { .. }
+            | PointChange::Profile { .. } => {}
         }
     }
 }
@@ -2802,6 +2804,7 @@ fn stream_projection_delivers_terms_then_rows_then_suppression_entries() {
                     }
                     Event::UnknownItem { .. } | Event::SnapshotPublication { .. } => panic!("this fixture has neither an unknown item nor a snapshot publication"),
                     Event::Signatures { .. } => panic!("the fixture has no signatures"),
+                    Event::Profile(finding) => panic!("the fixture has no profile: {finding:?}"),
                     Event::Storage { segment, finding } => {
                         panic!("unexpected storage finding in segment {segment}: {finding:?}");
                     }

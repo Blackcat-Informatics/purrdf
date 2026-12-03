@@ -231,9 +231,32 @@ pub struct ResultCursor {
     projected_storage: Vec<StorageFinding>,
     openers: Vec<super::SegmentOpener>,
     sealing: Vec<super::SealNotice>,
+    profile: Vec<crate::v2::ProfileViolation>,
 }
 
 impl ResultCursor {
+    pub(super) fn advance_profile(
+        &mut self,
+        mut profile: Vec<crate::v2::ProfileViolation>,
+        changes: &mut PointChanges,
+    ) -> Result<(), ReadFailure> {
+        profile.sort_unstable_by_key(|finding| finding.key());
+        let mut previous = self.profile.iter().peekable();
+        for &finding in &profile {
+            while let Some(old) = previous.next_if(|old| old.key() < finding.key()) {
+                changes.profile(*old, false)?;
+            }
+            if previous.next_if(|old| old.key() == finding.key()) != Some(&finding) {
+                changes.profile(finding, true)?;
+            }
+        }
+        for old in previous {
+            changes.profile(*old, false)?;
+        }
+        self.profile = profile;
+        Ok(())
+    }
+
     pub(super) fn advance(
         &mut self,
         observation: &Observation,
@@ -459,6 +482,17 @@ impl PointChanges {
         )?)
     }
 
+    fn profile(
+        &mut self,
+        finding: crate::v2::ProfileViolation,
+        present: bool,
+    ) -> Result<(), ReadFailure> {
+        Ok(crate::v2::fields::push(
+            &mut self.projections,
+            PointChange::Profile { finding, present },
+        )?)
+    }
+
     fn project_storage(
         &mut self,
         offset: u64,
@@ -476,6 +510,14 @@ impl PointChanges {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PointChange {
+    /// Replace or withdraw a temporary profile finding. A withdrawal does
+    /// not erase a settled event for the same segment, position and check.
+    Profile {
+        /// The affected segment, item and check, with its observed count.
+        finding: crate::v2::ProfileViolation,
+        /// True to set the projection and false to withdraw it.
+        present: bool,
+    },
     /// Replace or withdraw temporary sealing evidence. Withdrawal reveals the settled event, if any.
     Sealing {
         /// The affected segment and earlier item or indexes.

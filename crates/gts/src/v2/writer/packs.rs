@@ -85,13 +85,13 @@ impl Pack {
         head::write_head(&mut payload, head::ARRAY, self.count as u64)?;
         payload.write_all(&self.directory.0)?;
         head::write_bytes(&mut payload, &self.bodies.0)?;
+        let position = writer.range.count().get() - 1;
         writer.append(FrameType::Pack, &payload.0, |output| {
             head::write_head(output, head::ARRAY, 2)?;
             head::write_head(output, head::UNSIGNED, self.count as u64)?;
             head::write_head(output, head::UNSIGNED, self.unit_bytes)
         })?;
         if let Some(index) = &mut writer.index {
-            let position = writer.range.count().get() - 2;
             for (digest, member) in self.units.drain(..) {
                 index
                     .content

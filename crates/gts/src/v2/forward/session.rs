@@ -14,15 +14,16 @@ use crate::v2::parity::{
     forward::{SpanHistory, UnprotectedTail},
     ordinary_item_passes,
 };
+use crate::v2::profile::{Cadence, ParityCadence, is_stream};
 use crate::v2::rdf::UNIT_CONTEXT;
 use crate::v2::read::{VisibilityProgress, past_outcome};
 use crate::v2::signature::{AuthenticationProgress, SignatureScope};
 use crate::v2::{
     CommitCheck, DIGEST_LENGTH, FileEnd, FormedBudget, FrameEnvelope, FrameField, FrameType,
     Generation, Header, Item, ItemKind, LinkCheck, LinkState, MalformedReason, ParityCheck,
-    ParityFindingKind, PayloadBudget, PayloadOutcome, PayloadState, ReadCapacity, ReadFailure,
-    ResyncPast, ResyncReach, SegmentAuthentication, SignatureCheck, SignatureInputs, StoredState,
-    UnknownFrameType, Visibility, WireError,
+    ParityFindingKind, PayloadBudget, PayloadOutcome, PayloadState, ProfileViolation, ReadCapacity,
+    ReadFailure, ResyncPast, ResyncReach, SegmentAuthentication, SignatureCheck, SignatureInputs,
+    StoredState, StreamCheck, UnknownFrameType, Visibility, WireError,
 };
 
 use super::arrival::{Arrival, ArrivalFinality, ArrivalKind, ArrivalStatus};
@@ -50,6 +51,8 @@ type Digest = [u8; DIGEST_LENGTH];
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Event<'a> {
+    /// A live stream profile finding that no longer depends on future items.
+    Profile(ProfileViolation),
     /// Settled sealing evidence at a key declaration, its first use, or earlier clear indexes.
     Sealing(super::SealNotice),
     /// A segment begins with the reported opener state and findings.
@@ -532,6 +535,7 @@ struct EndBudgets<'a> {
 }
 
 pub(super) enum EndEvent {
+    Profile(ProfileViolation),
     Opener(SegmentOpener),
     Frame(FrameFoldResult),
     Storage(StorageFinding),
@@ -582,6 +586,8 @@ struct EndChain<'a> {
     spans: SpanHistory<'a>,
     file_end: FileEnd,
     storage: Storage<'a>,
+    cadence: Option<Cadence>,
+    profile_parity: Option<ParityCadence>,
 }
 
 #[derive(Clone, Copy)]
@@ -612,9 +618,23 @@ impl<'a> EndExtent<'a> {
         }
         Ok(())
     }
+
+    fn logical_span(self, spans: &SpanHistory<'_>) -> core::ops::Range<u64> {
+        let start = self.staged.unwrap_or_else(|| spans.position());
+        start..start + self.length
+    }
 }
 
 impl EndChain<'_> {
+    fn project_interval(&self, output: &mut EndOutput<'_>) {
+        if let Some(finding) = self
+            .cadence
+            .and_then(|cadence| cadence.finding(self.ordinal))
+        {
+            (output.deliver)(EndEvent::Profile(finding));
+        }
+    }
+
     fn opaque(
         &mut self,
         extent: EndExtent<'_>,
@@ -623,6 +643,12 @@ impl EndChain<'_> {
     ) -> Result<(), ReadFailure> {
         self.storage
             .frame(extent.offset, extent.length, None, emit)?;
+        if let Some(profile) = &mut self.profile_parity
+            && let Some(missing) =
+                profile.advance(self.next_position, extent.logical_span(&self.spans))
+        {
+            self.storage.hold_missing_spans(missing);
+        }
         extent.record(&mut self.spans, false)?;
         self.next_position += 1;
         if !closing {
@@ -739,6 +765,7 @@ impl EndChain<'_> {
             }
         }
         if !envelope.transparent() {
+            let span = extent.logical_span(&self.spans);
             extent.record(
                 &mut self.spans,
                 ordinary_item_passes(
@@ -748,6 +775,19 @@ impl EndChain<'_> {
                     matches!(payload, ParityPayload::Verified),
                 ),
             )?;
+            if let Some(profile) = &mut self.profile_parity {
+                if let Some(missing) = profile.advance(self.next_position, span) {
+                    self.storage.hold_missing_spans(missing);
+                }
+                self.storage.due_spans(|position, count| {
+                    (budget.output.deliver)(EndEvent::Profile(ProfileViolation::stream(
+                        self.ordinal,
+                        StreamCheck::ParityMissing,
+                        position,
+                        count,
+                    )));
+                });
+            }
         }
         let stopped = self.content_stopped;
         self.content_stopped |= matches!(wire.unknown_type, Some(UnknownFrameType::Critical(_)));
@@ -767,6 +807,11 @@ impl EndChain<'_> {
             )?;
             let check = self.parity.record(observation);
             parity_unknown = matches!(check, ParityCheck::UnknownGeometry { .. });
+            if let Some(profile) = &mut self.profile_parity
+                && let Some(span) = check.stream_profile_span(&envelope)
+            {
+                profile.parity(self.next_position, span);
+            }
             findings.parity = Segment::report_parity(&mut self.spans, check);
         }
         let ordinary = self.chain.range().count().get() - 1;
@@ -775,6 +820,16 @@ impl EndChain<'_> {
             .retain(link, claim)
             .map_err(crate::v2::SegmentCheckError::Range)
             .map_err(ReadFailure::Segment)?;
+        if link.effective_identifier.is_some()
+            && let Some(cadence) = &mut self.cadence
+            && let Some(finding) = cadence.frame(
+                self.ordinal,
+                self.next_position,
+                commit.is_some_and(|commit| commit.valid),
+            )
+        {
+            (budget.output.deliver)(EndEvent::Profile(finding));
+        }
         if self.registry.get() >= crate::v2::snapshot::transport::REGISTRY.get() {
             self.storage.snapshot.frame(
                 extent.offset,
@@ -1003,6 +1058,8 @@ struct Segment {
     storage: Storage<'static>,
     content_stopped: bool,
     file_end: FileEnd,
+    cadence: Option<Cadence>,
+    profile_parity: Option<ParityCadence>,
 }
 
 fn record_frame_end(
@@ -1222,6 +1279,7 @@ impl<'keys> Stream<'keys> {
         let mut storage = Vec::new();
         let mut openers = Vec::new();
         let mut sealing = Vec::new();
+        let mut profile = Vec::new();
         let mut record = |item| {
             if admission.is_ok() {
                 admission = match item {
@@ -1230,6 +1288,7 @@ impl<'keys> Stream<'keys> {
                     EndEvent::Storage(finding) => crate::v2::fields::push(&mut storage, finding),
                     EndEvent::MalformedItem => Ok(()),
                     EndEvent::Sealing(notice) => crate::v2::fields::push(&mut sealing, notice),
+                    EndEvent::Profile(finding) => crate::v2::fields::push(&mut profile, finding),
                 };
             }
         };
@@ -1240,7 +1299,10 @@ impl<'keys> Stream<'keys> {
             self.retained_observation(false, &mut self.context.payload.clone(), &mut output)?
         };
         admission?;
-        cursor.advance(&observation, folds, storage, openers, sealing, deliver)
+        let mut changes =
+            cursor.advance(&observation, folds, storage, openers, sealing, deliver)?;
+        cursor.advance_profile(profile, &mut changes)?;
+        Ok(changes)
     }
 
     /// Supply the current EOF summary and the fold states of frames considered
@@ -1376,7 +1438,9 @@ impl<'keys> Stream<'keys> {
             storage: self.storage_findings(),
         };
         let point = &mut observation.point;
-        if (end && !point.end) || (self.pending.is_none() && self.complete_loss.is_none()) {
+        let read_failed = end && !point.end;
+        let pending = self.pending.is_some() || self.complete_loss.is_some();
+        if read_failed || !pending {
             if let Some(record) = self
                 .segment
                 .as_ref()
@@ -1386,6 +1450,34 @@ impl<'keys> Stream<'keys> {
             {
                 point.left_out += 1;
                 (output.deliver)(EndEvent::Frame(record));
+            }
+            if read_failed
+                && pending
+                && (self
+                    .segment
+                    .as_ref()
+                    .is_some_and(|segment| segment.cadence.is_some())
+                    || self.complete_loss.is_some())
+            {
+                // A source failure is not an EOF for core result fields. The
+                // profile still judges complete items of the arrived prefix,
+                // using the ordinary non-final projection with its own budget.
+                let mut profile_only = |item| {
+                    if matches!(item, EndEvent::Profile(_)) {
+                        (output.deliver)(item);
+                    }
+                };
+                self.retained_observation(
+                    false,
+                    &mut budget.clone(),
+                    &mut EndOutput::new(&mut profile_only),
+                )?;
+            } else if let Some(finding) = self.segment.as_ref().and_then(|segment| {
+                segment
+                    .cadence
+                    .and_then(|cadence| cadence.finding(segment.ordinal))
+            }) {
+                (output.deliver)(EndEvent::Profile(finding));
             }
             return Ok(observation);
         }
@@ -1420,6 +1512,7 @@ impl<'keys> Stream<'keys> {
                 point.visibility = budget.visibility.finish_with(Some(&scope.authentication));
                 point.unprotected_tail = scope.spans.unprotected_tail();
                 point.file_end = file_end_at(point.tail, scope.file_end);
+                scope.project_interval(&mut budget.output);
             }
             return Ok(observation);
         };
@@ -1473,6 +1566,7 @@ impl<'keys> Stream<'keys> {
                     )?;
                 } else if let Some(state) = item.elided_opener() {
                     if let Some(previous) = scope.take() {
+                        previous.project_interval(&mut budget.output);
                         budget.visibility.settle(&previous.authentication);
                         previous
                             .storage
@@ -1558,7 +1652,7 @@ impl<'keys> Stream<'keys> {
                 )?;
                 past.update(current.bytes());
             }
-            if end {
+            if point.end {
                 let length = bytes.len() as u64;
                 point.tail = (length != 0).then_some(if damaged {
                     Tail::Undelimitable { offset, length }
@@ -1596,6 +1690,9 @@ impl<'keys> Stream<'keys> {
         observation.storage = scope
             .as_ref()
             .map_or([None; 2], |scope| scope.storage.findings());
+        if let Some(scope) = scope {
+            scope.project_interval(&mut budget.output);
+        }
         Ok(observation)
     }
 
@@ -1667,6 +1764,7 @@ impl<'keys> Stream<'keys> {
             }
         };
         if let Some(previous) = scope.as_ref() {
+            previous.project_interval(&mut budget.output);
             budget.visibility.settle(&previous.authentication);
             previous
                 .storage
@@ -1700,6 +1798,7 @@ impl<'keys> Stream<'keys> {
         *scope = if let Ok(header) = opener
             && let Some(opener) = header.identifier()
         {
+            let stream = header.profile().is_some_and(is_stream);
             let mut spans =
                 SpanHistory::new(self.limits.payload.stored_bytes_per_frame, extent.length);
             extent.record(&mut spans, true)?;
@@ -1718,7 +1817,9 @@ impl<'keys> Stream<'keys> {
                 next_term: 0,
                 spans,
                 file_end: FileEnd::NoCommit,
-                storage: Storage::new(extent.length)?,
+                storage: Storage::new(extent.length, stream)?,
+                cadence: stream.then(Cadence::default),
+                profile_parity: stream.then(ParityCadence::default),
             })
         } else {
             None
@@ -1825,8 +1926,15 @@ impl<'keys> Stream<'keys> {
                         projection.context.visibility = end.visibility;
                         projection.context.visibility.settle(&scope.authentication);
                         previous = Some((*scope.chain.head(), scope.lineage_ordinal));
+                        scope.project_interval(output);
                         scope.storage.findings()
                     } else {
+                        if let Some(finding) = segment
+                            .cadence
+                            .and_then(|cadence| cadence.finding(segment.ordinal))
+                        {
+                            (output.deliver)(EndEvent::Profile(finding));
+                        }
                         projection
                             .context
                             .visibility
@@ -1841,6 +1949,7 @@ impl<'keys> Stream<'keys> {
                 }
                 let mut project = |event: Event<'_>| match event {
                     Event::Sealing(notice) => (output.deliver)(EndEvent::Sealing(notice)),
+                    Event::Profile(finding) => (output.deliver)(EndEvent::Profile(finding)),
                     Event::Opener(opener) => (output.deliver)(EndEvent::Opener(opener)),
                     Event::Fold(frame) => (output.deliver)(EndEvent::Frame(frame)),
                     Event::Storage { finding, .. } => output.storage(finding),
@@ -3122,6 +3231,7 @@ impl<'keys> Stream<'keys> {
             return Ok(());
         };
         let registry = opener.registry_version();
+        let stream = opener.profile().is_some_and(is_stream);
         let opener_length = bytes.len() as u64;
         let mut spans = SpanHistory::new(self.limits.payload.stored_bytes_per_frame, opener_length);
         spans.begin_item(observation.offset);
@@ -3146,9 +3256,11 @@ impl<'keys> Stream<'keys> {
             spans,
             opener: identifier,
             authentication: AuthenticationProgress::new(identifier),
-            storage: Storage::new(opener_length)?,
+            storage: Storage::new(opener_length, stream)?,
             content_stopped: false,
             file_end: FileEnd::NoCommit,
+            cadence: stream.then(Cadence::default),
+            profile_parity: stream.then(ParityCadence::default),
         });
         emit(Event::Opener(observation));
         Ok(())
@@ -3197,6 +3309,12 @@ impl<'keys> Stream<'keys> {
 
     fn advance_segment(&mut self, emit: &mut impl FnMut(Event<'_>)) -> u64 {
         if let Some(previous) = self.segment.take() {
+            if let Some(finding) = previous
+                .cadence
+                .and_then(|cadence| cadence.finding(previous.ordinal))
+            {
+                emit(Event::Profile(finding));
+            }
             self.context.visibility.settle(&previous.authentication);
             for finding in previous.storage.findings().into_iter().flatten() {
                 emit(Event::Storage {
@@ -3243,7 +3361,13 @@ impl Segment {
         self.storage.frame(offset, length, None, |finding| {
             emit(Event::Storage { segment, finding });
         })?;
-        EndExtent::kept(prefix, span_start).record(&mut self.spans, false)?;
+        let extent = EndExtent::kept(prefix, span_start);
+        if let Some(profile) = &mut self.profile_parity
+            && let Some(missing) = profile.advance(position, extent.logical_span(&self.spans))
+        {
+            self.storage.hold_missing_spans(missing);
+        }
+        extent.record(&mut self.spans, false)?;
         self.content.mark_doubt();
         if !Item::prefix_names_closing_hint(prefix.bytes()) {
             self.file_end.observe_uncommitted();
@@ -3283,6 +3407,8 @@ impl Segment {
             spans: self.spans.snapshot()?,
             file_end: self.file_end,
             storage: self.storage.snapshot(),
+            cadence: self.cadence,
+            profile_parity: self.profile_parity,
         })
     }
 
@@ -3368,13 +3494,26 @@ impl Segment {
                 checked.payload.stored,
                 matches!(checked.payload.state, PayloadState::Verified(_)),
             );
+            let span = EndExtent::kept(prefix, span_start).logical_span(&self.spans);
             if let Some(start) = span_start {
-                self.spans
-                    .settle_item(start, start + (prefix.end() - prefix.start()), passes);
+                self.spans.settle_item(start, span.end, passes);
             } else {
                 self.spans.begin_item(prefix.start());
                 self.spans.advance(original_frame(&envelope, prefix)?)?;
                 self.spans.finish_item(passes);
+            }
+            if let Some(profile) = &mut self.profile_parity {
+                if let Some(missing) = profile.advance(position, span) {
+                    self.storage.hold_missing_spans(missing);
+                }
+                self.storage.due_spans(|position, count| {
+                    emit(Event::Profile(ProfileViolation::stream(
+                        self.ordinal,
+                        StreamCheck::ParityMissing,
+                        position,
+                        count,
+                    )));
+                });
             }
         }
         let mut parity_unknown = false;
@@ -3389,6 +3528,11 @@ impl Segment {
             )?;
             let check = self.parity.record(check);
             parity_unknown = matches!(check, ParityCheck::UnknownGeometry { .. });
+            if let Some(profile) = &mut self.profile_parity
+                && let Some(span) = check.stream_profile_span(&envelope)
+            {
+                profile.parity(position, span);
+            }
             let segment = self.ordinal;
             parity_findings = Self::report_parity(&mut self.spans, check);
             for finding in parity_findings.into_iter().flatten() {
@@ -3404,6 +3548,16 @@ impl Segment {
             .chain
             .retain(link, checked.commit_claim)
             .map_err(|error| ReadFailure::Segment(crate::v2::SegmentCheckError::Range(error)))?;
+        if link.effective_identifier.is_some()
+            && let Some(cadence) = &mut self.cadence
+            && let Some(finding) = cadence.frame(
+                self.ordinal,
+                position,
+                commit.is_some_and(|commit| commit.valid),
+            )
+        {
+            emit(Event::Profile(finding));
+        }
         if self.registry.get() >= crate::v2::snapshot::transport::REGISTRY.get() {
             self.storage.snapshot.frame(
                 prefix.start(),

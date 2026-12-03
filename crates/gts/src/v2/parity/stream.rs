@@ -7,8 +7,9 @@ use std::collections::TryReserveError;
 use super::repair::{Candidate, OriginalItem, SegmentInput, Write};
 use super::{Digest, ParityCheck, ParityRepairFailure, ParitySolveError, ParityTable, SPAN_BYTES};
 use crate::v2::{
-    LinkState, PayloadBudget, PayloadRefusal, ReadFailure,
+    LinkState, PayloadBudget, PayloadRefusal, ProfileViolation, ReadFailure, StreamCheck,
     fields::{copy_bytes, push},
+    profile::ParityCadence,
 };
 
 /// A parity diagnostic in the generation 2 graph projection.
@@ -84,6 +85,14 @@ struct Pending<'a> {
     last_item_start: usize,
 }
 
+#[derive(Default)]
+struct StreamProfile {
+    segment: u64,
+    cadence: ParityCadence,
+    awaiting_ordinary: Vec<ProfileViolation>,
+    findings: Vec<ProfileViolation>,
+}
+
 pub(in crate::v2) struct ParityStream<'a> {
     items: Vec<OriginalItem>,
     opener: Digest,
@@ -96,6 +105,7 @@ pub(in crate::v2) struct ParityStream<'a> {
     pending: Vec<Pending<'a>>,
     length: usize,
     last_item_start: usize,
+    stream_profile: Option<StreamProfile>,
 }
 
 impl<'a> ParityStream<'a> {
@@ -128,7 +138,28 @@ impl<'a> ParityStream<'a> {
             failing: Vec::new(),
             pending: Vec::new(),
             last_item_start: 0,
+            stream_profile: None,
         })
+    }
+
+    pub(in crate::v2) fn stream_profile(&mut self, segment: u64) {
+        self.stream_profile = Some(StreamProfile {
+            segment,
+            ..StreamProfile::default()
+        });
+    }
+
+    pub(in crate::v2) fn take_profile_findings(&mut self) -> Vec<ProfileViolation> {
+        self.stream_profile
+            .take()
+            .map_or_else(Vec::new, |profile| profile.findings)
+    }
+
+    pub(in crate::v2) fn profile_parity(&mut self, span: Range<u64>) {
+        if let Some(profile) = &mut self.stream_profile {
+            // The frame is recorded as a complete item before its verdict.
+            profile.cadence.parity((self.items.len() - 1) as u64, span);
+        }
     }
 
     pub(in crate::v2) fn item_count(&self) -> usize {
@@ -164,7 +195,7 @@ impl<'a> ParityStream<'a> {
                 ordinary,
             },
         )?;
-        self.append(bytes, passes)
+        self.append(bytes, passes, true)
     }
 
     pub(in crate::v2) fn opaque_extent(
@@ -172,12 +203,39 @@ impl<'a> ParityStream<'a> {
         bytes: Range<usize>,
     ) -> Result<(), TryReserveError> {
         self.other_item(bytes.clone())?;
-        self.append(bytes, false)
+        self.append(bytes, false, false)
     }
 
-    fn append(&mut self, bytes: Range<usize>, passes: bool) -> Result<(), TryReserveError> {
+    fn append(
+        &mut self,
+        bytes: Range<usize>,
+        passes: bool,
+        ordinary: bool,
+    ) -> Result<(), TryReserveError> {
         let start = self.length;
         let end = start + bytes.len();
+        if let Some(profile) = &mut self.stream_profile {
+            let previous = profile
+                .cadence
+                .advance((self.items.len() - 1) as u64, start as u64..end as u64)
+                .map(|(position, count)| {
+                    ProfileViolation::stream(
+                        profile.segment,
+                        StreamCheck::ParityMissing,
+                        position,
+                        count,
+                    )
+                });
+            if ordinary {
+                profile.findings.try_reserve(
+                    profile.awaiting_ordinary.len() + usize::from(previous.is_some()),
+                )?;
+                profile.findings.append(&mut profile.awaiting_ordinary);
+                profile.findings.extend(previous);
+            } else if let Some(previous) = previous {
+                push(&mut profile.awaiting_ordinary, previous)?;
+            }
+        }
         if !passes {
             push(&mut self.failing, start..end)?;
         }
