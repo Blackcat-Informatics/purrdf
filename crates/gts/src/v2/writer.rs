@@ -619,6 +619,12 @@ pub(super) fn snapshot_commit(
 #[derive(Default)]
 pub(in crate::v2) struct Buffer(Vec<u8>);
 
+impl Buffer {
+    pub(in crate::v2) fn into_inner(self) -> Vec<u8> {
+        self.0
+    }
+}
+
 impl Write for Buffer {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         write_buffer(&mut self.0, bytes)

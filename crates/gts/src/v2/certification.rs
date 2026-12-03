@@ -71,7 +71,9 @@ pub struct Limits {
     pub evidence_bytes: u64,
     /// Maximum total number of presented revocation lists.
     pub crls: u64,
-    /// Maximum aggregate CMS and timestamp validations.
+    /// Cumulative verification work. Each current signer and TSA costs four units
+    /// plus one per CRL. An archival renewal also charges each of the three prior
+    /// roles one unit plus one per CRL. An aligned carrier with one CRL costs five.
     pub crypto_operations: u64,
 }
 
@@ -95,7 +97,7 @@ pub struct Head {
 pub enum Suffix {
     /// Input ends exactly at the authenticated head's complete carrier.
     Certified,
-    /// Complete subsequent bytes have no accepted certification.
+    /// Observed subsequent bytes have no accepted certification, including malformed input.
     Uncertified,
     /// The source ended inside a top-level item or an unfinished certification.
     Torn,
@@ -122,10 +124,60 @@ pub struct Signer {
 /// Authenticated RFC 3161 generation time, preserving all DER fractional digits.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct GenerationTime {
-    /// Whole UTC seconds relative to the Unix epoch.
+    /// Whole Unix seconds. A leap second shares the preceding second's Unix value.
     pub seconds: i64,
+    /// True during the inserted UTC second, after every fraction of the preceding second.
+    pub leap_second: bool,
     /// Canonical ASCII decimal fraction without a point or trailing zeroes.
     pub fraction: Vec<u8>,
+}
+// Unix midnights immediately following positive UTC insertions. The first
+// IERS row is the initial TAI−UTC offset, not a leap. Source:
+// https://data.iana.org/time-zones/tzdb-2026f/leap-seconds.list
+// Continuous UTC takes effect on 20 May 2027 under CGPM Resolution 5 (2026).
+const UTC_INSERTIONS: &[i64] = &[
+    78_796_800,
+    94_694_400,
+    126_230_400,
+    157_766_400,
+    189_302_400,
+    220_924_800,
+    252_460_800,
+    283_996_800,
+    315_532_800,
+    362_793_600,
+    394_329_600,
+    425_865_600,
+    489_024_000,
+    567_993_600,
+    631_152_000,
+    662_688_000,
+    709_948_800,
+    741_484_800,
+    773_020_800,
+    820_454_400,
+    867_715_200,
+    915_148_800,
+    1_136_073_600,
+    1_230_768_000,
+    1_341_100_800,
+    1_435_708_800,
+    1_483_228_800,
+];
+
+impl GenerationTime {
+    /// Whether this instant falls within the inclusive maximum age measured
+    /// from a whole Unix second. Count inserted UTC seconds and retain the
+    /// generation time's complete fractional precision at the boundary.
+    #[must_use]
+    pub fn within_age_since(&self, since: i64, max_age: u64) -> bool {
+        let utc_second = |unix: i64| {
+            i128::from(unix) + UTC_INSERTIONS.partition_point(|&midnight| midnight <= unix) as i128
+        };
+        let elapsed = utc_second(self.seconds) + i128::from(self.leap_second) - utc_second(since);
+        let limit = i128::from(max_age);
+        (0..=limit).contains(&elapsed) && (elapsed < limit || self.fraction.is_empty())
+    }
 }
 /// Effective infrastructure algorithms as (purpose, dotted OID) pairs.
 pub type Infrastructure = BTreeSet<(&'static str, &'static str)>;
@@ -281,7 +333,7 @@ pub struct Report<V = Verified> {
     pub head: Option<Head>,
     /// Per-algorithm evidence for this head.
     pub evidence: Option<V>,
-    /// The extent of the input.
+    /// Number of bytes observed up to the end of input or the first failure.
     pub length: u64,
     /// Relation of the remaining bytes to the last accepted link.
     pub suffix: Suffix,
@@ -626,7 +678,7 @@ fn decode_statement<E>(s: &[u8]) -> Result<Decoded<'_>, Error<E>> {
     })
 }
 
-fn put_rows(out: &mut Vec<u8>, first: &[u8; 64], second: Option<&[u8; 64]>) -> io::Result<()> {
+fn put_rows(out: &mut impl Write, first: &[u8; 64], second: Option<&[u8; 64]>) -> io::Result<()> {
     head::write_head(out, head::ARRAY, 1 + u64::from(second.is_some()))?;
     for (i, bytes) in std::iter::once(first).chain(second).enumerate() {
         head::write_head(out, head::ARRAY, 2)?;
@@ -655,7 +707,7 @@ impl Prefix {
         let sequence = previous.map_or(Ok(1), |p| {
             p.sequence.checked_add(1).ok_or(Error::Predecessor)
         })?;
-        let mut out = Vec::new();
+        let mut out = super::writer::Buffer::default();
         head::write_head(&mut out, head::ARRAY, 10)?;
         head::write_text(&mut out, "gts2 certification")?;
         head::write_head(&mut out, head::UNSIGNED, 1)?;
@@ -676,7 +728,7 @@ impl Prefix {
         let (sha2, sha3) = self.digests.values();
         put_rows(&mut out, &sha2, archive.then_some(&sha3))?;
         put_rows(&mut out, &roles.ml, roles.slh.as_ref())?;
-        Ok(out)
+        Ok(out.into_inner())
     }
 }
 
@@ -765,6 +817,12 @@ fn verification_work(archival: bool, crls: u64, renewal: bool) -> u64 {
     (if archival { 3 } else { 1 }) * (4 + crls) + if renewal { 3 * (1 + crls) } else { 0 }
 }
 
+struct Accepted {
+    sequence: u64,
+    evidence: Verified,
+    external_bytes: u64,
+}
+
 fn validate_payload<P: Evidence>(
     payload: &[u8],
     (prefix, start): (&Digests, u64),
@@ -773,11 +831,16 @@ fn validate_payload<P: Evidence>(
     limits: &mut Limits,
     provider: &P,
     checks: &mut Checks,
-) -> Result<Option<(u64, Verified)>, Error<TrustError>> {
+) -> Result<Option<Accepted>, Error<TrustError>> {
     let mut f = Fields::new(payload);
     f.record(4)?;
     let statement = f.bytes()?;
     let s = decode_statement(statement)?;
+    let selected =
+        s.archive == &policy.archive && s.purpose == policy.purpose && s.mode == policy.mode;
+    if selected {
+        *checks = Checks::default();
+    }
     let archival = s.mode == Mode::Archival;
     let count = 1 + u64::from(archival);
     f.record(count)?;
@@ -793,10 +856,9 @@ fn validate_payload<P: Evidence>(
     if !archival && !crls.is_empty() {
         return Err(Error::Policy);
     }
-    if s.archive != &policy.archive || s.purpose != policy.purpose || s.mode != policy.mode {
+    if !selected {
         return Ok(None);
     }
-    *checks = Checks::default();
     let (sha2, sha3) = prefix.values();
     let matches = |ok| if ok { Check::Valid } else { Check::Invalid };
     checks.hashes[0] = matches(s.sha512 == &sha2);
@@ -821,23 +883,24 @@ fn validate_payload<P: Evidence>(
     {
         return Err(Error::Predecessor);
     }
-    let count = if archival {
-        crls.len()
+    let aligned = if archival {
+        &[][..]
     } else {
-        provider.aligned_crls().len()
+        provider.aligned_crls()
     };
+    let count = if archival { crls.len() } else { aligned.len() };
+    let mut external_bytes = 0;
     let n = u64::try_from(count).map_err(|_| Error::Capacity)?;
     if !archival {
         if n > limits.crls.min(16) {
             return Err(Error::Capacity);
         }
         limits.crls -= n;
-        let sum = provider
-            .aligned_crls()
+        external_bytes = aligned
             .iter()
             .try_fold(0_u64, |sum, raw| sum.checked_add(raw.len() as u64))
             .ok_or(Error::Capacity)?;
-        if sum > limits.evidence_bytes.min(1 << 20) {
+        if external_bytes > limits.evidence_bytes.min(1 << 20) {
             return Err(Error::Capacity);
         }
     }
@@ -853,7 +916,7 @@ fn validate_payload<P: Evidence>(
         external
             .try_reserve_exact(count)
             .map_err(io::Error::other)?;
-        external.extend(provider.aligned_crls().iter().map(Vec::as_slice));
+        external.extend(aligned.iter().map(Vec::as_slice));
         &external
     };
     for der in signatures.iter().chain(status).copied().chain(token) {
@@ -870,6 +933,7 @@ fn validate_payload<P: Evidence>(
     let mut tsa_key = None;
     let mut when = GenerationTime {
         seconds: policy.verification_time,
+        leap_second: false,
         fraction: Vec::new(),
     };
     if let Some(token) = token {
@@ -877,6 +941,7 @@ fn validate_payload<P: Evidence>(
         let info = cms::timestamp(token, &imprint)?;
         let stamp = GenerationTime {
             seconds: info.seconds,
+            leap_second: info.leap_second,
             fraction: super::fields::copy_bytes(info.fraction).map_err(io::Error::other)?,
         };
         if stamp > when {
@@ -1008,26 +1073,23 @@ fn validate_payload<P: Evidence>(
                 })?,
         );
     }
-    Ok(Some((
-        s.sequence,
-        Verified {
+    Ok(Some(Accepted {
+        sequence: s.sequence,
+        external_bytes,
+        evidence: Verified {
             digests,
             signers,
             timestamp: archival.then_some(when),
             tsa: tsa_pin,
             infrastructure: used,
         },
-    )))
+    }))
 }
 
 fn valid_opener(item: Item<'_>) -> bool {
     match item.bytes() {
         [0x87, 1, ..] => Header::decode(item).is_ok(),
-        [0x8b, 5, ..] => Header::decode_resync_with_stored(item).is_ok_and(|(header, stored)| {
-            header
-                .identifier()
-                .is_none_or(|computed| computed == stored)
-        }),
+        [0x8b, 5, ..] => Header::decode_resync(item).is_ok(),
         _ => false,
     }
 }
@@ -1183,9 +1245,12 @@ impl<'a, P: Evidence> Stream<'a, P> {
                 return Err(Error::Capacity);
             }
             let chunk = &bytes[..room.min(bytes.len())];
-            let advance = self.framer.advance(chunk).map_err(|e| match e.kind() {
-                DecodeErrorKind::Depth { .. } | DecodeErrorKind::TooLong => Error::Capacity,
-                _ => Error::Framing,
+            let advance = self.framer.advance(chunk).map_err(|e| {
+                self.length = self.framer.offset();
+                match e.kind() {
+                    DecodeErrorKind::Depth { .. } | DecodeErrorKind::TooLong => Error::Capacity,
+                    _ => Error::Framing,
+                }
             })?;
             let (taken, done) = match advance {
                 StructuralAdvance::Complete(n) => (n, true),
@@ -1228,7 +1293,7 @@ impl<'a, P: Evidence> Stream<'a, P> {
             if raw != &c.expected[c.frame_end..] {
                 return Err(Error::Carrier);
             }
-            if let Some((sequence, evidence)) = validate_payload(
+            if let Some(accepted) = validate_payload(
                 &c.expected[c.payload],
                 (&c.prefix, c.start),
                 (self.verified.as_ref(), self.evidence.as_ref()),
@@ -1237,19 +1302,10 @@ impl<'a, P: Evidence> Stream<'a, P> {
                 self.provider,
                 &mut self.checks,
             )? {
-                if self.policy.mode == Mode::Aligned {
-                    // Admission bounded the sum before validating the external status.
-                    let bytes = self
-                        .provider
-                        .aligned_crls()
-                        .iter()
-                        .map(|der| der.len() as u64)
-                        .sum();
-                    self.largest_evidence = self.largest_evidence.max(bytes);
-                }
-                self.evidence = Some(evidence);
+                self.largest_evidence = self.largest_evidence.max(accepted.external_bytes);
+                self.evidence = Some(accepted.evidence);
                 self.verified = Some(Head {
-                    sequence,
+                    sequence: accepted.sequence,
                     offset: c.start,
                     length: self.length - c.start,
                     sha512: Sha512::digest(&c.expected),
@@ -1324,7 +1380,8 @@ impl<'a, P: Evidence> Stream<'a, P> {
     }
 
     fn describe<V>(&self, evidence: Option<V>) -> Report<V> {
-        let suffix = if !self.item.is_empty() || self.pending.is_some() {
+        let suffix = if self.failure.is_none() && (!self.item.is_empty() || self.pending.is_some())
+        {
             Suffix::Torn
         } else if self
             .verified
@@ -1479,11 +1536,8 @@ impl Prefix {
         if !archival && !evidence.crls.is_empty() {
             return Err(Error::Policy);
         }
-        let crls = if archival {
-            evidence.crls.len()
-        } else {
-            provider.aligned_crls().len()
-        } as u64;
+        // Aligned status is acquired once during validation and charged before use.
+        let crls = evidence.crls.len() as u64;
         if crls > limits.crls.min(16)
             || limits.crypto_operations
                 < verification_work(archival, crls, archival && self.previous.is_some())

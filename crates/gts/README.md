@@ -30,6 +30,8 @@ sink. The `reader` and `writer` modules below provide the generation 1
 interfaces.
 
 Generation 2 commit and snapshot signatures use the ML-DSA-65 and Ed25519 composite.
+Keep standalone Ed25519 pins for generation 1 in a separate trust policy. Every
+generation 2 pin must identify a supported composite, including during a staged cutover.
 Default signing methods draw fresh randomness for each signature from the host CSPRNG
 configured on its key with `cose::composite::SigningKey::with_randomness`. A key imported
 from bytes needs its callback supplied again. A missing or failed source is a signing error.
@@ -45,9 +47,17 @@ requires ML-DSA-87 and SLH-DSA-SHA2-256s, SHA-512 and SHA3-512 over the exact pr
 an RFC 3161 timestamp, historical revocation evidence and the preceding carrier’s identity.
 
 The report retains the last accepted head, infrastructure algorithms, digest and signer
-checks, and the first fatal diagnostic. A verified descendant satisfies an archival checkpoint.
-Update a stored checkpoint only after accepting a complete candidate. A retrospective
-revocation established by an authenticated renewal withdraws the contradicted head.
+checks, and the first fatal diagnostic. With a supplied checkpoint, require
+`Report::matches_checkpoint` before accepting the complete candidate or advancing the
+stored checkpoint. A torn renewal can retain a verified descendant and report
+`Ancestor` while whole-file acceptance fails. A valid suffix starts with a new segment
+opener immediately after a carrier commit. A complete non-opener there is invalid.
+
+An authenticated retrospective revocation withdraws the contradicted history for this scan.
+Persist that withdrawal and its authenticated evidence in rollback-protected trust storage
+alongside the checkpoint. On future scans deny the withdrawn head and histories that rely
+on it, including a restored prefix that omits the evidence. Keep this decision until an
+independently authorized policy change resolves the withdrawal.
 `Stream::into_prefix`, `Prefix::statement` and `Prefix::certify` construct and verify a
 complete append. Serialize writers or publish the bytes with an atomic extent-and-head check.
 
@@ -60,7 +70,13 @@ and `tsa` names a DER `certificate` and its direct `issuer`. Supply inclusive
 `first_sequence` and `last_sequence`, inclusive Unix-time `not_before` and `not_after`,
 or both intervals. The aligned policy uses independently supplied DER files in `aligned_crls`.
 The archival policy requires `tsa_policy_der_oid` in hexadecimal. The default CRL age
-limit is 86,400 seconds. Set `max_crl_age_seconds` to select another bound. An optional
+limit is 86,400 seconds. Set `max_crl_age_seconds` to select another bound.
+Elapsed CRL age includes UTC leap seconds. The verifier uses the published IERS
+insertions in [IANA tzdb 2026f](https://data.iana.org/time-zones/tzdb-2026f/leap-seconds.list).
+Continuous UTC takes effect on May 20, 2027 under
+[CGPM Resolution 5 (2026)](https://www.bipm.org/en/cgpm-2026/resolution-5).
+Only a published insertion can carry second 60.
+An optional
 `checkpoint` specifies `sequence`, `offset`, `length`, `sha512` and `sha3_512`.
 `scan_bytes` bounds the complete input independently of the checkpoint extent.
 
@@ -80,8 +96,11 @@ signatures and binds each returned certificate to the statement and its canonica
 
 Qualify a second provider with the same [conformance driver](tests/v2_certification.rs).
 Replace the test’s trust constructor and grant adaptation with the provider’s own configuration.
-Load role certificates, grant sequences, clock, CRL limits and allowed OIDs from the
+Load role certificates, grant sequences, CRL limits and allowed OIDs from the
 [positive manifest](tests/fixtures/v2/P11/manifest.json) independently of the input bytes.
+Use the driver’s verification clock of 1798761600 Unix seconds (January 1, 2027 at
+00:00 UTC). Apply it to aligned certificate and CRL checks and as the upper bound on
+archival generation times. Individual recipes can override that clock.
 Check the four carrier files, exact head extents and digests, signer roles, infrastructure
 OIDs, fragmented reads and byte-for-byte re-emission. Apply all 40 [shared recipes](tests/fixtures/v2/P11/negative.json)
 to their named source, including carrier replacements, byte edits, grant and infrastructure

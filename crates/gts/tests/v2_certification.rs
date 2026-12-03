@@ -148,6 +148,41 @@ fn reference_heads_signatures_timestamps_and_renewed_carriers() {
             // An initial byte at depth 1025 is refused even before its argument arrives.
             assert!(matches!(deep.feed(&[0x19]), Err(Error::Capacity)));
             assert_eq!(deep.report().unwrap().status, Status::Refused);
+            // A walked P1 resync with a mismatching stored identifier is still an opener.
+            let mut file =
+                include_bytes!("fixtures/v2/P1/resync-range-leaf0.stored-identifier-differs.bin")
+                    .as_slice();
+            let resync = loop {
+                let item = Item::first(file).unwrap().unwrap().bytes();
+                if item.starts_with(&[0x8b, 5]) {
+                    break item;
+                }
+                file = &file[item.len()..];
+            };
+            let mut first = Stream::new(scope, LIMITS, &trust).unwrap();
+            first.feed(resync).unwrap();
+            first.into_prefix().unwrap();
+            let mut later = Stream::new(scope, LIMITS, &trust).unwrap();
+            later.feed(&raw).unwrap();
+            later.feed(resync).unwrap();
+            assert_eq!(later.report().unwrap().suffix, Suffix::Uncertified);
+            later.into_prefix().unwrap();
+
+            // A break cannot start a child even at the depth limit. The examined
+            // extent and suffix are independent of the caller's chunk size.
+            let mut invalid = vec![0x81; 1024];
+            invalid.push(0xff);
+            for split in [0, invalid.len() - 1] {
+                let mut scan = Stream::new(scope, LIMITS, &trust).unwrap();
+                scan.feed(&raw).unwrap();
+                scan.feed(&invalid[..split]).unwrap();
+                assert!(matches!(scan.feed(&invalid[split..]), Err(Error::Framing)));
+                let report = scan.report().unwrap();
+                assert_eq!(report.status, Status::Invalid);
+                assert_eq!(report.head.as_ref(), Some(&head));
+                assert_eq!(report.suffix, Suffix::Uncertified);
+                assert_eq!(report.length, (raw.len() + invalid.len()) as u64);
+            }
             let malformed = [0x82, 1, 2];
             assert!(matches!(
                 certification::verify(&malformed, scope, LIMITS, &trust),
@@ -164,7 +199,21 @@ fn reference_heads_signatures_timestamps_and_renewed_carriers() {
         let verified = stream.report().unwrap();
         assert!(verified.matches_checkpoint(&head));
         let checked = verified.evidence.as_ref().unwrap();
-        assert_eq!(checked.signers.len(), if aligned { 1 } else { 2 });
+        let suites: &[_] = if aligned {
+            &[certification::CmsSuite::MlDsa87Sha512]
+        } else {
+            &[
+                certification::CmsSuite::MlDsa87Shake256,
+                certification::CmsSuite::SlhDsaSha2_256s,
+            ]
+        };
+        let pins = case["signer_cert_sha512"].as_array().unwrap();
+        assert_eq!(pins.len(), suites.len());
+        assert_eq!(checked.signers.len(), suites.len());
+        for ((signer, suite), pin) in checked.signers.iter().zip(suites).zip(pins) {
+            assert_eq!(signer.suite, *suite);
+            assert_eq!(hex::encode(&signer.certificate), pin.as_str().unwrap());
+        }
         assert_eq!(checked.digests.len(), checked.signers.len());
         assert_eq!(verified.status, Status::Certified);
         let expected_usage =
@@ -541,6 +590,9 @@ fn reference_negative_cases_keep_only_the_previously_verified_head() {
         );
         if name == "prefix-sha512" {
             assert_eq!(report.checks.hashes, [Check::Invalid, Check::Valid]);
+        }
+        if name == "prefix-sha3-512" {
+            assert_eq!(report.checks.hashes, [Check::Valid, Check::Invalid]);
         }
         if name == "archival-ml-signature" {
             assert_eq!(report.checks.signers, [Check::Invalid, Check::Valid]);

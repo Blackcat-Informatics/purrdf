@@ -417,8 +417,7 @@ impl Crl<'_> {
         {
             return Err(untrusted("CRL validity does not cover the evaluation time"));
         }
-        let elapsed = when.seconds.abs_diff(self.issued);
-        if elapsed > age || (elapsed == age && !when.fraction.is_empty()) {
+        if !when.within_age_since(self.issued, age) {
             return Err(untrusted("CRL exceeds the maximum age"));
         }
         if prior.is_some_and(|t| self.issued <= t.seconds) {

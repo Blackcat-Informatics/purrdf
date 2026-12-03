@@ -414,9 +414,7 @@ fn token(raw: &[u8]) -> std::result::Result<Token<'_>, TokenError> {
                 id.end()?;
             }
             SIGNING_TIME if !st => {
-                if !matches!(values.take()?.tag, 23 | 24) {
-                    return Err(TokenError::Malformed);
-                }
+                signing_time(values.take()?)?;
                 st = true;
             }
             _ => return Err(TokenError::Malformed),
@@ -502,8 +500,64 @@ pub(super) struct Timestamp<'a> {
     pub(super) certificate: &'a [u8; 64],
     pub(super) policy: &'a [u8],
     pub(super) seconds: i64,
+    pub(super) leap_second: bool,
     pub(super) fraction: &'a [u8],
     pub(super) name: Option<&'a [u8]>,
+}
+
+/// Parse a complete UTC calendar value without losing the inserted second.
+fn calendar(digits: &[u8; 14]) -> Result<(i64, bool)> {
+    if !digits.iter().all(u8::is_ascii_digit) || &digits[..4] == b"0000" {
+        return Err(());
+    }
+    let mut text = *b"0000-00-00T00:00:00Z";
+    text[..4].copy_from_slice(&digits[..4]);
+    text[5..7].copy_from_slice(&digits[4..6]);
+    text[8..10].copy_from_slice(&digits[6..8]);
+    text[11..13].copy_from_slice(&digits[8..10]);
+    text[14..16].copy_from_slice(&digits[10..12]);
+    text[17..19].copy_from_slice(&digits[12..]);
+    let text = std::str::from_utf8(&text).map_err(|_| ())?;
+    let (second, _) = crate::rfc3339::parse(text).map_err(|_| ())?;
+    let leap = &digits[12..] == b"60";
+    if leap && super::UTC_INSERTIONS.binary_search(&(second + 1)).is_err() {
+        return Err(());
+    }
+    Ok((second, leap))
+}
+
+fn generation_time(body: &[u8]) -> Result<(i64, bool, &[u8])> {
+    let body = body.strip_suffix(b"Z").ok_or(())?;
+    let (digits, tail) = body.split_at_checked(14).ok_or(())?;
+    let (seconds, leap) = calendar(digits.try_into().map_err(|_| ())?)?;
+    let fraction = if tail.is_empty() {
+        tail
+    } else {
+        let f = tail.strip_prefix(b".").ok_or(())?;
+        if f.is_empty() || f.last() == Some(&b'0') || !f.iter().all(u8::is_ascii_digit) {
+            return Err(());
+        }
+        f
+    };
+    Ok((seconds, leap, fraction))
+}
+
+/// RFC 5652 §11.3 chooses UTCTime in 1950 through 2049 and requires whole UTC seconds.
+fn signing_time(field: Element<'_>) -> Result<()> {
+    let value = field.body.strip_suffix(b"Z").ok_or(())?;
+    let mut digits = [0; 14];
+    match (field.tag, value.len()) {
+        (23, 12) => {
+            let century = if &value[..2] >= b"50" { b"19" } else { b"20" };
+            digits[..2].copy_from_slice(century);
+            digits[2..].copy_from_slice(value);
+        }
+        (24, 14) if &value[..4] < b"1950" || &value[..4] >= b"2050" => {
+            digits.copy_from_slice(value);
+        }
+        _ => return Err(()),
+    }
+    calendar(&digits).map(|_| ())
 }
 
 fn check_accuracy(body: &[u8]) -> Result<()> {
@@ -566,30 +620,7 @@ pub(super) fn timestamp<'a, E>(
         mi.eq(4, imprint)?;
         mi.end()?;
         info.get(2)?;
-        let t = info.get(24)?.body;
-        if t.len() < 15 || t.last() != Some(&b'Z') || !t[..14].iter().all(u8::is_ascii_digit) {
-            return Err(Failure::Malformed);
-        }
-        let fraction = &t[14..t.len() - 1];
-        if !fraction.is_empty()
-            && (!fraction.starts_with(b".")
-                || fraction.len() < 2
-                || fraction.last() == Some(&b'0')
-                || !fraction[1..].iter().all(u8::is_ascii_digit))
-        {
-            return Err(Failure::Malformed);
-        }
-        let t = std::str::from_utf8(&t[..14]).map_err(|_| Failure::Malformed)?;
-        let utc = format!(
-            "{}-{}-{}T{}:{}:{}Z",
-            &t[..4],
-            &t[4..6],
-            &t[6..8],
-            &t[8..10],
-            &t[10..12],
-            &t[12..14]
-        );
-        let (seconds, _) = crate::rfc3339::parse(&utc).map_err(|_| Failure::Malformed)?;
+        let (seconds, leap_second, fraction) = generation_time(info.get(24)?.body)?;
         if let Some(accuracy) = info.optional(0x30)? {
             check_accuracy(accuracy.body)?;
         }
@@ -599,12 +630,19 @@ pub(super) fn timestamp<'a, E>(
         info.optional(2)?;
         let name = info.optional(0xa0)?.map(|e| e.body);
         if let Some(exts) = info.optional(0xa1)? {
+            if exts.body.is_empty() {
+                return Err(Failure::Malformed);
+            }
             let mut fields = Der(exts.body);
             while !fields.0.is_empty() {
                 let mut ext = fields.inside(0x30)?;
                 ext.get(6)?;
-                if ext.optional(1)?.is_some() {
-                    return Err(Failure::Unsupported);
+                if let Some(critical) = ext.optional(1)? {
+                    return Err(if critical.body == [0xff] {
+                        Failure::Unsupported
+                    } else {
+                        Failure::Malformed
+                    });
                 }
                 ext.get(4)?;
                 ext.end()?;
@@ -617,7 +655,8 @@ pub(super) fn timestamp<'a, E>(
             certificate: envelope.ess.try_into().map_err(|_| Failure::Malformed)?,
             policy,
             seconds,
-            fraction: fraction.strip_prefix(b".").unwrap_or_default(),
+            leap_second,
+            fraction,
             name,
         })
     };
@@ -682,6 +721,40 @@ mod tests {
     use purrdf_lex::cbor;
 
     #[test]
+    fn timestamp_orders_leap_seconds_and_enforces_the_cms_time_choice() {
+        let instant = |bytes: &[u8]| {
+            let (seconds, leap_second, fraction) = super::generation_time(bytes).unwrap();
+            super::super::GenerationTime {
+                seconds,
+                leap_second,
+                fraction: fraction.to_vec(),
+            }
+        };
+        let ordinary = instant(b"20161231235959.9Z");
+        let leap = instant(b"20161231235960Z");
+        let midnight = instant(b"20170101000000Z");
+        assert!(ordinary < leap && leap < midnight);
+        assert!(super::generation_time(b"20151231235960Z").is_err());
+        assert!(super::generation_time(b"20301231235960Z").is_err());
+        assert!(super::generation_time(b"20310101000000Z").is_ok());
+        assert!(leap.within_age_since(ordinary.seconds, 1));
+        assert!(!instant(b"20161231235960.1Z").within_age_since(ordinary.seconds, 1));
+        assert!(!midnight.within_age_since(ordinary.seconds, 1));
+        assert!(midnight.within_age_since(ordinary.seconds, 2));
+        let signing_time = |tag, body| {
+            super::signing_time(super::Element {
+                tag,
+                body,
+                raw: &[],
+            })
+        };
+        assert!(signing_time(23, b"491231235959Z").is_ok());
+        assert!(signing_time(24, b"20500101000000Z").is_ok());
+        assert!(signing_time(24, b"20260101000000Z").is_err());
+        assert!(signing_time(23, b"261101256000Z").is_err());
+    }
+
+    #[test]
     fn fractional_accuracy_uses_rfc3161_bounds_and_der_integer_encoding() {
         for tag in [0x80, 0x81] {
             assert!(super::check_accuracy(&[tag, 1, 1]).is_ok());
@@ -713,6 +786,7 @@ mod tests {
         let rows = evidence.as_array().unwrap();
         let statement = rows[0].as_bytes().unwrap();
         let signatures = rows[1].as_array().unwrap();
+        assert_eq!(signatures.len(), 2);
         for ((suite, cert), cms) in [
             (
                 CmsSuite::MlDsa87Shake256,

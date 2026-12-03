@@ -158,13 +158,19 @@ impl BoundedStructuralFramer {
             },
         }
     }
+    /// Absolute offset following the bytes examined, including on error.
+    #[must_use]
+    pub const fn offset(&self) -> u64 {
+        self.framer.offset()
+    }
     /// Reuse the allocation for the next top-level item.
     pub fn reset(&mut self, offset: u64) {
         self.framer.reset(offset);
         self.depth.parents.clear();
     }
     /// Advance through one item, refusing the first over-depth initial byte
-    /// before examining any other part of its head.
+    /// before examining any other part of its head. Call [`Self::reset`]
+    /// after an error or before starting the next top-level item.
     pub fn advance(&mut self, bytes: &[u8]) -> Result<StructuralAdvance, StructuralError> {
         let consumed = self
             .framer
@@ -339,26 +345,6 @@ impl StructuralFramer {
                 ..
             })
         );
-        let terminating = byte == 0xff
-            && self.expecting == 0
-            && self.open.last().is_some_and(|scope| {
-                !matches!(
-                    scope.kind,
-                    Indefinite::Map {
-                        expects_value: true
-                    }
-                )
-            });
-        if let Some(d) = &depth
-            && !chunk
-            && !terminating
-            && d.parents.len() >= d.limit
-        {
-            return Err(WalkError::new(
-                DecodeErrorKind::Depth { limit: d.limit },
-                at,
-            ));
-        }
         if byte == 0xff {
             self.close(at)?;
             if let Some(d) = depth {
@@ -366,6 +352,15 @@ impl StructuralFramer {
                 d.finish();
             }
             return Ok(());
+        }
+        if let Some(d) = &depth
+            && !chunk
+            && d.parents.len() >= d.limit
+        {
+            return Err(WalkError::new(
+                DecodeErrorKind::Depth { limit: d.limit },
+                at,
+            ));
         }
         let major = byte >> 5;
         if let Some(Scope {

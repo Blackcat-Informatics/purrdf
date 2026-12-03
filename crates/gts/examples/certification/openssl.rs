@@ -72,7 +72,7 @@ impl Grant {
 }
 
 fn after(t: &GenerationTime, second: i64) -> bool {
-    t.seconds > second || (t.seconds == second && !t.fraction.is_empty())
+    t.seconds > second || (t.seconds == second && (t.leap_second || !t.fraction.is_empty()))
 }
 
 pub(crate) struct Trust {
