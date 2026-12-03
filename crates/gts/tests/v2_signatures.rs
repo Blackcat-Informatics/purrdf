@@ -656,7 +656,7 @@ fn signature_outcomes_follow_the_pinned_reader_vectors() {
         actual.write_read_result(&mut wire).unwrap();
         assert_eq!(wire, cbor::encode(expected_wire));
         if manifest["name"].as_str() == Some("ed25519-honest") {
-            use purrdf_gts::v2::{FrameRecordParts, forward::FrameFold};
+            use purrdf_gts::v2::FrameRecordParts;
 
             let observed = graph
                 .frame_wire
@@ -668,7 +668,6 @@ fn signature_outcomes_follow_the_pinned_reader_vectors() {
                 .write_read_result(
                     FrameRecordParts {
                         signatures: &frame.checks,
-                        fold: FrameFold::NotContent,
                         rebuilds: &[],
                         findings: &[],
                     },

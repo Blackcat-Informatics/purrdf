@@ -393,15 +393,34 @@ impl FrameFold {
         envelope: &FrameEnvelope<'_>,
         parity_unknown: bool,
     ) -> Self {
+        Self::wire_checks(
+            wire.kind,
+            wire.unknown_type,
+            (!envelope.transparent()).then_some(wire.link.state),
+            malformed,
+            payload,
+            stopped,
+            parity_unknown,
+        )
+    }
+
+    pub(in crate::v2) const fn wire_checks(
+        kind: Option<FrameType>,
+        unknown_type: Option<UnknownFrameType>,
+        ordinary_link: Option<LinkState>,
+        malformed: bool,
+        payload: ParityPayload,
+        stopped: bool,
+        parity_unknown: bool,
+    ) -> Self {
         use OpaqueReason as Reason;
-        let kind = wire.kind;
-        if kind == Some(FrameType::Parity) && !parity_unknown {
+        if matches!(kind, Some(FrameType::Parity)) && !parity_unknown {
             return Self::NotContent;
         }
         if malformed {
             return Self::Opaque(Reason::Malformed);
         }
-        if wire.link.state == LinkState::Broken && !envelope.transparent() {
+        if matches!(ordinary_link, Some(LinkState::Broken)) {
             return Self::Opaque(Reason::ChainBreak);
         }
         if stopped {
@@ -410,7 +429,7 @@ impl FrameFold {
         if matches!(payload, ParityPayload::Damaged) {
             return Self::Opaque(Reason::Damaged);
         }
-        if matches!(wire.unknown_type, Some(UnknownFrameType::Critical(_))) {
+        if matches!(unknown_type, Some(UnknownFrameType::Critical(_))) {
             return Self::Opaque(Reason::UnsupportedCritical);
         }
         if let ParityPayload::Unchecked(refusal) = payload {
@@ -421,7 +440,7 @@ impl FrameFold {
                 _ => Reason::ExceedsCapacity,
             });
         }
-        if wire.unknown_type.is_some() || parity_unknown {
+        if unknown_type.is_some() || parity_unknown {
             return Self::Opaque(Reason::UnknownFrameType);
         }
         if matches!(

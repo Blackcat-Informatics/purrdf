@@ -2250,7 +2250,7 @@ fn walked_resync_past_uses_its_own_decoded_byte_count() {
 
 #[test]
 fn frame_read_record_encodes_the_minimal_commit() {
-    use purrdf_gts::v2::{FrameRecordParts, forward::FrameFold};
+    use purrdf_gts::v2::FrameRecordParts;
 
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
     writer.add_commit().unwrap();
@@ -2265,7 +2265,6 @@ fn frame_read_record_encodes_the_minimal_commit() {
         .write_read_result(
             FrameRecordParts {
                 signatures: &[],
-                fold: FrameFold::NotContent,
                 rebuilds: &[],
                 findings: &[],
             },
@@ -2415,9 +2414,6 @@ fn a_malformed_envelope_keeps_an_independent_payload_failure() {
     wire.write_read_result(
         fixture_v2::FrameRecordParts {
             signatures: &[],
-            fold: fixture_v2::forward::FrameFold::Opaque(
-                fixture_v2::forward::OpaqueReason::Malformed,
-            ),
             rebuilds: &[],
             findings: &projected,
         },
@@ -2425,6 +2421,10 @@ fn a_malformed_envelope_keeps_an_independent_payload_failure() {
     )
     .unwrap();
     let record = cbor::decode_deterministic(&encoded, cbor::Limits::default()).unwrap();
+    assert_eq!(
+        record.as_array().unwrap()[8],
+        Value::Array(vec![3_u64.into(), 2_u64.into()])
+    );
     let some = |value| Value::Array(vec![2_u64.into(), Value::from(value)]);
     let absent = || Value::Array(vec![1_u64.into()]);
     let expected = [(7_u64, 4_u64), (13, 12)].map(|(code, reason)| {
@@ -2869,7 +2869,6 @@ fn repaired_data_requires_rechecking_its_frame_with_the_shared_budget() {
         wire.write_read_result(
             fixture_v2::FrameRecordParts {
                 signatures: &[],
-                fold: fixture_v2::forward::FrameFold::NotContent,
                 rebuilds: &[],
                 findings: &findings,
             },
@@ -2935,8 +2934,22 @@ fn a_damaged_ordinary_payload_remains_opaque_through_parity_repair() {
 
 #[test]
 fn a_formed_capacity_refusal_reserves_unreadable_terms_for_later_rows() {
+    use fixture_v2::forward::{FrameFold, OpaqueReason};
+
     let bytes = include_bytes!("fixtures/v2/P7/canonical__compaction__formed-refused.bin");
     let accepted = second(bytes);
+    let fold_at = |graph: &RdfGraph<'_>, kind| {
+        graph
+            .frame_wire
+            .iter()
+            .find(|frame| frame.frame_type == Some(kind))
+            .unwrap()
+            .fold
+    };
+    assert_eq!(
+        fold_at(&accepted, fixture_v2::FrameType::Terms as u64),
+        FrameFold::Folded
+    );
     assert_eq!(accepted.into_complete_rdf().unwrap().lines().count(), 1);
 
     let capacity = ReadCapacity {
@@ -2955,6 +2968,14 @@ fn a_formed_capacity_refusal_reserves_unreadable_terms_for_later_rows() {
                 && matches!(row.failure, ReadFailure::Rows(findings) if findings.opaque_term)
     ));
     assert_eq!(graph.left_out, 1);
+    assert_eq!(
+        fold_at(&graph, fixture_v2::FrameType::Terms as u64),
+        FrameFold::Opaque(OpaqueReason::ExceedsCapacity)
+    );
+    assert_eq!(
+        fold_at(&graph, fixture_v2::FrameType::Quads as u64),
+        FrameFold::Folded
+    );
     assert!(matches!(
         graph.into_complete_rdf().unwrap_err().failure,
         ReadFailure::Content(ContentError::FormedCapacity(9))

@@ -195,8 +195,6 @@ fn payload_finding(verdict: PayloadVerdict) -> Option<FrameRecordFinding> {
 pub struct FrameRecordParts<'a> {
     /// Verification results in signature-record order.
     pub signatures: &'a [SignatureCheck],
-    /// The frame's final fold result.
-    pub fold: FrameFold,
     /// Rebuild results in declaration or pack-member order.
     pub rebuilds: &'a [RebuildResult],
     /// Findings in P7 step and encoding order.
@@ -248,7 +246,7 @@ impl FrameWireResult {
         for signature in parts.signatures {
             signature.write_read_result(sink)?;
         }
-        write_fold(sink, parts.fold)?;
+        write_fold(sink, self.fold)?;
         head::write_head(sink, 4, parts.rebuilds.len() as u64)?;
         for rebuild in parts.rebuilds {
             rebuild.write_read_result(sink)?;

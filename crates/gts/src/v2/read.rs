@@ -17,7 +17,7 @@ use purrdf_lex::allocation::try_boxed;
 use purrdf_lex::cbor::{DecodeErrorKind, StructuralError};
 
 use super::canonical::{ReadContentLabelling, ReadLabellingError};
-use super::forward::OpenerState;
+use super::forward::{FrameFold, OpaqueReason, OpenerState};
 use super::index::{IndexContent, PredicateCounts, StorageIndex};
 use super::parity::{ParityResumption, ParityStream};
 use super::payload::CandidateRefusal;
@@ -478,6 +478,7 @@ impl RdfGraph<'_> {
         offset: usize,
         failure: ReadFailure,
     ) -> Result<(), std::collections::TryReserveError> {
+        self.record_fold_failure(offset, &failure);
         self.note_content_omission(offset);
         super::fields::push(&mut self.frame_failures, ReadError { offset, failure })
     }
@@ -2025,6 +2026,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 link: LinkState::Linked,
                 payload: PayloadOutcome::Verified,
                 stored: None,
+                fold: FrameFold::NotContent,
             })?;
             segment
                 .parity
@@ -3157,6 +3159,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             link: checked.link.state,
             payload: PayloadOutcome::from(&checked.payload.state),
             stored: checked.payload.stored,
+            fold: FrameFold::NotContent,
         })
         .map_err(|error| ReadError {
             offset,
@@ -3325,6 +3328,29 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             .verifier
             .accept_checked(&frame, checked, &self.payload, Some(&segment.index_content))
             .map_err(ReadFailure::Segment)?;
+        let fold = FrameFold::wire_checks(
+            kind,
+            checked.frame.unknown_type,
+            (!frame.transparent()).then_some(checked.frame.link.state),
+            checked.frame.malformed.is_some(),
+            super::parity::ParityPayload::from(&checked.frame.payload.state),
+            stopped,
+            matches!(checked.parity, Some(ParityCheck::UnknownGeometry { .. })),
+        );
+        let report = self
+            .graph
+            .frame_wire
+            .last_mut()
+            .ok_or(ReadFailure::MissingContent)?;
+        report.fold = fold;
+        if forbidden_index || matches!(checked.index, Some(Err(ContentError::Malformed(_)))) {
+            report.record_opaque(OpaqueReason::Malformed);
+        } else if matches!(
+            checked.index,
+            Some(Err(ContentError::UnknownEnumeration { .. }))
+        ) {
+            report.record_opaque(OpaqueReason::UnknownFrameType);
+        }
         if let Some(findings) = FrameWireFindings::from_check(
             segment.file_ordinal,
             segment.parity.item_count(),

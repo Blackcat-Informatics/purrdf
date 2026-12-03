@@ -705,6 +705,7 @@ mod tests {
             link: LinkState::Linked,
             payload: PayloadOutcome::Verified,
             stored: None,
+            fold: crate::v2::forward::FrameFold::Folded,
         }
     }
 
