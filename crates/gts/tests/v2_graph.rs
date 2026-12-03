@@ -333,7 +333,8 @@ fn assert_stream_profile_wire(wire: &[u8], access: u64, overlong: bool) {
         })
         .collect();
     if overlong {
-        // P7 R21: code, absent reason, profile/check, item position, absent extent, count.
+        // The P7 finding records its code, profile and check, item position,
+        // and count. Its reason and byte extent are absent.
         let expected =
             purrdf_hash::hex::decode("87182e81018202830403820201820218c981018101820218c9").unwrap();
         let expected = decode_deterministic(&expected, Limits::default()).unwrap();
