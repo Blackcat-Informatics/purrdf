@@ -9,6 +9,7 @@ use std::{
 use purrdf_lex::cbor::head;
 
 use super::file_findings::{WireFinding, WireSubject};
+use super::own_segment::admitted_closing_index_frame;
 use super::report_records::{canonical_check_code, status_fields};
 use crate::v2::fields::{push, write_option, write_uint};
 use crate::v2::forward::{
@@ -239,15 +240,27 @@ impl RdfGraph<'_> {
     }
 
     fn index_report_findings(&self, wire: FrameWireResult) -> impl Iterator<Item = WireFinding> {
-        let prefix = self
+        let observed = self
             .index_checks
             .binary_search_by_key(&wire.offset, |check| check.offset)
             .ok()
-            .and_then(|index| self.index_checks[index].prefix.as_ref().ok());
-        let closing = self
-            .segment_labelling(wire.segment)
+            .map(|index| &self.index_checks[index]);
+        let prefix = observed.and_then(|index| index.prefix.as_ref().ok());
+        let label = self.segment_labelling(wire.segment);
+        let closing = label
             .and_then(|label| label.closing_index)
             .filter(|index| index.offset == wire.offset);
+        let digest_mismatch = closing.is_some_and(|check| !check.content_digest_matches)
+            || observed.is_some_and(|index| {
+                index.fold_claims.is_none()
+                    && prefix.is_some()
+                    && label.is_some_and(|label| {
+                        label.content_digest.as_ref().is_ok_and(|digest| {
+                            *digest != index.declared_digest
+                                && self.report_admitted_closing_index(wire)
+                        })
+                    })
+            });
         [
             prefix
                 .is_some_and(|check| !check.head_matches)
@@ -255,9 +268,7 @@ impl RdfGraph<'_> {
             prefix
                 .is_some_and(|check| !check.root_matches)
                 .then_some(FrameRecordFinding::IndexRangeRootMismatch),
-            closing
-                .is_some_and(|check| !check.content_digest_matches)
-                .then_some(FrameRecordFinding::IndexContentDigestMismatch),
+            digest_mismatch.then_some(FrameRecordFinding::IndexContentDigestMismatch),
             prefix
                 .is_some_and(|check| check.pack_members_match == Some(false))
                 .then_some(FrameRecordFinding::IndexPackMembersMismatch),
@@ -269,6 +280,26 @@ impl RdfGraph<'_> {
         .into_iter()
         .flatten()
         .map(move |finding| frame_finding(wire, finding))
+    }
+
+    fn report_admitted_closing_index(&self, wire: FrameWireResult) -> bool {
+        if self.item_refusal.is_some() {
+            return false;
+        }
+        let start = self
+            .frame_wire
+            .partition_point(|frame| frame.segment < wire.segment);
+        let end =
+            start + self.frame_wire[start..].partition_point(|frame| frame.segment == wire.segment);
+        let extent = start..end;
+        // Recovery can leave the index unusable for answering requests while
+        // its checked digest still disagrees with the retained own fold.
+        // Report that disagreement without admitting an index claim.
+        admitted_closing_index_frame(
+            &self.frame_wire[extent.clone()],
+            &self.ordinary_folds[extent],
+        )
+        .is_some_and(|last| last.offset == wire.offset)
     }
 
     /// Native rebuild outcomes for this frame in declaration or member order.

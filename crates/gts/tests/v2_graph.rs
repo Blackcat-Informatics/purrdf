@@ -3019,6 +3019,60 @@ fn resync_opener_at(offset: u16) -> Vec<u8> {
 }
 
 #[test]
+fn a_recovered_closing_index_reports_a_disagreement_without_admitting_its_claim() {
+    use std::io::Read;
+
+    use purrdf_lex::cbor::{Limits, Value, decode_deterministic};
+    use purrdf_zstd::decoding::FrameSequence;
+
+    let packed = include_bytes!("fixtures/v2/P7/read__three-accesses-after-region.bin.zst");
+    let mut recovered = Vec::new();
+    FrameSequence::new(packed.as_slice(), None)
+        .unwrap()
+        .read_to_end(&mut recovered)
+        .unwrap();
+    let clean = include_bytes!("fixtures/v2/P5/parity-base.bin");
+    let signatures = fixture_v2::SignatureInputs::default();
+    for (bytes, recovered) in [(recovered.as_slice(), true), (clean.as_slice(), false)] {
+        let outcome =
+            fixture_v2::read_with_file_outcome(bytes, ReadLimits::default(), &signatures, None)
+                .unwrap();
+        let fixture_v2::WholeFileRead::Opened(file) = outcome else {
+            panic!("the fixture opens a file");
+        };
+        let ReadGraph::Second(graph) = file.graph else {
+            panic!("the fixture opens a generation 2 file");
+        };
+        let index = graph
+            .frame_wire
+            .iter()
+            .find(|wire| wire.frame_type == Some(fixture_v2::FrameType::Index as u64))
+            .unwrap();
+        let label = &graph.read_labelling().unwrap().segments[0];
+        assert_eq!(label.closing_index.is_none(), recovered);
+        let mut encoded = Vec::new();
+        graph
+            .write_frame_read_result(index.segment, index.position, &mut encoded)
+            .unwrap();
+        let record = decode_deterministic(&encoded, Limits::DEFAULT).unwrap();
+        let digest_finding = Value::Array(vec![2_u64.into(), 20_u64.into()]);
+        let count = record.as_array().unwrap()[10]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|finding| {
+                let fields = finding.as_array().unwrap();
+                fields[0] == Value::from(18_u64) && fields[1] == digest_finding
+            })
+            .count();
+        assert_eq!(count, usize::from(recovered));
+        if recovered {
+            assert_eq!(index.position, 6);
+        }
+    }
+}
+
+#[test]
 fn the_graph_reader_admits_a_closing_index_before_parity() {
     let intact = include_bytes!("fixtures/v2/P5/parity-base.bin");
     let graph = second(intact);
