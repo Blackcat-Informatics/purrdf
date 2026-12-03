@@ -108,14 +108,6 @@ impl RdfFold {
         self.terms.intern(term)
     }
 
-    /// Admit a constructed literal together with its typed VALUES entry.
-    pub(crate) fn intern_typed_value(
-        &mut self,
-        value: TypedValue<'_>,
-    ) -> Result<TermId, FoldError> {
-        self.terms.intern_value_after(None, value)
-    }
-
     /// Merge one line into the fold.
     ///
     /// # Errors
@@ -172,6 +164,16 @@ impl RdfFold {
 
     pub(in crate::v2) fn find_term(&self, term: &Term<'_>) -> Option<TermId> {
         self.terms.find(term)
+    }
+
+    /// Intern a generation 2 typed value and its generated RDF literal.
+    ///
+    /// The original value is retained for generation 2 storage and profile
+    /// validation. Octets are accepted independently of any text encoding.
+    /// # Errors
+    /// Returns a value representation or allocation failure.
+    pub fn intern_literal_value(&mut self, value: TypedValue<'_>) -> Result<TermId, FoldError> {
+        self.terms.intern_value_after(None, value)
     }
 
     /// The typed-value pairs in order of first definition.

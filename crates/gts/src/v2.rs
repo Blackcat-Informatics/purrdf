@@ -100,9 +100,11 @@ pub use terms::{
     TermReservation, TermText, TermsHeader, TypedValue, ValueReference,
 };
 pub use writer::{
-    CoSignError, Compaction, CompactionOutcome, CompactionStop, SegmentWriteError, SegmentWriter,
-    SignatureWriteError, append_cosigned_commit, compact, compact_segment, rdf_segment_bytes,
-    write_indexed_rdf_segment, write_live_indexed_rdf_segment, write_rdf_segment,
+    CoSignError, Compaction, CompactionOutcome, CompactionStop, ContainerBlob,
+    ContainerExportCommits, ContainerWriteError, SegmentWriteError, SegmentWriter,
+    SignatureWriteError, append_container_export, append_cosigned_commit, compact, compact_segment,
+    rdf_segment_bytes, write_indexed_rdf_segment, write_live_indexed_rdf_segment,
+    write_rdf_segment,
 };
 
 /// The reason a wire value violates the GTS v2 grammar.

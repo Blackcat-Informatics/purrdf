@@ -11,7 +11,7 @@ use super::link::FrameClass;
 use super::parity::SPAN_BYTES;
 use super::{FrameType, Profile, RdfGraph, ReadError, Visibility};
 
-mod container;
+pub(in crate::v2) mod container;
 pub use container::ContainerCheck;
 
 const SIZE_CEILING: u64 = 1 << 26;

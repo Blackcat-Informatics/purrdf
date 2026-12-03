@@ -189,7 +189,7 @@ impl StructuredError for BlobArchiveError {
             "offset" => Unsigned(u128::from(*offset)), "count" => Unsigned(u128::from(*count)),
         },
         Omitted => "gts-v2-blob-archive-omitted" {},
-        End(end) => "gts-v2-blob-archive-end" { "end" => Code(end_code(*end)) },
+        End(end) => "gts-v2-blob-archive-end" { "end" => Code(end.error_code()) },
         Missing(name) => "gts-v2-blob-archive-missing" { "name" => Record(name) },
         UnitCapacity(limit) => "gts-v2-blob-archive-unit-capacity" { "limit" => Unsigned(*limit as u128) },
         SpoolLength => "gts-v2-blob-archive-spool-length" {},
@@ -302,18 +302,6 @@ const fn fold_code(state: FrameFold) -> &'static str {
             OpaqueReason::ExceedsCapacity => "exceeds-capacity",
             OpaqueReason::UnknownFrameType => "unknown-frame-type",
         },
-    }
-}
-
-const fn end_code(end: FileEnd) -> &'static str {
-    match end {
-        FileEnd::NotRead => "not-read",
-        FileEnd::Undelimitable => "undelimitable",
-        FileEnd::Torn => "torn",
-        FileEnd::NoCommit => "no-commit",
-        FileEnd::AfterCommit => "after-commit",
-        FileEnd::AtAuthenticatedCommit => "at-authenticated-commit",
-        FileEnd::AtValidCommit => "at-valid-commit",
     }
 }
 
