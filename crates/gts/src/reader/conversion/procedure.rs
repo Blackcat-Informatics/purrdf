@@ -416,14 +416,14 @@ fn fold_source<'a>(
             Err(ConversionError::Stopped(item_stop))
                 if item_stop.reason == ConversionReason::SourceExceedsCapacity =>
             {
-                // Neither a known non-index envelope nor an already framed
-                // segment boundary can supply another footer.
+                // At a known segment end, only an index envelope could still
+                // supply a footer. An invalid kind cannot be that index.
                 let segment_end = items.peek().is_none_or(|(_, next)| match next {
                     SourceItem::Complete(next) => next.header,
                     SourceItem::Unframed(_) => true,
                 });
                 let complete_layout =
-                    segment_end && matches!(kind, Some(Ok(kind)) if kind != FrameKind::Index);
+                    segment_end && kind.is_some_and(|kind| kind != Ok(FrameKind::Index));
                 return Err(fold.capacity_stop(item_stop.offset, complete_layout));
             }
             Err(ConversionError::Stopped(item_stop)) => fold.retain(item_stop),
@@ -1121,6 +1121,19 @@ mod tests {
         let mut writer = Writer::with_layout("generic", Some("streamable"));
         writer.add_terms(std::slice::from_ref(&large_term));
         let missing_footer = writer.to_bytes();
+        let frame_offset = usize::try_from(source_offsets(&missing_footer)[1]).unwrap();
+        let mut invalid_kind =
+            cbor::decode(&missing_footer[frame_offset..], cbor::Limits::default()).unwrap();
+        let Value::Map(entries) = &mut invalid_kind else {
+            panic!("expected a generation 1 frame map");
+        };
+        let (_, kind) = entries
+            .iter_mut()
+            .find(|(key, _)| *key == Value::from("t"))
+            .unwrap();
+        *kind = 0_u64.into();
+        let mut invalid_footer = missing_footer[..frame_offset].to_vec();
+        invalid_footer.extend(cbor::encode(&invalid_kind));
         let mut next_segment = missing_footer.clone();
         next_segment.extend(Writer::new("generic").into_bytes());
         writer.add_index();
@@ -1145,6 +1158,12 @@ mod tests {
                 ConversionReason::SourceDamaged,
                 0,
             );
+            expect_stop(
+                &invalid_footer,
+                capacity,
+                ConversionReason::SourceDamaged,
+                0,
+            );
             expect_stop(&next_segment, capacity, ConversionReason::SourceDamaged, 0);
             expect_stop(
                 &possible_footer,
@@ -1161,6 +1180,24 @@ mod tests {
         }
         convert(&possible_footer, ConversionCapacity::default()).unwrap();
         convert(&refused_tail, ConversionCapacity::default()).unwrap();
+
+        let offsets = source_offsets(&refused_tail);
+        let ending_at_footer = &refused_tail[..usize::try_from(offsets[3]).unwrap()];
+        let mut items = ConversionItems::new(ending_at_footer);
+        let _ = items.next();
+        let Some(ConversionItem::Complete { fields, .. }) = items.next() else {
+            panic!("expected a complete inline terms frame");
+        };
+        let terms_bytes = fields.get("d").unwrap().unwrap().encoded().len();
+        let mut capacity = ConversionCapacity::default();
+        capacity.read.payload.decoded_bytes_per_read = terms_bytes as u64;
+        expect_stop(
+            ending_at_footer,
+            capacity,
+            ConversionReason::SourceExceedsCapacity,
+            offsets[2],
+        );
+        convert(ending_at_footer, ConversionCapacity::default()).unwrap();
     }
 
     #[test]
