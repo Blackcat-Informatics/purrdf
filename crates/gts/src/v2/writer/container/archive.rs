@@ -148,7 +148,7 @@ impl purrdf_hash::error::StructuredError for ContainerWriteError {
         Fold(cause) => "gts-container-fold" { "cause" => Cause(cause) },
         FirstGeneration => "gts-container-first-generation" {},
         History { end, left_out, skipped_segments, blob_length_conflicts } => "gts-container-history" {
-            "end" => Code(file_end_code(*end)),
+            "end" => Code(end.error_code()),
             "left_out" => Unsigned(u128::from(*left_out)),
             "skipped_segments" => Unsigned(*skipped_segments as u128),
             "blob_length_conflicts" => Unsigned(*blob_length_conflicts as u128),
@@ -178,18 +178,6 @@ impl purrdf_hash::error::StructuredError for ContainerWriteError {
         UnknownBlobObservation(term) => "gts-container-unknown-blob-observation" { "term" => Unsigned(term.index() as u128) },
         DuplicateBlob(term) => "gts-container-duplicate-blob" { "term" => Unsigned(term.index() as u128) },
         Unowned(line) => "gts-container-unowned-line" { "line" => List(line_parts(line)) },
-    }
-}
-
-const fn file_end_code(end: FileEnd) -> &'static str {
-    match end {
-        FileEnd::NotRead => "not-read",
-        FileEnd::Undelimitable => "undelimitable",
-        FileEnd::Torn => "torn",
-        FileEnd::NoCommit => "no-commit",
-        FileEnd::AfterCommit => "after-commit",
-        FileEnd::AtAuthenticatedCommit => "at-authenticated-commit",
-        FileEnd::AtValidCommit => "at-valid-commit",
     }
 }
 

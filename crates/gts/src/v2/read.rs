@@ -524,6 +524,18 @@ pub struct ItemRefusal {
 }
 
 impl FileEnd {
+    pub(super) const fn error_code(self) -> &'static str {
+        match self {
+            Self::NotRead => "not-read",
+            Self::Undelimitable => "undelimitable",
+            Self::Torn => "torn",
+            Self::NoCommit => "no-commit",
+            Self::AfterCommit => "after-commit",
+            Self::AtAuthenticatedCommit => "at-authenticated-commit",
+            Self::AtValidCommit => "at-valid-commit",
+        }
+    }
+
     pub(super) const fn observe_uncommitted(&mut self) {
         if matches!(self, Self::AtAuthenticatedCommit | Self::AtValidCommit) {
             *self = Self::AfterCommit;
