@@ -113,7 +113,7 @@ impl RdfFold {
         &mut self,
         value: TypedValue<'_>,
     ) -> Result<TermId, FoldError> {
-        self.terms.intern_value(value)
+        self.terms.intern_value_after(None, value)
     }
 
     /// Merge one line into the fold.
