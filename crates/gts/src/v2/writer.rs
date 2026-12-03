@@ -40,14 +40,14 @@ pub use compact::{Compaction, CompactionOutcome, CompactionStop, compact, compac
 pub use container::{
     ContainerBlob, ContainerExportCommits, ContainerWriteError, append_container_export,
 };
-pub use cosign::{CoSignError, append_cosigned_commit};
+pub use cosign::{CoSignError, append_cosigned_commit, append_cosigned_commit_with_mode};
 pub(super) use dictionary::Dictionary;
 pub use index::{write_indexed_rdf_segment, write_live_indexed_rdf_segment};
 pub use rdf::{rdf_segment_bytes, write_rdf_segment};
 pub(super) use references::ReferenceRecords;
 pub use sealing::{Audience, PrivatePack, RecipientWriter, SealedWriteError, WrapRecipient};
-pub(super) use signature::prepare_snapshot_authority;
-pub use signature::{CompositeSigning, SignatureWriteError};
+pub use signature::{CompositeSigning, SignatureWriteError, with_composite_randomness};
+pub(super) use signature::{configured_randomizer, prepare_snapshot_authority};
 
 type Digest = [u8; DIGEST_LENGTH];
 
@@ -777,7 +777,7 @@ mod tests {
             writer.add_blob(b"overlong live interval", None).unwrap();
         }
         writer
-            .add_signed_commit(
+            .add_signed_commit_with_mode(
                 &[SigningKeyRef::Composite(&key)],
                 crate::v2::CompositeSigning::Deterministic,
             )

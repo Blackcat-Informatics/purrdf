@@ -6,9 +6,15 @@
 //! the engine. PKI validation and signing use the host's explicit evidence provider.
 
 use purrdf_hash::{sha2::Sha512, sha3::Sha3_512};
-use purrdf_lex::cbor::{StructuralAdvance, StructuralFramer, head};
-use std::io::{self, Write};
+use purrdf_lex::cbor::{BoundedStructuralFramer, DecodeErrorKind, StructuralAdvance, head};
+use std::{
+    collections::BTreeSet,
+    io::{self, Write},
+    sync::Arc,
+};
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod acvp;
 mod cms;
 mod slh;
 
@@ -61,7 +67,7 @@ pub struct Limits {
     pub item_bytes: usize,
     /// Maximum number of certification carriers examined.
     pub links: u64,
-    /// Maximum sum of encoded certification payloads, including CMS and CRLs.
+    /// Maximum bytes of evidence in each certification carrier.
     pub evidence_bytes: u64,
     /// Maximum total number of presented revocation lists.
     pub crls: u64,
@@ -121,6 +127,138 @@ pub struct GenerationTime {
     /// Canonical ASCII decimal fraction without a point or trailing zeroes.
     pub fraction: Vec<u8>,
 }
+/// Effective infrastructure algorithms as (purpose, dotted OID) pairs.
+pub type Infrastructure = BTreeSet<(&'static str, &'static str)>;
+
+/// Certificate, issuer and infrastructure authenticated by the trust provider.
+#[derive(Debug)]
+pub struct Credential<'a> {
+    /// Verified, independently authorized DER end-entity certificate.
+    pub certificate: &'a [u8],
+    /// Its exact directly issuing trust anchor.
+    pub issuer: &'a [u8],
+    /// Algorithms authenticated for this operation.
+    pub infrastructure: Infrastructure,
+}
+
+/// Outcome of an offline trust decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrustKind {
+    /// Invalid syntax, signature or other contradictory evidence.
+    Invalid,
+    /// An authority, time, or status condition is unsatisfied.
+    Untrusted,
+    /// The required operation is unavailable or exceeds a bound.
+    Refused,
+    /// Authenticated successor evidence invalidates an established predecessor.
+    Revoked,
+}
+
+/// The native cause and classification of a trust decision.
+#[derive(Clone, Debug)]
+pub struct TrustError {
+    /// Machine-readable trust outcome.
+    pub kind: TrustKind,
+    cause: TrustCause,
+}
+#[derive(Clone, Debug)]
+enum TrustCause {
+    Message(Arc<str>),
+    Native(Arc<dyn purrdf_hash::error::NativeError>),
+}
+impl TrustError {
+    /// Record a provider or policy diagnostic.
+    pub fn new(kind: TrustKind, message: impl Into<Arc<str>>) -> Self {
+        Self {
+            kind,
+            cause: TrustCause::Message(message.into()),
+        }
+    }
+    /// Retain a typed native error produced by an evidence provider.
+    pub fn from_native(
+        kind: TrustKind,
+        cause: impl purrdf_hash::error::NativeError + 'static,
+    ) -> Self {
+        Self {
+            kind,
+            cause: TrustCause::Native(Arc::new(cause)),
+        }
+    }
+}
+impl std::fmt::Display for TrustError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.cause {
+            TrustCause::Native(e) => std::fmt::Display::fmt(e, f),
+            TrustCause::Message(msg) => f.write_str(msg),
+        }
+    }
+}
+impl std::error::Error for TrustError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match &self.cause {
+            TrustCause::Native(e) => Some(e.as_ref()),
+            TrustCause::Message(_) => None,
+        }
+    }
+}
+impl purrdf_hash::error::StructuredError for TrustError {
+    purrdf_hash::error_visit! { @record self { kind,cause } => "gts-v2-certification-trust" {
+        "kind" => Code(match self.kind {TrustKind::Invalid=>"invalid",TrustKind::Untrusted=>"untrusted",TrustKind::Refused=>"refused",TrustKind::Revoked=>"revoked"}),
+        "cause" => Value(match &self.cause {TrustCause::Native(e)=>purrdf_hash::error::ErrorValue::Cause(e.as_ref()),TrustCause::Message(m)=>purrdf_hash::error::ErrorValue::Message(m)})
+    } }
+}
+
+/// Observation of a required component of the current candidate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Check {
+    /// The required component has not been checked.
+    #[default]
+    Unchecked,
+    /// The component matched or authenticated successfully.
+    Valid,
+    /// The cryptographic or byte comparison failed.
+    Invalid,
+}
+/// Per-candidate results. Slot zero is SHA-512 or ML-DSA; slot one is SHA3-512 or SLH-DSA.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Checks {
+    /// Selected hash results in wire order.
+    pub hashes: [Check; 2],
+    /// Selected signer results in wire order.
+    pub signers: [Check; 2],
+}
+/// Relationship of the caller's checkpoint to the authenticated chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckpointRelation {
+    /// Caller supplied no checkpoint.
+    NotSupplied,
+    /// Caller supplied the final verified head.
+    Exact,
+    /// Verified successors extend the caller's checkpoint.
+    Ancestor,
+    /// The checkpoint is missing from the authenticated walk.
+    Unseen,
+}
+/// Complete operation outcome, independent of any earlier retained head.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// The last carrier certifies the complete input.
+    Certified,
+    /// Further complete items follow the latest accepted carrier.
+    UncertifiedSuffix,
+    /// No certification matches the selected scope.
+    Absent,
+    /// The stream ends inside a carrier or item.
+    Torn,
+    /// A required provider operation or capacity was unavailable.
+    Refused,
+    /// The caller's trust conditions are unsatisfied.
+    Untrusted,
+    /// Malformed data or an integrity check failed.
+    Invalid,
+    /// A complete candidate omits the caller's checkpoint.
+    CheckpointMismatch,
+}
 /// Evidence established for the latest accepted carrier.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verified {
@@ -130,33 +268,51 @@ pub struct Verified {
     pub signers: Vec<Signer>,
     /// Authenticated Unix time of the RFC 3161 token, when required.
     pub timestamp: Option<GenerationTime>,
+    /// SHA-512 fingerprint of the exact verified timestamp leaf.
+    pub tsa: Option<[u8; 64]>,
+    /// Algorithms established across the accepted chain.
+    pub infrastructure: Infrastructure,
 }
 
 /// Evidence available after observing the selected bytes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Report {
+#[derive(Clone, Debug)]
+pub struct Report<V = Verified> {
     /// Last accepted link for the selected archive and purpose.
     pub head: Option<Head>,
     /// Per-algorithm evidence for this head.
-    pub evidence: Option<Verified>,
+    pub evidence: Option<V>,
     /// The extent of the input.
     pub length: u64,
     /// Relation of the remaining bytes to the last accepted link.
     pub suffix: Suffix,
+    /// Current complete operation outcome.
+    pub status: Status,
+    /// Relationship of the caller-supplied checkpoint to the retained head.
+    pub checkpoint: CheckpointRelation,
+    requested_checkpoint: Option<Head>,
+    /// Component results for the last matching candidate.
+    pub checks: Checks,
+    /// The first fatal diagnostic, including its native cause.
+    pub failure: Option<Error<TrustError>>,
 }
 
-impl Report {
-    /// Check both the externally pinned head and the complete observed extent.
+impl<V> Report<V> {
+    /// Accept an exact final head or a checkpoint supplied before the verified archival walk.
     pub fn matches_checkpoint(&self, expected: &Head) -> bool {
-        self.suffix == Suffix::Certified && self.head.as_ref() == Some(expected)
+        self.status == Status::Certified
+            && (self.head.as_ref() == Some(expected)
+                || self.checkpoint == CheckpointRelation::Ancestor
+                    && self.requested_checkpoint.as_ref() == Some(expected))
     }
 }
 
 /// Error returned by framing, integrity, trust or resource checks.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Error<E> {
     /// The host's cryptographic or historical validation failed.
     Evidence(E),
+    /// An authenticated renewal proves that the prior head was already revoked.
+    Retrospective(E),
     /// The certified identity, CMS encoding, digest or signature did not match the required role.
     Signer(CmsSuite),
     /// Malformed timestamp token, generation time or message imprint.
@@ -168,7 +324,7 @@ pub enum Error<E> {
     /// Input is outside the caller's resource limits.
     Capacity,
     /// Allocation or serialization failed.
-    Io(io::Error),
+    Io(Arc<io::Error>),
     /// A certification field violates its CBOR grammar.
     Wire(WireError),
     /// The top-level CBOR stream is malformed or is not GTS v2.
@@ -188,6 +344,7 @@ pub enum Error<E> {
 impl<E: std::fmt::Display> std::fmt::Display for Error<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Retrospective(cause) => write!(f, "retrospective revocation ({cause})"),
             Self::Evidence(cause) => write!(f, "certification trust validation failed ({cause})"),
             Self::Signer(suite) => write!(f, "invalid detached CMS signature for {suite:?}"),
             Self::Unsupported => f.write_str(
@@ -209,10 +366,44 @@ impl<E: std::fmt::Display> std::fmt::Display for Error<E> {
         }
     }
 }
+impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError for Error<E> {
+    purrdf_hash::error_visit! {
+        Evidence(cause) => "gts-v2-certification-evidence" { "cause" => Cause(cause) },
+        Retrospective(cause) => "gts-v2-certification-retrospective" { "cause" => Cause(cause) },
+        Signer(suite) => "gts-v2-certification-signer" { "suite" => Code(match suite {CmsSuite::MlDsa87Sha512=>"ml-dsa-87-sha512",CmsSuite::MlDsa87Shake256=>"ml-dsa-87-shake256",CmsSuite::SlhDsaSha2_256s=>"slh-dsa-sha2-256s-sha512"}) },
+        Timestamp => "gts-v2-certification-timestamp" {},
+        Unsupported => "gts-v2-certification-unsupported" {},
+        Der => "gts-v2-certification-der" {},
+        Capacity => "gts-v2-certification-capacity" {},
+        Io(cause) => "gts-v2-certification-io" {"cause"=>Cause(cause.as_ref())},
+        Wire(cause) => "gts-v2-certification-wire" {"cause"=>Cause(cause)},
+        Framing => "gts-v2-certification-framing" {},
+        Carrier => "gts-v2-certification-carrier" {},
+        Policy => "gts-v2-certification-policy" {},
+        Predecessor => "gts-v2-certification-predecessor" {},
+        Digest(algorithm) => "gts-v2-certification-digest" { "algorithm"=>Code(match algorithm {DigestAlgorithm::Sha512=>"sha512",DigestAlgorithm::Sha3_512=>"sha3-512"}) },
+        Extent => "gts-v2-certification-extent" {}
+    }
+}
+impl Error<TrustError> {
+    /// Outcome associated with this failure.
+    pub fn status(&self) -> Status {
+        match self {
+            Self::Retrospective(_) => Status::Untrusted,
+            Self::Evidence(e) => match e.kind {
+                TrustKind::Invalid => Status::Invalid,
+                TrustKind::Untrusted | TrustKind::Revoked => Status::Untrusted,
+                TrustKind::Refused => Status::Refused,
+            },
+            Self::Unsupported | Self::Capacity | Self::Io(_) => Status::Refused,
+            _ => Status::Invalid,
+        }
+    }
+}
 impl<E: std::error::Error + 'static> std::error::Error for Error<E> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Evidence(e) => Some(e),
+            Self::Evidence(e) | Self::Retrospective(e) => Some(e),
             Self::Io(e) => Some(e),
             Self::Wire(e) => Some(e),
             _ => None,
@@ -220,22 +411,36 @@ impl<E: std::error::Error + 'static> std::error::Error for Error<E> {
     }
 }
 
-purrdf_lex::variant_from!(impl<E> Error<E> { Wire(WireError), Io(io::Error) });
+purrdf_lex::variant_from!(impl<E> Error<E> { Wire(WireError) });
+
+impl<E> From<io::Error> for Error<E> {
+    fn from(e: io::Error) -> Self {
+        Self::Io(Arc::new(e))
+    }
+}
 
 /// An implementation uses its own trust anchors, historical policy and key
 /// grants. Presented certificates and CRLs are untrusted until validated.
 pub trait Evidence {
-    /// Native provider error retained on refusal.
-    type Error;
+    /// Independently supplied status records for the aligned policy.
+    fn aligned_crls(&self) -> &[Vec<u8>];
     /// Validate a DER RFC 3161 TimeStampToken, its TSA authority, policy and
     /// SHA-512 message imprint at the supplied generation time. Return the
     /// exact verified TSA certificate to check key separation and TSA name.
-    fn timestamp(&self, evidence: TimestampEvidence<'_>) -> Result<&[u8], Self::Error>;
+    fn timestamp(&self, evidence: TimestampEvidence<'_>) -> Result<Credential<'_>, TrustError>;
     /// Resolve the independently authorized DER end-entity certificate for this
     /// scope and role. Verify its trust path, lifetime and revocation at the
     /// evidenced time. The engine verifies the pin, CMS and signature with
     /// this certificate before accepting the link.
-    fn signer(&self, input: SignerEvidence<'_>) -> Result<&[u8], Self::Error>;
+    fn signer(&self, input: SignerEvidence<'_>) -> Result<Credential<'_>, TrustError>;
+    /// Revalidate each actual predecessor leaf against the authenticated new CRLs.
+    fn predecessor(
+        &self,
+        policy: Policy<'_>,
+        previous: &Verified,
+        crls: &[&[u8]],
+        when: &GenerationTime,
+    ) -> Result<Infrastructure, TrustError>;
 }
 
 /// Timestamp data whose authority the host must establish.
@@ -245,12 +450,20 @@ pub struct TimestampEvidence<'a> {
     pub scope: Policy<'a>,
     /// Exact DER RFC 3161 token.
     pub token: &'a [u8],
+    /// SHA-512 ESSCertIDv2 selector, bound by the token signature.
+    pub certificate: &'a [u8; 64],
     /// SHA-512 imprint already matched to the signed evidence record.
     pub imprint: &'a [u8; 64],
     /// Expected policy must match these DER OBJECT IDENTIFIER contents.
     pub policy_oid: &'a [u8],
     /// Claimed generation time in Unix seconds, authenticated by the provider.
-    pub time: i64,
+    pub time: &'a GenerationTime,
+    /// Certification sequence to which the TSA grant applies.
+    pub sequence: u64,
+    /// Dotted OID of the timestamp CMS digest.
+    pub digest_oid: &'static str,
+    /// Dotted OID of the timestamp CMS signature.
+    pub signature_oid: &'static str,
     /// Historical revocation evidence in the archive.
     pub crls: &'a [&'a [u8]],
 }
@@ -270,8 +483,8 @@ pub struct SignerEvidence<'a> {
     pub statement: &'a [u8],
     /// DER CMS SignedData.
     pub cms: &'a [u8],
-    /// Timestamp token's authenticated time. Aligned signing uses caller policy time.
-    pub time: Option<i64>,
+    /// Trusted generation time, or the verification time for the aligned policy.
+    pub time: &'a GenerationTime,
     /// Revocation material supplied by the archive.
     pub crls: &'a [&'a [u8]],
 }
@@ -307,7 +520,8 @@ pub struct Prefix {
     length: u64,
     digests: Digests,
     previous: Option<Head>,
-    previous_time: Option<GenerationTime>,
+    previous_evidence: Option<Verified>,
+    largest_item: usize,
 }
 
 purrdf_hash::debug_non_exhaustive!(Prefix {
@@ -514,7 +728,7 @@ struct Usage {
     items: u64,
     links: u64,
     crls: u64,
-    evidence_bytes: u64,
+    largest_evidence: u64,
     crypto_operations: u64,
 }
 
@@ -546,15 +760,20 @@ fn extract_list<'a, E>(
     Ok(values)
 }
 
+fn verification_work(archival: bool, crls: u64, renewal: bool) -> u64 {
+    // Each signer and TSA needs its path, leaf, signature and status checks.
+    (if archival { 3 } else { 1 }) * (4 + crls) + if renewal { 3 * (1 + crls) } else { 0 }
+}
+
 fn validate_payload<P: Evidence>(
     payload: &[u8],
-    prefix: &Digests,
-    start: u64,
-    previous: (Option<&Head>, Option<&GenerationTime>),
+    (prefix, start): (&Digests, u64),
+    previous: (Option<&Head>, Option<&Verified>),
     policy: Policy<'_>,
     limits: &mut Limits,
     provider: &P,
-) -> Result<Option<(u64, Verified)>, Error<P::Error>> {
+    checks: &mut Checks,
+) -> Result<Option<(u64, Verified)>, Error<TrustError>> {
     let mut f = Fields::new(payload);
     f.record(4)?;
     let statement = f.bytes()?;
@@ -571,8 +790,27 @@ fn validate_payload<P: Evidence>(
     let crls = extract_list(&mut f, count, limits.crls.min(16))?;
     limits.crls -= count;
     f.finish()?;
+    if !archival && !crls.is_empty() {
+        return Err(Error::Policy);
+    }
     if s.archive != &policy.archive || s.purpose != policy.purpose || s.mode != policy.mode {
         return Ok(None);
+    }
+    *checks = Checks::default();
+    let (sha2, sha3) = prefix.values();
+    let matches = |ok| if ok { Check::Valid } else { Check::Invalid };
+    checks.hashes[0] = matches(s.sha512 == &sha2);
+    if let Some(expected) = s.sha3 {
+        checks.hashes[1] = matches(expected == &sha3);
+    }
+    if s.length != start {
+        return Err(Error::Extent);
+    }
+    if checks.hashes[0] == Check::Invalid {
+        return Err(Error::Digest(DigestAlgorithm::Sha512));
+    }
+    if checks.hashes[1] == Check::Invalid {
+        return Err(Error::Digest(DigestAlgorithm::Sha3_512));
     }
     let predecessor = if archival { previous.0 } else { None };
     if s.prev.as_ref() != predecessor
@@ -583,113 +821,201 @@ fn validate_payload<P: Evidence>(
     {
         return Err(Error::Predecessor);
     }
-    let (sha2, sha3) = prefix.values();
-    if s.length != start {
-        return Err(Error::Extent);
+    let count = if archival {
+        crls.len()
+    } else {
+        provider.aligned_crls().len()
+    };
+    let n = u64::try_from(count).map_err(|_| Error::Capacity)?;
+    if !archival {
+        if n > limits.crls.min(16) {
+            return Err(Error::Capacity);
+        }
+        limits.crls -= n;
+        let sum = provider
+            .aligned_crls()
+            .iter()
+            .try_fold(0_u64, |sum, raw| sum.checked_add(raw.len() as u64))
+            .ok_or(Error::Capacity)?;
+        if sum > limits.evidence_bytes.min(1 << 20) {
+            return Err(Error::Capacity);
+        }
     }
-    if s.sha512 != &sha2 {
-        return Err(Error::Digest(DigestAlgorithm::Sha512));
-    }
-    if s.sha3.is_some_and(|expected| expected != &sha3) {
-        return Err(Error::Digest(DigestAlgorithm::Sha3_512));
-    }
-    let mut digests = vec![(DigestAlgorithm::Sha512, sha2)];
-    if archival {
-        digests.push((DigestAlgorithm::Sha3_512, sha3));
-    }
-    let mut signers = Vec::with_capacity(signatures.len());
-    let work = signatures.len() as u64 + u64::from(token.is_some());
+    let work = verification_work(archival, n, predecessor.is_some());
     limits.crypto_operations = limits
         .crypto_operations
         .checked_sub(work)
         .ok_or(Error::Capacity)?;
-    for der in signatures.iter().chain(&crls).copied().chain(token) {
+    let mut external = Vec::new();
+    let status = if archival {
+        crls.as_slice()
+    } else {
+        external
+            .try_reserve_exact(count)
+            .map_err(io::Error::other)?;
+        external.extend(provider.aligned_crls().iter().map(Vec::as_slice));
+        &external
+    };
+    for der in signatures.iter().chain(status).copied().chain(token) {
         cms::bounded(der)?;
     }
-    let ts = if let Some(token) = token {
+    let mut used = if archival {
+        previous
+            .1
+            .map_or_else(Infrastructure::new, |v| v.infrastructure.clone())
+    } else {
+        Infrastructure::new()
+    };
+    let mut tsa_pin = None;
+    let mut tsa_key = None;
+    let mut when = GenerationTime {
+        seconds: policy.verification_time,
+        fraction: Vec::new(),
+    };
+    if let Some(token) = token {
         let imprint = timestamp_imprint(statement, &signatures, &crls);
-        let cms::Timestamp {
-            policy: policy_oid,
-            seconds: time,
-            fraction,
-            name,
-        } = cms::timestamp(token, &imprint)?;
-        if time > policy.verification_time
-            || (time == policy.verification_time && !fraction.is_empty())
-        {
-            return Err(Error::Timestamp);
+        let info = cms::timestamp(token, &imprint)?;
+        let stamp = GenerationTime {
+            seconds: info.seconds,
+            fraction: super::fields::copy_bytes(info.fraction).map_err(io::Error::other)?,
+        };
+        if stamp > when {
+            return Err(Error::Evidence(TrustError::new(
+                TrustKind::Untrusted,
+                "timestamp postdates verification time",
+            )));
         }
-        let cert = provider
+        let credential = provider
             .timestamp(TimestampEvidence {
                 scope: policy,
                 token,
+                certificate: info.certificate,
                 imprint: &imprint,
-                policy_oid,
-                time,
-                crls: &crls,
+                policy_oid: info.policy,
+                time: &stamp,
+                sequence: s.sequence,
+                crls: status,
+                digest_oid: info.digest_oid,
+                signature_oid: info.signature_oid,
             })
             .map_err(Error::Evidence)?;
-        if cert.len() > 1 << 20 {
+        if credential.certificate.len().max(credential.issuer.len()) > 1 << 20 {
             return Err(Error::Capacity);
         }
-        cms::bounded(cert)?;
-        let key = cms::tsa_key(cert, name).ok_or(Error::Timestamp)?;
-        let timestamp = GenerationTime {
-            seconds: time,
-            fraction: super::fields::copy_bytes(fraction).map_err(io::Error::other)?,
-        };
-        if previous.1.is_some_and(|prior| &timestamp < prior) {
+        cms::bounded(credential.certificate)?;
+        cms::bounded(credential.issuer)?;
+        cms::timestamp_identity(token, credential.certificate, credential.issuer)?;
+        tsa_key = Some(cms::tsa_key(credential.certificate, info.name).ok_or(Error::Timestamp)?);
+        tsa_pin = Some(Sha512::digest(credential.certificate));
+        used.extend(credential.infrastructure);
+        if previous
+            .1
+            .and_then(|v| v.timestamp.as_ref())
+            .is_some_and(|prior| &stamp < prior)
+        {
             return Err(Error::Timestamp);
         }
-        Some((timestamp, key))
-    } else {
-        None
-    };
-    let time = ts.as_ref().map(|(time, _)| time.seconds);
+        when = stamp;
+    }
+    let mut digests = Vec::new();
+    digests
+        .try_reserve_exact(signatures.len())
+        .map_err(io::Error::other)?;
+    digests.push((DigestAlgorithm::Sha512, sha2));
+    if archival {
+        digests.push((DigestAlgorithm::Sha3_512, sha3));
+    }
+    let mut signers = Vec::new();
+    signers
+        .try_reserve_exact(signatures.len())
+        .map_err(io::Error::other)?;
     let suite = if archival {
         CmsSuite::MlDsa87Shake256
     } else {
         CmsSuite::MlDsa87Sha512
     };
-    for (cms, (suite, certificate)) in signatures.iter().zip(
-        std::iter::once((suite, &s.roles.ml)).chain(
-            s.roles
-                .slh
-                .as_ref()
-                .map(|pin| (CmsSuite::SlhDsaSha2_256s, pin)),
-        ),
-    ) {
-        let cert = provider
-            .signer(SignerEvidence {
-                policy,
-                sequence: s.sequence,
-                suite,
-                certificate,
-                statement,
-                cms,
-                time,
-                crls: &crls,
-            })
-            .map_err(Error::Evidence)?;
-        if cert.len() > 1 << 20 {
-            return Err(Error::Capacity);
+    let mut failed = None;
+    for (i, (cms, (suite, certificate))) in signatures
+        .iter()
+        .zip(
+            std::iter::once((suite, &s.roles.ml)).chain(
+                s.roles
+                    .slh
+                    .as_ref()
+                    .map(|pin| (CmsSuite::SlhDsaSha2_256s, pin)),
+            ),
+        )
+        .enumerate()
+    {
+        let verify = || -> Result<Infrastructure, Error<TrustError>> {
+            let credential = provider
+                .signer(SignerEvidence {
+                    policy,
+                    sequence: s.sequence,
+                    suite,
+                    certificate,
+                    statement,
+                    cms,
+                    time: &when,
+                    crls: status,
+                })
+                .map_err(Error::Evidence)?;
+            if credential.certificate.len() > 1 << 20 {
+                return Err(Error::Capacity);
+            }
+            cms::bounded(credential.certificate)?;
+            let key = cms::verify(suite, cms, credential.certificate, certificate, statement)?;
+            if tsa_key.is_some_and(|tsa| tsa == key) {
+                return Err(Error::Policy);
+            }
+            Ok(credential.infrastructure)
+        };
+        match verify() {
+            Ok(algorithms) => {
+                checks.signers[i] = Check::Valid;
+                used.extend(algorithms);
+                signers.push(Signer {
+                    suite,
+                    certificate: *certificate,
+                });
+            }
+            Err(e) => {
+                if e.status() == Status::Refused {
+                    return Err(e);
+                }
+                if e.status() == Status::Invalid {
+                    checks.signers[i] = Check::Invalid;
+                    failed = Some(e);
+                } else if failed.is_none() {
+                    failed = Some(e);
+                }
+            }
         }
-        cms::bounded(cert)?;
-        let key = cms::verify(suite, cms, cert, certificate, statement)?;
-        if ts.as_ref().is_some_and(|(_, tsa)| *tsa == key) {
-            return Err(Error::Policy);
-        }
-        signers.push(Signer {
-            suite,
-            certificate: *certificate,
-        });
+    }
+    if let Some(e) = failed {
+        return Err(e);
+    }
+    if let Some(prior) = previous.1.filter(|_| archival) {
+        used.extend(
+            provider
+                .predecessor(policy, prior, status, &when)
+                .map_err(|e| {
+                    if e.kind == TrustKind::Revoked {
+                        Error::Retrospective(e)
+                    } else {
+                        Error::Evidence(e)
+                    }
+                })?,
+        );
     }
     Ok(Some((
         s.sequence,
         Verified {
             digests,
             signers,
-            timestamp: ts.map(|(t, _)| t),
+            timestamp: archival.then_some(when),
+            tsa: tsa_pin,
+            infrastructure: used,
         },
     )))
 }
@@ -728,11 +1054,16 @@ pub struct Stream<'a, P: Evidence> {
     provider: &'a P,
     limits: Limits,
     initial: Limits,
-    retired: bool,
+    failure: Option<Error<TrustError>>,
+    checkpoint: Option<Head>,
+    checkpoint_seen: bool,
+    checks: Checks,
+    largest_item: usize,
+    largest_evidence: u64,
     length: u64,
     items: u64,
     item: Vec<u8>,
-    framer: StructuralFramer,
+    framer: BoundedStructuralFramer,
     prefix: Digests,
     opener: Option<(u64, Digests)>,
     pending: Option<Carrier>,
@@ -741,7 +1072,7 @@ pub struct Stream<'a, P: Evidence> {
     evidence: Option<Verified>,
 }
 
-purrdf_hash::debug_non_exhaustive!(['a, P: Evidence] Stream<'a, P> {length, items, verified, retired});
+purrdf_hash::debug_non_exhaustive!(['a, P: Evidence] Stream<'a, P> {length, items, verified, failure});
 
 impl<'a, P: Evidence> Stream<'a, P> {
     /// Begin a verification under an externally selected policy.
@@ -749,7 +1080,7 @@ impl<'a, P: Evidence> Stream<'a, P> {
         policy: Policy<'a>,
         limits: Limits,
         provider: &'a P,
-    ) -> Result<Self, Error<P::Error>> {
+    ) -> Result<Self, Error<TrustError>> {
         if policy.purpose.is_empty() || policy.purpose.len() > 255 {
             return Err(Error::Policy);
         }
@@ -758,11 +1089,16 @@ impl<'a, P: Evidence> Stream<'a, P> {
             provider,
             initial: limits,
             limits,
-            retired: false,
+            failure: None,
+            checkpoint: None,
+            checkpoint_seen: false,
+            checks: Checks::default(),
+            largest_item: 0,
+            largest_evidence: 0,
             length: 0,
             items: 0,
             item: Vec::new(),
-            framer: StructuralFramer::new(0),
+            framer: BoundedStructuralFramer::new(0, 1024),
             prefix: Digests::new(),
             opener: None,
             pending: None,
@@ -772,26 +1108,44 @@ impl<'a, P: Evidence> Stream<'a, P> {
         })
     }
 
-    /// Observe the next bytes. A failure permanently invalidates this session.
-    pub fn feed(&mut self, bytes: &[u8]) -> Result<(), Error<P::Error>> {
-        if self.retired {
-            return Err(Error::Framing);
+    /// Set an independently supplied minimum archival history before processing any input.
+    pub fn with_checkpoint(mut self, checkpoint: Head) -> Result<Self, Error<TrustError>> {
+        if self.length != 0 || self.failure.is_some() {
+            return Err(Error::Policy);
         }
-        let result = self.consume(bytes);
-        if result.is_err() {
-            self.retired = true;
-        }
-        result
+        self.checkpoint = Some(checkpoint);
+        Ok(self)
     }
 
-    fn consume(&mut self, mut bytes: &[u8]) -> Result<(), Error<P::Error>> {
-        if self
-            .length
-            .checked_add(bytes.len() as u64)
-            .is_none_or(|n| n > self.limits.bytes)
-        {
-            return Err(Error::Capacity);
+    /// Observe further bytes and preserve the first fatal failure for reporting.
+    pub fn feed(&mut self, bytes: &[u8]) -> Result<(), Error<TrustError>> {
+        self.observe(bytes);
+        match &self.failure {
+            Some(e) => Err(e.clone()),
+            None => Ok(()),
         }
+    }
+
+    fn observe(&mut self, bytes: &[u8]) {
+        if self.failure.is_some() {
+            return;
+        }
+        if let Err(error) = self.consume(bytes) {
+            if matches!(&error, Error::Retrospective(_)) {
+                self.verified = None;
+                self.evidence = None;
+                self.checkpoint_seen = false;
+            }
+            self.failure = Some(error);
+        }
+    }
+
+    fn consume(&mut self, mut bytes: &[u8]) -> Result<(), Error<TrustError>> {
+        // Process the admitted prefix even when this caller supplies a larger chunk.
+        // A whole reader and a fragmented reader retain the same authenticated head.
+        let room = usize::try_from(self.limits.bytes - self.length).unwrap_or(usize::MAX);
+        let excess = bytes.len() > room;
+        bytes = &bytes[..room.min(bytes.len())];
         while !bytes.is_empty() {
             if self.item.is_empty() {
                 self.items = self
@@ -829,7 +1183,10 @@ impl<'a, P: Evidence> Stream<'a, P> {
                 return Err(Error::Capacity);
             }
             let chunk = &bytes[..room.min(bytes.len())];
-            let advance = self.framer.advance(chunk).map_err(|_| Error::Framing)?;
+            let advance = self.framer.advance(chunk).map_err(|e| match e.kind() {
+                DecodeErrorKind::Depth { .. } | DecodeErrorKind::TooLong => Error::Capacity,
+                _ => Error::Framing,
+            })?;
             let (taken, done) = match advance {
                 StructuralAdvance::Complete(n) => (n, true),
                 _ => (chunk.len(), false),
@@ -848,6 +1205,7 @@ impl<'a, P: Evidence> Stream<'a, P> {
             bytes = &bytes[taken..];
             if done {
                 let mut item = std::mem::take(&mut self.item);
+                self.largest_item = self.largest_item.max(item.len());
                 self.complete(&item)?;
                 self.prefix.update(&item);
                 item.clear();
@@ -855,10 +1213,10 @@ impl<'a, P: Evidence> Stream<'a, P> {
                 self.framer.reset(self.length);
             }
         }
-        Ok(())
+        if excess { Err(Error::Capacity) } else { Ok(()) }
     }
 
-    fn complete(&mut self, raw: &[u8]) -> Result<(), Error<P::Error>> {
+    fn complete(&mut self, raw: &[u8]) -> Result<(), Error<TrustError>> {
         let start = self.length - raw.len() as u64;
         let item = Item::first(raw)
             .map_err(|_| Error::Framing)?
@@ -872,16 +1230,23 @@ impl<'a, P: Evidence> Stream<'a, P> {
             }
             if let Some((sequence, evidence)) = validate_payload(
                 &c.expected[c.payload],
-                &c.prefix,
-                c.start,
-                (
-                    self.verified.as_ref(),
-                    self.evidence.as_ref().and_then(|e| e.timestamp.as_ref()),
-                ),
+                (&c.prefix, c.start),
+                (self.verified.as_ref(), self.evidence.as_ref()),
                 self.policy,
                 &mut self.limits,
                 self.provider,
+                &mut self.checks,
             )? {
+                if self.policy.mode == Mode::Aligned {
+                    // Admission bounded the sum before validating the external status.
+                    let bytes = self
+                        .provider
+                        .aligned_crls()
+                        .iter()
+                        .map(|der| der.len() as u64)
+                        .sum();
+                    self.largest_evidence = self.largest_evidence.max(bytes);
+                }
                 self.evidence = Some(evidence);
                 self.verified = Some(Head {
                     sequence,
@@ -890,6 +1255,9 @@ impl<'a, P: Evidence> Stream<'a, P> {
                     sha512: Sha512::digest(&c.expected),
                     sha3_512: Sha3_512::digest(&c.expected),
                 });
+                if self.policy.mode == Mode::Archival && self.verified == self.checkpoint {
+                    self.checkpoint_seen = true;
+                }
             }
             self.after_commit = true;
             return Ok(());
@@ -922,14 +1290,10 @@ impl<'a, P: Evidence> Stream<'a, P> {
         let mut field = Fields::new(frame.field(FrameField::Payload));
         let payload = field.bytes()?;
         field.finish()?;
-        self.limits.evidence_bytes = self
-            .limits
-            .evidence_bytes
-            .checked_sub(payload.len() as u64)
-            .ok_or(Error::Capacity)?;
-        if payload.len() > 1 << 20 {
+        if payload.len() as u64 > self.limits.evidence_bytes.min(1 << 20) {
             return Err(Error::Capacity);
         }
+        self.largest_evidence = self.largest_evidence.max(payload.len() as u64);
         let expected = super::writer::certification_segment(payload)?;
         let frame_end = HEADER.len().checked_add(raw.len()).ok_or(Error::Capacity)?;
         if expected.get(HEADER.len()..frame_end) != Some(raw) {
@@ -954,12 +1318,12 @@ impl<'a, P: Evidence> Stream<'a, P> {
         self.verified.as_ref()
     }
 
-    /// Produce a result even for an incomplete final link. A fatal error from
-    /// an earlier feed is preserved as refusal to use this session.
-    pub fn report(&self) -> Result<Report, Error<P::Error>> {
-        if self.retired {
-            return Err(Error::Framing);
-        }
+    /// Borrow the established evidence, including a torn suffix or the first fatal error.
+    pub fn report(&self) -> Result<Report<&Verified>, Error<TrustError>> {
+        Ok(self.describe(self.evidence.as_ref()))
+    }
+
+    fn describe<V>(&self, evidence: Option<V>) -> Report<V> {
         let suffix = if !self.item.is_empty() || self.pending.is_some() {
             Suffix::Torn
         } else if self
@@ -971,20 +1335,56 @@ impl<'a, P: Evidence> Stream<'a, P> {
         } else {
             Suffix::Uncertified
         };
-        Ok(Report {
+        let checkpoint = match &self.checkpoint {
+            None => CheckpointRelation::NotSupplied,
+            pin if pin == &self.verified => CheckpointRelation::Exact,
+            _ if self.checkpoint_seen => CheckpointRelation::Ancestor,
+            _ => CheckpointRelation::Unseen,
+        };
+        let status = match (&self.failure, suffix, checkpoint) {
+            (Some(error), _, _) => error.status(),
+            (_, Suffix::Torn, _) => Status::Torn,
+            (_, _, CheckpointRelation::Unseen) => Status::CheckpointMismatch,
+            (_, _, _) if self.verified.is_none() => Status::Absent,
+            (_, Suffix::Certified, _) => Status::Certified,
+            (_, Suffix::Uncertified, _) => Status::UncertifiedSuffix,
+        };
+        Report {
+            status,
+            checkpoint,
+            requested_checkpoint: self.checkpoint.clone(),
+            checks: self.checks,
+            failure: self.failure.clone(),
             head: self.verified.clone(),
-            evidence: self.evidence.clone(),
+            evidence,
             length: self.length,
             suffix,
-        })
+        }
+    }
+
+    /// Move the latest evidence and retained diagnostic into an owned report.
+    pub fn into_report(mut self) -> Report {
+        let evidence = self.evidence.take();
+        self.describe(evidence)
     }
 
     /// Finish an input at a complete item boundary for preparing a new link.
-    pub fn into_prefix(self) -> Result<Prefix, Error<P::Error>> {
-        let r = self.report()?;
-        if r.suffix == Suffix::Torn || self.length == 0 {
+    pub fn into_prefix(self) -> Result<Prefix, Error<TrustError>> {
+        if let Some(error) = self.failure {
+            return Err(error);
+        }
+        let r = self.describe::<()>(None);
+        if r.suffix == Suffix::Torn
+            || r.checkpoint == CheckpointRelation::Unseen
+            || self.length == 0
+        {
             return Err(Error::Framing);
         }
+        let mut purpose = String::new();
+        purpose
+            .try_reserve_exact(self.policy.purpose.len())
+            .map_err(io::Error::other)?;
+        purpose.push_str(self.policy.purpose);
         Ok(Prefix {
             policy_archive: self.policy.archive,
             verification_time: self.policy.verification_time,
@@ -992,15 +1392,16 @@ impl<'a, P: Evidence> Stream<'a, P> {
                 items: self.items,
                 links: self.initial.links - self.limits.links,
                 crls: self.initial.crls - self.limits.crls,
-                evidence_bytes: self.initial.evidence_bytes - self.limits.evidence_bytes,
+                largest_evidence: self.largest_evidence,
                 crypto_operations: self.initial.crypto_operations - self.limits.crypto_operations,
             },
-            purpose: self.policy.purpose.to_owned(),
+            purpose,
             mode: self.policy.mode,
             length: self.length,
             digests: self.prefix,
             previous: r.head,
-            previous_time: r.evidence.and_then(|e| e.timestamp),
+            previous_evidence: self.evidence,
+            largest_item: self.largest_item,
         })
     }
 }
@@ -1011,10 +1412,25 @@ pub fn verify<P: Evidence>(
     policy: Policy<'_>,
     limits: Limits,
     provider: &P,
-) -> Result<Report, Error<P::Error>> {
+) -> Result<Report, Error<TrustError>> {
     let mut stream = Stream::new(policy, limits, provider)?;
     stream.feed(bytes)?;
-    stream.report()
+    Ok(stream.into_report())
+}
+
+/// Observe a whole file and return the first failure together with its retained
+/// evidence and checkpoint relation. Both whole and streamed readers use the same walk.
+pub fn inspect<P: Evidence>(
+    bytes: &[u8],
+    policy: Policy<'_>,
+    limits: Limits,
+    provider: &P,
+    checkpoint: Option<Head>,
+) -> Result<Report, Error<TrustError>> {
+    let mut stream = Stream::new(policy, limits, provider)?;
+    stream.checkpoint = checkpoint;
+    stream.observe(bytes);
+    Ok(stream.into_report())
 }
 
 impl Prefix {
@@ -1026,7 +1442,7 @@ impl Prefix {
         evidence: &SignedEvidence<'_>,
         limits: Limits,
         provider: &P,
-    ) -> Result<Vec<u8>, Error<P::Error>> {
+    ) -> Result<Vec<u8>, Error<TrustError>> {
         let mut limits = limits;
         limits.links = limits
             .links
@@ -1036,10 +1452,9 @@ impl Prefix {
             .crls
             .checked_sub(self.consumed.crls)
             .ok_or(Error::Capacity)?;
-        limits.evidence_bytes = limits
-            .evidence_bytes
-            .checked_sub(self.consumed.evidence_bytes)
-            .ok_or(Error::Capacity)?;
+        if self.consumed.largest_evidence > limits.evidence_bytes {
+            return Err(Error::Capacity);
+        }
         limits.crypto_operations = limits
             .crypto_operations
             .checked_sub(self.consumed.crypto_operations)
@@ -1060,7 +1475,19 @@ impl Prefix {
         {
             return Err(Error::Policy);
         }
-        if limits.crypto_operations < count as u64 + u64::from(evidence.stamp.is_some()) {
+        let archival = self.mode == Mode::Archival;
+        if !archival && !evidence.crls.is_empty() {
+            return Err(Error::Policy);
+        }
+        let crls = if archival {
+            evidence.crls.len()
+        } else {
+            provider.aligned_crls().len()
+        } as u64;
+        if crls > limits.crls.min(16)
+            || limits.crypto_operations
+                < verification_work(archival, crls, archival && self.previous.is_some())
+        {
             return Err(Error::Capacity);
         }
         let s = self.encode_statement(roles)?;
@@ -1087,7 +1514,11 @@ impl Prefix {
             .ok_or(Error::Framing)?;
         let extra = size + 2 * (head::head_len(size as u64) - 1);
         let commit_size = empty.len() - HEADER.len() - frame.bytes().len();
-        if limits.item_bytes < commit_size.max(frame.bytes().len() + extra)
+        if limits.item_bytes
+            < self
+                .largest_item
+                .max(commit_size)
+                .max(frame.bytes().len() + extra)
             || self
                 .length
                 .checked_add((empty.len() + extra) as u64)
@@ -1120,9 +1551,8 @@ impl Prefix {
         }
         validate_payload(
             &payload,
-            &self.digests,
-            self.length,
-            (self.previous.as_ref(), self.previous_time.as_ref()),
+            (&self.digests, self.length),
+            (self.previous.as_ref(), self.previous_evidence.as_ref()),
             Policy {
                 mode: self.mode,
                 archive: self.policy_archive,
@@ -1131,6 +1561,7 @@ impl Prefix {
             },
             &mut limits,
             provider,
+            &mut Checks::default(),
         )?;
         Ok(bytes)
     }

@@ -131,7 +131,20 @@ purrdf_lex::variant_from!(CoSignError { Write(SegmentWriteError) });
 /// Returns a typed refusal for unreadable framing or final header, an
 /// unavailable link hash or registry, a final resync scope, or a signing or allocation
 /// failure. A refusal leaves the file bytes unchanged.
-pub fn append_cosigned_commit<'a>(
+pub fn append_cosigned_commit(
+    file: &mut Vec<u8>,
+    signers: &[SigningKeyRef<'_>],
+) -> Result<Digest, CoSignError> {
+    append_cosigned_commit_with_mode(file, signers, &mut super::signature::configured_randomizer)
+}
+
+/// Sign with the supplied ML-DSA mode. The caller can supply a fresh
+/// randomizer per signature or explicitly request deterministic signing.
+///
+/// # Errors
+/// Propagates the same preparation and output failures as [`append_cosigned_commit`],
+/// including failure of the supplied randomizer.
+pub fn append_cosigned_commit_with_mode<'a>(
     file: &mut Vec<u8>,
     signers: &[SigningKeyRef<'_>],
     mode: impl Into<super::CompositeSigning<'a>>,

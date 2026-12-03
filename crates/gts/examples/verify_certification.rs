@@ -3,44 +3,25 @@
 
 //! Offline P11 verifier using an explicit trust directory and a pinned head.
 //! Pass a file, trusted configuration directory and new private scratch path.
-//! The configuration directory contains root.der, the DER role certificates
-//! referenced in policy.json, and a checkpoint obtained independently of the file.
+//! The trust directory holds policy.json, its DER trust material and the
+//! optional checkpoint obtained independently of the file.
+#[path = "certification/config.rs"]
+mod config;
 #[path = "certification/openssl.rs"]
 mod openssl;
 
-use purrdf_gts::v2::certification::{Head, Limits, Mode, Policy, Stream};
+use purrdf_gts::v2::certification::{Head, Limits, Mode, Policy, Status, Stream};
 use purrdf_hash::hex;
 use purrdf_lex::json;
 use std::{
     env, fs,
-    io::Read,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 
 fn run(file: &Path, config: &Path, scratch: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let data = json::read(&fs::read_to_string(config.join("policy.json"))?)?;
     let str_field = |field: &str| data[field].as_str().ok_or("missing string in policy");
-    let uint = |field: &str| {
-        data["checkpoint"][field]
-            .as_u64()
-            .ok_or("missing checkpoint number")
-    };
-    let hash = |field: &str| -> Result<[u8; 64], Box<dyn std::error::Error>> {
-        Ok(hex::decode(
-            data["checkpoint"][field]
-                .as_str()
-                .ok_or("missing checkpoint hash")?,
-        )?
-        .try_into()
-        .map_err(|_| "invalid hash length")?)
-    };
-    let checkpoint = Head {
-        sequence: uint("sequence")?,
-        offset: uint("offset")?,
-        length: uint("length")?,
-        sha512: hash("sha512")?,
-        sha3_512: hash("sha3_512")?,
-    };
     let reference_time = data["verification_time"]
         .as_i64()
         .ok_or("missing verification time")?;
@@ -55,53 +36,45 @@ fn run(file: &Path, config: &Path, scratch: &Path) -> Result<(), Box<dyn std::er
         mode,
         verification_time: reference_time,
     };
-    let certs = |name: &str| -> Result<Vec<Vec<u8>>, Box<dyn std::error::Error>> {
-        data[name]
-            .as_array()
-            .ok_or("missing grant list")?
-            .iter()
-            .map(|v| {
-                Ok(fs::read(
-                    config.join(v.as_str().ok_or("expected certificate path")?),
-                )?)
-            })
-            .collect()
-    };
-    let root = fs::read(config.join("root.der"))?;
-    let (tsa, tsa_policy) = if mode == Mode::Archival {
-        (
-            fs::read(config.join(str_field("tsa")?))?,
-            hex::decode(str_field("tsa_policy_der_oid")?)?,
-        )
-    } else {
-        (vec![], vec![])
-    };
-    let trust = openssl::Trust {
-        operation: std::sync::Mutex::new(()),
-        scope,
-        now: reference_time,
-        executable: Path::new("openssl"),
-        scratch,
-        issuer: &root,
-        ml: certs("ml")?,
-        slh: certs("slh")?,
-        tsa: &tsa,
-        tsa_policy: &tsa_policy,
-    };
-    let length = checkpoint
-        .offset
-        .checked_add(checkpoint.length)
-        .ok_or("checkpoint extent overflow")?;
+    let trust = config::load(&data, config, scratch, scope)?;
     let limits = Limits {
-        bytes: length,
+        bytes: data
+            .get("scan_bytes")
+            .map(|v| v.as_u64().ok_or("scan_bytes must be an unsigned integer"))
+            .transpose()?
+            .unwrap_or(1 << 30),
         items: 1_000_000,
         item_bytes: 64 << 20,
         links: 4096,
-        evidence_bytes: 128 << 20,
+        evidence_bytes: 1 << 20,
         crls: 65536,
         crypto_operations: 12288,
     };
     let mut reader = Stream::new(scope, limits, &trust)?;
+    if data.get("checkpoint").is_some() {
+        let uint = |field: &str| {
+            data["checkpoint"][field]
+                .as_u64()
+                .ok_or("missing checkpoint number")
+        };
+        let hash = |field: &str| -> Result<[u8; 64], Box<dyn std::error::Error>> {
+            Ok(hex::decode(
+                data["checkpoint"][field]
+                    .as_str()
+                    .ok_or("missing checkpoint hash")?,
+            )?
+            .try_into()
+            .map_err(|_| "invalid hash length")?)
+        };
+        let checkpoint = Head {
+            sequence: uint("sequence")?,
+            offset: uint("offset")?,
+            length: uint("length")?,
+            sha512: hash("sha512")?,
+            sha3_512: hash("sha3_512")?,
+        };
+        reader = reader.with_checkpoint(checkpoint)?;
+    }
     let mut input = fs::File::open(file)?;
     let mut buffer = [0u8; 16384];
     loop {
@@ -109,16 +82,48 @@ fn run(file: &Path, config: &Path, scratch: &Path) -> Result<(), Box<dyn std::er
         if n == 0 {
             break;
         }
-        reader.feed(&buffer[..n])?;
+        if reader.feed(&buffer[..n]).is_err() {
+            break;
+        }
     }
-    let report = reader.report()?;
-    if !report.matches_checkpoint(&checkpoint) {
-        return Err("file does not match the trusted head".into());
+    let report = reader.into_report();
+    let mut out = io::stdout().lock();
+    writeln!(
+        out,
+        "status {:?}, checkpoint {:?}",
+        report.status, report.checkpoint
+    )?;
+    if let Some(head) = report.head {
+        writeln!(
+            out,
+            "verified certification {} covering {} bytes",
+            head.sequence, head.offset
+        )?;
+        writeln!(
+            out,
+            "carrier length {}, SHA-512 {}, SHA3-512 {}",
+            head.length,
+            hex::encode(&head.sha512),
+            hex::encode(&head.sha3_512)
+        )?;
     }
-    println!(
-        "verified certification {} covering {} bytes",
-        checkpoint.sequence, checkpoint.offset
-    );
+    if let Some(proof) = report.evidence {
+        for (role, oid) in proof.infrastructure {
+            writeln!(out, "{role} {oid}")?;
+        }
+    }
+    writeln!(
+        out,
+        "digest checks {:?}, signer checks {:?}",
+        report.checks.hashes, report.checks.signers
+    )?;
+    out.flush()?;
+    if let Some(e) = report.failure {
+        return Err(e.into());
+    }
+    if report.status != Status::Certified {
+        return Err(format!("certification ended with {:?}", report.status).into());
+    }
     Ok(())
 }
 

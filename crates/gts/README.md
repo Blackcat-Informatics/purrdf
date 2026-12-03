@@ -30,28 +30,62 @@ sink. The `reader` and `writer` modules below provide the generation 1
 interfaces.
 
 Generation 2 commit and snapshot signatures use the ML-DSA-65 and Ed25519 composite.
-Pass a mutable `writer::RandomnessProvider` for hedged signing. Select
+Default signing methods use the host CSPRNG supplied to `v2::with_composite_randomness`
+on the calling thread. A missing source is a signing error. Pass a mutable
+`writer::RandomnessProvider` to a `_with_mode` method for per-call hedging. Select
 `v2::CompositeSigning::Deterministic` explicitly when fixed bytes are necessary.
 
-Use `v2::certification::Stream` or `verify` with an independently chosen archive,
-purpose, policy, verification time and resource limits. The CNSA-algorithm signing
-policy verifies a detached ML-DSA-87 CMS signature over a SHA-512 prefix digest.
-The archival policy checks ML-DSA-87 and SLH-DSA-SHA2-256s over both SHA-512 and
-SHA3-512, a trusted RFC 3161 timestamp and the immediately preceding archival carrier.
-An `Evidence` provider validates historical trust paths, revocation evidence, the
-timestamp authority and signer grants. Compare the returned head and extent with
-an independently retained checkpoint. After a complete forward read, use
-`into_prefix`, sign its `statement`, obtain the timestamp, and call `certify` to
-verify and serialize the complete append off-sink.
+Use `v2::certification::inspect` for an immutable archive, or supply the same inputs to
+`Stream::new` and observe successive chunks. Select the archive, purpose, signing policy,
+verification time, resource limits and optional checkpoint independently. The CNSA-algorithm
+signing policy authenticates the SHA-512 prefix digest using ML-DSA-87. The archival policy
+requires ML-DSA-87 and SLH-DSA-SHA2-256s, SHA-512 and SHA3-512 over the exact prefix,
+an RFC 3161 timestamp, historical revocation evidence and the preceding carrier’s identity.
 
-The `verify_certification` example checks an immutable archive using OpenSSL.
-Run it with the file, an independently trusted configuration directory and a fresh
-scratch directory path. Supply the issuing CA as `root.der`. Its `policy.json`
-names the archive as 32-byte hex, the purpose, `mode` (`aligned` or `archival`),
-Unix `verification_time`, DER certificate filenames in the `ml` and `slh` arrays,
-and the checkpoint's `sequence`, `offset`, `length`, `sha512` and `sha3_512`.
-Archival configuration also names the DER TSA certificate in `tsa` and the
-hexadecimal DER OID contents of its timestamp policy in `tsa_policy_der_oid`.
+The report retains the last accepted head, infrastructure algorithms, digest and signer
+checks, and the first fatal diagnostic. A verified descendant satisfies an archival checkpoint.
+Update a stored checkpoint only after accepting a complete candidate. A retrospective
+revocation established by an authenticated renewal withdraws the contradicted head.
+`Stream::into_prefix`, `Prefix::statement` and `Prefix::certify` construct and verify a
+complete append. Serialize writers or publish the bytes with an atomic extent-and-head check.
+
+Run the `verify_certification` example with the archive file, an independently trusted
+configuration directory and a new private scratch directory. In `policy.json` set
+`archive` to the 32-byte hex identity, `purpose`, `mode` to `aligned` or `archival`,
+`verification_time` in Unix seconds, and `executable` to the absolute OpenSSL path.
+List the allowed dotted OIDs in `infrastructure_algorithms`. Each grant in `ml`, `slh`
+and `tsa` names a DER `certificate` and its direct `issuer`. Supply inclusive
+`first_sequence` and `last_sequence`, inclusive Unix-time `not_before` and `not_after`,
+or both intervals. The aligned policy uses independently supplied DER files in `aligned_crls`.
+The archival policy requires `tsa_policy_der_oid` in hexadecimal. The default CRL age
+limit is 86,400 seconds. Set `max_crl_age_seconds` to select another bound. An optional
+`checkpoint` specifies `sequence`, `offset`, `length`, `sha512` and `sha3_512`.
+`scan_bytes` bounds the complete input independently of the checkpoint extent.
+
+### Qualifying an archival trust provider
+
+Implement `Evidence` against the deployment’s independent trust configuration.
+Return the exact authorized leaf, its direct issuer and the observed infrastructure OIDs
+for each successful timestamp and signer check. Check the scope, role, key separation,
+grant interval, path, clock and CRL freshness. Validate the TSA signature and time policy
+for `timestamp`. In `predecessor`, recheck the two actual signer pins and TSA pin retained
+with the preceding generation time using the successor’s authenticated CRLs. A proven
+retrospective revocation has priority over inconclusive status for another prior authority.
+Return `TrustKind::Invalid` for malformed or contradictory evidence, `Untrusted` for
+unsatisfied trust, `Refused` for an unavailable operation or resource limit and `Revoked`
+for authenticated retrospective revocation. The portable engine verifies the two detached
+signatures and binds each returned certificate to the statement and its canonical CMS envelope.
+
+Qualify a second provider with the same [conformance driver](tests/v2_certification.rs).
+Replace the test’s trust constructor and grant adaptation with the provider’s own configuration.
+Load role certificates, grant sequences, clock, CRL limits and allowed OIDs from the
+[positive manifest](tests/fixtures/v2/P11/manifest.json) independently of the input bytes.
+Check the four carrier files, exact head extents and digests, signer roles, infrastructure
+OIDs, fragmented reads and byte-for-byte re-emission. Apply all 40 [shared recipes](tests/fixtures/v2/P11/negative.json)
+to their named source, including carrier replacements, byte edits, grant and infrastructure
+overrides. Verify the recipe’s SHA-256 before calling the reader. Compare the status, retained
+head and checkpoint relationship with the expected values. For the independent digest and
+signature edits, check the affected component separately from the surviving component.
 
 The generation 2 reader reports false canonical term and row order
 declarations at their frame offsets and retains the decoded content.

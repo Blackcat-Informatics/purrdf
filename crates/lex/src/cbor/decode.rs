@@ -12,9 +12,9 @@ use super::{Integer, Value};
 mod replay;
 mod structural_item;
 pub use replay::{
-    ByteRangeReader, ItemRange, MapRangeCursor, RangeCursor, ReplayBuffer, ReplayStorage,
-    SpooledItem, StructuralAdvance, StructuralCursor, StructuralError, StructuralFramer,
-    StructuralPart, StructuralRange, spool_item,
+    BoundedStructuralFramer, ByteRangeReader, ItemRange, MapRangeCursor, RangeCursor, ReplayBuffer,
+    ReplayStorage, SpooledItem, StructuralAdvance, StructuralCursor, StructuralError,
+    StructuralFramer, StructuralPart, StructuralRange, spool_item,
 };
 pub use structural_item::{StructuralItem, structural_prefix};
 

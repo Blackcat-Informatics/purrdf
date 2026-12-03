@@ -15,6 +15,41 @@ use crate::mldsa65;
 use crate::v2::signature::{COMPOSITE, SignatureRecord, key_identifier, signature_message};
 use crate::v2::{HeldKey, SignatureInputs, SignatureStatus};
 
+type FillRandomizer = fn(&mut [u8; 32]) -> Result<(), crate::writer::RandomnessError>;
+
+std::thread_local! {
+    static SIGNING_SOURCE: std::cell::Cell<Option<FillRandomizer>> = const { std::cell::Cell::new(None) };
+}
+
+/// Use a host cryptographic randomness source for default composite signing
+/// on this thread during `operation`. Every draw must fill all 32 bytes with
+/// fresh cryptographic randomness. Nested operations restore the previous
+/// source on return or unwind. For stateful sources use a mode-taking method.
+pub fn with_composite_randomness<T>(
+    source: fn(&mut [u8; 32]) -> Result<(), crate::writer::RandomnessError>,
+    operation: impl FnOnce() -> T,
+) -> T {
+    struct Restore(Option<FillRandomizer>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SIGNING_SOURCE.set(self.0);
+        }
+    }
+    let _restore = Restore(SIGNING_SOURCE.replace(Some(source)));
+    operation()
+}
+
+pub(in crate::v2) fn configured_randomizer(
+    bytes: &mut [u8; 32],
+) -> Result<(), crate::writer::RandomnessError> {
+    let source = SIGNING_SOURCE.get().ok_or_else(|| {
+        crate::writer::RandomnessError::new(
+            "hedged signing requires with_composite_randomness or a per-call randomness provider",
+        )
+    })?;
+    source(bytes)
+}
+
 /// Randomness for composite authorship. Pass a caller-owned random source to
 /// a signing API for hedged ML-DSA. Select deterministic output explicitly.
 pub enum CompositeSigning<'a> {
@@ -118,7 +153,20 @@ impl<W: Write> SegmentWriter<W> {
     /// # Errors
     /// A preparation failure leaves the current head and sink intact. A
     /// failed sink write prevents further appends.
-    pub fn add_signed_commit<'a>(
+    pub fn add_signed_commit(
+        &mut self,
+        signers: &[SigningKeyRef<'_>],
+    ) -> Result<Digest, SegmentWriteError> {
+        self.add_signed_commit_with_mode(signers, &mut configured_randomizer)
+    }
+
+    /// Sign with the supplied ML-DSA mode. The caller can supply a fresh
+    /// randomizer per signature or explicitly request deterministic signing.
+    ///
+    /// # Errors
+    /// Propagates the same preparation and output failures as [`Self::add_signed_commit`],
+    /// including failure of the supplied randomizer.
+    pub fn add_signed_commit_with_mode<'a>(
         &mut self,
         signers: &[SigningKeyRef<'_>],
         mode: impl Into<CompositeSigning<'a>>,

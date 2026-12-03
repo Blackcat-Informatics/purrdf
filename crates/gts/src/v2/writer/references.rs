@@ -324,7 +324,7 @@ mod tests {
             .unwrap();
         let key = SigningKey::from_bytes(&[42; 64]).unwrap();
         writer
-            .add_signed_commit(
+            .add_signed_commit_with_mode(
                 &[SigningKeyRef::Composite(&key)],
                 crate::v2::CompositeSigning::Deterministic,
             )

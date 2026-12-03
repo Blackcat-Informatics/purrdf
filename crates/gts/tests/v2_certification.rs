@@ -8,7 +8,8 @@ mod openssl;
 use purrdf_gts::v2::{
     FrameField, Item,
     certification::{
-        self, Error, Head, Limits, Mode, Policy, Roles, SignedEvidence, Stream, Suffix,
+        self, Check, CheckpointRelation, Error, Head, Limits, Mode, Policy, Roles, SignedEvidence,
+        Status, Stream, Suffix,
     },
 };
 use purrdf_hash::{hex, sha2::Sha512};
@@ -22,17 +23,78 @@ const LIMITS: Limits = Limits {
     item_bytes: 65_536,
     links: 4,
     crls: 16,
-    crypto_operations: 16,
+    crypto_operations: 400,
     evidence_bytes: 200_000,
 };
 fn load(name: &str) -> Vec<u8> {
     std::fs::read(Path::new(DIR).join(name)).unwrap()
 }
 
+fn granted(name: &str, manifest: &json::Value) -> openssl::Grant {
+    let row = &manifest["grant_sequences"][name];
+    openssl::Grant {
+        certificate: load(&format!("{name}.der")),
+        issuer: load("root.der"),
+        first_sequence: row[0].as_u64(),
+        last_sequence: row[1].as_u64(),
+        not_before: None,
+        not_after: None,
+    }
+}
+fn trust(scope: Policy<'_>, scratch: &Path, m: &json::Value) -> openssl::Trust {
+    let archival = scope.mode == Mode::Archival;
+    // The executable is selected independently of the candidate and its trust inputs.
+    let executable = std::env::var_os("PURRDF_TEST_OPENSSL").map_or_else(
+        || std::path::PathBuf::from("/usr/bin/openssl"),
+        std::path::PathBuf::from,
+    );
+    openssl::Trust {
+        operation: std::sync::Mutex::new(()),
+        archive: scope.archive,
+        purpose: scope.purpose.to_owned(),
+        mode: scope.mode,
+        executable,
+        scratch: scratch.to_path_buf(),
+        ml: if archival {
+            vec![granted("ml-1", m), granted("ml-2", m)]
+        } else {
+            vec![granted("ml-1", m)]
+        },
+        slh: if archival {
+            vec![granted("slh-1", m), granted("slh-2", m)]
+        } else {
+            vec![]
+        },
+        tsa: if archival {
+            vec![granted("tsa", m)]
+        } else {
+            vec![]
+        },
+        tsa_policy: vec![43, 6, 1, 4, 1, 0x81, 0xfd, 0x59, 1],
+        aligned_crls: if archival {
+            vec![]
+        } else {
+            m["aligned_crls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| load(r.as_str().unwrap()))
+                .collect()
+        },
+        allowed: m["infrastructure_algorithms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r.as_str().unwrap().to_owned())
+            .collect(),
+        max_crl_age_seconds: m["max_crl_age_seconds"].as_u64().unwrap(),
+    }
+}
 #[test]
 fn reference_heads_signatures_timestamps_and_renewed_carriers() {
     let dir = purrdf_testkit::TempDir::for_unit_test().unwrap();
     let manifest = json::read(include_str!("fixtures/v2/P11/manifest.json")).unwrap();
+    assert_eq!(manifest["cases"].as_array().unwrap().len(), 4);
     let archive = hex::decode_32(manifest["archive"].as_str().unwrap()).unwrap();
     for case in manifest["cases"].as_array().unwrap() {
         let raw = load(case["wire"].as_str().unwrap());
@@ -46,22 +108,10 @@ fn reference_heads_signatures_timestamps_and_renewed_carriers() {
             archive,
             purpose: manifest["purpose"].as_str().unwrap(),
             mode,
-            verification_time: 1_800_000_000,
+            verification_time: 1_798_761_600,
         };
-        let root = load("root.der");
-        let tsa = load("tsa.der");
-        let trust = openssl::Trust {
-            operation: std::sync::Mutex::new(()),
-            scope,
-            now: 1_800_000_000,
-            executable: Path::new("openssl"),
-            scratch: dir.path(),
-            issuer: &root,
-            ml: vec![load("ml-1.der"), load("ml-2.der")],
-            slh: vec![load("slh-1.der"), load("slh-2.der")],
-            tsa: &tsa,
-            tsa_policy: &[43, 6, 1, 4, 1, 0x81, 0xfd, 0x59, 1],
-        };
+        let trust = trust(scope, dir.path(), &manifest);
+        trust.validate().unwrap();
         let mut stream = Stream::new(scope, LIMITS, &trust).unwrap();
         for chunk in raw.chunks(61) {
             stream.feed(chunk).unwrap();
@@ -81,6 +131,23 @@ fn reference_heads_signatures_timestamps_and_renewed_carriers() {
             sha3_512: digest(3),
         };
         if aligned {
+            let mut at_limit = load("source.gts");
+            at_limit.extend(std::iter::repeat_n(0x9f, 1023));
+            at_limit.extend([0x5f, 0x40, 0xff]);
+            at_limit.extend(std::iter::repeat_n(0xff, 1023));
+            assert_eq!(
+                certification::inspect(&at_limit, scope, LIMITS, &trust, None)
+                    .unwrap()
+                    .status,
+                Status::Absent
+            );
+            let mut deep = Stream::new(scope, LIMITS, &trust).unwrap();
+            deep.feed(&load("source.gts")).unwrap();
+            deep.feed(&[0x81; 1024]).unwrap();
+            assert_eq!(deep.report().unwrap().status, Status::Torn);
+            // An initial byte at depth 1025 is refused even before its argument arrives.
+            assert!(matches!(deep.feed(&[0x19]), Err(Error::Capacity)));
+            assert_eq!(deep.report().unwrap().status, Status::Refused);
             let malformed = [0x82, 1, 2];
             assert!(matches!(
                 certification::verify(&malformed, scope, LIMITS, &trust),
@@ -99,6 +166,13 @@ fn reference_heads_signatures_timestamps_and_renewed_carriers() {
         let checked = verified.evidence.as_ref().unwrap();
         assert_eq!(checked.signers.len(), if aligned { 1 } else { 2 });
         assert_eq!(checked.digests.len(), checked.signers.len());
+        assert_eq!(verified.status, Status::Certified);
+        let expected_usage =
+            &manifest["infrastructure_usage"][if aligned { "aligned" } else { "archival" }];
+        for (role, oid) in &checked.infrastructure {
+            assert_eq!(expected_usage[*role].as_str(), Some(*oid));
+        }
+        assert_eq!(checked.infrastructure.len(), if aligned { 5 } else { 8 });
         let purrdf_gts::v2::ReadGraph::Second(graph) =
             purrdf_gts::v2::read(&raw, purrdf_gts::v2::ReadCapacity::default()).unwrap()
         else {
@@ -135,7 +209,7 @@ fn reference_heads_signatures_timestamps_and_renewed_carriers() {
                     LIMITS,
                     &trust
                 ),
-                Err(Error::Timestamp)
+                Err(Error::Evidence(e)) if e.kind==certification::TrustKind::Untrusted
             ));
         }
         if head.sequence > 1 {
@@ -143,7 +217,7 @@ fn reference_heads_signatures_timestamps_and_renewed_carriers() {
             fork.extend_from_slice(&raw[head.offset as usize..]);
             assert!(matches!(
                 certification::verify(&fork, scope, LIMITS, &trust),
-                Err(Error::Predecessor)
+                Err(Error::Extent)
             ));
         }
 
@@ -152,7 +226,16 @@ fn reference_heads_signatures_timestamps_and_renewed_carriers() {
         // against independently generated CMS and frame bytes.
         let mut base = Stream::new(scope, LIMITS, &trust).unwrap();
         base.feed(&raw[..offset]).unwrap();
-        let prior = base.report().unwrap();
+        let prior = base.report().unwrap().head;
+        if let Some(p) = &prior {
+            let limited = Limits {
+                bytes: p.offset + p.length,
+                ..LIMITS
+            };
+            let result = certification::inspect(&raw, scope, limited, &trust, None).unwrap();
+            assert_eq!(result.status, Status::Refused);
+            assert_eq!(result.head.as_ref(), Some(p));
+        }
         let prefix = base.into_prefix().unwrap();
         let header = Item::first(&raw[offset..]).unwrap().unwrap();
         let f = Item::first(&raw[offset + header.bytes().len()..])
@@ -186,8 +269,8 @@ fn reference_heads_signatures_timestamps_and_renewed_carriers() {
         let crls: Vec<_> = crls.iter().map(Vec::as_slice).collect();
         let key = usize::from(head.sequence == 3);
         let roles = Roles {
-            ml: Sha512::digest(&trust.ml[key]),
-            slh: (!aligned).then(|| Sha512::digest(&trust.slh[key])),
+            ml: Sha512::digest(&trust.ml[key].certificate),
+            slh: (!aligned).then(|| Sha512::digest(&trust.slh[key].certificate)),
         };
         assert_eq!(prefix.statement(roles).unwrap(), statement);
         let evidence = SignedEvidence {
@@ -218,7 +301,31 @@ fn reference_heads_signatures_timestamps_and_renewed_carriers() {
         let truncated =
             certification::verify(&raw[..raw.len() - 1], scope, LIMITS, &trust).unwrap();
         assert_eq!(truncated.suffix, Suffix::Torn);
-        assert_eq!(truncated.head, prior.head);
+        assert_eq!(truncated.head, prior);
+        if aligned {
+            // The earlier archival carrier is outside the selected aligned scope.
+            // A tighter per-item limit applied on append still covers that prefix.
+            let larger = load("archival-1.gts");
+            let mut input = Stream::new(scope, LIMITS, &trust).unwrap();
+            input.feed(&larger).unwrap();
+            let larger = input.into_prefix().unwrap();
+            assert!(matches!(
+                larger.certify(
+                    roles,
+                    &evidence,
+                    Limits {
+                        item_bytes: 16_384,
+                        ..LIMITS
+                    },
+                    &trust
+                ),
+                Err(Error::Capacity)
+            ));
+            assert!(matches!(
+                larger.certify(roles, &evidence, LIMITS, &trust),
+                Err(Error::Signer(_))
+            ));
+        }
         if aligned {
             let mut invalid = sigs[0].clone();
             let last = invalid.last_mut().unwrap();
@@ -261,8 +368,6 @@ fn reference_negative_cases_keep_only_the_previously_verified_head() {
     let manifest = json::read(include_str!("fixtures/v2/P11/manifest.json")).unwrap();
     let bad = json::read(include_str!("fixtures/v2/P11/negative.json")).unwrap();
     let dir = purrdf_testkit::TempDir::for_unit_test().unwrap();
-    let root = load("root.der");
-    let tsa = load("tsa.der");
     let cases = manifest["cases"].as_array().unwrap();
     let head = |name: &str| {
         let case = cases
@@ -284,9 +389,14 @@ fn reference_negative_cases_keep_only_the_previously_verified_head() {
             sha3_512: digest(3),
         }
     };
+    assert_eq!(bad["cases"].as_array().unwrap().len(), 40);
     for case in bad["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let mut raw = load(&format!("{}.gts", case["source"].as_str().unwrap()));
+        if let Some(replacement) = case.get("replace_carrier").and_then(json::Value::as_str) {
+            raw.truncate(head(case["source"].as_str().unwrap()).offset as usize);
+            raw.extend(load(replacement));
+        }
         if let Some(patches) = case.get("patches") {
             for patch in patches.as_array().unwrap() {
                 let patch = patch.as_array().unwrap();
@@ -313,27 +423,54 @@ fn reference_negative_cases_keep_only_the_previously_verified_head() {
             },
             verification_time: 1_798_761_600,
         };
-        let omit = case.get("omit_grant").and_then(json::Value::as_str);
-        let grants = |family: &str| {
-            [1, 2]
-                .into_iter()
-                .map(|n| format!("{family}-{n}"))
-                .filter(|n| Some(n.as_str()) != omit)
-                .map(|n| load(&format!("{n}.der")))
-                .collect()
+        let scope = Policy {
+            verification_time: case
+                .get("timestamp_unix")
+                .and_then(json::Value::as_i64)
+                .unwrap_or(scope.verification_time),
+            ..scope
         };
-        let trust = openssl::Trust {
-            operation: std::sync::Mutex::new(()),
-            scope,
-            now: scope.verification_time,
-            executable: Path::new("openssl"),
-            scratch: dir.path(),
-            issuer: &root,
-            ml: grants("ml"),
-            slh: grants("slh"),
-            tsa: &tsa,
-            tsa_policy: &[43, 6, 1, 4, 1, 0x81, 0xfd, 0x59, 1],
-        };
+        let mut trust = trust(scope, dir.path(), &manifest);
+        if let Some(name) = case.get("omit_grant").and_then(json::Value::as_str) {
+            let cert = granted(name, &manifest).certificate;
+            trust.ml.retain(|g| g.certificate != cert);
+            trust.slh.retain(|g| g.certificate != cert);
+        }
+        if let Some(bounds) = case.get("grant_bounds").and_then(json::Value::as_array) {
+            let cert = granted(bounds[0].as_str().unwrap(), &manifest).certificate;
+            let grant = trust.ml.iter_mut().find(|g| g.certificate == cert).unwrap();
+            grant.first_sequence = bounds[1].as_u64();
+            grant.last_sequence = bounds[2].as_u64();
+        }
+        if let Some(name) = case.get("extra_ml_grant").and_then(json::Value::as_str) {
+            trust.ml.push(granted(name, &manifest));
+        }
+        if let Some(name) = case.get("tsa_grant").and_then(json::Value::as_str) {
+            trust.tsa = vec![granted(name, &manifest)];
+        }
+        if let Some(names) = case.get("aligned_crls").and_then(json::Value::as_array) {
+            trust.aligned_crls = names
+                .iter()
+                .map(|name| load(name.as_str().unwrap()))
+                .collect();
+        }
+        if let Some(age) = case
+            .get("max_crl_age_seconds")
+            .and_then(json::Value::as_u64)
+        {
+            trust.max_crl_age_seconds = age;
+        }
+        if let Some(oid) = case
+            .get("omit_infrastructure_oid")
+            .and_then(json::Value::as_str)
+        {
+            assert!(trust.allowed.remove(oid));
+        }
+        if case["expect"]["status"].as_str() == Some("invalid_policy") {
+            assert!(trust.validate().is_err(), "{name}");
+            continue;
+        }
+        trust.validate().unwrap();
         let mut limits = LIMITS;
         if let Some(rule) = case.get("limits") {
             for (field, current) in [
@@ -347,41 +484,69 @@ fn reference_negative_cases_keep_only_the_previously_verified_head() {
                 }
             }
         }
+        let pin = case
+            .get("checkpoint")
+            .and_then(json::Value::as_str)
+            .map(head);
         let mut stream = Stream::new(scope, limits, &trust).unwrap();
+        if let Some(pin) = &pin {
+            stream = stream.with_checkpoint(pin.clone()).unwrap();
+        }
         let result = stream.feed(&raw);
-        let outcome = match result {
-            Err(Error::Evidence(e)) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                "untrusted"
-            }
-            Err(Error::Evidence(e)) if e.kind() == std::io::ErrorKind::InvalidData => "invalid",
-            Err(Error::Digest(_) | Error::Signer(_) | Error::Predecessor | Error::Timestamp) => {
-                "invalid"
-            }
-            Err(Error::Capacity) => "refused",
-            Err(e) => panic!("{name}: {e:?}"),
-            Ok(()) => {
-                let report = stream.report().unwrap();
-                if report.suffix == Suffix::Torn {
-                    "torn"
-                } else if case
-                    .get("checkpoint")
-                    .and_then(json::Value::as_str)
-                    .is_some_and(|pin| !report.matches_checkpoint(&head(pin)))
-                {
-                    "checkpoint_mismatch"
-                } else if report.head.is_none() {
-                    "absent"
-                } else {
-                    "verified"
-                }
-            }
+        let report = stream.report().unwrap();
+        if let Err(e) = result {
+            assert_eq!(
+                report.failure.as_ref().unwrap().to_string(),
+                e.to_string(),
+                "{name}"
+            );
+        }
+        let expected_status = match case["expect"]["status"].as_str().unwrap() {
+            "invalid" => Status::Invalid,
+            "refused" => Status::Refused,
+            "untrusted" => Status::Untrusted,
+            "certified" => Status::Certified,
+            "absent" => Status::Absent,
+            "torn" => Status::Torn,
+            "checkpoint_mismatch" => Status::CheckpointMismatch,
+            other => panic!("{other}"),
+        };
+        let expected_relation = match case["expect"]
+            .get("checkpoint_relation")
+            .and_then(json::Value::as_str)
+        {
+            None => CheckpointRelation::NotSupplied,
+            Some("exact") => CheckpointRelation::Exact,
+            Some("ancestor") => CheckpointRelation::Ancestor,
+            Some("unseen") => CheckpointRelation::Unseen,
+            _ => panic!("unexpected relation"),
         };
         assert_eq!(
-            outcome,
-            case["expect"]["status"].as_str().unwrap(),
+            report.status, expected_status,
+            "{name}: {:?}",
+            report.failure
+        );
+        assert_eq!(report.checkpoint, expected_relation, "{name}");
+        if let Some(pin) = pin {
+            assert_eq!(
+                report.matches_checkpoint(&pin),
+                expected_status == Status::Certified,
+                "{name}"
+            );
+        }
+        assert_eq!(
+            report.head,
+            case["expect"]["head"].as_str().map(head),
             "{name}"
         );
-        let expected = case["expect"]["head"].as_str().map(head);
-        assert_eq!(stream.verified_head(), expected.as_ref(), "{name}");
+        if name == "prefix-sha512" {
+            assert_eq!(report.checks.hashes, [Check::Invalid, Check::Valid]);
+        }
+        if name == "archival-ml-signature" {
+            assert_eq!(report.checks.signers, [Check::Invalid, Check::Valid]);
+        }
+        if name == "archival-slh-signature" {
+            assert_eq!(report.checks.signers, [Check::Valid, Check::Invalid]);
+        }
     }
 }

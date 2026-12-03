@@ -215,38 +215,10 @@ fn certificate_key<'a>(cert: &'a [u8], sid: Element<'_>, alg: &[u8]) -> Result<&
         }
     }
     extensions.end()?;
-    match sid.tag {
-        0x30 => {
-            let mut id = Der(sid.body);
-            id.eq(0x30, issuer.body)?;
-            id.eq(2, serial.body)?;
-            id.end()?;
-        }
-        0x80 => {
-            tbs.optional(0x81)?;
-            tbs.optional(0x82)?;
-            let mut exts = Der(Der(tbs.get(0xa3)?.body).one(0x30)?.body);
-            tbs.end()?;
-            let mut found = false;
-            while !exts.0.is_empty() {
-                let mut ext = exts.inside(0x30)?;
-                let oid = ext.get(6)?.body;
-                ext.optional(1)?;
-                let val = ext.get(4)?;
-                ext.end()?;
-                if oid == [85, 29, 14] {
-                    if found || Der(val.body).one(4)?.body != sid.body {
-                        return Err(());
-                    }
-                    found = true;
-                }
-            }
-            if !found {
-                return Err(());
-            }
-        }
-        _ => return Err(()),
-    }
+    let mut id = Der(sid.body);
+    id.eq(0x30, issuer.body)?;
+    id.eq(2, serial.body)?;
+    id.end()?;
     Ok(key)
 }
 
@@ -277,14 +249,7 @@ fn attributes(body: &[u8], digest: &[u8]) -> Result<()> {
             values.eq(4, digest)?;
             md = true;
         } else {
-            let mut last = values.take()?.raw;
-            while !values.0.is_empty() {
-                let v = values.take()?;
-                if v.raw < last {
-                    return Err(());
-                }
-                last = v.raw;
-            }
+            return Err(());
         }
         values.end()?;
     }
@@ -312,31 +277,23 @@ fn parse<'a>(
     envelope.eq(6, SIGNED)?;
     let mut signed = Der(envelope.inside(0xa0)?.one(0x30)?.body);
     envelope.end()?;
-    let version = signed.get(2)?.body;
+    signed.eq(2, &[1])?;
     let mut algorithms = signed.inside(0x31)?;
     algorithms.algorithm(digest_alg)?;
     algorithms.end()?;
     let mut content = signed.inside(0x30)?;
     content.eq(6, DATA)?;
     content.end()?;
-    signed.optional(0xa0)?;
-    signed.optional(0xa1)?;
+    signed.eq(0xa0, cert)?;
     let mut signer = Der(signed.inside(0x31)?.one(0x30)?.body);
     signed.end()?;
-    let signer_version = signer.get(2)?.body;
-    let id = signer.take()?;
-    if !matches!((id.tag, signer_version), (0x30, [1]) | (0x80, [3]))
-        || !matches!(version, [1 | 3..=5])
-        || (id.tag == 0x80 && version == [1])
-    {
-        return Err(());
-    }
+    signer.eq(2, &[1])?;
+    let id = signer.get(0x30)?;
     let key = certificate_key(cert, id, signature_alg)?;
     signer.algorithm(digest_alg)?;
     let attrs = signer.get(0xa0)?;
     signer.algorithm(signature_alg)?;
     let bytes = signer.get(4)?.body;
-    signer.optional(0xa1)?;
     signer.end()?;
     let mut digest = [0; 64];
     match suite {
@@ -365,8 +322,10 @@ pub(super) fn verify<'a, E>(
     signed.extend_from_slice(signature.attrs.raw);
     signed[0] = 0x31;
     let valid = match suite {
-        CmsSuite::SlhDsaSha2_256s => super::slh::verify(signature.key, &signed, signature.bytes),
-        _ => crate::mldsa65::verify87(signature.key, &signed, signature.bytes).is_ok(),
+        CmsSuite::SlhDsaSha2_256s => {
+            super::slh::verify(signature.key, &signed, b"", signature.bytes)
+        }
+        _ => crate::mldsa65::verify87(signature.key, &signed, b"", signature.bytes).is_ok(),
     };
     valid.then_some(()).ok_or(Error::Signer(suite))?;
     tsa_key(cert, None).ok_or(Error::Signer(suite))
@@ -374,11 +333,202 @@ pub(super) fn verify<'a, E>(
 
 const TIMESTAMP_INFO: &[u8] = &[42, 134, 72, 134, 247, 13, 1, 9, 16, 1, 4];
 
+const RSA: &[u8] = &[42, 134, 72, 134, 247, 13, 1, 1, 1];
+const SHA256: &[u8] = &[96, 134, 72, 1, 101, 3, 4, 2, 1];
+const SHA384: &[u8] = &[96, 134, 72, 1, 101, 3, 4, 2, 2];
+const ESS_V2: &[u8] = &[42, 134, 72, 134, 247, 13, 1, 9, 16, 2, 47];
+const SIGNING_TIME: &[u8] = &[42, 134, 72, 134, 247, 13, 1, 9, 5];
+
+struct Token<'a> {
+    info: &'a [u8],
+    certs: &'a [u8],
+    sid: &'a [u8],
+    ess: &'a [u8],
+    digest_oid: &'static str,
+    signature_oid: &'static str,
+    key_oid: &'a [u8],
+}
+#[derive(Clone, Copy)]
+enum TokenError {
+    Malformed,
+    Unsupported,
+}
+impl From<()> for TokenError {
+    fn from((): ()) -> Self {
+        Self::Malformed
+    }
+}
+
+fn token(raw: &[u8]) -> std::result::Result<Token<'_>, TokenError> {
+    let mut ci = Der(Der(raw).one(0x30)?.body);
+    ci.eq(6, SIGNED)?;
+    let mut sd = Der(ci.inside(0xa0)?.one(0x30)?.body);
+    ci.end()?;
+    sd.eq(2, &[3])?;
+    let algorithm = sd.inside(0x31)?.one(0x30)?;
+    let mut digest = Der(algorithm.body);
+    let oid = digest.get(6)?.body;
+    let digest_oid = match oid {
+        SHA256 => "2.16.840.1.101.3.4.2.1",
+        SHA384 => "2.16.840.1.101.3.4.2.2",
+        SHA512 => "2.16.840.1.101.3.4.2.3",
+        SHAKE256 => "2.16.840.1.101.3.4.2.12",
+        _ => return Err(TokenError::Unsupported),
+    };
+    let mut encap = sd.inside(0x30)?;
+    encap.eq(6, TIMESTAMP_INFO)?;
+    let info = encap.inside(0xa0)?.one(4)?.body;
+    encap.end()?;
+    let certs = sd.get(0xa0)?.body;
+    let mut si = Der(sd.inside(0x31)?.one(0x30)?.body);
+    sd.end()?;
+    si.eq(2, &[1])?;
+    let sid = si.get(0x30)?.body;
+    si.eq(0x30, algorithm.body)?;
+    let mut attrs = si.inside(0xa0)?;
+    let mut last = &[][..];
+    let (mut ct, mut md, mut st, mut ess) = (false, false, false, None);
+    while !attrs.0.is_empty() {
+        let attr = attrs.get(0x30)?;
+        if attr.raw <= last {
+            return Err(TokenError::Malformed);
+        }
+        last = attr.raw;
+        let mut fields = Der(attr.body);
+        let id = fields.get(6)?.body;
+        let mut values = fields.inside(0x31)?;
+        fields.end()?;
+        match id {
+            CONTENT_TYPE if !ct => {
+                values.eq(6, TIMESTAMP_INFO)?;
+                ct = true;
+            }
+            MESSAGE_DIGEST if !md => {
+                values.get(4)?;
+                md = true;
+            }
+            ESS_V2 if ess.is_none() => {
+                let mut id = Der(Der(values.inside(0x30)?.one(0x30)?.body).one(0x30)?.body);
+                id.algorithm(SHA512)?;
+                ess = Some(id.get(4)?.body);
+                id.end()?;
+            }
+            SIGNING_TIME if !st => {
+                if !matches!(values.take()?.tag, 23 | 24) {
+                    return Err(TokenError::Malformed);
+                }
+                st = true;
+            }
+            _ => return Err(TokenError::Malformed),
+        }
+        values.end()?;
+    }
+    if !ct || !md {
+        return Err(TokenError::Malformed);
+    }
+    let mut signature = si.inside(0x30)?;
+    let key_oid = signature.get(6)?.body;
+    let signature_oid = match (key_oid, oid) {
+        (RSA, SHA256 | SHA384 | SHA512) => {
+            digest.eq(5, &[])?;
+            signature.eq(5, &[])?;
+            "1.2.840.113549.1.1.1"
+        }
+        (ML87, SHA512 | SHAKE256) => "2.16.840.1.101.3.4.3.19",
+        (SLH, SHA512) => "2.16.840.1.101.3.4.3.24",
+        _ => return Err(TokenError::Unsupported),
+    };
+    digest.end()?;
+    signature.end()?;
+    si.get(4)?;
+    si.end()?;
+    Ok(Token {
+        info,
+        certs,
+        sid,
+        ess: ess.ok_or(())?,
+        digest_oid,
+        signature_oid,
+        key_oid,
+    })
+}
+pub(super) fn timestamp_identity<E>(
+    raw: &[u8],
+    leaf: &[u8],
+    issuer: &[u8],
+) -> std::result::Result<(), Error<E>> {
+    let check = || -> Result<()> {
+        let t = token(raw).map_err(|_| ())?;
+        if t.ess != Sha512::digest(leaf) || leaf == issuer {
+            return Err(());
+        }
+        let mut certs = Der(t.certs);
+        let pair = if leaf < issuer {
+            [leaf, issuer]
+        } else {
+            [issuer, leaf]
+        };
+        for cert in pair {
+            if certs.get(0x30)?.raw != cert {
+                return Err(());
+            }
+        }
+        certs.end()?;
+        let mut outer = Der(Der(leaf).one(0x30)?.body);
+        let mut tbs = outer.inside(0x30)?;
+        tbs.optional(0xa0)?;
+        let serial = tbs.get(2)?;
+        tbs.get(0x30)?;
+        let name = tbs.get(0x30)?;
+        let mut id = Der(t.sid);
+        id.eq(0x30, name.body)?;
+        id.eq(2, serial.body)?;
+        id.end()?;
+        tbs.get(0x30)?;
+        tbs.get(0x30)?;
+        let mut key = tbs.inside(0x30)?.inside(0x30)?;
+        key.eq(6, t.key_oid)?;
+        if t.key_oid == RSA {
+            key.eq(5, &[])?;
+        }
+        key.end()
+    };
+    check().map_err(|()| Error::Timestamp)
+}
+
 pub(super) struct Timestamp<'a> {
+    pub(super) digest_oid: &'static str,
+    pub(super) signature_oid: &'static str,
+    pub(super) certificate: &'a [u8; 64],
     pub(super) policy: &'a [u8],
     pub(super) seconds: i64,
     pub(super) fraction: &'a [u8],
     pub(super) name: Option<&'a [u8]>,
+}
+
+fn check_accuracy(body: &[u8]) -> Result<()> {
+    let mut fields = Der(body);
+    if fields
+        .optional(2)?
+        .is_some_and(|v| v.body.first().is_none_or(|b| b & 128 != 0))
+    {
+        return Err(());
+    }
+    for tag in [0x80, 0x81] {
+        if let Some(v) = fields.optional(tag)? {
+            let n = match v.body {
+                [x @ 1..=127] => u16::from(*x),
+                [hi, lo] if (1..=3).contains(hi) || (*hi == 0 && *lo >= 128) => {
+                    u16::from_be_bytes([*hi, *lo])
+                }
+                _ => return Err(()),
+            };
+            if n > 999 {
+                return Err(());
+            }
+        }
+    }
+    fields.end()
 }
 
 pub(super) fn timestamp<'a, E>(
@@ -396,33 +546,22 @@ pub(super) fn timestamp<'a, E>(
         }
     }
     let read = || -> std::result::Result<Timestamp<'a>, Failure> {
-        let mut ci = Der(Der(token).one(0x30)?.body);
-        ci.eq(6, SIGNED)?;
-        let mut signed = Der(ci.inside(0xa0)?.one(0x30)?.body);
-        ci.end()?;
-        signed.get(2)?;
-        signed.get(0x31)?;
-        let mut encap = signed.inside(0x30)?;
-        encap.eq(6, TIMESTAMP_INFO)?;
-        let octets = encap.inside(0xa0)?.one(4)?;
-        encap.end()?;
-        signed.optional(0xa0)?;
-        signed.optional(0xa1)?;
-        signed.inside(0x31)?.one(0x30)?;
-        signed.end()?;
-        bounded::<()>(octets.body).map_err(|e| match e {
+        let envelope = self::token(token).map_err(|e| match e {
+            TokenError::Malformed => Failure::Malformed,
+            TokenError::Unsupported => Failure::Unsupported,
+        })?;
+        let octets = envelope.info;
+        bounded::<()>(octets).map_err(|e| match e {
             Error::Capacity => Failure::Capacity,
             _ => Failure::Malformed,
         })?;
-        let mut info = Der(Der(octets.body).one(0x30)?.body);
+        let mut info = Der(Der(octets).one(0x30)?.body);
         info.eq(2, &[1])?;
         let policy = info.get(6)?.body;
         let mut mi = info.inside(0x30)?;
         let mut alg = mi.inside(0x30)?;
         alg.eq(6, SHA512)?;
-        if alg.optional(5)?.is_some_and(|null| !null.body.is_empty()) {
-            return Err(Failure::Malformed);
-        }
+        alg.eq(5, &[])?;
         alg.end()?;
         mi.eq(4, imprint)?;
         mi.end()?;
@@ -452,11 +591,7 @@ pub(super) fn timestamp<'a, E>(
         );
         let (seconds, _) = crate::rfc3339::parse(&utc).map_err(|_| Failure::Malformed)?;
         if let Some(accuracy) = info.optional(0x30)? {
-            let mut fields = Der(accuracy.body);
-            fields.optional(2)?;
-            fields.optional(0x80)?;
-            fields.optional(0x81)?;
-            fields.end()?;
+            check_accuracy(accuracy.body)?;
         }
         if info.optional(1)?.is_some_and(|order| order.body != [0xff]) {
             return Err(Failure::Malformed);
@@ -477,6 +612,9 @@ pub(super) fn timestamp<'a, E>(
         }
         info.end()?;
         Ok(Timestamp {
+            digest_oid: envelope.digest_oid,
+            signature_oid: envelope.signature_oid,
+            certificate: envelope.ess.try_into().map_err(|_| Failure::Malformed)?,
             policy,
             seconds,
             fraction: fraction.strip_prefix(b".").unwrap_or_default(),
@@ -542,6 +680,22 @@ mod tests {
     use crate::v2::{FrameField, Item};
     use purrdf_hash::sha2::Sha512;
     use purrdf_lex::cbor;
+
+    #[test]
+    fn fractional_accuracy_uses_rfc3161_bounds_and_der_integer_encoding() {
+        for tag in [0x80, 0x81] {
+            assert!(super::check_accuracy(&[tag, 1, 1]).is_ok());
+            assert!(super::check_accuracy(&[tag, 2, 3, 0xe7]).is_ok());
+            for invalid in [
+                &[tag, 1, 0][..],
+                &[tag, 1, 0xff],
+                &[tag, 2, 0, 1],
+                &[tag, 2, 3, 0xe8],
+            ] {
+                assert!(super::check_accuracy(invalid).is_err());
+            }
+        }
+    }
 
     #[test]
     fn independent_cms_values_authenticate_each_archival_family() {

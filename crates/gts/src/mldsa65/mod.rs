@@ -453,8 +453,13 @@ const ML87: VerifyParams = VerifyParams {
     challenge_bytes: 64,
 };
 
-pub(crate) fn verify87(public: &[u8], message: &[u8], signature: &[u8]) -> Result<(), Error> {
-    verify_pure(public, message, b"", signature, &ML87)
+pub(crate) fn verify87(
+    public: &[u8],
+    message: &[u8],
+    context: &[u8],
+    signature: &[u8],
+) -> Result<(), Error> {
+    verify_pure(public, message, context, signature, &ML87)
 }
 
 fn verify_pure(

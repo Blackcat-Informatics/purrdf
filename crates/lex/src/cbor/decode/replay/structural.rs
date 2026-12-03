@@ -13,7 +13,7 @@ use super::super::{
 
 mod framer;
 
-pub use framer::{StructuralAdvance, StructuralFramer, StructuralPart};
+pub use framer::{BoundedStructuralFramer, StructuralAdvance, StructuralFramer, StructuralPart};
 
 /// A structural-navigation failure with its absolute source byte position.
 /// A storage failure retains its original native cause.

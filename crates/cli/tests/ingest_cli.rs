@@ -82,7 +82,7 @@ fn authenticated_v2_rows_fixture() -> (Vec<u8>, String, String) {
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
     writer.add_rdf(&fold).unwrap();
     let head = writer
-        .add_signed_commit(
+        .add_signed_commit_with_mode(
             &[SigningKeyRef::Composite(&signing_key)],
             purrdf_gts::v2::CompositeSigning::Deterministic,
         )

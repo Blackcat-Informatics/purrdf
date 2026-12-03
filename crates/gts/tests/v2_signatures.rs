@@ -8,7 +8,7 @@ use purrdf_gts::cose::{SigningKeyRef, composite};
 use purrdf_gts::v2::{
     Authenticity, CoSignError, FileEnd, HeldKey, ReadCapacity, ReadGraph, ReadLimits,
     SegmentWriteError, SegmentWriter, SignatureInputs, SignatureInvalid, SignatureStatus,
-    SignatureUnverified, SignatureWriteError, append_cosigned_commit, read,
+    SignatureUnverified, SignatureWriteError, append_cosigned_commit_with_mode, read,
     read_with_limits_and_signature_inputs, read_with_signature_inputs,
 };
 use purrdf_hash::{error::ErrorValue, hex};
@@ -193,7 +193,7 @@ fn secure_commit_coverage_observes_ordinary_positions_and_rebuild_access() {
         ),
     ] {
         let mut bytes = source.to_vec();
-        append_cosigned_commit(
+        append_cosigned_commit_with_mode(
             &mut bytes,
             &[SigningKeyRef::Composite(&signing)],
             purrdf_gts::v2::CompositeSigning::Deterministic,
@@ -242,7 +242,7 @@ fn secure_end_requires_every_segment_to_have_its_committed_counted_prefix() {
     let mut first = SegmentWriter::new(Vec::new()).unwrap();
     first.add_blob(b"first", None).unwrap();
     first
-        .add_signed_commit(
+        .add_signed_commit_with_mode(
             &[SigningKeyRef::Composite(&signer)],
             purrdf_gts::v2::CompositeSigning::Deterministic,
         )
@@ -333,6 +333,12 @@ fn secure_incomplete_observations_and_invalid_inputs_refuse_all_dimensions() {
     assert_eq!(
         judge(bytes, policy, None, &checkpoint).decision,
         Decision::Accepted
+    );
+    // A version 1 acceptance policy names only registered, implemented algorithms.
+    assert!(
+        Policy::strict(keys.trusted_keys(), &[1, 2])
+            .issue_checkpoint(bytes)
+            .is_none()
     );
     let invalid = Policy::strict(keys.trusted_keys(), &[3]);
     check(
@@ -474,7 +480,7 @@ fn secure_acceptance_of_the_same_signed_seal_depends_on_the_held_recipient() {
     let policy = Policy::strict(verification.trusted_keys(), &[2]);
     let signer = honest_key();
     let mut bytes = include_bytes!("fixtures/v2/P8/p8-wrap-kat.bin").to_vec();
-    append_cosigned_commit(
+    append_cosigned_commit_with_mode(
         &mut bytes,
         &[SigningKeyRef::Composite(&signer)],
         purrdf_gts::v2::CompositeSigning::Deterministic,
@@ -952,7 +958,7 @@ fn a_signed_commit_matches_the_wire_vector_after_refusing_duplicate_keys() {
     writer.add_blob(b"F1", None).unwrap();
     let previous = *writer.head().unwrap();
     assert!(matches!(
-        writer.add_signed_commit(
+        writer.add_signed_commit_with_mode(
             &[signer, signer],
             purrdf_gts::v2::CompositeSigning::Deterministic
         ),
@@ -962,7 +968,7 @@ fn a_signed_commit_matches_the_wire_vector_after_refusing_duplicate_keys() {
     ));
     assert_eq!(writer.head(), Some(&previous));
     writer
-        .add_signed_commit(&[signer], purrdf_gts::v2::CompositeSigning::Deterministic)
+        .add_signed_commit_with_mode(&[signer], purrdf_gts::v2::CompositeSigning::Deterministic)
         .unwrap();
     assert_eq!(writer.into_inner(), expected.as_slice());
 
@@ -970,7 +976,10 @@ fn a_signed_commit_matches_the_wire_vector_after_refusing_duplicate_keys() {
     let mut writer = SegmentWriter::new(partial.as_mut_slice()).unwrap();
     writer.add_blob(b"F1", None).unwrap();
     assert!(matches!(
-        writer.add_signed_commit(&[signer], purrdf_gts::v2::CompositeSigning::Deterministic),
+        writer.add_signed_commit_with_mode(
+            &[signer],
+            purrdf_gts::v2::CompositeSigning::Deterministic
+        ),
         Err(SegmentWriteError::Io(_))
     ));
     assert!(writer.head().is_none());
@@ -990,7 +999,7 @@ fn an_appended_cosignature_covers_the_old_commit_of_the_final_segment() {
     let prefix = [first.into_inner().as_slice(), signed, &[0xf6]].concat();
     let key = composite::SigningKey::from_bytes(&[42; 64]).unwrap();
     let mut file = prefix.clone();
-    append_cosigned_commit(
+    append_cosigned_commit_with_mode(
         &mut file,
         &[SigningKeyRef::Composite(&key)],
         purrdf_gts::v2::CompositeSigning::Deterministic,
@@ -1043,7 +1052,7 @@ fn a_cosigner_leaves_torn_and_undelimitable_files_and_resync_scopes_untouched() 
         (resync_scope.as_slice(), true),
     ] {
         let mut file = prefix.to_vec();
-        let error = append_cosigned_commit(
+        let error = append_cosigned_commit_with_mode(
             &mut file,
             &signers,
             purrdf_gts::v2::CompositeSigning::Deterministic,
@@ -1058,7 +1067,7 @@ fn a_cosigner_leaves_torn_and_undelimitable_files_and_resync_scopes_untouched() 
     }
     let mut file = intact.to_vec();
     assert!(matches!(
-        append_cosigned_commit(
+        append_cosigned_commit_with_mode(
             &mut file,
             &[],
             purrdf_gts::v2::CompositeSigning::Deterministic
@@ -1066,7 +1075,7 @@ fn a_cosigner_leaves_torn_and_undelimitable_files_and_resync_scopes_untouched() 
         Err(CoSignError::NoSigner)
     ));
     assert!(matches!(
-        append_cosigned_commit(
+        append_cosigned_commit_with_mode(
             &mut file,
             &[signers[0]; 2],
             purrdf_gts::v2::CompositeSigning::Deterministic
@@ -1076,7 +1085,7 @@ fn a_cosigner_leaves_torn_and_undelimitable_files_and_resync_scopes_untouched() 
         )))
     ));
     assert_eq!(file, intact.as_slice());
-    append_cosigned_commit(
+    append_cosigned_commit_with_mode(
         &mut file,
         &signers,
         purrdf_gts::v2::CompositeSigning::Deterministic,
@@ -1088,7 +1097,7 @@ fn a_cosigner_leaves_torn_and_undelimitable_files_and_resync_scopes_untouched() 
     assert_eq!(unsupported[2], 2);
     unsupported[2] = 3;
     let mut file = unsupported.clone();
-    let error = append_cosigned_commit(
+    let error = append_cosigned_commit_with_mode(
         &mut file,
         &signers,
         purrdf_gts::v2::CompositeSigning::Deterministic,
@@ -1101,7 +1110,7 @@ fn a_cosigner_leaves_torn_and_undelimitable_files_and_resync_scopes_untouched() 
 
     let incomplete = include_bytes!("fixtures/v2/P7/end-frame-no-effective-identifier.bin");
     let mut file = incomplete.to_vec();
-    append_cosigned_commit(
+    append_cosigned_commit_with_mode(
         &mut file,
         &signers,
         purrdf_gts::v2::CompositeSigning::Deterministic,
@@ -1127,14 +1136,17 @@ fn classical_and_mixed_signers_refuse_before_modifying_the_writer() {
         writer.add_blob(b"signed content", None).unwrap();
         let before = *writer.head().unwrap();
         assert!(matches!(
-            writer.add_signed_commit(signers, purrdf_gts::v2::CompositeSigning::Deterministic),
+            writer.add_signed_commit_with_mode(
+                signers,
+                purrdf_gts::v2::CompositeSigning::Deterministic
+            ),
             Err(SegmentWriteError::Signature(
                 SignatureWriteError::UnsupportedKey
             ))
         ));
         assert_eq!(writer.head(), Some(&before));
         writer
-            .add_signed_commit(&[pq], purrdf_gts::v2::CompositeSigning::Deterministic)
+            .add_signed_commit_with_mode(&[pq], purrdf_gts::v2::CompositeSigning::Deterministic)
             .unwrap();
     }
 }
@@ -1146,9 +1158,16 @@ fn a_randomness_refusal_does_not_publish_a_deterministic_signature() {
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
     writer.add_blob(b"F1", None).unwrap();
     let old_head = *writer.head().unwrap();
+    assert!(matches!(
+        writer.add_signed_commit(&signers),
+        Err(SegmentWriteError::Signature(
+            SignatureWriteError::Randomness(_)
+        ))
+    ));
+    assert_eq!(writer.head(), Some(&old_head));
     let mut failed = |_: &mut [u8; 32]| Err(purrdf_gts::writer::RandomnessError::new("no entropy"));
     assert!(matches!(
-        writer.add_signed_commit(&signers, &mut failed),
+        writer.add_signed_commit_with_mode(&signers, &mut failed),
         Err(SegmentWriteError::Signature(
             SignatureWriteError::Randomness(_)
         ))
@@ -1160,7 +1179,9 @@ fn a_randomness_refusal_does_not_publish_a_deterministic_signature() {
         bytes.fill(42);
         Ok(())
     };
-    writer.add_signed_commit(&signers, &mut rng).unwrap();
+    writer
+        .add_signed_commit_with_mode(&signers, &mut rng)
+        .unwrap();
     assert_eq!(calls, 1);
     let bytes = writer.into_inner();
     assert_ne!(
@@ -1175,4 +1196,22 @@ fn a_randomness_refusal_does_not_publish_a_deterministic_signature() {
         panic!("v2")
     };
     assert_eq!(graph.end, FileEnd::AtAuthenticatedCommit);
+
+    let mut cosigned = bytes;
+    purrdf_gts::v2::with_composite_randomness(
+        |out| {
+            out.fill(17);
+            Ok(())
+        },
+        || purrdf_gts::v2::append_cosigned_commit(&mut cosigned, &signers),
+    )
+    .unwrap();
+    let ReadGraph::Second(graph) =
+        read_with_signature_inputs(&cosigned, ReadCapacity::default(), &inputs(&record)).unwrap()
+    else {
+        panic!("expected a generation 2 graph")
+    };
+    assert_eq!(graph.end, FileEnd::AtAuthenticatedCommit);
+    assert_eq!(graph.signatures.len(), 2);
+    assert!(purrdf_gts::v2::append_cosigned_commit(&mut cosigned, &signers).is_err());
 }

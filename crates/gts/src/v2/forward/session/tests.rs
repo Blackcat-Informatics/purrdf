@@ -344,7 +344,7 @@ fn end_point_includes_a_held_commit_when_the_scan_keeps_the_original_segment() {
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
     writer.add_blob(b"before commit", None).unwrap();
     writer
-        .add_signed_commit(
+        .add_signed_commit_with_mode(
             &[SigningKeyRef::Composite(&key)],
             crate::v2::CompositeSigning::Deterministic,
         )
@@ -2979,7 +2979,7 @@ fn a_trusted_commit_authenticates_the_arrived_prefix() {
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
     writer.add_blob(b"verified unit", None).unwrap();
     writer
-        .add_signed_commit(
+        .add_signed_commit_with_mode(
             &[SigningKeyRef::Composite(&key)],
             crate::v2::CompositeSigning::Deterministic,
         )

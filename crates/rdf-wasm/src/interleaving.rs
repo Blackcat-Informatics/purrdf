@@ -73,6 +73,12 @@ const TEST_ONLY: &str = "Declared under `#[cfg(test)]`, so it is not compiled in
 /// Every `thread_local!` static under `crates/`, with its reason.
 pub const LEDGER: &[ThreadLocal] = &[
     ThreadLocal {
+        file: "crates/gts/src/v2/writer/signature.rs",
+        name: "SIGNING_SOURCE",
+        safety: Safety::NeverSpansSuspension,
+        reason: "Only synchronous GTS signing reads this host randomness callback. The asynchronous job runtime neither installs it nor signs GTS data. The host scope restores the previous callback on return or unwind.",
+    },
+    ThreadLocal {
         file: "crates/shex/src/validate/matcher.rs",
         name: "SEARCH_WORK",
         safety: Safety::NotCompiledIn,

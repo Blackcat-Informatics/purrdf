@@ -236,7 +236,7 @@ fn independently_signed_derivations_distinguish_trust_rebuild_and_block_identity
                     assert_eq!(authority_statement_issuer(&issued).unwrap(), signer);
                     if label == "base" {
                         check_issued_frame(&v, label, |writer, key| {
-                            writer.append_derivation(
+                            writer.append_derivation_with_mode(
                                 &verified_public_layout,
                                 key,
                                 crate::v2::CompositeSigning::Deterministic,
@@ -278,7 +278,11 @@ fn release_selection_is_scoped_external_and_independent_of_proof_order() {
     assert_eq!(issued, statement(&envelope(&v, "r7")));
     assert_eq!(authority_statement_issuer(&issued).unwrap(), grant.signer);
     check_issued_frame(&v, "r7", |writer, key| {
-        writer.append_checkpoint(&selected, key, crate::v2::CompositeSigning::Deterministic)
+        writer.append_checkpoint_with_mode(
+            &selected,
+            key,
+            crate::v2::CompositeSigning::Deterministic,
+        )
     });
     issued.push(0);
     assert!(authority_statement_issuer(&issued).is_err());
@@ -340,7 +344,7 @@ fn composite_checkpoints_fit_the_portable_frame_and_a_partial_sink_stops_the_cha
     };
     let mut writer = SnapshotWriter::new(Vec::new(), 0, 8192).unwrap();
     let location = writer
-        .append_checkpoint(
+        .append_checkpoint_with_mode(
             &checkpoint,
             SigningKeyRef::Composite(&key),
             crate::v2::CompositeSigning::Deterministic,
@@ -357,7 +361,7 @@ fn composite_checkpoints_fit_the_portable_frame_and_a_partial_sink_stops_the_cha
     let mut short = vec![0; bytes.len() - 1];
     let mut writer = SnapshotWriter::new(short.as_mut_slice(), 0, 8192).unwrap();
     assert!(matches!(
-        writer.append_checkpoint(
+        writer.append_checkpoint_with_mode(
             &checkpoint,
             SigningKeyRef::Composite(&key),
             crate::v2::CompositeSigning::Deterministic

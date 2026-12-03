@@ -198,6 +198,8 @@ pub enum SignatureInvalid {
     KeyMismatch,
     /// The key or signature had the wrong encoded length.
     ValueLength,
+    /// A standalone Ed25519 verification diagnostic from the earlier draft.
+    Ed25519(purrdf_ed25519::EncodedVerificationError),
     /// The classical component of the composite did not verify.
     CompositeClassical,
     /// The post-quantum component of the composite did not verify.
@@ -228,6 +230,7 @@ impl purrdf_hash::error::StructuredError for SignatureInvalid {
     purrdf_hash::error_visit! {
         KeyMismatch => "gts-v2-signature-key-mismatch" {},
         ValueLength => "gts-v2-signature-value-length" {},
+        Ed25519(cause) => "gts-v2-signature-ed25519" { "cause" => Cause(cause) },
         CompositeClassical => "gts-v2-signature-composite-classical" {},
         CompositePostQuantum => "gts-v2-signature-composite-post-quantum" {},
     }

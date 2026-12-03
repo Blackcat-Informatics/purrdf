@@ -1110,7 +1110,7 @@ mod tests {
         let mut writer = SegmentWriter::new(Vec::new()).unwrap();
         writer.add_blob(b"authenticated RDF carrier", None).unwrap();
         let head = writer
-            .add_signed_commit(signers, purrdf_gts::v2::CompositeSigning::Deterministic)
+            .add_signed_commit_with_mode(signers, purrdf_gts::v2::CompositeSigning::Deterministic)
             .unwrap();
         (writer.into_inner(), head)
     }
@@ -1133,7 +1133,7 @@ mod tests {
         let mut writer = SegmentWriter::new(Vec::new()).unwrap();
         writer.add_rdf(&fold).unwrap();
         let head = writer
-            .add_signed_commit(
+            .add_signed_commit_with_mode(
                 &[SigningKeyRef::Composite(signer)],
                 purrdf_gts::v2::CompositeSigning::Deterministic,
             )
@@ -1280,7 +1280,7 @@ mod tests {
             .add_blob(b"older authenticated RDF carrier", None)
             .unwrap();
         let old_head = old_writer
-            .add_signed_commit(
+            .add_signed_commit_with_mode(
                 &[SigningKeyRef::Composite(&signer)],
                 purrdf_gts::v2::CompositeSigning::Deterministic,
             )

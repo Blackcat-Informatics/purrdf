@@ -386,7 +386,7 @@ fn four_recipients_reopen_signed_public_and_private_checkpoints() {
         .add_public_rdf(&named_graph("https://example.org/release"))
         .unwrap();
     let public = writer
-        .add_signed_commit(&signers, purrdf_gts::v2::CompositeSigning::Deterministic)
+        .add_signed_commit_with_mode(&signers, purrdf_gts::v2::CompositeSigning::Deterministic)
         .unwrap();
     let inventory = "https://example.org/inventory-restricted";
     let private = named_graph(inventory);
@@ -398,7 +398,7 @@ fn four_recipients_reopen_signed_public_and_private_checkpoints() {
     };
     writer.add_private_rdf(&id, &private, reserve).unwrap();
     let shared = writer
-        .add_signed_commit(&signers, purrdf_gts::v2::CompositeSigning::Deterministic)
+        .add_signed_commit_with_mode(&signers, purrdf_gts::v2::CompositeSigning::Deterministic)
         .unwrap();
     let smaller = "https://example.org/overlap";
     let mut uses = 0u64;
@@ -410,7 +410,7 @@ fn four_recipients_reopen_signed_public_and_private_checkpoints() {
         })
         .unwrap();
     let limited = writer
-        .add_signed_commit(&signers, purrdf_gts::v2::CompositeSigning::Deterministic)
+        .add_signed_commit_with_mode(&signers, purrdf_gts::v2::CompositeSigning::Deterministic)
         .unwrap();
     let wire = writer.into_inner();
     assert!(
@@ -554,7 +554,7 @@ fn keyless_signed_history_hides_the_private_row_count() {
             .add_public_rdf(&named_graph("https://example.org/public"))
             .unwrap();
         let public = writer
-            .add_signed_commit(&signers, purrdf_gts::v2::CompositeSigning::Deterministic)
+            .add_signed_commit_with_mode(&signers, purrdf_gts::v2::CompositeSigning::Deterministic)
             .unwrap();
         let mut inventory = RdfFold::default();
         for row in 0..count {
@@ -570,7 +570,7 @@ fn keyless_signed_history_hides_the_private_row_count() {
             })
             .unwrap();
         let private = writer
-            .add_signed_commit(&signers, purrdf_gts::v2::CompositeSigning::Deterministic)
+            .add_signed_commit_with_mode(&signers, purrdf_gts::v2::CompositeSigning::Deterministic)
             .unwrap();
         let wire = writer.into_inner();
         let ReadGraph::Second(discovery) = read_with_inputs(
@@ -1681,7 +1681,7 @@ fn private_packs_write_the_frozen_member_index_and_preserve_published_run_bounda
         Err(SealedWriteError::PackLayout)
     ));
     writer
-        .add_signed_commit(&[], purrdf_gts::v2::CompositeSigning::Deterministic)
+        .add_signed_commit_with_mode(&[], purrdf_gts::v2::CompositeSigning::Deterministic)
         .unwrap();
     assert_eq!(
         writer.into_inner(),
@@ -1995,7 +1995,7 @@ fn raw_terms_cannot_desynchronize_public_and_private_dictionary_writes() {
         })
         .unwrap();
     let commit = writer
-        .add_signed_commit(&[], purrdf_gts::v2::CompositeSigning::Deterministic)
+        .add_signed_commit_with_mode(&[], purrdf_gts::v2::CompositeSigning::Deterministic)
         .unwrap();
     let bytes = writer.into_inner();
     let keys = SealingInputs::new(&[SegmentInput { id, key: &raw }], &[]).unwrap();

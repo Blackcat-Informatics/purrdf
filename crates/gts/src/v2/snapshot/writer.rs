@@ -86,7 +86,25 @@ impl<W: Write> SnapshotWriter<W> {
     ///
     /// # Errors
     /// Propagates capacity, signature preparation, extent and sink failures.
-    pub fn append_derivation<'a>(
+    pub fn append_derivation(
+        &mut self,
+        certified: &CertifiedDerivation<'_>,
+        key: SigningKeyRef<'_>,
+    ) -> Result<SnapshotLocation, SnapshotError> {
+        self.append_derivation_with_mode(
+            certified,
+            key,
+            &mut crate::v2::writer::configured_randomizer,
+        )
+    }
+
+    /// Sign with the supplied ML-DSA mode. The caller can supply a fresh
+    /// randomizer per signature or explicitly request deterministic signing.
+    ///
+    /// # Errors
+    /// Propagates the same preparation and output failures as [`Self::append_derivation`],
+    /// including failure of the supplied randomizer.
+    pub fn append_derivation_with_mode<'a>(
         &mut self,
         certified: &CertifiedDerivation<'_>,
         key: SigningKeyRef<'_>,
@@ -105,7 +123,25 @@ impl<W: Write> SnapshotWriter<W> {
     ///
     /// # Errors
     /// Propagates capacity, signature preparation, extent and sink failures.
-    pub fn append_checkpoint<'a>(
+    pub fn append_checkpoint(
+        &mut self,
+        checkpoint: &PublicCheckpoint,
+        key: SigningKeyRef<'_>,
+    ) -> Result<SnapshotLocation, SnapshotError> {
+        self.append_checkpoint_with_mode(
+            checkpoint,
+            key,
+            &mut crate::v2::writer::configured_randomizer,
+        )
+    }
+
+    /// Sign with the supplied ML-DSA mode. The caller can supply a fresh
+    /// randomizer per signature or explicitly request deterministic signing.
+    ///
+    /// # Errors
+    /// Propagates the same preparation and output failures as [`Self::append_checkpoint`],
+    /// including failure of the supplied randomizer.
+    pub fn append_checkpoint_with_mode<'a>(
         &mut self,
         checkpoint: &PublicCheckpoint,
         key: SigningKeyRef<'_>,

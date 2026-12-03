@@ -120,7 +120,10 @@ impl TreeHash {
     }
 }
 
-pub(super) fn verify(public: &[u8], message: &[u8], signature: &[u8]) -> bool {
+pub(super) fn verify(public: &[u8], message: &[u8], context: &[u8], signature: &[u8]) -> bool {
+    let Ok(context_length) = u8::try_from(context.len()) else {
+        return false;
+    };
     let (sig, remainder) = signature.as_chunks::<32>();
     if public.len() != 64 || !remainder.is_empty() || sig.len() != NODES {
         return false;
@@ -129,7 +132,8 @@ pub(super) fn verify(public: &[u8], message: &[u8], signature: &[u8]) -> bool {
     let mut inner = Sha512::new();
     inner.update(&sig[0]);
     inner.update(public);
-    inner.update(&[0, 0]); // Pure SLH-DSA, empty CMS context.
+    inner.update(&[0, context_length]); // FIPS 205 pure-message domain.
+    inner.update(context);
     inner.update(message);
     let mut mgf = Sha512::new();
     mgf.update(&sig[0]);

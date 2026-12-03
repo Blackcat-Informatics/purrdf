@@ -270,12 +270,25 @@ impl<'keys, W: Write> RecipientWriter<'keys, W> {
     /// Append a P5 commit with the caller's P6 signers.
     /// # Errors
     /// Propagates preparation and sink failures.
-    pub fn add_signed_commit<'a>(
+    pub fn add_signed_commit(
+        &mut self,
+        signers: &[SigningKeyRef<'_>],
+    ) -> Result<[u8; 32], SegmentWriteError> {
+        self.add_signed_commit_with_mode(signers, &mut super::signature::configured_randomizer)
+    }
+
+    /// Sign with the supplied ML-DSA mode. The caller can supply a fresh
+    /// randomizer per signature or explicitly request deterministic signing.
+    ///
+    /// # Errors
+    /// Propagates the same preparation and output failures as [`Self::add_signed_commit`],
+    /// including failure of the supplied randomizer.
+    pub fn add_signed_commit_with_mode<'a>(
         &mut self,
         signers: &[SigningKeyRef<'_>],
         mode: impl Into<super::CompositeSigning<'a>>,
     ) -> Result<[u8; 32], SegmentWriteError> {
-        self.writer.add_signed_commit(signers, mode)
+        self.writer.add_signed_commit_with_mode(signers, mode)
     }
     /// Recover the underlying sink.
     #[must_use]

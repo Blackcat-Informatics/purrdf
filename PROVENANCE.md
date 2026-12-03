@@ -175,7 +175,7 @@ and [FIPS 205](https://doi.org/10.6028/NIST.FIPS.205). Detached signed attribute
 processing follows [RFC 9882](https://www.rfc-editor.org/rfc/rfc9882) and
 [RFC 9814](https://www.rfc-editor.org/rfc/rfc9814). The offline host adapter checks
 [RFC 3161](https://www.rfc-editor.org/rfc/rfc3161) timestamps and historical
-revocation evidence. The `P11` fixtures are frozen bytes from the GTS conformance corpus.
+revocation evidence. The four archives and forty shared P11 outcomes use the pinned [P11 corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/d198a6aa5f70aa05956a5452a144da6d8a911bd2/vectors/v2/P11).
 GTS file-fold labelling uses the P3 record bodies and source identifiers,
 then runs the shared canonical labeller with the
 [L1 context](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/L1.md).
