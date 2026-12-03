@@ -16,6 +16,7 @@ use crate::wire::TornAppendError;
 mod blobs;
 mod fields;
 mod file;
+mod layout;
 mod map_rdf;
 mod metadata;
 mod rdf_fold;

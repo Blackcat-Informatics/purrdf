@@ -19,6 +19,19 @@ pub(crate) struct IndexRecord {
     pub(crate) mmr: Option<Vec<u8>>,
 }
 
+pub(crate) fn footer_matches(
+    position: u64,
+    count: u64,
+    head: &[u8],
+    actual: Option<&[u8]>,
+) -> bool {
+    position.checked_sub(1) == Some(count) && count > 0 && actual == Some(head)
+}
+
+pub(crate) const fn covered_undescribed_blob(position: u64, count: u64, described: bool) -> bool {
+    position <= count && !described
+}
+
 /// Compute one segment's layout state and check its claim (§3.3).
 ///
 /// For a segment claiming `"layout": "streamable"`: (a) it must carry an
@@ -71,13 +84,11 @@ pub(crate) fn layout_check(
     // The footer must IMMEDIATELY follow the frames it covers (§3.3): a
     // permissive `count <= rel_pos - 1` would let frames sit between the
     // covered prefix and the footer, counted neither as covered nor as tail.
-    if count != rel_pos - 1
-        || count < 1
-        || usize::try_from(count - 1)
-            .ok()
-            .and_then(|index| frame_ids.get(index))
-            .is_none_or(|id| id != head)
-    {
+    let actual = count
+        .checked_sub(1)
+        .and_then(|index| usize::try_from(index).ok())
+        .and_then(|index| frame_ids.get(index));
+    if !footer_matches(rel_pos, count, head, actual.map(Vec::as_slice)) {
         push_diagnostic(
             g,
             sink,
@@ -95,11 +106,7 @@ pub(crate) fn layout_check(
                 count,
                 preceding: rel_pos - 1,
                 head: head.clone(),
-                actual: count
-                    .checked_sub(1)
-                    .and_then(|index| usize::try_from(index).ok())
-                    .and_then(|index| frame_ids.get(index))
-                    .cloned(),
+                actual: actual.cloned(),
             }),
         );
         if sink.as_deref().is_some_and(|sink| !sink.continue_reading()) {
@@ -108,7 +115,7 @@ pub(crate) fn layout_check(
     }
     for (blob_abs, digest, described) in blob_events {
         let blob_rel = blob_abs - index_offset;
-        if blob_rel <= count && !described {
+        if covered_undescribed_blob(blob_rel, count, *described) {
             push_diagnostic(
                 g,
                 sink,

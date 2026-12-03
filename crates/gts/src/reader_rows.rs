@@ -256,10 +256,7 @@ fn check_statement_positions(
     let graph_kind = graph_slot
         .map(|graph_name| required_kind(terms, graph_name, failure).ok_or(RowCheckError::Storage))
         .transpose()?;
-    let ok = predicate_kind == TermKind::Iri
-        && subject_kind != TermKind::Literal
-        && graph_kind.is_none_or(|kind| !matches!(kind, TermKind::Literal | TermKind::Triple));
-    if ok {
+    if statement_positions(subject_kind, predicate_kind, graph_kind) {
         Ok(())
     } else {
         Err(RowCheckError::Position(Box::new(RowError::Positions {
@@ -273,6 +270,16 @@ fn check_statement_positions(
             graph_kind,
         })))
     }
+}
+
+pub(crate) fn statement_positions(
+    subject: TermKind,
+    predicate: TermKind,
+    graph: Option<TermKind>,
+) -> bool {
+    predicate == TermKind::Iri
+        && subject != TermKind::Literal
+        && graph.is_none_or(|kind| !matches!(kind, TermKind::Literal | TermKind::Triple))
 }
 
 fn fmt_opt(graph_slot: Option<usize>) -> String {

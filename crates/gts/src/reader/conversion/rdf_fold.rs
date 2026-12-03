@@ -9,8 +9,10 @@ use purrdf_lex::cbor::head;
 use crate::reader_rows::TermIdBase;
 
 use super::{
+    fields::FrameKind,
+    layout::Layout,
     rows::{self, Kind, Row},
-    terms::{Failure, Finding, PendingTerms, SourceTerms},
+    terms::{Failure, Finding, PendingTerms, SourceTerms, TermView},
 };
 
 #[derive(Clone, Copy)]
@@ -18,6 +20,19 @@ pub(super) enum RdfKind {
     Terms,
     Rows(Kind),
     Snapshot,
+}
+
+impl RdfKind {
+    pub(super) const fn from_frame(kind: FrameKind) -> Option<Self> {
+        match kind {
+            FrameKind::Terms => Some(Self::Terms),
+            FrameKind::Quads => Some(Self::Rows(Kind::Quad)),
+            FrameKind::Reifies => Some(Self::Rows(Kind::Reifies)),
+            FrameKind::Annot => Some(Self::Rows(Kind::Annotation)),
+            FrameKind::Snapshot => Some(Self::Snapshot),
+            _ => None,
+        }
+    }
 }
 
 pub(super) struct FrameRows {
@@ -31,6 +46,13 @@ pub(super) struct SourceRdf {
     pub(super) statements: Vec<FrameRows>,
 }
 
+#[derive(Default)]
+pub(super) struct RdfItem {
+    pending: PendingTerms,
+    rows: Option<Vec<Row>>,
+    pub(super) finding: Option<Finding>,
+}
+
 impl SourceRdf {
     pub(super) fn new(segment_offset: u64) -> Self {
         Self {
@@ -40,59 +62,90 @@ impl SourceRdf {
         }
     }
 
-    pub(super) fn fold(
-        &mut self,
+    pub(super) fn inspect(
+        &self,
         kind: RdfKind,
-        payload: StructuralItem<'_>,
+        payload: Option<StructuralItem<'_>>,
         offset: u64,
-    ) -> Result<(), Failure> {
+        collect: bool,
+        layout: Option<&mut Layout>,
+    ) -> Result<RdfItem, Failure> {
+        let mut result = RdfItem::default();
+        let Some(payload) = payload else {
+            result.finding = Some(Finding::Payload);
+            return Ok(result);
+        };
         match kind {
-            RdfKind::Terms => self.terms.append(
-                payload.array().ok_or(Finding::Payload)?,
-                offset,
-                self.segment,
-                false,
-            ),
-            RdfKind::Rows(kind) => {
-                let rows = rows::read(
-                    payload.array().ok_or(Finding::Payload)?,
-                    kind,
-                    &self.terms,
-                    TermIdBase(0),
-                )?;
-                self.statements.try_reserve(1)?;
-                self.statements.push(FrameRows { offset, rows });
-                Ok(())
+            RdfKind::Terms => {
+                if let Some(terms) = payload.array() {
+                    result.pending = self.terms.scan(terms, offset, self.segment, false)?;
+                    result.finding = result.pending.finding;
+                } else {
+                    result.finding = Some(Finding::Payload);
+                }
             }
-            RdfKind::Snapshot => self.snapshot(payload, offset),
+            RdfKind::Rows(kind) => {
+                let (rows, finding) = scan_rows(
+                    payload,
+                    kind,
+                    (&self.terms).into(),
+                    TermIdBase(0),
+                    collect,
+                    layout,
+                )?;
+                result.rows = Some(rows);
+                result.finding = finding;
+            }
+            RdfKind::Snapshot => return self.snapshot(payload, offset, collect, layout),
         }
+        Ok(result)
     }
 
-    fn snapshot(&mut self, payload: StructuralItem<'_>, offset: u64) -> Result<(), Failure> {
-        if payload.major() != head::MAP {
-            return Err(Finding::Payload.into());
+    pub(super) fn accept(&mut self, item: RdfItem, offset: u64) -> Result<(), Failure> {
+        if let Some(finding) = item.finding {
+            return Err(finding.into());
         }
-        let mut issue = None;
-        let pending = match payload.get("terms")? {
-            None => PendingTerms::default(),
-            Some(field) => match field.array() {
-                Some(values) => self.terms.scan(values, offset, offset, true)?,
-                None => {
-                    retain_finding(&mut issue, Finding::Payload);
-                    PendingTerms::default()
-                }
-            },
-        };
-        if let Some(term_finding) = pending.finding {
-            retain_finding(&mut issue, term_finding);
+        if item.rows.is_some() {
+            self.statements.try_reserve(1)?;
+        }
+        self.terms.accept(item.pending)?;
+        if let Some(rows) = item.rows {
+            self.statements.push(FrameRows { offset, rows });
+        }
+        Ok(())
+    }
+
+    pub(super) fn retain_evidence(&mut self, item: RdfItem) -> Result<(), Failure> {
+        self.terms.extend_evidence(item.pending)
+    }
+
+    fn snapshot(
+        &self,
+        payload: StructuralItem<'_>,
+        offset: u64,
+        collect: bool,
+        mut layout: Option<&mut Layout>,
+    ) -> Result<RdfItem, Failure> {
+        let mut result = RdfItem::default();
+        if payload.major() != head::MAP {
+            result.finding = Some(Finding::Payload);
+            return Ok(result);
+        }
+        if let Some(field) = payload.get("terms")? {
+            if let Some(values) = field.array() {
+                result.pending = self.terms.scan(values, offset, offset, true)?;
+                result.finding = result.pending.finding;
+            } else {
+                result.finding = Some(Finding::Payload);
+            }
         }
         if payload
             .get("blobs")?
             .is_some_and(|item| item.major() != head::MAP)
         {
-            retain_finding(&mut issue, Finding::Payload);
+            retain_finding(&mut result.finding, Finding::Payload);
         }
-        let base = TermIdBase(self.terms.entries().len());
+        let base = TermIdBase(self.terms.len());
         let mut combined = Vec::new();
         for (name, kind) in [
             ("quads", Kind::Quad),
@@ -102,31 +155,53 @@ impl SourceRdf {
             let Some(field) = payload.get(name)? else {
                 continue;
             };
-            let Some(values) = field.array() else {
-                retain_finding(&mut issue, Finding::Payload);
-                continue;
-            };
-            match rows::read(values, kind, pending.view(&self.terms), base) {
-                Ok(rows) if issue.is_none() => {
-                    combined.try_reserve(rows.len())?;
-                    combined.extend(rows);
-                }
-                Ok(_) => {}
-                Err(Failure::Semantic(row_finding)) => retain_finding(&mut issue, row_finding),
-                Err(error) => return Err(error),
+            let (rows, finding) = scan_rows(
+                field,
+                kind,
+                result.pending.view(&self.terms),
+                base,
+                collect && result.finding.is_none(),
+                layout.as_deref_mut(),
+            )?;
+            if let Some(finding) = finding {
+                retain_finding(&mut result.finding, finding);
             }
+            combined.try_reserve(rows.len())?;
+            combined.extend(rows);
         }
-        if let Some(issue) = issue {
-            return Err(issue.into());
-        }
-        self.statements.try_reserve(1)?;
-        self.terms.accept(pending)?;
-        self.statements.push(FrameRows {
-            offset,
-            rows: combined,
-        });
-        Ok(())
+        result.rows = Some(combined);
+        Ok(result)
     }
+
+    #[cfg(test)]
+    pub(super) fn fold(
+        &mut self,
+        kind: RdfKind,
+        payload: StructuralItem<'_>,
+        offset: u64,
+    ) -> Result<(), Failure> {
+        let item = self.inspect(kind, Some(payload), offset, true, None)?;
+        self.accept(item, offset)
+    }
+}
+
+fn scan_rows(
+    field: StructuralItem<'_>,
+    kind: Kind,
+    terms: TermView<'_>,
+    base: TermIdBase,
+    collect: bool,
+    mut layout: Option<&mut Layout>,
+) -> Result<(Vec<Row>, Option<Finding>), Failure> {
+    let Some(values) = field.array() else {
+        return Ok((Vec::new(), Some(Finding::Payload)));
+    };
+    rows::scan(values, kind, terms, base, collect, |row, terms| {
+        if let Some(layout) = &mut layout {
+            layout.describe(row, terms)?;
+        }
+        Ok(())
+    })
 }
 
 fn retain_finding(result: &mut Option<Finding>, finding: Finding) {

@@ -48,6 +48,15 @@ impl SourceTerm {
     pub(super) const fn is_resource(&self) -> bool {
         matches!(self, Self::Iri(_) | Self::Blank { .. })
     }
+
+    const fn kind(&self) -> TermKind {
+        match self {
+            Self::Iri(_) => TermKind::Iri,
+            Self::Literal { .. } => TermKind::Literal,
+            Self::Blank { .. } => TermKind::Bnode,
+            Self::Triple(_) => TermKind::Triple,
+        }
+    }
 }
 
 /// Semantic evidence ordered by the conversion rules within an item.
@@ -129,18 +138,69 @@ purrdf_hash::error_sources!(Failure, Decode, Allocation, Write);
 #[derive(Default)]
 pub(super) struct SourceTerms {
     entries: Vec<Entry>,
+    /// Slots visible only to layout inspection after conversion cannot publish.
+    evidence: Vec<TermSlot>,
 }
 
 #[derive(Default)]
 pub(super) struct PendingTerms {
-    entries: Vec<Option<Entry>>,
+    entries: Vec<TermSlot>,
     pub(super) finding: Option<Finding>,
+}
+
+enum TermSlot {
+    Ready(Entry),
+    Retained(RetainedTerm),
+    Missing,
+}
+
+struct RetainedTerm {
+    kind: TermKind,
+    text: Option<String>,
+}
+
+pub(super) struct LayoutTerm<'a> {
+    pub(super) kind: TermKind,
+    pub(super) text: Option<&'a str>,
+}
+
+impl SourceTerm {
+    fn layout(&self) -> LayoutTerm<'_> {
+        let text = match self {
+            Self::Iri(text) | Self::Literal { lexical: text, .. } => Some(text.as_str()),
+            _ => None,
+        };
+        LayoutTerm {
+            kind: self.kind(),
+            text,
+        }
+    }
+}
+
+impl TermSlot {
+    const fn get(&self) -> Option<&SourceTerm> {
+        match self {
+            Self::Ready(entry) => Some(&entry.term),
+            _ => None,
+        }
+    }
+
+    fn layout(&self) -> Option<LayoutTerm<'_>> {
+        match self {
+            Self::Ready(entry) => Some(entry.term.layout()),
+            Self::Retained(term) => Some(LayoutTerm {
+                kind: term.kind,
+                text: term.text.as_deref(),
+            }),
+            Self::Missing => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct TermView<'a> {
     terms: &'a SourceTerms,
-    pending: &'a [Option<Entry>],
+    pending: &'a [TermSlot],
 }
 
 impl<'a> From<&'a SourceTerms> for TermView<'a> {
@@ -154,15 +214,27 @@ impl<'a> From<&'a SourceTerms> for TermView<'a> {
 
 impl<'a> TermView<'a> {
     pub(super) fn len(self) -> usize {
-        self.terms.entries.len() + self.pending.len()
+        self.terms.len() + self.pending.len()
     }
 
     pub(super) fn get(self, id: usize) -> Option<&'a SourceTerm> {
-        self.terms.get(id).or_else(|| {
-            id.checked_sub(self.terms.entries.len())
-                .and_then(|n| self.pending.get(n))
-                .and_then(Option::as_ref)
-                .map(|entry| &entry.term)
+        self.terms
+            .get(id)
+            .or_else(|| self.slot(id).and_then(TermSlot::get))
+    }
+
+    pub(super) fn layout(self, id: usize) -> Option<LayoutTerm<'a>> {
+        self.terms
+            .get(id)
+            .map(SourceTerm::layout)
+            .or_else(|| self.slot(id).and_then(TermSlot::layout))
+    }
+
+    fn slot(self, id: usize) -> Option<&'a TermSlot> {
+        let slot = id.checked_sub(self.terms.entries.len())?;
+        self.terms.evidence.get(slot).or_else(|| {
+            slot.checked_sub(self.terms.evidence.len())
+                .and_then(|slot| self.pending.get(slot))
         })
     }
 }
@@ -179,6 +251,7 @@ impl PendingTerms {
 impl SourceTerms {
     // Read all occurrences before deciding the semantic finding. An invalid
     // term early in an item does not hide a later invalid reference in it.
+    #[cfg(test)]
     pub(super) fn append<'a>(
         &mut self,
         terms: impl Iterator<Item = Result<StructuralItem<'a>, DecodeError>>,
@@ -197,25 +270,29 @@ impl SourceTerms {
         scope: u64,
         snapshot: bool,
     ) -> Result<PendingTerms, Failure> {
-        let before = self.entries.len();
+        let before = self.len();
         let base = TermIdBase(if snapshot { before } else { 0 });
         let mut pending = PendingTerms::default();
         for (position, raw) in terms.enumerate() {
             let view = pending.view(self);
             let id = view.len();
             let prior = |id| view.get(id);
-            let term = match read_term(raw?, id, base, scope, prior) {
-                Ok(term) => Some(Entry {
-                    offset,
-                    position,
-                    term,
-                }),
-                Err(Failure::Semantic(issue)) => {
-                    pending.finding = Some(pending.finding.map_or(issue, |first| first.min(issue)));
-                    None
-                }
+            let (term, issue) = match read_term(raw?, id, base, scope, prior) {
+                Ok(TermReading::Ready(term)) => (
+                    TermSlot::Ready(Entry {
+                        offset,
+                        position,
+                        term,
+                    }),
+                    None,
+                ),
+                Ok(TermReading::Retained(term, issue)) => (TermSlot::Retained(term), Some(issue)),
+                Err(Failure::Semantic(issue)) => (TermSlot::Missing, Some(issue)),
                 Err(error) => return Err(error),
             };
+            if let Some(issue) = issue {
+                pending.finding = Some(pending.finding.map_or(issue, |first| first.min(issue)));
+            }
             pending.entries.try_reserve(1)?;
             pending.entries.push(term);
         }
@@ -227,8 +304,26 @@ impl SourceTerms {
             return Err(issue.into());
         }
         self.entries.try_reserve(pending.entries.len())?;
-        self.entries.extend(pending.entries.into_iter().flatten());
+        for slot in pending.entries {
+            let TermSlot::Ready(entry) = slot else {
+                return Err(std::io::Error::other(
+                    "admitted source dictionary has a non-publishable slot",
+                )
+                .into());
+            };
+            self.entries.push(entry);
+        }
         Ok(())
+    }
+
+    pub(super) fn extend_evidence(&mut self, pending: PendingTerms) -> Result<(), Failure> {
+        self.evidence.try_reserve(pending.entries.len())?;
+        self.evidence.extend(pending.entries);
+        Ok(())
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.entries.len() + self.evidence.len()
     }
 
     pub(super) fn entries(&self) -> &[Entry] {
@@ -287,89 +382,159 @@ fn blank(item: Option<StructuralItem<'_>>, id: usize) -> Result<Blank, Failure> 
     Ok(Blank::Named(label))
 }
 
+enum TermReading {
+    Ready(SourceTerm),
+    Retained(RetainedTerm, Finding),
+}
+
+impl TermReading {
+    fn fold(kind: TermKind, result: Result<SourceTerm, Failure>) -> Result<Self, Failure> {
+        match result {
+            Ok(term) => Ok(Self::Ready(term)),
+            Err(Failure::Semantic(finding)) => {
+                Ok(Self::Retained(RetainedTerm { kind, text: None }, finding))
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
 fn read_term<'a>(
     raw: StructuralItem<'_>,
     id: usize,
     base: TermIdBase,
     scope: u64,
     prior: impl Fn(usize) -> Option<&'a SourceTerm>,
-) -> Result<SourceTerm, Failure> {
+) -> Result<TermReading, Failure> {
     let kind = number(raw.get("k")?.ok_or(Finding::Shape)?)?;
     if !matches!(kind, Some(0..=3)) {
         return Err(Finding::Shape.into());
     }
-    Ok(match TermKind::from_wire(kind) {
-        TermKind::Iri => SourceTerm::Iri(text(raw.get("v")?)?.ok_or(Finding::Shape)?),
-        TermKind::Bnode => SourceTerm::Blank {
-            scope,
-            label: blank(raw.get("v")?, id)?,
+    let kind = TermKind::from_wire(kind);
+    let term = match kind {
+        TermKind::Iri => text(raw.get("v")?).and_then(|value| {
+            value
+                .map(SourceTerm::Iri)
+                .ok_or_else(|| Finding::Shape.into())
+        }),
+        TermKind::Bnode => blank(raw.get("v")?, id).map(|label| SourceTerm::Blank { scope, label }),
+        TermKind::Literal => return read_literal(raw, id, base, prior),
+        TermKind::Triple => read_triple(raw, id, base, prior),
+    };
+    // S1 retains a recognized term slot even when a field does not give it
+    // a P9 value. In particular an rf-only or unbound quoted term is still
+    // a quoted term for position checks, without inventing its components.
+    TermReading::fold(kind, term)
+}
+
+struct LiteralFields {
+    datatype: Option<usize>,
+    language: Option<String>,
+    direction: Option<LiteralDirection>,
+}
+
+fn read_literal<'a>(
+    raw: StructuralItem<'_>,
+    id: usize,
+    base: TermIdBase,
+    prior: impl Fn(usize) -> Option<&'a SourceTerm>,
+) -> Result<TermReading, Failure> {
+    let mut finding = None;
+    let fields = keep(&mut finding, literal_fields(raw, id, base, prior))?;
+    let lexical = keep(
+        &mut finding,
+        text(raw.get("v")?).and_then(|value| value.ok_or_else(|| Finding::Shape.into())),
+    )?;
+    match (fields, lexical) {
+        (Some(fields), Some(lexical)) => Ok(TermReading::Ready(SourceTerm::Literal {
+            lexical,
+            datatype: fields.datatype,
+            language: fields.language,
+            direction: fields.direction,
+        })),
+        (_, lexical) => Ok(TermReading::Retained(
+            RetainedTerm {
+                kind: TermKind::Literal,
+                text: lexical,
+            },
+            finding.unwrap_or(Finding::Shape),
+        )),
+    }
+}
+
+fn literal_fields<'a>(
+    raw: StructuralItem<'_>,
+    id: usize,
+    base: TermIdBase,
+    prior: impl Fn(usize) -> Option<&'a SourceTerm>,
+) -> Result<LiteralFields, Failure> {
+    let datatype = raw
+        .get("dt")?
+        .map(|dt| reference(dt, base, id))
+        .transpose()?;
+    let language = text(raw.get("l")?)?;
+    let direction = match text(raw.get("dir")?)? {
+        None => None,
+        Some(_) if language.is_none() => return Err(Finding::Shape.into()),
+        Some(token) => match TextDirection::from_str_token(&token) {
+            Some(TextDirection::Ltr) => Some(LiteralDirection::LeftToRight),
+            Some(TextDirection::Rtl) => Some(LiteralDirection::RightToLeft),
+            None => return Err(Finding::Shape.into()),
         },
-        TermKind::Literal => {
-            let datatype = raw
-                .get("dt")?
-                .map(|dt| reference(dt, base, id))
-                .transpose()?;
-            let lexical = text(raw.get("v")?)?.ok_or(Finding::Shape)?;
-            let language = text(raw.get("l")?)?;
-            let direction = match text(raw.get("dir")?)? {
-                None => None,
-                Some(_) if language.is_none() => return Err(Finding::Shape.into()),
-                Some(token) => match TextDirection::from_str_token(&token) {
-                    Some(TextDirection::Ltr) => Some(LiteralDirection::LeftToRight),
-                    Some(TextDirection::Rtl) => Some(LiteralDirection::RightToLeft),
-                    None => return Err(Finding::Shape.into()),
-                },
-            };
-            if let Some(datatype) = datatype {
-                let Some(SourceTerm::Iri(iri)) = prior(datatype) else {
-                    return Err(Finding::Shape.into());
-                };
-                if language.is_some()
-                    && iri != purrdf_iri::vocab::language_datatype_iri(direction.is_some())
-                {
-                    return Err(Finding::Shape.into());
-                }
-            }
-            SourceTerm::Literal {
-                lexical,
-                datatype,
-                language,
-                direction,
-            }
+    };
+    if let Some(datatype) = datatype {
+        let Some(SourceTerm::Iri(iri)) = prior(datatype) else {
+            return Err(Finding::Shape.into());
+        };
+        if language.is_some()
+            && iri != purrdf_iri::vocab::language_datatype_iri(direction.is_some())
+        {
+            return Err(Finding::Shape.into());
         }
-        TermKind::Triple => {
-            let nodes = raw
-                .get("tt")?
-                .and_then(StructuralItem::array)
-                .ok_or(Finding::Shape)?;
-            let mut triple = [0; 3];
-            let mut slots = triple.iter_mut();
-            let mut malformed = false;
-            for node in nodes {
-                let slot = slots.next();
-                match reference(node?, base, id) {
-                    Ok(id) => {
-                        if let Some(slot) = slot {
-                            *slot = id;
-                        } else {
-                            malformed = true;
-                        }
-                    }
-                    Err(Failure::Semantic(Finding::Shape)) => malformed = true,
-                    Err(error) => return Err(error),
-                }
-            }
-            if malformed || slots.next().is_some() {
-                return Err(Finding::Shape.into());
-            }
-            if !prior(triple[0]).is_some_and(SourceTerm::is_resource)
-                || !matches!(prior(triple[1]), Some(SourceTerm::Iri(_)))
-            {
-                return Err(Finding::Position.into());
-            }
-            SourceTerm::Triple(triple)
-        }
+    }
+    Ok(LiteralFields {
+        datatype,
+        language,
+        direction,
     })
+}
+
+fn read_triple<'a>(
+    raw: StructuralItem<'_>,
+    id: usize,
+    base: TermIdBase,
+    prior: impl Fn(usize) -> Option<&'a SourceTerm>,
+) -> Result<SourceTerm, Failure> {
+    let nodes = raw
+        .get("tt")?
+        .and_then(StructuralItem::array)
+        .ok_or(Finding::Shape)?;
+    let mut triple = [0; 3];
+    let mut slots = triple.iter_mut();
+    let mut malformed = false;
+    for node in nodes {
+        let slot = slots.next();
+        match reference(node?, base, id) {
+            Ok(id) => {
+                if let Some(slot) = slot {
+                    *slot = id;
+                } else {
+                    malformed = true;
+                }
+            }
+            Err(Failure::Semantic(Finding::Shape)) => malformed = true,
+            Err(error) => return Err(error),
+        }
+    }
+    if malformed || slots.next().is_some() {
+        return Err(Finding::Shape.into());
+    }
+    if !prior(triple[0]).is_some_and(SourceTerm::is_resource)
+        || !matches!(prior(triple[1]), Some(SourceTerm::Iri(_)))
+    {
+        return Err(Finding::Position.into());
+    }
+    Ok(SourceTerm::Triple(triple))
 }
 
 #[cfg(test)]

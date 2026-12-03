@@ -9,9 +9,9 @@ use purrdf_lex::cbor::{StructuralItem, Value, head};
 
 use super::{
     fields::{Frame, FrameKind, Header},
+    layout::Layout,
     metadata::{Keys, Metadata},
-    rdf_fold::{FrameRows, RdfKind, SourceRdf},
-    rows::Kind,
+    rdf_fold::{FrameRows, RdfItem, RdfKind, SourceRdf},
     suppress::Directive,
     terms::{Failure, Finding, SourceTerms, keep},
     values::{self, Vocabulary},
@@ -21,9 +21,17 @@ pub(super) struct Segment {
     ordinal: u64,
     header: Header,
     meta: Metadata,
-    rdf: SourceRdf,
+    pub(super) rdf: SourceRdf,
     frames: Vec<Frame>,
     directives: Vec<Directive>,
+}
+
+pub(super) struct FrameItem {
+    frame: Option<Frame>,
+    directive: Option<Directive>,
+    rdf: RdfItem,
+    metadata: Option<Vec<(Value, Value)>>,
+    pub(super) issue: Option<Finding>,
 }
 
 impl Segment {
@@ -45,13 +53,14 @@ impl Segment {
     /// Record the RDF and metadata evidence of a source frame. Blob and
     /// suppression declarations have their own file-wide fold. This method
     /// preserves their frame envelopes without deciding what they refer to.
-    pub(super) fn observe(
-        &mut self,
+    pub(super) fn inspect(
+        &self,
         kind: FrameKind,
         offset: u64,
         fields: StructuralItem<'_>,
         payload: Option<StructuralItem<'_>>,
-    ) -> Result<(), Failure> {
+        layout: Option<&mut Layout>,
+    ) -> Result<FrameItem, Failure> {
         let mut issue = (kind == FrameKind::Index
             && payload.is_none_or(|item| item.major() != head::MAP))
         .then_some(Finding::Payload);
@@ -69,42 +78,76 @@ impl Segment {
         } else {
             None
         };
-        let rdf = match kind {
-            FrameKind::Terms => Some(RdfKind::Terms),
-            FrameKind::Quads => Some(RdfKind::Rows(Kind::Quad)),
-            FrameKind::Reifies => Some(RdfKind::Rows(Kind::Reifies)),
-            FrameKind::Annot => Some(RdfKind::Rows(Kind::Annotation)),
-            FrameKind::Snapshot => Some(RdfKind::Snapshot),
-            _ => None,
+        let rdf = if let Some(rdf) = RdfKind::from_frame(kind) {
+            let rdf = self
+                .rdf
+                .inspect(rdf, payload, offset, issue.is_none(), layout)?;
+            if let Some(finding) = rdf.finding {
+                keep::<()>(&mut issue, Err(finding.into()))?;
+            }
+            rdf
+        } else {
+            RdfItem::default()
         };
-        if let Some(rdf) = rdf {
-            let result = payload
-                .ok_or_else(|| Finding::Payload.into())
-                .and_then(|item| self.rdf.fold(rdf, item, offset));
-            keep(&mut issue, result)?;
-        }
-        if let Some(meta) = match kind {
+        let metadata = match kind {
             FrameKind::Meta => keep(
                 &mut issue,
                 payload.ok_or_else(|| Finding::FrameShape.into()),
             )?,
             FrameKind::Snapshot => payload.map(|item| item.get("meta")).transpose()?.flatten(),
             _ => None,
-        } {
-            keep(&mut issue, self.meta.merge(meta, Keys::Text))?;
         }
-        if let Some(issue) = issue {
+        .map(|meta| Metadata::read(meta, Keys::Text))
+        .transpose();
+        let metadata = keep(&mut issue, metadata)?.flatten();
+        Ok(FrameItem {
+            frame,
+            directive,
+            rdf,
+            metadata,
+            issue,
+        })
+    }
+
+    pub(super) fn accept(
+        &mut self,
+        item: FrameItem,
+        offset: u64,
+        observe_layout: bool,
+    ) -> Result<(), Failure> {
+        if let Some(issue) = item.issue {
+            if observe_layout {
+                self.rdf.retain_evidence(item.rdf)?;
+            }
             return Err(issue.into());
         }
         self.frames.try_reserve(1)?;
-        if let Some(directive) = directive {
+        if item.directive.is_some() {
             self.directives.try_reserve(1)?;
+        }
+        self.rdf.accept(item.rdf, offset)?;
+        if let Some(metadata) = item.metadata {
+            self.meta.merge_entries(metadata)?;
+        }
+        if let Some(directive) = item.directive {
             self.directives.push(directive);
         }
-        if let Some(frame) = frame {
+        if let Some(frame) = item.frame {
             self.frames.push(frame);
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    fn observe(
+        &mut self,
+        kind: FrameKind,
+        offset: u64,
+        fields: StructuralItem<'_>,
+        payload: Option<StructuralItem<'_>>,
+    ) -> Result<(), Failure> {
+        let item = self.inspect(kind, offset, fields, payload, None)?;
+        self.accept(item, offset, false)
     }
 
     fn frame_content(

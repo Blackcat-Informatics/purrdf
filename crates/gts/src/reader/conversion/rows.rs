@@ -34,29 +34,42 @@ pub(super) enum Row {
 
 /// Keep every admitted occurrence. A repeated annotation contributes another
 /// count, and a frame-target directive needs the rows of the exact occurrence.
+#[cfg(test)]
 pub(super) fn read<'a, 'terms>(
     rows: impl Iterator<Item = Result<StructuralItem<'a>, DecodeError>>,
     kind: Kind,
     terms: impl Into<TermView<'terms>>,
     base: TermIdBase,
 ) -> Result<Vec<Row>, Failure> {
-    let terms = terms.into();
+    let (output, finding) = scan(rows, kind, terms.into(), base, true, |_, _| Ok(()))?;
+    finding.map_or(Ok(output), |issue| Err(issue.into()))
+}
+
+pub(super) fn scan<'a>(
+    rows: impl Iterator<Item = Result<StructuralItem<'a>, DecodeError>>,
+    kind: Kind,
+    terms: TermView<'_>,
+    base: TermIdBase,
+    collect: bool,
+    mut observe: impl FnMut(&Row, TermView<'_>) -> Result<(), Failure>,
+) -> Result<(Vec<Row>, Option<Finding>), Failure> {
     let mut output = Vec::new();
     let mut finding: Option<Finding> = None;
     for item in rows {
-        match read_row(item?, kind, terms, base) {
-            Ok(row) if finding.is_none() => {
-                output.try_reserve(1)?;
-                output.push(row);
+        match inspect_row(item?, kind, terms, base, |row| observe(row, terms)) {
+            Ok(row) => {
+                if collect && finding.is_none() {
+                    output.try_reserve(1)?;
+                    output.push(row);
+                }
             }
-            Ok(_) => {}
             Err(Failure::Semantic(issue)) => {
                 finding = Some(finding.map_or(issue, |first| first.min(issue)));
             }
             Err(error) => return Err(error),
         }
     }
-    finding.map_or(Ok(output), |issue| Err(issue.into()))
+    Ok((output, finding))
 }
 
 pub(super) fn read_row(
@@ -64,6 +77,16 @@ pub(super) fn read_row(
     kind: Kind,
     terms: TermView<'_>,
     base: TermIdBase,
+) -> Result<Row, Failure> {
+    inspect_row(item, kind, terms, base, |_| Ok(()))
+}
+
+fn inspect_row(
+    item: StructuralItem<'_>,
+    kind: Kind,
+    terms: TermView<'_>,
+    base: TermIdBase,
+    observe: impl FnOnce(&Row) -> Result<(), Failure>,
 ) -> Result<Row, Failure> {
     let mut values = item.array().ok_or(Finding::RowShape)?;
     let required = if matches!(kind, Kind::Reifies) { 4 } else { 3 };
@@ -83,21 +106,30 @@ pub(super) fn read_row(
     }
     let resolved = |slot: usize| ids[slot].and_then(|id| terms.get(id));
     let predicate = required - 2;
-    for slot in 0..=required {
-        if let Some(term) = resolved(slot) {
-            let allowed = match slot {
-                slot if slot == predicate => matches!(term, SourceTerm::Iri(_)),
-                slot if slot == required - 1 => true,
-                _ => term.is_resource(),
-            };
-            if !allowed {
-                return Err(Finding::Position.into());
-            }
-        }
+    let position = (0..=required).any(|slot| {
+        resolved(slot).is_some_and(|term| match slot {
+            slot if slot == predicate => !matches!(term, SourceTerm::Iri(_)),
+            slot if slot == required - 1 => false,
+            _ => !term.is_resource(),
+        })
+    });
+    let row = if !malformed && width >= required && values.next().transpose()?.is_none() {
+        row_from_ids(kind, ids)
+    } else {
+        Err(Finding::RowShape.into())
+    };
+    // Layout observes complete S1 rows before P9 judges result positions.
+    // In particular, S1 admits a quoted triple in quad subject position.
+    if let Ok(row) = &row {
+        observe(row)?;
     }
-    if malformed || width < required || values.next().transpose()?.is_some() {
-        return Err(Finding::RowShape.into());
+    if position {
+        return Err(Finding::Position.into());
     }
+    row
+}
+
+fn row_from_ids(kind: Kind, ids: [Option<usize>; 5]) -> Result<Row, Failure> {
     let [Some(a), Some(b), Some(c), d, e] = ids else {
         return Err(Finding::RowShape.into());
     };

@@ -12,7 +12,7 @@ use purrdf_lex::cbor::{self, StructuralItem, head};
 
 use crate::{
     FastMap,
-    reader::{PayloadError, payload::FixedTransformAdmission},
+    reader::{Codec, PayloadError, payload::FixedTransformAdmission},
     v2::{
         self, ContentError, ConversionRead, DetectionCapacity, ReadFailure, ReadGraph,
         ReadLabellingLimits, ReadLimits, SegmentWriteError,
@@ -20,9 +20,13 @@ use crate::{
 };
 
 use super::{
-    ConversionItem, ConversionItems, ConversionPayload, catalog, decode_payload,
+    ConversionItem, ConversionItems, ConversionPayload,
+    blobs::Inline,
+    catalog, decode_payload,
     fields::FrameKind,
-    file::SourceFile,
+    file::{self, FrameInput, FramePayload, SourceFile},
+    layout::Layout,
+    rdf_fold::SourceRdf,
     segments::MapFailure,
     terms::{Failure, Finding},
     visibility,
@@ -316,7 +320,7 @@ pub fn verify_conversion_proof(
 }
 
 fn mapped_content_digest(
-    mapped: &super::file::MappedFile<'_>,
+    mapped: &file::MappedFile<'_>,
     capacity: ConversionCapacity,
 ) -> Result<[u8; 32], ConversionError> {
     mapped.canonical(|constructed| {
@@ -370,160 +374,323 @@ fn fold_source<'a>(
     read: SourceRead<'a>,
     source: &'a [u8],
     capacity: ConversionCapacity,
-) -> Result<(super::file::MappedFile<'a>, u64, u64), ConversionError> {
+) -> Result<(file::MappedFile<'a>, u64, u64), ConversionError> {
     if read.items.is_empty() {
         return Err(stop(ConversionReason::SourceDamaged, 0));
     }
-    let mut file = SourceFile::default();
-    let mut current_catalog = FastMap::default();
-    let mut previous = None;
-    let mut segment_ids: Vec<[u8; 32]> = Vec::new();
-    let mut decoded_total = 0_u64;
-    let mut segments = 0_u64;
-    let mut signatures = 0_u64;
-    let mut saw_header = false;
-    let layout_stop = first_streamable_layout_violation(&read.items)?;
-
-    for (ordinal, item) in read.items.into_iter().enumerate() {
+    let mut fold = SourceFold::default();
+    let mut items = read.items.into_iter().enumerate().peekable();
+    while let Some((ordinal, item)) = items.next() {
         let extent = match &item {
-            SourceItem::Complete(item) => &item.extent,
+            SourceItem::Complete(item) => {
+                if item.header {
+                    fold.check_stop(true)?;
+                }
+                &item.extent
+            }
             SourceItem::Unframed(extent) => extent,
         };
         let stored = extent.end.saturating_sub(extent.start);
         if ordinal as u64 >= capacity.read.items
             || stored > capacity.read.payload.stored_bytes_per_frame
         {
-            return Err(stop(ConversionReason::SourceExceedsCapacity, extent.start));
+            return Err(fold.capacity_stop(extent.start, matches!(item, SourceItem::Unframed(_))));
         }
         let SourceItem::Complete(item) = item else {
-            return Err(stop(ConversionReason::SourceDamaged, extent.start));
+            fold.retain(ConversionStop {
+                reason: ConversionReason::SourceDamaged,
+                offset: extent.start,
+            });
+            // The framer found an incomplete suffix, not an intact but
+            // withheld item that could complete the segment's claim.
+            break;
         };
-        let offset = item.extent.start;
-        if item.header {
-            validate_header(source, &item)?;
-            let id = identity(item.fields, &["id"], field(item.fields, "id", offset)?)
-                .map_err(|reason| stop(reason, offset))?;
-            if layout_stop == Some(offset) {
-                return Err(stop(ConversionReason::SourceDamaged, offset));
+        let kind = (!item.header).then(|| frame_kind(item.fields));
+        let result = if let Some(kind) = kind {
+            fold.frame(&item, kind, capacity)
+        } else {
+            fold.header(source, &item)
+        };
+        match result {
+            Ok(()) => {}
+            Err(ConversionError::Stopped(item_stop))
+                if item_stop.reason == ConversionReason::SourceExceedsCapacity =>
+            {
+                // Neither a known non-index envelope nor an already framed
+                // segment boundary can supply another footer.
+                let segment_end = items.peek().is_none_or(|(_, next)| match next {
+                    SourceItem::Complete(next) => next.header,
+                    SourceItem::Unframed(_) => true,
+                });
+                let complete_layout =
+                    segment_end && matches!(kind, Some(Ok(kind)) if kind != FrameKind::Index);
+                return Err(fold.capacity_stop(item_stop.offset, complete_layout));
             }
-            current_catalog =
-                catalog(item.fields).map_err(|error| classify_decode(&error, offset))?;
-            file.header(offset, item.fields)
-                .map_err(|error| map_source_error(error, offset))?;
-            previous = Some(id);
-            segment_ids.clear();
-            segments = segments
-                .checked_add(1)
-                .ok_or_else(|| physical(io::Error::other("source segment count exceeds u64")))?;
-            saw_header = true;
-            continue;
+            Err(ConversionError::Stopped(item_stop)) => fold.retain(item_stop),
+            Err(error) => return Err(error),
         }
-        if !saw_header {
+        if let Some(stop) = fold.layout_stop(false) {
+            return Err(stop.into());
+        }
+        if fold.layout.is_none() {
+            fold.check_stop(false)?;
+        }
+    }
+    fold.check_stop(true)?;
+    let mapped = fold.file.map().map_err(map_file_error)?;
+    Ok((mapped, fold.segments, fold.signatures))
+}
+
+#[derive(Default)]
+struct SourceFold<'a> {
+    file: SourceFile<'a>,
+    catalog: FastMap<i128, Codec>,
+    previous: Option<[u8; 32]>,
+    ids: Vec<Option<[u8; 32]>>,
+    layout: Option<Layout>,
+    rejected_header_rdf: Option<SourceRdf>,
+    first_stop: Option<ConversionStop>,
+    decoded_total: u64,
+    segments: u64,
+    signatures: u64,
+}
+
+impl<'a> SourceFold<'a> {
+    fn retain(&mut self, stop: ConversionStop) {
+        if self.first_stop.is_none() {
+            self.first_stop = Some(stop);
+        }
+    }
+
+    fn layout_stop(&self, complete: bool) -> Option<ConversionStop> {
+        self.layout
+            .as_ref()
+            .filter(|layout| layout.broken(complete))
+            .map(|layout| ConversionStop {
+                reason: ConversionReason::SourceDamaged,
+                offset: layout.offset,
+            })
+    }
+
+    fn check_stop(&self, complete: bool) -> Result<(), ConversionError> {
+        match self.layout_stop(complete).or(self.first_stop) {
+            Some(stop) => Err(stop.into()),
+            None => Ok(()),
+        }
+    }
+
+    fn capacity_stop(&self, offset: u64, complete_layout: bool) -> ConversionError {
+        self.layout_stop(complete_layout)
+            .or(self.first_stop)
+            .map_or_else(
+                || stop(ConversionReason::SourceExceedsCapacity, offset),
+                Into::into,
+            )
+    }
+
+    fn header(&mut self, source: &[u8], item: &CompleteItem<'_>) -> Result<(), ConversionError> {
+        self.layout = None;
+        self.rejected_header_rdf = None;
+        let offset = item.extent.start;
+        validate_header(source, item)?;
+        let id = identity(item.fields, &["id"], field(item.fields, "id", offset)?)
+            .map_err(|reason| stop(reason, offset))?;
+        self.catalog = catalog(item.fields).map_err(|error| classify_decode(&error, offset))?;
+        self.previous = Some(id);
+        self.ids.clear();
+        self.segments = increment(self.segments, "source segment count exceeds u64")?;
+        if text_equals(field(item.fields, "layout", offset)?, "streamable") {
+            self.layout = Some(Layout::new(offset));
+        }
+        if let Err(error) = self.file.header(offset, item.fields) {
+            if self.layout.is_some() {
+                self.rejected_header_rdf = Some(SourceRdf::new(offset));
+            }
+            return Err(map_source_error(error, offset));
+        }
+        Ok(())
+    }
+
+    fn frame(
+        &mut self,
+        item: &CompleteItem<'a>,
+        kind: Result<FrameKind, ConversionReason>,
+        capacity: ConversionCapacity,
+    ) -> Result<(), ConversionError> {
+        let offset = item.extent.start;
+        if self.segments == 0 {
             return Err(stop(ConversionReason::SourceDamaged, offset));
         }
         if item.fields.major() != head::MAP {
+            self.ids.try_reserve(1)?;
+            self.ids.push(None);
+            self.previous = None;
             return Err(stop(ConversionReason::SourceDamaged, offset));
         }
-        let kind = frame_kind(item.fields);
-        let chain = field(item.fields, "x", offset)?;
+        let payload = self.decode(item.fields, kind, offset, capacity)?;
+        self.ids.try_reserve(1)?;
+        // A payload refusal that is not capacity loses to envelope and link
+        // damage. Preserve the physical slots for a later footer's count.
+        let stored_id = field(item.fields, "id", offset)?;
+        let id_result = identity(item.fields, &["id", "sig"], stored_id);
+        let id = id_result.ok().or_else(|| digest_field(stored_id));
+        let expected_previous = core::mem::replace(&mut self.previous, id);
+        self.ids.push(id);
+        let id = id_result.map_err(|reason| stop(reason, offset))?;
+        let actual_previous = digest_field(field(item.fields, "prev", offset)?);
+        let damaged = matches!(kind, Err(ConversionReason::SourceDamaged))
+            || expected_previous.is_none()
+            || actual_previous != expected_previous;
+        let frame_stop = damaged.then(|| stop(ConversionReason::SourceDamaged, offset));
+        if damaged && self.layout.is_none() {
+            return Err(stop(ConversionReason::SourceDamaged, offset));
+        }
+        let payload = payload.ok_or_else(|| {
+            stop(
+                if damaged {
+                    ConversionReason::SourceDamaged
+                } else {
+                    ConversionReason::SourceNotDecodable
+                },
+                offset,
+            )
+        })?;
+        let kind = kind.map_err(|reason| {
+            stop(
+                if damaged {
+                    ConversionReason::SourceDamaged
+                } else {
+                    reason
+                },
+                offset,
+            )
+        })?;
+        let frame = FrameInput {
+            id,
+            offset,
+            position: self.ids.len() as u64,
+            kind,
+            fields: item.fields,
+        };
+        let inspected = self.inspect_frame(&frame, payload, frame_stop.is_none());
+        if let Err(error @ ConversionError::Physical(_)) = inspected {
+            return Err(error);
+        }
+        if let Some(frame_stop) = frame_stop {
+            return Err(frame_stop);
+        }
+        inspected?;
+        if item.has_signature {
+            self.signatures = increment(self.signatures, "source signature count exceeds u64")?;
+        }
+        Ok(())
+    }
+
+    fn inspect_frame(
+        &mut self,
+        frame: &FrameInput<'_>,
+        payload: ConversionPayload<'a>,
+        intact_link: bool,
+    ) -> Result<(), ConversionError> {
+        let offset = frame.offset;
+        let (structure, inline) = match payload {
+            ConversionPayload::Inline(item) => (item, None),
+            ConversionPayload::Transformed(ref bytes) => (
+                Some(
+                    StructuralItem::parse(bytes, super::SOURCE_LIMITS).map_err(|error| {
+                        if frame.kind == FrameKind::Index {
+                            stop(ConversionReason::SourceNotDecodable, offset)
+                        } else {
+                            classify_decode(&error, offset)
+                        }
+                    })?,
+                ),
+                None,
+            ),
+            ConversionPayload::Blob(bytes) => (None, Some(Inline::new(bytes))),
+        };
+        let payload = FramePayload { structure, inline };
+        if frame.kind == FrameKind::Index {
+            let preceding = &self.ids[..self.ids.len() - 1];
+            let index = Index::read(structure).map_err(|reason| stop(reason, offset))?;
+            if let Some(layout) = &mut self.layout {
+                index.observe_layout(layout, frame.position, preceding);
+            }
+            if self.first_stop.is_none() && intact_link {
+                index
+                    .validate(preceding)
+                    .map_err(|reason| stop(reason, offset))?;
+            }
+        }
+        if self.first_stop.is_none() && intact_link {
+            return self
+                .file
+                .frame(frame, payload, self.layout.as_mut())
+                .map_err(|error| map_source_error(error, offset));
+        }
+        if let Some(layout) = &mut self.layout {
+            let rdf = self
+                .rejected_header_rdf
+                .as_mut()
+                .or_else(|| self.file.evidence_rdf())
+                .ok_or_else(|| {
+                    physical(io::Error::other("layout inspection lacks a source segment"))
+                })?;
+            file::observe_layout(rdf, frame, payload, layout)
+                .map_err(|error| map_source_error(error, offset))?;
+        }
+        Ok(())
+    }
+
+    fn decode(
+        &mut self,
+        fields: StructuralItem<'a>,
+        kind: Result<FrameKind, ConversionReason>,
+        offset: u64,
+        capacity: ConversionCapacity,
+    ) -> Result<Option<ConversionPayload<'a>>, ConversionError> {
+        let chain = field(fields, "x", offset)?;
+        if chain.is_some_and(|chain| chain.array().is_none()) {
+            return Ok(None);
+        }
+        let limit =
+            usize::try_from(capacity.read.payload.decoded_bytes_per_frame).unwrap_or(usize::MAX);
+        let mut admission = FixedTransformAdmission::new(limit);
         let mut charge = |len| {
             let decoded = u64::try_from(len).unwrap_or(u64::MAX);
-            decoded_total = decoded_total.saturating_add(decoded);
+            self.decoded_total = self.decoded_total.saturating_add(decoded);
             if decoded > capacity.read.payload.decoded_bytes_per_frame
-                || decoded_total > capacity.read.payload.decoded_bytes_per_read
+                || self.decoded_total > capacity.read.payload.decoded_bytes_per_read
             {
                 return Err(stop(ConversionReason::SourceExceedsCapacity, offset));
             }
             Ok(())
         };
-        let payload = if chain.is_none_or(|chain| chain.array().is_some()) {
-            let limit = usize::try_from(capacity.read.payload.decoded_bytes_per_frame)
-                .unwrap_or(usize::MAX);
-            let mut admission = FixedTransformAdmission::new(limit);
-            match decode_payload(
-                item.fields,
-                &current_catalog,
-                matches!(kind, Ok(FrameKind::Blob)),
-                &mut admission,
-            ) {
-                Ok(payload) => {
-                    charge(payload.decoded_len())?;
-                    Some(payload)
-                }
-                Err(error @ (PayloadError::Unavailable { .. } | PayloadError::Damaged(_))) => {
-                    if let Some(decoded) = error.decoded_extent() {
-                        charge(decoded)?;
-                    }
-                    None
-                }
-                Err(error) => return Err(map_payload_error(error, offset)),
+        match decode_payload(
+            fields,
+            &self.catalog,
+            kind == Ok(FrameKind::Blob),
+            &mut admission,
+        ) {
+            Ok(payload) => {
+                charge(payload.decoded_len())?;
+                Ok(Some(payload))
             }
-        } else {
-            None
-        };
-        // The decode attempt above determines the capacity outcome. If no
-        // limit refused the item, structural and link damage precede any
-        // transform or decoded payload refusal.
-        if matches!(kind, Err(ConversionReason::SourceDamaged)) {
-            return Err(stop(ConversionReason::SourceDamaged, offset));
-        }
-        let id = identity(
-            item.fields,
-            &["id", "sig"],
-            field(item.fields, "id", offset)?,
-        )
-        .map_err(|reason| stop(reason, offset))?;
-        let actual_previous = digest_field(field(item.fields, "prev", offset)?);
-        if actual_previous.as_ref() != previous.as_ref() {
-            return Err(stop(ConversionReason::SourceDamaged, offset));
-        }
-        let payload = payload.ok_or_else(|| stop(ConversionReason::SourceNotDecodable, offset))?;
-        let kind = kind.map_err(|reason| stop(reason, offset))?;
-        if kind == FrameKind::Index {
-            validate_index(&payload, &segment_ids).map_err(|reason| stop(reason, offset))?;
-        }
-        file.frame(id, offset, kind, item.fields, payload)
-            .map_err(|error| map_source_error(error, offset))?;
-        segment_ids.try_reserve(1).map_err(physical)?;
-        segment_ids.push(id);
-        previous = Some(id);
-        if item.has_signature {
-            signatures = signatures
-                .checked_add(1)
-                .ok_or_else(|| physical(io::Error::other("source signature count exceeds u64")))?;
+            Err(error @ (PayloadError::Unavailable { .. } | PayloadError::Damaged(_))) => {
+                if let Some(decoded) = error.decoded_extent() {
+                    charge(decoded)?;
+                }
+                Ok(None)
+            }
+            Err(error) => Err(map_payload_error(error, offset)),
         }
     }
-    let mapped = file.map().map_err(map_file_error)?;
-    Ok((mapped, segments, signatures))
 }
 
-fn first_streamable_layout_violation(
-    items: &[SourceItem<'_>],
-) -> Result<Option<u64>, ConversionError> {
-    let mut active = None;
-    let mut last_is_index = false;
-    let finish = |active: Option<u64>, last_is_index: bool| active.filter(|_| !last_is_index);
-    for item in items {
-        let SourceItem::Complete(item) = item else {
-            last_is_index = false;
-            continue;
-        };
-        if item.header {
-            if let Some(offset) = finish(active, last_is_index) {
-                return Ok(Some(offset));
-            }
-            active = text_equals(
-                field(item.fields, "layout", item.extent.start)?,
-                "streamable",
-            )
-            .then_some(item.extent.start);
-            last_is_index = false;
-        } else {
-            last_is_index = field(item.fields, "t", item.extent.start)?
-                .is_some_and(|kind| text_equals(Some(kind), "index"));
-        }
-    }
-    Ok(finish(active, last_is_index))
+fn increment(count: u64, message: &'static str) -> Result<u64, ConversionError> {
+    count
+        .checked_add(1)
+        .ok_or_else(|| physical(io::Error::other(message)))
 }
 
 fn validate_header(source: &[u8], item: &CompleteItem<'_>) -> Result<(), ConversionError> {
@@ -587,62 +754,81 @@ fn identity(
         .ok_or(ConversionReason::SourceDamaged)
 }
 
-fn validate_index(
-    payload: &ConversionPayload<'_>,
-    preceding: &[[u8; 32]],
-) -> Result<(), ConversionReason> {
-    let Some(payload) = payload
-        .structure()
-        .map_err(|_| ConversionReason::SourceNotDecodable)?
-    else {
-        return Err(ConversionReason::SourceNotDecodable);
-    };
-    if payload.major() != head::MAP {
-        return Err(ConversionReason::SourceNotDecodable);
-    }
-    let count_field = payload
-        .get("count")
-        .map_err(|_| ConversionReason::SourceDamaged)?;
-    let head_field = payload
-        .get("head")
-        .map_err(|_| ConversionReason::SourceDamaged)?;
-    let mmr_field = payload
-        .get("mmr")
-        .map_err(|_| ConversionReason::SourceDamaged)?;
-    if count_field.is_none() && (head_field.is_some() || mmr_field.is_some()) {
-        return Err(ConversionReason::SourceDamaged);
-    }
-    let Some(count_field) = count_field else {
-        return Ok(());
-    };
-    let Some(count) = integer(Some(count_field)).and_then(|value| usize::try_from(value).ok())
-    else {
-        return Err(ConversionReason::SourceDamaged);
-    };
-    if count > preceding.len() {
-        return Err(ConversionReason::SourceDamaged);
-    }
-    if count > 0 {
-        let Some(head) = digest_field(head_field) else {
-            return Err(ConversionReason::SourceDamaged);
+struct Index<'a> {
+    count: Option<StructuralItem<'a>>,
+    head: Option<StructuralItem<'a>>,
+    mmr: Option<StructuralItem<'a>>,
+}
+
+impl<'a> Index<'a> {
+    fn read(payload: Option<StructuralItem<'a>>) -> Result<Self, ConversionReason> {
+        let payload = payload
+            .filter(|item| item.major() == head::MAP)
+            .ok_or(ConversionReason::SourceNotDecodable)?;
+        let read = |name| {
+            payload
+                .get(name)
+                .map_err(|_| ConversionReason::SourceDamaged)
         };
-        if head != preceding[count - 1] {
-            return Err(ConversionReason::SourceDamaged);
-        }
+        Ok(Self {
+            count: read("count")?,
+            head: read("head")?,
+            mmr: read("mmr")?,
+        })
     }
-    if let Some(mmr) = mmr_field {
-        let Some(mmr) = digest_field(Some(mmr)) else {
-            return Err(ConversionReason::SourceDamaged);
+
+    fn observe_layout(&self, layout: &mut Layout, position: u64, preceding: &[Option<[u8; 32]>]) {
+        let Some(count) = integer(self.count).and_then(|count| u64::try_from(count).ok()) else {
+            return;
         };
-        let ids = preceding[..count]
-            .iter()
-            .map(|id| id.to_vec())
-            .collect::<Vec<_>>();
-        if crate::mmr::root(&ids).as_slice() != mmr {
-            return Err(ConversionReason::SourceDamaged);
+        if self.head.is_none_or(|head| head.major() != head::BYTES) {
+            return;
         }
+        let actual = count
+            .checked_sub(1)
+            .and_then(|slot| usize::try_from(slot).ok())
+            .and_then(|slot| preceding.get(slot))
+            .and_then(Option::as_ref);
+        let head = digest_field(self.head);
+        layout.footer(
+            position,
+            count,
+            head.as_ref().map_or(&[], <[u8; 32]>::as_slice),
+            actual.map(<[u8; 32]>::as_slice),
+        );
     }
-    Ok(())
+
+    fn validate(&self, preceding: &[Option<[u8; 32]>]) -> Result<(), ConversionReason> {
+        let damage = ConversionReason::SourceDamaged;
+        let Some(count) = self.count else {
+            return if self.head.is_none() && self.mmr.is_none() {
+                Ok(())
+            } else {
+                Err(damage)
+            };
+        };
+        let count = integer(Some(count))
+            .and_then(|count| usize::try_from(count).ok())
+            .filter(|&count| count <= preceding.len())
+            .ok_or(damage)?;
+        if count > 0
+            && (preceding[count - 1].is_none() || digest_field(self.head) != preceding[count - 1])
+        {
+            return Err(damage);
+        }
+        if let Some(mmr) = self.mmr {
+            let mmr = digest_field(Some(mmr)).ok_or(damage)?;
+            let ids = preceding[..count]
+                .iter()
+                .map(|id| id.as_ref().map(|id| id.to_vec()))
+                .collect::<Option<Vec<_>>>()
+                .ok_or(damage)?;
+            if crate::mmr::root(&ids).as_slice() != mmr {
+                return Err(damage);
+            }
+        }
+        Ok(())
+    }
 }
 
 fn read_result(result: &[u8], capacity: ConversionCapacity) -> Result<[u8; 32], ConversionError> {
@@ -788,18 +974,6 @@ fn physical(error: impl Error + Send + Sync + 'static) -> ConversionError {
     ConversionError::Physical(Box::new(error))
 }
 
-impl ConversionPayload<'_> {
-    fn structure(&self) -> Result<Option<StructuralItem<'_>>, cbor::DecodeError> {
-        match self {
-            Self::Inline(item) => Ok(*item),
-            Self::Transformed(bytes) => {
-                StructuralItem::parse(bytes, super::SOURCE_LIMITS).map(Some)
-            }
-            Self::Blob(_) => Ok(None),
-        }
-    }
-}
-
 impl From<TryReserveError> for ConversionError {
     fn from(error: TryReserveError) -> Self {
         physical(error)
@@ -842,6 +1016,382 @@ mod tests {
 
     fn target(kind: &str, field: &str, value: Value) -> Value {
         map(vec![("kind", kind.into()), (field, value)])
+    }
+
+    fn source_offsets(source: &[u8]) -> Vec<u64> {
+        let mut items = ConversionItems::new(source);
+        std::iter::from_fn(|| items.next())
+            .map(|item| match item {
+                ConversionItem::Complete { extent, .. }
+                | ConversionItem::Unframed { extent, .. } => extent.start,
+            })
+            .collect()
+    }
+
+    fn expect_stop(
+        source: &[u8],
+        capacity: ConversionCapacity,
+        reason: ConversionReason,
+        offset: u64,
+    ) {
+        let expected = ConversionStop { reason, offset };
+        let result = convert(source, capacity);
+        assert!(
+            matches!(result, Err(ConversionError::Stopped(stop)) if stop == expected),
+            "expected {expected:?}, got {result:?}",
+        );
+    }
+
+    #[test]
+    fn streamable_footer_replaces_an_earlier_index_and_leaves_later_blob_in_tail() {
+        for adjacent in [false, true] {
+            let mut writer = Writer::with_layout("generic", Some("streamable"));
+            let first = writer.add_terms(&[crate::model::Term::iri("https://example.org/first")]);
+            writer.add_terms(&[crate::model::Term::iri("https://example.org/second")]);
+            // This checkpoint accurately describes a prefix and is legal in
+            // an accretive segment, but cannot be its final streamable footer.
+            writer.add_frame(
+                "index",
+                Some(map(vec![
+                    ("count", 1_u64.into()),
+                    ("head", Value::Bytes(first)),
+                ])),
+                None,
+                None,
+                None,
+            );
+            if adjacent {
+                writer.add_index();
+            }
+            writer.add_blob(b"not catalogued in the tail", None, None);
+            let source = writer.into_bytes();
+            if adjacent {
+                convert(&source, ConversionCapacity::default()).unwrap();
+            } else {
+                expect_stop(
+                    &source,
+                    ConversionCapacity::default(),
+                    ConversionReason::SourceDamaged,
+                    0,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn streamable_layout_respects_withheld_footers_and_opener_capacity() {
+        let mut capacity = ConversionCapacity::default();
+        let mut writer = Writer::with_layout("generic", Some("streamable"));
+        let opener_only = Writer::with_layout("generic", Some("streamable")).into_bytes();
+        capacity.read.payload.stored_bytes_per_frame = opener_only.len() as u64 - 1;
+        expect_stop(
+            &opener_only,
+            capacity,
+            ConversionReason::SourceExceedsCapacity,
+            0,
+        );
+        capacity.read.payload.stored_bytes_per_frame += 1;
+        expect_stop(&opener_only, capacity, ConversionReason::SourceDamaged, 0);
+
+        writer.add_terms(&[crate::model::Term::iri("https://example.org/term")]);
+        writer.add_index();
+        let mut source = writer.into_bytes();
+        capacity = ConversionCapacity::default();
+        capacity.read.items = 2;
+        expect_stop(
+            &source,
+            capacity,
+            ConversionReason::SourceExceedsCapacity,
+            source_offsets(&source)[2],
+        );
+        convert(&source, ConversionCapacity::default()).unwrap();
+        // Framing proves a torn suffix is not an intact footer even when the
+        // item cannot itself be admitted. No such proof exists above.
+        source.truncate(source.len() - 1);
+        expect_stop(&source, capacity, ConversionReason::SourceDamaged, 0);
+    }
+
+    #[test]
+    fn streamable_decoded_capacity_at_eof_cannot_hide_an_earlier_layout_stop() {
+        use crate::model::Term;
+
+        let large_term = Term::iri(format!("https://example.org/{}", "x".repeat(512)));
+        let mut writer = Writer::with_layout("generic", Some("streamable"));
+        writer.add_terms(std::slice::from_ref(&large_term));
+        let missing_footer = writer.to_bytes();
+        let mut next_segment = missing_footer.clone();
+        next_segment.extend(Writer::new("generic").into_bytes());
+        writer.add_index();
+        let possible_footer = writer.into_bytes();
+
+        let mut writer = Writer::with_layout("generic", Some("streamable"));
+        writer.add_terms(&[Term::iri("https://example.org/term")]);
+        writer.add_index();
+        writer.add_terms(&[large_term]);
+        let refused_tail = writer.into_bytes();
+
+        for per_frame in [false, true] {
+            let mut capacity = ConversionCapacity::default();
+            if per_frame {
+                capacity.read.payload.decoded_bytes_per_frame = 256;
+            } else {
+                capacity.read.payload.decoded_bytes_per_read = 256;
+            }
+            expect_stop(
+                &missing_footer,
+                capacity,
+                ConversionReason::SourceDamaged,
+                0,
+            );
+            expect_stop(&next_segment, capacity, ConversionReason::SourceDamaged, 0);
+            expect_stop(
+                &possible_footer,
+                capacity,
+                ConversionReason::SourceExceedsCapacity,
+                source_offsets(&possible_footer)[1],
+            );
+            expect_stop(
+                &refused_tail,
+                capacity,
+                ConversionReason::SourceExceedsCapacity,
+                source_offsets(&refused_tail)[3],
+            );
+        }
+        convert(&possible_footer, ConversionCapacity::default()).unwrap();
+        convert(&refused_tail, ConversionCapacity::default()).unwrap();
+    }
+
+    #[test]
+    fn streamable_catalog_uses_s1_quad_positions_before_p9_refuses_the_row() {
+        let bytes = b"catalogue via a quoted subject";
+        let digest = super::super::blobs::digest_text(blake3::hash(bytes).as_bytes());
+        for (subject, catalog_first) in [(3, true), (3, false), (2, true), (4, true), (4, false)] {
+            let mut writer = Writer::with_layout("generic", Some("streamable"));
+            let mut terms = vec![
+                term(2, "manifestation"),
+                term(0, crate::stream::DIGEST),
+                term(1, &digest),
+                triple(0, 1, 2),
+            ];
+            if subject == 4 {
+                terms.push(triple(3, 1, 2));
+            }
+            writer.add_frame("terms", Some(Value::Array(terms)), None, None, None);
+            if !catalog_first {
+                writer.add_blob(bytes, None, None);
+            }
+            writer.add_quads(&[(subject, 1, 2, None)]);
+            if catalog_first {
+                writer.add_blob(bytes, None, None);
+            }
+            writer.add_index();
+            let source = writer.into_bytes();
+            let (reason, offset) = match (subject, catalog_first) {
+                (3, true) => (
+                    ConversionReason::UnrepresentableTerm,
+                    source_offsets(&source)[2],
+                ),
+                (4, true) => (
+                    ConversionReason::UnrepresentableTerm,
+                    source_offsets(&source)[1],
+                ),
+                _ => (ConversionReason::SourceDamaged, 0),
+            };
+            expect_stop(&source, ConversionCapacity::default(), reason, offset);
+        }
+    }
+
+    #[test]
+    fn streamable_catalog_retains_recognized_s1_terms_without_p9_images() {
+        use ConversionReason::{SourceDamaged, UnrepresentableTerm};
+
+        let bytes = b"catalogue from legacy term evidence";
+        let digest = super::super::blobs::digest_text(blake3::hash(bytes).as_bytes());
+        let cases = [
+            (
+                map(vec![("k", 3_u64.into())]),
+                false,
+                (3, 1, 2, None),
+                UnrepresentableTerm,
+            ),
+            (
+                map(vec![("k", 3_u64.into()), ("rf", 0_u64.into())]),
+                true,
+                (3, 1, 2, None),
+                UnrepresentableTerm,
+            ),
+            (triple(0, 1, 4), false, (3, 1, 2, None), SourceDamaged),
+            (
+                map(vec![("k", 0_u64.into())]),
+                false,
+                (3, 1, 2, None),
+                UnrepresentableTerm,
+            ),
+            (
+                map(vec![
+                    ("k", 1_u64.into()),
+                    ("v", digest.as_str().into()),
+                    ("l", "en".into()),
+                    ("dt", 1_u64.into()),
+                ]),
+                false,
+                (0, 1, 3, None),
+                UnrepresentableTerm,
+            ),
+        ];
+        for (legacy_term, reify, quad, term_reason) in cases {
+            for catalog_first in [false, true] {
+                let mut writer = Writer::with_layout("generic", Some("streamable"));
+                writer.add_frame(
+                    "terms",
+                    Some(Value::Array(vec![
+                        term(2, "manifestation"),
+                        term(0, crate::stream::DIGEST),
+                        term(1, &digest),
+                        legacy_term.clone(),
+                    ])),
+                    None,
+                    None,
+                    None,
+                );
+                if reify {
+                    writer.add_reifies(&[(0, (0, 1, 2), None)]);
+                }
+                if !catalog_first {
+                    writer.add_blob(bytes, None, None);
+                }
+                writer.add_quads(&[quad]);
+                if catalog_first {
+                    writer.add_blob(bytes, None, None);
+                }
+                writer.add_index();
+                let source = writer.into_bytes();
+                let (reason, offset) = if catalog_first {
+                    (term_reason, source_offsets(&source)[1])
+                } else {
+                    (SourceDamaged, 0)
+                };
+                expect_stop(&source, ConversionCapacity::default(), reason, offset);
+            }
+        }
+    }
+
+    #[test]
+    fn streamable_catalog_resolves_ids_past_a_refused_dictionary_slot() {
+        let bytes = b"catalogue after invalid term";
+        let name = super::super::blobs::digest_text(blake3::hash(bytes).as_bytes());
+        let mut writer = Writer::with_layout("generic", Some("streamable"));
+        writer.add_frame(
+            "terms",
+            Some(Value::Array(vec![
+                Value::Null,
+                term(2, "manifestation"),
+                term(0, crate::stream::DIGEST),
+                term(1, &name),
+            ])),
+            None,
+            None,
+            None,
+        );
+        writer.add_quads(&[(1, 2, 3, None)]);
+        writer.add_blob(bytes, None, None);
+        writer.add_index();
+        let source = writer.into_bytes();
+        expect_stop(
+            &source,
+            ConversionCapacity::default(),
+            ConversionReason::UnrepresentableTerm,
+            source_offsets(&source)[1],
+        );
+    }
+
+    #[test]
+    fn streamable_layout_retains_valid_catalog_evidence_in_a_refused_item() {
+        let bytes = b"catalogue witness";
+        let digest = super::super::blobs::digest_text(blake3::hash(bytes).as_bytes());
+        for described_before_blob in [false, true] {
+            let mut writer = Writer::with_layout("generic", Some("streamable"));
+            writer.add_frame(
+                "terms",
+                Some(Value::Array(vec![
+                    term(2, "manifestation"),
+                    term(0, crate::stream::DIGEST),
+                    term(1, &digest),
+                ])),
+                None,
+                None,
+                None,
+            );
+            if !described_before_blob {
+                writer.add_blob(bytes, None, None);
+            }
+            writer.add_frame(
+                "quads",
+                Some(Value::Array(vec![Value::Null, row(2)])),
+                None,
+                None,
+                None,
+            );
+            if described_before_blob {
+                writer.add_blob(bytes, None, None);
+            }
+            writer.add_index();
+            let source = writer.into_bytes();
+            let (reason, offset) = if described_before_blob {
+                (
+                    ConversionReason::UnrepresentableFrame,
+                    source_offsets(&source)[2],
+                )
+            } else {
+                (ConversionReason::SourceDamaged, 0)
+            };
+            expect_stop(&source, ConversionCapacity::default(), reason, offset);
+        }
+    }
+
+    #[test]
+    fn streamable_snapshot_checks_embedded_blobs_after_its_relative_quads() {
+        let bytes = b"snapshot blob";
+        let digest = blake3::hash(bytes);
+        let name = super::super::blobs::digest_text(digest.as_bytes());
+        for described in [false, true] {
+            let mut writer = Writer::with_layout("generic", Some("streamable"));
+            writer.add_terms(&[crate::model::Term::iri("https://example.org/earlier-term")]);
+            let snapshot = map(vec![
+                (
+                    "terms",
+                    Value::Array(vec![
+                        term(2, "snapshot"),
+                        term(0, crate::stream::DIGEST),
+                        term(1, &name),
+                    ]),
+                ),
+                (
+                    "quads",
+                    Value::Array(if described { vec![row(2)] } else { Vec::new() }),
+                ),
+                (
+                    "blobs",
+                    Value::Map(vec![(
+                        Value::Bytes(digest.as_bytes().to_vec()),
+                        Value::Bytes(bytes.to_vec()),
+                    )]),
+                ),
+            ]);
+            writer.add_frame("snapshot", Some(snapshot), None, None, None);
+            writer.add_index();
+            let source = writer.into_bytes();
+            if described {
+                convert(&source, ConversionCapacity::default()).unwrap();
+            } else {
+                expect_stop(
+                    &source,
+                    ConversionCapacity::default(),
+                    ConversionReason::SourceDamaged,
+                    0,
+                );
+            }
+        }
     }
 
     #[test]

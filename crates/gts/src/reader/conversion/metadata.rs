@@ -33,13 +33,21 @@ impl Metadata {
 
     /// Take the values at this source item, then replace whole existing
     /// entries by the deterministic, fully widened representation of the key.
+    #[cfg(test)]
     pub(super) fn merge(&mut self, item: StructuralItem<'_>, keys: Keys) -> Result<(), Failure> {
+        self.merge_entries(Self::read(item, keys)?)
+    }
+
+    pub(super) fn read(
+        item: StructuralItem<'_>,
+        keys: Keys,
+    ) -> Result<Vec<(Value, Value)>, Failure> {
         let value = carried(item)?;
         let entries = value.into_map().map_err(|_| Finding::FrameShape)?;
         if matches!(keys, Keys::Text) && entries.iter().any(|(key, _)| key.as_text().is_none()) {
             return Err(Finding::FrameShape.into());
         }
-        self.merge_entries(entries)
+        Ok(entries)
     }
 
     pub(super) fn into_entries(self) -> Result<Vec<(Value, Value)>, Failure> {

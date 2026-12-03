@@ -16,10 +16,11 @@ use crate::{
 };
 
 use super::{
-    ConversionPayload, SOURCE_LIMITS,
-    blobs::{Blobs, Declaration, Digest, DigestField, HeldDigests},
+    blobs::{Blobs, Declaration, Digest, DigestField, HeldDigests, Inline},
     fields::FrameKind,
+    layout::Layout,
     metadata::carried,
+    rdf_fold::{RdfKind, SourceRdf},
     rows::Row,
     segments::{MapFailure, MapResult, Segment},
     suppress::{BlobEntries, Directive, Targets, row_entry},
@@ -42,6 +43,19 @@ struct SourceFrame<'a> {
     id: Digest,
     offset: u64,
     declarations: Vec<Declaration<'a>>,
+}
+
+pub(super) struct FrameInput<'a> {
+    pub(super) id: Digest,
+    pub(super) offset: u64,
+    pub(super) position: u64,
+    pub(super) kind: FrameKind,
+    pub(super) fields: StructuralItem<'a>,
+}
+
+pub(super) struct FramePayload<'a, 'source> {
+    pub(super) structure: Option<StructuralItem<'a>>,
+    pub(super) inline: Option<Inline<'source>>,
 }
 
 pub(super) struct MappedFile<'a> {
@@ -133,59 +147,39 @@ impl<'a> SourceFile<'a> {
     /// payload are available. Determine semantic findings over the item.
     pub(super) fn frame(
         &mut self,
-        id: Digest,
-        offset: u64,
-        kind: FrameKind,
-        fields: StructuralItem<'_>,
-        payload: ConversionPayload<'a>,
+        frame: &FrameInput<'_>,
+        payload: FramePayload<'_, 'a>,
+        mut layout: Option<&mut Layout>,
     ) -> Result<(), Failure> {
         let segment = self.segments.last_mut().ok_or(Finding::FrameShape)?;
-        let (decoded, blob_bytes) = match &payload {
-            ConversionPayload::Inline(item) => (*item, false),
-            ConversionPayload::Transformed(bytes) => {
-                (Some(StructuralItem::parse(bytes, SOURCE_LIMITS)?), false)
-            }
-            ConversionPayload::Blob(_) => (None, true),
-        };
-        let mut finding = None;
-        let declarations = if kind == FrameKind::Snapshot {
-            keep(&mut finding, snapshot_blobs(decoded))?.unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        keep(
-            &mut finding,
-            segment.segment.observe(kind, offset, fields, decoded),
+        let mut item = segment.segment.inspect(
+            frame.kind,
+            frame.offset,
+            frame.fields,
+            payload.structure,
+            layout.as_deref_mut(),
         )?;
-        let mut declarations = declarations;
-        if kind == FrameKind::Blob {
-            if decoded.is_some() && !blob_bytes {
-                keep::<()>(&mut finding, Err(Finding::Payload.into()))?;
-            } else {
-                let bytes = match payload {
-                    ConversionPayload::Blob(bytes) => Some(bytes),
-                    ConversionPayload::Inline(_) | ConversionPayload::Transformed(_) => None,
-                };
-                if let Some(declaration) = keep(&mut finding, Declaration::frame(fields, bytes))? {
-                    declarations.try_reserve(1)?;
-                    declarations.push(declaration);
-                }
-            }
-        }
-        if let Some(finding) = finding {
-            return Err(finding.into());
-        }
-        self.digests.hold(id)?;
+        let observe_layout = layout.is_some();
+        let declarations = keep(&mut item.issue, read_blobs(frame, payload, layout, true))?;
+        segment.segment.accept(item, frame.offset, observe_layout)?;
+        let declarations = declarations.unwrap_or_default();
+        self.digests.hold(frame.id)?;
         for declaration in &declarations {
             declaration.hold(&mut self.digests)?;
         }
         segment.frames.try_reserve(1)?;
         segment.frames.push(SourceFrame {
-            id,
-            offset,
+            id: frame.id,
+            offset: frame.offset,
             declarations,
         });
         Ok(())
+    }
+
+    pub(super) fn evidence_rdf(&mut self) -> Option<&mut SourceRdf> {
+        self.segments
+            .last_mut()
+            .map(|segment| &mut segment.segment.rdf)
     }
 
     pub(super) fn map(self) -> Result<MappedFile<'a>, MapFailure> {
@@ -403,8 +397,55 @@ fn map_directives(
     Ok(())
 }
 
+pub(super) fn observe_layout(
+    rdf: &mut SourceRdf,
+    frame: &FrameInput<'_>,
+    payload: FramePayload<'_, '_>,
+    layout: &mut Layout,
+) -> Result<(), Failure> {
+    if matches!(
+        frame.kind,
+        FrameKind::Terms | FrameKind::Quads | FrameKind::Snapshot
+    ) && let Some(kind) = RdfKind::from_frame(frame.kind)
+    {
+        let item = rdf.inspect(kind, payload.structure, frame.offset, false, Some(layout))?;
+        rdf.retain_evidence(item)?;
+    }
+    keep(&mut None, read_blobs(frame, payload, Some(layout), false))?;
+    Ok(())
+}
+
+fn read_blobs<'a>(
+    frame: &FrameInput<'_>,
+    payload: FramePayload<'_, 'a>,
+    mut layout: Option<&mut Layout>,
+    collect: bool,
+) -> Result<Vec<Declaration<'a>>, Failure> {
+    match frame.kind {
+        FrameKind::Snapshot => snapshot_blobs(payload.structure, frame.position, layout, collect),
+        FrameKind::Blob if payload.structure.is_some() => Err(Finding::Payload.into()),
+        FrameKind::Blob => {
+            if let Some(layout) = &mut layout
+                && let Some(inline) = &payload.inline
+            {
+                layout.blob(frame.position, &inline.digest);
+            }
+            let mut declarations = Vec::new();
+            if collect {
+                declarations.try_reserve(1)?;
+                declarations.push(Declaration::frame(frame.fields, payload.inline)?);
+            }
+            Ok(declarations)
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
 fn snapshot_blobs<'a>(
     snapshot: Option<StructuralItem<'_>>,
+    position: u64,
+    mut layout: Option<&mut Layout>,
+    collect: bool,
 ) -> Result<Vec<Declaration<'a>>, Failure> {
     let Some(snapshot) = snapshot else {
         return Ok(Vec::new());
@@ -423,8 +464,12 @@ fn snapshot_blobs<'a>(
         let bytes = carried(bytes)?
             .into_bytes()
             .map_err(|_| Finding::FrameShape)?;
-        if let Some(declaration) =
-            keep(&mut finding, Declaration::snapshot(key, Cow::Owned(bytes)))?
+        let inline = Inline::new(Cow::Owned(bytes));
+        if let Some(layout) = &mut layout {
+            layout.blob(position, &inline.digest);
+        }
+        if collect
+            && let Some(declaration) = keep(&mut finding, Declaration::snapshot(key, inline))?
         {
             result.try_reserve(1)?;
             result.push(declaration);
@@ -438,7 +483,10 @@ mod tests {
     use super::*;
     use crate::{
         reader::{
-            conversion::{ConversionItem, ConversionItems, catalog, decode_payload},
+            conversion::{
+                ConversionItem, ConversionItems, ConversionPayload, SOURCE_LIMITS, catalog,
+                decode_payload,
+            },
             payload::FixedTransformAdmission,
         },
         v2::{ReadCapacity, ReadGraph, Suppression, ValueName, read},
@@ -549,7 +597,23 @@ mod tests {
                 .unwrap();
                 let id = fields.get("id").unwrap().unwrap().decode().unwrap();
                 let id = id.as_bytes().unwrap().try_into().unwrap();
-                file.frame(id, extent.start, kind, fields, payload).unwrap();
+                let (structure, inline) = match payload {
+                    ConversionPayload::Inline(item) => (item, None),
+                    ConversionPayload::Transformed(ref bytes) => (
+                        Some(StructuralItem::parse(bytes, SOURCE_LIMITS).unwrap()),
+                        None,
+                    ),
+                    ConversionPayload::Blob(bytes) => (None, Some(Inline::new(bytes))),
+                };
+                let frame = FrameInput {
+                    id,
+                    offset: extent.start,
+                    position: 0,
+                    kind,
+                    fields,
+                };
+                file.frame(&frame, FramePayload { structure, inline }, None)
+                    .unwrap();
             }
         }
         let mapped = file.map().unwrap();

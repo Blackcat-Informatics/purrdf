@@ -44,7 +44,7 @@ impl DigestField {
     }
 }
 
-fn digest_text(digest: &Digest) -> String {
+pub(super) fn digest_text(digest: &Digest) -> String {
     format!("blake3:{}", Lower(digest))
 }
 
@@ -85,6 +85,20 @@ pub(super) struct Declaration<'a> {
     publication: Vec<(Value, Value)>,
 }
 
+pub(super) struct Inline<'a> {
+    pub(super) digest: Digest,
+    bytes: Cow<'a, [u8]>,
+}
+
+impl<'a> Inline<'a> {
+    pub(super) fn new(bytes: Cow<'a, [u8]>) -> Self {
+        Self {
+            digest: *blake3::hash(&bytes).as_bytes(),
+            bytes,
+        }
+    }
+}
+
 impl<'a> Declaration<'a> {
     pub(super) const fn has_bytes(&self) -> bool {
         self.bytes.is_some()
@@ -92,7 +106,7 @@ impl<'a> Declaration<'a> {
 
     pub(super) fn frame(
         fields: StructuralItem<'_>,
-        bytes: Option<Cow<'a, [u8]>>,
+        inline: Option<Inline<'a>>,
     ) -> Result<Self, Failure> {
         let publication = fields.get("pub")?;
         let digest = publication
@@ -100,8 +114,8 @@ impl<'a> Declaration<'a> {
             .transpose()?
             .flatten();
         let mut finding = None;
-        let digest = match bytes.as_deref() {
-            Some(bytes) => inline_digest(digest, bytes),
+        let digest = match inline.as_ref() {
+            Some(inline) => inline_digest(digest, inline.digest),
             None => digest
                 .ok_or_else(|| Finding::FrameShape.into())
                 .and_then(carried)
@@ -131,15 +145,15 @@ impl<'a> Declaration<'a> {
         }
         Ok(Self {
             digest,
-            bytes,
+            bytes: inline.map(|inline| inline.bytes),
             publication,
         })
     }
 
-    pub(super) fn snapshot(key: StructuralItem<'_>, bytes: Cow<'a, [u8]>) -> Result<Self, Failure> {
+    pub(super) fn snapshot(key: StructuralItem<'_>, inline: Inline<'a>) -> Result<Self, Failure> {
         Ok(Self {
-            digest: inline_digest(Some(key), &bytes)?,
-            bytes: Some(bytes),
+            digest: inline_digest(Some(key), inline.digest)?,
+            bytes: Some(inline.bytes),
             publication: Vec::new(),
         })
     }
@@ -152,8 +166,7 @@ impl<'a> Declaration<'a> {
     }
 }
 
-fn inline_digest(item: Option<StructuralItem<'_>>, bytes: &[u8]) -> Result<DigestField, Failure> {
-    let digest = *blake3::hash(bytes).as_bytes();
+fn inline_digest(item: Option<StructuralItem<'_>>, digest: Digest) -> Result<DigestField, Failure> {
     if let Some(item) = item {
         let claim = match carried(item) {
             Ok(value) => DigestField::from_value(value).map_err(|_| Finding::BlobDigest)?,
@@ -293,15 +306,17 @@ mod tests {
         let wrong_spelling = spelling.to_ascii_uppercase();
         let different = frame(&[("digest".into(), wrong_spelling.as_str().into())]);
         assert!(matches!(
-            Declaration::frame(item(&different), Some(Cow::Borrowed(content))),
+            Declaration::frame(item(&different), Some(Inline::new(Cow::Borrowed(content)))),
             Err(Failure::Semantic(Finding::BlobDigest))
         ));
         let early = Declaration::frame(item(&early), None).unwrap();
-        let inline = Declaration::frame(item(&inline), Some(Cow::Borrowed(content))).unwrap();
+        let inline =
+            Declaration::frame(item(&inline), Some(Inline::new(Cow::Borrowed(content)))).unwrap();
         let different = Declaration::frame(item(&different), None).unwrap();
         let mut key = Vec::new();
         purrdf_lex::cbor::write_canonical_wide(&Value::Bytes(digest.to_vec()), &mut key).unwrap();
-        let same_snapshot = Declaration::snapshot(item(&key), Cow::Borrowed(content)).unwrap();
+        let same_snapshot =
+            Declaration::snapshot(item(&key), Inline::new(Cow::Borrowed(content))).unwrap();
         let mut digests = HeldDigests::default();
         for source in [&early, &inline, &different, &same_snapshot] {
             source.hold(&mut digests).unwrap();
