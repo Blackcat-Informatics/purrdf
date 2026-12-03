@@ -42,7 +42,7 @@ use super::result::{
 use super::sealing::{self, Seals};
 use super::storage::{Finding as StorageFinding, Storage};
 use super::wire::{FrameCapture, InputItem, InputStep, Predecessors};
-use super::{OpenerState, SegmentOpener};
+use super::{OpenerState, SegmentOpener, UncommittedFrameTail};
 use crate::v2::sealing::{InnerKind, NO_KEYS, OpeningCounts, SealingInputs};
 
 type Digest = [u8; DIGEST_LENGTH];
@@ -155,6 +155,13 @@ pub enum Event<'a> {
         segment: u64,
         /// The unprotected tail of the segment.
         tail: UnprotectedTail,
+    },
+    /// The final uncommitted frame tail of a segment ended by a later opener.
+    UncommittedTail {
+        /// File-relative segment ordinal.
+        segment: u64,
+        /// Position and count of the segment's uncommitted frames.
+        tail: UncommittedFrameTail,
     },
     /// A closing-hint finding.
     Storage {
@@ -492,6 +499,7 @@ pub(super) struct Point {
     pub(super) visibility: Visibility,
     pub(super) position: u64,
     pub(super) committed_frames: u64,
+    uncommitted_tail: Option<(u64, UncommittedFrameTail)>,
     pub(super) tail: Option<Tail>,
     pub(super) unprotected_tail: Option<UnprotectedTail>,
     pub(super) authentication: Option<SegmentAuthentication>,
@@ -539,6 +547,7 @@ pub(super) enum EndEvent {
     Opener(SegmentOpener),
     Frame(FrameFoldResult),
     Storage(StorageFinding),
+    UncommittedTail(u64, UncommittedFrameTail),
     MalformedItem,
     Sealing(super::SealNotice),
 }
@@ -566,6 +575,12 @@ impl<'a> EndOutput<'a> {
     fn storage(&mut self, finding: StorageFinding) {
         if self.project_storage {
             (self.deliver)(EndEvent::Storage(finding));
+        }
+    }
+
+    fn uncommitted_tail(&mut self, segment: u64, chain: &Chain) {
+        if let Some(tail) = chain.tail() {
+            (self.deliver)(EndEvent::UncommittedTail(segment, tail));
         }
     }
 }
@@ -816,9 +831,10 @@ impl EndChain<'_> {
             findings.parity = Segment::report_parity(&mut self.spans, check);
         }
         let ordinary = self.chain.range().count().get() - 1;
+        let class = link.frame_class(envelope.transparent(), wire.frame_type);
         let commit = self
             .chain
-            .retain(link, claim)
+            .retain(link, claim, self.next_position, class)
             .map_err(crate::v2::SegmentCheckError::Range)
             .map_err(ReadFailure::Segment)?;
         if link.effective_identifier.is_some()
@@ -988,7 +1004,7 @@ impl EndChain<'_> {
             self.authentication.count_folded_suppression(authenticates);
         }
         let result = FrameFoldResult {
-            class: link.frame_class(envelope.transparent(), wire.frame_type),
+            class,
             authenticated: self.authentication.authenticated_frames(),
             segment: self.ordinal,
             position: self.next_position,
@@ -1243,6 +1259,10 @@ impl<'keys> Stream<'keys> {
                 .segment
                 .as_ref()
                 .map_or(0, |segment| segment.chain.committed()),
+            uncommitted_tail: self
+                .segment
+                .as_ref()
+                .and_then(|segment| segment.chain.tail().map(|tail| (segment.ordinal, tail))),
             tail,
             unprotected_tail: self
                 .segment
@@ -1286,6 +1306,7 @@ impl<'keys> Stream<'keys> {
         let mut openers = Vec::new();
         let mut sealing = Vec::new();
         let mut profile = Vec::new();
+        let mut tails = Vec::new();
         let mut record = |item| {
             if admission.is_ok() {
                 admission = match item {
@@ -1295,6 +1316,9 @@ impl<'keys> Stream<'keys> {
                     EndEvent::MalformedItem => Ok(()),
                     EndEvent::Sealing(notice) => crate::v2::fields::push(&mut sealing, notice),
                     EndEvent::Profile(finding) => crate::v2::fields::push(&mut profile, finding),
+                    EndEvent::UncommittedTail(segment, tail) => {
+                        crate::v2::fields::push(&mut tails, (segment, tail))
+                    }
                 };
             }
         };
@@ -1305,6 +1329,9 @@ impl<'keys> Stream<'keys> {
             self.retained_observation(false, &mut self.context.payload.clone(), &mut output)?
         };
         admission?;
+        if let Some(tail) = observation.point.uncommitted_tail {
+            crate::v2::fields::push(&mut tails, tail)?;
+        }
         cursor.advance(
             &observation,
             crate::v2::forward::result::CursorProjection {
@@ -1313,6 +1340,7 @@ impl<'keys> Stream<'keys> {
                 openers,
                 sealing,
                 profile,
+                tails,
             },
             deliver,
         )
@@ -1451,9 +1479,8 @@ impl<'keys> Stream<'keys> {
             storage: self.storage_findings(),
         };
         let point = &mut observation.point;
-        let read_failed = end && !point.end;
         let pending = self.pending.is_some() || self.complete_loss.is_some();
-        if read_failed || !pending {
+        if !pending {
             if let Some(record) = self
                 .segment
                 .as_ref()
@@ -1464,28 +1491,7 @@ impl<'keys> Stream<'keys> {
                 point.left_out += 1;
                 (output.deliver)(EndEvent::Frame(record));
             }
-            if read_failed
-                && pending
-                && (self
-                    .segment
-                    .as_ref()
-                    .is_some_and(|segment| segment.cadence.is_some())
-                    || self.complete_loss.is_some())
-            {
-                // A source failure is not an EOF for core result fields. The
-                // profile still judges complete items of the arrived prefix,
-                // using the ordinary non-final projection with its own budget.
-                let mut profile_only = |item| {
-                    if matches!(item, EndEvent::Profile(_)) {
-                        (output.deliver)(item);
-                    }
-                };
-                self.retained_observation(
-                    false,
-                    &mut budget.clone(),
-                    &mut EndOutput::new(&mut profile_only),
-                )?;
-            } else if let Some(finding) = self.segment.as_ref().and_then(|segment| {
+            if let Some(finding) = self.segment.as_ref().and_then(|segment| {
                 segment
                     .cadence
                     .and_then(|cadence| cadence.finding(segment.ordinal))
@@ -1494,6 +1500,8 @@ impl<'keys> Stream<'keys> {
             }
             return Ok(observation);
         }
+        // A source failure retains the complete items already received.
+        // Its non-final point does not scan a partial item or deliver arrivals.
         let mut budget = EndBudgets {
             sealing: self.context.sealing,
             failures: self.context.failures.try_clone()?,
@@ -1521,6 +1529,7 @@ impl<'keys> Stream<'keys> {
                     (budget.output.deliver)(EndEvent::Frame(record));
                 }
                 point.committed_frames = scope.chain.committed();
+                point.uncommitted_tail = scope.chain.tail().map(|tail| (scope.ordinal, tail));
                 point.authentication = Some(scope.authentication.summary(scope.ordinal));
                 point.visibility = budget.visibility.finish_with(Some(&scope.authentication));
                 point.unprotected_tail = scope.spans.unprotected_tail();
@@ -1580,6 +1589,9 @@ impl<'keys> Stream<'keys> {
                 } else if let Some(state) = item.elided_opener() {
                     if let Some(previous) = scope.take() {
                         previous.project_interval(&mut budget.output);
+                        budget
+                            .output
+                            .uncommitted_tail(previous.ordinal, &previous.chain);
                         budget.visibility.settle(&previous.authentication);
                         previous
                             .storage
@@ -1688,6 +1700,9 @@ impl<'keys> Stream<'keys> {
             .visibility
             .finish_with(scope.as_ref().map(|scope| &scope.authentication));
         point.committed_frames = scope.as_ref().map_or(0, |scope| scope.chain.committed());
+        point.uncommitted_tail = scope
+            .as_ref()
+            .and_then(|scope| scope.chain.tail().map(|tail| (scope.ordinal, tail)));
         point.authentication = scope
             .as_ref()
             .map(|scope| scope.authentication.summary(scope.ordinal));
@@ -1778,6 +1793,9 @@ impl<'keys> Stream<'keys> {
         };
         if let Some(previous) = scope.as_ref() {
             previous.project_interval(&mut budget.output);
+            budget
+                .output
+                .uncommitted_tail(previous.ordinal, &previous.chain);
             budget.visibility.settle(&previous.authentication);
             previous
                 .storage
@@ -1940,6 +1958,7 @@ impl<'keys> Stream<'keys> {
                         projection.context.visibility.settle(&scope.authentication);
                         previous = Some((*scope.chain.head(), scope.lineage_ordinal));
                         scope.project_interval(output);
+                        output.uncommitted_tail(scope.ordinal, &scope.chain);
                         scope.storage.findings()
                     } else {
                         if let Some(finding) = segment
@@ -1952,6 +1971,7 @@ impl<'keys> Stream<'keys> {
                             .context
                             .visibility
                             .settle(&segment.authentication);
+                        output.uncommitted_tail(segment.ordinal, &segment.chain);
                         segment.storage.findings()
                     };
                     storage
@@ -1966,6 +1986,9 @@ impl<'keys> Stream<'keys> {
                     Event::Opener(opener) => (output.deliver)(EndEvent::Opener(opener)),
                     Event::Fold(frame) => (output.deliver)(EndEvent::Frame(frame)),
                     Event::Storage { finding, .. } => output.storage(finding),
+                    Event::UncommittedTail { segment, tail } => {
+                        (output.deliver)(EndEvent::UncommittedTail(segment, tail));
+                    }
                     Event::Opaque { .. } => (output.deliver)(EndEvent::MalformedItem),
                     _ => {}
                 };
@@ -3341,6 +3364,12 @@ impl<'keys> Stream<'keys> {
                     tail,
                 });
             }
+            if let Some(tail) = previous.chain.tail() {
+                emit(Event::UncommittedTail {
+                    segment: previous.ordinal,
+                    tail,
+                });
+            }
         }
         let ordinal = self.next_ordinal;
         self.next_ordinal += 1;
@@ -3557,9 +3586,10 @@ impl Segment {
             }
         }
         let ordinary = self.chain.range().count().get() - 1;
+        let class = link.frame_class(envelope.transparent(), checked.frame_type);
         let commit = self
             .chain
-            .retain(link, checked.commit_claim)
+            .retain(link, checked.commit_claim, position, class)
             .map_err(|error| ReadFailure::Segment(crate::v2::SegmentCheckError::Range(error)))?;
         if link.effective_identifier.is_some()
             && let Some(cadence) = &mut self.cadence
@@ -3807,7 +3837,7 @@ impl Segment {
             emit(event(verdict.outcome()));
         }
         let result = FrameFoldResult {
-            class: link.frame_class(envelope.transparent(), checked.frame_type),
+            class,
             authenticated: self.authentication.authenticated_frames(),
             segment,
             position,

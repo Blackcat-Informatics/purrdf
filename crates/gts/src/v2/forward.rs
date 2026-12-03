@@ -49,7 +49,7 @@ pub use opener::{OpenerState, SegmentOpener};
 pub use result::{
     ContentFinding, FrameChecks, FrameFindings, FrameFold, FrameFoldChange, FrameFoldResult,
     OpaqueReason, OpenerChange, PayloadVerdict, PointChange, PointChanges, RecoveryFinding,
-    ResultCursor,
+    ResultCursor, UncommittedFrameTail,
 };
 pub use rows::{EncodedRow, RowValue, TypedRow};
 pub use secure::{ForwardObservation, ForwardReadResult, SecureStream};

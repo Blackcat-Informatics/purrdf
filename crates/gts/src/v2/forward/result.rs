@@ -29,7 +29,7 @@ pub enum FrameFold {
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FrameFoldResult {
-    pub(super) class: crate::v2::link::FrameClass,
+    pub(in crate::v2) class: crate::v2::link::FrameClass,
     pub(super) authenticated: u64,
     pub(super) skipped_rebuilds: Vec<Option<u64>>,
     /// File-relative segment ordinal.
@@ -264,6 +264,16 @@ pub enum FrameFoldChange<'a> {
     },
 }
 
+/// The counted ordinary frames of a segment beyond its latest valid commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct UncommittedFrameTail {
+    /// Item position of the first counted frame after the commit, or opener.
+    pub position: u64,
+    /// Counted frames in the tail. Index and transparent frames do not count.
+    pub count: u64,
+}
+
 /// Previous result view owned by one consumer of a stream.
 #[derive(Debug, Default)]
 pub struct ResultCursor {
@@ -273,6 +283,7 @@ pub struct ResultCursor {
     openers: Vec<super::SegmentOpener>,
     sealing: Vec<super::SealNotice>,
     profile: Vec<crate::v2::ProfileViolation>,
+    tails: Vec<(u64, UncommittedFrameTail)>,
 }
 
 pub(super) struct CursorProjection {
@@ -281,9 +292,31 @@ pub(super) struct CursorProjection {
     pub(super) openers: Vec<super::SegmentOpener>,
     pub(super) sealing: Vec<super::SealNotice>,
     pub(super) profile: Vec<crate::v2::ProfileViolation>,
+    pub(super) tails: Vec<(u64, UncommittedFrameTail)>,
 }
 
 impl ResultCursor {
+    fn prepare_tails(
+        &self,
+        tails: &[(u64, UncommittedFrameTail)],
+        changes: &mut PointChanges,
+    ) -> Result<(), ReadFailure> {
+        debug_assert!(tails.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        let mut previous = self.tails.iter().peekable();
+        for &(segment, tail) in tails {
+            while let Some(&(old, _)) = previous.next_if(|(old, _)| *old < segment) {
+                changes.uncommitted_tail(old, None)?;
+            }
+            if previous.next_if(|(old, _)| *old == segment) != Some(&(segment, tail)) {
+                changes.uncommitted_tail(segment, Some(tail))?;
+            }
+        }
+        for &(segment, _) in previous {
+            changes.uncommitted_tail(segment, None)?;
+        }
+        Ok(())
+    }
+
     fn prepare_profile(
         &self,
         mut profile: Vec<crate::v2::ProfileViolation>,
@@ -317,9 +350,11 @@ impl ResultCursor {
             openers,
             mut sealing,
             profile,
+            tails,
         } = projection;
         storage.sort_unstable_by_key(|finding| finding.offset);
         let mut changes = observation.changes(self.previous.as_ref());
+        self.prepare_tails(&tails, &mut changes)?;
         let mut previous = self.projected_storage.iter().peekable();
         for finding in &storage {
             while let Some(old) = previous.next_if(|old| old.offset < finding.offset) {
@@ -389,6 +424,7 @@ impl ResultCursor {
         self.openers = openers;
         self.sealing = sealing;
         self.profile = profile;
+        self.tails = tails;
         self.previous = Some(*observation);
         Ok(changes)
     }
@@ -577,6 +613,17 @@ impl PointChanges {
         )?;
         Ok(())
     }
+
+    fn uncommitted_tail(
+        &mut self,
+        segment: u64,
+        tail: Option<UncommittedFrameTail>,
+    ) -> Result<(), ReadFailure> {
+        Ok(crate::v2::fields::push(
+            &mut self.projections,
+            PointChange::UncommittedTail { segment, tail },
+        )?)
+    }
 }
 
 /// Replacement for one field of the incremental read summary.
@@ -614,6 +661,16 @@ pub enum PointChange {
     Tail(Option<Tail>),
     /// Current segment’s bytes beyond used parity.
     UnprotectedTail(Option<UnprotectedTail>),
+    /// Set or withdraw the projected uncommitted tail for a segment.
+    ///
+    /// Withdrawing a projection does not discard the tail published when
+    /// that segment closed in the live stream.
+    UncommittedTail {
+        /// File-relative segment ordinal.
+        segment: u64,
+        /// New tail and its finding position, if present at this point.
+        tail: Option<UncommittedFrameTail>,
+    },
     /// Authentication summary of the current segment.
     Authentication(Option<SegmentAuthentication>),
     /// Current EOF-only recovery finding.

@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use purrdf_lex::cbor::head;
 
 use super::{RangeAnswer, RangeContent, RangeQuery, RangeReason, RangeTarget};
-use crate::v2::fields::write_option;
+use crate::v2::fields::{write_option, write_uint as uint};
 use crate::v2::read::report_header::{ReportAccess, write_capacity};
 
 impl RangeAnswer<'_> {
@@ -94,10 +94,6 @@ fn write_item<W: Write + ?Sized>(
         visible.map(|visible| if visible { 1 } else { 2 }),
         uint,
     )
-}
-
-fn uint<W: Write + ?Sized>(sink: &mut W, value: u64) -> io::Result<()> {
-    head::write_head(sink, head::UNSIGNED, value)
 }
 
 const fn reason_code(reason: RangeReason) -> u64 {

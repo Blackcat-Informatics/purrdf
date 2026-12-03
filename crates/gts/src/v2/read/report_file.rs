@@ -13,7 +13,7 @@ use super::{
     FramingDamage, LineageFinding, RdfGraph, ReadFailure, ReadGraph, ResyncPast, ResyncReach,
     SegmentExtent, WholeFileRead,
 };
-use crate::v2::fields::{push, write_option};
+use crate::v2::fields::{push, write_option, write_uint as uint};
 use crate::v2::forward::OpenerState;
 use crate::v2::link::FrameClass;
 use crate::v2::{
@@ -532,8 +532,4 @@ fn missing(description: &'static str) -> io::Error {
 
 fn array<W: Write + ?Sized>(sink: &mut W, length: usize) -> io::Result<()> {
     head::write_head(sink, 4, length as u64)
-}
-
-fn uint<W: Write + ?Sized>(sink: &mut W, value: u64) -> io::Result<()> {
-    head::write_head(sink, 0, value)
 }

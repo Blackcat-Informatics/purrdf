@@ -1,9 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
+use crate::v2::link::FrameClass;
 use crate::v2::{
     CommitCheck, CommitClaim, DIGEST_LENGTH, FrameEnvelope, LinkCheck, LinkState, Range, RangeFull,
 };
+
+use super::UncommittedFrameTail;
 
 type Digest = [u8; DIGEST_LENGTH];
 
@@ -22,6 +25,7 @@ pub(super) struct Chain {
     range: Range,
     pending: Option<LinkCheck>,
     committed: u64,
+    tail: Option<UncommittedFrameTail>,
 }
 
 impl Chain {
@@ -31,6 +35,7 @@ impl Chain {
             range: Range::new(&opener),
             pending: None,
             committed: 0,
+            tail: None,
         }
     }
 
@@ -53,6 +58,10 @@ impl Chain {
 
     pub(super) const fn committed(&self) -> u64 {
         self.committed
+    }
+
+    pub(super) const fn tail(&self) -> Option<UncommittedFrameTail> {
+        self.tail
     }
 
     pub(super) fn inspect(&self, frame: &FrameEnvelope<'_>) -> LinkCheck {
@@ -117,6 +126,8 @@ impl Chain {
         &mut self,
         link: LinkCheck,
         commit: Option<CommitClaim<'_>>,
+        position: u64,
+        class: FrameClass,
     ) -> Result<Option<CommitCheck>, RangeFull> {
         let commit = commit.map(|claim| self.range.check_commit(claim, link.state));
         if let Some(identifier) = link.effective_identifier {
@@ -126,6 +137,11 @@ impl Chain {
         if commit.is_some_and(|check| check.valid) {
             // The range includes the opener and the valid commit.
             self.committed = self.range.count().get() - 1;
+            self.tail = None;
+        } else if class == FrameClass::Counted {
+            self.tail
+                .get_or_insert(UncommittedFrameTail { position, count: 0 })
+                .count += 1;
         }
         Ok(commit)
     }
@@ -137,7 +153,7 @@ mod tests {
 
     use crate::v2::{FrameField, Header, Item};
 
-    use super::{Chain, LinkState};
+    use super::{Chain, FrameClass, LinkState};
 
     #[test]
     fn a_pending_frame_cannot_advance_the_prefix_before_its_witness() {
@@ -169,7 +185,7 @@ mod tests {
             decided.effective_identifier,
             provisional.computed_identifier
         );
-        chain.retain(decided, None).unwrap();
+        chain.retain(decided, None, 1, FrameClass::Counted).unwrap();
         assert_eq!(chain.range().count().get(), 2);
         let after = chain.inspect(&witness);
         assert_eq!(after.state, LinkState::Linked);

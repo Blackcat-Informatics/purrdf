@@ -13,6 +13,133 @@ use crate::v2::forward::result::PointChange;
 use crate::v2::forward::rows::{RowValue, TypedRow};
 
 #[test]
+fn forward_frame_tail_counts_stopped_frames_but_not_an_index_or_parity() {
+    use fixture_v2::FrameRecordFinding;
+
+    let original = include_bytes!("../../../../tests/fixtures/v2/P7/stream-frame-items.bin");
+    // The pinned report is for reader registry 1. Rebase the opener and link
+    // claims to exercise the same future-registry branch under this reader.
+    // Unchanged parity digests are not qualified by the derived control.
+    let bytes = registry::future_segment(original);
+    let mut stream = Stream::new(ReadCapacity::default());
+    let mut cursor = ResultCursor::default();
+    let mut settled = Vec::new();
+    let mut prior = 0;
+    let mut current = None;
+    for (end, count) in [
+        (114, 1),
+        (209, 2),
+        (289, 3),
+        (384, 4),
+        (604, 4),
+        (699, 5),
+        (794, 6),
+        (1501, 6),
+    ] {
+        stream
+            .feed(&bytes[prior..end], |event| {
+                if let Event::Fold(frame) = event {
+                    settled.push(frame);
+                }
+            })
+            .unwrap();
+        let changes = stream.result_delta(false, &mut cursor, |_| {}).unwrap();
+        for change in changes.iter() {
+            if let PointChange::UncommittedTail { segment, tail } = change {
+                assert_eq!(segment, 0);
+                current = tail;
+            }
+        }
+        assert_eq!(current, Some(UncommittedFrameTail { position: 1, count }));
+        prior = end;
+    }
+    let changes = stream.result_delta(true, &mut cursor, |_| {}).unwrap();
+    assert!(
+        !changes
+            .iter()
+            .any(|change| matches!(change, PointChange::UncommittedTail { .. }))
+    );
+
+    let tail = current.unwrap();
+    for (position, expected) in [
+        (
+            1,
+            "8b010b18678202010181018101808101808187118101810182020181018101820206",
+        ),
+        (
+            3,
+            "8b0318d1185082021863018101810180820304808187068101820282021863820203810181018101",
+        ),
+        (
+            6,
+            "8b0619025c185f8202020181028101808203058081870d82020c8101820206820219025c8202185f8101",
+        ),
+    ] {
+        let frame = settled
+            .iter()
+            .find(|frame| frame.position == position)
+            .unwrap();
+        let mut findings = frame.envelope_read_findings().unwrap().collect::<Vec<_>>();
+        if frame.position == tail.position {
+            findings.push(FrameRecordFinding::UncommittedTail(tail.count));
+        }
+        let mut wire = Vec::new();
+        frame.write_read_result(&findings, &mut wire).unwrap();
+        assert_eq!(wire, purrdf_hash::hex::decode(expected).unwrap());
+    }
+}
+
+#[test]
+fn a_forward_tail_is_withdrawn_at_commit_or_settled_at_the_next_opener() {
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_blob(b"before the boundary", None).unwrap();
+    let first = writer.into_inner();
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_blob(b"before the boundary", None).unwrap();
+    writer.add_commit().unwrap();
+    let committed = writer.into_inner();
+    let opener = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+    let expected = UncommittedFrameTail {
+        position: 1,
+        count: 1,
+    };
+
+    for (next, closed) in [
+        (&committed[first.len()..], false),
+        (opener.as_slice(), true),
+    ] {
+        let mut stream = Stream::new(ReadCapacity::default());
+        let mut cursor = ResultCursor::default();
+        stream.feed(&first, |_| {}).unwrap();
+        let before = stream.result_delta(false, &mut cursor, |_| {}).unwrap();
+        assert!(before.iter().any(|change| {
+            change
+                == PointChange::UncommittedTail {
+                    segment: 0,
+                    tail: Some(expected),
+                }
+        }));
+        let mut settled = None;
+        stream
+            .feed(next, |event| {
+                if let Event::UncommittedTail { segment, tail } = event {
+                    settled = Some((segment, tail));
+                }
+            })
+            .unwrap();
+        assert_eq!(settled, closed.then_some((0, expected)));
+        let after = stream.result_delta(false, &mut cursor, |_| {}).unwrap();
+        assert!(after.iter().any(|change| {
+            change
+                == PointChange::UncommittedTail {
+                    segment: 0,
+                    tail: None,
+                }
+        }));
+    }
+}
+
+#[test]
 fn file_end_remains_at_the_commit_through_closing_hints() {
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
     writer.add_blob(b"before", None).unwrap();
@@ -151,6 +278,28 @@ fn a_pending_frame_counts_as_broken_until_healed() {
             .any(|change| change == PointChange::LeftOut(1))
     );
     assert_eq!(stream.end_point().unwrap().left_out, 1);
+    let mut failed = Stream::new(ReadCapacity::default());
+    failed.feed(&bytes[..pending_end], |_| {}).unwrap();
+    failed.read_failed(9);
+    for end in [false, true] {
+        let mut tail_frame = None;
+        let ending = failed
+            .result_delta(end, &mut ResultCursor::default(), |change| {
+                if let FrameFoldChange::Set(frame) = change {
+                    tail_frame = Some((frame.position, frame.checks.link));
+                }
+            })
+            .unwrap();
+        assert_eq!(tail_frame, Some((1, LinkState::Broken)));
+        assert!(ending.iter().any(|change| change
+            == PointChange::UncommittedTail {
+                segment: 0,
+                tail: Some(UncommittedFrameTail {
+                    position: 1,
+                    count: 1
+                }),
+            }));
+    }
     let mut settled = None;
     stream
         .feed(&bytes[pending_end..], |event| {
@@ -290,7 +439,18 @@ fn end_point_includes_a_held_commit_when_the_scan_keeps_the_original_segment() {
         b"before commit".len() as u64
     );
     stream.read_failed(9);
-    assert_eq!(stream.end_point().unwrap(), stream.point(false));
+    let failed = stream.end_point().unwrap();
+    assert!(!failed.end);
+    assert_eq!(failed.file_end, FileEnd::NotRead);
+    assert_eq!(failed.committed_frames, 2);
+    assert_eq!(failed.uncommitted_tail, None);
+    assert_eq!(
+        failed.tail,
+        Some(Tail::ReadFailed {
+            offset: bytes.len() as u64 + 3,
+            length: 9
+        })
+    );
 }
 
 #[test]
@@ -507,6 +667,9 @@ fn apply_point_changes(observation: &mut Observation, changes: &PointChanges) {
             PointChange::CommittedFrames(value) => observation.point.committed_frames = value,
             PointChange::Tail(value) => observation.point.tail = value,
             PointChange::UnprotectedTail(value) => observation.point.unprotected_tail = value,
+            PointChange::UncommittedTail { segment, tail } => {
+                observation.point.uncommitted_tail = tail.map(|tail| (segment, tail));
+            }
             PointChange::Authentication(value) => observation.point.authentication = value,
             PointChange::EndRecovery(value) => observation.recovery = value,
             PointChange::Storage(value) => observation.storage = value,
@@ -2809,6 +2972,9 @@ fn stream_projection_delivers_terms_then_rows_then_suppression_entries() {
                     }
                     Event::UnprotectedTail { .. } => {
                         panic!("the fixture makes no parity claim");
+                    }
+                    Event::UncommittedTail { .. } => {
+                        panic!("the fixture does not close a segment during feed");
                     }
                     Event::Recovered { .. } | Event::RecoveryCapacity { .. } => {
                         panic!("intact input needs no recovery");

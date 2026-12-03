@@ -5,13 +5,14 @@ use std::io::{self, Write};
 
 use purrdf_lex::cbor::head;
 
+use crate::v2::fields::write_uint as uint;
 use crate::v2::references::{LeafNode, write_blob_name, write_referent};
 use crate::v2::{
     Binding, FoldError, FrameType, RdfFold, ReferenceFold, ResolvedLeaf, Suppression, TermId,
 };
 
 use super::dictionary::ROW_COUNT;
-use super::rdf::{array, uint};
+use super::rdf::array;
 use super::{Buffer, SegmentWriteError, SegmentWriter};
 
 impl<W: Write> SegmentWriter<W> {

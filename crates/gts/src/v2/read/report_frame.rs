@@ -10,7 +10,7 @@ use purrdf_lex::cbor::head;
 
 use super::file_findings::{WireFinding, WireSubject};
 use super::report_records::{canonical_check_code, status_fields};
-use crate::v2::fields::{push, write_option};
+use crate::v2::fields::{push, write_option, write_uint};
 use crate::v2::forward::{FrameFold, FrameFoldResult, OpaqueReason, PayloadVerdict, PrefixClaim};
 use crate::v2::link::FrameClass;
 use crate::v2::references::{MissingReferent, SuppressionKind};
@@ -552,8 +552,6 @@ impl RdfGraph<'_> {
         segment: u64,
         position: usize,
     ) -> Option<impl Iterator<Item = FrameRecordFinding>> {
-        use FrameRecordFinding as Finding;
-
         let key = (segment, position);
         let wire = self.report_frame(segment, position)?;
         if wire.frame_type == Some(FrameType::Parity as u64) {
@@ -564,37 +562,15 @@ impl RdfGraph<'_> {
             .binary_search_by_key(&key, |frame| (frame.segment, frame.position))
             .ok()
             .map(|index| self.frame_wire_findings[index]);
-        let malformed = detail
-            .and_then(|entry| entry.malformed)
-            .map(|error| error.reason);
-        let link = match wire.link {
-            LinkState::Broken if wire.class != FrameClass::Transparent => Some(Finding::ChainBreak),
-            LinkState::Healed => Some(Finding::HealedLink),
-            _ => None,
-        };
-        let payload = detail
-            .and_then(|entry| entry.payload)
-            .and_then(payload_finding);
-        // R4 sorts by code (unknown type before an envelope error), R5
-        // judges links, R6 stored bytes, and R7 payload checks.
         Some(
-            [
+            FrameReport::from(wire).envelope_findings(
+                wire.class,
+                detail.and_then(|entry| entry.unknown_type),
                 detail
-                    .and_then(|entry| entry.unknown_type)
-                    .map(Finding::UnknownType),
-                malformed
-                    .filter(|reason| *reason != MalformedReason::CodecConstraint)
-                    .map(Finding::Malformed),
-                link,
-                (wire.stored == Some(StoredState::Mismatch))
-                    .then_some(Finding::StoredCheckMismatch),
-                malformed
-                    .filter(|reason| *reason == MalformedReason::CodecConstraint)
-                    .map(Finding::Malformed),
-                payload,
-            ]
-            .into_iter()
-            .flatten(),
+                    .and_then(|entry| entry.malformed)
+                    .map(|error| error.reason),
+                detail.and_then(|entry| entry.payload),
+            ),
         )
     }
 
@@ -713,6 +689,21 @@ impl FrameWireResult {
 }
 
 impl FrameFoldResult {
+    /// Report R4 through R7 for a retained forward frame, in P7 order.
+    ///
+    /// Parity frames have separate findings and do not enter this projection.
+    pub fn envelope_read_findings(&self) -> Option<impl Iterator<Item = FrameRecordFinding>> {
+        let report = FrameReport::from(self);
+        (self.frame_type != Some(FrameType::Parity as u64)).then(|| {
+            report.envelope_findings(
+                self.class,
+                self.checks.unknown_type,
+                self.findings.wire.map(|error| error.reason),
+                Some(self.checks.payload),
+            )
+        })
+    }
+
     /// Report the failed index comparisons of R19 in deterministic order.
     ///
     /// Forward access compares only the observed count, head and range root.
@@ -744,16 +735,7 @@ impl FrameFoldResult {
         findings: &[FrameRecordFinding],
         sink: &mut W,
     ) -> io::Result<()> {
-        let report = FrameReport {
-            position: self.position,
-            offset: self.offset,
-            length: self.length,
-            frame_type: self.frame_type,
-            link: self.checks.link,
-            payload: self.checks.payload.outcome(),
-            stored: self.checks.stored,
-            fold: self.state,
-        };
+        let report = FrameReport::from(self);
         report.write(
             sink,
             &self.signatures,
@@ -790,7 +772,52 @@ impl From<FrameWireResult> for FrameReport {
     }
 }
 
+impl From<&FrameFoldResult> for FrameReport {
+    fn from(frame: &FrameFoldResult) -> Self {
+        Self {
+            position: frame.position,
+            offset: frame.offset,
+            length: frame.length,
+            frame_type: frame.frame_type,
+            link: frame.checks.link,
+            payload: frame.checks.payload.outcome(),
+            stored: frame.checks.stored,
+            fold: frame.state,
+        }
+    }
+}
+
 impl FrameReport {
+    fn envelope_findings(
+        self,
+        class: FrameClass,
+        unknown: Option<UnknownFrameType>,
+        malformed: Option<MalformedReason>,
+        payload: Option<PayloadVerdict>,
+    ) -> impl Iterator<Item = FrameRecordFinding> {
+        use FrameRecordFinding as Finding;
+        let link = match self.link {
+            LinkState::Broken if class != FrameClass::Transparent => Some(Finding::ChainBreak),
+            LinkState::Healed => Some(Finding::HealedLink),
+            _ => None,
+        };
+        // R4 sorts by code, R5 judges links, R6 stored bytes, and R7 payload checks.
+        [
+            unknown.map(Finding::UnknownType),
+            malformed
+                .filter(|reason| *reason != MalformedReason::CodecConstraint)
+                .map(Finding::Malformed),
+            link,
+            (self.stored == Some(StoredState::Mismatch)).then_some(Finding::StoredCheckMismatch),
+            malformed
+                .filter(|reason| *reason == MalformedReason::CodecConstraint)
+                .map(Finding::Malformed),
+            payload.and_then(payload_finding),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
     fn write<W: Write + ?Sized>(
         self,
         sink: &mut W,
@@ -859,10 +886,6 @@ fn write_rebuilds<W: Write + ?Sized>(rebuilds: &[RebuildResult], sink: &mut W) -
         rebuild.write_read_result(sink)?;
     }
     Ok(())
-}
-
-fn write_uint<W: Write + ?Sized>(sink: &mut W, value: u64) -> io::Result<()> {
-    head::write_head(sink, 0, value)
 }
 
 fn write_fold<W: Write + ?Sized>(sink: &mut W, fold: FrameFold) -> io::Result<()> {

@@ -165,8 +165,8 @@ impl<'keys, 'policy> SecureStream<'keys, 'policy> {
                     EndEvent::Sealing(notice) => sealing(&mut self.evidence, notice),
                     EndEvent::Storage(finding) => storage(&mut self.evidence, finding),
                     EndEvent::MalformedItem => self.evidence.damage(),
-                    // Profile conformance is independent of P7 secure acceptance.
-                    EndEvent::Profile(_) => {}
+                    // Neither report field changes secure acceptance.
+                    EndEvent::Profile(_) | EndEvent::UncommittedTail(..) => {}
                 }
             }
         }))?;
