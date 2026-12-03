@@ -179,8 +179,12 @@ pub fn read_argument(input: &mut &[u8], major: u8) -> Option<u64> {
 /// it, and borrow its bytes. The whole string is bounds-checked before it is
 /// borrowed.
 pub fn read_bytes<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
+    read_string_bytes(input, BYTES)
+}
+
+pub(super) fn read_string_bytes<'a>(input: &mut &'a [u8], major: u8) -> Option<&'a [u8]> {
     let mut rest = *input;
-    let length = usize::try_from(read_argument(&mut rest, BYTES)?).ok()?;
+    let length = usize::try_from(read_argument(&mut rest, major)?).ok()?;
     let (bytes, tail) = rest.split_at_checked(length)?;
     *input = tail;
     Some(bytes)
@@ -190,9 +194,7 @@ pub fn read_bytes<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
 /// it, and borrow its text; `None` when its bytes are not UTF-8.
 pub fn read_text<'a>(input: &mut &'a [u8]) -> Option<&'a str> {
     let mut rest = *input;
-    let length = usize::try_from(read_argument(&mut rest, TEXT)?).ok()?;
-    let (bytes, tail) = rest.split_at_checked(length)?;
-    let text = core::str::from_utf8(bytes).ok()?;
-    *input = tail;
+    let text = core::str::from_utf8(read_string_bytes(&mut rest, TEXT)?).ok()?;
+    *input = rest;
     Some(text)
 }

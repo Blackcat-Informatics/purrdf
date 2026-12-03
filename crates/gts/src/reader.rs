@@ -43,6 +43,11 @@ pub mod indexed;
 mod replay;
 pub(crate) mod term_decode;
 use encoded_frame::{BlobBytes, Payload, StreamItem};
+mod conversion;
+pub use conversion::{
+    ConversionCapacity, ConversionError, ConversionOutcome, ConversionProof, ConversionProofCheck,
+    ConversionProofChecks, ConversionReason, ConversionStop, convert, verify_conversion_proof,
+};
 
 use crate::codec::{Codec, CodecError};
 use crate::model::{
@@ -3103,8 +3108,12 @@ struct SliceItems<'a> {
     maximum: Option<usize>,
 }
 
-impl ItemSource for SliceItems<'_> {
-    fn next(&mut self) -> Result<Option<(StreamItem<'_>, u64, u64)>, ItemError> {
+impl<'a> SliceItems<'a> {
+    fn next_with<I, T>(
+        &mut self,
+        prefix: impl FnOnce(&'a [u8]) -> Result<(I, usize), cbor::DecodeError>,
+        classify: impl FnOnce(I) -> Result<T, cbor::DecodeError>,
+    ) -> Result<Option<(T, u64, u64)>, ItemError> {
         if self.remaining.is_empty() {
             return Ok(None);
         }
@@ -3112,37 +3121,42 @@ impl ItemSource for SliceItems<'_> {
         let length = self.maximum.map_or(self.remaining.len(), |maximum| {
             maximum.min(self.remaining.len())
         });
-        let (item, used) =
-            match cbor::borrowed_prefix(&self.remaining[..length], cbor::Limits::DEFAULT) {
-                Ok(item) => item,
-                Err(cause) => {
-                    if self
-                        .maximum
-                        .is_some_and(|maximum| self.remaining.len() > maximum)
-                        && cause.kind() == cbor::DecodeErrorKind::Truncated
-                    {
-                        return Err(ItemError::Limit {
-                            required: length.saturating_add(1),
-                            limit: length,
-                        });
-                    }
-                    return Err(TornAppendError {
-                        offset: start,
-                        cause,
-                    }
-                    .into());
+        let (item, used) = match prefix(&self.remaining[..length]) {
+            Ok(item) => item,
+            Err(cause) => {
+                if self
+                    .maximum
+                    .is_some_and(|maximum| self.remaining.len() > maximum)
+                    && cause.kind() == cbor::DecodeErrorKind::Truncated
+                {
+                    return Err(ItemError::Limit {
+                        required: length.saturating_add(1),
+                        limit: length,
+                    });
                 }
-            };
-        let item =
-            encoded_frame::classify(encoded_frame::FrameItem::Borrowed(item)).map_err(|cause| {
-                TornAppendError {
+                return Err(TornAppendError {
                     offset: start,
                     cause,
                 }
-            })?;
+                .into());
+            }
+        };
+        let item = classify(item).map_err(|cause| TornAppendError {
+            offset: start,
+            cause,
+        })?;
         self.remaining = &self.remaining[used..];
         self.offset += used as u64;
         Ok(Some((item, start, self.offset)))
+    }
+}
+
+impl ItemSource for SliceItems<'_> {
+    fn next(&mut self) -> Result<Option<(StreamItem<'_>, u64, u64)>, ItemError> {
+        self.next_with(
+            |bytes| cbor::borrowed_prefix(bytes, cbor::Limits::DEFAULT),
+            |item| encoded_frame::classify(encoded_frame::FrameItem::Borrowed(item)),
+        )
     }
 }
 

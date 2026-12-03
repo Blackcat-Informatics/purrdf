@@ -62,6 +62,35 @@ impl TransformAdmission for FixedTransformAdmission {
 }
 
 impl PayloadContext<'_, '_> {
+    // Return the decoded bytes before choosing how to interpret their CBOR.
+    pub(super) fn transform(
+        &self,
+        ids: &[Value],
+        bytes: &[u8],
+        admission: &mut dyn TransformAdmission,
+    ) -> Result<Vec<u8>, PayloadError> {
+        let chain = resolve_codecs(self.catalog, ids)?;
+        let decrypt = self.content_key.map(|content_key| {
+            move |codec: &Codec, data: &[u8], limit: usize| {
+                decrypt_codec(codec, data, content_key, limit)
+            }
+        });
+        decode_chain_with_decrypt_bounded_observed(
+            &chain,
+            bytes,
+            decrypt.as_ref().map(|decode| decode as _),
+            |produced| {
+                if let Some(bytes) = produced
+                    && !admission.produced(bytes)
+                {
+                    return Err(PayloadError::Cancelled);
+                }
+                Ok(admission.limit().unwrap_or(usize::MAX))
+            },
+            PayloadError::from,
+        )
+    }
+
     pub(super) fn decode<'frame>(
         &self,
         frame: &'frame [(Value, Value)],
@@ -93,44 +122,10 @@ impl PayloadContext<'_, '_> {
             let Some(db) = bytes.as_deref() else {
                 return Err(PayloadError::Damaged(PayloadCause::TransformedNotBytes));
             };
-            let chain = resolve_codecs(self.catalog, ids)?;
             // A blob frame is bounded by the blob ceiling; every other frame by
             // the frame ceiling, which is what keeps an embedded snapshot blob
             // map from decoding without limit.
-            let decoded = if let Some(content_key) = self.content_key {
-                let decrypt = |codec: &Codec, data: &[u8], limit: usize| {
-                    decrypt_codec(codec, data, content_key, limit)
-                };
-                decode_chain_with_decrypt_bounded_observed(
-                    &chain,
-                    db,
-                    Some(&decrypt),
-                    |produced| {
-                        if let Some(bytes) = produced
-                            && !admission.produced(bytes)
-                        {
-                            return Err(PayloadError::Cancelled);
-                        }
-                        Ok(admission.limit().unwrap_or(usize::MAX))
-                    },
-                    PayloadError::from,
-                )?
-            } else {
-                decode_chain_with_decrypt_bounded_observed(
-                    &chain,
-                    db,
-                    None,
-                    |produced| {
-                        if let Some(bytes) = produced
-                            && !admission.produced(bytes)
-                        {
-                            return Err(PayloadError::Cancelled);
-                        }
-                        Ok(admission.limit().unwrap_or(usize::MAX))
-                    },
-                    PayloadError::from,
-                )?
-            };
+            let decoded = self.transform(ids, db, admission)?;
             if blob {
                 return Ok(Payload::Blob(Cow::Owned(decoded)));
             }

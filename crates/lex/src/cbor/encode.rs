@@ -87,7 +87,19 @@ pub(crate) fn float_item(value: f64) -> ([u8; 9], usize) {
 
 /// Write a value that owns no value; `false` for a container, which the
 /// caller walks.
-fn write_scalar<W: Write + ?Sized>(value: &Value, out: &mut W) -> io::Result<bool> {
+#[derive(Clone, Copy)]
+enum FloatEncoding {
+    Shortest,
+    Wide,
+    LegacyShortest,
+    LegacyWide,
+}
+
+fn write_scalar<W: Write + ?Sized>(
+    value: &Value,
+    out: &mut W,
+    floats: FloatEncoding,
+) -> io::Result<bool> {
     match value {
         Value::Integer(integer) => {
             let (major, argument) = integer.head();
@@ -100,6 +112,32 @@ fn write_scalar<W: Write + ?Sized>(value: &Value, out: &mut W) -> io::Result<boo
         Value::Text(text) => {
             head::write_head(out, TEXT, text.len() as u64)?;
             out.write_all(text.as_bytes())?;
+        }
+        Value::Float(float) if matches!(floats, FloatEncoding::Wide) => {
+            out.write_all(&[0xfb])?;
+            out.write_all(&float.to_bits().to_be_bytes())?;
+        }
+        Value::Float(float)
+            if matches!(
+                floats,
+                FloatEncoding::LegacyShortest | FloatEncoding::LegacyWide
+            ) =>
+        {
+            if float.is_nan() {
+                out.write_all(&[0xf9, 0x7e, 0x00])?;
+            } else if float.is_infinite() {
+                out.write_all(&[
+                    0xf9,
+                    if float.is_sign_negative() { 0xfc } else { 0x7c },
+                    0x00,
+                ])?;
+            } else if matches!(floats, FloatEncoding::LegacyWide) {
+                out.write_all(&[0xfb])?;
+                out.write_all(&float.to_bits().to_be_bytes())?;
+            } else {
+                let (bytes, len) = float_item(*float);
+                out.write_all(&bytes[..len])?;
+            }
         }
         Value::Float(float) => {
             let (bytes, len) = float_item(*float);
@@ -167,7 +205,11 @@ impl From<WriteFault> for WriteError {
 trait Encodable: Copy {
     type Values: Iterator<Item = Result<Self, DecodeError>>;
     type Entries: Iterator<Item = Result<(Self, Self), DecodeError>>;
-    fn scalar<W: Write + ?Sized>(self, out: &mut W) -> Result<bool, WriteFault>;
+    fn scalar<W: Write + ?Sized>(
+        self,
+        out: &mut W,
+        floats: FloatEncoding,
+    ) -> Result<bool, WriteFault>;
     fn excluded(self, excluded: &[&str]) -> Result<bool, DecodeError>;
     fn tag(self) -> Option<(u64, Self)>;
     fn array(self) -> Result<Option<(usize, Self::Values)>, DecodeError>;
@@ -193,8 +235,12 @@ impl<'v> Encodable for &'v Value {
         fn(&'v (Value, Value)) -> Result<(&'v Value, &'v Value), DecodeError>,
     >;
 
-    fn scalar<W: Write + ?Sized>(self, out: &mut W) -> Result<bool, WriteFault> {
-        write_scalar(self, out).map_err(WriteFault::Io)
+    fn scalar<W: Write + ?Sized>(
+        self,
+        out: &mut W,
+        floats: FloatEncoding,
+    ) -> Result<bool, WriteFault> {
+        write_scalar(self, out, floats).map_err(WriteFault::Io)
     }
     fn excluded(self, excluded: &[&str]) -> Result<bool, DecodeError> {
         Ok(self.as_text().is_some_and(|text| excluded.contains(&text)))
@@ -245,7 +291,11 @@ impl<'v> Encodable for BorrowedItem<'v> {
         fn(Result<(ValueRef<'v>, ValueRef<'v>), DecodeError>) -> Result<(Self, Self), DecodeError>,
     >;
 
-    fn scalar<W: Write + ?Sized>(self, out: &mut W) -> Result<bool, WriteFault> {
+    fn scalar<W: Write + ?Sized>(
+        self,
+        out: &mut W,
+        floats: FloatEncoding,
+    ) -> Result<bool, WriteFault> {
         match self.major() {
             BYTES => {
                 let bytes = self
@@ -257,19 +307,33 @@ impl<'v> Encodable for BorrowedItem<'v> {
                 }
             }
             TEXT => {
-                let text = self.text()?.expect("validated text major type");
-                head::write_head(out, TEXT, text.len() as u64)?;
-                out.write_all(text.as_bytes())?;
+                let text = self.string_chunks(TEXT).expect("validated text major type");
+                head::write_head(out, TEXT, text.byte_len() as u64)?;
+                for chunk in text {
+                    out.write_all(chunk)?;
+                }
             }
             0 | 1 | SIMPLE => {
-                return write_scalar(&self.decode()?, out).map_err(WriteFault::Io);
+                let value = if matches!(
+                    floats,
+                    FloatEncoding::Wide | FloatEncoding::LegacyShortest | FloatEncoding::LegacyWide
+                ) {
+                    super::StructuralItem::from(self).decode_bitwise()?
+                } else {
+                    self.decode()?
+                };
+                return write_scalar(&value, out, floats).map_err(WriteFault::Io);
             }
             _ => return Ok(false),
         }
         Ok(true)
     }
     fn excluded(self, excluded: &[&str]) -> Result<bool, DecodeError> {
-        Ok(BorrowedItem::text(self)?.is_some_and(|text| excluded.contains(&text.as_ref())))
+        Ok(self.string_chunks(TEXT).is_some_and(|chunks| {
+            excluded
+                .iter()
+                .any(|name| chunks.flatten().copied().eq(name.bytes()))
+        }))
     }
     fn tag(self) -> Option<(u64, Self)> {
         BorrowedItem::tag(self)
@@ -331,10 +395,19 @@ enum Step<I> {
     Exit(I),
 }
 
-fn canonical_key<I: Encodable>(key: I) -> Result<Vec<u8>, WriteFault> {
+#[derive(Clone, Copy)]
+enum Encoding {
+    AsWritten,
+    Canonical,
+    WideCanonical,
+    LegacyCanonical,
+    LegacyWideCanonical,
+}
+
+fn canonical_key<I: Encodable>(key: I, floats: FloatEncoding) -> Result<Vec<u8>, WriteFault> {
     let mut bytes = Vec::new();
-    if !key.scalar(&mut bytes)? {
-        bytes = canonical_bottom_up(key)?;
+    if !key.scalar(&mut bytes, floats)? {
+        bytes = canonical_bottom_up(key, floats)?;
     }
     Ok(bytes)
 }
@@ -342,6 +415,7 @@ fn canonical_key<I: Encodable>(key: I) -> Result<Vec<u8>, WriteFault> {
 fn sorted_entries<I: Encodable>(
     entries: I::Entries,
     excluded: &[&str],
+    floats: FloatEncoding,
 ) -> Result<Vec<(Vec<u8>, I)>, WriteFault> {
     let mut keyed = Vec::new();
     for entry in entries {
@@ -349,7 +423,7 @@ fn sorted_entries<I: Encodable>(
         if !excluded.is_empty() && key.excluded(excluded)? {
             continue;
         }
-        keyed.push((canonical_key(key)?, value));
+        keyed.push((canonical_key(key, floats)?, value));
     }
     keyed.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(keyed)
@@ -358,8 +432,15 @@ fn sorted_entries<I: Encodable>(
 fn run<I: Encodable, W: Write + ?Sized>(
     mut jobs: Vec<Job<I>>,
     out: &mut W,
-    canonical: bool,
+    encoding: Encoding,
 ) -> Result<(), WriteFault> {
+    let canonical = !matches!(encoding, Encoding::AsWritten);
+    let floats = match encoding {
+        Encoding::WideCanonical => FloatEncoding::Wide,
+        Encoding::LegacyCanonical => FloatEncoding::LegacyShortest,
+        Encoding::LegacyWideCanonical => FloatEncoding::LegacyWide,
+        Encoding::AsWritten | Encoding::Canonical => FloatEncoding::Shortest,
+    };
     while let Some(job) = jobs.pop() {
         let value = match job {
             Job::Encoded(bytes) => {
@@ -385,7 +466,7 @@ fn run<I: Encodable, W: Write + ?Sized>(
                 key
             }
         };
-        if value.scalar(out)? {
+        if value.scalar(out, floats)? {
             continue;
         }
         if let Some((tag, item)) = value.tag() {
@@ -399,7 +480,7 @@ fn run<I: Encodable, W: Write + ?Sized>(
         } else if let Some((len, entries)) = value.map()? {
             head::write_head(out, MAP, len as u64)?;
             if canonical {
-                for (key, value) in sorted_entries::<I>(entries, &[])?.into_iter().rev() {
+                for (key, value) in sorted_entries::<I>(entries, &[], floats)?.into_iter().rev() {
                     jobs.push(Job::Value(value));
                     jobs.push(Job::Encoded(key));
                 }
@@ -413,14 +494,17 @@ fn run<I: Encodable, W: Write + ?Sized>(
     Ok(())
 }
 
-fn canonical_bottom_up<I: Encodable>(root: I) -> Result<Vec<u8>, WriteFault> {
+fn canonical_bottom_up<I: Encodable>(
+    root: I,
+    floats: FloatEncoding,
+) -> Result<Vec<u8>, WriteFault> {
     let mut steps = vec![Step::Enter(root)];
     let mut done: Vec<Vec<u8>> = Vec::new();
     while let Some(step) = steps.pop() {
         match step {
             Step::Enter(value) => {
                 let mut bytes = Vec::new();
-                if value.scalar(&mut bytes)? {
+                if value.scalar(&mut bytes, floats)? {
                     done.push(bytes);
                     continue;
                 }
@@ -484,16 +568,18 @@ fn owned_io(result: Result<(), WriteFault>) -> io::Result<()> {
 fn write_map<I: Encodable, W: Write + ?Sized>(
     entries: I::Entries,
     excluded: &[&str],
+    key_floats: FloatEncoding,
+    value_encoding: Encoding,
     out: &mut W,
 ) -> Result<(), WriteFault> {
-    let sorted = sorted_entries::<I>(entries, excluded)?;
+    let sorted = sorted_entries::<I>(entries, excluded, key_floats)?;
     head::write_head(out, MAP, sorted.len() as u64)?;
     let mut jobs = Vec::with_capacity(sorted.len() * 2);
     for (key, value) in sorted.into_iter().rev() {
         jobs.push(Job::Value(value));
         jobs.push(Job::Encoded(key));
     }
-    run(jobs, out, true)
+    run(jobs, out, value_encoding)
 }
 
 /// Write a source-backed map, excluding exactly the named text keys.
@@ -507,7 +593,63 @@ pub fn write_canonical_borrowed_map<W: Write + ?Sized>(
 ) -> Result<(), WriteError> {
     let (_, entries) =
         <BorrowedItem<'_> as Encodable>::map(value)?.ok_or(WriteError::ExpectedMap)?;
-    write_map::<BorrowedItem<'_>, W>(entries, excluded, out).map_err(WriteError::from)
+    write_map::<BorrowedItem<'_>, W>(
+        entries,
+        excluded,
+        FloatEncoding::Shortest,
+        Encoding::Canonical,
+        out,
+    )
+    .map_err(WriteError::from)
+}
+
+/// Write a structurally admitted source map, excluding exactly the named text keys.
+///
+/// Unlike [`write_canonical_borrowed_map`], this path does not require text
+/// strings outside the excluded keys to be valid UTF-8. It is used when a
+/// format's wire identity covers structurally valid legacy text that its
+/// semantic conversion may later refuse.
+///
+/// # Errors
+/// Requires a map and preserves the original writer or CBOR inspection failure.
+pub fn write_canonical_structural_map<W: Write + ?Sized>(
+    value: super::StructuralItem<'_>,
+    excluded: &[&str],
+    out: &mut W,
+) -> Result<(), WriteError> {
+    let value = value.borrowed();
+    let (_, entries) =
+        <BorrowedItem<'_> as Encodable>::map(value)?.ok_or(WriteError::ExpectedMap)?;
+    write_map::<BorrowedItem<'_>, W>(
+        entries,
+        excluded,
+        FloatEncoding::LegacyShortest,
+        Encoding::LegacyCanonical,
+        out,
+    )
+    .map_err(WriteError::from)
+}
+
+/// Write a structurally admitted source map in the legacy wide-float form.
+///
+/// # Errors
+/// Requires a map and preserves the original writer or CBOR inspection failure.
+pub fn write_canonical_structural_map_wide<W: Write + ?Sized>(
+    value: super::StructuralItem<'_>,
+    excluded: &[&str],
+    out: &mut W,
+) -> Result<(), WriteError> {
+    let value = value.borrowed();
+    let (_, entries) =
+        <BorrowedItem<'_> as Encodable>::map(value)?.ok_or(WriteError::ExpectedMap)?;
+    write_map::<BorrowedItem<'_>, W>(
+        entries,
+        excluded,
+        FloatEncoding::LegacyWide,
+        Encoding::LegacyWideCanonical,
+        out,
+    )
+    .map_err(WriteError::from)
 }
 
 /// Write `value` to `out` as-is: shortest heads, shortest exact floats,
@@ -517,7 +659,7 @@ pub fn write_canonical_borrowed_map<W: Write + ?Sized>(
 ///
 /// The writer's error.
 pub fn write<W: Write + ?Sized>(value: &Value, out: &mut W) -> io::Result<()> {
-    owned_io(run(vec![Job::Value(value)], out, false))
+    owned_io(run(vec![Job::Value(value)], out, Encoding::AsWritten))
 }
 
 /// `value` encoded as-is ([`write`](fn@write)).
@@ -540,7 +682,18 @@ pub fn encode_into(value: &Value, out: &mut Vec<u8>) {
 ///
 /// The writer's error.
 pub fn write_canonical<W: Write + ?Sized>(value: &Value, out: &mut W) -> io::Result<()> {
-    owned_io(run(vec![Job::Value(value)], out, true))
+    owned_io(run(vec![Job::Value(value)], out, Encoding::Canonical))
+}
+
+/// Write definite lengths, shortest argument heads and bytewise sorted map
+/// keys, except that each float uses its exact 64-bit spelling. Use this
+/// only for protocols that specify wide floats, not RFC 8949 core
+/// deterministic encoding.
+///
+/// # Errors
+/// Returns the writer's error.
+pub fn write_canonical_wide<W: Write + ?Sized>(value: &Value, out: &mut W) -> io::Result<()> {
+    owned_io(run(vec![Job::Value(value)], out, Encoding::WideCanonical))
 }
 
 /// `value` in core deterministic encoding ([`write_canonical`]).
@@ -573,6 +726,8 @@ pub fn write_canonical_map<W: Write + ?Sized>(
     owned_io(write_map::<&Value, W>(
         entries.iter().map(owned_entry),
         excluded,
+        FloatEncoding::Shortest,
+        Encoding::Canonical,
         out,
     ))
 }
@@ -596,5 +751,6 @@ pub fn encoded_len(value: &Value) -> usize {
 
 #[cfg(test)]
 pub(super) fn bottom_up(value: &Value) -> Vec<u8> {
-    canonical_bottom_up(value).expect("an owned key encoder writes only to a Vec")
+    canonical_bottom_up(value, FloatEncoding::Shortest)
+        .expect("an owned key encoder writes only to a Vec")
 }
