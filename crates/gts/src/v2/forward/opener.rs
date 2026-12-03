@@ -140,7 +140,25 @@ impl SegmentOpener {
     #[must_use]
     pub const fn unchecked_profile(self) -> Option<NonZeroU64> {
         match self.state {
-            OpenerState::Readable { profile, .. } => profile,
+            OpenerState::Readable {
+                profile: Some(profile),
+                ..
+            } if !crate::v2::profile::is_stream(profile) => Some(profile),
+            _ => None,
+        }
+    }
+
+    /// The implemented checks of the declared profile, when this opener is readable.
+    #[must_use]
+    pub fn profile_capability(self) -> Option<crate::v2::ProfileCapability> {
+        match self.state {
+            OpenerState::Readable {
+                profile: Some(profile),
+                ..
+            } => super::PROFILE_CAPABILITIES
+                .iter()
+                .copied()
+                .find(|capability| capability.profile as u64 == profile.get()),
             _ => None,
         }
     }

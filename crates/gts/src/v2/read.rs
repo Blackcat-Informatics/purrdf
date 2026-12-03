@@ -279,6 +279,10 @@ pub struct RdfGraph<'a> {
     pub unsupported_registries: Vec<(usize, NonZeroU64)>,
     /// Declared profiles that the reader does not check, in segment order.
     pub unchecked_profiles: Vec<ProfileNotChecked>,
+    /// Installed profile checks, independent of declarations in the file.
+    pub profile_capabilities: &'static [super::ProfileCapability],
+    /// Failed profile checks in segment and item order.
+    pub profile_violations: Vec<super::ProfileViolation>,
     pub(super) canonical_claim: bool,
     pub(super) claimed_segments: Vec<u64>,
     pub(super) canonical_labels: Vec<(super::TermId, usize)>,
@@ -1271,6 +1275,7 @@ struct Segment<'a> {
     sealed_only_units: crate::FastSet<[u8; 32]>,
     unit_usage: UnitUsage,
     parity: ParityStream<'a>,
+    stream_cadence: Option<super::profile::Cadence>,
     index_storage: StorageIndex,
     snapshot: super::snapshot::ObservedClose,
     index_content: IndexContent,
@@ -1498,6 +1503,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             item_nesting_depth,
             graph: RdfGraph {
                 state_source: StateSource::new(bytes),
+                profile_capabilities: super::WHOLE_PROFILE_CAPABILITIES,
                 ..RdfGraph::default()
             },
             values: ValueStore::default(),
@@ -1845,6 +1851,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             segment
                 .parity
                 .other_item(offset..offset + candidate.length)?;
+            segment.parity.profile_parity(candidate.table.span());
             segment.parity.observe(
                 offset,
                 offset + candidate.payload_end,
@@ -2103,18 +2110,23 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         if !self.stop_after_segment
             && let Some(profile) = header.profile()
         {
-            super::fields::push(
-                &mut self.graph.unchecked_profiles,
-                ProfileNotChecked {
-                    segment: file_ordinal,
+            if super::profile::is_stream(profile) {
+                segment.stream_cadence = Some(super::profile::Cadence::default());
+                segment.parity.stream_profile(file_ordinal);
+            } else {
+                super::fields::push(
+                    &mut self.graph.unchecked_profiles,
+                    ProfileNotChecked {
+                        segment: file_ordinal,
+                        offset,
+                        profile,
+                    },
+                )
+                .map_err(|error| ReadError {
                     offset,
-                    profile,
-                },
-            )
-            .map_err(|error| ReadError {
-                offset,
-                failure: error.into(),
-            })?;
+                    failure: error.into(),
+                })?;
+            }
         }
         self.values
             .set_state_run(segment.state_run.map(|first| first.segment));
@@ -2407,6 +2419,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         if !self.stop_after_segment {
             self.past.finish(self.bytes, &mut self.graph.resync_openers);
         }
+        self.graph
+            .profile_violations
+            .sort_unstable_by_key(|finding| finding.key());
         Ok(self.graph)
     }
 
@@ -2464,6 +2479,19 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             offset,
             failure: error.into(),
         };
+        if let Some(finding) = segment
+            .stream_cadence
+            .take()
+            .and_then(|mut cadence| cadence.close(segment.file_ordinal))
+        {
+            super::fields::push(&mut self.graph.profile_violations, finding).map_err(read_error)?;
+        }
+        let mut parity_profile = segment.parity.take_profile_findings();
+        self.graph
+            .profile_violations
+            .try_reserve(parity_profile.len())
+            .map_err(read_error)?;
+        self.graph.profile_violations.append(&mut parity_profile);
         if !self.stop_after_segment {
             segment
                 .parity
@@ -3113,6 +3141,16 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         let committed = checked.commit.is_some_and(|commit| commit.valid);
         let authenticates = self.observe_signatures(frame, &checked, offset, position, segment)?;
         let covered = checked.frame.link.effective_identifier.is_some();
+        if covered
+            && let Some(cadence) = &mut segment.stream_cadence
+            && let Some(finding) = cadence.frame(
+                segment.file_ordinal,
+                segment.parity.item_count() as u64,
+                committed,
+            )
+        {
+            super::fields::push(&mut self.graph.profile_violations, finding)?;
+        }
         let counted = covered && kind != Some(FrameType::Index);
         if counted {
             segment
@@ -3261,6 +3299,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             }
             FrameType::Parity => {
                 let check = checked.parity.take().ok_or(ReadFailure::MissingContent)?;
+                if let Some(span) = check.stream_profile_span(&frame) {
+                    segment.parity.profile_parity(span);
+                }
                 segment.parity.observe(
                     offset,
                     offset + frame.start(FrameField::Identifier),
@@ -3707,5 +3748,6 @@ fn segment_from_header(
         labelling: LabellingSize::default(),
         state_run: None,
         parity: ParityStream::new(extent, identifier, registry)?,
+        stream_cadence: None,
     })
 }

@@ -13,6 +13,7 @@ mod item;
 mod link;
 mod parity;
 mod payload;
+mod profile;
 mod range;
 mod rdf;
 mod read;
@@ -58,6 +59,9 @@ pub use payload::{
     PayloadBudget, PayloadCapacity, PayloadCheck, PayloadDamage, PayloadRefusal,
     PayloadResourceError, PayloadState, StoredState,
 };
+pub use profile::{
+    ProfileCapability, ProfileCheck, ProfileViolation, StreamCheck, WHOLE_PROFILE_CAPABILITIES,
+};
 pub use range::{CommitCheck, CommitClaim, Range, RangeFull};
 pub use rdf::{
     ByReferenceForm, ByReferenceTerm, DefinitionFindings, FoldError, Line, LiteralDirection,
@@ -91,7 +95,7 @@ pub use terms::{
 pub use writer::{
     CoSignError, Compaction, CompactionOutcome, CompactionStop, SegmentWriteError, SegmentWriter,
     SignatureWriteError, append_cosigned_commit, compact, compact_segment, rdf_segment_bytes,
-    write_indexed_rdf_segment, write_rdf_segment,
+    write_indexed_rdf_segment, write_live_indexed_rdf_segment, write_rdf_segment,
 };
 
 /// The reason a wire value violates the GTS v2 grammar.

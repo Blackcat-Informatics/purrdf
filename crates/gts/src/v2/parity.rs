@@ -78,6 +78,32 @@ pub enum ParityCheck<'a> {
     },
 }
 
+impl ParityCheck<'_> {
+    /// PF-stream counts a correctly placed claim not reported as damaged,
+    /// including a claim whose payload check was refused by capacity.
+    pub(super) fn stream_profile_span(&self, frame: &FrameEnvelope<'_>) -> Option<Range<u64>> {
+        match self {
+            Self::Table {
+                table,
+                payload_damaged: false,
+            } => Some(table.span()),
+            Self::Unchecked(_) => {
+                let claim;
+                let claim = match frame.content_elision() {
+                    Some(content) => content.parity.as_ref()?,
+                    None => {
+                        claim =
+                            ParityClaim::read(&mut frame.read_field(FrameField::Content)).ok()?;
+                        &claim
+                    }
+                };
+                Some(claim.first..claim.end)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// A borrowed parity table verified against its digest and segment opener.
 #[derive(Debug)]
 pub struct ParityTable<'a> {

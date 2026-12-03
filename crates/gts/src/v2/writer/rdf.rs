@@ -237,6 +237,7 @@ pub(super) trait RdfFrameSink {
                 previous = value;
             }
         }
+        let position = self.segment().range.count().get() - 1;
         self.emit(kind, &payload.0, |output| {
             if kind == FrameType::EmptyGraphs {
                 array(output, 1)?;
@@ -254,7 +255,6 @@ pub(super) trait RdfFrameSink {
         })?;
         let writer = self.segment();
         if let Some(index) = &mut writer.index {
-            let position = writer.range.count().get() - 2;
             index
                 .content
                 .record_rows(rows.iter().copied(), position)
