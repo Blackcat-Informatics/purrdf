@@ -447,6 +447,7 @@ struct SourceFold<'a> {
     catalog: FastMap<i128, Codec>,
     previous: Option<[u8; 32]>,
     ids: Vec<Option<[u8; 32]>>,
+    opener_offset: u64,
     layout: Option<Layout>,
     rejected_header_rdf: Option<SourceRdf>,
     first_stop: Option<ConversionStop>,
@@ -466,9 +467,9 @@ impl<'a> SourceFold<'a> {
         self.layout
             .as_ref()
             .filter(|layout| layout.broken(complete))
-            .map(|layout| ConversionStop {
+            .map(|_| ConversionStop {
                 reason: ConversionReason::SourceDamaged,
-                offset: layout.offset,
+                offset: self.opener_offset,
             })
     }
 
@@ -497,10 +498,11 @@ impl<'a> SourceFold<'a> {
             .map_err(|reason| stop(reason, offset))?;
         self.catalog = catalog(item.fields).map_err(|error| classify_decode(&error, offset))?;
         self.previous = Some(id);
+        self.opener_offset = offset;
         self.ids.clear();
         self.segments = increment(self.segments, "source segment count exceeds u64")?;
         if text_equals(field(item.fields, "layout", offset)?, "streamable") {
-            self.layout = Some(Layout::new(offset));
+            self.layout = Some(Layout::default());
         }
         if let Err(error) = self.file.header(offset, item.fields) {
             if self.layout.is_some() {

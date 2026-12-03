@@ -18,7 +18,6 @@ use super::{
 
 #[derive(Default)]
 pub(super) struct Layout {
-    pub(super) offset: u64,
     described: FastSet<String>,
     first_undescribed: Option<u64>,
     footer: Option<bool>,
@@ -26,13 +25,6 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    pub(super) fn new(offset: u64) -> Self {
-        Self {
-            offset,
-            ..Self::default()
-        }
-    }
-
     pub(super) fn describe(&mut self, row: &Row, terms: TermView<'_>) -> Result<(), Failure> {
         let Row::Quad {
             terms: [s, p, o],
