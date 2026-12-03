@@ -55,7 +55,7 @@ mod state;
 
 use blob::{BlobClaim, RebuildBudget, UnitUsage};
 pub use blob::{BlobEntry, ExternalBlob, RebuildResult, RebuildState, UnreferencedUnit};
-pub use file_findings::{FileFinding, UnopenedFile};
+pub use file_findings::{FileFinding, UnopenedFile, UnprotectedTail};
 pub(in crate::v2) use frame_wire::FrameProfileFacts;
 pub use frame_wire::{FrameWireFindings, FrameWireResult, PayloadOutcome, PayloadUnchecked};
 use labelling_size::LabellingSize;

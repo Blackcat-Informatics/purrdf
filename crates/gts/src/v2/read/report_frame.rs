@@ -5,12 +5,14 @@ use std::io::{self, Write};
 
 use purrdf_lex::cbor::head;
 
+use super::file_findings::WireFinding;
 use crate::v2::fields::write_option;
 use crate::v2::forward::{FrameFold, OpaqueReason, PayloadVerdict};
 use crate::v2::link::FrameClass;
 use crate::v2::{
-    FrameType, FrameWireResult, LinkState, MalformedReason, PayloadOutcome, PayloadRefusal,
-    PayloadUnchecked, RdfGraph, RebuildResult, SignatureCheck, StoredState, UnknownFrameType,
+    FrameType, FrameWireResult, LinkState, MalformedReason, ParityFindingKind, ParityRepairFailure,
+    PayloadOutcome, PayloadRefusal, PayloadUnchecked, RdfGraph, RebuildResult, SignatureCheck,
+    StoredState, UnknownFrameType,
 };
 
 /// A finding at a retained frame's position.
@@ -31,6 +33,20 @@ pub enum FrameRecordFinding {
     PayloadUnchecked(PayloadRefusal),
     /// The decoded payload failed its length, digest or decoder check.
     PayloadDamaged(PayloadDamageReason),
+    /// The recognized parity frame is damaged.
+    ParityDamaged,
+    /// This many data shards disagree with their digests.
+    ParityDataMismatch(usize),
+    /// This many parity shards disagree with their digests.
+    ParityShardMismatch(usize),
+    /// This many data shard mismatches could not be explained.
+    ParityUnexplained(usize),
+    /// The parity frame does not protect its claimed span.
+    ParityStale,
+    /// Repair could not be verified or completed.
+    RepairFailed(ParityRepairFailure),
+    /// This many shards contributed to an accepted repair.
+    Repaired(usize),
 }
 
 /// Damage to the decoded payload, excluding grammar diagnostics.
@@ -78,19 +94,9 @@ impl RdfGraph<'_> {
             LinkState::Healed => Some(Finding::HealedLink),
             _ => None,
         };
-        let payload = match detail.and_then(|entry| entry.payload) {
-            Some(PayloadVerdict::Unchecked(refusal)) => Some(Finding::PayloadUnchecked(refusal)),
-            Some(PayloadVerdict::PayloadDigest) => {
-                Some(Finding::PayloadDamaged(PayloadDamageReason::Digest))
-            }
-            Some(PayloadVerdict::DecodedLength) => {
-                Some(Finding::PayloadDamaged(PayloadDamageReason::Length))
-            }
-            Some(PayloadVerdict::DecodeFailed | PayloadVerdict::TrailingCompressedBytes) => {
-                Some(Finding::PayloadDamaged(PayloadDamageReason::Decode))
-            }
-            _ => None,
-        };
+        let payload = detail
+            .and_then(|entry| entry.payload)
+            .and_then(payload_finding);
         // R4 sorts by code (unknown type before an envelope error), R5
         // judges links, R6 stored bytes, and R7 payload checks.
         Some(
@@ -112,6 +118,75 @@ impl RdfGraph<'_> {
             .into_iter()
             .flatten(),
         )
+    }
+
+    /// Project the findings attached to a parity frame, in P7 step order.
+    ///
+    /// Returns no result for an absent frame or a frame of another type. The
+    /// unprotected tail belongs to the segment, not to the frame.
+    pub fn frame_parity_findings(
+        &self,
+        segment: u64,
+        position: usize,
+    ) -> Option<impl Iterator<Item = FrameRecordFinding>> {
+        use FrameRecordFinding as Finding;
+        use ParityFindingKind as Kind;
+
+        let key = (segment, position);
+        let wire = self
+            .frame_wire
+            .binary_search_by_key(&key, |frame| (frame.segment, frame.position))
+            .ok()
+            .map(|index| self.frame_wire[index])
+            .filter(|frame| frame.frame_type == Some(FrameType::Parity as u64))?;
+        // R7 precedes R8 and R9. Within R8, P2 codes order damage, the two
+        // mismatch reasons, unexplained shards, and stale placement.
+        let mut ordered = [None; 9];
+        ordered[1] = self
+            .frame_wire_findings
+            .binary_search_by_key(&key, |frame| (frame.segment, frame.position))
+            .ok()
+            .and_then(|index| self.frame_wire_findings[index].payload)
+            .and_then(payload_finding);
+        for finding in self
+            .parity_findings
+            .iter()
+            .filter(|finding| finding.offset == wire.offset)
+        {
+            let (slot, finding) = match finding.kind {
+                Kind::UnknownGeometry(_) => (
+                    0,
+                    Finding::UnknownType(UnknownFrameType::Noncritical(FrameType::Parity as u64)),
+                ),
+                Kind::Unchecked(refusal) => (1, Finding::PayloadUnchecked(refusal)),
+                Kind::Damaged => {
+                    ordered[1] = None;
+                    (2, Finding::ParityDamaged)
+                }
+                Kind::DataMismatch(count) => (3, Finding::ParityDataMismatch(count)),
+                Kind::ParityMismatch(count) => (4, Finding::ParityShardMismatch(count)),
+                Kind::Unexplained(count) => (5, Finding::ParityUnexplained(count)),
+                Kind::Stale => (6, Finding::ParityStale),
+                Kind::RepairFailed(cause) => (7, Finding::RepairFailed(cause)),
+                Kind::Repaired(count) => (8, Finding::Repaired(count)),
+                Kind::UnprotectedTail(_) => continue,
+            };
+            ordered[slot] = Some(finding);
+        }
+        Some(ordered.into_iter().flatten())
+    }
+}
+
+fn payload_finding(verdict: PayloadVerdict) -> Option<FrameRecordFinding> {
+    use FrameRecordFinding as Finding;
+    match verdict {
+        PayloadVerdict::Unchecked(refusal) => Some(Finding::PayloadUnchecked(refusal)),
+        PayloadVerdict::PayloadDigest => Some(Finding::PayloadDamaged(PayloadDamageReason::Digest)),
+        PayloadVerdict::DecodedLength => Some(Finding::PayloadDamaged(PayloadDamageReason::Length)),
+        PayloadVerdict::DecodeFailed | PayloadVerdict::TrailingCompressedBytes => {
+            Some(Finding::PayloadDamaged(PayloadDamageReason::Decode))
+        }
+        _ => None,
     }
 }
 
@@ -217,26 +292,25 @@ fn write_finding<W: Write + ?Sized>(
     finding: FrameRecordFinding,
 ) -> io::Result<()> {
     let (code, reason, subject, has_extent, count) = finding_fields(finding);
-    head::write_head(sink, 4, 7)?;
-    write_uint(sink, code)?;
-    write_option(sink, reason, write_uint)?;
-    write_option(sink, subject, |sink, (kind, code)| {
-        head::write_head(sink, 4, 2)?;
-        write_uint(sink, kind)?;
-        write_uint(sink, code)
-    })?;
-    write_option(sink, Some(wire.position as u64), write_uint)?;
-    write_option(sink, has_extent.then_some(wire.offset as u64), write_uint)?;
-    write_option(sink, has_extent.then_some(wire.length as u64), write_uint)?;
-    write_option(sink, count, write_uint)
+    WireFinding {
+        code,
+        reason,
+        subject,
+        position: Some(wire.position as u64),
+        offset: has_extent.then_some(wire.offset as u64),
+        length: has_extent.then_some(wire.length as u64),
+        count,
+    }
+    .write(sink)
 }
 
 type FindingFields = (u64, Option<u64>, Option<(u64, u64)>, bool, Option<u64>);
 
 const fn finding_fields(finding: FrameRecordFinding) -> FindingFields {
     use FrameRecordFinding::{
-        ChainBreak, HealedLink, Malformed, PayloadDamaged, PayloadUnchecked, StoredCheckMismatch,
-        UnknownType,
+        ChainBreak, HealedLink, Malformed, ParityDamaged, ParityDataMismatch, ParityShardMismatch,
+        ParityStale, ParityUnexplained, PayloadDamaged, PayloadUnchecked, RepairFailed, Repaired,
+        StoredCheckMismatch, UnknownType,
     };
     match finding {
         ChainBreak => (11, None, None, true, None),
@@ -267,6 +341,19 @@ const fn finding_fields(finding: FrameRecordFinding) -> FindingFields {
             };
             (13, Some(code), None, true, None)
         }
+        ParityDamaged => (30, None, None, false, None),
+        ParityDataMismatch(count) => (31, Some(40), None, false, Some(count as u64)),
+        ParityShardMismatch(count) => (31, Some(41), None, false, Some(count as u64)),
+        ParityUnexplained(count) => (32, None, None, false, Some(count as u64)),
+        ParityStale => (33, None, None, false, None),
+        RepairFailed(cause) => {
+            let reason = match cause {
+                ParityRepairFailure::TooManyErasures => 42,
+                ParityRepairFailure::VerifyFailed => 43,
+            };
+            (34, Some(reason), None, false, None)
+        }
+        Repaired(count) => (35, None, None, false, Some(count as u64)),
     }
 }
 

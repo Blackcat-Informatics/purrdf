@@ -2835,6 +2835,8 @@ fn a_tail_can_overlap_a_preceding_segments_retained_parity_frame() {
 
 #[test]
 fn repaired_data_requires_rechecking_its_frame_with_the_shared_budget() {
+    use purrdf_lex::cbor::{self, Value};
+
     let intact = include_bytes!("fixtures/v2/P5/parity-base.bin");
     let mut damaged = intact.to_vec();
     damaged[479] ^= 1;
@@ -2854,6 +2856,49 @@ fn repaired_data_requires_rechecking_its_frame_with_the_shared_budget() {
             (mismatch.offset, mismatch.kind),
             (481, ParityFindingKind::DataMismatch(1))
         );
+        let wire = graph
+            .frame_wire
+            .iter()
+            .find(|wire| wire.offset == mismatch.offset)
+            .unwrap();
+        let findings: Vec<_> = graph
+            .frame_parity_findings(wire.segment, wire.position)
+            .unwrap()
+            .collect();
+        let mut encoded = Vec::new();
+        wire.write_read_result(
+            fixture_v2::FrameRecordParts {
+                signatures: &[],
+                fold: fixture_v2::forward::FrameFold::NotContent,
+                rebuilds: &[],
+                findings: &findings,
+            },
+            &mut encoded,
+        )
+        .unwrap();
+        let record = cbor::decode_deterministic(&encoded, cbor::Limits::default()).unwrap();
+        let some = |n: u64| Value::Array(vec![2_u64.into(), n.into()]);
+        let absent = || Value::Array(vec![1_u64.into()]);
+        let finding = |code: u64, reason: Option<u64>, count: Option<u64>| {
+            Value::Array(vec![
+                code.into(),
+                reason.map_or_else(absent, some),
+                absent(),
+                some(wire.position as u64),
+                absent(),
+                absent(),
+                count.map_or_else(absent, some),
+            ])
+        };
+        let expected = Value::Array(vec![
+            finding(31, Some(40), Some(1)),
+            if budget == 674 {
+                finding(35, None, Some(1))
+            } else {
+                finding(34, Some(43), None)
+            },
+        ]);
+        assert_eq!(record.as_array().unwrap().last(), Some(&expected));
         if budget == 674 {
             assert_eq!(repair.kind, ParityFindingKind::Repaired(1));
             assert_eq!(graph.repaired.as_deref(), Some(intact.as_slice()));
@@ -3411,6 +3456,18 @@ fn damaged_parity_leaves_a_logical_tail_after_the_opener() {
     assert_eq!(
         (tail.offset, tail.kind),
         (11, ParityFindingKind::UnprotectedTail(198))
+    );
+    let segment = graph.segments_with_extents().next().unwrap();
+    let tail = graph.unprotected_tail(&segment).unwrap();
+    let mut record = Vec::new();
+    tail.write(&mut record).unwrap();
+    // Code 36, no reason, subject or position, physical offset 11,
+    // logical length 198, and no count.
+    assert_eq!(
+        record,
+        [
+            0x87, 0x18, 36, 0x81, 1, 0x81, 1, 0x81, 1, 0x82, 2, 11, 0x82, 2, 0x18, 198, 0x81, 1
+        ]
     );
 }
 

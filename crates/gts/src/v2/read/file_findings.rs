@@ -137,6 +137,7 @@ impl FileFinding {
         WireFinding {
             code,
             reason,
+            subject: None,
             position: if matches!(self, Self::RecoveryCapacity { .. }) {
                 Some(0)
             } else {
@@ -153,37 +154,87 @@ impl FileFinding {
     /// # Errors
     /// Returns the sink error if the record cannot be written.
     pub fn write<W: Write + ?Sized>(self, sink: &mut W) -> io::Result<()> {
-        let WireFinding {
-            code,
-            reason,
-            position,
-            offset,
-            length,
-            count,
-        } = self.wire_fields();
+        self.wire_fields().write(sink)
+    }
+}
+
+impl WireFinding {
+    pub(super) fn write<W: Write + ?Sized>(self, sink: &mut W) -> io::Result<()> {
         let uint = |sink: &mut W, value| head::write_head(sink, 0, value);
         head::write_head(sink, 4, 7)?;
-        uint(sink, code)?;
-        write_option(sink, reason, uint)?;
-        sink.write_all(&[0x81, 1])?; // No subject.
-        write_option(sink, position, uint)?;
-        write_option(sink, offset, uint)?;
-        write_option(sink, length, uint)?;
-        write_option(sink, count, uint)
+        uint(sink, self.code)?;
+        write_option(sink, self.reason, uint)?;
+        write_option(sink, self.subject, |sink, (kind, value)| {
+            head::write_head(sink, 4, 2)?;
+            uint(sink, kind)?;
+            uint(sink, value)
+        })?;
+        write_option(sink, self.position, uint)?;
+        write_option(sink, self.offset, uint)?;
+        write_option(sink, self.length, uint)?;
+        write_option(sink, self.count, uint)
     }
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct WireFinding {
-    code: u64,
-    reason: Option<u64>,
-    position: Option<u64>,
-    offset: Option<u64>,
-    length: Option<u64>,
-    count: Option<u64>,
+pub(super) struct WireFinding {
+    pub(super) code: u64,
+    pub(super) reason: Option<u64>,
+    pub(super) subject: Option<(u64, u64)>,
+    pub(super) position: Option<u64>,
+    pub(super) offset: Option<u64>,
+    pub(super) length: Option<u64>,
+    pub(super) count: Option<u64>,
+}
+
+/// The ordinary stream bytes following a segment's final protected position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct UnprotectedTail {
+    /// Physical file offset of the first byte of the tail.
+    pub offset: usize,
+    /// Number of logical ordinary-stream bytes in the tail.
+    pub length: usize,
+}
+
+impl UnprotectedTail {
+    /// Write the deterministic P7 segment finding for this tail.
+    ///
+    /// # Errors
+    /// Returns the sink error if the record cannot be written.
+    pub fn write<W: Write + ?Sized>(self, sink: &mut W) -> io::Result<()> {
+        WireFinding {
+            code: 36,
+            reason: None,
+            subject: None,
+            position: None,
+            offset: Some(self.offset as u64),
+            length: Some(self.length as u64),
+            count: None,
+        }
+        .write(sink)
+    }
 }
 
 impl RdfGraph<'_> {
+    /// Return the R10 segment finding, which has no frame position.
+    #[must_use]
+    pub fn unprotected_tail(&self, segment: &super::SegmentExtent) -> Option<UnprotectedTail> {
+        self.parity_findings
+            .iter()
+            .find_map(|finding| match finding.kind {
+                crate::v2::ParityFindingKind::UnprotectedTail(length)
+                    if segment.bytes.contains(&finding.offset) =>
+                {
+                    Some(UnprotectedTail {
+                        offset: finding.offset,
+                        length,
+                    })
+                }
+                _ => None,
+            })
+    }
+
     /// Project whole-read framing findings for the file's P7 finding list.
     ///
     /// Findings share the framing step and have no item position, so the
