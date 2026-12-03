@@ -1622,6 +1622,8 @@ fn index_fold_claims_stay_uncompared_without_an_eligible_own_fold() {
 
 #[test]
 fn unreadable_openers_and_unavailable_hashes_delimit_their_own_segments() {
+    use purrdf_gts::v2::forward::OpenerState;
+
     let malformed = include_bytes!("fixtures/v2/P1/header-outcome-unreadable-first.bin");
     let unavailable = include_bytes!("fixtures/v2/P1/lineage-previous-links-unavailable.bin");
     let first = Item::first(unavailable).unwrap().unwrap();
@@ -1648,6 +1650,26 @@ fn unreadable_openers_and_unavailable_hashes_delimit_their_own_segments() {
                 .segment_extents()
                 .eq([(0, 0..second_opener), (1, second_opener..bytes.len())])
         );
+        let segments: Vec<_> = graph.segments_with_extents().collect();
+        if unavailable_hash {
+            assert!(matches!(
+                segments[0].opener,
+                Some(OpenerState::LinksUnavailable { registry, hash_algorithm, .. })
+                    if registry == version && hash_algorithm.get() == 9
+            ));
+        } else {
+            assert!(matches!(
+                segments[0].opener,
+                Some(OpenerState::Unreadable(error))
+                    if error.reason == MalformedReason::UnregisteredValue
+            ));
+        }
+        assert!(matches!(
+            segments[1].opener,
+            Some(OpenerState::Readable { identifier, .. }) if Some(identifier) ==
+                Header::decode(Item::first(supported).unwrap().unwrap())
+                    .unwrap().identifier()
+        ));
 
         let [segment] = graph.skipped_segments.as_slice() else {
             panic!("expected one skipped segment");

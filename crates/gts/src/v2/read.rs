@@ -17,6 +17,7 @@ use purrdf_lex::allocation::try_boxed;
 use purrdf_lex::cbor::{DecodeErrorKind, StructuralError};
 
 use super::canonical::{ReadContentLabelling, ReadLabellingError};
+use super::forward::OpenerState;
 use super::index::{IndexContent, PredicateCounts, StorageIndex};
 use super::parity::{ParityResumption, ParityStream};
 use super::payload::CandidateRefusal;
@@ -58,6 +59,7 @@ pub use frame_wire::{FrameWireResult, PayloadOutcome, PayloadUnchecked};
 use labelling_size::LabellingSize;
 pub(super) use own_segment::OwnSegment;
 use own_segment::OwnSegments;
+pub use own_segment::SegmentExtent;
 pub use references::Visibility;
 pub(super) use references::VisibilityProgress;
 use resync::PastChecks;
@@ -492,6 +494,7 @@ pub struct SkippedSegment {
     pub opener: ReadError,
     /// Item count including the opener and each undelimitable region.
     pub items: usize,
+    state: Option<OpenerState>,
 }
 
 /// A lineage finding at a segment opener.
@@ -1779,7 +1782,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         items.next = items
             .region_counted
             .then(|| self.delimit_item(self.bytes.len(), offset));
-        self.skip_segment(initial)?;
+        self.skip_segment(initial, None)?;
         if let Some(refused) = refusal {
             self.observe_recovery_refusal(refused, opener_end, None);
         }
@@ -2056,6 +2059,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         )?;
         self.remember_own_segment(
             segment.as_ref(),
+            candidate.header,
             start..end,
             ResyncReach::Scanned,
             &HeldItems::default(),
@@ -2148,6 +2152,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             self.open_segment(opener, start..end, None, ResyncReach::Walked, self.items)?;
         self.remember_own_segment(
             segment.as_ref(),
+            opener,
             start..end,
             ResyncReach::Walked,
             &HeldItems::default(),
@@ -2205,10 +2210,13 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 })?;
         }
         let Some(identifier) = header.identifier() else {
-            self.skip_segment(ReadError {
-                offset,
-                failure: ReadFailure::UnavailableHash(header.hash_algorithm()),
-            })?;
+            self.skip_segment(
+                ReadError {
+                    offset,
+                    failure: ReadFailure::UnavailableHash(header.hash_algorithm()),
+                },
+                Some(header),
+            )?;
             self.skipped_registry = Some(registry);
             return Ok(None);
         };
@@ -2303,8 +2311,18 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             + (self.graph.segment_authentication.len() + self.graph.skipped_segments.len()) as u64
     }
 
-    fn skip_segment(&mut self, opener: ReadError) -> Result<(), ReadError> {
+    fn skip_segment(
+        &mut self,
+        opener: ReadError,
+        header: Option<Header<'_>>,
+    ) -> Result<(), ReadError> {
         let offset = opener.offset;
+        let state = header
+            .map(OpenerState::from_header)
+            .or(match opener.failure {
+                ReadFailure::Wire(error) => Some(OpenerState::Unreadable(error)),
+                _ => None,
+            });
         self.skipped_registry = None;
         self.values.set_state_run(None);
         let ordinal = self.next_segment_ordinal();
@@ -2315,6 +2333,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 ordinal,
                 opener,
                 items: 1,
+                state,
             },
         )
         .map_err(|error| ReadError {
@@ -2456,7 +2475,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                                 break;
                             }
                         }
-                        self.skip_segment(original)?;
+                        self.skip_segment(original, None)?;
                     } else if let Some(current) = segment.as_mut() {
                         match (failed.storage_item, &original.failure) {
                             (Some(item), ReadFailure::Wire(error)) => {
@@ -2853,7 +2872,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 ResyncReach::Walked,
                 items_at_opener,
             )?;
-            self.remember_own_segment(active.as_ref(), extent, ResyncReach::Walked, items)?;
+            self.remember_own_segment(active.as_ref(), header, extent, ResyncReach::Walked, items)?;
             return Ok(None);
         }
         let framing_error = |error| ReadError {

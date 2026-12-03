@@ -44,6 +44,34 @@ pub enum OpenerState {
 }
 
 impl OpenerState {
+    pub(in crate::v2) fn from_header(header: Header<'_>) -> Self {
+        let registry = header.registry_version();
+        let hash_algorithm = header.hash_algorithm();
+        match header.identifier() {
+            Some(identifier) => Self::Readable {
+                registry,
+                hash_algorithm,
+                identifier,
+                profile: header.profile(),
+                canonical: header.canonical(),
+                lineage: header.lineage().map(|lineage| Lineage {
+                    previous_head: lineage
+                        .previous_head
+                        .try_into()
+                        .expect("the held hash admits only fixed-width lineage digests"),
+                    ordinal: lineage.ordinal,
+                }),
+            },
+            None => Self::LinksUnavailable {
+                registry,
+                hash_algorithm,
+                profile: header.profile(),
+                canonical: header.canonical(),
+                lineage_ordinal: header.lineage().map(|link| link.ordinal),
+            },
+        }
+    }
+
     pub(super) const fn registry(self) -> Option<NonZeroU64> {
         match self {
             Self::Readable { registry, .. } | Self::LinksUnavailable { registry, .. } => {
@@ -77,40 +105,15 @@ impl SegmentOpener {
         previous: Option<([u8; DIGEST_LENGTH], Option<u64>)>,
         resync: Option<Resynchronization>,
     ) -> Self {
-        let registry = header.registry_version();
-        let hash_algorithm = header.hash_algorithm();
         let (lineage_findings, _) = header.check_lineage(
             segment,
             previous.as_ref().map(|(head, ordinal)| (head, *ordinal)),
         );
-        let state = match header.identifier() {
-            Some(identifier) => OpenerState::Readable {
-                registry,
-                hash_algorithm,
-                identifier,
-                profile: header.profile(),
-                canonical: header.canonical(),
-                lineage: header.lineage().map(|lineage| Lineage {
-                    previous_head: lineage
-                        .previous_head
-                        .try_into()
-                        .expect("the held hash admits only fixed-width lineage digests"),
-                    ordinal: lineage.ordinal,
-                }),
-            },
-            None => OpenerState::LinksUnavailable {
-                registry,
-                hash_algorithm,
-                profile: header.profile(),
-                canonical: header.canonical(),
-                lineage_ordinal: header.lineage().map(|link| link.ordinal),
-            },
-        };
         Self {
             preceding_damage: None,
             segment,
             offset,
-            state,
+            state: OpenerState::from_header(header),
             resync,
             lineage_findings,
         }

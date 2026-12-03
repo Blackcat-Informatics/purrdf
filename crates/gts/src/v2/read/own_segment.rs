@@ -8,8 +8,9 @@ use std::collections::{TryReserveError, VecDeque};
 use purrdf_lex::cbor::StructuralError;
 
 use crate::v2::fields::push;
+use crate::v2::forward::OpenerState;
 use crate::v2::index::IndexFoldClaims;
-use crate::v2::{FrameType, Item, SignatureInputs};
+use crate::v2::{FrameType, Header, Item, SignatureInputs};
 
 use super::state::ReadPoint;
 use super::{
@@ -110,6 +111,19 @@ pub(in crate::v2) struct OwnSegment<'a> {
     lookahead: Lookahead<'a>,
     wire: Range<usize>,
     size: u128,
+    state: OpenerState,
+}
+
+/// Original extent and accepted opener evidence of a whole-read segment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SegmentExtent {
+    /// Zero-based segment ordinal.
+    pub ordinal: u64,
+    /// File-relative byte range counted in the segment's P7 length.
+    pub bytes: Range<usize>,
+    /// Admitted opener fields or a wire error, absent if classification failed.
+    pub opener: Option<OpenerState>,
 }
 
 impl<'a> OwnSegment<'a> {
@@ -171,17 +185,23 @@ impl RdfGraph<'_> {
     /// openers. Torn bytes and the suffix left unread at the item limit are
     /// excluded. Undelimitable regions within a segment are included.
     pub fn segment_extents(&self) -> impl Iterator<Item = (u64, Range<usize>)> + '_ {
+        self.segments_with_extents()
+            .map(|segment| (segment.ordinal, segment.bytes))
+    }
+
+    /// Native opener observations and P7 segment extents, in file order.
+    pub fn segments_with_extents(&self) -> impl Iterator<Item = SegmentExtent> + '_ {
         let mut readable = self
             .own_segments()
-            .map(|segment| (segment.ordinal, segment.offset()))
+            .map(|segment| (segment.ordinal, segment.offset(), Some(segment.state)))
             .peekable();
         let mut skipped = self
             .skipped_segments
             .iter()
-            .map(|segment| (segment.ordinal, segment.opener.offset))
+            .map(|segment| (segment.ordinal, segment.opener.offset, segment.state))
             .peekable();
         let mut next_opener = move || match (readable.peek(), skipped.peek()) {
-            (Some((left, _)), Some((right, _))) if right < left => skipped.next(),
+            (Some((left, ..)), Some((right, ..))) if right < left => skipped.next(),
             (Some(_), _) => readable.next(),
             _ => skipped.next(),
         };
@@ -195,9 +215,9 @@ impl RdfGraph<'_> {
             self.state_source.input().map_or(0, <[u8]>::len)
         };
         core::iter::from_fn(move || {
-            let (ordinal, start) = current?;
+            let (ordinal, start, opener) = current?;
             current = next_opener();
-            let end = current.map_or(last_end, |(_, next)| {
+            let end = current.map_or(last_end, |(_, next, _)| {
                 while recoveries
                     .next_if(|recovery| recovery.offset < next)
                     .is_some()
@@ -210,7 +230,11 @@ impl RdfGraph<'_> {
                     None => next,
                 }
             });
-            Some((ordinal, start..end))
+            Some(SegmentExtent {
+                ordinal,
+                bytes: start..end,
+                opener,
+            })
         })
     }
 
@@ -282,6 +306,7 @@ impl<'a> GraphReader<'a, '_> {
     pub(super) fn remember_own_segment(
         &mut self,
         segment: Option<&Segment<'a>>,
+        header: Header<'_>,
         opener: Range<usize>,
         reach: ResyncReach,
         items: &HeldItems<'a>,
@@ -303,6 +328,7 @@ impl<'a> GraphReader<'a, '_> {
             lookahead: Lookahead::capture(items, segment.file_ordinal, opener.start)?,
             wire: wire..wire,
             size: 0,
+            state: OpenerState::from_header(header),
         };
         push(&mut self.graph.own_segments.0, segment).map_err(error)
     }
