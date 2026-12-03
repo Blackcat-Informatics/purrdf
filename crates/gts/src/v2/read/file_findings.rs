@@ -107,7 +107,10 @@ impl UnopenedFile<'_> {
                 self.recovery.map(FileReportFinding::from),
             ],
             self.end(),
-            u64::from(matches!(self.finding, FileFinding::Damage(_))),
+            u64::from(matches!(
+                self.finding,
+                FileFinding::Damage(FramingDamage::TornTail { .. })
+            )),
         )
     }
 

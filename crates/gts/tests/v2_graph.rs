@@ -4580,6 +4580,10 @@ fn unopened_file_results_keep_the_first_item_extent() {
             &[0x82, 0x01],
             "870280818709810181018101820200820202810181018201000501",
         ),
+        (
+            &[0xff, 0],
+            "870280818708810181018101820200820202810181018201000600",
+        ),
     ] {
         let WholeFileRead::Unopened(result) =
             read_with_file_outcome(input, ReadLimits::default(), &signatures, None).unwrap()
