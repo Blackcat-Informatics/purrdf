@@ -39,7 +39,7 @@ use crate::gts_import_blobs::BlobCollector;
 use purrdf_core::cdt_blank::BlankBinding;
 use purrdf_gts::model::{Diagnostic, OpaqueNode, Signature, StreamableInfo, Suppression};
 use purrdf_gts::reader::{BlobPayload, BlobRefusal, FrameContext};
-use purrdf_gts::segment_decode::{ResolvedSink, SegmentResolver};
+use purrdf_gts::segment_decode::{NativeQuadReplay, ResolvedSink, SegmentResolver};
 use purrdf_hash::hex;
 use purrdf_lex::cbor::Value;
 
@@ -64,6 +64,8 @@ pub use indexed::import_gts_indexed_term;
 /// resolved rows, and maps decode failures onto [`RdfDiagnostic`] locations.
 struct SinkImporter<'a> {
     blobs: Option<BlobCollector<'a>>,
+    frames: Option<&'a mut crate::gts_import_blobs::OpenFrameScratch<'a>>,
+    native_quads: Option<NativeQuadReplay>,
     /// The fallible IR builder we intern terms and push structure into.
     builder: RdfDatasetBuilder,
     /// Out-of-band material accumulated from blob / signature / suppression /
@@ -129,6 +131,8 @@ impl SinkImporter<'_> {
     fn new() -> Self {
         Self {
             blobs: None,
+            frames: None,
+            native_quads: None,
             builder: RdfDatasetBuilder::new(),
             lookaside: RdfLookaside::default(),
             losses: purrdf_core::LossLedger::new(),
@@ -157,6 +161,9 @@ impl ResolvedSink for SinkImporter<'_> {
     fn frame_scratch(
         &mut self,
     ) -> Option<std::io::Result<Box<dyn purrdf_lex::cbor::ReplayStorage>>> {
+        if let Some(frames) = self.frames.as_deref_mut() {
+            return Some(frames());
+        }
         self.blobs.as_mut().and_then(BlobCollector::frame_scratch)
     }
     type Id = TermId;
@@ -278,12 +285,17 @@ impl ResolvedSink for SinkImporter<'_> {
 
     fn push_quad(
         &mut self,
-        _segment_index: u64,
+        segment_index: u64,
         s: TermId,
         p: TermId,
         o: TermId,
         g: Option<TermId>,
     ) -> Result<(), RdfDiagnostic> {
+        if let Some(rows) = self.native_quads.as_mut() {
+            return rows
+                .push(segment_index, purrdf_core::QuadIds { s, p, o, g })
+                .map_err(replay_import_failure);
+        }
         self.builder.push_quad(s, p, o, g)?;
         Ok(())
     }
@@ -709,16 +721,32 @@ where
 fn dictionary_import_failure<E: purrdf_hash::error::NativeError + 'static>(
     cause: E,
 ) -> RdfDiagnostic {
+    import_storage_failure(
+        "rdf-ir-gts-dictionary",
+        "GTS dictionary operation failed",
+        cause,
+    )
+}
+
+fn replay_import_failure(cause: std::io::Error) -> RdfDiagnostic {
+    import_storage_failure(
+        "rdf-ir-gts-replay",
+        "GTS import scratch operation failed",
+        cause,
+    )
+}
+
+fn import_storage_failure<E: purrdf_hash::error::NativeError + 'static>(
+    code: &str,
+    message: &str,
+    cause: E,
+) -> RdfDiagnostic {
     let result = (|| {
         let cause = purrdf_gts::model::retain_native_cause(cause)?;
         let mut resident = purrdf_lex::allocation::Resident;
         let mut memory = purrdf_lex::allocation::Memory::new(&mut resident);
-        RdfDiagnostic::try_error_with_memory(
-            "rdf-ir-gts-dictionary",
-            &"GTS dictionary operation failed",
-            &mut memory,
-        )?
-        .with_native_cause(cause, &mut memory)
+        RdfDiagnostic::try_error_with_memory(code, &message, &mut memory)?
+            .with_native_cause(cause, &mut memory)
     })();
     match result {
         Ok(error) => error,
@@ -769,6 +797,34 @@ pub(crate) fn import_with_collector_limits<'a>(
     finish_collected_import(resolver)
 }
 
+pub(crate) fn import_with_collector_replay<'a>(
+    bytes: &[u8],
+    blobs: BlobCollector<'a>,
+    limits: purrdf_gts::reader::GtsReadLimits,
+    replay: crate::gts_import_blobs::GtsSelectedImportReplay<'a>,
+) -> Result<(GtsBundle, Option<BlobCollector<'a>>), RdfDiagnostic> {
+    let mut importer = SinkImporter::new();
+    importer.blobs = Some(blobs);
+    importer.frames = Some(replay.frames);
+    importer.native_quads =
+        Some(NativeQuadReplay::new(replay.native_quads).map_err(replay_import_failure)?);
+    let [quads, reifiers, annotations] = replay.accepted;
+    let mut resolver = SegmentResolver::new(importer).with_row_storage(
+        quads,
+        reifiers,
+        annotations,
+        replay_import_failure,
+    )?;
+    purrdf_gts::reader::read_to_sink_with_limits(
+        bytes,
+        purrdf_gts::reader::ReadOptions::new(true, None),
+        limits,
+        &mut resolver,
+    )
+    .map_err(crate::gts_core::read_limit_failure)?;
+    finish_collected_import(resolver)
+}
+
 fn finish_collected_import(
     mut resolver: SegmentResolver<SinkImporter<'_>>,
 ) -> Result<(GtsBundle, Option<BlobCollector<'_>>), RdfDiagnostic> {
@@ -784,8 +840,11 @@ fn finish_collected_import(
 }
 
 fn finish_importer(
-    importer: SinkImporter<'_>,
+    mut importer: SinkImporter<'_>,
 ) -> Result<(GtsBundle, Option<BlobCollector<'_>>), RdfDiagnostic> {
+    if let Some(rows) = importer.native_quads.take() {
+        rows.replay_into(&mut importer.builder, replay_import_failure)?;
+    }
     let lookaside = importer.lookaside;
     let losses = importer.losses;
     let dataset = importer.builder.freeze()?;

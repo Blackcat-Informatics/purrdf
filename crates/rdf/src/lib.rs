@@ -115,10 +115,11 @@ pub use gts_import_blobs::{
     DEFAULT_MAX_FRAME_DECODED_BYTES, DEFAULT_MAX_METADATA_BYTES, GtsBlobLimits,
     GtsBlobMetadataSource, GtsBlobOmission, GtsBlobOmissionKind, GtsBlobRecord,
     GtsBlobRetentionRefusal, GtsBlobSelector, GtsBlobStager, GtsBlobUsage, GtsImportWithBlobs,
-    GtsImportedBlob, GtsInlineExport, GtsRefusedBlob, GtsStagedBlob, GtsStagedPayload,
-    import_gts_events_with_blobs, import_gts_events_with_blobs_and_read_limits,
-    import_gts_inline_for_export, import_gts_inline_for_export_with_read_limits,
-    import_gts_inline_to, import_gts_inline_to_with_read_limits,
+    GtsImportedBlob, GtsInlineExport, GtsRefusedBlob, GtsSelectedImportReplay, GtsStagedBlob,
+    GtsStagedPayload, import_gts_events_with_blobs, import_gts_events_with_blobs_and_read_limits,
+    import_gts_events_with_blobs_and_replay, import_gts_inline_for_export,
+    import_gts_inline_for_export_with_read_limits, import_gts_inline_to,
+    import_gts_inline_to_with_read_limits,
 };
 pub use gts_import_graph::import_gts_graph;
 pub use gts_import_sink::{

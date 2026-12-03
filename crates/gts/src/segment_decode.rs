@@ -70,6 +70,7 @@ use crate::reader::{BlobPayload, BlobRefusal, FrameContext, StreamingSink};
 const STATE_DROPPED: &str = "resolution storage dropped component state";
 
 mod rows;
+pub use rows::NativeQuadReplay;
 use rows::Rows;
 mod storage;
 pub use storage::{
