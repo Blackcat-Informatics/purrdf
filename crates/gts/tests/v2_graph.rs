@@ -1234,18 +1234,20 @@ fn canonical_labelling_observes_claim_and_capacity_before_comparing() {
     let refused = include_bytes!("fixtures/v2/P7/canonical__check__refused.bin");
     let mut small = ReadCapacity::default();
     small.payload.decoded_bytes_per_frame = 203;
-    for (graph, expected, structure, storage) in [
+    for (graph, expected, structure, storage, expected_wire) in [
         (
             second(not_claimed),
             CanonicalLabellingUnchecked::NotClaimed,
             CanonicalStructureCheck::NotClaimed,
             CanonicalStorageCheck::NotClaimed,
+            "85f48202058202058202058101",
         ),
         (
             second_at_capacity(index, small),
             CanonicalLabellingUnchecked::ExceedsCapacity,
             CanonicalStructureCheck::ExceedsCapacity,
             CanonicalStorageCheck::ExceedsCapacity,
+            "85f58202028202028202028101",
         ),
         (
             second(refused),
@@ -1256,6 +1258,7 @@ fn canonical_labelling_observes_claim_and_capacity_before_comparing() {
                 difference: purrdf_gts::v2::CanonicalStructureDifference::Terms,
             },
             CanonicalStorageCheck::EncoderNotHeld,
+            "85f581038202038202048202820301",
         ),
     ] {
         let report = graph
@@ -1268,6 +1271,9 @@ fn canonical_labelling_observes_claim_and_capacity_before_comparing() {
         assert_eq!(canonical.labelling, Unchecked(expected));
         assert_eq!(canonical.structure, structure);
         assert_eq!(canonical.storage, storage);
+        let mut wire = Vec::new();
+        canonical.write_read_result(&mut wire).unwrap();
+        assert_eq!(wire, purrdf_hash::hex::decode(expected_wire).unwrap());
     }
 }
 

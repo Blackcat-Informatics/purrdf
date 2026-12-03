@@ -8,9 +8,101 @@ use purrdf_lex::cbor::head;
 
 use crate::v2::fields::write_option;
 use crate::v2::{
-    RebuildResult, RebuildState, SignatureCheck, SignatureInvalid, SignatureStatus,
-    SignatureUnverified,
+    CanonicalDifferenceReason, CanonicalLabellingCheck, CanonicalLabellingDifference,
+    CanonicalLabellingUnchecked, CanonicalStorageCheck, CanonicalStructureCheck,
+    CanonicalStructureDifference, RebuildResult, RebuildState, SegmentCanonicalCheck,
+    SignatureCheck, SignatureInvalid, SignatureStatus, SignatureUnverified, Visibility,
 };
+
+impl SegmentCanonicalCheck {
+    /// Write the P7 canonical result, independently of the corresponding finding.
+    ///
+    /// # Errors
+    /// Returns the sink error if the record cannot be written.
+    pub fn write_read_result<W: Write + ?Sized>(self, sink: &mut W) -> io::Result<()> {
+        sink.write_all(&[0x85, 0xf4 + u8::from(self.claimed)])?;
+        sink.write_all(match self.structure {
+            CanonicalStructureCheck::Verified => &[0x81, 1],
+            CanonicalStructureCheck::NotClaimed => &[0x82, 2, 5],
+            CanonicalStructureCheck::ExceedsCapacity => &[0x82, 2, 2],
+            CanonicalStructureCheck::Failed { .. } => &[0x81, 3],
+        })?;
+        sink.write_all(match self.labelling {
+            CanonicalLabellingCheck::Verified => &[0x81, 1],
+            CanonicalLabellingCheck::Failed { .. } => &[0x81, 3],
+            CanonicalLabellingCheck::Unchecked(CanonicalLabellingUnchecked::ExceedsCapacity) => {
+                &[0x82, 2, 2]
+            }
+            CanonicalLabellingCheck::Unchecked(CanonicalLabellingUnchecked::LabellingRefused) => {
+                &[0x82, 2, 3]
+            }
+            CanonicalLabellingCheck::Unchecked(CanonicalLabellingUnchecked::NotClaimed) => {
+                &[0x82, 2, 5]
+            }
+        })?;
+        let storage = match self.storage {
+            CanonicalStorageCheck::NotClaimed => 5,
+            CanonicalStorageCheck::ExceedsCapacity => 2,
+            CanonicalStorageCheck::EncoderNotHeld => 4,
+        };
+        sink.write_all(&[0x82, 2, storage])?;
+        write_option(sink, self.first_difference, |sink, difference| {
+            sink.write_all(&[0x82, canonical_check_code(difference.reason)])?;
+            head::write_head(sink, 0, difference.position as u64)
+        })
+    }
+}
+
+const fn canonical_check_code(reason: CanonicalDifferenceReason) -> u8 {
+    use CanonicalLabellingDifference::{BlankLabels, ContentDigest};
+    use CanonicalStructureDifference::{
+        Bindings, BlobRegion, Commit, FrameSequence, Header, Index, Rows, Suppression, Terms,
+        ValueRegion,
+    };
+    match reason {
+        CanonicalDifferenceReason::Structure(rule) => match rule {
+            Header => 1,
+            FrameSequence => 2,
+            Terms => 3,
+            Rows => 4,
+            ValueRegion => 5,
+            BlobRegion => 6,
+            Bindings => 7,
+            Suppression => 8,
+            Commit => 9,
+            Index => 10,
+        },
+        CanonicalDifferenceReason::Labelling(BlankLabels) => 11,
+        CanonicalDifferenceReason::Labelling(ContentDigest) => 12,
+    }
+}
+
+impl Visibility {
+    /// Write the deterministic P7 visibility state.
+    ///
+    /// # Errors
+    /// Returns the sink error if the record cannot be written.
+    pub fn write_read_result<W: Write + ?Sized>(self, sink: &mut W) -> io::Result<()> {
+        match self {
+            Self::Complete {
+                unauthenticated_suppress,
+            } => {
+                sink.write_all(&[0x82, 1])?;
+                head::write_head(sink, 0, unauthenticated_suppress)
+            }
+            Self::Incomplete {
+                unfolded_suppress,
+                unopened_sealed,
+                unauthenticated_suppress,
+            } => {
+                sink.write_all(&[0x84, 2])?;
+                head::write_head(sink, 0, unfolded_suppress)?;
+                head::write_head(sink, 0, unopened_sealed)?;
+                head::write_head(sink, 0, unauthenticated_suppress)
+            }
+        }
+    }
+}
 
 impl RebuildResult {
     /// Write the deterministic P7 rebuild record for this declaration.

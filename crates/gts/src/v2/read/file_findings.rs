@@ -6,7 +6,9 @@ use std::io::{self, Write};
 
 use purrdf_lex::cbor::head;
 
-use super::{FileEnd, FramingDamage, ItemRefusal, RdfGraph, report_header::ReportHeader};
+use super::{
+    FileEnd, FramingDamage, ItemRefusal, RdfGraph, Visibility, report_header::ReportHeader,
+};
 use crate::v2::fields::{push, write_option};
 
 /// A file-level dispatch or framing finding from a whole read over a byte slice.
@@ -86,7 +88,9 @@ impl UnopenedFile<'_> {
             recovery.write(sink)?;
         }
         // The content digest is absent and visibility is complete with no suppressions.
-        sink.write_all(&[0x81, 1, 0x82, 1, 0, self.end().wire_code(), left_out])
+        sink.write_all(&[0x81, 1])?;
+        Visibility::default().write_read_result(sink)?;
+        sink.write_all(&[self.end().wire_code(), left_out])
     }
 
     /// Write the whole P7 read record with the capabilities and inputs used.
