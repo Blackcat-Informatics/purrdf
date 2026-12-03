@@ -132,7 +132,15 @@ impl SegmentedSession {
         &self,
         record: crate::ir::source_directory::SourceRecord,
     ) -> Result<crate::QuadIds<GlobalTermId>, SegmentedError> {
-        let table = match record.stream {
+        self.row_at(record.stream, u64::from(record.ordinal))
+    }
+
+    pub(super) fn row_at(
+        &self,
+        stream: StatisticsStream,
+        ordinal: u64,
+    ) -> Result<crate::QuadIds<GlobalTermId>, SegmentedError> {
+        let table = match stream {
             StatisticsStream::Asserted => 0,
             StatisticsStream::Reifiers => 1,
             StatisticsStream::Annotations => 2,
@@ -140,7 +148,7 @@ impl SegmentedSession {
         format::decode_quad(&self.fixed_record::<32>(
             self.header.streams[table],
             format::QUADS,
-            u64::from(record.ordinal),
+            ordinal,
         )?)
     }
 
@@ -203,7 +211,7 @@ impl SegmentedSession {
         self.fixed_record(stream, format::statistics_kind(section), ordinal)
     }
 
-    fn fixed_record<const N: usize>(
+    pub(super) fn fixed_record<const N: usize>(
         &self,
         stream: super::Stream,
         kind: u8,

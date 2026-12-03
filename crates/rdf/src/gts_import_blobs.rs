@@ -406,6 +406,65 @@ pub fn import_gts_events_with_blobs_and_read_limits(
     import_gts_events_with_blobs_impl(bytes, selectors, limits, Some(read_limits))
 }
 
+type ReplaySlot = Box<dyn purrdf_lex::cbor::ReplayStorage>;
+pub(crate) type OpenFrameScratch<'a> = dyn FnMut() -> std::io::Result<ReplaySlot> + 'a;
+
+/// Caller-owned storage for a strict selected-blob import. Nothing in this
+/// storage becomes an independently publishable dataset or selected payload.
+pub struct GtsSelectedImportReplay<'a> {
+    pub(crate) frames: &'a mut OpenFrameScratch<'a>,
+    pub(crate) accepted: [ReplaySlot; 3],
+    pub(crate) native_quads: ReplaySlot,
+}
+
+purrdf_hash::debug_non_exhaustive!(['a] GtsSelectedImportReplay<'a> {});
+
+impl<'a> GtsSelectedImportReplay<'a> {
+    /// Use a fresh scratch object per transformed frame, three independent
+    /// accepted row streams (quads, reifiers, annotations), and a resolved
+    /// native quad stream spanning every segment.
+    pub fn new(
+        frames: &'a mut impl FnMut() -> std::io::Result<ReplaySlot>,
+        accepted: [ReplaySlot; 3],
+        native_quads: ReplaySlot,
+    ) -> Self {
+        Self {
+            frames,
+            accepted,
+            native_quads,
+        }
+    }
+}
+
+/// Import only the requested blobs alongside the native dataset using
+/// caller-owned frame and row staging.
+///
+/// Selection, payload verification, and returned diagnostics follow
+/// [`import_gts_events_with_blobs_and_read_limits`]. The native quad builder
+/// reserves from the count of accepted, resolved occurrences, then applies
+/// ordinary deduplication and native validation. Unselected blob payloads are
+/// not exported into an all-inline staging store.
+///
+/// # Errors
+/// Returns the original selected-blob, read, scratch, or native failure.
+/// No failed replay or unresolved selection publishes a bundle.
+pub fn import_gts_events_with_blobs_and_replay<'a>(
+    bytes: &[u8],
+    selectors: &[GtsBlobSelector<'a>],
+    limits: GtsBlobLimits,
+    read_limits: purrdf_gts::reader::GtsReadLimits,
+    replay: GtsSelectedImportReplay<'a>,
+) -> Result<GtsImportWithBlobs, RdfDiagnostic> {
+    let collector = BlobCollector::new(selectors, limits)?;
+    let (bundle, collector) = crate::gts_import_sink::import_with_collector_replay(
+        bytes,
+        collector,
+        read_limits,
+        replay,
+    )?;
+    finish_selected_import(bundle, collector)
+}
+
 fn import_gts_events_with_blobs_impl(
     bytes: &[u8],
     selectors: &[GtsBlobSelector<'_>],
@@ -421,6 +480,13 @@ fn import_gts_events_with_blobs_impl(
         ),
         None => crate::gts_import_sink::import_with_collector(bytes, Some(collector)),
     }?;
+    finish_selected_import(bundle, collector)
+}
+
+fn finish_selected_import(
+    bundle: GtsBundle,
+    collector: Option<BlobCollector<'_>>,
+) -> Result<GtsImportWithBlobs, RdfDiagnostic> {
     // The fold hands the collector straight back, so this cannot be None today.
     // It is still a hard error rather than a panic: an internal invariant that
     // fails should surface as a diagnostic on a Result-returning API, not abort

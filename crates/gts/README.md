@@ -49,9 +49,22 @@ observation. The result retains all six dimensions and their ordered findings.
 order with a closing index, parity, item offsets, and a locator. It labels
 the fold under a caller-supplied capacity before writing the opener.
 
+Use `v2::SegmentWriter::new_live` for the live stream profile. The writer
+emits parity after each item that completes a full span and commits after
+200 ordinary frames unless the caller commits sooner. Use
+`v2::write_live_indexed_rdf_segment` to close an RDF stream with an index
+and final parity. Declaring the stream profile when compacting does not
+change the canonical frame order or insert additional commits.
+
 Use `v2::forward::Stream` to feed consecutive byte chunks and receive
 settled frame and content events. A `ResultCursor` tracks temporary frame
 results and summary changes at the current prefix or a declared end.
+Both readers check commit cadence and due parity placement when the header
+declares the stream profile. The whole reader returns typed
+`profile_violations`. In a forward read, retain settled `Event::Profile`
+records and apply `PointChange::Profile` separately. When the cursor
+withdraws a temporary finding, keep any settled finding at the same
+segment, item position and check.
 A generation 1 opener selects the legacy graph reader. If a large opener
 extends beyond the retained prefix, supply the original immutable input to
 `first_generation_graph_from` at a declared end or source failure. The

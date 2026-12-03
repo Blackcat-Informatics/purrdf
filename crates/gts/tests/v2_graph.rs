@@ -10,13 +10,13 @@ use purrdf_core::canonical_labelling::{
 };
 use purrdf_gts::reader::GtsReadResource;
 use purrdf_gts::v2::{
-    ContentError, ContentLabellingRefusal, DetectionCapacity, FileEnd, FrameField, FramingDamage,
-    Header, IndexStorageItem, IndexStorageProblem, Item, ItemKind, Line, Lineage, LineageFinding,
-    LinkState, MalformedReason, ParityFindingKind, ParityRepairFailure, PayloadDamage,
-    PayloadOutcome, PayloadRefusal, PayloadUnchecked, RdfFold, RdfGraph, ReadCapacity, ReadFailure,
-    ReadGraph, ReadLimits, RebuildState, ResyncPast, ResyncReach, SegmentWriteError, SegmentWriter,
-    SignatureStatus, SignatureUnverified, Term, UnknownFrameType, ValueName, read,
-    read_with_limits, write_header, write_indexed_rdf_segment,
+    ContentError, ContentLabellingRefusal, DetectionCapacity, DistributionCheck, FileEnd,
+    FrameField, FramingDamage, Header, IndexStorageItem, IndexStorageProblem, Item, ItemKind, Line,
+    Lineage, LineageFinding, LinkState, MalformedReason, ParityFindingKind, ParityRepairFailure,
+    PayloadDamage, PayloadOutcome, PayloadRefusal, PayloadUnchecked, ProfileCheck, RdfFold,
+    RdfGraph, ReadCapacity, ReadFailure, ReadGraph, ReadLimits, RebuildState, ResyncPast,
+    ResyncReach, SegmentWriteError, SegmentWriter, SignatureStatus, SignatureUnverified, Term,
+    UnknownFrameType, ValueName, read, read_with_limits, write_header, write_indexed_rdf_segment,
 };
 use purrdf_lex::cbor::{DecodeErrorKind, StructuralError, head};
 
@@ -78,25 +78,279 @@ fn long_form_envelope_stays_opaque_and_preserves_the_opener_link() {
 }
 
 #[test]
-fn unchecked_profiles_are_reported_once_per_readable_segment() {
+fn implemented_profiles_are_checked_and_unknown_profiles_remain_unchecked() {
     let dist = include_bytes!("fixtures/v2/P7/profile__not-checked.profile-dist.bin");
     let unknown = include_bytes!("fixtures/v2/P7/profile__not-checked.profile-99.bin");
     let plain = SegmentWriter::new(Vec::new()).unwrap().into_inner();
     let bytes = [dist.as_slice(), &plain, unknown.as_slice()].concat();
     let graph = second(&bytes);
-    let [first, last] = graph.unchecked_profiles.as_slice() else {
-        panic!("the dist and unknown profiles are unchecked");
+    let [unchecked] = graph.unchecked_profiles.as_slice() else {
+        panic!("only the unknown profile remains unchecked");
     };
     assert_eq!(
-        (first.segment, first.offset, first.profile.get()),
-        (0, 0, 1)
-    );
-    assert_eq!(
-        (last.segment, last.offset, last.profile.get()),
+        (unchecked.segment, unchecked.offset, unchecked.profile.get()),
         (2, dist.len() + plain.len(), 99),
     );
+    let not_alone = graph
+        .profile_violations
+        .iter()
+        .find(|finding| {
+            finding.segment == 0
+                && finding.check == ProfileCheck::Distribution(DistributionCheck::NotAlone)
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "the distribution segment reports the other file segments: {:?}",
+                graph.profile_violations
+            )
+        });
+    assert_eq!(not_alone.count, Some(3));
     assert_eq!(graph.unsupported_registries, [] as [(usize, NonZeroU64); 0]);
     assert!(graph.into_complete_rdf().unwrap().lines().count() > 0);
+}
+
+#[test]
+fn stream_profile_live_writer_places_cadence_commit_after_due_parity() {
+    use purrdf_gts::v2::{FrameType, Profile};
+
+    let mut writer = SegmentWriter::new_live(Vec::new()).unwrap();
+    writer.add_blob(b"committed by the caller", None).unwrap();
+    writer.add_commit().unwrap();
+    for _ in 0..199 {
+        writer.add_blob(b"cadence frame", None).unwrap();
+    }
+    // This item crosses a full span and reaches the 200-frame commit cadence.
+    let crossing = writer.add_blob(&vec![7; 4 * 1024 * 1024], None).unwrap();
+    writer.add_blob(b"the next interval", None).unwrap();
+    let bytes = writer.into_inner();
+    let header = Header::decode(Item::first(&bytes).unwrap().unwrap()).unwrap();
+    assert_eq!(header.profile().unwrap().get(), Profile::Stream as u64);
+    assert_eq!(header.registry_version().get(), 1);
+
+    let graph = second(&bytes);
+    assert_eq!(graph.invalid_commits, []);
+    assert_eq!(graph.unchecked_profiles, []);
+    assert_eq!(graph.profile_violations, []);
+    let frames = &graph.frame_wire;
+    let kind = |index: usize| frames[index].frame_type.unwrap();
+    assert_eq!(kind(1), FrameType::Commit as u64);
+    assert_eq!(kind(202), FrameType::Parity as u64);
+    assert_eq!(kind(203), FrameType::Commit as u64);
+    assert_eq!(kind(204), FrameType::Blob as u64);
+    assert!(frames[201].length > 4 * 1024 * 1024);
+    assert!(graph.blobs.iter().any(|blob| blob.name.digest == crossing));
+    assert!(
+        graph
+            .parity_findings
+            .iter()
+            .all(|finding| matches!(finding.kind, ParityFindingKind::UnprotectedTail(_)))
+    );
+    assert_eq!(
+        graph.segment_durability[0].uncommitted_tail.unwrap().count,
+        1
+    );
+}
+
+#[test]
+fn stream_profile_retracts_the_overlong_projection_when_a_commit_heals() {
+    use purrdf_gts::v2::forward::{Event, PointChange, ResultCursor, Stream};
+    use purrdf_gts::v2::{FrameType, ProfileCheck, StreamCheck};
+
+    let mut writer = SegmentWriter::new_live(Vec::new()).unwrap();
+    for _ in 0..200 {
+        writer.add_blob(b"live", None).unwrap();
+    }
+    writer.add_blob(b"witness", None).unwrap();
+    let mut bytes = writer.into_inner();
+    let graph = second(&bytes);
+    let commit = graph.frame_wire[200];
+    assert_eq!(commit.frame_type, Some(FrameType::Commit as u64));
+    let cut = commit.offset + commit.length;
+    let item = Item::first(&bytes[commit.offset..cut]).unwrap().unwrap();
+    let signature_bytes = item
+        .frame()
+        .unwrap()
+        .unwrap()
+        .field(FrameField::Signatures)
+        .len();
+    bytes[cut - signature_bytes - 32..cut - signature_bytes].fill(0);
+    assert_eq!(second(&bytes[..commit.offset]).profile_violations, []);
+    let graph = second(&bytes[..cut]);
+    let [expected] = graph.profile_violations.as_slice() else {
+        panic!("the unhealed commit must be counted in the interval");
+    };
+    assert_eq!(
+        expected.check,
+        ProfileCheck::Stream(StreamCheck::CommitInterval)
+    );
+    assert_eq!(expected.position, Some(201));
+    assert_eq!(expected.count, Some(201));
+
+    let mut stream = Stream::new(ReadCapacity::default());
+    let mut cursor = ResultCursor::default();
+    let no_settled_finding = |event: Event<'_>| assert!(!matches!(event, Event::Profile(_)));
+    stream.feed(&bytes[..cut], no_settled_finding).unwrap();
+    let initial = stream.result_delta(true, &mut cursor, |_| {}).unwrap();
+    assert!(initial.iter().any(|change| change
+        == PointChange::Profile {
+            finding: *expected,
+            present: true,
+        }));
+    stream.feed(&bytes[cut..], no_settled_finding).unwrap();
+    let extended = stream.result_delta(true, &mut cursor, |_| {}).unwrap();
+    assert!(extended.iter().any(|change| change
+        == PointChange::Profile {
+            finding: *expected,
+            present: false,
+        }));
+    assert_eq!(second(&bytes).profile_violations, []);
+
+    let mut failed = Stream::new(ReadCapacity::default());
+    let mut cursor = ResultCursor::default();
+    failed.feed(&bytes[..cut], no_settled_finding).unwrap();
+    failed.read_failed(7);
+    let result = failed.result_delta(true, &mut cursor, |_| {}).unwrap();
+    assert!(
+        result
+            .iter()
+            .any(|change| change == PointChange::FileEnd(FileEnd::NotRead))
+    );
+    assert!(result.iter().any(|change| change
+        == PointChange::Profile {
+            finding: *expected,
+            present: true,
+        }));
+}
+
+#[test]
+fn stream_profile_requires_full_span_parity_only_after_the_next_ordinary_frame() {
+    use purrdf_gts::v2::forward::{Event, PointChange, ResultCursor, Stream};
+    use purrdf_gts::v2::{FrameType, ProfileCheck, StreamCheck};
+
+    let mut writer = SegmentWriter::new_live(Vec::new()).unwrap();
+    writer.add_blob(&vec![3; 4 * 1024 * 1024], None).unwrap();
+    writer
+        .add_blob(b"make the preceding span due", None)
+        .unwrap();
+    let intact = writer.into_inner();
+    let graph = second(&intact);
+    assert_eq!(graph.profile_violations, []);
+    let [reaching, parity, _later] = graph.frame_wire.as_slice() else {
+        panic!("the first blob reaches one full span");
+    };
+    assert_eq!(parity.frame_type, Some(FrameType::Parity as u64));
+    assert_eq!(second(&intact[..parity.offset]).profile_violations, []);
+
+    let parity_end = parity.offset + parity.length;
+    let item = Item::first(&intact[parity.offset..parity_end])
+        .unwrap()
+        .unwrap();
+    let frame = item.frame().unwrap().unwrap();
+    let payload_end = parity_end
+        - frame.field(FrameField::Identifier).len()
+        - frame.field(FrameField::Signatures).len();
+    let mut damaged = intact.clone();
+    damaged[payload_end - 1] ^= 1;
+    let removed = [&intact[..parity.offset], &intact[parity_end..]].concat();
+    for (bytes, damaged) in [(&removed, false), (&damaged, true)] {
+        let graph = second(bytes);
+        assert_eq!(
+            graph
+                .parity_findings
+                .iter()
+                .any(|finding| finding.kind == ParityFindingKind::Damaged),
+            damaged,
+        );
+        let [expected] = graph.profile_violations.as_slice() else {
+            panic!("the later blob makes exactly one full span due");
+        };
+        assert_eq!(
+            expected.check,
+            ProfileCheck::Stream(StreamCheck::ParityMissing)
+        );
+        assert_eq!(expected.position, Some(reaching.position as u64));
+        assert_eq!(expected.count, Some(1));
+
+        let mut reports = Vec::new();
+        let mut stream = Stream::new(ReadCapacity::default());
+        for chunk in bytes.chunks(65_521) {
+            stream
+                .feed(chunk, |event| {
+                    if let Event::Profile(finding) = event {
+                        reports.push(finding);
+                    }
+                })
+                .unwrap();
+        }
+        let mut cursor = ResultCursor::default();
+        let end = stream.result_delta(true, &mut cursor, |_| {}).unwrap();
+        reports.extend(end.iter().filter_map(|change| match change {
+            PointChange::Profile {
+                finding,
+                present: true,
+            } => Some(finding),
+            _ => None,
+        }));
+        assert_eq!(reports, [*expected]);
+    }
+}
+
+#[test]
+fn stream_profile_keeps_distinct_reaching_opaque_items_until_parity_is_due() {
+    use purrdf_gts::v2::forward::{Event, PointChange, ResultCursor, Stream};
+
+    let mut writer = SegmentWriter::new_live(Vec::new()).unwrap();
+    writer
+        .add_blob(b"make both preceding spans due", None)
+        .unwrap();
+    let written = writer.into_inner();
+    let opener = Item::first(&written).unwrap().unwrap().bytes();
+    let mut bytes = opener.to_vec();
+    let opaque_payload = vec![5; 4 * 1024 * 1024];
+    head::write_bytes(&mut bytes, &opaque_payload).unwrap();
+    head::write_bytes(&mut bytes, &opaque_payload).unwrap();
+    let cut = bytes.len();
+    assert_eq!(second(&bytes).profile_violations, []);
+    bytes.extend_from_slice(&written[opener.len()..]);
+    // Force the last ordinary frame through the provisional observation.
+    let item = Item::first(&bytes[cut..]).unwrap().unwrap();
+    let frame = item.frame().unwrap().unwrap();
+    let identifier_end = bytes.len() - frame.field(FrameField::Signatures).len();
+    bytes[identifier_end - 32..identifier_end].fill(0);
+    let graph = second(&bytes);
+    let want = &graph.profile_violations;
+    assert_eq!(
+        want.iter()
+            .map(|f| (f.position, f.count))
+            .collect::<Vec<_>>(),
+        [(Some(1), Some(1)), (Some(2), Some(1)),]
+    );
+
+    let mut stream = Stream::new(ReadCapacity::default());
+    let mut cursor = ResultCursor::default();
+    let no_settled_finding = |event: Event<'_>| assert!(!matches!(event, Event::Profile(_)));
+    for chunk in bytes[..cut].chunks(65_521) {
+        stream.feed(chunk, no_settled_finding).unwrap();
+    }
+    let before = stream.result_delta(false, &mut cursor, |_| {}).unwrap();
+    assert!(
+        !before
+            .iter()
+            .any(|change| matches!(change, PointChange::Profile { .. }))
+    );
+    stream.feed(&bytes[cut..], no_settled_finding).unwrap();
+    let end = stream.result_delta(true, &mut cursor, |_| {}).unwrap();
+    let found: Vec<_> = end
+        .iter()
+        .filter_map(|change| match change {
+            PointChange::Profile {
+                finding,
+                present: true,
+            } => Some(finding),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(&found, want);
 }
 
 #[test]

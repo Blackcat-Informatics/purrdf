@@ -20,12 +20,30 @@ pub struct FrameWireResult {
     pub length: usize,
     /// Deterministic frame type code as read, including unknown codes.
     pub frame_type: Option<u64>,
+    /// Decoded payload length when the field is a deterministic unsigned integer.
+    pub decoded_length: Option<u64>,
+    /// Encoded length of the content element, including its CBOR head.
+    pub content_length: u64,
+    /// Encoded length of the stored payload element, including its CBOR head.
+    pub payload_length: u64,
+    /// Encoded length of the signatures element, including its CBOR head.
+    pub signatures_length: u64,
+    pub(in crate::v2) profile: FrameProfileFacts,
     /// Link verdict, after checking a final witness where applicable.
     pub link: LinkState,
     /// The payload verdict without retaining the decoded bytes.
     pub payload: PayloadOutcome,
     /// Verdict of the stored check when the storage form provides one.
     pub stored: Option<StoredState>,
+}
+
+/// Already-checked frame facts needed only by declared profile policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::v2) struct FrameProfileFacts {
+    /// Whether this frame is a valid P5 commit.
+    pub(in crate::v2) valid_commit: bool,
+    /// Whether the signatures element has the P6 record grammar.
+    pub(in crate::v2) signatures_valid: bool,
 }
 
 /// The payload outcome recorded separately from the link and stored checks.

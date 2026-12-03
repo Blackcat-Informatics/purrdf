@@ -37,7 +37,7 @@ pub(crate) use compact::ConstructedCanonical;
 pub(super) use compact::write_structure;
 pub use compact::{Compaction, CompactionOutcome, CompactionStop, compact, compact_segment};
 pub use cosign::{CoSignError, append_cosigned_commit};
-pub use index::write_indexed_rdf_segment;
+pub use index::{write_indexed_rdf_segment, write_live_indexed_rdf_segment};
 pub use rdf::{rdf_segment_bytes, write_rdf_segment};
 pub(super) use references::ReferenceRecords;
 pub use sealing::{Audience, PrivatePack, RecipientWriter, SealedWriteError, WrapRecipient};
@@ -150,6 +150,7 @@ pub struct SegmentWriter<W> {
     index: Option<Box<index::IndexObservations>>,
     compression: Option<CompressionParameters>,
     flush_frames: bool,
+    live_interval: Option<u64>,
 }
 
 impl<W: Write> SegmentWriter<W> {
@@ -171,6 +172,28 @@ impl<W: Write> SegmentWriter<W> {
     pub fn new_with_parity(sink: W) -> io::Result<Self> {
         let parity = try_boxed(Recorder::new()?).map_err(io::Error::other)?;
         Self::open(sink, Some(parity), None, None, None)
+    }
+
+    /// Start a live stream with the stream profile, commit cadence and parity.
+    ///
+    /// Full spans receive parity as they are reached. The caller can commit a
+    /// short interval explicitly. Extracting the sink leaves a live prefix.
+    ///
+    /// # Errors
+    /// Returns an error if allocation or the header write fails.
+    pub fn new_live(sink: W) -> io::Result<Self> {
+        let parity = try_boxed(Recorder::new()?).map_err(io::Error::other)?;
+        Self::open_live(sink, parity, None)
+    }
+
+    fn open_live(
+        sink: W,
+        parity: Box<Recorder>,
+        index: Option<Box<index::IndexObservations>>,
+    ) -> io::Result<Self> {
+        let mut writer = Self::open(sink, Some(parity), index, Some(Profile::Stream), None)?;
+        writer.live_interval = Some(0);
+        Ok(writer)
     }
 
     fn open(
@@ -232,6 +255,7 @@ impl<W: Write> SegmentWriter<W> {
             index,
             compression,
             flush_frames: false,
+            live_interval: None,
         })
     }
 
@@ -246,6 +270,7 @@ impl<W: Write> SegmentWriter<W> {
             index: Some(index),
             compression: None,
             flush_frames: true,
+            live_interval: None,
         }
     }
 
@@ -402,6 +427,16 @@ impl<W: Write> SegmentWriter<W> {
             .append(&identifier)
             .map_err(SegmentWriteError::RangeFull)?;
         self.head = Some(identifier);
+        if let Some(interval) = &mut self.live_interval {
+            if frame_type == FrameType::Commit {
+                *interval = 0;
+            } else {
+                *interval += 1;
+                if *interval == super::profile::COMMIT_CADENCE {
+                    self.add_commit()?;
+                }
+            }
+        }
         Ok(identifier)
     }
 }
@@ -602,6 +637,128 @@ mod tests {
     use crate::v2::{
         ContentError, MalformedReason, RdfFold, ReadCapacity, ReadFailure, ReadGraph, Term, read,
     };
+
+    #[test]
+    fn stream_profile_counts_through_a_linked_commit_with_an_invalid_count() {
+        use crate::v2::forward::{Event, ResultCursor, Stream};
+        use crate::v2::{Profile, ProfileCheck, StreamCheck};
+
+        let mut writer =
+            SegmentWriter::open(Vec::new(), None, None, Some(Profile::Stream), None).unwrap();
+        for _ in 0..200 {
+            writer.add_blob(b"before the invalid commit", None).unwrap();
+        }
+        let root = writer.range.root();
+        writer
+            .append(FrameType::Commit, &[], |sink| {
+                super::write_commit_content(sink, 199, &root)
+            })
+            .unwrap();
+        for _ in 0..200 {
+            writer.add_blob(b"after the invalid commit", None).unwrap();
+        }
+        writer.add_commit().unwrap();
+        let bytes = writer.into_inner();
+        let ReadGraph::Second(graph) = read(&bytes, ReadCapacity::default()).unwrap() else {
+            panic!("expected a stream profile segment");
+        };
+        assert_eq!(graph.invalid_commits.len(), 1);
+        let [expected] = graph.profile_violations.as_slice() else {
+            panic!("the linked but invalid commit must not split the interval");
+        };
+        assert_eq!(
+            expected.check,
+            ProfileCheck::Stream(StreamCheck::CommitInterval)
+        );
+        assert_eq!(expected.position, Some(201));
+        assert_eq!(expected.count, Some(401));
+
+        let mut stream = Stream::new(ReadCapacity::default());
+        let mut findings = Vec::new();
+        for chunk in bytes.chunks(4_093) {
+            stream
+                .feed(chunk, |event| {
+                    if let Event::Profile(finding) = event {
+                        findings.push(finding);
+                    }
+                })
+                .unwrap();
+        }
+        assert_eq!(findings, [*expected]);
+        let mut cursor = ResultCursor::default();
+        assert!(
+            !stream
+                .result_delta(true, &mut cursor, |_| {})
+                .unwrap()
+                .iter()
+                .any(|change| {
+                    matches!(change, crate::v2::forward::PointChange::Profile { .. })
+                })
+        );
+    }
+
+    #[test]
+    fn profile_violation_does_not_change_p7_secure_acceptance() {
+        use crate::cose::SigningKeyRef;
+        use crate::v2::secure::{Decision, Policy, SecureStream, observe_whole};
+        use crate::v2::{HeldKey, Profile, ReadLimits, SignatureInputs};
+
+        let key = purrdf_ed25519::SigningKey::from_bytes(&[17; 32]);
+        let mut writer =
+            SegmentWriter::open(Vec::new(), None, None, Some(Profile::Stream), None).unwrap();
+        for _ in 0..201 {
+            writer.add_blob(b"overlong live interval", None).unwrap();
+        }
+        writer
+            .add_signed_commit(&[SigningKeyRef::Ed25519(&key)])
+            .unwrap();
+        let bytes = writer.into_inner();
+
+        let ReadGraph::Second(unverified) = read(&bytes, ReadCapacity::default()).unwrap() else {
+            panic!("expected a stream profile segment");
+        };
+        let [finding] = unverified.profile_violations.as_slice() else {
+            panic!("the overlong interval must have one profile violation");
+        };
+        assert_eq!(
+            finding.check,
+            crate::v2::ProfileCheck::Stream(crate::v2::StreamCheck::CommitInterval)
+        );
+
+        let key_id = unverified.signatures[0].checks[0].key_id;
+        let public = key.verifying_key().to_bytes();
+        let inputs = || {
+            SignatureInputs::new(
+                vec![key_id],
+                vec![HeldKey {
+                    key_id,
+                    algorithm: 1,
+                    public_key: &public,
+                }],
+            )
+        };
+        let required = [key_id];
+        let algorithms = [1];
+        let policy = Policy::strict(&required, &algorithms);
+        let checkpoint = policy.issue_checkpoint(&bytes).unwrap();
+        let whole = observe_whole(&bytes, ReadLimits::default(), &inputs(), None, policy)
+            .unwrap()
+            .judge(None, &checkpoint)
+            .unwrap();
+        let mut stream = SecureStream::new(ReadCapacity::default(), inputs(), None, policy);
+        for fragment in bytes.chunks(17) {
+            stream.feed(fragment).unwrap();
+        }
+        let result = stream
+            .observe(true)
+            .unwrap()
+            .judge(None, &checkpoint)
+            .unwrap();
+        for result in [whole, result] {
+            assert_eq!(result.decision, Decision::Accepted);
+            assert_eq!(result.findings, []);
+        }
+    }
 
     #[test]
     fn invalid_native_role_locates_plain_bytes_and_the_compressed_payload_field() {

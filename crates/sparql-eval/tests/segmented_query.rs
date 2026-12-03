@@ -27,6 +27,111 @@ use purrdf_sparql_eval::{
 static GLOBAL: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
 
 #[test]
+fn values_seeded_reifiers_keep_their_named_graph_annotations() {
+    use purrdf_core::{
+        QuadIds, SegmentedBuildLimits, SegmentedBuilder, SegmentedLayer, SegmentedLayerMetadata,
+        SegmentedStack,
+    };
+
+    let terms = [
+        "urn:probe:selected",
+        "urn:probe:unseeded",
+        "urn:probe:predicate",
+        "urn:probe:object",
+        "urn:probe:reifier",
+        "urn:probe:other",
+        "urn:probe:note",
+        "urn:probe:keep",
+        "urn:probe:discard",
+        "urn:probe:graph",
+    ]
+    .map(TermValue::iri);
+    let triple = |subject: usize| TermValue::Triple {
+        s: terms[subject].clone().into(),
+        p: terms[2].clone().into(),
+        o: terms[3].clone().into(),
+    };
+    let mut builder =
+        SegmentedBuilder::new(SegmentedBuildLimits::new(32, 2048, 32, 512, 4).unwrap()).unwrap();
+    let mut ids = Vec::new();
+    builder.intern_batch(&terms, |_, id| ids.push(id)).unwrap();
+    builder
+        .intern_batch(&[triple(0), triple(1)], |_, id| ids.push(id))
+        .unwrap();
+    let graph = Some(ids[9]);
+    for (reifier, target) in [(4, 10), (5, 11)] {
+        builder
+            .push_reifier(ids[reifier], ids[target], graph)
+            .unwrap();
+        builder
+            .push_annotation(QuadIds {
+                s: ids[reifier],
+                p: ids[6],
+                o: ids[7],
+                g: graph,
+            })
+            .unwrap();
+    }
+    builder
+        .push_annotation(QuadIds {
+            s: ids[4],
+            p: ids[6],
+            o: ids[8],
+            g: graph,
+        })
+        .unwrap();
+    builder.push_reifier(ids[4], ids[10], None).unwrap();
+    builder
+        .push_annotation(QuadIds {
+            s: ids[4],
+            p: ids[6],
+            o: ids[7],
+            g: None,
+        })
+        .unwrap();
+    let image = builder.seal().unwrap();
+    let layer = Arc::new(
+        SegmentedLayer::new(
+            Arc::new(image.provider()),
+            image.receipt().clone(),
+            SegmentedLayerMetadata::default(),
+        )
+        .unwrap(),
+    );
+    let limits = SegmentedReadLimits::new(4_000_000, 2, 20_000, 10_000_000, 4);
+    let mut stack = SegmentedStack::default();
+    stack.publish(vec![layer], limits).unwrap();
+    let snapshot = stack.snapshot().unwrap();
+    let view = snapshot.query(limits).unwrap();
+    let result = NativeSparqlEngine::new()
+        .query_fallible_view(
+            &view,
+            SparqlRequest {
+                query: "SELECT ?r ?note WHERE {
+                VALUES ?s { <urn:probe:selected> }
+                GRAPH <urn:probe:graph> {
+                    ?r <http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies>
+                        <<( ?s <urn:probe:predicate> ?o )>> .
+                    ?r <urn:probe:note> ?note .
+                    FILTER (?note = <urn:probe:keep>)
+                }
+            }",
+                base_iri: None,
+                substitutions: &[],
+            },
+            &QueryOptions::EMPTY,
+        )
+        .unwrap();
+    assert_eq!(
+        support::solutions(result.result),
+        (
+            vec!["r".to_owned(), "note".to_owned()],
+            vec![vec![Some(terms[4].clone()), Some(terms[7].clone())]]
+        )
+    );
+}
+
+#[test]
 fn resident_subject_join_borrows_warm_runs_and_declines_an_unordered_probe() {
     use purrdf_core::{RdfDataset, RdfDatasetBuilder, StatisticsStream, SubjectOrderedScan};
     use purrdf_sparql_eval::eval::CursorBufferReason;

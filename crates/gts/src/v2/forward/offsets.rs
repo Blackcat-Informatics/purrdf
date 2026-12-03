@@ -4,9 +4,49 @@
 use crate::v2::fields::{Fields, wire_head_width};
 use crate::v2::{MalformedReason, WireError};
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ProfileLength {
+    pub(super) length: u64,
+    pub(super) missing_spans: u64,
+}
+
+/// Borrow the existing keyed item length list without allocating a projection.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum LengthView<'a> {
+    Plain(&'a [u64]),
+    Stream(&'a [ProfileLength]),
+}
+
+impl LengthView<'_> {
+    pub(super) const fn len(self) -> usize {
+        match self {
+            Self::Plain(lengths) => lengths.len(),
+            Self::Stream(lengths) => lengths.len(),
+        }
+    }
+
+    fn get(self, index: usize) -> Option<u64> {
+        match self {
+            Self::Plain(lengths) => lengths.get(index).copied(),
+            Self::Stream(lengths) => lengths.get(index).map(|entry| entry.length),
+        }
+    }
+
+    pub(super) fn iter(self) -> impl ExactSizeIterator<Item = u64> {
+        (0..self.len()).map(move |index| self.get(index).expect("index is in the length list"))
+    }
+
+    pub(super) fn missing_spans(self, index: usize) -> u64 {
+        match self {
+            Self::Plain(_) => 0,
+            Self::Stream(lengths) => lengths.get(index).map_or(0, |entry| entry.missing_spans),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Lengths<'a> {
-    pub(super) settled: &'a [u64],
+    pub(super) settled: LengthView<'a>,
     pub(super) held: [Option<u64>; 2],
 }
 
@@ -18,7 +58,7 @@ impl Lengths<'_> {
     fn length(self, index: u64) -> Option<u64> {
         let index = usize::try_from(index).ok()?;
         if index < self.settled.len() {
-            return Some(self.settled[index]);
+            return self.settled.get(index);
         }
         self.held
             .into_iter()

@@ -72,6 +72,33 @@ pub fn write_indexed_rdf_segment<W: Write>(
     capacity: &mut LabellingCapacity,
     sink: W,
 ) -> Result<W, SegmentWriteError> {
+    write_indexed(fold, limit, capacity, sink, false)
+}
+
+/// Write an indexed RDF segment under the live stream profile.
+///
+/// Commits are interleaved at the live cadence and close the RDF prefix
+/// before the index. Full spans and the final index span receive parity.
+///
+/// # Errors
+/// Returns a fold, labelling, allocation, range, or sink failure. A sink can
+/// contain a partial segment when writing fails.
+pub fn write_live_indexed_rdf_segment<W: Write>(
+    fold: &RdfFold,
+    limit: Limit,
+    capacity: &mut LabellingCapacity,
+    sink: W,
+) -> Result<W, SegmentWriteError> {
+    write_indexed(fold, limit, capacity, sink, true)
+}
+
+fn write_indexed<W: Write>(
+    fold: &RdfFold,
+    limit: Limit,
+    capacity: &mut LabellingCapacity,
+    sink: W,
+    live: bool,
+) -> Result<W, SegmentWriteError> {
     if fold.has_held_rows() || fold.annotation_width_exceeded() {
         return Err(SegmentWriteError::IncompleteFold);
     }
@@ -79,7 +106,11 @@ pub fn write_indexed_rdf_segment<W: Write>(
         .map_err(SegmentWriteError::Labelling)?;
     let index = try_boxed(IndexObservations::default()).map_err(io::Error::other)?;
     let parity = try_boxed(Recorder::new_closing()?).map_err(io::Error::other)?;
-    let mut writer = SegmentWriter::open(sink, Some(parity), Some(index), None, None)?;
+    let mut writer = if live {
+        SegmentWriter::open_live(sink, parity, Some(index))?
+    } else {
+        SegmentWriter::open(sink, Some(parity), Some(index), None, None)?
+    };
     writer.add_rdf(fold)?;
     writer.add_commit()?;
     writer.finish_indexed(&labelled)
@@ -154,6 +185,64 @@ mod tests {
         IndexStorageItem, IndexStorageProblem, Item, MalformedReason, ReadCapacity, ReadGraph, Row,
         RowOrder, Term, TermOrder, read,
     };
+
+    #[test]
+    fn stream_profile_index_names_the_row_frame_before_the_automatic_commit() {
+        use crate::v2::{Line, Term};
+
+        let mut fold = RdfFold::default();
+        let s = fold
+            .intern_term(Term::Iri("https://example.org/s".into()))
+            .unwrap();
+        let p = fold
+            .intern_term(Term::Iri("https://example.org/p".into()))
+            .unwrap();
+        let o = fold
+            .intern_term(Term::Iri("https://example.org/o".into()))
+            .unwrap();
+        let g = fold
+            .intern_term(Term::Iri("https://example.org/g".into()))
+            .unwrap();
+        fold.add_line(Line::Quad([s, p, o], Some(g))).unwrap();
+        let labelled = label_constructed_rdf(
+            &fold,
+            BlankSource::Writer,
+            Limit::new(0),
+            &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+        )
+        .unwrap();
+        let mut writer = SegmentWriter::open_live(
+            Vec::new(),
+            Box::new(Recorder::new_closing().unwrap()),
+            Some(Box::default()),
+        )
+        .unwrap();
+        for _ in 0..198 {
+            writer.add_blob(b"prefix", None).unwrap();
+        }
+        writer.add_rdf(&fold).unwrap();
+        let bytes = writer.finish_indexed(&labelled).unwrap();
+        let ReadGraph::Second(graph) = read(&bytes, ReadCapacity::default()).unwrap() else {
+            panic!("the indexed live writer emits a generation 2 stream");
+        };
+        assert_eq!(
+            graph.frame_wire[199].frame_type,
+            Some(FrameType::Quads as u64)
+        );
+        assert_eq!(
+            graph.frame_wire[200].frame_type,
+            Some(FrameType::Commit as u64)
+        );
+        let [index] = graph.index_checks.as_slice() else {
+            panic!("the writer emits one closing index");
+        };
+        assert_eq!(
+            index.prefix.as_ref().unwrap().graph_directory_matches,
+            Some(true)
+        );
+        assert_eq!(graph.profile_violations, []);
+        assert_eq!(graph.parity_findings, []);
+    }
 
     #[test]
     fn a_later_sealing_envelope_revokes_clear_indexes_and_intervening_named_states() {

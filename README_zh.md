@@ -226,8 +226,8 @@ ID 不变；持久化的句柄标识确切的快照。
 `SELECT`；尚未定价的操作性形式返回带类型的拒绝。构建、完整认证、宿主缓冲区与调用方
 拥有的输出各有独立的内存义务。内核不执行任何文件系统或网络 I/O。确切边界与已存储工件
 的重建要求见[存储契约](./crates/rdf-core/STORAGE.md)与
-[4.0 迁移指南](./docs/MIGRATION-4.0.md)。`SegmentedBuilder` 写出分段镜像格式第 8 版
-（`PURRSEG8`），其源检查点带有 BLAKE3 Merkle 节点；第 7 版镜像仍可认证并打开。
+[4.0 迁移指南](./docs/MIGRATION-4.0.md)。`SegmentedBuilder` 写出分段镜像格式第 9 版
+（`PURRSEG9`），带有具体化节点（reifier）与注解查找索引。第 7 版与第 8 版镜像仍可认证并打开。
 
 Rust 的 `explain_query_fallible_view` 直接度量操作性视图，并连同最终的存储证据返回其
 解释。它的选项与停止信号变体共用查询准入规则；存储故障会丢弃整个解释，而仅发生停止时，

@@ -278,6 +278,209 @@ fn persisted_layer_row_orders_disagree_after_shared_identity_translation() {
     ));
 }
 
+fn statement_probes_keep_graph_scope_and_later_removals() {
+    use purrdf_core::{
+        FallibleDatasetView, GraphMatch, ProbePattern, SegmentedResidentHead,
+        StatementIndexSupport, ViewOperationStatus,
+    };
+
+    let graph = "urn:probe:graph";
+    let triple = |object| TermValue::Triple {
+        s: TermValue::iri("urn:probe:subject").into(),
+        p: TermValue::iri("urn:probe:predicate").into(),
+        o: TermValue::iri(object).into(),
+    };
+    let declare = |reifier: &str, target, graph: Option<&str>| {
+        let mut declaration = statement(reifier, "urn:unused", graph);
+        declaration.p = TermValue::iri(purrdf_iri::vocab::rdf::REIFIES);
+        declaration.o = target;
+        declaration
+    };
+    let left = triple("urn:probe:left");
+    let right = triple("urn:probe:right");
+    let removed_binding = declare("urn:probe:shared", left.clone(), Some(graph));
+    let kept_binding = declare("urn:probe:shared", right.clone(), Some(graph));
+    let other_binding = declare("urn:probe:other", left.clone(), Some(graph));
+    let default_binding = declare("urn:probe:default", left.clone(), None);
+    let removed_annotation = statement("urn:probe:shared", "urn:probe:old", Some(graph));
+    let kept_annotation = statement("urn:probe:shared", "urn:probe:new", Some(graph));
+    let default_annotation = statement("urn:probe:default", "urn:probe:new", None);
+    let shadowed_annotation = statement("urn:probe:shadowed", "urn:probe:new", None);
+    // Span more than one posting page with the same target. These additional
+    // declarations must never enter a named-graph probe.
+    const EXTRA_DEFAULT_BINDINGS: usize = 18;
+    let mut first_bindings = vec![
+        removed_binding.clone(),
+        kept_binding.clone(),
+        other_binding,
+        default_binding,
+    ];
+    first_bindings.extend(
+        (0..EXTRA_DEFAULT_BINDINGS)
+            .map(|index| declare(&format!("urn:probe:default:{index:02}"), left.clone(), None)),
+    );
+    let first = statement_layer(
+        [
+            &[],
+            &first_bindings,
+            &[
+                removed_annotation.clone(),
+                default_annotation,
+                shadowed_annotation.clone(),
+            ],
+        ],
+        SegmentedLayerMetadata::default(),
+    );
+    // The newer exact ordinary row shadows the older annotation. Ordinary
+    // neighbors with the same key must not enter the annotation answer.
+    let mut asserted = vec![shadowed_annotation];
+    asserted.extend((0..24).map(|index| {
+        statement(
+            &format!("urn:probe:asserted:{index:02}"),
+            "urn:probe:new",
+            Some(graph),
+        )
+    }));
+    let later = statement_layer(
+        [&asserted, &[], std::slice::from_ref(&kept_annotation)],
+        SegmentedLayerMetadata::new(
+            Some(removal_carrier(&[removed_binding, removed_annotation])),
+            None,
+        )
+        .unwrap(),
+    );
+    let mut stack = SegmentedStack::default();
+    stack.publish(vec![first, later], limits()).unwrap();
+    let head = statement_carrier(
+        [&[], &[kept_binding], std::slice::from_ref(&kept_annotation)],
+        &[],
+    );
+    stack.set_head(Some(
+        SegmentedResidentHead::new(head, SegmentedLayerMetadata::default()).unwrap(),
+    ));
+    let snapshot = stack.snapshot().unwrap();
+    let view = snapshot.query(limits()).unwrap();
+    let id = |value: &TermValue| view.term_id_by_value(value).unwrap().unwrap();
+    let graph_value = TermValue::iri(graph);
+    let graph = GraphMatch::Named(id(&graph_value));
+    let left = id(&left);
+    let right = id(&right);
+    let left_rows: Vec<_> = view
+        .reifier_quads_in_graph(graph)
+        .filter(|row| row.o == left)
+        .collect();
+    assert_eq!(left_rows.len(), 1);
+    assert_eq!(left_rows[0].s, id(&TermValue::iri("urn:probe:other")));
+    assert_eq!(
+        view.reifier_quads_for_target(left, graph)
+            .collect::<Vec<_>>(),
+        left_rows
+    );
+
+    let all_left: Vec<_> = view.reifier_quads().filter(|row| row.o == left).collect();
+    assert_eq!(
+        all_left.len(),
+        2 + EXTRA_DEFAULT_BINDINGS,
+        "the exact key spans posting pages and both graph scopes"
+    );
+    assert_eq!(
+        view.reifier_quads_for_target(left, GraphMatch::Any)
+            .collect::<Vec<_>>(),
+        all_left
+    );
+
+    let survivor = id(&TermValue::iri("urn:probe:shared"));
+    let components = [None, None, Some(id(&TermValue::iri("urn:probe:right")))];
+    let right_rows: Vec<_> = view
+        .reifier_quads_in_graph(graph)
+        .filter(|row| row.o == right)
+        .collect();
+    assert_eq!(right_rows.len(), 1);
+    assert_eq!(right_rows[0].s, survivor);
+    let p = id(&kept_annotation.p);
+    let o = id(&kept_annotation.o);
+    let annotations: Vec<_> = view.annotation_quads_in_graph(graph).collect();
+    assert_eq!(annotations.len(), 1);
+    assert_eq!(annotations[0].s, survivor);
+    assert_eq!(
+        view.annotation_quads_for_pattern(Some(p), Some(o), graph)
+            .collect::<Vec<_>>(),
+        annotations
+    );
+    let all_new_annotations: Vec<_> = view
+        .annotation_quads()
+        .filter(|row| row.p == p && row.o == o)
+        .collect();
+    assert_eq!(
+        all_new_annotations.len(),
+        2,
+        "one annotation key selects both graph partitions"
+    );
+    assert_eq!(
+        view.annotation_quads_for_pattern(Some(p), Some(o), GraphMatch::Any)
+            .collect::<Vec<_>>(),
+        all_new_annotations
+    );
+    assert_eq!(
+        view.reifier_quads_for_components(components, graph)
+            .collect::<Vec<_>>(),
+        right_rows
+    );
+    let reifies = id(&TermValue::iri(purrdf_iri::vocab::rdf::REIFIES));
+    assert_eq!(view.statement_indexes(), StatementIndexSupport::INDEXED);
+    assert!(
+        view.statement_cardinality_estimate(
+            ProbePattern {
+                s: None,
+                p: Some(reifies),
+                o: Some(right),
+                g: graph,
+            },
+            components,
+        )
+        .is_some_and(|estimate| estimate >= 1)
+    );
+    view.check_ready().unwrap();
+
+    let bounded = |requests| {
+        let view = snapshot.query(SegmentedReadLimits::new(
+            4_000_000, 2, requests, 10_000_000, 4,
+        ))?;
+        let target = view.term_id_by_value(&triple("urn:probe:left"))?.unwrap();
+        let graph = GraphMatch::Named(view.term_id_by_value(&graph_value)?.unwrap());
+        let reads = || -> Result<u32, SegmentedError> {
+            view.check_ready()?;
+            let ViewOperationStatus::Ready { evidence } = view.operation_status() else {
+                panic!("a successful bounded probe retains its request evidence");
+            };
+            Ok(u32::try_from(evidence.request_count()).unwrap())
+        };
+        let before = reads()?;
+        assert!(
+            view.statement_cardinality_estimate(
+                ProbePattern {
+                    s: None,
+                    p: None,
+                    o: Some(target),
+                    g: graph,
+                },
+                [None; 3],
+            )
+            .is_some_and(|bound| bound >= 1)
+        );
+        assert_eq!(reads()?, before, "the planner must not spend requests");
+        let matches = view.reifier_quads_for_target(target, graph).count();
+        Ok((matches, reads()?))
+    };
+    let (matches, required) = bounded(limits().requests()).unwrap();
+    assert_eq!(matches, 1);
+    assert_eq!(bounded(required).unwrap(), (1, required));
+    assert_eq!(
+        bounded(required - 1),
+        Err(SegmentedError::EvidenceExhausted)
+    );
+}
+
 fn generated_chronological_publications_match_eager_typed_seals() {
     use purrdf_core::{
         BlankScope, InMemoryPageProvider, PackBuilder, PagedDataset, PagedQueryLimits, PagedStack,
@@ -1559,6 +1762,7 @@ fn resident_head_copy_refuses_under_the_shared_operation_grant() {
 purrdf_testkit::harness_main!(
     persisted_layer_row_orders_disagree_after_shared_identity_translation,
     ordinary_quads_keep_their_authored_kind_across_layer_partitions,
+    statement_probes_keep_graph_scope_and_later_removals,
     generated_chronological_publications_match_eager_typed_seals,
     empty_certified_streams_do_not_probe_dictionary_for_bound_head_row,
     persisted_purge_rewrites_only_affected_source_and_releases_old_pins_last,

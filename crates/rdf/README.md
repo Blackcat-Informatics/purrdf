@@ -283,6 +283,16 @@ on `purrdf-rdf` directly only when you want the RDF layer alone.
 There are deliberately no Cargo feature flags anywhere in the workspace. MSRV
 follows the workspace `rust-version` (currently 1.98, stable toolchain only).
 
+## Selected GTS imports with replay
+
+`import_gts_events_with_blobs_and_replay` combines strict inline blob
+selection with caller-owned storage for transformed frames and accepted
+rows. The resolved quad ledger records accepted occurrences across
+segments. The native builder reserves from that count, deduplicates the
+rows and validates the RDF positions before publication. The returned
+bundle includes the same envelope and loss ledger as the resident
+selected import. A failed replay or unresolved selection returns no bundle.
+
 ## GTS composition errors
 
 `SnapshotBuilder::add_dataset` and `add_dataset_scoped` return
