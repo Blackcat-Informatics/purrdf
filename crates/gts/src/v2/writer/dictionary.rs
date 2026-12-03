@@ -44,14 +44,6 @@ pub(in crate::v2) struct Dictionary<'a> {
 }
 
 impl<'a> Dictionary<'a> {
-    pub(super) fn new(
-        rdf: &'a RdfFold,
-        references: &ReferenceFold,
-        blank_label: impl Fn(u64, &'a [u8]) -> Result<BlankLabel<'a>, SegmentWriteError>,
-    ) -> Result<Self, SegmentWriteError> {
-        Self::build(rdf, references, blank_label, false)
-    }
-
     pub(in crate::v2) fn for_delivery(
         graph: &'a RdfGraph<'_>,
         labels: Option<&ContentLabelling>,
@@ -74,16 +66,21 @@ impl<'a> Dictionary<'a> {
         scope: Option<u64>,
     ) -> Result<Self, SegmentWriteError> {
         let positions = labels.blank_positions(|ordinal, label| Ok((ordinal, label)))?;
-        Self::new(rdf, references, |ordinal, label| {
-            positions
-                .get(&(scope.unwrap_or(ordinal), label))
-                .copied()
-                .map(BlankLabel::position)
-                .ok_or(SegmentWriteError::IncompleteFold)
-        })
+        Self::build(
+            rdf,
+            references,
+            |ordinal, label| {
+                positions
+                    .get(&(scope.unwrap_or(ordinal), label))
+                    .copied()
+                    .map(BlankLabel::position)
+                    .ok_or(SegmentWriteError::IncompleteFold)
+            },
+            false,
+        )
     }
 
-    fn build(
+    pub(super) fn build(
         rdf: &'a RdfFold,
         references: &ReferenceFold,
         blank_label: impl Fn(u64, &'a [u8]) -> Result<BlankLabel<'a>, SegmentWriteError>,

@@ -285,9 +285,12 @@ pub(in crate::v2) fn write_structure<W: Write>(
     region: impl Fn(&mut W, PackRegion),
 ) -> Result<W, SegmentWriteError> {
     let blobs = plan_blobs(graph)?.map_err(|_| SegmentWriteError::IncompleteFold)?;
-    let dictionary = Dictionary::new(&graph.rdf, &graph.references, |_, label| {
-        Ok(BlankLabel::Stored(label))
-    })?;
+    let dictionary = Dictionary::build(
+        &graph.rdf,
+        &graph.references,
+        |_, label| Ok(BlankLabel::Stored(label)),
+        false,
+    )?;
     let index = try_boxed(IndexObservations::default()).map_err(io::Error::other)?;
     let mut writer = SegmentWriter::from_opener(sink, opener, index);
     write_prefix(
