@@ -6,6 +6,7 @@ use core::num::NonZeroU64;
 use super::dictionary::Position::{self, Any, Iri, Subject, Triple};
 use super::terms::TermArena;
 use super::{FoldError, LiteralValue, Term, TermId, ValueName};
+use crate::v2::TypedValue;
 use crate::{FastMap, FastSet};
 
 /// A resolved line of the file fold.
@@ -147,6 +148,16 @@ impl RdfFold {
 
     pub(in crate::v2) fn find_term(&self, term: &Term<'_>) -> Option<TermId> {
         self.terms.find(term)
+    }
+
+    /// Intern a generation 2 typed value and its generated RDF literal.
+    ///
+    /// The original value is retained for generation 2 storage and profile
+    /// validation. Octets are accepted independently of any text encoding.
+    /// # Errors
+    /// Returns a value representation or allocation failure.
+    pub fn intern_literal_value(&mut self, value: TypedValue<'_>) -> Result<TermId, FoldError> {
+        self.terms.intern_value(value)
     }
 
     /// The typed-value pairs in order of first definition.

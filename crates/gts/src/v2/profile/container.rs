@@ -10,7 +10,7 @@ use crate::{FastMap, FastSet};
 
 use super::{ProfileCheck, ProfileViolation};
 
-mod facts;
+pub(in crate::v2) mod facts;
 mod late;
 use facts::{Binding, Facts, Kind, Property, Subject, remember, slot};
 
@@ -126,6 +126,29 @@ pub(super) fn evaluate(
         emit(reporting, check, Some(count as u64)).map_err(storage)?;
     }
     Ok(())
+}
+
+pub(in crate::v2) enum ArchiveTip {
+    Empty,
+    Latest(TermId),
+    Undefined,
+}
+
+pub(in crate::v2) fn archive_tip(graph: &RdfGraph<'_>) -> Result<ArchiveTip, TryReserveError> {
+    let facts = Facts::read(graph)?;
+    let count = facts
+        .subjects
+        .values()
+        .filter(|subject| subject.export)
+        .count();
+    if count == 0 {
+        return Ok(ArchiveTip::Empty);
+    }
+    Ok(
+        chain(&facts, count)?.map_or(ArchiveTip::Undefined, |order| {
+            ArchiveTip::Latest(order.latest)
+        }),
+    )
 }
 
 fn content_checks(
