@@ -112,7 +112,7 @@ pub enum PayloadVerdict {
 }
 
 impl PayloadVerdict {
-    pub(super) const fn outcome(self) -> crate::v2::PayloadOutcome {
+    pub(in crate::v2) const fn outcome(self) -> crate::v2::PayloadOutcome {
         use crate::v2::{PayloadOutcome, PayloadUnchecked};
         match self {
             Self::Verified => PayloadOutcome::Verified,

@@ -11,7 +11,7 @@ use purrdf_lex::cbor::head;
 use super::file_findings::{WireFinding, WireSubject};
 use super::report_records::{canonical_check_code, status_fields};
 use crate::v2::fields::{push, write_option};
-use crate::v2::forward::{FrameFold, OpaqueReason, PayloadVerdict};
+use crate::v2::forward::{FrameFold, FrameFoldResult, OpaqueReason, PayloadVerdict, PrefixClaim};
 use crate::v2::link::FrameClass;
 use crate::v2::references::{MissingReferent, SuppressionKind};
 use crate::v2::{
@@ -92,6 +92,16 @@ pub enum FrameRecordFinding {
     UnmatchedSuppression(SuppressionKind),
     /// A binding leaf names no node.
     BindingUnanchored,
+    /// The claimed index head or ordinary frame count disagrees.
+    IndexHeadMismatch,
+    /// The claimed index range root disagrees.
+    IndexRangeRootMismatch,
+    /// The claimed type runs, graph directory or statistics disagree.
+    IndexDirectoryMismatch,
+    /// The claimed content digest disagrees.
+    IndexContentDigestMismatch,
+    /// The claimed pack-member directory disagrees.
+    IndexPackMembersMismatch,
 }
 
 /// Damage to the decoded payload, excluding grammar diagnostics.
@@ -133,7 +143,12 @@ impl RdfGraph<'_> {
             .map_or(&[][..], |index| self.signatures[index].checks.as_slice());
         let rebuilds = at_offset(&self.rebuilds, wire.offset, |rebuild| rebuild.offset);
         let findings = self.ordered_frame_findings(wire, signatures)?;
-        wire.write_frame_record(signatures, rebuilds, findings.into_iter(), sink)
+        FrameReport::from(wire).write(
+            sink,
+            signatures,
+            |sink| write_rebuilds(rebuilds, sink),
+            findings.into_iter(),
+        )
     }
 
     fn ordered_frame_findings(
@@ -259,32 +274,24 @@ impl RdfGraph<'_> {
         [
             prefix
                 .is_some_and(|check| !check.head_matches)
-                .then_some(17),
+                .then_some(FrameRecordFinding::IndexHeadMismatch),
             prefix
                 .is_some_and(|check| !check.root_matches)
-                .then_some(18),
+                .then_some(FrameRecordFinding::IndexRangeRootMismatch),
             closing
                 .is_some_and(|check| !check.content_digest_matches)
-                .then_some(20),
+                .then_some(FrameRecordFinding::IndexContentDigestMismatch),
             prefix
                 .is_some_and(|check| check.pack_members_match == Some(false))
-                .then_some(21),
-            prefix
-                .is_some_and(|check| !check.type_runs_match)
-                .then_some(22),
-            prefix
-                .is_some_and(|check| check.graph_directory_matches == Some(false))
-                .then_some(22),
-            closing
-                .is_some_and(|check| !check.statistics_match)
-                .then_some(22),
+                .then_some(FrameRecordFinding::IndexPackMembersMismatch),
+            (prefix.is_some_and(|check| {
+                !check.type_runs_match || check.graph_directory_matches == Some(false)
+            }) || closing.is_some_and(|check| !check.statistics_match))
+            .then_some(FrameRecordFinding::IndexDirectoryMismatch),
         ]
         .into_iter()
         .flatten()
-        .map(move |reason| WireFinding {
-            reason: Some(reason),
-            ..bare_frame_finding(wire, 18)
-        })
+        .map(move |finding| frame_finding(wire, finding))
     }
 
     /// Native rebuild outcomes for this frame in declaration or member order.
@@ -693,28 +700,108 @@ impl FrameWireResult {
         parts: FrameRecordParts<'_>,
         sink: &mut W,
     ) -> io::Result<()> {
-        self.write_frame_record(
+        FrameReport::from(self).write(
+            sink,
             parts.signatures,
-            parts.rebuilds,
+            |sink| write_rebuilds(parts.rebuilds, sink),
             parts
                 .findings
                 .iter()
                 .map(|&finding| frame_finding(self, finding)),
-            sink,
         )
     }
+}
 
-    fn write_frame_record<W: Write + ?Sized>(
-        self,
-        signatures: &[SignatureCheck],
-        rebuilds: &[RebuildResult],
-        findings: impl ExactSizeIterator<Item = WireFinding>,
+impl FrameFoldResult {
+    /// Report the failed index comparisons of R19 in deterministic order.
+    ///
+    /// Forward access compares only the observed count, head and range root.
+    /// Count and head mismatches give one finding even if both fail.
+    pub fn index_read_findings(&self) -> impl Iterator<Item = FrameRecordFinding> {
+        let claims = self.findings.index_mismatches;
+        [
+            (claims.contains(&Some(PrefixClaim::FrameCount))
+                || claims.contains(&Some(PrefixClaim::Head)))
+            .then_some(FrameRecordFinding::IndexHeadMismatch),
+            claims
+                .contains(&Some(PrefixClaim::RangeRoot))
+                .then_some(FrameRecordFinding::IndexRangeRootMismatch),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    /// Write the observed fields of a P7 forward frame and its ordered findings.
+    ///
+    /// The caller supplies findings in P7 section 1.4 order, including any
+    /// findings assigned to this frame at later stream points. The observed
+    /// fields and the rebuild records are taken directly from this frame.
+    ///
+    /// # Errors
+    /// Returns a sink error if the record cannot be written.
+    pub fn write_read_result<W: Write + ?Sized>(
+        &self,
+        findings: &[FrameRecordFinding],
         sink: &mut W,
     ) -> io::Result<()> {
+        let report = FrameReport {
+            position: self.position,
+            offset: self.offset,
+            length: self.length,
+            frame_type: self.frame_type,
+            link: self.checks.link,
+            payload: self.checks.payload.outcome(),
+            stored: self.checks.stored,
+            fold: self.state,
+        };
+        report.write(
+            sink,
+            &self.signatures,
+            |sink| self.write_rebuild_results(sink),
+            findings.iter().map(|&finding| report.finding(finding)),
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FrameReport {
+    position: u64,
+    offset: u64,
+    length: u64,
+    frame_type: Option<u64>,
+    link: LinkState,
+    payload: PayloadOutcome,
+    stored: Option<StoredState>,
+    fold: FrameFold,
+}
+
+impl From<FrameWireResult> for FrameReport {
+    fn from(wire: FrameWireResult) -> Self {
+        Self {
+            position: wire.position as u64,
+            offset: wire.offset as u64,
+            length: wire.length as u64,
+            frame_type: wire.frame_type,
+            link: wire.link,
+            payload: wire.payload,
+            stored: wire.stored,
+            fold: wire.fold,
+        }
+    }
+}
+
+impl FrameReport {
+    fn write<W: Write + ?Sized>(
+        self,
+        sink: &mut W,
+        signatures: &[SignatureCheck],
+        write_rebuilds: impl FnOnce(&mut W) -> io::Result<()>,
+        findings: impl ExactSizeIterator<Item = WireFinding>,
+    ) -> io::Result<()> {
         head::write_head(sink, 4, 11)?;
-        write_uint(sink, self.position as u64)?;
-        write_uint(sink, self.offset as u64)?;
-        write_uint(sink, self.length as u64)?;
+        write_uint(sink, self.position)?;
+        write_uint(sink, self.offset)?;
+        write_uint(sink, self.length)?;
         write_option(sink, self.frame_type, write_uint)?;
         write_uint(
             sink,
@@ -744,16 +831,34 @@ impl FrameWireResult {
             signature.write_read_result(sink)?;
         }
         write_fold(sink, self.fold)?;
-        head::write_head(sink, 4, rebuilds.len() as u64)?;
-        for rebuild in rebuilds {
-            rebuild.write_read_result(sink)?;
-        }
+        write_rebuilds(sink)?;
         head::write_head(sink, 4, findings.len() as u64)?;
         for finding in findings {
             finding.write(sink)?;
         }
         Ok(())
     }
+
+    fn finding(self, finding: FrameRecordFinding) -> WireFinding {
+        let (code, reason, subject, has_extent, count) = finding_fields(finding);
+        WireFinding {
+            code,
+            reason,
+            subject: subject.map(|(kind, value)| WireSubject::Code(kind, value)),
+            position: Some(self.position),
+            offset: has_extent.then_some(self.offset),
+            length: has_extent.then_some(self.length),
+            count,
+        }
+    }
+}
+
+fn write_rebuilds<W: Write + ?Sized>(rebuilds: &[RebuildResult], sink: &mut W) -> io::Result<()> {
+    head::write_head(sink, 4, rebuilds.len() as u64)?;
+    for rebuild in rebuilds {
+        rebuild.write_read_result(sink)?;
+    }
+    Ok(())
 }
 
 fn write_uint<W: Write + ?Sized>(sink: &mut W, value: u64) -> io::Result<()> {
@@ -782,16 +887,7 @@ fn write_fold<W: Write + ?Sized>(sink: &mut W, fold: FrameFold) -> io::Result<()
 }
 
 fn frame_finding(wire: FrameWireResult, finding: FrameRecordFinding) -> WireFinding {
-    let (code, reason, subject, has_extent, count) = finding_fields(finding);
-    WireFinding {
-        code,
-        reason,
-        subject: subject.map(|(kind, value)| WireSubject::Code(kind, value)),
-        position: Some(wire.position as u64),
-        offset: has_extent.then_some(wire.offset as u64),
-        length: has_extent.then_some(wire.length as u64),
-        count,
-    }
+    FrameReport::from(wire).finding(finding)
 }
 
 const fn bare_frame_finding(wire: FrameWireResult, code: u64) -> WireFinding {
@@ -902,6 +998,11 @@ const fn finding_fields(finding: FrameRecordFinding) -> FindingFields {
             None,
         ),
         FrameRecordFinding::BindingUnanchored => (29, None, None, false, None),
+        FrameRecordFinding::IndexHeadMismatch => (18, Some(17), None, false, None),
+        FrameRecordFinding::IndexRangeRootMismatch => (18, Some(18), None, false, None),
+        FrameRecordFinding::IndexContentDigestMismatch => (18, Some(20), None, false, None),
+        FrameRecordFinding::IndexPackMembersMismatch => (18, Some(21), None, false, None),
+        FrameRecordFinding::IndexDirectoryMismatch => (18, Some(22), None, false, None),
     }
 }
 

@@ -1527,24 +1527,47 @@ fn indexed_writer_places_full_parity_before_rows_and_short_parity_after_index() 
 #[test]
 fn closing_indexes_compare_digest_and_statistics_independently() {
     use purrdf_lex::cbor::{self, Value};
-    let cases: &[(&[u8], bool, bool)] = &[
+
+    let bad_statistics = include_bytes!("fixtures/v2/P5/index-each-claim.statistics-lines.bin");
+    let index_offset = second(bad_statistics).index_checks[0].offset;
+    let item = Item::first(&bad_statistics[index_offset..])
+        .unwrap()
+        .unwrap();
+    let frame = item.frame().unwrap().unwrap();
+    let payload = head::read_bytes(&mut frame.field(FrameField::Payload)).unwrap();
+    let payload_at = payload.as_ptr().addr() - bad_statistics.as_ptr().addr();
+    let digest_field = frame.field(FrameField::PayloadDigest);
+    let digest_end =
+        digest_field.as_ptr().addr() - bad_statistics.as_ptr().addr() + digest_field.len();
+    let content = frame.field(FrameField::Content);
+    let predecessor = content[content.len() - 32..].try_into().unwrap();
+    let mut two_directory_errors = bad_statistics[..index_offset + item.bytes().len()].to_vec();
+    assert_eq!(&payload[..5], &[0x86, 0x84, 0x82, 1, 1]);
+    two_directory_errors[payload_at + 3] = fixture_v2::FrameType::ReifierBindings as u8;
+    let digest = purrdf_hash::blake3::derive_key(
+        "gts2 payload",
+        &two_directory_errors[payload_at..payload_at + payload.len()],
+    );
+    two_directory_errors[digest_end - 32..digest_end].copy_from_slice(&digest);
+    relink_frame(&mut two_directory_errors[index_offset..], predecessor);
+
+    let cases: &[(&[u8], bool, bool, bool)] = &[
         (
             include_bytes!("fixtures/v2/P5/index-each-claim.content_digest.bin"),
             true,
             false,
-        ),
-        (
-            include_bytes!("fixtures/v2/P5/index-each-claim.statistics-lines.bin"),
-            false,
             true,
         ),
+        (bad_statistics, false, true, true),
         (
             include_bytes!("fixtures/v2/P5/index-each-claim.statistics-records.bin"),
             false,
             true,
+            true,
         ),
+        (&two_directory_errors, false, true, false),
     ];
-    for &(bytes, statistics_match, content_digest_matches) in cases {
+    for &(bytes, statistics_match, content_digest_matches, type_runs_match) in cases {
         let mut limits = ReadLimits::default();
         limits.labelling = Some(fixture_v2::ReadLabellingLimits::default());
         let ReadGraph::Second(graph) = read_with_limits(bytes, limits).unwrap() else {
@@ -1560,6 +1583,14 @@ fn closing_indexes_compare_digest_and_statistics_independently() {
             (statistics_match, content_digest_matches),
         );
         assert_eq!(comparison.offset, graph.index_checks[0].offset);
+        assert_eq!(
+            graph.index_checks[0]
+                .prefix
+                .as_ref()
+                .unwrap()
+                .type_runs_match,
+            type_runs_match
+        );
         let wire = graph
             .frame_wire
             .iter()
@@ -2337,6 +2368,7 @@ fn walked_resync_past_uses_its_own_decoded_byte_count() {
 #[test]
 fn frame_read_record_encodes_the_minimal_commit() {
     use purrdf_gts::v2::FrameRecordParts;
+    use purrdf_gts::v2::forward::{Event, Stream};
 
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
     writer.add_commit().unwrap();
@@ -2357,10 +2389,19 @@ fn frame_read_record_encodes_the_minimal_commit() {
             &mut record,
         )
         .unwrap();
-    assert_eq!(
-        record,
-        purrdf_hash::hex::decode("8b010b187282020e01810181018081028080").unwrap()
-    );
+    let expected = purrdf_hash::hex::decode("8b010b187282020e01810181018081028080").unwrap();
+    assert_eq!(record, expected);
+
+    let mut stream = Stream::new(ReadCapacity::default());
+    let mut record = Vec::new();
+    stream
+        .feed(&bytes, |event| {
+            if let Event::Fold(frame) = event {
+                frame.write_read_result(&[], &mut record).unwrap();
+            }
+        })
+        .unwrap();
+    assert_eq!(record, expected);
 }
 
 #[test]

@@ -114,6 +114,8 @@ mod tests {
 
     #[test]
     fn forward_only_reports_failed_observed_prefix_claims() {
+        use crate::v2::FrameRecordFinding;
+
         for (bytes, expected) in [
             (
                 include_bytes!("../../../tests/fixtures/v2/P5/index-each-claim.type_runs.bin")
@@ -151,6 +153,7 @@ mod tests {
             let mut index_position = None;
             let mut mismatches = Vec::new();
             let mut unverified = Vec::new();
+            let mut reported = None;
             for chunk in bytes.chunks(19) {
                 stream
                     .feed(chunk, |event| match event {
@@ -180,6 +183,9 @@ mod tests {
                             assert_ne!(bytes, []);
                             unverified.push(claim as u8);
                         }
+                        Event::Fold(frame) if frame.frame_type == Some(FrameType::Index as u64) => {
+                            reported = Some(frame.index_read_findings().collect::<Vec<_>>());
+                        }
                         _ => {}
                     })
                     .unwrap();
@@ -187,6 +193,11 @@ mod tests {
             assert!(index_position.is_some());
             assert_eq!(mismatches, expected.as_slice());
             assert_eq!(unverified, [2, 3, 4, 6, 7]);
+            let expected = expected.map(|claim| match claim {
+                PrefixClaim::FrameCount | PrefixClaim::Head => FrameRecordFinding::IndexHeadMismatch,
+                PrefixClaim::RangeRoot => FrameRecordFinding::IndexRangeRootMismatch,
+            });
+            assert_eq!(reported.as_deref(), Some(expected.as_slice()));
         }
     }
 
