@@ -548,6 +548,34 @@ fn file_end_at(tail: Option<Tail>, settled: FileEnd) -> FileEnd {
     }
 }
 
+fn scan_result_run(
+    run: &CompleteRun,
+    (start, parts, past): (u64, [&[u8]; 3], RecordHasher),
+    received: u64,
+    terminal: bool,
+    budget: &mut PayloadBudget,
+) -> Result<(u64, Option<Recovered>), ScanError> {
+    let boundary = if terminal || run.region_start().is_some() {
+        received
+    } else {
+        run.last_complete_boundary()
+    };
+    if boundary < received {
+        // Outside the last item boundary only an accepted recovery changes
+        // the result. Its charges must not leak into the boundary result.
+        let mut probe = budget.clone();
+        match run.scan(start, parts, past.clone(), &mut probe, Some(received)) {
+            result @ Ok((_, Some(_))) => {
+                *budget = probe;
+                return result;
+            }
+            Ok((_, None)) | Err(ScanError::Capacity { .. }) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    run.scan(start, parts, past, budget, Some(boundary))
+}
+
 fn segment_end_at(tail: Option<Tail>, boundary: u64) -> u64 {
     match tail {
         Some(
@@ -1256,6 +1284,7 @@ impl<'keys> Stream<'keys> {
     fn point(&self, end: bool) -> Point {
         let position = match self.stop {
             Some(Tail::ItemCount { offset, length, .. }) => offset + length,
+            Some(Tail::ReadFailed { offset, .. }) => offset,
             _ => {
                 if let Some(legacy) = &self.legacy {
                     legacy.len()
@@ -1374,7 +1403,7 @@ impl<'keys> Stream<'keys> {
 
     /// Record a terminal input source failure with the requested byte count.
     pub fn read_failed(&mut self, length: u64) {
-        if self.stop.is_none() {
+        if self.stop.is_none() && !self.dispatch_stopped {
             self.stop = Some(Tail::ReadFailed {
                 offset: self.point(false).position,
                 length,
@@ -1476,16 +1505,12 @@ impl<'keys> Stream<'keys> {
     }
 
     fn observe_point_with(&self, output: &mut EndOutput<'_>) -> Result<Observation, ReadFailure> {
+        output.end &= !matches!(self.stop, Some(Tail::ReadFailed { .. }));
         let mut budget = self.context.payload.clone();
         let recovery = self.project_recovery(&mut budget, output)?;
         let mut observation = match recovery.and_then(|recovery| recovery.projection) {
             Some(projection) => projection,
-            None => {
-                if !output.end {
-                    budget = self.context.payload.clone();
-                }
-                self.retained_observation(output.end, &mut budget, output)?
-            }
+            None => self.retained_observation(output.end, &mut budget, output)?,
         };
         observation.recovery = recovery.map(|recovery| recovery.finding);
         Ok(observation)
@@ -1516,7 +1541,10 @@ impl<'keys> Stream<'keys> {
         budget: &mut PayloadBudget,
         output: &mut EndOutput<'_>,
     ) -> Result<Option<EndRecovery>, ReadFailure> {
-        if self.stop.is_some() || self.legacy.is_some() || self.lost.is_some() {
+        if matches!(self.stop, Some(Tail::ItemCount { .. }))
+            || self.legacy.is_some()
+            || self.lost.is_some()
+        {
             return Ok(None);
         }
         let remaining = self.limits.items - self.observed;
@@ -1540,7 +1568,7 @@ impl<'keys> Stream<'keys> {
         // A live result can replace a known failed item with a complete
         // resync candidate, without settling the arrival listing. A merely
         // incomplete item, however, cannot lose framing until declared end.
-        if !output.end {
+        if !output.end || self.stop.is_some() {
             return Ok(None);
         }
         if let Some(pending) = &self.pending
@@ -1588,6 +1616,9 @@ impl<'keys> Stream<'keys> {
             storage: self.storage_findings(),
         };
         let point = &mut observation.point;
+        if self.next_ordinal == 0 && self.dispatch_rejection.is_some() {
+            return Ok(observation);
+        }
         let pending = self.pending.is_some() || self.complete_loss.is_some();
         if !pending {
             if let Some(segment) = &self.segment {
@@ -1991,15 +2022,18 @@ impl<'keys> Stream<'keys> {
         };
         let (start, before, past) =
             self.scan_prefix(failed, failed_past, preceding, previous_heals);
-        match run.scan(
-            start,
-            [before, failed_bytes, after],
-            past,
+        let read_failure = self
+            .stop
+            .filter(|tail| matches!(tail, Tail::ReadFailed { .. }));
+        let end = output.end && read_failure.is_none();
+        match scan_result_run(
+            run,
+            (start, [before, failed_bytes, after], past),
+            following.end(),
+            end || read_failure.is_some(),
             budget,
-            Some(following.end()),
         ) {
             Ok((_, None)) => Ok(None),
-            Err(ScanError::Capacity { .. }) if !output.end => Ok(None),
             Err(ScanError::Capacity { at, count }) => {
                 let refusal = if self.complete_loss.is_some() {
                     self.placed_complete_recovery_refusal(failed, at, count)
@@ -2105,7 +2139,6 @@ impl<'keys> Stream<'keys> {
                         .filter(|finding| finding.offset < opener)
                         .for_each(|f| output.storage(f));
                 }
-                let end = output.end;
                 let mut project = |event: Event<'_>| match event {
                     Event::Sealing(notice) => (output.deliver)(EndEvent::Sealing(notice)),
                     Event::Profile(finding) => (output.deliver)(EndEvent::Profile(finding)),
@@ -2135,18 +2168,29 @@ impl<'keys> Stream<'keys> {
                     let skip = at.saturating_sub(start).min(bytes.len() as u64) as usize;
                     projection.consume(&bytes[skip..], &mut project)?;
                 }
-                projection.project_recovered_suffix(end, &mut project)?;
+                projection.project_recovered_suffix(end, read_failure.is_some(), &mut project)?;
+                let limit_before_failure = if let Some(failure) = read_failure {
+                    projection.stop.replace(failure)
+                } else {
+                    None
+                };
+                let mut observation = projection.retained_observation(
+                    end,
+                    &mut projection.context.payload.clone(),
+                    output,
+                )?;
+                // The recovered walk can hit its item limit inside the bytes
+                // already received. The source failure still names its request.
+                if let Some(limit) = limit_before_failure {
+                    observation.point.damage_before_failure = Some(limit);
+                }
                 Ok(Some(EndRecovery {
                     finding: RecoveryFinding::Recovered {
                         opener,
                         damage,
                         resync,
                     },
-                    projection: Some(projection.retained_observation(
-                        output.end,
-                        &mut projection.context.payload.clone(),
-                        output,
-                    )?),
+                    projection: Some(observation),
                 }))
             }
         }
@@ -2158,6 +2202,7 @@ impl<'keys> Stream<'keys> {
     fn project_recovered_suffix(
         &mut self,
         end: bool,
+        read_failed: bool,
         emit: &mut impl FnMut(Event<'_>),
     ) -> Result<(), ReadFailure> {
         while self.stop.is_none() && self.lost.is_none() && self.legacy.is_none() {
@@ -2182,12 +2227,12 @@ impl<'keys> Stream<'keys> {
             };
             let (start, before, past) =
                 self.scan_prefix(failed, failed_past, preceding, loss.previous_heals);
-            match loss.run.scan(
-                start,
-                [before, failed_bytes, after],
-                past,
+            match scan_result_run(
+                &loss.run,
+                (start, [before, failed_bytes, after], past),
+                following.end(),
+                end || read_failed,
                 &mut budget,
-                Some(following.end()),
             ) {
                 Ok((at, Some(recovered))) => {
                     let loss = self
@@ -2198,20 +2243,15 @@ impl<'keys> Stream<'keys> {
                     self.apply_complete_recovery(loss, start, at, recovered, emit)?;
                 }
                 Ok((_, None)) => {
-                    if end {
-                        self.context.payload = budget;
-                    }
+                    self.context.payload = budget;
                     break;
                 }
                 Err(ScanError::Capacity { at, count }) => {
-                    if end {
-                        if let Some(refusal) =
-                            self.placed_complete_recovery_refusal(failed, at, count)
-                        {
-                            emit(Event::SegmentRecoveryRefusal(refusal));
-                        }
-                        self.context.payload = budget;
+                    if let Some(refusal) = self.placed_complete_recovery_refusal(failed, at, count)
+                    {
+                        emit(Event::SegmentRecoveryRefusal(refusal));
                     }
+                    self.context.payload = budget;
                     break;
                 }
                 Err(ScanError::Reserve(cause)) => return Err(cause.into()),

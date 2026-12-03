@@ -121,10 +121,13 @@ impl Stream<'_> {
                 if matches!(recovery, Some(RecoveryFinding::Recovered { .. })) {
                     return Ok(false);
                 }
+                let failed = self
+                    .stop
+                    .filter(|tail| matches!(tail, Tail::ReadFailed { .. }));
                 (
                     Some(rejection.finding()),
-                    None,
-                    FileEnd::NoCommit,
+                    failed.map(FileReportFinding::from),
+                    super::file_end_at(failed, FileEnd::NoCommit),
                     0,
                     recovery_capacity(recovery),
                 )
@@ -296,6 +299,8 @@ mod tests {
                 &report[report.len() - body.len() / 2..],
                 hex::decode(body).unwrap()
             );
+            stream.read_failed(5);
+            assert_eq!(result(&stream, false), report);
         }
         let mut stream = Stream::new(ReadCapacity::default());
         let mut foreign_then_header = vec![0];
@@ -304,15 +309,35 @@ mod tests {
                 .unwrap()
                 .into_inner(),
         );
-        let feed = stream.feed(&foreign_then_header, |_| {});
-        assert!(matches!(
-            feed,
-            Ok(()) | Err(ReadFailure::Generation(Generation::Unrecognized))
-        ));
+        stream.feed(&foreign_then_header, |_| {}).unwrap();
         for end in [false, true] {
+            let mut cursor = ResultCursor::default();
+            let delta = stream.result_delta(end, &mut cursor, |_| {}).unwrap();
+            assert!(delta.openers().next().is_none());
+            assert_eq!(cursor.observed_point().unwrap().segment_count, 0);
             assert_eq!(
                 result(&stream, end),
                 expected("870280818702810181018101820200820201810181018201000400")
+            );
+        }
+    }
+
+    #[test]
+    fn foreign_dispatch_keeps_the_actual_failed_request() {
+        let mut stream = Stream::new(ReadCapacity::default());
+        stream.feed(&[0], |_| {}).unwrap();
+        assert_eq!(
+            result(&stream, false),
+            expected("870280818702810181018101820200820201810181018201000400")
+        );
+        stream.read_failed(5);
+        for end in [false, true] {
+            assert_eq!(
+                result(&stream, end),
+                expected(concat!(
+                    "8702808287028101810181018202008202018101",
+                    "870a810181018101820201820205810181018201000700",
+                ))
             );
         }
     }

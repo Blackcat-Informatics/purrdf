@@ -315,7 +315,7 @@ pub struct RdfGraph<'a> {
     pub frame_failures: Vec<ReadError>,
     /// Complete items that could not be classified in their segment.
     pub opaque_items: Vec<ReadError>,
-    opaque_item_locations: Vec<(u64, usize, usize)>,
+    opaque_item_locations: Vec<OpaqueItemLocation>,
     /// Opener offsets and declared versions of segments with newer registries.
     pub unsupported_registries: Vec<(usize, NonZeroU64)>,
     /// Declared profiles that the reader does not check, in segment order.
@@ -863,6 +863,14 @@ pub struct ReadError {
     pub offset: usize,
     /// The framing, verification or interpretation failure.
     pub failure: ReadFailure,
+}
+
+#[derive(Debug)]
+struct OpaqueItemLocation {
+    segment: u64,
+    position: usize,
+    offset: usize,
+    length: usize,
 }
 
 /// The reason an item could not be used to materialize a graph.
@@ -3072,7 +3080,12 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             .and_then(|()| {
                 super::fields::push(
                     &mut self.graph.opaque_item_locations,
-                    (segment.file_ordinal, position, end - offset),
+                    OpaqueItemLocation {
+                        segment: segment.file_ordinal,
+                        position,
+                        offset,
+                        length: end - offset,
+                    },
                 )
             })
             .and_then(|()| super::fields::push(&mut self.graph.opaque_items, error))

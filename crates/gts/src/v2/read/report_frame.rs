@@ -139,6 +139,21 @@ impl RdfGraph<'_> {
                 "no retained GTS frame at this position",
             )
         })?;
+        let parity = self
+            .parity_findings
+            .iter()
+            .filter(|finding| finding.offset == wire.offset)
+            .map(|finding| finding.kind);
+        self.write_retained_frame_result(wire, parity, sink)
+    }
+
+    pub(super) fn write_retained_frame_result<W: Write + ?Sized>(
+        &self,
+        wire: FrameWireResult,
+        parity: impl Iterator<Item = ParityFindingKind>,
+        sink: &mut W,
+    ) -> io::Result<()> {
+        let (segment, position) = (wire.segment, wire.position);
         let signatures = self
             .signatures
             .binary_search_by_key(&(segment, position), |signature| {
@@ -147,7 +162,7 @@ impl RdfGraph<'_> {
             .ok()
             .map_or(&[][..], |index| self.signatures[index].checks.as_slice());
         let rebuilds = at_offset(&self.rebuilds, wire.offset, |rebuild| rebuild.offset);
-        let findings = self.ordered_frame_findings(wire, signatures)?;
+        let findings = self.ordered_frame_findings(wire, signatures, parity)?;
         FrameReport::from(wire).write(
             sink,
             signatures,
@@ -160,6 +175,7 @@ impl RdfGraph<'_> {
         &self,
         wire: FrameWireResult,
         signatures: &[SignatureCheck],
+        parity: impl Iterator<Item = ParityFindingKind>,
     ) -> io::Result<Vec<WireFinding>> {
         let (segment, position) = (wire.segment, wire.position);
         let mut findings = Vec::new();
@@ -175,7 +191,7 @@ impl RdfGraph<'_> {
             .into_iter()
             .flatten()
             .chain(
-                self.frame_parity_findings(segment, position)
+                self.retained_parity_findings(wire, parity)
                     .into_iter()
                     .flatten(),
             )
@@ -576,23 +592,31 @@ impl RdfGraph<'_> {
         segment: u64,
         position: usize,
     ) -> Option<impl Iterator<Item = FrameRecordFinding>> {
-        let key = (segment, position);
         let wire = self.report_frame(segment, position)?;
+        self.retained_parity_findings(
+            wire,
+            self.parity_findings
+                .iter()
+                .filter(move |finding| finding.offset == wire.offset)
+                .map(|finding| finding.kind),
+        )
+    }
+
+    fn retained_parity_findings(
+        &self,
+        wire: FrameWireResult,
+        native: impl Iterator<Item = ParityFindingKind>,
+    ) -> Option<impl Iterator<Item = FrameRecordFinding>> {
         if wire.frame_type != Some(FrameType::Parity as u64) {
             return None;
         }
+        let key = (wire.segment, wire.position);
         let payload = self
             .frame_wire_findings
             .binary_search_by_key(&key, |frame| (frame.segment, frame.position))
             .ok()
             .and_then(|index| self.frame_wire_findings[index].payload);
-        Some(parity_findings(
-            payload,
-            self.parity_findings
-                .iter()
-                .filter(move |finding| finding.offset == wire.offset)
-                .map(|finding| finding.kind),
-        ))
+        Some(parity_findings(payload, native))
     }
 }
 

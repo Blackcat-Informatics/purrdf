@@ -10,7 +10,7 @@ use crate::v2::forward::{
 use crate::v2::read::file_findings::FileReportFinding;
 use crate::v2::read::report_frame::SealingReport;
 use crate::v2::sealing::FORBIDDEN_INDEX;
-use crate::v2::{CanonicalForm, FileEnd, ProfileViolation, Visibility};
+use crate::v2::{CanonicalForm, FileEnd, FrameType, ProfileViolation, Visibility};
 
 use super::{
     Authenticity, FrameClass, LineageFinding, LinkState, PayloadOutcome, WireFinding, WireSubject,
@@ -123,6 +123,7 @@ impl ForwardSegmentReport<'_> {
                 "GTS segment observations do not agree on the opener or frame order",
             ));
         }
+        self.validate_coverage()?;
         let sealing = SealingReport::new(opener.segment, self.sealing).map_err(allocation)?;
         let findings = self.findings(&sealing)?;
         array(sink, 18)?;
@@ -190,6 +191,30 @@ impl ForwardSegmentReport<'_> {
         array(sink, findings.len())?;
         for (_, finding) in findings {
             finding.write(sink)?;
+        }
+        Ok(())
+    }
+
+    fn validate_coverage(&self) -> io::Result<()> {
+        let Some(progress) = self.progress else {
+            return Ok(());
+        };
+        let mut ordinary = 0;
+        let mut committed = 0;
+        for frame in self.frames {
+            ordinary += u64::from(frame.class.has_ordinary_ordinal());
+            if let Some(commit) = frame.checks.commit.filter(|commit| commit.valid) {
+                if frame.frame_type != Some(FrameType::Commit as u64)
+                    || !frame.class.has_ordinary_ordinal()
+                    || commit.actual_count.checked_add(1) != Some(ordinary)
+                {
+                    return Err(missing("GTS commit coverage has incomplete frame records"));
+                }
+                committed = ordinary;
+            }
+        }
+        if progress.anchored_frames > ordinary || progress.committed_frames != committed {
+            return Err(missing("GTS segment coverage has incomplete frame records"));
         }
         Ok(())
     }
@@ -508,6 +533,57 @@ mod tests {
             .write_segmented_read_result(&cursor, &[report], labelling, &mut encoded_file)
             .unwrap();
         assert_eq!(encoded_file, expected_file);
+    }
+
+    #[test]
+    fn segment_coverage_requires_the_commit_and_its_ordinary_prefix_records() {
+        let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+        writer.add_blob(b"covered frame", None).unwrap();
+        writer.add_commit().unwrap();
+        let bytes = writer.into_inner();
+        let mut opener = None;
+        let mut frames = Vec::new();
+        let mut stream = Stream::new(ReadCapacity::default());
+        stream
+            .feed(&bytes, |event| match event {
+                Event::Opener(item) => opener = Some(item),
+                Event::Fold(frame) => frames.push(frame),
+                _ => {}
+            })
+            .unwrap();
+        let changes = stream
+            .result_delta(true, &mut ResultCursor::default(), |change| {
+                if let crate::v2::forward::FrameFoldChange::Set(frame) = change {
+                    let frame = frame.try_clone().unwrap();
+                    match frames.binary_search_by_key(&frame.position, |entry| entry.position) {
+                        Ok(index) => frames[index] = frame,
+                        Err(index) => frames.insert(index, frame),
+                    }
+                }
+            })
+            .unwrap();
+        let [SegmentProgressChange::Set(progress)] = changes.segments().collect::<Vec<_>>()[..]
+        else {
+            panic!("expected progress for one segment");
+        };
+        assert_eq!(progress.committed_frames, 2);
+        assert_eq!(frames.len(), 2);
+        let mut report =
+            ForwardSegmentReport::new(opener.unwrap(), bytes.len() as u64, Some(progress));
+        let mut output = Vec::new();
+        for incomplete in [&frames[..0], &frames[..1], &frames[1..]] {
+            report.frames = incomplete;
+            let error = report
+                .write(&mut output)
+                .expect_err("committed coverage requires the commit and prefix");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(output, [0_u8; 0]);
+        }
+        report.frames = &frames;
+        report
+            .write(&mut output)
+            .expect("complete commit coverage is valid");
+        assert_ne!(output, [0_u8; 0]);
     }
 
     #[test]

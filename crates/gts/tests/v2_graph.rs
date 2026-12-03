@@ -2878,6 +2878,48 @@ fn whole_file_result_body_matches_the_minimal_committed_segment() {
 }
 
 #[test]
+fn file_result_rejects_opaque_items_that_no_longer_match_retained_locations() {
+    use fixture_v2::{OpenedFile, SignatureInputs, WholeFileRead, read_with_file_outcome};
+
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_commit().unwrap();
+    let mut bytes = writer.into_inner();
+    bytes.extend_from_slice(&[0, 0]);
+    let signatures = SignatureInputs::default();
+    let WholeFileRead::Opened(OpenedFile {
+        graph: ReadGraph::Second(mut graph),
+        ..
+    }) = read_with_file_outcome(&bytes, ReadLimits::default(), &signatures, None).unwrap()
+    else {
+        panic!("the segment opens before both unclassifiable items");
+    };
+    assert_eq!(graph.opaque_items.len(), 2);
+    graph.write_file_read_result(&mut Vec::new()).unwrap();
+
+    let mut report = Vec::new();
+    graph.opaque_items.swap(0, 1);
+    assert_eq!(
+        graph
+            .write_file_read_result(&mut report)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    assert_eq!(report, [0_u8; 0]);
+
+    graph.opaque_items.swap(0, 1);
+    graph.opaque_items.truncate(1);
+    assert_eq!(
+        graph
+            .write_file_read_result(&mut report)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    assert_eq!(report, [0_u8; 0]);
+}
+
+#[test]
 fn file_end_uses_the_last_valid_commit_and_retained_item_classes() {
     for (input, expected_end, expected_left_out) in [
         (
@@ -4304,10 +4346,16 @@ fn changing_ordinary_storage_makes_short_parity_stale_before_the_shard_check() {
 
 #[test]
 fn damaged_parity_leaves_a_logical_tail_after_the_opener() {
+    use purrdf_lex::cbor;
+
     let bytes = include_bytes!(
         "fixtures/v2/P5/parity-condition-six-first-by-case.own-version-geometry-zero.bin"
     );
-    let graph = second(bytes);
+    let mut limits = ReadLimits::default();
+    limits.labelling = Some(fixture_v2::ReadLabellingLimits::default());
+    let ReadGraph::Second(graph) = read_with_limits(bytes, limits).unwrap() else {
+        panic!("the fixture is a generation 2 segment");
+    };
     let [first, second, tail] = graph.parity_findings.as_slice() else {
         panic!(
             "expected damage to both parity frames and an unprotected tail: {:?}",
@@ -4338,6 +4386,28 @@ fn damaged_parity_leaves_a_logical_tail_after_the_opener() {
             0x87, 0x18, 36, 0x81, 1, 0x81, 1, 0x81, 1, 0x82, 2, 11, 0x82, 2, 0x18, 198, 0x81, 1
         ]
     );
+
+    let mut report = Vec::new();
+    graph.write_file_read_result(&mut report).unwrap();
+    let report = cbor::decode_deterministic(&report, cbor::Limits::DEFAULT).unwrap();
+    let segment = report.as_array().unwrap()[1].as_array().unwrap()[0]
+        .as_array()
+        .unwrap();
+    let damaged_offsets: Vec<_> = segment[16]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|frame| frame.as_array().unwrap())
+        .filter(|frame| {
+            frame[10]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|finding| finding.as_array().unwrap()[0] == 30_u64.into())
+        })
+        .map(|frame| frame[1].clone())
+        .collect();
+    assert_eq!(damaged_offsets, [209_u64.into(), 762_u64.into()]);
 }
 
 #[test]
@@ -4842,6 +4912,7 @@ fn undelimitable_remainder_is_outside_the_last_segment() {
             length: 2,
         })
     );
+    assert_eq!(graph.left_out, 0);
     assert_eq!(
         graph.segments_with_extents().next().unwrap().bytes,
         0..boundary
@@ -4884,6 +4955,14 @@ fn scanned_openers_preserve_the_difference_between_torn_and_undelimitable_prefix
         };
         assert_eq!(resumed.offset, opener_offset);
         assert_eq!(resumed.damage, Some(prefix));
+        assert_eq!(
+            graph
+                .segments_with_extents()
+                .map(|segment| (segment.ordinal, segment.bytes))
+                .collect::<Vec<_>>(),
+            [(0, opener_offset..bytes.len())]
+        );
+        assert_eq!(graph.left_out, 1);
         assert!(matches!(graph.rdf.lines().next(), Some(Line::Quad(..))));
         let capacity = ReadCapacity {
             items: items - 1,

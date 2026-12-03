@@ -7,10 +7,10 @@ use super::*;
 use crate::v2 as fixture_v2;
 #[path = "../../../../tests/support/registry.rs"]
 mod registry;
-use crate::v2::SegmentWriter;
 use crate::v2::forward::dictionary::{ResolvedTerm, TermValue};
 use crate::v2::forward::result::PointChange;
 use crate::v2::forward::rows::{RowValue, TypedRow};
+use crate::v2::{ReadLabellingLimits, SegmentWriter};
 
 #[test]
 fn forward_frame_tail_counts_stopped_frames_but_not_an_index_or_parity() {
@@ -744,6 +744,31 @@ fn live_point_replaces_a_complete_failed_item_without_delivering_recovery() {
     assert!(!cursor.observed_point().unwrap().end);
     assert_eq!(stream.next_ordinal, 1);
     assert_eq!(stream.context.payload.charged(), charged);
+
+    stream.read_failed(5);
+    for end in [false, true] {
+        let mut cursor = ResultCursor::default();
+        let failed = stream.result_delta(end, &mut cursor, |_| {}).unwrap();
+        assert!(failed.openers().any(|change| matches!(
+            change,
+            OpenerChange::Set(opener)
+                if opener.offset == 206
+                    && opener.preceding_damage == Some(Tail::Torn { offset: 114, length: 92 })
+        )));
+        let point = cursor.observed_point().unwrap();
+        assert_eq!((point.position, point.segment_count), (271, 2));
+        assert_eq!(point.file_end, FileEnd::NotRead);
+        assert_eq!(
+            point.tail,
+            Some(Tail::ReadFailed {
+                offset: 271,
+                length: 5
+            })
+        );
+        assert!(!point.end);
+    }
+    assert_eq!(stream.next_ordinal, 1);
+    assert_eq!(stream.context.payload.charged(), charged);
 }
 
 fn rebased_resync(offset: u64) -> Vec<u8> {
@@ -780,6 +805,30 @@ fn projected_resync_offsets(stream: &Stream<'_>, end: bool) -> Vec<u64> {
 }
 
 #[test]
+fn scanned_resync_can_replace_a_foreign_dispatch() {
+    let mut bytes = vec![0x41];
+    bytes.extend(rebased_resync(1));
+    let mut stream = Stream::new(ReadCapacity::default());
+    stream.feed(&bytes, |_| {}).unwrap();
+    for end in [false, true] {
+        assert_eq!(projected_resync_offsets(&stream, end), [1]);
+        let mut report = Vec::new();
+        assert!(
+            !stream
+                .write_dispatch_read_result(
+                    end,
+                    &[],
+                    ReadLabellingLimits::default(),
+                    |_, _| panic!("a scanned opener is not legacy input"),
+                    &mut report,
+                )
+                .unwrap()
+        );
+        assert_eq!(report, [0_u8; 0]);
+    }
+}
+
+#[test]
 fn successive_recoveries_use_the_same_retained_suffix() {
     use crate::v2::forward::OpenerChange;
 
@@ -809,6 +858,13 @@ fn successive_recoveries_use_the_same_retained_suffix() {
     assert_eq!(projected_resync_offsets(&stream, false), offsets);
     assert_eq!(projected_resync_offsets(&stream, true), offsets);
     assert_eq!(stream.next_ordinal, 1);
+
+    let mut failed = Stream::new(ReadCapacity::default());
+    failed.feed(&bytes, |_| {}).unwrap();
+    failed.read_failed(5);
+    assert_eq!(projected_resync_offsets(&failed, false), offsets);
+    assert_eq!(projected_resync_offsets(&failed, true), offsets);
+
     stream.feed(&[0; 4096], &mut record).unwrap();
     assert_eq!(opened, offsets);
 
@@ -841,6 +897,8 @@ fn successive_recoveries_use_the_same_retained_suffix() {
     assert_eq!(stream.context.payload.charged(), charged);
     assert_eq!(stream.observed, observed);
     assert_eq!(stream.next_ordinal, 1);
+    stream.read_failed(5);
+    assert_eq!(projected_resync_offsets(&stream, true), [first]);
 }
 
 #[test]
@@ -1032,24 +1090,30 @@ fn a_refused_scan_in_the_first_unreadable_opener_belongs_to_segment_zero() {
     capacity.payload.decoded_bytes_per_read = 4095;
     let mut stream = Stream::new(capacity);
     stream.feed(&bytes, |_| {}).unwrap();
-    let mut cursor = ResultCursor::default();
-    let changes = stream.result_delta(true, &mut cursor, |_| {}).unwrap();
-    let [crate::v2::forward::OpenerChange::Set(opener)] = changes.openers().collect::<Vec<_>>()[..]
-    else {
-        panic!("the complete opener defines a segment despite failing grammar");
-    };
-    assert!(matches!(opener.state, OpenerState::Unreadable(_)));
     let expected = SegmentRecoveryRefusal {
         segment: 0,
         position: 0,
         offset: candidate as u64,
         count: 4096,
     };
-    assert!(
-        changes
-            .iter()
-            .any(|change| change == PointChange::SegmentRecoveryRefusal(Some(expected)))
-    );
+    let charged = stream.context.payload.charged();
+    for end in [false, true] {
+        let mut cursor = ResultCursor::default();
+        let changes = stream.result_delta(end, &mut cursor, |_| {}).unwrap();
+        let [crate::v2::forward::OpenerChange::Set(opener)] =
+            changes.openers().collect::<Vec<_>>()[..]
+        else {
+            panic!("the complete opener defines a segment despite failing grammar");
+        };
+        assert!(matches!(opener.state, OpenerState::Unreadable(_)));
+        assert!(
+            changes
+                .iter()
+                .any(|change| change == PointChange::SegmentRecoveryRefusal(Some(expected)))
+        );
+    }
+    assert_eq!(stream.next_ordinal, 0);
+    assert_eq!(stream.context.payload.charged(), charged);
     let mut witness = vec![0x59, 0x10, 0];
     witness.resize(4099, 0);
     let mut settled = None;
@@ -1061,6 +1125,82 @@ fn a_refused_scan_in_the_first_unreadable_opener_belongs_to_segment_zero() {
         })
         .unwrap();
     assert_eq!(settled, Some(expected));
+}
+
+#[test]
+fn a_partial_witness_does_not_project_a_capacity_refusal_until_the_read_fails() {
+    // The failed opener ends just before the low byte of the candidate's
+    // offset. That byte (0x58) starts a new byte string in the unrecovered
+    // walk, but the following 129 bytes do not all arrive.
+    let candidate = 0x0158;
+    let resync = rebased_resync(candidate);
+    let offset_byte = resync
+        .windows(3)
+        .position(|bytes| bytes == [0x19, 0x01, 0x58])
+        .unwrap()
+        + 2;
+    let end = candidate as usize + offset_byte;
+    let mut bytes = vec![0x87, 1, 2, 1, 1, 0x81, 1, 0x81, 1, 0x59, 0, 0];
+    let prefix_len = bytes.len();
+    bytes[10..prefix_len].copy_from_slice(&u16::try_from(end - prefix_len).unwrap().to_be_bytes());
+    bytes.resize(candidate as usize, 0);
+    bytes.extend(resync);
+
+    let mut capacity = ReadCapacity::default();
+    capacity.payload.decoded_bytes_per_read = 4095;
+    let mut stream = Stream::new(capacity);
+    let has_refusal = |stream: &Stream<'_>, end| {
+        stream
+            .result_delta(end, &mut ResultCursor::default(), |_| {})
+            .unwrap()
+            .iter()
+            .any(|change| {
+                matches!(change, PointChange::SegmentRecoveryRefusal(Some(refusal))
+                if refusal.offset == candidate && refusal.count == 4096)
+            })
+    };
+    stream.feed(&bytes[..end], |_| {}).unwrap();
+    assert!(!has_refusal(&stream, false));
+    stream.feed(&bytes[end..], |_| {}).unwrap();
+    let charged = stream.context.payload.charged();
+    assert!(!has_refusal(&stream, false));
+    assert!(has_refusal(&stream, true));
+    stream.read_failed(5);
+    assert!(has_refusal(&stream, false));
+    assert_eq!(stream.context.payload.charged(), charged);
+
+    capacity.payload.decoded_bytes_per_read += 1;
+    let mut stream = Stream::new(capacity);
+    stream.feed(&bytes, |_| {}).unwrap();
+    assert_eq!(projected_resync_offsets(&stream, false), [candidate]);
+
+    // The extra byte is inside the unrecovered witness but beyond the
+    // recovered walk's second item. The two independent ranges must survive.
+    let limit_offset = bytes.len() as u64;
+    bytes.push(0);
+    capacity.items = 2;
+    let mut stream = Stream::new(capacity);
+    stream.feed(&bytes, |_| {}).unwrap();
+    stream.read_failed(5);
+    let mut cursor = ResultCursor::default();
+    stream.result_delta(false, &mut cursor, |_| {}).unwrap();
+    let point = cursor.observed_point().unwrap();
+    assert_eq!(point.segment_end, Some(limit_offset));
+    assert_eq!(
+        point.damage_before_failure,
+        Some(Tail::ItemCount {
+            offset: limit_offset,
+            length: 1,
+            count: 3,
+        })
+    );
+    assert_eq!(
+        point.tail,
+        Some(Tail::ReadFailed {
+            offset: limit_offset + 1,
+            length: 5,
+        })
+    );
 }
 
 #[test]

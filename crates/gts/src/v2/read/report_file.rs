@@ -17,8 +17,9 @@ use crate::v2::fields::{push, write_option, write_uint as uint};
 use crate::v2::forward::OpenerState;
 use crate::v2::link::FrameClass;
 use crate::v2::{
-    Authenticity, ContentLabellingRefusal, FrameWireResult, IndexStorageItem, IndexStorageProblem,
-    ItemKind, LinkState, MalformedReason, PayloadOutcome, RebuildState, SegmentContentLabelling,
+    Authenticity, ContentLabellingRefusal, FrameType, FrameWireResult, IndexStorageItem,
+    IndexStorageProblem, ItemKind, LinkState, MalformedReason, PayloadOutcome, RebuildState,
+    SegmentContentLabelling,
 };
 
 mod forward;
@@ -68,6 +69,17 @@ impl RdfGraph<'_> {
     /// Returns an error if the native report is missing required evidence,
     /// cannot retain the findings, or the sink cannot write the result.
     pub fn write_file_read_result<W: Write + ?Sized>(&self, sink: &mut W) -> io::Result<()> {
+        if self.opaque_items.len() != self.opaque_item_locations.len()
+            || self
+                .opaque_items
+                .iter()
+                .zip(&self.opaque_item_locations)
+                .any(|(item, location)| item.offset != location.offset)
+        {
+            return Err(missing(
+                "GTS opaque items no longer match their retained locations",
+            ));
+        }
         let report = self
             .read_labelling()
             .ok_or_else(|| missing("GTS file result needs whole-read labelling"))?;
@@ -78,6 +90,12 @@ impl RdfGraph<'_> {
             .err()
             .map(|refusal| labelling_finding(refusal))
             .transpose()?;
+        let mut parity_by_offset = Vec::new();
+        parity_by_offset
+            .try_reserve_exact(self.parity_findings.len())
+            .map_err(allocation)?;
+        parity_by_offset.extend(0..self.parity_findings.len());
+        parity_by_offset.sort_unstable_by_key(|&index| (self.parity_findings[index].offset, index));
         sink.write_all(&[0x87, 2])?;
         array(sink, self.segments_with_extents().count())?;
         for segment in self.segments_with_extents() {
@@ -85,7 +103,7 @@ impl RdfGraph<'_> {
                 .segments
                 .binary_search_by_key(&segment.ordinal, |label| label.segment)
                 .map_err(|_| missing("GTS segment has no labelling report"))?;
-            self.write_segment_result(&segment, &report.segments[index], sink)?;
+            self.write_segment_result(&segment, &report.segments[index], &parity_by_offset, sink)?;
         }
         array(sink, framing.len() + usize::from(labelling.is_some()))?;
         for finding in framing {
@@ -110,6 +128,7 @@ impl RdfGraph<'_> {
         &self,
         segment: &SegmentExtent,
         label: &SegmentContentLabelling,
+        parity_by_offset: &[usize],
         sink: &mut W,
     ) -> io::Result<()> {
         let frames = at_offset(&self.frame_wire, segment.ordinal, |frame| frame.segment);
@@ -164,8 +183,19 @@ impl RdfGraph<'_> {
             |sink, digest| head::write_bytes(sink, &digest),
         )?;
         array(sink, frames.len())?;
-        for frame in frames {
-            self.write_frame_read_result(frame.segment, frame.position, sink)?;
+        for &frame in frames {
+            let parity = if frame.frame_type == Some(FrameType::Parity as u64) {
+                at_offset(parity_by_offset, frame.offset, |&index| {
+                    self.parity_findings[index].offset
+                })
+            } else {
+                &[]
+            };
+            self.write_retained_frame_result(
+                frame,
+                parity.iter().map(|&index| self.parity_findings[index].kind),
+                sink,
+            )?;
         }
         array(sink, findings.len())?;
         for (_, finding) in findings {
@@ -392,19 +422,20 @@ impl RdfGraph<'_> {
         segment: &SegmentExtent,
         mut emit: impl FnMut(u8, WireFinding) -> io::Result<()>,
     ) -> io::Result<()> {
-        let opaque = self
-            .opaque_item_locations
-            .partition_point(|&(ordinal, _, _)| ordinal < segment.ordinal);
-        for (&(_, position, length), item) in self.opaque_item_locations[opaque..]
-            .iter()
-            .zip(&self.opaque_items[opaque..])
-            .take_while(|&(&(ordinal, _, _), _)| ordinal == segment.ordinal)
+        let locations = &self.opaque_item_locations;
+        let offset = locations.partition_point(|location| location.segment < segment.ordinal);
+        let items = locations[offset..].iter().zip(&self.opaque_items[offset..]);
+        for (location, item) in
+            items.take_while(|(location, _)| location.segment == segment.ordinal)
         {
-            let position = position as u64;
+            let position = location.position as u64;
             let record = match item.failure {
-                ReadFailure::Classification(reason) => {
-                    malformed(malformed_code(reason), position, item.offset, length)
-                }
+                ReadFailure::Classification(reason) => malformed(
+                    malformed_code(reason),
+                    position,
+                    location.offset,
+                    location.length,
+                ),
                 ReadFailure::Item(ItemKind::Unknown(code)) => WireFinding {
                     subject: Some(WireSubject::Code(5, code)),
                     position: Some(position),
