@@ -2466,6 +2466,53 @@ fn malformed_terms_are_opaque_and_later_definitions_still_arrive() {
 }
 
 #[test]
+fn held_rows_report_dictionary_admission_before_they_can_arrive() {
+    let source = include_bytes!("../../../../tests/fixtures/v2/P3/rows-forward-reference.bin");
+    let opener_end = Item::first(source).unwrap().unwrap().bytes().len();
+    let mut stream = Stream::new(ReadCapacity::default());
+    stream.feed(&source[..opener_end], |_| {}).unwrap();
+    stream.feed(&[0xf6], |_| {}).unwrap();
+    stream
+        .feed(&source[opener_end..], |event| {
+            assert!(!matches!(event, Event::Arrival(..) | Event::Fold(..)));
+        })
+        .unwrap();
+
+    let mut cursor = ResultCursor::default();
+    let mut projected = None;
+    stream
+        .result_delta(false, &mut cursor, |change| {
+            if let FrameFoldChange::Set(frame) = change
+                && frame.frame_type == Some(FrameType::Quads as u64)
+            {
+                projected = Some((frame.position, frame.findings.admission.rows));
+            }
+        })
+        .unwrap();
+    let (position, findings) = projected.unwrap();
+    assert!(findings.forward_reference);
+    stream
+        .result_delta(true, &mut cursor, |change| {
+            panic!("EOF must not replace a complete held row result: {change:?}");
+        })
+        .unwrap();
+
+    let mut beyond_scan = vec![0x59, 0x10, 0];
+    beyond_scan.resize(4099, 0);
+    let mut settled = None;
+    stream
+        .feed(&beyond_scan, |event| {
+            if let Event::Fold(frame) = event
+                && frame.position == position
+            {
+                settled = Some(frame.findings.admission.rows);
+            }
+        })
+        .unwrap();
+    assert_eq!(settled, Some(findings));
+}
+
+#[test]
 fn prefix_and_eof_check_held_terms_without_charging_or_delivering_them() {
     let bytes = include_bytes!("../../../../tests/fixtures/v2/P3/terms-formed-malformed-first.bin");
     let opener_end = Item::first(bytes).unwrap().unwrap().bytes().len();

@@ -87,7 +87,7 @@ impl fmt::Debug for TypedRow<'_> {
 }
 
 impl<'a> TypedRow<'a> {
-    fn read(row: Row, dictionary: &'a Dictionary) -> Result<Self, ReadFailure> {
+    fn read(row: Row, dictionary: &'a Dictionary<'_>) -> Result<Self, ReadFailure> {
         let term = |id| dictionary.term(id).ok_or(ReadFailure::MissingContent);
         let graph = |id: Option<u64>| id.map(term).transpose();
         Ok(match row {
@@ -101,7 +101,7 @@ impl<'a> TypedRow<'a> {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Rows {
     last: [Option<OrderKey>; 3],
 }
@@ -118,8 +118,8 @@ impl Rows {
         kind: FrameType,
         header: RowHeader,
         payload: &[u8],
-        dictionary: &'a mut Dictionary,
-        deliver: impl FnMut(u64, RowValue<'a>, ArrivalStatus),
+        dictionary: &'a mut Dictionary<'_>,
+        deliver: Option<impl FnMut(u64, RowValue<'a>, ArrivalStatus)>,
     ) -> Result<(bool, RowFindings), ReadFailure> {
         let previous = slot(kind).and_then(|slot| self.last[slot].take());
         let mut decoded = header.decode(payload).map_err(ReadFailure::Content)?;
@@ -155,44 +155,36 @@ fn slot(kind: FrameType) -> Option<usize> {
 
 fn admit<'a>(
     decoded: &DecodedRows,
-    dictionary: &'a Dictionary,
-    mut deliver: impl FnMut(u64, RowValue<'a>, ArrivalStatus),
+    dictionary: &'a Dictionary<'_>,
+    mut deliver: Option<impl FnMut(u64, RowValue<'a>, ArrivalStatus)>,
 ) -> Result<RowFindings, ReadFailure> {
     let mut findings = RowFindings::default();
     for (index, &row) in decoded.rows.iter().enumerate() {
-        let (value, status) = match dictionary.row(row) {
-            Ok(by_reference) => (
-                RowValue::Typed(TypedRow::read(row, dictionary)?),
-                if by_reference {
-                    ArrivalStatus::ByReference
-                } else {
-                    ArrivalStatus::Folded
-                },
-            ),
+        let status = match dictionary.row(row) {
+            Ok(true) => ArrivalStatus::ByReference,
+            Ok(false) => ArrivalStatus::Folded,
             Err(RowDisposition::Held) => {
                 findings.opaque_term = true;
-                (
-                    RowValue::Encoded(EncodedRow::read(row)),
-                    ArrivalStatus::Held,
-                )
+                ArrivalStatus::Held
             }
             Err(RowDisposition::ForwardReference) => {
                 findings.forward_reference = true;
-                (
-                    RowValue::Encoded(EncodedRow::read(row)),
-                    ArrivalStatus::Dropped,
-                )
+                ArrivalStatus::Dropped
             }
             Err(RowDisposition::PositionConstraint) => {
                 findings.position_constraint = true;
-                (
-                    RowValue::Encoded(EncodedRow::read(row)),
-                    ArrivalStatus::Dropped,
-                )
+                ArrivalStatus::Dropped
             }
             Err(RowDisposition::Accepted(_)) => unreachable!("admission errors name a refusal"),
         };
-        deliver(index as u64, value, status);
+        if let Some(deliver) = &mut deliver {
+            let value = if matches!(status, ArrivalStatus::Folded | ArrivalStatus::ByReference) {
+                RowValue::Typed(TypedRow::read(row, dictionary)?)
+            } else {
+                RowValue::Encoded(EncodedRow::read(row))
+            };
+            deliver(index as u64, value, status);
+        }
     }
     Ok(findings)
 }

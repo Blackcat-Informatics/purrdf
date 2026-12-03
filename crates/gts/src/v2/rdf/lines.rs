@@ -63,6 +63,22 @@ pub struct RdfFold {
 }
 
 impl RdfFold {
+    /// Reserve handles above the current arena for temporary definitions.
+    pub(in crate::v2) fn suffix(&self) -> Self {
+        Self {
+            terms: self.terms.suffix(),
+            ..Self::default()
+        }
+    }
+
+    pub(in crate::v2) fn term_after<'a>(
+        &'a self,
+        id: TermId,
+        prefix: Option<&'a Self>,
+    ) -> Option<&'a Term<'static>> {
+        self.term(id).or_else(|| prefix?.term(id))
+    }
+
     /// Consume the fold, retaining only the logical lines and their term storage.
     pub(in crate::v2) fn into_projection_parts(mut self) -> (TermArena, Vec<Line>) {
         self.lines.retain(

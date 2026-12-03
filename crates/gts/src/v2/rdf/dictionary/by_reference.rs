@@ -6,7 +6,7 @@ use crate::v2::{
     DefinitionFindings, FoldError, LiteralDirection, TermDefinition, TermId, ValueName,
 };
 
-use super::{Position, ResolvedForm, RowScope, SegmentDictionary};
+use super::{DictionaryPrefix, Position, ResolvedForm, RowScope, SegmentDictionary};
 
 /// A term available by its value reference rather than rebuilt octets.
 #[derive(Debug)]
@@ -60,7 +60,7 @@ impl ByReferenceTerms {
         dictionary: &SegmentDictionary,
         id: u64,
         definition: &TermDefinition<'_>,
-        languages: &[&str],
+        (languages, prefix): (&[&str], Option<DictionaryPrefix<'_>>),
         names_value: impl Fn(ValueName) -> bool,
         findings: &mut DefinitionFindings,
     ) -> Result<bool, FoldError> {
@@ -69,7 +69,8 @@ impl ByReferenceTerms {
         }
         let term = match definition {
             TermDefinition::LiteralRef(reference, form) if names_value((*reference).into()) => {
-                let Some(form) = dictionary.literal_form(id, *form, languages, findings)? else {
+                let Some(form) = dictionary.literal_form(id, *form, languages, findings, prefix)?
+                else {
                     return Ok(false);
                 };
                 let form = match form {
@@ -90,7 +91,10 @@ impl ByReferenceTerms {
                 ByReferenceTerm::Value((*reference).into())
             }
             TermDefinition::Triple([subject, predicate, object])
-                if *object < id && self.terms.contains_key(object) =>
+                if *object < id
+                    && (self.terms.contains_key(object)
+                        || prefix
+                            .is_some_and(|base| base.references.terms.contains_key(object))) =>
             {
                 if dictionary
                     .dependencies(
@@ -98,6 +102,7 @@ impl ByReferenceTerms {
                         [*subject, *predicate],
                         [Position::Subject, Position::Iri],
                         findings,
+                        prefix,
                     )
                     .is_none()
                 {

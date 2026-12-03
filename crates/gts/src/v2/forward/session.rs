@@ -28,7 +28,7 @@ use crate::v2::{
 
 use super::arrival::{Arrival, ArrivalFinality, ArrivalKind, ArrivalStatus};
 use super::chain::{AdjacentLinks, Chain};
-use super::content::{self, Content, ContentChecks, Input, Value};
+use super::content::{Content, ContentChecks, Input, Value};
 use super::dictionary::Values;
 use super::index::{self, Claim, PrefixClaim};
 use super::offsets::Lengths;
@@ -431,7 +431,7 @@ struct Context<'keys> {
     payload: PayloadBudget,
     decode_errors: DecodeErrors,
     formed: FormedBudget,
-    values: Values,
+    values: Values<'keys>,
     visibility: VisibilityProgress,
     signatures: Arc<SignatureInputs<'keys>>,
 }
@@ -565,12 +565,13 @@ pub(super) struct EndRecovery {
     projection: Option<Observation>,
 }
 
-struct EndBudgets<'a> {
+struct EndBudgets<'a, 'prefix> {
     sealing: &'a SealingInputs,
     failures: OpeningCounts,
     payload: &'a mut PayloadBudget,
     decode_errors: DecodeErrors,
     formed: FormedBudget,
+    values: Values<'prefix>,
     visibility: VisibilityProgress,
     skipped_registry: Option<NonZeroU64>,
     output: EndOutput<'a>,
@@ -652,7 +653,7 @@ struct EndChain<'a> {
     parity: ParityHistory,
     preceding_parity: Option<&'a ParityHistory>,
     content_stopped: bool,
-    next_term: u128,
+    content: Content<'a>,
     spans: SpanHistory<'a>,
     file_end: FileEnd,
     storage: Storage<'a>,
@@ -730,6 +731,7 @@ impl EndChain<'_> {
             self.storage.hold_missing_spans(missing);
         }
         extent.record(&mut self.spans, false)?;
+        self.content.mark_doubt();
         (output.deliver)(EndEvent::ItemFinding(ItemFinding {
             segment: self.ordinal,
             position: self.next_position,
@@ -749,7 +751,7 @@ impl EndChain<'_> {
         pending: Option<&PendingFrame>,
         previous: Option<&KeptItem>,
         witness: Option<&FrameEnvelope<'_>>,
-        budget: &mut EndBudgets<'_>,
+        budget: &mut EndBudgets<'_, '_>,
         signatures: &SignatureInputs<'_>,
     ) -> Result<u64, ReadFailure> {
         if let Some(pending) = pending
@@ -774,7 +776,7 @@ impl EndChain<'_> {
         envelope: FrameEnvelope<'_>,
         link: LinkCheck,
         prepared: Option<&PendingPayload>,
-        budget: &mut EndBudgets<'_>,
+        budget: &mut EndBudgets<'_, '_>,
         signatures: &SignatureInputs<'_>,
         extent: EndExtent<'_>,
     ) -> Result<u64, ReadFailure> {
@@ -988,12 +990,9 @@ impl EndChain<'_> {
             && let (Some(kind), Some(bytes)) = (kind, decoded)
         {
             let mut check = |input: Input<'_>| {
-                let checks = content::check_held(
-                    input,
-                    self.registry,
-                    &mut self.next_term,
-                    &mut budget.formed,
-                )?;
+                let checks = self
+                    .content
+                    .check(input, &mut budget.values, &mut budget.formed)?;
                 let units = checks.unit_count;
                 Ok((checks, units))
             };
@@ -1055,20 +1054,14 @@ impl EndChain<'_> {
                     fold = FrameFold::Opaque(finding.reason());
                 }
             }
-        } else if kind == Some(FrameType::Terms)
-            && !stopped
-            && budget
-                .payload
-                .admits_content(envelope.field_length(FrameField::Content))
-        {
-            self.next_term = crate::v2::terms::reserve_content(
-                envelope.read_field(FrameField::Content),
-                self.next_term,
-                self.registry,
-                false,
-            )
-            .map_err(ReadFailure::Framing)?
-            .end;
+        } else {
+            self.content.omit(
+                &envelope,
+                (kind, link.state, malformed.is_none() && decoded.is_some()),
+                budget.payload,
+                &mut budget.values,
+                stopped,
+            )?;
         }
         if suppression && fold == FrameFold::Folded {
             self.authentication.count_folded_suppression(authenticates);
@@ -1152,7 +1145,7 @@ struct Segment {
     registry: NonZeroU64,
     next_position: u64,
     chain: Chain,
-    content: Content,
+    content: Content<'static>,
     parity: ParityHistory,
     spans: SpanHistory<'static>,
     opener: Digest,
@@ -1623,6 +1616,7 @@ impl<'keys> Stream<'keys> {
             payload: budget,
             decode_errors: self.context.decode_errors,
             formed: self.context.formed.clone(),
+            values: self.context.values.suffix(),
             visibility: self.context.visibility,
             skipped_registry: self.skipped_registry,
             // A live pending frame already projects provisional placement.
@@ -1848,7 +1842,7 @@ impl<'keys> Stream<'keys> {
         (item, frame): (Item<'_>, Option<FrameEnvelope<'_>>),
         witness: Option<&FrameEnvelope<'_>>,
         prepared: Option<&PendingPayload>,
-        budget: &mut EndBudgets<'_>,
+        budget: &mut EndBudgets<'_, '_>,
         (extent, past): (EndExtent<'_>, &RecordHasher),
     ) -> Result<u64, ReadFailure> {
         if let Some(frame) = frame {
@@ -1966,7 +1960,7 @@ impl<'keys> Stream<'keys> {
                 parity: ParityHistory::new(opener),
                 preceding_parity: None,
                 content_stopped: false,
-                next_term: 0,
+                content: Content::new(ordinal, header.registry_version()),
                 spans,
                 file_end: FileEnd::NoCommit,
                 storage: Storage::new(extent.length, stream)?,
@@ -2045,7 +2039,7 @@ impl<'keys> Stream<'keys> {
                 let length = recovered.start.saturating_sub(offset);
                 let damage = recovery_damage(failed_bytes, offset, length)?;
                 let opener = recovered.start;
-                let mut projection = Self::with_shared_signatures(
+                let mut projection = Stream::with_shared_signatures(
                     self.limits,
                     Arc::clone(&self.context.signatures),
                     self.context.sealing,
@@ -2054,6 +2048,7 @@ impl<'keys> Stream<'keys> {
                 projection.context.failures = self.context.failures.try_clone()?;
                 projection.context.payload = budget.clone();
                 projection.context.formed = self.context.formed.clone();
+                projection.context.values = self.context.values.suffix();
                 projection.observed = self.limits.items - run.remaining_items();
                 projection.next_ordinal = self.next_ordinal;
                 projection.left_out = self.left_out;
@@ -2073,6 +2068,7 @@ impl<'keys> Stream<'keys> {
                             payload: &mut projection.context.payload,
                             decode_errors: projection.context.decode_errors,
                             formed: projection.context.formed.clone(),
+                            values: self.context.values.suffix(),
                             visibility: projection.context.visibility,
                             skipped_registry: None,
                             output: output.nested(true),
@@ -2085,6 +2081,8 @@ impl<'keys> Stream<'keys> {
                             &self.context.signatures,
                         )?;
                         projection.context.failures = end.failures;
+                        projection.context.formed = end.formed;
+                        projection.context.values = end.values;
                         projection.context.visibility = end.visibility;
                         projection.context.visibility.settle(&scope.authentication);
                         previous = Some((*scope.chain.head(), scope.lineage_ordinal));
@@ -3692,7 +3690,7 @@ impl Segment {
             parity: ParityHistory::new(self.opener),
             preceding_parity: Some(&self.parity),
             content_stopped: self.content_stopped,
-            next_term: self.content.next_term(),
+            content: self.content.suffix(),
             spans: self.spans.snapshot()?,
             file_end: self.file_end,
             storage: self.storage.snapshot(),
@@ -3951,7 +3949,12 @@ impl Segment {
         if fold != FrameFold::Folded {
             self.content.omit(
                 &envelope,
-                &checked,
+                (
+                    checked.kind,
+                    checked.link.state,
+                    checked.malformed.is_none()
+                        && matches!(checked.payload.state, PayloadState::Verified(_)),
+                ),
                 &context.payload,
                 &mut context.values,
                 stopped,

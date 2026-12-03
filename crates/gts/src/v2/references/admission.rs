@@ -3,7 +3,7 @@
 
 use crate::v2::fields::push;
 use crate::v2::rdf::RowScope;
-use crate::v2::rdf::dictionary::ByReferenceTerms;
+use crate::v2::rdf::dictionary::{ByReferenceTerms, DictionaryPrefix};
 use crate::v2::{FoldError, RdfFold, SegmentDictionary, Term, TermId};
 
 use super::{Binding, Digest, Leaf, LeafNode, Suppression};
@@ -13,6 +13,7 @@ pub(in crate::v2) struct LocalTerms<'a> {
     dictionary: &'a SegmentDictionary,
     scope: RowScope,
     fold: &'a RdfFold,
+    prefix: Option<DictionaryPrefix<'a>>,
 }
 
 #[derive(Debug)]
@@ -68,7 +69,13 @@ impl<'a> LocalTerms<'a> {
             dictionary,
             scope,
             fold,
+            prefix: None,
         }
+    }
+
+    pub(in crate::v2) const fn with_prefix(mut self, prefix: Option<DictionaryPrefix<'a>>) -> Self {
+        self.prefix = prefix;
+        self
     }
 
     pub(in crate::v2) fn binding(
@@ -157,15 +164,21 @@ impl<'a> LocalTerms<'a> {
                         if !self.scope.defines(id) {
                             return Ok(EntryAdmission::ForwardReference);
                         }
-                        if let Some(term) = self.dictionary.readable_term(id)
+                        if let Some(term) = self.dictionary.readable_after(id, self.prefix)
                             && below_commit.admits(id)
                         {
-                            let term = self.fold.term(term).ok_or(FoldError::TermHandle(term))?;
+                            let term = self
+                                .fold
+                                .term_after(term, self.prefix.map(|base| base.fold))
+                                .ok_or(FoldError::TermHandle(term))?;
                             held |= !position.admits(term);
                             needs_commit |= !self.scope.admits(id);
-                        } else if references
-                            .is_some_and(|terms| terms.get(id, below_commit).is_some())
-                        {
+                        } else if references.is_some_and(|terms| {
+                            terms.get(id, below_commit).is_some()
+                                || self.prefix.is_some_and(|base| {
+                                    base.references.get(id, below_commit).is_some()
+                                })
+                        }) {
                             held |= position != Position::Object;
                             needs_commit |= !self.scope.admits(id);
                             by_reference = true;
@@ -200,7 +213,7 @@ impl<'a> LocalTerms<'a> {
             let node = match node {
                 LeafNode::Term(id) => ScopedNode::Term(
                     self.dictionary
-                        .readable_term(id)
+                        .readable_after(id, self.prefix)
                         .expect("local term admission succeeded"),
                 ),
                 LeafNode::Blank { frame, label } => {
