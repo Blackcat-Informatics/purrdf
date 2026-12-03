@@ -1082,26 +1082,39 @@ fn persisted_certification_reopens_only_with_retained_authority() {
 /// image, apart from any dataset content identity: its bytes are a persisted law,
 /// and a session over the image reports exactly that snapshot as its identity.
 fn certification_receipt_bytes_are_frozen() {
-    let (image, _) = build(
+    let v8 = SegmentedImage::certify(include_bytes!("goldens/segmented_v8_receipt.bin").to_vec())
+        .expect("the frozen version 8 image remains readable");
+    let (v9, _) = build(
         &[
             TermValue::iri("http://example.org/receipt"),
             TermValue::iri("http://example.org/layer"),
         ],
         0,
     );
-    let receipt = image.receipt();
-    assert_eq!(
-        purrdf_hash::hex::encode(&receipt.encode()),
-        CERTIFICATION_RECEIPT_GOLDEN
-    );
-    let identity = purrdf_core::ContentIdentified::content_identity(&session(&image, 2)).unwrap();
-    assert_eq!(identity.as_bytes(), receipt.snapshot().as_bytes());
+    for (image, magic, expected) in [
+        (v8, b"PURRSEG8", CERTIFICATION_RECEIPT_V8_GOLDEN),
+        (v9, b"PURRSEG9", CERTIFICATION_RECEIPT_V9_GOLDEN),
+    ] {
+        assert_eq!(&image.bytes()[..8], magic);
+        let receipt = image.receipt();
+        assert_eq!(purrdf_hash::hex::encode(&receipt.encode()), expected);
+        let identity =
+            purrdf_core::ContentIdentified::content_identity(&session(&image, 2)).unwrap();
+        assert_eq!(identity.as_bytes(), receipt.snapshot().as_bytes());
+    }
 }
 
-const CERTIFICATION_RECEIPT_GOLDEN: &str = concat!(
+const CERTIFICATION_RECEIPT_V8_GOLDEN: &str = concat!(
     "505552524352543157aab3ae6b1ee852dc0c53be1f0277078bc938ec77b55dfe",
     "1c668b057a4dec30a8561613a14b81d6604a23d2c59eee9f201516a213699fc1",
     "313666078d0a3af5000400000b00000000000000100000000000000000300000",
+    "0000000001000000",
+);
+
+const CERTIFICATION_RECEIPT_V9_GOLDEN: &str = concat!(
+    "50555252435254314eac4a9aafb81c26668689ba69fcaa5a674a6768a06ff606",
+    "08434120bf82d779bc0cc7b1ebd7c54ea76ec08f92e76c4935deb39b48c749a5",
+    "11357ed0d13cf44f000400000b00000000000000100000000000000000300000",
     "0000000001000000",
 );
 
