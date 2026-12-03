@@ -160,7 +160,7 @@ impl PayloadVerdict {
         }
     }
 
-    pub(super) const fn damaged(damage: &PayloadDamage) -> Self {
+    pub(in crate::v2) const fn damaged(damage: &PayloadDamage) -> Self {
         match damage {
             PayloadDamage::Malformed => Self::Malformed,
             PayloadDamage::DecodeFailed(_) => Self::DecodeFailed,

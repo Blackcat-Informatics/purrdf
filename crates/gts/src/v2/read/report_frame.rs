@@ -17,12 +17,12 @@ use crate::v2::forward::{
     SealFinding, SealNotice, UncommittedFrameTail,
 };
 use crate::v2::references::{MissingReferent, SuppressionKind};
-use crate::v2::sealing::{FORBIDDEN_INDEX, KeyFindingReason};
+use crate::v2::sealing::{FORBIDDEN_INDEX, KeyFindingReason, SealError};
 use crate::v2::{
-    CommitCheck, ContentError, FrameType, FrameWireResult, LinkState, MalformedReason,
-    ParityFindingKind, ParityRepairFailure, PayloadOutcome, PayloadRefusal, PayloadUnchecked,
-    ProfileViolation, RdfGraph, ReadFailure, RebuildResult, RebuildState, SignatureCheck,
-    StoredState, UnknownFrameType,
+    CommitCheck, ContentError, FrameType, FrameWireFindings, FrameWireResult, LinkState,
+    MalformedReason, ParityFindingKind, ParityRepairFailure, PayloadOutcome, PayloadRefusal,
+    PayloadUnchecked, ProfileViolation, RdfGraph, ReadFailure, RebuildResult, RebuildState,
+    SignatureCheck, StoredState, UnknownFrameType,
 };
 
 /// A finding at a retained frame's position.
@@ -144,13 +144,18 @@ impl RdfGraph<'_> {
             .iter()
             .filter(|finding| finding.offset == wire.offset)
             .map(|finding| finding.kind);
-        self.write_retained_frame_result(wire, parity, sink)
+        let keys = self.key_findings.iter().filter_map(|&(segment, finding)| {
+            (segment == wire.segment && finding.position == wire.position as u64)
+                .then_some(finding.reason)
+        });
+        self.write_retained_frame_result(wire, parity, keys, sink)
     }
 
     pub(super) fn write_retained_frame_result<W: Write + ?Sized>(
         &self,
         wire: FrameWireResult,
         parity: impl Iterator<Item = ParityFindingKind>,
+        keys: impl Iterator<Item = KeyFindingReason>,
         sink: &mut W,
     ) -> io::Result<()> {
         let (segment, position) = (wire.segment, wire.position);
@@ -162,7 +167,7 @@ impl RdfGraph<'_> {
             .ok()
             .map_or(&[][..], |index| self.signatures[index].checks.as_slice());
         let rebuilds = at_offset(&self.rebuilds, wire.offset, |rebuild| rebuild.offset);
-        let findings = self.ordered_frame_findings(wire, signatures, parity)?;
+        let findings = self.ordered_frame_findings(wire, signatures, parity, keys)?;
         FrameReport::from(wire).write(
             sink,
             signatures,
@@ -176,6 +181,7 @@ impl RdfGraph<'_> {
         wire: FrameWireResult,
         signatures: &[SignatureCheck],
         parity: impl Iterator<Item = ParityFindingKind>,
+        keys: impl Iterator<Item = KeyFindingReason>,
     ) -> io::Result<Vec<WireFinding>> {
         let (segment, position) = (wire.segment, wire.position);
         let mut findings = Vec::new();
@@ -186,34 +192,68 @@ impl RdfGraph<'_> {
         let resolution = self
             .frame_resolution_findings(segment, position)
             .map_err(allocation)?;
-        let early = self
-            .frame_envelope_findings(segment, position)
+        let report = FrameReport::from(wire);
+        let detail = self.report_wire_findings(wire);
+        let envelope = detail.map(|mut entry| {
+            if wire.frame_type == Some(FrameType::Index as u64)
+                && entry.malformed == Some(FORBIDDEN_INDEX)
+            {
+                entry.malformed = None;
+            }
+            entry
+        });
+        let early = (wire.frame_type != Some(FrameType::Parity as u64))
+            .then(|| report.retained_envelope_findings(envelope))
             .into_iter()
             .flatten()
             .chain(
                 self.retained_parity_findings(wire, parity)
                     .into_iter()
                     .flatten(),
-            )
-            .chain(
-                self.frame_content_findings(segment, position)
-                    .into_iter()
-                    .flatten(),
-            )
-            .chain(
-                self.frame_commit_findings(segment, position)
-                    .into_iter()
-                    .flatten(),
-            )
+            );
+        for finding in early {
+            push(&mut findings, report.finding(finding)).map_err(allocation)?;
+        }
+        let content_start = findings.len();
+        for finding in self
+            .frame_content_findings(segment, position)
+            .into_iter()
+            .flatten()
+        {
+            push(&mut findings, report.finding(finding)).map_err(allocation)?;
+        }
+        self.append_sealing_findings(wire, report, detail, keys, &mut findings)?;
+        findings[content_start..].sort_unstable();
+        let scope = self
+            .seal_scope_violations
+            .binary_search(&wire.offset)
+            .is_ok();
+        let later = self
+            .frame_commit_findings(segment, position)
+            .into_iter()
+            .flatten()
             .chain(rebuild.into_iter().flatten())
+            .map(|finding| report.finding(finding))
+            .chain(scope.then_some(bare_frame_finding(report.position, 53)))
             .chain(
                 self.frame_fold_findings(segment, position)
                     .into_iter()
-                    .flatten(),
+                    .flatten()
+                    .chain(resolution.into_iter().flatten())
+                    .map(|finding| report.finding(finding)),
             )
-            .chain(resolution.into_iter().flatten())
-            .map(|finding| frame_finding(wire, finding));
-        for finding in early.chain(self.index_report_findings(wire)) {
+            .chain(self.index_report_findings(wire));
+        let private_indexes = at_offset(&self.sealed_member_findings, wire.offset, |entry| {
+            entry.offset
+        })
+        .iter()
+        .flat_map(|entry| {
+            (0..entry.count).map(|_| WireFinding {
+                reason: Some(95),
+                ..bare_frame_finding(report.position, 18)
+            })
+        });
+        for finding in later.chain(private_indexes) {
             push(&mut findings, finding).map_err(allocation)?;
         }
         let position = wire.position as u64;
@@ -244,6 +284,62 @@ impl RdfGraph<'_> {
             .map_err(allocation)?;
         }
         Ok(findings)
+    }
+
+    fn append_sealing_findings(
+        &self,
+        wire: FrameWireResult,
+        report: FrameReport,
+        outer: Option<FrameWireFindings>,
+        keys: impl Iterator<Item = KeyFindingReason>,
+        findings: &mut Vec<WireFinding>,
+    ) -> io::Result<()> {
+        let mut emit = |finding| push(findings, finding).map_err(super::report_file::allocation);
+        for reason in keys {
+            emit(report.key_finding(reason))?;
+        }
+        let is_index = wire.frame_type == Some(FrameType::Index as u64);
+        if !is_index && wire.frame_type != Some(FrameType::Sealed as u64) {
+            return Ok(());
+        }
+        let failures = at_offset(&self.frame_failures, wire.offset, |error| error.offset);
+        if is_index {
+            if failures.iter().any(|error| {
+                matches!(error.failure, ReadFailure::Wire(reason) if reason == FORBIDDEN_INDEX)
+            }) {
+                emit(report.finding(FrameRecordFinding::Malformed(FORBIDDEN_INDEX.reason)))?;
+            }
+            return Ok(());
+        }
+        // Opening the inner payload is only possible after the outer payload verified.
+        let outer_payload_finding = outer.and_then(|entry| entry.payload);
+        for error in failures {
+            let finding = match &error.failure {
+                ReadFailure::PayloadRefusal(refusal) if outer_payload_finding.is_none() => {
+                    report.finding(FrameRecordFinding::PayloadUnchecked(*refusal))
+                }
+                ReadFailure::PayloadDamage(damage) if outer_payload_finding.is_none() => {
+                    let Some(finding) = payload_finding(PayloadVerdict::damaged(damage)) else {
+                        continue;
+                    };
+                    report.finding(finding)
+                }
+                ReadFailure::Wire(error)
+                    if error.reason == MalformedReason::CodecConstraint
+                        && outer.and_then(|entry| entry.malformed).is_none() =>
+                {
+                    report.finding(FrameRecordFinding::Malformed(error.reason))
+                }
+                ReadFailure::Seal(SealError::Aead) => report.seal_finding(SealFinding::Aead),
+                ReadFailure::Seal(SealError::Commitment) => {
+                    report.seal_finding(SealFinding::Commitment)
+                }
+                ReadFailure::FailedOpenings => report.seal_finding(SealFinding::FailedOpenings),
+                _ => continue,
+            };
+            emit(finding)?;
+        }
+        Ok(())
     }
 
     fn segment_labelling(&self, segment: u64) -> Option<&crate::v2::SegmentContentLabelling> {
@@ -446,10 +542,11 @@ impl RdfGraph<'_> {
             .sort_unstable_by_key(|&(offset, finding)| (offset, finding_fields(finding)));
     }
 
-    /// Project R11 content findings for a retained frame in encoding order.
+    /// Project retained R11 content observations for a frame in encoding order.
     ///
     /// Envelope and payload-integrity findings are separate. A dropped or
     /// held term or row belongs to the fold step, not to this projection.
+    /// The encoded frame record also includes the separate sealing evidence.
     pub fn frame_content_findings(
         &self,
         segment: u64,
@@ -562,25 +659,20 @@ impl RdfGraph<'_> {
         segment: u64,
         position: usize,
     ) -> Option<impl Iterator<Item = FrameRecordFinding>> {
-        let key = (segment, position);
         let wire = self.report_frame(segment, position)?;
         if wire.frame_type == Some(FrameType::Parity as u64) {
             return None;
         }
-        let detail = self
-            .frame_wire_findings
-            .binary_search_by_key(&key, |frame| (frame.segment, frame.position))
+        Some(FrameReport::from(wire).retained_envelope_findings(self.report_wire_findings(wire)))
+    }
+
+    fn report_wire_findings(&self, wire: FrameWireResult) -> Option<FrameWireFindings> {
+        self.frame_wire_findings
+            .binary_search_by_key(&(wire.segment, wire.position), |frame| {
+                (frame.segment, frame.position)
+            })
             .ok()
-            .map(|index| self.frame_wire_findings[index]);
-        Some(
-            FrameReport::from(wire).envelope_findings(
-                detail.and_then(|entry| entry.unknown_type),
-                detail
-                    .and_then(|entry| entry.malformed)
-                    .map(|error| error.reason),
-                detail.and_then(|entry| entry.payload),
-            ),
-        )
+            .map(|index| self.frame_wire_findings[index])
     }
 
     /// Project the findings attached to a parity frame, in P7 step order.
@@ -851,17 +943,7 @@ impl SealingReport {
                 let SealNotice::Key { finding, .. } = notice else {
                     return None;
                 };
-                Some(match finding.reason {
-                    KeyFindingReason::Recipient { reason, .. } => {
-                        frame.finding(FrameRecordFinding::Malformed(reason))
-                    }
-                    KeyFindingReason::UnwrapFailed { .. } => bare_frame_finding(frame.position, 50),
-                    KeyFindingReason::KeyConflict => bare_frame_finding(frame.position, 51),
-                    KeyFindingReason::SegmentKeyNotHeld { count } => WireFinding {
-                        count: Some(count),
-                        ..bare_frame_finding(frame.position, 49)
-                    },
-                })
+                Some(frame.key_finding(finding.reason))
             })
     }
 }
@@ -991,20 +1073,11 @@ impl FrameFoldResult {
         .into_iter()
         .flatten()
         .map(move |finding| report.finding(finding))
-        .chain(self.findings.sealing.map(move |finding| {
-            let (code, reason, count) = match finding {
-                SealFinding::Aead => (52, 97, None),
-                SealFinding::Commitment => (52, 98, None),
-                SealFinding::FailedOpenings => (20, 96, Some(1024)),
-            };
-            WireFinding {
-                reason: Some(reason),
-                offset: Some(report.offset),
-                length: Some(report.length),
-                count,
-                ..bare_frame_finding(report.position, code)
-            }
-        }))
+        .chain(
+            self.findings
+                .sealing
+                .map(move |finding| report.seal_finding(finding)),
+        )
     }
 
     fn after_content_findings(
@@ -1126,6 +1199,48 @@ impl From<&FrameFoldResult> for FrameReport {
 }
 
 impl FrameReport {
+    fn retained_envelope_findings(
+        self,
+        detail: Option<FrameWireFindings>,
+    ) -> impl Iterator<Item = FrameRecordFinding> {
+        self.envelope_findings(
+            detail.and_then(|entry| entry.unknown_type),
+            detail
+                .and_then(|entry| entry.malformed)
+                .map(|error| error.reason),
+            detail.and_then(|entry| entry.payload),
+        )
+    }
+
+    fn key_finding(self, reason: KeyFindingReason) -> WireFinding {
+        match reason {
+            KeyFindingReason::Recipient { reason, .. } => {
+                self.finding(FrameRecordFinding::Malformed(reason))
+            }
+            KeyFindingReason::UnwrapFailed { .. } => bare_frame_finding(self.position, 50),
+            KeyFindingReason::KeyConflict => bare_frame_finding(self.position, 51),
+            KeyFindingReason::SegmentKeyNotHeld { count } => WireFinding {
+                count: Some(count),
+                ..bare_frame_finding(self.position, 49)
+            },
+        }
+    }
+
+    const fn seal_finding(self, finding: SealFinding) -> WireFinding {
+        let (code, reason, count) = match finding {
+            SealFinding::Aead => (52, 97, None),
+            SealFinding::Commitment => (52, 98, None),
+            SealFinding::FailedOpenings => (20, 96, Some(1024)),
+        };
+        WireFinding {
+            reason: Some(reason),
+            offset: Some(self.offset),
+            length: Some(self.length),
+            count,
+            ..bare_frame_finding(self.position, code)
+        }
+    }
+
     fn envelope_findings(
         self,
         unknown: Option<UnknownFrameType>,

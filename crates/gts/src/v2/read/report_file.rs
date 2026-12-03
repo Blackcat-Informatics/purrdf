@@ -14,8 +14,9 @@ use super::{
     SegmentExtent, WholeFileRead,
 };
 use crate::v2::fields::{push, write_option, write_uint as uint};
-use crate::v2::forward::OpenerState;
+use crate::v2::forward::{FrameFold, OpaqueReason, OpenerState};
 use crate::v2::link::FrameClass;
+use crate::v2::sealing::{KeyFinding, KeyFindingReason};
 use crate::v2::{
     Authenticity, ContentLabellingRefusal, FrameType, FrameWireResult, IndexStorageItem,
     IndexStorageProblem, ItemKind, LinkState, MalformedReason, PayloadOutcome, RebuildState,
@@ -96,6 +97,11 @@ impl RdfGraph<'_> {
             .map_err(allocation)?;
         parity_by_offset.extend(0..self.parity_findings.len());
         parity_by_offset.sort_unstable_by_key(|&index| (self.parity_findings[index].offset, index));
+        let mut keys = Vec::new();
+        keys.try_reserve_exact(self.key_findings.len())
+            .map_err(allocation)?;
+        keys.extend_from_slice(&self.key_findings);
+        keys.sort_unstable_by_key(|&(segment, finding)| (segment, finding.position));
         sink.write_all(&[0x87, 2])?;
         array(sink, self.segments_with_extents().count())?;
         for segment in self.segments_with_extents() {
@@ -103,7 +109,14 @@ impl RdfGraph<'_> {
                 .segments
                 .binary_search_by_key(&segment.ordinal, |label| label.segment)
                 .map_err(|_| missing("GTS segment has no labelling report"))?;
-            self.write_segment_result(&segment, &report.segments[index], &parity_by_offset, sink)?;
+            let segment_keys = at_offset(&keys, segment.ordinal, |&(ordinal, _)| ordinal);
+            self.write_segment_result(
+                &segment,
+                &report.segments[index],
+                &parity_by_offset,
+                segment_keys,
+                sink,
+            )?;
         }
         array(sink, framing.len() + usize::from(labelling.is_some()))?;
         for finding in framing {
@@ -129,6 +142,7 @@ impl RdfGraph<'_> {
         segment: &SegmentExtent,
         label: &SegmentContentLabelling,
         parity_by_offset: &[usize],
+        keys: &[(u64, KeyFinding)],
         sink: &mut W,
     ) -> io::Result<()> {
         let frames = at_offset(&self.frame_wire, segment.ordinal, |frame| frame.segment);
@@ -139,7 +153,10 @@ impl RdfGraph<'_> {
         uint(sink, segment.bytes.len() as u64)?;
         self.write_segment_opener(segment, sink)?;
         write_opener_fields(sink, segment.opener)?;
-        uint(sink, self.segment_integrity(segment, frames, &findings))?;
+        uint(
+            sink,
+            self.segment_integrity(segment, frames, &findings, keys),
+        )?;
         let authenticated = at_offset(&self.segment_authentication, segment.ordinal, |entry| {
             entry.segment
         })
@@ -194,6 +211,11 @@ impl RdfGraph<'_> {
             self.write_retained_frame_result(
                 frame,
                 parity.iter().map(|&index| self.parity_findings[index].kind),
+                at_offset(keys, frame.position as u64, |&(_, finding)| {
+                    finding.position
+                })
+                .iter()
+                .map(|&(_, finding)| finding.reason),
                 sink,
             )?;
         }
@@ -243,13 +265,15 @@ impl RdfGraph<'_> {
         segment: &SegmentExtent,
         frames: &[FrameWireResult],
         findings: &[(u8, WireFinding)],
+        keys: &[(u64, KeyFinding)],
     ) -> u64 {
         match segment.opener {
             Some(OpenerState::Readable { .. }) => {}
             Some(OpenerState::LinksUnavailable { .. }) => return 4,
             _ => return 3,
         }
-        if findings.iter().any(|(_, finding)| finding.code == 7)
+        if keys.iter().any(|&(_, finding)| matches!(finding.reason, KeyFindingReason::Recipient { .. }))
+            || findings.iter().any(|(_, finding)| finding.code == 7)
             || self.resynchronizations.iter().filter_map(|entry| entry.damage)
                 .chain(self.parity_recoveries.iter().map(|entry| entry.damage))
                 .any(|damage| matches!(damage, FramingDamage::Undelimitable { offset, .. } if segment.bytes.contains(&offset)))
@@ -263,6 +287,7 @@ impl RdfGraph<'_> {
         {
             if frame.link == LinkState::Broken
                 || frame.malformed
+                || frame.fold == FrameFold::Opaque(OpaqueReason::Malformed)
                 || frame.payload == PayloadOutcome::Damaged
                 || !at_offset(&self.damaged_unit_offsets, frame.offset, |at| *at).is_empty()
             {
