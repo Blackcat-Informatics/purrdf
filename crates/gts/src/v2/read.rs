@@ -1016,7 +1016,7 @@ pub fn read_with_signature_inputs<'a>(
         }
         Err(error) => {
             let result = GraphReader::new(bytes, capacity, None, None, signatures)
-                .recover_initial(error, None)
+                .recover_initial(error, None, &mut InitialReadEvidence::default())
                 .map(ReadGraph::Second)?;
             return evaluate_profiles(result, bytes.len());
         }
@@ -1029,7 +1029,7 @@ pub fn read_with_signature_inputs<'a>(
         Generation::First => Ok(ReadGraph::First(crate::reader::read(bytes, true, None))),
         Generation::Second | Generation::Unrecognized => {
             GraphReader::new(bytes, capacity, None, None, signatures)
-                .read_first(opener, generation)
+                .read_first(opener, generation, &mut InitialReadEvidence::default())
                 .map(ReadGraph::Second)
         }
         generation => Err(ReadError {
@@ -1074,7 +1074,19 @@ pub fn read_with_inputs<'a>(
     signatures: &SignatureInputs<'_>,
     sealing: Option<&'a super::sealing::SealingInputs>,
 ) -> Result<ReadGraph<'a>, ReadError> {
-    read_and_label(bytes, limits, signatures, sealing, &mut None)
+    read_and_label(
+        bytes,
+        limits,
+        signatures,
+        sealing,
+        &mut InitialReadEvidence::default(),
+    )
+}
+
+#[derive(Default)]
+struct InitialReadEvidence {
+    first_item_bytes: Option<usize>,
+    recovery: Option<(FileFinding, CandidateRefusal)>,
 }
 
 /// Read a whole slice, retaining a typed file finding even when no segment opens.
@@ -1095,21 +1107,36 @@ pub fn read_with_file_outcome<'a, 'keys>(
     let labelling = *limits
         .labelling
         .get_or_insert_with(ReadLabellingLimits::default);
-    let mut first_item_bytes = None;
-    match read_and_label(bytes, limits, signatures, sealing, &mut first_item_bytes) {
+    let mut evidence = InitialReadEvidence::default();
+    match read_and_label(bytes, limits, signatures, sealing, &mut evidence) {
         Ok(graph) => Ok(WholeFileRead::Opened(graph)),
-        Err(error) => unopened_finding(&error, bytes.len(), first_item_bytes)
-            .map(|finding| {
-                WholeFileRead::Unopened(UnopenedFile {
+        Err(error) => {
+            let (finding, recovery) = if let Some((finding, refused)) = evidence.recovery {
+                (
                     finding,
-                    header: report_header::ReportHeader {
-                        read: limits.second_generation,
-                        labelling,
-                        signatures,
-                    },
-                })
-            })
-            .ok_or(error),
+                    Some(FileFinding::RecoveryCapacity {
+                        offset: refused.offset,
+                        length: refused.length,
+                        requested_total: refused.requested_total,
+                    }),
+                )
+            } else {
+                (
+                    unopened_finding(&error, bytes.len(), evidence.first_item_bytes)
+                        .ok_or(error)?,
+                    None,
+                )
+            };
+            Ok(WholeFileRead::Unopened(UnopenedFile {
+                finding,
+                recovery,
+                header: report_header::ReportHeader {
+                    read: limits.second_generation,
+                    labelling,
+                    signatures,
+                },
+            }))
+        }
     }
 }
 
@@ -1148,9 +1175,9 @@ fn read_and_label<'a>(
     limits: ReadLimits,
     signatures: &SignatureInputs<'_>,
     sealing: Option<&'a super::sealing::SealingInputs>,
-    first_item_bytes: &mut Option<usize>,
+    evidence: &mut InitialReadEvidence,
 ) -> Result<ReadGraph<'a>, ReadError> {
-    let mut result = read_whole_graph(bytes, limits, signatures, sealing, first_item_bytes)?;
+    let mut result = read_whole_graph(bytes, limits, signatures, sealing, evidence)?;
     if let (Some(limits), ReadGraph::Second(graph)) = (limits.labelling, &mut result) {
         let mut capacity = LabellingCapacity::new(limits.lines_per_fold, limits.bytes_per_read);
         let report = graph
@@ -1206,7 +1233,7 @@ fn read_whole_graph<'a>(
     limits: ReadLimits,
     signatures: &SignatureInputs<'_>,
     sealing: Option<&'a super::sealing::SealingInputs>,
-    first_item_bytes: &mut Option<usize>,
+    evidence: &mut InitialReadEvidence,
 ) -> Result<ReadGraph<'a>, ReadError> {
     let capacity = limits.second_generation;
     let mut detection_work = 0;
@@ -1231,11 +1258,11 @@ fn read_whole_graph<'a>(
                 signatures,
             )
             .with_sealing(sealing)
-            .recover_initial(error, None)
+            .recover_initial(error, None, evidence)
             .map(ReadGraph::Second);
         }
     };
-    *first_item_bytes = Some(opener.bytes().len());
+    evidence.first_item_bytes = Some(opener.bytes().len());
     match generation {
         Generation::First => crate::reader::read_with_limits(
             bytes,
@@ -1257,7 +1284,7 @@ fn read_whole_graph<'a>(
                 signatures,
             )
             .with_sealing(sealing)
-            .read_first(opener, generation)
+            .read_first(opener, generation, evidence)
             .map(ReadGraph::Second)
         }
         generation => Err(ReadError {
@@ -1698,6 +1725,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         mut self,
         opener: Item<'a>,
         generation: Generation,
+        evidence: &mut InitialReadEvidence,
     ) -> Result<RdfGraph<'a>, ReadError> {
         let end = opener.bytes().len();
         let failure = if generation == Generation::Second {
@@ -1712,20 +1740,28 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         } else {
             ReadFailure::Generation(generation)
         };
-        self.recover_initial(ReadError { offset: 0, failure }, Some(end))
+        self.recover_initial(ReadError { offset: 0, failure }, Some(end), evidence)
     }
 
     fn recover_initial(
         mut self,
         initial: ReadError,
         framed_end: Option<usize>,
+        evidence: &mut InitialReadEvidence,
     ) -> Result<RdfGraph<'a>, ReadError> {
         let mut items = HeldItems::default();
         let unreadable_opener =
             framed_end.filter(|_| matches!(initial.failure, ReadFailure::Wire(_)));
         let end = if let Some(end) = framed_end {
             self.count_item(0)?;
-            if let Err(error) = self.count_held_items(end, &mut items) {
+            // A foreign first item is a dispatch stop unless recovery accepts
+            // an opener inside it. Its following items cannot affect that
+            // decision. Only a malformed opener can need the held suffix.
+            if !matches!(
+                initial.failure,
+                ReadFailure::Generation(Generation::Unrecognized)
+            ) && let Err(error) = self.count_held_items(end, &mut items)
+            {
                 if let Some(opener_end) = unreadable_opener
                     && matches!(error.failure, ReadFailure::ItemCapacity(_))
                 {
@@ -1757,6 +1793,11 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         }
         if let Some(opener_end) = unreadable_opener {
             return self.read_skipped_initial(initial, opener_end, items, refusal);
+        }
+        if let Some(refused) = refusal
+            && let Some(finding) = unopened_finding(&initial, self.bytes.len(), framed_end)
+        {
+            evidence.recovery = Some((finding, refused));
         }
         Err(refusal.map_or(initial, |refused| ReadError {
             offset: refused.offset,

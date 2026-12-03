@@ -29,20 +29,36 @@ pub enum FileFinding {
     Damage(FramingDamage),
     /// The unread suffix after the item-count ceiling.
     ItemCount(ItemRefusal),
+    /// A recovery opener in a file with no segment exceeded the decoded budget.
+    RecoveryCapacity {
+        /// Original file offset of the refused candidate.
+        offset: usize,
+        /// Conservative charge for inspecting the candidate.
+        length: usize,
+        /// Total decoded charge that would have been used.
+        requested_total: u64,
+    },
 }
 
 /// The file result of a whole read that did not open a segment.
 #[derive(Clone, Copy, Debug)]
 pub struct UnopenedFile<'keys> {
     pub(super) finding: FileFinding,
+    pub(super) recovery: Option<FileFinding>,
     pub(super) header: ReportHeader<'keys>,
 }
 
 impl UnopenedFile<'_> {
-    /// The only finding of the unopened file.
+    /// The initial dispatch or framing finding.
     #[must_use]
     pub const fn finding(self) -> FileFinding {
         self.finding
+    }
+
+    /// A separately reported refusal to inspect an initial recovery opener.
+    #[must_use]
+    pub const fn recovery_finding(self) -> Option<FileFinding> {
+        self.recovery
     }
 
     /// Where the file read stopped.
@@ -62,9 +78,13 @@ impl UnopenedFile<'_> {
     /// Returns the sink error if the record cannot be written.
     pub fn write<W: Write + ?Sized>(self, sink: &mut W) -> io::Result<()> {
         let left_out = u8::from(matches!(self.finding, FileFinding::Damage(_)));
-        // The second-generation result has no segments and one finding.
-        sink.write_all(&[0x87, 2, 0x80, 0x81])?;
+        // The second-generation result has no segments. The dispatch or
+        // framing finding has no position, so it precedes a recovery finding.
+        sink.write_all(&[0x87, 2, 0x80, 0x81 + u8::from(self.recovery.is_some())])?;
         self.finding.write(sink)?;
+        if let Some(recovery) = self.recovery {
+            recovery.write(sink)?;
+        }
         // The content digest is absent and visibility is complete with no suppressions.
         sink.write_all(&[0x81, 1, 0x82, 1, 0, self.end().wire_code(), left_out])
     }
@@ -80,8 +100,8 @@ impl UnopenedFile<'_> {
 }
 
 impl FileFinding {
-    const fn wire_fields(self) -> (u64, Option<u64>, Option<u64>, Option<u64>, Option<u64>) {
-        match self {
+    const fn wire_fields(self) -> WireFinding {
+        let (code, reason, offset, length, count) = match self {
             Self::EmptyInput => (1, None, None, None, None),
             Self::NotThisFormat { length } => (2, None, Some(0), Some(length as u64), None),
             Self::UnsupportedGeneration { length } => (3, None, Some(0), Some(length as u64), None),
@@ -98,6 +118,29 @@ impl FileFinding {
                 Some(refusal.length as u64),
                 Some(refusal.limit.saturating_add(1)),
             ),
+            Self::RecoveryCapacity {
+                offset,
+                length,
+                requested_total,
+            } => (
+                20,
+                Some(86),
+                Some(offset as u64),
+                Some(length as u64),
+                Some(requested_total),
+            ),
+        };
+        WireFinding {
+            code,
+            reason,
+            position: if matches!(self, Self::RecoveryCapacity { .. }) {
+                Some(0)
+            } else {
+                None
+            },
+            offset,
+            length,
+            count,
         }
     }
 
@@ -106,16 +149,34 @@ impl FileFinding {
     /// # Errors
     /// Returns the sink error if the record cannot be written.
     pub fn write<W: Write + ?Sized>(self, sink: &mut W) -> io::Result<()> {
-        let (code, reason, offset, length, count) = self.wire_fields();
+        let WireFinding {
+            code,
+            reason,
+            position,
+            offset,
+            length,
+            count,
+        } = self.wire_fields();
         let uint = |sink: &mut W, value| head::write_head(sink, 0, value);
         head::write_head(sink, 4, 7)?;
         uint(sink, code)?;
         write_option(sink, reason, uint)?;
-        sink.write_all(&[0x81, 1, 0x81, 1])?; // No subject or item position.
+        sink.write_all(&[0x81, 1])?; // No subject.
+        write_option(sink, position, uint)?;
         write_option(sink, offset, uint)?;
         write_option(sink, length, uint)?;
         write_option(sink, count, uint)
     }
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct WireFinding {
+    code: u64,
+    reason: Option<u64>,
+    position: Option<u64>,
+    offset: Option<u64>,
+    length: Option<u64>,
+    count: Option<u64>,
 }
 
 impl RdfGraph<'_> {

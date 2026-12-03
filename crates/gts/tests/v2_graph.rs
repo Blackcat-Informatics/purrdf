@@ -3660,6 +3660,20 @@ fn unopened_file_results_keep_the_first_item_extent() {
         panic!("the initial framing loss must not conceal an accepted resync opener");
     };
     assert!(matches!(graph.rdf.lines().next(), Some(Line::Quad(..))));
+
+    let mut limited = ReadLimits::default();
+    limited.second_generation.items = 1;
+    for input in [[0, 0], [0, 0xff]] {
+        let WholeFileRead::Unopened(result) =
+            read_with_file_outcome(&input, limited, &signatures, None).unwrap()
+        else {
+            panic!("the first item is foreign regardless of the suffix");
+        };
+        assert_eq!(
+            result.finding(),
+            purrdf_gts::v2::FileFinding::NotThisFormat { length: 1 }
+        );
+    }
 }
 
 #[test]
@@ -3782,6 +3796,8 @@ fn scanned_openers_preserve_the_difference_between_torn_and_undelimitable_prefix
 
 #[test]
 fn resync_charges_a_true_place_before_reading_a_truncated_candidate_tail() {
+    use purrdf_gts::v2::{FileFinding, SignatureInputs, WholeFileRead, read_with_file_outcome};
+
     let bytes = include_bytes!("fixtures/v2/P1/resync-first-byte-foreign.whole.bin");
     let start = 2;
     let end = start + Item::first(&bytes[start..]).unwrap().unwrap().bytes().len();
@@ -3794,6 +3810,31 @@ fn resync_charges_a_true_place_before_reading_a_truncated_candidate_tail() {
         refusal.failure,
         ReadFailure::PayloadRefusal(PayloadRefusal::TotalDecoded(4_096))
     ));
+    let signatures = SignatureInputs::default();
+    let mut limits = ReadLimits::default();
+    limits.second_generation = capacity;
+    let WholeFileRead::Unopened(report) =
+        read_with_file_outcome(truncated, limits, &signatures, None).unwrap()
+    else {
+        panic!("a refused candidate must not open a segment");
+    };
+    assert_eq!(
+        report.finding(),
+        FileFinding::Damage(FramingDamage::Undelimitable {
+            offset: 0,
+            length: truncated.len(),
+        })
+    );
+    let mut record = Vec::new();
+    report
+        .recovery_finding()
+        .unwrap()
+        .write(&mut record)
+        .unwrap();
+    assert_eq!(
+        record,
+        purrdf_hash::hex::decode("871482021856810182020082020282021910008202191000").unwrap()
+    );
 
     capacity.payload.decoded_bytes_per_read = 4_096;
     let error = read(truncated, capacity).unwrap_err();
@@ -3802,6 +3843,11 @@ fn resync_charges_a_true_place_before_reading_a_truncated_candidate_tail() {
     assert_eq!(graph.resynchronizations.len(), 1);
     assert_eq!(graph.resynchronizations[0].offset, start);
     assert!(graph.recovery_refusal.is_none());
+    limits.second_generation = capacity;
+    assert!(matches!(
+        read_with_file_outcome(&bytes[..end], limits, &signatures, None).unwrap(),
+        WholeFileRead::Opened(ReadGraph::Second(graph)) if graph.resynchronizations.len() == 1
+    ));
 }
 
 #[test]
