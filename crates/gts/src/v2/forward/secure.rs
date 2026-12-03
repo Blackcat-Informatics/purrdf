@@ -164,11 +164,16 @@ impl<'keys, 'policy> SecureStream<'keys, 'policy> {
                     EndEvent::Frame(frame) => observe_frame(&mut self.evidence, &frame),
                     EndEvent::Sealing(notice) => sealing(&mut self.evidence, notice),
                     EndEvent::Storage(finding) => storage(&mut self.evidence, finding),
-                    EndEvent::MalformedItem => self.evidence.damage(),
+                    EndEvent::ItemFinding(item) => {
+                        if item.classification.is_err() {
+                            self.evidence.damage();
+                        }
+                    }
                     // Neither report field changes secure acceptance.
                     EndEvent::Profile(_)
                     | EndEvent::UncommittedTail(..)
-                    | EndEvent::SegmentProgress(_) => {}
+                    | EndEvent::SegmentProgress(_)
+                    | EndEvent::SegmentRecoveryRefusal(_) => {}
                 }
             }
         }))?;

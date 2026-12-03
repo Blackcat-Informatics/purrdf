@@ -37,6 +37,7 @@
 //! ```
 
 pub use crate::v2::parity::forward::UnprotectedTail;
+pub use crate::v2::read::ForwardSegmentReport;
 pub use crate::v2::read::blob::forward::{RecipeEntries, RecipeReplayError, Record as BlobRecord};
 pub use crate::v2::references::{Leaf, LeafNode};
 
@@ -48,8 +49,9 @@ pub use index::{Claim, PrefixClaim};
 pub use opener::{OpenerState, SegmentOpener};
 pub use result::{
     ContentFinding, FrameChecks, FrameFindings, FrameFold, FrameFoldChange, FrameFoldResult,
-    OpaqueReason, OpenerChange, PayloadVerdict, PointChange, PointChanges, RecoveryFinding,
-    ResultCursor, SegmentProgress, SegmentProgressChange, UncommittedFrameTail,
+    ItemFinding, ItemFindingChange, OpaqueReason, OpenerChange, PayloadVerdict, PointChange,
+    PointChanges, RecoveryFinding, ResultCursor, SegmentProgress, SegmentProgressChange,
+    SegmentRecoveryRefusal, UncommittedFrameTail,
 };
 pub use rows::{EncodedRow, RowValue, TypedRow};
 pub use secure::{ForwardObservation, ForwardReadResult, SecureStream};

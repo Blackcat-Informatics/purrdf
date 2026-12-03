@@ -65,6 +65,7 @@ use own_segment::OwnSegments;
 pub use own_segment::SegmentExtent;
 pub use references::Visibility;
 pub(super) use references::VisibilityProgress;
+pub use report_file::ForwardSegmentReport;
 pub use report_frame::{FrameRecordFinding, FrameRecordParts, PayloadDamageReason};
 use resync::PastChecks;
 pub(super) use resync::past_outcome;

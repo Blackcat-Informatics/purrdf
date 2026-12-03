@@ -331,6 +331,56 @@ pub enum SegmentProgressChange {
     Remove(u64),
 }
 
+/// One complete item outside the opener, frame and closing-hint grammars.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ItemFinding {
+    /// File-relative segment ordinal.
+    pub segment: u64,
+    /// Item position within that segment.
+    pub position: u64,
+    /// Byte offset of the original item.
+    pub offset: u64,
+    /// Length of the original item.
+    pub length: u64,
+    /// Why the item was not understood.
+    pub classification: Result<u64, crate::v2::MalformedReason>,
+}
+
+impl ItemFinding {
+    const fn key(self) -> (u64, u64) {
+        (self.segment, self.position)
+    }
+}
+
+/// A replacement to an item finding seen only in a projected result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemFindingChange {
+    /// Insert or replace the finding for this item.
+    Set(ItemFinding),
+    /// Withdraw the projected finding for the given segment and position.
+    Remove {
+        /// File-relative segment ordinal.
+        segment: u64,
+        /// Item position within the segment.
+        position: u64,
+    },
+}
+
+/// A refused decoded-byte charge for a resync candidate within a segment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SegmentRecoveryRefusal {
+    /// File-relative ordinal of the preceding segment.
+    pub segment: u64,
+    /// Position of the item or region that contains the candidate.
+    pub position: u64,
+    /// Byte offset of the candidate.
+    pub offset: u64,
+    /// Requested aggregate decoded-byte charge.
+    pub count: u64,
+}
+
 /// Previous result view owned by one consumer of a stream.
 #[derive(Debug, Default)]
 pub struct ResultCursor {
@@ -339,6 +389,8 @@ pub struct ResultCursor {
     projected_storage: Vec<StorageFinding>,
     openers: Vec<super::SegmentOpener>,
     segments: Vec<SegmentProgress>,
+    items: Vec<ItemFinding>,
+    recovery_refusal: Option<SegmentRecoveryRefusal>,
     sealing: Vec<super::SealNotice>,
     profile: Vec<crate::v2::ProfileViolation>,
     tails: Vec<(u64, UncommittedFrameTail)>,
@@ -349,6 +401,8 @@ pub(super) struct CursorProjection {
     pub(super) storage: Vec<StorageFinding>,
     pub(super) openers: Vec<super::SegmentOpener>,
     pub(super) segments: Vec<SegmentProgress>,
+    pub(super) items: Vec<ItemFinding>,
+    pub(super) recovery_refusal: Option<SegmentRecoveryRefusal>,
     pub(super) sealing: Vec<super::SealNotice>,
     pub(super) profile: Vec<crate::v2::ProfileViolation>,
     pub(super) tails: Vec<(u64, UncommittedFrameTail)>,
@@ -424,6 +478,33 @@ impl ResultCursor {
         Ok(())
     }
 
+    fn prepare_items(
+        &self,
+        items: &[ItemFinding],
+        changes: &mut PointChanges,
+    ) -> Result<(), ReadFailure> {
+        let mut previous = self.items.iter().peekable();
+        let mut push = |change| crate::v2::fields::push(&mut changes.items, change);
+        for &item in items {
+            while let Some(old) = previous.next_if(|old| old.key() < item.key()) {
+                push(ItemFindingChange::Remove {
+                    segment: old.segment,
+                    position: old.position,
+                })?;
+            }
+            if previous.next_if(|old| old.key() == item.key()) != Some(&item) {
+                push(ItemFindingChange::Set(item))?;
+            }
+        }
+        for old in previous {
+            push(ItemFindingChange::Remove {
+                segment: old.segment,
+                position: old.position,
+            })?;
+        }
+        Ok(())
+    }
+
     pub(super) fn advance(
         &mut self,
         observation: &Observation,
@@ -435,6 +516,8 @@ impl ResultCursor {
             mut storage,
             openers,
             segments,
+            items,
+            recovery_refusal,
             mut sealing,
             profile,
             tails,
@@ -443,6 +526,13 @@ impl ResultCursor {
         let mut changes = observation.changes(self.previous.as_ref());
         self.prepare_tails(&tails, &mut changes)?;
         self.prepare_segments(&segments, &mut changes)?;
+        self.prepare_items(&items, &mut changes)?;
+        if self.recovery_refusal != recovery_refusal {
+            crate::v2::fields::push(
+                &mut changes.projections,
+                PointChange::SegmentRecoveryRefusal(recovery_refusal),
+            )?;
+        }
         let mut previous = self.projected_storage.iter().peekable();
         for finding in &storage {
             while let Some(old) = previous.next_if(|old| old.offset < finding.offset) {
@@ -511,6 +601,8 @@ impl ResultCursor {
         self.projected_storage = storage;
         self.openers = openers;
         self.segments = segments;
+        self.items = items;
+        self.recovery_refusal = recovery_refusal;
         self.sealing = sealing;
         self.profile = profile;
         self.tails = tails;
@@ -649,6 +741,7 @@ pub struct PointChanges {
     projections: Vec<PointChange>,
     openers: Vec<OpenerChange>,
     segments: Vec<SegmentProgressChange>,
+    items: Vec<ItemFindingChange>,
 }
 
 /// Change to a temporary segment opener at an observed input point.
@@ -671,6 +764,11 @@ impl PointChanges {
     /// Keep live closure events separately from these temporary replacements.
     pub fn segments(&self) -> impl Iterator<Item = SegmentProgressChange> + '_ {
         self.segments.iter().copied()
+    }
+
+    /// Temporary item finding changes, in segment and position order.
+    pub fn items(&self) -> impl Iterator<Item = ItemFindingChange> + '_ {
+        self.items.iter().copied()
     }
 
     /// Iterate over the fields that changed.
@@ -778,6 +876,8 @@ pub enum PointChange {
     Authentication(Option<SegmentAuthentication>),
     /// Current EOF-only recovery finding.
     EndRecovery(Option<RecoveryFinding>),
+    /// Replace or withdraw the temporary candidate charge in the preceding segment.
+    SegmentRecoveryRefusal(Option<SegmentRecoveryRefusal>),
     /// Provisional offsets and locator findings at the observed segment's end.
     /// The slots are cleared when the claims settle or become misplaced.
     Storage([Option<StorageFinding>; 2]),
@@ -860,6 +960,7 @@ impl Observation {
             projections: Vec::new(),
             openers: Vec::new(),
             segments: Vec::new(),
+            items: Vec::new(),
         }
     }
 }

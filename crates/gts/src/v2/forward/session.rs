@@ -42,7 +42,10 @@ use super::result::{
 use super::sealing::{self, Seals};
 use super::storage::{Finding as StorageFinding, Storage};
 use super::wire::{FrameCapture, InputItem, InputStep, Predecessors};
-use super::{OpenerState, SegmentOpener, SegmentProgress, UncommittedFrameTail};
+use super::{
+    ItemFinding, OpenerState, SegmentOpener, SegmentProgress, SegmentRecoveryRefusal,
+    UncommittedFrameTail,
+};
 
 mod dispatch_report;
 use crate::v2::sealing::{InnerKind, NO_KEYS, OpeningCounts, SealingInputs};
@@ -61,6 +64,10 @@ pub enum Event<'a> {
     Opener(SegmentOpener),
     /// Final durability and coverage of a readable segment before the next opener.
     SegmentClosed(SegmentProgress),
+    /// Native placement of a settled malformed or unknown item.
+    ItemFinding(ItemFinding),
+    /// Placement of a settled recovery charge refusal in a preceding segment.
+    SegmentRecoveryRefusal(SegmentRecoveryRefusal),
     /// An ordinary frame awaits a link witness.
     Provisional {
         /// File-relative segment ordinal.
@@ -574,7 +581,8 @@ pub(super) enum EndEvent {
     Frame(FrameFoldResult),
     Storage(StorageFinding),
     UncommittedTail(u64, UncommittedFrameTail),
-    MalformedItem,
+    ItemFinding(ItemFinding),
+    SegmentRecoveryRefusal(SegmentRecoveryRefusal),
     Sealing(super::SealNotice),
 }
 
@@ -706,10 +714,13 @@ impl EndChain<'_> {
         &mut self,
         extent: EndExtent<'_>,
         closing: bool,
-        emit: &mut impl FnMut(StorageFinding),
+        classification: Result<u64, MalformedReason>,
+        output: &mut EndOutput<'_>,
     ) -> Result<(), ReadFailure> {
         self.storage
-            .frame(extent.offset, extent.length, None, emit)?;
+            .frame(extent.offset, extent.length, None, |finding| {
+                output.storage(finding);
+            })?;
         if let Some(profile) = &mut self.profile_parity
             && let Some(missing) =
                 profile.advance(self.next_position, extent.logical_span(&self.spans))
@@ -717,6 +728,13 @@ impl EndChain<'_> {
             self.storage.hold_missing_spans(missing);
         }
         extent.record(&mut self.spans, false)?;
+        (output.deliver)(EndEvent::ItemFinding(ItemFinding {
+            segment: self.ordinal,
+            position: self.next_position,
+            offset: extent.offset,
+            length: extent.length,
+            classification,
+        }));
         self.next_position += 1;
         if !closing {
             self.file_end.observe_uncommitted();
@@ -1087,6 +1105,16 @@ impl EndChain<'_> {
     }
 }
 
+fn opaque_classification(
+    classification: Result<ItemKind, MalformedReason>,
+) -> Result<Result<u64, MalformedReason>, ReadFailure> {
+    match classification {
+        Ok(ItemKind::Unknown(code)) => Ok(Ok(code)),
+        Err(reason) => Ok(Err(reason)),
+        Ok(kind) => Err(ReadFailure::Item(kind)),
+    }
+}
+
 fn recovery_damage(bytes: &[u8], offset: u64, length: u64) -> Result<Option<Tail>, ReadFailure> {
     let prefix = bytes
         .get(..usize::try_from(length).map_err(|_| ReadFailure::MissingContent)?)
@@ -1366,6 +1394,8 @@ impl<'keys> Stream<'keys> {
         let mut storage = Vec::new();
         let mut openers = Vec::new();
         let mut segments = Vec::new();
+        let mut items = Vec::new();
+        let mut recovery_refusal = None;
         let mut sealing = Vec::new();
         let mut profile = Vec::new();
         let mut tails = Vec::new();
@@ -1379,7 +1409,12 @@ impl<'keys> Stream<'keys> {
 
                     EndEvent::Frame(frame) => crate::v2::fields::push(&mut folds, frame),
                     EndEvent::Storage(finding) => crate::v2::fields::push(&mut storage, finding),
-                    EndEvent::MalformedItem => Ok(()),
+                    EndEvent::ItemFinding(item) => crate::v2::fields::push(&mut items, item),
+                    EndEvent::SegmentRecoveryRefusal(refusal) => {
+                        recovery_refusal = Some(refusal);
+                        Ok(())
+                    }
+
                     EndEvent::Sealing(notice) => crate::v2::fields::push(&mut sealing, notice),
                     EndEvent::Profile(finding) => crate::v2::fields::push(&mut profile, finding),
                     EndEvent::UncommittedTail(segment, tail) => {
@@ -1405,6 +1440,8 @@ impl<'keys> Stream<'keys> {
                 storage,
                 openers,
                 segments,
+                items,
+                recovery_refusal,
                 sealing,
                 profile,
                 tails,
@@ -1692,13 +1729,12 @@ impl<'keys> Stream<'keys> {
                     scope.next_position += 1;
                 } else if let Some(scope) = &mut scope {
                     let extent = EndExtent::kept(&item.prefix, self.span_in_flight);
-                    if Item::classify_prefix(item.prefix.bytes(), scope.registry).is_err() {
-                        (budget.output.deliver)(EndEvent::MalformedItem);
-                    }
+                    let classification = Item::classify_prefix(item.prefix.bytes(), scope.registry);
                     scope.opaque(
                         extent,
                         Item::prefix_names_closing_hint(item.prefix.bytes()),
-                        &mut |f| budget.output.storage(f),
+                        opaque_classification(classification)?,
+                        &mut budget.output,
                     )?;
                     point.left_out += 1;
                 } else {
@@ -1854,12 +1890,12 @@ impl<'keys> Stream<'keys> {
             }
             classification => {
                 if let Some(scope) = scope {
-                    if !matches!(classification, Ok(ItemKind::Unknown(_))) {
-                        (budget.output.deliver)(EndEvent::MalformedItem);
-                    }
-                    scope.opaque(extent, item.names_closing_hint(), &mut |f| {
-                        budget.output.storage(f);
-                    })?;
+                    scope.opaque(
+                        extent,
+                        item.names_closing_hint(),
+                        opaque_classification(classification)?,
+                        &mut budget.output,
+                    )?;
                 }
                 return Ok(prior_omitted + u64::from(*next_ordinal != 0));
             }
@@ -1966,10 +2002,15 @@ impl<'keys> Stream<'keys> {
             Some(following.end()),
         ) {
             Ok((_, None)) => Ok(None),
-            Err(ScanError::Capacity { at, count }) => Ok(Some(EndRecovery {
-                finding: RecoveryFinding::Capacity { offset: at, count },
-                projection: None,
-            })),
+            Err(ScanError::Capacity { at, count }) => {
+                if let Some(refusal) = self.placed_recovery_refusal(failed.start(), at, count) {
+                    (output.deliver)(EndEvent::SegmentRecoveryRefusal(refusal));
+                }
+                Ok(Some(EndRecovery {
+                    finding: RecoveryFinding::Capacity { offset: at, count },
+                    projection: None,
+                }))
+            }
             Err(ScanError::Reserve(cause)) => Err(cause.into()),
             Err(ScanError::Frame(cause)) => Err(ReadFailure::Framing(cause)),
             Ok((at, Some(recovered))) => {
@@ -2070,7 +2111,11 @@ impl<'keys> Stream<'keys> {
                     Event::UncommittedTail { segment, tail } => {
                         (output.deliver)(EndEvent::UncommittedTail(segment, tail));
                     }
-                    Event::Opaque { .. } => (output.deliver)(EndEvent::MalformedItem),
+                    Event::ItemFinding(item) => (output.deliver)(EndEvent::ItemFinding(item)),
+                    Event::SegmentRecoveryRefusal(refusal) => {
+                        (output.deliver)(EndEvent::SegmentRecoveryRefusal(refusal));
+                    }
+
                     _ => {}
                 };
                 projection.resume(offset, damage, recovered, previous, &mut project)?;
@@ -2381,6 +2426,31 @@ impl<'keys> Stream<'keys> {
         Ok(())
     }
 
+    fn placed_recovery_refusal(
+        &self,
+        failed_start: u64,
+        offset: u64,
+        count: u64,
+    ) -> Option<SegmentRecoveryRefusal> {
+        let segment = self.next_ordinal.checked_sub(1)?;
+        let position = if let Some(current) = &self.segment {
+            let pending_precedes = self.pending.is_some()
+                && self
+                    .previous
+                    .as_ref()
+                    .is_some_and(|item| item.prefix.start() < failed_start);
+            current.next_position + u64::from(pending_precedes)
+        } else {
+            self.skipped_items?
+        };
+        Some(SegmentRecoveryRefusal {
+            segment,
+            position: position - u64::from(offset < failed_start),
+            offset,
+            count,
+        })
+    }
+
     fn scan<'a>(
         &mut self,
         bytes: &'a [u8],
@@ -2390,6 +2460,7 @@ impl<'keys> Stream<'keys> {
             .lost
             .as_mut()
             .expect("only undelimitable bytes enter recovery");
+        let mut refused = None;
         let (consumed, recovered) = if let Some(scanner) = run.scanner.as_mut() {
             match scanner.advance(bytes, &mut self.context.payload) {
                 Ok(result) => result,
@@ -2401,6 +2472,7 @@ impl<'keys> Stream<'keys> {
                     }
                     emit(Event::RecoveryCapacity { offset: at, count });
                     run.scanner = None;
+                    refused = Some((run.offset, at, count));
                     (bytes.len(), None)
                 }
             }
@@ -2420,6 +2492,11 @@ impl<'keys> Stream<'keys> {
                 Tail::Undelimitable { offset, length }
             });
             self.resume(damaged_start, damage, recovered, self.previous_link(), emit)?;
+        }
+        if let Some((failed_start, at, count)) = refused
+            && let Some(refusal) = self.placed_recovery_refusal(failed_start, at, count)
+        {
+            emit(Event::SegmentRecoveryRefusal(refusal));
         }
         Ok(&bytes[consumed..])
     }
@@ -3010,6 +3087,9 @@ impl<'keys> Stream<'keys> {
                     self.initial_recovery_refusal = Some((at, count));
                 }
                 emit(Event::RecoveryCapacity { offset: at, count });
+                if let Some(refusal) = self.placed_recovery_refusal(failed_start, at, count) {
+                    emit(Event::SegmentRecoveryRefusal(refusal));
+                }
             }
             Some(Err(ScanError::Reserve(cause))) => return Err(cause.into()),
             Some(Err(ScanError::Frame(cause))) => return Err(ReadFailure::Framing(cause)),
@@ -3539,6 +3619,13 @@ impl Segment {
             self.file_end.observe_uncommitted();
         }
         self.next_position += 1;
+        emit(Event::ItemFinding(ItemFinding {
+            segment,
+            position,
+            offset,
+            length,
+            classification,
+        }));
         match classification {
             Ok(code) => emit(Event::UnknownItem {
                 segment,

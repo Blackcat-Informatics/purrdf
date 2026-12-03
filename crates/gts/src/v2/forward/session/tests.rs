@@ -690,7 +690,8 @@ fn apply_point_changes(observation: &mut Observation, changes: &PointChanges) {
             PointChange::Authentication(value) => observation.point.authentication = value,
             PointChange::EndRecovery(value) => observation.recovery = value,
             PointChange::Storage(value) => observation.storage = value,
-            PointChange::ProjectedStorage { .. }
+            PointChange::SegmentRecoveryRefusal(_)
+            | PointChange::ProjectedStorage { .. }
             | PointChange::Sealing { .. }
             | PointChange::Profile { .. } => {}
         }
@@ -812,14 +813,28 @@ fn observing_end_uses_the_held_witness_bytes_without_committing_the_scan() {
         }
         assert_eq!(stream.context.payload.charged(), 18);
         assert!(!stream.context.payload.total_refused());
+        let changes = stream
+            .result_delta(true, &mut ResultCursor::default(), |_| {})
+            .unwrap();
+        let placed = changes.iter().find_map(|change| match change {
+            PointChange::SegmentRecoveryRefusal(refusal) => refusal,
+            _ => None,
+        });
+        assert_eq!(
+            placed.map(|f| (f.segment, f.position, f.offset, f.count)),
+            (!accepted).then_some((0, 2, 370, 4114)),
+        );
         let mut recovered = None;
+        let mut settled = None;
         stream
             .feed(&suffix, |event| match event {
                 Event::Recovered { opener, .. } => recovered = Some((opener, true)),
                 Event::RecoveryCapacity { offset, .. } => recovered = Some((offset, false)),
+                Event::SegmentRecoveryRefusal(refusal) => settled = Some(refusal),
                 _ => {}
             })
             .unwrap();
+        assert_eq!(settled, placed);
         assert_eq!(recovered, Some((370, accepted)));
     }
 }
@@ -985,7 +1000,9 @@ fn a_recovery_run_with_an_unretained_witness_does_not_charge_candidates() {
     for chunk in bytes.chunks(127) {
         stream
             .feed(chunk, |event| match event {
-                Event::Recovered { .. } | Event::RecoveryCapacity { .. } => {
+                Event::Recovered { .. }
+                | Event::RecoveryCapacity { .. }
+                | Event::SegmentRecoveryRefusal(_) => {
                     panic!("the witness cannot be replayed")
                 }
                 Event::Opaque { .. } => opaque = true,
@@ -3175,7 +3192,7 @@ fn stream_projection_delivers_terms_then_rows_then_suppression_entries() {
                     Event::UncommittedTail { .. } | Event::SegmentClosed(_) => {
                         panic!("the fixture does not close a segment during feed");
                     }
-                    Event::Recovered { .. } | Event::RecoveryCapacity { .. } => {
+                    Event::Recovered { .. } | Event::RecoveryCapacity { .. } | Event::SegmentRecoveryRefusal(_) => {
                         panic!("intact input needs no recovery");
                     }
                     Event::Fold(FrameFoldResult { segment, position, state, .. }) => {
@@ -3196,7 +3213,7 @@ fn stream_projection_delivers_terms_then_rows_then_suppression_entries() {
                     Event::Opaque { segment, position, offset, reason } => {
                         panic!("intact input has an opaque item at {segment}/{position}, byte {offset}: {reason:?}");
                     }
-                    Event::UnknownItem { .. } | Event::SnapshotPublication { .. } => panic!("this fixture has neither an unknown item nor a snapshot publication"),
+                    Event::ItemFinding(_) | Event::UnknownItem { .. } | Event::SnapshotPublication { .. } => panic!("this fixture has neither an unknown item nor a snapshot publication"),
                     Event::Signatures { .. } => panic!("the fixture has no signatures"),
                     Event::Profile(finding) => panic!("the fixture has no profile: {finding:?}"),
                     Event::Storage { segment, finding } => {

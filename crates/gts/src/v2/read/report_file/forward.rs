@@ -1,0 +1,442 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+use std::io::{self, Write};
+
+use crate::v2::forward::{
+    ContentFinding, FrameFoldResult, ItemFinding, OpenerState, SegmentOpener, SegmentProgress,
+    SegmentRecoveryRefusal, StorageFinding, UncommittedFrameTail,
+};
+use crate::v2::{CanonicalForm, FrameType, ProfileViolation};
+
+use super::{
+    Authenticity, FrameClass, LineageFinding, LinkState, PayloadOutcome, WireFinding, WireSubject,
+    allocation, array, finding, malformed_code, malformed_extent, missing, push, storage_record,
+    uint,
+};
+
+/// The caller's settled and projected observations for one forward segment.
+///
+/// Use the records at one input point. A temporary record replaces the live
+/// record of the same position for as long as it is present.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct ForwardSegmentReport<'a> {
+    /// The opener at this point.
+    pub opener: SegmentOpener,
+    /// The exclusive byte end of the segment, excluding any unread remainder.
+    pub end: u64,
+    /// The next opener, when a segment follows this one.
+    pub next_opener: Option<SegmentOpener>,
+    /// Progress is required for a readable opener.
+    pub progress: Option<SegmentProgress>,
+    /// The retained frames, in increasing item position.
+    pub frames: &'a [FrameFoldResult],
+    /// Complete malformed or unknown items of this segment.
+    pub items: &'a [ItemFinding],
+    /// Closing-hint findings for this segment.
+    pub storage: &'a [StorageFinding],
+    /// A resync-candidate charge refusal that belongs to this segment.
+    pub recovery_refusal: Option<SegmentRecoveryRefusal>,
+    /// Stream profile findings for this segment, including those at frames.
+    pub profiles: &'a [ProfileViolation],
+    /// The uncommitted frame tail, if any.
+    pub uncommitted: Option<UncommittedFrameTail>,
+}
+
+impl ForwardSegmentReport<'_> {
+    /// Start with the opener, extent and coverage at the input point.
+    ///
+    /// Supply the retained frames and findings for the same point before writing.
+    #[must_use]
+    pub const fn new(opener: SegmentOpener, end: u64, progress: Option<SegmentProgress>) -> Self {
+        Self {
+            opener,
+            end,
+            next_opener: None,
+            progress,
+            frames: &[],
+            items: &[],
+            storage: &[],
+            recovery_refusal: None,
+            profiles: &[],
+            uncommitted: None,
+        }
+    }
+
+    /// Encode the deterministic forward segment result.
+    ///
+    /// # Errors
+    /// Returns an error for inconsistent observations, a segment requiring
+    /// sealing report evidence, a reservation failure, or a sink failure.
+    pub fn write<W: Write + ?Sized>(&self, sink: &mut W) -> io::Result<()> {
+        let opener = self.opener;
+        let length = self
+            .end
+            .checked_sub(opener.offset)
+            .ok_or_else(|| missing("GTS segment ends before its opener"))?;
+        if self.next_opener.is_some_and(|next| {
+            opener.segment.checked_add(1) != Some(next.segment)
+                || next.preceding_segment_end() != Some(self.end)
+        }) {
+            return Err(missing("GTS segment extent disagrees with the next opener"));
+        }
+        if length < opener.length
+            && !self.next_opener.is_some_and(|next| {
+                next.resync
+                    .is_some_and(|resync| resync.reach == crate::v2::ResyncReach::Scanned)
+            })
+        {
+            return Err(missing(
+                "GTS segment extent does not contain its complete opener",
+            ));
+        }
+        if matches!(opener.state, OpenerState::Readable { .. }) != self.progress.is_some()
+            || self
+                .progress
+                .is_some_and(|progress| progress.authentication.segment != opener.segment)
+            || (self.progress.is_none() && !self.frames.is_empty())
+            || self
+                .frames
+                .iter()
+                .any(|frame| frame.segment != opener.segment)
+            || self
+                .frames
+                .windows(2)
+                .any(|pair| pair[0].position >= pair[1].position)
+            || self
+                .recovery_refusal
+                .is_some_and(|refusal| refusal.segment != opener.segment)
+            || self.items.iter().any(|item| item.segment != opener.segment)
+            || self
+                .profiles
+                .iter()
+                .any(|profile| profile.segment != opener.segment)
+        {
+            return Err(missing(
+                "GTS segment observations do not agree on the opener or frame order",
+            ));
+        }
+        if matches!(opener.state, OpenerState::Readable { registry, .. } if registry.get() >= 2)
+            && self.frames.iter().any(|frame| {
+                frame.checks.unknown_type.is_none()
+                    && matches!(
+                        frame.frame_type.and_then(FrameType::from_code),
+                        Some(FrameType::Keys | FrameType::Sealed)
+                    )
+            })
+        {
+            return Err(missing(
+                "GTS forward segment result needs sealing report evidence",
+            ));
+        }
+        let findings = self.findings()?;
+        array(sink, 18)?;
+        uint(sink, opener.segment)?;
+        uint(sink, opener.offset)?;
+        uint(sink, length)?;
+        opener.write_read_result_fields(sink)?;
+        uint(sink, self.integrity(&findings))?;
+        uint(
+            sink,
+            self.progress
+                .map_or(3, |progress| match progress.authentication.authenticity {
+                    Authenticity::Authenticated => 1,
+                    Authenticity::PartlyAuthenticated => 2,
+                    Authenticity::Unauthenticated => 3,
+                }),
+        )?;
+        uint(
+            sink,
+            self.progress.map_or(0, |progress| progress.anchored_frames),
+        )?;
+        uint(
+            sink,
+            self.progress
+                .map_or(0, |progress| progress.committed_frames),
+        )?;
+        uint(
+            sink,
+            self.progress
+                .map_or(0, |progress| progress.authentication.authenticated_frames),
+        )?;
+        let transparent = || {
+            self.frames
+                .iter()
+                .filter(|frame| frame.class == FrameClass::Transparent)
+        };
+        array(sink, transparent().count())?;
+        for frame in transparent() {
+            uint(sink, frame.position)?;
+        }
+        let claimed = matches!(opener.state, OpenerState::Readable { canonical: Some(form), .. }
+            if form.get() == u64::from(CanonicalForm::V1 as u8));
+        let unchecked = if claimed { 6 } else { 5 };
+        sink.write_all(&[
+            0x85,
+            0xf4 + u8::from(claimed),
+            0x82,
+            2,
+            unchecked,
+            0x82,
+            2,
+            unchecked,
+            0x82,
+            2,
+            unchecked,
+            0x81,
+            1,
+            0x81,
+            1,
+        ])?;
+        array(sink, self.frames.len())?;
+        for frame in self.frames {
+            frame.write_read_result(self.uncommitted, self.profiles, sink)?;
+        }
+        array(sink, findings.len())?;
+        for (_, finding) in findings {
+            finding.write(sink)?;
+        }
+        Ok(())
+    }
+
+    fn integrity(&self, findings: &[(u8, WireFinding)]) -> u64 {
+        match self.opener.state {
+            OpenerState::LinksUnavailable { .. } => return 4,
+            OpenerState::Unreadable(_) => return 3,
+            OpenerState::Readable { .. } => {}
+        }
+        if findings.iter().any(|(_, finding)| finding.code == 7)
+            || self.next_opener.is_some_and(|opener| {
+                matches!(
+                    opener.preceding_damage,
+                    Some(crate::v2::forward::Tail::Undelimitable { .. })
+                )
+            })
+        {
+            return 3;
+        }
+        let mut unchecked = false;
+        for frame in self
+            .frames
+            .iter()
+            .filter(|f| f.class != FrameClass::Transparent)
+        {
+            let payload = frame.checks.payload.outcome();
+            if frame.checks.link == LinkState::Broken
+                || payload == PayloadOutcome::Damaged
+                || frame.findings.wire.is_some()
+                || matches!(frame.findings.content, Some(ContentFinding::Malformed(_)))
+                || frame.findings.unit_mismatches != 0
+            {
+                return 3;
+            }
+            unchecked |= matches!(payload, PayloadOutcome::Unchecked(_))
+                || !frame.skipped_rebuilds().is_empty()
+                || matches!(
+                    frame.findings.content,
+                    Some(ContentFinding::FormedCapacity(_))
+                );
+        }
+        if unchecked { 2 } else { 1 }
+    }
+
+    fn findings(&self) -> io::Result<Vec<(u8, WireFinding)>> {
+        let opener = self.opener;
+        let mut findings = Vec::new();
+        let mut emit = |step, finding| push(&mut findings, (step, finding)).map_err(allocation);
+        if let OpenerState::Unreadable(error) = opener.state {
+            emit(
+                3,
+                malformed_extent(
+                    malformed_code(error.reason),
+                    0,
+                    opener.offset,
+                    opener.length,
+                ),
+            )?;
+        }
+        if opener.unsupported_registry().is_some() {
+            emit(3, finding(4, None))?;
+        }
+        for lineage in opener.lineage_findings() {
+            emit(
+                3,
+                match lineage {
+                    LineageFinding::Begins => finding(42, None),
+                    LineageFinding::HeadMismatch => finding(43, Some(55)),
+                    LineageFinding::OrdinalMismatch => finding(43, Some(56)),
+                },
+            )?;
+        }
+        for item in self.items {
+            let record = match item.classification {
+                Err(reason) => malformed_extent(
+                    malformed_code(reason),
+                    item.position,
+                    item.offset,
+                    item.length,
+                ),
+                Ok(code) => WireFinding {
+                    subject: Some(WireSubject::Code(5, code)),
+                    position: Some(item.position),
+                    ..finding(5, Some(84))
+                },
+            };
+            emit(4, record)?;
+        }
+        for hint in self.storage {
+            let (step, record) = storage_record(
+                hint.item,
+                hint.problem,
+                hint.position,
+                hint.offset,
+                hint.length,
+            );
+            emit(step, record)?;
+        }
+        if let Some(refusal) = self.recovery_refusal {
+            emit(
+                7,
+                WireFinding {
+                    position: Some(refusal.position),
+                    offset: Some(refusal.offset),
+                    length: Some(crate::v2::RESYNC_MAX_BYTES as u64),
+                    count: Some(refusal.count),
+                    ..finding(20, Some(86))
+                },
+            )?;
+        }
+        if let Some(tail) = self.progress.and_then(|progress| progress.unprotected_tail) {
+            emit(
+                10,
+                WireFinding {
+                    offset: Some(tail.offset),
+                    length: Some(tail.length),
+                    ..finding(36, None)
+                },
+            )?;
+        }
+        if let Some(profile) = opener.unchecked_profile() {
+            emit(
+                21,
+                WireFinding {
+                    subject: Some(WireSubject::Profile(profile.get(), None)),
+                    ..finding(48, None)
+                },
+            )?;
+        }
+        for profile in self.profiles {
+            if profile.position.is_some_and(|pos| {
+                self.frames
+                    .binary_search_by_key(&pos, |frame| frame.position)
+                    .is_ok()
+            }) {
+                continue;
+            }
+            emit(
+                21,
+                WireFinding {
+                    subject: Some(WireSubject::Profile(
+                        profile.check.profile() as u64,
+                        Some(profile.check.number()),
+                    )),
+                    position: profile.position,
+                    offset: profile.offset,
+                    length: profile.length,
+                    count: profile.count,
+                    ..finding(46, None)
+                },
+            )?;
+        }
+        findings.sort_unstable_by_key(|&(step, finding)| (step, finding.position, finding));
+        Ok(findings)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use purrdf_hash::hex;
+
+    use super::*;
+    use crate::v2::forward::{
+        Event, ItemFindingChange, PointChange, ResultCursor, SegmentProgressChange, Stream,
+    };
+    use crate::v2::{MalformedReason, ReadCapacity, SegmentWriter};
+
+    #[test]
+    fn folded_held_and_dropped_rows_match_the_frozen_segment_result() {
+        let bytes = include_bytes!("../../../../tests/fixtures/v2/P7/stream-row-values.bin");
+        let mut opener = None;
+        let mut frames = Vec::new();
+        let mut stream = Stream::new(ReadCapacity::default());
+        stream
+            .feed(bytes, |event| match event {
+                Event::Opener(item) => opener = Some(item),
+                Event::Fold(item) => frames.push(item),
+                _ => {}
+            })
+            .unwrap();
+        let changes = stream
+            .result_delta(true, &mut ResultCursor::default(), |frame| {
+                panic!("the fixture's frame must already be settled: {frame:?}")
+            })
+            .unwrap();
+        let [SegmentProgressChange::Set(progress)] = changes.segments().collect::<Vec<_>>()[..]
+        else {
+            panic!("expected progress for one segment");
+        };
+        let mut report =
+            ForwardSegmentReport::new(opener.unwrap(), bytes.len() as u64, Some(progress));
+        report.frames = &frames;
+        report.uncommitted = changes.iter().find_map(|change| match change {
+            PointChange::UncommittedTail { segment: 0, tail } => tail,
+            _ => None,
+        });
+        let mut encoded = Vec::new();
+        report.write(&mut encoded).unwrap();
+        // The enclosed segment from the frozen forward result, independent
+        // of the outer envelope's advertised registry and capabilities.
+        let expected = hex::decode(concat!(
+            "920000190109810182025820e9dc54662899695160ab279ede7b16ce9807b2d696e0976459432889",
+            "16e3fedc820201820201810101030200008085f482020582020582020581018101828b010b189b82",
+            "0201018101810180810180828711810181018202018101810182020287138202181a810182020181",
+            "01810181018b0218a618638202020181018101808101808287168101810182020281018101810187",
+            "18198101810182020281018101810180",
+        ))
+        .unwrap();
+        assert_eq!(encoded, expected);
+    }
+
+    #[test]
+    fn temporary_opaque_items_keep_their_byte_extents() {
+        let mut bytes = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+        let start = bytes.len() as u64;
+        bytes.extend([0xf6, 0xf6]);
+        let mut stream = Stream::new(ReadCapacity::default());
+        stream
+            .feed(&bytes, |event| {
+                assert!(!matches!(event, Event::ItemFinding(_)));
+            })
+            .unwrap();
+        let changes = stream
+            .result_delta(true, &mut ResultCursor::default(), |_| {})
+            .unwrap();
+        let [
+            ItemFindingChange::Set(first),
+            ItemFindingChange::Set(second),
+        ] = changes.items().collect::<Vec<_>>()[..]
+        else {
+            panic!("both complete malformed items belong to the observed prefix");
+        };
+        assert_eq!(
+            [
+                (first.position, first.offset, first.length),
+                (second.position, second.offset, second.length)
+            ],
+            [(1, start, 1), (2, start + 1, 1)]
+        );
+        assert_eq!(first.classification, Err(MalformedReason::WrongType));
+        assert_eq!(second.classification, first.classification);
+    }
+}

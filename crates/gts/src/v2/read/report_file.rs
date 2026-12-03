@@ -21,6 +21,9 @@ use crate::v2::{
     ItemKind, LinkState, PayloadOutcome, RebuildState, SegmentContentLabelling,
 };
 
+mod forward;
+pub use forward::ForwardSegmentReport;
+
 impl WholeFileRead<'_, '_> {
     /// Write the whole P7 read envelope with the inputs used by the reader.
     ///
@@ -413,37 +416,46 @@ impl RdfGraph<'_> {
         for entry in at_offset(&self.index_storage_findings, segment.ordinal, |entry| {
             entry.segment
         }) {
-            let position = entry.position;
-            match entry.problem {
-                IndexStorageProblem::Malformed(error) => emit(
-                    4,
-                    malformed(
-                        malformed_code(error.reason),
-                        position,
-                        entry.offset,
-                        entry.length,
-                    ),
-                )?,
-                IndexStorageProblem::Misplaced => {
-                    emit(4, malformed(10, position, entry.offset, entry.length))?;
-                }
-                IndexStorageProblem::ClaimMismatch => {
-                    let (step, reason) = match entry.item {
-                        IndexStorageItem::Offsets => (4, 19),
-                        IndexStorageItem::Locator => (4, 23),
-                        IndexStorageItem::SnapshotLocator => (13, 99),
-                    };
-                    emit(
-                        step,
-                        WireFinding {
-                            position: Some(position),
-                            ..finding(18, Some(reason))
-                        },
-                    )?;
-                }
-            }
+            let (step, record) = storage_record(
+                entry.item,
+                entry.problem,
+                entry.position,
+                entry.offset as u64,
+                entry.length as u64,
+            );
+            emit(step, record)?;
         }
         Ok(())
+    }
+}
+
+fn storage_record(
+    item: IndexStorageItem,
+    problem: IndexStorageProblem,
+    position: u64,
+    offset: u64,
+    length: u64,
+) -> (u8, WireFinding) {
+    match problem {
+        IndexStorageProblem::Malformed(error) => (
+            4,
+            malformed_extent(malformed_code(error.reason), position, offset, length),
+        ),
+        IndexStorageProblem::Misplaced => (4, malformed_extent(10, position, offset, length)),
+        IndexStorageProblem::ClaimMismatch => {
+            let (step, reason) = match item {
+                IndexStorageItem::Offsets => (4, 19),
+                IndexStorageItem::Locator => (4, 23),
+                IndexStorageItem::SnapshotLocator => (13, 99),
+            };
+            (
+                step,
+                WireFinding {
+                    position: Some(position),
+                    ..finding(18, Some(reason))
+                },
+            )
+        }
     }
 }
 
@@ -515,10 +527,14 @@ const fn finding(code: u64, reason: Option<u64>) -> WireFinding {
 }
 
 const fn malformed(reason: u64, position: u64, offset: usize, length: usize) -> WireFinding {
+    malformed_extent(reason, position, offset as u64, length as u64)
+}
+
+const fn malformed_extent(reason: u64, position: u64, offset: u64, length: u64) -> WireFinding {
     WireFinding {
         position: Some(position),
-        offset: Some(offset as u64),
-        length: Some(length as u64),
+        offset: Some(offset),
+        length: Some(length),
         ..finding(7, Some(reason))
     }
 }
