@@ -3018,7 +3018,7 @@ mod operation_tests {
                 .unwrap();
         }
         let image = builder.seal().unwrap();
-        for pin_header in [false, true] {
+        for fund_growth in [false, true] {
             let session = SegmentedSession::open(
                 Arc::new(image.provider()),
                 image.receipt(),
@@ -3041,10 +3041,11 @@ mod operation_tests {
                 );
                 offset += 1;
             }
-            // Reserve request-ledger room directly below. Evicting and replaying
-            // the header here can legitimately grow a native tombstoned table.
-            let header_pin = pin_header.then(|| session.block(0).unwrap());
-            let (old_layout, next_layout, replacement_layout, header_charge) = {
+            // Keep every slot pinned. Whether removing the header frees a
+            // native bucket depends on its snapshot-qualified hash, which
+            // changes with the image format. A full pinned table must grow.
+            let header_pin = session.block(0).unwrap();
+            let (old_layout, next_layout, replacement_layout) = {
                 let mut state = lock_read_state(&session.state);
                 let shape = (state.cache.len(), state.cache.capacity());
                 let required_requests = state.requests.len() + 32;
@@ -3069,18 +3070,10 @@ mod operation_tests {
                 assert_eq!(next_positions, positions);
                 let next_cache = state.cache.capacity_for_reserve(1).unwrap().unwrap();
                 let replacement = hash_table_allocation_bound::<CacheEntry>(next_cache).unwrap();
-                let header_charge = state
-                    .cache
-                    .iter()
-                    .find(|entry| entry.key.slot == 0)
-                    .unwrap()
-                    .block
-                    .retained_charge();
                 (
                     hash_table_retained_bound(&state.cache).unwrap() + positions,
                     replacement + next_positions,
                     u64::try_from(replacement).unwrap(),
-                    header_charge,
                 )
             };
             let records = u64::from(session.header.records_per_block);
@@ -3104,32 +3097,27 @@ mod operation_tests {
                 )
                 .unwrap();
             let before = session.evidence();
-            let headroom = if pin_header {
-                // Fund both the complete replacement overlap and the final
-                // cache plus actual pending payload, whichever peaks higher.
-                replacement_layout.max(charge + u64::try_from(next_layout - old_layout).unwrap())
-            } else {
-                assert!(charge + header_charge < replacement_layout);
-                charge
-            };
+            let final_growth = u64::try_from(next_layout - old_layout).unwrap() + charge;
+            // The replacement overlap is this fixture's peak, so one byte
+            // less refuses during cache admission, not during block decode.
+            assert!(final_growth <= replacement_layout);
+            let headroom = replacement_layout - u64::from(!fund_growth);
             let held = session
                 .reserve_workspace(CEILING - before.live_bytes() - headroom)
                 .unwrap();
             let result = session.block(session.header.dictionary.first + offset);
-            let refusal = if pin_header {
+            let refusal = if fund_growth {
                 drop(result.unwrap());
-                assert_eq!(session.evidence().evictions(), before.evictions());
                 None
             } else {
                 let error = result.unwrap_err();
                 assert!(matches!(error, SegmentedError::Residency { .. }));
-                assert!(session.evidence().evictions() > before.evictions());
-                // One evicted header does not fund a complete transactional
-                // replacement while its original buckets remain live. Refuse
-                // before reading or allocating the incoming dictionary block.
+                // A complete transactional replacement must fit while the
+                // original buckets remain live, before any block read.
                 assert_eq!(session.evidence().request_count(), before.request_count());
                 Some(error)
             };
+            assert_eq!(session.evidence().evictions(), before.evictions());
             assert!(session.evidence().peak_bytes() <= CEILING);
             assert_eq!(session.read_error(), refusal);
             assert_eq!(
@@ -3138,7 +3126,7 @@ mod operation_tests {
                     hash_table_retained_bound(&state.cache).unwrap()
                         + hash_table_retained_bound(&state.dictionary_positions).unwrap()
                 },
-                if pin_header { next_layout } else { old_layout }
+                if fund_growth { next_layout } else { old_layout }
             );
             drop(held);
             drop(header_pin);
