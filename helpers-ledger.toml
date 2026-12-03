@@ -3477,7 +3477,7 @@ reason = "Rollback enumerates only the appended suffix of the admitted interner 
 [[job.capacity_proof]]
 file = "crates/rdf-core/src/ir/builder.rs"
 symbol = "crates/rdf-core/src/ir/builder.rs::append_builder_with_memory"
-line = 2500
+line = 2536
 sink = "source:f9e400eaac2b01f1"
 class = "concrete-frozen-term-range"
 authorities = [
