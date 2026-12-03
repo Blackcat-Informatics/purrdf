@@ -2365,12 +2365,18 @@ fn frame_read_record_encodes_the_minimal_commit() {
 
 #[test]
 fn whole_file_result_body_matches_the_minimal_committed_segment() {
+    use fixture_v2::{OpenedFile, SignatureInputs, WholeFileRead, read_with_file_outcome};
+
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
     writer.add_commit().unwrap();
     let bytes = writer.into_inner();
-    let mut limits = ReadLimits::default();
-    limits.labelling = Some(fixture_v2::ReadLabellingLimits::default());
-    let ReadGraph::Second(graph) = read_with_limits(&bytes, limits).unwrap() else {
+    let signatures = SignatureInputs::default();
+    let outcome = read_with_file_outcome(&bytes, ReadLimits::default(), &signatures, None).unwrap();
+    let WholeFileRead::Opened(OpenedFile {
+        graph: ReadGraph::Second(graph),
+        ..
+    }) = &outcome
+    else {
         panic!("the fixture uses generation 2");
     };
     let mut record = Vec::new();
@@ -2382,6 +2388,19 @@ fn whole_file_result_body_matches_the_minimal_committed_segment() {
         "a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e8201000200"
     );
     assert_eq!(record, purrdf_hash::hex::decode(expected).unwrap());
+    let mut envelope = Vec::new();
+    outcome
+        .write_read_result(&mut envelope, |_| {
+            panic!("generation 2 cannot call the legacy encoder")
+        })
+        .unwrap();
+    let prefix = concat!(
+        "870202838201058202088203028a1a040000001a04000000001a040000001b0000001000000000",
+        "1a040000001b00000020000000001b00000020000000001b0000002000000000018101828080"
+    );
+    let mut expected_envelope = purrdf_hash::hex::decode(prefix).unwrap();
+    expected_envelope.extend_from_slice(&purrdf_hash::hex::decode(expected).unwrap());
+    assert_eq!(envelope, expected_envelope);
 }
 
 #[test]
@@ -3681,6 +3700,31 @@ fn legacy_opener_delegates_the_entire_input() {
 }
 
 #[test]
+fn the_whole_envelope_passes_through_the_original_legacy_result() {
+    use fixture_v2::{SignatureInputs, read_with_file_outcome};
+    use purrdf_lex::cbor::{self, Value};
+
+    let bytes = include_bytes!("fixtures/v2/P9/reader__first-and-second.bin");
+    let direct = purrdf_gts::reader::read(bytes, true, None);
+    let signatures = SignatureInputs::default();
+    let result = read_with_file_outcome(bytes, ReadLimits::default(), &signatures, None).unwrap();
+    let encoded_legacy = vec![0, 0xff, 0x42];
+    let mut record = Vec::new();
+    result
+        .write_read_result(&mut record, |graph| {
+            assert_eq!(format!("{graph:?}"), format!("{direct:?}"));
+            Ok(encoded_legacy.clone())
+        })
+        .unwrap();
+    let record = cbor::decode_deterministic(&record, cbor::Limits::default()).unwrap();
+    let fields = record.as_array().unwrap();
+    assert_eq!(
+        fields[6],
+        Value::Array(vec![1_u64.into(), Value::Bytes(encoded_legacy)])
+    );
+}
+
+#[test]
 fn generation_detection_bounds_opener_bytes_work_and_depth() {
     let bytes = include_bytes!("fixtures/v2/P9/reader__first-and-second.bin");
     let opener_bytes = Item::first(bytes).unwrap().unwrap().bytes().len();
@@ -3953,8 +3997,10 @@ fn unopened_file_results_keep_the_first_item_extent() {
     }
 
     let recovered = include_bytes!("fixtures/v2/P1/resync-first-item-torn.whole.bin");
-    let WholeFileRead::Opened(ReadGraph::Second(graph)) =
-        read_with_file_outcome(recovered, ReadLimits::default(), &signatures, None).unwrap()
+    let WholeFileRead::Opened(fixture_v2::OpenedFile {
+        graph: ReadGraph::Second(graph),
+        ..
+    }) = read_with_file_outcome(recovered, ReadLimits::default(), &signatures, None).unwrap()
     else {
         panic!("the initial framing loss must not conceal an accepted resync opener");
     };
@@ -4145,7 +4191,8 @@ fn resync_charges_a_true_place_before_reading_a_truncated_candidate_tail() {
     limits.second_generation = capacity;
     assert!(matches!(
         read_with_file_outcome(&bytes[..end], limits, &signatures, None).unwrap(),
-        WholeFileRead::Opened(ReadGraph::Second(graph)) if graph.resynchronizations.len() == 1
+        WholeFileRead::Opened(fixture_v2::OpenedFile { graph: ReadGraph::Second(graph), .. })
+            if graph.resynchronizations.len() == 1
     ));
 }
 

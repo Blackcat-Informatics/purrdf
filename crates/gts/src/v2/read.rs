@@ -252,9 +252,18 @@ pub enum ReadGraph<'a> {
 )]
 pub enum WholeFileRead<'a, 'keys> {
     /// The native reader result, including the unchanged first-generation result.
-    Opened(ReadGraph<'a>),
+    Opened(OpenedFile<'a, 'keys>),
     /// The file-level dispatch or framing finding when no segment was opened.
     Unopened(UnopenedFile<'keys>),
+}
+
+/// A native whole-file result and the inputs used to obtain it.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct OpenedFile<'a, 'keys> {
+    /// The whole reader's result, without translation between generations.
+    pub graph: ReadGraph<'a>,
+    header: report_header::ReportHeader<'keys>,
 }
 
 /// The RDF and blob declaration projection of a generation 2 file.
@@ -1125,9 +1134,14 @@ pub fn read_with_file_outcome<'a, 'keys>(
     let labelling = *limits
         .labelling
         .get_or_insert_with(ReadLabellingLimits::default);
+    let header = report_header::ReportHeader {
+        read: limits.second_generation,
+        labelling,
+        signatures,
+    };
     let mut evidence = InitialReadEvidence::default();
     match read_and_label(bytes, limits, signatures, sealing, &mut evidence) {
-        Ok(graph) => Ok(WholeFileRead::Opened(graph)),
+        Ok(graph) => Ok(WholeFileRead::Opened(OpenedFile { graph, header })),
         Err(error) => {
             let (finding, recovery) = if let Some((finding, refused)) = evidence.recovery {
                 (
@@ -1148,11 +1162,7 @@ pub fn read_with_file_outcome<'a, 'keys>(
             Ok(WholeFileRead::Unopened(UnopenedFile {
                 finding,
                 recovery,
-                header: report_header::ReportHeader {
-                    read: limits.second_generation,
-                    labelling,
-                    signatures,
-                },
+                header,
             }))
         }
     }

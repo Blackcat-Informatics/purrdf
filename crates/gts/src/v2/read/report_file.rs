@@ -10,7 +10,8 @@ use super::file_findings::{WireFinding, WireSubject};
 use super::report_frame::{at_offset, malformed_code};
 use super::report_records::canonical_check_code;
 use super::{
-    FramingDamage, LineageFinding, RdfGraph, ReadFailure, ResyncPast, ResyncReach, SegmentExtent,
+    FramingDamage, LineageFinding, RdfGraph, ReadFailure, ReadGraph, ResyncPast, ResyncReach,
+    SegmentExtent, WholeFileRead,
 };
 use crate::v2::fields::{push, write_option};
 use crate::v2::forward::OpenerState;
@@ -19,6 +20,40 @@ use crate::v2::{
     Authenticity, ContentLabellingRefusal, FrameWireResult, IndexStorageItem, IndexStorageProblem,
     ItemKind, LinkState, PayloadOutcome, RebuildState, SegmentContentLabelling,
 };
+
+impl WholeFileRead<'_, '_> {
+    /// Write the whole P7 read envelope with the inputs used by the reader.
+    ///
+    /// For a first-generation file, `legacy` encodes the unchanged native
+    /// graph in the caller's first-generation result format. P7 encloses
+    /// those bytes without interpreting them. For a second-generation or
+    /// unopened file, the callback is not called.
+    ///
+    /// # Errors
+    /// Returns an error from the legacy encoder, from collecting second-
+    /// generation report evidence, or from the sink.
+    pub fn write_read_result<W: Write + ?Sized>(
+        &self,
+        sink: &mut W,
+        legacy: impl FnOnce(&crate::model::Graph) -> io::Result<Vec<u8>>,
+    ) -> io::Result<()> {
+        match self {
+            Self::Unopened(file) => file.write_read_result(sink),
+            Self::Opened(file) => match &file.graph {
+                ReadGraph::First(graph) => {
+                    let bytes = legacy(graph)?;
+                    file.header.write(sink)?;
+                    sink.write_all(&[0x82, 1])?;
+                    head::write_bytes(sink, &bytes)
+                }
+                ReadGraph::Second(graph) => {
+                    file.header.write(sink)?;
+                    graph.write_file_read_result(sink)
+                }
+            },
+        }
+    }
+}
 
 impl RdfGraph<'_> {
     /// Write the P7 second-generation file result from a labelled whole read.

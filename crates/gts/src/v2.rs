@@ -72,7 +72,7 @@ pub use rdf::{
 pub use read::{
     BlobEntry, DetectionCapacity, ExternalBlob, FileEnd, FileFinding, FrameRecordFinding,
     FrameRecordParts, FrameSignatures, FrameWireFindings, FrameWireResult, FramingDamage,
-    GraphIndexCheck, ItemRefusal, LineageFinding, ParityRecovery, PayloadDamageReason,
+    GraphIndexCheck, ItemRefusal, LineageFinding, OpenedFile, ParityRecovery, PayloadDamageReason,
     PayloadOutcome, PayloadUnchecked, ProfileNotChecked, RdfGraph, ReadCapacity, ReadError,
     ReadFailure, ReadGraph, ReadLabellingLimits, ReadLimits, RebuildResult, RebuildState,
     RecoveryRefusal, ResyncOpener, ResyncPast, ResyncReach, Resynchronization, SegmentDurability,
