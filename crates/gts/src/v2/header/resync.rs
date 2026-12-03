@@ -377,6 +377,12 @@ struct ResyncPrefix<'a> {
     fields: Fields<'a>,
 }
 
+pub(in crate::v2) fn resync_offset_from_prefix(bytes: &[u8]) -> Option<u64> {
+    ResyncPrefix::read(bytes, false)
+        .ok()
+        .map(|prefix| prefix.place)
+}
+
 impl<'a> ResyncPrefix<'a> {
     fn read(bytes: &'a [u8], require_held_hash: bool) -> Result<Self, WireError> {
         Self::read_fields(Fields::new(bytes), require_held_hash)
@@ -420,11 +426,12 @@ impl<'a> ResyncPrefix<'a> {
         let past = self
             .fields
             .option(|fields| read_digest(fields, holds_hash))?;
+        let mark_count = read_marks(&mut self.fields, comparison)?;
         self.header.resync = Some(ResyncDeclaration {
             offset: self.place,
             past,
+            mark_count,
         });
-        read_marks(&mut self.fields, comparison)?;
         let identifier_offset = self.fields.offset();
         let stored = read_digest(&mut self.fields, holds_hash)?;
         let len = self.fields.offset();
@@ -441,7 +448,7 @@ impl<'a> ResyncPrefix<'a> {
 fn read_marks(
     fields: &mut Fields<'_>,
     comparison: &mut Option<MarkComparison>,
-) -> Result<(), WireError> {
+) -> Result<u64, WireError> {
     let count = fields.array()?;
     let mut previous: Option<(usize, &[u8])> = None;
     for index in 0..count {
@@ -473,7 +480,7 @@ fn read_marks(
         fields.closed_value()?;
         previous = Some((offset, &remaining[..fields.offset() - offset]));
     }
-    Ok(())
+    Ok(count)
 }
 
 fn mark_shape(mut fields: Fields<'_>, index: u64) -> Result<(), WireError> {

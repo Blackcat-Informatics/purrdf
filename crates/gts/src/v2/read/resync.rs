@@ -50,6 +50,7 @@ pub struct ResyncOpener {
     pub reach: ResyncReach,
     /// Result of checking the past digest without changing the payload budget.
     pub past: ResyncPast,
+    pub(super) mark_count: u64,
 }
 
 struct PastCheck<'a> {

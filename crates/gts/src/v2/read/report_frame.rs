@@ -646,7 +646,11 @@ impl RdfGraph<'_> {
     }
 }
 
-fn at_offset<T>(observations: &[T], offset: usize, at: impl Fn(&T) -> usize) -> &[T] {
+pub(super) fn at_offset<T, K: Copy + Ord>(
+    observations: &[T],
+    offset: K,
+    at: impl Fn(&T) -> K,
+) -> &[T] {
     let first = observations.partition_point(|observation| at(observation) < offset);
     let equal = observations[first..].partition_point(|observation| at(observation) == offset);
     &observations[first..first + equal]
@@ -901,7 +905,7 @@ const fn finding_fields(finding: FrameRecordFinding) -> FindingFields {
     }
 }
 
-const fn malformed_code(reason: MalformedReason) -> u64 {
+pub(super) const fn malformed_code(reason: MalformedReason) -> u64 {
     match reason {
         MalformedReason::NotDeterministic => 3,
         MalformedReason::WrongType => 4,

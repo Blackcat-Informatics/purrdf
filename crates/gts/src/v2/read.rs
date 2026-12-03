@@ -46,6 +46,7 @@ mod frame_wire;
 mod labelling_size;
 mod own_segment;
 mod references;
+mod report_file;
 mod report_frame;
 mod report_header;
 mod report_records;
@@ -302,6 +303,7 @@ pub struct RdfGraph<'a> {
     pub frame_failures: Vec<ReadError>,
     /// Complete items that could not be classified in their segment.
     pub opaque_items: Vec<ReadError>,
+    opaque_item_locations: Vec<(u64, usize, usize)>,
     /// Opener offsets and declared versions of segments with newer registries.
     pub unsupported_registries: Vec<(usize, NonZeroU64)>,
     /// Declared profiles that the reader does not check, in segment order.
@@ -510,6 +512,8 @@ pub struct SkippedSegment {
     pub opener: ReadError,
     /// Item count including the opener and each undelimitable region.
     pub items: usize,
+    opener_length: usize,
+    unreadable_resync_displaced: Option<bool>,
     state: Option<OpenerState>,
 }
 
@@ -1839,7 +1843,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         items.next = items
             .region_counted
             .then(|| self.delimit_item(self.bytes.len(), offset));
-        self.skip_segment(initial, None)?;
+        self.skip_segment(initial, None, opener_end)?;
         if let Some(refused) = refusal {
             self.observe_recovery_refusal(refused, opener_end, None);
         }
@@ -2253,6 +2257,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     declared_offset: declaration.offset,
                     reach,
                     past,
+                    mark_count: declaration.mark_count,
                 },
             )
             .map_err(|error| ReadError {
@@ -2275,6 +2280,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     failure: ReadFailure::UnavailableHash(header.hash_algorithm()),
                 },
                 Some(header),
+                extent.len(),
             )?;
             self.skipped_registry = Some(registry);
             return Ok(None);
@@ -2374,6 +2380,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         &mut self,
         opener: ReadError,
         header: Option<Header<'_>>,
+        opener_length: usize,
     ) -> Result<(), ReadError> {
         let offset = opener.offset;
         let state = header
@@ -2385,6 +2392,13 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         self.skipped_registry = None;
         self.values.set_state_run(None);
         let ordinal = self.next_segment_ordinal();
+        let bytes = &self.bytes[offset..offset + opener_length];
+        let unreadable_resync_displaced = (header.is_none()
+            && matches!(
+                Item::classify_prefix(bytes, NonZeroU64::MIN),
+                Ok(ItemKind::Resync)
+            ))
+        .then(|| super::header::resync_offset_from_prefix(bytes) != Some(offset as u64));
         self.graph.note_content_omission(offset);
         super::fields::push(
             &mut self.graph.skipped_segments,
@@ -2392,6 +2406,8 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 ordinal,
                 opener,
                 items: 1,
+                opener_length,
+                unreadable_resync_displaced,
                 state,
             },
         )
@@ -2534,7 +2550,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                                 break;
                             }
                         }
-                        self.skip_segment(original, None)?;
+                        self.skip_segment(original, None, end - offset)?;
                     } else if let Some(current) = segment.as_mut() {
                         match (failed.storage_item, &original.failure) {
                             (Some(item), ReadFailure::Wire(error)) => {
@@ -2761,9 +2777,16 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
     ) -> Result<(), ReadError> {
         let offset = error.offset;
         segment.dictionary.mark_doubt();
+        let position = segment.parity.item_count();
         segment
             .parity
             .opaque_extent(offset..end)
+            .and_then(|()| {
+                super::fields::push(
+                    &mut self.graph.opaque_item_locations,
+                    (segment.file_ordinal, position, end - offset),
+                )
+            })
             .and_then(|()| super::fields::push(&mut self.graph.opaque_items, error))
             .map_err(|cause| ReadError {
                 offset,

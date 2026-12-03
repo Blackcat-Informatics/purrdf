@@ -1,0 +1,513 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+use std::io::{self, Write};
+
+use purrdf_core::canonical_labelling::{LoweringRefusal, Refusal};
+use purrdf_lex::cbor::head;
+
+use super::file_findings::{WireFinding, WireSubject};
+use super::report_frame::{at_offset, malformed_code};
+use super::report_records::canonical_check_code;
+use super::{
+    FramingDamage, LineageFinding, RdfGraph, ReadFailure, ResyncPast, ResyncReach, SegmentExtent,
+};
+use crate::v2::fields::{push, write_option};
+use crate::v2::forward::OpenerState;
+use crate::v2::link::FrameClass;
+use crate::v2::{
+    Authenticity, ContentLabellingRefusal, FrameWireResult, IndexStorageItem, IndexStorageProblem,
+    ItemKind, LinkState, PayloadOutcome, RebuildState, SegmentContentLabelling,
+};
+
+impl RdfGraph<'_> {
+    /// Write the P7 second-generation file result from a labelled whole read.
+    ///
+    /// This writes the file result body, without the enclosing capabilities,
+    /// capacities and verifier inputs. Use limits with labelling enabled, or
+    /// obtain the graph from the whole-file outcome reader.
+    ///
+    /// # Errors
+    /// Returns an error if the native report is missing required evidence,
+    /// cannot retain the findings, or the sink cannot write the result.
+    pub fn write_file_read_result<W: Write + ?Sized>(&self, sink: &mut W) -> io::Result<()> {
+        if self
+            .resync_openers
+            .iter()
+            .any(|opener| opener.mark_count != 0)
+        {
+            return Err(missing(
+                "GTS file result requires mark applicability evidence",
+            ));
+        }
+        let report = self
+            .read_labelling()
+            .ok_or_else(|| missing("GTS file result needs whole-read labelling"))?;
+        let file = report.file.as_ref();
+        let framing = self.framing_findings().map_err(allocation)?;
+        let labelling = file
+            .as_ref()
+            .err()
+            .map(|refusal| labelling_finding(refusal))
+            .transpose()?;
+        sink.write_all(&[0x87, 2])?;
+        array(sink, self.segments_with_extents().count())?;
+        for segment in self.segments_with_extents() {
+            let index = report
+                .segments
+                .binary_search_by_key(&segment.ordinal, |label| label.segment)
+                .map_err(|_| missing("GTS segment has no labelling report"))?;
+            self.write_segment_result(&segment, &report.segments[index], sink)?;
+        }
+        array(sink, framing.len() + usize::from(labelling.is_some()))?;
+        for finding in framing {
+            finding.write(sink)?;
+        }
+        if let Some(finding) = labelling {
+            finding.write(sink)?;
+        }
+        write_option(
+            sink,
+            file.ok()
+                .and_then(|label| label.as_ref())
+                .and_then(|label| label.content_digest),
+            |sink, digest| head::write_bytes(sink, &digest),
+        )?;
+        self.visibility.write_read_result(sink)?;
+        sink.write_all(&[self.end.wire_code()])?;
+        uint(sink, self.left_out)
+    }
+
+    fn write_segment_result<W: Write + ?Sized>(
+        &self,
+        segment: &SegmentExtent,
+        label: &SegmentContentLabelling,
+        sink: &mut W,
+    ) -> io::Result<()> {
+        let frames = at_offset(&self.frame_wire, segment.ordinal, |frame| frame.segment);
+        let findings = self.segment_report_findings(segment, label, frames)?;
+        array(sink, 18)?;
+        uint(sink, segment.ordinal)?;
+        uint(sink, segment.bytes.start as u64)?;
+        uint(sink, segment.bytes.len() as u64)?;
+        self.write_segment_opener(segment, sink)?;
+        write_opener_fields(sink, segment.opener)?;
+        uint(sink, self.segment_integrity(segment, frames, &findings))?;
+        let authenticated = at_offset(&self.segment_authentication, segment.ordinal, |entry| {
+            entry.segment
+        })
+        .first();
+        let committed = at_offset(&self.segment_durability, segment.ordinal, |entry| {
+            entry.segment
+        })
+        .first();
+        uint(
+            sink,
+            authenticated.map_or(3, |entry| match entry.authenticity {
+                Authenticity::Authenticated => 1,
+                Authenticity::PartlyAuthenticated => 2,
+                Authenticity::Unauthenticated => 3,
+            }),
+        )?;
+        let anchored = frames
+            .iter()
+            .filter(|frame| frame.class != FrameClass::Transparent)
+            .take_while(|frame| !frame.detached && frame.link != LinkState::Broken)
+            .count();
+        uint(sink, anchored as u64)?;
+        uint(sink, committed.map_or(0, |entry| entry.committed_frames))?;
+        uint(
+            sink,
+            authenticated.map_or(0, |entry| entry.authenticated_frames),
+        )?;
+        let transparent = || {
+            frames
+                .iter()
+                .filter(|frame| frame.class == FrameClass::Transparent)
+        };
+        array(sink, transparent().count())?;
+        for frame in transparent() {
+            uint(sink, frame.position as u64)?;
+        }
+        label.canonical.write_read_result(sink)?;
+        write_option(
+            sink,
+            label.content_digest.as_ref().ok().copied().flatten(),
+            |sink, digest| head::write_bytes(sink, &digest),
+        )?;
+        array(sink, frames.len())?;
+        for frame in frames {
+            self.write_frame_read_result(frame.segment, frame.position, sink)?;
+        }
+        array(sink, findings.len())?;
+        for (_, finding) in findings {
+            finding.write(sink)?;
+        }
+        Ok(())
+    }
+
+    fn write_segment_opener<W: Write + ?Sized>(
+        &self,
+        segment: &SegmentExtent,
+        sink: &mut W,
+    ) -> io::Result<()> {
+        let Some(resync) = at_offset(&self.resync_openers, segment.ordinal, |opener| {
+            opener.segment
+        })
+        .first() else {
+            if let Some(displaced) = at_offset(&self.skipped_segments, segment.ordinal, |entry| {
+                entry.ordinal
+            })
+            .first()
+            .and_then(|entry| entry.unreadable_resync_displaced)
+            {
+                return sink.write_all(&[0x85, 2, 1, 0xf4 + u8::from(displaced), 1, 0]);
+            }
+            return sink.write_all(&[0x81, 1]);
+        };
+        let reach = match resync.reach {
+            ResyncReach::Walked => 1,
+            ResyncReach::Scanned => 2,
+        };
+        let past = match resync.past {
+            ResyncPast::Absent => 1,
+            ResyncPast::Matches => 2,
+            ResyncPast::Differs => 3,
+            ResyncPast::NotChecked => 4,
+        };
+        sink.write_all(&[
+            0x85,
+            2,
+            reach,
+            0xf4 + u8::from(resync.declared_offset != resync.offset as u64),
+            past,
+            0,
+        ])
+    }
+
+    fn segment_integrity(
+        &self,
+        segment: &SegmentExtent,
+        frames: &[FrameWireResult],
+        findings: &[(u8, WireFinding)],
+    ) -> u64 {
+        match segment.opener {
+            Some(OpenerState::Readable { .. }) => {}
+            Some(OpenerState::LinksUnavailable { .. }) => return 4,
+            _ => return 3,
+        }
+        if findings.iter().any(|(_, finding)| finding.code == 7)
+            || self.framing_tail.into_iter()
+                .chain(self.resynchronizations.iter().filter_map(|entry| entry.damage))
+                .chain(self.parity_recoveries.iter().map(|entry| entry.damage))
+                .any(|damage| matches!(damage, FramingDamage::Undelimitable { offset, .. } if segment.bytes.contains(&offset)))
+        {
+            return 3;
+        }
+        let mut unchecked = false;
+        for frame in frames
+            .iter()
+            .filter(|frame| frame.class != FrameClass::Transparent)
+        {
+            if frame.link == LinkState::Broken
+                || frame.malformed
+                || frame.payload == PayloadOutcome::Damaged
+                || !at_offset(&self.damaged_unit_offsets, frame.offset, |at| *at).is_empty()
+            {
+                return 3;
+            }
+            for rebuild in at_offset(&self.rebuilds, frame.offset, |entry| entry.offset) {
+                match rebuild.state {
+                    RebuildState::BlobLength | RebuildState::BlobDigest => return 3,
+                    RebuildState::Refused { .. } => unchecked = true,
+                    RebuildState::Verified | RebuildState::MissingUnit => {}
+                }
+            }
+            unchecked |= matches!(frame.payload, PayloadOutcome::Unchecked(_));
+            for &(_, finding) in at_offset(
+                &self.frame_content_observations,
+                frame.offset,
+                |&(at, _)| at,
+            ) {
+                match finding {
+                    super::FrameRecordFinding::Malformed(_) => return 3,
+                    super::FrameRecordFinding::FormedCapacity(_) => unchecked = true,
+                    _ => {}
+                }
+            }
+        }
+        if unchecked { 2 } else { 1 }
+    }
+
+    fn segment_report_findings(
+        &self,
+        segment: &SegmentExtent,
+        label: &SegmentContentLabelling,
+        frames: &[FrameWireResult],
+    ) -> io::Result<Vec<(u8, WireFinding)>> {
+        let mut findings = Vec::new();
+        let mut emit = |step, finding| push(&mut findings, (step, finding)).map_err(allocation);
+        self.report_opener_findings(segment, &mut emit)?;
+        self.report_item_findings(segment, &mut emit)?;
+        if let Some(refused) = self
+            .recovery_refusal
+            .filter(|refused| refused.segment == segment.ordinal)
+        {
+            emit(
+                7,
+                WireFinding {
+                    position: Some(refused.position as u64),
+                    offset: Some(refused.offset as u64),
+                    length: Some(refused.length as u64),
+                    count: Some(refused.requested_total),
+                    ..finding(20, Some(86))
+                },
+            )?;
+        }
+        if let Some(tail) = self.unprotected_tail(segment) {
+            emit(10, tail.wire_fields())?;
+        }
+        if let Err(refusal) = &label.content_digest {
+            emit(15, labelling_finding(refusal)?)?;
+        }
+        if let Some(unchecked) = at_offset(&self.unchecked_profiles, segment.ordinal, |entry| {
+            entry.segment
+        })
+        .first()
+        {
+            emit(
+                21,
+                WireFinding {
+                    subject: Some(WireSubject::Profile(unchecked.profile.get(), None)),
+                    ..finding(48, None)
+                },
+            )?;
+        }
+        let names_frame = |position| {
+            frames
+                .binary_search_by_key(&position, |frame| frame.position as u64)
+                .is_ok()
+        };
+        for violation in at_offset(&self.profile_violations, segment.ordinal, |entry| {
+            entry.segment
+        }) {
+            if !violation.position.is_some_and(names_frame) {
+                emit(
+                    21,
+                    WireFinding {
+                        subject: Some(WireSubject::Profile(
+                            violation.check.profile() as u64,
+                            Some(violation.check.number()),
+                        )),
+                        position: violation.position,
+                        offset: violation.offset,
+                        length: violation.length,
+                        count: violation.count,
+                        ..finding(46, None)
+                    },
+                )?;
+            }
+        }
+        if let Some(difference) = label.canonical.first_difference
+            && !names_frame(difference.position as u64)
+        {
+            emit(
+                22,
+                WireFinding {
+                    position: Some(difference.position as u64),
+                    ..finding(
+                        27,
+                        Some(64 + u64::from(canonical_check_code(difference.reason))),
+                    )
+                },
+            )?;
+        }
+        findings.sort_unstable_by_key(|&(step, finding)| (step, finding.position, finding));
+        Ok(findings)
+    }
+
+    fn report_opener_findings(
+        &self,
+        segment: &SegmentExtent,
+        mut emit: impl FnMut(u8, WireFinding) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let offset = segment.bytes.start;
+        if let Some(skipped) = at_offset(&self.skipped_segments, segment.ordinal, |entry| {
+            entry.ordinal
+        })
+        .first()
+        {
+            let reason = match skipped.opener.failure {
+                ReadFailure::Wire(error) => Some(error.reason),
+                ReadFailure::Classification(reason) => Some(reason),
+                _ => None,
+            };
+            if let Some(reason) = reason {
+                emit(
+                    3,
+                    malformed(malformed_code(reason), 0, offset, skipped.opener_length),
+                )?;
+            }
+        }
+        for _ in at_offset(&self.unsupported_registries, offset, |&(at, _)| at) {
+            emit(3, finding(4, None))?;
+        }
+        for &(_, lineage) in at_offset(&self.lineage_findings, offset, |&(at, _)| at) {
+            emit(
+                3,
+                match lineage {
+                    LineageFinding::Begins => finding(42, None),
+                    LineageFinding::HeadMismatch => finding(43, Some(55)),
+                    LineageFinding::OrdinalMismatch => finding(43, Some(56)),
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    fn report_item_findings(
+        &self,
+        segment: &SegmentExtent,
+        mut emit: impl FnMut(u8, WireFinding) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let opaque = self
+            .opaque_item_locations
+            .partition_point(|&(ordinal, _, _)| ordinal < segment.ordinal);
+        for (&(_, position, length), item) in self.opaque_item_locations[opaque..]
+            .iter()
+            .zip(&self.opaque_items[opaque..])
+            .take_while(|&(&(ordinal, _, _), _)| ordinal == segment.ordinal)
+        {
+            let position = position as u64;
+            let record = match item.failure {
+                ReadFailure::Classification(reason) => {
+                    malformed(malformed_code(reason), position, item.offset, length)
+                }
+                ReadFailure::Item(ItemKind::Unknown(code)) => WireFinding {
+                    subject: Some(WireSubject::Code(5, code)),
+                    position: Some(position),
+                    ..finding(5, Some(84))
+                },
+                _ => return Err(missing("GTS opaque item lacks a reportable classification")),
+            };
+            emit(4, record)?;
+        }
+        for entry in at_offset(&self.index_storage_findings, segment.ordinal, |entry| {
+            entry.segment
+        }) {
+            let position = entry.position;
+            match entry.problem {
+                IndexStorageProblem::Malformed(error) => emit(
+                    4,
+                    malformed(
+                        malformed_code(error.reason),
+                        position,
+                        entry.offset,
+                        entry.length,
+                    ),
+                )?,
+                IndexStorageProblem::Misplaced => {
+                    emit(4, malformed(10, position, entry.offset, entry.length))?;
+                }
+                IndexStorageProblem::ClaimMismatch => {
+                    let (step, reason) = match entry.item {
+                        IndexStorageItem::Offsets => (4, 19),
+                        IndexStorageItem::Locator => (4, 23),
+                        IndexStorageItem::SnapshotLocator => (13, 99),
+                    };
+                    emit(
+                        step,
+                        WireFinding {
+                            position: Some(position),
+                            ..finding(18, Some(reason))
+                        },
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn write_opener_fields<W: Write + ?Sized>(
+    sink: &mut W,
+    opener: Option<OpenerState>,
+) -> io::Result<()> {
+    let (identifier, registry, algorithm, profile) = match opener {
+        Some(OpenerState::Readable {
+            identifier,
+            registry,
+            hash_algorithm,
+            profile,
+            ..
+        }) => (
+            Some(identifier),
+            Some(registry),
+            Some(hash_algorithm),
+            profile,
+        ),
+        Some(OpenerState::LinksUnavailable {
+            registry,
+            hash_algorithm,
+            profile,
+            ..
+        }) => (None, Some(registry), Some(hash_algorithm), profile),
+        _ => (None, None, None, None),
+    };
+    write_option(sink, identifier, |sink, digest| {
+        head::write_bytes(sink, &digest)
+    })?;
+    for value in [registry, algorithm, profile] {
+        write_option(sink, value.map(core::num::NonZeroU64::get), uint)?;
+    }
+    Ok(())
+}
+
+const fn finding(code: u64, reason: Option<u64>) -> WireFinding {
+    WireFinding {
+        code,
+        reason,
+        subject: None,
+        position: None,
+        offset: None,
+        length: None,
+        count: None,
+    }
+}
+
+const fn malformed(reason: u64, position: u64, offset: usize, length: usize) -> WireFinding {
+    WireFinding {
+        position: Some(position),
+        offset: Some(offset as u64),
+        length: Some(length as u64),
+        ..finding(7, Some(reason))
+    }
+}
+
+fn labelling_finding(refusal: &ContentLabellingRefusal) -> io::Result<WireFinding> {
+    let reason = match refusal {
+        ContentLabellingRefusal::Lowering(LoweringRefusal::Size { .. }) => 85,
+        ContentLabellingRefusal::Lowering(LoweringRefusal::Weight { .. }) => 91,
+        ContentLabellingRefusal::Lowering(LoweringRefusal::TermNode { .. }) => 92,
+        ContentLabellingRefusal::Engine(Refusal::Width { .. }) => 32,
+        ContentLabellingRefusal::Engine(Refusal::Limit { .. }) => 33,
+        _ => return Err(missing("GTS fold has an unregistered labelling refusal")),
+    };
+    Ok(finding(26, Some(reason)))
+}
+
+fn allocation(error: std::collections::TryReserveError) -> io::Error {
+    io::Error::new(io::ErrorKind::OutOfMemory, error)
+}
+
+fn missing(description: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, description)
+}
+
+fn array<W: Write + ?Sized>(sink: &mut W, length: usize) -> io::Result<()> {
+    head::write_head(sink, 4, length as u64)
+}
+
+fn uint<W: Write + ?Sized>(sink: &mut W, value: u64) -> io::Result<()> {
+    head::write_head(sink, 0, value)
+}

@@ -13,7 +13,9 @@ pub(super) const HEADER_CONTEXT: &str = "gts2 header";
 
 mod resync;
 
-pub(in crate::v2) use resync::{OversizedResync, ResyncMarker, forward_place, forward_tail};
+pub(in crate::v2) use resync::{
+    OversizedResync, ResyncMarker, forward_place, forward_tail, resync_offset_from_prefix,
+};
 pub use resync::{ResyncCandidate, ResyncRefusal, ResyncScan};
 
 /// P2 profile codes for authored headers.
@@ -57,6 +59,7 @@ pub struct Lineage<D> {
 pub(in crate::v2) struct ResyncDeclaration<'a> {
     pub(in crate::v2) offset: u64,
     pub(in crate::v2) past: Option<&'a [u8]>,
+    pub(in crate::v2) mark_count: u64,
 }
 
 /// An accepted P1 §2.4 header and its original lineage digest bytes.

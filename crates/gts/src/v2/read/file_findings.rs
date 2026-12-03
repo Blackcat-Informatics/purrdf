@@ -104,7 +104,7 @@ impl UnopenedFile<'_> {
 }
 
 impl FileFinding {
-    const fn wire_fields(self) -> WireFinding {
+    pub(super) const fn wire_fields(self) -> WireFinding {
         let (code, reason, offset, length, count) = match self {
             Self::EmptyInput => (1, None, None, None, None),
             Self::NotThisFormat { length } => (2, None, Some(0), Some(length as u64), None),
@@ -217,6 +217,10 @@ impl UnprotectedTail {
     /// # Errors
     /// Returns the sink error if the record cannot be written.
     pub fn write<W: Write + ?Sized>(self, sink: &mut W) -> io::Result<()> {
+        self.wire_fields().write(sink)
+    }
+
+    pub(super) const fn wire_fields(self) -> WireFinding {
         WireFinding {
             code: 36,
             reason: None,
@@ -226,7 +230,6 @@ impl UnprotectedTail {
             length: Some(self.length as u64),
             count: None,
         }
-        .write(sink)
     }
 }
 

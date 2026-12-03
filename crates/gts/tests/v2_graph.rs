@@ -2364,6 +2364,27 @@ fn frame_read_record_encodes_the_minimal_commit() {
 }
 
 #[test]
+fn whole_file_result_body_matches_the_minimal_committed_segment() {
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_commit().unwrap();
+    let bytes = writer.into_inner();
+    let mut limits = ReadLimits::default();
+    limits.labelling = Some(fixture_v2::ReadLabellingLimits::default());
+    let ReadGraph::Second(graph) = read_with_limits(&bytes, limits).unwrap() else {
+        panic!("the fixture uses generation 2");
+    };
+    let mut record = Vec::new();
+    graph.write_file_read_result(&mut record).unwrap();
+    let expected = concat!(
+        "870281920000187d810182025820e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc",
+        "820201820201810101030101008085f4820205820205820205810182025820bf4b40a613c1cc97ababeccefc1c1",
+        "c810dde52818d8928603f2180376f06fb5e818b010b187282020e01810181018081028080808082025820bf4b40",
+        "a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e8201000200"
+    );
+    assert_eq!(record, purrdf_hash::hex::decode(expected).unwrap());
+}
+
+#[test]
 fn file_end_uses_the_last_valid_commit_and_retained_item_classes() {
     for (input, expected_end, expected_left_out) in [
         (
