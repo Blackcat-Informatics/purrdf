@@ -11,14 +11,14 @@ use crate::{
 };
 
 use super::{
-    blobs::{Digest, digest_text},
+    blobs::{Digest, digest_spelling},
     rows::Row,
     terms::{Failure, TermView},
 };
 
 #[derive(Default)]
 pub(super) struct Layout {
-    described: FastSet<String>,
+    described: FastSet<[u8; 71]>,
     first_undescribed: Option<u64>,
     footer: Option<bool>,
     prefix_violation: bool,
@@ -52,18 +52,17 @@ impl Layout {
         let Some(value) = terms.layout(*o).and_then(|term| term.text) else {
             return Ok(());
         };
-        if !self.described.contains(value) {
-            let mut text = String::new();
-            text.try_reserve_exact(value.len())?;
-            text.push_str(value);
+        if let Ok(spelling) = <&[u8; 71]>::try_from(value.as_bytes())
+            && !self.described.contains(spelling)
+        {
             self.described.try_reserve(1)?;
-            self.described.insert(text);
+            self.described.insert(*spelling);
         }
         Ok(())
     }
 
     pub(super) fn blob(&mut self, position: u64, digest: &Digest) {
-        if self.first_undescribed.is_none() && !self.described.contains(&digest_text(digest)) {
+        if self.first_undescribed.is_none() && !self.described.contains(&digest_spelling(digest)) {
             self.first_undescribed = Some(position);
         }
     }

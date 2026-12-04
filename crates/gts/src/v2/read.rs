@@ -440,6 +440,23 @@ pub struct RdfGraph<'a> {
     state_source: StateSource<'a>,
 }
 
+#[derive(Debug)]
+pub(crate) enum ReportError {
+    Allocation(std::collections::TryReserveError),
+    Io(std::io::Error),
+}
+
+purrdf_lex::variant_from!(ReportError { Allocation(std::collections::TryReserveError), Io(std::io::Error) });
+
+impl From<ReportError> for std::io::Error {
+    fn from(error: ReportError) -> Self {
+        match error {
+            ReportError::Allocation(cause) => report_file::allocation(cause),
+            ReportError::Io(cause) => cause,
+        }
+    }
+}
+
 pub(crate) enum ConversionRead {
     Capacity,
     Mismatch,
@@ -447,7 +464,7 @@ pub(crate) enum ConversionRead {
 }
 
 impl RdfGraph<'_> {
-    pub(crate) fn conversion_read(&self) -> ConversionRead {
+    pub(crate) fn conversion_read(&self) -> Result<ConversionRead, ReportError> {
         if self.item_refusal.is_some()
             || self.frame_wire.iter().any(|frame| {
                 frame.payload == PayloadOutcome::Unchecked(PayloadUnchecked::ExceedsCapacity)
@@ -463,26 +480,26 @@ impl RdfGraph<'_> {
                 )
             })
         {
-            return ConversionRead::Capacity;
+            return Ok(ConversionRead::Capacity);
         }
         let Some(report) = self.read_labelling() else {
-            return ConversionRead::Mismatch;
+            return Ok(ConversionRead::Mismatch);
         };
         let [segment] = report.segments.as_slice() else {
-            return ConversionRead::Mismatch;
+            return Ok(ConversionRead::Mismatch);
         };
         let segment_digest = match segment.content_digest {
             Ok(Some(digest)) => digest,
-            Ok(None) => return ConversionRead::Mismatch,
-            Err(_) => return ConversionRead::Capacity,
+            Ok(None) => return Ok(ConversionRead::Mismatch),
+            Err(_) => return Ok(ConversionRead::Capacity),
         };
         let file = match &report.file {
             Ok(Some(file)) => file,
-            Ok(None) => return ConversionRead::Mismatch,
-            Err(_) => return ConversionRead::Capacity,
+            Ok(None) => return Ok(ConversionRead::Mismatch),
+            Err(_) => return Ok(ConversionRead::Capacity),
         };
         let Some(file_digest) = file.content_digest else {
-            return ConversionRead::Mismatch;
+            return Ok(ConversionRead::Mismatch);
         };
         let canonical = &segment.canonical;
         if canonical.structure == CanonicalStructureCheck::ExceedsCapacity
@@ -494,7 +511,7 @@ impl RdfGraph<'_> {
                 )
             )
         {
-            return ConversionRead::Capacity;
+            return Ok(ConversionRead::Capacity);
         }
         if !canonical.claimed
             || canonical.structure != CanonicalStructureCheck::Verified
@@ -502,48 +519,12 @@ impl RdfGraph<'_> {
             || segment_digest != file_digest
             || !matches!(self.visibility, Visibility::Complete { .. })
         {
-            return ConversionRead::Mismatch;
+            return Ok(ConversionRead::Mismatch);
         }
-        let intact_wire = self.frame_wire.iter().all(|frame| {
-            !frame.detached
-                && !frame.malformed
-                && frame.link == LinkState::Linked
-                && frame.payload == PayloadOutcome::Verified
-                && frame.stored != Some(StoredState::Mismatch)
-        });
-        let intact = intact_wire
-            && self.claimed_segments.len() == 1
-            && self.left_out == 0
-            && self.seal_scope_violations.is_empty()
-            && self.sealed_member_findings.is_empty()
-            && self.key_findings.is_empty()
-            && self.blob_length_conflicts.is_empty()
-            && self
-                .rebuilds
-                .iter()
-                .all(|rebuild| rebuild.state == RebuildState::Verified)
-            && self.term_order_violations.is_empty()
-            && self.row_order_violations.is_empty()
-            && self.stored_digest_mismatches.is_empty()
-            && self.frame_failures.is_empty()
-            && self.opaque_items.is_empty()
-            && self.unsupported_registries.is_empty()
-            && self.skipped_segments.is_empty()
-            && self.lineage_findings.is_empty()
-            && self.stopped_frames.is_empty()
-            && self.resynchronizations.is_empty()
-            && self.parity_recoveries.is_empty()
-            && self.recovery_refusal.is_none()
-            && self.framing_tail.is_none()
-            && self.interrupted_commits.is_empty()
-            && self.invalid_commits.is_empty()
-            && self.index_checks.iter().all(|index| index.prefix.is_ok())
-            && self.index_storage_findings.is_empty()
-            && self.reference_findings.is_empty();
-        if intact {
-            ConversionRead::Verified(file_digest)
+        if self.conversion_integrity(segment)? {
+            Ok(ConversionRead::Verified(file_digest))
         } else {
-            ConversionRead::Mismatch
+            Ok(ConversionRead::Mismatch)
         }
     }
 

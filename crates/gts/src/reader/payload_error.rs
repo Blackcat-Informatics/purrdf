@@ -21,6 +21,7 @@ pub(super) enum PayloadError {
 
 #[derive(Debug)]
 pub(super) enum PayloadCause {
+    Allocation(std::collections::TryReserveError),
     Codec(CodecError),
     Stream(purrdf_hash::error::IoFailure),
     MissingCatalog(Value),
@@ -48,6 +49,12 @@ pub(super) enum PayloadCause {
         actual: usize,
         limit: usize,
     },
+}
+
+impl From<std::collections::TryReserveError> for PayloadError {
+    fn from(cause: std::collections::TryReserveError) -> Self {
+        Self::Damaged(PayloadCause::Allocation(cause))
+    }
 }
 
 impl From<CodecError> for PayloadError {
@@ -217,6 +224,7 @@ impl std::error::Error for PayloadError {
 impl fmt::Display for PayloadCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Allocation(cause) => cause.fmt(f),
             Self::Codec(CodecError::Unavailable { detail, .. }) => detail.fmt(f),
             Self::Codec(error) => error.fmt(f),
             Self::Stream(error) => error.fmt(f),
@@ -241,6 +249,7 @@ impl fmt::Display for PayloadCause {
 }
 
 purrdf_lex::error_source!(PayloadCause => {
+    Self::Allocation(cause) => cause,
     Self::Codec(cause) => cause,
     Self::Stream(cause) => cause,
     Self::Cbor(cause) => cause,
@@ -261,6 +270,7 @@ impl purrdf_hash::error::StructuredError for PayloadError {
 
 impl purrdf_hash::error::StructuredError for PayloadCause {
     purrdf_hash::error_visit! {
+        Allocation(cause) => "gts-payload-allocation" { "cause" => Cause(cause) },
         Codec(error) => "gts-payload-codec" { "cause" => Cause(error) },
         Stream(error) => "gts-payload-stream" { "cause" => Cause(error) },
         MissingCatalog(value) => "gts-payload-missing-catalog" { "id" => Record(value) },

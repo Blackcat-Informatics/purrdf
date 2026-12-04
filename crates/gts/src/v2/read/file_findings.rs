@@ -277,6 +277,13 @@ impl FileFinding {
 }
 
 impl WireFinding {
+    /// P2 and P8 findings whose severity allows a P9 result to be accepted.
+    /// An unrecognized code cannot establish that the result is admissible.
+    pub(super) const fn prevents_conversion(self) -> bool {
+        !matches!(self.code, 5 | 9 | 12 | 14 | 17..=20 | 25..=26 | 28..=30 | 32..=33
+            | 35..=36 | 39 | 41..=44 | 48..=50 | 53)
+    }
+
     pub(super) fn write<W: Write + ?Sized>(self, sink: &mut W) -> io::Result<()> {
         let uint = |sink: &mut W, value| head::write_head(sink, 0, value);
         head::write_head(sink, 4, 7)?;

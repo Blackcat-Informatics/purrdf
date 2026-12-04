@@ -188,8 +188,9 @@ pub fn spool_item<R: Read + ?Sized, W: ReplayStorage + ?Sized>(
     )?;
     let length = source.pos;
     match source.byte() {
-        Err(error) if error.kind == DecodeErrorKind::Truncated && error.offset == length as u64 => {
-        }
+        Err(error)
+            if error.cause.kind() == &DecodeErrorKind::Truncated
+                && error.offset == length as u64 => {}
         Err(error) => return Err(error.into()),
         Ok(_) => return Err(DecodeError::new(DecodeErrorKind::Trailing, length)),
     }

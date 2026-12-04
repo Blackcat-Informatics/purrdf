@@ -10,8 +10,8 @@ use super::file_findings::{FileFinding, WireFinding, WireSubject, write_legacy_r
 use super::report_frame::{at_offset, malformed_code};
 use super::report_records::canonical_check_code;
 use super::{
-    FramingDamage, LineageFinding, RdfGraph, ReadFailure, ReadGraph, ResyncPast, ResyncReach,
-    SegmentExtent, UnprotectedTail, WholeFileRead,
+    FramingDamage, LineageFinding, RdfGraph, ReadFailure, ReadGraph, ReportError, ResyncPast,
+    ResyncReach, SegmentExtent, UnprotectedTail, WholeFileRead,
 };
 use crate::v2::fields::{push, write_option, write_uint as uint};
 use crate::v2::forward::{FrameFold, OpaqueReason, OpenerState};
@@ -184,17 +184,7 @@ impl RdfGraph<'_> {
             .err()
             .map(|refusal| labelling_finding(refusal))
             .transpose()?;
-        let mut parity_by_offset = Vec::new();
-        parity_by_offset
-            .try_reserve_exact(self.parity_findings.len())
-            .map_err(allocation)?;
-        parity_by_offset.extend(0..self.parity_findings.len());
-        parity_by_offset.sort_unstable_by_key(|&index| (self.parity_findings[index].offset, index));
-        let mut keys = Vec::new();
-        keys.try_reserve_exact(self.key_findings.len())
-            .map_err(allocation)?;
-        keys.extend_from_slice(&self.key_findings);
-        keys.sort_unstable_by_key(|&(segment, finding)| (segment, finding.position));
+        let indexes = self.report_indexes()?;
         let segment_count = self.segments_with_extents().count();
         let mut verdict = FileReportVerdict {
             not_a_file: segment_count == 0,
@@ -207,12 +197,12 @@ impl RdfGraph<'_> {
                 .segments
                 .binary_search_by_key(&segment.ordinal, |label| label.segment)
                 .map_err(|_| missing("GTS segment has no labelling report"))?;
-            let segment_keys = at_offset(&keys, segment.ordinal, |&(ordinal, _)| ordinal);
+            let segment_keys = at_offset(&indexes.keys, segment.ordinal, |&(ordinal, _)| ordinal);
             verdict.not_a_file |= !matches!(segment.opener, Some(OpenerState::Readable { .. }));
             verdict.capacity_limited |= self.write_segment_result(
                 &segment,
                 &report.segments[index],
-                &parity_by_offset,
+                &indexes.parity_by_offset,
                 segment_keys,
                 sink,
                 &mut finish_segment,
@@ -239,6 +229,79 @@ impl RdfGraph<'_> {
         sink.write_all(&[self.end.wire_code()])?;
         uint(sink, self.left_out)?;
         Ok(verdict)
+    }
+
+    fn report_indexes(&self) -> Result<ReportIndexes, ReportError> {
+        let mut parity_by_offset = Vec::new();
+        parity_by_offset.try_reserve_exact(self.parity_findings.len())?;
+        parity_by_offset.extend(0..self.parity_findings.len());
+        parity_by_offset.sort_unstable_by_key(|&index| (self.parity_findings[index].offset, index));
+        let mut keys = Vec::new();
+        keys.try_reserve_exact(self.key_findings.len())?;
+        keys.extend_from_slice(&self.key_findings);
+        keys.sort_unstable_by_key(|&(segment, finding)| (segment, finding.position));
+        Ok(ReportIndexes {
+            parity_by_offset,
+            keys,
+        })
+    }
+
+    fn frame_parity<'a>(
+        &'a self,
+        frame: FrameWireResult,
+        indexes: &'a [usize],
+    ) -> impl Iterator<Item = crate::v2::ParityFindingKind> + 'a {
+        let entries = if frame.frame_type == Some(FrameType::Parity as u64) {
+            at_offset(indexes, frame.offset, |&index| {
+                self.parity_findings[index].offset
+            })
+        } else {
+            &[]
+        };
+        entries
+            .iter()
+            .map(|&index| self.parity_findings[index].kind)
+    }
+
+    /// P9 checks the same P7 integrity and findings reported by the whole reader.
+    pub(super) fn conversion_integrity(
+        &self,
+        label: &SegmentContentLabelling,
+    ) -> Result<bool, ReportError> {
+        let mut segments = self.segments_with_extents();
+        let Some(segment) = segments.next() else {
+            return Ok(false);
+        };
+        if segments.next().is_some()
+            || self
+                .framing_findings()?
+                .into_iter()
+                .any(|finding| finding.wire_fields().prevents_conversion())
+        {
+            return Ok(false);
+        }
+        let indexes = self.report_indexes()?;
+        let frames = at_offset(&self.frame_wire, segment.ordinal, |frame| frame.segment);
+        let findings =
+            self.segment_report_findings(&segment, label, frames, &indexes.parity_by_offset)?;
+        if self.segment_integrity(&segment, frames, &findings, &indexes.keys) != 1
+            || findings
+                .into_iter()
+                .any(|(_, finding)| finding.prevents_conversion())
+        {
+            return Ok(false);
+        }
+        for &frame in frames {
+            let (_, findings) = self.retained_frame_evidence(
+                frame,
+                self.frame_parity(frame, &indexes.parity_by_offset),
+                frame_keys(frame, &indexes.keys),
+            )?;
+            if findings.into_iter().any(WireFinding::prevents_conversion) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn write_segment_result<W: Write + ?Sized>(
@@ -309,21 +372,10 @@ impl RdfGraph<'_> {
         )?;
         array(sink, frames.len())?;
         for &frame in frames {
-            let parity = if frame.frame_type == Some(FrameType::Parity as u64) {
-                at_offset(parity_by_offset, frame.offset, |&index| {
-                    self.parity_findings[index].offset
-                })
-            } else {
-                &[]
-            };
             limited |= self.write_retained_frame_result(
                 frame,
-                parity.iter().map(|&index| self.parity_findings[index].kind),
-                at_offset(keys, frame.position as u64, |&(_, finding)| {
-                    finding.position
-                })
-                .iter()
-                .map(|&(_, finding)| finding.reason),
+                self.frame_parity(frame, parity_by_offset),
+                frame_keys(frame, keys),
                 sink,
             )?;
         }
@@ -427,9 +479,10 @@ impl RdfGraph<'_> {
         label: &SegmentContentLabelling,
         frames: &[FrameWireResult],
         parity_by_offset: &[usize],
-    ) -> io::Result<Vec<(u8, WireFinding)>> {
+    ) -> Result<Vec<(u8, WireFinding)>, ReportError> {
         let mut findings = Vec::new();
-        let mut emit = |step, finding| push(&mut findings, (step, finding)).map_err(allocation);
+        let mut emit =
+            |step, finding| push(&mut findings, (step, finding)).map_err(ReportError::Allocation);
         self.report_opener_findings(segment, &mut emit)?;
         self.report_item_findings(segment, &mut emit)?;
         if let Some(refused) = self
@@ -533,8 +586,8 @@ impl RdfGraph<'_> {
     fn report_opener_findings(
         &self,
         segment: &SegmentExtent,
-        mut emit: impl FnMut(u8, WireFinding) -> io::Result<()>,
-    ) -> io::Result<()> {
+        mut emit: impl FnMut(u8, WireFinding) -> Result<(), ReportError>,
+    ) -> Result<(), ReportError> {
         let offset = segment.bytes.start;
         if let Some(skipped) = at_offset(&self.skipped_segments, segment.ordinal, |entry| {
             entry.ordinal
@@ -572,8 +625,8 @@ impl RdfGraph<'_> {
     fn report_item_findings(
         &self,
         segment: &SegmentExtent,
-        mut emit: impl FnMut(u8, WireFinding) -> io::Result<()>,
-    ) -> io::Result<()> {
+        mut emit: impl FnMut(u8, WireFinding) -> Result<(), ReportError>,
+    ) -> Result<(), ReportError> {
         let locations = &self.opaque_item_locations;
         let offset = locations.partition_point(|location| location.segment < segment.ordinal);
         let items = locations[offset..].iter().zip(&self.opaque_items[offset..]);
@@ -593,7 +646,9 @@ impl RdfGraph<'_> {
                     position: Some(position),
                     ..finding(5, Some(84))
                 },
-                _ => return Err(missing("GTS opaque item lacks a reportable classification")),
+                _ => {
+                    return Err(missing("GTS opaque item lacks a reportable classification").into());
+                }
             };
             emit(4, record)?;
         }
@@ -611,6 +666,22 @@ impl RdfGraph<'_> {
         }
         Ok(())
     }
+}
+
+struct ReportIndexes {
+    parity_by_offset: Vec<usize>,
+    keys: Vec<(u64, KeyFinding)>,
+}
+
+fn frame_keys(
+    frame: FrameWireResult,
+    keys: &[(u64, KeyFinding)],
+) -> impl Iterator<Item = KeyFindingReason> + '_ {
+    at_offset(keys, frame.position as u64, |&(_, finding)| {
+        finding.position
+    })
+    .iter()
+    .map(|&(_, finding)| finding.reason)
 }
 
 fn write_segment_findings<W: Write + ?Sized>(
