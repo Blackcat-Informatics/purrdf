@@ -101,13 +101,7 @@ impl NativeShardSet {
             ));
         }
         let binding = selection.binding();
-        let mut fields = Fields::new(selection.manifest().body());
-        fields.record(7)?;
-        if fields.uint()? != 0 || fields.uint()? != 2 {
-            return Err(SnapshotError::Structure);
-        }
-        let dataset = *fields.fixed_bytes()?;
-        let counts = [fields.uint()?, fields.uint()?, fields.uint()?];
+        let mut fields = selection.root_fields();
         let roots = ShardRoots::read(&mut fields, binding.manifest.start)?;
         fields.finish()?;
         Ok(Self {
@@ -116,10 +110,10 @@ impl NativeShardSet {
                 publication: selection.publication(),
                 state: binding.state,
                 variant: binding.variant,
-                dataset,
+                dataset: selection.dataset(),
                 manifest: binding.manifest.digest,
             },
-            counts,
+            counts: selection.counts(),
             roots,
         })
     }
