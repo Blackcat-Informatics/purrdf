@@ -7,6 +7,7 @@ use std::collections::TryReserveError;
 
 use purrdf_lex::walk::WorkList;
 
+use crate::v2::profile::PropertyValues as _;
 use crate::v2::{
     Line, LiteralValue, OrderedContent, RdfFold, RdfGraph, Referent, ResolvedLeaf, Term, TermId,
     fields::push,
@@ -92,7 +93,7 @@ impl Kind {
 pub(in crate::v2) struct Subject {
     pub(in crate::v2) export: bool,
     pub(in crate::v2) observation: bool,
-    pub(super) properties: Vec<(Property, TermId)>,
+    pub(in crate::v2) properties: Vec<(Property, TermId)>,
     pub(super) binding: Binding,
 }
 
@@ -117,24 +118,6 @@ impl Binding {
         } else {
             Self::Several
         };
-    }
-}
-
-impl Subject {
-    pub(in crate::v2) fn objects(&self, field: Property) -> impl Iterator<Item = TermId> + '_ {
-        self.properties
-            .iter()
-            .filter_map(move |&(key, value)| (key == field).then_some(value))
-    }
-
-    pub(in crate::v2) fn one(&self, field: Property) -> Option<TermId> {
-        let mut objects = self.objects(field);
-        let first = objects.next()?;
-        objects.next().is_none().then_some(first)
-    }
-
-    pub(in crate::v2) fn count(&self, field: Property) -> usize {
-        self.objects(field).count()
     }
 }
 
@@ -217,7 +200,7 @@ impl<'a> Facts<'a> {
             .values()
             .filter(|subject| !subject.observation)
         {
-            for object in subject.objects(Property::Graph) {
+            for object in subject.properties.objects(Property::Graph) {
                 if let Some(usage) = result.blanks.get_mut(&object) {
                     usage.other_default_use = true;
                 }

@@ -11,7 +11,7 @@ use super::canonical::{CanonicalLabellingCheck, CanonicalStructureCheck};
 use super::fields::push;
 use super::link::FrameClass;
 use super::parity::SPAN_BYTES;
-use super::{FrameType, Profile, RdfGraph, ReadError, Visibility};
+use super::{FrameType, Profile, RdfGraph, ReadError, TermId, Visibility};
 
 pub(in crate::v2) mod container;
 pub(in crate::v2) mod files;
@@ -26,6 +26,30 @@ pub(super) fn slot<K: Eq + std::hash::Hash + Copy, V: Default>(
         map.try_reserve(1)?;
     }
     Ok(map.entry(key).or_default())
+}
+
+/// Profile vocabulary lookups over occurrences in fold order.
+pub(super) trait PropertyValues<P> {
+    fn objects(&self, property: P) -> impl Iterator<Item = TermId> + '_;
+    fn one(&self, property: P) -> Option<TermId>;
+    fn count(&self, property: P) -> usize;
+}
+
+impl<P: Copy + Eq> PropertyValues<P> for [(P, TermId)] {
+    fn objects(&self, property: P) -> impl Iterator<Item = TermId> + '_ {
+        self.iter()
+            .filter_map(move |&(key, value)| (key == property).then_some(value))
+    }
+
+    fn one(&self, property: P) -> Option<TermId> {
+        let mut objects = self.objects(property);
+        let first = objects.next()?;
+        objects.next().is_none().then_some(first)
+    }
+
+    fn count(&self, property: P) -> usize {
+        self.objects(property).count()
+    }
 }
 
 pub(super) const DIST_SIZE_CEILING: u64 = 1 << 26;

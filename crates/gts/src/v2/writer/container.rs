@@ -6,6 +6,7 @@
 use std::io::{self, Write};
 
 use crate::FastMap;
+use crate::v2::profile::PropertyValues as _;
 use crate::v2::{
     Binding, Line, RdfFold, ReferenceFold, Referent, ResolvedLeaf, Term, TermId, ValueName,
     fields::push,
@@ -128,17 +129,24 @@ fn prepare<'a>(
         .filter(|(_, subject)| subject.observation)
     {
         let Some(Term::Iri(resource)) = subject
+            .properties
             .one(Property::Resource)
             .and_then(|resource| fold.term(resource))
         else {
             return Err(ContainerWriteError::Observation(term));
         };
-        if subject.one(Property::Export) != Some(id) || subject.count(Property::Graph) > 1 {
+        if subject.properties.one(Property::Export) != Some(id)
+            || subject.properties.count(Property::Graph) > 1
+        {
             return Err(ContainerWriteError::Observation(term));
         }
         push(
             &mut ordered,
-            (term, resource.as_bytes(), subject.one(Property::Graph)),
+            (
+                term,
+                resource.as_bytes(),
+                subject.properties.one(Property::Graph),
+            ),
         )?;
     }
     ordered.sort_unstable_by(|left, right| left.1.cmp(right.1));

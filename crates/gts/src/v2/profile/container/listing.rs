@@ -6,6 +6,7 @@
 use std::{collections::TryReserveError, io};
 
 use crate::FastMap;
+use crate::v2::profile::PropertyValues as _;
 use crate::v2::{FoldError, OrderedContent, SegmentWriteError, Term, TermId, fields::push};
 
 use super::{
@@ -84,6 +85,7 @@ impl OrderedContent<'_, '_> {
                     .get(&term)
                     .ok_or_else(|| missing_place(term))?;
                 let resource = subject
+                    .properties
                     .objects(Property::Resource)
                     .filter_map(|id| iri(self, id))
                     .min();
@@ -102,7 +104,7 @@ impl OrderedContent<'_, '_> {
                 .ok_or_else(|| missing_place(term))?;
             // A malformed observation naming several exports is listed under
             // each export for which its statement is visible.
-            for export in subject.objects(Property::Export) {
+            for export in subject.properties.objects(Property::Export) {
                 if let Some(list) = observations.get_mut(&export) {
                     push(list, term).map_err(storage)?;
                 }
@@ -157,7 +159,7 @@ fn property_list(
     observation: &Subject,
     property: Property,
 ) -> Result<Vec<TermId>, SegmentWriteError> {
-    sort_terms(observation.objects(property), |term| {
+    sort_terms(observation.properties.objects(property), |term| {
         match iri(order, term) {
             Some(bytes) => Ok(ObjectPlace::Iri(bytes)),
             None => Ok(ObjectPlace::Other(place(order, term)?)),

@@ -5,6 +5,7 @@
 
 use std::io;
 
+use crate::v2::profile::PropertyValues as _;
 use crate::v2::{OrderedContent, RdfGraph, TermId, fields::push};
 
 use super::{Facts, FilePermission, Property, Subject};
@@ -75,7 +76,7 @@ pub(in crate::v2) fn entries<'graph>(
 
 fn permissions(facts: &Facts<'_>, entry: &Subject) -> io::Result<Vec<FilePermission>> {
     let mut permissions = Vec::new();
-    for term in entry.objects(Property::Permission) {
+    for term in entry.properties.objects(Property::Permission) {
         if let Some(permission) = facts.local_iri(term).and_then(FilePermission::from_iri) {
             push(&mut permissions, permission).map_err(io::Error::other)?;
         }
@@ -101,16 +102,18 @@ fn records(
         RecordKind::Archive => Property::ArchiveRecord,
     };
     let mut ordered = Vec::new();
-    for term in entry.objects(property) {
+    for term in entry.properties.objects(property) {
         let Some(record) = facts.subjects.get(&term) else {
             continue;
         };
         let key = match kind {
             RecordKind::Attribute if record.is_attribute_record() => record
+                .properties
                 .objects(Property::AttributeName)
                 .filter_map(|id| facts.octets(id))
                 .min(),
             RecordKind::Archive if record.is_archive_record() => record
+                .properties
                 .objects(Property::RecordKey)
                 .filter_map(|id| facts.text(id).map(str::as_bytes))
                 .min(),

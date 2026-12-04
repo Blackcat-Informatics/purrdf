@@ -8,6 +8,7 @@ use std::{fmt, io};
 use purrdf_iri::vocab::rdf;
 
 use crate::FastMap;
+use crate::v2::profile::PropertyValues as _;
 use crate::v2::{
     DIGEST_LENGTH, Line, RdfFold, RdfGraph, Referent, ResolvedLeaf, ResolvedReferent,
     SegmentWriteError, Term, TermId,
@@ -231,8 +232,9 @@ impl<'graph> Delta<'graph> {
                     return Err(FilesWriteProblem::EntryNotHidden(term).into());
                 }
                 for record in old
+                    .properties
                     .objects(Property::ExtendedAttribute)
-                    .chain(old.objects(Property::ArchiveRecord))
+                    .chain(old.properties.objects(Property::ArchiveRecord))
                 {
                     if !hidden(record) {
                         return Err(FilesWriteProblem::RecordNotHidden(record).into());
@@ -241,7 +243,7 @@ impl<'graph> Delta<'graph> {
                 continue;
             };
             let rewrite = old.kind == Some(Kind::HardLink)
-                && old.one(Property::HardLinkOf).is_some_and(hidden);
+                && old.properties.one(Property::HardLinkOf).is_some_and(hidden);
             if !same_properties(old, new, |property| {
                 !rewrite || property != Property::HardLinkOf
             }) || self.old_bindings.get(&term) != self.new_bindings.get(&term)
@@ -268,7 +270,7 @@ impl<'graph> Delta<'graph> {
     }
 
     fn same_records(&self, old: &Subject, property: Property) -> bool {
-        old.objects(property).all(|term| {
+        old.properties.objects(property).all(|term| {
             let old = &self.before.subjects[&term];
             let new = &self.after.subjects[&term];
             same_properties(old, new, |field| match property {

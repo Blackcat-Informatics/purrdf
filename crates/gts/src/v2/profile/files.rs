@@ -9,6 +9,7 @@ use purrdf_core::collections::{RdfListWalk, SoleObject};
 use purrdf_iri::vocab::rdf;
 
 use crate::FastMap;
+use crate::v2::profile::PropertyValues as _;
 use crate::v2::{
     FileEnd, Line, LiteralValue, Profile, RdfFold, RdfGraph, Referent, ResolvedLeaf, Term, TermId,
     fields::push,
@@ -289,28 +290,17 @@ impl Subject {
         self.record_node && self.archive_refs == 1
     }
 
-    fn objects(&self, property: Property) -> impl Iterator<Item = TermId> + '_ {
-        self.properties
-            .iter()
-            .filter_map(move |&(key, value)| (key == property).then_some(value))
-    }
-
-    fn one(&self, property: Property) -> Option<TermId> {
-        let mut objects = self.objects(property);
-        let first = objects.next()?;
-        objects.next().is_none().then_some(first)
-    }
-
     fn valid_kind(&self, rdf: &RdfFold, nil: Option<TermId>) -> Option<Kind> {
         if !self.entry {
             return None;
         }
         let kind = self
+            .properties
             .one(Property::Kind)
             .and_then(|id| iri(rdf, id))
             .and_then(|iri| iri.strip_prefix(NS))
             .and_then(Kind::from_iri)?;
-        let root = nil.is_some() && self.one(Property::Path) == nil;
+        let root = nil.is_some() && self.properties.one(Property::Path) == nil;
         (!root || kind == Kind::Directory).then_some(kind)
     }
 
@@ -491,7 +481,7 @@ impl<'a> Facts<'a> {
         components: &mut Vec<TermId>,
     ) -> Result<Option<FilesCheck>, TryReserveError> {
         components.clear();
-        let Some(head) = subject.one(Property::Path) else {
+        let Some(head) = subject.properties.one(Property::Path) else {
             return Ok(Some(FilesCheck::EntryPath));
         };
         // The profile adds a unique incoming edge requirement for each blank
@@ -575,7 +565,7 @@ impl<'a> Facts<'a> {
             if subject.kind == Some(Kind::HardLink) {
                 count(
                     FilesCheck::HardLink,
-                    subject.objects(Property::HardLinkOf).any(|id| {
+                    subject.properties.objects(Property::HardLinkOf).any(|id| {
                         self.subjects.get(&id).and_then(|target| target.kind)
                             != Some(Kind::RegularFile)
                     }),
@@ -600,7 +590,7 @@ impl<'a> Facts<'a> {
                 Property::ArchiveRecord if record.is_archive_record() => Property::RecordKey,
                 _ => continue,
             };
-            for value in record.objects(key) {
+            for value in record.properties.objects(key) {
                 if *slot(&mut names, (key, value))?.get_or_insert(id) != id {
                     return Ok(true);
                 }

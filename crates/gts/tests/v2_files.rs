@@ -38,25 +38,23 @@ fn blank(fold: &mut RdfFold, label: &[u8]) -> TermId {
     .unwrap()
 }
 
-fn quad(fold: &mut RdfFold, subject: TermId, predicate: TermId, object: TermId) {
-    fold.add_line(Line::Quad([subject, predicate, object], None))
-        .unwrap();
-}
-
 fn mark_entry(fold: &mut RdfFold, name: &str, kind: &str) -> TermId {
     let term = iri(fold, name);
     let entry = vocabulary(fold, "Entry");
     let rdf_type = iri(fold, rdf::TYPE);
-    quad(fold, term, rdf_type, entry);
+    fold.add_line(Line::Quad([term, rdf_type, entry], None))
+        .unwrap();
     let property = vocabulary(fold, "kind");
     let kind = vocabulary(fold, kind);
-    quad(fold, term, property, kind);
+    fold.add_line(Line::Quad([term, property, kind], None))
+        .unwrap();
     term
 }
 
 fn property(fold: &mut RdfFold, term: TermId, name: &str, object: TermId) {
     let predicate = vocabulary(fold, name);
-    quad(fold, term, predicate, object);
+    fold.add_line(Line::Quad([term, predicate, object], None))
+        .unwrap();
 }
 
 fn entry(fold: &mut RdfFold, name: &str, component: &[u8], kind: &str) -> TermId {
@@ -72,8 +70,9 @@ fn entry(fold: &mut RdfFold, name: &str, component: &[u8], kind: &str) -> TermId
         let component = fold
             .intern_literal_value(TypedValue::Octets(component))
             .unwrap();
-        quad(fold, cell, first, component);
-        quad(fold, cell, rest, nil);
+        fold.add_line(Line::Quad([cell, first, component], None))
+            .unwrap();
+        fold.add_line(Line::Quad([cell, rest, nil], None)).unwrap();
     }
     term
 }

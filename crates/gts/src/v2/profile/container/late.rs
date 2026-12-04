@@ -5,6 +5,7 @@
 
 use std::{borrow::Cow, collections::TryReserveError};
 
+use crate::v2::profile::PropertyValues as _;
 use crate::v2::{
     BlobEntry, DIGEST_LENGTH, Line, RdfFold, RdfGraph, ReadError, RebuildState, Referent,
     ResolvedLeaf, StateFold, Term, TermId, fields::push,
@@ -66,7 +67,7 @@ fn export_states(facts: &Facts<'_>) -> Result<Vec<(Digest, TermId)>, TryReserveE
         .iter()
         .filter(|(_, subject)| subject.observation)
     {
-        for export in subject.objects(Property::Export) {
+        for export in subject.properties.objects(Property::Export) {
             if let Some(export) = facts.subjects.get(&export)
                 && export.export
                 && let Binding::OneState(digest) = export.binding
@@ -199,6 +200,7 @@ impl<'a, 'data> Comparison<'a, 'data> {
                     }
             });
         let graph_late = subject
+            .properties
             .objects(Property::Graph)
             .filter_map(|graph| content.graphs.get(&graph))
             .flatten()
