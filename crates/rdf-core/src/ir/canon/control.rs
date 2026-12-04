@@ -282,6 +282,7 @@ pub struct CanonicalizationControl<'a> {
     stop: Option<&'a dyn crate::StopSignal>,
     admit_issuer_storage: bool,
     admit_position_paths: bool,
+    admit_related_inventory: bool,
     receipts: Vec<SearchReceipt>,
     last_rdfc_refusal: Option<RdfcRefusalObservation>,
 }
@@ -295,6 +296,7 @@ impl<'a> CanonicalizationControl<'a> {
             stop,
             admit_issuer_storage: false,
             admit_position_paths: false,
+            admit_related_inventory: false,
             receipts: Vec::new(),
             last_rdfc_refusal: None,
         }
@@ -318,6 +320,15 @@ impl<'a> CanonicalizationControl<'a> {
     #[must_use]
     pub const fn with_rdfc_position_path_admission(mut self) -> Self {
         self.admit_position_paths = true;
+        self
+    }
+
+    /// Admit RDFC related-hash keys and related-blank occurrence lists on the
+    /// source's search account. This can refuse at a tighter workspace limit
+    /// than the default and does not admit permutation indices or paths.
+    #[must_use]
+    pub const fn with_rdfc_related_inventory_admission(mut self) -> Self {
+        self.admit_related_inventory = true;
         self
     }
 
@@ -362,6 +373,7 @@ impl<'a> CanonicalizationControl<'a> {
         let mut child = Self::new(self.policy, self.stop);
         child.admit_issuer_storage = self.admit_issuer_storage;
         child.admit_position_paths = self.admit_position_paths;
+        child.admit_related_inventory = self.admit_related_inventory;
         child
     }
 
@@ -418,6 +430,7 @@ impl<'a> CanonicalizationControl<'a> {
         let mut run = SearchRun::new(self.policy, self.stop);
         run.admit_issuer_storage = self.admit_issuer_storage;
         run.admit_position_paths = self.admit_position_paths;
+        run.admit_related_inventory = self.admit_related_inventory;
         let result = operation(&run);
         // A complete-state run admits all of its source work under a single
         // scoped owner. Receipt growth must not add a detached allocation
@@ -461,6 +474,7 @@ pub(super) struct SearchRun<'a> {
     policy: SearchPolicy,
     pub(super) admit_issuer_storage: bool,
     pub(super) admit_position_paths: bool,
+    pub(super) admit_related_inventory: bool,
     stop: ObservedStop<'a>,
     work: Cell<SearchWork>,
     phase: Cell<CanonPhase>,
@@ -474,6 +488,7 @@ impl<'a> SearchRun<'a> {
             policy,
             admit_issuer_storage: false,
             admit_position_paths: false,
+            admit_related_inventory: false,
             stop: ObservedStop {
                 signal: stop,
                 observed: AtomicBool::new(false),

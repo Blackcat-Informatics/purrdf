@@ -140,7 +140,6 @@
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 mod state;
@@ -163,6 +162,7 @@ use purrdf_lex::walk::WorkList;
 mod control;
 pub mod labelled;
 mod memo;
+mod related;
 pub use control::{
     CanonOutput, CanonPhase, CanonSelection, CanonicalizationControl, SearchConfiguration,
     SearchEvent, SearchPolicy, SearchPosition, SearchReceipt, SearchRefusal, SearchWork,
@@ -183,6 +183,7 @@ use crate::hash::{FastMap, reserve_map_with_retained_memory};
 use purrdf_lex::term_syntax::{
     TRIPLE_TERM_CLOSE, TRIPLE_TERM_OPEN, write_blank, write_iri_rdfc12_v3, write_literal_rdfc12_v3,
 };
+use related::{RelatedGroups, RelationScratch};
 
 /// The IRI namespace the RDF 1.2 overlay lowers into, reserved by this profile.
 ///
@@ -2545,109 +2546,12 @@ impl<Id: ViewTermId> IdIssuer<Id> {
     }
 }
 
-/// The position paths of one slot's nested triple terms, written back to back
-/// into one buffer and reused for every slot of a frame. A held entry is a blank
-/// or triple term with the byte range of its path in `text`.
-struct PathScratch<'m, 'grant, Id, S: Admission + ?Sized> {
-    text: String,
-    held: Vec<(Id, usize, usize)>,
-    memory: Option<&'m mut Memory<'grant, S>>,
-}
-
-impl<'m, 'grant, Id, S: Admission + ?Sized> PathScratch<'m, 'grant, Id, S> {
-    const fn new(memory: Option<&'m mut Memory<'grant, S>>) -> Self {
-        Self {
-            text: String::new(),
-            held: Vec::new(),
-            memory,
-        }
-    }
-
-    /// Start a slot: the whole buffer is its root position path.
-    fn begin(&mut self, position: &str) -> Result<(), purrdf_lex::allocation::StorageError> {
-        self.text.clear();
-        self.held.clear();
-        if let Some(memory) = &mut self.memory {
-            memory.push_str(&mut self.text, position)
-        } else {
-            self.reserve_text(position.len())?;
-            self.text.push_str(position);
-            Ok(())
-        }
-    }
-
-    /// Admit the combined copy and suffix before extending the same buffer.
-    fn child(
-        &mut self,
-        start: usize,
-        end: usize,
-        suffix: &str,
-    ) -> Result<(usize, usize), purrdf_lex::allocation::StorageError> {
-        use purrdf_lex::allocation::StorageError;
-
-        let at = self.text.len();
-        let additional = (end - start)
-            .checked_add(suffix.len())
-            .ok_or(StorageError::SizeOverflow)?;
-        self.reserve_text(additional)?;
-        self.text.extend_from_within(start..end);
-        self.text.push_str(suffix);
-        Ok((at, self.text.len()))
-    }
-
-    fn reserve_text(
-        &mut self,
-        additional: usize,
-    ) -> Result<(), purrdf_lex::allocation::StorageError> {
-        use purrdf_lex::allocation::{StorageError, growth_capacity};
-
-        if let Some(memory) = &mut self.memory {
-            let required = self
-                .text
-                .len()
-                .checked_add(additional)
-                .ok_or(StorageError::SizeOverflow)?;
-            let capacity = growth_capacity::<u8>(self.text.capacity(), required)?;
-            memory.reserve_string(&mut self.text, capacity)
-        } else {
-            // Without provider admission, let the native buffer grow in place.
-            self.text
-                .try_reserve(additional)
-                .map_err(|_| StorageError::AllocationFailed)
-        }
-    }
-
-    fn hold(
-        &mut self,
-        entry: (Id, usize, usize),
-    ) -> Result<(), purrdf_lex::allocation::StorageError> {
-        if let Some(memory) = &mut self.memory {
-            memory.push(&mut self.held, entry)
-        } else {
-            purrdf_lex::walk::try_push(&mut self.held, entry)
-                .map_err(|_| purrdf_lex::allocation::StorageError::AllocationFailed)
-        }
-    }
-
-    fn release(self) -> Result<(), purrdf_lex::allocation::StorageError> {
-        if let Some(memory) = self.memory {
-            let text = memory.release_string(self.text);
-            let held = memory.release_vec(self.held);
-            text.and(held)
-        } else {
-            Ok(())
-        }
-    }
-}
-
-type RelatedBlanks<Id> = BTreeMap<HashHex, Vec<Id>>;
-
 /// One suspended n-degree invocation. Child results resume its current path;
 /// none of these owners recursively contains another frame.
 struct NDegreeFrame<Id> {
     identifier: Id,
     entry_count: usize,
-    related: std::collections::btree_map::IntoIter<HashHex, Vec<Id>>,
+    related: RelatedGroups<Id>,
     data: String,
     group: Option<NDegreeGroup<Id>>,
 }
@@ -4045,6 +3949,10 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                     frame
                         .data
                         .push_str(group.chosen_path.as_deref().unwrap_or(""));
+                    if self.run.admit_related_inventory {
+                        // The bucket stayed charged while this group suspended for its children.
+                        memory.release_vec(group.permutations.items)?;
+                    }
                     for id in group.chosen_suffix {
                         issuer.issue(id, memory)?;
                     }
@@ -4092,6 +4000,7 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                     continue;
                 }
             }
+            frame.related.release(memory)?;
             let cached = reused.take();
             let hash = cached.unwrap_or_else(|| digest_hex(self.hash, frame.data.as_bytes()));
             let Some(mut parent) = parents.pop() else {
@@ -4265,17 +4174,12 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
             .map_err(CanonError::with_read_error)?;
 
         // §4.8 step 3: map related-blank hash → the related blanks bearing it.
-        let related = if self.run.admit_position_paths {
-            memory.try_scope(|memory| {
-                self.n_degree_relations(identifier, issuer, footprints, Some(memory))
-            })?
-        } else {
-            self.n_degree_relations::<S>(identifier, issuer, footprints, None)?
-        };
+        let related = memory
+            .try_scope(|memory| self.n_degree_relations(identifier, issuer, footprints, memory))?;
         Ok(NDegreeFrame {
             identifier,
             entry_count: issuer.order().len(),
-            related: related.into_iter(),
+            related,
             data: String::new(),
             group: None,
         })
@@ -4286,47 +4190,39 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
         identifier: D::Id,
         issuer: &IdIssuer<D::Id>,
         footprints: &memo::Footprints<D::Id>,
-        memory: Option<&mut Memory<'_, S>>,
-    ) -> Result<RelatedBlanks<D::Id>, CanonError<D::ReadError>> {
-        let mut hn = RelatedBlanks::new();
-        let mut paths = PathScratch::new(memory);
+        memory: &mut Memory<'_, S>,
+    ) -> Result<RelatedGroups<D::Id>, CanonError<D::ReadError>> {
+        let mut paths = RelationScratch::new(
+            memory,
+            self.run.admit_position_paths,
+            self.run.admit_related_inventory,
+        );
         for &(_, index) in footprints.incident(identifier) {
             let comp = footprints.component(index);
-            self.related_blanks(
-                comp,
-                identifier,
-                issuer,
-                &mut paths,
-                &mut |related, related_hash| {
-                    hn.entry(related_hash).or_default().push(related);
-                },
-            )?;
+            self.related_blanks(comp, identifier, issuer, &mut paths)?;
         }
-        paths.release().map_err(CanonError::Storage)?;
-        Ok(hn)
+        paths.finish().map_err(CanonError::Storage)
     }
 
-    /// §4.8 step 3 + §4.7: for each related blank of `comp` (other than `focus`),
-    /// invoke `f(related, hash_related_blank_node(related, …))`.
+    /// Collect every related blank of this component under its §4.7 hash.
     fn related_blanks<S: Admission + ?Sized>(
         &self,
         comp: Component<D::Id>,
         focus: D::Id,
         issuer: &IdIssuer<D::Id>,
-        paths: &mut PathScratch<'_, '_, D::Id, S>,
-        f: &mut impl FnMut(D::Id, HashHex),
+        paths: &mut RelationScratch<'_, '_, D::Id, S>,
     ) -> Result<(), CanonError<D::ReadError>> {
         let (s, p, o, g) = comp.slots();
         // Standard quad positions whose blanks are "related": subject, object, graph.
         // (Predicates are always IRIs / sentinels — never blank.) Blanks nested
         // inside a triple-term slot recurse with a position-path tag (RDF-1.2 ext).
         paths.begin("s")?;
-        self.related_in_slot(s, &p, focus, issuer, paths, f)?;
+        self.related_in_slot(s, &p, focus, issuer, paths)?;
         paths.begin("o")?;
-        self.related_in_slot(o, &p, focus, issuer, paths, f)?;
+        self.related_in_slot(o, &p, focus, issuer, paths)?;
         if let Some(g) = g {
             paths.begin("g")?;
-            self.related_in_slot(g, &p, focus, issuer, paths, f)?;
+            self.related_in_slot(g, &p, focus, issuer, paths)?;
         }
         Ok(())
     }
@@ -4344,8 +4240,7 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
         predicate: &Slot<D::Id>,
         focus: D::Id,
         issuer: &IdIssuer<D::Id>,
-        paths: &mut PathScratch<'_, '_, D::Id, S>,
-        f: &mut impl FnMut(D::Id, HashHex),
+        paths: &mut RelationScratch<'_, '_, D::Id, S>,
     ) -> Result<(), CanonError<D::ReadError>> {
         // The annotation-overlay graph marker carries a real graph term whose blanks
         // are "related" exactly like any graph-slot term.
@@ -4368,7 +4263,7 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                             predicate,
                             issuer,
                         );
-                        f(id, h);
+                        paths.record(h, id)?;
                     }
                 }
                 TermRef::Triple { s, p, o } => {
@@ -4392,15 +4287,15 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                     // which is what canonicality requires.
                     let reservation = self.ds.reserve_workspace(0).map_err(CanonError::Read)?;
                     rendering::ScratchGrant::new(reservation).run(|memory| {
-                        let position = &paths.text[start..end];
                         let related = composite_blanks(self.ds, lexical, datatype, memory)?;
                         let mut cdt_position = String::new();
-                        let result = (|| {
+                        let result = (|| -> Result<_, CanonError<D::ReadError>> {
                             for &related in &related {
                                 self.check_stop().map_err(CanonError::with_read_error)?;
                                 if related != focus {
                                     if cdt_position.is_empty() {
-                                        memory.push_str(&mut cdt_position, position)?;
+                                        memory
+                                            .push_str(&mut cdt_position, &paths.text[start..end])?;
                                         memory.push_str(&mut cdt_position, ".cdt")?;
                                     }
                                     let h = self.hash_related_blank_node(
@@ -4409,17 +4304,24 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                                         predicate,
                                         issuer,
                                     );
-                                    f(related, h);
+                                    if let Err(error) = paths.record(h, related) {
+                                        // Leave this marker for the outer search grant.
+                                        return Ok(Err(error));
+                                    }
                                 }
                             }
-                            Ok(())
+                            Ok(Ok(()))
                         })();
                         let released = memory.release_vec(related).map_err(CanonError::Storage);
                         let released_position = memory
                             .release_string(cdt_position)
                             .map_err(CanonError::Storage);
-                        result.and(released).and(released_position)
-                    })?;
+                        let recorded = result?;
+                        if recorded.is_ok() {
+                            released.and(released_position)?;
+                        }
+                        Ok(recorded)
+                    })??;
                 }
                 TermRef::Iri(_) => {}
             }
@@ -5468,7 +5370,7 @@ mod tests {
     use crate::dataset_view::ViewOperationStatus;
     use crate::ir::RdfDatasetBuilder;
     use crate::{RdfLiteral, RdfTextDirection};
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
 
     /// One blank node's first-degree hash through its own scratch account.
@@ -9656,6 +9558,59 @@ mod tests {
                 Ok(())
             })
             .expect("the same source with scratch");
+    }
+
+    /// A failed inventory admission inside a composite term stays attributed
+    /// to the search grant when the composite's own cleanup also refuses.
+    #[test]
+    fn related_inventory_refusal_survives_nested_scratch_cleanup_refusal() {
+        let mut builder = RdfDatasetBuilder::new();
+        let focus = builder.intern_blank("focus", BlankScope::DEFAULT).unwrap();
+        let inside = builder.intern_blank("inside", BlankScope::DEFAULT).unwrap();
+        let predicate = iri(&mut builder, "predicate");
+        let object = builder
+            .intern_literal(RdfLiteral::typed("[_:inside]", purrdf_cdt::CDT_LIST))
+            .unwrap();
+        builder.push_quad(focus, predicate, object, None).unwrap();
+        let view = FlatProbeView::observed(builder.freeze().unwrap());
+        let mut run = SearchRun::new(SearchPolicy::Unlimited, None);
+        run.admit_related_inventory = true;
+        let mut state = CanonState::new(
+            &view,
+            CanonScope::Dataset,
+            CanonPresentation::Overlay,
+            CanonHash::Sha256,
+            &run,
+        );
+        let mut storage =
+            rendering::ScratchGrant::new(crate::NoopReservation::<FlatProbeFault>::default());
+        let mut memory = Memory::new(&mut storage);
+        let footprints = state.collect_incidence(&mut memory).unwrap();
+        let mut issuer = IdIssuer::new(TEMP_PREFIX, false);
+        issuer.issue(inside, &mut memory).unwrap();
+        let cause = FlatProbeFault("related inventory scratch refusal");
+        let result = rendering::ScratchGrant::deferred(|| {
+            view.shrink_fault.set(ShrinkFault::Armed);
+            Err::<crate::NoopReservation<FlatProbeFault>, _>(cause.clone())
+        })
+        .run(|memory| {
+            state.n_degree_relations(focus, &issuer, &footprints, memory)?;
+            Ok(())
+        });
+        assert_eq!(view.shrink_fault.get(), ShrinkFault::Observed);
+        assert_eq!(result, Err(CanonError::Read(cause)));
+
+        view.shrink_fault.set(ShrinkFault::Disabled);
+        let mut groups = state
+            .n_degree_relations(focus, &issuer, &footprints, &mut memory)
+            .unwrap();
+        let (_, occurrences) = groups.next().unwrap();
+        assert_eq!(occurrences, [inside]);
+        assert!(groups.next().is_none());
+        memory.release_vec(occurrences).unwrap();
+        groups.release(&mut memory).unwrap();
+        issuer.release(&mut memory).unwrap();
+        state.release_incidence(footprints, &mut memory).unwrap();
     }
 
     /// Label completion is not permission to return a truncated canonical document.

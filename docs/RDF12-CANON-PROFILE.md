@@ -481,8 +481,11 @@ default preserves the original search workspace limit and lifetimes. Select
 `CanonicalizationControl::with_rdfc_position_path_admission` to admit position
 path text and deferred nested-term traversal entries on the search account.
 This independently selected scratch is released when each frame's related
-blanks have been collected. It does not cover the related-hash groups or
-permutation state.
+blanks have been collected. Select
+`CanonicalizationControl::with_rdfc_related_inventory_admission` independently
+to admit related-hash keys and their occurrence lists. A list remains charged
+through its permutation group's last use, including while a child frame runs.
+This option does not admit permutation indices or candidate paths.
 A digest-only run (the SHA-256 and
 BLAKE3 digest entries) hashes each line in final order and builds no document: it
 charges the same scratch account and charges the owned account nothing beyond its

@@ -1016,3 +1016,57 @@ fn a_stop_during_a_line_of_several_blocks_is_honoured_by_every_digest_entry() {
         assert_eq!(run(entry, &view, &mut control).unwrap(), counted.digest);
     }
 }
+
+/// Many related hashes and very short RDF position paths isolate the search
+/// inventory from the separate path admission option.
+#[test]
+fn rdfc_related_inventory_preserves_the_source_refusal() {
+    let mut builder = RdfDatasetBuilder::new();
+    let a = builder.intern_blank("a", BlankScope::DEFAULT).unwrap();
+    let b = builder.intern_blank("b", BlankScope::DEFAULT).unwrap();
+    for index in 0..64 {
+        let p = builder
+            .intern_iri(&format!("https://example.org/p/{index}"))
+            .unwrap();
+        builder.push_quad(a, p, b, None).unwrap();
+        builder.push_quad(b, p, a, None).unwrap();
+    }
+    let data = builder.freeze().unwrap();
+    let mut legacy = CanonicalizationControl::new(RDFC_V2_CORPUS_POLICY, None);
+    let inventory = legacy.fork().with_rdfc_related_inventory_admission();
+    let measured = Recording::new(&data, u64::MAX, u64::MAX);
+    let expected =
+        rdfc12::try_canonicalize_view(&measured, CanonHash::Sha256, &mut legacy).unwrap();
+
+    let bounded = Recording::new(&data, u64::MAX, u64::MAX);
+    rdfc12::try_canonicalize_view(&bounded, CanonHash::Sha256, &mut inventory.fork()).unwrap();
+    let limit = bounded.scratch.max();
+    assert!(measured.scratch.max() < limit);
+    let exact = Recording::new(&data, limit, u64::MAX);
+    let mut admitted = inventory.fork();
+    assert_eq!(
+        rdfc12::try_canonicalize_view(&exact, CanonHash::Sha256, &mut admitted).unwrap(),
+        expected
+    );
+    assert_eq!(admitted.receipts(), legacy.receipts());
+
+    let tight = Recording::new(&data, limit - 1, u64::MAX);
+    let mut refused = inventory.fork();
+    assert!(matches!(
+        rdfc12::try_canonicalize_view(&tight, CanonHash::Sha256, &mut refused),
+        Err(CanonError::Read(Refused(requested))) if requested == limit
+    ));
+    let [receipt] = refused.receipts() else {
+        panic!("the provider refusal must finalize one receipt");
+    };
+    assert_eq!(receipt.phase, CanonPhase::Search);
+    assert!(!receipt.completed);
+    assert!(receipt.work.total() > 0);
+    assert_eq!(tight.scratch.live.load(Ordering::Relaxed), 0);
+    assert_eq!(tight.owned.max(), 0);
+
+    assert_eq!(
+        rdfc12::try_canonicalize_view(&tight, CanonHash::Sha256, &mut legacy.fork()).unwrap(),
+        expected
+    );
+}
