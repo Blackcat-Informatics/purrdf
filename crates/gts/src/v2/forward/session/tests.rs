@@ -1506,7 +1506,7 @@ fn a_partial_witness_over_the_bound_projects_the_last_boundary_for_an_open_strea
                 assert!(!matches!(
                     event,
                     Event::Recovered { .. } | Event::RecoveryCapacity { .. }
-                ))
+                ));
             };
             stream.feed(&bytes, &mut record).unwrap();
             let expected = recovery(&stream, false);
@@ -1555,7 +1555,7 @@ fn replay_projects_its_own_boundary_when_its_partial_witness_is_longer() {
     let mut stream = Stream::new(capacity);
     stream
         .feed(&bytes, |event| {
-            assert!(!matches!(event, Event::Recovered { .. }))
+            assert!(!matches!(event, Event::Recovered { .. }));
         })
         .unwrap();
     assert_eq!(projected_resync_offsets(&stream, false), [2, second_offset]);
