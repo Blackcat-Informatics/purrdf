@@ -26603,6 +26603,19 @@ msgstr ""
 "`verify_content_chain`，后者依次走过 COSE 签名 → 链头（head）重放 → 摘要包含"
 "性。不存在透明日志，也不存在签名检查点服务。"
 
+#: src/gts.md:312
+msgid ""
+"**Generation 2 detached range proofs** — `v2::proof` writes and verifies "
+"inclusion, consistency and range records. A commitment pairs a root with its "
+"leaf count, including the opener. These proofs establish claims about "
+"effective identifiers under the supplied roots. They neither authenticate "
+"those roots nor verify payload bytes."
+msgstr ""
+"**第 2 代分离式区间证明**——`v2::proof` 写入并验证包含、前缀相容和区间证明记录。"
+"承诺由根摘要和对应的叶子数量组成，其中段开启项也计为一个叶子。"
+"这些证明在给定根摘要的前提下验证有关有效标识符的声明，但既不认证根摘要，"
+"也不验证载荷字节。"
+
 #: src/gts.md:292
 msgid ""
 "**OpenPGP transport keys** — armored Ed25519 certificates and unencrypted "

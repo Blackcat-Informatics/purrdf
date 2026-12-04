@@ -166,7 +166,13 @@ The whole-blob writer,
 range commitments and signature verification follow [P4](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/P4.md),
 [P5](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/P5.md)
 and [P6](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/P6.md)
-at `c646f9d98be7ff31ceb0cb96695ee5ccc75db04a`. Composite signature verification and commit signing
+at `c646f9d98be7ff31ceb0cb96695ee5ccc75db04a`.
+Detached inclusion, consistency and range proofs follow
+[P5 section 3](https://github.com/Blackcat-Informatics/gmeow-gts/blob/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/docs/v2/P5.md#3-proofs)
+and write the proof findings of the [P2 registry](https://github.com/Blackcat-Informatics/gmeow-gts/blob/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/docs/v2/P2.md).
+Their test descriptors and binary records come from the immutable
+[P5 vectors](https://github.com/Blackcat-Informatics/gmeow-gts/tree/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/vectors/v2/P5).
+Composite signature verification and commit signing
 use the P6 key identifier, signed subject, failure order, coverage and caller
 trust rules. Term
 reservations, dictionary payloads, row
