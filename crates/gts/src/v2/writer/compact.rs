@@ -175,6 +175,9 @@ fn compact_fold<W: Write>(
     if profile == Some(Profile::Files) {
         crate::v2::profile::files::authoring::validate(graph)?;
     }
+    if profile == Some(Profile::Bundle) {
+        crate::v2::read::bundle::validate_authoring(graph, source)?;
+    }
     write_canonical_parts(
         &graph.rdf,
         &graph.references,
