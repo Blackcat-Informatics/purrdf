@@ -4,12 +4,14 @@
 //! Checked append at the public segment writer boundary.
 
 use purrdf_gts::v2::{
-    AppendOutcome, CheckedAppend, FrameField, FramingDamage, Item, Line, LinkState, PayloadBudget,
-    RdfFold, ReadGraph, ReadLimits, ResyncScan, SegmentWriter, SignatureInputs, SourceReadFailure,
-    Term, WholeFileRead, append_checked, append_checked_with, read_second_only_with_file_outcome,
+    AppendOutcome, CheckedAppend, DisplacedAppend, FrameField, FramingDamage, Item, Line,
+    LinkState, PayloadBudget, RdfFold, ReadGraph, ReadLimits, ResyncScan, SegmentWriteError,
+    SegmentWriter, SignatureInputs, SourceReadFailure, Term, WholeFileRead, append_checked,
+    append_checked_with, read_second_only_with_file_outcome,
 };
 use std::borrow::Cow;
 use std::io::Write;
+use std::num::NonZeroUsize;
 
 #[test]
 fn checked_append_defines_row_terms_inside_the_new_scope() {
@@ -37,6 +39,7 @@ fn checked_append_defines_row_terms_inside_the_new_scope() {
         limits,
         &keys,
         None,
+        NonZeroUsize::MIN,
         &mut [0; 2048],
         |staged| {
             staged.add_rdf(&quad(SECOND))?;
@@ -89,13 +92,17 @@ fn checked_append_defines_row_terms_inside_the_new_scope() {
 fn length_only_resync_matches_the_frozen_bytes_and_opens_a_writable_segment() {
     let expected = include_bytes!("fixtures/v2/P1/append-resync-length-only.bin");
     let offset = 12;
-    let mut writer =
-        SegmentWriter::append_resync(expected[..offset].to_vec(), offset as u64, |file, bytes| {
+    let mut writer = SegmentWriter::append_resync(
+        expected[..offset].to_vec(),
+        offset as u64,
+        NonZeroUsize::MIN,
+        |file, bytes| {
             assert_eq!(bytes, &expected[offset..]);
             file.write_all(bytes)?;
             Ok(file.len() as u64)
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     writer.add_blob(b"content after restart", None).unwrap();
     let bytes = writer.into_inner();
     let limits = ReadLimits::default();
@@ -130,6 +137,7 @@ fn length_only_resync_retains_the_displaced_opener_and_chains_from_the_fresh_one
     let writer = SegmentWriter::append_resync(
         expected[..original_end].to_vec(),
         original_end as u64,
+        NonZeroUsize::MIN,
         |file, item| {
             let (start, end) = if writes == 0 {
                 file.write_all(&expected[original_end..displaced_at])?;
@@ -169,6 +177,7 @@ fn resync_and_initial_frames_share_the_append_and_rebind_after_displacement() {
     let error = SegmentWriter::append_resync_with(
         prefix.clone(),
         length,
+        NonZeroUsize::MIN,
         &mut too_short,
         initial,
         |_, _| panic!("staging a partial frame must not append"),
@@ -176,14 +185,19 @@ fn resync_and_initial_frames_share_the_append_and_rebind_after_displacement() {
     .unwrap_err();
     assert!(matches!(
         error,
-        purrdf_gts::v2::SegmentWriteError::Io(cause)
+        SegmentWriteError::Io(cause)
             if cause.kind() == std::io::ErrorKind::WriteZero
     ));
 
     let mut scratch = [0; 1024];
     let mut placements = Vec::new();
-    let mut writer =
-        SegmentWriter::append_resync_with(prefix, length, &mut scratch, initial, |file, bytes| {
+    let mut writer = SegmentWriter::append_resync_with(
+        prefix,
+        length,
+        NonZeroUsize::MIN,
+        &mut scratch,
+        initial,
+        |file, bytes| {
             if placements.is_empty() {
                 // A different writer advances the file before our first write.
                 file.push(0);
@@ -197,8 +211,9 @@ fn resync_and_initial_frames_share_the_append_and_rebind_after_displacement() {
             placements.push(file.len());
             file.write_all(bytes)?;
             Ok(file.len() as u64)
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     assert_eq!(placements.len(), 2);
     writer.add_blob(b"following content", None).unwrap();
     writer.add_commit().unwrap();
@@ -259,6 +274,7 @@ fn checked_append_matches_the_filled_opener_and_uses_it_for_new_frames() {
         ReadLimits::default(),
         &keys,
         None,
+        NonZeroUsize::MIN,
         |file, bytes| {
             calls += 1;
             assert_eq!(bytes, &expected[prefix_end..opener_end]);
@@ -314,6 +330,7 @@ fn checked_append_stages_filler_and_read_derived_opener_with_initial_frames() {
         limits,
         &keys,
         None,
+        NonZeroUsize::MIN,
         &mut scratch,
         |initial| {
             initial.add_blob(b"first content after filler", None)?;
@@ -375,6 +392,7 @@ fn an_item_refusal_does_not_bind_a_head_from_the_observed_prefix() {
             limits,
             &keys,
             None,
+            NonZeroUsize::MIN,
             |file, bytes| {
                 file.write_all(bytes)?;
                 Ok(file.len() as u64)
@@ -413,6 +431,7 @@ fn recovery_total_refusal_cannot_author_filler_for_a_later_tear() {
             limits,
             &keys,
             None,
+            NonZeroUsize::MIN,
             |file, bytes| {
                 assert!(bytes[..filler].iter().all(|&byte| byte == 0));
                 assert_eq!(bytes[filler], 0x8b);
@@ -444,6 +463,7 @@ fn checked_append_admits_the_exact_filler_cap_but_not_one_more_byte() {
             limits,
             &keys,
             None,
+            NonZeroUsize::MIN,
             |file, bytes| {
                 assert!(bytes[..filler].iter().all(|&byte| byte == 0));
                 assert_eq!(bytes[filler], 0x8b);
@@ -478,6 +498,7 @@ fn earlier_damage_does_not_decide_whether_the_terminal_item_needs_filler() {
             limits,
             &keys,
             None,
+            NonZeroUsize::MIN,
             |file, bytes| {
                 assert!(bytes[..filler].iter().all(|&byte| byte == 0));
                 assert_eq!(bytes[filler], 0x8b);
@@ -505,10 +526,15 @@ fn boundary_outcome_still_requires_filler_when_the_whole_read_ends_torn() {
     // finds a placed opener in it and reads the bytes that follow it as
     // a different item sequence.
     let recovery_offset = prefix.len() + 2;
-    let opener = SegmentWriter::append_resync(Vec::new(), recovery_offset as u64, |out, item| {
-        out.write_all(item)?;
-        Ok(recovery_offset as u64 + out.len() as u64)
-    })
+    let opener = SegmentWriter::append_resync(
+        Vec::new(),
+        recovery_offset as u64,
+        NonZeroUsize::MIN,
+        |out, item| {
+            out.write_all(item)?;
+            Ok(recovery_offset as u64 + out.len() as u64)
+        },
+    )
     .unwrap()
     .into_inner();
     let torn = [0x42, 0x00];
@@ -543,6 +569,7 @@ fn boundary_outcome_still_requires_filler_when_the_whole_read_ends_torn() {
         limits,
         &keys,
         None,
+        NonZeroUsize::MIN,
         |file, bytes| {
             assert_eq!(&bytes[..2], &[0, 0x8b]);
             file.write_all(bytes)?;
@@ -621,6 +648,7 @@ fn the_completed_item_can_heal_its_predecessor_before_append_lineage_is_chosen()
         limits,
         &keys,
         None,
+        NonZeroUsize::MIN,
         |file, bytes| {
             assert_eq!(&bytes[..2], &[0, 0x8b]);
             file.write_all(bytes)?;
@@ -661,6 +689,7 @@ fn unreadable_segment_still_gets_filler_but_cannot_supply_lineage() {
         limits,
         &keys,
         None,
+        NonZeroUsize::MIN,
         |file, bytes| {
             let filler = opener_at - prefix_end;
             assert_eq!(&bytes[..filler], &fixture[prefix_end..opener_at]);
@@ -706,6 +735,7 @@ fn checked_append_distinguishes_a_readable_end_from_empty_torn_and_unreadable_en
     for (prefix, expected, expected_head) in [
         (&[][..], AppendOutcome::Appended, None),
         (readable, AppendOutcome::Appended, Some(readable_head)),
+        (&[0x8b, 5, 0x1a], AppendOutcome::AppendedResync, None),
         (torn.as_slice(), AppendOutcome::AppendedResync, None),
         (later_unreadable.as_slice(), AppendOutcome::Appended, None),
     ] {
@@ -716,6 +746,7 @@ fn checked_append_distinguishes_a_readable_end_from_empty_torn_and_unreadable_en
             ReadLimits::default(),
             &keys,
             None,
+            NonZeroUsize::MIN,
             |file, bytes| {
                 assert_eq!(bytes[0], 0x8b, "these cases do not admit filler");
                 file.write_all(bytes)?;
@@ -737,10 +768,59 @@ fn checked_append_distinguishes_a_readable_end_from_empty_torn_and_unreadable_en
 }
 
 #[test]
+fn a_failed_resync_correction_reports_the_last_confirmed_write() {
+    for refuse_staging in [false, true] {
+        let mut staged = 0;
+        let mut written = 0;
+        let error = SegmentWriter::append_resync_with(
+            Vec::new(),
+            0,
+            NonZeroUsize::MIN,
+            &mut [0; 1024],
+            |writer| {
+                staged += 1;
+                if refuse_staging && staged == 2 {
+                    return Err(SegmentWriteError::IncompleteFrame);
+                }
+                writer.add_blob(b"initial content", None)?;
+                Ok(())
+            },
+            |sink, bytes| {
+                // A concurrent writer lands an opaque item before this write.
+                sink.push(0);
+                sink.write_all(bytes)?;
+                written = sink.len() as u64;
+                Ok(written)
+            },
+        )
+        .unwrap_err();
+        let SegmentWriteError::Io(error) = error else {
+            panic!("a confirmed displacement must be reported with the write error");
+        };
+        let progress = error
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<DisplacedAppend<SegmentWriteError>>())
+            .unwrap();
+        assert_eq!(staged, 2);
+        assert_eq!(progress.confirmed_end, written);
+        if refuse_staging {
+            assert!(matches!(progress.cause, SegmentWriteError::IncompleteFrame));
+        } else {
+            assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+            assert!(matches!(
+                &progress.cause,
+                SegmentWriteError::Io(cause) if cause.kind() == std::io::ErrorKind::WouldBlock
+            ));
+        }
+    }
+}
+
+#[test]
 fn checked_append_writes_nothing_after_a_source_or_generation_refusal() {
     let keys = SignatureInputs::default();
     for (prefix, source_failure, expected) in [
         (vec![1], None, AppendOutcome::RefusedGeneration),
+        (vec![0x8b, 5, 0x5a], None, AppendOutcome::RefusedGeneration),
         (
             include_bytes!("fixtures/v2/P1/append-generation.header-generation-3.bin").to_vec(),
             None,
@@ -771,6 +851,7 @@ fn checked_append_writes_nothing_after_a_source_or_generation_refusal() {
             ReadLimits::default(),
             &keys,
             None,
+            NonZeroUsize::MIN,
             |_, _| panic!("the refusal must precede any append"),
         )
         .unwrap() else {

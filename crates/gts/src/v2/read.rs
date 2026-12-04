@@ -3000,6 +3000,16 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         {
             return Ok(false);
         }
+        if let Some(repaired) = &mut self.graph.repaired {
+            // Keep previously repaired bytes and admit only the newly read tail.
+            repaired
+                .try_reserve_exact(filler)
+                .map_err(|error| ReadError {
+                    offset,
+                    failure: error.into(),
+                })?;
+            repaired.extend_from_slice(&extended[self.bytes.len()..end]);
+        }
         self.append_filled = Some(FilledAppendTail {
             start: offset as u64,
             filler,

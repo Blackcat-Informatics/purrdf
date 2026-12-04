@@ -4,8 +4,10 @@
 //! Registry 1 resync opener assembly for a checked append.
 
 use std::io::{self, Cursor, Write};
+use std::num::NonZeroUsize;
 
 use purrdf_hash::blake3::Hasher;
+use purrdf_hash::error::StructuredError;
 use purrdf_lex::cbor::head;
 
 use crate::v2::fields::{write_option, write_uint};
@@ -141,10 +143,11 @@ impl OpeningAppend<'_> {
     /// position just after its own append, not the current end of file.
     pub(super) fn append(
         self,
+        corrections: NonZeroUsize,
         mut append_once: impl FnMut(&[u8]) -> io::Result<u64>,
     ) -> io::Result<Digest> {
         let mut bytes = [0; RESYNC_MAX_BYTES + OPENER_BUFFER];
-        self.place(|filler, opener| {
+        self.place(corrections, |filler, opener| {
             let length = filler + opener.bytes().len();
             bytes[filler..length].copy_from_slice(opener.bytes());
             Ok(AppendReceipt {
@@ -155,10 +158,14 @@ impl OpeningAppend<'_> {
         })
     }
 
-    pub(super) fn place<T, E: From<io::Error>>(
+    pub(super) fn place<T, E>(
         self,
+        corrections: NonZeroUsize,
         mut publish: impl FnMut(usize, &ResyncOpener) -> Result<AppendReceipt<T>, E>,
-    ) -> Result<T, E> {
+    ) -> Result<T, E>
+    where
+        E: From<io::Error> + std::error::Error + Send + Sync + 'static,
+    {
         let Self {
             read_end,
             filler,
@@ -173,15 +180,15 @@ impl OpeningAppend<'_> {
             .filter(|_| filler <= RESYNC_MAX_BYTES)
             .ok_or_else(invalid_position)?;
         let original = encode(placement, profile, lineage, past, marks, observed)?;
-        let mut receipt = publish(filler, &original)?;
+        let receipt = publish(filler, &original)?;
         if append_start(receipt.end, receipt.length, read_end)? == read_end {
             return Ok(receipt.value);
         }
         // Once the prefix has moved we have no evidence for its actual
         // lineage, bytes or marks. Keep the displaced bytes and correct
         // only the new opener's placement. Never write a second filler.
-        loop {
-            let end = receipt.end;
+        let mut end = receipt.end;
+        for _ in 0..corrections.get() {
             let fresh = encode(
                 end,
                 profile,
@@ -189,13 +196,72 @@ impl OpeningAppend<'_> {
                 None,
                 TailMarks::None,
                 FramingObservations::default(),
-            )?;
-            receipt = publish(0, &fresh)?;
-            if append_start(receipt.end, receipt.length, end)? == end {
+            )
+            .map_err(|error| displaced(end, E::from(error)))?;
+            let receipt = publish(0, &fresh).map_err(|error| displaced(end, error))?;
+            let start = append_start(receipt.end, receipt.length, end)
+                .map_err(|error| displaced(end, E::from(error)))?;
+            if start == end {
                 return Ok(receipt.value);
             }
+            end = receipt.end;
+        }
+        let kind = io::ErrorKind::WouldBlock;
+        Err(E::from(io::Error::new(
+            kind,
+            DisplacedAppend {
+                confirmed_end: end,
+                cause: E::from(io::Error::from(kind)),
+            },
+        )))
+    }
+}
+
+/// Failure after the sink confirmed an append at an unexpected position.
+///
+/// This is the inner cause of the returned I/O error. `E` is `io::Error`
+/// for opener-only appends and [`super::SegmentWriteError`] for staged appends.
+#[derive(Debug)]
+pub struct DisplacedAppend<E> {
+    /// End of the last confirmed displaced write. The file may be longer.
+    pub confirmed_end: u64,
+    /// The original correction failure, or `WouldBlock` when the budget is spent.
+    pub cause: E,
+}
+
+impl<E: std::fmt::Display> std::fmt::Display for DisplacedAppend<E> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            out,
+            "resync append displaced through byte {}: {}",
+            self.confirmed_end, self.cause
+        )
+    }
+}
+
+impl<E: std::error::Error + 'static> std::error::Error for DisplacedAppend<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.cause)
+    }
+}
+
+impl<E: StructuredError> StructuredError for DisplacedAppend<E> {
+    purrdf_hash::error_visit! {
+        @record self { confirmed_end, cause } => "gts-v2-append-displaced" {
+            "confirmed_end" => ByteCount(u128::from(self.confirmed_end)),
+            "cause" => Cause(&self.cause),
         }
     }
+}
+
+fn displaced<E>(confirmed_end: u64, cause: E) -> E
+where
+    E: From<io::Error> + std::error::Error + Send + Sync + 'static,
+{
+    E::from(io::Error::other(DisplacedAppend {
+        confirmed_end,
+        cause,
+    }))
 }
 
 pub(super) struct AppendReceipt<T> {
@@ -335,6 +401,7 @@ mod tests {
         AppendOutcome, CheckedAppend, Item, PayloadBudget, ReadLimits, ResyncScan, SegmentWriter,
         SignatureInputs, append_checked,
     };
+    use std::num::NonZeroUsize;
 
     #[test]
     fn checked_append_groups_two_recovered_framing_breaks_over_their_smallest_range() {
@@ -344,7 +411,7 @@ mod tests {
             assert_eq!(file.len(), offset);
             file.push(0x1c); // A reserved CBOR head, followed by a placed recovery opener.
             let length = file.len() as u64;
-            file = SegmentWriter::append_resync(file, length, |file, bytes| {
+            file = SegmentWriter::append_resync(file, length, NonZeroUsize::MIN, |file, bytes| {
                 file.write_all(bytes)?;
                 Ok(file.len() as u64)
             })
@@ -359,6 +426,7 @@ mod tests {
             ReadLimits::default(),
             &SignatureInputs::default(),
             None,
+            NonZeroUsize::MIN,
             |file, bytes| {
                 file.write_all(bytes)?;
                 Ok(file.len() as u64)
@@ -393,7 +461,7 @@ mod tests {
             marks: TailMarks::Torn { start: 0 },
             observed: FramingObservations::default(),
         }
-        .append(|bytes| {
+        .append(NonZeroUsize::MIN, |bytes| {
             assert_eq!(bytes[0], 0x8b);
             file.extend_from_slice(bytes);
             Ok(file.len() as u64)
@@ -429,7 +497,7 @@ mod tests {
                 },
                 observed: FramingObservations::default(),
             }
-            .append(|bytes| {
+            .append(NonZeroUsize::new(2).unwrap(), |bytes| {
                 if writes < races {
                     file.extend_from_slice(&[0; 5]);
                 }

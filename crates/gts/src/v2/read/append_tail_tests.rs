@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-use super::{AppendReadTail, ReadGraph, ReadLimits, SignatureInputs, WholeFileRead};
+use super::{
+    AppendReadTail, ReadGraph, ReadLimits, SignatureInputs, WholeFileRead, read_for_append,
+};
 use crate::v2::{SegmentWriter, read_second_only_with_file_outcome};
 
 fn tail(bytes: &[u8], limits: ReadLimits) -> AppendReadTail {
@@ -56,4 +58,30 @@ fn append_filler_admission_uses_read_totals_not_per_frame_limits() {
     assert!(!tail(&bytes, limits).complete);
     limits.second_generation.items = 3;
     assert!(tail(&bytes, limits).complete);
+}
+
+#[test]
+fn completing_a_tail_retains_its_bytes_after_an_earlier_repair() {
+    let damaged = include_bytes!("../../../tests/fixtures/v2/P5/parity-damaged-shard.bin");
+    let repaired = include_bytes!("../../../tests/fixtures/v2/P5/parity-base.bin");
+    let next = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+    let input = [damaged.as_slice(), &next, &[0x81, 0]].concat();
+    let keys = SignatureInputs::default();
+    let WholeFileRead::Opened(file) = read_for_append(
+        &input,
+        input.len() - 1,
+        ReadLimits::default(),
+        &keys,
+        None,
+        None,
+    )
+    .unwrap() else {
+        panic!("expected both segments to be read");
+    };
+    let ReadGraph::Second(graph) = file.graph else {
+        panic!("expected a generation 2 result");
+    };
+    assert_eq!(graph.append_tail.filled.as_ref().unwrap().filler, 1);
+    let expected = [repaired.as_slice(), &next, &[0x81, 0]].concat();
+    assert_eq!(graph.repaired.as_deref(), Some(expected.as_slice()));
 }

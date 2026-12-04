@@ -5,7 +5,7 @@
 
 use std::collections::TryReserveError;
 use std::io::{self, Cursor, Write};
-use std::num::NonZeroU64;
+use std::num::{NonZeroU64, NonZeroUsize};
 
 use purrdf_hash::blake3::Hasher;
 use purrdf_lex::cbor::{DecodeErrorKind, Limits, StructuralError, StructuralRange, head};
@@ -26,19 +26,24 @@ impl<W: Write> SegmentWriter<W> {
     ///
     /// Supply the last known file length. The callback appends each
     /// slice as one write and reports the position after that write.
-    /// If another writer displaced the opener, append a fresh opener at
-    /// the reported position. No filler, past digest, lineage or marks
+    /// If another writer displaced the opener, try to append a fresh opener at
+    /// the reported position. The `corrections` budget excludes the first write.
+    /// No filler, past digest, lineage or marks
     /// are inferred from the length.
     ///
     /// # Errors
     /// If the write fails or its reported position is invalid, the file may
-    /// already contain part or all of an opener.
+    /// already contain part or all of an opener. After a confirmed displacement,
+    /// the I/O error carries a [`super::DisplacedAppend`] with the last known end.
+    /// A spent correction budget returns `WouldBlock`.
     pub fn append_resync(
         mut sink: W,
         length: u64,
+        corrections: NonZeroUsize,
         mut append_once: impl FnMut(&mut W, &[u8]) -> io::Result<u64>,
     ) -> io::Result<Self> {
-        let opener = length_only(length).append(|bytes| append_once(&mut sink, bytes))?;
+        let opener =
+            length_only(length).append(corrections, |bytes| append_once(&mut sink, bytes))?;
         Ok(Self::after_opener(sink, opener))
     }
 
@@ -49,18 +54,29 @@ impl<W: Write> SegmentWriter<W> {
     /// next attempt re-encodes the frames against the new opener, so the
     /// frame callback must be replayable. The append callback reports the
     /// position after its own write, not a later end-of-file observation.
+    /// The `corrections` budget excludes the first write.
     ///
     /// # Errors
-    /// A frame or scratch error does not publish that attempt. A failed
-    /// append or a displaced attempt can leave bytes already written.
+    /// A frame or scratch error does not publish that attempt. A correction
+    /// can fail after bytes were written. In that case the I/O error
+    /// carries a [`super::DisplacedAppend`] with the last known end. A spent
+    /// correction budget returns `WouldBlock`.
     pub fn append_resync_with(
         sink: W,
         length: u64,
+        corrections: NonZeroUsize,
         scratch: &mut [u8],
         initial: impl FnMut(&mut SegmentWriter<Cursor<&mut [u8]>>) -> Result<(), SegmentWriteError>,
         append_once: impl FnMut(&mut W, &[u8]) -> io::Result<u64>,
     ) -> Result<Self, SegmentWriteError> {
-        append_with_initial(length_only(length), sink, scratch, initial, append_once)
+        append_with_initial(
+            length_only(length),
+            sink,
+            corrections,
+            scratch,
+            initial,
+            append_once,
+        )
     }
 }
 
@@ -79,11 +95,12 @@ fn length_only(length: u64) -> OpeningAppend<'static> {
 fn append_with_initial<W: Write>(
     opening: OpeningAppend<'_>,
     mut sink: W,
+    corrections: NonZeroUsize,
     scratch: &mut [u8],
     mut initial: impl FnMut(&mut SegmentWriter<Cursor<&mut [u8]>>) -> Result<(), SegmentWriteError>,
     mut append_once: impl FnMut(&mut W, &[u8]) -> io::Result<u64>,
 ) -> Result<SegmentWriter<W>, SegmentWriteError> {
-    let staged = opening.place(|filler, opener| {
+    let staged = opening.place(corrections, |filler, opener| {
         let short = || io::Error::from(io::ErrorKind::WriteZero);
         scratch.get_mut(..filler).ok_or_else(short)?.fill(0);
         let mut cursor = Cursor::new(&mut *scratch);
@@ -207,7 +224,8 @@ impl purrdf_hash::error::StructuredError for CheckedAppendError {
 /// Supply the failed request if obtaining that prefix failed. The callback
 /// appends each provided slice as one write and returns the position after
 /// that write. A concurrent appender can displace the opener, in which case
-/// the callback receives a new opener with the corrected position.
+/// the callback receives a new opener with the corrected position, up to the
+/// caller's correction budget, which excludes the first write.
 /// The opener groups observed framing defects from the original read and
 /// records any filler and the tear it completed as separate marks.
 /// A caller that must keep subsequent frames in this scope needs exclusive
@@ -215,10 +233,16 @@ impl purrdf_hash::error::StructuredError for CheckedAppendError {
 ///
 /// # Errors
 /// A native read or allocation error leaves the sink untouched. A sink or
-/// position error can leave a partial or displaced opener in the file.
+/// position error can leave a partial or displaced opener in the file. After
+/// confirmed displacement, the write error carries a [`super::DisplacedAppend`].
+/// A spent correction budget returns `WouldBlock` as the write error kind.
 #[expect(
     clippy::result_large_err,
     reason = "preserve the native whole-read failure"
+)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "keep the checked inputs and correction budget explicit"
 )]
 pub fn append_checked<W: Write>(
     sink: W,
@@ -227,6 +251,7 @@ pub fn append_checked<W: Write>(
     limits: ReadLimits,
     signatures: &SignatureInputs<'_>,
     sealing: Option<&SealingInputs>,
+    corrections: NonZeroUsize,
     mut append_once: impl FnMut(&mut W, &[u8]) -> io::Result<u64>,
 ) -> Result<CheckedAppend<W>, CheckedAppendError> {
     checked_open(
@@ -238,7 +263,7 @@ pub fn append_checked<W: Write>(
         sealing,
         |mut sink, opening| {
             let opener = opening
-                .append(|bytes| append_once(&mut sink, bytes))
+                .append(corrections, |bytes| append_once(&mut sink, bytes))
                 .map_err(CheckedAppendError::Write)?;
             Ok(SegmentWriter::after_opener(sink, opener))
         },
@@ -251,11 +276,15 @@ pub fn append_checked<W: Write>(
 /// Scratch holds the entire attempted write. The append callback receives
 /// that write in one slice. If it lands elsewhere, the next attempt omits
 /// filler and stale read evidence and runs the replayable frame builder
-/// again against the replacement opener.
+/// again against the replacement opener. The correction budget excludes the
+/// first write.
 ///
 /// # Errors
 /// A read or staging error does not publish that attempt. A sink or
 /// position error can leave a partial or displaced attempt in the file.
+/// After confirmed displacement, the write error carries a
+/// [`super::DisplacedAppend`] even if staging the correction fails. A spent
+/// correction budget returns `WouldBlock` as the write error kind.
 #[expect(
     clippy::result_large_err,
     reason = "preserve the native read and frame failures"
@@ -271,6 +300,7 @@ pub fn append_checked_with<W: Write>(
     limits: ReadLimits,
     signatures: &SignatureInputs<'_>,
     sealing: Option<&SealingInputs>,
+    corrections: NonZeroUsize,
     scratch: &mut [u8],
     initial: impl FnMut(&mut SegmentWriter<Cursor<&mut [u8]>>) -> Result<(), SegmentWriteError>,
     append_once: impl FnMut(&mut W, &[u8]) -> io::Result<u64>,
@@ -283,12 +313,12 @@ pub fn append_checked_with<W: Write>(
         signatures,
         sealing,
         |sink, opening| {
-            append_with_initial(opening, sink, scratch, initial, append_once).map_err(|error| {
-                match error {
+            append_with_initial(opening, sink, corrections, scratch, initial, append_once).map_err(
+                |error| match error {
                     SegmentWriteError::Io(cause) => CheckedAppendError::Write(cause),
                     cause => CheckedAppendError::InitialFrames(cause),
-                }
-            })
+                },
+            )
         },
     )
 }
@@ -583,7 +613,11 @@ fn partial_opener(bytes: &[u8]) -> Result<bool, StructuralError> {
                 offset = field.end();
             }
             Ok(None) => return Ok(true),
-            Err(error) if error.kind() == DecodeErrorKind::Truncated => return Ok(true),
+            Err(error) if error.kind() == DecodeErrorKind::Truncated => {
+                return Ok(bytes
+                    .get(offset as usize)
+                    .is_some_and(|byte| byte >> 5 == head::UNSIGNED));
+            }
             Err(error) => return Err(error),
         }
     }
