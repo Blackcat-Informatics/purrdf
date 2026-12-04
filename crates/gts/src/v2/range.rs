@@ -86,10 +86,31 @@ impl Range {
     /// # Errors
     /// Returns `RangeFull` before changing the range if its count would overflow.
     pub fn append(&mut self, identifier: &Digest) -> Result<(), RangeFull> {
+        self.append_observing(identifier, |_, _, _| ())
+    }
+
+    /// Observe each merge before its two child hashes are consumed.
+    pub(super) fn append_observing(
+        &mut self,
+        identifier: &Digest,
+        observe: impl FnMut(usize, &Digest, &Digest),
+    ) -> Result<(), RangeFull> {
         let next = self.count.checked_add(1).ok_or(RangeFull)?;
-        carry(&mut self.peaks, self.count.get(), 0, leaf(identifier));
+        carry_observing(
+            &mut self.peaks,
+            self.count.get(),
+            0,
+            leaf(identifier),
+            observe,
+        );
         self.count = next;
         Ok(())
+    }
+
+    /// Borrow an occupied peak without exposing the unoccupied backing slots.
+    pub(super) fn peak(&self, height: u32) -> Option<&Digest> {
+        let bit = 1u64.checked_shl(height)?;
+        (self.count.get() & bit != 0).then(|| &self.peaks[height as usize])
     }
 
     /// Compute the root over the occupied peaks in descending height order.
@@ -113,11 +134,76 @@ impl Range {
     }
 }
 
+/// Collect an inclusion path during the real carry, retaining no leaf history.
+#[derive(Debug)]
+pub(super) struct WatchedLeaf {
+    index: u64,
+    siblings: Vec<Digest>,
+}
+
+impl WatchedLeaf {
+    pub(super) fn new(index: u64) -> Result<Self, std::collections::TryReserveError> {
+        let mut siblings = Vec::new();
+        // At most one sibling and one other peak per height.
+        siblings.try_reserve_exact(2 * u64::BITS as usize)?;
+        Ok(Self { index, siblings })
+    }
+
+    pub(super) fn append(
+        &mut self,
+        range: &mut Range,
+        identifier: &Digest,
+    ) -> Result<(), RangeFull> {
+        let position = range.count().get();
+        range.append_observing(identifier, |height, left, right| {
+            let span = 1u64 << height;
+            let right_start = (position >> height) << height;
+            let left_start = right_start - span;
+            if (left_start..=position).contains(&self.index) {
+                self.siblings.push(if self.index < right_start {
+                    *right
+                } else {
+                    *left
+                });
+            }
+        })
+    }
+
+    /// Complete the path at this extent, before the covering commit enters it.
+    pub(super) fn finish(mut self, range: &Range) -> Option<Vec<Digest>> {
+        if self.index >= range.count().get() {
+            return None;
+        }
+        let mut start = 0;
+        for height in (0..u64::BITS).rev() {
+            if let Some(peak) = range.peak(height) {
+                let end = start + (1u64 << height);
+                if !(start..end).contains(&self.index) {
+                    self.siblings.push(*peak);
+                }
+                start = end;
+            }
+        }
+        Some(self.siblings)
+    }
+}
+
 /// Append an aligned subtree with an already checked new leaf count.
-pub(super) fn carry(peaks: &mut [Digest; 64], count: u64, height: u32, mut right: Digest) {
+pub(super) fn carry(peaks: &mut [Digest; 64], count: u64, height: u32, right: Digest) {
+    carry_observing(peaks, count, height, right, |_, _, _| ());
+}
+
+fn carry_observing(
+    peaks: &mut [Digest; 64],
+    count: u64,
+    height: u32,
+    mut right: Digest,
+    mut observe: impl FnMut(usize, &Digest, &Digest),
+) {
     let from = height as usize;
     let to = from + (count >> height).trailing_ones() as usize;
-    for left in &peaks[from..to] {
+    for (level, left) in peaks[from..to].iter().enumerate() {
+        observe(from + level, left, &right);
         right = node(left, &right);
     }
     peaks[to] = right;

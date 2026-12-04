@@ -11,6 +11,8 @@
 //! buffering, or call [`admit_detached_proof`] before passing a slice to a
 //! verifier. Admission refusal is separate from the wire finding.
 
+pub mod file;
+
 use std::io::{self, Write};
 use std::ops::Range;
 
