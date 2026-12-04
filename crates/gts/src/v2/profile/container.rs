@@ -12,7 +12,10 @@ use super::{ProfileCheck, ProfileViolation};
 
 pub(in crate::v2) mod facts;
 mod late;
+mod listing;
+
 use facts::{Binding, Facts, Kind, Property, Subject, remember, slot};
+pub use listing::ContainerListing;
 
 macro_rules! checks {
     ($($(#[$meta:meta])* $name:ident = $code:literal, $label:literal);+ $(;)?) => {

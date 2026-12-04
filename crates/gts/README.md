@@ -144,6 +144,14 @@ closing commit. Blob transport media text is independent of the archive
 vocabulary's typed media octets. If validation rejects the append, the
 destination bytes remain unchanged.
 
+To list an archive, enable labelling on the whole read, obtain its
+`OrderedContent`, and call `container_listing()`. Use `exports()` for the
+export chain, `observations(export)` for each export's observation nodes, and
+`contains_objects(observation)` or `managed_predicate_objects(observation)`
+for its property values. Resolve the returned term handles in the same
+ordered content. When the chain is invalid, the listing orders exports
+by their dictionary positions.
+
 Use `v2::forward::Stream` to feed consecutive byte chunks and receive
 settled frame and content events. A `ResultCursor` tracks temporary frame
 results and summary changes at the current prefix or a declared end.

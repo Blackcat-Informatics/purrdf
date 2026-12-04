@@ -62,8 +62,9 @@ pub use payload::{
     PayloadResourceError, PayloadState, StoredState,
 };
 pub use profile::{
-    ContainerCheck, DistributionCheck, EvidenceCheck, FilePermission, FilesCheck, FilesEntry,
-    ProfileCapability, ProfileCheck, ProfileViolation, StreamCheck, WHOLE_PROFILE_CAPABILITIES,
+    ContainerCheck, ContainerListing, DistributionCheck, EvidenceCheck, FilePermission, FilesCheck,
+    FilesEntry, ProfileCapability, ProfileCheck, ProfileViolation, StreamCheck,
+    WHOLE_PROFILE_CAPABILITIES,
 };
 pub use range::{CommitCheck, CommitClaim, Range, RangeFull};
 pub use rdf::{

@@ -8,7 +8,8 @@ use std::collections::TryReserveError;
 use purrdf_lex::walk::WorkList;
 
 use crate::v2::{
-    Line, LiteralValue, RdfFold, RdfGraph, Referent, ResolvedLeaf, Term, TermId, fields::push,
+    Line, LiteralValue, OrderedContent, RdfFold, RdfGraph, Referent, ResolvedLeaf, Term, TermId,
+    fields::push,
 };
 use crate::{FastMap, FastSet};
 
@@ -156,6 +157,26 @@ pub(in crate::v2) struct Facts<'a> {
 }
 
 impl<'a> Facts<'a> {
+    /// Lists need only the classes and ordering properties in visible default-graph quads.
+    pub(super) fn listing(order: &OrderedContent<'_, '_>) -> Result<Self, TryReserveError> {
+        let mut result = Self::default();
+        for line in order.visible_lines() {
+            if let Line::Quad(terms, None) = line {
+                result.observe_property(order.rdf(), terms, |field| {
+                    matches!(
+                        field,
+                        Property::PreviousExport
+                            | Property::Export
+                            | Property::Resource
+                            | Property::Contains
+                            | Property::ManagedPredicate
+                    )
+                })?;
+            }
+        }
+        Ok(result)
+    }
+
     pub(super) fn read(file: &'a RdfGraph<'_>) -> Result<Self, TryReserveError> {
         let lines = file
             .rdf
@@ -207,9 +228,13 @@ impl<'a> Facts<'a> {
 
     fn observe_line(&mut self, rdf: &RdfFold, line: Line) -> Result<(), TryReserveError> {
         match line {
-            Line::Quad(terms @ [subject, predicate, object], graph) => {
-                let mention = if graph.is_none() {
-                    self.observe_property(rdf, subject, predicate, object)?
+            Line::Quad(terms @ [_, _, object], graph) => {
+                let mention = if graph.is_none()
+                    && self.observe_property(rdf, terms, |_| true)? == Some(Property::Graph)
+                    && matches!(rdf.term(object), Some(Term::Blank { .. }))
+                {
+                    slot(&mut self.blanks, object)?.graph_name_use = true;
+                    Some(object)
                 } else {
                     None
                 };
@@ -221,15 +246,12 @@ impl<'a> Facts<'a> {
         }
     }
 
-    /// Returns the object of a possible graph-name exception, resolved after
-    /// all observation type statements have been seen.
     fn observe_property(
         &mut self,
         rdf: &RdfFold,
-        subject: TermId,
-        predicate: TermId,
-        object: TermId,
-    ) -> Result<Option<TermId>, TryReserveError> {
+        [subject, predicate, object]: [TermId; 3],
+        include: impl FnOnce(Property) -> bool,
+    ) -> Result<Option<Property>, TryReserveError> {
         let Some(Term::Iri(iri)) = rdf.term(predicate) else {
             return Ok(None);
         };
@@ -242,18 +264,14 @@ impl<'a> Facts<'a> {
                 _ => {}
             }
         }
-        let Some(field) = Property::recognize(iri) else {
+        let Some(field) = Property::recognize(iri).filter(|&field| include(field)) else {
             return Ok(None);
         };
         push(
             &mut slot(&mut self.subjects, subject)?.properties,
             (field, object),
         )?;
-        if field == Property::Graph && matches!(rdf.term(object), Some(Term::Blank { .. })) {
-            slot(&mut self.blanks, object)?.graph_name_use = true;
-            return Ok(Some(object));
-        }
-        Ok(None)
+        Ok(Some(field))
     }
 
     fn observe_graph(

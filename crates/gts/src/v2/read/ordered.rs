@@ -9,8 +9,8 @@ use crate::FastSet;
 use crate::v2::fields::push;
 use crate::v2::writer::{Dictionary, ReferenceRecords};
 use crate::v2::{
-    Binding, BlobEntry, Line, LiteralValue, RdfGraph, ReadGraph, ResolvedLeaf, SegmentWriteError,
-    Suppression, Term, TermId, Visibility, WholeFileRead,
+    Binding, BlobEntry, Line, LiteralValue, RdfFold, RdfGraph, ReadGraph, ResolvedLeaf,
+    SegmentWriteError, Suppression, Term, TermId, Visibility, WholeFileRead,
 };
 
 /// The readable content of a labelled whole-file fold, in delivery order.
@@ -95,6 +95,10 @@ impl<'file> RdfGraph<'file> {
 }
 
 impl<'graph, 'file> OrderedContent<'graph, 'file> {
+    pub(in crate::v2) fn rdf(&self) -> &'graph RdfFold {
+        &self.graph.rdf
+    }
+
     /// List visible Files entries by their valid paths. Paths retain exact
     /// component octets. Entry and record ties use this delivery's term places,
     /// including when labelling was refused.

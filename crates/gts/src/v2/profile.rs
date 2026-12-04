@@ -15,7 +15,7 @@ use super::{FrameType, Profile, RdfGraph, ReadError, Visibility};
 
 pub(in crate::v2) mod container;
 pub(in crate::v2) mod files;
-pub use container::ContainerCheck;
+pub use container::{ContainerCheck, ContainerListing};
 pub use files::{FilePermission, FilesCheck, FilesEntry};
 
 pub(super) fn slot<K: Eq + std::hash::Hash + Copy, V: Default>(
