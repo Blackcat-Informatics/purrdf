@@ -59,7 +59,7 @@ checks! {
     ContentBinding = 6, "files_content_binding";
     /// A property appears in the wrong number of statements.
     PropertyCardinality = 7, "files_property_cardinality";
-    /// A property has an invalid subject or a record has multiple owners.
+    /// A property has an invalid subject or a term repeats as the object of one record predicate.
     PropertyDomain = 8, "files_property_domain";
     /// A property object is outside its declared range.
     Value = 9, "files_value";

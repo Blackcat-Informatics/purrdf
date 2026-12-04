@@ -7,11 +7,11 @@ use std::borrow::Cow;
 
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_gts::v2::{
-    Binding, CanonicalForm, CompactionOutcome, FilePermission, FilesAppendError, FilesBlob,
-    FilesCheck, FilesWriteProblem, Header, Item, Line, Profile, RdfFold, RdfGraph, ReadGraph,
-    ReadLabellingLimits, ReadLimits, ReferenceFold, Referent, ResolvedLeaf, SegmentWriteError,
-    Suppression, Term, TermId, TypedValue, ValueName, append_files_segment, compact,
-    rdf_segment_bytes, read_with_limits,
+    Binding, CanonicalForm, CompactionOutcome, FileEnd, FilePermission, FilesAppendError,
+    FilesBlob, FilesCheck, FilesWriteProblem, Header, Item, Line, Profile, RdfFold, RdfGraph,
+    ReadFailure, ReadGraph, ReadLabellingLimits, ReadLimits, ReferenceFold, Referent, ResolvedLeaf,
+    SegmentWriteError, SegmentWriter, Suppression, Term, TermId, TypedValue, ValueName,
+    append_files_segment, compact, rdf_segment_bytes, read_with_limits,
 };
 use purrdf_iri::vocab::rdf;
 
@@ -198,6 +198,115 @@ fn refuse_missing_rewrite_and_hidden_replacement(
     assert!(matches!(
         refusal(archive, &reusing_hidden, &other_refs),
         FilesWriteProblem::HiddenAuthoredEntry(_)
+    ));
+}
+
+#[test]
+fn committed_files_append_requires_complete_prefix_and_candidate() {
+    let damaged = include_bytes!("fixtures/v2/P4/pack-member-digest.one-failing.bin");
+    let prior = read(damaged);
+    assert_eq!(prior.end, FileEnd::AtValidCommit);
+    assert_eq!(prior.left_out, 0);
+    let mut fold = RdfFold::default();
+    entry(&mut fold, REPLACEMENT, b"new", "Directory");
+    let references = ReferenceFold::default();
+    let mut archive = damaged.to_vec();
+    assert!(matches!(
+        append_files_segment(&mut archive, &fold, &references, &[], ReadLimits::default()),
+        Err(FilesAppendError::Read(error)) if matches!(error.failure, ReadFailure::BlobDigest)
+    ));
+    assert_eq!(archive, damaged);
+
+    let external = ValueName::of(b"bytes deliberately not inline");
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_external_blob(external, None).unwrap();
+    writer.add_commit().unwrap();
+    let prior = writer.into_inner();
+    let mut archive = prior.clone();
+    let body = vec![7; (256 << 10) + 1];
+    let blobs = [FilesBlob {
+        bytes: &body,
+        media_type: None,
+    }];
+    let mut refused = ReadLimits::default();
+    refused.second_generation.rebuilt_bytes = 0;
+    assert!(matches!(
+        append_files_segment(&mut archive, &fold, &references, &blobs, refused),
+        Err(FilesAppendError::Read(error))
+            if matches!(error.failure, ReadFailure::RebuildCapacity(name) if name == ValueName::of(&body))
+    ));
+    assert_eq!(archive, prior);
+
+    append_files_segment(
+        &mut archive,
+        &fold,
+        &references,
+        &blobs,
+        ReadLimits::default(),
+    )
+    .unwrap();
+    assert!(archive.starts_with(&prior));
+    let graph = read(&archive);
+    assert_eq!(graph.end, FileEnd::AtValidCommit);
+    assert!(
+        graph
+            .external_blobs
+            .iter()
+            .any(|blob| blob.name == external)
+    );
+    assert!(
+        graph
+            .blobs
+            .iter()
+            .any(|blob| blob.name == ValueName::of(&body))
+    );
+}
+
+#[test]
+fn file_record_references_are_counted_by_predicate() {
+    let mut fold = RdfFold::default();
+    let a = entry(&mut fold, SOURCE, b"a", "Directory");
+    let b = entry(&mut fold, FALLBACK, b"b", "Directory");
+    let record = blank(&mut fold, b"dual record");
+    let name = fold
+        .intern_literal_value(TypedValue::Octets(b"name"))
+        .unwrap();
+    let value = fold
+        .intern_literal_value(TypedValue::Octets(b"value"))
+        .unwrap();
+    let string = iri(&mut fold, purrdf_xsd::datatype::XSD_STRING);
+    let key = fold
+        .intern_term(Term::Typed {
+            lexical: Cow::Borrowed("key"),
+            datatype: string,
+        })
+        .unwrap();
+    property(&mut fold, a, "extendedAttribute", record);
+    property(&mut fold, b, "archiveRecord", record);
+    property(&mut fold, record, "attributeName", name);
+    property(&mut fold, record, "attributeValue", value);
+    property(&mut fold, record, "recordKey", key);
+    property(&mut fold, record, "recordValue", value);
+    let references = ReferenceFold::default();
+    let mut accepted = Vec::new();
+    append_files_segment(
+        &mut accepted,
+        &fold,
+        &references,
+        &[],
+        ReadLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(read(&accepted).profile_violations.as_slice(), &[]);
+
+    property(&mut fold, b, "extendedAttribute", record);
+    let mut rejected = Vec::new();
+    assert!(matches!(
+        refusal(&mut rejected, &fold, &references),
+        FilesWriteProblem::Profile {
+            check: FilesCheck::PropertyDomain,
+            count: 1
+        }
     ));
 }
 

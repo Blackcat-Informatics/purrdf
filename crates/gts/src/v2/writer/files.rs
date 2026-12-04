@@ -189,6 +189,9 @@ fn read_archive(archive: &[u8], limits: ReadLimits) -> Result<RdfGraph<'_>, File
     else {
         return Err(FilesAppendError::FirstGeneration);
     };
+    let graph = graph
+        .require_complete_content()
+        .map_err(FilesAppendError::Read)?;
     if !matches!(
         graph.end,
         FileEnd::AtValidCommit | FileEnd::AtAuthenticatedCommit

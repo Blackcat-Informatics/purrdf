@@ -516,6 +516,15 @@ impl RdfGraph<'_> {
     /// # Errors
     /// Retains the cause of the omission, width refusal, item refusal, recovery or trailing damage.
     pub fn into_complete_rdf(self) -> Result<RdfFold, ReadError> {
+        let complete = self.require_complete_content()?;
+        let mut rdf = complete.rdf;
+        if !complete.references.suppressions.is_empty() {
+            rdf.retain_visible_lines(|line| !complete.references.visible.hides_line(line));
+        }
+        Ok(rdf)
+    }
+
+    pub(super) fn require_complete_content(self) -> Result<Self, ReadError> {
         if let Some((failure, _)) = self.failed_source {
             return Err(ReadError {
                 offset: failure.offset as usize,
@@ -591,11 +600,7 @@ impl RdfGraph<'_> {
                 failure: ReadFailure::OmittedContent,
             });
         }
-        let mut rdf = self.rdf;
-        if !self.references.suppressions.is_empty() {
-            rdf.retain_visible_lines(|line| !self.references.visible.hides_line(line));
-        }
-        Ok(rdf)
+        Ok(self)
     }
 
     fn note_content_omission(&mut self, offset: usize) {
