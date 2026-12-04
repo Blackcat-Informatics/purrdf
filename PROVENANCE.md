@@ -132,6 +132,8 @@ The GTS generation 2 wire grammar, segment openers, resync candidate tests, fram
 and the [P2 registry](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/v2/P2.md).
 The recovery scanner charges a correctly placed candidate before delimiting
 its tail, as specified in [P1 section 6.7](https://github.com/Blackcat-Informatics/gmeow-gts/blob/b73717edf9d2f1307419a6a592c9b285f53a20b7/docs/v2/P1.md#67-finding-a-resync-item-where-framing-is-lost).
+When an unfinished witness exceeds the retained prefix, forward recovery uses the last established
+boundary for an open stream and the received offset when the input ends or fails. [P7 stream points](https://github.com/Blackcat-Informatics/gmeow-gts/blob/7065c3e3ae5eaa0adaaccd0275f9bafeb0d777ae/docs/v2/P7.md#38-reading-as-a-stream) · [Kept-prefix cases](https://github.com/Blackcat-Informatics/gmeow-gts/blob/7065c3e3ae5eaa0adaaccd0275f9bafeb0d777ae/vectors/v2/P7/resync-stream-prefix-bound.json)
 Signature order and the `P6/sig-order-prefix` fixtures follow
 [P6 section 1](https://github.com/Blackcat-Informatics/gmeow-gts/blob/019984b82a3580db3e2586f4b7c98c2014c98e96/docs/v2/P6.md#1-the-signature-record).
 P8 sealing and recipient wraps follow [GTS P8](https://github.com/Blackcat-Informatics/gmeow-gts/blob/202fefdbddfb5ebb4f7ed51e5f3f6ad54a3ad1cd/docs/v2/P8.md),
