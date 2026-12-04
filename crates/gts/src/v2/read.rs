@@ -1239,6 +1239,7 @@ pub fn read_with_signature_inputs<'a>(
         second_generation: capacity,
         ..ReadLimits::default()
     };
+    require_next_item(bytes, capacity)?;
     let opener = match delimit(bytes, 0) {
         Ok(Some(item)) => item,
         Ok(None) => {
@@ -1649,6 +1650,7 @@ fn read_whole_graph<'a>(
             if !matches!(error.failure, ReadFailure::Framing(_)) {
                 return Err(error);
             }
+            require_next_item(bytes, capacity)?;
             return GraphReader::new(
                 bytes,
                 capacity,
@@ -1685,17 +1687,20 @@ fn read_whole_graph<'a>(
             offset: 0,
             failure: ReadFailure::FirstGenerationCapacity(error),
         }),
-        Generation::Second | Generation::Unrecognized => GraphReader::new(
-            bytes,
-            capacity,
-            Some((limits.detection, detection_work)),
-            Some(limits.second_generation_nesting_depth),
-            signatures,
-        )
-        .with_sealing(sealing)
-        .with_source_failure(evidence.source_failure)
-        .read_first(opener, generation, evidence)
-        .map(ReadGraph::Second),
+        Generation::Second | Generation::Unrecognized => {
+            require_next_item(bytes, capacity)?;
+            GraphReader::new(
+                bytes,
+                capacity,
+                Some((limits.detection, detection_work)),
+                Some(limits.second_generation_nesting_depth),
+                signatures,
+            )
+            .with_sealing(sealing)
+            .with_source_failure(evidence.source_failure)
+            .read_first(opener, generation, evidence)
+            .map(ReadGraph::Second)
+        }
         generation => {
             evidence.unopened_charge.items = 1;
             Err(ReadError {

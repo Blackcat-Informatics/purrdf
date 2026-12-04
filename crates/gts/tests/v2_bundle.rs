@@ -4,11 +4,30 @@
 //! Native Bundle traversal over unchanged profile fixtures.
 
 use purrdf_gts::v2::{
-    BundleCheck, BundleWriteProblem, CompactionOutcome, Profile, ReadCapacity, ReadGraph,
-    ReadLimits, SegmentWriteError, SignatureInputs, WholeFileRead, compact, compact_segment, read,
-    read_second_only_with_file_outcome,
+    BundleCheck, BundleWriteProblem, CompactionOutcome, FileFinding, Profile, ReadCapacity,
+    ReadFailure, ReadGraph, ReadLimits, SegmentWriteError, SignatureInputs, WholeFileRead, compact,
+    compact_segment, read, read_second_only_with_file_outcome,
 };
 use purrdf_lex::cbor::{Limits, Value, decode_deterministic};
+
+#[test]
+fn whole_item_refusal_precedes_opener_body_depth_check() {
+    let input = include_bytes!("fixtures/v2/PF-bundle/bundle-read-order.bin");
+    let keys = SignatureInputs::default();
+    let mut limits = ReadLimits::default();
+    limits.second_generation.items = 0;
+    limits.second_generation_nesting_depth = 0;
+    let WholeFileRead::Unopened(file) =
+        read_second_only_with_file_outcome(input, limits, &keys, None).unwrap()
+    else {
+        panic!("a read with no items cannot open a segment");
+    };
+    assert!(matches!(file.finding(), FileFinding::ItemCount(_)));
+
+    limits.second_generation.items = 1;
+    let error = read_second_only_with_file_outcome(input, limits, &keys, None).unwrap_err();
+    assert!(matches!(error.failure, ReadFailure::ItemDepth { .. }));
+}
 
 #[test]
 fn segment_authoring_uses_source_read_limits_for_nested_bytes() {
