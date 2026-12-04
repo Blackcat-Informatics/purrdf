@@ -3568,7 +3568,7 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
         let groups = by_hash.chunk_by(|&a, &b| first_degree[a] == first_degree[b]);
         // §4.4 step 4: issue canonical ids to uniquely-hashed blanks, ascending hash.
         // Defer hash-colliding groups to the n-degree pass.
-        for group in groups.clone() {
+        for group in groups {
             self.check_stop().map_err(CanonError::with_read_error)?;
             if let [blank] = group {
                 self.canonical.issue(self.blanks[*blank])?;
@@ -3576,43 +3576,69 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
         }
 
         // §4.4 step 5: resolve each ambiguous group via the n-degree search.
-        for group in groups.filter(|group| group.len() > 1) {
-            self.check_stop().map_err(CanonError::with_read_error)?;
-            // 5.2–5.3: for each not-yet-canonical blank, run hashNDegreeQuads against a
-            // fresh temporary issuer seeded with that blank.
-            let mut hash_paths: Vec<(HashHex, IdIssuer<D::Id>)> = Vec::new();
-            for &blank in group {
+        let mut remaining = by_hash;
+        while let Some(group) = remaining
+            .chunk_by(|&a, &b| self.first_degree[a] == self.first_degree[b])
+            .next()
+        {
+            if group.len() > 1 {
+                self.check_stop().map_err(CanonError::with_read_error)?;
+                // 5.2–5.3: search each not-yet-canonical blank with a fresh issuer.
+                self.issue_ambiguous_group(group, footprints, memory)?;
+            }
+            remaining = &remaining[group.len()..];
+        }
+        self.check_stop().map_err(CanonError::with_read_error)
+    }
+
+    fn issue_ambiguous_group<S: Admission + ?Sized>(
+        &mut self,
+        group: &[usize],
+        footprints: &memo::Footprints<D::Id>,
+        memory: &mut Memory<'_, S>,
+    ) -> Result<(), CanonError<D::ReadError>> {
+        let mut paths = Vec::new();
+        let result = (|| {
+            for (ordinal, &blank) in group.iter().enumerate() {
                 self.check_stop().map_err(CanonError::with_read_error)?;
                 let b = self.blanks[blank];
                 if self.canonical.has(b) {
                     continue;
                 }
+                memory
+                    .reserve_for_push(&mut paths)
+                    .map_err(CanonError::Storage)?;
                 let mut temp = IdIssuer::new(TEMP_PREFIX);
                 temp.issue(b)?;
-                let (result_hash, result_issuer) = self
+                let (hash, issuer) = self
                     .hash_n_degree(b, temp, footprints, memory)
                     .inspect_err(|error| {
                         if matches!(error, CanonError::BudgetExceeded(_)) {
                             self.run.observe_rdfc_root_progress(RdfcRootProgress {
                                 first_degree_group_size: group.len(),
-                                completed_root_searches: hash_paths.len(),
+                                completed_root_searches: paths.len(),
                             });
                         }
                     })?;
-                hash_paths.push((result_hash, result_issuer));
+                paths.push((hash, ordinal, issuer));
             }
-            // 5.5: promote the temp issuers' bindings into the canonical issuer, the
-            // groups taken in ascending result-hash order, each issuer in its own
-            // issuance order.
-            hash_paths.sort_by_key(|(h, _)| *h);
-            for (_h, issuer) in hash_paths {
+            // The explicit ordinal preserves stable tie order without the
+            // temporary buffer of a stable sort.
+            paths.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+            #[expect(
+                clippy::iter_with_drain,
+                reason = "retain the backing storage for the matching refund"
+            )]
+            for (_, _, issuer) in paths.drain(..) {
                 for &b in issuer.order() {
                     self.check_stop().map_err(CanonError::with_read_error)?;
                     self.canonical.issue(b)?;
                 }
             }
-        }
-        self.check_stop().map_err(CanonError::with_read_error)
+            Ok(())
+        })();
+        let released = memory.release_vec(paths).map_err(CanonError::Storage);
+        result.and(released)
     }
 
     /// Hash First Degree Quads (RDFC-1.0 §4.6) for blank `b`. The lines of one
