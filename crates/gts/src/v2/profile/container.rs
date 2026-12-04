@@ -5,6 +5,7 @@
 
 use std::collections::TryReserveError;
 
+use crate::v2::profile::PropertyValues as _;
 use crate::v2::{FileEnd, LiteralValue, Profile, RdfGraph, ReadError, Term, TermId, fields::push};
 use crate::{FastMap, FastSet};
 
@@ -275,7 +276,7 @@ fn named_kind(file: &RdfGraph<'_>, term: TermId) -> Option<Kind> {
 }
 
 fn observation_kind(file: &RdfGraph<'_>, observation: &Subject) -> Option<Kind> {
-    named_kind(file, observation.one(P::Kind)?)
+    named_kind(file, observation.properties.one(P::Kind)?)
 }
 
 fn object_matches(file: &RdfGraph<'_>, facts: &Facts<'_>, id: TermId, range: Range) -> bool {
@@ -306,7 +307,7 @@ fn properties_ok(
     rules: &[Rule],
 ) -> bool {
     rules.iter().all(|&(property, range, arity)| {
-        let mut objects = subject.objects(property);
+        let mut objects = subject.properties.objects(property);
         match arity {
             One => {
                 objects
@@ -336,15 +337,15 @@ fn bad_observation(file: &RdfGraph<'_>, facts: &Facts<'_>, id: TermId, subject: 
         || subject.observation
             && (!object_matches(file, facts, id, R::Resource)
                 || !properties_ok(file, facts, subject, &OBSERVATION_PROPERTIES)
-                || subject.count(P::RelationType)
-                    != usize::from(subject.count(P::AuxiliaryFor) != 0))
+                || subject.properties.count(P::RelationType)
+                    != usize::from(subject.properties.count(P::AuxiliaryFor) != 0))
 }
 
 fn kind_content_ok(subject: &Subject, kind: Kind) -> bool {
-    let graph = subject.count(P::Graph);
-    let status = subject.count(P::Status);
-    let contains = subject.count(P::Contains);
-    let media_type = subject.count(P::MediaType);
+    let graph = subject.properties.count(P::Graph);
+    let status = subject.properties.count(P::Status);
+    let contains = subject.properties.count(P::Contains);
+    let media_type = subject.properties.count(P::MediaType);
     match kind {
         Kind::NonRdf => {
             graph == 0
@@ -362,8 +363,8 @@ fn kind_content_ok(subject: &Subject, kind: Kind) -> bool {
                 && status == 0
                 && contains == 0
                 && media_type == 0
-                && subject.count(P::EntityTag) == 0
-                && subject.count(P::LastModified) == 0
+                && subject.properties.count(P::EntityTag) == 0
+                && subject.properties.count(P::LastModified) == 0
         }
     }
 }
@@ -378,10 +379,10 @@ fn chain(facts: &Facts<'_>, count: usize) -> Result<Option<Order>, TryReserveErr
     let mut successors = FastMap::default();
     successors.try_reserve(count)?;
     for (&export, subject) in facts.subjects.iter().filter(|(_, subject)| subject.export) {
-        match subject.count(P::PreviousExport) {
+        match subject.properties.count(P::PreviousExport) {
             0 if first.is_none() => first = Some(export),
             1 => {
-                let Some(previous) = subject.one(P::PreviousExport) else {
+                let Some(previous) = subject.properties.one(P::PreviousExport) else {
                     return Ok(None);
                 };
                 if !facts
@@ -423,8 +424,10 @@ fn duplicates(facts: &Facts<'_>) -> Result<usize, TryReserveError> {
     {
         // A duplicate compares the observation's resource and export.
         // Other property failures do not make those values ambiguous.
-        let (Some(resource), Some(export)) = (subject.one(P::Resource), subject.one(P::Export))
-        else {
+        let (Some(resource), Some(export)) = (
+            subject.properties.one(P::Resource),
+            subject.properties.one(P::Export),
+        ) else {
             continue;
         };
         let group = slot(&mut pairs, (resource, export))?;
@@ -451,7 +454,7 @@ fn graphs(facts: &Facts<'_>) -> Result<[usize; 3], TryReserveError> {
         .iter()
         .filter(|(_, subject)| subject.observation)
     {
-        for graph in subject.objects(P::Graph) {
+        for graph in subject.properties.objects(P::Graph) {
             let owner = slot(&mut owners, graph)?;
             owner.shared |= *owner.observation.get_or_insert(id) != id;
         }
@@ -460,7 +463,11 @@ fn graphs(facts: &Facts<'_>) -> Result<[usize; 3], TryReserveError> {
         .subjects
         .values()
         .filter(|subject| {
-            subject.observation && subject.objects(P::Graph).any(|graph| owners[&graph].shared)
+            subject.observation
+                && subject
+                    .properties
+                    .objects(P::Graph)
+                    .any(|graph| owners[&graph].shared)
         })
         .count();
     let orphan = facts
@@ -500,8 +507,8 @@ fn current_checks(
         .filter(|subject| subject.observation)
     {
         let (Some(resource), Some(export), Some(kind)) = (
-            subject.one(P::Resource),
-            subject.one(P::Export),
+            subject.properties.one(P::Resource),
+            subject.properties.one(P::Export),
             observation_kind(graph, subject),
         ) else {
             continue;
@@ -529,6 +536,7 @@ fn current_checks(
         .filter(|(_, entry)| {
             entry
                 .subject
+                .properties
                 .one(P::AuxiliaryFor)
                 .is_some_and(|target| current.get(&target).is_none_or(|other| !other.live))
         })
@@ -537,6 +545,7 @@ fn current_checks(
         .filter(|(_, entry)| {
             entry
                 .subject
+                .properties
                 .objects(P::Contains)
                 .any(|target| !current.contains_key(&target))
         })
@@ -554,15 +563,16 @@ fn unreachable_live(
     for (&resource, entry) in current.iter().filter(|(_, entry)| entry.live) {
         for owner in entry
             .subject
+            .properties
             .objects(P::Parent)
-            .chain(entry.subject.objects(P::AuxiliaryFor))
+            .chain(entry.subject.properties.objects(P::AuxiliaryFor))
         {
             push(slot(&mut inward, owner)?, resource)?;
         }
     }
     let mut seen = FastSet::default();
     let mut pending = Vec::new();
-    for root in facts.subjects[&order.latest].objects(P::Root) {
+    for root in facts.subjects[&order.latest].properties.objects(P::Root) {
         if remember(&mut seen, root)? {
             push(&mut pending, root)?;
         }
@@ -571,7 +581,7 @@ fn unreachable_live(
         let listed = current
             .get(&resource)
             .into_iter()
-            .flat_map(|entry| entry.subject.objects(P::Contains));
+            .flat_map(|entry| entry.subject.properties.objects(P::Contains));
         let inward = inward.get(&resource).into_iter().flatten().copied();
         for child in listed.chain(inward) {
             if current.get(&child).is_some_and(|entry| entry.live) && remember(&mut seen, child)? {
@@ -620,8 +630,8 @@ mod tests {
                     if !subject.observation {
                         return None;
                     }
-                    let resource = subject.one(P::Resource)?;
-                    let export = subject.one(P::Export)?;
+                    let resource = subject.properties.one(P::Resource)?;
+                    let export = subject.properties.one(P::Export)?;
                     (!fixture_pairs.insert((resource, export))).then_some((id, resource))
                 })
                 .expect("the fixture has a shared pair")

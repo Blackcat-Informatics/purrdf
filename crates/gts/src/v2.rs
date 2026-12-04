@@ -62,8 +62,9 @@ pub use payload::{
     PayloadResourceError, PayloadState, StoredState,
 };
 pub use profile::{
-    ContainerCheck, ContainerListing, DistributionCheck, EvidenceCheck, ProfileCapability,
-    ProfileCheck, ProfileViolation, StreamCheck, WHOLE_PROFILE_CAPABILITIES,
+    ContainerCheck, ContainerListing, DistributionCheck, EvidenceCheck, FilePermission, FilesCheck,
+    FilesEntry, ProfileCapability, ProfileCheck, ProfileViolation, StreamCheck,
+    WHOLE_PROFILE_CAPABILITIES,
 };
 pub use range::{CommitCheck, CommitClaim, Range, RangeFull};
 pub use rdf::{
@@ -102,10 +103,11 @@ pub use terms::{
 };
 pub use writer::{
     CoSignError, Compaction, CompactionOutcome, CompactionStop, CompositeSigning, ContainerBlob,
-    ContainerExportCommits, ContainerWriteError, SegmentWriteError, SegmentWriter,
-    SignatureWriteError, append_container_export, append_cosigned_commit,
-    append_cosigned_commit_with_mode, compact, compact_segment, rdf_segment_bytes,
-    write_indexed_rdf_segment, write_live_indexed_rdf_segment, write_rdf_segment,
+    ContainerExportCommits, ContainerWriteError, FilesAppendError, FilesBlob, FilesWriteProblem,
+    SegmentWriteError, SegmentWriter, SignatureWriteError, append_container_export,
+    append_cosigned_commit, append_cosigned_commit_with_mode, append_files_segment, compact,
+    compact_segment, rdf_segment_bytes, write_indexed_rdf_segment, write_live_indexed_rdf_segment,
+    write_rdf_segment,
 };
 
 /// The reason a wire value violates the GTS v2 grammar.

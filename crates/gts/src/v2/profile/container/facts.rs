@@ -7,11 +7,14 @@ use std::collections::TryReserveError;
 
 use purrdf_lex::walk::WorkList;
 
+use crate::v2::profile::PropertyValues as _;
 use crate::v2::{
     Line, LiteralValue, OrderedContent, RdfFold, RdfGraph, Referent, ResolvedLeaf, Term, TermId,
     fields::push,
 };
 use crate::{FastMap, FastSet};
+
+pub(super) use super::super::slot;
 
 macro_rules! iri {
     ($local:literal) => {
@@ -90,7 +93,7 @@ impl Kind {
 pub(in crate::v2) struct Subject {
     pub(in crate::v2) export: bool,
     pub(in crate::v2) observation: bool,
-    pub(super) properties: Vec<(Property, TermId)>,
+    pub(in crate::v2) properties: Vec<(Property, TermId)>,
     pub(super) binding: Binding,
 }
 
@@ -115,24 +118,6 @@ impl Binding {
         } else {
             Self::Several
         };
-    }
-}
-
-impl Subject {
-    pub(in crate::v2) fn objects(&self, field: Property) -> impl Iterator<Item = TermId> + '_ {
-        self.properties
-            .iter()
-            .filter_map(move |&(key, value)| (key == field).then_some(value))
-    }
-
-    pub(in crate::v2) fn one(&self, field: Property) -> Option<TermId> {
-        let mut objects = self.objects(field);
-        let first = objects.next()?;
-        objects.next().is_none().then_some(first)
-    }
-
-    pub(in crate::v2) fn count(&self, field: Property) -> usize {
-        self.objects(field).count()
     }
 }
 
@@ -215,7 +200,7 @@ impl<'a> Facts<'a> {
             .values()
             .filter(|subject| !subject.observation)
         {
-            for object in subject.objects(Property::Graph) {
+            for object in subject.properties.objects(Property::Graph) {
                 if let Some(usage) = result.blanks.get_mut(&object) {
                     usage.other_default_use = true;
                 }
@@ -320,16 +305,6 @@ impl<'a> Facts<'a> {
         }
         Ok(())
     }
-}
-
-pub(super) fn slot<K: Eq + std::hash::Hash + Copy, V: Default>(
-    map: &mut FastMap<K, V>,
-    key: K,
-) -> Result<&mut V, TryReserveError> {
-    if !map.contains_key(&key) {
-        map.try_reserve(1)?;
-    }
-    Ok(map.entry(key).or_default())
 }
 
 pub(super) fn remember<K: Eq + std::hash::Hash>(

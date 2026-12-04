@@ -172,6 +172,9 @@ fn compact_fold<W: Write>(
         Ok(blobs) => blobs,
         Err(stop) => return Ok(report(Stopped(stop))),
     };
+    if profile == Some(Profile::Files) {
+        crate::v2::profile::files::authoring::validate(graph)?;
+    }
     write_canonical_parts(
         &graph.rdf,
         &graph.references,
