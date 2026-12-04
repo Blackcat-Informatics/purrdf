@@ -220,21 +220,31 @@ fn identity(ds: &RdfDataset, document: &str, labels: Vec<(TermId, String)>) -> S
     ContentDigest::of(text.as_bytes()).to_hex()
 }
 
-fn digests(ds: &RdfDataset) -> [String; 2] {
-    let mut control = CanonicalizationControl::new(RDFC_V2_CORPUS_POLICY, None);
+fn digests(ds: &RdfDataset, policy: &CanonicalizationControl<'_>) -> [String; 2] {
+    let mut control = policy.fork();
     let overlay = try_canonicalize_view(ds, CanonHash::Sha256, &mut control).unwrap();
     let overlay_id = identity(
         ds,
         overlay.nquads(),
         overlay.labels().map(|(id, l)| (id, l.to_owned())).collect(),
     );
-    let mut control = CanonicalizationControl::new(RDFC_V2_CORPUS_POLICY, None);
+    let mut control = policy.fork();
     let flat = try_canonicalize_flat_view(ds, CanonHash::Sha256, &mut control).unwrap();
     let flat_id = identity(
         ds,
         flat.nquads(),
         flat.labels().map(|(id, l)| (id, l.to_owned())).collect(),
     );
+    // The public iteration order and binary-search lookup must agree even
+    // though issuer storage does not iterate in view-local ID order.
+    for result in [&overlay, &flat] {
+        let mut previous = None;
+        for (id, label) in result.labels() {
+            assert!(previous.is_none_or(|previous| previous < id));
+            assert_eq!(result.label(&id), Some(label));
+            previous = Some(id);
+        }
+    }
     [overlay_id, flat_id]
 }
 
@@ -301,8 +311,11 @@ const PINNED: &[(&str, &str, &str)] = &[
 fn the_label_search_keeps_every_byte_and_label_of_its_earlier_behaviour() {
     let mut actual = String::new();
     let mut mismatches = 0;
+    let legacy = CanonicalizationControl::new(RDFC_V2_CORPUS_POLICY, None);
+    let admitted = legacy.fork().with_rdfc_issuer_admission();
     for (name, ds) in cases() {
-        let [overlay, flat] = digests(&ds);
+        let [overlay, flat] = digests(&ds, &legacy);
+        assert_eq!(digests(&ds, &admitted), [overlay.clone(), flat.clone()]);
         writeln!(actual, "    (\"{name}\", \"{overlay}\", \"{flat}\"),").unwrap();
         let pinned = PINNED.iter().find(|row| row.0 == name);
         if pinned.is_none_or(|row| row.1 != overlay || row.2 != flat) {
