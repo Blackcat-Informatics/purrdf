@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::mem::{size_of, size_of_val};
 
+use purrdf_lex::allocation::{StorageError, string_with_reserve};
 use purrdf_lex::cbor::Value;
 
 use crate::FastMap;
@@ -41,6 +42,9 @@ use crate::wire::{
 
 /// Payloads larger than this select `zstd-rsyncable` over `zstd` in snapshot helpers.
 pub const DEFAULT_RSYNCABLE_THRESHOLD: usize = 65_536;
+
+/// Byte length of a frame or header id (BLAKE3-256).
+const ID_LEN: usize = 32;
 
 /// Serialise a [`Term`] to its wire map (dropping absent fields).
 pub fn term_to_wire(t: &Term) -> Value {
@@ -268,7 +272,7 @@ pub enum WriterError {
     /// An encoded payload is not one canonical CBOR item.
     CanonicalPayload(purrdf_lex::cbor::DecodeError),
     /// The output frame could not be admitted to storage.
-    Storage(purrdf_lex::allocation::StorageError),
+    Storage(StorageError),
     /// Recovery of the existing append chain failed.
     Append(crate::reader::AppendError),
     /// The writer catalog cannot satisfy a requested codec.
@@ -637,6 +641,11 @@ pub struct Writer<M: FrameMode = Infallible> {
     offsets: Vec<usize>,
     types: Vec<String>,
     frame_ids: Vec<Vec<u8>>,
+}
+
+struct PendingFrameRecord {
+    frame_type: String,
+    id: Vec<u8>,
 }
 
 /// The one frame encoder: everything a frame needs from its segment (the
@@ -1531,6 +1540,7 @@ impl<M: FrameMode> Writer<M> {
         frame_type: &str,
         options: FrameOptions,
     ) -> Result<Vec<u8>, WriterError> {
+        let record = self.prepare_frame_record(frame_type)?;
         let start = self.buf.len();
         let id = self.enc.encode_frame(
             &self.prev,
@@ -1539,7 +1549,7 @@ impl<M: FrameMode> Writer<M> {
             FrameSigning::Installed,
             &mut self.buf,
         )?;
-        self.complete_frame(frame_type, start, &id);
+        self.complete_frame(record, start, &id);
         Ok(id)
     }
 
@@ -1556,7 +1566,6 @@ impl<M: FrameMode> Writer<M> {
         payload: &[u8],
         pub_meta: Option<Value>,
     ) -> Result<Vec<u8>, WriterError> {
-        use purrdf_lex::allocation::StorageError;
         use purrdf_lex::cbor::{Limits, validate_deterministic};
         use stream::{data_prefix, entries_of};
 
@@ -1585,6 +1594,7 @@ impl<M: FrameMode> Writer<M> {
             .checked_add(prefix.len())
             .and_then(|len| len.checked_add(suffix.len()))
             .ok_or(WriterError::Storage(StorageError::SizeOverflow))?;
+        let record = self.prepare_frame_record(frame_type)?;
         let start = self.buf.len();
         self.buf
             .try_reserve(additional)
@@ -1592,14 +1602,36 @@ impl<M: FrameMode> Writer<M> {
         self.buf.extend_from_slice(&prefix);
         self.buf.extend_from_slice(payload);
         self.buf.extend_from_slice(&suffix);
-        self.complete_frame(frame_type, start, &id);
+        self.complete_frame(record, start, &id);
         Ok(id)
     }
 
-    fn complete_frame(&mut self, frame_type: &str, start: usize, id: &[u8]) {
+    fn prepare_frame_record(
+        &mut self,
+        frame_type: &str,
+    ) -> Result<PendingFrameRecord, WriterError> {
+        let storage = |_| WriterError::Storage(StorageError::AllocationFailed);
+        self.offsets.try_reserve(1).map_err(storage)?;
+        self.types.try_reserve(1).map_err(storage)?;
+        self.frame_ids.try_reserve(1).map_err(storage)?;
+        self.prev
+            .try_reserve(ID_LEN.saturating_sub(self.prev.len()))
+            .map_err(storage)?;
+        let mut id = Vec::new();
+        id.try_reserve_exact(ID_LEN).map_err(storage)?;
+        let frame_type =
+            string_with_reserve(frame_type, String::try_reserve_exact).map_err(storage)?;
+        Ok(PendingFrameRecord { frame_type, id })
+    }
+
+    fn complete_frame(&mut self, mut record: PendingFrameRecord, start: usize, id: &[u8]) {
+        // Both encoding paths return one BLAKE3 digest. All index and chain
+        // storage was admitted before bytes were added to the output.
+        debug_assert_eq!(id.len(), ID_LEN);
+        record.id.extend_from_slice(id);
         self.offsets.push(start);
-        self.types.push(frame_type.to_string());
-        self.frame_ids.push(id.to_vec());
+        self.types.push(record.frame_type);
+        self.frame_ids.push(record.id);
         self.prev.clear();
         self.prev.extend_from_slice(id);
     }

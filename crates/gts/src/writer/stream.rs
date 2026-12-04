@@ -11,15 +11,12 @@ use purrdf_lex::cbor::head::{BYTES, MAP, head_len, push_head, write_text};
 use purrdf_lex::cbor::{Value, write_canonical_map};
 
 use super::{
-    FrameEncoder, FrameError, FrameOptions, Infallible, WriterError, WriterOptions, plan_catalog,
-    push_envelope,
+    FrameEncoder, FrameError, FrameOptions, ID_LEN, Infallible, WriterError, WriterOptions,
+    plan_catalog, push_envelope,
 };
 
 /// Bytes of a clear payload held at a time while it is read from a reader.
 const CHUNK_SIZE: usize = 128 * 1024;
-
-/// Byte length of a frame or header id (BLAKE3-256).
-const ID_LEN: usize = 32;
 
 /// Byte destination for framed output.
 ///
