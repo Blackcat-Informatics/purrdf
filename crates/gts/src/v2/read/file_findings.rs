@@ -60,6 +60,7 @@ pub struct UnopenedFile<'keys> {
     pub(super) earlier_damage: Option<FramingDamage>,
     pub(super) recovery: Option<FileFinding>,
     pub(super) header: ReportHeader<'keys>,
+    pub(super) charge: super::WholeReadCharge,
 }
 
 impl UnopenedFile<'_> {
@@ -301,13 +302,13 @@ impl WireFinding {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum WireSubject {
     Code(u64, u64),
     Profile(u64, Option<u64>),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct WireFinding {
     pub(super) code: u64,
     pub(super) reason: Option<u64>,
@@ -316,6 +317,12 @@ pub(super) struct WireFinding {
     pub(super) offset: Option<u64>,
     pub(super) length: Option<u64>,
     pub(super) count: Option<u64>,
+}
+
+impl WireFinding {
+    pub(super) const fn exceeds_capacity(self) -> bool {
+        self.code == 20
+    }
 }
 
 /// The ordinary stream bytes following a segment's final protected position.

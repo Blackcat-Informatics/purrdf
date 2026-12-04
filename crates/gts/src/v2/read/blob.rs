@@ -226,6 +226,10 @@ impl RebuildBudget {
         }
     }
 
+    pub(super) const fn admitted(&self) -> u64 {
+        self.admitted
+    }
+
     fn charge(&mut self, length: u64) -> Result<(), u64> {
         self.remaining = self
             .remaining

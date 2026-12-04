@@ -40,6 +40,8 @@ use super::{
 use crate::{FastMap, model::Graph};
 
 pub(super) mod blob;
+pub(in crate::v2) mod bundle;
+pub use bundle::{BundleCheck, BundleWriteProblem, NestedBundleRead};
 mod error_inspection;
 pub(in crate::v2) mod file_findings;
 mod frame_wire;
@@ -269,6 +271,35 @@ pub struct OpenedFile<'a, 'keys> {
     header: report_header::ReportHeader<'keys>,
 }
 
+/// P7 work charged by a shallow whole read. Unlike the delivered fold,
+/// the receipt also includes work preceding an item or source refusal.
+#[derive(Debug, Default, Clone, Copy)]
+struct WholeReadCharge {
+    items: u64,
+    decoded: u64,
+    rebuilt: u64,
+    formed: u64,
+    labelled: u64,
+}
+
+impl WholeReadCharge {
+    /// Reduce only the read-wide fields shared with nested readers.
+    fn deduct_from(&self, mut limits: ReadLimits) -> Option<ReadLimits> {
+        let capacity = &mut limits.second_generation;
+        capacity.items = capacity.items.checked_sub(self.items)?;
+        capacity.payload.decoded_bytes_per_read = capacity
+            .payload
+            .decoded_bytes_per_read
+            .checked_sub(self.decoded)?;
+        capacity.rebuilt_bytes = capacity.rebuilt_bytes.checked_sub(self.rebuilt)?;
+        capacity.formed_bytes = capacity.formed_bytes.checked_sub(self.formed)?;
+        if let Some(labelling) = &mut limits.labelling {
+            labelling.bytes_per_read = labelling.bytes_per_read.checked_sub(self.labelled)?;
+        }
+        Some(limits)
+    }
+}
+
 /// The RDF and blob declaration projection of a generation 2 file.
 #[derive(Debug, Default)]
 #[non_exhaustive]
@@ -381,6 +412,9 @@ pub struct RdfGraph<'a> {
     pub visibility: Visibility,
     labelling_size: Option<u128>,
     read_labelling: Option<Box<ReadContentLabelling>>,
+    whole_read_charge: WholeReadCharge,
+    whole_read_limits: ReadLimits,
+    nested_bundle_reads: Vec<NestedBundleRead>,
     ordinary_folds: Vec<Option<bool>>,
     readable_openers: Vec<(u64, Range<usize>, OpenerState)>,
     own_segments: OwnSegments<'a>,
@@ -992,6 +1026,8 @@ pub enum ReadFailure {
     SegmentOwnFold(u64),
     /// The requested whole-read canonical and labelling report could not run.
     Labelling(Box<ReadLabellingError>),
+    /// The report for the nested read could not be retained.
+    BundleReport(purrdf_hash::error::IoFailure),
     /// Some definitions could not be read.
     Definitions(DefinitionFindings),
     /// Some rows could not be resolved.
@@ -1072,6 +1108,7 @@ impl fmt::Display for ReadFailure {
             Self::Content(error) => error.fmt(f),
             Self::Fold(error) => error.fmt(f),
             Self::Labelling(error) => error.fmt(f),
+            Self::BundleReport(error) => error.fmt(f),
             Self::Signature(error) => error.fmt(f),
             Self::Seal(error) => error.fmt(f),
             Self::UnavailableHash(algorithm) => {
@@ -1134,6 +1171,7 @@ impl std::error::Error for ReadFailure {
             Self::Content(error) => Some(error),
             Self::Fold(error) => Some(error),
             Self::Labelling(error) => Some(error.as_ref()),
+            Self::BundleReport(error) => Some(error),
             Self::Signature(error) => Some(error),
             Self::Seal(error) => Some(error),
             Self::DetectionDepth { cause, .. } | Self::ItemDepth { cause, .. } => Some(cause),
@@ -1197,7 +1235,10 @@ pub fn read_with_signature_inputs<'a>(
     capacity: ReadCapacity,
     signatures: &SignatureInputs<'_>,
 ) -> Result<ReadGraph<'a>, ReadError> {
-    require_second_generation_item(bytes, capacity)?;
+    let limits = ReadLimits {
+        second_generation: capacity,
+        ..ReadLimits::default()
+    };
     let opener = match delimit(bytes, 0) {
         Ok(Some(item)) => item,
         Ok(None) => {
@@ -1210,7 +1251,8 @@ pub fn read_with_signature_inputs<'a>(
             let result = GraphReader::new(bytes, capacity, None, None, signatures)
                 .recover_initial(error, None, &mut InitialReadEvidence::default())
                 .map(ReadGraph::Second)?;
-            return evaluate_profiles(result, bytes.len());
+            let result = label_and_evaluate_profiles(result, limits, bytes.len())?;
+            return evaluate_bundle(result, limits, signatures, None);
         }
     };
     let generation = opener.generation().map_err(|error| ReadError {
@@ -1229,7 +1271,8 @@ pub fn read_with_signature_inputs<'a>(
             failure: ReadFailure::Generation(generation),
         }),
     }?;
-    evaluate_profiles(result, bytes.len())
+    let result = label_and_evaluate_profiles(result, limits, bytes.len())?;
+    evaluate_bundle(result, limits, signatures, None)
 }
 
 /// Decode a GTS file under one finite generation-neutral read contract.
@@ -1266,13 +1309,32 @@ pub fn read_with_inputs<'a>(
     signatures: &SignatureInputs<'_>,
     sealing: Option<&'a super::sealing::SealingInputs>,
 ) -> Result<ReadGraph<'a>, ReadError> {
-    read_and_label(
+    let result = read_and_label(
         bytes,
         limits,
         signatures,
         sealing,
         &mut InitialReadEvidence::default(),
-    )
+    )?;
+    evaluate_bundle(result, limits, signatures, sealing)
+}
+
+fn evaluate_bundle<'a>(
+    mut result: ReadGraph<'a>,
+    limits: ReadLimits,
+    signatures: &SignatureInputs<'_>,
+    sealing: Option<&'a super::sealing::SealingInputs>,
+) -> Result<ReadGraph<'a>, ReadError> {
+    if let ReadGraph::Second(graph) = &mut result {
+        graph.nested_bundle_reads = bundle::evaluate(
+            graph,
+            limits,
+            signatures,
+            sealing,
+            report_header::ReaderClaim::FirstAndSecond,
+        )?;
+    }
+    Ok(result)
 }
 
 #[derive(Default)]
@@ -1281,6 +1343,8 @@ struct InitialReadEvidence {
     recovery: Option<(FileFinding, CandidateRefusal)>,
     source_failure: Option<SourceReadFailure>,
     readers: report_header::ReaderClaim,
+    nested: bool,
+    unopened_charge: WholeReadCharge,
 }
 
 /// Read a whole slice, retaining a typed file finding even when no segment opens.
@@ -1370,11 +1434,37 @@ pub fn read_v2_with_failed_source<'a, 'keys>(
 
 fn whole_file_outcome<'a, 'keys>(
     bytes: &'a [u8],
+    limits: ReadLimits,
+    signatures: &'keys SignatureInputs<'keys>,
+    sealing: Option<&'a super::sealing::SealingInputs>,
+    source_failure: Option<SourceReadFailure>,
+    readers: report_header::ReaderClaim,
+) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
+    let mut result = shallow_file_outcome(
+        bytes,
+        limits,
+        signatures,
+        sealing,
+        source_failure,
+        readers,
+        false,
+    )?;
+    if let WholeFileRead::Opened(file) = &mut result
+        && let ReadGraph::Second(graph) = &mut file.graph
+    {
+        graph.nested_bundle_reads = bundle::evaluate(graph, limits, signatures, sealing, readers)?;
+    }
+    Ok(result)
+}
+
+fn shallow_file_outcome<'a, 'keys>(
+    bytes: &'a [u8],
     mut limits: ReadLimits,
     signatures: &'keys SignatureInputs<'keys>,
     sealing: Option<&'a super::sealing::SealingInputs>,
     source_failure: Option<SourceReadFailure>,
     readers: report_header::ReaderClaim,
+    nested: bool,
 ) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
     let labelling = *limits
         .labelling
@@ -1388,6 +1478,7 @@ fn whole_file_outcome<'a, 'keys>(
     let mut evidence = InitialReadEvidence {
         source_failure,
         readers,
+        nested,
         ..InitialReadEvidence::default()
     };
     match read_and_label(bytes, limits, signatures, sealing, &mut evidence) {
@@ -1425,6 +1516,7 @@ fn whole_file_outcome<'a, 'keys>(
                 earlier_damage,
                 recovery,
                 header,
+                charge: evidence.unopened_charge,
             }))
         }
     }
@@ -1467,15 +1559,30 @@ fn read_and_label<'a>(
     sealing: Option<&'a super::sealing::SealingInputs>,
     evidence: &mut InitialReadEvidence,
 ) -> Result<ReadGraph<'a>, ReadError> {
-    let mut result = read_whole_graph(bytes, limits, signatures, sealing, evidence)?;
-    if let (Some(limits), ReadGraph::Second(graph)) = (limits.labelling, &mut result) {
+    let result = read_whole_graph(bytes, limits, signatures, sealing, evidence)?;
+    label_and_evaluate_profiles(result, limits, bytes.len())
+}
+
+fn label_and_evaluate_profiles(
+    mut result: ReadGraph<'_>,
+    limits: ReadLimits,
+    input_length: usize,
+) -> Result<ReadGraph<'_>, ReadError> {
+    if let ReadGraph::Second(graph) = &mut result {
+        graph.whole_read_limits = limits;
+    }
+    let labelling = limits.labelling.or_else(|| {
+        matches!(&result, ReadGraph::Second(graph) if bundle::reporting_segment(graph).is_some())
+            .then(ReadLabellingLimits::default)
+    });
+    if let (Some(limits), ReadGraph::Second(graph)) = (labelling, &mut result) {
         let mut capacity = LabellingCapacity::new(limits.lines_per_fold, limits.bytes_per_read);
         let report = graph
             .label_read(limits.work, &mut capacity)
             .map_err(|cause| {
                 let offset = match &cause {
                     ReadLabellingError::Segment(error) => error.offset,
-                    _ => bytes.len(),
+                    _ => input_length,
                 };
                 let failure = match try_boxed(cause) {
                     Ok(cause) => ReadFailure::Labelling(cause),
@@ -1484,11 +1591,12 @@ fn read_and_label<'a>(
                 ReadError { offset, failure }
             })?;
         graph.read_labelling = Some(try_boxed(report).map_err(|error| ReadError {
-            offset: bytes.len(),
+            offset: input_length,
             failure: error.into(),
         })?);
+        graph.whole_read_charge.labelled = capacity.total();
     }
-    evaluate_profiles(result, bytes.len())
+    evaluate_profiles(result, input_length)
 }
 
 fn evaluate_profiles(mut result: ReadGraph<'_>, offset: usize) -> Result<ReadGraph<'_>, ReadError> {
@@ -1523,6 +1631,11 @@ fn read_whole_graph<'a>(
     evidence: &mut InitialReadEvidence,
 ) -> Result<ReadGraph<'a>, ReadError> {
     let capacity = limits.second_generation;
+    // A nested read shares its P7 allowance even if its opener delegates
+    // to generation 1. A top-level legacy read keeps its own limits.
+    if evidence.nested {
+        require_next_item(bytes, capacity)?;
+    }
     let mut detection_work = 0;
     let (opener, generation) = match detect_opener(bytes, limits.detection, &mut detection_work) {
         Ok(Some(detected)) => detected,
@@ -1536,7 +1649,6 @@ fn read_whole_graph<'a>(
             if !matches!(error.failure, ReadFailure::Framing(_)) {
                 return Err(error);
             }
-            require_second_generation_item(bytes, capacity)?;
             return GraphReader::new(
                 bytes,
                 capacity,
@@ -1553,6 +1665,7 @@ fn read_whole_graph<'a>(
     evidence.first_item_bytes = Some(opener.bytes().len());
     match generation {
         Generation::First if evidence.readers == report_header::ReaderClaim::SecondOnly => {
+            evidence.unopened_charge.items = 1;
             Err(ReadError {
                 offset: 0,
                 failure: ReadFailure::Generation(Generation::Unsupported(1)),
@@ -1572,28 +1685,28 @@ fn read_whole_graph<'a>(
             offset: 0,
             failure: ReadFailure::FirstGenerationCapacity(error),
         }),
-        Generation::Second | Generation::Unrecognized => {
-            require_second_generation_item(bytes, capacity)?;
-            GraphReader::new(
-                bytes,
-                capacity,
-                Some((limits.detection, detection_work)),
-                Some(limits.second_generation_nesting_depth),
-                signatures,
-            )
-            .with_sealing(sealing)
-            .with_source_failure(evidence.source_failure)
-            .read_first(opener, generation, evidence)
-            .map(ReadGraph::Second)
+        Generation::Second | Generation::Unrecognized => GraphReader::new(
+            bytes,
+            capacity,
+            Some((limits.detection, detection_work)),
+            Some(limits.second_generation_nesting_depth),
+            signatures,
+        )
+        .with_sealing(sealing)
+        .with_source_failure(evidence.source_failure)
+        .read_first(opener, generation, evidence)
+        .map(ReadGraph::Second),
+        generation => {
+            evidence.unopened_charge.items = 1;
+            Err(ReadError {
+                offset: 0,
+                failure: ReadFailure::Generation(generation),
+            })
         }
-        generation => Err(ReadError {
-            offset: 0,
-            failure: ReadFailure::Generation(generation),
-        }),
     }
 }
 
-fn require_second_generation_item(bytes: &[u8], capacity: ReadCapacity) -> Result<(), ReadError> {
+fn require_next_item(bytes: &[u8], capacity: ReadCapacity) -> Result<(), ReadError> {
     if capacity.items == 0 && !bytes.is_empty() {
         return Err(ReadError {
             offset: 0,
@@ -2106,6 +2219,11 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         {
             evidence.recovery = Some((finding, refused));
         }
+        evidence.unopened_charge = WholeReadCharge {
+            items: self.items,
+            decoded: self.payload.charged(),
+            ..WholeReadCharge::default()
+        };
         Err(refusal.map_or(initial, |refused| ReadError {
             offset: refused.offset,
             failure: ReadFailure::PayloadRefusal(PayloadRefusal::TotalDecoded(
@@ -2972,6 +3090,13 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         self.graph
             .profile_violations
             .sort_unstable_by_key(|finding| finding.key());
+        self.graph.whole_read_charge = WholeReadCharge {
+            items: self.items,
+            decoded: self.payload.charged(),
+            rebuilt: self.rebuilt.admitted(),
+            formed: self.formed.charged(),
+            labelled: 0,
+        };
         Ok(self.graph)
     }
 

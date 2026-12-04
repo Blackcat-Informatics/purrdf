@@ -149,6 +149,7 @@ impl RdfGraph<'_> {
                 .then_some(finding.reason)
         });
         self.write_retained_frame_result(wire, parity, keys, sink)
+            .map(|_| ())
     }
 
     pub(super) fn write_retained_frame_result<W: Write + ?Sized>(
@@ -157,7 +158,7 @@ impl RdfGraph<'_> {
         parity: impl Iterator<Item = ParityFindingKind>,
         keys: impl Iterator<Item = KeyFindingReason>,
         sink: &mut W,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         let (segment, position) = (wire.segment, wire.position);
         let signatures = self
             .signatures
@@ -168,12 +169,14 @@ impl RdfGraph<'_> {
             .map_or(&[][..], |index| self.signatures[index].checks.as_slice());
         let rebuilds = at_offset(&self.rebuilds, wire.offset, |rebuild| rebuild.offset);
         let findings = self.ordered_frame_findings(wire, signatures, parity, keys)?;
+        let limited = findings.iter().any(|finding| finding.exceeds_capacity());
         FrameReport::from(wire).write(
             sink,
             signatures,
             |sink| write_rebuilds(rebuilds, sink),
             findings.into_iter(),
-        )
+        )?;
+        Ok(limited)
     }
 
     fn ordered_frame_findings(
