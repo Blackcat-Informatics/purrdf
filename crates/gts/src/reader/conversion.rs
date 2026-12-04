@@ -190,7 +190,7 @@ pub(in crate::reader) fn decode_payload<'a>(
     let chain = fields.get("x")?.and_then(StructuralItem::array);
     let mut ids = Vec::new();
     for item in chain.into_iter().flatten() {
-        ids.try_reserve(1).map_err(std::io::Error::other)?;
+        ids.try_reserve(1)?;
         ids.push(item?.decode()?);
     }
     if ids.is_empty() && !blob {
@@ -210,9 +210,7 @@ pub(in crate::reader) fn decode_payload<'a>(
             Some(Cow::Borrowed(contiguous))
         } else {
             let mut joined = Vec::new();
-            joined
-                .try_reserve_exact(chunks.byte_len())
-                .map_err(std::io::Error::other)?;
+            joined.try_reserve_exact(chunks.byte_len())?;
             joined.extend(chunks.flatten().copied());
             Some(Cow::Owned(joined))
         }
@@ -231,12 +229,13 @@ pub(in crate::reader) fn decode_payload<'a>(
         if blob {
             return Ok(ConversionPayload::Blob(Cow::Owned(decoded)));
         }
-        StructuralItem::parse(&decoded, SOURCE_LIMITS).map_err(|cause| {
-            PayloadError::Damaged(PayloadCause::DecodedCbor {
+        if let Err(cause) = StructuralItem::parse(&decoded, SOURCE_LIMITS) {
+            let cause = purrdf_lex::allocation::try_boxed(cause)?;
+            return Err(PayloadError::Damaged(PayloadCause::DecodedCbor {
                 actual: decoded.len(),
-                cause: Box::new(cause),
-            })
-        })?;
+                cause,
+            }));
+        }
         return Ok(ConversionPayload::Transformed(decoded));
     }
     if blob && let Some(bytes) = bytes {

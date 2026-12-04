@@ -170,6 +170,8 @@ pub enum ConversionError {
     Stopped(ConversionStop),
     /// Allocation, storage or implementation failure outside the semantic result.
     Physical(Box<dyn Error + Send + Sync>),
+    /// Native storage refusal, retained inline without allocating an error owner.
+    Allocation(TryReserveError),
 }
 
 impl fmt::Display for ConversionError {
@@ -181,6 +183,7 @@ impl fmt::Display for ConversionError {
                 stop.offset, stop.reason
             ),
             Self::Physical(cause) => cause.fmt(f),
+            Self::Allocation(cause) => cause.fmt(f),
         }
     }
 }
@@ -190,6 +193,7 @@ impl Error for ConversionError {
         match self {
             Self::Stopped(_) => None,
             Self::Physical(cause) => Some(cause.as_ref()),
+            Self::Allocation(cause) => Some(cause),
         }
     }
 }
@@ -338,7 +342,7 @@ pub fn verify_conversion_proof(
             Err(ConversionError::Stopped(_)) => {
                 (source_counts_match(source, proof, capacity)?, false)
             }
-            Err(error @ ConversionError::Physical(_)) => return Err(error),
+            Err(error) => return Err(error),
         };
 
     Ok(ConversionProofChecks {
@@ -656,7 +660,9 @@ impl<'a> SourceFold<'a> {
             fields: item.fields,
         };
         let inspected = self.inspect_frame(&frame, payload, frame_stop.is_none());
-        if let Err(error @ ConversionError::Physical(_)) = inspected {
+        if let Err(error @ (ConversionError::Physical(_) | ConversionError::Allocation(_))) =
+            inspected
+        {
             return Err(error);
         }
         if let Some(frame_stop) = frame_stop {
@@ -782,6 +788,7 @@ impl<'a> SourceFold<'a> {
                 charge(payload.decoded_len())?;
                 Ok(Some(payload))
             }
+            Err(PayloadError::Damaged(PayloadCause::Allocation(cause))) => Err(cause.into()),
             Err(error @ (PayloadError::Unavailable { .. } | PayloadError::Damaged(_))) => {
                 let resource_failure = match &error {
                     PayloadError::Damaged(PayloadCause::Cbor(cause)) => cause.source().is_some(),
@@ -862,6 +869,7 @@ fn identity(
     let writer_error = |error| match error {
         cbor::WriteError::Decode(cause) if cause.source().is_some() => physical(cause),
         cbor::WriteError::Io(cause) => physical(cause),
+        cbor::WriteError::Allocation(cause) => cause.into(),
         _ => damage(),
     };
     let Some(stored) = digest_field(stored) else {
@@ -998,7 +1006,7 @@ fn read_result(result: &[u8], capacity: ConversionCapacity) -> Result<[u8; 32], 
         Err(error) if result_capacity_failure(&error.failure) => {
             return Err(stop(ConversionReason::SourceExceedsCapacity, 0));
         }
-        Err(error) => return Err(ConversionError::Physical(Box::new(error))),
+        Err(error) => return Err(physical(error)),
     };
     match graph.conversion_read().map_err(physical)? {
         ConversionRead::Capacity => Err(stop(ConversionReason::SourceExceedsCapacity, 0)),
@@ -1040,7 +1048,7 @@ fn map_source_error(error: Failure, offset: u64) -> ConversionError {
     match error {
         Failure::Semantic(finding) => stop(finding_reason(finding), offset),
         Failure::Decode(error) => classify_decode(&error, offset),
-        Failure::Allocation(error) => physical(error),
+        Failure::Allocation(error) => error.into(),
         Failure::Write(error) => physical(error),
     }
 }
@@ -1118,12 +1126,15 @@ fn stop(reason: ConversionReason, offset: u64) -> ConversionError {
 }
 
 fn physical(error: impl Error + Send + Sync + 'static) -> ConversionError {
-    ConversionError::Physical(Box::new(error))
+    match purrdf_lex::allocation::try_boxed(error) {
+        Ok(cause) => ConversionError::Physical(cause),
+        Err(cause) => ConversionError::Allocation(cause),
+    }
 }
 
 impl From<TryReserveError> for ConversionError {
     fn from(error: TryReserveError) -> Self {
-        physical(error)
+        Self::Allocation(error)
     }
 }
 
@@ -1640,15 +1651,6 @@ mod tests {
 
     #[test]
     fn physical_decode_failure_survives_an_exhausted_read_allowance() {
-        struct RefusedStorage;
-        impl io::Read for RefusedStorage {
-            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-                Err(io::Error::other(
-                    Vec::<u8>::new().try_reserve(usize::MAX).unwrap_err(),
-                ))
-            }
-        }
-
         let mut capacity = ConversionCapacity::default();
         capacity.read.payload.decoded_bytes_per_read = 0;
         let mut fold = SourceFold::default();
@@ -1658,7 +1660,12 @@ mod tests {
                 cause: Box::new(cause),
             }))
         };
-        let refusal = cbor::read_from(&mut RefusedStorage, cbor::Limits::DEFAULT).unwrap_err();
+        let allocation = Vec::<u8>::new().try_reserve(usize::MAX).unwrap_err();
+        assert!(matches!(
+            fold.account_decoded(Err(allocation.clone().into()), 7, capacity),
+            Err(ConversionError::Allocation(cause)) if cause == allocation
+        ));
+        let refusal = cbor::DecodeError::allocation(allocation, 0);
         assert!(matches!(
             fold.account_decoded(damaged(refusal.clone()), 7, capacity),
             Err(ConversionError::Physical(error)) if matches!(

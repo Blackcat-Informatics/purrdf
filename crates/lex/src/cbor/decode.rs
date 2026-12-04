@@ -52,6 +52,8 @@ pub enum DecodeErrorKind {
         /// The cap that was exceeded.
         limit: usize,
     },
+    /// Inspection of the item could not reserve working storage.
+    Allocation(std::collections::TryReserveError),
     /// A length or a decoder reservation exceeds available addressable storage.
     TooLong,
     /// The item is well-formed but not in core deterministic encoding (RFC
@@ -101,6 +103,11 @@ impl DecodeError {
         }
     }
 
+    /// Retain a storage refusal encountered while inspecting an item at `offset`.
+    pub const fn allocation(cause: std::collections::TryReserveError, offset: usize) -> Self {
+        Self::new(DecodeErrorKind::Allocation(cause), offset)
+    }
+
     /// What is wrong.
     pub fn kind(&self) -> DecodeErrorKind {
         self.kind.clone()
@@ -135,6 +142,7 @@ fn display_error(
         DecodeErrorKind::Depth { limit } => {
             write!(f, "more than {limit} nested arrays, maps and tags")
         }
+        DecodeErrorKind::Allocation(cause) => write!(f, "{cause}"),
         DecodeErrorKind::TooLong => f.write_str("a length exceeds the address space"),
         DecodeErrorKind::NotDeterministic(rule) => {
             write!(f, "not deterministically encoded: {rule}")
@@ -161,6 +169,7 @@ fn display_error(
 crate::error_source!(DecodeError => {
     Self { stack_reserve: Some(cause), .. } => cause,
     Self { kind: DecodeErrorKind::Io(cause), .. } => cause,
+    Self { kind: DecodeErrorKind::Allocation(cause), .. } => cause,
 });
 
 impl purrdf_hash::error::StructuredError for DecodeErrorKind {
@@ -169,6 +178,7 @@ impl purrdf_hash::error::StructuredError for DecodeErrorKind {
         Malformed(rule) => "cbor-malformed" { "rule" => Text(rule) },
         InvalidUtf8 => "cbor-invalid-utf8" {},
         Depth { limit } => "cbor-depth-limit" { "limit" => Unsigned(*limit as u128) },
+        Allocation(cause) => "cbor-inspection-allocation" { "cause" => Cause(cause) },
         TooLong => "cbor-length-overflow" {},
         NotDeterministic(rule) => "cbor-not-deterministic" { "rule" => Text(rule) },
         Trailing => "cbor-trailing-data" {},
