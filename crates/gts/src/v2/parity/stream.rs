@@ -286,51 +286,10 @@ impl<'a> ParityStream<'a> {
         nesting_depth: Option<usize>,
     ) -> Result<(), ReadFailure> {
         use ParityFindingKind as Kind;
-        let mut protected_end = self.opener_length;
-        let mut has_parity = false;
-        let mut candidates = Vec::new();
-        for pending in &self.pending {
-            let mut report = |kind| {
-                push(
-                    findings,
-                    ParityFinding {
-                        offset: pending.offset,
-                        kind,
-                    },
-                )
-            };
-            match &pending.check {
-                ParityCheck::UnknownGeometry { code, report: true } => {
-                    report(Kind::UnknownGeometry(*code))?;
-                    continue;
-                }
-                ParityCheck::UnknownGeometry { .. } => continue,
-                ParityCheck::Damaged => report(Kind::Damaged)?,
-                ParityCheck::Unchecked(reason) => report(Kind::Unchecked(*reason))?,
-                ParityCheck::Table {
-                    table,
-                    payload_damaged,
-                } => {
-                    if *payload_damaged {
-                        report(Kind::Damaged)?;
-                    }
-                    if let Some(end) =
-                        self.check_span(bytes, pending, table, report, &mut candidates)?
-                    {
-                        protected_end = protected_end.max(end);
-                    }
-                }
-            }
-            has_parity = true;
-        }
-        SegmentInput {
-            original: bytes,
-            items: &self.items,
-            opener: self.opener,
-            registry: self.registry,
-            nesting_depth,
-        }
-        .verify(&mut candidates, budget)?;
+        let (protected_end, has_parity, candidates) =
+            self.check_pending(bytes, budget, nesting_depth, |finding| {
+                push(findings, finding)
+            })?;
         for candidate in candidates {
             let kind = if let Some(failure) = candidate.failure {
                 Kind::RepairFailed(failure)
@@ -366,6 +325,71 @@ impl<'a> ParityStream<'a> {
             )?;
         }
         Ok(())
+    }
+
+    /// Determine whether closing the observed prefix would refuse decoded
+    /// work. Preserve the live budget and do not produce a repaired file.
+    pub(in crate::v2) fn close_refuses_total(
+        &self,
+        bytes: &[u8],
+        mut budget: PayloadBudget,
+        nesting_depth: Option<usize>,
+    ) -> Result<bool, ReadFailure> {
+        self.check_pending(bytes, &mut budget, nesting_depth, |_| Ok(()))?;
+        Ok(budget.total_refused())
+    }
+
+    fn check_pending(
+        &self,
+        bytes: &[u8],
+        budget: &mut PayloadBudget,
+        nesting_depth: Option<usize>,
+        mut emit: impl FnMut(ParityFinding) -> Result<(), TryReserveError>,
+    ) -> Result<(usize, bool, Vec<Candidate>), ReadFailure> {
+        use ParityFindingKind as Kind;
+        let mut protected_end = self.opener_length;
+        let mut has_parity = false;
+        let mut candidates = Vec::new();
+        for pending in &self.pending {
+            let mut report = |kind| {
+                emit(ParityFinding {
+                    offset: pending.offset,
+                    kind,
+                })
+            };
+            match &pending.check {
+                ParityCheck::UnknownGeometry { code, report: true } => {
+                    report(Kind::UnknownGeometry(*code))?;
+                    continue;
+                }
+                ParityCheck::UnknownGeometry { .. } => continue,
+                ParityCheck::Damaged => report(Kind::Damaged)?,
+                ParityCheck::Unchecked(reason) => report(Kind::Unchecked(*reason))?,
+                ParityCheck::Table {
+                    table,
+                    payload_damaged,
+                } => {
+                    if *payload_damaged {
+                        report(Kind::Damaged)?;
+                    }
+                    if let Some(end) =
+                        self.check_span(bytes, pending, table, report, &mut candidates)?
+                    {
+                        protected_end = protected_end.max(end);
+                    }
+                }
+            }
+            has_parity = true;
+        }
+        SegmentInput {
+            original: bytes,
+            items: &self.items,
+            opener: self.opener,
+            registry: self.registry,
+            nesting_depth,
+        }
+        .verify(&mut candidates, budget)?;
+        Ok((protected_end, has_parity, candidates))
     }
 
     fn check_span(

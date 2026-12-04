@@ -1,0 +1,863 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! Checked append at the public segment writer boundary.
+
+use purrdf_gts::v2::{
+    AppendOutcome, CheckedAppend, DisplacedAppend, FrameField, FramingDamage, Item, Line,
+    LinkState, PayloadBudget, RdfFold, ReadGraph, ReadLimits, ResyncScan, SegmentWriteError,
+    SegmentWriter, SignatureInputs, SourceReadFailure, Term, WholeFileRead, append_checked,
+    append_checked_with, read_second_only_with_file_outcome,
+};
+use std::borrow::Cow;
+use std::io::Write;
+use std::num::NonZeroUsize;
+
+#[test]
+fn checked_append_defines_row_terms_inside_the_new_scope() {
+    const FIRST: &str = "https://example.org/first";
+    const SECOND: &str = "https://example.org/second";
+    const PREDICATE: &str = "https://example.org/p";
+    const OBJECT: &str = "https://example.org/o";
+    let quad = |subject: &'static str| {
+        let mut fold = RdfFold::default();
+        let terms = [subject, PREDICATE, OBJECT]
+            .map(|iri| fold.intern_term(Term::Iri(Cow::Borrowed(iri))).unwrap());
+        fold.add_line(Line::Quad(terms, None)).unwrap();
+        fold
+    };
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_rdf(&quad(FIRST)).unwrap();
+    writer.add_commit().unwrap();
+    let prefix = writer.into_inner();
+    let limits = ReadLimits::default();
+    let keys = SignatureInputs::default();
+    let CheckedAppend::Opened { outcome, writer } = append_checked_with(
+        prefix.clone(),
+        prefix,
+        None,
+        limits,
+        &keys,
+        None,
+        NonZeroUsize::MIN,
+        &mut [0; 2048],
+        |staged| {
+            staged.add_rdf(&quad(SECOND))?;
+            staged.add_commit()?;
+            Ok(())
+        },
+        |file, bytes| {
+            file.write_all(bytes)?;
+            Ok(file.len() as u64)
+        },
+    )
+    .unwrap() else {
+        panic!("the complete RDF segment must allow a checked append");
+    };
+    assert_eq!(outcome, AppendOutcome::Appended);
+    let file = writer.into_inner();
+    let WholeFileRead::Opened(read) =
+        read_second_only_with_file_outcome(&file, limits, &keys, None).unwrap()
+    else {
+        panic!("both self-contained dictionaries must be readable");
+    };
+    let ReadGraph::Second(graph) = read.graph else {
+        panic!("expected the generation 2 graph");
+    };
+    assert_eq!(
+        graph.invalid_commits,
+        [] as [(usize, purrdf_gts::v2::CommitCheck); 0]
+    );
+    let fold = graph.into_complete_rdf().unwrap();
+    let mut quads: Vec<_> = fold
+        .lines()
+        .map(|line| {
+            let Line::Quad(terms, None) = line else {
+                panic!("expected an RDF quad in the default graph");
+            };
+            terms.map(|id| match fold.term(id).unwrap() {
+                Term::Iri(iri) => iri.as_ref(),
+                _ => panic!("expected a locally defined IRI"),
+            })
+        })
+        .collect();
+    quads.sort_unstable();
+    assert_eq!(
+        quads,
+        [[FIRST, PREDICATE, OBJECT], [SECOND, PREDICATE, OBJECT]]
+    );
+}
+
+#[test]
+fn length_only_resync_matches_the_frozen_bytes_and_opens_a_writable_segment() {
+    let expected = include_bytes!("fixtures/v2/P1/append-resync-length-only.bin");
+    let offset = 12;
+    let mut writer = SegmentWriter::append_resync(
+        expected[..offset].to_vec(),
+        offset as u64,
+        NonZeroUsize::MIN,
+        |file, bytes| {
+            assert_eq!(bytes, &expected[offset..]);
+            file.write_all(bytes)?;
+            Ok(file.len() as u64)
+        },
+    )
+    .unwrap();
+    writer.add_blob(b"content after restart", None).unwrap();
+    let bytes = writer.into_inner();
+    let limits = ReadLimits::default();
+    let keys = SignatureInputs::default();
+    let WholeFileRead::Opened(result) =
+        read_second_only_with_file_outcome(&bytes, limits, &keys, None).unwrap()
+    else {
+        panic!("reader must find the placed opener");
+    };
+    let ReadGraph::Second(graph) = result.graph else {
+        panic!("expected the generation 2 graph");
+    };
+    assert_eq!(
+        graph.blobs.last().unwrap().bytes.as_ref(),
+        b"content after restart"
+    );
+}
+
+#[test]
+fn length_only_resync_retains_the_displaced_opener_and_chains_from_the_fresh_one() {
+    let expected = include_bytes!("fixtures/v2/P1/append-resync-fresh-after-pad.framing.bin");
+    let original_end = 209;
+    let displaced_at = 214;
+    let fresh_at = 279;
+    let fresh_len = Item::first(&expected[fresh_at..])
+        .unwrap()
+        .unwrap()
+        .bytes()
+        .len();
+    let expected = &expected[..fresh_at + fresh_len];
+    let mut writes = 0;
+    let writer = SegmentWriter::append_resync(
+        expected[..original_end].to_vec(),
+        original_end as u64,
+        NonZeroUsize::MIN,
+        |file, item| {
+            let (start, end) = if writes == 0 {
+                file.write_all(&expected[original_end..displaced_at])?;
+                (displaced_at, fresh_at)
+            } else {
+                (fresh_at, expected.len())
+            };
+            assert_eq!(item, &expected[start..end]);
+            file.write_all(item)?;
+            writes += 1;
+            Ok(file.len() as u64)
+        },
+    )
+    .unwrap();
+    let head = *writer.head().unwrap();
+    let file = writer.into_inner();
+    assert_eq!(writes, 2);
+    assert_eq!(file.as_slice(), expected);
+    let mut budget = PayloadBudget::new(ReadLimits::default().second_generation.payload);
+    let recovered = ResyncScan::new(&file)
+        .scan(displaced_at..file.len(), &mut budget)
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.offset, fresh_at);
+    assert_eq!(recovered.header.identifier(), Some(head));
+}
+
+#[test]
+fn resync_and_initial_frames_share_the_append_and_rebind_after_displacement() {
+    let prefix = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+    let length = prefix.len() as u64;
+    let initial = |writer: &mut SegmentWriter<std::io::Cursor<&mut [u8]>>| {
+        writer.add_blob(b"initial content", None)?;
+        Ok(())
+    };
+    let mut too_short = [0; 96];
+    let error = SegmentWriter::append_resync_with(
+        prefix.clone(),
+        length,
+        NonZeroUsize::MIN,
+        &mut too_short,
+        initial,
+        |_, _| panic!("staging a partial frame must not append"),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        SegmentWriteError::Io(cause)
+            if cause.kind() == std::io::ErrorKind::WriteZero
+    ));
+
+    let mut scratch = [0; 1024];
+    let mut placements = Vec::new();
+    let mut writer = SegmentWriter::append_resync_with(
+        prefix,
+        length,
+        NonZeroUsize::MIN,
+        &mut scratch,
+        initial,
+        |file, bytes| {
+            if placements.is_empty() {
+                // A different writer advances the file before our first write.
+                file.push(0);
+            }
+            let opener = Item::first(bytes).unwrap().unwrap();
+            let frame = Item::first(&bytes[opener.bytes().len()..])
+                .unwrap()
+                .unwrap();
+            assert!(frame.frame().unwrap().is_some());
+            assert_eq!(opener.bytes().len() + frame.bytes().len(), bytes.len());
+            placements.push(file.len());
+            file.write_all(bytes)?;
+            Ok(file.len() as u64)
+        },
+    )
+    .unwrap();
+    assert_eq!(placements.len(), 2);
+    writer.add_blob(b"following content", None).unwrap();
+    writer.add_commit().unwrap();
+    let bytes = writer.into_inner();
+    let limits = ReadLimits::default();
+    let mut budget = PayloadBudget::new(limits.second_generation.payload);
+    let recovered = ResyncScan::new(&bytes)
+        .scan(placements[0]..bytes.len(), &mut budget)
+        .unwrap()
+        .unwrap();
+    let fresh = placements[1];
+    assert_eq!(recovered.offset, fresh);
+    let keys = SignatureInputs::default();
+    let WholeFileRead::Opened(read) =
+        read_second_only_with_file_outcome(&bytes, limits, &keys, None).unwrap()
+    else {
+        panic!("the corrected initial frames and their commit must be readable");
+    };
+    let ReadGraph::Second(graph) = read.graph else {
+        panic!("expected a generation 2 graph");
+    };
+    assert_eq!(
+        graph.blobs.last().unwrap().bytes.as_ref(),
+        b"following content"
+    );
+    assert!(
+        graph
+            .blobs
+            .iter()
+            .any(|blob| blob.bytes.as_ref() == b"initial content")
+    );
+    assert_eq!(
+        graph.invalid_commits,
+        [] as [(usize, purrdf_gts::v2::CommitCheck); 0]
+    );
+    let committed = graph.segment_durability.last().unwrap();
+    assert_eq!(committed.committed_frames, 3);
+    assert!(committed.uncommitted_tail.is_none());
+}
+
+#[test]
+fn checked_append_matches_the_filled_opener_and_uses_it_for_new_frames() {
+    let expected = include_bytes!("fixtures/v2/P1/append-check-filler.bin");
+    let prefix_end = 398;
+    let opener_start = 500;
+    let opener = Item::first(&expected[opener_start..]).unwrap().unwrap();
+    let opener_end = opener_start + opener.bytes().len();
+    let prefix = expected[..prefix_end].to_vec();
+    let keys = SignatureInputs::default();
+    let mut calls = 0;
+    let CheckedAppend::Opened {
+        outcome,
+        mut writer,
+    } = append_checked(
+        prefix.clone(),
+        prefix,
+        None,
+        ReadLimits::default(),
+        &keys,
+        None,
+        NonZeroUsize::MIN,
+        |file, bytes| {
+            calls += 1;
+            assert_eq!(bytes, &expected[prefix_end..opener_end]);
+            file.write_all(bytes)?;
+            Ok(file.len() as u64)
+        },
+    )
+    .unwrap()
+    else {
+        panic!("valid torn segment can be appended to");
+    };
+    assert_eq!(outcome, AppendOutcome::AppendedResync);
+    assert_eq!(calls, 1);
+    writer.add_blob(b"new segment content", None).unwrap();
+    let bytes = writer.into_inner();
+    let WholeFileRead::Opened(result) =
+        read_second_only_with_file_outcome(&bytes, ReadLimits::default(), &keys, None).unwrap()
+    else {
+        panic!("expected the appended file");
+    };
+    let ReadGraph::Second(graph) = result.graph else {
+        panic!("expected a generation 2 read");
+    };
+    assert_eq!(
+        graph.lineage_findings,
+        [] as [(usize, purrdf_gts::v2::LineageFinding); 0]
+    );
+    assert_eq!(
+        graph.blobs.last().unwrap().bytes.as_ref(),
+        b"new segment content"
+    );
+}
+
+#[test]
+fn checked_append_stages_filler_and_read_derived_opener_with_initial_frames() {
+    let expected = include_bytes!("fixtures/v2/P1/append-check-filler.bin");
+    let prefix_end = 398;
+    let opener_start = 500;
+    let opener = Item::first(&expected[opener_start..]).unwrap().unwrap();
+    let opener_end = opener_start + opener.bytes().len();
+    let prefix = expected[..prefix_end].to_vec();
+    let keys = SignatureInputs::default();
+    let limits = ReadLimits::default();
+    let mut scratch = [0; 1024];
+    let mut writes = 0;
+    let CheckedAppend::Opened {
+        outcome,
+        mut writer,
+    } = append_checked_with(
+        prefix.clone(),
+        prefix,
+        None,
+        limits,
+        &keys,
+        None,
+        NonZeroUsize::MIN,
+        &mut scratch,
+        |initial| {
+            initial.add_blob(b"first content after filler", None)?;
+            Ok(())
+        },
+        |file, bytes| {
+            writes += 1;
+            let opener_len = opener_end - prefix_end;
+            assert_eq!(&bytes[..opener_len], &expected[prefix_end..opener_end]);
+            let frame = Item::first(&bytes[opener_len..]).unwrap().unwrap();
+            assert!(frame.frame().unwrap().is_some());
+            assert_eq!(bytes.len(), opener_len + frame.bytes().len());
+            file.write_all(bytes)?;
+            Ok(file.len() as u64)
+        },
+    )
+    .unwrap()
+    else {
+        panic!("valid torn segment can be appended to");
+    };
+    assert_eq!(outcome, AppendOutcome::AppendedResync);
+    assert_eq!(writes, 1);
+    writer.add_commit().unwrap();
+    let file = writer.into_inner();
+    let WholeFileRead::Opened(read) =
+        read_second_only_with_file_outcome(&file, limits, &keys, None).unwrap()
+    else {
+        panic!("the staged segment must be readable");
+    };
+    let ReadGraph::Second(graph) = read.graph else {
+        panic!("expected a generation 2 graph");
+    };
+    assert_eq!(
+        graph.blobs.last().unwrap().bytes.as_ref(),
+        b"first content after filler"
+    );
+    assert_eq!(
+        graph.lineage_findings,
+        [] as [(usize, purrdf_gts::v2::LineageFinding); 0]
+    );
+    assert_eq!(graph.segment_durability.last().unwrap().committed_frames, 2);
+}
+
+#[test]
+fn an_item_refusal_does_not_bind_a_head_from_the_observed_prefix() {
+    let first = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+    let second = SegmentWriter::new(first).unwrap();
+    let expected_head = *second.head().unwrap();
+    let prefix = second.into_inner();
+    let placement = prefix.len();
+    let keys = SignatureInputs::default();
+    for (items, expected) in [(1, None), (3, Some(expected_head))] {
+        let mut limits = ReadLimits::default();
+        limits.second_generation.items = items;
+        let CheckedAppend::Opened { outcome, writer } = append_checked(
+            prefix.clone(),
+            prefix.clone(),
+            None,
+            limits,
+            &keys,
+            None,
+            NonZeroUsize::MIN,
+            |file, bytes| {
+                file.write_all(bytes)?;
+                Ok(file.len() as u64)
+            },
+        )
+        .unwrap() else {
+            panic!("both inputs are structurally appendable");
+        };
+        assert_eq!(outcome, AppendOutcome::Appended);
+        let file = writer.into_inner();
+        let mut budget = PayloadBudget::new(ReadLimits::default().second_generation.payload);
+        let candidate = ResyncScan::new(&file)
+            .scan(placement..placement + 1, &mut budget)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            candidate.header.lineage().map(|link| link.previous_head),
+            expected.as_ref().map(<[u8; 32]>::as_slice),
+        );
+    }
+}
+
+#[test]
+fn recovery_total_refusal_cannot_author_filler_for_a_later_tear() {
+    let ample = include_bytes!("fixtures/v2/P1/resync-filler-capacity-spent.ample.bin");
+    // The frozen file adds 102 filler bytes before the opener at 1143.
+    let prefix = &ample[..1041];
+    let keys = SignatureInputs::default();
+    for (decoded, filler) in [(4095, 0), (1 << 36, 102)] {
+        let mut limits = ReadLimits::default();
+        limits.second_generation.payload.decoded_bytes_per_read = decoded;
+        let CheckedAppend::Opened { writer, .. } = append_checked(
+            prefix.to_vec(),
+            prefix.to_vec(),
+            None,
+            limits,
+            &keys,
+            None,
+            NonZeroUsize::MIN,
+            |file, bytes| {
+                assert!(bytes[..filler].iter().all(|&byte| byte == 0));
+                assert_eq!(bytes[filler], 0x8b);
+                file.write_all(bytes)?;
+                Ok(file.len() as u64)
+            },
+        )
+        .unwrap() else {
+            panic!("the outcome is decided independently of the whole-read budget");
+        };
+        let file = writer.into_inner();
+        assert_eq!(&file[..prefix.len()], prefix);
+    }
+}
+
+#[test]
+fn checked_append_admits_the_exact_filler_cap_but_not_one_more_byte() {
+    let filled = include_bytes!("fixtures/v2/P1/resync-filler-cap.4094.bin");
+    let limits = ReadLimits::default();
+    let keys = SignatureInputs::default();
+    // Removing one more byte from the same torn payload would make the
+    // necessary completion one byte longer than the cap.
+    for (prefix_end, filler) in [(1104, 4096), (1103, 0)] {
+        let prefix = &filled[..prefix_end];
+        let CheckedAppend::Opened { outcome, writer } = append_checked(
+            prefix.to_vec(),
+            prefix.to_vec(),
+            None,
+            limits,
+            &keys,
+            None,
+            NonZeroUsize::MIN,
+            |file, bytes| {
+                assert!(bytes[..filler].iter().all(|&byte| byte == 0));
+                assert_eq!(bytes[filler], 0x8b);
+                file.write_all(bytes)?;
+                Ok(file.len() as u64)
+            },
+        )
+        .unwrap() else {
+            panic!("the torn file admits a resync append");
+        };
+        assert_eq!(outcome, AppendOutcome::AppendedResync);
+        let file = writer.into_inner();
+        assert_eq!(&file[..prefix_end], prefix);
+        assert!(placed_head_lineage(&file, prefix_end + filler).is_some());
+    }
+}
+
+#[test]
+fn earlier_damage_does_not_decide_whether_the_terminal_item_needs_filler() {
+    let filled = include_bytes!("fixtures/v2/P1/append-check-filler-after-damage.bin");
+    let recovered = include_bytes!("fixtures/v2/P1/append-check-recovery-resumed.bin");
+    let keys = SignatureInputs::default();
+    let limits = ReadLimits::default();
+    for (prefix, filler, expected_lineage) in [
+        (&filled[..804], 102, placed_head_lineage(filled, 906)),
+        (recovered.as_slice(), 0, None),
+    ] {
+        let CheckedAppend::Opened { outcome, writer } = append_checked(
+            prefix.to_vec(),
+            prefix.to_vec(),
+            None,
+            limits,
+            &keys,
+            None,
+            NonZeroUsize::MIN,
+            |file, bytes| {
+                assert!(bytes[..filler].iter().all(|&byte| byte == 0));
+                assert_eq!(bytes[filler], 0x8b);
+                file.write_all(bytes)?;
+                Ok(file.len() as u64)
+            },
+        )
+        .unwrap() else {
+            panic!("the structural decision remains appendable");
+        };
+        assert_eq!(outcome, AppendOutcome::AppendedResync);
+        let file = writer.into_inner();
+        let actual = placed_head_lineage(&file, prefix.len() + filler);
+        assert!(actual.is_some());
+        if let Some(expected) = expected_lineage {
+            assert_eq!(actual, Some(expected));
+        }
+    }
+}
+
+#[test]
+fn boundary_outcome_still_requires_filler_when_the_whole_read_ends_torn() {
+    let mut prefix = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+    // The structural walk skips one complete byte string. Recovery
+    // finds a placed opener in it and reads the bytes that follow it as
+    // a different item sequence.
+    let recovery_offset = prefix.len() + 2;
+    let opener = SegmentWriter::append_resync(
+        Vec::new(),
+        recovery_offset as u64,
+        NonZeroUsize::MIN,
+        |out, item| {
+            out.write_all(item)?;
+            Ok(recovery_offset as u64 + out.len() as u64)
+        },
+    )
+    .unwrap()
+    .into_inner();
+    let torn = [0x42, 0x00];
+    purrdf_lex::cbor::head::write_bytes(
+        &mut prefix,
+        &[opener.as_slice(), torn.as_slice()].concat(),
+    )
+    .unwrap();
+    let end = prefix.len();
+    let limits = ReadLimits::default();
+    let keys = SignatureInputs::default();
+    let framing_tail = |bytes: &[u8]| {
+        let WholeFileRead::Opened(read) =
+            read_second_only_with_file_outcome(bytes, limits, &keys, None).unwrap()
+        else {
+            panic!("expected a generation 2 file");
+        };
+        let ReadGraph::Second(graph) = read.graph else {
+            panic!("expected a generation 2 graph");
+        };
+        graph.framing_tail
+    };
+    assert!(matches!(
+        framing_tail(&prefix),
+        Some(FramingDamage::TornTail { offset, length }) if offset == end - torn.len()
+            && length == torn.len()
+    ));
+    let CheckedAppend::Opened { outcome, writer } = append_checked(
+        prefix.clone(),
+        prefix,
+        None,
+        limits,
+        &keys,
+        None,
+        NonZeroUsize::MIN,
+        |file, bytes| {
+            assert_eq!(&bytes[..2], &[0, 0x8b]);
+            file.write_all(bytes)?;
+            Ok(file.len() as u64)
+        },
+    )
+    .unwrap() else {
+        panic!("the structural boundary admits an append");
+    };
+    assert_eq!(outcome, AppendOutcome::Appended);
+    assert!(framing_tail(&writer.into_inner()).is_none());
+}
+
+fn placed_head_lineage(bytes: &[u8], offset: usize) -> Option<purrdf_gts::v2::Lineage<&[u8]>> {
+    let mut budget = PayloadBudget::new(ReadLimits::default().second_generation.payload);
+    ResyncScan::new(bytes)
+        .scan(offset..offset + 1, &mut budget)
+        .unwrap()
+        .unwrap()
+        .header
+        .lineage()
+}
+
+#[test]
+fn the_completed_item_can_heal_its_predecessor_before_append_lineage_is_chosen() {
+    let mut source =
+        include_bytes!("fixtures/v2/P7/composite/canonical__check__signature-added.bin").as_slice();
+    let signatures = loop {
+        let item = Item::first(source)
+            .unwrap()
+            .expect("fixture carries a signature array");
+        if let Some(frame) = item.frame().unwrap() {
+            let signatures = frame.field(FrameField::Signatures);
+            if signatures != [0x80] {
+                break signatures;
+            }
+        }
+        source = &source[item.bytes().len()..];
+    };
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_blob(b"predecessor", None).unwrap();
+    writer.add_blob(b"witness", None).unwrap();
+    let expected_head = *writer.head().unwrap();
+    let mut prefix = writer.into_inner();
+    let first = Item::first(&prefix).unwrap().unwrap().bytes().len();
+    let predecessor = Item::first(&prefix[first..])
+        .unwrap()
+        .unwrap()
+        .frame()
+        .unwrap()
+        .unwrap();
+    let id = predecessor.field(FrameField::Identifier);
+    let corrupted = id.as_ptr().addr() - prefix.as_ptr().addr() + id.len() - 1;
+    prefix[corrupted] ^= 1;
+    assert_eq!(prefix.pop(), Some(0x80));
+    prefix.extend_from_slice(&signatures[..signatures.len() - 1]);
+
+    let keys = SignatureInputs::default();
+    let limits = ReadLimits::default();
+    let read_prefix = |bytes: &[u8]| {
+        let WholeFileRead::Opened(result) =
+            read_second_only_with_file_outcome(bytes, limits, &keys, None).unwrap()
+        else {
+            panic!("expected the generation 2 file");
+        };
+        let ReadGraph::Second(graph) = result.graph else {
+            panic!("expected the generation 2 graph");
+        };
+        (graph.frame_wire[0].link, graph.lineage_findings)
+    };
+    assert_eq!(read_prefix(&prefix).0, LinkState::Broken);
+    let CheckedAppend::Opened { writer, .. } = append_checked(
+        prefix.clone(),
+        prefix.clone(),
+        None,
+        limits,
+        &keys,
+        None,
+        NonZeroUsize::MIN,
+        |file, bytes| {
+            assert_eq!(&bytes[..2], &[0, 0x8b]);
+            file.write_all(bytes)?;
+            Ok(file.len() as u64)
+        },
+    )
+    .unwrap() else {
+        panic!("the torn witness can be completed");
+    };
+    let file = writer.into_inner();
+    let placement = prefix.len() + 1;
+    let mut budget = PayloadBudget::new(limits.second_generation.payload);
+    let candidate = ResyncScan::new(&file)
+        .scan(placement..placement + 1, &mut budget)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        candidate.header.lineage().unwrap().previous_head,
+        expected_head
+    );
+    let (link, findings) = read_prefix(&file);
+    assert_eq!(link, LinkState::Healed);
+    assert_eq!(findings, [] as [(usize, purrdf_gts::v2::LineageFinding); 0]);
+}
+
+#[test]
+fn unreadable_segment_still_gets_filler_but_cannot_supply_lineage() {
+    let fixture = include_bytes!("fixtures/v2/P1/resync-filler-unreadable-segment.whole.bin");
+    let prefix_end = 286;
+    let opener_at = 453;
+    let prefix = &fixture[..prefix_end];
+    let limits = ReadLimits::default();
+    let keys = SignatureInputs::default();
+    let CheckedAppend::Opened { outcome, writer } = append_checked(
+        prefix.to_vec(),
+        prefix.to_vec(),
+        None,
+        limits,
+        &keys,
+        None,
+        NonZeroUsize::MIN,
+        |file, bytes| {
+            let filler = opener_at - prefix_end;
+            assert_eq!(&bytes[..filler], &fixture[prefix_end..opener_at]);
+            assert_eq!(bytes[filler], 0x8b);
+            file.write_all(bytes)?;
+            Ok(file.len() as u64)
+        },
+    )
+    .unwrap() else {
+        panic!("an unreadable opener need not prevent filling a later torn item");
+    };
+    assert_eq!(outcome, AppendOutcome::AppendedResync);
+    let file = writer.into_inner();
+    assert!(placed_head_lineage(&file, opener_at).is_none());
+    let WholeFileRead::Opened(read) =
+        read_second_only_with_file_outcome(&file, limits, &keys, None).unwrap()
+    else {
+        panic!("the new opener must be readable");
+    };
+    let ReadGraph::Second(graph) = read.graph else {
+        panic!("expected a generation 2 graph");
+    };
+    assert_eq!(graph.resync_openers[0].offset, opener_at);
+    assert_eq!(
+        graph.resync_openers[0].reach,
+        purrdf_gts::v2::ResyncReach::Walked
+    );
+}
+
+#[test]
+fn checked_append_distinguishes_a_readable_end_from_empty_torn_and_unreadable_ends() {
+    let source = include_bytes!("fixtures/v2/P1/append-read-failed.fail-after-header.bin");
+    let opener = Item::first(source).unwrap().unwrap();
+    let readable = opener.bytes();
+    let readable_head = purrdf_gts::v2::Header::decode(opener)
+        .unwrap()
+        .identifier()
+        .unwrap();
+    let torn = include_bytes!("fixtures/v2/P1/append-torn-first-header.ten.bin");
+    let unreadable = include_bytes!("fixtures/v2/P1/append-segment-unreadable-head.file.bin");
+    let later_unreadable = [readable, unreadable.as_slice()].concat();
+    let keys = SignatureInputs::default();
+    for (prefix, expected, expected_head) in [
+        (&[][..], AppendOutcome::Appended, None),
+        (readable, AppendOutcome::Appended, Some(readable_head)),
+        (&[0x8b, 5, 0x1a], AppendOutcome::AppendedResync, None),
+        (torn.as_slice(), AppendOutcome::AppendedResync, None),
+        (later_unreadable.as_slice(), AppendOutcome::Appended, None),
+    ] {
+        let CheckedAppend::Opened { outcome, writer } = append_checked(
+            prefix.to_vec(),
+            prefix.to_vec(),
+            None,
+            ReadLimits::default(),
+            &keys,
+            None,
+            NonZeroUsize::MIN,
+            |file, bytes| {
+                assert_eq!(bytes[0], 0x8b, "these cases do not admit filler");
+                file.write_all(bytes)?;
+                Ok(file.len() as u64)
+            },
+        )
+        .unwrap() else {
+            panic!("this prefix permits an append");
+        };
+        assert_eq!(outcome, expected);
+        let file = writer.into_inner();
+        assert_eq!(&file[..prefix.len()], prefix);
+        let lineage = placed_head_lineage(&file, prefix.len());
+        assert_eq!(
+            lineage.map(|link| (link.previous_head, link.ordinal.get())),
+            expected_head.as_ref().map(|head| (head.as_slice(), 1))
+        );
+    }
+}
+
+#[test]
+fn a_failed_resync_correction_reports_the_last_confirmed_write() {
+    for refuse_staging in [false, true] {
+        let mut staged = 0;
+        let mut written = 0;
+        let error = SegmentWriter::append_resync_with(
+            Vec::new(),
+            0,
+            NonZeroUsize::MIN,
+            &mut [0; 1024],
+            |writer| {
+                staged += 1;
+                if refuse_staging && staged == 2 {
+                    return Err(SegmentWriteError::IncompleteFrame);
+                }
+                writer.add_blob(b"initial content", None)?;
+                Ok(())
+            },
+            |sink, bytes| {
+                // A concurrent writer lands an opaque item before this write.
+                sink.push(0);
+                sink.write_all(bytes)?;
+                written = sink.len() as u64;
+                Ok(written)
+            },
+        )
+        .unwrap_err();
+        let SegmentWriteError::Io(error) = error else {
+            panic!("a confirmed displacement must be reported with the write error");
+        };
+        let progress = error
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<DisplacedAppend<SegmentWriteError>>())
+            .unwrap();
+        assert_eq!(staged, 2);
+        assert_eq!(progress.confirmed_end, written);
+        if refuse_staging {
+            assert!(matches!(progress.cause, SegmentWriteError::IncompleteFrame));
+        } else {
+            assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+            assert!(matches!(
+                &progress.cause,
+                SegmentWriteError::Io(cause) if cause.kind() == std::io::ErrorKind::WouldBlock
+            ));
+        }
+    }
+}
+
+#[test]
+fn checked_append_writes_nothing_after_a_source_or_generation_refusal() {
+    let keys = SignatureInputs::default();
+    for (prefix, source_failure, expected) in [
+        (vec![1], None, AppendOutcome::RefusedGeneration),
+        (vec![0x8b, 5, 0x5a], None, AppendOutcome::RefusedGeneration),
+        (
+            include_bytes!("fixtures/v2/P1/append-generation.header-generation-3.bin").to_vec(),
+            None,
+            AppendOutcome::RefusedGeneration,
+        ),
+        (
+            vec![],
+            Some(SourceReadFailure {
+                offset: 0,
+                length: 11,
+            }),
+            AppendOutcome::RefusedRead,
+        ),
+        (
+            include_bytes!("fixtures/v2/P1/append-read-failed.fail-after-header.bin")[..11]
+                .to_vec(),
+            Some(SourceReadFailure {
+                offset: 11,
+                length: 11,
+            }),
+            AppendOutcome::RefusedRead,
+        ),
+    ] {
+        let CheckedAppend::Refused { outcome, sink } = append_checked(
+            Vec::<u8>::new(),
+            prefix,
+            source_failure,
+            ReadLimits::default(),
+            &keys,
+            None,
+            NonZeroUsize::MIN,
+            |_, _| panic!("the refusal must precede any append"),
+        )
+        .unwrap() else {
+            panic!("expected the append refusal");
+        };
+        assert_eq!(outcome, expected);
+        assert_eq!(sink.as_slice(), &[] as &[u8]);
+    }
+}

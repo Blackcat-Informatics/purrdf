@@ -135,6 +135,10 @@ impl FormedBudget {
         self.charged
     }
 
+    pub(in crate::v2) const fn total_refused(&self) -> bool {
+        self.refused
+    }
+
     fn accept(&mut self, bytes: u128) -> Result<u64, ContentError> {
         let total = u128::from(self.charged) + bytes;
         if !self.refused && total <= u128::from(self.limit) {

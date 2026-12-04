@@ -11,6 +11,9 @@ use super::{
 };
 use crate::v2::fields::{push, write_option, write_uint};
 
+pub(in crate::v2) const UNDELIMITABLE_INPUT: u64 = 8;
+pub(in crate::v2) const TORN_TAIL: u64 = 9;
+
 /// The extent of an input request that failed rather than delivering bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SourceReadFailure {
@@ -232,8 +235,10 @@ impl FileReportFinding {
             Self::Empty => (1, None, None, None, None),
             Self::Foreign(length) => (2, None, Some(0), Some(length), None),
             Self::Unsupported(length) => (3, None, Some(0), Some(length), None),
-            Self::Undelimitable(offset, length) => (8, None, Some(offset), Some(length), None),
-            Self::Torn(offset, length) => (9, None, Some(offset), Some(length), None),
+            Self::Undelimitable(offset, length) => {
+                (UNDELIMITABLE_INPUT, None, Some(offset), Some(length), None)
+            }
+            Self::Torn(offset, length) => (TORN_TAIL, None, Some(offset), Some(length), None),
             Self::ReadFailed(offset, length) => (10, None, Some(offset), Some(length), None),
             Self::ItemCount {
                 offset,
@@ -375,6 +380,23 @@ impl UnprotectedTail {
 }
 
 impl RdfGraph<'_> {
+    pub(in crate::v2) fn recovered_framing_damage(
+        &self,
+        resynchronizations: usize,
+        parity_recoveries: usize,
+    ) -> impl Iterator<Item = FramingDamage> + '_ {
+        self.resynchronizations
+            .iter()
+            .take(resynchronizations)
+            .filter_map(|resumption| resumption.damage)
+            .chain(
+                self.parity_recoveries
+                    .iter()
+                    .take(parity_recoveries)
+                    .map(|resumption| resumption.damage),
+            )
+    }
+
     /// The request that ended this whole read, when the source failed.
     #[must_use]
     pub const fn source_read_failure(&self) -> Option<SourceReadFailure> {
@@ -403,14 +425,7 @@ impl RdfGraph<'_> {
     /// Returns the allocation failure if the findings cannot be retained.
     pub fn framing_findings(&self) -> Result<Vec<FileFinding>, TryReserveError> {
         let damage = self
-            .resynchronizations
-            .iter()
-            .filter_map(|resumption| resumption.damage)
-            .chain(
-                self.parity_recoveries
-                    .iter()
-                    .map(|resumption| resumption.damage),
-            )
+            .recovered_framing_damage(self.resynchronizations.len(), self.parity_recoveries.len())
             .chain(self.framing_tail);
         let mut findings = Vec::new();
         for damage in damage {

@@ -226,6 +226,10 @@ impl RebuildBudget {
         }
     }
 
+    pub(super) const fn total_refused(&self) -> bool {
+        self.remaining.is_none()
+    }
+
     pub(super) const fn admitted(&self) -> u64 {
         self.admitted
     }
