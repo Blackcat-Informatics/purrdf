@@ -571,6 +571,8 @@ pub(crate) fn decode_chain_with_decrypt_bounded_observed<E>(
 
 #[cfg(test)]
 mod tests {
+    use purrdf_zstd::encoding::compress_to_vec;
+
     use super::*;
 
     #[test]

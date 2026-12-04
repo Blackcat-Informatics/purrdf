@@ -1782,15 +1782,6 @@ enum Held<'a> {
     Owned(SnapshotBuilder),
 }
 
-impl Held<'_> {
-    fn get(&self) -> &SnapshotBuilder {
-        match self {
-            Self::Borrowed(builder) => builder,
-            Self::Owned(builder) => builder,
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn emit_held(
     held: Held<'_>,
@@ -1807,7 +1798,11 @@ fn emit_held(
     // TERMINAL POISON. Rollback restored the last accepted tables, but publishing
     // that accepted subset would omit content the caller requested. Refuse before
     // inspecting any authoring configuration, retaining the original failure.
-    if let Some(poison) = held.get().poison() {
+    let builder: &SnapshotBuilder = match &held {
+        Held::Borrowed(builder) => builder,
+        Held::Owned(builder) => builder,
+    };
+    if let Some(poison) = builder.poison() {
         let cause = purrdf_lex::allocation::retain_native_cause(poison.clone())
             .map_err(GtsEmitError::Storage)?;
         return Err(GtsEmitError::Poisoned(cause));
