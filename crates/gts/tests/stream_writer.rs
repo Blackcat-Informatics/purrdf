@@ -30,6 +30,65 @@ fn signing_key() -> SigningKey {
     SigningKey::from_bytes(&[41; 32])
 }
 
+#[test]
+fn canonical_payload_keeps_the_signed_structured_frame_and_chain() {
+    use purrdf_lex::cbor::{DecodeErrorKind, canonical};
+
+    let mut reference = Writer::new(PROFILE);
+    let mut embedded = Writer::new(PROFILE);
+    reference.sign_with(signing_key(), KID);
+    embedded.sign_with(signing_key(), KID);
+
+    assert!(matches!(
+        embedded.add_frame_with_canonical_payload("meta", &[0xa1, 0x61, b'k', 0x61, 0xff], None),
+        Err(WriterError::CanonicalPayload(cause)) if cause.kind() == DecodeErrorKind::InvalidUtf8
+    ));
+    assert!(matches!(
+        embedded.add_frame_with_canonical_payload("meta", &[0xa1, 0x61, b'k', 0x18, 1], None),
+        Err(WriterError::CanonicalPayload(cause))
+            if matches!(cause.kind(), DecodeErrorKind::NotDeterministic(_))
+    ));
+
+    let payload = Value::Map(vec![("k".into(), "é".into())]);
+    let pub_meta = Some(Value::Map(vec![("label".into(), "structured".into())]));
+    let expected = reference.add_frame("meta", Some(payload.clone()), None, None, pub_meta.clone());
+    let id = embedded
+        .add_frame_with_canonical_payload("meta", &canonical(&payload), pub_meta)
+        .expect("valid deterministic item");
+    assert_eq!(id, expected);
+    reference.add_meta(Value::Map(vec![("next".into(), Value::Null)]));
+    embedded.add_meta(Value::Map(vec![("next".into(), Value::Null)]));
+    assert_eq!(embedded.into_bytes(), reference.into_bytes());
+}
+
+#[test]
+fn canonical_payload_reserves_frame_depth_and_preserves_float_identity() {
+    use purrdf_lex::cbor::{DecodeErrorKind, Limits};
+
+    let mut writer = Writer::new(PROFILE);
+    let mut nested = vec![0x81; Limits::DEFAULT.max_depth];
+    nested.push(0xf6);
+    assert!(matches!(
+        writer.add_frame_with_canonical_payload("meta", &nested, None),
+        Err(WriterError::CanonicalPayload(cause))
+            if matches!(cause.kind(), DecodeErrorKind::Depth { .. })
+    ));
+    writer
+        .add_frame_with_canonical_payload("meta", &nested[1..], None)
+        .expect("one fewer array leaves room for the frame map");
+
+    let single_nan = [0xfa, 0x7f, 0x80, 0, 1];
+    assert!(matches!(
+        writer.add_frame_with_canonical_payload("meta", &single_nan, None),
+        Err(WriterError::CanonicalPayload(cause))
+            if matches!(cause.kind(), DecodeErrorKind::NotDeterministic(_))
+    ));
+    let half_nan = [0xf9, 0x7e, 0];
+    writer
+        .add_frame_with_canonical_payload("meta", &half_nan, None)
+        .expect("the portable canonical spelling remains accepted");
+}
+
 /// Deterministic bytes with enough structure to compress.
 fn bytes(len: usize, seed: u8) -> Vec<u8> {
     (0..len)

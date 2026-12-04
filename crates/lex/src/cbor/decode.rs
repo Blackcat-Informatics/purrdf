@@ -404,6 +404,7 @@ type WalkSpan = (u64, u64);
 trait DecodeOutput {
     const WIDE: bool = false;
     const BITWISE_FLOATS: bool = false;
+    const EXACT_FLOAT_BYTES: bool = false;
     type Item;
     type Array: Default;
     type Map: Default;
@@ -444,12 +445,20 @@ impl<const BITWISE: bool> DecodeOutput for OwnedOutput<BITWISE> {
     }
 }
 
-struct SpanOutput<'a, F, const TRUSTED: bool, const WIDE: bool = false> {
+struct SpanOutput<
+    'a,
+    F,
+    const TRUSTED: bool,
+    const WIDE: bool = false,
+    const EXACT_FLOAT_BYTES: bool = false,
+> {
     depth: usize,
     visit: &'a mut F,
 }
 
-impl<F: FnMut(WalkSpan), const TRUSTED: bool, const WIDE: bool> SpanOutput<'_, F, TRUSTED, WIDE> {
+impl<F: FnMut(WalkSpan), const TRUSTED: bool, const WIDE: bool, const EXACT: bool>
+    SpanOutput<'_, F, TRUSTED, WIDE, EXACT>
+{
     fn record(&mut self, span: WalkSpan, depth: usize) {
         if depth == self.depth {
             (self.visit)(span);
@@ -457,10 +466,11 @@ impl<F: FnMut(WalkSpan), const TRUSTED: bool, const WIDE: bool> SpanOutput<'_, F
     }
 }
 
-impl<F: FnMut(WalkSpan), const TRUSTED: bool, const WIDE: bool> DecodeOutput
-    for SpanOutput<'_, F, TRUSTED, WIDE>
+impl<F: FnMut(WalkSpan), const TRUSTED: bool, const WIDE: bool, const EXACT: bool> DecodeOutput
+    for SpanOutput<'_, F, TRUSTED, WIDE, EXACT>
 {
     const WIDE: bool = WIDE;
+    const EXACT_FLOAT_BYTES: bool = EXACT;
     type Item = ();
     type Array = ();
     type Map = ();
@@ -519,7 +529,9 @@ fn string_value<S: Source, B: DecodeOutput + ?Sized>(
 }
 
 impl<S: Source, const BITWISE: bool> DecodeString<S> for OwnedOutput<BITWISE> {}
-impl<S: Source, F: FnMut(WalkSpan)> DecodeString<S> for SpanOutput<'_, F, false> {
+impl<S: Source, F: FnMut(WalkSpan), const EXACT: bool> DecodeString<S>
+    for SpanOutput<'_, F, false, false, EXACT>
+{
     fn string(
         &mut self,
         source: &mut S,
@@ -529,7 +541,8 @@ impl<S: Source, F: FnMut(WalkSpan)> DecodeString<S> for SpanOutput<'_, F, false>
         at: u64,
         depth: usize,
     ) -> Result<(), WalkError> {
-        if major != super::head::BYTES {
+        let text = major != super::head::BYTES;
+        if text && !(deterministic && source.consumed().is_some()) {
             return string_value(self, source, major, length, deterministic, at, depth);
         }
         string_chunks(
@@ -539,7 +552,18 @@ impl<S: Source, F: FnMut(WalkSpan)> DecodeString<S> for SpanOutput<'_, F, false>
             deterministic,
             at,
             true,
-            |source, len, _| source.skip_bytes(len),
+            |source, len, chunk_at| {
+                let start = source.offset() as usize;
+                source.skip_bytes(len)?;
+                if text {
+                    // Skipping established the full extent. The source keeps
+                    // exposing its original prefix through the current offset.
+                    let prefix = source.consumed().expect("the source retains its prefix");
+                    std::str::from_utf8(&prefix[start..])
+                        .map_err(|_| WalkError::new(DecodeErrorKind::InvalidUtf8, chunk_at))?;
+                }
+                Ok(())
+            },
         )?;
         self.record((at, source.offset()), depth);
         Ok(())
@@ -608,7 +632,7 @@ fn decode_item<S: Source>(
 /// Retains only open-container state and the current primitive. The existing
 /// string decoder can still own one complete string; this does not yet provide
 /// a borrowed-string decoder or a complete GTS memory bound.
-fn visit_prefix(
+fn visit_prefix<const DETERMINISTIC: bool>(
     bytes: &[u8],
     limits: Limits,
     depth: usize,
@@ -619,8 +643,8 @@ fn visit_prefix(
     decode_item_to(
         &mut source,
         limits,
-        false,
-        &mut SpanOutput::<_, false> {
+        DETERMINISTIC,
+        &mut SpanOutput::<_, false, false, DETERMINISTIC> {
             depth,
             visit: &mut record,
         },
@@ -848,11 +872,17 @@ fn decode_item_to<S: Source, B: DecodeString<S>>(
                 push_open(&mut open, Open::Tag { start: at, tag }, at)?;
                 continue;
             }
-            (7, Some(n)) => scalar(
-                output,
-                simple_or_float(initial, n, at, deterministic, B::BITWISE_FLOATS)?,
-                source.offset(),
-            ),
+            (7, Some(n)) => {
+                let value = simple_or_float(
+                    initial,
+                    n,
+                    at,
+                    deterministic,
+                    B::BITWISE_FLOATS,
+                    B::EXACT_FLOAT_BYTES,
+                )?;
+                scalar(output, value, source.offset())
+            }
             (0 | 1 | 6 | 7, None) => {
                 return Err(WalkError::new(
                     DecodeErrorKind::Malformed(
@@ -1044,7 +1074,16 @@ fn simple_or_float(
     at: u64,
     deterministic: bool,
     bitwise_floats: bool,
+    exact_float_bytes: bool,
 ) -> Result<Value, WalkError> {
+    if exact_float_bytes && initial == 0xfa && f32::from_bits(argument as u32).is_nan() {
+        // The ordinary reader widens 32-bit floats through native floating
+        // point, which need not preserve the NaN payload on every host.
+        return Err(WalkError::new(
+            DecodeErrorKind::NotDeterministic("a 32-bit NaN has no portable ordinary decoding"),
+            at,
+        ));
+    }
     let value = match initial & 31 {
         20 => Value::Bool(false),
         21 => Value::Bool(true),
@@ -1057,13 +1096,15 @@ fn simple_or_float(
         _ => Value::Float(f64::from_bits(argument)),
     };
     if deterministic && let Value::Float(float) = value {
-        let (_, shortest) = super::encode::float_item(float);
+        let (encoded, shortest) = super::encode::float_item(float);
         let width = match initial & 31 {
             25 => 3,
             26 => 5,
             _ => 9,
         };
-        if width != shortest {
+        if width != shortest
+            || (exact_float_bytes && encoded[1..shortest] != argument.to_be_bytes()[9 - width..])
+        {
             return Err(WalkError::new(
                 DecodeErrorKind::NotDeterministic("a float must use its shortest exact form"),
                 at,
@@ -1129,6 +1170,21 @@ pub fn decode_deterministic(bytes: &[u8], limits: Limits) -> Result<Value, Decod
         return Err(DecodeError::new(DecodeErrorKind::Trailing, source.pos));
     }
     Ok(value)
+}
+
+/// Validate one core deterministic CBOR item without building a value tree.
+/// Borrowed text is checked in place. Float bytes must survive ordinary
+/// decoding and canonical re-encoding unchanged. The 32-bit NaN encodings
+/// are refused because ordinary decoding can change the payload across hosts.
+///
+/// # Errors
+/// Returns syntax, deterministic encoding, depth, and trailing-data errors.
+pub fn validate_deterministic(bytes: &[u8], limits: Limits) -> Result<(), DecodeError> {
+    let end = visit_prefix::<true>(bytes, limits, 0, |_| {})?;
+    if end != bytes.len() {
+        return Err(DecodeError::new(DecodeErrorKind::Trailing, end));
+    }
+    Ok(())
 }
 
 /// Decode the next well-formed item from `reader`, reading exactly its bytes
@@ -1313,7 +1369,7 @@ pub fn borrowed_prefix(
     bytes: &[u8],
     limits: Limits,
 ) -> Result<(BorrowedItem<'_>, usize), DecodeError> {
-    let end = visit_prefix(bytes, limits, 0, |_| {})?;
+    let end = visit_prefix::<false>(bytes, limits, 0, |_| {})?;
     Ok((
         BorrowedItem {
             encoded: &bytes[..end],
@@ -1645,7 +1701,7 @@ impl EncodedItem {
     /// # Errors
     /// Preserves the original CBOR refusal, including trailing bytes.
     pub fn from_bytes(encoded: Vec<u8>, limits: Limits) -> Result<Self, DecodeError> {
-        let end = visit_prefix(&encoded, limits, 0, |_| {})?;
+        let end = visit_prefix::<false>(&encoded, limits, 0, |_| {})?;
         if end != encoded.len() {
             return Err(DecodeError::new(DecodeErrorKind::Trailing, end));
         }

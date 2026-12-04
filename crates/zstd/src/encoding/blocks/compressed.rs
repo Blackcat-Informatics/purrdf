@@ -480,7 +480,10 @@ fn collect_block_parts<M: Matcher>(state: &mut CompressState<M>, parts: &mut Enc
     if parts.literals.capacity() < src_len {
         parts.literals.reserve_exact(src_len - parts.literals.len());
     }
-    let sequence_capacity = src_len / 8;
+    // This is only a starting estimate, not a bound on match density. Leave
+    // room for a geometric grow without doubling the scratch needed by a
+    // single dense block before the entropy encoder starts.
+    let sequence_capacity = src_len / 12;
     if parts.sequences.capacity() < sequence_capacity {
         parts
             .sequences

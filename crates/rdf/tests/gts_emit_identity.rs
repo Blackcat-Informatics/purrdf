@@ -126,6 +126,28 @@ fn emitted_bundle_bytes_are_pinned_for_every_chain_and_entry_point() {
         };
         for form in [fixture::Form::Borrowed, fixture::Form::Owned] {
             let builder = fixture::builder(&datasets);
+            if case.chain.is_none()
+                && !case.signed
+                && case.quads == 200
+                && matches!(form, fixture::Form::Borrowed)
+            {
+                use purrdf_rdf::gts_compose::{GtsEmitError, MediumPlan, emit_gts};
+                let refused = emit_gts(
+                    &builder,
+                    "dist",
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                    None,
+                    Some("incomplete-signer".to_owned()),
+                    None,
+                    usize::MAX,
+                    &MediumPlan::undicted(None),
+                );
+                assert!(matches!(refused, Err(GtsEmitError::SigningFields { .. })));
+                // The next emission uses the same builder and must still match
+                // the pinned output as if the refused call had never happened.
+            }
             let chain = case
                 .chain
                 .map(|names| names.iter().map(|&name| name.to_owned()).collect());
