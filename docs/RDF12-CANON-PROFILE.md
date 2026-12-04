@@ -477,7 +477,12 @@ and temporary issuers, including memo replay, on search scratch. On that path,
 the owned account admits retained label text before scratch releases its charge.
 Providers that share a ceiling between these accounts need headroom for both
 charges during the handoff, even though the label text is not copied. The
-default preserves the original search workspace limit and lifetimes.
+default preserves the original search workspace limit and lifetimes. Select
+`CanonicalizationControl::with_rdfc_position_path_admission` to admit position
+path text and deferred nested-term traversal entries on the search account.
+This independently selected scratch is released when each frame's related
+blanks have been collected. It does not cover the related-hash groups or
+permutation state.
 A digest-only run (the SHA-256 and
 BLAKE3 digest entries) hashes each line in final order and builds no document: it
 charges the same scratch account and charges the owned account nothing beyond its
