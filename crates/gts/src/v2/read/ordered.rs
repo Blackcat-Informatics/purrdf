@@ -9,8 +9,8 @@ use crate::FastSet;
 use crate::v2::fields::push;
 use crate::v2::writer::{Dictionary, ReferenceRecords};
 use crate::v2::{
-    Binding, BlobEntry, Line, LiteralValue, RdfGraph, ReadGraph, ResolvedLeaf, SegmentWriteError,
-    Suppression, Term, TermId, Visibility, WholeFileRead,
+    Binding, BlobEntry, Line, LiteralValue, RdfFold, RdfGraph, ReadGraph, ResolvedLeaf,
+    SegmentWriteError, Suppression, Term, TermId, Visibility, WholeFileRead,
 };
 
 /// The readable content of a labelled whole-file fold, in delivery order.
@@ -95,6 +95,10 @@ impl<'file> RdfGraph<'file> {
 }
 
 impl<'graph, 'file> OrderedContent<'graph, 'file> {
+    pub(in crate::v2) fn rdf(&self) -> &'graph RdfFold {
+        &self.graph.rdf
+    }
+
     /// The place of a term used by the fold, including terms used only in records.
     #[must_use]
     pub fn term_place(&self, term: TermId) -> Option<u64> {
