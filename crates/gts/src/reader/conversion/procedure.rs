@@ -318,8 +318,8 @@ pub fn convert(
 /// This is the holder-side P9 section 7.2 procedure. It reads the supplied
 /// result and independently maps the supplied source; it does not call
 /// [`convert`] or compare the result with bytes emitted by a new conversion.
-/// Source mapping stops make the source-structure and mapped-content checks
-/// false. Physical failures remain errors.
+/// A source mapping stop fails the mapped-content check. The segment and
+/// signature counts are judged independently over complete source items.
 pub fn verify_conversion_proof(
     source: &[u8],
     result: &[u8],
@@ -335,7 +335,9 @@ pub fn verify_conversion_proof(
                 proof_digest_holds(mapped_content_digest(&mapped, capacity), proof.content)?
                     && visibility::mismatch_offset(&mapped)?.is_none(),
             ),
-            Err(ConversionError::Stopped(_)) => (false, false),
+            Err(ConversionError::Stopped(_)) => {
+                (source_counts_match(source, proof, capacity)?, false)
+            }
             Err(error @ ConversionError::Physical(_)) => return Err(error),
         };
 
@@ -356,6 +358,45 @@ fn proof_digest_holds(
         Err(ConversionError::Stopped(_)) => Ok(false),
         Err(error) => Err(error),
     }
+}
+
+/// A mapping refusal can precede more complete frames, including signed ones.
+/// Count their envelopes without interpreting the refused content.
+fn source_counts_match(
+    source: &[u8],
+    proof: ConversionProof,
+    capacity: ConversionCapacity,
+) -> Result<bool, ConversionError> {
+    let mut segments = 0;
+    let mut signatures = 0;
+    for (ordinal, item) in source_items(source).enumerate() {
+        if let Some(cause) = item.resource_failure() {
+            return Err(physical(cause.clone()));
+        }
+        let SourceItem::Complete(item) = item else {
+            return Ok(false);
+        };
+        if ordinal as u64 >= capacity.read.items
+            || item.extent.end - item.extent.start > capacity.read.payload.stored_bytes_per_frame
+        {
+            return Ok(false);
+        }
+        if item.header {
+            match validate_header(source, &item) {
+                Ok(()) => segments += 1,
+                Err(ConversionError::Stopped(_)) => return Ok(false),
+                Err(error) => return Err(error),
+            }
+        } else if segments == 0
+            || item.fields.major() != head::MAP
+            || field(item.fields, "t", item.extent.start)?.is_none()
+        {
+            return Ok(false);
+        } else {
+            signatures += u64::from(item.has_signature);
+        }
+    }
+    Ok(segments > 0 && (segments, signatures) == (proof.source_segments, proof.source_signatures))
 }
 
 fn mapped_content_digest(
@@ -1651,6 +1692,50 @@ mod tests {
             .unwrap()
             .holds()
         );
+    }
+
+    #[test]
+    fn holder_counts_later_segments_and_signatures_after_a_mapping_refusal() {
+        let mut writer = Writer::new("generic");
+        let literal = map(vec![
+            ("k", 1_u64.into()),
+            ("v", "x".into()),
+            ("dir", "ltr".into()),
+        ]);
+        writer.add_frame("terms", Some(Value::Array(vec![literal])), None, None, None);
+        let mut source = writer.into_bytes();
+
+        let mut writer = Writer::new("generic");
+        writer.add_blob(b"counted", None, None);
+        let tail = writer.into_bytes();
+        let capacity = ConversionCapacity::default();
+        let converted = convert(&tail, capacity).unwrap();
+        let frame = usize::try_from(source_offsets(&tail)[1]).unwrap();
+        source.extend_from_slice(&tail[..frame]);
+        let mut signed_frame = cbor::decode(&tail[frame..], cbor::Limits::default()).unwrap();
+        let Value::Map(fields) = &mut signed_frame else {
+            panic!("expected a blob frame");
+        };
+        fields.push(("sig".into(), Value::Null));
+        source.extend(cbor::encode(&signed_frame));
+        expect_stop(
+            &source,
+            capacity,
+            ConversionReason::UnrepresentableTerm,
+            source_offsets(&source)[1],
+        );
+        let proof = ConversionProof {
+            source_bytes: blake3::derive_key(SOURCE_BYTES_CONTEXT, &source),
+            source_segments: 2,
+            source_signatures: 1,
+            ..converted.proof
+        };
+        let checks = verify_conversion_proof(&source, &converted.result, proof, capacity).unwrap();
+        assert!(checks.source_bytes.holds() && checks.source_structure.holds());
+        assert!(checks.result_content.holds() && !checks.mapped_content.holds());
+        source.push(0x81);
+        let torn = verify_conversion_proof(&source, &converted.result, proof, capacity).unwrap();
+        assert!(!torn.source_structure.holds());
     }
 
     #[test]

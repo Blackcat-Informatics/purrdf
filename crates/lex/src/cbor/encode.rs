@@ -217,8 +217,6 @@ trait Encodable: Copy {
     fn tag(self) -> Option<(u64, Self)>;
     fn array(self) -> Result<Option<(usize, Self::Values)>, DecodeError>;
     fn map(self) -> Result<Option<(usize, Self::Entries)>, DecodeError>;
-    fn enter_array(items: Self::Values, steps: &mut Vec<Step<Self>>) -> Result<(), DecodeError>;
-    fn enter_map(entries: Self::Entries, steps: &mut Vec<Step<Self>>) -> Result<(), DecodeError>;
 }
 
 fn owned_child(value: &Value) -> Result<&Value, DecodeError> {
@@ -265,22 +263,6 @@ impl<'v> Encodable for &'v Value {
             Value::Map(entries) => Some((entries.len(), entries.iter().map(owned_entry))),
             _ => None,
         })
-    }
-    fn enter_array(items: Self::Values, steps: &mut Vec<Step<Self>>) -> Result<(), DecodeError> {
-        steps.extend(
-            items
-                .rev()
-                .map(|item| Step::Enter(item.expect("owned children cannot decode"))),
-        );
-        Ok(())
-    }
-    fn enter_map(entries: Self::Entries, steps: &mut Vec<Step<Self>>) -> Result<(), DecodeError> {
-        for entry in entries.rev() {
-            let (key, value) = entry.expect("owned entries cannot decode");
-            steps.push(Step::Enter(value));
-            steps.push(Step::Enter(key));
-        }
-        Ok(())
     }
 }
 
@@ -357,19 +339,6 @@ impl<'v> Encodable for BorrowedItem<'v> {
             )
         }))
     }
-    fn enter_array(items: Self::Values, steps: &mut Vec<Step<Self>>) -> Result<(), DecodeError> {
-        let items: Vec<_> = items.collect::<Result<_, _>>()?;
-        steps.extend(items.into_iter().rev().map(Step::Enter));
-        Ok(())
-    }
-    fn enter_map(entries: Self::Entries, steps: &mut Vec<Step<Self>>) -> Result<(), DecodeError> {
-        let entries: Vec<_> = entries.collect::<Result<_, _>>()?;
-        for (key, value) in entries.into_iter().rev() {
-            steps.push(Step::Enter(value));
-            steps.push(Step::Enter(key));
-        }
-        Ok(())
-    }
 }
 
 fn encoded_value(
@@ -407,12 +376,59 @@ enum Encoding {
     LegacyWideCanonical,
 }
 
-fn canonical_key<I: Encodable>(key: I, floats: FloatEncoding) -> Result<Vec<u8>, WriteFault> {
-    let mut bytes = Vec::new();
-    if !key.scalar(&mut bytes, floats)? {
-        bytes = canonical_bottom_up(key, floats)?;
+#[derive(Default)]
+struct KeyBytes(Vec<u8>);
+
+impl Write for KeyBytes {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.try_reserve(bytes.len()).map_err(io::Error::other)?;
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
     }
-    Ok(bytes)
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn push<T>(values: &mut Vec<T>, value: T) -> io::Result<()> {
+    values.try_reserve(1).map_err(io::Error::other)?;
+    values.push(value);
+    Ok(())
+}
+
+/// Order equal encoded keys by their input position. The index array is the only sort scratch.
+fn sort_entries<T, K: Ord + ?Sized>(entries: &mut [T], key: impl Fn(&T) -> &K) -> io::Result<()> {
+    if entries.is_sorted_by(|a, b| key(a) <= key(b)) {
+        return Ok(());
+    }
+    let mut order = Vec::new();
+    order
+        .try_reserve_exact(entries.len())
+        .map_err(io::Error::other)?;
+    order.extend(0..entries.len());
+    order.sort_unstable_by(|&a, &b| key(&entries[a]).cmp(key(&entries[b])).then(a.cmp(&b)));
+    // order[destination] is the source. Apply each cycle once.
+    for start in 0..order.len() {
+        let mut position = start;
+        while order[position] != start {
+            let next = order[position];
+            entries.swap(position, next);
+            order[position] = position;
+            position = next;
+        }
+        order[position] = position;
+    }
+    Ok(())
+}
+
+fn canonical_key<I: Encodable>(key: I, floats: FloatEncoding) -> Result<Vec<u8>, WriteFault> {
+    let mut bytes = KeyBytes::default();
+    if key.scalar(&mut bytes, floats)? {
+        Ok(bytes.0)
+    } else {
+        canonical_bottom_up(key, floats)
+    }
 }
 
 fn sorted_entries<I: Encodable>(
@@ -426,9 +442,9 @@ fn sorted_entries<I: Encodable>(
         if !excluded.is_empty() && key.excluded(excluded)? {
             continue;
         }
-        keyed.push((canonical_key(key, floats)?, value));
+        push(&mut keyed, (canonical_key(key, floats)?, value))?;
     }
-    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    sort_entries(&mut keyed, |entry| entry.0.as_slice())?;
     Ok(keyed)
 }
 
@@ -456,7 +472,7 @@ fn run<I: Encodable, W: Write + ?Sized>(
                     continue;
                 };
                 if items.size_hint().1 != Some(0) {
-                    jobs.push(Job::Array(items));
+                    push(&mut jobs, Job::Array(items))?;
                 }
                 value
             }
@@ -464,8 +480,8 @@ fn run<I: Encodable, W: Write + ?Sized>(
                 let Some((key, value)) = entries.next().transpose()? else {
                     continue;
                 };
-                jobs.push(Job::Map(entries));
-                jobs.push(Job::Value(value));
+                push(&mut jobs, Job::Map(entries))?;
+                push(&mut jobs, Job::Value(value))?;
                 key
             }
         };
@@ -474,21 +490,21 @@ fn run<I: Encodable, W: Write + ?Sized>(
         }
         if let Some((tag, item)) = value.tag() {
             head::write_head(out, TAG, tag)?;
-            jobs.push(Job::Value(item));
+            push(&mut jobs, Job::Value(item))?;
         } else if let Some((len, items)) = value.array()? {
             head::write_head(out, ARRAY, len as u64)?;
             if len != 0 {
-                jobs.push(Job::Array(items));
+                push(&mut jobs, Job::Array(items))?;
             }
         } else if let Some((len, entries)) = value.map()? {
             head::write_head(out, MAP, len as u64)?;
             if canonical {
                 for (key, value) in sorted_entries::<I>(entries, &[], floats)?.into_iter().rev() {
-                    jobs.push(Job::Value(value));
-                    jobs.push(Job::Encoded(key));
+                    push(&mut jobs, Job::Value(value))?;
+                    push(&mut jobs, Job::Encoded(key))?;
                 }
             } else if len != 0 {
-                jobs.push(Job::Map(entries));
+                push(&mut jobs, Job::Map(entries))?;
             }
         } else {
             unreachable!("every non-scalar is a tag, array or map");
@@ -542,26 +558,39 @@ fn canonical_bottom_up<I: Encodable>(
     root: I,
     floats: FloatEncoding,
 ) -> Result<Vec<u8>, WriteFault> {
-    let mut steps = vec![Step::Enter(root)];
+    let mut steps = Vec::new();
+    push(&mut steps, Step::Enter(root))?;
     let mut done: Vec<VecDeque<u8>> = Vec::new();
     while let Some(step) = steps.pop() {
         match step {
             Step::Enter(value) => {
-                let mut bytes = Vec::new();
+                let mut bytes = KeyBytes::default();
                 if value.scalar(&mut bytes, floats)? {
-                    done.push(bytes.into());
+                    push(&mut done, bytes.0.into())?;
                     continue;
                 }
-                steps.push(Step::Exit(value));
+                push(&mut steps, Step::Exit(value))?;
+                let first_child = steps.len();
                 if let Some((_, item)) = value.tag() {
-                    steps.push(Step::Enter(item));
-                } else if let Some((_, items)) = value.array()? {
-                    I::enter_array(items, &mut steps)?;
-                } else if let Some((_, entries)) = value.map()? {
-                    I::enter_map(entries, &mut steps)?;
+                    push(&mut steps, Step::Enter(item))?;
+                } else if let Some((len, items)) = value.array()? {
+                    steps.try_reserve(len).map_err(io::Error::other)?;
+                    for item in items {
+                        steps.push(Step::Enter(item?));
+                    }
+                } else if let Some((len, entries)) = value.map()? {
+                    steps
+                        .try_reserve(len.saturating_mul(2))
+                        .map_err(io::Error::other)?;
+                    for entry in entries {
+                        let (key, field) = entry?;
+                        steps.push(Step::Enter(key));
+                        steps.push(Step::Enter(field));
+                    }
                 } else {
                     unreachable!("every non-scalar is a container");
                 }
+                steps[first_child..].reverse();
             }
             Step::Exit(value) => {
                 let (major, argument, first) = if let Some((tag, _)) = value.tag() {
@@ -571,14 +600,14 @@ fn canonical_bottom_up<I: Encodable>(
                 } else if let Some((len, _)) = value.map()? {
                     let first = done.len() - 2 * len;
                     let (entries, _) = done[first..].as_chunks_mut::<2>();
-                    entries.sort_by(|[left, _], [right, _]| left.cmp(right));
+                    sort_entries(entries, |entry| &entry[0])?;
                     (MAP, len as u64, first)
                 } else {
                     unreachable!("only a container is exited");
                 };
                 let bytes = join_children(major, argument, &mut done[first..])?;
                 done.truncate(first);
-                done.push(bytes);
+                push(&mut done, bytes)?;
             }
         }
     }
@@ -607,7 +636,9 @@ fn write_map<I: Encodable, W: Write + ?Sized>(
 ) -> Result<(), WriteFault> {
     let sorted = sorted_entries::<I>(entries, excluded, key_floats)?;
     head::write_head(out, MAP, sorted.len() as u64)?;
-    let mut jobs = Vec::with_capacity(sorted.len() * 2);
+    let mut jobs = Vec::new();
+    jobs.try_reserve_exact(sorted.len().saturating_mul(2))
+        .map_err(io::Error::other)?;
     for (key, value) in sorted.into_iter().rev() {
         jobs.push(Job::Value(value));
         jobs.push(Job::Encoded(key));
