@@ -87,12 +87,7 @@ impl Range {
     /// Returns `RangeFull` before changing the range if its count would overflow.
     pub fn append(&mut self, identifier: &Digest) -> Result<(), RangeFull> {
         let next = self.count.checked_add(1).ok_or(RangeFull)?;
-        let height = self.count.get().trailing_ones() as usize;
-        let mut right = leaf(identifier);
-        for left in &self.peaks[..height] {
-            right = node(left, &right);
-        }
-        self.peaks[height] = right;
+        carry(&mut self.peaks, self.count.get(), 0, leaf(identifier));
         self.count = next;
         Ok(())
     }
@@ -100,18 +95,7 @@ impl Range {
     /// Compute the root over the occupied peaks in descending height order.
     #[must_use]
     pub fn root(&self) -> Digest {
-        let count = self.count.get();
-        let mut hasher = Hasher::new_derive_key("gts2 range root");
-        update_head(&mut hasher, head::ARRAY, 2);
-        update_head(&mut hasher, head::UNSIGNED, count);
-        update_head(&mut hasher, head::ARRAY, u64::from(count.count_ones()));
-        let mut bits = count;
-        while bits != 0 {
-            let height = u64::BITS - 1 - bits.leading_zeros();
-            update_digest(&mut hasher, &self.peaks[height as usize]);
-            bits ^= 1 << height;
-        }
-        *hasher.finalize().as_bytes()
+        peaks_root(&self.peaks, self.count.get())
     }
 
     /// Judge a commit against the range immediately before it.
@@ -129,14 +113,50 @@ impl Range {
     }
 }
 
-fn leaf(identifier: &Digest) -> Digest {
+/// Append an aligned subtree with an already checked new leaf count.
+pub(super) fn carry(peaks: &mut [Digest; 64], count: u64, height: u32, mut right: Digest) {
+    let from = height as usize;
+    let to = from + (count >> height).trailing_ones() as usize;
+    for left in &peaks[from..to] {
+        right = node(left, &right);
+    }
+    peaks[to] = right;
+}
+
+pub(super) fn peaks_root(peaks: &[Digest; 64], count: u64) -> Digest {
+    let mut bits = count;
+    root(
+        count,
+        core::iter::from_fn(|| {
+            if bits == 0 {
+                return None;
+            }
+            let height = u64::BITS - 1 - bits.leading_zeros();
+            bits ^= 1 << height;
+            Some(&peaks[height as usize])
+        }),
+    )
+}
+
+pub(super) fn root<'a>(count: u64, peaks: impl Iterator<Item = &'a Digest>) -> Digest {
+    let mut hasher = Hasher::new_derive_key("gts2 range root");
+    update_head(&mut hasher, head::ARRAY, 2);
+    update_head(&mut hasher, head::UNSIGNED, count);
+    update_head(&mut hasher, head::ARRAY, u64::from(count.count_ones()));
+    for peak in peaks {
+        update_digest(&mut hasher, peak);
+    }
+    *hasher.finalize().as_bytes()
+}
+
+pub(super) fn leaf(identifier: &Digest) -> Digest {
     let mut hasher = Hasher::new_derive_key("gts2 range leaf");
     update_head(&mut hasher, head::ARRAY, 1);
     update_digest(&mut hasher, identifier);
     *hasher.finalize().as_bytes()
 }
 
-fn node(left: &Digest, right: &Digest) -> Digest {
+pub(super) fn node(left: &Digest, right: &Digest) -> Digest {
     let mut hasher = Hasher::new_derive_key("gts2 range node");
     update_head(&mut hasher, head::ARRAY, 2);
     update_digest(&mut hasher, left);

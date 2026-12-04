@@ -14,6 +14,7 @@ mod link;
 mod parity;
 mod payload;
 mod profile;
+pub mod proof;
 mod range;
 mod rdf;
 mod read;

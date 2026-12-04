@@ -305,10 +305,15 @@ CLI, Python, wasm or C:
   byte-identical canonical content; the verifier recomputes from the pre bytes
   with its own keyring. Compaction never changes content and mints no content
   signatures.
-- **Merkle mountain range proofs** — `mmr::{root, prove, verify_proof,
+- **Generation 1 Merkle mountain range proofs** — `mmr::{root, prove, verify_proof,
   prove_file}` (`gts-mmr-proof-v1`), and `verify_content_chain`, which walks
   COSE signature → head replay → digest inclusion. There is no transparency
   log and no signed checkpoint service.
+- **Generation 2 detached range proofs** — `v2::proof` writes and verifies
+  inclusion, consistency and range records. A commitment pairs a root with
+  its leaf count, including the opener. These proofs establish claims about
+  effective identifiers under the supplied roots. They neither authenticate
+  those roots nor verify payload bytes.
 - **OpenPGP transport keys** — armored Ed25519 certificates and unencrypted
   secret keys (`parse_transport_key`, `parse_secret_signing_key`) with
   `verify_file_with_keyring` for rotation; other algorithms, encrypted keys
