@@ -305,7 +305,7 @@ CLI, Python, wasm or C:
   byte-identical canonical content; the verifier recomputes from the pre bytes
   with its own keyring. Compaction never changes content and mints no content
   signatures.
-- **Generation 1 Merkle mountain range proofs** — `mmr::{root, prove, verify_proof,
+- **Merkle mountain range proofs** — `mmr::{root, prove, verify_proof,
   prove_file}` (`gts-mmr-proof-v1`), and `verify_content_chain`, which walks
   COSE signature → head replay → digest inclusion. There is no transparency
   log and no signed checkpoint service.
