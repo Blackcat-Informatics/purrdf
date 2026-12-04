@@ -12,7 +12,7 @@ use super::parity::SPAN_BYTES;
 use super::{FrameType, Profile, RdfGraph, ReadError, Visibility};
 
 pub(in crate::v2) mod container;
-pub use container::ContainerCheck;
+pub use container::{ContainerCheck, ContainerListing};
 
 pub(super) const DIST_SIZE_CEILING: u64 = 1 << 26;
 const EVIDENCE_COMMIT_CADENCE: u64 = 1_024;
