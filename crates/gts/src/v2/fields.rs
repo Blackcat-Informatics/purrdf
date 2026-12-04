@@ -7,6 +7,7 @@ use std::collections::TryReserveError;
 use std::io::{self, Write};
 
 use purrdf_lex::cbor::head;
+pub(super) use purrdf_lex::walk::try_push as push;
 
 use super::{DIGEST_LENGTH, MalformedReason, REGISTRY_VERSION};
 
@@ -15,12 +16,6 @@ pub(super) const fn wire_head_width(initial: u8) -> usize {
         information @ 24..=27 => 1 + (1 << (information - 24)),
         _ => 1,
     }
-}
-
-pub(super) fn push<T>(output: &mut Vec<T>, value: T) -> Result<(), TryReserveError> {
-    output.try_reserve(1)?;
-    output.push(value);
-    Ok(())
 }
 
 pub(super) fn copy_bytes(bytes: &[u8]) -> Result<Vec<u8>, TryReserveError> {

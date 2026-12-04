@@ -7,8 +7,8 @@ use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom};
 
 use super::super::{
-    Capturing, DecodeErrorKind, EncodedItem, Limits, OwnedOutput, Source, SpanOutput, Stream,
-    Value, WalkError, argument, decode_item_to, display_error, visit_failure,
+    Capturing, DecodeErrorKind, EncodedItem, Limits, OwnedOutput, Reservation, Source, SpanOutput,
+    Stream, Value, WalkError, argument, decode_item_to, display_error, visit_failure,
 };
 
 mod framer;
@@ -21,7 +21,7 @@ pub use framer::{BoundedStructuralFramer, StructuralAdvance, StructuralFramer, S
 pub struct StructuralError {
     kind: DecodeErrorKind,
     offset: u64,
-    stack_reserve: Option<std::collections::TryReserveError>,
+    reservation: Option<Reservation>,
 }
 
 impl StructuralError {
@@ -40,18 +40,18 @@ impl From<WalkError> for StructuralError {
         Self {
             kind: error.kind,
             offset: error.offset,
-            stack_reserve: error.stack_reserve,
+            reservation: error.reservation,
         }
     }
 }
 
 impl fmt::Display for StructuralError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        display_error(self.offset, &self.kind, self.stack_reserve.as_ref(), f)
+        display_error(self.offset, &self.kind, self.reservation.as_ref(), f)
     }
 }
 crate::error_source!(StructuralError => {
-    Self { stack_reserve: Some(cause), .. } => cause,
+    Self { reservation: Some(reservation), .. } => reservation.cause(),
     Self { kind: DecodeErrorKind::Io(cause), .. } => cause,
 });
 impl purrdf_hash::error::StructuredError for StructuralError {
@@ -61,7 +61,7 @@ impl purrdf_hash::error::StructuredError for StructuralError {
             "cbor-structural-range",
             u128::from(self.offset),
             &self.kind,
-            self.stack_reserve.as_ref(),
+            self.reservation.as_ref(),
         );
     }
 }

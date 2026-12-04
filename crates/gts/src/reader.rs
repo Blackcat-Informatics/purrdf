@@ -3996,6 +3996,9 @@ fn read_items_stored(
                     });
                 }
                 Err(ItemError::Torn(torn)) => {
+                    if stored && torn.cause.allocation_cause().is_some() {
+                        return Err(DictionaryError::Replay(torn.cause));
+                    }
                     if let Some((position, read)) = reader.address_exhausted() {
                         push_result_diagnostic(
                             &mut result,
@@ -4134,6 +4137,11 @@ fn read_items_stored(
                 ) {
                     let cause = match error {
                         ProcessError::Dictionary(error) => return Err(error),
+                        ProcessError::Decode(cause)
+                            if stored && cause.allocation_cause().is_some() =>
+                        {
+                            return Err(DictionaryError::Replay(cause));
+                        }
                         ProcessError::Decode(cause) => cause,
                     };
                     result.torn = Some(frame_start);

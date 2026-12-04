@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 use super::super::super::{ArgumentKind, argument_kind, long_simple};
-use super::{DecodeErrorKind, StructuralError, WalkError};
+use super::{DecodeErrorKind, Reservation, StructuralError, WalkError};
 
 /// Progress while locating one CBOR item in a forward-only source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,7 +133,7 @@ impl Depth {
             self.parents.try_reserve(1).map_err(|cause| WalkError {
                 kind: DecodeErrorKind::TooLong,
                 offset: at,
-                stack_reserve: Some(cause),
+                reservation: Some(Reservation::Nesting(cause)),
             })?;
             self.parents.push(children);
         }
@@ -469,7 +469,7 @@ impl StructuralFramer {
         self.open.try_reserve(1).map_err(|cause| WalkError {
             kind: DecodeErrorKind::TooLong,
             offset,
-            stack_reserve: Some(cause),
+            reservation: Some(Reservation::Nesting(cause)),
         })?;
         let outer = core::mem::take(&mut self.expecting);
         self.open.push(Scope { kind, outer });

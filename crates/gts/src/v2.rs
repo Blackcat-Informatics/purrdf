@@ -72,7 +72,6 @@ pub use rdf::{
     LiteralValue, RdfFold, RowDisposition, RowFindings, SegmentDictionary, Term, TermId, ValueName,
     ValueStore,
 };
-pub(crate) use read::ConversionRead;
 pub use read::{
     BlobEntry, BundleCheck, BundleWriteProblem, DetectionCapacity, ExternalBlob, FileEnd,
     FileFinding, FrameRecordFinding, FrameRecordParts, FrameSignatures, FrameWireFindings,
@@ -87,6 +86,7 @@ pub use read::{
     read_with_inputs, read_with_limits, read_with_limits_and_signature_inputs,
     read_with_signature_inputs,
 };
+pub(crate) use read::{ConversionRead, ReportError};
 pub use rows::{DecodedRows, Row, RowHeader, RowOrder};
 pub use segment::{SegmentCheckError, SegmentFrame, SegmentVerifier};
 pub use signature::{

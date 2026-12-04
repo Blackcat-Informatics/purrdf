@@ -52,8 +52,6 @@ pub enum DecodeErrorKind {
         /// The cap that was exceeded.
         limit: usize,
     },
-    /// Inspection of the item could not reserve working storage.
-    Allocation(std::collections::TryReserveError),
     /// A length or a decoder reservation exceeds available addressable storage.
     TooLong,
     /// The item is well-formed but not in core deterministic encoding (RFC
@@ -86,12 +84,26 @@ pub enum DecodeErrorKind {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Reservation {
+    Nesting(std::collections::TryReserveError),
+    Inspection(std::collections::TryReserveError),
+}
+
+impl Reservation {
+    const fn cause(&self) -> &std::collections::TryReserveError {
+        match self {
+            Self::Nesting(cause) | Self::Inspection(cause) => cause,
+        }
+    }
+}
+
 /// A refused CBOR item: what is wrong, and the byte offset where.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecodeError {
     kind: DecodeErrorKind,
     offset: usize,
-    stack_reserve: Option<std::collections::TryReserveError>,
+    reservation: Option<Reservation>,
 }
 
 impl DecodeError {
@@ -99,13 +111,22 @@ impl DecodeError {
         Self {
             kind,
             offset,
-            stack_reserve: None,
+            reservation: None,
         }
     }
 
     /// Retain a storage refusal encountered while inspecting an item at `offset`.
     pub const fn allocation(cause: std::collections::TryReserveError, offset: usize) -> Self {
-        Self::new(DecodeErrorKind::Allocation(cause), offset)
+        Self {
+            kind: DecodeErrorKind::TooLong,
+            offset,
+            reservation: Some(Reservation::Inspection(cause)),
+        }
+    }
+
+    /// The original reservation error when inspection or nesting ran out of storage.
+    pub fn allocation_cause(&self) -> Option<&std::collections::TryReserveError> {
+        self.reservation.as_ref().map(Reservation::cause)
     }
 
     /// What is wrong.
@@ -121,19 +142,26 @@ impl DecodeError {
 
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        display_error(self.offset, &self.kind, self.stack_reserve.as_ref(), f)
+        display_error(self.offset, &self.kind, self.reservation.as_ref(), f)
     }
 }
 
 fn display_error(
     offset: impl fmt::Display,
     kind: &DecodeErrorKind,
-    stack_reserve: Option<&std::collections::TryReserveError>,
+    reservation: Option<&Reservation>,
     f: &mut fmt::Formatter<'_>,
 ) -> fmt::Result {
     write!(f, "CBOR byte {offset}: ")?;
-    if let Some(cause) = stack_reserve {
-        return write!(f, "unable to grow the decoder nesting stack ({cause})");
+    if let Some(reservation) = reservation {
+        return match reservation {
+            Reservation::Nesting(cause) => {
+                write!(f, "unable to grow the decoder nesting stack ({cause})")
+            }
+            Reservation::Inspection(cause) => {
+                write!(f, "unable to reserve CBOR inspection storage ({cause})")
+            }
+        };
     }
     match kind {
         DecodeErrorKind::Truncated => f.write_str("the input ends inside an item"),
@@ -142,7 +170,6 @@ fn display_error(
         DecodeErrorKind::Depth { limit } => {
             write!(f, "more than {limit} nested arrays, maps and tags")
         }
-        DecodeErrorKind::Allocation(cause) => write!(f, "{cause}"),
         DecodeErrorKind::TooLong => f.write_str("a length exceeds the address space"),
         DecodeErrorKind::NotDeterministic(rule) => {
             write!(f, "not deterministically encoded: {rule}")
@@ -167,9 +194,8 @@ fn display_error(
 }
 
 crate::error_source!(DecodeError => {
-    Self { stack_reserve: Some(cause), .. } => cause,
+    Self { reservation: Some(reservation), .. } => reservation.cause(),
     Self { kind: DecodeErrorKind::Io(cause), .. } => cause,
-    Self { kind: DecodeErrorKind::Allocation(cause), .. } => cause,
 });
 
 impl purrdf_hash::error::StructuredError for DecodeErrorKind {
@@ -178,7 +204,6 @@ impl purrdf_hash::error::StructuredError for DecodeErrorKind {
         Malformed(rule) => "cbor-malformed" { "rule" => Text(rule) },
         InvalidUtf8 => "cbor-invalid-utf8" {},
         Depth { limit } => "cbor-depth-limit" { "limit" => Unsigned(*limit as u128) },
-        Allocation(cause) => "cbor-inspection-allocation" { "cause" => Cause(cause) },
         TooLong => "cbor-length-overflow" {},
         NotDeterministic(rule) => "cbor-not-deterministic" { "rule" => Text(rule) },
         Trailing => "cbor-trailing-data" {},
@@ -198,7 +223,7 @@ impl purrdf_hash::error::StructuredError for DecodeError {
             "cbor-document",
             self.offset as u128,
             &self.kind,
-            self.stack_reserve.as_ref(),
+            self.reservation.as_ref(),
         );
     }
 }
@@ -208,12 +233,15 @@ fn visit_failure<'error>(
     code: &'static str,
     offset: u128,
     kind: &'error DecodeErrorKind,
-    stack_reserve: Option<&'error std::collections::TryReserveError>,
+    reservation: Option<&'error Reservation>,
 ) {
     use purrdf_hash::error::ErrorValue;
-    if let Some(cause) = stack_reserve {
-        visitor.variant("cbor-nesting-allocation");
-        visitor.value(Some("cause"), ErrorValue::Cause(cause));
+    if let Some(reservation) = reservation {
+        visitor.variant(match reservation {
+            Reservation::Nesting(_) => "cbor-nesting-allocation",
+            Reservation::Inspection(_) => "cbor-inspection-allocation",
+        });
+        visitor.value(Some("cause"), ErrorValue::Cause(reservation.cause()));
     } else {
         visitor.variant(code);
         visitor.value(Some("kind"), ErrorValue::Cause(kind));
@@ -226,7 +254,7 @@ fn visit_failure<'error>(
 struct WalkError {
     kind: DecodeErrorKind,
     offset: u64,
-    stack_reserve: Option<std::collections::TryReserveError>,
+    reservation: Option<Reservation>,
 }
 
 impl WalkError {
@@ -234,7 +262,7 @@ impl WalkError {
         Self {
             kind,
             offset: offset.try_into().ok().expect("a decoder offset fits u64"),
-            stack_reserve: None,
+            reservation: None,
         }
     }
 }
@@ -242,7 +270,7 @@ impl WalkError {
 impl From<DecodeError> for WalkError {
     fn from(error: DecodeError) -> Self {
         Self {
-            stack_reserve: error.stack_reserve,
+            reservation: error.reservation,
             ..Self::new(error.kind, error.offset)
         }
     }
@@ -255,7 +283,7 @@ impl From<WalkError> for DecodeError {
         Self {
             kind: error.kind,
             offset: native_offset(error.offset),
-            stack_reserve: error.stack_reserve,
+            reservation: error.reservation,
         }
     }
 }
@@ -767,7 +795,7 @@ fn push_open<B: DecodeOutput>(
     open.try_reserve(1).map_err(|cause| WalkError {
         kind: DecodeErrorKind::TooLong,
         offset: at,
-        stack_reserve: Some(cause),
+        reservation: Some(Reservation::Nesting(cause)),
     })?;
     open.push(item);
     Ok(())

@@ -11,6 +11,7 @@ use std::{
 
 use super::Value;
 use super::head::{self, ARRAY, BYTES, MAP, SIMPLE, TAG, TEXT};
+use crate::walk::try_push as push;
 
 /// The binary16 bit pattern that is exactly `value`, when there is one.
 fn f16_bits(value: f64) -> Option<u16> {
@@ -165,8 +166,6 @@ pub enum WriteError {
     Io(purrdf_hash::error::IoFailure),
     /// Original CBOR inspection refusal.
     Decode(DecodeError),
-    /// The encoder could not reserve working storage for a canonical key or traversal.
-    Allocation(TryReserveError),
     /// The map-only writer was given another item kind.
     ExpectedMap,
 }
@@ -176,23 +175,21 @@ impl std::fmt::Display for WriteError {
         match self {
             Self::Io(error) => error.fmt(f),
             Self::Decode(error) => error.fmt(f),
-            Self::Allocation(cause) => cause.fmt(f),
             Self::ExpectedMap => f.write_str("canonical map writer requires a map"),
         }
     }
 }
-purrdf_hash::error_sources!(WriteError, Io, Decode, Allocation);
+purrdf_hash::error_sources!(WriteError, Io, Decode);
 impl purrdf_hash::error::StructuredError for WriteError {
     purrdf_hash::error_visit! {
         Io(cause) => "cbor-write-io" { "cause" => Cause(cause) },
         Decode(cause) => "cbor-write-source" { "cause" => Cause(cause) },
-        Allocation(cause) => "cbor-write-allocation" { "cause" => Cause(cause) },
         ExpectedMap => "cbor-write-map-required" {},
     }
 }
 
 crate::variant_from!(WriteError {
-    Io(purrdf_hash::error::IoFailure), Decode(DecodeError), Allocation(TryReserveError)
+    Io(purrdf_hash::error::IoFailure), Decode(DecodeError)
 });
 #[derive(Debug)]
 enum WriteFault {
@@ -206,7 +203,7 @@ impl From<WriteFault> for WriteError {
         match error {
             WriteFault::Io(error) => Self::Io(error.into()),
             WriteFault::Decode(error) => Self::Decode(error),
-            WriteFault::Allocation(error) => Self::Allocation(error),
+            WriteFault::Allocation(error) => Self::Decode(DecodeError::allocation(error, 0)),
         }
     }
 }
@@ -415,12 +412,6 @@ impl Write for KeyBytes {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
-}
-
-fn push<T>(values: &mut Vec<T>, value: T) -> Result<(), TryReserveError> {
-    values.try_reserve(1)?;
-    values.push(value);
-    Ok(())
 }
 
 /// Order equal encoded keys by their input position. The index array is the only sort scratch.
@@ -791,6 +782,14 @@ pub fn write_canonical<W: Write + ?Sized>(value: &Value, out: &mut W) -> io::Res
 /// Returns the writer's error.
 pub fn write_canonical_wide<W: Write + ?Sized>(value: &Value, out: &mut W) -> io::Result<()> {
     write_value(value, out, Encoding::WideCanonical)
+}
+
+/// Encode an owned value as a canonical map key with exact 64-bit floats.
+///
+/// # Errors
+/// Retains the native cause when encoding the key cannot reserve storage.
+pub fn canonical_wide_key(value: &Value) -> Result<Vec<u8>, WriteError> {
+    canonical_key(value, FloatEncoding::Wide).map_err(WriteError::from)
 }
 
 /// `value` in core deterministic encoding ([`write_canonical`]).

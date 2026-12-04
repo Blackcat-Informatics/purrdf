@@ -198,11 +198,7 @@ impl Error for ConversionError {
     }
 }
 
-impl From<ConversionStop> for ConversionError {
-    fn from(stop: ConversionStop) -> Self {
-        Self::Stopped(stop)
-    }
-}
+purrdf_lex::variant_from!(ConversionError { Stopped(ConversionStop), Allocation(TryReserveError) });
 
 impl From<SegmentWriteError> for ConversionError {
     fn from(error: SegmentWriteError) -> Self {
@@ -391,10 +387,7 @@ fn source_counts_match(
                 Err(ConversionError::Stopped(_)) => return Ok(false),
                 Err(error) => return Err(error),
             }
-        } else if segments == 0
-            || item.fields.major() != head::MAP
-            || field(item.fields, "t", item.extent.start)?.is_none()
-        {
+        } else if segments == 0 {
             return Ok(false);
         } else {
             signatures += u64::from(item.has_signature);
@@ -867,9 +860,10 @@ fn identity(
 ) -> Result<[u8; 32], ConversionError> {
     let damage = || stop(ConversionReason::SourceDamaged, offset);
     let writer_error = |error| match error {
-        cbor::WriteError::Decode(cause) if cause.source().is_some() => physical(cause),
+        cbor::WriteError::Decode(cause) if cause.source().is_some() => {
+            classify_decode(&cause, offset)
+        }
         cbor::WriteError::Io(cause) => physical(cause),
-        cbor::WriteError::Allocation(cause) => cause.into(),
         _ => damage(),
     };
     let Some(stored) = digest_field(stored) else {
@@ -1008,7 +1002,10 @@ fn read_result(result: &[u8], capacity: ConversionCapacity) -> Result<[u8; 32], 
         }
         Err(error) => return Err(physical(error)),
     };
-    match graph.conversion_read().map_err(physical)? {
+    match graph.conversion_read().map_err(|error| match error {
+        v2::ReportError::Allocation(cause) => cause.into(),
+        v2::ReportError::Io(cause) => physical(cause),
+    })? {
         ConversionRead::Capacity => Err(stop(ConversionReason::SourceExceedsCapacity, 0)),
         ConversionRead::Mismatch => Err(stop(ConversionReason::ContentMismatch, 0)),
         ConversionRead::Verified(digest) => Ok(digest),
@@ -1047,8 +1044,11 @@ fn map_payload_error(error: PayloadError, offset: u64) -> ConversionError {
 fn map_source_error(error: Failure, offset: u64) -> ConversionError {
     match error {
         Failure::Semantic(finding) => stop(finding_reason(finding), offset),
-        Failure::Decode(error) => classify_decode(&error, offset),
+        Failure::Decode(error) | Failure::Encode(cbor::WriteError::Decode(error)) => {
+            classify_decode(&error, offset)
+        }
         Failure::Allocation(error) => error.into(),
+        Failure::Encode(error) => physical(error),
         Failure::Write(error) => physical(error),
     }
 }
@@ -1070,6 +1070,9 @@ fn finding_reason(finding: Finding) -> ConversionReason {
 }
 
 fn classify_decode(error: &cbor::DecodeError, offset: u64) -> ConversionError {
+    if let Some(cause) = error.allocation_cause() {
+        return cause.clone().into();
+    }
     if error.source().is_some() {
         return physical(error.clone());
     }
@@ -1129,12 +1132,6 @@ fn physical(error: impl Error + Send + Sync + 'static) -> ConversionError {
     match purrdf_lex::allocation::try_boxed(error) {
         Ok(cause) => ConversionError::Physical(cause),
         Err(cause) => ConversionError::Allocation(cause),
-    }
-}
-
-impl From<TryReserveError> for ConversionError {
-    fn from(error: TryReserveError) -> Self {
-        Self::Allocation(error)
     }
 }
 
@@ -1761,6 +1758,7 @@ mod tests {
         ]);
         writer.add_frame("terms", Some(Value::Array(vec![literal])), None, None, None);
         let mut source = writer.into_bytes();
+        source.push(0xf6); // The generation 1 reader diagnoses this complete non-map and continues.
 
         let mut writer = Writer::new("generic");
         writer.add_blob(b"counted", None, None);

@@ -3,7 +3,7 @@
 
 //! Shallow source metadata folds.
 
-use purrdf_lex::cbor::{DecodeErrorKind, StructuralItem, Value, write_canonical_wide};
+use purrdf_lex::cbor::{DecodeErrorKind, StructuralItem, Value, canonical_wide_key};
 
 use super::terms::{Failure, Finding};
 use crate::FastMap;
@@ -24,8 +24,7 @@ impl Metadata {
     pub(super) fn merge_entries(&mut self, entries: Vec<(Value, Value)>) -> Result<(), Failure> {
         self.entries.try_reserve(entries.len())?;
         for (key, value) in entries {
-            let mut identity = Vec::new();
-            write_canonical_wide(&key, &mut identity)?;
+            let identity = canonical_wide_key(&key)?;
             self.entries.insert(identity, (key, value));
         }
         Ok(())

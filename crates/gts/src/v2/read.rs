@@ -440,6 +440,23 @@ pub struct RdfGraph<'a> {
     state_source: StateSource<'a>,
 }
 
+#[derive(Debug)]
+pub(crate) enum ReportError {
+    Allocation(std::collections::TryReserveError),
+    Io(std::io::Error),
+}
+
+purrdf_lex::variant_from!(ReportError { Allocation(std::collections::TryReserveError), Io(std::io::Error) });
+
+impl From<ReportError> for std::io::Error {
+    fn from(error: ReportError) -> Self {
+        match error {
+            ReportError::Allocation(cause) => report_file::allocation(cause),
+            ReportError::Io(cause) => cause,
+        }
+    }
+}
+
 pub(crate) enum ConversionRead {
     Capacity,
     Mismatch,
@@ -447,7 +464,7 @@ pub(crate) enum ConversionRead {
 }
 
 impl RdfGraph<'_> {
-    pub(crate) fn conversion_read(&self) -> std::io::Result<ConversionRead> {
+    pub(crate) fn conversion_read(&self) -> Result<ConversionRead, ReportError> {
         if self.item_refusal.is_some()
             || self.frame_wire.iter().any(|frame| {
                 frame.payload == PayloadOutcome::Unchecked(PayloadUnchecked::ExceedsCapacity)

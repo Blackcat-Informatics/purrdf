@@ -86,9 +86,6 @@ impl<'a> Frame<'a> {
         let computed = match crate::wire::content_id_encoded(item) {
             Ok(id) => id,
             Err(cbor::WriteError::Decode(error)) => return Err(error),
-            Err(cbor::WriteError::Allocation(cause)) => {
-                return Err(cbor::DecodeError::allocation(cause, 0));
-            }
             Err(cbor::WriteError::Io(error)) => {
                 unreachable!("the BLAKE3 writer cannot fail: {error}")
             }
