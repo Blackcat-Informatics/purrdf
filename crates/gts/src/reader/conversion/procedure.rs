@@ -752,6 +752,21 @@ impl<'a> SourceFold<'a> {
         } else {
             limit
         });
+        let decoded = decode_payload(
+            fields,
+            &self.catalog,
+            kind == Ok(FrameKind::Blob),
+            &mut admission,
+        );
+        self.account_decoded(decoded, offset, capacity)
+    }
+
+    fn account_decoded(
+        &mut self,
+        decoded: Result<ConversionPayload<'a>, PayloadError>,
+        offset: u64,
+        capacity: ConversionCapacity,
+    ) -> Result<Option<ConversionPayload<'a>>, ConversionError> {
         let mut charge = |len| {
             let decoded = u64::try_from(len).unwrap_or(u64::MAX);
             self.decoded_total = self.decoded_total.saturating_add(decoded);
@@ -762,20 +777,12 @@ impl<'a> SourceFold<'a> {
             }
             Ok(())
         };
-        match decode_payload(
-            fields,
-            &self.catalog,
-            kind == Ok(FrameKind::Blob),
-            &mut admission,
-        ) {
+        match decoded {
             Ok(payload) => {
                 charge(payload.decoded_len())?;
                 Ok(Some(payload))
             }
             Err(error @ (PayloadError::Unavailable { .. } | PayloadError::Damaged(_))) => {
-                if let Some(decoded) = error.decoded_extent() {
-                    charge(decoded)?;
-                }
                 let resource_failure = match &error {
                     PayloadError::Damaged(PayloadCause::Cbor(cause)) => cause.source().is_some(),
                     PayloadError::Damaged(PayloadCause::DecodedCbor { cause, .. }) => {
@@ -788,6 +795,9 @@ impl<'a> SourceFold<'a> {
                 };
                 if resource_failure {
                     return Err(physical(error));
+                }
+                if let Some(decoded) = error.decoded_extent() {
+                    charge(decoded)?;
                 }
                 Ok(None)
             }
@@ -1626,6 +1636,46 @@ mod tests {
                 convert(&bytes, ConversionCapacity::default()).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn physical_decode_failure_survives_an_exhausted_read_allowance() {
+        struct RefusedStorage;
+        impl io::Read for RefusedStorage {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other(
+                    Vec::<u8>::new().try_reserve(usize::MAX).unwrap_err(),
+                ))
+            }
+        }
+
+        let mut capacity = ConversionCapacity::default();
+        capacity.read.payload.decoded_bytes_per_read = 0;
+        let mut fold = SourceFold::default();
+        let damaged = |cause| {
+            Err(PayloadError::Damaged(PayloadCause::DecodedCbor {
+                actual: 1,
+                cause: Box::new(cause),
+            }))
+        };
+        let refusal = cbor::read_from(&mut RefusedStorage, cbor::Limits::DEFAULT).unwrap_err();
+        assert!(matches!(
+            fold.account_decoded(damaged(refusal.clone()), 7, capacity),
+            Err(ConversionError::Physical(error)) if matches!(
+                error.downcast_ref::<PayloadError>(),
+                Some(PayloadError::Damaged(PayloadCause::DecodedCbor { cause, .. }))
+                    if **cause == refusal
+            )
+        ));
+
+        let malformed = StructuralItem::parse(&[0xff], cbor::Limits::DEFAULT).unwrap_err();
+        assert!(matches!(
+            fold.account_decoded(damaged(malformed), 7, capacity),
+            Err(ConversionError::Stopped(ConversionStop {
+                reason: ConversionReason::SourceExceedsCapacity,
+                offset: 7
+            }))
+        ));
     }
 
     #[test]
