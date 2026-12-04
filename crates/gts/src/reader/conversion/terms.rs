@@ -22,7 +22,7 @@ pub(super) struct Entry {
     pub(super) term: SourceTerm,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub(super) enum Blank {
     Named(Vec<u8>),
     Anonymous(usize),
@@ -78,6 +78,7 @@ pub(super) enum Failure {
     Allocation(TryReserveError),
     Semantic(Finding),
     Write(std::io::Error),
+    Encode(purrdf_lex::cbor::WriteError),
 }
 
 /// Keep the earliest semantic finding across independent fields of an item.
@@ -100,6 +101,7 @@ purrdf_lex::variant_from!(Failure {
     Allocation(TryReserveError),
     Semantic(Finding),
     Write(std::io::Error),
+    Encode(purrdf_lex::cbor::WriteError),
 });
 
 impl fmt::Display for Failure {
@@ -108,6 +110,7 @@ impl fmt::Display for Failure {
             Self::Decode(cause) => cause.fmt(f),
             Self::Allocation(cause) => cause.fmt(f),
             Self::Write(cause) => cause.fmt(f),
+            Self::Encode(cause) => cause.fmt(f),
             Self::Semantic(Finding::Reference) => {
                 f.write_str("a source term refers to an unavailable term")
             }
@@ -133,7 +136,7 @@ impl fmt::Display for Failure {
     }
 }
 
-purrdf_hash::error_sources!(Failure, Decode, Allocation, Write);
+purrdf_hash::error_sources!(Failure, Decode, Allocation, Write, Encode);
 
 #[derive(Default)]
 pub(super) struct SourceTerms {

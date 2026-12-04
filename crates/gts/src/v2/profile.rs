@@ -84,6 +84,10 @@ pub const WHOLE_PROFILE_CAPABILITIES: &[ProfileCapability] = &[
     },
     STREAM_CAPABILITY,
     ProfileCapability {
+        profile: Profile::Bundle,
+        checks: 5,
+    },
+    ProfileCapability {
         profile: Profile::Files,
         checks: 11,
     },
@@ -196,6 +200,8 @@ pub enum ProfileCheck {
     Evidence(EvidenceCheck),
     /// Live event stream profile.
     Stream(StreamCheck),
+    /// Nested-file profile.
+    Bundle(super::BundleCheck),
     /// File tree profile.
     Files(FilesCheck),
     /// Container archive profile.
@@ -210,6 +216,7 @@ impl ProfileCheck {
             Self::Distribution(_) => Profile::Dist,
             Self::Evidence(_) => Profile::Evidence,
             Self::Stream(_) => Profile::Stream,
+            Self::Bundle(_) => Profile::Bundle,
             Self::Files(_) => Profile::Files,
             Self::Container(_) => Profile::Container,
         }
@@ -222,6 +229,7 @@ impl ProfileCheck {
             Self::Distribution(check) => check as u64,
             Self::Evidence(check) => check as u64,
             Self::Stream(check) => check as u64,
+            Self::Bundle(check) => check as u64,
             Self::Files(check) => check as u64,
             Self::Container(check) => check as u64,
         }
@@ -319,6 +327,7 @@ pub(super) const fn implemented_whole(profile: NonZeroU64) -> Option<Profile> {
     match profile.get() {
         value if value == Profile::Dist as u64 => Some(Profile::Dist),
         value if value == Profile::Evidence as u64 => Some(Profile::Evidence),
+        value if value == Profile::Bundle as u64 => Some(Profile::Bundle),
         value if value == Profile::Files as u64 => Some(Profile::Files),
         value if value == Profile::Container as u64 => Some(Profile::Container),
         _ => None,

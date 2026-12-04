@@ -8,7 +8,8 @@ use std::{borrow::Cow, ops::Range};
 use purrdf_lex::cbor::{self, StructuralItem, Value, head};
 
 use super::{
-    Codec, FastMap, ItemError, PayloadCause, PayloadError, SliceItems, catalog_from, encoded_frame,
+    Codec, FastMap, ItemError, PayloadCause, PayloadError, SliceItems, catalog_fields,
+    encoded_frame, header_dictionaries,
     payload::{PayloadContext, TransformAdmission},
 };
 use crate::wire::TornAppendError;
@@ -106,12 +107,13 @@ impl<'a> ConversionItems<'a> {
 
 /// Decode only the structural codec inputs. Metadata and unknown fields
 /// remain in the item view, not in the legacy decoder's stricter Value tree.
-pub(in crate::reader) fn catalog(
-    header: StructuralItem<'_>,
-) -> Result<FastMap<i128, Codec>, cbor::DecodeError> {
+fn catalog(header: StructuralItem<'_>) -> Result<FastMap<i128, Codec>, terms::Failure> {
+    let text =
+        |value| purrdf_lex::allocation::string_with_reserve(value, String::try_reserve_exact);
     let mut structure = Vec::new();
+    structure.try_reserve_exact(2)?;
     if let Some(dictionaries) = header.get("dct")? {
-        structure.push((Value::Text("dct".into()), dictionaries.decode()?));
+        structure.push((Value::Text(text("dct")?), dictionaries.decode()?));
     }
     if let Some(codecs) = header.get("cat")?.and_then(StructuralItem::map) {
         let mut entries = Vec::new();
@@ -121,16 +123,45 @@ pub(in crate::reader) fn catalog(
                 continue;
             }
             let mut fields = Vec::new();
+            fields.try_reserve_exact(4)?;
             for key in ["name", "cls", "dct", "level"] {
                 if let Some(value) = raw.get(key)? {
-                    fields.push((Value::Text(key.into()), value.decode()?));
+                    fields.push((Value::Text(text(key)?), value.decode()?));
                 }
             }
+            entries.try_reserve(1)?;
             entries.push((id.decode()?, Value::Map(fields)));
         }
-        structure.push((Value::Text("cat".into()), Value::Map(entries)));
+        structure.push((Value::Text(text("cat")?), Value::Map(entries)));
     }
-    Ok(catalog_from(&structure))
+    let mut dictionaries = FastMap::default();
+    for (name, bytes) in header_dictionaries(&structure) {
+        dictionaries.try_reserve(1)?;
+        dictionaries.insert(name, bytes);
+    }
+    let mut catalog = FastMap::default();
+    for fields in catalog_fields(&structure, &dictionaries) {
+        let dct = fields
+            .dct
+            .map(|bytes| {
+                let mut owned = Vec::new();
+                owned.try_reserve_exact(bytes.len())?;
+                owned.extend_from_slice(bytes);
+                Ok::<_, std::collections::TryReserveError>(owned)
+            })
+            .transpose()?;
+        catalog.try_reserve(1)?;
+        catalog.insert(
+            fields.id,
+            Codec {
+                name: text(fields.name)?,
+                cls: text(fields.cls)?,
+                dct,
+                level: fields.level,
+            },
+        );
+    }
+    Ok(catalog)
 }
 
 pub(in crate::reader) enum ConversionPayload<'a> {
@@ -157,22 +188,29 @@ pub(in crate::reader) fn decode_payload<'a>(
 ) -> Result<ConversionPayload<'a>, PayloadError> {
     let d = fields.get("d")?;
     let chain = fields.get("x")?.and_then(StructuralItem::array);
-    let ids = chain
-        .into_iter()
-        .flatten()
-        .map(|item| item?.decode())
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut ids = Vec::new();
+    for item in chain.into_iter().flatten() {
+        ids.try_reserve(1)?;
+        ids.push(item?.decode()?);
+    }
     if ids.is_empty() && !blob {
         return Ok(ConversionPayload::Inline(d));
     }
     let bytes = if let Some(chunks) = d.and_then(StructuralItem::byte_chunks) {
+        if ids.is_empty()
+            && let Some(limit) = admission.limit()
+            && chunks.byte_len() > limit
+        {
+            return Err(PayloadError::Budget(PayloadCause::DecodedFrameLimit {
+                actual: chunks.byte_len(),
+                limit,
+            }));
+        }
         if let Some(contiguous) = chunks.contiguous() {
             Some(Cow::Borrowed(contiguous))
         } else {
             let mut joined = Vec::new();
-            joined
-                .try_reserve_exact(chunks.byte_len())
-                .map_err(std::io::Error::other)?;
+            joined.try_reserve_exact(chunks.byte_len())?;
             joined.extend(chunks.flatten().copied());
             Some(Cow::Owned(joined))
         }
@@ -191,12 +229,13 @@ pub(in crate::reader) fn decode_payload<'a>(
         if blob {
             return Ok(ConversionPayload::Blob(Cow::Owned(decoded)));
         }
-        StructuralItem::parse(&decoded, SOURCE_LIMITS).map_err(|cause| {
-            PayloadError::Damaged(PayloadCause::DecodedCbor {
+        if let Err(cause) = StructuralItem::parse(&decoded, SOURCE_LIMITS) {
+            let cause = purrdf_lex::allocation::try_boxed(cause)?;
+            return Err(PayloadError::Damaged(PayloadCause::DecodedCbor {
                 actual: decoded.len(),
-                cause: Box::new(cause),
-            })
-        })?;
+                cause,
+            }));
+        }
         return Ok(ConversionPayload::Transformed(decoded));
     }
     if blob && let Some(bytes) = bytes {
@@ -244,6 +283,23 @@ mod tests {
         assert_eq!(extent, 20..22);
         assert_eq!(failure.cause.kind(), cbor::DecodeErrorKind::Truncated);
         assert!(items.next().is_none());
+    }
+
+    #[test]
+    fn untransformed_chunked_blob_obeys_the_decoded_limit_before_joining() {
+        let raw = [0xa1, 0x61, b'd', 0x5f, 0x41, 1, 0x42, 2, 3, 0xff];
+        let fields = StructuralItem::parse(&raw, SOURCE_LIMITS).unwrap();
+        let catalog = FastMap::default();
+        assert!(matches!(
+            decode_payload(fields, &catalog, true, &mut FixedTransformAdmission::new(2)),
+            Err(PayloadError::Budget(PayloadCause::DecodedFrameLimit {
+                actual: 3,
+                limit: 2
+            }))
+        ));
+        let result =
+            decode_payload(fields, &catalog, true, &mut FixedTransformAdmission::new(3)).unwrap();
+        assert!(matches!(result, ConversionPayload::Blob(bytes) if bytes.as_ref() == [1, 2, 3]));
     }
 
     #[test]

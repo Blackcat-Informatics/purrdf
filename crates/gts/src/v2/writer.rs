@@ -79,6 +79,8 @@ pub enum SegmentWriteError {
     IncompleteFold,
     /// A Files archive violates a profile or authoring requirement.
     Files(FilesWriteProblem),
+    /// A Bundle archive violates a profile or authoring requirement.
+    Bundle(super::BundleWriteProblem),
     /// A reference record uses a term absent from the supplied fold.
     ReferenceTerm(FoldError),
     /// A value declaration needs at least one nonempty unit.
@@ -113,6 +115,7 @@ impl fmt::Display for SegmentWriteError {
                 f.write_str("GTS v2 RDF fold contains held rows or an overflowing multiplicity")
             }
             Self::Files(error) => error.fmt(f),
+            Self::Bundle(error) => error.fmt(f),
             Self::ReferenceTerm(error) => error.fmt(f),
             Self::EmptyValue => f.write_str("GTS v2 value declarations require a nonempty value"),
             Self::Signature(error) => error.fmt(f),
@@ -137,6 +140,7 @@ impl std::error::Error for SegmentWriteError {
             Self::RangeFull(error) => Some(error),
             Self::Signature(error) => Some(error),
             Self::Files(error) => Some(error),
+            Self::Bundle(error) => Some(error),
             Self::ReferenceTerm(error) => Some(error),
             Self::Labelling(error) => Some(error),
             Self::SourceLabelling(error) => Some(error.as_ref()),
@@ -160,6 +164,7 @@ impl purrdf_hash::error::StructuredError for SegmentWriteError {
         DictionaryFull => "gts-v2-dictionary-full" {},
         IncompleteFold => "gts-v2-incomplete-fold" {},
         Files(cause) => "gts-v2-files-write" { "cause" => Cause(cause) },
+        Bundle(cause) => "gts-v2-bundle-write" { "cause" => Cause(cause) },
         ReferenceTerm(cause) => "gts-v2-reference-write-term" { "cause" => Cause(cause) },
         EmptyValue => "gts-v2-empty-value-declaration" {},
         Signature(cause) => "gts-v2-signature-write" { "cause" => Cause(cause) },
@@ -779,6 +784,10 @@ impl Drop for UncommittedAppend<'_> {
 }
 
 impl Buffer {
+    pub(in crate::v2) fn len(&self) -> usize {
+        self.0.len()
+    }
+
     pub(in crate::v2) fn into_inner(self) -> Vec<u8> {
         self.0
     }

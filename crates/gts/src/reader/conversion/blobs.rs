@@ -5,7 +5,7 @@
 
 use std::borrow::Cow;
 
-use purrdf_hash::{blake3, hex::Lower};
+use purrdf_hash::{blake3, hex};
 use purrdf_lex::cbor::{StructuralItem, Value, head};
 
 use crate::{FastMap, v2::ValueName};
@@ -39,24 +39,32 @@ impl DigestField {
     fn matches(&self, digest: &Digest) -> bool {
         match self {
             Self::Bytes(written) => written == digest,
-            Self::Text(written) => *written == digest_text(digest),
+            Self::Text(written) => written.as_bytes() == digest_spelling(digest),
         }
     }
 }
 
+pub(super) fn digest_spelling(digest: &Digest) -> [u8; 71] {
+    let mut spelling = [0; 71];
+    spelling[..7].copy_from_slice(b"blake3:");
+    hex::encode_to_slice(digest, &mut spelling[7..]).expect("32 bytes occupy 64 hex digits");
+    spelling
+}
+
+#[cfg(test)]
 pub(super) fn digest_text(digest: &Digest) -> String {
-    format!("blake3:{}", Lower(digest))
+    String::from_utf8(digest_spelling(digest).into()).unwrap()
 }
 
 /// Contains generated spellings of every digest whose bytes the source holds.
 /// A source spelling is only a lookup key, never an input to a hex decoder.
 #[derive(Default)]
-pub(super) struct HeldDigests(FastMap<String, Digest>);
+pub(super) struct HeldDigests(FastMap<[u8; 71], Digest>);
 
 impl HeldDigests {
     pub(super) fn hold(&mut self, digest: Digest) -> Result<(), Failure> {
         self.0.try_reserve(1)?;
-        self.0.insert(digest_text(&digest), digest);
+        self.0.insert(digest_spelling(&digest), digest);
         Ok(())
     }
 
@@ -64,7 +72,7 @@ impl HeldDigests {
         match field {
             DigestField::Text(text) => self
                 .0
-                .get(&text)
+                .get(text.as_bytes())
                 .copied()
                 .map_or(DigestField::Text(text), DigestField::Bytes),
             field @ DigestField::Bytes(_) => field,
@@ -74,7 +82,7 @@ impl HeldDigests {
     pub(super) fn bytes<'a>(&'a self, field: &'a DigestField) -> Option<&'a Digest> {
         match field {
             DigestField::Bytes(digest) => Some(digest),
-            DigestField::Text(text) => self.0.get(text),
+            DigestField::Text(text) => self.0.get(text.as_bytes()),
         }
     }
 }

@@ -8,6 +8,7 @@ use std::{
 
 use purrdf_lex::cbor::head;
 
+use super::ReportError;
 use super::file_findings::{WireFinding, WireSubject};
 use super::own_segment::admitted_closing_index_frame;
 use super::report_records::{canonical_check_code, status_fields};
@@ -149,6 +150,7 @@ impl RdfGraph<'_> {
                 .then_some(finding.reason)
         });
         self.write_retained_frame_result(wire, parity, keys, sink)
+            .map(|_| ())
     }
 
     pub(super) fn write_retained_frame_result<W: Write + ?Sized>(
@@ -157,7 +159,25 @@ impl RdfGraph<'_> {
         parity: impl Iterator<Item = ParityFindingKind>,
         keys: impl Iterator<Item = KeyFindingReason>,
         sink: &mut W,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
+        let (signatures, findings) = self.retained_frame_evidence(wire, parity, keys)?;
+        let limited = findings.iter().any(|finding| finding.exceeds_capacity());
+        let rebuilds = at_offset(&self.rebuilds, wire.offset, |rebuild| rebuild.offset);
+        FrameReport::from(wire).write(
+            sink,
+            signatures,
+            |sink| write_rebuilds(rebuilds, sink),
+            findings.into_iter(),
+        )?;
+        Ok(limited)
+    }
+
+    pub(super) fn retained_frame_evidence(
+        &self,
+        wire: FrameWireResult,
+        parity: impl Iterator<Item = ParityFindingKind>,
+        keys: impl Iterator<Item = KeyFindingReason>,
+    ) -> Result<(&[SignatureCheck], Vec<WireFinding>), ReportError> {
         let (segment, position) = (wire.segment, wire.position);
         let signatures = self
             .signatures
@@ -166,14 +186,8 @@ impl RdfGraph<'_> {
             })
             .ok()
             .map_or(&[][..], |index| self.signatures[index].checks.as_slice());
-        let rebuilds = at_offset(&self.rebuilds, wire.offset, |rebuild| rebuild.offset);
         let findings = self.ordered_frame_findings(wire, signatures, parity, keys)?;
-        FrameReport::from(wire).write(
-            sink,
-            signatures,
-            |sink| write_rebuilds(rebuilds, sink),
-            findings.into_iter(),
-        )
+        Ok((signatures, findings))
     }
 
     fn ordered_frame_findings(
@@ -182,16 +196,11 @@ impl RdfGraph<'_> {
         signatures: &[SignatureCheck],
         parity: impl Iterator<Item = ParityFindingKind>,
         keys: impl Iterator<Item = KeyFindingReason>,
-    ) -> io::Result<Vec<WireFinding>> {
+    ) -> Result<Vec<WireFinding>, ReportError> {
         let (segment, position) = (wire.segment, wire.position);
         let mut findings = Vec::new();
-        let allocation = |error: TryReserveError| io::Error::new(io::ErrorKind::OutOfMemory, error);
-        let rebuild = self
-            .frame_rebuild_findings(segment, position)
-            .map_err(allocation)?;
-        let resolution = self
-            .frame_resolution_findings(segment, position)
-            .map_err(allocation)?;
+        let rebuild = self.frame_rebuild_findings(segment, position)?;
+        let resolution = self.frame_resolution_findings(segment, position)?;
         let report = FrameReport::from(wire);
         let detail = self.report_wire_findings(wire);
         let envelope = detail.map(|mut entry| {
@@ -212,7 +221,7 @@ impl RdfGraph<'_> {
                     .flatten(),
             );
         for finding in early {
-            push(&mut findings, report.finding(finding)).map_err(allocation)?;
+            push(&mut findings, report.finding(finding))?;
         }
         let content_start = findings.len();
         for finding in self
@@ -220,7 +229,7 @@ impl RdfGraph<'_> {
             .into_iter()
             .flatten()
         {
-            push(&mut findings, report.finding(finding)).map_err(allocation)?;
+            push(&mut findings, report.finding(finding))?;
         }
         self.append_sealing_findings(wire, report, detail, keys, &mut findings)?;
         order_report_content(&mut findings, content_start);
@@ -254,7 +263,7 @@ impl RdfGraph<'_> {
             })
         });
         for finding in later.chain(private_indexes) {
-            push(&mut findings, finding).map_err(allocation)?;
+            push(&mut findings, finding)?;
         }
         let position = wire.position as u64;
         append_signature_findings(&mut findings, position, signatures)?;
@@ -280,8 +289,7 @@ impl RdfGraph<'_> {
                     reason: Some(64 + u64::from(canonical_check_code(difference.reason))),
                     ..bare_frame_finding(position, 27)
                 },
-            )
-            .map_err(allocation)?;
+            )?;
         }
         Ok(findings)
     }
@@ -293,8 +301,8 @@ impl RdfGraph<'_> {
         outer: Option<FrameWireFindings>,
         keys: impl Iterator<Item = KeyFindingReason>,
         findings: &mut Vec<WireFinding>,
-    ) -> io::Result<()> {
-        let mut emit = |finding| push(findings, finding).map_err(super::report_file::allocation);
+    ) -> Result<(), ReportError> {
+        let mut emit = |finding| push(findings, finding);
         for reason in keys {
             emit(report.key_finding(reason))?;
         }
@@ -792,7 +800,7 @@ fn append_signature_findings(
     findings: &mut Vec<WireFinding>,
     position: u64,
     signatures: &[SignatureCheck],
-) -> io::Result<()> {
+) -> Result<(), ReportError> {
     let start = findings.len();
     for signature in signatures {
         let (status, reason) = status_fields(signature.status)?;
@@ -804,8 +812,7 @@ fn append_signature_findings(
                     subject: Some(WireSubject::Code(3, signature.algorithm)),
                     ..bare_frame_finding(position, status + 38)
                 },
-            )
-            .map_err(super::report_file::allocation)?;
+            )?;
         }
     }
     findings[start..].sort_unstable();
@@ -816,7 +823,7 @@ fn append_profile_findings<'a>(
     findings: &mut Vec<WireFinding>,
     (segment, position): (u64, u64),
     profiles: impl IntoIterator<Item = &'a ProfileViolation>,
-) -> io::Result<()> {
+) -> Result<(), ReportError> {
     let start = findings.len();
     for violation in profiles {
         if (violation.segment, violation.position) != (segment, Some(position)) {
@@ -834,8 +841,7 @@ fn append_profile_findings<'a>(
                 count: violation.count,
                 ..bare_frame_finding(position, 46)
             },
-        )
-        .map_err(super::report_file::allocation)?;
+        )?;
     }
     findings[start..].sort_unstable();
     Ok(())

@@ -69,6 +69,16 @@ pub use sort::{
     try_heap_push_by, try_partition_unique_by, try_sort_unstable_by,
 };
 
+/// Append one element after reserving its destination.
+///
+/// # Errors
+/// Returns the native reservation failure before changing the vector's length.
+pub fn try_push<T>(values: &mut Vec<T>, value: T) -> Result<(), std::collections::TryReserveError> {
+    values.try_reserve(1)?;
+    values.push(value);
+    Ok(())
+}
+
 /// A buffer owner that reserves storage before publishing vector elements.
 ///
 /// The owner chooses the growth, admission and refund policy. These shared

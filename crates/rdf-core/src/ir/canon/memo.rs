@@ -460,7 +460,7 @@ impl<'a, Id: ViewTermId> Memo<'a, Id> {
                 !issuer.has(id),
                 "a cached suffix extends its original caller"
             );
-            issuer.issue(id)?;
+            issuer.issue(id, memory)?;
         }
         Ok(Some(value.hash))
     }

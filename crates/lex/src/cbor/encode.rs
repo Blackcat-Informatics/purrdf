@@ -4,10 +4,14 @@
 //! The CBOR encoders: as-is and RFC 8949 §4.2.1 core deterministic, streamed
 //! over a heap work list.
 
-use std::io::{self, Write};
+use std::{
+    collections::{TryReserveError, VecDeque},
+    io::{self, Write},
+};
 
 use super::Value;
 use super::head::{self, ARRAY, BYTES, MAP, SIMPLE, TAG, TEXT};
+use crate::walk::try_push as push;
 
 /// The binary16 bit pattern that is exactly `value`, when there is one.
 fn f16_bits(value: f64) -> Option<u16> {
@@ -191,13 +195,15 @@ crate::variant_from!(WriteError {
 enum WriteFault {
     Io(io::Error),
     Decode(DecodeError),
+    Allocation(TryReserveError),
 }
-crate::variant_from!(WriteFault { Io(io::Error), Decode(DecodeError) });
+crate::variant_from!(WriteFault { Io(io::Error), Decode(DecodeError), Allocation(TryReserveError) });
 impl From<WriteFault> for WriteError {
     fn from(error: WriteFault) -> Self {
         match error {
             WriteFault::Io(error) => Self::Io(error.into()),
             WriteFault::Decode(error) => Self::Decode(error),
+            WriteFault::Allocation(error) => Self::Decode(DecodeError::allocation(error, 0)),
         }
     }
 }
@@ -214,8 +220,6 @@ trait Encodable: Copy {
     fn tag(self) -> Option<(u64, Self)>;
     fn array(self) -> Result<Option<(usize, Self::Values)>, DecodeError>;
     fn map(self) -> Result<Option<(usize, Self::Entries)>, DecodeError>;
-    fn enter_array(items: Self::Values, steps: &mut Vec<Step<Self>>) -> Result<(), DecodeError>;
-    fn enter_map(entries: Self::Entries, steps: &mut Vec<Step<Self>>) -> Result<(), DecodeError>;
 }
 
 fn owned_child(value: &Value) -> Result<&Value, DecodeError> {
@@ -262,22 +266,6 @@ impl<'v> Encodable for &'v Value {
             Value::Map(entries) => Some((entries.len(), entries.iter().map(owned_entry))),
             _ => None,
         })
-    }
-    fn enter_array(items: Self::Values, steps: &mut Vec<Step<Self>>) -> Result<(), DecodeError> {
-        steps.extend(
-            items
-                .rev()
-                .map(|item| Step::Enter(item.expect("owned children cannot decode"))),
-        );
-        Ok(())
-    }
-    fn enter_map(entries: Self::Entries, steps: &mut Vec<Step<Self>>) -> Result<(), DecodeError> {
-        for entry in entries.rev() {
-            let (key, value) = entry.expect("owned entries cannot decode");
-            steps.push(Step::Enter(value));
-            steps.push(Step::Enter(key));
-        }
-        Ok(())
     }
 }
 
@@ -354,19 +342,6 @@ impl<'v> Encodable for BorrowedItem<'v> {
             )
         }))
     }
-    fn enter_array(items: Self::Values, steps: &mut Vec<Step<Self>>) -> Result<(), DecodeError> {
-        let items: Vec<_> = items.collect::<Result<_, _>>()?;
-        steps.extend(items.into_iter().rev().map(Step::Enter));
-        Ok(())
-    }
-    fn enter_map(entries: Self::Entries, steps: &mut Vec<Step<Self>>) -> Result<(), DecodeError> {
-        let entries: Vec<_> = entries.collect::<Result<_, _>>()?;
-        for (key, value) in entries.into_iter().rev() {
-            steps.push(Step::Enter(value));
-            steps.push(Step::Enter(key));
-        }
-        Ok(())
-    }
 }
 
 fn encoded_value(
@@ -404,12 +379,73 @@ enum Encoding {
     LegacyWideCanonical,
 }
 
-fn canonical_key<I: Encodable>(key: I, floats: FloatEncoding) -> Result<Vec<u8>, WriteFault> {
-    let mut bytes = Vec::new();
-    if !key.scalar(&mut bytes, floats)? {
-        bytes = canonical_bottom_up(key, floats)?;
+#[derive(Default)]
+struct KeyBytes {
+    bytes: Vec<u8>,
+    refusal: Option<TryReserveError>,
+}
+
+impl KeyBytes {
+    fn scalar<I: Encodable>(
+        value: I,
+        floats: FloatEncoding,
+    ) -> Result<Option<Vec<u8>>, WriteFault> {
+        let mut output = Self::default();
+        let scalar = value.scalar(&mut output, floats);
+        if let Some(cause) = output.refusal {
+            return Err(cause.into());
+        }
+        Ok(scalar?.then_some(output.bytes))
     }
-    Ok(bytes)
+}
+
+impl Write for KeyBytes {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if let Err(cause) = self.bytes.try_reserve(bytes.len()) {
+            self.refusal = Some(cause);
+            return Err(io::ErrorKind::OutOfMemory.into());
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Order equal encoded keys by their input position. The index array is the only sort scratch.
+fn sort_entries<T, K: Ord + ?Sized>(
+    entries: &mut [T],
+    key: impl Fn(&T) -> &K,
+) -> Result<(), TryReserveError> {
+    if entries.is_sorted_by(|a, b| key(a) <= key(b)) {
+        return Ok(());
+    }
+    let mut order = Vec::new();
+    order.try_reserve_exact(entries.len())?;
+    order.extend(0..entries.len());
+    order.sort_unstable_by(|&a, &b| key(&entries[a]).cmp(key(&entries[b])).then(a.cmp(&b)));
+    // order[destination] is the source. Apply each cycle once.
+    for start in 0..order.len() {
+        let mut position = start;
+        while order[position] != start {
+            let next = order[position];
+            entries.swap(position, next);
+            order[position] = position;
+            position = next;
+        }
+        order[position] = position;
+    }
+    Ok(())
+}
+
+fn canonical_key<I: Encodable>(key: I, floats: FloatEncoding) -> Result<Vec<u8>, WriteFault> {
+    if let Some(bytes) = KeyBytes::scalar(key, floats)? {
+        Ok(bytes)
+    } else {
+        canonical_bottom_up(key, floats)
+    }
 }
 
 fn sorted_entries<I: Encodable>(
@@ -423,9 +459,9 @@ fn sorted_entries<I: Encodable>(
         if !excluded.is_empty() && key.excluded(excluded)? {
             continue;
         }
-        keyed.push((canonical_key(key, floats)?, value));
+        push(&mut keyed, (canonical_key(key, floats)?, value))?;
     }
-    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    sort_entries(&mut keyed, |entry| entry.0.as_slice())?;
     Ok(keyed)
 }
 
@@ -453,7 +489,7 @@ fn run<I: Encodable, W: Write + ?Sized>(
                     continue;
                 };
                 if items.size_hint().1 != Some(0) {
-                    jobs.push(Job::Array(items));
+                    push(&mut jobs, Job::Array(items))?;
                 }
                 value
             }
@@ -461,8 +497,8 @@ fn run<I: Encodable, W: Write + ?Sized>(
                 let Some((key, value)) = entries.next().transpose()? else {
                     continue;
                 };
-                jobs.push(Job::Map(entries));
-                jobs.push(Job::Value(value));
+                push(&mut jobs, Job::Map(entries))?;
+                push(&mut jobs, Job::Value(value))?;
                 key
             }
         };
@@ -471,21 +507,21 @@ fn run<I: Encodable, W: Write + ?Sized>(
         }
         if let Some((tag, item)) = value.tag() {
             head::write_head(out, TAG, tag)?;
-            jobs.push(Job::Value(item));
+            push(&mut jobs, Job::Value(item))?;
         } else if let Some((len, items)) = value.array()? {
             head::write_head(out, ARRAY, len as u64)?;
             if len != 0 {
-                jobs.push(Job::Array(items));
+                push(&mut jobs, Job::Array(items))?;
             }
         } else if let Some((len, entries)) = value.map()? {
             head::write_head(out, MAP, len as u64)?;
             if canonical {
                 for (key, value) in sorted_entries::<I>(entries, &[], floats)?.into_iter().rev() {
-                    jobs.push(Job::Value(value));
-                    jobs.push(Job::Encoded(key));
+                    push(&mut jobs, Job::Value(value))?;
+                    push(&mut jobs, Job::Encoded(key))?;
                 }
             } else if len != 0 {
-                jobs.push(Job::Map(entries));
+                push(&mut jobs, Job::Map(entries))?;
             }
         } else {
             unreachable!("every non-scalar is a tag, array or map");
@@ -494,71 +530,112 @@ fn run<I: Encodable, W: Write + ?Sized>(
     Ok(())
 }
 
+/// Reuse the largest child buffer. Wrapping a singleton tag or array adds
+/// only its header, and joining siblings moves only the smaller encodings.
+fn join_children(
+    major: u8,
+    argument: u64,
+    children: &mut [VecDeque<u8>],
+) -> Result<VecDeque<u8>, WriteFault> {
+    let mut header = [0; 9];
+    let mut remaining = &mut header[..];
+    head::write_head(&mut remaining, major, argument)?;
+    let head_len = 9 - remaining.len();
+    let mut bytes = VecDeque::new();
+    if let Some((largest, _)) = children
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, child)| child.len())
+    {
+        bytes = std::mem::take(&mut children[largest]);
+        let additional = children.iter().try_fold(head_len, |total, part| {
+            total
+                .checked_add(part.len())
+                .ok_or_else(|| io::Error::other("canonical CBOR key exceeds address space"))
+        })?;
+        bytes.try_reserve(additional)?;
+        for child in children[..largest].iter_mut().rev() {
+            for byte in child.drain(..).rev() {
+                bytes.push_front(byte);
+            }
+        }
+        for child in &mut children[largest + 1..] {
+            bytes.append(child);
+        }
+    } else {
+        bytes.try_reserve(head_len)?;
+    }
+    for &byte in header[..head_len].iter().rev() {
+        bytes.push_front(byte);
+    }
+    Ok(bytes)
+}
+
 fn canonical_bottom_up<I: Encodable>(
     root: I,
     floats: FloatEncoding,
 ) -> Result<Vec<u8>, WriteFault> {
-    let mut steps = vec![Step::Enter(root)];
-    let mut done: Vec<Vec<u8>> = Vec::new();
+    let mut steps = Vec::new();
+    push(&mut steps, Step::Enter(root))?;
+    let mut done: Vec<VecDeque<u8>> = Vec::new();
     while let Some(step) = steps.pop() {
         match step {
             Step::Enter(value) => {
-                let mut bytes = Vec::new();
-                if value.scalar(&mut bytes, floats)? {
-                    done.push(bytes);
+                if let Some(bytes) = KeyBytes::scalar(value, floats)? {
+                    push(&mut done, bytes.into())?;
                     continue;
                 }
-                steps.push(Step::Exit(value));
+                push(&mut steps, Step::Exit(value))?;
+                let first_child = steps.len();
                 if let Some((_, item)) = value.tag() {
-                    steps.push(Step::Enter(item));
-                } else if let Some((_, items)) = value.array()? {
-                    I::enter_array(items, &mut steps)?;
-                } else if let Some((_, entries)) = value.map()? {
-                    I::enter_map(entries, &mut steps)?;
+                    push(&mut steps, Step::Enter(item))?;
+                } else if let Some((len, items)) = value.array()? {
+                    steps.try_reserve(len)?;
+                    for item in items {
+                        steps.push(Step::Enter(item?));
+                    }
+                } else if let Some((len, entries)) = value.map()? {
+                    steps.try_reserve(len.saturating_mul(2))?;
+                    for entry in entries {
+                        let (key, field) = entry?;
+                        steps.push(Step::Enter(key));
+                        steps.push(Step::Enter(field));
+                    }
                 } else {
                     unreachable!("every non-scalar is a container");
                 }
+                steps[first_child..].reverse();
             }
             Step::Exit(value) => {
-                let mut bytes = Vec::new();
-                if let Some((tag, _)) = value.tag() {
-                    let item = done.pop().expect("a tag's item is complete");
-                    head::push_head(&mut bytes, TAG, tag);
-                    bytes.extend_from_slice(&item);
+                let (major, argument, first) = if let Some((tag, _)) = value.tag() {
+                    (TAG, tag, done.len() - 1)
                 } else if let Some((len, _)) = value.array()? {
-                    head::push_head(&mut bytes, ARRAY, len as u64);
-                    let first = done.len() - len;
-                    for item in done.drain(first..) {
-                        bytes.extend_from_slice(&item);
-                    }
+                    (ARRAY, len as u64, done.len() - len)
                 } else if let Some((len, _)) = value.map()? {
-                    head::push_head(&mut bytes, MAP, len as u64);
                     let first = done.len() - 2 * len;
-                    let mut children = done.drain(first..);
-                    let mut pairs = Vec::with_capacity(len);
-                    while let Some(key) = children.next() {
-                        pairs.push((key, children.next().expect("an entry has a value")));
-                    }
-                    drop(children);
-                    pairs.sort_by(|a, b| a.0.cmp(&b.0));
-                    for (key, value) in pairs {
-                        bytes.extend_from_slice(&key);
-                        bytes.extend_from_slice(&value);
-                    }
+                    let (entries, _) = done[first..].as_chunks_mut::<2>();
+                    sort_entries(entries, |entry| &entry[0])?;
+                    (MAP, len as u64, first)
                 } else {
                     unreachable!("only a container is exited");
-                }
-                done.push(bytes);
+                };
+                let bytes = join_children(major, argument, &mut done[first..])?;
+                done.truncate(first);
+                push(&mut done, bytes)?;
             }
         }
     }
-    Ok(done.pop().expect("the root's encoding is assembled last"))
+    Ok(done
+        .pop()
+        .expect("the root's encoding is assembled last")
+        .into())
 }
 
 fn owned_io(result: Result<(), WriteFault>) -> io::Result<()> {
     match result {
         Ok(()) => Ok(()),
         Err(WriteFault::Io(error)) => Err(error),
+        Err(WriteFault::Allocation(_)) => Err(io::ErrorKind::OutOfMemory.into()),
         Err(WriteFault::Decode(error)) => {
             unreachable!("an owned CBOR traversal cannot decode source bytes: {error}")
         }
@@ -574,12 +651,23 @@ fn write_map<I: Encodable, W: Write + ?Sized>(
 ) -> Result<(), WriteFault> {
     let sorted = sorted_entries::<I>(entries, excluded, key_floats)?;
     head::write_head(out, MAP, sorted.len() as u64)?;
-    let mut jobs = Vec::with_capacity(sorted.len() * 2);
+    let mut jobs = Vec::new();
+    jobs.try_reserve_exact(sorted.len().saturating_mul(2))?;
     for (key, value) in sorted.into_iter().rev() {
         jobs.push(Job::Value(value));
         jobs.push(Job::Encoded(key));
     }
     run(jobs, out, value_encoding)
+}
+
+fn write_value<W: Write + ?Sized>(
+    value: &Value,
+    out: &mut W,
+    encoding: Encoding,
+) -> io::Result<()> {
+    let mut jobs = Vec::new();
+    push(&mut jobs, Job::Value(value)).map_err(|_| io::ErrorKind::OutOfMemory)?;
+    owned_io(run(jobs, out, encoding))
 }
 
 /// Write a source-backed map, excluding exactly the named text keys.
@@ -659,7 +747,7 @@ pub fn write_canonical_structural_map_wide<W: Write + ?Sized>(
 ///
 /// The writer's error.
 pub fn write<W: Write + ?Sized>(value: &Value, out: &mut W) -> io::Result<()> {
-    owned_io(run(vec![Job::Value(value)], out, Encoding::AsWritten))
+    write_value(value, out, Encoding::AsWritten)
 }
 
 /// `value` encoded as-is ([`write`](fn@write)).
@@ -682,7 +770,7 @@ pub fn encode_into(value: &Value, out: &mut Vec<u8>) {
 ///
 /// The writer's error.
 pub fn write_canonical<W: Write + ?Sized>(value: &Value, out: &mut W) -> io::Result<()> {
-    owned_io(run(vec![Job::Value(value)], out, Encoding::Canonical))
+    write_value(value, out, Encoding::Canonical)
 }
 
 /// Write definite lengths, shortest argument heads and bytewise sorted map
@@ -693,7 +781,15 @@ pub fn write_canonical<W: Write + ?Sized>(value: &Value, out: &mut W) -> io::Res
 /// # Errors
 /// Returns the writer's error.
 pub fn write_canonical_wide<W: Write + ?Sized>(value: &Value, out: &mut W) -> io::Result<()> {
-    owned_io(run(vec![Job::Value(value)], out, Encoding::WideCanonical))
+    write_value(value, out, Encoding::WideCanonical)
+}
+
+/// Encode an owned value as a canonical map key with exact 64-bit floats.
+///
+/// # Errors
+/// Retains the native cause when encoding the key cannot reserve storage.
+pub fn canonical_wide_key(value: &Value) -> Result<Vec<u8>, WriteError> {
+    canonical_key(value, FloatEncoding::Wide).map_err(WriteError::from)
 }
 
 /// `value` in core deterministic encoding ([`write_canonical`]).

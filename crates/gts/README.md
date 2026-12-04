@@ -275,6 +275,19 @@ link. A rejected append leaves the original bytes intact. Pass
 `Some(Profile::Files)` to `v2::compact` to validate and write the Files profile
 in canonical form.
 
+The whole reader checks Bundle declarations in the visible default graph.
+Nested files share the outer read's total allowances and are read once, by
+depth and then by encoded blob name. Use `WholeFileRead::write_nested_results`
+for the sidecar. Nested content is not part of the outer fold or its report.
+With both generations enabled, a legacy dispatch charges the delimited
+opener to the shared item allowance. The delegated legacy read uses its
+own per-file limits and returns diagnostics without its fold.
+Pass `Some(Profile::Bundle)` to `v2::compact` to write the canonical file
+with a Bundle declaration. Compaction checks each direct declaration and
+validates its bound bytes with the source reader's limits. It reports
+insufficient capacity separately from an invalid file. The whole reader
+checks the depth of the complete nested tree.
+
 Call `v2::RdfGraph::label_content` on the original read result to obtain the
 canonical lines, placements, statistics, and content digest of the file fold.
 Labelling takes a caller-supplied work limit and size and weight capacities.
