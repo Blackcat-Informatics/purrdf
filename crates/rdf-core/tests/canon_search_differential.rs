@@ -235,6 +235,16 @@ fn digests(ds: &RdfDataset) -> [String; 2] {
         flat.nquads(),
         flat.labels().map(|(id, l)| (id, l.to_owned())).collect(),
     );
+    // The public iteration order and binary-search lookup must agree even
+    // though issuer storage does not iterate in view-local ID order.
+    for result in [&overlay, &flat] {
+        let mut previous = None;
+        for (id, label) in result.labels() {
+            assert!(previous.is_none_or(|previous| previous < id));
+            assert_eq!(result.label(&id), Some(label));
+            previous = Some(id);
+        }
+    }
     [overlay_id, flat_id]
 }
 

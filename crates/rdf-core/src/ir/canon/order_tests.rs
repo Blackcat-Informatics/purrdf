@@ -26,39 +26,40 @@ use std::sync::Arc;
 /// component, sorted bytewise and deduplicated, with the labels the search issued.
 fn oracle<D: DatasetView>(view: &D) -> String {
     let run = SearchRun::new(SearchPolicy::Unlimited, None);
-    let state = CanonState::new(
+    CanonState::new(
         view,
         CanonScope::Dataset,
         CanonPresentation::Overlay,
         CanonHash::Sha256,
         &run,
     )
-    .issue_labels()
-    .expect("the oracle's labels issue");
-    let mut lines: Vec<String> = Vec::new();
-    collect_components::<_, D::ReadError>(
-        view,
-        CanonScope::Dataset,
-        CanonPresentation::Overlay,
-        None,
-        &mut |comp| {
-            let mut line = String::new();
-            state.write_component(
-                comp,
-                BlankRender::Canonical {
-                    issuer: &state.canonical,
-                },
-                &mut line,
-                &mut Memory::new(&mut purrdf_lex::allocation::Resident),
-            )?;
-            lines.push(line);
-            Ok(())
-        },
-    )
-    .expect("the oracle renders every component");
-    lines.sort_unstable();
-    lines.dedup();
-    lines.concat()
+    .with_issued_labels(|state, memory| {
+        let mut lines: Vec<String> = Vec::new();
+        collect_components::<_, D::ReadError>(
+            view,
+            CanonScope::Dataset,
+            CanonPresentation::Overlay,
+            None,
+            &mut |comp| {
+                let mut line = String::new();
+                state.write_component(
+                    comp,
+                    BlankRender::Canonical {
+                        issuer: &state.canonical,
+                    },
+                    &mut line,
+                    memory,
+                )?;
+                lines.push(line);
+                Ok(())
+            },
+        )
+        .expect("the oracle renders every component");
+        lines.sort_unstable();
+        lines.dedup();
+        Ok(lines.concat())
+    })
+    .expect("labels issue")
 }
 
 fn document<D: DatasetView>(view: &D) -> Result<String, CanonError<D::ReadError>> {
@@ -744,33 +745,33 @@ fn the_recorded_alignment_equals_the_reference_tokenizer_on_every_generated_symb
     for seed in 0..96_u64 {
         let view = generated(seed);
         let run = SearchRun::new(SearchPolicy::Unlimited, None);
-        let state = CanonState::new(
+        CanonState::new(
             &view,
             CanonScope::Dataset,
             CanonPresentation::Overlay,
             CanonHash::Sha256,
             &run,
         )
-        .issue_labels()
+        .with_issued_labels(|state, memory| {
+            let (symbols, _) = state.discover_symbols(memory).expect("symbols number");
+            let spelling = symbols.spelling();
+            for symbol in 0..u32::try_from(symbols.count()).unwrap() {
+                let meta = symbols.meta_of(symbol);
+                let mut text = String::new();
+                state
+                    .render_symbol(&spelling, symbol, meta, &mut text, memory)
+                    .expect("the symbol spells");
+                assert_eq!(
+                    meta.aligned(),
+                    order::reference_is_one_token(text.as_bytes()),
+                    "symbol {symbol}: {text:?}"
+                );
+                clean_iris += usize::from(meta.kind() == order::Kind::Iri && meta.clean());
+                unaligned += usize::from(!meta.aligned());
+            }
+            Ok(())
+        })
         .expect("labels issue");
-        let mut resident = purrdf_lex::allocation::Resident;
-        let mut memory = Memory::new(&mut resident);
-        let (symbols, _) = state.discover_symbols(&mut memory).expect("symbols number");
-        let spelling = symbols.spelling();
-        for symbol in 0..u32::try_from(symbols.count()).unwrap() {
-            let meta = symbols.meta_of(symbol);
-            let mut text = String::new();
-            state
-                .render_symbol(&spelling, symbol, meta, &mut text, &mut memory)
-                .expect("the symbol spells");
-            assert_eq!(
-                meta.aligned(),
-                order::reference_is_one_token(text.as_bytes()),
-                "symbol {symbol}: {text:?}"
-            );
-            clean_iris += usize::from(meta.kind() == order::Kind::Iri && meta.clean());
-            unaligned += usize::from(!meta.aligned());
-        }
     }
     assert!(
         clean_iris > 100 && unaligned > 20,
@@ -889,50 +890,49 @@ fn shared_heads(apart: bool) -> Table {
 /// ranking made.
 fn ranks_agree_with_c<D: DatasetView>(view: &D) -> usize {
     let run = SearchRun::new(SearchPolicy::Unlimited, None);
-    let state = CanonState::new(
+    CanonState::new(
         view,
         CanonScope::Dataset,
         CanonPresentation::Overlay,
         CanonHash::Sha256,
         &run,
     )
-    .issue_labels()
-    .expect("labels issue");
-    let mut resident = purrdf_lex::allocation::Resident;
-    let mut memory = Memory::new(&mut resident);
-    let (mut symbols, _) = state.discover_symbols(&mut memory).expect("symbols number");
-    let count = u32::try_from(symbols.count()).unwrap();
-    let (mut first, mut second) = (String::new(), String::new());
-    let mut by_text = Vec::new();
-    for a in 0..count {
-        for b in 0..count {
-            by_text.push(
-                state
-                    .compare_text(&symbols, &mut memory, a, b, &mut first, &mut second)
-                    .expect("both symbols spell"),
-            );
+    .with_issued_labels(|state, memory| {
+        let (mut symbols, _) = state.discover_symbols(memory).expect("symbols number");
+        let count = u32::try_from(symbols.count()).unwrap();
+        let (mut first, mut second) = (String::new(), String::new());
+        let mut by_text = Vec::new();
+        for a in 0..count {
+            for b in 0..count {
+                by_text.push(
+                    state
+                        .compare_text(&symbols, memory, a, b, &mut first, &mut second)
+                        .expect("both symbols spell"),
+                );
+            }
         }
-    }
-    let heads = order::head_keys(&symbols, &mut memory, |symbols, memory, symbol| {
-        state.head_key_of(symbols, memory, symbol, &mut first)
-    })
-    .expect("every head key reads");
-    let mut compares = 0;
-    order::rank(&mut symbols, &mut memory, heads, |symbols, memory, a, b| {
-        compares += 1;
-        state.compare_symbols(symbols, memory, a, b, &mut first, &mut second)
-    })
-    .expect("the symbols rank");
-    for a in 0..count {
-        for b in 0..count {
-            assert_eq!(
-                symbols.rank_of(a).cmp(&symbols.rank_of(b)),
-                by_text[(a * count + b) as usize],
-                "symbols {a} and {b}"
-            );
+        let heads = order::head_keys(&symbols, memory, |symbols, memory, symbol| {
+            state.head_key_of(symbols, memory, symbol, &mut first)
+        })
+        .expect("every head key reads");
+        let mut compares = 0;
+        order::rank(&mut symbols, memory, heads, |symbols, memory, a, b| {
+            compares += 1;
+            state.compare_symbols(symbols, memory, a, b, &mut first, &mut second)
+        })
+        .expect("the symbols rank");
+        for a in 0..count {
+            for b in 0..count {
+                assert_eq!(
+                    symbols.rank_of(a).cmp(&symbols.rank_of(b)),
+                    by_text[(a * count + b) as usize],
+                    "symbols {a} and {b}"
+                );
+            }
         }
-    }
-    compares
+        Ok(compares)
+    })
+    .expect("labels issue")
 }
 
 /// Sorting by head key and refining ties by the full comparison gives the
@@ -1002,36 +1002,35 @@ fn every_pair_agrees_with_c<D: DatasetView>(
     ) -> Option<Ordering>,
 ) -> usize {
     let run = SearchRun::new(SearchPolicy::Unlimited, None);
-    let state = CanonState::new(
+    CanonState::new(
         view,
         CanonScope::Dataset,
         CanonPresentation::Overlay,
         CanonHash::Sha256,
         &run,
     )
-    .issue_labels()
-    .expect("labels issue");
-    let mut resident = purrdf_lex::allocation::Resident;
-    let mut memory = Memory::new(&mut resident);
-    let (symbols, _) = state.discover_symbols(&mut memory).expect("symbols number");
-    let (mut first, mut second) = (String::new(), String::new());
-    let mut decided = 0;
-    for a in 0..u32::try_from(symbols.count()).unwrap() {
-        for b in 0..u32::try_from(symbols.count()).unwrap() {
-            let by_text = state
-                .compare_text(&symbols, &mut memory, a, b, &mut first, &mut second)
-                .expect("both symbols spell");
-            // `first` and `second` still hold the two spellings C compared.
-            if let Some(ordering) = faster(&state, &symbols, a, b, &first, &second) {
-                assert_eq!(
-                    ordering, by_text,
-                    "symbols {a} and {b}: {first:?} {second:?}"
-                );
-                decided += 1;
+    .with_issued_labels(|state, memory| {
+        let (symbols, _) = state.discover_symbols(memory).expect("symbols number");
+        let (mut first, mut second) = (String::new(), String::new());
+        let mut decided = 0;
+        for a in 0..u32::try_from(symbols.count()).unwrap() {
+            for b in 0..u32::try_from(symbols.count()).unwrap() {
+                let by_text = state
+                    .compare_text(&symbols, memory, a, b, &mut first, &mut second)
+                    .expect("both symbols spell");
+                // `first` and `second` still hold the two spellings C compared.
+                if let Some(ordering) = faster(state, &symbols, a, b, &first, &second) {
+                    assert_eq!(
+                        ordering, by_text,
+                        "symbols {a} and {b}: {first:?} {second:?}"
+                    );
+                    decided += 1;
+                }
             }
         }
-    }
-    decided
+        Ok(decided)
+    })
+    .expect("labels issue")
 }
 
 /// The class partition as a `faster` ordering: it decides a pair exactly when

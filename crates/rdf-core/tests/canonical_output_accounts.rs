@@ -153,6 +153,7 @@ fn fixtures() -> [(&'static str, Arc<RdfDataset>); 3] {
 #[derive(Debug)]
 struct Account {
     max: AtomicU64,
+    live: AtomicU64,
     limit: u64,
 }
 
@@ -160,6 +161,7 @@ impl Account {
     fn new(limit: u64) -> Arc<Self> {
         Arc::new(Self {
             max: AtomicU64::new(0),
+            live: AtomicU64::new(0),
             limit,
         })
     }
@@ -178,15 +180,43 @@ impl fmt::Display for Refused {
 }
 impl std::error::Error for Refused {}
 
-struct Reservation(Arc<Account>);
+struct Reservation {
+    account: Arc<Account>,
+    bytes: u64,
+}
+
+impl Reservation {
+    fn new(account: &Arc<Account>) -> Self {
+        Self {
+            account: Arc::clone(account),
+            bytes: 0,
+        }
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.account.live.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
 
 impl WorkspaceReservation for Reservation {
     type Error = Refused;
     fn resize(&mut self, bytes: u64) -> Result<(), Refused> {
-        if bytes > self.0.limit {
+        if bytes > self.account.limit {
             return Err(Refused(bytes));
         }
-        self.0.max.fetch_max(bytes, Ordering::Relaxed);
+        self.account.max.fetch_max(bytes, Ordering::Relaxed);
+        if bytes >= self.bytes {
+            self.account
+                .live
+                .fetch_add(bytes - self.bytes, Ordering::Relaxed);
+        } else {
+            self.account
+                .live
+                .fetch_sub(self.bytes - bytes, Ordering::Relaxed);
+        }
+        self.bytes = bytes;
         Ok(())
     }
 }
@@ -196,6 +226,7 @@ struct Recording {
     inner: Arc<RdfDataset>,
     scratch: Arc<Account>,
     owned: Arc<Account>,
+    scratch_at_owned_open: AtomicU64,
     has_owned: bool,
 }
 
@@ -205,6 +236,7 @@ impl Recording {
             inner: Arc::clone(inner),
             scratch: Account::new(scratch_limit),
             owned: Account::new(owned_limit),
+            scratch_at_owned_open: AtomicU64::new(0),
             has_owned: true,
         }
     }
@@ -260,15 +292,16 @@ impl DatasetView for Recording {
         &self,
         _: u64,
     ) -> Result<impl WorkspaceReservation<Error = Refused> + '_, Refused> {
-        Ok(Reservation(Arc::clone(&self.scratch)))
+        Ok(Reservation::new(&self.scratch))
     }
     fn reserve_owned_workspace(
         &self,
         _: u64,
     ) -> Option<Result<OwnedWorkspaceReservation<Refused>, Refused>> {
         self.has_owned.then(|| {
-            Ok(Box::new(Reservation(Arc::clone(&self.owned)))
-                as OwnedWorkspaceReservation<Refused>)
+            self.scratch_at_owned_open
+                .store(self.scratch.live.load(Ordering::Relaxed), Ordering::Relaxed);
+            Ok(Box::new(Reservation::new(&self.owned)) as OwnedWorkspaceReservation<Refused>)
         })
     }
 }
@@ -708,6 +741,21 @@ fn first_degree_storage_is_admitted_before_canonical_output() {
     assert_eq!(admitted.labels().count(), 256);
     assert!(control.receipts()[0].completed);
     assert_eq!(control.receipts()[0].work.total(), 0);
+}
+
+/// Issued labels must remain on the source account until the retained
+/// output has a grant, and only the output's grant may outlive the call.
+#[test]
+fn rdfc_issuer_reservation_survives_the_owned_output_handoff() {
+    let view = Recording::new(&reifier(), u64::MAX, u64::MAX);
+    let mut control = CanonicalizationControl::new(RDFC_V2_CORPUS_POLICY, None);
+    let labelled = rdfc12::try_canonicalize_view(&view, CanonHash::Sha256, &mut control).unwrap();
+    assert_eq!(labelled.labels().len(), 14);
+    assert!(view.scratch_at_owned_open.load(Ordering::Relaxed) > 0);
+    assert_eq!(view.scratch.live.load(Ordering::Relaxed), 0);
+    assert!(view.owned.live.load(Ordering::Relaxed) > 0);
+    drop(labelled);
+    assert_eq!(view.owned.live.load(Ordering::Relaxed), 0);
 }
 
 /// A stop that lands on any of the last polls of a run refuses with one
