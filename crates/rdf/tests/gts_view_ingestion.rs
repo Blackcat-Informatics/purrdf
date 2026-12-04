@@ -1136,6 +1136,8 @@ fn an_unrepresentable_quoted_triple_is_named_in_its_own_text() {
 enum ProbeFailureChannel {
     ReadsAndReadiness,
     Readiness,
+    ReportReadiness,
+    CheckedReadExit,
 }
 
 /// A view that delegates to a frozen dataset but can (a) fault after a fixed
@@ -1148,6 +1150,8 @@ struct ProbeView {
     budget: RowBudget,
     /// Publish a readiness refusal without a simultaneous dictionary refusal.
     failure_channel: ProbeFailureChannel,
+    saw_declarations: std::cell::Cell<bool>,
+    inside_checked_read: std::cell::Cell<bool>,
     /// Capability claims asserted ON TOP of the inner dataset's own.
     claim_reifiers: bool,
     claim_annotations: bool,
@@ -1165,6 +1169,8 @@ impl ProbeView {
             inner,
             budget: RowBudget::new(usize::MAX),
             failure_channel: ProbeFailureChannel::ReadsAndReadiness,
+            saw_declarations: std::cell::Cell::new(false),
+            inside_checked_read: std::cell::Cell::new(false),
             claim_reifiers: false,
             claim_annotations: false,
             enumerate_statements: true,
@@ -1237,6 +1243,22 @@ impl DatasetView for ProbeView {
         }
     }
 
+    fn checked_read<T>(&self, read: impl FnOnce(&Self) -> T) -> Result<T, Self::ReadError> {
+        if let Some(error) = self.read_error() {
+            return Err(error);
+        }
+        let nested = self.inside_checked_read.replace(true);
+        let result = read(self);
+        self.inside_checked_read.set(nested);
+        if !nested
+            && self.saw_declarations.get()
+            && matches!(self.failure_channel, ProbeFailureChannel::CheckedReadExit)
+        {
+            return Err(ProbeFault("checked read refused at scope exit"));
+        }
+        self.read_error().map_or(Ok(result), Err)
+    }
+
     fn quads(&self) -> impl Iterator<Item = QuadIds> + '_ {
         self.budget
             .take(self.inner.quads())
@@ -1293,6 +1315,7 @@ impl DatasetView for ProbeView {
     }
 
     fn named_graphs(&self) -> impl Iterator<Item = TermId> + '_ {
+        self.saw_declarations.set(true);
         self.inner.named_graphs()
     }
 }
@@ -1302,7 +1325,66 @@ impl FallibleDatasetView for ProbeView {
     type Evidence = usize;
 
     fn operation_status(&self) -> ViewOperationStatus<ProbeFault, usize> {
-        self.budget.status()
+        let status = self.budget.status();
+        if self.saw_declarations.get()
+            && matches!(self.failure_channel, ProbeFailureChannel::ReportReadiness)
+        {
+            return ViewOperationStatus::Failed {
+                error: ProbeFault("graph declarations made the view unready"),
+                evidence: *status.evidence(),
+            };
+        }
+        status
+    }
+}
+
+#[test]
+fn refusals_during_declaration_reporting_or_scope_exit_leave_ingestion_totals_unchanged() {
+    let initial = source_b();
+    let extra = source_a();
+    let mut accepted = SnapshotBuilder::new();
+    accepted.add_dataset(&initial).unwrap();
+    let report = accepted
+        .add_view(&ProbeView::honest(Arc::clone(&extra)))
+        .unwrap();
+    assert!(report.rows_consumed > 0);
+    assert!(
+        report
+            .declarations_omitted
+            .iter()
+            .any(|name| name.contains(EMPTY_A))
+    );
+
+    for (failure_channel, expected_code, expected_message) in [
+        (
+            ProbeFailureChannel::ReportReadiness,
+            "gts-ingest-view-not-ready",
+            "graph declarations made the view unready",
+        ),
+        (
+            ProbeFailureChannel::CheckedReadExit,
+            "gts-ingest-source-read",
+            "checked read refused at scope exit",
+        ),
+    ] {
+        let mut builder = SnapshotBuilder::new();
+        builder.add_dataset(&initial).unwrap();
+        let totals_before = builder.ingest_totals();
+        let content_before = builder.snapshot_content_id();
+        let source = ProbeView {
+            failure_channel,
+            ..ProbeView::honest(Arc::clone(&extra))
+        };
+        let error = builder.add_view(&source).unwrap_err();
+        let fields = inspect(&error);
+        assert_eq!(fields.code, expected_code);
+        assert!(
+            matches!(fields.child("cause").field("message"), ErrorValue::Text(actual) if actual == expected_message)
+        );
+        assert!(source.saw_declarations.get());
+        assert_eq!(builder.ingest_totals(), totals_before);
+        assert_eq!(builder.snapshot_content_id(), content_before);
+        assert!(builder.poison().is_some());
     }
 }
 
