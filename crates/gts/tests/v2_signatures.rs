@@ -3,17 +3,22 @@
 
 //! Signature precedence, coverage and trust through the generation 2 reader.
 
-use purrdf_ed25519::{EncodedVerificationError, SigningKey};
+use purrdf_ed25519::SigningKey;
 use purrdf_gts::cose::{SigningKeyRef, composite};
 use purrdf_gts::v2::{
     Authenticity, CoSignError, FileEnd, HeldKey, ReadCapacity, ReadGraph, ReadLimits,
     SegmentWriteError, SegmentWriter, SignatureInputs, SignatureInvalid, SignatureStatus,
-    SignatureUnverified, SignatureWriteError, append_cosigned_commit, read,
+    SignatureUnverified, SignatureWriteError, append_cosigned_commit_with_mode, read,
     read_with_limits_and_signature_inputs, read_with_signature_inputs,
 };
 use purrdf_hash::{error::ErrorValue, hex};
 use purrdf_lex::{cbor, json};
 use purrdf_testkit::error_capture::Capture;
+
+fn honest_key() -> composite::SigningKey {
+    let seed: [u8; 64] = core::array::from_fn(|index| 0x40 + u8::try_from(index).unwrap());
+    composite::SigningKey::from_bytes(&seed).unwrap()
+}
 
 macro_rules! fixture {
     ($name:literal, $status:expr) => {
@@ -145,19 +150,31 @@ fn secure_acceptance_matches_the_p7_decision_and_every_dimension() {
 #[test]
 fn secure_commit_coverage_observes_ordinary_positions_and_rebuild_access() {
     use purrdf_gts::v2::secure::{Code, Dimension, Policy, SecureStream, observe_whole};
-    let manifest = json::read(include_str!("fixtures/v2/P6/ed25519-honest.json")).unwrap();
+    let manifest = json::read(include_str!("fixtures/v2/P6/composite-honest.json")).unwrap();
     let report = pinned_report(&manifest["cases"].as_array().unwrap()[0]);
     let verification = inputs(&report);
-    let policy = Policy::strict(verification.trusted_keys(), &[1]);
-    let signing = SigningKey::from_bytes(&core::array::from_fn(|i| u8::try_from(i).unwrap()));
+    let policy = Policy::strict(verification.trusted_keys(), &[2]);
+    let signing = honest_key();
+    let source = include_bytes!("fixtures/v2/P1/resync-cosigned-not-scanned.bin");
+    let mut start = 0;
+    let mut cut = None;
+    while start < source.len() {
+        let item = purrdf_gts::v2::Item::first(&source[start..])
+            .unwrap()
+            .unwrap();
+        if matches!(
+            item.classify(std::num::NonZeroU64::MIN),
+            Ok(purrdf_gts::v2::ItemKind::Offsets)
+        ) {
+            cut = Some(start);
+            break;
+        }
+        start += item.bytes().len();
+    }
     for (source, whole_codes, forward_codes) in [
-        // The first closing hint starts at 643. Signing the prefix puts the index
+        // Signing up to the final closing hint puts the index
         // inside the commit. Signing the full file also misplaces both closing hints.
-        (
-            &include_bytes!("fixtures/v2/P1/resync-cosigned-not-scanned.bin")[..643],
-            &[][..],
-            &[][..],
-        ),
+        (&source[..cut.unwrap()], &[][..], &[][..]),
         (
             include_bytes!("fixtures/v2/P1/resync-cosigned-not-scanned.bin").as_slice(),
             &[Code::SegmentNotIntact][..],
@@ -176,7 +193,12 @@ fn secure_commit_coverage_observes_ordinary_positions_and_rebuild_access() {
         ),
     ] {
         let mut bytes = source.to_vec();
-        append_cosigned_commit(&mut bytes, &[SigningKeyRef::Ed25519(&signing)]).unwrap();
+        append_cosigned_commit_with_mode(
+            &mut bytes,
+            &[SigningKeyRef::Composite(&signing)],
+            purrdf_gts::v2::CompositeSigning::Deterministic,
+        )
+        .unwrap();
         let checkpoint = policy.issue_checkpoint(&bytes).unwrap();
         let whole =
             observe_whole(&bytes, ReadLimits::default(), &verification, None, policy).unwrap();
@@ -212,17 +234,20 @@ fn secure_commit_coverage_observes_ordinary_positions_and_rebuild_access() {
 #[test]
 fn secure_end_requires_every_segment_to_have_its_committed_counted_prefix() {
     use purrdf_gts::v2::secure::{Code, Decision, Policy, SecureStream, observe_whole};
-    let manifest = json::read(include_str!("fixtures/v2/P6/ed25519-honest.json")).unwrap();
+    let manifest = json::read(include_str!("fixtures/v2/P6/composite-honest.json")).unwrap();
     let report = pinned_report(&manifest["cases"].as_array().unwrap()[0]);
     let verification = inputs(&report);
-    let policy = Policy::strict(verification.trusted_keys(), &[1]);
-    let signer = SigningKey::from_bytes(&core::array::from_fn(|i| u8::try_from(i).unwrap()));
+    let policy = Policy::strict(verification.trusted_keys(), &[2]);
+    let signer = honest_key();
     let mut first = SegmentWriter::new(Vec::new()).unwrap();
     first.add_blob(b"first", None).unwrap();
     first
-        .add_signed_commit(&[SigningKeyRef::Ed25519(&signer)])
+        .add_signed_commit_with_mode(
+            &[SigningKeyRef::Composite(&signer)],
+            purrdf_gts::v2::CompositeSigning::Deterministic,
+        )
         .unwrap();
-    let second = include_bytes!("fixtures/v2/P6/ed25519-honest.bin");
+    let second = include_bytes!("fixtures/v2/P6/composite-honest.bin");
     let clean = [second.as_slice(), second.as_slice()].concat();
     first.add_blob(b"earlier tail", None).unwrap();
     let with_tail = [first.into_inner().as_slice(), second.as_slice()].concat();
@@ -276,11 +301,11 @@ fn secure_incomplete_observations_and_invalid_inputs_refuse_all_dimensions() {
     use purrdf_gts::v2::secure::{
         Acceptance, Checkpoint, Code, Decision, Dimension, Policy, SecureStream, observe_whole,
     };
-    let manifest = json::read(include_str!("fixtures/v2/P6/ed25519-honest.json")).unwrap();
+    let manifest = json::read(include_str!("fixtures/v2/P6/composite-honest.json")).unwrap();
     let record = pinned_report(&manifest["cases"].as_array().unwrap()[0]);
     let keys = inputs(&record);
-    let bytes = include_bytes!("fixtures/v2/P6/ed25519-honest.bin");
-    let policy = Policy::strict(keys.trusted_keys(), &[1]);
+    let bytes = include_bytes!("fixtures/v2/P6/composite-honest.bin");
+    let policy = Policy::strict(keys.trusted_keys(), &[2]);
     let check = |result: &Acceptance, code| {
         assert_eq!(result.decision, Decision::Refused);
         assert_eq!(
@@ -308,6 +333,12 @@ fn secure_incomplete_observations_and_invalid_inputs_refuse_all_dimensions() {
     assert_eq!(
         judge(bytes, policy, None, &checkpoint).decision,
         Decision::Accepted
+    );
+    // A version 1 acceptance policy names only registered, implemented algorithms.
+    assert!(
+        Policy::strict(keys.trusted_keys(), &[1, 2])
+            .issue_checkpoint(bytes)
+            .is_none()
     );
     let invalid = Policy::strict(keys.trusted_keys(), &[3]);
     check(
@@ -387,9 +418,9 @@ fn secure_observations_keep_same_session_item_capacity_results() {
         forward::{PointChange, SecureStream, Tail},
         secure::{Code, Policy, observe_whole},
     };
-    let bytes = include_bytes!("fixtures/v2/P6/ed25519-honest.bin");
+    let bytes = include_bytes!("fixtures/v2/P6/composite-honest.bin");
     let required = [[1; 32]];
-    let policy = Policy::strict(&required, &[1]);
+    let policy = Policy::strict(&required, &[2]);
     let checkpoint = policy.issue_checkpoint(bytes).unwrap();
 
     let mut limits = ReadLimits::default();
@@ -443,14 +474,18 @@ fn secure_acceptance_of_the_same_signed_seal_depends_on_the_held_recipient() {
         secure::{Code, Decision, Policy, SecureStream, observe_whole},
     };
 
-    let manifest = json::read(include_str!("fixtures/v2/P6/ed25519-honest.json")).unwrap();
+    let manifest = json::read(include_str!("fixtures/v2/P6/composite-honest.json")).unwrap();
     let record = pinned_report(&manifest["cases"].as_array().unwrap()[0]);
     let verification = inputs(&record);
-    let policy = Policy::strict(verification.trusted_keys(), &[1]);
-    let ascending = core::array::from_fn(|i| u8::try_from(i).unwrap());
-    let signer = SigningKey::from_bytes(&ascending);
+    let policy = Policy::strict(verification.trusted_keys(), &[2]);
+    let signer = honest_key();
     let mut bytes = include_bytes!("fixtures/v2/P8/p8-wrap-kat.bin").to_vec();
-    append_cosigned_commit(&mut bytes, &[SigningKeyRef::Ed25519(&signer)]).unwrap();
+    append_cosigned_commit_with_mode(
+        &mut bytes,
+        &[SigningKeyRef::Composite(&signer)],
+        purrdf_gts::v2::CompositeSigning::Deterministic,
+    )
+    .unwrap();
     let checkpoint = policy.issue_checkpoint(&bytes).unwrap();
 
     let wrap = json::read(include_str!("fixtures/v2/P8/p8-wrap-kat.json")).unwrap();
@@ -526,7 +561,7 @@ fn secure_integrity_includes_recipient_entries_opened_payloads_and_rebuilds() {
         &[],
     )
     .unwrap();
-    let policy = Policy::strict(&[[b'Z'; 32]], &[1]);
+    let policy = Policy::strict(&[[b'Z'; 32]], &[2]);
     for (bytes, capacity, held, whole_intact, opened) in [
         (
             include_bytes!("fixtures/v2/P8/p8-wrap-lengths.bin").as_slice(),
@@ -603,17 +638,10 @@ fn secure_integrity_includes_recipient_entries_opened_payloads_and_rebuilds() {
 
 #[test]
 fn signature_outcomes_follow_the_pinned_reader_vectors() {
-    use EncodedVerificationError::{NonCanonicalScalar, SmallOrderKey};
-    use SignatureInvalid::{CompositeClassical, CompositePostQuantum, Ed25519};
+    use SignatureInvalid::{CompositeClassical, CompositePostQuantum};
     use SignatureStatus::{Invalid, Valid};
 
     for (bytes, manifest, status) in [
-        fixture!("ed25519-honest", Valid),
-        fixture!(
-            "ed25519-order-scalar-key",
-            Invalid(Ed25519(NonCanonicalScalar))
-        ),
-        fixture!("ed25519-order-key-nonce", Invalid(Ed25519(SmallOrderKey))),
         fixture!("composite-honest", Valid),
         fixture!("composite-both", Invalid(CompositeClassical)),
         fixture!("composite-post-quantum", Invalid(CompositePostQuantum)),
@@ -802,8 +830,8 @@ fn signature_order_boundary_matches_in_whole_and_fragmented_reads() {
 
 #[test]
 fn caller_trust_changes_authentication_without_changing_signature_status() {
-    let bytes = include_bytes!("fixtures/v2/P6/ed25519-honest.bin");
-    let manifest = json::read(include_str!("fixtures/v2/P6/ed25519-honest.json")).unwrap();
+    let bytes = include_bytes!("fixtures/v2/P6/composite-honest.bin");
+    let manifest = json::read(include_str!("fixtures/v2/P6/composite-honest.json")).unwrap();
     let case = &manifest["cases"].as_array().unwrap()[0];
     let report = pinned_report(case);
     let held = inputs(&report);
@@ -923,28 +951,35 @@ fn an_unsigned_index_leaves_a_fully_authenticated_segment_authenticated() {
 
 #[test]
 fn a_signed_commit_matches_the_wire_vector_after_refusing_duplicate_keys() {
-    let expected = include_bytes!("fixtures/v2/P6/ed25519-honest.bin");
-    let seed = core::array::from_fn(|index| u8::try_from(index).unwrap());
-    let key = SigningKey::from_bytes(&seed);
-    let signer = SigningKeyRef::Ed25519(&key);
+    let expected = include_bytes!("fixtures/v2/P6/composite-honest.bin");
+    let key = honest_key();
+    let signer = SigningKeyRef::Composite(&key);
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
     writer.add_blob(b"F1", None).unwrap();
     let previous = *writer.head().unwrap();
     assert!(matches!(
-        writer.add_signed_commit(&[signer, signer]),
+        writer.add_signed_commit_with_mode(
+            &[signer, signer],
+            purrdf_gts::v2::CompositeSigning::Deterministic
+        ),
         Err(SegmentWriteError::Signature(
-            SignatureWriteError::DuplicateKey { algorithm: 1, .. }
+            SignatureWriteError::DuplicateKey { algorithm: 2, .. }
         ))
     ));
     assert_eq!(writer.head(), Some(&previous));
-    writer.add_signed_commit(&[signer]).unwrap();
+    writer
+        .add_signed_commit_with_mode(&[signer], purrdf_gts::v2::CompositeSigning::Deterministic)
+        .unwrap();
     assert_eq!(writer.into_inner(), expected.as_slice());
 
     let mut partial = vec![0; expected.len() - 1];
     let mut writer = SegmentWriter::new(partial.as_mut_slice()).unwrap();
     writer.add_blob(b"F1", None).unwrap();
     assert!(matches!(
-        writer.add_signed_commit(&[signer]),
+        writer.add_signed_commit_with_mode(
+            &[signer],
+            purrdf_gts::v2::CompositeSigning::Deterministic
+        ),
         Err(SegmentWriteError::Io(_))
     ));
     assert!(writer.head().is_none());
@@ -957,14 +992,19 @@ fn a_signed_commit_matches_the_wire_vector_after_refusing_duplicate_keys() {
 
 #[test]
 fn an_appended_cosignature_covers_the_old_commit_of_the_final_segment() {
-    let signed = include_bytes!("fixtures/v2/P6/ed25519-honest.bin");
+    let signed = include_bytes!("fixtures/v2/P6/composite-honest.bin");
     let mut first = SegmentWriter::new(Vec::new()).unwrap();
     first.add_blob(b"earlier segment", None).unwrap();
     first.add_commit().unwrap();
     let prefix = [first.into_inner().as_slice(), signed, &[0xf6]].concat();
-    let key = SigningKey::from_bytes(&[42; 32]);
+    let key = composite::SigningKey::from_bytes(&[42; 64]).unwrap();
     let mut file = prefix.clone();
-    append_cosigned_commit(&mut file, &[SigningKeyRef::Ed25519(&key)]).unwrap();
+    append_cosigned_commit_with_mode(
+        &mut file,
+        &[SigningKeyRef::Composite(&key)],
+        purrdf_gts::v2::CompositeSigning::Deterministic,
+    )
+    .unwrap();
     assert_eq!(file[..prefix.len()], prefix);
 
     let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
@@ -981,7 +1021,7 @@ fn an_appended_cosignature_covers_the_old_commit_of_the_final_segment() {
     let keys = SignatureInputs::new(
         vec![key_id],
         vec![HeldKey {
-            algorithm: 1,
+            algorithm: 2,
             key_id,
             public_key: &public_key,
         }],
@@ -1000,10 +1040,10 @@ fn an_appended_cosignature_covers_the_old_commit_of_the_final_segment() {
 
 #[test]
 fn a_cosigner_leaves_torn_and_undelimitable_files_and_resync_scopes_untouched() {
-    let intact = include_bytes!("fixtures/v2/P6/ed25519-honest.bin");
+    let intact = include_bytes!("fixtures/v2/P6/composite-honest.bin");
     let resync_scope = include_bytes!("fixtures/v2/P1/resync-chain.with-frames.bin");
-    let key = SigningKey::from_bytes(&[42; 32]);
-    let signers = [SigningKeyRef::Ed25519(&key)];
+    let key = composite::SigningKey::from_bytes(&[42; 64]).unwrap();
+    let signers = [SigningKeyRef::Composite(&key)];
     let mut invalid = intact.to_vec();
     invalid.push(0xff);
     for (prefix, resync) in [
@@ -1012,7 +1052,12 @@ fn a_cosigner_leaves_torn_and_undelimitable_files_and_resync_scopes_untouched() 
         (resync_scope.as_slice(), true),
     ] {
         let mut file = prefix.to_vec();
-        let error = append_cosigned_commit(&mut file, &signers).unwrap_err();
+        let error = append_cosigned_commit_with_mode(
+            &mut file,
+            &signers,
+            purrdf_gts::v2::CompositeSigning::Deterministic,
+        )
+        .unwrap_err();
         assert!(if resync {
             matches!(error, CoSignError::ResyncScope(_))
         } else {
@@ -1022,24 +1067,42 @@ fn a_cosigner_leaves_torn_and_undelimitable_files_and_resync_scopes_untouched() 
     }
     let mut file = intact.to_vec();
     assert!(matches!(
-        append_cosigned_commit(&mut file, &[]),
+        append_cosigned_commit_with_mode(
+            &mut file,
+            &[],
+            purrdf_gts::v2::CompositeSigning::Deterministic
+        ),
         Err(CoSignError::NoSigner)
     ));
     assert!(matches!(
-        append_cosigned_commit(&mut file, &[signers[0]; 2]),
+        append_cosigned_commit_with_mode(
+            &mut file,
+            &[signers[0]; 2],
+            purrdf_gts::v2::CompositeSigning::Deterministic
+        ),
         Err(CoSignError::Write(SegmentWriteError::Signature(
             SignatureWriteError::DuplicateKey { .. }
         )))
     ));
     assert_eq!(file, intact.as_slice());
-    append_cosigned_commit(&mut file, &signers).unwrap();
+    append_cosigned_commit_with_mode(
+        &mut file,
+        &signers,
+        purrdf_gts::v2::CompositeSigning::Deterministic,
+    )
+    .unwrap();
     assert!(file.len() > intact.len());
 
     let mut unsupported = intact.to_vec();
     assert_eq!(unsupported[2], 2);
     unsupported[2] = 3;
     let mut file = unsupported.clone();
-    let error = append_cosigned_commit(&mut file, &signers).unwrap_err();
+    let error = append_cosigned_commit_with_mode(
+        &mut file,
+        &signers,
+        purrdf_gts::v2::CompositeSigning::Deterministic,
+    )
+    .unwrap_err();
     let generation = Capture::read(&error).child("generation");
     assert_eq!(generation.code, "unsupported_generation");
     assert!(matches!(generation.field("code"), ErrorValue::Unsigned(3)));
@@ -1047,7 +1110,12 @@ fn a_cosigner_leaves_torn_and_undelimitable_files_and_resync_scopes_untouched() 
 
     let incomplete = include_bytes!("fixtures/v2/P7/end-frame-no-effective-identifier.bin");
     let mut file = incomplete.to_vec();
-    append_cosigned_commit(&mut file, &signers).unwrap();
+    append_cosigned_commit_with_mode(
+        &mut file,
+        &signers,
+        purrdf_gts::v2::CompositeSigning::Deterministic,
+    )
+    .unwrap();
     assert_eq!(&file[..incomplete.len()], incomplete);
     let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
         panic!("a complete ordinary range can be signed");
@@ -1058,63 +1126,105 @@ fn a_cosigner_leaves_torn_and_undelimitable_files_and_resync_scopes_untouched() 
 }
 
 #[test]
-fn a_composite_and_classical_commit_signature_use_one_subject_each_in_wire_order() {
+fn classical_and_mixed_signers_refuse_before_modifying_the_writer() {
     let classical = SigningKey::from_bytes(&[3; 32]);
-    let mut seed = [7; composite::SECRET_KEY_LENGTH];
-    seed[32..].fill(9);
-    let hybrid = composite::SigningKey::from_bytes(&seed).unwrap();
-    let mut signers = [
-        SigningKeyRef::Composite(&hybrid),
-        SigningKeyRef::Ed25519(&classical),
-    ];
-    let write = |signers: &[SigningKeyRef<'_>]| {
+    let hybrid = honest_key();
+    let ed = SigningKeyRef::Ed25519(&classical);
+    let pq = SigningKeyRef::Composite(&hybrid);
+    for signers in [&[ed][..], &[pq, ed], &[ed, pq]] {
         let mut writer = SegmentWriter::new(Vec::new()).unwrap();
         writer.add_blob(b"signed content", None).unwrap();
-        writer.add_signed_commit(signers).unwrap();
-        writer.into_inner()
-    };
-    let bytes = write(&signers);
-    signers.reverse();
-    assert_eq!(write(&signers), bytes);
+        let before = *writer.head().unwrap();
+        assert!(matches!(
+            writer.add_signed_commit_with_mode(
+                signers,
+                purrdf_gts::v2::CompositeSigning::Deterministic
+            ),
+            Err(SegmentWriteError::Signature(
+                SignatureWriteError::UnsupportedKey
+            ))
+        ));
+        assert_eq!(writer.head(), Some(&before));
+        writer
+            .add_signed_commit_with_mode(&[pq], purrdf_gts::v2::CompositeSigning::Deterministic)
+            .unwrap();
+    }
+}
 
-    let ReadGraph::Second(unverified) = read(&bytes, ReadCapacity::default()).unwrap() else {
-        panic!("the writer emits a generation 2 segment");
+#[test]
+fn a_randomness_refusal_does_not_publish_a_deterministic_signature() {
+    let key = honest_key();
+    let signers = [SigningKeyRef::Composite(&key)];
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_blob(b"F1", None).unwrap();
+    let old_head = *writer.head().unwrap();
+    assert!(matches!(
+        writer.add_signed_commit(&signers),
+        Err(SegmentWriteError::Signature(
+            SignatureWriteError::Randomness(_)
+        ))
+    ));
+    assert_eq!(writer.head(), Some(&old_head));
+    let mut failed = |_: &mut [u8; 32]| Err(purrdf_gts::writer::RandomnessError::new("no entropy"));
+    assert!(matches!(
+        writer.add_signed_commit_with_mode(&signers, &mut failed),
+        Err(SegmentWriteError::Signature(
+            SignatureWriteError::Randomness(_)
+        ))
+    ));
+    assert_eq!(writer.head(), Some(&old_head));
+    let mut calls = 0;
+    let mut rng = |bytes: &mut [u8; 32]| {
+        calls += 1;
+        bytes.fill(42);
+        Ok(())
     };
-    let [ed_signature, composite_signature] = unverified.signatures[0].checks.as_slice() else {
-        panic!("expected both signature records");
-    };
-    assert_eq!(
-        (ed_signature.algorithm, composite_signature.algorithm),
-        (1, 2)
+    writer
+        .add_signed_commit_with_mode(&signers, &mut rng)
+        .unwrap();
+    assert_eq!(calls, 1);
+    let bytes = writer.into_inner();
+    assert_ne!(
+        bytes.as_slice(),
+        include_bytes!("fixtures/v2/P6/composite-honest.bin")
     );
-    let public_ed = classical.verifying_key().to_bytes();
-    let public_hybrid = hybrid.verifying_key().to_bytes();
-    let inputs = SignatureInputs::new(
-        vec![ed_signature.key_id, composite_signature.key_id],
-        vec![
-            HeldKey {
-                key_id: ed_signature.key_id,
-                algorithm: 1,
-                public_key: &public_ed,
-            },
-            HeldKey {
-                key_id: composite_signature.key_id,
-                algorithm: 2,
-                public_key: &public_hybrid,
-            },
-        ],
-    );
-    let ReadGraph::Second(verified) =
-        read_with_signature_inputs(&bytes, ReadCapacity::default(), &inputs).unwrap()
+    let manifest = json::read(include_str!("fixtures/v2/P6/composite-honest.json")).unwrap();
+    let record = pinned_report(&manifest["cases"].as_array().unwrap()[0]);
+    let ReadGraph::Second(graph) =
+        read_with_signature_inputs(&bytes, ReadCapacity::default(), &inputs(&record)).unwrap()
     else {
-        panic!("the writer emits a generation 2 segment");
+        panic!("v2")
     };
-    assert!(
-        verified.signatures[0]
-            .checks
-            .iter()
-            .all(|check| { check.authenticated && check.status == SignatureStatus::Valid })
+    assert_eq!(graph.end, FileEnd::AtAuthenticatedCommit);
+
+    let mut cosigned = bytes;
+    let configured = key.clone().with_randomness(|out| {
+        out.fill(17);
+        Ok(())
+    });
+    purrdf_gts::v2::append_cosigned_commit(&mut cosigned, &[SigningKeyRef::Composite(&configured)])
+        .unwrap();
+    let ReadGraph::Second(graph) =
+        read_with_signature_inputs(&cosigned, ReadCapacity::default(), &inputs(&record)).unwrap()
+    else {
+        panic!("expected a generation 2 graph")
+    };
+    assert_eq!(graph.end, FileEnd::AtAuthenticatedCommit);
+    assert_eq!(graph.signatures.len(), 2);
+    let mut seeds = [0; composite::SECRET_KEY_LENGTH];
+    configured.export_seeds(&mut seeds);
+    let imported = composite::SigningKey::from_bytes(&seeds).unwrap();
+    assert_eq!(
+        imported.verifying_key().to_bytes(),
+        key.verifying_key().to_bytes()
     );
-    assert_eq!(verified.segment_authentication[0].authenticated_frames, 2);
-    assert_eq!(verified.end, FileEnd::AtAuthenticatedCommit);
+    let length = cosigned.len();
+    assert!(
+        purrdf_gts::v2::append_cosigned_commit(
+            &mut cosigned,
+            &[SigningKeyRef::Composite(&imported)]
+        )
+        .is_err()
+    );
+    assert_eq!(cosigned.len(), length);
 }

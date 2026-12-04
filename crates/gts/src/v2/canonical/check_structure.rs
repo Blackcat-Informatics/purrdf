@@ -114,7 +114,10 @@ impl Kind {
             FrameType::Value => Self::LooseValue,
             FrameType::Chunk | FrameType::Blob | FrameType::Recipe => Self::LooseBlob,
             FrameType::Parity => Self::Parity,
-            FrameType::Keys | FrameType::Sealed | FrameType::Snapshot => Self::Other,
+            FrameType::Keys
+            | FrameType::Sealed
+            | FrameType::Snapshot
+            | FrameType::Certification => Self::Other,
         }
     }
 

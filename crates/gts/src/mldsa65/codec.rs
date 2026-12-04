@@ -3,7 +3,7 @@
 
 //! FIPS 204 Algorithms 16–28. Bit widths/layouts are fixed and caller-bounded.
 
-use super::math::{K, Poly};
+use super::math::Poly;
 use super::{Error, SecretPolys};
 pub(super) use crate::lattice::{pack, unpack};
 
@@ -12,12 +12,12 @@ pub(super) const CHALLENGE_LENGTH: usize = 48;
 pub(super) const RESPONSE_BYTES: usize = 640;
 pub(super) const HINT_START: usize = CHALLENGE_LENGTH + 5 * RESPONSE_BYTES;
 
-pub(super) fn hints_decode(bytes: &[u8]) -> Result<SecretPolys, Error> {
-    let mut hints = SecretPolys::zeros(K);
+pub(super) fn hints_decode(bytes: &[u8], omega: usize) -> Result<SecretPolys, Error> {
+    let mut hints = SecretPolys::zeros(bytes.len() - omega);
     let mut index = 0;
-    for (poly, end) in hints.0.iter_mut().zip(&bytes[OMEGA..]) {
+    for (poly, end) in hints.0.iter_mut().zip(&bytes[omega..]) {
         let end = usize::from(*end);
-        if end < index || end > OMEGA {
+        if end < index || end > omega {
             return Err(Error::InvalidSignature);
         }
         let positions = &bytes[index..end];
@@ -29,7 +29,7 @@ pub(super) fn hints_decode(bytes: &[u8]) -> Result<SecretPolys, Error> {
         }
         index = end;
     }
-    if bytes[index..OMEGA].iter().any(|byte| *byte != 0) {
+    if bytes[index..omega].iter().any(|byte| *byte != 0) {
         return Err(Error::InvalidSignature);
     }
     Ok(hints)

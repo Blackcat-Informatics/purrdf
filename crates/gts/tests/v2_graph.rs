@@ -930,6 +930,7 @@ fn canonical_structure_locates_differences_at_the_upstream_positions() {
         report.segments[0].canonical
     };
     for (bytes, rule, at) in [
+        (fixture!("canonical__check__signature-added"), Commit, 5),
         (
             fixture!("canonical__check__first-difference__header.registry-version-two"),
             Header,
@@ -1005,7 +1006,7 @@ fn canonical_structure_locates_differences_at_the_upstream_positions() {
     }
     for bytes in [
         fixture!("canonical__check__parity-state.table-altered"),
-        fixture!("canonical__check__signature-added"),
+        fixture!("composite/canonical__check__signature-added"),
         fixture!("canonical__check__first-difference__labelling.label-of-no-position"),
         fixture!("canonical__check__first-difference__content_digest.digest-of-zeros"),
         fixture!("canonical__labels-automorphic"),
@@ -2934,6 +2935,11 @@ fn file_end_uses_the_last_valid_commit_and_retained_item_classes() {
         ),
         (
             include_bytes!("fixtures/v2/P7/file-end-opaque-after-commit.bin").as_slice(),
+            FileEnd::NoCommit,
+            4,
+        ),
+        (
+            include_bytes!("fixtures/v2/P7/composite/file-end-opaque-after-commit.bin").as_slice(),
             FileEnd::AfterCommit,
             3,
         ),

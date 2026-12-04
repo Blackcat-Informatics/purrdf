@@ -727,7 +727,12 @@ impl FrameFold {
         }
         if matches!(
             kind,
-            Some(FrameType::Commit | FrameType::Index | FrameType::Snapshot)
+            Some(
+                FrameType::Commit
+                    | FrameType::Index
+                    | FrameType::Snapshot
+                    | FrameType::Certification
+            )
         ) {
             Self::NotContent
         } else {

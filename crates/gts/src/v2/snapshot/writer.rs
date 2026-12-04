@@ -91,7 +91,27 @@ impl<W: Write> SnapshotWriter<W> {
         certified: &CertifiedDerivation<'_>,
         key: SigningKeyRef<'_>,
     ) -> Result<SnapshotLocation, SnapshotError> {
-        self.append_authority(certified, key, CertifiedDerivation::write_statement)
+        self.append_derivation_with_mode(certified, key, crate::v2::CompositeSigning::KeyRandomness)
+    }
+
+    /// Sign with the supplied ML-DSA mode. The caller can supply a fresh
+    /// randomizer per signature or explicitly request deterministic signing.
+    ///
+    /// # Errors
+    /// Propagates the same preparation and output failures as [`Self::append_derivation`],
+    /// including failure of the supplied randomizer.
+    pub fn append_derivation_with_mode<'a>(
+        &mut self,
+        certified: &CertifiedDerivation<'_>,
+        key: SigningKeyRef<'_>,
+        mode: impl Into<crate::v2::CompositeSigning<'a>>,
+    ) -> Result<SnapshotLocation, SnapshotError> {
+        self.append_authority(
+            certified,
+            key,
+            mode.into(),
+            CertifiedDerivation::write_statement,
+        )
     }
 
     /// Publish a portable signed segment selecting a release of this history.
@@ -104,20 +124,46 @@ impl<W: Write> SnapshotWriter<W> {
         checkpoint: &PublicCheckpoint,
         key: SigningKeyRef<'_>,
     ) -> Result<SnapshotLocation, SnapshotError> {
-        self.append_authority(checkpoint, key, PublicCheckpoint::write_statement)
+        self.append_checkpoint_with_mode(
+            checkpoint,
+            key,
+            crate::v2::CompositeSigning::KeyRandomness,
+        )
+    }
+
+    /// Sign with the supplied ML-DSA mode. The caller can supply a fresh
+    /// randomizer per signature or explicitly request deterministic signing.
+    ///
+    /// # Errors
+    /// Propagates the same preparation and output failures as [`Self::append_checkpoint`],
+    /// including failure of the supplied randomizer.
+    pub fn append_checkpoint_with_mode<'a>(
+        &mut self,
+        checkpoint: &PublicCheckpoint,
+        key: SigningKeyRef<'_>,
+        mode: impl Into<crate::v2::CompositeSigning<'a>>,
+    ) -> Result<SnapshotLocation, SnapshotError> {
+        self.append_authority(
+            checkpoint,
+            key,
+            mode.into(),
+            PublicCheckpoint::write_statement,
+        )
     }
 
     fn append_authority<T>(
         &mut self,
         statement: &T,
         key: SigningKeyRef<'_>,
+        mode: crate::v2::CompositeSigning<'_>,
         encode: impl FnOnce(&T, &[u8; 32], &mut Buffer) -> std::io::Result<()>,
     ) -> Result<SnapshotLocation, SnapshotError> {
         let predecessor = self.previous.ok_or(SegmentWriteError::IncompleteFrame)?;
         let header = opener();
-        let frame = prepare_snapshot_authority(key, &header, self.max_decoded, |id, sink| {
-            encode(statement, id, sink)
-        })?;
+        let frame =
+            prepare_snapshot_authority(key, &header, self.max_decoded, mode, |id, sink| {
+                encode(statement, id, sink)
+            })?;
         if frame.encoded > super::authority::MAX_AUTHORITY_FRAME {
             return Err(SnapshotError::Extent);
         }

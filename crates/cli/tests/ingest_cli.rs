@@ -49,10 +49,14 @@ const SEED_THIRD_TRIG: &str = concat!(
     "<http://example.org/g> { <http://example.org/gs> <http://example.org/gp> \"g\" . }\n",
 );
 
-const AUTHENTICATED_GTS_HEX: &str = "87010201018101810181018b0209f5f4825820aed9c3796c4d24e1e9f62276ec6d12f473f7b556d4ce8c7722eb5bc91f69a511810118195820bf7c77ab6065e6df5cac5256b37a5f0b2072d6265d76819adbd25a4315a76af18101581961757468656e7469636174656420524446206361727269657258206a677f9e0065b7d4e626c5851133cbc4d2f1861ac7d5da1c0f4117a53c8163cf808b020ef4f482015820f733a13df0147a3b287b67766b9bffd703ffe388bdb11a51928507e429d677710058203509b2354ccb23077193aa8d11f579a6d31f8490068cb9663d801d4492379251810140582073a855b48ee9eceedb836f2f507ac31741bc9ffe8a795eeb36822a77d63b97908183015820d519e4273f46432028dcc1e5368194b2928c393f3ea5e9bea846df682976440f584072a5c12bf3715c6df5e3fb71f618335f8505beccaa95caac330e992e91a7c409fc63ddfc376072a72340c5e5b5c82957f9e7174f605461a3386b9eed94712305";
-const AUTHENTICATED_GTS_HEAD: &str =
-    "73a855b48ee9eceedb836f2f507ac31741bc9ffe8a795eeb36822a77d63b9790";
-const AUTHENTICATED_GTS_KEY: &str = "d519e4273f46432028dcc1e5368194b2928c393f3ea5e9bea846df682976440f:ed25519:a6d2455ea3a5771aba9fcb037924114c92f9f325049f6b4269e739d9048bb869";
+const AUTHENTICATED_GTS: &[u8] =
+    include_bytes!("../../gts/tests/fixtures/v2/P6/composite-honest.bin");
+const AUTHENTICATED_GTS_PINS: &str =
+    include_str!("../../gts/tests/fixtures/v2/P6/composite-honest.host.txt");
+
+fn authenticated_gts_pins() -> (&'static str, &'static str) {
+    AUTHENTICATED_GTS_PINS.trim_end().split_once('\n').unwrap()
+}
 
 fn authenticated_v2_rows_fixture() -> (Vec<u8>, String, String) {
     use purrdf_gts::cose::{SigningKeyRef, composite::SigningKey};
@@ -78,7 +82,10 @@ fn authenticated_v2_rows_fixture() -> (Vec<u8>, String, String) {
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();
     writer.add_rdf(&fold).unwrap();
     let head = writer
-        .add_signed_commit(&[SigningKeyRef::Composite(&signing_key)])
+        .add_signed_commit_with_mode(
+            &[SigningKeyRef::Composite(&signing_key)],
+            purrdf_gts::v2::CompositeSigning::Deterministic,
+        )
         .unwrap();
     let bytes = writer.into_inner();
     let ReadGraph::Second(graph) = purrdf_gts::v2::read(&bytes, ReadCapacity::default()).unwrap()
@@ -222,17 +229,17 @@ fn gts_input_is_admitted_and_inferred_from_its_extension() {
 fn authenticated_gts_flags_publish_matching_evidence_only_after_acceptance() {
     let dir = purrdf_testkit::temp_dir!().expect("tempdir");
     let dir = dir.path();
-    let bytes = purrdf_hash::hex::decode_canonical(AUTHENTICATED_GTS_HEX).unwrap();
-    let gts = write_bytes(dir, "signed.gts", &bytes);
+    let bytes = AUTHENTICATED_GTS;
+    let gts = write_bytes(dir, "signed.gts", bytes);
     let accepted = path(dir, "accepted.nq");
     let loss_ledger = path(dir, "authenticated-losses.json");
     let loss_ledger_flag = format!("--loss-ledger={loss_ledger}");
     let result = run(&[
         "--gts-safe-read",
         "--gts-trusted-key",
-        AUTHENTICATED_GTS_KEY,
+        authenticated_gts_pins().1,
         "--gts-expected-head",
-        AUTHENTICATED_GTS_HEAD,
+        authenticated_gts_pins().0,
         "--gts-signature-policy=v1-all-trusted",
         "--gts-authentication-evidence",
         &loss_ledger_flag,
@@ -242,7 +249,7 @@ fn authenticated_gts_flags_publish_matching_evidence_only_after_acceptance() {
     ]);
     assert!(result.status.success(), "{}", stderr(&result));
     assert!(Path::new(&accepted).is_file());
-    assert!(stderr(&result).contains(AUTHENTICATED_GTS_HEAD));
+    assert!(stderr(&result).contains(authenticated_gts_pins().0));
     assert!(stderr(&result).contains("\"generation\":\"v2\""));
     assert!(stderr(&result).contains("\"contract\":\"authenticated-gts-v1\""));
     assert!(stderr(&result).contains("\"signatures\":1"));
@@ -255,7 +262,7 @@ fn authenticated_gts_flags_publish_matching_evidence_only_after_acceptance() {
     let result = run(&[
         "--gts-safe-read",
         "--gts-trusted-key",
-        AUTHENTICATED_GTS_KEY,
+        authenticated_gts_pins().1,
         "--gts-expected-head",
         &"00".repeat(32),
         "--gts-signature-policy=v1-all-trusted",
@@ -275,9 +282,9 @@ fn authenticated_gts_flags_publish_matching_evidence_only_after_acceptance() {
         "--gts-read-limit",
         &unbounded,
         "--gts-trusted-key",
-        AUTHENTICATED_GTS_KEY,
+        authenticated_gts_pins().1,
         "--gts-expected-head",
-        AUTHENTICATED_GTS_HEAD,
+        authenticated_gts_pins().0,
         "--gts-signature-policy=v1-all-trusted",
         "--gts-authentication-evidence",
         "convert",
@@ -295,9 +302,9 @@ fn authenticated_gts_flags_publish_matching_evidence_only_after_acceptance() {
         "--gts-read-limit",
         &exact_encoded,
         "--gts-trusted-key",
-        AUTHENTICATED_GTS_KEY,
+        authenticated_gts_pins().1,
         "--gts-expected-head",
-        AUTHENTICATED_GTS_HEAD,
+        authenticated_gts_pins().0,
         "--gts-signature-policy=v1-all-trusted",
         "--gts-authentication-evidence",
         "convert",
@@ -314,9 +321,9 @@ fn authenticated_gts_flags_publish_matching_evidence_only_after_acceptance() {
         "--gts-read-limit",
         &finite_work,
         "--gts-trusted-key",
-        AUTHENTICATED_GTS_KEY,
+        authenticated_gts_pins().1,
         "--gts-expected-head",
-        AUTHENTICATED_GTS_HEAD,
+        authenticated_gts_pins().0,
         "--gts-signature-policy=v1-all-trusted",
         "--gts-authentication-evidence",
         "convert",
@@ -396,9 +403,9 @@ fn authenticated_gts_policy_refuses_word_id_before_output() {
     let result = run(&[
         "--gts-safe-read",
         "--gts-trusted-key",
-        AUTHENTICATED_GTS_KEY,
+        authenticated_gts_pins().1,
         "--gts-expected-head",
-        AUTHENTICATED_GTS_HEAD,
+        authenticated_gts_pins().0,
         "--gts-signature-policy=v1-all-trusted",
         "--gts-authentication-evidence",
         "word-id",
@@ -429,16 +436,16 @@ fn authenticated_gts_policy_applies_to_resolved_premise_imports() {
             "owl:imports <https://example.org/import> .\n",
         ),
     );
-    let bytes = purrdf_hash::hex::decode_canonical(AUTHENTICATED_GTS_HEX).unwrap();
-    let imported = write_bytes(dir, "import.gts", &bytes);
+    let bytes = AUTHENTICATED_GTS;
+    let imported = write_bytes(dir, "import.gts", bytes);
     let import = format!("https://example.org/import={imported}");
     let output = path(dir, "closed.nq");
     let result = run(&[
         "--gts-safe-read",
         "--gts-trusted-key",
-        AUTHENTICATED_GTS_KEY,
+        authenticated_gts_pins().1,
         "--gts-expected-head",
-        AUTHENTICATED_GTS_HEAD,
+        authenticated_gts_pins().0,
         "--gts-signature-policy=v1-all-trusted",
         "--gts-authentication-evidence",
         "convert",
@@ -496,9 +503,9 @@ fn unused_authenticated_gts_policy_withholds_reasoning_report() {
     let refused = run(&[
         "--gts-safe-read",
         "--gts-trusted-key",
-        AUTHENTICATED_GTS_KEY,
+        authenticated_gts_pins().1,
         "--gts-expected-head",
-        AUTHENTICATED_GTS_HEAD,
+        authenticated_gts_pins().0,
         "--gts-signature-policy=v1-all-trusted",
         "--gts-authentication-evidence",
         "reason",
@@ -541,9 +548,9 @@ fn unused_authenticated_gts_policy_withholds_canonical_receipts() {
     let refused = run(&[
         "--gts-safe-read",
         "--gts-trusted-key",
-        AUTHENTICATED_GTS_KEY,
+        authenticated_gts_pins().1,
         "--gts-expected-head",
-        AUTHENTICATED_GTS_HEAD,
+        authenticated_gts_pins().0,
         "--gts-signature-policy=v1-all-trusted",
         "--gts-authentication-evidence",
         "--canonical-search",
@@ -580,9 +587,9 @@ fn rules_check_refuses_policies_before_stdout_and_rules_run_accepts_controls() {
     let refused = run(&[
         "--gts-safe-read",
         "--gts-trusted-key",
-        AUTHENTICATED_GTS_KEY,
+        authenticated_gts_pins().1,
         "--gts-expected-head",
-        AUTHENTICATED_GTS_HEAD,
+        authenticated_gts_pins().0,
         "--gts-signature-policy=v1-all-trusted",
         "--gts-authentication-evidence",
         "rules",
@@ -647,15 +654,15 @@ fn rules_check_refuses_policies_before_stdout_and_rules_run_accepts_controls() {
 fn gts_head_failure_precedes_undemanded_receipt_validation() {
     let dir = purrdf_testkit::temp_dir!().expect("tempdir");
     let dir = dir.path();
-    let bytes = purrdf_hash::hex::decode_canonical(AUTHENTICATED_GTS_HEX).unwrap();
-    let gts = write_bytes(dir, "signed.gts", &bytes);
+    let bytes = AUTHENTICATED_GTS;
+    let gts = write_bytes(dir, "signed.gts", bytes);
 
     let refused_receipt = path(dir, "wrong-head-receipts.json");
     let wrong_head = "00".repeat(32);
     let refused = run(&[
         "--gts-safe-read",
         "--gts-trusted-key",
-        AUTHENTICATED_GTS_KEY,
+        authenticated_gts_pins().1,
         "--gts-expected-head",
         &wrong_head,
         "--gts-signature-policy=v1-all-trusted",
@@ -684,9 +691,9 @@ fn gts_head_failure_precedes_undemanded_receipt_validation() {
     let accepted = run(&[
         "--gts-safe-read",
         "--gts-trusted-key",
-        AUTHENTICATED_GTS_KEY,
+        authenticated_gts_pins().1,
         "--gts-expected-head",
-        AUTHENTICATED_GTS_HEAD,
+        authenticated_gts_pins().0,
         "--gts-signature-policy=v1-all-trusted",
         "--gts-authentication-evidence",
         "--canonical-search",
@@ -717,9 +724,9 @@ fn authenticated_gts_policy_refuses_noop_sources_and_accepts_a_mixed_gts_list() 
     let result = run(&[
         "--gts-safe-read",
         "--gts-trusted-key",
-        AUTHENTICATED_GTS_KEY,
+        authenticated_gts_pins().1,
         "--gts-expected-head",
-        AUTHENTICATED_GTS_HEAD,
+        authenticated_gts_pins().0,
         "--gts-signature-policy=v1-all-trusted",
         "--gts-authentication-evidence",
         "convert",
@@ -748,9 +755,9 @@ fn authenticated_gts_policy_refuses_noop_sources_and_accepts_a_mixed_gts_list() 
     let result = run(&[
         "--gts-safe-read",
         "--gts-trusted-key",
-        AUTHENTICATED_GTS_KEY,
+        authenticated_gts_pins().1,
         "--gts-expected-head",
-        AUTHENTICATED_GTS_HEAD,
+        authenticated_gts_pins().0,
         "--gts-signature-policy=v1-all-trusted",
         "--gts-authentication-evidence",
         "convert",
@@ -761,15 +768,15 @@ fn authenticated_gts_policy_refuses_noop_sources_and_accepts_a_mixed_gts_list() 
     assert!(stderr(&result).contains("requires at least one resolved GTS input"));
     assert!(!Path::new(&pack_output).exists());
 
-    let bytes = purrdf_hash::hex::decode_canonical(AUTHENTICATED_GTS_HEX).unwrap();
-    let gts = write_bytes(dir, "signed-mixed.gts", &bytes);
+    let bytes = AUTHENTICATED_GTS;
+    let gts = write_bytes(dir, "signed-mixed.gts", bytes);
     let mixed_output = path(dir, "mixed.nq");
     let result = run(&[
         "--gts-safe-read",
         "--gts-trusted-key",
-        AUTHENTICATED_GTS_KEY,
+        authenticated_gts_pins().1,
         "--gts-expected-head",
-        AUTHENTICATED_GTS_HEAD,
+        authenticated_gts_pins().0,
         "--gts-signature-policy=v1-all-trusted",
         "--gts-authentication-evidence",
         "convert",

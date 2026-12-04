@@ -15,7 +15,7 @@ use purrdf_lex::cbor::head;
 
 use super::fields::{push, write_option};
 use super::link::FrameClass;
-use super::signature::{COMPOSITE, ED25519, hash_bytes, hash_head};
+use super::signature::{COMPOSITE, hash_bytes, hash_head};
 use super::{FileEnd, LinkState, SignatureCheck, SignatureStatus, Visibility};
 
 mod whole;
@@ -72,9 +72,7 @@ impl<'a> Policy<'a> {
             && keys.is_sorted_by(|a, b| a < b)
             && !algorithms.is_empty()
             && algorithms.is_sorted_by(|a, b| a < b)
-            && algorithms
-                .iter()
-                .all(|algorithm| matches!(*algorithm, ED25519 | COMPOSITE))
+            && algorithms.iter().all(|algorithm| *algorithm == COMPOSITE)
     }
 
     fn checkpoint(self, digest: &Digest) -> Digest {

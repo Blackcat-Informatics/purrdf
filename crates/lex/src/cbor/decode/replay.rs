@@ -12,8 +12,8 @@ use super::{
 
 mod structural;
 pub use structural::{
-    StructuralAdvance, StructuralCursor, StructuralError, StructuralFramer, StructuralPart,
-    StructuralRange,
+    BoundedStructuralFramer, StructuralAdvance, StructuralCursor, StructuralError,
+    StructuralFramer, StructuralPart, StructuralRange,
 };
 
 /// Caller-owned scratch storage. The codec opens no files or services.

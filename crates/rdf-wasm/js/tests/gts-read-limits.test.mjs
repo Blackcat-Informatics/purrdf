@@ -3,15 +3,15 @@
 // Why not Rust: JavaScript number coercion occurs only through the actual wasm-bindgen host boundary.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { Dataset, GtsReadLimits, ready } from "../index.mjs";
-
+const fixture = name => readFileSync(new URL(`../../../gts/tests/fixtures/v2/P6/composite-honest.${name}`, import.meta.url));
+const [head, key] = fixture("host.txt").toString().trim().split("\n"), [kid, , publicKey] = key.split(":");
+const SIGNED = Uint8Array.from(fixture("bin")), HEAD = Uint8Array.from(Buffer.from(head, "hex")), KID = Buffer.from(kid, "hex"), PUBLIC = Buffer.from(publicKey, "hex");
 await ready();
-
-const SIGNED = Uint8Array.from(Buffer.from("87010201018101810181018b0209f5f4825820aed9c3796c4d24e1e9f62276ec6d12f473f7b556d4ce8c7722eb5bc91f69a511810118195820bf7c77ab6065e6df5cac5256b37a5f0b2072d6265d76819adbd25a4315a76af18101581961757468656e7469636174656420524446206361727269657258206a677f9e0065b7d4e626c5851133cbc4d2f1861ac7d5da1c0f4117a53c8163cf808b020ef4f482015820f733a13df0147a3b287b67766b9bffd703ffe388bdb11a51928507e429d677710058203509b2354ccb23077193aa8d11f579a6d31f8490068cb9663d801d4492379251810140582073a855b48ee9eceedb836f2f507ac31741bc9ffe8a795eeb36822a77d63b97908183015820d519e4273f46432028dcc1e5368194b2928c393f3ea5e9bea846df682976440f584072a5c12bf3715c6df5e3fb71f618335f8505beccaa95caac330e992e91a7c409fc63ddfc376072a72340c5e5b5c82957f9e7174f605461a3386b9eed94712305", "hex"));
-const HEAD = Uint8Array.from(Buffer.from("73a855b48ee9eceedb836f2f507ac31741bc9ffe8a795eeb36822a77d63b9790", "hex")), KID = Uint8Array.from(Buffer.from("d519e4273f46432028dcc1e5368194b2928c393f3ea5e9bea846df682976440f", "hex")), PUBLIC = Uint8Array.from(Buffer.from("a6d2455ea3a5771aba9fcb037924114c92f9f325049f6b4269e739d9048bb869", "hex"));
 const limits = value => new GtsReadLimits(value, value, value, value, value, value, value, value, value, value, value);
-const authenticate = readLimits => Dataset.fromGtsAuthenticatedV1(SIGNED, KID, new Uint32Array([32]), new Uint8Array([1]), PUBLIC, new Uint32Array([32]), "v1-all-trusted", HEAD, readLimits);
+const authenticate = readLimits => Dataset.fromGtsAuthenticatedV1(SIGNED, KID, new Uint32Array([32]), new Uint8Array([2]), PUBLIC, new Uint32Array([PUBLIC.length]), "v1-all-trusted", HEAD, readLimits);
 
 test("authenticated GTS read limits reject lossy JS numbers beside the largest valid integer", () => {
   for (const invalid of [-1, 0.5, Number.NaN, Number.POSITIVE_INFINITY, 4_294_967_295, 4_294_967_296]) {

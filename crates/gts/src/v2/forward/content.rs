@@ -345,7 +345,11 @@ impl Content<'_> {
                         Ok(())
                     })?;
             }
-            FrameType::Commit | FrameType::Index | FrameType::Parity | FrameType::Snapshot => {}
+            FrameType::Commit
+            | FrameType::Index
+            | FrameType::Parity
+            | FrameType::Snapshot
+            | FrameType::Certification => {}
             _ => return Err(ReadFailure::Frame(kind)),
         }
         Ok(checks)

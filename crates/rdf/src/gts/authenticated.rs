@@ -33,15 +33,6 @@ pub enum AuthenticatedGtsKeyAlgorithmV1 {
     Composite,
 }
 
-impl AuthenticatedGtsKeyAlgorithmV1 {
-    const fn v2_code(self) -> u64 {
-        match self {
-            Self::Ed25519 => 1,
-            Self::Composite => 2,
-        }
-    }
-}
-
 /// Caller-pinned public key, independent of either GTS generation's wire shape.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthenticatedGtsKeyV1 {
@@ -690,12 +681,19 @@ fn import_v2<S: Admission + ?Sized>(
     memory: &mut Memory<'_, S>,
 ) -> Result<AuthenticatedGtsImportV1, RdfDiagnostic> {
     for (index, key) in policy.trusted_keys.iter().enumerate() {
+        if key.algorithm != AuthenticatedGtsKeyAlgorithmV1::Composite {
+            return Err(invalid_key(
+                memory,
+                index,
+                "GTS v2 requires an ML-DSA-65 and Ed25519 composite key",
+            ));
+        }
         let key_id: [u8; 32] = key.key_id.as_slice().try_into().map_err(|_| {
             invalid_key(memory, index, "GTS v2 key identifier must contain 32 bytes")
         })?;
         let held_key = HeldKey {
             key_id,
-            algorithm: key.algorithm.v2_code(),
+            algorithm: 2,
             public_key: &key.public_key,
         };
         if !held_key.identifier_matches_material() {
@@ -723,7 +721,7 @@ fn import_v2<S: Admission + ?Sized>(
             &mut held,
             HeldKey {
                 key_id,
-                algorithm: key.algorithm.v2_code(),
+                algorithm: 2,
                 public_key: &key.public_key,
             },
         )?;
@@ -1007,14 +1005,14 @@ mod tests {
         .expect("the test policy is finite and has valid distinct keys")
     }
 
-    fn v2_key(signer: &SigningKey) -> AuthenticatedGtsKeyV1 {
-        let (bytes, _) = v2_signed(&[SigningKeyRef::Ed25519(signer)]);
+    fn v2_key(signer: &composite::SigningKey) -> AuthenticatedGtsKeyV1 {
+        let (bytes, _) = v2_signed(&[SigningKeyRef::Composite(signer)]);
         let ReadGraph::Second(graph) = read(&bytes, ReadCapacity::default()).unwrap() else {
             panic!("the fixture is generation 2");
         };
         AuthenticatedGtsKeyV1::new(
             graph.signatures[0].checks[0].key_id.to_vec(),
-            AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+            AuthenticatedGtsKeyAlgorithmV1::Composite,
             signer.verifying_key().to_bytes().to_vec(),
         )
     }
@@ -1025,13 +1023,13 @@ mod tests {
 
     #[test]
     fn authenticated_key_policy_and_v2_evidence_obey_one_admission_account() {
-        let signer = SigningKey::from_bytes(&[19; 32]);
+        let signer = composite::SigningKey::from_bytes(&[19; 64]).unwrap();
         let public_key = signer.verifying_key().to_bytes();
         let key_id = [3; 32];
 
         let refused_key = AuthenticatedGtsKeyV1::try_from_slices_with(
             &key_id,
-            AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+            AuthenticatedGtsKeyAlgorithmV1::Composite,
             &public_key,
             &mut Memory::new(&mut Ceiling(0)),
         )
@@ -1039,23 +1037,23 @@ mod tests {
         assert!(refused_key.storage_error().is_some());
         let exact_key = AuthenticatedGtsKeyV1::try_from_slices_with(
             &key_id,
-            AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+            AuthenticatedGtsKeyAlgorithmV1::Composite,
             &public_key,
             &mut Memory::new(&mut Ceiling(key_id.len() + public_key.len())),
         )
         .expect("the exact key-copy storage remains valid");
-        let mut reusable_account = Ceiling(33);
+        let mut reusable_account = Ceiling(1 + public_key.len());
         let mut reusable_memory = Memory::new(&mut reusable_account);
         AuthenticatedGtsKeyV1::try_from_slices_with(
             &key_id,
-            AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+            AuthenticatedGtsKeyAlgorithmV1::Composite,
             &public_key,
             &mut reusable_memory,
         )
         .expect_err("the second span exceeds the reusable account");
         AuthenticatedGtsKeyV1::try_from_slices_with(
             &[3],
-            AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+            AuthenticatedGtsKeyAlgorithmV1::Composite,
             &public_key,
             &mut reusable_memory,
         )
@@ -1076,11 +1074,13 @@ mod tests {
             [0; 32],
             AuthenticatedGtsSignaturePolicyV1::RequireAllTrusted,
             limits,
-            &mut Memory::new(&mut Ceiling(size_of::<VerificationKey>())),
+            &mut Memory::new(&mut Ceiling(
+                size_of::<VerificationKey>() + size_of::<composite::VerifyingKey>(),
+            )),
         )
         .expect("the exact verification-key table storage remains valid");
 
-        let (bytes, head) = v2_signed(&[SigningKeyRef::Ed25519(&signer)]);
+        let (bytes, head) = v2_signed(&[SigningKeyRef::Composite(&signer)]);
         let policy = policy(vec![v2_key(&signer)], head);
         let refused_import = authenticated_import_gts_v1_with_memory(
             &bytes,
@@ -1109,11 +1109,13 @@ mod tests {
     fn v2_signed(signers: &[SigningKeyRef<'_>]) -> (Vec<u8>, [u8; 32]) {
         let mut writer = SegmentWriter::new(Vec::new()).unwrap();
         writer.add_blob(b"authenticated RDF carrier", None).unwrap();
-        let head = writer.add_signed_commit(signers).unwrap();
+        let head = writer
+            .add_signed_commit_with_mode(signers, purrdf_gts::v2::CompositeSigning::Deterministic)
+            .unwrap();
         (writer.into_inner(), head)
     }
 
-    fn v2_signed_rows(signer: &SigningKey) -> (Vec<u8>, [u8; 32]) {
+    fn v2_signed_rows(signer: &composite::SigningKey) -> (Vec<u8>, [u8; 32]) {
         let mut fold = RdfFold::default();
         let subject = fold
             .intern_term(Term::Iri("https://example.org/subject".into()))
@@ -1131,14 +1133,17 @@ mod tests {
         let mut writer = SegmentWriter::new(Vec::new()).unwrap();
         writer.add_rdf(&fold).unwrap();
         let head = writer
-            .add_signed_commit(&[SigningKeyRef::Ed25519(signer)])
+            .add_signed_commit_with_mode(
+                &[SigningKeyRef::Composite(signer)],
+                purrdf_gts::v2::CompositeSigning::Deterministic,
+            )
             .unwrap();
         (writer.into_inner(), head)
     }
 
     #[test]
     fn v2_applies_the_host_row_ceiling_before_dataset_publication() {
-        let signer = SigningKey::from_bytes(&[31; 32]);
+        let signer = composite::SigningKey::from_bytes(&[31; 64]).unwrap();
         let (bytes, head) = v2_signed_rows(&signer);
         let key = v2_key(&signer);
 
@@ -1197,8 +1202,8 @@ mod tests {
         );
         assert_eq!(malformed_cause.code, "ed25519-invalid-public-key");
 
-        let signer = SigningKey::from_bytes(&[29; 32]);
-        let (mut bytes, head) = v2_signed(&[SigningKeyRef::Ed25519(&signer)]);
+        let signer = composite::SigningKey::from_bytes(&[29; 64]).unwrap();
+        let (mut bytes, head) = v2_signed(&[SigningKeyRef::Composite(&signer)]);
         bytes.pop();
         let torn = authenticated_import_gts_v1(&bytes, &policy(vec![v2_key(&signer)], head))
             .expect_err("a torn authenticated generation 2 tail is refused");
@@ -1214,11 +1219,11 @@ mod tests {
 
     #[test]
     fn v2_pins_rotation_and_refuses_mixed_or_missing_trust() {
-        let first = SigningKey::from_bytes(&[17; 32]);
-        let second = SigningKey::from_bytes(&[29; 32]);
+        let first = composite::SigningKey::from_bytes(&[17; 64]).unwrap();
+        let second = composite::SigningKey::from_bytes(&[29; 64]).unwrap();
         let (bytes, head) = v2_signed(&[
-            SigningKeyRef::Ed25519(&first),
-            SigningKeyRef::Ed25519(&second),
+            SigningKeyRef::Composite(&first),
+            SigningKeyRef::Composite(&second),
         ]);
         let keys = vec![v2_key(&first), v2_key(&second)];
 
@@ -1232,7 +1237,7 @@ mod tests {
 
         let unused_bad_id = AuthenticatedGtsKeyV1::new(
             vec![1],
-            AuthenticatedGtsKeyAlgorithmV1::Ed25519,
+            AuthenticatedGtsKeyAlgorithmV1::Composite,
             first.verifying_key().to_bytes().to_vec(),
         );
         let malformed_id = authenticated_import_gts_v1(
@@ -1249,7 +1254,7 @@ mod tests {
             .expect_err("a valid signature from an untrusted co-signer is refused");
         assert_eq!(mixed.code, "gts-authenticated-signature-policy");
 
-        let attacker = SigningKey::from_bytes(&[41; 32]);
+        let attacker = composite::SigningKey::from_bytes(&[41; 64]).unwrap();
         let attacker_key = v2_key(&attacker);
         let unpinned = authenticated_import_gts_v1(
             &bytes,
@@ -1269,16 +1274,19 @@ mod tests {
 
     #[test]
     fn v2_refuses_stale_and_torn_input_beside_valid_pinned_input() {
-        let signer = SigningKey::from_bytes(&[53; 32]);
+        let signer = composite::SigningKey::from_bytes(&[53; 64]).unwrap();
         let mut old_writer = SegmentWriter::new(Vec::new()).unwrap();
         old_writer
             .add_blob(b"older authenticated RDF carrier", None)
             .unwrap();
         let old_head = old_writer
-            .add_signed_commit(&[SigningKeyRef::Ed25519(&signer)])
+            .add_signed_commit_with_mode(
+                &[SigningKeyRef::Composite(&signer)],
+                purrdf_gts::v2::CompositeSigning::Deterministic,
+            )
             .unwrap();
         let old_bytes = old_writer.into_inner();
-        let (bytes, head) = v2_signed(&[SigningKeyRef::Ed25519(&signer)]);
+        let (bytes, head) = v2_signed(&[SigningKeyRef::Composite(&signer)]);
         assert_ne!(old_head, head);
         let keys = vec![v2_key(&signer)];
         authenticated_import_gts_v1(&bytes, &policy(keys.iter().map(clone_key).collect(), head))
@@ -1354,9 +1362,9 @@ mod tests {
 
     #[test]
     fn v2_validates_every_pin_binding_before_reading() {
-        let signer = SigningKey::from_bytes(&[59; 32]);
-        let unused = SigningKey::from_bytes(&[61; 32]);
-        let (bytes, head) = v2_signed(&[SigningKeyRef::Ed25519(&signer)]);
+        let signer = composite::SigningKey::from_bytes(&[59; 64]).unwrap();
+        let unused = composite::SigningKey::from_bytes(&[61; 64]).unwrap();
+        let (bytes, head) = v2_signed(&[SigningKeyRef::Composite(&signer)]);
         let signer_key = v2_key(&signer);
         let unused_key = v2_key(&unused);
 
@@ -1561,9 +1569,10 @@ mod tests {
         .expect_err("a repeated identifier is ambiguous even when its material differs");
         assert_eq!(duplicate.code, "gts-authenticated-invalid-key");
 
+        let hybrid = composite::SigningKey::from_bytes(&[42; 64]).unwrap();
         let malformed_unused = AuthenticatedGtsPolicyV1::new(
             vec![
-                v2_key(&first),
+                v2_key(&hybrid),
                 AuthenticatedGtsKeyV1::new(
                     vec![101; 32],
                     AuthenticatedGtsKeyAlgorithmV1::Ed25519,
@@ -1577,7 +1586,7 @@ mod tests {
         .expect_err("unused malformed key material is refused at shared admission");
         assert_eq!(malformed_unused.code, "gts-authenticated-invalid-key");
 
-        let valid_key = v2_key(&first);
+        let valid_key = v2_key(&hybrid);
         let rejects = |set: fn(&mut ReadLimits)| {
             let mut limits = ReadLimits::default();
             set(&mut limits);

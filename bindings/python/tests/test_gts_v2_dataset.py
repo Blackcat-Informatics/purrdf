@@ -2,15 +2,15 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 # Why not Rust: exercise dataset and exception ownership through the actual Python extension.
 
-"""GTS generation selection and structured refusals at the dataset boundary."""
-
+from pathlib import Path
 import pytest
 from purrdf import GtsReadLimits, GtsTrustedKeyV1, RdfDataset, RdfFormat
 
-SIGNED = bytes.fromhex("87010201018101810181018b0209f5f4825820aed9c3796c4d24e1e9f62276ec6d12f473f7b556d4ce8c7722eb5bc91f69a511810118195820bf7c77ab6065e6df5cac5256b37a5f0b2072d6265d76819adbd25a4315a76af18101581961757468656e7469636174656420524446206361727269657258206a677f9e0065b7d4e626c5851133cbc4d2f1861ac7d5da1c0f4117a53c8163cf808b020ef4f482015820f733a13df0147a3b287b67766b9bffd703ffe388bdb11a51928507e429d677710058203509b2354ccb23077193aa8d11f579a6d31f8490068cb9663d801d4492379251810140582073a855b48ee9eceedb836f2f507ac31741bc9ffe8a795eeb36822a77d63b97908183015820d519e4273f46432028dcc1e5368194b2928c393f3ea5e9bea846df682976440f584072a5c12bf3715c6df5e3fb71f618335f8505beccaa95caac330e992e91a7c409fc63ddfc376072a72340c5e5b5c82957f9e7174f605461a3386b9eed94712305")
-HEAD = bytes.fromhex("73a855b48ee9eceedb836f2f507ac31741bc9ffe8a795eeb36822a77d63b9790")
-KEY = GtsTrustedKeyV1(bytes.fromhex("d519e4273f46432028dcc1e5368194b2928c393f3ea5e9bea846df682976440f"), "ed25519", bytes.fromhex("a6d2455ea3a5771aba9fcb037924114c92f9f325049f6b4269e739d9048bb869"))
-
+FIXTURE = Path(__file__).resolve().parents[3] / "crates/gts/tests/fixtures/v2/P6/composite-honest"
+SIGNED = FIXTURE.with_suffix(".bin").read_bytes()
+head_hex, pinned_key = FIXTURE.with_suffix(".host.txt").read_text().splitlines()
+kid, _, public = pinned_key.split(":")
+HEAD, KEY = bytes.fromhex(head_hex), GtsTrustedKeyV1(bytes.fromhex(kid), "composite", bytes.fromhex(public))
 
 def test_v2_dataset_roundtrip_and_torn_tail() -> None:
     dataset = RdfDataset("<https://example.org/g> { _:s <https://example.org/p> <<( _:s <https://example.org/p> _:o )>> . } <https://example.org/empty> {}", RdfFormat.TRIG)

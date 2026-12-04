@@ -1,7 +1,7 @@
 {
  "name": "p8-members-lookup",
  "status": "derived from the text",
- "note": "one sealed segment under one key: the keys frame, two sealed packs, a member index with first 0 over them, a third pack, a member index with first 3 over it, and two sealed terms frames; both member indexes are admitted by P8-62 and every entry is borne out (P8-44), so no layout or claim finding is made for them; the second terms frame repeats the first id range, is malformed by the rules of its own type with inconsistent_counts, and is the one sealed frame not opened",
+ "note": "one sealed segment under one key: the keys frame, two sealed packs, a member index with first 0 over them, a third pack, a member index with first 3 over it, and two sealed terms frames; both member indexes are admitted by P8-62 and every entry is borne out (P8-44), so no layout or claim finding is made for them; the second terms frame repeats the first id range, is malformed by the rules of its own type with inconsistent_counts, and is the one sealed frame not folded: it is opened, and the checks of its own type at step 10 make it opaque",
  "cases": [
   {
    "label": "",

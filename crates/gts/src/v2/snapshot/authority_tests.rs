@@ -63,17 +63,18 @@ fn statement(bytes: &[u8]) -> &[u8] {
 fn check_issued_frame(
     v: &json::Value,
     label: &str,
-    seed: u8,
     issue: impl Fn(
         &mut SnapshotWriter<Vec<u8>>,
         SigningKeyRef<'_>,
     ) -> Result<SnapshotLocation, SnapshotError>,
 ) {
-    let key = purrdf_ed25519::SigningKey::from_bytes(&[seed; 32]);
     let role = v["envelopes"][label]["key"].as_str().unwrap();
+    let seed =
+        purrdf_hash::sha2::Sha512::digest(format!("gts2 snapshot authority {role}").as_bytes());
+    let key = crate::cose::composite::SigningKey::from_bytes(&seed).unwrap();
     assert_eq!(
-        key.verifying_key().as_bytes(),
-        &digest(&v["public_keys"][role])
+        key.verifying_key().to_bytes().as_slice(),
+        hex::decode(v["public_keys"][role].as_str().unwrap()).unwrap()
     );
     let reference = envelope(v, label);
     let start = v["envelopes"][label]["authority_offset"].as_u64().unwrap();
@@ -81,14 +82,14 @@ fn check_issued_frame(
     let decoded = (statement(&reference).len() + 2) as u64;
     let mut short = SnapshotWriter::new(Vec::new(), 0, decoded - 1).unwrap();
     assert!(matches!(
-        issue(&mut short, SigningKeyRef::Ed25519(&key)),
+        issue(&mut short, SigningKeyRef::Composite(&key)),
         Err(SnapshotError::Capacity)
     ));
     assert_eq!(short.position(), start);
     // A preparation refusal preserves the chain and the next available offset.
     assert_eq!(short.append_block(&[0x80]).unwrap().start, start);
     let mut exact = SnapshotWriter::new(Vec::new(), 0, decoded).unwrap();
-    let location = issue(&mut exact, SigningKeyRef::Ed25519(&key)).unwrap();
+    let location = issue(&mut exact, SigningKeyRef::Composite(&key)).unwrap();
     assert_eq!(
         (location.start, location.encoded, location.decoded),
         (start, encoded, decoded)
@@ -97,18 +98,18 @@ fn check_issued_frame(
     let mut embedded = SnapshotWriter::new(Vec::new(), 19, decoded).unwrap();
     embedded.append_block(&[0x80]).unwrap();
     let prefix = embedded.position();
-    let relocated = issue(&mut embedded, SigningKeyRef::Ed25519(&key)).unwrap();
+    let relocated = issue(&mut embedded, SigningKeyRef::Composite(&key)).unwrap();
     assert_eq!(relocated.start, prefix + start);
     assert_eq!(&embedded.into_inner()[(prefix - 19) as usize..], reference);
 }
 fn with_keys(v: &json::Value, test: impl FnOnce(&SignatureInputs<'_>)) {
     let roles = ["certifier", "publisher", "release"];
-    let bytes = roles.map(|role| digest(&v["public_keys"][role]));
+    let bytes = roles.map(|role| hex::decode(v["public_keys"][role].as_str().unwrap()).unwrap());
     let held = roles
         .iter()
         .zip(&bytes)
         .map(|(&role, key)| HeldKey {
-            algorithm: 1,
+            algorithm: 2,
             key_id: digest(&v["key_ids"][role]),
             public_key: key,
         })
@@ -234,8 +235,12 @@ fn independently_signed_derivations_distinguish_trust_rebuild_and_block_identity
                     assert_eq!(issued, statement(&envelope(&v, label)));
                     assert_eq!(authority_statement_issuer(&issued).unwrap(), signer);
                     if label == "base" {
-                        check_issued_frame(&v, label, 1, |writer, key| {
-                            writer.append_derivation(&verified_public_layout, key)
+                        check_issued_frame(&v, label, |writer, key| {
+                            writer.append_derivation_with_mode(
+                                &verified_public_layout,
+                                key,
+                                crate::v2::CompositeSigning::Deterministic,
+                            )
                         });
                     }
                     "rebuilt"
@@ -272,8 +277,12 @@ fn release_selection_is_scoped_external_and_independent_of_proof_order() {
         .unwrap();
     assert_eq!(issued, statement(&envelope(&v, "r7")));
     assert_eq!(authority_statement_issuer(&issued).unwrap(), grant.signer);
-    check_issued_frame(&v, "r7", 3, |writer, key| {
-        writer.append_checkpoint(&selected, key)
+    check_issued_frame(&v, "r7", |writer, key| {
+        writer.append_checkpoint_with_mode(
+            &selected,
+            key,
+            crate::v2::CompositeSigning::Deterministic,
+        )
     });
     issued.push(0);
     assert!(authority_statement_issuer(&issued).is_err());
@@ -335,7 +344,11 @@ fn composite_checkpoints_fit_the_portable_frame_and_a_partial_sink_stops_the_cha
     };
     let mut writer = SnapshotWriter::new(Vec::new(), 0, 8192).unwrap();
     let location = writer
-        .append_checkpoint(&checkpoint, SigningKeyRef::Composite(&key))
+        .append_checkpoint_with_mode(
+            &checkpoint,
+            SigningKeyRef::Composite(&key),
+            crate::v2::CompositeSigning::Deterministic,
+        )
         .unwrap();
     let bytes = writer.into_inner();
     assert!(location.encoded <= super::authority::MAX_AUTHORITY_FRAME as u64);
@@ -348,7 +361,11 @@ fn composite_checkpoints_fit_the_portable_frame_and_a_partial_sink_stops_the_cha
     let mut short = vec![0; bytes.len() - 1];
     let mut writer = SnapshotWriter::new(short.as_mut_slice(), 0, 8192).unwrap();
     assert!(matches!(
-        writer.append_checkpoint(&checkpoint, SigningKeyRef::Composite(&key)),
+        writer.append_checkpoint_with_mode(
+            &checkpoint,
+            SigningKeyRef::Composite(&key),
+            crate::v2::CompositeSigning::Deterministic
+        ),
         Err(SnapshotError::Io(_))
     ));
     assert!(matches!(

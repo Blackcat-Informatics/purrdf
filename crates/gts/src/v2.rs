@@ -25,6 +25,7 @@ pub use references::{
     ReferenceFold, ReferenceLocation, Referent, ResolvedLeaf, ResolvedReferent, StateLocation,
     Suppression, SuppressionClaim, SuppressionKind, SuppressionUnmatched, VisibleFold,
 };
+pub mod certification;
 pub mod sealing;
 pub mod secure;
 mod segment;
@@ -100,11 +101,11 @@ pub use terms::{
     TermReservation, TermText, TermsHeader, TypedValue, ValueReference,
 };
 pub use writer::{
-    CoSignError, Compaction, CompactionOutcome, CompactionStop, ContainerBlob,
+    CoSignError, Compaction, CompactionOutcome, CompactionStop, CompositeSigning, ContainerBlob,
     ContainerExportCommits, ContainerWriteError, SegmentWriteError, SegmentWriter,
-    SignatureWriteError, append_container_export, append_cosigned_commit, compact, compact_segment,
-    rdf_segment_bytes, write_indexed_rdf_segment, write_live_indexed_rdf_segment,
-    write_rdf_segment,
+    SignatureWriteError, append_container_export, append_cosigned_commit,
+    append_cosigned_commit_with_mode, compact, compact_segment, rdf_segment_bytes,
+    write_indexed_rdf_segment, write_live_indexed_rdf_segment, write_rdf_segment,
 };
 
 /// The reason a wire value violates the GTS v2 grammar.

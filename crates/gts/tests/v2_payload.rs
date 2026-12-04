@@ -194,7 +194,7 @@ fn zero_compressed_length_precedes_the_type_of_the_payload_field() {
 }
 
 #[test]
-fn envelope_diagnoses_flag_agreement_and_signature_order() {
+fn envelope_diagnoses_flag_agreement_and_retired_signature_code() {
     let flags = check_single(
         include_bytes!("fixtures/v2/P1/frame-flags-order.bin"),
         STANDARD_CAPACITY,
@@ -209,6 +209,8 @@ fn envelope_diagnoses_flag_agreement_and_signature_order() {
         MalformedReason::ForbiddenCombination
     );
 
+    // This frozen draft input uses code 1. Registry membership is checked
+    // before ordering its records.
     let signatures = check_single(
         include_bytes!("fixtures/v2/P1/frame-signatures-unordered.bin"),
         STANDARD_CAPACITY,
@@ -220,7 +222,7 @@ fn envelope_diagnoses_flag_agreement_and_signature_order() {
     ));
     assert_eq!(
         signatures.malformed.unwrap().reason,
-        MalformedReason::UnorderedOrRepeated
+        MalformedReason::UnregisteredValue
     );
 }
 

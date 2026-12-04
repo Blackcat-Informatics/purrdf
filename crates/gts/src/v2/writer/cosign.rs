@@ -135,6 +135,20 @@ pub fn append_cosigned_commit(
     file: &mut Vec<u8>,
     signers: &[SigningKeyRef<'_>],
 ) -> Result<Digest, CoSignError> {
+    append_cosigned_commit_with_mode(file, signers, super::CompositeSigning::KeyRandomness)
+}
+
+/// Sign with the supplied ML-DSA mode. The caller can supply a fresh
+/// randomizer per signature or explicitly request deterministic signing.
+///
+/// # Errors
+/// Propagates the same preparation and output failures as [`append_cosigned_commit`],
+/// including failure of the supplied randomizer.
+pub fn append_cosigned_commit_with_mode<'a>(
+    file: &mut Vec<u8>,
+    signers: &[SigningKeyRef<'_>],
+    mode: impl Into<super::CompositeSigning<'a>>,
+) -> Result<Digest, CoSignError> {
     if signers.is_empty() {
         return Err(CoSignError::NoSigner);
     }
@@ -142,7 +156,13 @@ pub fn append_cosigned_commit(
     if prefix.range.count().get() == u64::MAX {
         return Err(SegmentWriteError::RangeFull(RangeFull).into());
     }
-    let commit = SignedCommit::prepare(&prefix.opener, &prefix.head, &prefix.range, signers)?;
+    let commit = SignedCommit::prepare(
+        &prefix.opener,
+        &prefix.head,
+        &prefix.range,
+        signers,
+        mode.into(),
+    )?;
     let additional = commit
         .body()
         .len()
