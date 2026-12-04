@@ -583,7 +583,23 @@ impl SnapshotBuilder {
             .map_err(GtsIngestError::source_read)
             .and_then(std::convert::identity)
         {
-            Ok(report) => Ok(report),
+            Ok(report) => {
+                self.totals.rows_consumed = self
+                    .totals
+                    .rows_consumed
+                    .saturating_add(report.rows_consumed);
+                self.totals.terms_interned = self
+                    .totals
+                    .terms_interned
+                    .saturating_add(report.terms_interned);
+                self.totals
+                    .declarations_omitted
+                    .extend(report.declarations_omitted.iter().cloned());
+                self.totals.declarations_omitted.sort_unstable();
+                self.totals.declarations_omitted.dedup();
+                self.totals.scratch_bytes = self.totals.scratch_bytes.max(report.scratch_bytes);
+                Ok(report)
+            }
             Err(err) => {
                 self.rollback_to(mark);
                 self.poison = Some(err.clone());
@@ -651,9 +667,9 @@ impl SnapshotBuilder {
         // slot can represent, and a blank encoding collision. The snapshot is a
         // function of the rows a view enumerates and of nothing it merely claims.
 
-        // TWO CHECKPOINTS bracket row consumption — sampled BEFORE a single row is
-        // read and again AFTER every row (ordinary, reifier and annotation alike)
-        // has been consumed — via the shared completeness law
+        // TWO CHECKPOINTS bracket the whole read — before draining rows and
+        // after reading even the graph declarations used only by the report —
+        // via the shared completeness law
         // [`checkpointed_drain`] rather than a private hand-rolled twin of it.
         //
         // `checkpointed_drain` samples its AFTER checkpoint unconditionally, once
@@ -668,64 +684,43 @@ impl SnapshotBuilder {
         // out so it can be checked FIRST — before the drain's own before/after
         // verdict — preserving that priority under the shared helper.
         let terms_before = self.terms.len();
-        let mut rows_consumed = 0_usize;
-        // The graph terms that actually own a row. Everything `named_graphs()`
-        // reports beyond this set is declaration-only: NOT interned (interning it
-        // would add a term row and shift `snapshot_content_id`), but named in the
-        // report so the omission is stated rather than silent.
-        let mut occupied_graphs: std::collections::BTreeSet<D::Id> =
-            std::collections::BTreeSet::new();
         let mut row_error: Option<GtsIngestError> = None;
-        let mut term_scratch = 0;
         let drained = checkpointed_drain(view, |v| {
-            match self.consume_rows(v, default_graph_name, scope) {
-                Ok((rows, graphs, scratch)) => {
-                    rows_consumed = rows;
-                    occupied_graphs = graphs;
-                    term_scratch = scratch;
-                }
-                Err(err) => row_error = Some(err),
-            }
+            let (rows_consumed, occupied_graphs, term_scratch) =
+                match self.consume_rows(v, default_graph_name, scope) {
+                    Ok(consumed) => consumed,
+                    Err(error) => {
+                        row_error = Some(error.clone());
+                        return Err(error);
+                    }
+                };
+            // Declaration-only graphs are reported, not interned into the snapshot.
+            let mut declarations_omitted: Vec<String> = v
+                .named_graphs()
+                .filter(|graph| !occupied_graphs.contains(graph))
+                .map(|graph| term_evidence(v, graph).map(|term| term.to_string()))
+                .collect::<Result<_, _>>()?;
+            declarations_omitted.sort_unstable();
+            declarations_omitted.dedup();
+            Ok(IngestReport {
+                rows_consumed,
+                terms_interned: self.terms.len() - terms_before,
+                declarations_omitted,
+                scratch_bytes: self.scratch_bytes().saturating_add(term_scratch),
+            })
         });
         if let Some(err) = row_error {
             return Err(err);
         }
-        if let Err(failure) = drained {
-            return Err(GtsIngestError::not_ready(
+        drained.map_err(|failure| {
+            GtsIngestError::not_ready(
                 match failure.checkpoint {
                     DrainCheckpoint::Before => IngestCheckpoint::BeforeRows,
                     DrainCheckpoint::After => IngestCheckpoint::AfterRows,
                 },
                 failure.error,
-            ));
-        }
-
-        let mut declarations_omitted: Vec<String> = view
-            .named_graphs()
-            .filter(|graph| !occupied_graphs.contains(graph))
-            .map(|graph| term_evidence(view, graph).map(|term| term.to_string()))
-            .collect::<Result<_, _>>()?;
-        declarations_omitted.sort_unstable();
-        declarations_omitted.dedup();
-
-        let report = IngestReport {
-            rows_consumed,
-            terms_interned: self.terms.len() - terms_before,
-            declarations_omitted,
-            scratch_bytes: self.scratch_bytes().saturating_add(term_scratch),
-        };
-        self.totals.rows_consumed = self.totals.rows_consumed.saturating_add(rows_consumed);
-        self.totals.terms_interned = self
-            .totals
-            .terms_interned
-            .saturating_add(report.terms_interned);
-        self.totals
-            .declarations_omitted
-            .extend(report.declarations_omitted.iter().cloned());
-        self.totals.declarations_omitted.sort_unstable();
-        self.totals.declarations_omitted.dedup();
-        self.totals.scratch_bytes = self.totals.scratch_bytes.max(report.scratch_bytes);
-        Ok(report)
+            )
+        })?
     }
 
     /// The row-consuming body of one ingestion pass: interns every ordinary

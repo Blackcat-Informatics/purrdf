@@ -1136,6 +1136,8 @@ fn an_unrepresentable_quoted_triple_is_named_in_its_own_text() {
 enum ProbeFailureChannel {
     ReadsAndReadiness,
     Readiness,
+    ReportReadiness,
+    CheckedReadExit,
 }
 
 /// A view that delegates to a frozen dataset but can (a) fault after a fixed
@@ -1148,6 +1150,8 @@ struct ProbeView {
     budget: RowBudget,
     /// Publish a readiness refusal without a simultaneous dictionary refusal.
     failure_channel: ProbeFailureChannel,
+    saw_declarations: std::cell::Cell<bool>,
+    inside_checked_read: std::cell::Cell<bool>,
     /// Capability claims asserted ON TOP of the inner dataset's own.
     claim_reifiers: bool,
     claim_annotations: bool,
@@ -1165,6 +1169,8 @@ impl ProbeView {
             inner,
             budget: RowBudget::new(usize::MAX),
             failure_channel: ProbeFailureChannel::ReadsAndReadiness,
+            saw_declarations: std::cell::Cell::new(false),
+            inside_checked_read: std::cell::Cell::new(false),
             claim_reifiers: false,
             claim_annotations: false,
             enumerate_statements: true,
@@ -1237,6 +1243,22 @@ impl DatasetView for ProbeView {
         }
     }
 
+    fn checked_read<T>(&self, read: impl FnOnce(&Self) -> T) -> Result<T, Self::ReadError> {
+        if let Some(error) = self.read_error() {
+            return Err(error);
+        }
+        let nested = self.inside_checked_read.replace(true);
+        let result = read(self);
+        self.inside_checked_read.set(nested);
+        if !nested
+            && self.saw_declarations.get()
+            && matches!(self.failure_channel, ProbeFailureChannel::CheckedReadExit)
+        {
+            return Err(ProbeFault("checked read refused at scope exit"));
+        }
+        self.read_error().map_or(Ok(result), Err)
+    }
+
     fn quads(&self) -> impl Iterator<Item = QuadIds> + '_ {
         self.budget
             .take(self.inner.quads())
@@ -1293,6 +1315,7 @@ impl DatasetView for ProbeView {
     }
 
     fn named_graphs(&self) -> impl Iterator<Item = TermId> + '_ {
+        self.saw_declarations.set(true);
         self.inner.named_graphs()
     }
 }
@@ -1302,8 +1325,202 @@ impl FallibleDatasetView for ProbeView {
     type Evidence = usize;
 
     fn operation_status(&self) -> ViewOperationStatus<ProbeFault, usize> {
-        self.budget.status()
+        let status = self.budget.status();
+        if self.saw_declarations.get()
+            && matches!(self.failure_channel, ProbeFailureChannel::ReportReadiness)
+        {
+            return ViewOperationStatus::Failed {
+                error: ProbeFault("graph declarations made the view unready"),
+                evidence: *status.evidence(),
+            };
+        }
+        status
     }
+}
+
+#[test]
+fn refusals_during_declaration_reporting_or_scope_exit_leave_ingestion_totals_unchanged() {
+    let initial = source_b();
+    let extra = source_a();
+    let mut accepted = SnapshotBuilder::new();
+    accepted.add_dataset(&initial).unwrap();
+    let report = accepted
+        .add_view(&ProbeView::honest(Arc::clone(&extra)))
+        .unwrap();
+    assert!(report.rows_consumed > 0);
+    assert!(
+        report
+            .declarations_omitted
+            .iter()
+            .any(|name| name.contains(EMPTY_A))
+    );
+
+    for (failure_channel, expected_code, expected_message) in [
+        (
+            ProbeFailureChannel::ReportReadiness,
+            "gts-ingest-view-not-ready",
+            "graph declarations made the view unready",
+        ),
+        (
+            ProbeFailureChannel::CheckedReadExit,
+            "gts-ingest-source-read",
+            "checked read refused at scope exit",
+        ),
+    ] {
+        let mut builder = SnapshotBuilder::new();
+        builder.add_dataset(&initial).unwrap();
+        let totals_before = builder.ingest_totals();
+        let content_before = builder.snapshot_content_id();
+        let source = ProbeView {
+            failure_channel,
+            ..ProbeView::honest(Arc::clone(&extra))
+        };
+        let error = builder.add_view(&source).unwrap_err();
+        let fields = inspect(&error);
+        assert_eq!(fields.code, expected_code);
+        assert!(
+            matches!(fields.child("cause").field("message"), ErrorValue::Text(actual) if actual == expected_message)
+        );
+        assert!(source.saw_declarations.get());
+        assert_eq!(builder.ingest_totals(), totals_before);
+        assert_eq!(builder.snapshot_content_id(), content_before);
+        assert!(builder.poison().is_some());
+    }
+}
+
+#[test]
+fn heterogeneous_union_emits_the_materialized_snapshot_bytes_without_freezing() {
+    use purrdf_rdf::{ScopeBinding, UnionDatasetView};
+    use std::fmt::Write as _;
+
+    // Leave blank renaming out of byte equality: a borrowing union and a
+    // materialized union assign independent scopes by different laws.
+    // Many rows share a small vocabulary, so retained row copies dominate
+    // the allocation comparison rather than per-source dictionary metadata.
+    let source = |start| {
+        let mut text = String::new();
+        for s in start..start + 16 {
+            for o in 0..16 {
+                writeln!(
+                    text,
+                    "<https://example.org/s{s}> <https://example.org/p> <https://example.org/o{o}> ."
+                )
+                .unwrap();
+            }
+        }
+        parse_dataset(text.as_bytes(), "application/n-triples", None).unwrap()
+    };
+    let a = source(0);
+    let b = source(8);
+    let external = ProbeView::honest(Arc::clone(&a));
+    let window = CurrentThreadWindow::open();
+    let union = UnionDatasetView::new(
+        &external,
+        b.as_ref(),
+        (ScopeBinding::Independent, ScopeBinding::Independent),
+        ViewLimits::default(),
+    )
+    .unwrap();
+    let work = union.stats().work;
+    let mut direct = SnapshotBuilder::new();
+    let report = direct.add_view(&union).unwrap();
+    let direct_bytes = emitted(&direct);
+    let direct_allocations = window.close();
+    assert_eq!(report.rows_consumed, 384);
+    assert_eq!(work.freezes, 0);
+    assert_eq!(work.materializations, 0);
+    assert_eq!(union.stats().work.freezes, work.freezes);
+    assert_eq!(union.stats().work.materializations, work.materializations);
+
+    let window = CurrentThreadWindow::open();
+    let merged = RdfDataset::union(&[a.as_ref(), b.as_ref()]).unwrap();
+    let mut canonical = SnapshotBuilder::new();
+    canonical.add_dataset(&merged).unwrap();
+    let canonical_bytes = emitted(&canonical);
+    let copied_allocations = window.close();
+    assert_eq!(direct_bytes, canonical_bytes);
+    assert!(
+        direct_allocations.requested_bytes < copied_allocations.requested_bytes,
+        "direct: {direct_allocations:?}; materialized: {copied_allocations:?}"
+    );
+}
+
+#[test]
+fn union_ingestion_retains_readiness_only_failure_with_its_source_ordinal() {
+    use purrdf_rdf::{ScopeBinding, UnionDatasetView, UnionError, UnionSourceEvidence};
+
+    let resident = source_a();
+    let external = ProbeView {
+        failure_channel: ProbeFailureChannel::Readiness,
+        ..ProbeView::budgeted(source_b(), 128)
+    };
+    let union = UnionDatasetView::new(
+        resident.as_ref(),
+        &external,
+        (ScopeBinding::Independent, ScopeBinding::Independent),
+        ViewLimits::default(),
+    )
+    .unwrap();
+    let initial = union.operation_status();
+    let ViewOperationStatus::Ready { evidence } = initial else {
+        panic!("both sources should be ready at construction");
+    };
+    let [
+        UnionSourceEvidence::Left(()),
+        UnionSourceEvidence::Right(remaining),
+    ] = evidence.as_slice()
+    else {
+        panic!("checkpoint must preserve source order and both evidence types");
+    };
+    assert!(*remaining > 0);
+    for _ in 0..*remaining {
+        assert!(external.budget.spend());
+    }
+    let mut builder = SnapshotBuilder::new();
+    let error = builder.add_view(&union).unwrap_err();
+    let fields = inspect(&error);
+    // The final checkpoint latches the lazy error. The enclosing checked
+    // read then reports that same root as a source read refusal.
+    assert_eq!(fields.code, "gts-ingest-source-read");
+    assert_eq!(fields.child("cause").code, "union-right-source");
+    assert!(matches!(
+        fields.child("cause").field("source"),
+        ErrorValue::Unsigned(1)
+    ));
+    assert!(matches!(
+        union.operation_status(),
+        ViewOperationStatus::Failed {
+            error: UnionError::Right(1, ProbeFault(_)),
+            ..
+        }
+    ));
+    assert!(builder.poison().is_some());
+}
+
+#[test]
+fn union_read_error_keeps_first_observed_source_when_another_later_fails() {
+    use purrdf_rdf::{ScopeBinding, UnionDatasetView, UnionError};
+
+    let left = ProbeView::budgeted(source_a(), 128);
+    let right = ProbeView::budgeted(source_b(), 128);
+    let union = UnionDatasetView::new(
+        &left,
+        &right,
+        (ScopeBinding::Independent, ScopeBinding::Independent),
+        ViewLimits::default(),
+    )
+    .unwrap();
+    assert!(union.read_error().is_none());
+    while right.budget.spend() {}
+    assert!(matches!(union.read_error(), Some(UnionError::Right(1, _))));
+    while left.budget.spend() {}
+    assert!(matches!(
+        union.operation_status(),
+        ViewOperationStatus::Failed {
+            error: UnionError::Right(1, _),
+            ..
+        }
+    ));
 }
 
 #[test]
