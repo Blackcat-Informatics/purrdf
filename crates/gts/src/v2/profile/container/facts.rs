@@ -12,6 +12,8 @@ use crate::v2::{
 };
 use crate::{FastMap, FastSet};
 
+pub(super) use super::super::slot;
+
 macro_rules! iri {
     ($local:literal) => {
         concat!("https://w3id.org/gts/pf/container#", $local)
@@ -302,16 +304,6 @@ impl<'a> Facts<'a> {
         }
         Ok(())
     }
-}
-
-pub(super) fn slot<K: Eq + std::hash::Hash + Copy, V: Default>(
-    map: &mut FastMap<K, V>,
-    key: K,
-) -> Result<&mut V, TryReserveError> {
-    if !map.contains_key(&key) {
-        map.try_reserve(1)?;
-    }
-    Ok(map.entry(key).or_default())
 }
 
 pub(super) fn remember<K: Eq + std::hash::Hash>(

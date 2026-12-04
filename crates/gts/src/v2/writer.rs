@@ -28,6 +28,7 @@ mod compact;
 mod container;
 mod cosign;
 mod dictionary;
+mod files;
 mod index;
 mod packs;
 mod rdf;
@@ -43,6 +44,7 @@ pub use container::{
 };
 pub use cosign::{CoSignError, append_cosigned_commit, append_cosigned_commit_with_mode};
 pub(super) use dictionary::Dictionary;
+pub use files::{FilesAppendError, FilesBlob, FilesWriteProblem, append_files_segment};
 pub use index::{write_indexed_rdf_segment, write_live_indexed_rdf_segment};
 pub use rdf::{rdf_segment_bytes, write_rdf_segment};
 pub(super) use references::ReferenceRecords;
@@ -70,6 +72,8 @@ pub enum SegmentWriteError {
     DictionaryFull,
     /// The supplied fold contains held rows or an overflowing multiplicity.
     IncompleteFold,
+    /// A Files archive violates a profile or authoring requirement.
+    Files(FilesWriteProblem),
     /// A reference record uses a term absent from the supplied fold.
     ReferenceTerm(FoldError),
     /// A value declaration needs at least one nonempty unit.
@@ -103,6 +107,7 @@ impl fmt::Display for SegmentWriteError {
             Self::IncompleteFold => {
                 f.write_str("GTS v2 RDF fold contains held rows or an overflowing multiplicity")
             }
+            Self::Files(error) => error.fmt(f),
             Self::ReferenceTerm(error) => error.fmt(f),
             Self::EmptyValue => f.write_str("GTS v2 value declarations require a nonempty value"),
             Self::Signature(error) => error.fmt(f),
@@ -126,6 +131,7 @@ impl std::error::Error for SegmentWriteError {
             Self::Io(error) | Self::BlobSource(error) => Some(error),
             Self::RangeFull(error) => Some(error),
             Self::Signature(error) => Some(error),
+            Self::Files(error) => Some(error),
             Self::ReferenceTerm(error) => Some(error),
             Self::Labelling(error) => Some(error),
             Self::SourceLabelling(error) => Some(error.as_ref()),
@@ -148,6 +154,7 @@ impl purrdf_hash::error::StructuredError for SegmentWriteError {
         RangeFull(cause) => "gts-v2-segment-range-full" { "cause" => Cause(cause) },
         DictionaryFull => "gts-v2-dictionary-full" {},
         IncompleteFold => "gts-v2-incomplete-fold" {},
+        Files(cause) => "gts-v2-files-write" { "cause" => Cause(cause) },
         ReferenceTerm(cause) => "gts-v2-reference-write-term" { "cause" => Cause(cause) },
         EmptyValue => "gts-v2-empty-value-declaration" {},
         Signature(cause) => "gts-v2-signature-write" { "cause" => Cause(cause) },
@@ -690,6 +697,42 @@ pub(super) fn snapshot_commit(
 
 #[derive(Default)]
 pub(in crate::v2) struct Buffer(Vec<u8>);
+
+/// A staged suffix in its exclusive destination. Validation can borrow both
+/// the original prefix and the candidate, and a refusal restores the prefix.
+struct UncommittedAppend<'a> {
+    archive: &'a mut Vec<u8>,
+    prefix_length: usize,
+    committed: bool,
+}
+
+impl<'a> UncommittedAppend<'a> {
+    fn new(archive: &'a mut Vec<u8>) -> Self {
+        Self {
+            prefix_length: archive.len(),
+            archive,
+            committed: false,
+        }
+    }
+}
+
+impl Write for UncommittedAppend<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        write_buffer(self.archive, bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for UncommittedAppend<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.archive.truncate(self.prefix_length);
+        }
+    }
+}
 
 impl Buffer {
     pub(in crate::v2) fn into_inner(self) -> Vec<u8> {

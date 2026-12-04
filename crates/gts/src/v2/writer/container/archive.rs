@@ -3,11 +3,7 @@
 
 //! One-shot validation of the actual destination archive and its proposed suffix.
 
-use std::{
-    collections::TryReserveError,
-    fmt,
-    io::{self, Write},
-};
+use std::{collections::TryReserveError, fmt};
 
 use purrdf_hash::{error::ErrorValue, hex::Lower};
 
@@ -24,7 +20,7 @@ use crate::v2::{
 use super::{
     ContainerBlob, ContainerExportCommits, SegmentWriteError, SegmentWriter, prepare, write_export,
 };
-use crate::v2::writer::write_buffer;
+use crate::v2::writer::UncommittedAppend;
 
 /// An export could not be appended to the archive.
 #[derive(Debug)]
@@ -284,40 +280,6 @@ pub fn append_container_export(
     }
     append.committed = true;
     Ok(commits)
-}
-
-struct UncommittedAppend<'a> {
-    archive: &'a mut Vec<u8>,
-    prefix_length: usize,
-    committed: bool,
-}
-
-impl<'a> UncommittedAppend<'a> {
-    fn new(archive: &'a mut Vec<u8>) -> Self {
-        Self {
-            prefix_length: archive.len(),
-            archive,
-            committed: false,
-        }
-    }
-}
-
-impl Write for UncommittedAppend<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        write_buffer(self.archive, bytes)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Drop for UncommittedAppend<'_> {
-    fn drop(&mut self) {
-        if !self.committed {
-            self.archive.truncate(self.prefix_length);
-        }
-    }
 }
 
 #[expect(

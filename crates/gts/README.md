@@ -257,6 +257,16 @@ It uses PurRDF's native zstd encoder for stored payloads.
 Use `v2::compact_segment` to compact a selected segment's own fold from
 the same read, with segment-local references and blank-node scope.
 
+The whole reader checks the Files profile against the visible file fold.
+Use `OrderedContent::files_entries` to list entries by their exact path
+components, with permissions and records in profile order. To author a Files
+archive, pass the typed RDF, references and new blob bytes to
+`v2::append_files_segment`. Removal needs term suppressions for the old entry
+and its records, plus a replacement or retirement for each affected hard
+link. A rejected append leaves the original bytes intact. Pass
+`Some(Profile::Files)` to `v2::compact` to validate and write the Files profile
+in canonical form.
+
 Call `v2::RdfGraph::label_content` on the original read result to obtain the
 canonical lines, placements, statistics, and content digest of the file fold.
 Labelling takes a caller-supplied work limit and size and weight capacities.

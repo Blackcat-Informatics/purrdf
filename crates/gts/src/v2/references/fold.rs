@@ -193,6 +193,22 @@ impl ReferenceClaims {
 }
 
 impl ReferenceFold {
+    /// Add an authored suppression record for a subsequent segment write.
+    ///
+    /// Its physical location and visibility are established by the reader.
+    ///
+    /// # Errors
+    /// Returns an allocation failure.
+    pub fn add_suppression(
+        &mut self,
+        entry: Suppression<ResolvedLeaf>,
+    ) -> Result<(), std::collections::TryReserveError> {
+        push(
+            &mut self.suppressions,
+            SuppressionClaim { offset: 0, entry },
+        )
+    }
+
     fn resolve_referents(
         &mut self,
         bindings: Vec<(ReferenceLocation, Binding<ResolvedLeaf>)>,

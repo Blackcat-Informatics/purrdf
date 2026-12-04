@@ -95,6 +95,16 @@ impl<'file> RdfGraph<'file> {
 }
 
 impl<'graph, 'file> OrderedContent<'graph, 'file> {
+    /// List visible Files entries by their valid paths. Paths retain exact
+    /// component octets. Entry and record ties use this delivery's term places,
+    /// including when labelling was refused.
+    ///
+    /// # Errors
+    /// Returns a storage failure or a missing term place in the dictionary.
+    pub fn files_entries(&self) -> io::Result<Vec<crate::v2::FilesEntry<'graph>>> {
+        crate::v2::profile::files::entries(self.graph, self)
+    }
+
     /// The place of a term used by the fold, including terms used only in records.
     #[must_use]
     pub fn term_place(&self, term: TermId) -> Option<u64> {

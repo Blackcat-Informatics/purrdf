@@ -185,6 +185,9 @@ Container archive checks follow
 [PF-container](https://github.com/Blackcat-Informatics/gmeow-gts/blob/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/docs/v2/PF-container.md).
 The container test inputs come unchanged from the
 [container profile corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/vectors/v2/PF-container).
+Whole-file checks and ordered listings for file trees follow
+[PF-files](https://github.com/Blackcat-Informatics/gmeow-gts/blob/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/docs/v2/PF-files.md)
+and the unchanged [file-tree profile corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/vectors/v2/PF-files).
 Named-state snapshots project the selected run under P3 section 10a. The
 dataset digest labels the resulting import. The ten projection cases and
 their source files come from the
