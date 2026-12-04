@@ -280,6 +280,7 @@ pub struct SearchPosition(usize);
 pub struct CanonicalizationControl<'a> {
     policy: SearchPolicy,
     stop: Option<&'a dyn crate::StopSignal>,
+    admit_issuer_storage: bool,
     receipts: Vec<SearchReceipt>,
     last_rdfc_refusal: Option<RdfcRefusalObservation>,
 }
@@ -291,9 +292,22 @@ impl<'a> CanonicalizationControl<'a> {
         Self {
             policy,
             stop,
+            admit_issuer_storage: false,
             receipts: Vec::new(),
             last_rdfc_refusal: None,
         }
+    }
+
+    /// Admit RDFC label issuers on the source's search account.
+    ///
+    /// This opt-in can refuse at a tighter workspace limit than the default.
+    /// When scratch and owned reservations share a ceiling, a document run
+    /// needs headroom to admit its label text before releasing the scratch
+    /// charge. Other search and receipt allocations are not all admitted.
+    #[must_use]
+    pub const fn with_rdfc_issuer_admission(mut self) -> Self {
+        self.admit_issuer_storage = true;
+        self
     }
 
     /// The caller-owned stop signal this control carries, for a sibling engine
@@ -334,7 +348,9 @@ impl<'a> CanonicalizationControl<'a> {
     /// Its per-run ceilings remain independent; it initially has no receipts.
     #[must_use]
     pub fn fork(&self) -> Self {
-        Self::new(self.policy, self.stop)
+        let mut child = Self::new(self.policy, self.stop);
+        child.admit_issuer_storage = self.admit_issuer_storage;
+        child
     }
 
     /// Append only finalized evidence owned by an actual child control. Composite
@@ -387,7 +403,8 @@ impl<'a> CanonicalizationControl<'a> {
             self.reserve_receipt_slot(&mut memory)
                 .map_err(&storage_error)?;
         }
-        let run = SearchRun::new(self.policy, self.stop);
+        let mut run = SearchRun::new(self.policy, self.stop);
+        run.admit_issuer_storage = self.admit_issuer_storage;
         let result = operation(&run);
         // A complete-state run admits all of its source work under a single
         // scoped owner. Receipt growth must not add a detached allocation
@@ -429,6 +446,7 @@ impl<'a> CanonicalizationControl<'a> {
 
 pub(super) struct SearchRun<'a> {
     policy: SearchPolicy,
+    pub(super) admit_issuer_storage: bool,
     stop: ObservedStop<'a>,
     work: Cell<SearchWork>,
     phase: Cell<CanonPhase>,
@@ -440,6 +458,7 @@ impl<'a> SearchRun<'a> {
     pub(super) const fn new(policy: SearchPolicy, stop: Option<&'a dyn crate::StopSignal>) -> Self {
         Self {
             policy,
+            admit_issuer_storage: false,
             stop: ObservedStop {
                 signal: stop,
                 observed: AtomicBool::new(false),

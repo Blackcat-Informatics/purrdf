@@ -14,8 +14,8 @@
 //! why each moved.
 
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use purrdf_hash::hex::Digest32;
 
@@ -155,6 +155,7 @@ struct Account {
     max: AtomicU64,
     live: AtomicU64,
     limit: u64,
+    shared: bool,
 }
 
 impl Account {
@@ -163,6 +164,7 @@ impl Account {
             max: AtomicU64::new(0),
             live: AtomicU64::new(0),
             limit,
+            shared: false,
         })
     }
     fn max(&self) -> u64 {
@@ -183,6 +185,12 @@ impl std::error::Error for Refused {}
 struct Reservation {
     account: Arc<Account>,
     bytes: u64,
+    observe: Option<Arc<OwnedGrowth>>,
+}
+
+struct OwnedGrowth {
+    scratch: Arc<Account>,
+    changes: Mutex<Vec<(u64, u64)>>,
 }
 
 impl Reservation {
@@ -190,6 +198,7 @@ impl Reservation {
         Self {
             account: Arc::clone(account),
             bytes: 0,
+            observe: None,
         }
     }
 }
@@ -203,10 +212,23 @@ impl Drop for Reservation {
 impl WorkspaceReservation for Reservation {
     type Error = Refused;
     fn resize(&mut self, bytes: u64) -> Result<(), Refused> {
-        if bytes > self.account.limit {
-            return Err(Refused(bytes));
+        let requested = if self.account.shared {
+            self.account.live.load(Ordering::Relaxed) - self.bytes + bytes
+        } else {
+            bytes
+        };
+        if requested > self.account.limit {
+            return Err(Refused(requested));
         }
-        self.account.max.fetch_max(bytes, Ordering::Relaxed);
+        if bytes > self.bytes
+            && let Some(trace) = &self.observe
+        {
+            trace.changes.lock().unwrap().push((
+                bytes - self.bytes,
+                trace.scratch.live.load(Ordering::Relaxed),
+            ));
+        }
+        self.account.max.fetch_max(requested, Ordering::Relaxed);
         if bytes >= self.bytes {
             self.account
                 .live
@@ -227,16 +249,25 @@ struct Recording {
     scratch: Arc<Account>,
     owned: Arc<Account>,
     scratch_at_owned_open: AtomicU64,
+    owned_growth: Option<Arc<OwnedGrowth>>,
     has_owned: bool,
 }
 
 impl Recording {
+    fn with_shared_limit(inner: &Arc<RdfDataset>, limit: u64) -> Self {
+        let mut view = Self::new(inner, limit, limit);
+        Arc::get_mut(&mut view.scratch).unwrap().shared = true;
+        view.owned = Arc::clone(&view.scratch);
+        view
+    }
+
     fn new(inner: &Arc<RdfDataset>, scratch_limit: u64, owned_limit: u64) -> Self {
         Self {
             inner: Arc::clone(inner),
             scratch: Account::new(scratch_limit),
             owned: Account::new(owned_limit),
             scratch_at_owned_open: AtomicU64::new(0),
+            owned_growth: None,
             has_owned: true,
         }
     }
@@ -301,7 +332,9 @@ impl DatasetView for Recording {
         self.has_owned.then(|| {
             self.scratch_at_owned_open
                 .store(self.scratch.live.load(Ordering::Relaxed), Ordering::Relaxed);
-            Ok(Box::new(Reservation::new(&self.owned)) as OwnedWorkspaceReservation<Refused>)
+            let mut reservation = Reservation::new(&self.owned);
+            reservation.observe.clone_from(&self.owned_growth);
+            Ok(Box::new(reservation) as OwnedWorkspaceReservation<Refused>)
         })
     }
 }
@@ -747,15 +780,56 @@ fn first_degree_storage_is_admitted_before_canonical_output() {
 /// output has a grant, and only the output's grant may outlive the call.
 #[test]
 fn rdfc_issuer_reservation_survives_the_owned_output_handoff() {
-    let view = Recording::new(&reifier(), u64::MAX, u64::MAX);
-    let mut control = CanonicalizationControl::new(RDFC_V2_CORPUS_POLICY, None);
+    let data = reifier();
+    let legacy = Recording::with_shared_limit(&data, u64::MAX);
+    let mut default = CanonicalizationControl::new(RDFC_V2_CORPUS_POLICY, None);
+    let expected = rdfc12::try_canonicalize_view(&legacy, CanonHash::Sha256, &mut default).unwrap();
+    assert_eq!(legacy.scratch_at_owned_open.load(Ordering::Relaxed), 0);
+    let old_bound = legacy.scratch.max();
+
+    let mode =
+        CanonicalizationControl::new(RDFC_V2_CORPUS_POLICY, None).with_rdfc_issuer_admission();
+    let mut view = Recording::new(&data, u64::MAX, u64::MAX);
+    let trace = Arc::new(OwnedGrowth {
+        scratch: Arc::clone(&view.scratch),
+        changes: Mutex::new(Vec::new()),
+    });
+    view.owned_growth = Some(Arc::clone(&trace));
+    let mut control = mode.fork();
     let labelled = rdfc12::try_canonicalize_view(&view, CanonHash::Sha256, &mut control).unwrap();
     assert_eq!(labelled.labels().len(), 14);
+    assert_eq!(labelled.nquads(), expected.nquads());
+    assert_eq!(control.receipts(), default.receipts());
     assert!(view.scratch_at_owned_open.load(Ordering::Relaxed) > 0);
+    let label_bytes = labelled.labels().map(|(_, label)| label.len() as u64).sum();
+    assert!(
+        trace
+            .changes
+            .lock()
+            .unwrap()
+            .contains(&(label_bytes, label_bytes))
+    );
     assert_eq!(view.scratch.live.load(Ordering::Relaxed), 0);
     assert!(view.owned.live.load(Ordering::Relaxed) > 0);
     drop(labelled);
     assert_eq!(view.owned.live.load(Ordering::Relaxed), 0);
+
+    let bounded = Recording::with_shared_limit(&data, old_bound);
+    let outcome = rdfc12::try_canonicalize_view(&bounded, CanonHash::Sha256, &mut mode.fork());
+    assert!(matches!(
+        outcome,
+        Err(CanonError::Read(Refused(bytes)) | CanonError::OwnedAdmission(Refused(bytes)))
+            if bytes > old_bound
+    ));
+    assert_eq!(bounded.scratch.live.load(Ordering::Relaxed), 0);
+
+    let shared = Recording::with_shared_limit(&data, u64::MAX);
+    let admitted =
+        rdfc12::try_canonicalize_view(&shared, CanonHash::Sha256, &mut mode.fork()).unwrap();
+    assert_eq!(admitted.nquads(), expected.nquads());
+    assert!(shared.scratch.max() > old_bound);
+    drop(admitted);
+    assert_eq!(shared.scratch.live.load(Ordering::Relaxed), 0);
 }
 
 /// A stop that lands on any of the last polls of a run refuses with one

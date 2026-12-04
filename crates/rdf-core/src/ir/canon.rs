@@ -2363,6 +2363,7 @@ impl<'a, Id: ViewTermId> BlankRender<'a, Id> {
 /// stable order. Memo replay uses the canonical and temporary issuance orders.
 struct IdIssuer<Id> {
     prefix: &'static str,
+    source_admitted: bool,
     issued: FastMap<Id, usize>,
     map_bytes: usize,
     text: String,
@@ -2378,9 +2379,10 @@ struct IssuerPrefix {
 type IssuedHash<Id> = (HashHex, IdIssuer<Id>);
 
 impl<Id: ViewTermId> IdIssuer<Id> {
-    fn new(prefix: &'static str) -> Self {
+    fn new(prefix: &'static str, source_admitted: bool) -> Self {
         Self {
             prefix,
+            source_admitted,
             issued: FastMap::default(),
             map_bytes: 0,
             text: String::new(),
@@ -2390,6 +2392,20 @@ impl<Id: ViewTermId> IdIssuer<Id> {
 
     /// Canonical issuance assigns every ordinal below count exactly once.
     fn reserve_complete<S: Admission + ?Sized>(
+        &mut self,
+        count: usize,
+        memory: &mut Memory<'_, S>,
+    ) -> Result<(), purrdf_lex::allocation::StorageError> {
+        if self.source_admitted {
+            self.reserve_complete_in(count, memory)
+        } else {
+            let mut resident = purrdf_lex::allocation::Resident;
+            let mut local = Memory::resume(&mut resident, self.retained_bytes()?);
+            self.reserve_complete_in(count, &mut local)
+        }
+    }
+
+    fn reserve_complete_in<S: Admission + ?Sized>(
         &mut self,
         count: usize,
         memory: &mut Memory<'_, S>,
@@ -2433,6 +2449,20 @@ impl<Id: ViewTermId> IdIssuer<Id> {
         if let Some(&start) = self.issued.get(&b) {
             return Ok(&self.text[Self::label_range(self.prefix, &self.text, start)]);
         }
+        if self.source_admitted {
+            self.issue_in(b, memory)
+        } else {
+            let mut resident = purrdf_lex::allocation::Resident;
+            let mut local = Memory::resume(&mut resident, self.retained_bytes()?);
+            self.issue_in(b, &mut local)
+        }
+    }
+
+    fn issue_in<S: Admission + ?Sized>(
+        &mut self,
+        b: Id,
+        memory: &mut Memory<'_, S>,
+    ) -> Result<&str, purrdf_lex::allocation::StorageError> {
         let next = self.issued.len();
         let required = next
             .checked_add(1)
@@ -2459,6 +2489,9 @@ impl<Id: ViewTermId> IdIssuer<Id> {
         self,
         memory: &mut Memory<'_, S>,
     ) -> Result<(), purrdf_lex::allocation::StorageError> {
+        if !self.source_admitted {
+            return Ok(());
+        }
         let bytes = self.retained_bytes()?;
         drop(self);
         memory.release_bytes(bytes)
@@ -3328,7 +3361,7 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
             presentation,
             blanks: Vec::new(),
             first_degree: Vec::new(),
-            canonical: IdIssuer::new(CANON_PREFIX),
+            canonical: IdIssuer::new(CANON_PREFIX, run.admit_issuer_storage),
             hash,
             run,
             stop: run.stop(),
@@ -3516,12 +3549,17 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
             return Err(CanonError::ReservedVocabulary(violation));
         }
         let source = self.ds;
-        rendering::ScratchGrant::deferred(|| source.reserve_workspace(0)).run(move |memory| {
-            let footprints = self.collect_incidence(memory)?;
-            self.run.phase(CanonPhase::Search);
-            self.run_inner(&footprints, memory)?;
-            self.release_incidence(footprints, memory)
-                .map_err(CanonError::Storage)?;
+        let scratch = rendering::ScratchGrant::deferred(|| source.reserve_workspace(0));
+        if !self.run.admit_issuer_storage {
+            // The default drops the source workspace before output as before.
+            scratch.run(|memory| self.search(memory))?;
+            let mut resident = purrdf_lex::allocation::Resident;
+            let bytes = self.canonical.retained_bytes()?;
+            let mut local = Memory::resume(&mut resident as &mut dyn Admission, bytes);
+            return consume(&mut self, &mut local);
+        }
+        scratch.run(move |memory| {
+            self.search(memory)?;
             // Only output needs an erased borrow. Search retains its native
             // concrete account, and issued labels cannot leave its scope.
             memory.with_account(|account, live| {
@@ -3530,6 +3568,21 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                 (value, retained.admitted_bytes())
             })
         })
+    }
+
+    fn search<R, F>(
+        &mut self,
+        memory: &mut Memory<'_, rendering::ScratchGrant<R, F>>,
+    ) -> Result<(), CanonError<D::ReadError>>
+    where
+        R: crate::WorkspaceReservation<Error = D::ReadError>,
+        F: FnOnce() -> Result<R, D::ReadError>,
+    {
+        let footprints = self.collect_incidence(memory)?;
+        self.run.phase(CanonPhase::Search);
+        self.run_inner(&footprints, memory)?;
+        self.release_incidence(footprints, memory)
+            .map_err(CanonError::Storage)
     }
 
     fn run_inner<S: Admission + ?Sized>(
@@ -3632,8 +3685,12 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
         memory: &mut Memory<'_, S>,
     ) -> Result<(), CanonError<D::ReadError>> {
         let mut paths = Vec::new();
+        let mut issuers = Vec::new();
+        let source_admitted = self.run.admit_issuer_storage;
+        let mut resident = purrdf_lex::allocation::Resident;
+        let mut local = Memory::new(&mut resident);
         let result = (|| {
-            for (ordinal, &blank) in group.iter().enumerate() {
+            for &blank in group {
                 self.check_stop().map_err(CanonError::with_read_error)?;
                 let b = self.blanks[blank];
                 if self.canonical.has(b) {
@@ -3642,7 +3699,14 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                 memory
                     .reserve_for_push(&mut paths)
                     .map_err(CanonError::Storage)?;
-                let mut temp = IdIssuer::new(TEMP_PREFIX);
+                // Keep the source-admitted sort record independent of the
+                // issuer's backing storage and in-memory representation.
+                if source_admitted {
+                    memory.reserve_for_push(&mut issuers)?;
+                } else {
+                    local.reserve_for_push(&mut issuers)?;
+                }
+                let mut temp = IdIssuer::new(TEMP_PREFIX, source_admitted);
                 temp.issue(b, memory)?;
                 let (hash, issuer) = self
                     .hash_n_degree(b, temp, footprints, memory)
@@ -3654,16 +3718,15 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                             });
                         }
                     })?;
-                paths.push((hash, ordinal, issuer));
+                paths.push((hash, issuers.len()));
+                issuers.push(Some(issuer));
             }
-            // The explicit ordinal preserves stable tie order without the
-            // temporary buffer of a stable sort.
-            paths.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
-            #[expect(
-                clippy::iter_with_drain,
-                reason = "retain the backing storage for the matching refund"
-            )]
-            for (_, _, issuer) in paths.drain(..) {
+            // Each issuer slot also records its original search order.
+            paths.sort_unstable();
+            for &(_, slot) in &paths {
+                let issuer = issuers[slot]
+                    .take()
+                    .expect("each path owns one issuer slot");
                 for &b in issuer.order() {
                     self.check_stop().map_err(CanonError::with_read_error)?;
                     self.canonical.issue(b, memory)?;
@@ -3673,7 +3736,13 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
             Ok(())
         })();
         let released = memory.release_vec(paths).map_err(CanonError::Storage);
-        result.and(released)
+        let slots_released = if source_admitted {
+            memory.release_vec(issuers)
+        } else {
+            local.release_vec(issuers)
+        }
+        .map_err(CanonError::Storage);
+        result.and(released).and(slots_released)
     }
 
     /// Hash First Degree Quads (RDFC-1.0 §4.6) for blank `b`. The lines of one
@@ -8979,7 +9048,7 @@ mod tests {
                 let hash = first_degree_of(&state, blank, &footprints).unwrap();
                 state.first_degree.push(hash);
             }
-            let mut issuer = IdIssuer::new(TEMP_PREFIX);
+            let mut issuer = IdIssuer::new(TEMP_PREFIX, true);
             issuer.issue(blanks[0], &mut memory).unwrap();
             let (_, issuer) = state
                 .hash_n_degree(blanks[0], issuer, &footprints, &mut memory)
@@ -9018,7 +9087,7 @@ mod tests {
         let blank = state.blanks[0];
         assert!(matches!(
             memory.try_scope(|memory| {
-                let mut issuer = IdIssuer::new(TEMP_PREFIX);
+                let mut issuer = IdIssuer::new(TEMP_PREFIX, true);
                 issuer.issue(blank, memory)?;
                 state.hash_n_degree(blank, issuer, &footprints, memory)
             }),
@@ -9079,7 +9148,7 @@ mod tests {
         branches: impl IntoIterator<Item = TermId>,
         memory: &mut Memory<'_, S>,
     ) -> IdIssuer<TermId> {
-        let mut issuer = IdIssuer::new(TEMP_PREFIX);
+        let mut issuer = IdIssuer::new(TEMP_PREFIX, true);
         issuer.issue(root, memory).unwrap();
         for id in branches {
             issuer.issue(id, memory).unwrap();
@@ -9163,7 +9232,7 @@ mod tests {
                     let hash = first_degree_of(&state, id, &footprints).unwrap();
                     state.first_degree.push(hash);
                 }
-                let mut entry = IdIssuer::new(TEMP_PREFIX);
+                let mut entry = IdIssuer::new(TEMP_PREFIX, true);
                 entry.issue(root, &mut memory).unwrap();
                 let (hash, issuer) = state
                     .hash_n_degree(root, entry, &footprints, &mut memory)
@@ -9313,7 +9382,7 @@ mod tests {
         let mut focus_order = fixture.branches;
         focus_order.swap(0, 1);
         let changed_focus = memo_entry(fixture.root, focus_order, &mut memory);
-        let mut changed_frontier = IdIssuer::new(TEMP_PREFIX);
+        let mut changed_frontier = IdIssuer::new(TEMP_PREFIX, true);
         for id in [fixture.branches[1], fixture.branches[0], fixture.root]
             .into_iter()
             .chain(fixture.branches[2..].iter().copied())
@@ -9345,7 +9414,7 @@ mod tests {
             issuer.release(&mut memory).unwrap();
         }
         memo.release(&mut memory).unwrap();
-        let mut seed = IdIssuer::new(TEMP_PREFIX);
+        let mut seed = IdIssuer::new(TEMP_PREFIX, true);
         seed.issue(fixture.root, &mut memory).unwrap();
         let (_, result) = state
             .hash_n_degree(fixture.root, seed, &footprints, &mut memory)
