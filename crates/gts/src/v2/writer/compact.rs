@@ -69,11 +69,11 @@ pub enum CompactionStop {
 /// declarations remain in the compacted content. The native zstd encoder
 /// supplies stored bytes. Provide the source read's labelling limit and a
 /// fresh weight account. The segments' own folds charge it before the file
-/// fold. The optional profile code is declared in the output header.
-///
+/// fold. The optional profile code is declared in the output header. A
+/// distribution refuses an oversized frame instead of writing it.
 /// # Errors
-/// Returns a labelling, allocation, range or sink failure. A sink can
-/// contain a partial segment when writing fails.
+/// Returns a labelling, allocation, range, distribution size or sink
+/// failure. A sink can contain a partial segment when writing fails.
 pub fn compact<W: Write>(
     graph: &RdfGraph<'_>,
     profile: Option<Profile>,
@@ -96,8 +96,8 @@ pub fn compact<W: Write>(
 /// Returns `None` when that read has no own fold for the requested ordinal.
 ///
 /// # Errors
-/// Returns a replay, labelling, allocation, range or sink failure. A sink
-/// can contain a partial segment when writing fails.
+/// Returns a replay, labelling, allocation, range, distribution size or
+/// sink failure. A sink can contain a partial segment when writing fails.
 pub fn compact_segment<W: Write>(
     graph: &RdfGraph<'_>,
     ordinal: u64,
