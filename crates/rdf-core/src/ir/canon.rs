@@ -2551,11 +2551,11 @@ impl<Id: ViewTermId> IdIssuer<Id> {
 struct PathScratch<'m, 'grant, Id, S: Admission + ?Sized> {
     text: String,
     held: Vec<(Id, usize, usize)>,
-    memory: &'m mut Memory<'grant, S>,
+    memory: Option<&'m mut Memory<'grant, S>>,
 }
 
 impl<'m, 'grant, Id, S: Admission + ?Sized> PathScratch<'m, 'grant, Id, S> {
-    const fn new(memory: &'m mut Memory<'grant, S>) -> Self {
+    const fn new(memory: Option<&'m mut Memory<'grant, S>>) -> Self {
         Self {
             text: String::new(),
             held: Vec::new(),
@@ -2567,7 +2567,13 @@ impl<'m, 'grant, Id, S: Admission + ?Sized> PathScratch<'m, 'grant, Id, S> {
     fn begin(&mut self, position: &str) -> Result<(), purrdf_lex::allocation::StorageError> {
         self.text.clear();
         self.held.clear();
-        self.memory.push_str(&mut self.text, position)
+        if let Some(memory) = &mut self.memory {
+            memory.push_str(&mut self.text, position)
+        } else {
+            self.reserve_text(position.len())?;
+            self.text.push_str(position);
+            Ok(())
+        }
     }
 
     /// Admit the combined copy and suffix before extending the same buffer.
@@ -2577,31 +2583,60 @@ impl<'m, 'grant, Id, S: Admission + ?Sized> PathScratch<'m, 'grant, Id, S> {
         end: usize,
         suffix: &str,
     ) -> Result<(usize, usize), purrdf_lex::allocation::StorageError> {
-        use purrdf_lex::allocation::{StorageError, growth_capacity};
+        use purrdf_lex::allocation::StorageError;
 
         let at = self.text.len();
-        let required = at
-            .checked_add(end - start)
-            .and_then(|length| length.checked_add(suffix.len()))
+        let additional = (end - start)
+            .checked_add(suffix.len())
             .ok_or(StorageError::SizeOverflow)?;
-        let capacity = growth_capacity::<u8>(self.text.capacity(), required)?;
-        self.memory.reserve_string(&mut self.text, capacity)?;
+        self.reserve_text(additional)?;
         self.text.extend_from_within(start..end);
         self.text.push_str(suffix);
         Ok((at, self.text.len()))
+    }
+
+    fn reserve_text(
+        &mut self,
+        additional: usize,
+    ) -> Result<(), purrdf_lex::allocation::StorageError> {
+        use purrdf_lex::allocation::{StorageError, growth_capacity};
+
+        if let Some(memory) = &mut self.memory {
+            let required = self
+                .text
+                .len()
+                .checked_add(additional)
+                .ok_or(StorageError::SizeOverflow)?;
+            let capacity = growth_capacity::<u8>(self.text.capacity(), required)?;
+            memory.reserve_string(&mut self.text, capacity)
+        } else {
+            // Without provider admission, let the native buffer grow in place.
+            self.text
+                .try_reserve(additional)
+                .map_err(|_| StorageError::AllocationFailed)
+        }
     }
 
     fn hold(
         &mut self,
         entry: (Id, usize, usize),
     ) -> Result<(), purrdf_lex::allocation::StorageError> {
-        self.memory.push(&mut self.held, entry)
+        if let Some(memory) = &mut self.memory {
+            memory.push(&mut self.held, entry)
+        } else {
+            purrdf_lex::walk::try_push(&mut self.held, entry)
+                .map_err(|_| purrdf_lex::allocation::StorageError::AllocationFailed)
+        }
     }
 
     fn release(self) -> Result<(), purrdf_lex::allocation::StorageError> {
-        let text = self.memory.release_string(self.text);
-        let held = self.memory.release_vec(self.held);
-        text.and(held)
+        if let Some(memory) = self.memory {
+            let text = memory.release_string(self.text);
+            let held = memory.release_vec(self.held);
+            text.and(held)
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -4231,15 +4266,11 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
 
         // §4.8 step 3: map related-blank hash → the related blanks bearing it.
         let related = if self.run.admit_position_paths {
-            self.n_degree_relations(identifier, issuer, footprints, memory)?
+            memory.try_scope(|memory| {
+                self.n_degree_relations(identifier, issuer, footprints, Some(memory))
+            })?
         } else {
-            let mut resident = purrdf_lex::allocation::Resident;
-            self.n_degree_relations(
-                identifier,
-                issuer,
-                footprints,
-                &mut Memory::new(&mut resident),
-            )?
+            self.n_degree_relations::<S>(identifier, issuer, footprints, None)?
         };
         Ok(NDegreeFrame {
             identifier,
@@ -4255,25 +4286,23 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
         identifier: D::Id,
         issuer: &IdIssuer<D::Id>,
         footprints: &memo::Footprints<D::Id>,
-        memory: &mut Memory<'_, S>,
+        memory: Option<&mut Memory<'_, S>>,
     ) -> Result<RelatedBlanks<D::Id>, CanonError<D::ReadError>> {
         let mut hn = RelatedBlanks::new();
-        memory.try_scope(|memory| {
-            let mut paths = PathScratch::new(memory);
-            for &(_, index) in footprints.incident(identifier) {
-                let comp = footprints.component(index);
-                self.related_blanks(
-                    comp,
-                    identifier,
-                    issuer,
-                    &mut paths,
-                    &mut |related, related_hash| {
-                        hn.entry(related_hash).or_default().push(related);
-                    },
-                )?;
-            }
-            paths.release().map_err(CanonError::Storage)
-        })?;
+        let mut paths = PathScratch::new(memory);
+        for &(_, index) in footprints.incident(identifier) {
+            let comp = footprints.component(index);
+            self.related_blanks(
+                comp,
+                identifier,
+                issuer,
+                &mut paths,
+                &mut |related, related_hash| {
+                    hn.entry(related_hash).or_default().push(related);
+                },
+            )?;
+        }
+        paths.release().map_err(CanonError::Storage)?;
         Ok(hn)
     }
 
