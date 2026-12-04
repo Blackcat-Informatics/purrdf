@@ -1,0 +1,591 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! Checked append separates the structural decision from the whole read.
+
+use std::collections::TryReserveError;
+use std::io::{self, Cursor, Write};
+use std::num::NonZeroU64;
+
+use purrdf_hash::blake3::Hasher;
+use purrdf_lex::cbor::{DecodeErrorKind, Limits, StructuralError, StructuralRange, head};
+
+use crate::v2::rdf::UNIT_CONTEXT;
+use crate::v2::read::read_for_append;
+use crate::v2::sealing::SealingInputs;
+use crate::v2::{
+    FileFinding, FramingDamage, Generation, Item, Lineage, RESYNC_MAX_BYTES, ReadError,
+    ReadFailure, ReadGraph, ReadLimits, SignatureInputs, SourceReadFailure, WholeFileRead,
+};
+
+use super::resync::{AppendReceipt, FramingObservations, OpeningAppend, TailMarks};
+use super::{Digest, SegmentWriteError, SegmentWriter};
+
+impl<W: Write> SegmentWriter<W> {
+    /// Append an unprofiled resync opener without reading the existing file.
+    ///
+    /// Supply the last known file length. The callback appends each
+    /// slice as one write and reports the position after that write.
+    /// If another writer displaced the opener, append a fresh opener at
+    /// the reported position. No filler, past digest, lineage or marks
+    /// are inferred from the length.
+    ///
+    /// # Errors
+    /// If the write fails or its reported position is invalid, the file may
+    /// already contain part or all of an opener.
+    pub fn append_resync(
+        mut sink: W,
+        length: u64,
+        mut append_once: impl FnMut(&mut W, &[u8]) -> io::Result<u64>,
+    ) -> io::Result<Self> {
+        let opener = length_only(length).append(|bytes| append_once(&mut sink, bytes))?;
+        Ok(Self::after_opener(sink, opener))
+    }
+
+    /// Append an unprofiled resync opener and its initial frames in one write.
+    ///
+    /// This mode does not read the file. Supply the last known file length
+    /// and scratch space for the entire staged write. On displacement the
+    /// next attempt re-encodes the frames against the new opener, so the
+    /// frame callback must be replayable. The append callback reports the
+    /// position after its own write, not a later end-of-file observation.
+    ///
+    /// # Errors
+    /// A frame or scratch error does not publish that attempt. A failed
+    /// append or a displaced attempt can leave bytes already written.
+    pub fn append_resync_with(
+        sink: W,
+        length: u64,
+        scratch: &mut [u8],
+        initial: impl FnMut(&mut SegmentWriter<Cursor<&mut [u8]>>) -> Result<(), SegmentWriteError>,
+        append_once: impl FnMut(&mut W, &[u8]) -> io::Result<u64>,
+    ) -> Result<Self, SegmentWriteError> {
+        append_with_initial(length_only(length), sink, scratch, initial, append_once)
+    }
+}
+
+fn length_only(length: u64) -> OpeningAppend<'static> {
+    OpeningAppend {
+        read_end: length,
+        filler: 0,
+        profile: None,
+        lineage: None,
+        past: None,
+        marks: TailMarks::None,
+        observed: FramingObservations::default(),
+    }
+}
+
+fn append_with_initial<W: Write>(
+    opening: OpeningAppend<'_>,
+    mut sink: W,
+    scratch: &mut [u8],
+    mut initial: impl FnMut(&mut SegmentWriter<Cursor<&mut [u8]>>) -> Result<(), SegmentWriteError>,
+    mut append_once: impl FnMut(&mut W, &[u8]) -> io::Result<u64>,
+) -> Result<SegmentWriter<W>, SegmentWriteError> {
+    let staged = opening.place(|filler, opener| {
+        let short = || io::Error::from(io::ErrorKind::WriteZero);
+        scratch.get_mut(..filler).ok_or_else(short)?.fill(0);
+        let mut cursor = Cursor::new(&mut *scratch);
+        cursor.set_position(filler as u64);
+        cursor.write_all(opener.bytes())?;
+        let mut writer = SegmentWriter::after_opener(cursor, opener.identifier);
+        initial(&mut writer)?;
+        if writer.head().is_none() {
+            return Err(SegmentWriteError::IncompleteFrame);
+        }
+        let (cursor, value) = writer.replace_sink(io::sink());
+        let length = usize::try_from(cursor.position()).map_err(io::Error::other)?;
+        let bytes = cursor.into_inner().get(..length).ok_or_else(short)?;
+        Ok(AppendReceipt {
+            end: append_once(&mut sink, bytes)?,
+            length,
+            value,
+        })
+    })?;
+    Ok(staged.replace_sink(sink).1)
+}
+
+/// The result of the no-recovery structural walk, independent of the write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+#[non_exhaustive]
+pub enum AppendOutcome {
+    /// The source is empty or structurally ends at an item boundary.
+    Appended = 1,
+    /// A generation 2 source does not end at an item boundary.
+    AppendedResync = 2,
+    /// The source does not establish generation 2.
+    RefusedGeneration = 3,
+    /// The physical read failed before the outcome could be decided.
+    RefusedRead = 4,
+}
+
+/// A checked append either opens a segment or returns its sink untouched.
+#[derive(Debug)]
+#[non_exhaustive]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "return the writer without allocation after append"
+)]
+pub enum CheckedAppend<W> {
+    /// A new opener and any staged frames landed at their intended positions.
+    Opened {
+        /// The no-recovery check outcome.
+        outcome: AppendOutcome,
+        /// The writer holds the chain state after the successful append.
+        writer: SegmentWriter<W>,
+    },
+    /// The source check refused before any write.
+    Refused {
+        /// The reason no append was made.
+        outcome: AppendOutcome,
+        /// The unchanged caller-owned sink.
+        sink: W,
+    },
+}
+
+/// A native failure constructing or publishing a checked append.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum CheckedAppendError {
+    /// The no-recovery walk could not be performed.
+    Structural(StructuralError),
+    /// The whole read failed outside its typed file outcomes.
+    Read(ReadError),
+    /// The source failure does not immediately follow the supplied bytes.
+    SourceExtent,
+    /// The next lineage ordinal is outside the wire range.
+    Ordinal,
+    /// There was insufficient storage to complete the terminal item.
+    Storage(TryReserveError),
+    /// Staging, an append, or its returned position failed.
+    Write(io::Error),
+    /// An initial frame could not be authored.
+    InitialFrames(SegmentWriteError),
+}
+
+impl std::fmt::Display for CheckedAppendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Structural(cause) => cause.fmt(f),
+            Self::Read(cause) => cause.fmt(f),
+            Self::SourceExtent => {
+                f.write_str("failed read extent does not follow the append prefix")
+            }
+            Self::Ordinal => f.write_str("next GTS lineage ordinal is not representable"),
+            Self::Storage(cause) => cause.fmt(f),
+            Self::Write(cause) => cause.fmt(f),
+            Self::InitialFrames(cause) => cause.fmt(f),
+        }
+    }
+}
+
+purrdf_lex::error_source!(CheckedAppendError {
+    Structural,
+    Read,
+    Storage,
+    Write,
+    InitialFrames
+});
+
+impl purrdf_hash::error::StructuredError for CheckedAppendError {
+    purrdf_hash::error_visit! {
+        Structural(cause) => "gts-v2-append-structural" { "cause" => Cause(cause) },
+        Read(cause) => "gts-v2-append-read" { "cause" => Cause(cause) },
+        SourceExtent => "gts-v2-append-invalid-source-extent" {},
+        Ordinal => "gts-v2-append-ordinal-overflow" {},
+        Storage(cause) => "gts-v2-append-storage" { "cause" => Cause(cause) },
+        Write(cause) => "gts-v2-append-write" { "cause" => Cause(cause) },
+        InitialFrames(cause) => "gts-v2-append-initial-frames" { "cause" => Cause(cause) },
+    }
+}
+
+/// Check an observed prefix and append a new, unprofiled resync segment.
+///
+/// `bytes` is the contiguous prefix of the same file the sink appends to.
+/// Supply the failed request if obtaining that prefix failed. The callback
+/// appends each provided slice as one write and returns the position after
+/// that write. A concurrent appender can displace the opener, in which case
+/// the callback receives a new opener with the corrected position.
+/// The opener groups observed framing defects from the original read and
+/// records any filler and the tear it completed as separate marks.
+/// A caller that must keep subsequent frames in this scope needs exclusive
+/// appending across those writes.
+///
+/// # Errors
+/// A native read or allocation error leaves the sink untouched. A sink or
+/// position error can leave a partial or displaced opener in the file.
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve the native whole-read failure"
+)]
+pub fn append_checked<W: Write>(
+    sink: W,
+    bytes: Vec<u8>,
+    source_failure: Option<SourceReadFailure>,
+    limits: ReadLimits,
+    signatures: &SignatureInputs<'_>,
+    sealing: Option<&SealingInputs>,
+    mut append_once: impl FnMut(&mut W, &[u8]) -> io::Result<u64>,
+) -> Result<CheckedAppend<W>, CheckedAppendError> {
+    checked_open(
+        sink,
+        bytes,
+        source_failure,
+        limits,
+        signatures,
+        sealing,
+        |mut sink, opening| {
+            let opener = opening
+                .append(|bytes| append_once(&mut sink, bytes))
+                .map_err(CheckedAppendError::Write)?;
+            Ok(SegmentWriter::after_opener(sink, opener))
+        },
+    )
+}
+
+/// Check a file prefix and append filler, an opener and initial frames together.
+///
+/// The read, refusal and opener evidence follow [`append_checked`].
+/// Scratch holds the entire attempted write. The append callback receives
+/// that write in one slice. If it lands elsewhere, the next attempt omits
+/// filler and stale read evidence and runs the replayable frame builder
+/// again against the replacement opener.
+///
+/// # Errors
+/// A read or staging error does not publish that attempt. A sink or
+/// position error can leave a partial or displaced attempt in the file.
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve the native read and frame failures"
+)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "keep the checked inputs and the staged writer inputs explicit"
+)]
+pub fn append_checked_with<W: Write>(
+    sink: W,
+    bytes: Vec<u8>,
+    source_failure: Option<SourceReadFailure>,
+    limits: ReadLimits,
+    signatures: &SignatureInputs<'_>,
+    sealing: Option<&SealingInputs>,
+    scratch: &mut [u8],
+    initial: impl FnMut(&mut SegmentWriter<Cursor<&mut [u8]>>) -> Result<(), SegmentWriteError>,
+    append_once: impl FnMut(&mut W, &[u8]) -> io::Result<u64>,
+) -> Result<CheckedAppend<W>, CheckedAppendError> {
+    checked_open(
+        sink,
+        bytes,
+        source_failure,
+        limits,
+        signatures,
+        sealing,
+        |sink, opening| {
+            append_with_initial(opening, sink, scratch, initial, append_once).map_err(|error| {
+                match error {
+                    SegmentWriteError::Io(cause) => CheckedAppendError::Write(cause),
+                    cause => CheckedAppendError::InitialFrames(cause),
+                }
+            })
+        },
+    )
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve the native whole-read failure"
+)]
+fn checked_open<W: Write>(
+    sink: W,
+    mut bytes: Vec<u8>,
+    source_failure: Option<SourceReadFailure>,
+    limits: ReadLimits,
+    signatures: &SignatureInputs<'_>,
+    sealing: Option<&SealingInputs>,
+    publish: impl FnOnce(W, OpeningAppend<'_>) -> Result<SegmentWriter<W>, CheckedAppendError>,
+) -> Result<CheckedAppend<W>, CheckedAppendError> {
+    let read_end = bytes.len() as u64;
+    if source_failure.is_some_and(|failure| {
+        failure.offset != read_end || failure.offset.checked_add(failure.length).is_none()
+    }) {
+        return Err(CheckedAppendError::SourceExtent);
+    }
+    let mut hash = source_failure
+        .is_none()
+        .then(|| Hasher::new_derive_key(UNIT_CONTEXT));
+    let outcome = check(&bytes, source_failure.is_some(), hash.as_mut())
+        .map_err(CheckedAppendError::Structural)?;
+    if matches!(
+        outcome,
+        AppendOutcome::RefusedGeneration | AppendOutcome::RefusedRead
+    ) {
+        return Ok(CheckedAppend::Refused { outcome, sink });
+    }
+    if source_failure.is_none() && !bytes.is_empty() {
+        bytes
+            .try_reserve_exact(RESYNC_MAX_BYTES)
+            .map_err(CheckedAppendError::Storage)?;
+        bytes.resize(bytes.len() + RESYNC_MAX_BYTES, 0);
+    }
+    let original = read_tail(
+        &bytes,
+        read_end as usize,
+        source_failure,
+        limits,
+        signatures,
+        sealing,
+    )?;
+    let filler = original.filler;
+    let lineage = if original.changed_healing_witness {
+        // A newly complete witness can change the preceding link verdict.
+        // Resolve that verdict against the actual filled bytes before
+        // publishing the final lineage.
+        let end = read_end as usize + filler;
+        read_tail(&bytes[..end], end, None, limits, signatures, sealing)?.lineage()?
+    } else {
+        original.lineage()?
+    };
+    let marks = match original.torn_start {
+        Some(start) if filler != 0 => TailMarks::Filled {
+            torn_start: start,
+            filler_start: read_end,
+        },
+        Some(start) => TailMarks::Torn { start },
+        None => TailMarks::None,
+    };
+    let past = hash.map(|mut hash| {
+        hash.update(&bytes[read_end as usize..read_end as usize + filler]);
+        *hash.finalize().as_bytes()
+    });
+    let opening = OpeningAppend {
+        read_end,
+        filler,
+        profile: None,
+        lineage: lineage.as_ref().map(|link| Lineage {
+            previous_head: &link.previous_head,
+            ordinal: link.ordinal,
+        }),
+        past: past.as_ref(),
+        marks,
+        observed: original.observed,
+    };
+    drop(bytes);
+    Ok(CheckedAppend::Opened {
+        outcome,
+        writer: publish(sink, opening)?,
+    })
+}
+
+#[derive(Default)]
+struct Tail {
+    last_segment: Option<(Digest, Option<u64>)>,
+    filler: usize,
+    torn_start: Option<u64>,
+    changed_healing_witness: bool,
+    observed: FramingObservations,
+}
+
+impl Tail {
+    #[expect(
+        clippy::result_large_err,
+        reason = "reuse the caller's typed failure without allocation"
+    )]
+    fn lineage(&self) -> Result<Option<Lineage<Digest>>, CheckedAppendError> {
+        self.last_segment
+            .map(|(previous_head, ordinal)| {
+                let ordinal = ordinal
+                    .unwrap_or(0)
+                    .checked_add(1)
+                    .and_then(NonZeroU64::new)
+                    .ok_or(CheckedAppendError::Ordinal)?;
+                Ok(Lineage {
+                    previous_head,
+                    ordinal,
+                })
+            })
+            .transpose()
+    }
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve the native whole-read failure"
+)]
+fn read_tail(
+    bytes: &[u8],
+    length: usize,
+    failure: Option<SourceReadFailure>,
+    limits: ReadLimits,
+    signatures: &SignatureInputs<'_>,
+    sealing: Option<&SealingInputs>,
+) -> Result<Tail, CheckedAppendError> {
+    let result = read_for_append(bytes, length, limits, signatures, sealing, failure)
+        .map_err(CheckedAppendError::Read)?;
+    Ok(match result {
+        WholeFileRead::Opened(file) => match file.graph {
+            ReadGraph::Second(graph) => {
+                let filled = graph.append_tail.filled.as_ref();
+                let (torn_start, filler) = filled.map_or_else(
+                    || (tear(graph.framing_tail), 0),
+                    |tail| (Some(tail.start), tail.filler),
+                );
+                let mut observed = FramingObservations::default();
+                let (resyncs, recoveries) = filled.map_or(
+                    (
+                        graph.resynchronizations.len(),
+                        graph.parity_recoveries.len(),
+                    ),
+                    |tail| (tail.resynchronizations, tail.parity_recoveries),
+                );
+                for damage in graph.recovered_framing_damage(resyncs, recoveries) {
+                    observed.record(damage, length);
+                }
+                if filled.is_none()
+                    && let Some(damage @ FramingDamage::Undelimitable { .. }) = graph.framing_tail
+                {
+                    observed.record(damage, length);
+                }
+                Tail {
+                    last_segment: graph.append_tail.last_segment,
+                    filler,
+                    torn_start,
+                    changed_healing_witness: graph.append_tail.changed_healing_witness,
+                    observed,
+                }
+            }
+            ReadGraph::First(_) => {
+                return Err(CheckedAppendError::Read(ReadError {
+                    offset: 0,
+                    failure: ReadFailure::Generation(Generation::First),
+                }));
+            }
+        },
+        WholeFileRead::Unopened(file) => {
+            let mut tail = Tail::default();
+            if let Some(damage) = file.framing_before_failure() {
+                tail.observed.record(damage, length);
+            }
+            if let FileFinding::Damage(damage) = file.finding() {
+                tail.torn_start = tear(Some(damage));
+                if tail.torn_start.is_none() {
+                    tail.observed.record(damage, length);
+                }
+            }
+            tail
+        }
+    })
+}
+
+fn tear(damage: Option<FramingDamage>) -> Option<u64> {
+    match damage {
+        Some(FramingDamage::TornTail { offset, .. }) => Some(offset as u64),
+        _ => None,
+    }
+}
+
+fn check(
+    bytes: &[u8],
+    read_failed: bool,
+    mut hash: Option<&mut Hasher>,
+) -> Result<AppendOutcome, StructuralError> {
+    use AppendOutcome::{Appended, AppendedResync, RefusedGeneration, RefusedRead};
+    let terminal = if read_failed { RefusedRead } else { Appended };
+    let incomplete = if read_failed {
+        RefusedRead
+    } else {
+        AppendedResync
+    };
+    let opener = match Item::first(bytes) {
+        Ok(Some(opener)) => opener,
+        Ok(None) => return Ok(terminal),
+        Err(error) => {
+            return match error.kind() {
+                DecodeErrorKind::Malformed(_) => Ok(RefusedGeneration),
+                DecodeErrorKind::Truncated if partial_opener(bytes)? => {
+                    hash_bytes(hash, bytes);
+                    Ok(incomplete)
+                }
+                DecodeErrorKind::Truncated => Ok(RefusedGeneration),
+                _ => Err(error),
+            };
+        }
+    };
+    if opener.generation()? != Generation::Second {
+        return Ok(RefusedGeneration);
+    }
+    let mut source = Cursor::new(bytes);
+    let mut offset = opener.bytes().len() as u64;
+    hash_bytes(hash.as_deref_mut(), opener.bytes());
+    let end = bytes.len() as u64;
+    let limits = Limits {
+        max_depth: bytes.len(),
+    };
+    loop {
+        match StructuralRange::scan(&mut source, offset, end, limits) {
+            Ok(Some(item)) => {
+                hash_bytes(
+                    hash.as_deref_mut(),
+                    &bytes[offset as usize..item.end() as usize],
+                );
+                offset = item.end();
+            }
+            Ok(None) => return Ok(terminal),
+            Err(error) => {
+                return match error.kind() {
+                    DecodeErrorKind::Malformed(_) => {
+                        hash_bytes(hash, &bytes[offset as usize..]);
+                        Ok(AppendedResync)
+                    }
+                    DecodeErrorKind::Truncated => {
+                        hash_bytes(hash, &bytes[offset as usize..]);
+                        Ok(incomplete)
+                    }
+                    _ => Err(error),
+                };
+            }
+        }
+    }
+}
+
+fn hash_bytes(hash: Option<&mut Hasher>, bytes: &[u8]) {
+    if let Some(hash) = hash {
+        hash.update(bytes);
+    }
+}
+
+fn partial_opener(bytes: &[u8]) -> Result<bool, StructuralError> {
+    if bytes.first().is_none_or(|byte| byte >> 5 != head::ARRAY) {
+        return Ok(false);
+    }
+    let mut fields = bytes;
+    if let Some(tail) = bytes.strip_prefix(&[0x9f]) {
+        fields = tail;
+    } else if head::read_argument(&mut fields, head::ARRAY).is_none() {
+        return Ok(true);
+    }
+    let mut source = Cursor::new(bytes);
+    let end = bytes.len() as u64;
+    let limits = Limits {
+        max_depth: bytes.len(),
+    };
+    let mut offset = (bytes.len() - fields.len()) as u64;
+    for expected in [&[1, 5][..], &[2][..]] {
+        match StructuralRange::scan(&mut source, offset, end, limits) {
+            Ok(Some(field)) => {
+                let mut bytes = &bytes[offset as usize..field.end() as usize];
+                if !head::read_argument(&mut bytes, head::UNSIGNED)
+                    .is_some_and(|value| expected.contains(&value))
+                {
+                    return Ok(false);
+                }
+                offset = field.end();
+            }
+            Ok(None) => return Ok(true),
+            Err(error) if error.kind() == DecodeErrorKind::Truncated => return Ok(true),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(true)
+}

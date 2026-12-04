@@ -226,6 +226,10 @@ impl RebuildBudget {
         }
     }
 
+    pub(super) const fn total_refused(&self) -> bool {
+        self.remaining.is_none()
+    }
+
     fn charge(&mut self, length: u64) -> Result<(), u64> {
         self.remaining = self
             .remaining

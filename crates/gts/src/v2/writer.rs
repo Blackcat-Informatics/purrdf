@@ -23,6 +23,7 @@ use super::{
     FrameType, Profile, Range, RangeFull, ReadLabellingError, ValueName,
 };
 
+mod append;
 mod blob;
 mod compact;
 mod container;
@@ -33,9 +34,13 @@ mod index;
 mod packs;
 mod rdf;
 mod references;
+mod resync;
 mod sealing;
 mod signature;
 
+pub use append::{
+    AppendOutcome, CheckedAppend, CheckedAppendError, append_checked, append_checked_with,
+};
 pub(crate) use compact::ConstructedCanonical;
 pub(super) use compact::write_structure;
 pub use compact::{Compaction, CompactionOutcome, CompactionStop, compact, compact_segment};
@@ -299,6 +304,13 @@ impl<W: Write> SegmentWriter<W> {
     }
 
     fn from_opener(sink: W, opener: Digest, index: Box<index::IndexObservations>) -> Self {
+        let mut writer = Self::after_opener(sink, opener);
+        writer.index = Some(index);
+        writer.flush_frames = true;
+        writer
+    }
+
+    fn after_opener(sink: W, opener: Digest) -> Self {
         Self {
             sink,
             head: Some(opener),
@@ -306,12 +318,44 @@ impl<W: Write> SegmentWriter<W> {
             range: Range::new(&opener),
             term_base: 0,
             parity: None,
-            index: Some(index),
+            index: None,
             compression: None,
             distribution: false,
-            flush_frames: true,
+            flush_frames: false,
             live_interval: None,
         }
+    }
+
+    fn replace_sink<V>(self, sink: V) -> (W, SegmentWriter<V>) {
+        let Self {
+            sink: previous,
+            head,
+            opener,
+            range,
+            term_base,
+            parity,
+            index,
+            compression,
+            distribution,
+            flush_frames,
+            live_interval,
+        } = self;
+        (
+            previous,
+            SegmentWriter {
+                sink,
+                head,
+                opener,
+                range,
+                term_base,
+                parity,
+                index,
+                compression,
+                distribution,
+                flush_frames,
+                live_interval,
+            },
+        )
     }
 
     /// The head of the complete segment while the writer can still append.

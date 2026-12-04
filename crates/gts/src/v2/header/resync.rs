@@ -79,6 +79,77 @@ pub struct ResyncCandidate<'a> {
     pub header: Header<'a>,
 }
 
+/// Passive diagnostic evidence carried by a resync opener.
+///
+/// The ranges are relative to the file as read, after adjusting for the
+/// opener's actual position. These marks do not attest to their targets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ResyncDiagnostic {
+    /// A finding testified to by the writer, not a reader finding.
+    ObservedDefect {
+        /// First byte in the writer's observed range, as placed in this file.
+        offset: u64,
+        /// Number of bytes in the range.
+        length: u64,
+        /// Finding code in the GTS registry.
+        finding: u64,
+        /// Optional reason code in the GTS registry.
+        reason: Option<u64>,
+        /// Number of observations the writer reports.
+        count: u64,
+    },
+    /// Bytes the writer identifies as filler.
+    Filler {
+        /// First byte of filler as placed in this file.
+        offset: u64,
+        /// Number of bytes reported as filler.
+        length: u64,
+    },
+}
+
+impl ResyncDiagnostic {
+    fn relocate(&mut self, displacement: u64) {
+        // Applicability has already proved offset + length <= the declared
+        // placement. Adding the difference cannot exceed actual placement.
+        let (Self::ObservedDefect { offset, .. } | Self::Filler { offset, .. }) = self;
+        *offset += displacement;
+    }
+}
+
+/// Visit applicable observed-defect and filler marks on a framed resync item.
+///
+/// A displaced opener moves byte targets forward by the same displacement.
+/// If the actual offset precedes the declared position, no mark is applied.
+/// This inspection does not evaluate the writer's claims or affect recovery.
+///
+/// # Errors
+/// Returns an opener wire error before calling the visitor if the item is
+/// not a well-formed resync opener. Inapplicable marks are skipped.
+pub fn inspect_resync_diagnostics(
+    item: Item<'_>,
+    actual_offset: u64,
+    mut visit: impl FnMut(ResyncDiagnostic),
+) -> Result<(), WireError> {
+    Header::decode_resync(item)?;
+    let mut prefix = ResyncPrefix::read(item.bytes(), false)?;
+    let Some(displacement) = actual_offset.checked_sub(prefix.place) else {
+        return Ok(());
+    };
+    prefix.read_past()?;
+    for _ in 0..prefix.fields.array()? {
+        let remaining = prefix.fields.remaining();
+        let start = prefix.fields.offset();
+        prefix.fields.closed_value()?;
+        let mark = &remaining[..prefix.fields.offset() - start];
+        if let Some(ApplicableMark::Diagnostic(mut mark)) = applicable_mark(mark, prefix.place) {
+            mark.relocate(displacement);
+            visit(mark);
+        }
+    }
+    Ok(())
+}
+
 /// The first resync candidate refused by the total decoded-byte budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -429,9 +500,7 @@ impl<'a> ResyncPrefix<'a> {
         comparison: &mut Option<MarkComparison>,
     ) -> Result<(Header<'a>, &'a [u8], usize), WireError> {
         let holds_hash = self.header.hash_algorithm.get() == BLAKE3_256;
-        let past = self
-            .fields
-            .option(|fields| read_digest(fields, holds_hash))?;
+        let past = self.read_past()?;
         let marks_ignored = read_marks(&mut self.fields, comparison, self.place)?;
         self.header.resync = Some(ResyncDeclaration {
             offset: self.place,
@@ -448,6 +517,11 @@ impl<'a> ResyncPrefix<'a> {
             *hasher.finalize().as_bytes()
         });
         Ok((self.header, stored, len))
+    }
+
+    fn read_past(&mut self) -> Result<Option<&'a [u8]>, WireError> {
+        let holds_hash = self.header.hash_algorithm.get() == BLAKE3_256;
+        self.fields.option(|fields| read_digest(fields, holds_hash))
     }
 }
 
@@ -495,13 +569,23 @@ fn read_marks(
     Ok(ignored)
 }
 
-fn applicable_mark(mark: &[u8], declared_offset: u64) -> Option<()> {
+enum ApplicableMark {
+    Hostile,
+    Diagnostic(ResyncDiagnostic),
+}
+
+enum MarkTarget {
+    Scope,
+    Bytes { offset: u64, length: u64 },
+}
+
+fn applicable_mark(mark: &[u8], declared_offset: u64) -> Option<ApplicableMark> {
     let mut fields = Fields::new(mark);
     let length = fields.array().ok()?;
     let kind = fields.uint().ok()?;
-    let bytes = mark_target(&mut fields, declared_offset)?;
-    match (kind, length) {
-        (1, 4) => {
+    let target = mark_target(&mut fields, declared_offset)?;
+    let applicable = match (kind, length, target) {
+        (1, 4, _) => {
             capacity_field(&mut fields)?;
             let mut previous = 0;
             for _ in 0..fields.array().ok()? {
@@ -513,33 +597,48 @@ fn applicable_mark(mark: &[u8], declared_offset: u64) -> Option<()> {
                 previous = field;
                 fields.uint().ok()?;
             }
+            ApplicableMark::Hostile
         }
-        (2, 5) if bytes => {
+        (2, 5, MarkTarget::Bytes { offset, length }) => {
             // P2 and P8 assign contiguous finding and reason ranges for
             // the registry this reader reports, regardless of the opener's.
-            if !(1..=53).contains(&fields.uint().ok()?)
-                || fields
-                    .option(Fields::uint)
-                    .ok()?
-                    .is_some_and(|reason| !(1..=98).contains(&reason))
+            let finding = fields.uint().ok()?;
+            let reason = fields.option(Fields::uint).ok()?;
+            if !(1..=53).contains(&finding)
+                || reason.is_some_and(|reason| !(1..=98).contains(&reason))
             {
                 return None;
             }
-            fields.uint().ok()?;
+            let count = fields.uint().ok()?;
+            ApplicableMark::Diagnostic(ResyncDiagnostic::ObservedDefect {
+                offset,
+                length,
+                finding,
+                reason,
+                count,
+            })
         }
-        (3, 2) if bytes => {}
+        (3, 2, MarkTarget::Bytes { offset, length }) => {
+            ApplicableMark::Diagnostic(ResyncDiagnostic::Filler { offset, length })
+        }
         _ => return None,
-    }
-    fields.finish().ok()
+    };
+    fields.finish().ok()?;
+    Some(applicable)
 }
 
-fn mark_target(fields: &mut Fields<'_>, declared_offset: u64) -> Option<bool> {
+fn mark_target(fields: &mut Fields<'_>, declared_offset: u64) -> Option<MarkTarget> {
     match (fields.array().ok()?, fields.uint().ok()?) {
-        (1, 1) => Some(false),
+        (1, 1) => Some(MarkTarget::Scope),
         (3, 2) => {
             let start = fields.uint().ok()?;
             let length = fields.uint().ok()?;
-            (length != 0 && start.checked_add(length)? <= declared_offset).then_some(true)
+            (length != 0 && start.checked_add(length)? <= declared_offset).then_some(
+                MarkTarget::Bytes {
+                    offset: start,
+                    length,
+                },
+            )
         }
         _ => None,
     }

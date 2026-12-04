@@ -39,6 +39,8 @@ use super::{
 };
 use crate::{FastMap, model::Graph};
 
+#[cfg(test)]
+mod append_tail_tests;
 pub(super) mod blob;
 mod error_inspection;
 pub(in crate::v2) mod file_findings;
@@ -381,10 +383,30 @@ pub struct RdfGraph<'a> {
     pub visibility: Visibility,
     labelling_size: Option<u128>,
     read_labelling: Option<Box<ReadContentLabelling>>,
+    pub(super) append_tail: AppendReadTail,
     ordinary_folds: Vec<Option<bool>>,
     readable_openers: Vec<(u64, Range<usize>, OpenerState)>,
     own_segments: OwnSegments<'a>,
     state_source: StateSource<'a>,
+}
+
+/// Evidence needed by the segment appender that is not present in P7 output.
+#[derive(Debug, Default)]
+pub(super) struct AppendReadTail {
+    pub(super) last_segment: Option<([u8; DIGEST_LENGTH], Option<u64>)>,
+    #[cfg(test)]
+    pub(super) complete: bool,
+    pub(super) filled: Option<FilledAppendTail>,
+    pub(super) changed_healing_witness: bool,
+}
+
+/// The extension and the recovery evidence settled before it was applied.
+#[derive(Debug)]
+pub(super) struct FilledAppendTail {
+    pub(super) start: u64,
+    pub(super) filler: usize,
+    pub(super) resynchronizations: usize,
+    pub(super) parity_recoveries: usize,
 }
 
 pub(crate) enum ConversionRead {
@@ -1276,11 +1298,12 @@ pub fn read_with_inputs<'a>(
 }
 
 #[derive(Default)]
-struct InitialReadEvidence {
+struct InitialReadEvidence<'a> {
     first_item_bytes: Option<usize>,
     recovery: Option<(FileFinding, CandidateRefusal)>,
     source_failure: Option<SourceReadFailure>,
     readers: report_header::ReaderClaim,
+    append_extension: Option<&'a [u8]>,
 }
 
 /// Read a whole slice, retaining a typed file finding even when no segment opens.
@@ -1370,11 +1393,51 @@ pub fn read_v2_with_failed_source<'a, 'keys>(
 
 fn whole_file_outcome<'a, 'keys>(
     bytes: &'a [u8],
+    limits: ReadLimits,
+    signatures: &'keys SignatureInputs<'keys>,
+    sealing: Option<&'a super::sealing::SealingInputs>,
+    source_failure: Option<SourceReadFailure>,
+    readers: report_header::ReaderClaim,
+) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
+    whole_file_with_extension(
+        bytes,
+        limits,
+        signatures,
+        sealing,
+        source_failure,
+        readers,
+        None,
+    )
+}
+
+pub(super) fn read_for_append<'a, 'keys>(
+    extended: &'a [u8],
+    length: usize,
+    limits: ReadLimits,
+    signatures: &'keys SignatureInputs<'keys>,
+    sealing: Option<&'a super::sealing::SealingInputs>,
+    source_failure: Option<SourceReadFailure>,
+) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
+    let extension = (source_failure.is_none() && length != extended.len()).then_some(extended);
+    whole_file_with_extension(
+        &extended[..length],
+        limits,
+        signatures,
+        sealing,
+        source_failure,
+        report_header::ReaderClaim::SecondOnly,
+        extension,
+    )
+}
+
+fn whole_file_with_extension<'a, 'keys>(
+    bytes: &'a [u8],
     mut limits: ReadLimits,
     signatures: &'keys SignatureInputs<'keys>,
     sealing: Option<&'a super::sealing::SealingInputs>,
     source_failure: Option<SourceReadFailure>,
     readers: report_header::ReaderClaim,
+    append_extension: Option<&'a [u8]>,
 ) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
     let labelling = *limits
         .labelling
@@ -1388,6 +1451,7 @@ fn whole_file_outcome<'a, 'keys>(
     let mut evidence = InitialReadEvidence {
         source_failure,
         readers,
+        append_extension,
         ..InitialReadEvidence::default()
     };
     match read_and_label(bytes, limits, signatures, sealing, &mut evidence) {
@@ -1465,9 +1529,22 @@ fn read_and_label<'a>(
     limits: ReadLimits,
     signatures: &SignatureInputs<'_>,
     sealing: Option<&'a super::sealing::SealingInputs>,
-    evidence: &mut InitialReadEvidence,
+    evidence: &mut InitialReadEvidence<'a>,
 ) -> Result<ReadGraph<'a>, ReadError> {
     let mut result = read_whole_graph(bytes, limits, signatures, sealing, evidence)?;
+    let extra = match &result {
+        // This private append read observed a prefix whose closing witness
+        // changes after filler. Its fold is not delivered. The appender
+        // resolves the changed wire verdict before using any lineage.
+        ReadGraph::Second(graph) if graph.append_tail.changed_healing_witness => return Ok(result),
+        ReadGraph::Second(graph) => graph
+            .append_tail
+            .filled
+            .as_ref()
+            .map_or(0, |tail| tail.filler),
+        ReadGraph::First(_) => 0,
+    };
+    let input_length = bytes.len() + extra;
     if let (Some(limits), ReadGraph::Second(graph)) = (limits.labelling, &mut result) {
         let mut capacity = LabellingCapacity::new(limits.lines_per_fold, limits.bytes_per_read);
         let report = graph
@@ -1475,7 +1552,7 @@ fn read_and_label<'a>(
             .map_err(|cause| {
                 let offset = match &cause {
                     ReadLabellingError::Segment(error) => error.offset,
-                    _ => bytes.len(),
+                    _ => input_length,
                 };
                 let failure = match try_boxed(cause) {
                     Ok(cause) => ReadFailure::Labelling(cause),
@@ -1484,11 +1561,11 @@ fn read_and_label<'a>(
                 ReadError { offset, failure }
             })?;
         graph.read_labelling = Some(try_boxed(report).map_err(|error| ReadError {
-            offset: bytes.len(),
+            offset: input_length,
             failure: error.into(),
         })?);
     }
-    evaluate_profiles(result, bytes.len())
+    evaluate_profiles(result, input_length)
 }
 
 fn evaluate_profiles(mut result: ReadGraph<'_>, offset: usize) -> Result<ReadGraph<'_>, ReadError> {
@@ -1520,7 +1597,7 @@ fn read_whole_graph<'a>(
     limits: ReadLimits,
     signatures: &SignatureInputs<'_>,
     sealing: Option<&'a super::sealing::SealingInputs>,
-    evidence: &mut InitialReadEvidence,
+    evidence: &mut InitialReadEvidence<'a>,
 ) -> Result<ReadGraph<'a>, ReadError> {
     let capacity = limits.second_generation;
     let mut detection_work = 0;
@@ -1546,6 +1623,7 @@ fn read_whole_graph<'a>(
             )
             .with_sealing(sealing)
             .with_source_failure(evidence.source_failure)
+            .with_append_extension(evidence.append_extension)
             .recover_initial(error, None, evidence)
             .map(ReadGraph::Second);
         }
@@ -1583,6 +1661,7 @@ fn read_whole_graph<'a>(
             )
             .with_sealing(sealing)
             .with_source_failure(evidence.source_failure)
+            .with_append_extension(evidence.append_extension)
             .read_first(opener, generation, evidence)
             .map(ReadGraph::Second)
         }
@@ -1865,6 +1944,9 @@ impl<'a> HeldItems<'a> {
 
 struct GraphReader<'a, 'keys> {
     bytes: &'a [u8],
+    append_extension: Option<&'a [u8]>,
+    append_filled: Option<FilledAppendTail>,
+    append_healing_witness: Option<usize>,
     source_failure: Option<SourceReadFailure>,
     scan: ResyncScan<'a>,
     initial_scan: Option<ResyncScan<'a>>,
@@ -1948,6 +2030,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         );
         Self {
             bytes,
+            append_extension: None,
+            append_filled: None,
+            append_healing_witness: None,
             source_failure: None,
             scan,
             initial_scan,
@@ -1986,6 +2071,11 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
 
     fn with_sealing(mut self, sealing: Option<&'a super::sealing::SealingInputs>) -> Self {
         self.sealing = sealing;
+        self
+    }
+
+    fn with_append_extension(mut self, extended: Option<&'a [u8]>) -> Self {
+        self.append_extension = extended;
         self
     }
 
@@ -2032,7 +2122,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         mut self,
         opener: Item<'a>,
         generation: Generation,
-        evidence: &mut InitialReadEvidence,
+        evidence: &mut InitialReadEvidence<'a>,
     ) -> Result<RdfGraph<'a>, ReadError> {
         let end = opener.bytes().len();
         let failure = if generation == Generation::Second {
@@ -2054,7 +2144,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         mut self,
         initial: ReadError,
         framed_end: Option<usize>,
-        evidence: &mut InitialReadEvidence,
+        evidence: &mut InitialReadEvidence<'a>,
     ) -> Result<RdfGraph<'a>, ReadError> {
         let mut items = HeldItems::default();
         let unreadable_opener =
@@ -2721,6 +2811,76 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         segment.items += 1;
     }
 
+    fn extend_torn_tail(
+        &mut self,
+        damage: FramingDamage,
+        checkpoint: (usize, PayloadBudget),
+        segment: Option<&Segment<'a>>,
+    ) -> Result<bool, ReadError> {
+        let FramingDamage::TornTail { offset, .. } = damage else {
+            return Ok(false);
+        };
+        let Some(extended) = self.append_extension.take() else {
+            return Ok(false);
+        };
+        if offset == 0
+            || self.items == self.item_limit
+            || self.payload.total_refused()
+            || self.formed.total_refused()
+            || self.rebuilt.total_refused()
+        {
+            return Ok(false);
+        }
+        let item = match Item::first(&extended[offset..]) {
+            Ok(Some(item)) => item,
+            Ok(None) => return Ok(false),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    DecodeErrorKind::Malformed(_) | DecodeErrorKind::Truncated
+                ) =>
+            {
+                return Ok(false);
+            }
+            Err(error) => {
+                return Err(ReadError {
+                    offset,
+                    failure: ReadFailure::Framing(error),
+                });
+            }
+        };
+        let end = offset + item.bytes().len();
+        let Some(filler) = end
+            .checked_sub(self.bytes.len())
+            .filter(|&length| length != 0)
+        else {
+            return Ok(false);
+        };
+        if let Some(segment) = segment
+            && segment
+                .parity
+                .close_refuses_total(self.bytes, self.payload.clone(), self.item_nesting_depth)
+                .map_err(|failure| ReadError { offset, failure })?
+        {
+            return Ok(false);
+        }
+        self.append_filled = Some(FilledAppendTail {
+            start: offset as u64,
+            filler,
+            resynchronizations: self.graph.resynchronizations.len(),
+            parity_recoveries: self.graph.parity_recoveries.len(),
+        });
+        self.bytes = &extended[..end];
+        self.graph.state_source.extend_input(self.bytes);
+        self.scan = self.item_nesting_depth.map_or_else(
+            || ResyncScan::new(self.bytes),
+            |depth| ResyncScan::with_depth(self.bytes, depth),
+        );
+        self.scan.restore_offset(checkpoint.0);
+        self.payload = checkpoint.1;
+        Ok(true)
+    }
+
     fn read_segment(
         mut self,
         mut segment: Option<Segment<'a>>,
@@ -2745,6 +2905,10 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     break;
                 }
                 Err(error) => {
+                    let checkpoint = self
+                        .append_extension
+                        .is_some()
+                        .then(|| (self.scan.next_offset(), self.payload.clone()));
                     match self.scan_recovery(
                         &error,
                         previous_start + 1,
@@ -2784,6 +2948,12 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                                 // The partial item could not finish because
                                 // the source failed, not because it ended.
                                 break;
+                            }
+                            if let Some(checkpoint) = checkpoint
+                                && self.extend_torn_tail(damage, checkpoint, segment.as_ref())?
+                            {
+                                items = HeldItems::default();
+                                continue;
                             }
                             self.graph.framing_tail = Some(damage);
                             if let ReadFailure::Framing(cause) = error.failure {
@@ -2926,7 +3096,9 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             }
             (_, Some(FramingDamage::Undelimitable { .. })) => FileEnd::Undelimitable,
             (_, Some(FramingDamage::TornTail { .. })) => FileEnd::Torn,
-            (_, None) => segment.map_or(FileEnd::NoCommit, |segment| segment.end),
+            (_, None) => segment
+                .as_ref()
+                .map_or(FileEnd::NoCommit, |segment| segment.end),
         };
         if !withheld {
             self.graph.labelling_size = Some(self.labelling_size);
@@ -2972,6 +3144,25 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         self.graph
             .profile_violations
             .sort_unstable_by_key(|finding| finding.key());
+        self.graph.append_tail = AppendReadTail {
+            last_segment: segment
+                .as_ref()
+                .filter(|_| !withheld)
+                .map(|segment| (*segment.verifier.head(), segment.ordinal)),
+            #[cfg(test)]
+            complete: !withheld
+                && self.items < self.item_limit
+                && !self.payload.total_refused()
+                && !self.formed.total_refused()
+                && !self.rebuilt.total_refused()
+                && !self.stop_after_segment
+                && !self.state_replay,
+            changed_healing_witness: self
+                .append_filled
+                .as_ref()
+                .is_some_and(|tail| self.append_healing_witness == Some(tail.start as usize)),
+            filled: self.append_filled,
+        };
         Ok(self.graph)
     }
 
@@ -3317,6 +3508,20 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                     None
                 };
                 let wire = envelope.check_wire(predecessor, witness.as_ref(), registry);
+                if wire.link.state == LinkState::Broken
+                    && witness.is_none()
+                    && held.is_none()
+                    && let Some(extended) = self.append_extension
+                    && let Ok(Some(next)) = Item::first(&extended[extent.end..])
+                    && extent.end + next.bytes().len() > self.bytes.len()
+                    && let Ok(Some(witness)) = next.frame()
+                    && envelope
+                        .check_wire(predecessor, Some(&witness), registry)
+                        .link
+                        != wire.link
+                {
+                    self.append_healing_witness = Some(extent.end);
+                }
                 let framed = wire.passes_framing();
                 if framed {
                     self.deliver_held(held.take(), segment)?;

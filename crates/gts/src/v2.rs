@@ -47,8 +47,8 @@ pub use canonical::{
 pub use fields::WireError;
 pub use frame::{FrameCheck, FrameEnvelope, FrameField, FrameType, UnknownFrameType};
 pub use header::{
-    CanonicalForm, Header, Lineage, Profile, ResyncCandidate, ResyncRefusal, ResyncScan,
-    write_header,
+    CanonicalForm, Header, Lineage, Profile, ResyncCandidate, ResyncDiagnostic, ResyncRefusal,
+    ResyncScan, inspect_resync_diagnostics, write_header,
 };
 pub use index::{IndexPrefixCheck, IndexStorageFinding, IndexStorageItem, IndexStorageProblem};
 pub use item::{Generation, Item, ItemKind, names_second_generation};
@@ -102,9 +102,10 @@ pub use terms::{
     TermReservation, TermText, TermsHeader, TypedValue, ValueReference,
 };
 pub use writer::{
-    CoSignError, Compaction, CompactionOutcome, CompactionStop, CompositeSigning, ContainerBlob,
-    ContainerExportCommits, ContainerWriteError, FilesAppendError, FilesBlob, FilesWriteProblem,
-    SegmentWriteError, SegmentWriter, SignatureWriteError, append_container_export,
+    AppendOutcome, CheckedAppend, CheckedAppendError, CoSignError, Compaction, CompactionOutcome,
+    CompactionStop, CompositeSigning, ContainerBlob, ContainerExportCommits, ContainerWriteError,
+    FilesAppendError, FilesBlob, FilesWriteProblem, SegmentWriteError, SegmentWriter,
+    SignatureWriteError, append_checked, append_checked_with, append_container_export,
     append_cosigned_commit, append_cosigned_commit_with_mode, append_files_segment, compact,
     compact_segment, rdf_segment_bytes, write_indexed_rdf_segment, write_live_indexed_rdf_segment,
     write_rdf_segment,

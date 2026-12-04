@@ -105,6 +105,9 @@ impl<'a> ReadPoint<'a> {
 }
 
 impl<'a> StateSource<'a> {
+    pub(super) fn extend_input(&mut self, input: &'a [u8]) {
+        self.input = Some(input);
+    }
     pub(super) fn new(input: &'a [u8]) -> Self {
         Self {
             input: Some(input),

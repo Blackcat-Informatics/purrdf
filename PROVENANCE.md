@@ -226,6 +226,30 @@ preserve their upstream paths and bytes from `vectors/v2`. Their SHA-256
 values match the upstream manifests. The `P1/frame-test-array-long-form.bin`
 fixture comes from the revision cited for P1. The header identity expectation
 follows P1 section 10.2.
+The `P1/append-check-filler.bin` fixture preserves the checked append and
+post-filler lineage bytes from the [pinned P1 corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/vectors/v2/P1).
+The same corpus supplies `P1/resync-filler-capacity-spent.ample.bin` for
+the shared decoded-capacity and recovery admission boundary.
+The earlier-damage and resumed-recovery controls use the same corpus
+through `P1/append-check-filler-after-damage.bin` and
+`P1/append-check-recovery-resumed.bin`.
+The checked append filler limit uses `P1/resync-filler-cap.4094.bin`
+from the same corpus. Its untouched torn prefix also supplies the
+one-byte-shorter comparison.
+The length-only resync writer uses the pinned `P1/append-resync-length-only.bin`
+fixture to verify an opener emitted without read evidence.
+The same writer uses `P1/append-resync-fresh-after-pad.framing.bin` to verify
+both writes when the file grows before its first append lands.
+Append outcome and lineage controls use the pinned P1 files
+`append-read-failed.fail-after-header.bin`, `append-torn-first-header.ten.bin`,
+`append-segment-unreadable-head.file.bin` and
+`append-generation.header-generation-3.bin` without changing their bytes.
+The unreadable-segment filler control takes its original prefix and exact
+filler span from the unchanged `P1/resync-filler-unreadable-segment.whole.bin`.
+The passive observed-defect controls use the unchanged
+`P1/marks-observed-judged-by-nothing.count-1.bin`,
+`P1/marks-observed-judged-by-nothing.count-7.bin` and
+`P1/marks-observed-on-scope.bin` cases from the same pin.
 The native publication fixtures in `crates/gts/tests/fixtures/v2/proposals/snapshot-publication`
 come verbatim from the [publication corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/837b112b33694dae8951dab5ef367c5ae27a321e/vectors/v2/proposals/snapshot-publication).
 Publication, catalog selection, P4 ranges and signed assertion segments follow

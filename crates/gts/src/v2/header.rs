@@ -16,7 +16,9 @@ mod resync;
 pub(in crate::v2) use resync::{
     OversizedResync, ResyncMarker, forward_place, forward_tail, resync_offset_from_prefix,
 };
-pub use resync::{ResyncCandidate, ResyncRefusal, ResyncScan};
+pub use resync::{
+    ResyncCandidate, ResyncDiagnostic, ResyncRefusal, ResyncScan, inspect_resync_diagnostics,
+};
 
 /// P2 profile codes for authored headers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

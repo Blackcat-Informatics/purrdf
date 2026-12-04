@@ -2473,6 +2473,60 @@ fn durability_counts_the_last_commit_and_the_following_ordinary_frames() {
 }
 
 #[test]
+fn passive_resync_diagnostics_follow_the_opener_placement() {
+    use fixture_v2::{ResyncDiagnostic, inspect_resync_diagnostics};
+
+    let bytes = include_bytes!("fixtures/v2/P1/append-check-filler.bin");
+    let opener = Item::first(&bytes[500..]).unwrap().unwrap();
+    for displacement in [0, 31] {
+        let mut marks = Vec::new();
+        inspect_resync_diagnostics(opener, 500 + displacement, |mark| marks.push(mark)).unwrap();
+        assert_eq!(
+            marks,
+            [
+                ResyncDiagnostic::Filler {
+                    offset: 398 + displacement,
+                    length: 102
+                },
+                ResyncDiagnostic::ObservedDefect {
+                    offset: 114 + displacement,
+                    length: 284,
+                    finding: 9,
+                    reason: None,
+                    count: 1,
+                },
+            ]
+        );
+    }
+    inspect_resync_diagnostics(opener, 499, |_| panic!("a backward move applies no mark")).unwrap();
+    let header = Item::first(bytes).unwrap().unwrap();
+    assert!(inspect_resync_diagnostics(header, 0, |_| panic!("not a resync item")).is_err());
+}
+
+#[test]
+fn observed_defect_advice_does_not_judge_content_or_own_the_scope() {
+    let first = second(include_bytes!(
+        "fixtures/v2/P1/marks-observed-judged-by-nothing.count-1.bin"
+    ));
+    let second_count = second(include_bytes!(
+        "fixtures/v2/P1/marks-observed-judged-by-nothing.count-7.bin"
+    ));
+    let unscoped = second(include_bytes!("fixtures/v2/P1/marks-observed-on-scope.bin"));
+
+    for (read, ignored) in [(&first, 0), (&second_count, 0), (&unscoped, 1)] {
+        let [opener] = read.resync_openers.as_slice() else {
+            panic!("diagnostic advice does not reject the opener");
+        };
+        assert_eq!(opener.marks_ignored, ignored);
+        assert_eq!(read.left_out, 0);
+        assert_eq!(read.rdf.lines().count(), 1);
+    }
+    assert!(first.rdf.lines().eq(second_count.rdf.lines()));
+    assert_eq!(first.frame_wire, second_count.frame_wire);
+    assert_eq!(first.segment_durability, second_count.segment_durability);
+}
+
+#[test]
 fn walked_resync_past_uses_its_own_decoded_byte_count() {
     let bytes = include_bytes!("fixtures/v2/P1/resync-past-not-checked-count.bin");
     let offset = 209;
