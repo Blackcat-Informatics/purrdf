@@ -83,6 +83,77 @@ fn close(data: &[u8], p: &SnapshotProjection, loc: SnapshotLocation) -> (Vec<u8>
 }
 
 #[test]
+fn withheld_descriptor_catalog_allows_certified_core_rows() {
+    let source = visible_snapshot_projection(
+        include_bytes!("fixtures/v2/P10/snapshot-descriptors/counts-source.bin"),
+        "f8a40224e412e194225fca3a2be7c51796049bf3ec74353b8731ca4098ea4f36",
+    );
+    let layout = include_bytes!("fixtures/v2/P10/snapshot-descriptors/scoped-counts.bin");
+    let loc = SnapshotLocation {
+        start: 2004,
+        encoded: 509,
+        decoded: 426,
+        digest: hex::decode_32("5e8a0119c4007a1f27246c4ca33b134086bc4f4aa7ef5d7ee60f6950c2501f03")
+            .unwrap(),
+    };
+    let (file, pin) = close(layout, &source, loc);
+    let catalog_start = loc.start - 197;
+    let mut reader = SnapshotReader::new(file.len() as u64, BOUNDS, |at, buf: &mut [u8]| {
+        assert!(
+            at >= loc.start || at + buf.len() as u64 <= catalog_start,
+            "core query read the withheld descriptor catalog"
+        );
+        let start = usize::try_from(at).unwrap();
+        buf.copy_from_slice(&file[start..start + buf.len()]);
+        Ok(Some(buf.len()))
+    });
+    let catalog = reader.open(BootstrapRead::Exact, Some(pin)).unwrap();
+    let selection = reader.select(&catalog, None).unwrap().unwrap();
+    let (mask, address) = selection.descriptor_catalog().unwrap();
+    assert_eq!(
+        (mask, address.start, address.encoded, address.decoded),
+        (0, catalog_start, 197, 116)
+    );
+    let manifest = NativeManifest::open(&selection).unwrap();
+    let selected = SelectedSnapshot {
+        scope: DerivationScope {
+            history: [77; 32],
+            projection: source.variant(),
+            layout_revision: 1,
+            families: &[0, 1, 2, 3, 4, 5],
+        },
+        state: *source.state(),
+        manifest: loc.digest,
+        dataset: *source.dataset_digest(),
+        quad_count: source.quad_count() as u64,
+    };
+    let rebuilt = manifest
+        .reconstruct(&mut reader, selected, &source)
+        .unwrap();
+    let evidence = check_derivation(
+        selected,
+        Some(selection.manifest().payload()),
+        4096,
+        None,
+        &SignatureInputs::default(),
+        &[],
+        Some(&rebuilt),
+    )
+    .unwrap();
+    let result = manifest
+        .scan(
+            &mut reader,
+            &evidence.accepted().unwrap(),
+            QuadOrder::Spog,
+            NativePattern::default(),
+            4,
+        )
+        .unwrap();
+    assert_eq!(result.grade, NativeAnswerGrade::Exact);
+    assert_eq!(result.rows.len(), 4);
+}
+
+#[test]
 fn forward_writer_reproduces_inline_and_located_single_page_families() {
     let p = visible_snapshot_projection(
         include_bytes!("fixtures/v2/P10/snapshot-native-layout/tiny-source.bin"),

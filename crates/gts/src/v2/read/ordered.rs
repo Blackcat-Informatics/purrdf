@@ -9,8 +9,8 @@ use crate::FastSet;
 use crate::v2::fields::push;
 use crate::v2::writer::{Dictionary, ReferenceRecords};
 use crate::v2::{
-    Binding, BlobEntry, Line, LiteralValue, RdfGraph, ReadGraph, ResolvedLeaf, SegmentWriteError,
-    Suppression, Term, TermId, Visibility, WholeFileRead,
+    Binding, BlobEntry, Line, LiteralValue, RdfFold, RdfGraph, ReadGraph, ResolvedLeaf,
+    SegmentWriteError, Suppression, Term, TermId, Visibility, WholeFileRead,
 };
 
 /// The readable content of a labelled whole-file fold, in delivery order.
@@ -95,6 +95,20 @@ impl<'file> RdfGraph<'file> {
 }
 
 impl<'graph, 'file> OrderedContent<'graph, 'file> {
+    pub(in crate::v2) fn rdf(&self) -> &'graph RdfFold {
+        &self.graph.rdf
+    }
+
+    /// List visible Files entries by their valid paths. Paths retain exact
+    /// component octets. Entry and record ties use this delivery's term places,
+    /// including when labelling was refused.
+    ///
+    /// # Errors
+    /// Returns a storage failure or a missing term place in the dictionary.
+    pub fn files_entries(&self) -> io::Result<Vec<crate::v2::FilesEntry<'graph>>> {
+        crate::v2::profile::files::entries(self.graph, self)
+    }
+
     /// The place of a term used by the fold, including terms used only in records.
     #[must_use]
     pub fn term_place(&self, term: TermId) -> Option<u64> {

@@ -5,16 +5,54 @@ use core::num::NonZeroU64;
 use core::ops::Range;
 use std::collections::TryReserveError;
 
+use crate::FastMap;
+
 use super::canonical::{CanonicalLabellingCheck, CanonicalStructureCheck};
 use super::fields::push;
 use super::link::FrameClass;
 use super::parity::SPAN_BYTES;
-use super::{FrameType, Profile, RdfGraph, ReadError, Visibility};
+use super::{FrameType, Profile, RdfGraph, ReadError, TermId, Visibility};
 
 pub(in crate::v2) mod container;
-pub use container::ContainerCheck;
+pub(in crate::v2) mod files;
+pub use container::{ContainerCheck, ContainerListing};
+pub use files::{FilePermission, FilesCheck, FilesEntry};
 
-const SIZE_CEILING: u64 = 1 << 26;
+pub(super) fn slot<K: Eq + std::hash::Hash + Copy, V: Default>(
+    map: &mut FastMap<K, V>,
+    key: K,
+) -> Result<&mut V, TryReserveError> {
+    if !map.contains_key(&key) {
+        map.try_reserve(1)?;
+    }
+    Ok(map.entry(key).or_default())
+}
+
+/// Profile vocabulary lookups over occurrences in fold order.
+pub(super) trait PropertyValues<P> {
+    fn objects(&self, property: P) -> impl Iterator<Item = TermId> + '_;
+    fn one(&self, property: P) -> Option<TermId>;
+    fn count(&self, property: P) -> usize;
+}
+
+impl<P: Copy + Eq> PropertyValues<P> for [(P, TermId)] {
+    fn objects(&self, property: P) -> impl Iterator<Item = TermId> + '_ {
+        self.iter()
+            .filter_map(move |&(key, value)| (key == property).then_some(value))
+    }
+
+    fn one(&self, property: P) -> Option<TermId> {
+        let mut objects = self.objects(property);
+        let first = objects.next()?;
+        objects.next().is_none().then_some(first)
+    }
+
+    fn count(&self, property: P) -> usize {
+        self.objects(property).count()
+    }
+}
+
+pub(super) const DIST_SIZE_CEILING: u64 = 1 << 26;
 const EVIDENCE_COMMIT_CADENCE: u64 = 1_024;
 const EVIDENCE_ALGORITHM: u64 = 2;
 pub(super) const COMMIT_CADENCE: u64 = 200;
@@ -45,6 +83,14 @@ pub const WHOLE_PROFILE_CAPABILITIES: &[ProfileCapability] = &[
         checks: 8,
     },
     STREAM_CAPABILITY,
+    ProfileCapability {
+        profile: Profile::Bundle,
+        checks: 5,
+    },
+    ProfileCapability {
+        profile: Profile::Files,
+        checks: 11,
+    },
     ProfileCapability {
         profile: Profile::Container,
         checks: 17,
@@ -154,6 +200,10 @@ pub enum ProfileCheck {
     Evidence(EvidenceCheck),
     /// Live event stream profile.
     Stream(StreamCheck),
+    /// Nested-file profile.
+    Bundle(super::BundleCheck),
+    /// File tree profile.
+    Files(FilesCheck),
     /// Container archive profile.
     Container(ContainerCheck),
 }
@@ -166,6 +216,8 @@ impl ProfileCheck {
             Self::Distribution(_) => Profile::Dist,
             Self::Evidence(_) => Profile::Evidence,
             Self::Stream(_) => Profile::Stream,
+            Self::Bundle(_) => Profile::Bundle,
+            Self::Files(_) => Profile::Files,
             Self::Container(_) => Profile::Container,
         }
     }
@@ -177,6 +229,8 @@ impl ProfileCheck {
             Self::Distribution(check) => check as u64,
             Self::Evidence(check) => check as u64,
             Self::Stream(check) => check as u64,
+            Self::Bundle(check) => check as u64,
+            Self::Files(check) => check as u64,
             Self::Container(check) => check as u64,
         }
     }
@@ -273,6 +327,8 @@ pub(super) const fn implemented_whole(profile: NonZeroU64) -> Option<Profile> {
     match profile.get() {
         value if value == Profile::Dist as u64 => Some(Profile::Dist),
         value if value == Profile::Evidence as u64 => Some(Profile::Evidence),
+        value if value == Profile::Bundle as u64 => Some(Profile::Bundle),
+        value if value == Profile::Files as u64 => Some(Profile::Files),
         value if value == Profile::Container as u64 => Some(Profile::Container),
         _ => None,
     }
@@ -298,6 +354,7 @@ pub(super) fn evaluate_whole(graph: &mut RdfGraph<'_>, offset: usize) -> Result<
             _ => {}
         }
     }
+    files::evaluate(graph, &mut findings).map_err(storage)?;
     container::evaluate(graph, &mut findings, offset)?;
     if graph.source_read_failure().is_none()
         && let Some(segment) = graph
@@ -387,8 +444,14 @@ fn distribution(
         .frame_wire
         .partition_point(|frame| frame.segment <= declaration.segment);
     for frame in &graph.frame_wire[first..end] {
+        let Some(frame_type) = frame.frame_type else {
+            continue;
+        };
         let position = Some(frame.position as u64);
-        if let Some(decoded) = frame.decoded_length.filter(|&length| length > SIZE_CEILING) {
+        if let Some(decoded) = frame
+            .decoded_length
+            .filter(|&length| length > DIST_SIZE_CEILING)
+        {
             push(
                 findings,
                 ProfileViolation::distribution(
@@ -400,12 +463,13 @@ fn distribution(
             )?;
         }
         if let Some(stored) = [
-            frame.payload_length,
-            frame.content_length,
-            frame.signatures_length,
+            frame.profile.stored_payload_length,
+            Some(frame.content_length),
+            Some(frame.signatures_length),
         ]
         .into_iter()
-        .find(|&length| length > SIZE_CEILING)
+        .flatten()
+        .find(|&length| length > DIST_SIZE_CEILING)
         {
             push(
                 findings,
@@ -417,10 +481,7 @@ fn distribution(
                 ),
             )?;
         }
-        if matches!(
-            frame.frame_type,
-            Some(code) if code == FrameType::Keys as u64 || code == FrameType::Sealed as u64
-        ) {
+        if frame_type == FrameType::Keys as u64 || frame_type == FrameType::Sealed as u64 {
             push(
                 findings,
                 ProfileViolation::distribution(
@@ -725,6 +786,7 @@ mod tests {
             payload_length: 1,
             signatures_length: 1,
             profile: FrameProfileFacts {
+                stored_payload_length: Some(0),
                 valid_commit: false,
                 signatures_valid: true,
             },
@@ -740,11 +802,22 @@ mod tests {
         let mut graph = RdfGraph::default();
         graph.profile_declarations.push(declaration(Profile::Dist));
         let mut oversized = frame(1, FrameType::Sealed as u64);
-        oversized.decoded_length = Some(SIZE_CEILING + 1);
-        oversized.payload_length = SIZE_CEILING + 2;
-        oversized.content_length = SIZE_CEILING + 3;
-        oversized.signatures_length = SIZE_CEILING + 4;
+        oversized.decoded_length = Some(DIST_SIZE_CEILING + 1);
+        oversized.payload_length = DIST_SIZE_CEILING + 7;
+        oversized.profile.stored_payload_length = Some(DIST_SIZE_CEILING + 2);
+        oversized.content_length = DIST_SIZE_CEILING + 3;
+        oversized.signatures_length = DIST_SIZE_CEILING + 4;
         graph.frame_wire.push(oversized);
+        let mut at_ceiling = frame(2, FrameType::Terms as u64);
+        at_ceiling.decoded_length = Some(DIST_SIZE_CEILING);
+        at_ceiling.payload_length = DIST_SIZE_CEILING + 5;
+        at_ceiling.profile.stored_payload_length = Some(DIST_SIZE_CEILING);
+        graph.frame_wire.push(at_ceiling);
+        graph.frame_wire.push(FrameWireResult {
+            position: 3,
+            frame_type: None,
+            ..oversized
+        });
 
         evaluate_whole(&mut graph, 0).unwrap();
 
@@ -755,7 +828,7 @@ mod tests {
                 0,
                 DistributionCheck::DecodedSize,
                 Some(1),
-                Some(SIZE_CEILING + 1),
+                Some(DIST_SIZE_CEILING + 1),
             )
         );
         assert_eq!(
@@ -764,7 +837,7 @@ mod tests {
                 0,
                 DistributionCheck::StoredSize,
                 Some(1),
-                Some(SIZE_CEILING + 2),
+                Some(DIST_SIZE_CEILING + 2),
             )
         );
         assert_eq!(

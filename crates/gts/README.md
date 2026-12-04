@@ -144,6 +144,14 @@ closing commit. Blob transport media text is independent of the archive
 vocabulary's typed media octets. If validation rejects the append, the
 destination bytes remain unchanged.
 
+To list an archive, enable labelling on the whole read, obtain its
+`OrderedContent`, and call `container_listing()`. Use `exports()` for the
+export chain, `observations(export)` for each export's observation nodes, and
+`contains_objects(observation)` or `managed_predicate_objects(observation)`
+for its property values. Resolve the returned term handles in the same
+ordered content. When the chain is invalid, the listing orders exports
+by their dictionary positions.
+
 Use `v2::forward::Stream` to feed consecutive byte chunks and receive
 settled frame and content events. A `ResultCursor` tracks temporary frame
 results and summary changes at the current prefix or a declared end.
@@ -256,6 +264,29 @@ before writing, and returns the source read's coverage alongside the outcome.
 It uses PurRDF's native zstd encoder for stored payloads.
 Use `v2::compact_segment` to compact a selected segment's own fold from
 the same read, with segment-local references and blank-node scope.
+
+The whole reader checks the Files profile against the visible file fold.
+Use `OrderedContent::files_entries` to list entries by their exact path
+components, with permissions and records in profile order. To author a Files
+archive, pass the typed RDF, references and new blob bytes to
+`v2::append_files_segment`. Removal needs term suppressions for the old entry
+and its records, plus a replacement or retirement for each affected hard
+link. A rejected append leaves the original bytes intact. Pass
+`Some(Profile::Files)` to `v2::compact` to validate and write the Files profile
+in canonical form.
+
+The whole reader checks Bundle declarations in the visible default graph.
+Nested files share the outer read's total allowances and are read once, by
+depth and then by encoded blob name. Use `WholeFileRead::write_nested_results`
+for the sidecar. Nested content is not part of the outer fold or its report.
+With both generations enabled, a legacy dispatch charges the delimited
+opener to the shared item allowance. The delegated legacy read uses its
+own per-file limits and returns diagnostics without its fold.
+Pass `Some(Profile::Bundle)` to `v2::compact` to write the canonical file
+with a Bundle declaration. Compaction checks each direct declaration and
+validates its bound bytes with the source reader's limits. It reports
+insufficient capacity separately from an invalid file. The whole reader
+checks the depth of the complete nested tree.
 
 Call `v2::RdfGraph::label_content` on the original read result to obtain the
 canonical lines, placements, statistics, and content digest of the file fold.

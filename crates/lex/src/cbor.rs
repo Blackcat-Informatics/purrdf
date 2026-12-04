@@ -67,7 +67,7 @@ pub use decode::{
     StructuralAdvance, StructuralCursor, StructuralError, StructuralFramer, StructuralItem,
     StructuralPart, StructuralRange, borrowed_prefix, decode, decode_deterministic, decode_prefix,
     decode_sequence, decode_sequence_checked, read_encoded_from, read_from, spool_item,
-    structural_prefix,
+    structural_prefix, validate_deterministic,
 };
 pub use encode::{
     WriteError, canonical, canonical_into, encode, encode_into, encoded_len, write,

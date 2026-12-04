@@ -60,6 +60,61 @@ fn object(data: &'static [u8]) -> (u64, impl SnapshotRangeInput) {
 }
 
 #[test]
+fn shard_set_open_admits_only_bounded_backward_descriptor_claims() {
+    use purrdf_lex::cbor::{self, Value};
+
+    let base = bytes!("set-complete");
+    let original = selection(base);
+    for (back, encoded, decoded) in [(32_u64, 32_u64, 16_u64), (31, 32, 16), (32, 32, 4097)] {
+        let mut writer = SnapshotWriter::new(base.to_vec(), base.len() as u64, 4096).unwrap();
+        let parent = writer.position();
+        let mut body = cbor::decode(original.manifest().body(), cbor::Limits::DEFAULT).unwrap();
+        let fields = body.as_array_mut().unwrap();
+        // Preserve the three old roots when appending the new manifest.
+        for root in &mut fields[6].as_array_mut().unwrap()[1..] {
+            let distance = &mut root.as_array_mut().unwrap()[1];
+            let old = u64::try_from(distance.as_integer().unwrap().get()).unwrap();
+            *distance = (old + (parent - original.binding().manifest.start)).into();
+        }
+        fields.push(Value::Array(vec![
+            u64::MAX.into(),
+            Value::Array(vec![
+                Value::Bytes(vec![7; 32]),
+                back.into(),
+                encoded.into(),
+                decoded.into(),
+            ]),
+        ]));
+        let manifest = writer.append_block(&cbor::encode(&body)).unwrap();
+        let (bytes, pin) = writer
+            .publish(&[SnapshotOffer {
+                binding: SnapshotBinding {
+                    manifest,
+                    ..original.binding()
+                },
+                dataset: original.dataset(),
+                position: (0, 1),
+            }])
+            .unwrap();
+        let mut reader = reader(&bytes);
+        let catalog = reader.open(BootstrapRead::Exact, Some(pin)).unwrap();
+        let selected = reader.select(&catalog, None);
+        if back < encoded {
+            assert!(matches!(selected, Err(SnapshotError::Extent)));
+        } else if decoded > 4096 {
+            assert!(matches!(selected, Err(SnapshotError::Structure)));
+        } else {
+            let selection = selected.unwrap().unwrap();
+            let (claim, page) = selection.descriptor_catalog().unwrap();
+            assert_eq!((claim, page.start), (u64::MAX, parent - back));
+            let set = NativeShardSet::open(&selection, [77; 32]).unwrap();
+            assert_eq!(set.counts(), original.counts());
+            assert_eq!(set.identity().dataset, original.dataset());
+        }
+    }
+}
+
+#[test]
 fn verified_shards_preserve_global_terms_and_reject_uncovered_partitions() {
     let source = visible_snapshot_projection(
         bytes!("source"),

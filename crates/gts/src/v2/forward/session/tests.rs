@@ -1475,6 +1475,95 @@ fn a_recovery_run_with_an_unretained_witness_does_not_charge_candidates() {
 }
 
 #[test]
+fn a_partial_witness_over_the_bound_projects_the_last_boundary_for_an_open_stream() {
+    fn recovery(stream: &Stream<'_>, end: bool) -> Option<RecoveryFinding> {
+        let mut cursor = ResultCursor::default();
+        let changes = stream.result_delta(end, &mut cursor, |_| {}).unwrap();
+        let finding = changes.iter().find_map(|change| match change {
+            PointChange::EndRecovery(finding) => finding,
+            _ => None,
+        });
+        assert_eq!(
+            cursor.observed_point().unwrap().position,
+            stream.point(false).position
+        );
+        finding
+    }
+
+    let candidate = rebased_resync(2);
+    let mut bytes = vec![0x58, u8::try_from(candidate.len()).unwrap()];
+    bytes.extend(candidate);
+    let limit = 64 + crate::v2::RESYNC_MAX_BYTES;
+    let mut witness = vec![0x59, 0x50, 0];
+    witness.resize(limit + 1, 0);
+    for credit in [4095, 4096] {
+        let mut capacity = ReadCapacity::default();
+        capacity.payload.stored_bytes_per_frame = 64;
+        capacity.payload.decoded_bytes_per_read = credit;
+        for chunk_size in [37, limit] {
+            let mut stream = Stream::new(capacity);
+            let mut record = |event: Event<'_>| {
+                assert!(!matches!(
+                    event,
+                    Event::Recovered { .. } | Event::RecoveryCapacity { .. }
+                ));
+            };
+            stream.feed(&bytes, &mut record).unwrap();
+            let expected = recovery(&stream, false);
+            assert!(match expected {
+                Some(RecoveryFinding::Capacity {
+                    offset: 2,
+                    count: 4096,
+                }) => credit == 4095,
+                Some(RecoveryFinding::Recovered { opener: 2, .. }) => credit == 4096,
+                _ => false,
+            });
+            for chunk in witness[..limit].chunks(chunk_size) {
+                stream.feed(chunk, &mut record).unwrap();
+            }
+            assert_eq!(recovery(&stream, true), expected);
+            stream.feed(&witness[limit..], &mut record).unwrap();
+            assert_eq!(recovery(&stream, false), expected);
+            assert_eq!(recovery(&stream, true), None);
+            assert_eq!(recovery(&stream, false), expected);
+            stream.read_failed(7);
+            assert_eq!(recovery(&stream, false), None);
+            assert_eq!(stream.context.payload.charged(), 0);
+            assert!(!stream.context.payload.total_refused());
+        }
+    }
+}
+
+#[test]
+fn replay_projects_its_own_boundary_when_its_partial_witness_is_longer() {
+    // The outer byte string holds two resync openers. The second is inside a
+    // failed item of the recovered walk, whose witness starts three bytes earlier.
+    let first = rebased_resync(2);
+    let second_offset = 4 + first.len() as u64;
+    let second = rebased_resync(second_offset);
+    let mut bytes = vec![0x58, 0];
+    bytes.extend(first);
+    bytes.extend([0x58, u8::try_from(second.len()).unwrap()]);
+    bytes.extend(second);
+    bytes.extend([0x59, 0x50, 0]);
+    bytes[1] = u8::try_from(bytes.len() - 2).unwrap();
+    let outer_end = bytes.len();
+    bytes.extend([0x59, 0x50, 0]);
+    bytes.resize(outer_end + crate::v2::RESYNC_MAX_BYTES + 64, 0);
+    let mut capacity = ReadCapacity::default();
+    capacity.payload.stored_bytes_per_frame = 64;
+    let mut stream = Stream::new(capacity);
+    stream
+        .feed(&bytes, |event| {
+            assert!(!matches!(event, Event::Recovered { .. }));
+        })
+        .unwrap();
+    assert_eq!(projected_resync_offsets(&stream, false), [2, second_offset]);
+    assert_eq!(projected_resync_offsets(&stream, true), [2]);
+    assert_eq!(stream.context.payload.charged(), 0);
+}
+
+#[test]
 fn complete_non_frame_failures_can_hold_a_resync_opener() {
     let source =
         include_bytes!("../../../../tests/fixtures/v2/P1/resync-order-decision-point.forward.bin");

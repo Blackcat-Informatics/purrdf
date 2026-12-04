@@ -11,9 +11,9 @@ use self::storage::{Account, Grant, Reservation};
 use super::cursor::Cursor;
 use crate::hash::{hash_of, reserve_table_with_memory, table::HashTable};
 use crate::{
-    BlankScope, DatasetView, GraphMatch, NoopReservation, QuadIds, RdfStoreCapabilities,
-    ScopeBinding, TermGuard, TermRef, TermValue, ViewLimits, ViewStats, ViewTermId, ViewWork,
-    WorkspaceReservation,
+    BlankScope, DatasetView, FallibleDatasetView, GraphMatch, NoopReservation, QuadIds,
+    RdfStoreCapabilities, ScopeBinding, TermGuard, TermRef, TermValue, ViewLimits,
+    ViewOperationStatus, ViewStats, ViewTermId, ViewWork, WorkspaceReservation,
 };
 use purrdf_lex::allocation::{Admission, Memory, OrderedTable, StorageError};
 use std::borrow::Cow;
@@ -143,6 +143,16 @@ impl<A: DatasetView, B: DatasetView> Clone for UnionSource<'_, A, B> {
     fn clone(&self) -> Self {
         *self
     }
+}
+
+/// Evidence sampled from one backend of an operational union.
+/// The position in the checkpoint's evidence list is the source ordinal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UnionSourceEvidence<L, R> {
+    /// Evidence from a source with the left backend type.
+    Left(L),
+    /// Evidence from a source with the right backend type.
+    Right(R),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -971,6 +981,7 @@ impl<
                     UnionSource::Left(v, _) => v.read_error().map(|e| UnionError::Left(at, e)),
                     UnionSource::Right(v, _) => v.read_error().map(|e| UnionError::Right(at, e)),
                 })
+                .map(|error| self.latch(error))
         })
     }
 
@@ -1086,7 +1097,13 @@ impl<
         self.rows(Table::Annotation)
     }
     fn named_graphs(&self) -> impl Iterator<Item = Self::Id> + '_ {
-        self.data.graphs.iter().copied()
+        self.data.graphs.iter().copied().take_while(|_| {
+            if let Some(error) = self.read_error() {
+                self.latch(error);
+                return false;
+            }
+            true
+        })
     }
     fn capabilities(&self) -> RdfStoreCapabilities {
         self.data
@@ -1126,6 +1143,66 @@ impl<
         g: GraphMatch<Self::Id>,
     ) -> impl Iterator<Item = QuadIds<Self::Id>> + '_ {
         self.quads_for_pattern(s, p, o, g)
+    }
+}
+
+impl<
+    A: FallibleDatasetView,
+    B: FallibleDatasetView,
+    LA: WorkspaceReservation<Error = A::ReadError>,
+    RB: WorkspaceReservation<Error = B::ReadError>,
+> FallibleDatasetView for UnionDatasetView<'_, A, B, LA, RB>
+{
+    type Error = UnionError<A::ReadError, B::ReadError>;
+    type Evidence = Vec<UnionSourceEvidence<A::Evidence, B::Evidence>>;
+
+    /// Sample all source checkpoints in source order. Each source's error
+    /// and evidence are sampled together. The sources are not sampled at
+    /// one shared instant. An already observed union failure remains sticky.
+    fn operation_status(&self) -> ViewOperationStatus<Self::Error, Self::Evidence> {
+        let mut evidence = Vec::new();
+        if evidence.try_reserve_exact(self.data.sources.len()).is_err() {
+            let error = self
+                .read_error()
+                .unwrap_or(UnionError::Storage(StorageError::AllocationFailed));
+            return ViewOperationStatus::Failed {
+                error: self.latch(error),
+                evidence,
+            };
+        }
+        for (at, source) in self.data.sources.iter().enumerate() {
+            let (error, sampled) = match source {
+                UnionSource::Left(view, _) => match view.operation_status() {
+                    ViewOperationStatus::Ready { evidence } => {
+                        (None, UnionSourceEvidence::Left(evidence))
+                    }
+                    ViewOperationStatus::Failed { error, evidence } => (
+                        Some(UnionError::Left(at, error)),
+                        UnionSourceEvidence::Left(evidence),
+                    ),
+                },
+                UnionSource::Right(view, _) => match view.operation_status() {
+                    ViewOperationStatus::Ready { evidence } => {
+                        (None, UnionSourceEvidence::Right(evidence))
+                    }
+                    ViewOperationStatus::Failed { error, evidence } => (
+                        Some(UnionError::Right(at, error)),
+                        UnionSourceEvidence::Right(evidence),
+                    ),
+                },
+            };
+            if let Some(error) = error {
+                self.latch(error);
+            }
+            evidence.push(sampled);
+        }
+        match self.read_error() {
+            Some(error) => ViewOperationStatus::Failed {
+                error: self.latch(error),
+                evidence,
+            },
+            None => ViewOperationStatus::Ready { evidence },
+        }
     }
 }
 

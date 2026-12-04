@@ -7,7 +7,7 @@ use std::collections::TryReserveError;
 use purrdf_lex::walk::WorkList;
 
 use crate::FastMap;
-use crate::v2::fields::push;
+use crate::v2::fields::{copy_bytes, push};
 use crate::v2::{FoldError, LinkState, RdfFold, Term, TermId};
 
 use super::{Digest, LeafNode, ScopedLeaf, ScopedNode};
@@ -124,6 +124,24 @@ pub enum ResolvedLeaf {
 }
 
 impl ResolvedLeaf {
+    /// Author a reference to a blank node in the holder of an ordinary frame.
+    ///
+    /// The pair remains unresolved until the reader resolves it against the file.
+    ///
+    /// # Errors
+    /// Returns an allocation failure.
+    pub fn blank_pair(frame: Digest, label: &[u8]) -> Result<Self, TryReserveError> {
+        let mut nodes = Vec::new();
+        push(
+            &mut nodes,
+            GroundNode::Pair {
+                frame,
+                label: copy_bytes(label)?,
+            },
+        )?;
+        Ok(Self::Ground(GroundLeaf(nodes)))
+    }
+
     /// Visit triples before their components, with named terms kept as handles.
     pub(in crate::v2) fn visit<E>(
         &self,

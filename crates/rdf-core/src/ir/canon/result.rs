@@ -210,6 +210,10 @@ impl<Id: ViewTermId, E: Send + Sync + 'static> ResultBuilder<Id, E> {
         Ok(())
     }
 
+    pub(super) fn sort_issued_labels(&mut self) {
+        self.labels.sort_unstable_by_key(|(id, _)| *id);
+    }
+
     pub(super) fn finish(
         mut self,
         stop: Option<&dyn crate::StopSignal>,

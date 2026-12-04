@@ -25,7 +25,8 @@
 //! bytes of the snapshot content ID alone, after building the same fixture.
 
 use purrdf_alloc_probe::{CountingAllocator, WholeProcessWindow};
-use purrdf_gts::wire::canonical;
+use purrdf_gts::wire::{canonical, iter_items};
+use purrdf_lex::cbor::{Value, encoded_len};
 
 #[path = "../tests/support/gts_emit.rs"]
 mod fixture;
@@ -109,10 +110,23 @@ fn main() {
                     window.metered(|| fixture::emit(builder, form, chain.clone(), false, false));
                 let whole = window.close();
                 let out_bytes = out.len();
+                // Outside the allocation window. The envelope and header do not
+                // count as transform output, and an empty chain embeds a map.
+                let (items, torn) = iter_items(&out);
+                assert!(torn.is_none());
+                let data = items
+                    .last()
+                    .and_then(|(_, item)| item.get("d"))
+                    .expect("the snapshot frame carries data");
+                let data_bytes = data
+                    .as_bytes()
+                    .map_or_else(|| encoded_len(data), <[u8]>::len);
+                assert_eq!(matches!(data, Value::Map(_)), name == "empty");
+                let payload_plus_output_bytes = payload_bytes + data_bytes;
                 drop(out);
                 let above = whole.peak_working_bytes - held.retained_bytes;
                 println!(
-                    "[gts_emit_alloc] form={form_name} chain={name} quads={quads} payload_bytes={payload_bytes} out_bytes={out_bytes} builder_held_bytes={} ingest_allocations={} emit_allocations={} emit_requested_bytes={} emit_retained_bytes={} window_peak_bytes={} emit_peak_above_builder={above} emit_allocations_per_quad={:.3}",
+                    "[gts_emit_alloc] form={form_name} chain={name} quads={quads} payload_bytes={payload_bytes} out_bytes={out_bytes} data_bytes={data_bytes} payload_plus_output_bytes={payload_plus_output_bytes} builder_held_bytes={} ingest_allocations={} emit_allocations={} emit_requested_bytes={} emit_retained_bytes={} window_peak_bytes={} emit_peak_above_builder={above} emit_allocations_per_quad={:.3}",
                     held.retained_bytes,
                     held.allocations,
                     leg.allocations,

@@ -62,8 +62,9 @@ pub use payload::{
     PayloadResourceError, PayloadState, StoredState,
 };
 pub use profile::{
-    ContainerCheck, DistributionCheck, EvidenceCheck, ProfileCapability, ProfileCheck,
-    ProfileViolation, StreamCheck, WHOLE_PROFILE_CAPABILITIES,
+    ContainerCheck, ContainerListing, DistributionCheck, EvidenceCheck, FilePermission, FilesCheck,
+    FilesEntry, ProfileCapability, ProfileCheck, ProfileViolation, StreamCheck,
+    WHOLE_PROFILE_CAPABILITIES,
 };
 pub use range::{CommitCheck, CommitClaim, Range, RangeFull};
 pub use rdf::{
@@ -73,15 +74,15 @@ pub use rdf::{
 };
 pub(crate) use read::ConversionRead;
 pub use read::{
-    BlobEntry, DetectionCapacity, ExternalBlob, FileEnd, FileFinding, FrameRecordFinding,
-    FrameRecordParts, FrameSignatures, FrameWireFindings, FrameWireResult, FramingDamage,
-    GraphIndexCheck, ItemRefusal, LineageFinding, OpenedFile, OrderedContent, ParityRecovery,
-    PayloadDamageReason, PayloadOutcome, PayloadUnchecked, ProfileNotChecked, RdfGraph,
-    ReadCapacity, ReadError, ReadFailure, ReadGraph, ReadLabellingLimits, ReadLimits,
-    RebuildResult, RebuildState, RecoveryRefusal, ResyncOpener, ResyncPast, ResyncReach,
-    Resynchronization, SegmentDurability, SegmentExtent, SkippedSegment, SourceReadFailure,
-    StateFold, UncommittedTail, UnopenedFile, UnprotectedTail, UnreferencedUnit, VerifiedBlob,
-    Visibility, WholeFileRead, detect_generation_with_capacity, read,
+    BlobEntry, BundleCheck, BundleWriteProblem, DetectionCapacity, ExternalBlob, FileEnd,
+    FileFinding, FrameRecordFinding, FrameRecordParts, FrameSignatures, FrameWireFindings,
+    FrameWireResult, FramingDamage, GraphIndexCheck, ItemRefusal, LineageFinding, NestedBundleRead,
+    OpenedFile, OrderedContent, ParityRecovery, PayloadDamageReason, PayloadOutcome,
+    PayloadUnchecked, ProfileNotChecked, RdfGraph, ReadCapacity, ReadError, ReadFailure, ReadGraph,
+    ReadLabellingLimits, ReadLimits, RebuildResult, RebuildState, RecoveryRefusal, ResyncOpener,
+    ResyncPast, ResyncReach, Resynchronization, SegmentDurability, SegmentExtent, SkippedSegment,
+    SourceReadFailure, StateFold, UncommittedTail, UnopenedFile, UnprotectedTail, UnreferencedUnit,
+    VerifiedBlob, Visibility, WholeFileRead, detect_generation_with_capacity, read,
     read_second_only_with_file_outcome, read_v2_with_failed_source, read_with_file_outcome,
     read_with_inputs, read_with_limits, read_with_limits_and_signature_inputs,
     read_with_signature_inputs,
@@ -102,10 +103,11 @@ pub use terms::{
 };
 pub use writer::{
     CoSignError, Compaction, CompactionOutcome, CompactionStop, CompositeSigning, ContainerBlob,
-    ContainerExportCommits, ContainerWriteError, SegmentWriteError, SegmentWriter,
-    SignatureWriteError, append_container_export, append_cosigned_commit,
-    append_cosigned_commit_with_mode, compact, compact_segment, rdf_segment_bytes,
-    write_indexed_rdf_segment, write_live_indexed_rdf_segment, write_rdf_segment,
+    ContainerExportCommits, ContainerWriteError, FilesAppendError, FilesBlob, FilesWriteProblem,
+    SegmentWriteError, SegmentWriter, SignatureWriteError, append_container_export,
+    append_cosigned_commit, append_cosigned_commit_with_mode, append_files_segment, compact,
+    compact_segment, rdf_segment_bytes, write_indexed_rdf_segment, write_live_indexed_rdf_segment,
+    write_rdf_segment,
 };
 
 /// The reason a wire value violates the GTS v2 grammar.

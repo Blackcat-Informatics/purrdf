@@ -548,6 +548,20 @@ fn file_end_at(tail: Option<Tail>, settled: FileEnd) -> FileEnd {
     }
 }
 
+// While the witness is incomplete, its start is the last established boundary.
+// A terminal observation can replay it only if all received bytes still fit.
+fn projection_suffix<'a>(
+    run: &CompleteRun,
+    following: &'a KeptPrefix,
+    terminal: bool,
+) -> Option<(&'a [u8], u64)> {
+    match following.whole() {
+        Some(bytes) => Some((bytes, following.end())),
+        None if !terminal && run.needs_witness() => Some((&[], following.start())),
+        None => None,
+    }
+}
+
 fn scan_result_run(
     run: &CompleteRun,
     (start, parts, past): (u64, [&[u8]; 3], RecordHasher),
@@ -2016,20 +2030,24 @@ impl<'keys> Stream<'keys> {
         budget: &mut PayloadBudget,
         output: &mut EndOutput<'_>,
     ) -> Result<Option<EndRecovery>, ReadFailure> {
-        let Some((failed_bytes, after)) = failed.whole().zip(following.whole()) else {
-            return Ok(None);
-        };
-        let (start, before, past) =
-            self.scan_prefix(failed, failed_past, preceding, previous_heals);
         let read_failure = self
             .stop
             .filter(|tail| matches!(tail, Tail::ReadFailed { .. }));
         let end = output.end && read_failure.is_none();
+        let terminal = end || read_failure.is_some();
+        let Some((failed_bytes, (after, cutoff))) = failed
+            .whole()
+            .zip(projection_suffix(run, following, terminal))
+        else {
+            return Ok(None);
+        };
+        let (start, before, past) =
+            self.scan_prefix(failed, failed_past, preceding, previous_heals);
         match scan_result_run(
             run,
             (start, [before, failed_bytes, after], past),
-            following.end(),
-            end || read_failure.is_some(),
+            cutoff,
+            terminal,
             budget,
         ) {
             Ok((_, None)) => Ok(None),
@@ -2178,6 +2196,11 @@ impl<'keys> Stream<'keys> {
                     &mut projection.context.payload.clone(),
                     output,
                 )?;
+                // The report can describe an earlier boundary after private replay.
+                // Its input position still includes the in-flight bytes.
+                if !terminal {
+                    observation.point.position = following.end();
+                }
                 // The recovered walk can hit its item limit inside the bytes
                 // already received. The source failure still names its request.
                 if let Some(limit) = limit_before_failure {
@@ -2220,7 +2243,11 @@ impl<'keys> Stream<'keys> {
             } else {
                 &loss.held
             };
-            let Some((failed_bytes, after)) = failed.whole().zip(following.whole()) else {
+            let terminal = end || read_failed;
+            let Some((failed_bytes, (after, cutoff))) = failed
+                .whole()
+                .zip(projection_suffix(&loss.run, following, terminal))
+            else {
                 break;
             };
             let (start, before, past) =
@@ -2228,11 +2255,15 @@ impl<'keys> Stream<'keys> {
             match scan_result_run(
                 &loss.run,
                 (start, [before, failed_bytes, after], past),
-                following.end(),
-                end || read_failed,
+                cutoff,
+                terminal,
                 &mut budget,
             ) {
                 Ok((at, Some(recovered))) => {
+                    if cutoff < following.end() {
+                        // Replay only through the boundary reported by this private stream.
+                        self.input.reset(cutoff);
+                    }
                     let loss = self
                         .complete_loss
                         .take()

@@ -470,9 +470,15 @@ or observed work. Execution configuration is separate evidence. Unlimited search
 makes no whole-operation physical-memory containment claim. The control's
 receipt storage is fallible but does not retain a caller budget. Composite
 receipt storage and remaining preparation and search allocations are outside
-that guarantee. Output is admitted. A document
-run charges its ordered line structures to the scratch account and the document,
-labels and result header to the owned account. A digest-only run (the SHA-256 and
+that guarantee. A document run charges its ordered line structures to scratch
+and the document, labels and result header to the owned account. Select
+`CanonicalizationControl::with_rdfc_issuer_admission` to also admit canonical
+and temporary issuers, including memo replay, on search scratch. On that path,
+the owned account admits retained label text before scratch releases its charge.
+Providers that share a ceiling between these accounts need headroom for both
+charges during the handoff, even though the label text is not copied. The
+default preserves the original search workspace limit and lifetimes.
+A digest-only run (the SHA-256 and
 BLAKE3 digest entries) hashes each line in final order and builds no document: it
 charges the same scratch account and charges the owned account nothing beyond its
 creation. A provider limit chosen from a document run therefore remains an upper

@@ -289,33 +289,34 @@ impl<'a> FrameEnvelope<'a> {
     }
 
     pub(super) fn payload_wire(&self, registry: NonZeroU64) -> PayloadWire<'a> {
-        if let Some(length) = self.elided_payload_length() {
-            return self.payload_wire_elided(registry, length);
-        }
-        self.payload_wire_with(
-            registry,
-            self.read_field(FrameField::Payload)
+        self.payload_wire_with(registry, self.stored_body())
+    }
+
+    pub(super) fn stored_payload_length(&self) -> Option<u64> {
+        self.stored_body().ok().map(|payload| payload.length)
+    }
+
+    fn stored_body(&self) -> Result<StoredBody<'a>, WireError> {
+        let Some(encoded_length) = self.elided_payload_length() else {
+            return self
+                .read_field(FrameField::Payload)
                 .bytes()
                 .map(|bytes| StoredBody {
                     bytes,
                     length: bytes.len() as u64,
-                }),
-        )
-    }
-
-    fn payload_wire_elided(&self, registry: NonZeroU64, encoded_length: u64) -> PayloadWire<'a> {
+                });
+        };
         let mut field = self.read_field(FrameField::Payload);
         let offset = field.offset();
         let retained = field.remaining().len();
-        let payload = field.argument(head::BYTES).and_then(|length| {
+        field.argument(head::BYTES).and_then(|length| {
             let width = (retained - field.remaining().len()) as u64;
             if width.checked_add(length) == Some(encoded_length) {
                 Ok(StoredBody { bytes: &[], length })
             } else {
                 Err(WireError::new(MalformedReason::WrongLength, offset))
             }
-        });
-        self.payload_wire_with(registry, payload)
+        })
     }
 
     fn payload_wire_with(

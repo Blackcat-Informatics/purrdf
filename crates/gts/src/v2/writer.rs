@@ -16,10 +16,11 @@ use super::header::HEADER_CONTEXT;
 use super::link::frame_hasher;
 use super::parity::{EncodedParity, GEOMETRY_ONE, Recorder, RecordingWriter};
 use super::payload::{ZSTD, matches_zstd_header, payload_digest, stored_digest};
+use super::profile::DIST_SIZE_CEILING;
 use super::rdf::unit_digest;
 use super::{
-    BLAKE3_256, CanonicalForm, DIGEST_LENGTH, FRAME_FIELDS, FRAME_KIND, FoldError, FrameType,
-    Profile, Range, RangeFull, ReadLabellingError, ValueName,
+    BLAKE3_256, CanonicalForm, DIGEST_LENGTH, FRAME_FIELDS, FRAME_KIND, FoldError, FrameField,
+    FrameType, Profile, Range, RangeFull, ReadLabellingError, ValueName,
 };
 
 mod blob;
@@ -27,6 +28,7 @@ mod compact;
 mod container;
 mod cosign;
 mod dictionary;
+mod files;
 mod index;
 mod packs;
 mod rdf;
@@ -42,6 +44,7 @@ pub use container::{
 };
 pub use cosign::{CoSignError, append_cosigned_commit, append_cosigned_commit_with_mode};
 pub(super) use dictionary::Dictionary;
+pub use files::{FilesAppendError, FilesBlob, FilesWriteProblem, append_files_segment};
 pub use index::{write_indexed_rdf_segment, write_live_indexed_rdf_segment};
 pub use rdf::{rdf_segment_bytes, write_rdf_segment};
 pub(super) use references::ReferenceRecords;
@@ -69,6 +72,10 @@ pub enum SegmentWriteError {
     DictionaryFull,
     /// The supplied fold contains held rows or an overflowing multiplicity.
     IncompleteFold,
+    /// A Files archive violates a profile or authoring requirement.
+    Files(FilesWriteProblem),
+    /// A Bundle archive violates a profile or authoring requirement.
+    Bundle(super::BundleWriteProblem),
     /// A reference record uses a term absent from the supplied fold.
     ReferenceTerm(FoldError),
     /// A value declaration needs at least one nonempty unit.
@@ -79,6 +86,15 @@ pub enum SegmentWriteError {
     Labelling(ViewError<io::Error>),
     /// The source read could not complete the labelling procedure.
     SourceLabelling(Box<ReadLabellingError>),
+    /// A canonical frame exceeds the fixed distribution profile ceiling.
+    DistributionSize {
+        /// Frame whose size prevents distribution.
+        frame_type: FrameType,
+        /// Field whose byte length exceeded the ceiling.
+        field: FrameField,
+        /// Observed byte length.
+        length: u64,
+    },
 }
 
 impl fmt::Display for SegmentWriteError {
@@ -93,11 +109,21 @@ impl fmt::Display for SegmentWriteError {
             Self::IncompleteFold => {
                 f.write_str("GTS v2 RDF fold contains held rows or an overflowing multiplicity")
             }
+            Self::Files(error) => error.fmt(f),
+            Self::Bundle(error) => error.fmt(f),
             Self::ReferenceTerm(error) => error.fmt(f),
             Self::EmptyValue => f.write_str("GTS v2 value declarations require a nonempty value"),
             Self::Signature(error) => error.fmt(f),
             Self::Labelling(error) => error.fmt(f),
             Self::SourceLabelling(error) => error.fmt(f),
+            Self::DistributionSize {
+                frame_type,
+                field,
+                length,
+            } => write!(
+                f,
+                "GTS v2 distribution {frame_type:?} frame {field:?} is {length} bytes, over the {DIST_SIZE_CEILING}-byte ceiling"
+            ),
         }
     }
 }
@@ -108,6 +134,8 @@ impl std::error::Error for SegmentWriteError {
             Self::Io(error) | Self::BlobSource(error) => Some(error),
             Self::RangeFull(error) => Some(error),
             Self::Signature(error) => Some(error),
+            Self::Files(error) => Some(error),
+            Self::Bundle(error) => Some(error),
             Self::ReferenceTerm(error) => Some(error),
             Self::Labelling(error) => Some(error),
             Self::SourceLabelling(error) => Some(error.as_ref()),
@@ -115,7 +143,8 @@ impl std::error::Error for SegmentWriteError {
             | Self::BlobChunkLimit(_)
             | Self::DictionaryFull
             | Self::IncompleteFold
-            | Self::EmptyValue => None,
+            | Self::EmptyValue
+            | Self::DistributionSize { .. } => None,
         }
     }
 }
@@ -129,11 +158,19 @@ impl purrdf_hash::error::StructuredError for SegmentWriteError {
         RangeFull(cause) => "gts-v2-segment-range-full" { "cause" => Cause(cause) },
         DictionaryFull => "gts-v2-dictionary-full" {},
         IncompleteFold => "gts-v2-incomplete-fold" {},
+        Files(cause) => "gts-v2-files-write" { "cause" => Cause(cause) },
+        Bundle(cause) => "gts-v2-bundle-write" { "cause" => Cause(cause) },
         ReferenceTerm(cause) => "gts-v2-reference-write-term" { "cause" => Cause(cause) },
         EmptyValue => "gts-v2-empty-value-declaration" {},
         Signature(cause) => "gts-v2-signature-write" { "cause" => Cause(cause) },
         Labelling(cause) => "gts-v2-index-labelling" { "cause" => Cause(cause) },
         SourceLabelling(cause) => "gts-v2-source-labelling" { "cause" => Cause(cause.as_ref()) },
+        DistributionSize { frame_type, field, length } => "gts-v2-distribution-size" {
+            "frame_type" => Unsigned(*frame_type as u128),
+            "field" => Unsigned(*field as u128),
+            "length" => ByteCount(u128::from(*length)),
+            "ceiling" => ByteCount(u128::from(DIST_SIZE_CEILING))
+        },
     }
 }
 
@@ -154,6 +191,7 @@ pub struct SegmentWriter<W> {
     parity: Option<Box<Recorder>>,
     index: Option<Box<index::IndexObservations>>,
     compression: Option<CompressionParameters>,
+    distribution: bool,
     flush_frames: bool,
     live_interval: Option<u64>,
 }
@@ -259,6 +297,7 @@ impl<W: Write> SegmentWriter<W> {
             parity,
             index,
             compression,
+            distribution: profile == Some(Profile::Dist),
             flush_frames: false,
             live_interval: None,
         })
@@ -274,6 +313,7 @@ impl<W: Write> SegmentWriter<W> {
             parity: None,
             index: Some(index),
             compression: None,
+            distribution: false,
             flush_frames: true,
             live_interval: None,
         }
@@ -323,13 +363,23 @@ impl<W: Write> SegmentWriter<W> {
         name: ValueName,
         media_type: Option<&str>,
     ) -> Result<Digest, SegmentWriteError> {
+        // Only external content can grow unbounded in the ordinary canonical
+        // frames. Count the same encoding without retaining the media bytes.
+        if self.distribution {
+            let mut length = 0;
+            write_external_content(
+                &mut RecordingWriter {
+                    sink: &mut io::sink(),
+                    recorder: None,
+                    length: Some(&mut length),
+                },
+                name,
+                media_type,
+            )?;
+            self.check_distribution_size(FrameType::External, FrameField::Content, length)?;
+        }
         self.append(FrameType::External, &[], |output| {
-            head::write_head(output, head::ARRAY, 3)?;
-            head::write_head(output, head::ARRAY, 2)?;
-            head::write_head(output, head::UNSIGNED, BLAKE3_256)?;
-            head::write_bytes(output, &name.digest)?;
-            head::write_head(output, head::UNSIGNED, name.length)?;
-            write_option(output, media_type, head::write_text)
+            write_external_content(output, name, media_type)
         })
     }
 
@@ -358,6 +408,7 @@ impl<W: Write> SegmentWriter<W> {
         payload: &[u8],
         content: impl FnOnce(&mut HashingWriter<'_, RecordingWriter<'_, W>>) -> io::Result<()>,
     ) -> Result<Digest, SegmentWriteError> {
+        self.check_distribution_size(frame_type, FrameField::DecodedLength, payload.len() as u64)?;
         let compressed = self
             .compression
             .filter(|_| payload.len() >= 64)
@@ -370,6 +421,10 @@ impl<W: Write> SegmentWriter<W> {
                 io::Error::other("GTS compression produced an incompatible zstd header").into(),
             );
         }
+        let stored_length = compressed.as_deref().unwrap_or(payload).len() as u64;
+        self.check_distribution_size(frame_type, FrameField::Payload, stored_length)?;
+        // This ordinary path has a one-byte empty signatures array. Parity is
+        // independently bounded by the fixed geometry and bypasses this path.
         self.append_with(frame_type, |sink, predecessor| {
             let identifier = write_stored_frame_body(
                 sink,
@@ -382,6 +437,22 @@ impl<W: Write> SegmentWriter<W> {
             head::write_head(sink, head::ARRAY, 0)?;
             Ok(identifier)
         })
+    }
+
+    fn check_distribution_size(
+        &self,
+        frame_type: FrameType,
+        field: FrameField,
+        length: u64,
+    ) -> Result<(), SegmentWriteError> {
+        if self.distribution && length > DIST_SIZE_CEILING {
+            return Err(SegmentWriteError::DistributionSize {
+                frame_type,
+                field,
+                length,
+            });
+        }
+        Ok(())
     }
 
     fn append_head(&self) -> Result<Digest, SegmentWriteError> {
@@ -475,6 +546,19 @@ fn write_parity(
         index.record_length(length)?;
     }
     Ok(())
+}
+
+fn write_external_content(
+    output: &mut impl Write,
+    name: ValueName,
+    media_type: Option<&str>,
+) -> io::Result<()> {
+    head::write_head(output, head::ARRAY, 3)?;
+    head::write_head(output, head::ARRAY, 2)?;
+    head::write_head(output, head::UNSIGNED, BLAKE3_256)?;
+    head::write_bytes(output, &name.digest)?;
+    head::write_head(output, head::UNSIGNED, name.length)?;
+    write_option(output, media_type, head::write_text)
 }
 
 fn write_commit_content(output: &mut impl Write, count: u64, root: &Digest) -> io::Result<()> {
@@ -619,7 +703,47 @@ pub(super) fn snapshot_commit(
 #[derive(Default)]
 pub(in crate::v2) struct Buffer(Vec<u8>);
 
+/// A staged suffix in its exclusive destination. Validation can borrow both
+/// the original prefix and the candidate, and a refusal restores the prefix.
+struct UncommittedAppend<'a> {
+    archive: &'a mut Vec<u8>,
+    prefix_length: usize,
+    committed: bool,
+}
+
+impl<'a> UncommittedAppend<'a> {
+    fn new(archive: &'a mut Vec<u8>) -> Self {
+        Self {
+            prefix_length: archive.len(),
+            archive,
+            committed: false,
+        }
+    }
+}
+
+impl Write for UncommittedAppend<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        write_buffer(self.archive, bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for UncommittedAppend<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.archive.truncate(self.prefix_length);
+        }
+    }
+}
+
 impl Buffer {
+    pub(in crate::v2) fn len(&self) -> usize {
+        self.0.len()
+    }
+
     pub(in crate::v2) fn into_inner(self) -> Vec<u8> {
         self.0
     }
@@ -667,6 +791,52 @@ mod tests {
     use crate::v2::{
         ContentError, MalformedReason, RdfFold, ReadCapacity, ReadFailure, ReadGraph, Term, read,
     };
+
+    #[test]
+    fn distribution_external_content_refuses_one_byte_over_the_encoded_limit() {
+        use super::{DIST_SIZE_CEILING, RecordingWriter, io};
+        use crate::v2::{CanonicalForm, FrameField, Profile, ValueName};
+
+        let mut destination = io::sink();
+        let mut length = 0;
+        let sink = RecordingWriter {
+            sink: &mut destination,
+            recorder: None,
+            length: Some(&mut length),
+        };
+        let mut writer = SegmentWriter::open(
+            sink,
+            None,
+            None,
+            Some(Profile::Dist),
+            Some(CanonicalForm::V1),
+        )
+        .expect("an empty distribution segment can open");
+        let prefix_len = writer.sink.length.as_deref().copied();
+        let name = ValueName::of(b"");
+        // Two array heads, the algorithm, 34 digest bytes, the value length,
+        // the two-byte present tag and the five-byte text head take 45 bytes.
+        let media = "a".repeat((DIST_SIZE_CEILING - 45 + 1) as usize);
+        let error = writer
+            .add_external_blob(name, Some(&media))
+            .expect_err("encoded content exceeds the distribution ceiling");
+        assert!(
+            matches!(
+                error,
+                SegmentWriteError::DistributionSize {
+                    frame_type: FrameType::External,
+                    field: FrameField::Content,
+                    length,
+                } if length == DIST_SIZE_CEILING + 1
+            ),
+            "{error:?}"
+        );
+        assert_eq!(writer.sink.length.as_deref().copied(), prefix_len);
+        writer
+            .add_external_blob(name, Some(&media[..media.len() - 1]))
+            .expect("encoded content at exactly the distribution ceiling is valid");
+        assert!(writer.sink.length.as_deref().copied() > prefix_len);
+    }
 
     #[test]
     fn refused_recipe_observes_units_through_each_naming_commit() {

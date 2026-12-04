@@ -330,7 +330,7 @@ pub(super) enum BlankLabel<'a> {
 }
 
 impl BlankLabel<'_> {
-    fn arrival(id: u64) -> Self {
+    pub(super) fn arrival(id: u64) -> Self {
         Self::from_bytes(&id.to_be_bytes())
     }
 

@@ -84,15 +84,7 @@ impl<'a> NativeManifest<'a> {
         if loc.decoded > MANIFEST_LIMIT {
             return Err(SnapshotError::Structure);
         }
-        let mut fields = Fields::new(selection.manifest().body());
-        fields.record(7)?;
-        if fields.uint()? != 0
-            || fields.uint()? != 1
-            || *fields.fixed_bytes::<32>()? != selection.dataset()
-            || [fields.uint()?, fields.uint()?, fields.uint()?] != selection.counts()
-        {
-            return Err(SnapshotError::Structure);
-        }
+        let mut fields = selection.root_fields();
         let n = fields.array()?;
         if !(REQUIRED as u64..=FAMILY_SLOTS as u64).contains(&n) {
             return Err(SnapshotError::Structure);

@@ -11,15 +11,12 @@ use purrdf_lex::cbor::head::{BYTES, MAP, head_len, push_head, write_text};
 use purrdf_lex::cbor::{Value, write_canonical_map};
 
 use super::{
-    FrameEncoder, FrameError, FrameOptions, Infallible, WriterError, WriterOptions, plan_catalog,
-    push_envelope,
+    FrameEncoder, FrameError, FrameOptions, ID_LEN, Infallible, WriterError, WriterOptions,
+    plan_catalog, push_envelope,
 };
 
 /// Bytes of a clear payload held at a time while it is read from a reader.
 const CHUNK_SIZE: usize = 128 * 1024;
-
-/// Byte length of a frame or header id (BLAKE3-256).
-const ID_LEN: usize = 32;
 
 /// Byte destination for framed output.
 ///
@@ -512,12 +509,12 @@ impl<S: FrameSink> StreamWriter<S> {
         // one pass over the payload feeds both the sink and the hash.
         let preimage_entries = envelope.len() + 1;
         let mut hasher = purrdf_hash::blake3::Hasher::new();
-        hasher.update(&data_prefix(preimage_entries, len));
+        hasher.update(&data_prefix(preimage_entries, Some(len)));
         let frame_entries = preimage_entries + 1 + usize::from(signed);
 
         // From here part of the frame may be in the sink.
         self.poisoned = true;
-        self.emit(&data_prefix(frame_entries, len))?;
+        self.emit(&data_prefix(frame_entries, Some(len)))?;
         let mut chunk = std::mem::take(&mut self.chunk);
         chunk.resize(CHUNK_SIZE, 0);
         let copied = self.copy_payload(&mut reader, len, &mut chunk, &mut hasher);
@@ -610,19 +607,21 @@ fn invalid<E>(detail: FrameError) -> StreamError<E> {
     StreamError::Frame(WriterError::InvalidFrame(detail))
 }
 
-/// The start of a frame map of `entries` entries whose first is a `len`-byte
-/// `"d"` byte string: the map head, the key and the byte-string head.
-fn data_prefix(entries: usize, len: u64) -> Vec<u8> {
+/// The frame map head and its first key, `"d"`. A raw payload also needs
+/// its byte-string head, unlike a payload that is already a CBOR item.
+pub(super) fn data_prefix(entries: usize, raw_len: Option<u64>) -> Vec<u8> {
     let mut prefix = Vec::with_capacity(20);
     push_head(&mut prefix, MAP, entries as u64);
     write_text(&mut prefix, "d").expect("writing to a Vec cannot fail");
-    push_head(&mut prefix, BYTES, len);
+    if let Some(len) = raw_len {
+        push_head(&mut prefix, BYTES, len);
+    }
     prefix
 }
 
 /// The deterministic encoding of `entries` as a map, without the map's head:
 /// the bytes that follow `"d"` in a frame holding these other entries.
-fn entries_of(entries: &[(Value, Value)]) -> Vec<u8> {
+pub(super) fn entries_of(entries: &[(Value, Value)]) -> Vec<u8> {
     let mut map = Vec::new();
     write_canonical_map(entries, &[], &mut map).expect("writing to a Vec cannot fail");
     map.drain(..head_len(entries.len() as u64));
