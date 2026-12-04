@@ -7,7 +7,7 @@ use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom};
 
 use super::super::{
-    Capturing, DecodeErrorKind, EncodedItem, Limits, OwnedOutput, Reservation, Source, SpanOutput,
+    Capturing, DecodeCause, DecodeErrorKind, EncodedItem, Limits, OwnedOutput, Source, SpanOutput,
     Stream, Value, WalkError, argument, decode_item_to, display_error, visit_failure,
 };
 
@@ -19,15 +19,14 @@ pub use framer::{BoundedStructuralFramer, StructuralAdvance, StructuralFramer, S
 /// A storage failure retains its original native cause.
 #[derive(Clone, Debug)]
 pub struct StructuralError {
-    kind: DecodeErrorKind,
+    cause: DecodeCause,
     offset: u64,
-    reservation: Option<Reservation>,
 }
 
 impl StructuralError {
     /// Original CBOR grammar, resource or storage refusal.
     pub fn kind(&self) -> DecodeErrorKind {
-        self.kind.clone()
+        self.cause.kind().clone()
     }
     /// Absolute byte offset in the caller's source, without native-size narrowing.
     pub const fn offset(&self) -> u64 {
@@ -38,21 +37,20 @@ impl StructuralError {
 impl From<WalkError> for StructuralError {
     fn from(error: WalkError) -> Self {
         Self {
-            kind: error.kind,
+            cause: error.cause,
             offset: error.offset,
-            reservation: error.reservation,
         }
     }
 }
 
 impl fmt::Display for StructuralError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        display_error(self.offset, &self.kind, self.reservation.as_ref(), f)
+        display_error(self.offset, &self.cause, f)
     }
 }
 crate::error_source!(StructuralError => {
-    Self { reservation: Some(reservation), .. } => reservation.cause(),
-    Self { kind: DecodeErrorKind::Io(cause), .. } => cause,
+    Self { cause: DecodeCause::Nesting(cause) | DecodeCause::Inspection(cause), .. } => cause,
+    Self { cause: DecodeCause::Kind(DecodeErrorKind::Io(cause)), .. } => cause,
 });
 impl purrdf_hash::error::StructuredError for StructuralError {
     fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
@@ -60,8 +58,7 @@ impl purrdf_hash::error::StructuredError for StructuralError {
             visitor,
             "cbor-structural-range",
             u128::from(self.offset),
-            &self.kind,
-            self.reservation.as_ref(),
+            &self.cause,
         );
     }
 }
