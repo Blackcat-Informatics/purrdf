@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use purrdf_gts::v2::proof::{self, Assertion, Commitment, Failure, Finding, WriteError};
+use purrdf_gts::v2::proof::{self, Assertion, Commitment, Failure, Finding, Malformed, WriteError};
 use purrdf_hash::hex;
 use purrdf_lex::{cbor::head, json};
 
@@ -200,4 +200,39 @@ fn a_range_can_carry_into_the_highest_peak_without_wrapping_the_count() {
     assert_eq!(output, [0_u8; 0]);
     proof::write_range(&identifiers, 0..1, &mut output).unwrap();
     assert_eq!(output, [0x84, 0, 1, 1, 0x80]);
+}
+
+#[test]
+fn transport_admission_bounds_bytes_without_reordering_wire_findings() {
+    let limit = proof::DETACHED_PROOF_BYTE_LIMIT;
+    let digest_count = limit / (head::head_len(32) + 32) + 1;
+    let mut input = Vec::new();
+    head::write_head(&mut input, head::ARRAY, 3).unwrap();
+    head::write_head(&mut input, head::UNSIGNED, 0).unwrap();
+    head::write_head(&mut input, head::UNSIGNED, 0).unwrap();
+    head::write_head(&mut input, head::ARRAY, digest_count as u64).unwrap();
+    for _ in 0..digest_count {
+        head::write_bytes(&mut input, &[0; 32]).unwrap();
+    }
+    assert_eq!(
+        proof::admit_detached_proof(&input[..limit]),
+        Ok(&input[..limit])
+    );
+    assert_eq!(
+        proof::admit_detached_proof(&input[..=limit]),
+        Err(proof::ProofAdmissionError { length: limit + 1 }),
+    );
+    // With no transport ceiling, shape holds and the zero count comes
+    // before the inadmissible path length in the inclusion procedure.
+    assert_eq!(
+        proof::verify_inclusion(
+            Commitment {
+                count: 1,
+                root: [0; 32]
+            },
+            &[0; 32],
+            &input
+        ),
+        Finding::Malformed(Malformed::Order),
+    );
 }

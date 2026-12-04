@@ -5,6 +5,11 @@
 //!
 //! Proofs bind identifiers to a caller-supplied range root. They do not
 //! authenticate the root or attest to any payload bytes.
+//!
+//! Verification checks the complete record shape before applying any semantic
+//! tests. For untrusted input, check [`DETACHED_PROOF_BYTE_LIMIT`] before
+//! buffering, or call [`admit_detached_proof`] before passing a slice to a
+//! verifier. Admission refusal is separate from the wire finding.
 
 use std::io::{self, Write};
 use std::ops::Range;
@@ -15,6 +20,62 @@ use super::fields::{Fields, write_option, write_uint};
 use super::{DIGEST_LENGTH, WireError, range};
 
 type Digest = [u8; DIGEST_LENGTH];
+
+// A prefix has at most one subtree per height. A general interval has
+// at most two per height, one on each side of its largest subtree.
+const MAX_DIGESTS: u64 = 3 * u64::BITS as u64;
+
+/// A conservative byte ceiling that admits every valid detached proof record.
+///
+/// This does not bound the separate file-extension proof format or the
+/// identifiers supplied alongside a range proof.
+pub const DETACHED_PROOF_BYTE_LIMIT: usize = head::head_len(4)
+    + 3 * head::head_len(u64::MAX)
+    + head::head_len(MAX_DIGESTS)
+    + MAX_DIGESTS as usize * (head::head_len(DIGEST_LENGTH as u64) + DIGEST_LENGTH);
+
+/// The detached proof input exceeds its transport ceiling.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProofAdmissionError {
+    /// Number of encoded bytes the caller supplied.
+    pub length: usize,
+}
+
+impl std::fmt::Display for ProofAdmissionError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            out,
+            "detached GTS proof has {} bytes, exceeding the {DETACHED_PROOF_BYTE_LIMIT}-byte admission limit",
+            self.length
+        )
+    }
+}
+
+impl std::error::Error for ProofAdmissionError {}
+
+impl purrdf_hash::error::StructuredError for ProofAdmissionError {
+    purrdf_hash::error_visit! {
+        @record self { length } => "gts-v2-proof-admission" {
+            "length" => ByteCount(self.length as u128),
+            "limit" => ByteCount(DETACHED_PROOF_BYTE_LIMIT as u128),
+        }
+    }
+}
+
+/// Admit an untrusted detached proof buffer before judging its wire shape.
+///
+/// # Errors
+/// Returns the supplied byte length if it exceeds [`DETACHED_PROOF_BYTE_LIMIT`].
+/// No proof finding is produced by this admission check.
+pub const fn admit_detached_proof(proof: &[u8]) -> Result<&[u8], ProofAdmissionError> {
+    if proof.len() <= DETACHED_PROOF_BYTE_LIMIT {
+        Ok(proof)
+    } else {
+        Err(ProofAdmissionError {
+            length: proof.len(),
+        })
+    }
+}
 
 /// A published root and the leaf count it commits to, including the opener.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -121,11 +182,7 @@ impl Finding {
     }
 }
 
-impl From<Malformed> for Finding {
-    fn from(reason: Malformed) -> Self {
-        Self::Malformed(reason)
-    }
-}
+purrdf_lex::variant_from! { Finding { Malformed(Malformed) } }
 
 #[derive(Clone, Copy)]
 struct Path<'a> {
