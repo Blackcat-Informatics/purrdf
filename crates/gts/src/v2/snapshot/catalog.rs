@@ -136,6 +136,8 @@ pub struct SnapshotSelection {
     dataset: [u8; 32],
     counts: [u64; 3],
     manifest: SnapshotBlock,
+    roots: core::ops::Range<usize>,
+    descriptor_catalog: Option<(u64, SnapshotLocation)>,
 }
 
 impl SnapshotSelection {
@@ -175,11 +177,46 @@ impl SnapshotSelection {
         self.counts
     }
 
+    /// Required-class mask claimed by the manifest and the location of its descriptor catalog.
+    /// Certifying the mask or using descriptor services requires separate evidence.
+    #[must_use]
+    pub const fn descriptor_catalog(&self) -> Option<(u64, SnapshotLocation)> {
+        self.descriptor_catalog
+    }
+
+    pub(super) fn root_fields(&self) -> Fields<'_> {
+        Fields::at(&self.manifest.body()[self.roots.clone()], self.roots.start)
+    }
+
     /// Manifest verified under the selected binding's digest.
     #[must_use]
     pub const fn manifest(&self) -> &SnapshotBlock {
         &self.manifest
     }
+}
+
+fn check_family_roots(f: &mut Fields<'_>, parent: u64) -> Result<(), SnapshotError> {
+    let mut prev = None;
+    for _ in 0..f.array()? {
+        f.record(2)?;
+        let family = f.uint()?;
+        if prev.is_some_and(|v| v >= family) {
+            return Err(SnapshotError::Structure);
+        }
+        prev = Some(family);
+        if f.remaining().first() == Some(&0x82) {
+            f.record(2)?;
+            if f.uint()? != 3 {
+                return Err(SnapshotError::Structure);
+            }
+            for _ in 0..f.array()? {
+                f.closed_value()?;
+            }
+        } else {
+            SnapshotLocation::parse(f, parent)?;
+        }
+    }
+    Ok(())
 }
 
 fn parse_root(
@@ -484,35 +521,27 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
             2 => true,
             _ => return Err(SnapshotError::UnsupportedLayout(revision)),
         };
-        if width != 7 {
+        if !matches!(width, 7 | 8) {
             return Err(SnapshotError::Structure);
         }
         let dataset = *f.fixed_bytes()?;
         let counts = [f.uint()?, f.uint()?, f.uint()?];
+        let start = f.offset();
         if sharded {
             super::native::ShardRoots::read(&mut f, binding.manifest.start)?;
         } else {
-            let mut prev = None;
-            for _ in 0..f.array()? {
-                f.record(2)?;
-                let family = f.uint()?;
-                if prev.is_some_and(|v| v >= family) {
-                    return Err(SnapshotError::Structure);
-                }
-                prev = Some(family);
-                if f.remaining().first() == Some(&0x82) {
-                    f.record(2)?;
-                    if f.uint()? != 3 {
-                        return Err(SnapshotError::Structure);
-                    }
-                    for _ in 0..f.array()? {
-                        f.closed_value()?;
-                    }
-                } else {
-                    SnapshotLocation::parse(&mut f, binding.manifest.start)?;
-                }
-            }
+            check_family_roots(&mut f, binding.manifest.start)?;
         }
+        let roots = start..f.offset();
+        let descriptor_catalog = if width == 8 {
+            f.record(2)?;
+            Some((
+                f.uint()?,
+                parse_page_location(&mut f, binding.manifest.start)?,
+            ))
+        } else {
+            None
+        };
         f.finish()?;
         if let Some(selector) = selector {
             let candidate = match selector {
@@ -538,6 +567,8 @@ impl<R: SnapshotRangeInput> SnapshotReader<R> {
             dataset,
             counts,
             manifest,
+            roots,
+            descriptor_catalog,
         }))
     }
 

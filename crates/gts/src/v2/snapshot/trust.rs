@@ -151,7 +151,11 @@ impl<'a> SelectedSnapshot<'a> {
         let mut r = Fields::new(payload);
         r.record(2)?;
         code(&mut r, 2)?; // Native block role.
-        r.record(7)?;
+        let offset = r.offset();
+        let width = r.array()?;
+        if !matches!(width, 7 | 8) {
+            return Err(WireError::new(MalformedReason::WrongLength, offset));
+        }
         code(&mut r, 0)?; // Manifest block.
         if r.uint()? != self.scope.layout_revision || r.fixed_bytes::<32>()? != &self.dataset {
             return Ok(false);
@@ -186,6 +190,20 @@ impl<'a> SelectedSnapshot<'a> {
                     }
                 }
                 _ => return Ok(false),
+            }
+        }
+        if width == 8 {
+            r.record(2)?;
+            r.uint()?; // The mask is certified separately from these families.
+            r.record(4)?;
+            r.fixed_bytes::<32>()?;
+            let distance = r.uint()?;
+            let encoded = r.uint()?;
+            let decoded = r.uint()?;
+            // This detached payload has no absolute offset. Selection checks
+            // that the entire referenced page lies in the representation.
+            if encoded == 0 || encoded > distance || encoded.max(decoded) > super::catalog::PAGE {
+                return Ok(false);
             }
         }
         r.finish()?;
