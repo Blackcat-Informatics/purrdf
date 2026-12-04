@@ -158,6 +158,22 @@ impl RdfGraph<'_> {
         keys: impl Iterator<Item = KeyFindingReason>,
         sink: &mut W,
     ) -> io::Result<()> {
+        let (signatures, findings) = self.retained_frame_evidence(wire, parity, keys)?;
+        let rebuilds = at_offset(&self.rebuilds, wire.offset, |rebuild| rebuild.offset);
+        FrameReport::from(wire).write(
+            sink,
+            signatures,
+            |sink| write_rebuilds(rebuilds, sink),
+            findings.into_iter(),
+        )
+    }
+
+    pub(super) fn retained_frame_evidence(
+        &self,
+        wire: FrameWireResult,
+        parity: impl Iterator<Item = ParityFindingKind>,
+        keys: impl Iterator<Item = KeyFindingReason>,
+    ) -> io::Result<(&[SignatureCheck], Vec<WireFinding>)> {
         let (segment, position) = (wire.segment, wire.position);
         let signatures = self
             .signatures
@@ -166,14 +182,8 @@ impl RdfGraph<'_> {
             })
             .ok()
             .map_or(&[][..], |index| self.signatures[index].checks.as_slice());
-        let rebuilds = at_offset(&self.rebuilds, wire.offset, |rebuild| rebuild.offset);
         let findings = self.ordered_frame_findings(wire, signatures, parity, keys)?;
-        FrameReport::from(wire).write(
-            sink,
-            signatures,
-            |sink| write_rebuilds(rebuilds, sink),
-            findings.into_iter(),
-        )
+        Ok((signatures, findings))
     }
 
     fn ordered_frame_findings(

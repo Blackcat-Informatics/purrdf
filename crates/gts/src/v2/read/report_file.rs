@@ -91,17 +91,7 @@ impl RdfGraph<'_> {
             .err()
             .map(|refusal| labelling_finding(refusal))
             .transpose()?;
-        let mut parity_by_offset = Vec::new();
-        parity_by_offset
-            .try_reserve_exact(self.parity_findings.len())
-            .map_err(allocation)?;
-        parity_by_offset.extend(0..self.parity_findings.len());
-        parity_by_offset.sort_unstable_by_key(|&index| (self.parity_findings[index].offset, index));
-        let mut keys = Vec::new();
-        keys.try_reserve_exact(self.key_findings.len())
-            .map_err(allocation)?;
-        keys.extend_from_slice(&self.key_findings);
-        keys.sort_unstable_by_key(|&(segment, finding)| (segment, finding.position));
+        let indexes = self.report_indexes()?;
         sink.write_all(&[0x87, 2])?;
         array(sink, self.segments_with_extents().count())?;
         for segment in self.segments_with_extents() {
@@ -109,11 +99,11 @@ impl RdfGraph<'_> {
                 .segments
                 .binary_search_by_key(&segment.ordinal, |label| label.segment)
                 .map_err(|_| missing("GTS segment has no labelling report"))?;
-            let segment_keys = at_offset(&keys, segment.ordinal, |&(ordinal, _)| ordinal);
+            let segment_keys = at_offset(&indexes.keys, segment.ordinal, |&(ordinal, _)| ordinal);
             self.write_segment_result(
                 &segment,
                 &report.segments[index],
-                &parity_by_offset,
+                &indexes.parity_by_offset,
                 segment_keys,
                 sink,
             )?;
@@ -135,6 +125,80 @@ impl RdfGraph<'_> {
         self.visibility.write_read_result(sink)?;
         sink.write_all(&[self.end.wire_code()])?;
         uint(sink, self.left_out)
+    }
+
+    fn report_indexes(&self) -> io::Result<ReportIndexes> {
+        let mut parity_by_offset = Vec::new();
+        parity_by_offset
+            .try_reserve_exact(self.parity_findings.len())
+            .map_err(allocation)?;
+        parity_by_offset.extend(0..self.parity_findings.len());
+        parity_by_offset.sort_unstable_by_key(|&index| (self.parity_findings[index].offset, index));
+        let mut keys = Vec::new();
+        keys.try_reserve_exact(self.key_findings.len())
+            .map_err(allocation)?;
+        keys.extend_from_slice(&self.key_findings);
+        keys.sort_unstable_by_key(|&(segment, finding)| (segment, finding.position));
+        Ok(ReportIndexes {
+            parity_by_offset,
+            keys,
+        })
+    }
+
+    fn frame_parity<'a>(
+        &'a self,
+        frame: FrameWireResult,
+        indexes: &'a [usize],
+    ) -> impl Iterator<Item = crate::v2::ParityFindingKind> + 'a {
+        let entries = if frame.frame_type == Some(FrameType::Parity as u64) {
+            at_offset(indexes, frame.offset, |&index| {
+                self.parity_findings[index].offset
+            })
+        } else {
+            &[]
+        };
+        entries
+            .iter()
+            .map(|&index| self.parity_findings[index].kind)
+    }
+
+    /// P9 checks the same P7 integrity and findings reported by the whole reader.
+    pub(super) fn conversion_integrity(&self, label: &SegmentContentLabelling) -> io::Result<bool> {
+        let mut segments = self.segments_with_extents();
+        let Some(segment) = segments.next() else {
+            return Ok(false);
+        };
+        if segments.next().is_some()
+            || self
+                .framing_findings()
+                .map_err(allocation)?
+                .into_iter()
+                .any(|finding| finding.wire_fields().prevents_conversion())
+        {
+            return Ok(false);
+        }
+        let indexes = self.report_indexes()?;
+        let frames = at_offset(&self.frame_wire, segment.ordinal, |frame| frame.segment);
+        let findings =
+            self.segment_report_findings(&segment, label, frames, &indexes.parity_by_offset)?;
+        if self.segment_integrity(&segment, frames, &findings, &indexes.keys) != 1
+            || findings
+                .into_iter()
+                .any(|(_, finding)| finding.prevents_conversion())
+        {
+            return Ok(false);
+        }
+        for &frame in frames {
+            let (_, findings) = self.retained_frame_evidence(
+                frame,
+                self.frame_parity(frame, &indexes.parity_by_offset),
+                frame_keys(frame, &indexes.keys),
+            )?;
+            if findings.into_iter().any(WireFinding::prevents_conversion) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn write_segment_result<W: Write + ?Sized>(
@@ -201,21 +265,10 @@ impl RdfGraph<'_> {
         )?;
         array(sink, frames.len())?;
         for &frame in frames {
-            let parity = if frame.frame_type == Some(FrameType::Parity as u64) {
-                at_offset(parity_by_offset, frame.offset, |&index| {
-                    self.parity_findings[index].offset
-                })
-            } else {
-                &[]
-            };
             self.write_retained_frame_result(
                 frame,
-                parity.iter().map(|&index| self.parity_findings[index].kind),
-                at_offset(keys, frame.position as u64, |&(_, finding)| {
-                    finding.position
-                })
-                .iter()
-                .map(|&(_, finding)| finding.reason),
+                self.frame_parity(frame, parity_by_offset),
+                frame_keys(frame, keys),
                 sink,
             )?;
         }
@@ -519,6 +572,22 @@ impl RdfGraph<'_> {
         }
         Ok(())
     }
+}
+
+struct ReportIndexes {
+    parity_by_offset: Vec<usize>,
+    keys: Vec<(u64, KeyFinding)>,
+}
+
+fn frame_keys(
+    frame: FrameWireResult,
+    keys: &[(u64, KeyFinding)],
+) -> impl Iterator<Item = KeyFindingReason> + '_ {
+    at_offset(keys, frame.position as u64, |&(_, finding)| {
+        finding.position
+    })
+    .iter()
+    .map(|&(_, finding)| finding.reason)
 }
 
 fn storage_record(

@@ -6,13 +6,13 @@
 use core::fmt;
 use std::{collections::TryReserveError, error::Error, io, ops::Range};
 
-use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
+use purrdf_core::canonical_labelling::{LabellingCapacity, Limit, Refusal, ViewError};
 use purrdf_hash::blake3;
 use purrdf_lex::cbor::{self, StructuralItem, head};
 
 use crate::{
     FastMap,
-    reader::{Codec, PayloadError, payload::FixedTransformAdmission},
+    reader::{Codec, PayloadCause, PayloadError, payload::FixedTransformAdmission},
     v2::{
         self, ContentError, ConversionRead, DetectionCapacity, ReadFailure, ReadGraph,
         ReadLabellingLimits, ReadLimits, SegmentWriteError,
@@ -115,7 +115,7 @@ pub struct ConversionProofChecks {
     pub source_structure: ConversionProofCheck,
     /// The supplied result is an admitted canonical result with the proved content.
     pub result_content: ConversionProofCheck,
-    /// The mapped source fold has the proved content.
+    /// The mapped source fold has the proved content and preserves source visibility.
     pub mapped_content: ConversionProofCheck,
 }
 
@@ -218,10 +218,13 @@ enum SourceItem<'a> {
     Unframed(Range<u64>),
 }
 
-struct SourceRead<'a> {
-    digest: [u8; 32],
-    items: Vec<SourceItem<'a>>,
-    extents: Vec<Range<u64>>,
+impl SourceItem<'_> {
+    fn extent(&self) -> &Range<u64> {
+        match self {
+            Self::Complete(item) => &item.extent,
+            Self::Unframed(extent) => extent,
+        }
+    }
 }
 
 /// Convert one complete first-generation file to a verified canonical v2 file.
@@ -232,17 +235,26 @@ pub fn convert(
     source: &[u8],
     capacity: ConversionCapacity,
 ) -> Result<ConversionOutcome, ConversionError> {
-    let first = read_source(source)?;
-    let second = read_source(source)?;
-    if first.digest != second.digest
-        || first.extents.len() != second.extents.len()
-        || first.extents != second.extents
-    {
+    // Each cursor frames the same immutable source independently. Compare its
+    // exact item boundaries as they arrive; neither read retains a file-sized
+    // item table. A tentative stop is private until both reads reach the end.
+    let first_digest = blake3::derive_key(SOURCE_BYTES_CONTEXT, source);
+    let mut first = source_items(source);
+    let mut extents_agree = true;
+    let mut second = source_items(source).inspect(|item| {
+        extents_agree &= first
+            .next()
+            .is_some_and(|other| other.extent() == item.extent());
+    });
+    let admission = fold_source(&mut second, source, capacity);
+    second.for_each(drop);
+    let first_remaining = first.count();
+    let source_digest = blake3::derive_key(SOURCE_BYTES_CONTEXT, source);
+    if first_digest != source_digest || first_remaining != 0 || !extents_agree {
         return Err(stop(ConversionReason::SourceNotDeterministic, 0));
     }
-    let source_digest = second.digest;
 
-    let (mapped, source_segments, source_signatures) = fold_source(second, source, capacity)?;
+    let (mapped, source_segments, source_signatures) = admission?;
     let (result, source_content) = mapped.canonical(|constructed| {
         let mut source_capacity =
             LabellingCapacity::new(capacity.labelled_lines, capacity.labelled_bytes_per_read);
@@ -296,16 +308,13 @@ pub fn verify_conversion_proof(
     capacity: ConversionCapacity,
 ) -> Result<ConversionProofChecks, ConversionError> {
     let source_bytes = blake3::derive_key(SOURCE_BYTES_CONTEXT, source) == proof.source_bytes;
-    let result_content = match read_result(result, capacity) {
-        Ok(content) => content == proof.content,
-        Err(ConversionError::Stopped(_)) => false,
-        Err(error @ ConversionError::Physical(_)) => return Err(error),
-    };
+    let result_content = proof_digest_holds(read_result(result, capacity), proof.content)?;
     let (source_structure, mapped_content) =
-        match fold_source(read_source(source)?, source, capacity) {
+        match fold_source(source_items(source), source, capacity) {
             Ok((mapped, segments, signatures)) => (
                 segments == proof.source_segments && signatures == proof.source_signatures,
-                mapped_content_digest(&mapped, capacity)? == proof.content,
+                proof_digest_holds(mapped_content_digest(&mapped, capacity), proof.content)?
+                    && visibility::mismatch_offset(&mapped)?.is_none(),
             ),
             Err(ConversionError::Stopped(_)) => (false, false),
             Err(error @ ConversionError::Physical(_)) => return Err(error),
@@ -317,6 +326,17 @@ pub fn verify_conversion_proof(
         result_content: ConversionProofCheck::from(result_content),
         mapped_content: ConversionProofCheck::from(mapped_content),
     })
+}
+
+fn proof_digest_holds(
+    observed: Result<[u8; 32], ConversionError>,
+    expected: [u8; 32],
+) -> Result<bool, ConversionError> {
+    match observed {
+        Ok(digest) => Ok(digest == expected),
+        Err(ConversionError::Stopped(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 fn mapped_content_digest(
@@ -334,52 +354,37 @@ fn mapped_content_digest(
     })
 }
 
-fn read_source(source: &[u8]) -> Result<SourceRead<'_>, ConversionError> {
+fn source_items(source: &[u8]) -> impl Iterator<Item = SourceItem<'_>> {
     let mut cursor = ConversionItems::new(source);
-    let mut items = Vec::new();
-    let mut extents = Vec::new();
-    while let Some(item) = cursor.next() {
-        items.try_reserve(1).map_err(physical)?;
-        extents.try_reserve(1).map_err(physical)?;
-        match item {
-            ConversionItem::Complete {
-                extent,
-                fields,
-                header,
-                has_signature,
-            } => {
-                extents.push(extent.clone());
-                items.push(SourceItem::Complete(CompleteItem {
-                    extent,
-                    fields,
-                    header,
-                    has_signature,
-                }));
-            }
-            ConversionItem::Unframed { extent, failure } => {
-                let _structural_cause = failure.cause.kind();
-                extents.push(extent.clone());
-                items.push(SourceItem::Unframed(extent));
-            }
+    std::iter::from_fn(move || cursor.next()).map(|item| match item {
+        ConversionItem::Complete {
+            extent,
+            fields,
+            header,
+            has_signature,
+        } => SourceItem::Complete(CompleteItem {
+            extent,
+            fields,
+            header,
+            has_signature,
+        }),
+        ConversionItem::Unframed { extent, failure } => {
+            let _structural_cause = failure.cause.kind();
+            SourceItem::Unframed(extent)
         }
-    }
-    Ok(SourceRead {
-        digest: blake3::derive_key(SOURCE_BYTES_CONTEXT, source),
-        items,
-        extents,
     })
 }
 
 fn fold_source<'a>(
-    read: SourceRead<'a>,
+    read: impl Iterator<Item = SourceItem<'a>>,
     source: &'a [u8],
     capacity: ConversionCapacity,
 ) -> Result<(file::MappedFile<'a>, u64, u64), ConversionError> {
-    if read.items.is_empty() {
+    let mut items = read.enumerate().peekable();
+    if items.peek().is_none() {
         return Err(stop(ConversionReason::SourceDamaged, 0));
     }
     let mut fold = SourceFold::default();
-    let mut items = read.items.into_iter().enumerate().peekable();
     while let Some((ordinal, item)) = items.next() {
         let extent = match &item {
             SourceItem::Complete(item) => {
@@ -682,6 +687,16 @@ impl<'a> SourceFold<'a> {
                 if let Some(decoded) = error.decoded_extent() {
                     charge(decoded)?;
                 }
+                let physical_cbor = match &error {
+                    PayloadError::Damaged(PayloadCause::Cbor(cause)) => cause.source().is_some(),
+                    PayloadError::Damaged(PayloadCause::DecodedCbor { cause, .. }) => {
+                        cause.source().is_some()
+                    }
+                    _ => false,
+                };
+                if physical_cbor {
+                    return Err(physical(error));
+                }
                 Ok(None)
             }
             Err(error) => Err(map_payload_error(error, offset)),
@@ -851,15 +866,32 @@ fn read_result(result: &[u8], capacity: ConversionCapacity) -> Result<[u8; 32], 
             work: Limit::new(capacity.labelling_units),
         }),
     };
-    let graph = match v2::read_with_limits(result, limits) {
-        Ok(ReadGraph::Second(graph)) => graph,
-        Ok(ReadGraph::First(_)) => return Err(stop(ConversionReason::ContentMismatch, 0)),
+    let signatures = v2::SignatureInputs::default();
+    let graph = match v2::read_second_only_with_file_outcome(result, limits, &signatures, None) {
+        Ok(v2::WholeFileRead::Opened(file)) => {
+            let ReadGraph::Second(graph) = file.graph else {
+                return Err(stop(ConversionReason::ContentMismatch, 0));
+            };
+            graph
+        }
+        Ok(v2::WholeFileRead::Unopened(file)) => {
+            let reason = if matches!(file.finding(), v2::FileFinding::ItemCount(_))
+                || matches!(
+                    file.recovery_finding(),
+                    Some(v2::FileFinding::RecoveryCapacity { .. })
+                ) {
+                ConversionReason::SourceExceedsCapacity
+            } else {
+                ConversionReason::ContentMismatch
+            };
+            return Err(stop(reason, 0));
+        }
         Err(error) if result_capacity_failure(&error.failure) => {
             return Err(stop(ConversionReason::SourceExceedsCapacity, 0));
         }
         Err(error) => return Err(ConversionError::Physical(Box::new(error))),
     };
-    match graph.conversion_read() {
+    match graph.conversion_read().map_err(physical)? {
         ConversionRead::Capacity => Err(stop(ConversionReason::SourceExceedsCapacity, 0)),
         ConversionRead::Mismatch => Err(stop(ConversionReason::ContentMismatch, 0)),
         ConversionRead::Verified(digest) => Ok(digest),
@@ -878,7 +910,6 @@ fn result_capacity_failure(failure: &ReadFailure) -> bool {
             )
             | ReadFailure::Content(ContentError::FormedCapacity(_))
             | ReadFailure::RebuildCapacity(_)
-            | ReadFailure::Labelling(_)
             | ReadFailure::RecoveryRefused(_)
     )
 }
@@ -922,6 +953,9 @@ fn finding_reason(finding: Finding) -> ConversionReason {
 }
 
 fn classify_decode(error: &cbor::DecodeError, offset: u64) -> ConversionError {
+    if error.source().is_some() {
+        return physical(error.clone());
+    }
     let reason = if error.kind() == cbor::DecodeErrorKind::InvalidUtf8 {
         ConversionReason::UnrepresentableTerm
     } else {
@@ -932,9 +966,10 @@ fn classify_decode(error: &cbor::DecodeError, offset: u64) -> ConversionError {
 
 fn map_write_error(error: SegmentWriteError) -> ConversionError {
     match error {
-        SegmentWriteError::Labelling(_) | SegmentWriteError::SourceLabelling(_) => {
-            stop(ConversionReason::SourceExceedsCapacity, 0)
-        }
+        SegmentWriteError::Labelling(
+            ViewError::Lowering(_)
+            | ViewError::Refused(Refusal::Width { .. } | Refusal::Limit { .. }),
+        ) => stop(ConversionReason::SourceExceedsCapacity, 0),
         SegmentWriteError::IncompleteFold => stop(ConversionReason::ContentMismatch, 0),
         error => physical(error),
     }
@@ -1531,6 +1566,30 @@ mod tests {
         first.add_blob(b"nine lives", Some("text/plain"), None);
         let first_source = first.into_bytes();
         let first = convert(&first_source, ConversionCapacity::default()).unwrap();
+        let constrained = ConversionCapacity {
+            labelled_lines: 0,
+            ..ConversionCapacity::default()
+        };
+        let limited =
+            verify_conversion_proof(&first_source, &first.result, first.proof, constrained)
+                .unwrap();
+        assert!(limited.source_bytes.holds() && limited.source_structure.holds());
+        assert!(!limited.result_content.holds() && !limited.mapped_content.holds());
+        for unopened in [&[][..], first_source.as_slice()] {
+            let checks = verify_conversion_proof(
+                &first_source,
+                unopened,
+                first.proof,
+                ConversionCapacity::default(),
+            )
+            .unwrap();
+            assert_eq!(checks.result_content, ConversionProofCheck::Fails);
+            assert!(
+                checks.source_bytes.holds()
+                    && checks.source_structure.holds()
+                    && checks.mapped_content.holds()
+            );
+        }
 
         let mut second = Writer::new("generic");
         second.add_blob(b"eight lives", Some("text/plain"), None);
@@ -1828,6 +1887,68 @@ mod tests {
                 outcome.unwrap();
             }
         }
+    }
+
+    #[test]
+    fn result_admission_uses_p7_parity_severity_and_integrity() {
+        let source = Writer::new("generic").into_bytes();
+        let converted = convert(&source, ConversionCapacity::default()).unwrap();
+        let limits = ReadLimits {
+            labelling: Some(ReadLabellingLimits::default()),
+            ..ReadLimits::default()
+        };
+        let ReadGraph::Second(mut graph) = v2::read_with_limits(&converted.result, limits).unwrap()
+        else {
+            panic!("expected the converted generation");
+        };
+        let parity = graph
+            .frame_wire
+            .iter_mut()
+            .find(|frame| frame.frame_type == Some(v2::FrameType::Parity as u64))
+            .unwrap();
+        parity.payload = v2::PayloadOutcome::Damaged;
+        let offset = parity.offset;
+        graph.parity_findings.push(v2::ParityFinding {
+            offset,
+            kind: v2::ParityFindingKind::Damaged,
+        });
+        assert!(matches!(
+            graph.conversion_read().unwrap(),
+            ConversionRead::Verified(_)
+        ));
+        graph.parity_findings.push(v2::ParityFinding {
+            offset,
+            kind: v2::ParityFindingKind::ParityMismatch(1),
+        });
+        assert!(matches!(
+            graph.conversion_read().unwrap(),
+            ConversionRead::Mismatch
+        ));
+    }
+
+    #[test]
+    fn source_framing_keeps_bounded_working_storage_after_an_item_refusal() {
+        let header = Writer::new("generic").into_bytes();
+        let mut capacity = ConversionCapacity::default();
+        capacity.read.items = 1;
+        let peak = |segments| {
+            let bytes = header.repeat(segments);
+            let window = purrdf_alloc_probe::CurrentThreadWindow::open();
+            let result = convert(&bytes, capacity);
+            let measurement = window.close();
+            assert!(
+                matches!(result, Err(ConversionError::Stopped(ConversionStop {
+                reason: ConversionReason::SourceExceedsCapacity, offset
+            })) if offset == header.len() as u64)
+            );
+            measurement.peak_working_bytes
+        };
+        let short = peak(2);
+        let long = peak(64);
+        assert!(
+            long <= short,
+            "two segments used {short} bytes, 64 used {long}"
+        );
     }
 
     #[test]
