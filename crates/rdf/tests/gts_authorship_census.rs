@@ -15,14 +15,14 @@
 //! `bindings/*/src`, in two rules:
 //!
 //!   RULE 1 — `Writer`'s public constructor set is exactly
-//!            `{new, deterministic, with_layout, with_options}` (header-MINTING)
+//!            `{new, deterministic, deterministic_owned, with_layout, with_options}` (header-MINTING)
 //!            plus `{appending, appending_with_limits}` (segment-CONTINUING,
 //!            mint no header and so make no authoring choices — they adopt the
-//!            ones already on the wire). A fifth minting constructor must be
+//!            ones already on the wire). A new minting constructor must be
 //!            added here on purpose.
 //!
 //!   RULE 2 — the set of `(file, enclosing fn)` production call sites of those
-//!            four minting constructors is exactly [`AUTHORSHIP_SITES`]. This is
+//!            minting constructors is exactly [`AUTHORSHIP_SITES`]. This is
 //!            the census proper: the complete list of functions in this
 //!            repository that can bring a GTS segment header into existence.
 //!
@@ -43,7 +43,13 @@ use syn::visit::{self, Visit};
 
 /// The `Writer` constructors that MINT a new segment header, and therefore
 /// decide the pack's `WriterOptions` (dictionaries, declared level, layout).
-const MINTING_CONSTRUCTORS: [&str; 4] = ["new", "deterministic", "with_layout", "with_options"];
+const MINTING_CONSTRUCTORS: [&str; 5] = [
+    "new",
+    "deterministic",
+    "deterministic_owned",
+    "with_layout",
+    "with_options",
+];
 
 /// The `Writer` constructors that do NOT mint a header. The appending
 /// constructors continue an existing segment and adopt the catalog/dictionaries
@@ -65,7 +71,7 @@ const CONTINUING_CONSTRUCTORS: [&str; 2] = ["appending", "appending_with_limits"
 /// narrower producers — a bundle emitter, an archive packer, an example store,
 /// and the frozen-vector fixtures — each of which is still a way to mint a
 /// header and so still belongs in the census.
-const AUTHORSHIP_SITES: [(&str, &str); 9] = [
+const AUTHORSHIP_SITES: [(&str, &str); 10] = [
     // §10.1 streamable compaction: authors a pack under a `DictPlan`.
     ("crates/gts/src/compact.rs", "compact_streamable_impl"),
     // The append-only agent-memory example store (mints the header once, then
@@ -74,6 +80,9 @@ const AUTHORSHIP_SITES: [(&str, &str); 9] = [
     // The `files` profile archive packers.
     ("crates/gts/src/files.rs", "pack_to_writer"),
     ("crates/gts/src/files.rs", "build_entries_v2_prefix"),
+    // Both deterministic constructors mint here without dictionaries or a
+    // declared Zstandard level. Only ownership of term storage differs.
+    ("crates/gts/src/writer.rs", "deterministic_frames"),
     // The single-shot snapshot-bundle authoring helper.
     ("crates/gts/src/writer.rs", "snapshot_from_graph"),
     // The `dist` snapshot-bundle emitter, driven by a `MediumPlan`.
