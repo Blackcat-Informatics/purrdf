@@ -284,19 +284,38 @@ struct WholeReadCharge {
 
 impl WholeReadCharge {
     /// Reduce only the read-wide fields shared with nested readers.
-    fn deduct_from(&self, mut limits: ReadLimits) -> Option<ReadLimits> {
+    fn deduct_from(&self, mut limits: ReadLimits) -> Result<ReadLimits, ReadFailure> {
+        let deduct = |allowance: u64, charged: u64, field| {
+            allowance
+                .checked_sub(charged)
+                .ok_or(ReadFailure::BundleCharge {
+                    field,
+                    allowance,
+                    charged,
+                })
+        };
         let capacity = &mut limits.second_generation;
-        capacity.items = capacity.items.checked_sub(self.items)?;
-        capacity.payload.decoded_bytes_per_read = capacity
-            .payload
-            .decoded_bytes_per_read
-            .checked_sub(self.decoded)?;
-        capacity.rebuilt_bytes = capacity.rebuilt_bytes.checked_sub(self.rebuilt)?;
-        capacity.formed_bytes = capacity.formed_bytes.checked_sub(self.formed)?;
+        capacity.items = deduct(capacity.items, self.items, "items_per_read")?;
+        capacity.payload.decoded_bytes_per_read = deduct(
+            capacity.payload.decoded_bytes_per_read,
+            self.decoded,
+            "decoded_bytes_per_read",
+        )?;
+        capacity.rebuilt_bytes = deduct(
+            capacity.rebuilt_bytes,
+            self.rebuilt,
+            "rebuilt_bytes_per_read",
+        )?;
+        capacity.formed_bytes =
+            deduct(capacity.formed_bytes, self.formed, "formed_bytes_per_read")?;
         if let Some(labelling) = &mut limits.labelling {
-            labelling.bytes_per_read = labelling.bytes_per_read.checked_sub(self.labelled)?;
+            labelling.bytes_per_read = deduct(
+                labelling.bytes_per_read,
+                self.labelled,
+                "labelled_bytes_per_read",
+            )?;
         }
-        Some(limits)
+        Ok(limits)
     }
 }
 
@@ -1028,6 +1047,17 @@ pub enum ReadFailure {
     Labelling(Box<ReadLabellingError>),
     /// The report for the nested read could not be retained.
     BundleReport(purrdf_hash::error::IoFailure),
+    /// The work receipt disagrees with the allowance supplied to the reader.
+    BundleCharge {
+        /// P7 capacity field being deducted.
+        field: &'static str,
+        /// Amount available to the read.
+        allowance: u64,
+        /// Amount charged by the read.
+        charged: u64,
+    },
+    /// A borrowed nested blob lies outside the bytes of its parent read.
+    BundleBlobRange,
     /// Some definitions could not be read.
     Definitions(DefinitionFindings),
     /// Some rows could not be resolved.
@@ -1109,6 +1139,17 @@ impl fmt::Display for ReadFailure {
             Self::Fold(error) => error.fmt(f),
             Self::Labelling(error) => error.fmt(f),
             Self::BundleReport(error) => error.fmt(f),
+            Self::BundleCharge {
+                field,
+                allowance,
+                charged,
+            } => {
+                write!(
+                    f,
+                    "Bundle read charged {charged} against {field} allowance {allowance}"
+                )
+            }
+            Self::BundleBlobRange => f.write_str("nested blob does not lie in its source"),
             Self::Signature(error) => error.fmt(f),
             Self::Seal(error) => error.fmt(f),
             Self::UnavailableHash(algorithm) => {

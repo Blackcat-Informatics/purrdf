@@ -373,31 +373,25 @@ impl Body {
         }
     }
 
-    fn child(&self, input: &[u8], child: Cow<'_, [u8]>) -> io::Result<ChildBody> {
+    fn child(&self, input: &[u8], child: Cow<'_, [u8]>) -> Result<ChildBody, ReadFailure> {
         if child.is_empty() {
             return Ok(ChildBody::Reused(Self::Empty));
         }
         match child {
             Cow::Owned(bytes) => Ok(ChildBody::Decoded(bytes)),
             Cow::Borrowed(bytes) => {
-                let invalid = || {
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "nested blob does not lie in its source",
-                    )
-                };
                 let Self::Slice { owner, extent } = self else {
-                    return Err(invalid());
+                    return Err(ReadFailure::BundleBlobRange);
                 };
                 let offset = bytes
                     .as_ptr()
                     .addr()
                     .checked_sub(input.as_ptr().addr())
-                    .ok_or_else(invalid)?;
+                    .ok_or(ReadFailure::BundleBlobRange)?;
                 let end = offset
                     .checked_add(bytes.len())
                     .filter(|&end| end <= input.len())
-                    .ok_or_else(invalid)?;
+                    .ok_or(ReadFailure::BundleBlobRange)?;
                 Ok(ChildBody::Reused(Self::Slice {
                     owner: *owner,
                     // The subrange lies in input, itself exactly this extent.
@@ -621,12 +615,9 @@ fn storage(error: TryReserveError) -> ReadError {
 }
 
 fn apply_charge(charge: WholeReadCharge, allowance: &mut ReadLimits) -> Result<(), ReadError> {
-    *allowance = charge.deduct_from(*allowance).ok_or_else(|| {
-        io_failure(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "nested read exceeded a shared allowance",
-        ))
-    })?;
+    *allowance = charge
+        .deduct_from(*allowance)
+        .map_err(|failure| ReadError { offset: 0, failure })?;
     Ok(())
 }
 
@@ -729,7 +720,8 @@ fn visit(
                                         std::mem::take(&mut graph.blobs[target.verified].bytes);
                                     outgoing.push((
                                         target.digest,
-                                        body.child(input, bytes).map_err(io_failure)?,
+                                        body.child(input, bytes)
+                                            .map_err(|failure| ReadError { offset: 0, failure })?,
                                     ));
                                 }
                             }

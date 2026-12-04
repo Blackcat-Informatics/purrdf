@@ -72,6 +72,55 @@ fn segment_authoring_uses_source_read_limits_for_nested_bytes() {
 }
 
 #[test]
+fn bundle_labelling_refusal_stays_in_nested_result_without_preventing_authoring() {
+    use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
+    use purrdf_gts::v2::ReadLabellingLimits;
+
+    let input = include_bytes!("fixtures/v2/PF-bundle/bundle-shared-labelled.bin");
+    let keys = SignatureInputs::default();
+    // Each nested file's own fold and file fold weigh 86 bytes apiece.
+    for bytes_per_read in [171, 172] {
+        let mut limits = ReadLimits::default();
+        limits.labelling = Some(ReadLabellingLimits {
+            bytes_per_read,
+            ..ReadLabellingLimits::default()
+        });
+        let read = read_second_only_with_file_outcome(input, limits, &keys, None).unwrap();
+        let mut sidecar = Vec::new();
+        read.write_nested_results(&mut sidecar, |_| panic!("expected generation 2"))
+            .unwrap();
+        let results = decode_deterministic(&sidecar, Limits::DEFAULT).unwrap();
+        let record = results.as_array().unwrap()[0].as_array().unwrap();
+        let file_result = record[2].as_array().unwrap()[6].as_array().unwrap();
+        let refused_weight = file_result[2].as_array().unwrap().iter().any(|entry| {
+            let fields = entry.as_array().unwrap();
+            fields[0] == Value::from(26_u64)
+                && fields[1] == Value::Array(vec![Value::from(2_u64), Value::from(91_u64)])
+        });
+        assert_eq!(refused_weight, bytes_per_read == 171);
+        let WholeFileRead::Opened(file) = read else {
+            panic!("fixture did not open");
+        };
+        let ReadGraph::Second(graph) = file.graph else {
+            panic!("fixture did not dispatch to generation 2");
+        };
+        let mut bytes = Vec::new();
+        let result = compact(
+            &graph,
+            Some(Profile::Bundle),
+            Limit::new(u64::MAX),
+            &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+            &mut bytes,
+        );
+        assert!(matches!(
+            result.unwrap().outcome,
+            CompactionOutcome::Written(_)
+        ));
+        assert_ne!(bytes.as_slice(), &[] as &[u8]);
+    }
+}
+
+#[test]
 fn nested_names_are_ordered_and_shared_names_read_once() {
     let input = include_bytes!("fixtures/v2/PF-bundle/bundle-read-order.bin");
     let keys = SignatureInputs::default();
