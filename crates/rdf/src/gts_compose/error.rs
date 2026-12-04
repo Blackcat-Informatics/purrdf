@@ -182,8 +182,13 @@ impl std::fmt::Display for IngestCheckpoint {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum GtsIngestError {
-    /// Retaining native evidence physically failed.
+    /// The snapshot term space or native evidence storage was exhausted.
     Storage(StorageError),
+    /// A canonical named graph id cannot share the packed default graph sentinel.
+    PackedGraphId {
+        /// Canonical term id of the graph name.
+        id: u32,
+    },
     /// Forward or reverse source dictionary access failed.
     SourceRead {
         /// Original source read failure.
@@ -249,6 +254,7 @@ purrdf_lex::variant_from!(GtsIngestError { Storage(StorageError) });
 impl StructuredError for GtsIngestError {
     purrdf_hash::error_visit! {
         Storage(cause) => "gts-ingest-storage" { "cause" => Cause(cause) },
+        PackedGraphId { id } => "gts-ingest-packed-graph-id" { "id" => Unsigned(u128::from(*id)) },
         SourceRead { cause } => "gts-ingest-source-read" { "cause" => Cause(&***cause) },
         ViewNotReady { checkpoint, cause } => "gts-ingest-view-not-ready" { "checkpoint" => Record(checkpoint), "cause" => Cause(&***cause) },
         UnrepresentableTerm { position, term } => "gts-ingest-unrepresentable-term" { "position" => Text(position), "term" => Record(term) },
@@ -263,6 +269,10 @@ impl std::fmt::Display for GtsIngestError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Storage(cause) => cause.fmt(f),
+            Self::PackedGraphId { id } => write!(
+                f,
+                "snapshot named graph id {id} exceeds the packed graph field, which reserves zero for the default graph"
+            ),
             Self::SourceRead { cause } => write!(f, "snapshot source read failed: {}", &***cause),
             Self::ViewNotReady { checkpoint, cause } => write!(
                 f,

@@ -30,8 +30,8 @@ use std::hash::BuildHasher;
 use purrdf_core::hash::table::HashTable;
 use purrdf_gts::model::{AnnotationRow, ReifierRow, Term, TermKind, is_literal_direction};
 use purrdf_gts::wire::digest_label;
-use purrdf_gts::writer::Writer;
-use purrdf_lex::allocation::{Admission, Memory, StorageError};
+use purrdf_gts::writer::{Writer, term_into_wire};
+use purrdf_lex::allocation::{Admission, CapacityError, CapacitySpace, Memory, StorageError};
 use purrdf_lex::cbor::{Value, head};
 use purrdf_lex::walk::WorkList;
 
@@ -60,6 +60,22 @@ pub const DIST_ZSTD_LEVEL: i32 = 12;
 
 /// A remapped quad row in canonical term ids (`g == None` is the default graph).
 type CanonQuad = (usize, usize, usize, Option<usize>);
+
+fn next_snapshot_term_id(index: usize) -> Result<u32, GtsIngestError> {
+    u32::try_from(index).map_err(|_| {
+        StorageError::Capacity(CapacityError::new(
+            CapacitySpace::LocalTerms,
+            index as u128 + 1,
+            u128::from(u32::MAX) + 1,
+        ))
+        .into()
+    })
+}
+
+fn packed_snapshot_graph_id(id: u32) -> Result<u32, GtsIngestError> {
+    id.checked_add(1)
+        .ok_or(GtsIngestError::PackedGraphId { id })
+}
 /// The fully canonical snapshot tables (`_Builder._canonical_tables`).
 type CanonTables = (
     Vec<Term>,
@@ -298,21 +314,21 @@ impl SnapshotBuilder {
 
     /// Append a freshly built non-blank term row and index it. The insertion
     /// path owns its strings; that is the dictionary, not scratch.
-    fn push_term_row(&mut self, row: TermRow) -> usize {
+    fn push_term_row(&mut self, row: TermRow) -> Result<usize, GtsIngestError> {
         let hash = row_key_hash(row_key_of(&row));
-        let id = u32::try_from(self.terms.len()).expect("snapshot term ids fit u32");
+        let id = next_snapshot_term_id(self.terms.len())?;
         self.terms.push(row);
         let terms = &self.terms;
         self.index.insert_unique(hash, id, |&other| {
             row_key_hash(row_key_of(&terms[other as usize]))
         });
-        id as usize
+        Ok(id as usize)
     }
 
-    fn intern_iri(&mut self, iri: &str) -> usize {
+    fn intern_iri(&mut self, iri: &str) -> Result<usize, GtsIngestError> {
         let key = (TermKind::Iri as u8, iri, "", "", "", None);
         if let Some(id) = lookup_term_row(&self.terms, &self.index, key) {
-            return id;
+            return Ok(id);
         }
         self.push_term_row(TermRow {
             kind: TermKind::Iri,
@@ -376,7 +392,8 @@ impl SnapshotBuilder {
                 incoming_label: qualified.into_owned(),
             });
         }
-        let id = u32::try_from(self.terms.len()).expect("snapshot term ids fit u32");
+        let id = next_snapshot_term_id(self.terms.len())?;
+        let slot = next_snapshot_term_id(self.bnode_keys.len())?;
         let wire_hash = FastHasher::default().hash_one(value.as_str());
         self.terms.push(TermRow {
             kind: TermKind::Bnode,
@@ -391,7 +408,6 @@ impl SnapshotBuilder {
         self.bnode_wire.insert_unique(wire_hash, id, |&other| {
             FastHasher::default().hash_one(terms[other as usize].value.as_str())
         });
-        let slot = u32::try_from(self.bnode_keys.len()).expect("blank intern keys fit u32");
         self.bnode_keys.push(BnodeKey {
             scope: scope.map(str::to_owned),
             blank_scope,
@@ -413,11 +429,11 @@ impl SnapshotBuilder {
         datatype: Option<&str>,
         lang: Option<&str>,
         direction: Option<&str>,
-    ) -> usize {
+    ) -> Result<usize, GtsIngestError> {
         // Ensure the datatype IRI is interned (IRIs sort before literals, so the
         // datatype id always precedes the literal — §7.5, preserved here).
         if let Some(dt) = datatype {
-            self.intern_iri(dt);
+            self.intern_iri(dt)?;
         }
         let key = (
             TermKind::Literal as u8,
@@ -428,7 +444,7 @@ impl SnapshotBuilder {
             None,
         );
         if let Some(id) = lookup_term_row(&self.terms, &self.index, key) {
-            return id;
+            return Ok(id);
         }
         self.push_term_row(TermRow {
             kind: TermKind::Literal,
@@ -442,11 +458,11 @@ impl SnapshotBuilder {
     }
 
     /// Hash-cons a quoted term by its already-interned component identities.
-    fn intern_triple(&mut self, s: usize, p: usize, o: usize) -> usize {
+    fn intern_triple(&mut self, s: usize, p: usize, o: usize) -> Result<usize, GtsIngestError> {
         let triple = Some((s, p, o));
         let key = (TermKind::Triple as u8, "", "", "", "", triple);
         if let Some(id) = lookup_term_row(&self.terms, &self.index, key) {
-            return id;
+            return Ok(id);
         }
         self.push_term_row(TermRow {
             kind: TermKind::Triple,
@@ -582,7 +598,10 @@ impl SnapshotBuilder {
             .checked_read(|view| self.ingest_view_rows(view, default_graph_name, scope))
             .map_err(GtsIngestError::source_read)
             .and_then(std::convert::identity)
-        {
+            .and_then(|report| {
+                self.admit_packed_graphs()?;
+                Ok(report)
+            }) {
             Ok(report) => {
                 self.totals.rows_consumed = self
                     .totals
@@ -754,7 +773,9 @@ impl SnapshotBuilder {
             let mut rows_consumed = 0_usize;
             let mut occupied_graphs: std::collections::BTreeSet<D::Id> =
                 std::collections::BTreeSet::new();
-            let default_gid = default_graph_name.map(|name| self.intern_iri(name));
+            let default_gid = default_graph_name
+                .map(|name| self.intern_iri(name))
+                .transpose()?;
 
             // Objects admit native quoted terms. Subject, predicate and graph slots
             // retain their RDF 1.2 position restrictions; no refused row is omitted.
@@ -930,7 +951,7 @@ impl SnapshotBuilder {
                 current = o;
             };
             while let Some((source, s, p)) = parents.pop() {
-                object = self.intern_triple(s, p, object);
+                object = self.intern_triple(s, p, object)?;
                 terms.ids.insert(source, Some(object));
             }
             Ok(object)
@@ -953,7 +974,7 @@ impl SnapshotBuilder {
         position: &'static str,
     ) -> Result<usize, GtsIngestError> {
         match term {
-            TermRef::Iri(iri) => Ok(self.intern_iri(iri)),
+            TermRef::Iri(iri) => self.intern_iri(iri),
             TermRef::Blank {
                 label,
                 scope: blank_scope,
@@ -977,15 +998,15 @@ impl SnapshotBuilder {
                     // Base direction rides with the language tag — it exists only on
                     // a language-tagged literal — and is carried here rather than
                     // dropped, which is what merged `@en--ltr` with `@en--rtl`.
-                    Ok(self.intern_literal(
+                    self.intern_literal(
                         lexical,
                         None,
                         Some(language),
                         direction.map(RdfTextDirection::as_str),
-                    ))
+                    )
                 } else {
                     let datatype = (datatype_iri != XSD_STRING).then_some(datatype_iri);
-                    Ok(self.intern_literal(lexical, datatype, None, None))
+                    self.intern_literal(lexical, datatype, None, None)
                 }
             }
             TermRef::Triple { .. } => Err(GtsIngestError::UnrepresentableTerm {
@@ -1004,7 +1025,7 @@ impl SnapshotBuilder {
     ) -> Result<usize, GtsIngestError> {
         let guard = view.resolve(id).map_err(GtsIngestError::source_read)?;
         match guard.term() {
-            TermRef::Iri(iri) => Ok(self.intern_iri(iri)),
+            TermRef::Iri(iri) => self.intern_iri(iri),
             _ => Err(GtsIngestError::UnrepresentableTerm {
                 position,
                 term: term_evidence(view, id)?,
@@ -1090,24 +1111,51 @@ impl SnapshotBuilder {
         })
     }
 
+    /// Resolve references before either spelling takes ownership of text.
+    fn wire_term_shape(&self, row: &TermRow, remap: &[usize]) -> Term {
+        Term {
+            kind: row.kind,
+            value: None,
+            datatype: self.datatype_id(row, remap),
+            lang: None,
+            direction: None,
+            reifier: None,
+            triple: row.triple.map(|(s, p, o)| (remap[s], remap[p], remap[o])),
+        }
+    }
+
     /// Wire terms in new-id order.
     fn wire_terms(&self, order: &[usize], remap: &[usize]) -> Vec<Term> {
         order
             .iter()
             .map(|&old| {
                 let row = &self.terms[old];
-                let datatype = self.datatype_id(row, remap);
                 Term {
-                    kind: row.kind,
                     value: Some(row.value.clone()),
-                    datatype,
                     lang: row.lang.clone(),
                     direction: row.direction.clone(),
-                    reifier: None,
-                    triple: row.triple.map(|(s, p, o)| (remap[s], remap[p], remap[o])),
+                    ..self.wire_term_shape(row, remap)
                 }
             })
             .collect()
+    }
+
+    /// Only the final canonical id can overflow the packed graph field. Check
+    /// every ordinary quad at that boundary because ingestion can reorder ids
+    /// already in use. Binding rows do not pack their graph field.
+    fn admit_packed_graphs(&self) -> Result<(), GtsIngestError> {
+        if self.terms.len().checked_sub(1) == Some(u32::MAX as usize)
+            && let Some((last, row)) = self.terms.iter().enumerate().max_by(|(_, a), (_, b)| {
+                a.nesting.cmp(&b.nesting).then_with(|| term_order(a, b))
+            })
+            // Graph names are scalar. If any triple sorts after them, the
+            // precise order within the triple group is immaterial here.
+            && row.nesting == 0
+            && self.quads.iter().any(|quad| quad.3 == Some(last))
+        {
+            packed_snapshot_graph_id(u32::MAX)?;
+        }
+        Ok(())
     }
 
     /// The quad table under `remap`, packed as `[graph + 1 (0 for the default
@@ -1123,7 +1171,13 @@ impl SnapshotBuilder {
         let mut keys: Vec<[u32; 4]> = self
             .quads
             .iter()
-            .map(|&(s, p, o, g)| [g.map_or(0, |g| id(g) + 1), id(s), id(p), id(o)])
+            .map(|&(s, p, o, g)| {
+                let graph = g.map_or(0, |g| {
+                    packed_snapshot_graph_id(id(g))
+                        .expect("ingestion admitted the packed canonical graph id")
+                });
+                [graph, id(s), id(p), id(o)]
+            })
             .collect();
         keys.sort_unstable();
         keys.dedup();
@@ -1186,15 +1240,25 @@ impl SnapshotBuilder {
     /// Feed the legacy canonical writer from the same flat native interner.
     /// Its graph spelling omits a triple term's unused value field; the frozen
     /// snapshot payload retains its own existing empty-string spelling.
-    pub(crate) fn into_graph(self) -> Result<purrdf_gts::model::Graph, GtsIngestError> {
-        if let Some(poison) = &self.poison {
-            return Err(poison.clone());
+    pub(crate) fn into_graph(mut self) -> Result<purrdf_gts::model::Graph, GtsIngestError> {
+        if let Some(poison) = self.poison.take() {
+            return Err(poison);
         }
-        let (mut terms, quads, reifiers, annotations) = self.canonical_tables();
-        for term in &mut terms {
-            if term.kind == TermKind::Triple {
-                term.value = None;
+        let (order, remap) = self.canonical_order();
+        let (quads, reifiers, annotations) = self.canonical_rows(&remap);
+        let mut terms: Vec<_> = order
+            .iter()
+            .map(|&old| self.wire_term_shape(&self.terms[old], &remap))
+            .collect();
+        // Datatype lookups used the original interner. Once all references
+        // are resolved we can move the strings without disturbing that index.
+        for (term, old) in terms.iter_mut().zip(order) {
+            let row = &mut self.terms[old];
+            if term.kind != TermKind::Triple {
+                term.value = Some(std::mem::take(&mut row.value));
             }
+            term.lang = row.lang.take();
+            term.direction = row.direction.take();
         }
         Ok(purrdf_gts::model::Graph {
             terms,
@@ -1327,23 +1391,50 @@ impl SnapshotBuilder {
         let (order, remap) = self.canonical_order();
         let quads = self.canonical_quad_keys(&remap);
         let (reifies, annot) = self.canonical_binding_rows(&remap);
+        self.encode_snapshot(&order, &remap, &quads, &reifies, &annot)
+    }
+
+    /// Release ingestion-only storage and retire source rows as their canonical
+    /// replacements become available. Keep the term index for datatype lookup.
+    fn into_snapshot_canonical_bytes(mut self) -> Vec<u8> {
+        drop(std::mem::take(&mut self.bnode_keys));
+        self.bnode_index = HashTable::new();
+        self.bnode_wire = HashTable::new();
+        drop(std::mem::take(&mut self.totals));
+        let (order, remap) = self.canonical_order();
+        let quads = self.canonical_quad_keys(&remap);
+        drop(std::mem::take(&mut self.quads));
+        let (reifies, annot) = self.canonical_binding_rows(&remap);
+        drop(std::mem::take(&mut self.reifies));
+        drop(std::mem::take(&mut self.annot));
+        self.encode_snapshot(&order, &remap, &quads, &reifies, &annot)
+    }
+
+    fn encode_snapshot(
+        &self,
+        order: &[usize],
+        remap: &[usize],
+        quads: &[[u32; 4]],
+        reifies: &[ReifierRow],
+        annot: &[AnnotationRow],
+    ) -> Vec<u8> {
         let mut len = 0;
         self.write_snapshot(
             |bytes| len += bytes.len(),
-            &order,
-            &remap,
-            &quads,
-            &reifies,
-            &annot,
+            order,
+            remap,
+            quads,
+            reifies,
+            annot,
         );
         let mut out = Vec::with_capacity(len);
         self.write_snapshot(
             |bytes| out.extend_from_slice(bytes),
-            &order,
-            &remap,
-            &quads,
-            &reifies,
-            &annot,
+            order,
+            remap,
+            quads,
+            reifies,
+            annot,
         );
         debug_assert_eq!(out.len(), len);
         out
@@ -1457,47 +1548,6 @@ impl<F: FnMut(&[u8])> SnapshotCbor<F> {
             self.head(head::UNSIGNED, id as u64);
         }
     }
-}
-
-/// The by-VALUE twin of `purrdf_gts::writer::term_to_wire`.
-///
-/// Byte-for-byte the same CBOR map — same keys, same order, same `dir`
-/// admission filter — but it CONSUMES the term, so the staged strings move into
-/// the payload instead of being cloned into it. The equivalence is not asserted
-/// by construction, it is pinned by a test (`term_into_wire_matches_the_writer`).
-fn term_into_wire(term: Term) -> Value {
-    let mut entries: Vec<(Value, Value)> = Vec::with_capacity(6);
-    entries.push(("k".into(), wire_id(term.kind as usize)));
-    if let Some(value) = term.value {
-        entries.push(("v".into(), Value::Text(value)));
-    }
-    if let Some(datatype) = term.datatype {
-        entries.push(("dt".into(), wire_id(datatype)));
-    }
-    if let Some(lang) = term.lang {
-        entries.push(("l".into(), Value::Text(lang)));
-    }
-    if let Some(direction) = term
-        .direction
-        .filter(|direction| is_literal_direction(direction))
-    {
-        entries.push(("dir".into(), Value::Text(direction)));
-    }
-    if let Some(reifier) = term.reifier {
-        entries.push(("rf".into(), wire_id(reifier)));
-    }
-    if let Some((s, p, o)) = term.triple {
-        entries.push((
-            "tt".into(),
-            Value::Array(vec![wire_id(s), wire_id(p), wire_id(o)]),
-        ));
-    }
-    Value::Map(entries)
-}
-
-/// A term id as the writer spells it on the wire (a signed CBOR integer).
-fn wire_id(n: usize) -> Value {
-    Value::Integer(purrdf_lex::cbor::Integer::from(n as i64))
 }
 
 /// What ONE ingestion consumed, minted and deliberately omitted.
@@ -1676,10 +1726,7 @@ pub fn emit_gts(
     plan: &MediumPlan,
 ) -> Result<Vec<u8>, GtsEmitError> {
     emit_held(
-        Held {
-            borrowed: Some(builder),
-            owned: None,
-        },
+        Held::Borrowed(builder),
         profile,
         transform,
         doc_blobs,
@@ -1712,10 +1759,7 @@ pub fn emit_gts_owned(
     plan: &MediumPlan,
 ) -> Result<Vec<u8>, GtsEmitError> {
     emit_held(
-        Held {
-            borrowed: None,
-            owned: Some(builder),
-        },
+        Held::Owned(builder),
         profile,
         transform,
         doc_blobs,
@@ -1728,19 +1772,22 @@ pub fn emit_gts_owned(
     )
 }
 
-/// The builder an emission reads: borrowed, or owned and released early. Exactly
-/// one of the two is set.
-struct Held<'a> {
-    borrowed: Option<&'a SnapshotBuilder>,
-    owned: Option<SnapshotBuilder>,
+/// The builder an emission reads: borrowed, or owned and released early.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "do not allocate to pass an owned builder"
+)]
+enum Held<'a> {
+    Borrowed(&'a SnapshotBuilder),
+    Owned(SnapshotBuilder),
 }
 
 impl Held<'_> {
     fn get(&self) -> &SnapshotBuilder {
-        self.owned
-            .as_ref()
-            .or(self.borrowed)
-            .expect("INVARIANT: a held builder is borrowed or owned")
+        match self {
+            Self::Borrowed(builder) => builder,
+            Self::Owned(builder) => builder,
+        }
     }
 }
 
@@ -1863,24 +1910,20 @@ fn emit_held(
         writer.add_frame_with_options("blob", options)?;
     }
 
-    // The payload is encoded once. With a transform the canonical bytes go to the
-    // writer as the frame's source and the builder is released before they are
-    // compressed. With the empty chain the frame embeds the payload unencoded, so
-    // the writer takes the tree.
-    let (payload, raw, chain) = if base_chain.is_empty() {
-        (Some(held.get().snapshot_payload()), None, Vec::new())
-    } else {
-        let bytes = held.get().snapshot_canonical_bytes();
-        let chain = choose_transform(&base_chain, bytes.len(), rsyncable_threshold);
-        (None, Some(bytes), chain)
+    // The canonical item is either embedded directly or handed to the
+    // transform. An owned builder is gone before either operation begins.
+    let bytes = match held {
+        Held::Borrowed(builder) => builder.snapshot_canonical_bytes(),
+        Held::Owned(builder) => builder.into_snapshot_canonical_bytes(),
     };
-    // An owned builder is released here, before the transform; a borrowed one
-    // is the caller's and this drops nothing.
-    drop(held);
+    if base_chain.is_empty() {
+        writer.add_frame_with_canonical_payload("snapshot", &bytes, None)?;
+        return Ok(writer.into_bytes());
+    }
+    let chain = choose_transform(&base_chain, bytes.len(), rsyncable_threshold);
     let snapshot_dict = plan.select(&FrameSlot::Snapshot)?;
     let options = purrdf_gts::writer::FrameOptions {
-        payload,
-        raw,
+        raw: Some(bytes),
         transform: chain,
         zstd_level,
         dict: snapshot_dict.map(str::to_string),
@@ -1899,90 +1942,22 @@ mod tests {
     use crate::parse_dataset;
     use purrdf_gts::wire::canonical;
 
-    /// The by-value wire encoder must be indistinguishable from the writer's own
-    /// by-reference one — it exists only to MOVE the staged strings, never to
-    /// restate the encoding. A drift here would silently change every emitted
-    /// bundle, so the equivalence is asserted over every field the writer reads.
     #[test]
-    fn term_into_wire_matches_the_writer() {
-        let spread = vec![
-            Term {
-                kind: TermKind::Iri,
-                value: Some("https://example.org/s".to_owned()),
-                datatype: None,
-                lang: None,
-                direction: None,
-                reifier: None,
-                triple: None,
-            },
-            Term {
-                kind: TermKind::Bnode,
-                value: Some("scope-b0".to_owned()),
-                datatype: None,
-                lang: None,
-                direction: None,
-                reifier: None,
-                triple: None,
-            },
-            Term {
-                kind: TermKind::Literal,
-                value: Some("plain".to_owned()),
-                datatype: None,
-                lang: None,
-                direction: None,
-                reifier: None,
-                triple: None,
-            },
-            Term {
-                kind: TermKind::Literal,
-                value: Some("7".to_owned()),
-                datatype: Some(3),
-                lang: None,
-                direction: None,
-                reifier: None,
-                triple: None,
-            },
-            Term {
-                kind: TermKind::Literal,
-                value: Some("مرحبا".to_owned()),
-                datatype: None,
-                lang: Some("ar".to_owned()),
-                direction: Some("rtl".to_owned()),
-                reifier: None,
-                triple: None,
-            },
-            // A direction the writer REFUSES to emit: the filter must survive.
-            Term {
-                kind: TermKind::Literal,
-                value: Some("x".to_owned()),
-                datatype: None,
-                lang: Some("en".to_owned()),
-                direction: Some("sideways".to_owned()),
-                reifier: None,
-                triple: None,
-            },
-            Term {
-                kind: TermKind::Triple,
-                value: None,
-                datatype: None,
-                lang: None,
-                direction: None,
-                reifier: Some(2),
-                triple: Some((4, 5, 6)),
-            },
-        ];
-        for term in spread {
-            let expected = purrdf_gts::writer::term_to_wire(&term);
-            assert_eq!(
-                term_into_wire(term.clone()),
-                expected,
-                "the by-value encoder drifted from the writer for {term:?}"
-            );
-            assert_eq!(
-                canonical(&term_into_wire(term.clone())),
-                canonical(&expected),
-                "…and its canonical bytes drifted for {term:?}"
-            );
+    fn packed_graph_id_refuses_only_the_reserved_boundary() {
+        assert_eq!(packed_snapshot_graph_id(u32::MAX - 1).unwrap(), u32::MAX);
+        assert!(matches!(
+            packed_snapshot_graph_id(u32::MAX),
+            Err(GtsIngestError::PackedGraphId { id: u32::MAX })
+        ));
+        assert_eq!(next_snapshot_term_id(u32::MAX as usize).unwrap(), u32::MAX);
+        if let Ok(overflow) = usize::try_from(u64::from(u32::MAX) + 1) {
+            assert!(matches!(
+                next_snapshot_term_id(overflow),
+                Err(GtsIngestError::Storage(StorageError::Capacity(error)))
+                    if error.space == CapacitySpace::LocalTerms
+                        && error.attempted() == overflow as u128 + 1
+                        && error.limit() == overflow as u128
+            ));
         }
     }
 

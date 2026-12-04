@@ -29,7 +29,7 @@ use std::mem::{size_of, size_of_val};
 use purrdf_lex::cbor::Value;
 
 use crate::FastMap;
-use crate::codec::{Codec, CodecError, EncodeOptions, encode_chain_with_options};
+use crate::codec::{Codec, CodecError, EncodeOptions, encode_chain_source};
 use crate::model::{
     AnnotationRow, Graph, Quad, ReifierRow, Suppression, Term, TermKind, Triple3,
     is_literal_direction,
@@ -44,19 +44,24 @@ pub const DEFAULT_RSYNCABLE_THRESHOLD: usize = 65_536;
 
 /// Serialise a [`Term`] to its wire map (dropping absent fields).
 pub fn term_to_wire(t: &Term) -> Value {
+    term_into_wire(t.clone())
+}
+
+/// Serialise a term to its wire map, moving its text into the result.
+pub fn term_into_wire(t: Term) -> Value {
     let mut entries: Vec<(Value, Value)> = Vec::with_capacity(6);
     entries.push(("k".into(), Value::from(t.kind as i64)));
-    if let Some(v) = &t.value {
-        entries.push(("v".into(), v.clone().into()));
+    if let Some(v) = t.value {
+        entries.push(("v".into(), v.into()));
     }
     if let Some(dt) = t.datatype {
         entries.push(("dt".into(), Value::from(dt)));
     }
-    if let Some(l) = &t.lang {
-        entries.push(("l".into(), l.clone().into()));
+    if let Some(l) = t.lang {
+        entries.push(("l".into(), l.into()));
     }
-    if let Some(direction) = t.direction.as_deref().filter(|d| is_literal_direction(d)) {
-        entries.push(("dir".into(), direction.to_string().into()));
+    if let Some(direction) = t.direction.filter(|d| is_literal_direction(d)) {
+        entries.push(("dir".into(), direction.into()));
     }
     if let Some(rf) = t.reifier {
         entries.push(("rf".into(), Value::from(rf)));
@@ -260,6 +265,10 @@ impl Default for SnapshotOptions {
 pub enum WriterError {
     /// Invalid caller options.
     InvalidFrame(FrameError),
+    /// An encoded payload is not one canonical CBOR item.
+    CanonicalPayload(purrdf_lex::cbor::DecodeError),
+    /// The output frame could not be admitted to storage.
+    Storage(purrdf_lex::allocation::StorageError),
     /// Recovery of the existing append chain failed.
     Append(crate::reader::AppendError),
     /// The writer catalog cannot satisfy a requested codec.
@@ -278,6 +287,8 @@ impl fmt::Display for WriterError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidFrame(detail) => detail.fmt(f),
+            Self::CanonicalPayload(cause) => write!(f, "invalid canonical frame payload: {cause}"),
+            Self::Storage(cause) => cause.fmt(f),
             Self::Append(cause) => cause.fmt(f),
             Self::MissingCatalogEntry(name) => {
                 write!(f, "writer catalog has no entry for codec '{name}'")
@@ -294,6 +305,8 @@ impl fmt::Display for WriterError {
 
 purrdf_lex::error_source!(WriterError {
     InvalidFrame,
+    CanonicalPayload,
+    Storage,
     Append,
     Codec,
     Randomness,
@@ -303,6 +316,8 @@ purrdf_lex::error_source!(WriterError {
 impl purrdf_hash::error::StructuredError for WriterError {
     purrdf_hash::error_visit! {
         InvalidFrame(cause) => "gts-writer-invalid-frame" { "cause" => Cause(cause) },
+        CanonicalPayload(cause) => "gts-writer-canonical-payload" { "cause" => Cause(cause) },
+        Storage(cause) => "gts-writer-storage" { "cause" => Cause(cause) },
         Append(cause) => "gts-writer-append" { "cause" => Cause(cause) },
         MissingCatalogEntry(name) => "gts-writer-missing-codec" { "name" => Text(name) },
         Codec(cause) => "gts-writer-codec" { "cause" => Cause(cause) },
@@ -1089,9 +1104,9 @@ impl<M: FrameMode> FrameEncoder<M> {
                 // §8.5: BOTH zstd-family transforms take a dictionary. For
                 // `zstd-rsyncable` the dictionary primes each independent block,
                 // so the block-boundary/delta property survives intact.
-                source = encode_chain_with_options(
+                source = encode_chain_source(
                     &transform,
-                    &source,
+                    Cow::Owned(source),
                     EncodeOptions {
                         // Inherit the declared pack level, but only for a chain
                         // that actually carries a zstd-family transform.
@@ -1153,15 +1168,51 @@ impl Writer {
     /// as diagnostics, signatures, opaque nodes, or segment ledgers.
     pub fn deterministic(graph: &Graph, profile: &str) -> Result<Self, CodecError> {
         let remap = deterministic_term_remap(graph);
-        let mut writer = Self::new(profile);
+        let terms = remap
+            .old_by_new
+            .iter()
+            .map(|&old| term_into_wire(remap_term(graph.terms[old].clone(), &remap.old_to_new)))
+            .collect();
+        Self::deterministic_frames(graph, profile, &remap, terms)
+    }
 
-        if !remap.old_by_new.is_empty() {
-            let terms: Vec<Term> = remap
-                .old_by_new
-                .iter()
-                .map(|&old| remap_term(&graph.terms[old], &remap.old_to_new))
-                .collect();
-            writer.add_terms(&terms);
+    /// Author the same frames as [`Self::deterministic`] without cloning the
+    /// term strings when the caller no longer needs the graph.
+    ///
+    /// # Errors
+    /// Returns an error if an inline blob cannot be decoded.
+    pub fn deterministic_owned(mut graph: Graph, profile: &str) -> Result<Self, CodecError> {
+        let remap = deterministic_term_remap(&graph);
+        let mut source = std::mem::take(&mut graph.terms);
+        let terms = remap
+            .old_by_new
+            .iter()
+            .map(|&old| {
+                let row = &mut source[old];
+                term_into_wire(remap_term(
+                    Term {
+                        value: row.value.take(),
+                        lang: row.lang.take(),
+                        direction: row.direction.take(),
+                        ..*row
+                    },
+                    &remap.old_to_new,
+                ))
+            })
+            .collect();
+        drop(source);
+        Self::deterministic_frames(&graph, profile, &remap, terms)
+    }
+
+    fn deterministic_frames(
+        graph: &Graph,
+        profile: &str,
+        remap: &TermRemap,
+        terms: Vec<Value>,
+    ) -> Result<Self, CodecError> {
+        let mut writer = Self::new(profile);
+        if !terms.is_empty() {
+            writer.add_frame("terms", Some(Value::Array(terms)), None, None, None);
         }
 
         let mut quads: Vec<Quad> = graph
@@ -1488,11 +1539,69 @@ impl<M: FrameMode> Writer<M> {
             FrameSigning::Installed,
             &mut self.buf,
         )?;
+        self.complete_frame(frame_type, start, &id);
+        Ok(id)
+    }
+
+    /// Embed one deterministic CBOR item directly as the untransformed payload.
+    /// Unlike a raw payload, the item is not wrapped in a CBOR byte string.
+    ///
+    /// # Errors
+    /// Refuses an invalid or noncanonical item, a payload deeper than the
+    /// default CBOR depth limit once framed, or a signing or storage failure before
+    /// appending bytes.
+    pub fn add_frame_with_canonical_payload(
+        &mut self,
+        frame_type: &str,
+        payload: &[u8],
+        pub_meta: Option<Value>,
+    ) -> Result<Vec<u8>, WriterError> {
+        use purrdf_lex::allocation::StorageError;
+        use purrdf_lex::cbor::{Limits, validate_deterministic};
+        use stream::{data_prefix, entries_of};
+
+        // The reader admits the frame and its payload under one depth limit.
+        let payload_limits = Limits {
+            max_depth: Limits::DEFAULT.max_depth - 1,
+        };
+        validate_deterministic(payload, payload_limits).map_err(WriterError::CanonicalPayload)?;
+        let mut envelope = vec![("t".into(), frame_type.into())];
+        push_envelope(&mut envelope, pub_meta, Vec::new(), &self.prev);
+        // The encoded key `d` sorts before the other frame keys, so the
+        // canonical item feeds the id and the output without a value tree.
+        let mut hasher = purrdf_hash::blake3::Hasher::new();
+        hasher.update(&data_prefix(envelope.len() + 1, None));
+        hasher.update(payload);
+        hasher.update(&entries_of(&envelope));
+        let id = hasher.finalize().as_bytes().to_vec();
+        envelope.push(("id".into(), Value::Bytes(id.clone())));
+        if let Some(sig) = self.enc.sign(&id, None, FrameSigning::Installed)? {
+            envelope.push(("sig".into(), Value::Bytes(sig)));
+        }
+        let prefix = data_prefix(envelope.len() + 1, None);
+        let suffix = entries_of(&envelope);
+        let additional = payload
+            .len()
+            .checked_add(prefix.len())
+            .and_then(|len| len.checked_add(suffix.len()))
+            .ok_or(WriterError::Storage(StorageError::SizeOverflow))?;
+        let start = self.buf.len();
+        self.buf
+            .try_reserve(additional)
+            .map_err(|_| WriterError::Storage(StorageError::AllocationFailed))?;
+        self.buf.extend_from_slice(&prefix);
+        self.buf.extend_from_slice(payload);
+        self.buf.extend_from_slice(&suffix);
+        self.complete_frame(frame_type, start, &id);
+        Ok(id)
+    }
+
+    fn complete_frame(&mut self, frame_type: &str, start: usize, id: &[u8]) {
         self.offsets.push(start);
         self.types.push(frame_type.to_string());
-        self.frame_ids.push(id.clone());
-        self.prev.clone_from(&id);
-        Ok(id)
+        self.frame_ids.push(id.to_vec());
+        self.prev.clear();
+        self.prev.extend_from_slice(id);
     }
 
     /// Append a `terms` frame.
@@ -2123,7 +2232,7 @@ pub fn snapshot_payload(graph: &Graph) -> Value {
     let terms: Vec<Value> = remap
         .old_by_new
         .iter()
-        .map(|&old| term_to_wire(&remap_term(&graph.terms[old], &remap.old_to_new)))
+        .map(|&old| term_into_wire(remap_term(graph.terms[old].clone(), &remap.old_to_new)))
         .collect();
 
     let mut quads: Vec<Quad> = graph
@@ -2355,13 +2464,10 @@ fn remap_id(old_to_new: &[usize], tid: usize) -> usize {
     old_to_new.get(tid).copied().unwrap_or(tid)
 }
 
-fn remap_term(term: &Term, old_to_new: &[usize]) -> Term {
+fn remap_term(term: Term, old_to_new: &[usize]) -> Term {
     Term {
         kind: term.kind,
-        value: term.value.clone(),
         datatype: term.datatype.map(|tid| remap_id(old_to_new, tid)),
-        lang: term.lang.clone(),
-        direction: term.direction.clone(),
         reifier: term.reifier.map(|tid| remap_id(old_to_new, tid)),
         triple: term.triple.map(|(s, p, o)| {
             (
@@ -2370,6 +2476,7 @@ fn remap_term(term: &Term, old_to_new: &[usize]) -> Term {
                 remap_id(old_to_new, o),
             )
         }),
+        ..term
     }
 }
 

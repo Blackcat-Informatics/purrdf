@@ -18,7 +18,7 @@ pub(crate) use stream::decode_chain_reader_with_work_limit;
 
 use purrdf_zstd::decoding::{ContentChecksum, FrameDecoder, errors::FrameDecoderError};
 use purrdf_zstd::encoding::{
-    CompressionLevel, FrameCompressor, MatchGeneratorDriver, compress_to_vec,
+    CompressionLevel, FrameCompressor, MatchGeneratorDriver, compress_slice_to_vec,
 };
 
 /// The one-shot, dictionary-primed encoder context type. `FrameCompressor`'s
@@ -147,7 +147,7 @@ fn decode_one<'a>(
 const RSYNCABLE_BLOCK_SIZE: usize = 65_536;
 
 fn encode_zstd(data: &[u8], level: Option<i32>) -> Vec<u8> {
-    compress_to_vec(data, zstd_level(level))
+    compress_slice_to_vec(data, zstd_level(level))
 }
 
 /// A dictionary-primed encoder context, reused across every block of one
@@ -180,7 +180,8 @@ fn encode_zstd_rsyncable(
     level: Option<i32>,
     dict: Option<&[u8]>,
 ) -> Result<Vec<u8>, CodecError> {
-    let mut out = Vec::with_capacity(data.len());
+    // Hold compressed frames, not a second raw payload.
+    let mut out = Vec::new();
     match dict {
         None => {
             for block in data.chunks(RSYNCABLE_BLOCK_SIZE) {
@@ -240,6 +241,14 @@ pub fn encode_chain_with_options(
     data: &[u8],
     options: EncodeOptions<'_>,
 ) -> Result<Vec<u8>, CodecError> {
+    encode_chain_source(chain, Cow::Borrowed(data), options)
+}
+
+pub(crate) fn encode_chain_source(
+    chain: &[String],
+    mut current: Cow<'_, [u8]>,
+    options: EncodeOptions<'_>,
+) -> Result<Vec<u8>, CodecError> {
     if let Some(level) = options.zstd_level
         && !chain
             .iter()
@@ -256,7 +265,6 @@ pub fn encode_chain_with_options(
             bytes: dict.len(),
         }));
     }
-    let mut current = Cow::Borrowed(data);
     for name in chain {
         // An `identity` step hands back a borrow of `current`: keep `current`
         // as it is rather than copying the payload once per identity step.

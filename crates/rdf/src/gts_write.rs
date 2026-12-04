@@ -42,7 +42,7 @@ pub fn to_writer(
     let mut graph = snapshot.into_graph().map_err(ingest_error_to_diagnostic)?;
     apply_lookaside(dataset, &mut graph, lookaside.clone())?;
 
-    Writer::deterministic(&graph, profile).map_err(|err| codec_error_to_diagnostic(&err))
+    Writer::deterministic_owned(graph, profile).map_err(|err| codec_error_to_diagnostic(&err))
 }
 
 /// Convert a frozen [`RdfDataset`] directly into canonical GTS bytes. See
