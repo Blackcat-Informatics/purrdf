@@ -2040,76 +2040,80 @@ pub(crate) fn is_header_item(item: &Value) -> bool {
 
 /// Parse the header `"dct"` map (§5): named, uncompressed in-band dictionary
 /// bytes that a catalog codec's `"dct"` param references by name.
-fn header_dict_table(header: &[(Value, Value)]) -> FastMap<&str, &[u8]> {
-    let mut out = FastMap::default();
-    if let Some(Value::Map(entries)) = map_get(header, "dct") {
-        for (name, bytes) in entries {
-            if let (Value::Text(name), Value::Bytes(bytes)) = (name, bytes) {
-                out.insert(name.as_str(), bytes.as_slice());
-            }
-        }
-    }
-    out
+fn header_dictionaries(header: &[(Value, Value)]) -> impl Iterator<Item = (&str, &[u8])> {
+    map_get(header, "dct")
+        .and_then(Value::as_map)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, bytes)| Some((name.as_text()?, bytes.as_bytes()?)))
 }
 
-/// Build the file-local codec catalog from the header `"cat"` map (§5, §8.5).
-///
-/// A codec entry that names a `"dct"` dictionary not present in the header
-/// `"dct"` map is a hard error (§8.3, fail closed): that catalog id is
-/// dropped from the map entirely, so any frame referencing it degrades to an
-/// `unknown-codec` opaque node during codec resolution rather than silently
-/// decoding without the dictionary (or against the wrong one).
+struct CodecFields<'a> {
+    id: i128,
+    name: &'a str,
+    cls: &'a str,
+    dct: Option<&'a [u8]>,
+    level: Option<i32>,
+}
+
+/// Resolve codec fields and in-band dictionaries once for both generation 1
+/// reading paths. A missing named dictionary drops the entire codec entry.
+fn catalog_fields<'a, 'd>(
+    header: &'a [(Value, Value)],
+    dictionaries: &'d FastMap<&'a str, &'a [u8]>,
+) -> impl Iterator<Item = CodecFields<'a>> + 'd
+where
+    'a: 'd,
+{
+    map_get(header, "cat")
+        .and_then(Value::as_map)
+        .into_iter()
+        .flatten()
+        .filter_map(move |(id, row)| {
+            let id = as_i128(id)?;
+            let fields = row.as_map()?;
+            let dct = match map_get(fields, "dct") {
+                Some(Value::Text(name)) => Some(*dictionaries.get(name.as_str())?),
+                _ => None,
+            };
+            Some(CodecFields {
+                id,
+                dct,
+                name: text_or(map_get(fields, "name"), ""),
+                cls: text_or(map_get(fields, "cls"), "encode"),
+                level: map_get(fields, "level")
+                    .and_then(as_i128)
+                    .and_then(|level| i32::try_from(level).ok()),
+            })
+        })
+}
+
 fn catalog_from(header: &[(Value, Value)]) -> FastMap<i128, Codec> {
-    let dict_table = header_dict_table(header);
-    let mut out = FastMap::default();
-    if let Some(Value::Map(raw)) = map_get(header, "cat") {
-        for (cid, entry) in raw {
-            if let (Some(cid), Value::Map(fields)) = (as_i128(cid), entry) {
-                let dct = match map_get(fields, "dct") {
-                    Some(Value::Text(name)) => match dict_table.get(name.as_str()) {
-                        Some(bytes) => Some((*bytes).to_vec()),
-                        // Fail closed: an unresolvable dictionary reference
-                        // drops the whole catalog entry, not just the dct.
-                        None => continue,
-                    },
-                    _ => None,
-                };
-                out.insert(
-                    cid,
-                    Codec {
-                        name: text_or(map_get(fields, "name"), "").to_string(),
-                        cls: text_or(map_get(fields, "cls"), "encode").to_string(),
-                        dct,
-                        // §8.5 `level?`: the authoring compression level, made
-                        // observable so a profile can gate on it.
-                        level: map_get(fields, "level")
-                            .and_then(as_i128)
-                            .and_then(|level| i32::try_from(level).ok()),
-                    },
-                );
-            }
-        }
-    }
-    out
+    let dictionaries = header_dictionaries(header).collect();
+    catalog_fields(header, &dictionaries)
+        .map(|fields| {
+            (
+                fields.id,
+                Codec {
+                    name: fields.name.to_owned(),
+                    cls: fields.cls.to_owned(),
+                    dct: fields.dct.map(<[u8]>::to_vec),
+                    level: fields.level,
+                },
+            )
+        })
+        .collect()
 }
 
 fn catalog_copy_work(header: &[(Value, Value)]) -> usize {
-    let dict_table = header_dict_table(header);
-    let Some(Value::Map(raw)) = map_get(header, "cat") else {
-        return 0;
-    };
-    raw.iter()
-        .filter_map(|(cid, entry)| match (as_i128(cid), entry) {
-            (Some(_), Value::Map(fields)) => {
-                let name = text_or(map_get(fields, "name"), "").len();
-                let class = text_or(map_get(fields, "cls"), "encode").len();
-                let dictionary = match map_get(fields, "dct") {
-                    Some(Value::Text(name)) => dict_table.get(name.as_str())?.len(),
-                    _ => 0,
-                };
-                Some(name.saturating_add(class).saturating_add(dictionary))
-            }
-            _ => None,
+    let dictionaries = header_dictionaries(header).collect();
+    catalog_fields(header, &dictionaries)
+        .map(|fields| {
+            fields
+                .name
+                .len()
+                .saturating_add(fields.cls.len())
+                .saturating_add(fields.dct.map_or(0, <[u8]>::len))
         })
         .fold(0usize, usize::saturating_add)
 }

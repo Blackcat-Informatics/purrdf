@@ -15,7 +15,7 @@ pub(super) enum Kind {
     Annotation,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub(super) enum Row {
     Quad {
         terms: [usize; 3],

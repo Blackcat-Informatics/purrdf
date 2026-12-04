@@ -4,7 +4,10 @@
 //! The CBOR encoders: as-is and RFC 8949 §4.2.1 core deterministic, streamed
 //! over a heap work list.
 
-use std::io::{self, Write};
+use std::{
+    collections::VecDeque,
+    io::{self, Write},
+};
 
 use super::Value;
 use super::head::{self, ARRAY, BYTES, MAP, SIMPLE, TAG, TEXT};
@@ -494,18 +497,59 @@ fn run<I: Encodable, W: Write + ?Sized>(
     Ok(())
 }
 
+/// Reuse the largest child buffer. Wrapping a singleton tag or array adds
+/// only its header, and joining siblings moves only the smaller encodings.
+fn join_children(
+    major: u8,
+    argument: u64,
+    children: &mut [VecDeque<u8>],
+) -> Result<VecDeque<u8>, WriteFault> {
+    let mut header = [0; 9];
+    let mut remaining = &mut header[..];
+    head::write_head(&mut remaining, major, argument)?;
+    let head_len = 9 - remaining.len();
+    let mut bytes = VecDeque::new();
+    if let Some((largest, _)) = children
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, child)| child.len())
+    {
+        bytes = std::mem::take(&mut children[largest]);
+        let additional = children.iter().try_fold(head_len, |total, part| {
+            total
+                .checked_add(part.len())
+                .ok_or_else(|| io::Error::other("canonical CBOR key exceeds address space"))
+        })?;
+        bytes.try_reserve(additional).map_err(io::Error::other)?;
+        for child in children[..largest].iter_mut().rev() {
+            for byte in child.drain(..).rev() {
+                bytes.push_front(byte);
+            }
+        }
+        for child in &mut children[largest + 1..] {
+            bytes.append(child);
+        }
+    } else {
+        bytes.try_reserve(head_len).map_err(io::Error::other)?;
+    }
+    for &byte in header[..head_len].iter().rev() {
+        bytes.push_front(byte);
+    }
+    Ok(bytes)
+}
+
 fn canonical_bottom_up<I: Encodable>(
     root: I,
     floats: FloatEncoding,
 ) -> Result<Vec<u8>, WriteFault> {
     let mut steps = vec![Step::Enter(root)];
-    let mut done: Vec<Vec<u8>> = Vec::new();
+    let mut done: Vec<VecDeque<u8>> = Vec::new();
     while let Some(step) = steps.pop() {
         match step {
             Step::Enter(value) => {
                 let mut bytes = Vec::new();
                 if value.scalar(&mut bytes, floats)? {
-                    done.push(bytes);
+                    done.push(bytes.into());
                     continue;
                 }
                 steps.push(Step::Exit(value));
@@ -520,39 +564,28 @@ fn canonical_bottom_up<I: Encodable>(
                 }
             }
             Step::Exit(value) => {
-                let mut bytes = Vec::new();
-                if let Some((tag, _)) = value.tag() {
-                    let item = done.pop().expect("a tag's item is complete");
-                    head::push_head(&mut bytes, TAG, tag);
-                    bytes.extend_from_slice(&item);
+                let (major, argument, first) = if let Some((tag, _)) = value.tag() {
+                    (TAG, tag, done.len() - 1)
                 } else if let Some((len, _)) = value.array()? {
-                    head::push_head(&mut bytes, ARRAY, len as u64);
-                    let first = done.len() - len;
-                    for item in done.drain(first..) {
-                        bytes.extend_from_slice(&item);
-                    }
+                    (ARRAY, len as u64, done.len() - len)
                 } else if let Some((len, _)) = value.map()? {
-                    head::push_head(&mut bytes, MAP, len as u64);
                     let first = done.len() - 2 * len;
-                    let mut children = done.drain(first..);
-                    let mut pairs = Vec::with_capacity(len);
-                    while let Some(key) = children.next() {
-                        pairs.push((key, children.next().expect("an entry has a value")));
-                    }
-                    drop(children);
-                    pairs.sort_by(|a, b| a.0.cmp(&b.0));
-                    for (key, value) in pairs {
-                        bytes.extend_from_slice(&key);
-                        bytes.extend_from_slice(&value);
-                    }
+                    let (entries, _) = done[first..].as_chunks_mut::<2>();
+                    entries.sort_by(|[left, _], [right, _]| left.cmp(right));
+                    (MAP, len as u64, first)
                 } else {
                     unreachable!("only a container is exited");
-                }
+                };
+                let bytes = join_children(major, argument, &mut done[first..])?;
+                done.truncate(first);
                 done.push(bytes);
             }
         }
     }
-    Ok(done.pop().expect("the root's encoding is assembled last"))
+    Ok(done
+        .pop()
+        .expect("the root's encoding is assembled last")
+        .into())
 }
 
 fn owned_io(result: Result<(), WriteFault>) -> io::Result<()> {

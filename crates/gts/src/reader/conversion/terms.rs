@@ -22,7 +22,7 @@ pub(super) struct Entry {
     pub(super) term: SourceTerm,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub(super) enum Blank {
     Named(Vec<u8>),
     Anonymous(usize),

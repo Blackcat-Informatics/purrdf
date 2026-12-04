@@ -78,7 +78,7 @@ impl<'a> Targets<'a> {
     }
 
     pub(super) fn append(
-        &self,
+        &mut self,
         selection: &Selection,
         terms: &[TermId],
         digests: &HeldDigests,
@@ -93,9 +93,9 @@ impl<'a> Targets<'a> {
                 graph.map(named).transpose()?,
             ),
             Selection::Frame(field) => {
-                if let Some(entries) = digests.bytes(field).and_then(|id| self.frames.get(id)) {
+                if let Some(entries) = digests.bytes(field).and_then(|id| self.frames.remove(id)) {
                     output.try_reserve(entries.len()).map_err(FoldError::from)?;
-                    output.extend(entries.iter().copied());
+                    output.extend(entries);
                 }
                 return Ok(());
             }
@@ -245,8 +245,20 @@ impl Target {
         let selected = match kind {
             "term" => Selection::Term(source_id(value, terms, Finding::Reference)?),
             "reifier" => Selection::Reifier(source_id(value, terms, Finding::Reference)?),
-            "frame" => Selection::Frame(DigestField::from_value(carried(value)?)?),
-            "blob" => Selection::Blob(DigestField::from_value(carried(value)?)?),
+            "frame" | "blob" => {
+                if !matches!(
+                    value.major(),
+                    purrdf_lex::cbor::head::BYTES | purrdf_lex::cbor::head::TEXT
+                ) {
+                    return Err(Finding::FrameShape.into());
+                }
+                let digest = DigestField::from_value(carried(value)?)?;
+                if kind == "frame" {
+                    Selection::Frame(digest)
+                } else {
+                    Selection::Blob(digest)
+                }
+            }
             "quad" => match rows::read_row(value, Kind::Quad, terms, TermIdBase(0)) {
                 Ok(Row::Quad { terms, graph }) => Selection::Quad(terms, graph),
                 Ok(Row::Reifies { .. } | Row::Annotation { .. }) => {

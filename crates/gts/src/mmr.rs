@@ -308,14 +308,78 @@ fn parent_hash(parent_height: usize, left: &[u8], right: &[u8]) -> [u8; 32] {
 }
 
 fn root_hash(count: u64, peaks: &[MmrPeak]) -> [u8; 32] {
+    root_from_peaks(
+        count,
+        peaks.len(),
+        peaks.iter().map(|peak| (peak.height, peak.hash.as_slice())),
+    )
+}
+
+fn root_from_peaks<'a>(
+    count: u64,
+    length: usize,
+    peaks: impl Iterator<Item = (usize, &'a [u8])>,
+) -> [u8; 32] {
     let mut hash = node_hasher(ROOT_DOMAIN, 3, count);
-    hash_head(&mut hash, head::ARRAY, peaks.len() as u64);
-    for peak in peaks {
+    hash_head(&mut hash, head::ARRAY, length as u64);
+    for (height, digest) in peaks {
         hash_head(&mut hash, head::ARRAY, 2);
-        hash_head(&mut hash, head::UNSIGNED, peak.height as u64);
-        hash_bytes(&mut hash, &peak.hash);
+        hash_head(&mut hash, head::UNSIGNED, height as u64);
+        hash_bytes(&mut hash, digest);
     }
     *hash.finalize().as_bytes()
+}
+
+/// Retain the rightmost merged peak at each prefix. Removing the lowest set
+/// bit of a prefix count locates the preceding peak, including for checkpoints
+/// that reach back past a more recent one.
+#[derive(Default)]
+pub(crate) struct PrefixRoots {
+    ends: Vec<[u8; 32]>,
+    last: Option<(usize, [u8; 32])>,
+}
+
+impl PrefixRoots {
+    pub(crate) fn clear(&mut self) {
+        self.ends.clear();
+        self.last = None;
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    pub(crate) fn push(&mut self, id: &[u8; 32]) -> Result<(), std::collections::TryReserveError> {
+        self.ends.try_reserve(1)?;
+        let end = self.ends.len() + 1;
+        let mut digest = leaf_hash(self.ends.len() as u64, id);
+        for height in 0..end.trailing_zeros() {
+            let left = self.ends[end - (1usize << height) - 1];
+            digest = parent_hash(height as usize + 1, &left, &digest);
+        }
+        self.ends.push(digest);
+        Ok(())
+    }
+
+    pub(crate) fn root(&mut self, count: usize) -> [u8; 32] {
+        if let Some((previous, root)) = self.last
+            && previous == count
+        {
+            return root;
+        }
+        let mut end = 0;
+        let peaks = (0..usize::BITS).rev().filter_map(|height| {
+            let size = 1usize << height;
+            if count & size == 0 {
+                return None;
+            }
+            end += size;
+            Some((height as usize, self.ends[end - 1].as_slice()))
+        });
+        let root = root_from_peaks(count as u64, count.count_ones() as usize, peaks);
+        self.last = Some((count, root));
+        root
+    }
 }
 
 fn build_nodes(frame_ids: &[Vec<u8>]) -> Vec<Node> {

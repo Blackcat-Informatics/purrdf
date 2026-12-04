@@ -3,33 +3,49 @@
 
 //! Occurrence-level comparison of first-generation and mapped visibility.
 
-use std::collections::TryReserveError;
-
-use crate::FastSet;
+use std::{collections::TryReserveError, hash::Hash};
 
 use super::{
-    blobs::DigestField,
-    file::{BlobOccurrence, FrameWitness, MappedFile, SegmentWitness, VisibilityWitness},
+    blobs::{Digest, DigestField, HeldDigests},
+    file::{BlobOccurrence, MappedFile, VisibilityWitness},
     rows::Row,
     suppress::Selection,
-    terms::{SourceTerm, SourceTerms},
+    terms::{Blank, SourceTerm},
 };
+use crate::{FastMap, FastSet, v2::LiteralDirection};
 
 pub(super) fn mismatch_offset(mapped: &MappedFile<'_>) -> Result<Option<u64>, TryReserveError> {
     let source = &mapped.witness;
-    for segment in &source.segments {
+    if mapped.references.suppressions.is_empty()
+        && source
+            .segments
+            .iter()
+            .all(|s| s.directives.iter().all(|d| d.targets.is_empty()))
+    {
+        return Ok(None);
+    }
+    let terms = SourceIds::build(source)?;
+    let selected = Selections::build(source, &terms)?;
+    let mut hidden_blobs = Vec::new();
+    hidden_blobs.try_reserve_exact(source.blobs.len())?;
+    hidden_blobs.extend(source.blobs.iter().map(|blob| {
+        selected
+            .blobs
+            .contains(&digest_key(&source.digests, &blob.digest))
+    }));
+    for (segment, ids) in source.segments.iter().zip(&terms.segments) {
         for frame in &segment.frames {
             for (row, image) in &frame.rows {
-                if source_hides_row(source, segment, row)?
+                if selected.hides_row(&source_row(row, ids))
                     != mapped.references.visible.hides_line(*image)
                 {
-                    return Ok(Some(collision_offset(source)?.unwrap_or(0)));
+                    return collision_offset(source, &terms);
                 }
             }
             for blob in &frame.blobs {
-                if source_hides_blob(source, frame, blob) != result_hides_blob(mapped, source, blob)
-                {
-                    return Ok(Some(collision_offset(source)?.unwrap_or(0)));
+                let hidden = selected.frames.contains(&frame.id) || hidden_blobs[blob.index];
+                if hidden != result_hides_blob(mapped, source, blob) {
+                    return collision_offset(source, &terms);
                 }
             }
         }
@@ -37,192 +53,216 @@ pub(super) fn mismatch_offset(mapped: &MappedFile<'_>) -> Result<Option<u64>, Tr
     Ok(None)
 }
 
-fn source_hides_row(
-    source: &VisibilityWitness,
-    row_segment: &SegmentWitness,
-    row: &Row,
-) -> Result<bool, TryReserveError> {
-    for directive_segment in &source.segments {
-        for directive in &directive_segment.directives {
-            for target in &directive.targets {
-                let hides = match &target.selection {
-                    Selection::Term(id) => {
-                        row_contains_term(row_segment, row, directive_segment, *id)?
+/// The source's value equality differs from equality of the mapped terms.
+/// Intern child identities before parents so repeated or deeply nested quoted
+/// terms require neither pairwise walks nor recursion.
+#[derive(PartialEq, Eq, Hash)]
+enum SourceKey<'a> {
+    Iri(&'a str),
+    Literal(&'a str, usize, Option<&'a str>, Option<LiteralDirection>),
+    Blank(u64, &'a Blank),
+    Triple([usize; 3]),
+}
+
+struct SourceIds {
+    segments: Vec<Vec<usize>>,
+    children: Vec<Option<[usize; 3]>>,
+}
+
+impl SourceIds {
+    fn build(source: &VisibilityWitness) -> Result<Self, TryReserveError> {
+        let mut unique = FastMap::default();
+        let mut children = Vec::new();
+        // These are the implicit S1 datatypes. An explicit IRI with the same
+        // text receives the same identity when it occurs in a segment.
+        let datatypes = [
+            purrdf_xsd::datatype::XSD_STRING,
+            purrdf_iri::vocab::language_datatype_iri(false),
+            purrdf_iri::vocab::language_datatype_iri(true),
+        ];
+        unique.try_reserve(datatypes.len())?;
+        children.try_reserve_exact(datatypes.len())?;
+        for (id, iri) in datatypes.into_iter().enumerate() {
+            unique.insert(SourceKey::Iri(iri), id);
+            children.push(None);
+        }
+        let mut segments = Vec::new();
+        segments.try_reserve_exact(source.segments.len())?;
+        for segment in &source.segments {
+            let mut ids = Vec::new();
+            ids.try_reserve_exact(segment.terms.entries().len())?;
+            for entry in segment.terms.entries() {
+                let key = match &entry.term {
+                    SourceTerm::Iri(iri) => SourceKey::Iri(iri),
+                    SourceTerm::Blank { scope, label } => SourceKey::Blank(*scope, label),
+                    SourceTerm::Triple(parts) => SourceKey::Triple(parts.map(|id| ids[id])),
+                    SourceTerm::Literal {
+                        lexical,
+                        datatype,
+                        language,
+                        direction,
+                    } => {
+                        let datatype = if language.is_some() {
+                            1 + usize::from(direction.is_some())
+                        } else {
+                            datatype.map_or(0, |id| ids[id])
+                        };
+                        SourceKey::Literal(lexical, datatype, language.as_deref(), *direction)
                     }
-                    Selection::Quad(terms, graph) => match row {
-                        Row::Quad {
-                            terms: row_terms,
-                            graph: row_graph,
-                        } => {
-                            equal_ids(row_segment, row_terms[0], directive_segment, terms[0])?
-                                && equal_ids(
-                                    row_segment,
-                                    row_terms[1],
-                                    directive_segment,
-                                    terms[1],
-                                )?
-                                && equal_ids(
-                                    row_segment,
-                                    row_terms[2],
-                                    directive_segment,
-                                    terms[2],
-                                )?
-                                && equal_optional(
-                                    row_segment,
-                                    *row_graph,
-                                    directive_segment,
-                                    *graph,
-                                )?
-                        }
-                        _ => false,
-                    },
-                    Selection::Reifier(id) => match row {
-                        Row::Reifies { reifier, .. } => {
-                            equal_ids(row_segment, *reifier, directive_segment, *id)?
-                        }
-                        Row::Annotation { terms, .. } => {
-                            equal_ids(row_segment, terms[0], directive_segment, *id)?
-                        }
-                        Row::Quad { .. } => false,
-                    },
-                    Selection::Frame(id) => named_frame_holds_row(source, id, row_segment, row)?,
-                    Selection::Blob(_) => false,
                 };
-                if hides {
-                    return Ok(true);
-                }
+                let id = if let Some(&id) = unique.get(&key) {
+                    id
+                } else {
+                    let id = children.len();
+                    children.try_reserve(1)?;
+                    children.push(match key {
+                        SourceKey::Triple(parts) => Some(parts),
+                        _ => None,
+                    });
+                    unique.try_reserve(1)?;
+                    unique.insert(key, id);
+                    id
+                };
+                ids.push(id);
             }
+            segments.push(ids);
         }
-    }
-    Ok(false)
-}
-
-fn row_contains_term(
-    row_segment: &SegmentWitness,
-    row: &Row,
-    target_segment: &SegmentWitness,
-    target_id: usize,
-) -> Result<bool, TryReserveError> {
-    if let Row::Reifies { triple, .. } = row
-        && let Some(SourceTerm::Triple(target)) = target_segment.terms.get(target_id)
-        && equal_triple(row_segment, *triple, target_segment, *target)?
-    {
-        return Ok(true);
-    }
-    for row_id in row_ids(row) {
-        if term_contains(row_segment, row_id, target_segment, target_id)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-fn named_frame_holds_row(
-    source: &VisibilityWitness,
-    target: &DigestField,
-    row_segment: &SegmentWitness,
-    row: &Row,
-) -> Result<bool, TryReserveError> {
-    let Some(target) = source.digests.bytes(target) else {
-        return Ok(false);
-    };
-    for target_segment in &source.segments {
-        for frame in &target_segment.frames {
-            if frame.id != *target {
-                continue;
-            }
-            for (target_row, _) in &frame.rows {
-                if equal_rows(row_segment, row, target_segment, target_row)? {
-                    return Ok(true);
-                }
-            }
-        }
-    }
-    Ok(false)
-}
-
-fn equal_rows(
-    left_terms: &SegmentWitness,
-    left: &Row,
-    right_terms: &SegmentWitness,
-    right: &Row,
-) -> Result<bool, TryReserveError> {
-    match (left, right) {
-        (
-            Row::Quad {
-                terms: left,
-                graph: left_graph,
-            },
-            Row::Quad {
-                terms: right,
-                graph: right_graph,
-            },
-        )
-        | (
-            Row::Annotation {
-                terms: left,
-                graph: left_graph,
-            },
-            Row::Annotation {
-                terms: right,
-                graph: right_graph,
-            },
-        ) => Ok(equal_triple(left_terms, *left, right_terms, *right)?
-            && equal_optional(left_terms, *left_graph, right_terms, *right_graph)?),
-        (
-            Row::Reifies {
-                reifier: left_reifier,
-                triple: left,
-                graph: left_graph,
-            },
-            Row::Reifies {
-                reifier: right_reifier,
-                triple: right,
-                graph: right_graph,
-            },
-        ) => Ok(
-            equal_ids(left_terms, *left_reifier, right_terms, *right_reifier)?
-                && equal_triple(left_terms, *left, right_terms, *right)?
-                && equal_optional(left_terms, *left_graph, right_terms, *right_graph)?,
-        ),
-        _ => Ok(false),
+        Ok(Self { segments, children })
     }
 }
 
-fn equal_triple(
-    left: &SegmentWitness,
-    left_ids: [usize; 3],
-    right: &SegmentWitness,
-    right_ids: [usize; 3],
-) -> Result<bool, TryReserveError> {
-    for (left_id, right_id) in left_ids.into_iter().zip(right_ids) {
-        if !equal_ids(left, left_id, right, right_id)? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+#[derive(PartialEq, Eq, Hash)]
+enum DigestKey<'a> {
+    Bytes(&'a Digest),
+    Text(&'a str),
 }
 
-fn source_hides_blob(
-    source: &VisibilityWitness,
-    frame: &FrameWitness,
-    occurrence: &BlobOccurrence,
-) -> bool {
-    let declared = &source.blobs[occurrence.index].digest;
-    source.segments.iter().any(|segment| {
-        segment.directives.iter().any(|directive| {
-            directive
-                .targets
-                .iter()
-                .any(|target| match &target.selection {
-                    Selection::Frame(id) => {
-                        source.digests.bytes(id).is_some_and(|id| id == &frame.id)
+fn digest_key<'a>(held: &'a HeldDigests, field: &'a DigestField) -> DigestKey<'a> {
+    match field {
+        DigestField::Bytes(digest) => DigestKey::Bytes(digest),
+        DigestField::Text(text) => held
+            .bytes(field)
+            .map_or(DigestKey::Text(text), DigestKey::Bytes),
+    }
+}
+
+struct Selections<'a> {
+    hidden_terms: Vec<bool>,
+    triples: FastSet<[usize; 3]>,
+    reifiers: FastSet<usize>,
+    rows: FastSet<Row>,
+    frames: FastSet<Digest>,
+    blobs: FastSet<DigestKey<'a>>,
+}
+
+fn insert<T: Hash + Eq>(set: &mut FastSet<T>, item: T) -> Result<(), TryReserveError> {
+    if !set.contains(&item) {
+        set.try_reserve(1)?;
+        set.insert(item);
+    }
+    Ok(())
+}
+
+impl<'a> Selections<'a> {
+    fn build(source: &'a VisibilityWitness, terms: &SourceIds) -> Result<Self, TryReserveError> {
+        let mut selected = Self {
+            hidden_terms: Vec::new(),
+            triples: FastSet::default(),
+            reifiers: FastSet::default(),
+            rows: FastSet::default(),
+            frames: FastSet::default(),
+            blobs: FastSet::default(),
+        };
+        selected
+            .hidden_terms
+            .try_reserve_exact(terms.children.len())?;
+        selected.hidden_terms.resize(terms.children.len(), false);
+        for (segment, ids) in source.segments.iter().zip(&terms.segments) {
+            for directive in &segment.directives {
+                for target in &directive.targets {
+                    match &target.selection {
+                        Selection::Term(id) => {
+                            let id = ids[*id];
+                            selected.hidden_terms[id] = true;
+                            if let Some(triple) = terms.children[id] {
+                                insert(&mut selected.triples, triple)?;
+                            }
+                        }
+                        Selection::Quad(parts, graph) => insert(
+                            &mut selected.rows,
+                            Row::Quad {
+                                terms: parts.map(|id| ids[id]),
+                                graph: graph.map(|id| ids[id]),
+                            },
+                        )?,
+                        Selection::Reifier(id) => insert(&mut selected.reifiers, ids[*id])?,
+                        Selection::Frame(field) => {
+                            if let Some(id) = source.digests.bytes(field) {
+                                insert(&mut selected.frames, *id)?;
+                            }
+                        }
+                        Selection::Blob(field) => {
+                            insert(&mut selected.blobs, digest_key(&source.digests, field))?;
+                        }
                     }
-                    Selection::Blob(id) => source.digests.resolve(id.clone()) == *declared,
-                    Selection::Term(_) | Selection::Quad(..) | Selection::Reifier(_) => false,
-                })
-        })
-    })
+                }
+            }
+        }
+        for (id, children) in terms.children.iter().enumerate() {
+            if children
+                .is_some_and(|parts| parts.into_iter().any(|part| selected.hidden_terms[part]))
+            {
+                selected.hidden_terms[id] = true;
+            }
+        }
+        if !selected.frames.is_empty() {
+            for (segment, ids) in source.segments.iter().zip(&terms.segments) {
+                for frame in &segment.frames {
+                    if selected.frames.contains(&frame.id) {
+                        for (row, _) in &frame.rows {
+                            insert(&mut selected.rows, source_row(row, ids))?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(selected)
+    }
+
+    fn hides_row(&self, row: &Row) -> bool {
+        self.rows.contains(row)
+            || row_ids(row).any(|id| self.hidden_terms[id])
+            || match row {
+                Row::Reifies {
+                    reifier, triple, ..
+                } => self.reifiers.contains(reifier) || self.triples.contains(triple),
+                Row::Annotation { terms, .. } => self.reifiers.contains(&terms[0]),
+                Row::Quad { .. } => false,
+            }
+    }
+}
+
+fn source_row(row: &Row, ids: &[usize]) -> Row {
+    let value = |id| ids[id];
+    match row {
+        Row::Quad { terms, graph } => Row::Quad {
+            terms: terms.map(value),
+            graph: graph.map(value),
+        },
+        Row::Reifies {
+            reifier,
+            triple,
+            graph,
+        } => Row::Reifies {
+            reifier: value(*reifier),
+            triple: triple.map(value),
+            graph: graph.map(value),
+        },
+        Row::Annotation { terms, graph } => Row::Annotation {
+            terms: terms.map(value),
+            graph: graph.map(value),
+        },
+    }
 }
 
 fn result_hides_blob(
@@ -231,7 +271,7 @@ fn result_hides_blob(
     occurrence: &BlobOccurrence,
 ) -> bool {
     let image = source.blobs[occurrence.index].image;
-    if occurrence.held_bytes {
+    if occurrence.held_bytes || image.node.is_none() {
         image
             .held
             .is_some_and(|name| mapped.references.visible.hides_blob(&name.digest))
@@ -262,177 +302,28 @@ fn row_ids(row: &Row) -> impl Iterator<Item = usize> {
     ids.into_iter().flatten()
 }
 
-fn equal_optional(
-    left: &SegmentWitness,
-    left_id: Option<usize>,
-    right: &SegmentWitness,
-    right_id: Option<usize>,
-) -> Result<bool, TryReserveError> {
-    match (left_id, right_id) {
-        (Some(left_id), Some(right_id)) => equal_ids(left, left_id, right, right_id),
-        (None, None) => Ok(true),
-        _ => Ok(false),
-    }
-}
-
-fn term_contains(
-    haystack: &SegmentWitness,
-    haystack_id: usize,
-    needle: &SegmentWitness,
-    needle_id: usize,
-) -> Result<bool, TryReserveError> {
-    let mut visited = Vec::new();
-    visited.try_reserve_exact(haystack.terms.entries().len())?;
-    visited.resize(haystack.terms.entries().len(), false);
-    let mut pending = Vec::new();
-    pending.try_reserve(1)?;
-    pending.push(haystack_id);
-    while let Some(id) = pending.pop() {
-        let Some(seen) = visited.get_mut(id) else {
-            continue;
-        };
-        if *seen {
-            continue;
-        }
-        *seen = true;
-        if equal_ids(haystack, id, needle, needle_id)? {
-            return Ok(true);
-        }
-        if let Some(SourceTerm::Triple(ids)) = haystack.terms.get(id) {
-            pending.try_reserve(ids.len())?;
-            pending.extend(ids);
-        }
-    }
-    Ok(false)
-}
-
-fn equal_ids(
-    left: &SegmentWitness,
-    left_id: usize,
-    right: &SegmentWitness,
-    right_id: usize,
-) -> Result<bool, TryReserveError> {
-    equal_terms(&left.terms, left_id, &right.terms, right_id)
-}
-
-fn equal_terms(
-    left: &SourceTerms,
-    left_id: usize,
-    right: &SourceTerms,
-    right_id: usize,
-) -> Result<bool, TryReserveError> {
-    let mut pending = Vec::new();
-    pending.try_reserve(1)?;
-    pending.push((left_id, right_id));
-    let mut visited = FastSet::default();
-    visited.try_reserve(1)?;
-    while let Some((left_id, right_id)) = pending.pop() {
-        if !visited.insert((left_id, right_id)) {
-            continue;
-        }
-        match (left.get(left_id), right.get(right_id)) {
-            (Some(SourceTerm::Iri(left)), Some(SourceTerm::Iri(right))) => {
-                if left != right {
-                    return Ok(false);
+fn collision_offset(
+    source: &VisibilityWitness,
+    terms: &SourceIds,
+) -> Result<Option<u64>, TryReserveError> {
+    let mut first = FastMap::default();
+    let mut earliest = None;
+    for (segment, ids) in source.segments.iter().zip(&terms.segments) {
+        for ((&image, &id), entry) in segment
+            .mapped_terms
+            .iter()
+            .zip(ids)
+            .zip(segment.terms.entries())
+        {
+            if let Some(&(representative, offset)) = first.get(&image) {
+                if representative != id {
+                    earliest = Some(earliest.map_or(offset, |other: u64| other.min(offset)));
                 }
-            }
-            (
-                Some(SourceTerm::Literal {
-                    lexical: left_lexical,
-                    datatype: left_datatype,
-                    language: left_language,
-                    direction: left_direction,
-                }),
-                Some(SourceTerm::Literal {
-                    lexical: right_lexical,
-                    datatype: right_datatype,
-                    language: right_language,
-                    direction: right_direction,
-                }),
-            ) => {
-                if left_lexical != right_lexical
-                    || left_language != right_language
-                    || left_direction != right_direction
-                    || effective_datatype(
-                        left,
-                        *left_datatype,
-                        left_language.as_deref(),
-                        *left_direction,
-                    ) != effective_datatype(
-                        right,
-                        *right_datatype,
-                        right_language.as_deref(),
-                        *right_direction,
-                    )
-                {
-                    return Ok(false);
-                }
-            }
-            (
-                Some(SourceTerm::Blank {
-                    scope: left_scope,
-                    label: left_label,
-                }),
-                Some(SourceTerm::Blank {
-                    scope: right_scope,
-                    label: right_label,
-                }),
-            ) => {
-                if left_scope != right_scope || left_label != right_label {
-                    return Ok(false);
-                }
-            }
-            (Some(SourceTerm::Triple(left_ids)), Some(SourceTerm::Triple(right_ids))) => {
-                visited.try_reserve(left_ids.len())?;
-                pending.try_reserve(left_ids.len())?;
-                pending.extend(left_ids.iter().copied().zip(right_ids.iter().copied()));
-            }
-            _ => return Ok(false),
-        }
-    }
-    Ok(true)
-}
-
-fn effective_datatype<'a>(
-    terms: &'a SourceTerms,
-    datatype: Option<usize>,
-    language: Option<&str>,
-    direction: Option<crate::v2::LiteralDirection>,
-) -> Option<&'a str> {
-    if language.is_some() {
-        return Some(purrdf_iri::vocab::language_datatype_iri(
-            direction.is_some(),
-        ));
-    }
-    match datatype {
-        Some(id) => match terms.get(id) {
-            Some(SourceTerm::Iri(iri)) => Some(iri),
-            _ => None,
-        },
-        None => Some(purrdf_xsd::datatype::XSD_STRING),
-    }
-}
-
-fn collision_offset(source: &VisibilityWitness) -> Result<Option<u64>, TryReserveError> {
-    let mut occurrences = Vec::new();
-    for (segment_index, segment) in source.segments.iter().enumerate() {
-        occurrences.try_reserve(segment.terms.entries().len())?;
-        for (term_index, entry) in segment.terms.entries().iter().enumerate() {
-            occurrences.push((entry.offset, entry.position, segment_index, term_index));
-        }
-    }
-    occurrences.sort_unstable_by_key(|entry| (entry.0, entry.1));
-    for &(offset, _, segment_index, term_index) in &occurrences {
-        let segment = &source.segments[segment_index];
-        let image = segment.mapped_terms[term_index];
-        for &(_, _, other_segment, other_term) in &occurrences {
-            let other = &source.segments[other_segment];
-            if other.mapped_terms[other_term] == image
-                && !equal_ids(segment, term_index, other, other_term)?
-            {
-                return Ok(Some(offset));
+            } else {
+                first.try_reserve(1)?;
+                first.insert(image, (id, entry.offset));
             }
         }
     }
-    Ok(None)
+    Ok(Some(earliest.unwrap_or(0)))
 }
