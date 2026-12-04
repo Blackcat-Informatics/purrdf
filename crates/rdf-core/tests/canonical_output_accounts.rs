@@ -776,6 +776,63 @@ fn first_degree_storage_is_admitted_before_canonical_output() {
     assert_eq!(control.receipts()[0].work.total(), 0);
 }
 
+/// A workspace limit that covers the selected position-path growth exactly
+/// admits the run. One byte less preserves the source's typed refusal, and
+/// enables no new refusal for either pre-existing memory policy.
+#[test]
+fn rdfc_position_path_admission_preserves_the_source_refusal() {
+    let mut builder = RdfDatasetBuilder::new();
+    let s = builder.intern_iri("https://example.org/s").unwrap();
+    let p = builder.intern_iri("https://example.org/p").unwrap();
+    let a = builder.intern_blank("a", BlankScope::DEFAULT).unwrap();
+    let b = builder.intern_blank("b", BlankScope::DEFAULT).unwrap();
+    for (left, right) in [(a, b), (b, a)] {
+        let mut term = builder.intern_triple(left, p, right).unwrap();
+        // Keep only two symmetric blanks. The depth makes copying position
+        // paths dominate the other scratch capacities on this fixture.
+        for _ in 0..128 {
+            term = builder.intern_triple(s, p, term).unwrap();
+        }
+        builder.push_quad(s, p, term, None).unwrap();
+    }
+    let data = builder.freeze().unwrap();
+    let legacy = CanonicalizationControl::new(RDFC_V2_CORPUS_POLICY, None);
+    let positions = legacy.fork().with_rdfc_position_path_admission();
+    let unbounded = Recording::new(&data, u64::MAX, u64::MAX);
+    let expected =
+        rdfc12::try_canonicalize_view(&unbounded, CanonHash::Sha256, &mut positions.fork())
+            .unwrap();
+    let limit = unbounded.scratch.max();
+    let exact = Recording::new(&data, limit, u64::MAX);
+    let mut admitted = positions.fork();
+    let document = rdfc12::try_canonicalize_view(&exact, CanonHash::Sha256, &mut admitted).unwrap();
+    assert_eq!(document, expected);
+    let digest =
+        rdfc12::try_flat_digest_view(&exact, CanonHash::Sha256, &mut positions.fork()).unwrap();
+    assert_eq!(digest, ContentDigest::of(document.nquads().as_bytes()));
+
+    let tight = Recording::new(&data, limit - 1, u64::MAX);
+    let mut refused = positions.fork();
+    let failure = rdfc12::try_canonicalize_view(&tight, CanonHash::Sha256, &mut refused);
+    assert!(matches!(failure, Err(CanonError::Read(Refused(requested))) if requested == limit));
+    let [receipt] = refused.receipts() else {
+        panic!("the provider refusal must finalize one receipt");
+    };
+    assert_eq!(receipt.phase, CanonPhase::Search);
+    assert!(!receipt.completed);
+    assert!(receipt.work.total() > 0);
+    assert_eq!(tight.scratch.live.load(Ordering::Relaxed), 0);
+    assert_eq!(tight.owned.max(), 0);
+
+    for mut unchanged in [legacy.fork(), legacy.fork().with_rdfc_issuer_admission()] {
+        let view = Recording::new(&data, limit - 1, u64::MAX);
+        let result = rdfc12::try_canonicalize_view(&view, CanonHash::Sha256, &mut unchanged)
+            .expect("the earlier admission policies still accept the same ceiling");
+        assert_eq!(result, document);
+        assert_eq!(unchanged.receipts(), admitted.receipts());
+    }
+}
+
 /// Issued labels must remain on the source account until the retained
 /// output has a grant, and only the output's grant may outlive the call.
 #[test]

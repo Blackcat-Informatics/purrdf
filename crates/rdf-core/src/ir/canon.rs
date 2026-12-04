@@ -2548,34 +2548,99 @@ impl<Id: ViewTermId> IdIssuer<Id> {
 /// The position paths of one slot's nested triple terms, written back to back
 /// into one buffer and reused for every slot of a frame. A held entry is a blank
 /// or triple term with the byte range of its path in `text`.
-struct PathScratch<Id> {
+struct PathScratch<'m, 'grant, Id, S: Admission + ?Sized> {
     text: String,
     held: Vec<(Id, usize, usize)>,
+    memory: Option<&'m mut Memory<'grant, S>>,
 }
 
-impl<Id> PathScratch<Id> {
-    const fn new() -> Self {
+impl<'m, 'grant, Id, S: Admission + ?Sized> PathScratch<'m, 'grant, Id, S> {
+    const fn new(memory: Option<&'m mut Memory<'grant, S>>) -> Self {
         Self {
             text: String::new(),
             held: Vec::new(),
+            memory,
         }
     }
 
     /// Start a slot: the whole buffer is its root position path.
-    fn begin(&mut self, position: &str) {
+    fn begin(&mut self, position: &str) -> Result<(), purrdf_lex::allocation::StorageError> {
         self.text.clear();
         self.held.clear();
-        self.text.push_str(position);
+        if let Some(memory) = &mut self.memory {
+            memory.push_str(&mut self.text, position)
+        } else {
+            self.reserve_text(position.len())?;
+            self.text.push_str(position);
+            Ok(())
+        }
     }
 
-    /// Append the path `text[start..end]` followed by `suffix`; return its range.
-    fn child(&mut self, start: usize, end: usize, suffix: &str) -> (usize, usize) {
+    /// Admit the combined copy and suffix before extending the same buffer.
+    fn child(
+        &mut self,
+        start: usize,
+        end: usize,
+        suffix: &str,
+    ) -> Result<(usize, usize), purrdf_lex::allocation::StorageError> {
+        use purrdf_lex::allocation::StorageError;
+
         let at = self.text.len();
+        let additional = (end - start)
+            .checked_add(suffix.len())
+            .ok_or(StorageError::SizeOverflow)?;
+        self.reserve_text(additional)?;
         self.text.extend_from_within(start..end);
         self.text.push_str(suffix);
-        (at, self.text.len())
+        Ok((at, self.text.len()))
+    }
+
+    fn reserve_text(
+        &mut self,
+        additional: usize,
+    ) -> Result<(), purrdf_lex::allocation::StorageError> {
+        use purrdf_lex::allocation::{StorageError, growth_capacity};
+
+        if let Some(memory) = &mut self.memory {
+            let required = self
+                .text
+                .len()
+                .checked_add(additional)
+                .ok_or(StorageError::SizeOverflow)?;
+            let capacity = growth_capacity::<u8>(self.text.capacity(), required)?;
+            memory.reserve_string(&mut self.text, capacity)
+        } else {
+            // Without provider admission, let the native buffer grow in place.
+            self.text
+                .try_reserve(additional)
+                .map_err(|_| StorageError::AllocationFailed)
+        }
+    }
+
+    fn hold(
+        &mut self,
+        entry: (Id, usize, usize),
+    ) -> Result<(), purrdf_lex::allocation::StorageError> {
+        if let Some(memory) = &mut self.memory {
+            memory.push(&mut self.held, entry)
+        } else {
+            purrdf_lex::walk::try_push(&mut self.held, entry)
+                .map_err(|_| purrdf_lex::allocation::StorageError::AllocationFailed)
+        }
+    }
+
+    fn release(self) -> Result<(), purrdf_lex::allocation::StorageError> {
+        if let Some(memory) = self.memory {
+            let text = memory.release_string(self.text);
+            let held = memory.release_vec(self.held);
+            text.and(held)
+        } else {
+            Ok(())
+        }
     }
 }
+
+type RelatedBlanks<Id> = BTreeMap<HashHex, Vec<Id>>;
 
 /// One suspended n-degree invocation. Child results resume its current path;
 /// none of these owners recursively contains another frame.
@@ -3828,7 +3893,7 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
         // The active path owns one issuer. A group tries permutations from
         // its entry prefix and saves only its winning extension. A child
         // continues the same live path without copying the parent's prefix.
-        let mut frame = self.n_degree_frame(identifier, &issuer, footprints, || {
+        let mut frame = self.n_degree_frame(identifier, &issuer, footprints, memory, || {
             (
                 RdfcSearchContext::InitialFrame {
                     root_ordinal: self.blank_ordinal(identifier),
@@ -3854,7 +3919,7 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                             candidate.pending = Some(related);
                             group.candidate = Some(candidate);
                             let child =
-                                self.n_degree_frame(related, &issuer, footprints, || {
+                                self.n_degree_frame(related, &issuer, footprints, memory, || {
                                     let depth = parents.len();
                                     let observation = self.refusal_group(
                                         self.blank_ordinal(frame_identifier),
@@ -4184,11 +4249,12 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
     }
 
     /// Enter §4.8 once. Work and stop checks have the same order at every depth.
-    fn n_degree_frame(
+    fn n_degree_frame<S: Admission + ?Sized>(
         &self,
         identifier: D::Id,
         issuer: &IdIssuer<D::Id>,
         footprints: &memo::Footprints<D::Id>,
+        memory: &mut Memory<'_, S>,
         context: impl FnOnce() -> (
             RdfcSearchContext,
             RdfcActivePath,
@@ -4199,8 +4265,31 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
             .map_err(CanonError::with_read_error)?;
 
         // §4.8 step 3: map related-blank hash → the related blanks bearing it.
-        let mut hn: BTreeMap<HashHex, Vec<D::Id>> = BTreeMap::new();
-        let mut paths = PathScratch::new();
+        let related = if self.run.admit_position_paths {
+            memory.try_scope(|memory| {
+                self.n_degree_relations(identifier, issuer, footprints, Some(memory))
+            })?
+        } else {
+            self.n_degree_relations::<S>(identifier, issuer, footprints, None)?
+        };
+        Ok(NDegreeFrame {
+            identifier,
+            entry_count: issuer.order().len(),
+            related: related.into_iter(),
+            data: String::new(),
+            group: None,
+        })
+    }
+
+    fn n_degree_relations<S: Admission + ?Sized>(
+        &self,
+        identifier: D::Id,
+        issuer: &IdIssuer<D::Id>,
+        footprints: &memo::Footprints<D::Id>,
+        memory: Option<&mut Memory<'_, S>>,
+    ) -> Result<RelatedBlanks<D::Id>, CanonError<D::ReadError>> {
+        let mut hn = RelatedBlanks::new();
+        let mut paths = PathScratch::new(memory);
         for &(_, index) in footprints.incident(identifier) {
             let comp = footprints.component(index);
             self.related_blanks(
@@ -4213,36 +4302,30 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                 },
             )?;
         }
-
-        Ok(NDegreeFrame {
-            identifier,
-            entry_count: issuer.order().len(),
-            related: hn.into_iter(),
-            data: String::new(),
-            group: None,
-        })
+        paths.release().map_err(CanonError::Storage)?;
+        Ok(hn)
     }
 
     /// §4.8 step 3 + §4.7: for each related blank of `comp` (other than `focus`),
     /// invoke `f(related, hash_related_blank_node(related, …))`.
-    fn related_blanks(
+    fn related_blanks<S: Admission + ?Sized>(
         &self,
         comp: Component<D::Id>,
         focus: D::Id,
         issuer: &IdIssuer<D::Id>,
-        paths: &mut PathScratch<D::Id>,
+        paths: &mut PathScratch<'_, '_, D::Id, S>,
         f: &mut impl FnMut(D::Id, HashHex),
     ) -> Result<(), CanonError<D::ReadError>> {
         let (s, p, o, g) = comp.slots();
         // Standard quad positions whose blanks are "related": subject, object, graph.
         // (Predicates are always IRIs / sentinels — never blank.) Blanks nested
         // inside a triple-term slot recurse with a position-path tag (RDF-1.2 ext).
-        paths.begin("s");
+        paths.begin("s")?;
         self.related_in_slot(s, &p, focus, issuer, paths, f)?;
-        paths.begin("o");
+        paths.begin("o")?;
         self.related_in_slot(o, &p, focus, issuer, paths, f)?;
         if let Some(g) = g {
-            paths.begin("g");
+            paths.begin("g")?;
             self.related_in_slot(g, &p, focus, issuer, paths, f)?;
         }
         Ok(())
@@ -4255,13 +4338,13 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
     /// is visited next, under `{position}.s`, with its predicate and object held back
     /// under `{position}.p` and `{position}.o` until the subject's whole nesting is
     /// done. A slot holding no triple term pushes nothing.
-    fn related_in_slot(
+    fn related_in_slot<S: Admission + ?Sized>(
         &self,
         slot: Slot<D::Id>,
         predicate: &Slot<D::Id>,
         focus: D::Id,
         issuer: &IdIssuer<D::Id>,
-        paths: &mut PathScratch<D::Id>,
+        paths: &mut PathScratch<'_, '_, D::Id, S>,
         f: &mut impl FnMut(D::Id, HashHex),
     ) -> Result<(), CanonError<D::ReadError>> {
         // The annotation-overlay graph marker carries a real graph term whose blanks
@@ -4292,11 +4375,11 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                     // Nested-triple blanks get a position path so role inside the
                     // quoted triple is distinguished (RDF-1.2 extension; never hit by
                     // the W3C suite).
-                    let (o_at, o_end) = paths.child(start, end, ".o");
-                    paths.held.push((o, o_at, o_end));
-                    let (p_at, p_end) = paths.child(start, end, ".p");
-                    paths.held.push((p, p_at, p_end));
-                    let (s_at, s_end) = paths.child(start, end, ".s");
+                    let (o_at, o_end) = paths.child(start, end, ".o")?;
+                    paths.hold((o, o_at, o_end))?;
+                    let (p_at, p_end) = paths.child(start, end, ".p")?;
+                    paths.hold((p, p_at, p_end))?;
+                    let (s_at, s_end) = paths.child(start, end, ".s")?;
                     next = Some((s, s_at, s_end));
                 }
                 TermRef::Literal {
@@ -9332,15 +9415,21 @@ mod tests {
             .unwrap();
         let mut replayed = memo_entry(fixture.root, order, &mut memory);
         state
-            .n_degree_frame(fixture.branches[0], &replayed, &footprints, || {
-                (
-                    RdfcSearchContext::InitialFrame {
-                        root_ordinal: state.blank_ordinal(fixture.branches[0]),
-                    },
-                    RdfcActivePath::UnbuiltRoot,
-                    None,
-                )
-            })
+            .n_degree_frame(
+                fixture.branches[0],
+                &replayed,
+                &footprints,
+                &mut memory,
+                || {
+                    (
+                        RdfcSearchContext::InitialFrame {
+                            root_ordinal: state.blank_ordinal(fixture.branches[0]),
+                        },
+                        RdfcActivePath::UnbuiltRoot,
+                        None,
+                    )
+                },
+            )
             .unwrap();
         let reads = fixture.view.reads.get();
         let work = run.work();
@@ -9470,15 +9559,21 @@ mod tests {
         )
         .unwrap();
         state
-            .n_degree_frame(fixture.branches[0], &entry, &footprints, || {
-                (
-                    RdfcSearchContext::InitialFrame {
-                        root_ordinal: state.blank_ordinal(fixture.branches[0]),
-                    },
-                    RdfcActivePath::UnbuiltRoot,
-                    None,
-                )
-            })
+            .n_degree_frame(
+                fixture.branches[0],
+                &entry,
+                &footprints,
+                &mut memory,
+                || {
+                    (
+                        RdfcSearchContext::InitialFrame {
+                            root_ordinal: state.blank_ordinal(fixture.branches[0]),
+                        },
+                        RdfcActivePath::UnbuiltRoot,
+                        None,
+                    )
+                },
+            )
             .unwrap();
         let reads = fixture.view.reads.get();
         let work = run.work();

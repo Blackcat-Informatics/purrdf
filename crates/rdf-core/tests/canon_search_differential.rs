@@ -312,7 +312,10 @@ fn the_label_search_keeps_every_byte_and_label_of_its_earlier_behaviour() {
     let mut actual = String::new();
     let mut mismatches = 0;
     let legacy = CanonicalizationControl::new(RDFC_V2_CORPUS_POLICY, None);
-    let admitted = legacy.fork().with_rdfc_issuer_admission();
+    let admitted = legacy
+        .fork()
+        .with_rdfc_issuer_admission()
+        .with_rdfc_position_path_admission();
     for (name, ds) in cases() {
         let [overlay, flat] = digests(&ds, &legacy);
         assert_eq!(digests(&ds, &admitted), [overlay.clone(), flat.clone()]);

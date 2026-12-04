@@ -281,6 +281,7 @@ pub struct CanonicalizationControl<'a> {
     policy: SearchPolicy,
     stop: Option<&'a dyn crate::StopSignal>,
     admit_issuer_storage: bool,
+    admit_position_paths: bool,
     receipts: Vec<SearchReceipt>,
     last_rdfc_refusal: Option<RdfcRefusalObservation>,
 }
@@ -293,6 +294,7 @@ impl<'a> CanonicalizationControl<'a> {
             policy,
             stop,
             admit_issuer_storage: false,
+            admit_position_paths: false,
             receipts: Vec::new(),
             last_rdfc_refusal: None,
         }
@@ -307,6 +309,15 @@ impl<'a> CanonicalizationControl<'a> {
     #[must_use]
     pub const fn with_rdfc_issuer_admission(mut self) -> Self {
         self.admit_issuer_storage = true;
+        self
+    }
+
+    /// Admit RDFC position-path text and pending nested-term traversal on
+    /// the source's search account. This can refuse at a tighter workspace
+    /// limit than the default and is independent of issuer admission.
+    #[must_use]
+    pub const fn with_rdfc_position_path_admission(mut self) -> Self {
+        self.admit_position_paths = true;
         self
     }
 
@@ -350,6 +361,7 @@ impl<'a> CanonicalizationControl<'a> {
     pub fn fork(&self) -> Self {
         let mut child = Self::new(self.policy, self.stop);
         child.admit_issuer_storage = self.admit_issuer_storage;
+        child.admit_position_paths = self.admit_position_paths;
         child
     }
 
@@ -405,6 +417,7 @@ impl<'a> CanonicalizationControl<'a> {
         }
         let mut run = SearchRun::new(self.policy, self.stop);
         run.admit_issuer_storage = self.admit_issuer_storage;
+        run.admit_position_paths = self.admit_position_paths;
         let result = operation(&run);
         // A complete-state run admits all of its source work under a single
         // scoped owner. Receipt growth must not add a detached allocation
@@ -447,6 +460,7 @@ impl<'a> CanonicalizationControl<'a> {
 pub(super) struct SearchRun<'a> {
     policy: SearchPolicy,
     pub(super) admit_issuer_storage: bool,
+    pub(super) admit_position_paths: bool,
     stop: ObservedStop<'a>,
     work: Cell<SearchWork>,
     phase: Cell<CanonPhase>,
@@ -459,6 +473,7 @@ impl<'a> SearchRun<'a> {
         Self {
             policy,
             admit_issuer_storage: false,
+            admit_position_paths: false,
             stop: ObservedStop {
                 signal: stop,
                 observed: AtomicBool::new(false),
