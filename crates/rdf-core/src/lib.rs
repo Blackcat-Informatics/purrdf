@@ -372,8 +372,8 @@ pub mod prelude {
 pub use ir::{
     CompositeDatasetView, CompositeSource, CompositeViewId, GraphPlacement, OwnerKey,
     OwnerMutability, RetainedCharge, RetentionGuard, RetentionLedger, RetentionSnapshot,
-    ScopeBinding, UnionDatasetView, UnionError, UnionSource, UnionTermGuard, UnionTermId,
-    ViewAccountingReport, ViewLimits, ViewStats, ViewWork,
+    ScopeBinding, UnionDatasetView, UnionError, UnionSource, UnionSourceEvidence, UnionTermGuard,
+    UnionTermId, ViewAccountingReport, ViewLimits, ViewStats, ViewWork,
 };
 
 #[doc(hidden)]

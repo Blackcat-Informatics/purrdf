@@ -1307,6 +1307,141 @@ impl FallibleDatasetView for ProbeView {
 }
 
 #[test]
+fn heterogeneous_union_emits_the_materialized_snapshot_bytes_without_freezing() {
+    use purrdf_rdf::{ScopeBinding, UnionDatasetView};
+    use std::fmt::Write as _;
+
+    // Leave blank renaming out of byte equality: a borrowing union and a
+    // materialized union assign independent scopes by different laws.
+    // Many rows share a small vocabulary, so retained row copies dominate
+    // the allocation comparison rather than per-source dictionary metadata.
+    let source = |start| {
+        let mut text = String::new();
+        for s in start..start + 16 {
+            for o in 0..16 {
+                writeln!(
+                    text,
+                    "<https://example.org/s{s}> <https://example.org/p> <https://example.org/o{o}> ."
+                )
+                .unwrap();
+            }
+        }
+        parse_dataset(text.as_bytes(), "application/n-triples", None).unwrap()
+    };
+    let a = source(0);
+    let b = source(8);
+    let external = ProbeView::honest(Arc::clone(&a));
+    let window = CurrentThreadWindow::open();
+    let union = UnionDatasetView::new(
+        &external,
+        b.as_ref(),
+        (ScopeBinding::Independent, ScopeBinding::Independent),
+        ViewLimits::default(),
+    )
+    .unwrap();
+    let work = union.stats().work;
+    let mut direct = SnapshotBuilder::new();
+    let report = direct.add_view(&union).unwrap();
+    let direct_bytes = emitted(&direct);
+    let direct_allocations = window.close();
+    assert_eq!(report.rows_consumed, 384);
+    assert_eq!(work.freezes, 0);
+    assert_eq!(work.materializations, 0);
+    assert_eq!(union.stats().work.freezes, work.freezes);
+    assert_eq!(union.stats().work.materializations, work.materializations);
+
+    let window = CurrentThreadWindow::open();
+    let merged = RdfDataset::union(&[a.as_ref(), b.as_ref()]).unwrap();
+    let mut canonical = SnapshotBuilder::new();
+    canonical.add_dataset(&merged).unwrap();
+    let canonical_bytes = emitted(&canonical);
+    let copied_allocations = window.close();
+    assert_eq!(direct_bytes, canonical_bytes);
+    assert!(
+        direct_allocations.requested_bytes < copied_allocations.requested_bytes,
+        "direct: {direct_allocations:?}; materialized: {copied_allocations:?}"
+    );
+}
+
+#[test]
+fn union_ingestion_retains_readiness_only_failure_with_its_source_ordinal() {
+    use purrdf_rdf::{ScopeBinding, UnionDatasetView, UnionError, UnionSourceEvidence};
+
+    let resident = source_a();
+    let external = ProbeView {
+        failure_channel: ProbeFailureChannel::Readiness,
+        ..ProbeView::budgeted(source_b(), 128)
+    };
+    let union = UnionDatasetView::new(
+        resident.as_ref(),
+        &external,
+        (ScopeBinding::Independent, ScopeBinding::Independent),
+        ViewLimits::default(),
+    )
+    .unwrap();
+    let initial = union.operation_status();
+    let ViewOperationStatus::Ready { evidence } = initial else {
+        panic!("both sources should be ready at construction");
+    };
+    let [
+        UnionSourceEvidence::Left(()),
+        UnionSourceEvidence::Right(remaining),
+    ] = evidence.as_slice()
+    else {
+        panic!("checkpoint must preserve source order and both evidence types");
+    };
+    assert!(*remaining > 0);
+    for _ in 0..*remaining {
+        assert!(external.budget.spend());
+    }
+    let mut builder = SnapshotBuilder::new();
+    let error = builder.add_view(&union).unwrap_err();
+    let fields = inspect(&error);
+    // The final checkpoint latches the lazy error. The enclosing checked
+    // read then reports that same root as a source read refusal.
+    assert_eq!(fields.code, "gts-ingest-source-read");
+    assert_eq!(fields.child("cause").code, "union-right-source");
+    assert!(matches!(
+        fields.child("cause").field("source"),
+        ErrorValue::Unsigned(1)
+    ));
+    assert!(matches!(
+        union.operation_status(),
+        ViewOperationStatus::Failed {
+            error: UnionError::Right(1, ProbeFault(_)),
+            ..
+        }
+    ));
+    assert!(builder.poison().is_some());
+}
+
+#[test]
+fn union_read_error_keeps_first_observed_source_when_another_later_fails() {
+    use purrdf_rdf::{ScopeBinding, UnionDatasetView, UnionError};
+
+    let left = ProbeView::budgeted(source_a(), 128);
+    let right = ProbeView::budgeted(source_b(), 128);
+    let union = UnionDatasetView::new(
+        &left,
+        &right,
+        (ScopeBinding::Independent, ScopeBinding::Independent),
+        ViewLimits::default(),
+    )
+    .unwrap();
+    assert!(union.read_error().is_none());
+    while right.budget.spend() {}
+    assert!(matches!(union.read_error(), Some(UnionError::Right(1, _))));
+    while left.budget.spend() {}
+    assert!(matches!(
+        union.operation_status(),
+        ViewOperationStatus::Failed {
+            error: UnionError::Right(1, _),
+            ..
+        }
+    ));
+}
+
+#[test]
 fn a_view_that_faults_mid_ingestion_never_mints_a_snapshot() {
     let a = source_a();
     let total = a.quads().count();
