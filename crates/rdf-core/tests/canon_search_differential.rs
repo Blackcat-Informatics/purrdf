@@ -315,7 +315,8 @@ fn the_label_search_keeps_every_byte_and_label_of_its_earlier_behaviour() {
     let admitted = legacy
         .fork()
         .with_rdfc_issuer_admission()
-        .with_rdfc_position_path_admission();
+        .with_rdfc_position_path_admission()
+        .with_rdfc_related_inventory_admission();
     for (name, ds) in cases() {
         let [overlay, flat] = digests(&ds, &legacy);
         assert_eq!(digests(&ds, &admitted), [overlay.clone(), flat.clone()]);
