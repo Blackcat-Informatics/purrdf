@@ -7,6 +7,7 @@ use super::{ANY, Adjacency, Constant, FRESH, Horn, Network, Position, Reach, con
 use crate::chase::termination::{Meter, TerminationError};
 use crate::clause::{ClauseAtom, DlClause};
 use crate::cursor::LendingIterator;
+use crate::id::TermId;
 use crate::store::{Arity, Bound, RelationStore, StoreShape, TermInterner};
 use purrdf_lex::allocation::{Admission, Memory, StorageError};
 
@@ -168,6 +169,25 @@ fn seed_support<const N: usize, A: Admission + ?Sized>(
 where
     Arity<N>: StoreShape<N>,
 {
+    scan_seed(source, atom, memory, meter, |_, _, _| Ok(true))
+}
+
+/// Visit exact native matches without allocating a binding per row. A true
+/// visitor result finishes the scan; a refused visit never proves anything.
+pub(in crate::chase::termination) fn scan_seed<const N: usize, A: Admission + ?Sized>(
+    source: &RelationStore<TermInterner, N>,
+    atom: &ClauseAtom<N>,
+    memory: &mut Memory<'_, A>,
+    meter: &mut Meter<'_>,
+    mut visit: impl FnMut(
+        [TermId; N],
+        &mut Memory<'_, A>,
+        &mut Meter<'_>,
+    ) -> Result<bool, TerminationError>,
+) -> Result<bool, TerminationError>
+where
+    Arity<N>: StoreShape<N>,
+{
     let terms = atom.terms();
     let mut ids = [None; N];
     let mut same = [None; N];
@@ -205,6 +225,7 @@ where
                 .iter()
                 .enumerate()
                 .all(|(slot, earlier)| earlier.is_none_or(|earlier| row[slot] == row[earlier]))
+                && visit(row, memory, meter)?
             {
                 return Ok(true);
             }

@@ -124,6 +124,133 @@ where
     facts: RelationStore<Domain<'p>, N>,
     id: u64,
     bytes: usize,
+    extended: Option<ClosedPremise<'p, N>>,
+}
+
+struct ClosedPremise<'p, const N: usize>
+where
+    Arity<N>: StoreShape<N>,
+{
+    residual: Vec<[u64; N]>,
+    facts: RelationStore<Domain<'p>, N>,
+    bytes: usize,
+}
+
+impl<'p, const N: usize> ClosedProducer<'p, N>
+where
+    Arity<N>: StoreShape<N>,
+{
+    /// Residual premises are exact facts absent from the producer closure.
+    /// Adding just these facts gives the same positive closure as adding the
+    /// whole consumer body. Equal residuals relative to this fixed producer
+    /// therefore share the actual frozen implication, even after a cache miss.
+    fn extend<A: Admission + ?Sized>(
+        &mut self,
+        exe: &Executable<N>,
+        producer: &DlClause<N>,
+        consumer: &DlClause<N>,
+        frontier: &str,
+        memory: &mut Memory<'_, A>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Option<&RelationStore<Domain<'p>, N>>, TerminationError> {
+        let (residual, end) = memory.try_scope(|memory| {
+            let names = variable_names(consumer.body().iter(), memory, meter)?;
+            let next = self.facts.interner().end;
+            let end = next
+                .checked_add(names.len() as u64)
+                .ok_or(StorageError::SizeOverflow)?;
+            let pin = |name: &str| {
+                if name == frontier {
+                    Ok(self.id)
+                } else {
+                    Ok(next + find(&names, name)? as u64)
+                }
+            };
+            let mut rows = Vec::new();
+            for atom in consumer.body() {
+                let row = frozen_row(self.facts.interner(), atom, &pin, meter)?;
+                let present = if row.iter().all(|&id| id < next)
+                    && let Some(partition) = self.facts.partition_for(&row.map(Some))
+                {
+                    partition.contains_in(row[0], row[2], meter)?
+                } else {
+                    false
+                };
+                if !present {
+                    memory.push(&mut rows, row)?;
+                }
+            }
+            memory.release_vec(names)?;
+            try_sort_unstable_by(&mut rows, |a, b| {
+                meter.charge(N)?;
+                Ok::<_, TerminationError>(a.cmp(b))
+            })?;
+            meter.charge(
+                rows.len()
+                    .checked_mul(N)
+                    .ok_or(StorageError::SizeOverflow)?,
+            )?;
+            rows.dedup();
+            Ok::<_, TerminationError>((rows, end))
+        })?;
+        if residual.is_empty() {
+            // The smaller closure was already exact for this consumer body.
+            memory.release_vec(residual)?;
+            return Ok(None);
+        }
+        let hit = if let Some(prior) = &self.extended {
+            if prior.facts.interner().end == end && prior.residual.len() == residual.len() {
+                meter.charge(
+                    residual
+                        .len()
+                        .checked_mul(N)
+                        .ok_or(StorageError::SizeOverflow)?,
+                )?;
+                prior.residual == residual
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if hit {
+            memory.release_vec(residual)?;
+        } else {
+            if let Some(prior) = self.extended.take() {
+                let bytes = prior.bytes;
+                drop(prior);
+                memory.release_bytes(bytes)?;
+            }
+            let before = memory.admitted_bytes();
+            let facts = memory.try_scope(|memory| {
+                let constants = &self.facts.interner().constants;
+                let mut facts = empty_store(constants, end, memory, meter)?;
+                let atoms = || producer.body().iter().chain(producer.head_atoms());
+                let names = variable_names(atoms(), memory, meter)?;
+                let base = constants.len() as u64;
+                seed(
+                    &mut facts,
+                    atoms(),
+                    |name| Ok(base + find(&names, name)? as u64),
+                    memory,
+                    meter,
+                )?;
+                memory.release_vec(names)?;
+                for &row in &residual {
+                    insert_frozen(&mut facts, row, memory, meter)?;
+                }
+                close(exe, facts, memory, meter)
+            })?;
+            let bytes =
+                memory.admitted_bytes() - before + residual.capacity() * size_of::<[u64; N]>();
+            self.extended = Some(ClosedPremise {
+                residual,
+                facts,
+                bytes,
+            });
+        }
+        Ok(self.extended.as_ref().map(|closed| &closed.facts))
+    }
 }
 
 impl<'p, const N: usize> Blocker<'p, N>
@@ -217,11 +344,12 @@ where
                     facts,
                     id,
                     bytes: memory.admitted_bytes() - start,
+                    extended: None,
                 });
             }
             let cached = self
                 .producer
-                .as_ref()
+                .as_mut()
                 .ok_or(TerminationError::InvalidEvidence)?;
             let before = memory.admitted_bytes();
             let found = memory.try_scope(|memory| {
@@ -239,6 +367,26 @@ where
             if found {
                 return Ok(true);
             }
+            let id = cached.id;
+            let Some(extension) =
+                cached.extend(exe, producer, consumer, frontier, memory, meter)?
+            else {
+                return Ok(false);
+            };
+            let before = memory.admitted_bytes();
+            let found = memory.try_scope(|memory| {
+                matched(
+                    consumer,
+                    carrier.clause,
+                    extension,
+                    &[frontier],
+                    &[id],
+                    memory,
+                    meter,
+                )
+            })?;
+            memory.release_bytes(memory.admitted_bytes() - before)?;
+            return Ok(found);
         }
 
         let before = memory.admitted_bytes();
@@ -322,7 +470,7 @@ where
         memory: &mut Memory<'_, A>,
     ) -> Result<(), StorageError> {
         if let Some(cache) = self.producer.take() {
-            let bytes = cache.bytes;
+            let bytes = cache.bytes + cache.extended.as_ref().map_or(0, |extended| extended.bytes);
             drop(cache);
             memory.release_bytes(bytes)?;
         }
@@ -455,31 +603,48 @@ where
     Arity<N>: StoreShape<N>,
 {
     for atom in atoms {
-        let row = try_map_row(
-            atom.terms(),
-            |term: &ClauseTerm| -> Result<_, TerminationError> {
-                meter.charge(1)?;
-                if let Some(value) = Constant::of(term) {
-                    let id = facts
-                        .interner()
-                        .constants
-                        .binary_search(&value)
-                        .map_err(|_| TerminationError::InvalidEvidence)?;
-                    Ok(DictionaryTerm::Id(id as u64))
-                } else {
-                    Ok(DictionaryTerm::Id(pin(term
-                        .variable()
-                        .ok_or(TerminationError::InvalidEvidence)?)?))
-                }
-            },
-        )?;
-        let mut denial = None;
-        let result = facts
-            .insert_terms_until_in(row, memory, |cost| allow(meter, cost, &mut denial))
-            .map_err(|error| dictionary_failure(&error))?;
-        if result.is_break() {
-            return Err(denial.unwrap_or(TerminationError::InvalidEvidence));
+        let row = frozen_row(facts.interner(), atom, &pin, meter)?;
+        insert_frozen(facts, row, memory, meter)?;
+    }
+    Ok(())
+}
+
+fn frozen_row<const N: usize>(
+    domain: &Domain<'_>,
+    atom: &ClauseAtom<N>,
+    pin: &impl Fn(&str) -> Result<u64, TerminationError>,
+    meter: &mut Meter<'_>,
+) -> Result<[u64; N], TerminationError> {
+    try_map_row(atom.terms(), |term: &ClauseTerm| {
+        meter.charge(1)?;
+        if let Some(value) = Constant::of(term) {
+            Ok(domain
+                .constants
+                .binary_search(&value)
+                .map_err(|_| TerminationError::InvalidEvidence)? as u64)
+        } else {
+            pin(term.variable().ok_or(TerminationError::InvalidEvidence)?)
         }
+    })
+}
+
+fn insert_frozen<const N: usize, A: Admission + ?Sized>(
+    facts: &mut RelationStore<Domain<'_>, N>,
+    row: [u64; N],
+    memory: &mut Memory<'_, A>,
+    meter: &mut Meter<'_>,
+) -> Result<(), TerminationError>
+where
+    Arity<N>: StoreShape<N>,
+{
+    let mut denial = None;
+    let result = facts
+        .insert_terms_until_in(row.map(DictionaryTerm::Id), memory, |cost| {
+            allow(meter, cost, &mut denial)
+        })
+        .map_err(|error| dictionary_failure(&error))?;
+    if result.is_break() {
+        return Err(denial.unwrap_or(TerminationError::InvalidEvidence));
     }
     Ok(())
 }
@@ -504,11 +669,15 @@ fn refused(error: &EvalError<FrozenError>, meter: &mut Meter<'_>) -> Termination
     match error {
         EvalError::Storage(cause) => TerminationError::Storage(*cause),
         EvalError::BudgetExhausted { report, .. } => {
-            meter.work += report.join_steps().min(meter.limits.work - meter.work);
+            if meter.record_spent(report.join_steps()).is_err() {
+                return TerminationError::InvalidEvidence;
+            }
             meter.exhausted()
         }
         EvalError::Stopped { report } => {
-            meter.work += report.join_steps().min(meter.limits.work - meter.work);
+            if meter.record_spent(report.join_steps()).is_err() {
+                return TerminationError::InvalidEvidence;
+            }
             TerminationError::Stopped { work: meter.work }
         }
         _ => TerminationError::InvalidEvidence,
@@ -550,6 +719,15 @@ mod tests {
                 edge("b", REVERSE, "a"),
                 vec![edge("a", EDGE, "b"), condition("b")],
             ),
+            DlClause::new(
+                vec![HeadDisjunct::atom(edge("x", REVERSE, "z"))],
+                vec!["z".into()],
+                vec![edge(
+                    "x",
+                    "https://example.org/other-condition",
+                    "unrelated",
+                )],
+            ),
         ];
         let at = |clause, head, slot| SourcePosition {
             clause,
@@ -569,13 +747,18 @@ mod tests {
         // The isolated producer includes condition(a), but must not invent
         // condition(b). Only the added exact consumer premise enables the
         // deterministic inverse rule for this potential dependency.
-        for _ in 0..2 {
+        for _ in 0..3 {
             assert!(
                 blocker
                     .blocks(at(0, true, 2), at(1, false, 0), &mut memory, &mut meter)
                     .unwrap()
             );
         }
+        assert!(
+            !blocker
+                .blocks(at(0, true, 2), at(3, false, 0), &mut memory, &mut meter)
+                .unwrap()
+        );
         blocker.release(&mut memory).unwrap();
         assert_eq!(memory.admitted_bytes(), 0);
     }

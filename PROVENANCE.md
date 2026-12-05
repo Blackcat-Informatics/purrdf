@@ -442,6 +442,14 @@ The [corrected restricted chase report](https://iccl.inf.tu-dresden.de/w/images/
 gives the restricted dependency criterion and its reliance on a closed
 Datalog premise.
 
+Source specialization proves reachable-writer absence before reading immutable
+selectors. The independent-pivot case evaluates the remaining selector join
+once for the exact exchangeable class, then emits every original term identity.
+Correlated projections compare full tuples and share duplicate support by
+content. See [reachable writers](https://github.com/Blackcat-Informatics/gmeow-ontology/commit/51b7abd40cbdccf79c525086a853a2ec132ffc1d),
+[exchangeable value classes](https://github.com/Blackcat-Informatics/gmeow-ontology/commit/40588d5d89b68b2c1f8f9bd74c1f2c92e27a20ff)
+and [content-shared support](https://github.com/Blackcat-Informatics/gmeow-ontology/commit/fee7e66b5663a0fc1a522397ff3f6e0828300a1f).
+
 ## Goal-directed backward resolution (SLG/WFS)
 
 The same later snapshot as above — `../gmeow-ontology` at

@@ -178,7 +178,9 @@ where
                     }
                     if frame.refused() {
                         let mut report = state.report();
-                        report.join_steps = report.join_steps.saturating_add(1);
+                        if !self.inner_stop {
+                            report.join_steps = report.join_steps.saturating_add(1);
+                        }
                         return Err(EvalError::BudgetExhausted {
                             resource: BudgetResource::JoinSteps,
                             report,
@@ -252,15 +254,14 @@ where
     let mut build = DeltaPreparation::new(delta.lo..delta.hi, true);
     let mut remaining = state.allowance();
     let mut stopped = false;
-    let mut requested = 0;
     let ready = build
         .resume(&state.rel, memory, |cost| {
             stopped = is_stopped(stop);
-            requested = cost as u64;
-            if stopped || requested > remaining {
+            let cost = cost as u64;
+            if stopped || cost > remaining {
                 return false;
             }
-            remaining -= requested;
+            remaining -= cost;
             true
         })
         .map_err(|error| match error {
@@ -269,11 +270,10 @@ where
         })?;
     state.join_steps += state.allowance() - remaining;
     if !ready {
-        let mut report = state.report();
+        let report = state.report();
         if stopped {
             return Err(EvalError::Stopped { report });
         }
-        report.join_steps = report.join_steps.saturating_add(requested);
         return Err(EvalError::BudgetExhausted {
             resource: BudgetResource::JoinSteps,
             report,
@@ -281,4 +281,48 @@ where
     }
     indexes.push_in(delta, build.finish(), memory)?;
     Ok(indexes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::seminaive::EvalOptions;
+    use crate::store::{RelationStore, TAIL_SEAL_THRESHOLD};
+
+    #[test]
+    fn frozen_delta_refusal_does_not_report_unused_work_as_spent() {
+        let mut store = RelationStore::new();
+        store.insert("<prefix>", "<p>", "<o>", "").unwrap();
+        for index in 0..TAIL_SEAL_THRESHOLD {
+            store
+                .insert(&format!("<s/{index}>"), "<p>", "<o>", "")
+                .unwrap();
+        }
+        let delta = Delta {
+            lo: 1,
+            hi: store.row_slots(),
+        };
+        let mut spent = 0;
+        let mut probe = DeltaPreparation::new(delta.lo..delta.hi, true);
+        assert!(
+            !probe
+                .resume(&store, &mut Memory::new(&mut Resident), |cost| {
+                    if cost > 1 {
+                        return false;
+                    }
+                    spent += cost as u64;
+                    true
+                })
+                .unwrap()
+        );
+        drop(probe);
+        let opts = EvalOptions::default().with_max_join_steps(spent + 1);
+        let mut state = FixpointState::seeded(store, opts);
+        let error =
+            frozen_delta(delta, &mut state, &mut Memory::new(&mut Resident), None).unwrap_err();
+        assert!(
+            matches!(error, EvalError::BudgetExhausted { resource: BudgetResource::JoinSteps, report }
+            if report.join_steps() == spent && report.join_steps() < report.join_step_limit())
+        );
+    }
 }

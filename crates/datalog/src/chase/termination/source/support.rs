@@ -8,9 +8,68 @@ use purrdf_core::hash::table::HashTable;
 use purrdf_core::hash::{hash_table_retained_bound, reserve_table_with_memory};
 use purrdf_hash::fixed::FixedState;
 use purrdf_lex::allocation::{Admission, Memory, StorageError, growth_capacity};
+use purrdf_lex::control::ControlledError;
 use purrdf_lex::walk::try_sort_unstable_by;
 use std::hash::BuildHasher;
 use std::num::NonZeroUsize;
+
+/// An admitted native index for exact content in a separate flat arena.
+/// A matching fingerprint is only advice. The caller compares original IDs.
+#[derive(Default)]
+pub(super) struct ContentIndex(HashTable<(u64, usize)>);
+
+impl ContentIndex {
+    pub(super) fn find(
+        &self,
+        hash: u64,
+        meter: &mut Meter<'_>,
+        mut equal: impl FnMut(usize, &mut Meter<'_>) -> Result<bool, TerminationError>,
+    ) -> Result<Option<usize>, TerminationError> {
+        self.0
+            .find_with_control(
+                hash,
+                |&(stored, at), meter| {
+                    if stored == hash {
+                        equal(at, meter)
+                    } else {
+                        Ok(false)
+                    }
+                },
+                meter,
+            )
+            .map(|entry| entry.map(|&(_, at)| at))
+    }
+
+    pub(super) fn insert<A: Admission + ?Sized>(
+        &mut self,
+        hash: u64,
+        offset: usize,
+        memory: &mut Memory<'_, A>,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), TerminationError> {
+        let required = self.0.len() + 1;
+        if required > self.0.capacity() {
+            meter.charge(self.0.len())?;
+            reserve_table_with_memory(&mut self.0, required, |&(hash, _)| hash, memory)?;
+        }
+        self.0
+            .try_insert_unique_with_control(hash, (hash, offset), |&(hash, _), _| Ok(hash), meter)
+            .map_err(|refusal| match refusal.cause {
+                ControlledError::Control(error) => error,
+                ControlledError::Native(_) => StorageError::AllocationFailed.into(),
+            })?;
+        Ok(())
+    }
+
+    pub(super) fn release<A: Admission + ?Sized>(
+        self,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<(), StorageError> {
+        let bytes = hash_table_retained_bound(&self.0).ok_or(StorageError::SizeOverflow)?;
+        drop(self);
+        memory.release_bytes(bytes)
+    }
+}
 
 /// Retain one row per exact projected tuple, including cross-column correlations.
 /// Match multiplicity and hash-table order do not enter the published support.
@@ -29,7 +88,7 @@ impl ExactRows {
     ) -> Result<Self, TerminationError> {
         let width = width.get();
         let mut terms = Vec::new();
-        let mut index: HashTable<(u64, usize)> = HashTable::new();
+        let mut index = ContentIndex::default();
         let state = FixedState::new();
         for row in rows {
             if row.len() != width {
@@ -47,29 +106,17 @@ impl ExactRows {
             }
             let candidate = &terms[start..end];
             let hash = state.hash_one(candidate);
-            let mut failure = Ok(());
-            let duplicate = index.find(hash, |&(previous_hash, offset)| {
-                if previous_hash != hash || failure.is_err() {
-                    return false;
-                }
-                failure = meter.charge(width);
-                failure.is_ok() && terms[offset..offset + width] == *candidate
-            });
-            failure?;
+            let duplicate = index.find(hash, meter, |offset, meter| {
+                meter.charge(width)?;
+                Ok(terms[offset..offset + width] == *candidate)
+            })?;
             if duplicate.is_some() {
                 terms.truncate(start);
                 continue;
             }
-            let required = index.len() + 1;
-            if required > index.capacity() {
-                meter.charge(index.len())?;
-                reserve_table_with_memory(&mut index, required, |&(hash, _)| hash, memory)?;
-            }
-            index.insert_unique(hash, (hash, start), |&(hash, _)| hash);
+            index.insert(hash, start, memory, meter)?;
         }
-        let index_bytes = hash_table_retained_bound(&index).ok_or(StorageError::SizeOverflow)?;
-        drop(index);
-        memory.release_bytes(index_bytes)?;
+        index.release(memory)?;
         let count = terms.len() / width;
         let mut order = Vec::new();
         meter.charge(count)?;
@@ -108,6 +155,38 @@ pub(super) enum ExactSupport {
 }
 
 impl ExactSupport {
+    /// A factor can replay this membership once per exact emitted prefix. A
+    /// dense set chosen from join multiplicity can turn out sparse after
+    /// deduplication, so compact it before repeated walks of empty words.
+    pub(super) fn for_replay<A: Admission + ?Sized>(
+        self,
+        memory: &mut Memory<'_, A>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, TerminationError> {
+        let Self::Dense(words) = &self else {
+            return Ok(self);
+        };
+        meter.charge(words.len())?;
+        let count = words.iter().map(|word| word.count_ones() as usize).sum();
+        if count >= words.len() {
+            return Ok(self);
+        }
+        let mut ids = Vec::new();
+        memory.reserve(&mut ids, count)?;
+        meter.charge(words.len())?;
+        meter.charge(count)?;
+        ids.extend(self.ids());
+        self.release(memory)?;
+        Ok(Self::Sparse(ids))
+    }
+
+    pub(super) fn charge_scan(&self, meter: &mut Meter<'_>) -> Result<(), TerminationError> {
+        match self {
+            Self::Dense(words) => meter.charge(words.len()),
+            Self::Sparse(_) => Ok(()),
+        }
+    }
+
     pub(super) fn collect<A: Admission + ?Sized>(
         values: impl ExactSizeIterator<Item = Result<TermId, StorageError>>,
         domain: usize,
@@ -245,5 +324,37 @@ mod tests {
         let dense = ExactSupport::collect(inputs(), 131, &mut memory, &mut meter).unwrap();
         assert!(sparse.ids().eq(dense.ids()));
         assert!(dense.ids().eq([0, 3, 64, 129, 130]));
+    }
+
+    #[test]
+    fn repeated_factored_support_pays_for_members_not_empty_domain_words() {
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let mut meter = Meter {
+            work: 0,
+            limits: Default::default(),
+            stop: None,
+        };
+        let id = TermId::from_index(4_095).unwrap();
+        let support = ExactSupport::collect(
+            std::iter::repeat_n(Ok(id), 256),
+            4_096,
+            &mut memory,
+            &mut meter,
+        )
+        .unwrap()
+        .for_replay(&mut memory, &mut meter)
+        .unwrap();
+        let before = meter.work;
+        for _ in 0..16 {
+            support.charge_scan(&mut meter).unwrap();
+            for member in support.ids() {
+                meter.charge(1).unwrap();
+                assert_eq!(member, id.index());
+            }
+        }
+        assert_eq!(meter.work - before, 16);
+        support.release(&mut memory).unwrap();
+        assert_eq!(memory.admitted_bytes(), 0);
     }
 }

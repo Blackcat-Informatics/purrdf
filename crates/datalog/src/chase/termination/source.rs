@@ -21,6 +21,7 @@ use crate::seminaive::{ChaseJoinProgress, ChaseJoinRound, EvalOptions};
 use crate::stop::StopSignal;
 use crate::store::{Arity, RelationStore, StoreShape, TermInterner};
 
+mod exchange;
 mod support;
 
 /// Versioned receipt for one exact selected source and authored program.
@@ -292,12 +293,15 @@ where
         if !flags.contains(&true) {
             memory.push(&mut analysis, rule.clone())?;
         } else {
+            let factor = exchange::factor(rule, flags, input, memory, meter)?;
             let mut local = Vec::new();
             let mut residual = Vec::new();
-            for (atom, &immutable) in rule.body().iter().zip(flags) {
+            for (index, (atom, &immutable)) in rule.body().iter().zip(flags).enumerate() {
                 meter.charge(1)?;
                 if immutable {
-                    memory.push(&mut local, atom.clone())?;
+                    if factor.as_ref().is_none_or(|pivot| pivot.atom != index) {
+                        memory.push(&mut local, atom.clone())?;
+                    }
                 } else {
                     memory.push(&mut residual, atom)?;
                 }
@@ -307,16 +311,8 @@ where
             let plan = RulePlan::for_rule(&query);
             let mut slots = Vec::new();
             for (slot, name) in plan.variables().iter().enumerate() {
-                for atom in residual.iter().copied().chain(rule.head_atoms()) {
-                    meter.charge(1)?;
-                    if atom
-                        .terms()
-                        .iter()
-                        .any(|term| term.variable() == Some(name))
-                    {
-                        memory.push(&mut slots, slot)?;
-                        break;
-                    }
+                if exported(rule, flags, name, meter)? {
+                    memory.push(&mut slots, slot)?;
                 }
             }
             let mut query_body = round.body(&plan, input);
@@ -338,12 +334,16 @@ where
                     &residual,
                     plan.variables(),
                     &slots,
+                    factor.as_ref(),
                     solutions,
                     input,
                     &mut analysis,
                     memory,
                     meter,
                 )?;
+            }
+            if let Some(factor) = factor {
+                factor.release(memory)?;
             }
             memory.release_vec(slots)?;
             memory.release_vec(residual)?;
@@ -353,6 +353,30 @@ where
         }
     }
     Ok(analysis)
+}
+
+fn exported<const N: usize>(
+    rule: &DlClause<N>,
+    immutable: &[bool],
+    variable: &str,
+    meter: &mut Meter<'_>,
+) -> Result<bool, TerminationError> {
+    let residual = rule
+        .body()
+        .iter()
+        .zip(immutable)
+        .filter_map(|(atom, &local)| (!local).then_some(atom));
+    for atom in residual.chain(rule.head_atoms()) {
+        meter.charge(1)?;
+        if atom
+            .terms()
+            .iter()
+            .any(|term| term.variable() == Some(variable))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -396,6 +420,106 @@ mod tests {
             fact("<https://example.org/a>", Q);
         }
         input
+    }
+
+    #[test]
+    fn exchangeable_pivots_preserve_exact_pairs_with_a_shared_value_domain() {
+        const A: &str = "<https://example.org/a>";
+        const B: &str = "<https://example.org/b>";
+        const C: &str = "<https://example.org/c>";
+        let mut input = RelationStore::new();
+        for (left, right) in [(A, B), (B, A)] {
+            input
+                .insert(left, &format!("<{L}>"), "<https://example.org/yes>", "")
+                .unwrap();
+            input.insert(left, &format!("<{R}>"), right, "").unwrap();
+        }
+        for (left, right) in [(A, A), (A, B), (B, A), (C, A), (C, B)] {
+            input.insert(left, &format!("<{S}>"), right, "").unwrap();
+        }
+        let binary = |s, p, o| ClauseAtom::positive(ClauseTerm::var(s), p, ClauseTerm::var(o));
+        let projected = |body| {
+            let program = [DlClause::datalog(binary("x", Q, "y"), body)];
+            let mut resident = Resident;
+            let mut memory = Memory::new(&mut resident);
+            let mut meter = Meter {
+                work: 0,
+                limits: AnalysisLimits::default(),
+                stop: None,
+            };
+            let writers = reachable_writers(&program, &input, &mut memory, &mut meter).unwrap();
+            specialize(&program, &input, &writers, &mut memory, &mut meter)
+                .unwrap()
+                .into_iter()
+                .map(|rule| {
+                    let head = rule.head_atoms().next().unwrap();
+                    (
+                        head.terms()[0].surface().unwrap(),
+                        head.terms()[2].surface().unwrap(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let check = |body, expected: &[(&str, &str)]| {
+            let actual = projected(body);
+            assert!(
+                actual
+                    .iter()
+                    .map(|(left, right)| (left.as_str(), right.as_str()))
+                    .eq(expected.iter().copied())
+            );
+        };
+        check(
+            vec![atom("x", L), binary("y", R, "tag")],
+            &[(A, A), (A, B), (B, A), (B, B)],
+        );
+        check(vec![atom("x", L), binary("x", R, "y")], &[(A, B), (B, A)]);
+        check(
+            vec![binary("x", S, "y"), atom("unused", L)],
+            &[(A, A), (A, B), (B, A), (C, A), (C, B)],
+        );
+    }
+
+    #[test]
+    fn cyclic_immutable_selectors_keep_exact_bindings_without_join_proof_rows() {
+        const A: &str = "<https://example.org/a>";
+        const B: &str = "<https://example.org/b>";
+        const C: &str = "<https://example.org/c>";
+        const D: &str = "<https://example.org/d>";
+        let binary = |s, p, o| ClauseAtom::positive(ClauseTerm::var(s), p, ClauseTerm::var(o));
+        let program = [DlClause::datalog(
+            binary("x", R, "z"),
+            vec![
+                binary("x", L, "y"),
+                binary("y", L, "z"),
+                binary("z", L, "x"),
+            ],
+        )];
+        let mut input = RelationStore::new();
+        for (left, right) in [(A, B), (B, C), (C, A), (C, D)] {
+            input.insert(left, &format!("<{L}>"), right, "").unwrap();
+        }
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let mut meter = Meter {
+            work: 0,
+            limits: AnalysisLimits::default(),
+            stop: None,
+        };
+        let writers = reachable_writers(&program, &input, &mut memory, &mut meter).unwrap();
+        let actual = specialize(&program, &input, &writers, &mut memory, &mut meter).unwrap();
+        assert!(
+            actual
+                .iter()
+                .map(|rule| {
+                    let head = rule.head_atoms().next().unwrap();
+                    (
+                        head.terms()[0].surface().unwrap(),
+                        head.terms()[2].surface().unwrap(),
+                    )
+                })
+                .eq([(A, C), (B, A), (C, B)].map(|(s, o)| (s.to_owned(), o.to_owned())))
+        );
     }
 
     #[test]
@@ -605,6 +729,7 @@ fn publish_specializations<const N: usize, A: Admission + ?Sized>(
     residual: &[&ClauseAtom<N>],
     variables: &[String],
     slots: &[usize],
+    factor: Option<&exchange::Factor<'_>>,
     solutions: crate::seminaive::ChaseJoinSolutions<N>,
     input: &RelationStore<TermInterner, N>,
     output: &mut Vec<DlClause<N>>,
@@ -614,16 +739,26 @@ fn publish_specializations<const N: usize, A: Admission + ?Sized>(
 where
     Arity<N>: StoreShape<N>,
 {
-    let mut emit = |terms: &[TermId], memory: &mut Memory<'_, A>, meter: &mut Meter<'_>| {
+    let mut emit = |factor_bindings: &[(&str, TermId)],
+                    terms: &[TermId],
+                    memory: &mut Memory<'_, A>,
+                    meter: &mut Meter<'_>| {
         let mut replace = |atom: &ClauseAtom<N>| -> Result<ClauseAtom<N>, TerminationError> {
             meter.charge(N)?;
             let positions = try_map_row(atom.terms(), |term| {
-                if let Some(name) = term.variable()
-                    && let Some(index) = slots.iter().position(|&slot| variables[slot] == name)
-                {
-                    Ok::<_, TerminationError>(ClauseTerm::literal(
-                        input.interner().resolve(terms[index]),
-                    ))
+                let exact = term.variable().and_then(|name| {
+                    factor_bindings
+                        .iter()
+                        .find_map(|&(variable, id)| (variable == name).then_some(id))
+                        .or_else(|| {
+                            slots
+                                .iter()
+                                .position(|&slot| variables[slot] == name)
+                                .map(|index| terms[index])
+                        })
+                });
+                if let Some(id) = exact {
+                    Ok::<_, TerminationError>(ClauseTerm::literal(input.interner().resolve(id)))
                 } else {
                     Ok(term.clone())
                 }
@@ -648,28 +783,92 @@ where
         )?;
         Ok::<_, TerminationError>(())
     };
-    let Some(width) = NonZeroUsize::new(slots.len()) else {
-        return emit(&[], memory, meter);
-    };
-    if let [slot] = slots {
-        let support = support::ExactSupport::collect(
+    let projection = if slots.is_empty() {
+        Projection::Unit
+    } else if let [slot] = slots {
+        let scalar = support::ExactSupport::collect(
             solutions.into_column(*slot),
             input.interner().len(),
             memory,
             meter,
         )?;
-        for id in support.ids() {
-            let id = TermId::from_index(id).map_err(StorageError::from)?;
-            emit(&[id], memory, meter)?;
+        Projection::Scalar(if factor.is_some() {
+            scalar.for_replay(memory, meter)?
+        } else {
+            scalar
+        })
+    } else {
+        let width = NonZeroUsize::new(slots.len()).expect("two or more projected columns");
+        Projection::Rows(support::ExactRows::collect(
+            solutions.into_rows(slots),
+            width,
+            memory,
+            meter,
+        )?)
+    };
+    if let Some(factor) = factor {
+        factor.visit(memory, meter, |bindings, memory, meter| {
+            projection.visit(memory, meter, |terms, memory, meter| {
+                emit(bindings, terms, memory, meter)
+            })
+        })?;
+    } else {
+        projection.visit(memory, meter, |terms, memory, meter| {
+            emit(&[], terms, memory, meter)
+        })?;
+    }
+    Ok(projection.release(memory)?)
+}
+
+enum Projection {
+    Unit,
+    Scalar(support::ExactSupport),
+    Rows(support::ExactRows),
+}
+
+impl Projection {
+    fn visit<A: Admission + ?Sized>(
+        &self,
+        memory: &mut Memory<'_, A>,
+        meter: &mut Meter<'_>,
+        mut emit: impl FnMut(
+            &[TermId],
+            &mut Memory<'_, A>,
+            &mut Meter<'_>,
+        ) -> Result<(), TerminationError>,
+    ) -> Result<(), TerminationError> {
+        match self {
+            Self::Unit => emit(&[], memory, meter),
+            Self::Scalar(support) => {
+                support.charge_scan(meter)?;
+                for id in support.ids() {
+                    meter.charge(1)?;
+                    emit(
+                        &[TermId::from_index(id).map_err(StorageError::from)?],
+                        memory,
+                        meter,
+                    )?;
+                }
+                Ok(())
+            }
+            Self::Rows(support) => {
+                for terms in support.rows() {
+                    meter.charge(terms.len())?;
+                    emit(terms, memory, meter)?;
+                }
+                Ok(())
+            }
         }
-        support.release(memory)?;
-        return Ok(());
     }
-    let support = support::ExactRows::collect(solutions.into_rows(slots), width, memory, meter)?;
-    for terms in support.rows() {
-        meter.charge(width.get())?;
-        emit(terms, memory, meter)?;
+
+    fn release<A: Admission + ?Sized>(
+        self,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<(), StorageError> {
+        match self {
+            Self::Unit => Ok(()),
+            Self::Scalar(support) => support.release(memory),
+            Self::Rows(support) => support.release(memory),
+        }
     }
-    support.release(memory)?;
-    Ok(())
 }

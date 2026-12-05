@@ -432,7 +432,7 @@ where
                 }
                 let working = self.working.as_mut().expect("the leaf has an input");
                 let original = working.sources.len();
-                if run.append_sources(working, &self.work)? {
+                if run.append_sources(working, &self.work, governor.capture_sources)? {
                     self.output.push(working.clone());
                     working.sources.truncate(original);
                 }

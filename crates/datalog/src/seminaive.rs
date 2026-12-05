@@ -803,6 +803,8 @@ struct StepGovernor<'s> {
     allowance: u64,
     /// Candidates enumerated so far.
     consumed: u64,
+    /// Whether a join consumer reads native antecedent rows from its solutions.
+    capture_sources: bool,
     /// Actual binary cursor rows, before semi-naive filtering, for complexity checks.
     #[cfg(test)]
     row_visits: u64,
@@ -827,6 +829,7 @@ impl<'s> StepGovernor<'s> {
         Self {
             allowance,
             consumed: 0,
+            capture_sources: true,
             #[cfg(test)]
             row_visits: 0,
             pool: Arc::new(StepPool {
@@ -908,6 +911,7 @@ impl<'s> StepGovernor<'s> {
         Self {
             allowance: self.allowance,
             consumed: 0,
+            capture_sources: self.capture_sources,
             #[cfg(test)]
             row_visits: 0,
             pool: Arc::clone(&self.pool),
@@ -2397,6 +2401,7 @@ where
         &self,
         solution: &mut SlotSolution<D::Id, N>,
         work: &cycle::Work,
+        capture_sources: bool,
     ) -> Result<bool, D::Error> {
         let original = solution.sources.len();
         for &planned in self.cycle.atoms() {
@@ -2421,20 +2426,22 @@ where
                     break;
                 };
                 if keep_row_for_scan(scan, self.delta, row) {
-                    matched = Some(SourceRow {
-                        source: crate::clause::ReadSource::Evaluation,
-                        body_index: planned.body_index(),
-                        terms: partition.row(subject, object),
-                        row,
-                    });
+                    matched = Some((subject, object, row));
                     break;
                 }
             }
-            let Some(source) = matched else {
+            let Some((subject, object, row)) = matched else {
                 solution.sources.truncate(original);
                 return Ok(false);
             };
-            solution.sources.push(source);
+            if capture_sources {
+                solution.sources.push(SourceRow {
+                    source: crate::clause::ReadSource::Evaluation,
+                    body_index: planned.body_index(),
+                    terms: partition.row(subject, object),
+                    row,
+                });
+            }
         }
         Ok(true)
     }

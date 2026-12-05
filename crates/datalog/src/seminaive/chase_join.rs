@@ -138,6 +138,9 @@ impl ChaseJoinRound {
         let mut governor = StepGovernor {
             allowance,
             consumed: 0,
+            // Chase firing proofs ground the authored atoms from the exact
+            // substitution. Native source row addresses are never consumed.
+            capture_sources: false,
             #[cfg(test)]
             row_visits: 0,
             pool: Arc::clone(&self.pool),

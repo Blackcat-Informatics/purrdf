@@ -1165,15 +1165,28 @@ impl<I: TermIdentity> Relation<I> {
     /// Whether a tuple with these interned terms is present — a galloping probe of each
     /// sorted batch plus a linear scan of the tail (no hashing).
     fn contains(&self, subject: I, object: I) -> bool {
+        self.contains_in(subject, object, &mut purrdf_lex::control::Unmetered)
+            .unwrap_or_else(|never| match never {})
+    }
+
+    fn contains_in<C: purrdf_lex::control::Progress + ?Sized>(
+        &self,
+        subject: I,
+        object: I,
+        progress: &mut C,
+    ) -> Result<bool, C::Error> {
         if self.len == 0 {
-            return false;
+            return Ok(false);
         }
         // The batch probes already visit these headers. Reuse their live counts
         // to prove tail liveness, without another per-partition flag or a scan.
         let mut sealed_live = 0usize;
         for batch in &self.batches {
+            if C::ENABLED {
+                progress.charge(1)?;
+            }
             if batch.contains(subject, object) {
-                return true;
+                return Ok(true);
             }
             sealed_live = sealed_live
                 .checked_add(batch.live)
@@ -1183,13 +1196,18 @@ impl<I: TermIdentity> Relation<I> {
             .len
             .checked_sub(sealed_live)
             .expect("sealed live rows are included in relation membership");
-        if tail_live == self.tail.len() {
+        if C::ENABLED {
+            // One bounded native key-count scan, with its whole original tail
+            // paid before any comparison or vector load.
+            progress.charge(self.tail.len() as u64)?;
+        }
+        Ok(if tail_live == self.tail.len() {
             // Removing the third comparison under this exact proof preserves the
             // original SSE2 key-count kernel; only vacant tails check handles.
             self.tail.contains::<false>(subject, object)
         } else {
             self.tail.contains::<true>(subject, object)
-        }
+        })
     }
 
     /// Remove one live row through existing key indexes, retaining other handles.
@@ -1428,6 +1446,15 @@ impl<'a, I: TermIdentity, const N: usize> PartitionRef<'a, I, N>
 where
     Arity<N>: StoreShape<N>,
 {
+    pub(crate) fn contains_in<C: purrdf_lex::control::Progress + ?Sized>(
+        &self,
+        subject: I,
+        object: I,
+        progress: &mut C,
+    ) -> Result<bool, C::Error> {
+        self.relation.contains_in(subject, object, progress)
+    }
+
     /// The partition's dense slot handle.
     pub fn id(self) -> PartitionId {
         self.id

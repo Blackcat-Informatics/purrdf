@@ -281,6 +281,14 @@ impl Meter<'_> {
     }
 }
 
+impl purrdf_lex::control::Progress for Meter<'_> {
+    type Error = TerminationError;
+
+    fn charge(&mut self, units: u64) -> Result<(), Self::Error> {
+        self.charge_u64(units)
+    }
+}
+
 /// Owned rank evidence with its original native allocation account.
 /// No clone can duplicate buffers outside that account. The account starts empty.
 /// Use [`Self::close`] to destroy evidence and reclaim its grant with typed errors.

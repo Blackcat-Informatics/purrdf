@@ -348,6 +348,51 @@ struct Carrier {
     source: SourcePosition,
 }
 
+/// A packed membership bitmap with a rank checkpoint per word. Carrier
+/// records stay dense, while any reached Horn node takes one word lookup
+/// rather than a binary search or a full-width slot in a dense pointer table.
+#[derive(Clone, Copy, Default)]
+struct CarrierWord {
+    present: u64,
+    before: usize,
+}
+
+impl CarrierWord {
+    const WIDTH: usize = u64::BITS as usize;
+
+    fn index(words: &[Self], node: usize) -> Option<usize> {
+        let word = words.get(node / Self::WIDTH)?;
+        let bit = 1 << (node % Self::WIDTH);
+        (word.present & bit != 0)
+            .then(|| word.before + (word.present & (bit - 1)).count_ones() as usize)
+    }
+
+    fn build<A: Admission + ?Sized>(
+        carriers: &[Carrier],
+        memory: &mut Memory<'_, A>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Vec<Self>, TerminationError> {
+        let mut words = Vec::new();
+        let len = carriers
+            .last()
+            .map_or(0, |entry| entry.node / Self::WIDTH + 1);
+        meter.charge(len)?;
+        memory.reserve(&mut words, len)?;
+        words.resize(len, Self::default());
+        for carrier in carriers {
+            meter.charge(1)?;
+            words[carrier.node / Self::WIDTH].present |= 1 << (carrier.node % Self::WIDTH);
+        }
+        let mut before = 0;
+        for word in &mut words {
+            meter.charge(1)?;
+            word.before = before;
+            before += word.present.count_ones() as usize;
+        }
+        Ok(words)
+    }
+}
+
 struct Network<const N: usize> {
     required: Vec<usize>,
     arcs: Vec<Edge>,
@@ -928,6 +973,7 @@ impl RestrictedFilter<'_> {
         memory.reserve(&mut live, self.rules)?;
         meter.charge(self.rules)?;
         live.resize(self.rules, usize::MAX);
+        let words = CarrierWord::build(self.carriers, memory, meter)?;
         for (index, origin) in origins.iter().enumerate() {
             meter.charge(1)?;
             let from = self.rules + index;
@@ -951,11 +997,7 @@ impl RestrictedFilter<'_> {
                 if node < self.rules {
                     continue;
                 }
-                let at = locate(self.carriers, |carrier| {
-                    meter.charge(1)?;
-                    Ok(carrier.node.cmp(&node))
-                })?;
-                if let Some(carrier) = self.carriers.get(at).filter(|c| c.node == node)
+                if let Some(carrier) = CarrierWord::index(&words, node).map(|at| &self.carriers[at])
                     && self.needs_probe(from, carrier.rule)
                     && live[carrier.rule] != index
                 {
@@ -972,6 +1014,7 @@ impl RestrictedFilter<'_> {
                 }
             }
         }
+        memory.release_vec(words)?;
         memory.release_vec(live)?;
         Ok(())
     }

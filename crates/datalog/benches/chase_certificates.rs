@@ -118,33 +118,46 @@ fn schedule(length: usize, only: Option<ChaseSchedule>) {
     prepared.close().unwrap();
 }
 
-fn restricted(size: usize) {
+fn restricted(size: usize, premise_required: bool) {
+    const MARK: &str = "https://example.org/marker";
+    const LICENSE: &str = "https://example.org/license";
     let class = |index| format!("https://example.org/type/{index}");
     let mut program = Vec::with_capacity(size * 2 + 1);
     for index in 0..size {
         let a = class(index);
         let b = class((index + 1) % size);
+        let mut body = vec![unary("x", &a)];
+        if premise_required {
+            body.push(unary("x", MARK));
+        }
         program.push(DlClause::new(
             vec![HeadDisjunct::new(vec![
                 unary("y", &b),
                 binary("x", EDGE, "y"),
             ])],
             vec!["y".into()],
-            vec![unary("x", &a)],
+            body,
         ));
         program.push(DlClause::datalog(unary("x", &b), vec![unary("x", &a)]));
     }
-    program.push(DlClause::datalog(
-        binary("y", EDGE, "x"),
-        vec![binary("x", EDGE, "y")],
-    ));
+    let mut inverse = vec![binary("x", EDGE, "y")];
+    if premise_required {
+        inverse.push(unary("y", MARK));
+        // Horn propagation can place the null in MARK, but the exact producer
+        // closure lacks LICENSE. Only the exact consumer premise can block.
+        program.push(DlClause::datalog(
+            unary("y", MARK),
+            vec![binary("x", EDGE, "y"), unary("x", LICENSE)],
+        ));
+    }
+    program.push(DlClause::datalog(binary("y", EDGE, "x"), inverse));
     let window = CurrentThreadWindow::open();
     let proof =
         prepare_restricted_jointly_acyclic(&program, Resident, AnalysisLimits::default(), None)
             .expect("reciprocal edges and the type closure block every cyclic trigger");
     let allocation = window.close();
     println!(
-        "restricted cyclic_origins={size} analysis_work={} check_work={} {allocation}",
+        "restricted cyclic_origins={size} premise_required={premise_required} analysis_work={} check_work={} {allocation}",
         proof.certificate().report().work,
         proof.verification().work,
     );
@@ -205,11 +218,17 @@ fn source(size: usize) {
     proof.close().unwrap();
 }
 
-fn source_pairs(repetitions: usize) {
+fn source_pairs(repetitions: usize, exchange: bool) {
     const KEY: &str = "https://example.org/key";
     const TAG: &str = "https://example.org/tag";
     const CHOSEN: &str = "https://example.org/chosen";
     const PAIRS: usize = 16;
+    let mut body = vec![unary("x", REACH)];
+    if exchange {
+        body.extend([unary("x", KEY), binary("key", TAG, "tag")]);
+    } else {
+        body.extend([binary("x", KEY, "key"), binary("x", TAG, "tag")]);
+    }
     let program = [DlClause::new(
         vec![HeadDisjunct::new(vec![
             unary("y", REACH),
@@ -217,11 +236,7 @@ fn source_pairs(repetitions: usize) {
             binary("x", CHOSEN, "key"),
         ])],
         vec!["y".into()],
-        vec![
-            unary("x", REACH),
-            binary("x", KEY, "key"),
-            binary("x", TAG, "tag"),
-        ],
+        body,
     )];
     let mut facts = RelationStore::new();
     let value = format!("<{VALUE}>");
@@ -231,18 +246,17 @@ fn source_pairs(repetitions: usize) {
     for pair in 0..PAIRS {
         let subject = format!("<https://example.org/value/{pair}>");
         facts.insert(&subject, &reach, &value, "").unwrap();
-        facts
-            .insert(
-                &subject,
-                &key,
-                &format!("<https://example.org/key/{pair}>"),
-                "",
-            )
-            .unwrap();
+        let key_value = format!("<https://example.org/key/{pair}>");
+        let (key_object, tag_subject) = if exchange {
+            (value.as_str(), key_value.as_str())
+        } else {
+            (key_value.as_str(), subject.as_str())
+        };
+        facts.insert(&subject, &key, key_object, "").unwrap();
         for index in 0..repetitions {
             facts
                 .insert(
-                    &subject,
+                    tag_subject,
                     &tag,
                     &format!("<https://example.org/tag/{index}>"),
                     "",
@@ -261,9 +275,10 @@ fn source_pairs(repetitions: usize) {
     )
     .expect("exact immutable subjects cannot contain newly invented witnesses");
     let allocation = window.close();
+    let pairs = if exchange { PAIRS * PAIRS } else { PAIRS };
     println!(
-        "source-pairs pairs={PAIRS} selector_matches={} analysis_work={} check_work={} {allocation}",
-        PAIRS * repetitions,
+        "source-pairs exchange={exchange} pairs={pairs} selector_matches={} analysis_work={} check_work={} {allocation}",
+        pairs * repetitions,
         proof.certificate().report().work,
         proof.verification().work,
     );
@@ -274,8 +289,8 @@ fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some(
-            lane @ ("joint" | "restricted" | "source" | "source-pairs" | "interleaved"
-            | "datalog-first"),
+            lane @ ("joint" | "restricted" | "restricted-miss" | "source" | "source-pairs"
+            | "source-exchange" | "interleaved" | "datalog-first"),
         ) => {
             // Accept exactly one selected workload for hardware counter runs.
             let size = args
@@ -285,9 +300,11 @@ fn main() {
                 .expect("the size must be an integer");
             match lane {
                 "joint" => joint(size),
-                "restricted" => restricted(size),
+                "restricted" => restricted(size, false),
+                "restricted-miss" => restricted(size, true),
                 "source" => source(size),
-                "source-pairs" => source_pairs(size),
+                "source-pairs" => source_pairs(size, false),
+                "source-exchange" => source_pairs(size, true),
                 "interleaved" => schedule(size, Some(ChaseSchedule::Interleaved)),
                 _ => schedule(size, Some(ChaseSchedule::DatalogFirstV1)),
             }
@@ -299,7 +316,7 @@ fn main() {
                 schedule(length, None);
             }
             for size in [4, 16, 32] {
-                restricted(size);
+                restricted(size, false);
             }
         }
     }
