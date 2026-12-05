@@ -973,6 +973,7 @@ and an identical warm-up remain outside each process-local allocation window.
 | `crates/cli/benches/pack_input.rs` | cli.pack-input |
 | `crates/cli/benches/pack_input_alloc.rs` | cli.pack-input |
 | `crates/columnar/benches/codec.rs` | columnar.plain-codec, columnar.rle |
+| `crates/datalog/benches/chase_certificates.rs` | datalog.chase, datalog.relation-contains |
 | `crates/datalog/benches/seminaive.rs` | datalog.relation-contains, datalog.gallop-leapfrog |
 | `crates/ed25519/benches/ed25519.rs` | ed25519.sign, ed25519.verify |
 | `crates/entail/benches/chase.rs` | datalog.chase, entail.escape |
