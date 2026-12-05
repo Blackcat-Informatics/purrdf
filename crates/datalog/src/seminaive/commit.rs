@@ -340,7 +340,7 @@ where
                 .native
                 .as_ref()
                 .is_some_and(super::maintained::Supports::uses_native_heights);
-            if !native_depth {
+            if !native_depth && !state.omit_heights {
                 state
                     .depth
                     .try_reserve(1)
@@ -415,7 +415,7 @@ where
                 .take()
                 .expect("the original winner was inserted");
             self.winner_work_admitted = false;
-            if !native_depth {
+            if !native_depth && !state.omit_heights {
                 if row.resident_index() == state.depth.len() {
                     state.depth.push(candidate.proof_height);
                 } else {

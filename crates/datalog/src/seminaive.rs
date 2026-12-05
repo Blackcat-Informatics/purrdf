@@ -3829,6 +3829,8 @@ where
 {
     Dense(&'a [u32]),
     Native(&'a maintained::Supports<I, N>),
+    /// The frozen, positive implication retains facts, not preferred proofs.
+    Unused,
 }
 
 impl<I: TermIdentity, const N: usize> Depths<'_, I, N>
@@ -3839,6 +3841,7 @@ where
         match self {
             Self::Dense(values) => values[row.resident_index()],
             Self::Native(native) => native.height(row),
+            Self::Unused => 0,
         }
     }
 }
@@ -4549,6 +4552,7 @@ where
     pub(crate) rel: RelationStore<D, N>,
     /// Per-row proof heights, indexed by [`RowId`] and pushed in lockstep with the store.
     pub(crate) depth: Vec<u32>,
+    omit_heights: bool,
     /// Every committed derivation.
     pub(crate) derivations: Vec<Derivation<N>>,
     /// Native chosen proofs retained only by a maintained execution.
@@ -4607,6 +4611,7 @@ where
         Self {
             rel: edb,
             depth,
+            omit_heights: false,
             derivations: Vec::new(),
             native: sparse.then(maintained::Supports::native_heights),
             native_bytes: 0,
@@ -4702,6 +4707,9 @@ where
 
     /// The budget consumption observed so far.
     pub(crate) fn depths(&self) -> Depths<'_, D::Id, N> {
+        if self.omit_heights {
+            return Depths::Unused;
+        }
         self.native
             .as_ref()
             .filter(|native| native.uses_native_heights())

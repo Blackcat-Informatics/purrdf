@@ -25,6 +25,10 @@ where
 {
     let options = EvalOptions::default().with_max_join_steps(allowance);
     let mut state = FixpointState::seeded(edb, options);
+    // A positive implication needs only the saturated set. Native proof
+    // sidecars and heights would be thrown away when its model is reused.
+    state.native = None;
+    state.omit_heights = true;
     let run = StratumRun {
         stop,
         guards: &NoGuards,

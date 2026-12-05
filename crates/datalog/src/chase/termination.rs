@@ -787,22 +787,28 @@ where
     Arity<N>: StoreShape<N>,
 {
     let mut blocked = restricted::Blocker::new(program);
-    let mut probe = |origin, carrier, memory: &mut Memory<'_, A>, meter: &mut Meter<'_>| {
-        blocked.blocks(origin, carrier, memory, meter)
-    };
-    let mut solve = |obligation, memory: &mut Memory<'_, A>, meter: &mut Meter<'_>| match law {
-        JointLaw::Plain => joint::verify_or_rank(program, obligation, memory, meter),
-        JointLaw::Restricted => joint::solve(program, obligation, Some(&mut probe), memory, meter),
-    };
-    let proof = solve(joint::Obligation::Rank, memory, meter)?;
+    let proof = match law {
+        JointLaw::Plain => joint::verify_or_rank(program, joint::Obligation::Rank, memory, meter),
+        JointLaw::Restricted => solve_restricted(
+            program,
+            joint::Obligation::Rank,
+            &mut blocked,
+            memory,
+            meter,
+        ),
+    }?;
     let mut verifier = Meter {
         work: 0,
         limits: meter.limits,
         stop: meter.stop,
     };
     if proof.requires_datalog_first {
-        solve(
+        // Reconstruct blocking implications independently of rank production.
+        blocked.release_producer(memory)?;
+        solve_restricted(
+            program,
             joint::Obligation::Check(&proof.ranks),
+            &mut blocked,
             memory,
             &mut verifier,
         )?;
@@ -816,6 +822,29 @@ where
     }
     blocked.release(memory)?;
     Ok((proof, verifier.work))
+}
+
+fn solve_restricted<const N: usize, A: Admission + ?Sized>(
+    program: &[DlClause<N>],
+    obligation: joint::Obligation<'_>,
+    blocker: &mut restricted::Blocker<'_, N>,
+    memory: &mut Memory<'_, A>,
+    meter: &mut Meter<'_>,
+) -> Result<joint::JointRanks, TerminationError>
+where
+    Arity<N>: StoreShape<N>,
+{
+    joint::solve(
+        program,
+        obligation,
+        Some(
+            &mut |origin, carrier, memory: &mut Memory<'_, A>, meter: &mut Meter<'_>| {
+                blocker.blocks(origin, carrier, memory, meter)
+            },
+        ),
+        memory,
+        meter,
+    )
 }
 
 /// Immutable program and independently checked admission, reusable across source stores.

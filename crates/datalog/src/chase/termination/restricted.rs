@@ -5,7 +5,7 @@
 
 use core::cmp::Ordering;
 
-use purrdf_lex::allocation::{Admission, Memory, StorageError};
+use purrdf_lex::allocation::{Admission, Memory, Shared, StorageError};
 use purrdf_lex::walk::try_sort_unstable_by;
 
 use super::{
@@ -36,8 +36,10 @@ impl core::fmt::Display for FrozenError {
 
 impl std::error::Error for FrozenError {}
 
-struct Domain<'a> {
-    constants: &'a [Constant<'a>],
+type Constants<'p> = Shared<Vec<Constant<'p>>>;
+
+struct Domain<'p> {
+    constants: Constants<'p>,
     end: u64,
 }
 
@@ -107,7 +109,21 @@ where
     Arity<N>: StoreShape<N>,
 {
     program: &'p [DlClause<N>],
-    compiled: Option<(Executable<N>, Vec<Constant<'p>>)>,
+    compiled: Option<(Executable<N>, Constants<'p>)>,
+    last_origin: Option<SourcePosition>,
+    producer: Option<ClosedProducer<'p, N>>,
+}
+
+/// One exact Datalog model of just the producer's body and head, without
+/// assumptions from any consumer. This is an under-approximation of every
+/// frozen implication fed by that origin.
+struct ClosedProducer<'p, const N: usize>
+where
+    Arity<N>: StoreShape<N>,
+{
+    facts: RelationStore<Domain<'p>, N>,
+    id: u64,
+    bytes: usize,
 }
 
 impl<'p, const N: usize> Blocker<'p, N>
@@ -118,6 +134,8 @@ where
         Self {
             program,
             compiled: None,
+            last_origin: None,
+            producer: None,
         }
     }
 
@@ -130,6 +148,8 @@ where
     ) -> Result<bool, TerminationError> {
         if self.compiled.is_none() {
             let values = constants(self.program, memory, meter)?;
+            memory.add_bytes(Constants::allocation_layout().size())?;
+            let values = Shared::try_new(values).map_err(|_| StorageError::AllocationFailed)?;
             let mut clauses = Vec::new();
             for clause in self
                 .program
@@ -148,21 +168,81 @@ where
             })?;
             self.compiled = Some((exe, values));
         }
+        let same_origin = self.last_origin == Some(origin);
+        if !same_origin {
+            self.release_producer(memory)?;
+            self.last_origin = Some(origin);
+        }
         let (exe, values) = self
             .compiled
             .as_ref()
             .ok_or(TerminationError::InvalidEvidence)?;
+        let producer = &self.program[origin.clause];
+        let consumer = &self.program[carrier.clause];
+        let null = producer.head_disjuncts()[origin.disjunct].atoms()[origin.atom].terms()
+            [origin.slot]
+            .variable()
+            .ok_or(TerminationError::InvalidEvidence)?;
+        let frontier = consumer.body()[carrier.atom].terms()[carrier.slot]
+            .variable()
+            .ok_or(TerminationError::InvalidEvidence)?;
+
+        // A first candidate uses the original implication directly. Once
+        // several consumers need the same origin, one producer-only closure
+        // can prove positive blockers for all single-frontier consumers.
+        // Absence in that smaller model says nothing about the full premise.
+        if same_origin && single_frontier(consumer, frontier, meter)? {
+            if self.producer.is_none() {
+                let start = memory.admitted_bytes();
+                let (facts, id) = memory.try_scope(|memory| {
+                    let atoms = || producer.body().iter().chain(producer.head_atoms());
+                    let names = variable_names(atoms(), memory, meter)?;
+                    let base = values.len() as u64;
+                    let end = base
+                        .checked_add(names.len() as u64)
+                        .ok_or(StorageError::SizeOverflow)?;
+                    let id = base + find(&names, null)? as u64;
+                    let mut facts = empty_store(values, end, memory, meter)?;
+                    seed(
+                        &mut facts,
+                        atoms(),
+                        |name| Ok(base + find(&names, name)? as u64),
+                        memory,
+                        meter,
+                    )?;
+                    memory.release_vec(names)?;
+                    Ok::<_, TerminationError>((close(exe, facts, memory, meter)?, id))
+                })?;
+                self.producer = Some(ClosedProducer {
+                    facts,
+                    id,
+                    bytes: memory.admitted_bytes() - start,
+                });
+            }
+            let cached = self
+                .producer
+                .as_ref()
+                .ok_or(TerminationError::InvalidEvidence)?;
+            let before = memory.admitted_bytes();
+            let found = memory.try_scope(|memory| {
+                matched(
+                    consumer,
+                    carrier.clause,
+                    &cached.facts,
+                    &[frontier],
+                    &[cached.id],
+                    memory,
+                    meter,
+                )
+            })?;
+            memory.release_bytes(memory.admitted_bytes() - before)?;
+            if found {
+                return Ok(true);
+            }
+        }
+
         let before = memory.admitted_bytes();
         let found = memory.try_scope(|memory| {
-            let producer = &self.program[origin.clause];
-            let consumer = &self.program[carrier.clause];
-            let null = producer.head_disjuncts()[origin.disjunct].atoms()[origin.atom].terms()
-                [origin.slot]
-                .variable()
-                .ok_or(TerminationError::InvalidEvidence)?;
-            let frontier = consumer.body()[carrier.atom].terms()[carrier.slot]
-                .variable()
-                .ok_or(TerminationError::InvalidEvidence)?;
             let outer = variable_names(consumer.body().iter(), memory, meter)?;
             let producer_names = variable_names(
                 producer.body().iter().chain(producer.head_atoms()),
@@ -177,18 +257,7 @@ where
             let end = producer_base
                 .checked_add(producer_names.len() as u64)
                 .ok_or(StorageError::SizeOverflow)?;
-            let domain = Domain {
-                constants: values,
-                end,
-            };
-            let mut facts = RelationStore::with_dictionary(domain);
-            let mut denial = None;
-            let ready = MetadataPreparation::default()
-                .resume(&mut facts, memory, |cost| allow(meter, cost, &mut denial))
-                .map_err(|error| dictionary_failure(&error))?;
-            if !ready {
-                return Err(denial.unwrap_or(TerminationError::InvalidEvidence));
-            }
+            let mut facts = empty_store(values, end, memory, meter)?;
             let pin_consumer = |name: &str| Ok(base + find(&outer, name)? as u64);
             let pin_producer = |name: &str| {
                 if name == null {
@@ -212,41 +281,137 @@ where
                 meter,
             )?;
 
-            let allowance = meter.limits.work - meter.work;
-            let closed = frozen_closure_in(exe, facts, allowance, meter.stop, memory)
-                .map_err(|error| refused(&error, meter))?;
-            meter.record_spent(closed.budget().join_steps())?;
-            let head = FrozenHead::new(consumer, carrier.clause, &outer, memory)?;
+            let closed = close(exe, facts, memory, meter)?;
             let mut ids = Vec::new();
             memory.reserve(&mut ids, outer.len())?;
             for id in base..producer_base {
                 meter.charge(1)?;
                 ids.push(id);
             }
-            let allowance = meter.limits.work - meter.work;
-            let (spent, found) = head
-                .probe(consumer, closed.facts(), &ids, allowance, meter.stop)
-                .map_err(|error| refused(&error, meter))?;
-            meter.record_spent(spent)?;
-            match found {
-                FrozenDecision::Complete(found) => Ok(found),
-                FrozenDecision::Stopped => Err(TerminationError::Stopped { work: meter.work }),
-                FrozenDecision::Refused => Err(meter.exhausted()),
-            }
+            matched(
+                consumer,
+                carrier.clause,
+                &closed,
+                &outer,
+                &ids,
+                memory,
+                meter,
+            )
         })?;
         memory.release_bytes(memory.admitted_bytes() - before)?;
         Ok(found)
     }
 
     pub(super) fn release<A: Admission + ?Sized>(
-        self,
+        mut self,
         memory: &mut Memory<'_, A>,
     ) -> Result<(), StorageError> {
+        self.release_producer(memory)?;
         if let Some((exe, values)) = self.compiled {
             drop(exe);
-            memory.release_vec(values)?;
+            let bytes = values.capacity() * size_of::<Constant<'_>>()
+                + Constants::allocation_layout().size();
+            drop(values);
+            memory.release_bytes(bytes)?;
         }
         Ok(())
+    }
+
+    pub(super) fn release_producer<A: Admission + ?Sized>(
+        &mut self,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<(), StorageError> {
+        if let Some(cache) = self.producer.take() {
+            let bytes = cache.bytes;
+            drop(cache);
+            memory.release_bytes(bytes)?;
+        }
+        self.last_origin = None;
+        Ok(())
+    }
+}
+
+fn single_frontier<const N: usize>(
+    rule: &DlClause<N>,
+    carrier: &str,
+    meter: &mut Meter<'_>,
+) -> Result<bool, TerminationError> {
+    for atom in rule.head_atoms() {
+        for term in atom.terms() {
+            meter.charge(1)?;
+            if let Some(name) = term.variable()
+                && name != carrier
+                && !rule
+                    .existentials()
+                    .iter()
+                    .any(|existential| existential == name)
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn empty_store<'p, const N: usize, A: Admission + ?Sized>(
+    values: &Constants<'p>,
+    end: u64,
+    memory: &mut Memory<'_, A>,
+    meter: &mut Meter<'_>,
+) -> Result<RelationStore<Domain<'p>, N>, TerminationError>
+where
+    Arity<N>: StoreShape<N>,
+{
+    let constants = values.try_clone().map_err(|_| StorageError::SizeOverflow)?;
+    let mut facts = RelationStore::with_dictionary(Domain { constants, end });
+    let mut denial = None;
+    let ready = MetadataPreparation::default()
+        .resume(&mut facts, memory, |cost| allow(meter, cost, &mut denial))
+        .map_err(|error| dictionary_failure(&error))?;
+    if !ready {
+        return Err(denial.unwrap_or(TerminationError::InvalidEvidence));
+    }
+    Ok(facts)
+}
+
+fn close<'p, const N: usize, A: Admission + ?Sized>(
+    exe: &Executable<N>,
+    facts: RelationStore<Domain<'p>, N>,
+    memory: &mut Memory<'_, A>,
+    meter: &mut Meter<'_>,
+) -> Result<RelationStore<Domain<'p>, N>, TerminationError>
+where
+    Arity<N>: StoreShape<N>,
+{
+    let allowance = meter.limits.work - meter.work;
+    let closed = frozen_closure_in(exe, facts, allowance, meter.stop, memory)
+        .map_err(|error| refused(&error, meter))?;
+    meter.record_spent(closed.budget().join_steps())?;
+    Ok(closed.into_facts())
+}
+
+fn matched<const N: usize, A: Admission + ?Sized>(
+    consumer: &DlClause<N>,
+    clause: usize,
+    closed: &RelationStore<Domain<'_>, N>,
+    outer: &[&str],
+    ids: &[u64],
+    memory: &mut Memory<'_, A>,
+    meter: &mut Meter<'_>,
+) -> Result<bool, TerminationError>
+where
+    Arity<N>: StoreShape<N>,
+{
+    let head = FrozenHead::new(consumer, clause, outer, memory)?;
+    let allowance = meter.limits.work - meter.work;
+    let (spent, found) = head
+        .probe(consumer, closed, ids, allowance, meter.stop)
+        .map_err(|error| refused(&error, meter))?;
+    meter.record_spent(spent)?;
+    match found {
+        FrozenDecision::Complete(found) => Ok(found),
+        FrozenDecision::Stopped => Err(TerminationError::Stopped { work: meter.work }),
+        FrozenDecision::Refused => Err(meter.exhausted()),
     }
 }
 
@@ -347,5 +512,71 @@ fn refused(error: &EvalError<FrozenError>, meter: &mut Meter<'_>) -> Termination
             TerminationError::Stopped { work: meter.work }
         }
         _ => TerminationError::InvalidEvidence,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chase::AnalysisLimits;
+    use crate::clause::HeadDisjunct;
+    use purrdf_lex::allocation::Resident;
+
+    #[test]
+    fn a_closed_producer_without_a_consumer_premise_does_not_refute_blocking() {
+        const EDGE: &str = "https://example.org/edge";
+        const REVERSE: &str = "https://example.org/reverse";
+        const LICENSE: &str = "https://example.org/condition";
+        let edge = |s, p, o| ClauseAtom::positive(ClauseTerm::var(s), p, ClauseTerm::var(o));
+        let condition = |s| {
+            ClauseAtom::positive(
+                ClauseTerm::var(s),
+                LICENSE,
+                ClauseTerm::iri("https://example.org/yes"),
+            )
+        };
+        let program = [
+            DlClause::new(
+                vec![HeadDisjunct::atom(edge("a", EDGE, "b"))],
+                vec!["b".into()],
+                vec![condition("a")],
+            ),
+            DlClause::new(
+                vec![HeadDisjunct::atom(edge("x", REVERSE, "z"))],
+                vec!["z".into()],
+                vec![condition("x")],
+            ),
+            DlClause::datalog(
+                edge("b", REVERSE, "a"),
+                vec![edge("a", EDGE, "b"), condition("b")],
+            ),
+        ];
+        let at = |clause, head, slot| SourcePosition {
+            clause,
+            head,
+            disjunct: 0,
+            atom: 0,
+            slot,
+        };
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let mut meter = Meter {
+            work: 0,
+            limits: AnalysisLimits::default(),
+            stop: None,
+        };
+        let mut blocker = Blocker::new(&program);
+        // The isolated producer includes condition(a), but must not invent
+        // condition(b). Only the added exact consumer premise enables the
+        // deterministic inverse rule for this potential dependency.
+        for _ in 0..2 {
+            assert!(
+                blocker
+                    .blocks(at(0, true, 2), at(1, false, 0), &mut memory, &mut meter)
+                    .unwrap()
+            );
+        }
+        blocker.release(&mut memory).unwrap();
+        assert_eq!(memory.admitted_bytes(), 0);
     }
 }
