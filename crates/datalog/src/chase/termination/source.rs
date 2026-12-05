@@ -267,8 +267,7 @@ where
 
 fn frame(hasher: &mut Hasher, text: &str, meter: &mut Meter<'_>) -> Result<(), TerminationError> {
     meter.charge(text.len().saturating_add(8))?;
-    hasher.update(&(text.len() as u64).to_le_bytes());
-    hasher.update(text.as_bytes());
+    purrdf_hash::frame::frame_le_into(hasher, text.as_bytes());
     Ok(())
 }
 

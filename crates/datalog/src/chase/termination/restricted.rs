@@ -13,7 +13,9 @@ use super::{
     joint::{Constant, constants},
 };
 use crate::clause::{ClauseAtom, ClauseTerm, DlClause};
-use crate::dictionary::{DictionaryError, DictionaryTerm, TermDictionary, try_map_row};
+use crate::dictionary::{
+    DictionaryError, DictionaryTerm, TermDictionary, compare_identity_terms, try_map_row,
+};
 use crate::seminaive::{
     EvalError, Executable, FrozenDecision, FrozenHead, compile, frozen_closure_in,
 };
@@ -80,7 +82,7 @@ impl TermDictionary for Domain<'_> {
         left: DictionaryTerm<'_, u64>,
         right: DictionaryTerm<'_, u64>,
     ) -> Result<Ordering, FrozenError> {
-        Ok(self.identity(left)?.cmp(&self.identity(right)?))
+        compare_identity_terms(left, right, |term| self.identity(term))
     }
 
     fn with_interned<T, const N: usize>(
