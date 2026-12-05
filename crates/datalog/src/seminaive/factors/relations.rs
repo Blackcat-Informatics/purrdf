@@ -4,11 +4,12 @@
 //! Owned Full/New discovery and productive-anchor Old/Full context scheduling.
 
 use super::{FactorRelations, matches};
+use crate::allocation::JoinMemory;
 use crate::dictionary::{TermDictionary, TermIdentity};
 use crate::id::TermId;
 use crate::seminaive::{
-    EvalError, JoinScan, JoinSnapshot, RuleEntry, Scan, StepGovernor, delta_can_match,
-    evidence::RuleEvidence,
+    EvalError, JoinScan, JoinSnapshot, RuleEntry, Scan, StepGovernor, StorageError,
+    delta_can_match, evidence::RuleEvidence, join,
 };
 use crate::store::{Arity, StoreShape};
 
@@ -23,7 +24,8 @@ enum Phase {
     },
     Context {
         factor: usize,
-        productive: Vec<bool>,
+        first: usize,
+        last: usize,
     },
     Complete,
 }
@@ -44,8 +46,20 @@ where
     Arity<N>: StoreShape<N>,
 {
     /// Begin the original all-row seed or productive-delta discovery law.
+    #[cfg(test)]
     pub(super) fn new(factors: usize, full: bool) -> Self {
-        Self {
+        Self::new_in(factors, full, &mut JoinMemory::Resident)
+            .expect("resident factor preparation has no grant")
+    }
+
+    pub(super) fn new_in(
+        factors: usize,
+        full: bool,
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<Self, StorageError> {
+        let mut relations = Vec::new();
+        storage.reserve(&mut relations, factors)?;
+        Ok(Self {
             phase: if full {
                 Phase::Full { factor: 0 }
             } else {
@@ -55,8 +69,8 @@ where
                 }
             },
             active: None,
-            relations: Vec::with_capacity(factors),
-        }
+            relations,
+        })
     }
 
     pub(super) fn is_complete(&self) -> bool {
@@ -64,21 +78,45 @@ where
     }
 
     /// Incomplete mode relations remain internal, never an apparently complete body.
-    pub(super) fn into_output(self) -> FactorRelations<I, N> {
+    #[cfg(test)]
+    pub(super) fn into_output(mut self) -> FactorRelations<I, N> {
         if self.is_complete() {
-            self.relations
+            self.take_output()
         } else {
             Vec::new()
         }
     }
 
+    pub(super) fn take_output(&mut self) -> FactorRelations<I, N> {
+        debug_assert!(self.is_complete());
+        std::mem::take(&mut self.relations)
+    }
+
     /// Resume the active native match before probing another factor or anchor.
+    #[cfg(test)]
     pub(super) fn advance<D: TermDictionary<Id = I>>(
         &mut self,
         entry: RuleEntry<'_, N>,
         snapshot: JoinSnapshot<'_, D, N>,
         governor: &mut StepGovernor<'_>,
         evidence: &mut Option<&mut dyn RuleEvidence<D, N>>,
+    ) -> Result<(), EvalError<D::Error>> {
+        self.advance_in(
+            entry,
+            snapshot,
+            governor,
+            evidence,
+            &mut JoinMemory::Resident,
+        )
+    }
+
+    pub(super) fn advance_in<D: TermDictionary<Id = I>>(
+        &mut self,
+        entry: RuleEntry<'_, N>,
+        snapshot: JoinSnapshot<'_, D, N>,
+        governor: &mut StepGovernor<'_>,
+        evidence: &mut Option<&mut dyn RuleEvidence<D, N>>,
+        storage: &mut JoinMemory<'_, '_>,
     ) -> Result<(), EvalError<D::Error>> {
         snapshot
             .rel
@@ -98,15 +136,20 @@ where
                 }
                 Phase::New { factor, anchor } => {
                     if *factor == factors.len() {
-                        let productive: Vec<_> =
-                            self.relations.iter().map(|rows| !rows.is_empty()).collect();
-                        if productive.iter().any(|&active| active) {
+                        let mut productive = self
+                            .relations
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, rows)| !rows.is_empty())
+                            .map(|(index, _)| index);
+                        if let Some(first) = productive.next() {
                             self.phase = Phase::Context {
                                 factor: 0,
-                                productive,
+                                first,
+                                last: productive.next_back().unwrap_or(first),
                             };
                         } else {
-                            self.relations.clear();
+                            release_relations(std::mem::take(&mut self.relations), storage)?;
                             self.phase = Phase::Complete;
                         }
                         continue;
@@ -128,18 +171,22 @@ where
                     }
                     (*factor, JoinScan::DeltaPosition(position), false)
                 }
-                Phase::Context { factor, productive } => {
+                Phase::Context {
+                    factor,
+                    first,
+                    last,
+                } => {
                     if *factor == factors.len() {
                         self.phase = Phase::Complete;
                         continue;
                     }
-                    if productive[..*factor].iter().any(|&active| active) {
+                    if *first < *factor {
                         (*factor, JoinScan::Uniform(Scan::Full), true)
-                    } else if productive[*factor + 1..].iter().any(|&active| active) {
+                    } else if *factor < *last {
                         (*factor, JoinScan::Uniform(Scan::OldOnly), false)
                     } else {
                         if self.relations[*factor].is_empty() {
-                            self.relations.clear();
+                            release_relations(std::mem::take(&mut self.relations), storage)?;
                             self.phase = Phase::Complete;
                         } else {
                             *factor += 1;
@@ -150,15 +197,22 @@ where
             };
             if self.active.is_none() {
                 self.active = Some(
-                    matches::Frame::new(&factors[position], entry, snapshot, scan)
-                        .map_err(EvalError::Source)?,
+                    matches::Frame::new_in(&factors[position], entry, snapshot, scan, storage)
+                        .map_err(EvalError::from_dictionary)?,
                 );
             }
             let active = self
                 .active
                 .as_mut()
                 .expect("the original mode match is retained");
-            active.advance(&factors[position], entry, snapshot, governor, evidence)?;
+            active.advance_in(
+                &factors[position],
+                entry,
+                snapshot,
+                governor,
+                evidence,
+                storage,
+            )?;
             if !active.is_complete() {
                 break;
             }
@@ -170,7 +224,8 @@ where
             match &mut self.phase {
                 Phase::Full { factor } => {
                     if rows.is_empty() {
-                        self.relations.clear();
+                        join::release_rows(rows, storage)?;
+                        release_relations(std::mem::take(&mut self.relations), storage)?;
                         self.phase = Phase::Complete;
                     } else {
                         self.relations.push(rows);
@@ -178,17 +233,20 @@ where
                     }
                 }
                 Phase::New { factor, anchor } => {
-                    self.relations[*factor].extend(rows);
+                    join::append_rows(&mut self.relations[*factor], rows, false, storage)?;
                     *anchor += 1;
                 }
                 Phase::Context { factor, .. } => {
                     if replace {
-                        self.relations[*factor] = rows;
+                        join::release_rows(
+                            std::mem::replace(&mut self.relations[*factor], rows),
+                            storage,
+                        )?;
                     } else {
-                        self.relations[*factor].extend(rows);
+                        join::append_rows(&mut self.relations[*factor], rows, true, storage)?;
                     }
                     if self.relations[*factor].is_empty() {
-                        self.relations.clear();
+                        release_relations(std::mem::take(&mut self.relations), storage)?;
                         self.phase = Phase::Complete;
                     } else {
                         *factor += 1;
@@ -203,4 +261,22 @@ where
             .check_read()
             .map_err(EvalError::Source)
     }
+}
+
+pub(super) fn release_relations<I: TermIdentity, const N: usize>(
+    relations: FactorRelations<I, N>,
+    storage: &mut JoinMemory<'_, '_>,
+) -> Result<(), StorageError>
+where
+    Arity<N>: StoreShape<N>,
+{
+    if matches!(storage, JoinMemory::Resident) {
+        drop(relations);
+        return Ok(());
+    }
+    let bytes = relations.capacity() * size_of::<Vec<super::SlotSolution<I, N>>>();
+    for rows in relations {
+        join::release_rows(rows, storage)?;
+    }
+    storage.release_bytes(bytes)
 }

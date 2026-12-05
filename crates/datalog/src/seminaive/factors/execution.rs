@@ -127,11 +127,12 @@ where
                         }
                     }
                     self.phase = if can_match {
-                        Phase::Ground(Box::new(filters::Ground::new(
+                        Phase::Ground(storage.boxed(filters::Ground::new(
                             entry,
                             evidence.is_some(),
                             snapshot.probe.map(|probe| &probe.seed),
-                        )))
+                            matches!(storage, crate::allocation::JoinMemory::Original(_)),
+                        ))?)
                     } else {
                         Phase::Complete
                     };
@@ -141,30 +142,37 @@ where
                     let Some((blocked, ground)) = frame.outcome() else {
                         break;
                     };
-                    self.phase = if blocked {
-                        Phase::Complete
-                    } else {
-                        Phase::Relations {
-                            frame: Box::new(relations::Frame::new(
-                                entry.runtime.factors.len(),
-                                entry.delta == Delta::all(snapshot.rel.row_slots()),
-                            )),
-                            ground,
-                        }
+                    let Phase::Ground(frame) = std::mem::replace(&mut self.phase, Phase::Complete)
+                    else {
+                        unreachable!("the ground selection just completed")
                     };
+                    storage.release_box(frame)?;
+                    if !blocked {
+                        let frame = relations::Frame::new_in(
+                            entry.runtime.factors.len(),
+                            entry.delta == Delta::all(snapshot.rel.row_slots()),
+                            storage,
+                        )?;
+                        self.phase = Phase::Relations {
+                            frame: storage.boxed(frame)?,
+                            ground,
+                        };
+                    }
                 }
                 Phase::Relations { frame, .. } => {
-                    frame.advance(entry, join, governor, evidence)?;
+                    frame.advance_in(entry, join, governor, evidence, storage)?;
                     if !frame.is_complete() {
                         break;
                     }
-                    let Phase::Relations { frame, ground } =
+                    let Phase::Relations { mut frame, ground } =
                         std::mem::replace(&mut self.phase, Phase::Complete)
                     else {
                         unreachable!("the original mode discovery just completed")
                     };
-                    let mut relations = (*frame).into_output();
+                    let mut relations = frame.take_output();
+                    storage.release_box(frame)?;
                     if relations.is_empty() {
+                        storage.release(relations)?;
                         continue;
                     }
                     // Carry the round-wide signed premise once, through the same first
@@ -184,7 +192,9 @@ where
                 }
                 Phase::Products(state) => {
                     let Some(head) = entry.runtime.head.get(state.head) else {
+                        let relations = std::mem::take(&mut state.relations);
                         self.phase = Phase::Complete;
+                        relations::release_relations(relations, storage)?;
                         continue;
                     };
                     if snapshot

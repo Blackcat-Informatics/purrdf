@@ -164,12 +164,13 @@ fn restricted(size: usize, premise_required: bool) {
     proof.close().unwrap();
 }
 
-fn restricted_exchange(width: usize) {
+fn restricted_closure(width: usize, factored: bool) {
     const CLASS: &str = "https://example.org/class";
     const HUB: &str = "https://example.org/hub";
     const LEFT: &str = "https://example.org/left";
     const RIGHT: &str = "https://example.org/right";
     const VALID: &str = "https://example.org/valid";
+    const TAG: &str = "https://example.org/tag";
 
     let mut quantified = vec!["y".to_owned()];
     let mut head = vec![unary("y", CLASS), binary("x", EDGE, "y")];
@@ -183,7 +184,18 @@ fn restricted_exchange(width: usize) {
                 ClauseTerm::iri(format!("https://example.org/target/{index}")),
             ),
         ]);
+        if factored {
+            head.push(ClauseAtom::positive(
+                ClauseTerm::var(&witness),
+                TAG,
+                ClauseTerm::iri(format!("https://example.org/target/{index}")),
+            ));
+        }
         quantified.push(witness);
+    }
+    let mut validity = vec![binary("term", LEFT, "hub"), binary("hub", RIGHT, "target")];
+    if factored {
+        validity.push(binary("a", TAG, "b"));
     }
     let program = [
         DlClause::new(
@@ -191,10 +203,7 @@ fn restricted_exchange(width: usize) {
             quantified,
             vec![unary("x", CLASS)],
         ),
-        DlClause::datalog(
-            unary("hub", VALID),
-            vec![binary("term", LEFT, "hub"), binary("hub", RIGHT, "target")],
-        ),
+        DlClause::datalog(unary("hub", VALID), validity),
         DlClause::datalog(
             binary("y", EDGE, "x"),
             vec![
@@ -209,7 +218,12 @@ fn restricted_exchange(width: usize) {
             .expect("the validated hub licenses the reciprocal edge and blocks the cyclic trigger");
     let allocation = window.close();
     println!(
-        "restricted-exchange width={width} analysis_work={} check_work={} {allocation}",
+        "{} width={width} analysis_work={} check_work={} {allocation}",
+        if factored {
+            "restricted-factors"
+        } else {
+            "restricted-exchange"
+        },
         proof.analysis().work,
         proof.verification().work,
     );
@@ -392,6 +406,7 @@ fn main() {
             | "restricted"
             | "restricted-miss"
             | "restricted-exchange"
+            | "restricted-factors"
             | "source"
             | "source-pairs"
             | "source-exchange"
@@ -409,7 +424,8 @@ fn main() {
                 "joint" => joint(size),
                 "restricted" => restricted(size, false),
                 "restricted-miss" => restricted(size, true),
-                "restricted-exchange" => restricted_exchange(size),
+                "restricted-exchange" => restricted_closure(size, false),
+                "restricted-factors" => restricted_closure(size, true),
                 "source" => source(size),
                 "source-pairs" => source_pairs(size, false),
                 "source-exchange" => source_pairs(size, true),

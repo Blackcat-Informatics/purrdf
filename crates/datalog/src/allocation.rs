@@ -47,6 +47,18 @@ impl JoinMemory<'_, '_> {
         Ok(())
     }
 
+    pub(crate) fn boxed<T>(&mut self, value: T) -> Result<Box<T>, StorageError> {
+        match self {
+            Self::Resident => Ok(Box::new(value)),
+            Self::Original(memory) => memory.boxed(value),
+        }
+    }
+
+    pub(crate) fn release_box<T>(&mut self, value: Box<T>) -> Result<(), StorageError> {
+        drop(value);
+        self.release_bytes(size_of::<T>())
+    }
+
     pub(crate) fn release<T>(&mut self, values: Vec<T>) -> Result<(), StorageError> {
         match self {
             Self::Resident => drop(values),

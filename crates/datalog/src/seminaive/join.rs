@@ -94,6 +94,31 @@ where
     storage.release_bytes(payload)
 }
 
+pub(super) fn append_rows<T>(
+    output: &mut Vec<T>,
+    mut partial: Vec<T>,
+    last: bool,
+    storage: &mut JoinMemory<'_, '_>,
+) -> Result<(), StorageError> {
+    // Adopt the old allocation only when its unused capacity cannot force
+    // a larger replacement during a later append.
+    if output.is_empty() && (last || partial.len() == partial.capacity()) {
+        return storage.release(std::mem::replace(output, partial));
+    }
+    if let JoinMemory::Original(memory) = storage
+        && partial.len() > output.capacity() - output.len()
+    {
+        let required = output
+            .len()
+            .checked_add(partial.len())
+            .ok_or(StorageError::SizeOverflow)?;
+        let capacity = purrdf_lex::allocation::growth_capacity::<T>(output.capacity(), required)?;
+        memory.reserve(output, capacity)?;
+    }
+    output.append(&mut partial);
+    storage.release(partial)
+}
+
 fn initial<D: TermDictionary, const N: usize>(
     snapshot: JoinSnapshot<'_, D, N>,
     plan: &RulePlan<N>,
@@ -170,7 +195,7 @@ pub(super) fn selected_steps<const N: usize>(
         .expect("resident step selection has no original account")
 }
 
-fn selected_steps_in<const N: usize>(
+pub(super) fn selected_steps_in<const N: usize>(
     plan: &RulePlan<N>,
     selection: Selection,
     includes: impl Fn(&AtomOperator<N>) -> bool,
@@ -282,6 +307,18 @@ where
         }
     }
 
+    pub(super) fn seeded_in<D: TermDictionary<Id = I>>(
+        steps: Vec<Step>,
+        snapshot: JoinSnapshot<'_, D, N>,
+        plan: &RulePlan<N>,
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<Self, StorageError> {
+        let mut inputs = Vec::new();
+        storage.reserve(&mut inputs, 1)?;
+        inputs.push(initial(snapshot, plan, storage)?);
+        Ok(Self::new(steps, inputs))
+    }
+
     pub(super) fn is_complete(&self) -> bool {
         self.next == self.steps.len()
     }
@@ -294,7 +331,7 @@ where
         }
     }
 
-    fn into_output_in(
+    pub(super) fn into_output_in(
         mut self,
         storage: &mut JoinMemory<'_, '_>,
     ) -> Result<Vec<SlotSolution<I, N>>, StorageError> {
@@ -612,31 +649,7 @@ where
                     }
                 }
             }
-            // Transfer the existing buffer at the handoff. With more anchors
-            // pending, carry it forward only if its spare capacity cannot
-            // increase the size of the next geometric growth.
-            if self.output.is_empty()
-                && (self.anchors.is_empty() || partial.len() == partial.capacity())
-            {
-                storage.release(std::mem::replace(&mut self.output, partial))?;
-            } else {
-                if let JoinMemory::Original(memory) = storage
-                    && partial.len() > self.output.capacity() - self.output.len()
-                {
-                    let required = self
-                        .output
-                        .len()
-                        .checked_add(partial.len())
-                        .ok_or(StorageError::SizeOverflow)?;
-                    let capacity = purrdf_lex::allocation::growth_capacity::<SlotSolution<I, N>>(
-                        self.output.capacity(),
-                        required,
-                    )?;
-                    memory.reserve(&mut self.output, capacity)?;
-                }
-                self.output.append(&mut partial);
-                storage.release(partial)?;
-            }
+            append_rows(&mut self.output, partial, self.anchors.is_empty(), storage)?;
         }
         snapshot
             .rel
@@ -716,11 +729,8 @@ where
             }
             Mode::Unit => unreachable!("the empty conjunction needs no sequence"),
         };
-        let mut inputs = Vec::new();
-        storage.reserve(&mut inputs, 1)?;
-        inputs.push(initial(snapshot, plan, storage)?);
         Ok(Anchor {
-            sequence: Sequence::new(steps, inputs),
+            sequence: Sequence::seeded_in(steps, snapshot, plan, storage)?,
             reordered,
             seed_in_cycle,
         })
