@@ -404,7 +404,16 @@ where
                     }
                 }
             }
-            self.output.extend(partial);
+            // Transfer the existing buffer at the handoff. With more anchors
+            // pending, carry it forward only if its spare capacity cannot
+            // increase the size of the next geometric growth.
+            if self.output.is_empty()
+                && (self.anchors.is_empty() || partial.len() == partial.capacity())
+            {
+                self.output = partial;
+            } else {
+                self.output.append(&mut partial);
+            }
         }
         snapshot.rel.interner().check_read()
     }
