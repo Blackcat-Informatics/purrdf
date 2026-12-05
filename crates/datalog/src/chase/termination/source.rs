@@ -362,10 +362,10 @@ where
                     memory.push(&mut slots, slot)?;
                 }
             }
-            let mut query_body = round.body(&plan, input);
+            let mut query_body = round.body(&plan, input, memory)?;
             let allowance = meter.limits.work - meter.work;
             let (used, progress) =
-                round.advance(&mut query_body, &plan, input, allowance, meter.stop);
+                round.advance(&mut query_body, &plan, input, allowance, meter.stop, memory)?;
             meter.record_spent(used)?;
             match progress {
                 ChaseJoinProgress::Stopped => {
@@ -374,7 +374,7 @@ where
                 ChaseJoinProgress::Refused(_) => return Err(meter.exhausted()),
                 ChaseJoinProgress::Complete => {}
             }
-            let solutions = query_body.into_solutions();
+            let solutions = query_body.into_solutions(memory)?;
             if !solutions.is_empty() {
                 publish_specializations(
                     rule,
@@ -388,6 +388,8 @@ where
                     memory,
                     meter,
                 )?;
+            } else {
+                solutions.release(memory)?;
             }
             if let Some(factor) = factor {
                 factor.release(memory)?;
@@ -506,25 +508,27 @@ where
     let projection = if slots.is_empty() {
         Projection::Unit
     } else if let [slot] = slots {
-        let scalar = support::ExactSupport::collect(
-            solutions.into_column(*slot),
+        Projection::Scalar(support::ExactSupport::collect(
+            solutions.column(*slot),
             input.interner().len(),
             memory,
             meter,
-        )?;
-        Projection::Scalar(if factor.is_some() {
-            scalar.for_replay(memory, meter)?
-        } else {
-            scalar
-        })
+        )?)
     } else {
         let width = NonZeroUsize::new(slots.len()).expect("two or more projected columns");
         Projection::Rows(support::ExactRows::collect(
-            solutions.into_rows(slots),
+            solutions.rows(slots),
             width,
             memory,
             meter,
         )?)
+    };
+    solutions.release(memory)?;
+    let projection = match projection {
+        Projection::Scalar(scalar) if factor.is_some() => {
+            Projection::Scalar(scalar.for_replay(memory, meter)?)
+        }
+        other => other,
     };
     if let Some(factor) = factor {
         factor.visit(memory, meter, |bindings, memory, meter| {
@@ -957,7 +961,7 @@ mod tests {
                 session.advance(None),
                 Err(ChaseError::Storage(StorageError::AdmissionFailed))
             ),
-            "staging cannot outgrow the original account"
+            "runtime scratch cannot outgrow the original account"
         );
         assert_eq!(live.get(), 0);
     }

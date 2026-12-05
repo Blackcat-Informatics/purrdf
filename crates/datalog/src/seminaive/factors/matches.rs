@@ -115,7 +115,13 @@ where
                 Phase::Complete => break,
                 Phase::Join { sequence, .. } => {
                     sequence
-                        .advance(entry.plan, snapshot, governor)
+                        .advance_in(
+                            entry.plan,
+                            snapshot,
+                            governor,
+                            &mut crate::allocation::JoinMemory::Resident,
+                        )
+                        .map_err(join::resident_error)
                         .map_err(EvalError::Source)?;
                     if !sequence.is_complete() {
                         break;

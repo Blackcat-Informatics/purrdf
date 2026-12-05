@@ -149,7 +149,7 @@ where
     pub(super) fn advance(
         &mut self,
         head: &BoundHead<'_, N>,
-        solutions: &mut ChaseJoinSolutions<N>,
+        solutions: &ChaseJoinSolutions<N>,
         store: &RelationStore<TermInterner, N>,
         meter: &mut StepMeter,
         stop: Option<&dyn StopSignal>,
@@ -185,13 +185,6 @@ where
             return Decision::Absent;
         }
         meter.charge();
-        // A satisfied head cannot emit anything. Advance now even if its hit
-        // was the refusal observation, so resumption cannot charge it twice.
-        solutions.skip_front();
-        if meter.spent() {
-            Decision::Paused
-        } else {
-            Decision::Present
-        }
+        Decision::Present
     }
 }

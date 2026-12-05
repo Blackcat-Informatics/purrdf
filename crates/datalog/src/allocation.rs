@@ -6,6 +6,63 @@
 use purrdf_core::FastMap;
 use purrdf_lex::allocation::{Admission, Memory, OrderedTable, StorageError};
 
+/// A scratch operation either borrows the original account or retains the
+/// existing resident allocation policy. The policy never owns a cursor.
+pub(crate) enum JoinMemory<'a, 's> {
+    Resident,
+    Original(&'a mut Memory<'s, dyn Admission + 's>),
+}
+
+impl JoinMemory<'_, '_> {
+    pub(crate) fn with_original<T, A: Admission + ?Sized>(
+        memory: &mut Memory<'_, A>,
+        operation: impl FnOnce(&mut JoinMemory<'_, '_>) -> T,
+    ) -> T {
+        memory.with_account(|mut original, live| {
+            let mut memory = Memory::resume(&mut original as &mut dyn Admission, live);
+            let result = operation(&mut JoinMemory::Original(&mut memory));
+            (result, memory.admitted_bytes())
+        })
+    }
+
+    pub(crate) fn push<T>(&mut self, values: &mut Vec<T>, value: T) -> Result<(), StorageError> {
+        if values.len() == values.capacity()
+            && let Self::Original(memory) = self
+        {
+            memory.reserve_for_push(values)?;
+        }
+        values.push(value);
+        Ok(())
+    }
+
+    pub(crate) fn reserve<T>(
+        &mut self,
+        values: &mut Vec<T>,
+        required: usize,
+    ) -> Result<(), StorageError> {
+        match self {
+            Self::Resident => values.reserve_exact(required.saturating_sub(values.len())),
+            Self::Original(memory) => memory.reserve(values, required)?,
+        }
+        Ok(())
+    }
+
+    pub(crate) fn release<T>(&mut self, values: Vec<T>) -> Result<(), StorageError> {
+        match self {
+            Self::Resident => drop(values),
+            Self::Original(memory) => memory.release_vec(values)?,
+        }
+        Ok(())
+    }
+
+    pub(crate) fn release_bytes(&mut self, bytes: usize) -> Result<(), StorageError> {
+        if let Self::Original(memory) = self {
+            memory.release_bytes(bytes)?;
+        }
+        Ok(())
+    }
+}
+
 /// Retain one operation's work credit across factories that can pause.
 /// A retry still polls the original stop authority without charging twice.
 pub(crate) fn allow_unit(

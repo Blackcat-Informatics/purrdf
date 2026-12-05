@@ -3,12 +3,16 @@
 
 //! The original indexed atom scan, with owned progress between source borrows.
 
+#[cfg(test)]
+use super::DeltaIndexes;
 use super::{
-    AtomOperator, AtomShape, Bound, ConstantPositions, Delta, DeltaIndexes, INDEX_ANY, INDEX_BOTH,
-    INDEX_OBJECT, INDEX_REBOUND, INDEX_SUBJECT, POSITION_OBJECT, POSITION_SUBJECT, PositionPlan,
-    PositionValue, RelationStore, SCAN_DELTA, SCAN_FULL, SCAN_OLD_ONLY, SlotSolution, SlotValue,
-    SourceRow, StepGovernor, TermDictionary, TermId, TermIdentity, constant_positions, keep_row,
+    AtomOperator, AtomShape, Bound, ConstantPositions, Delta, DictionaryError, INDEX_ANY,
+    INDEX_BOTH, INDEX_OBJECT, INDEX_REBOUND, INDEX_SUBJECT, JoinSnapshot, POSITION_OBJECT,
+    POSITION_SUBJECT, PositionPlan, PositionValue, RelationStore, SCAN_DELTA, SCAN_FULL,
+    SCAN_OLD_ONLY, SlotSolution, SlotValue, SourceRow, StepGovernor, StorageError, TermDictionary,
+    TermId, TermIdentity, constant_positions, join, keep_row,
 };
+use crate::allocation::JoinMemory;
 use crate::cursor::RowPosition;
 use crate::id::{PartitionId, RowId};
 use crate::plan::IndexChoice;
@@ -88,11 +92,21 @@ where
     }
 
     /// Move the original output buffer; the round owner retains refusal evidence.
+    #[cfg(test)]
     pub(super) fn into_output(self) -> Vec<SlotSolution<I, N>> {
         self.output
     }
 
+    pub(super) fn into_output_in(
+        self,
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<Vec<SlotSolution<I, N>>, StorageError> {
+        join::release_rows(self.inputs, storage)?;
+        Ok(self.output)
+    }
+
     /// Select the existing const-specialized kernel once per drive, never per row.
+    #[cfg(test)]
     pub(super) fn advance_selected<D: TermDictionary<Id = I>>(
         &mut self,
         operator: &AtomOperator<N>,
@@ -102,46 +116,69 @@ where
         access: Access,
         governor: &mut StepGovernor<'_>,
     ) -> Result<(), D::Error> {
+        self.advance_selected_in(
+            operator,
+            JoinSnapshot {
+                rel,
+                delta,
+                indexes,
+                seed: None,
+            },
+            access,
+            governor,
+            &mut JoinMemory::Resident,
+        )
+        .map_err(join::resident_error)
+    }
+
+    pub(super) fn advance_selected_in<D: TermDictionary<Id = I>>(
+        &mut self,
+        operator: &AtomOperator<N>,
+        snapshot: JoinSnapshot<'_, D, N>,
+        access: Access,
+        governor: &mut StepGovernor<'_>,
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<(), DictionaryError<D::Error>> {
         let (scan, rebound) = match access {
             Access::Planned(scan) => (scan, false),
             Access::Rebound(scan) => (scan, true),
         };
         match scan {
-            super::Scan::Delta => self
-                .advance_index::<SCAN_DELTA, D>(operator, rel, delta, indexes, rebound, governor),
-            super::Scan::Full => {
-                self.advance_index::<SCAN_FULL, D>(operator, rel, delta, indexes, rebound, governor)
+            super::Scan::Delta => {
+                self.advance_index::<SCAN_DELTA, D>(operator, snapshot, rebound, governor, storage)
             }
-            super::Scan::OldOnly => self.advance_index::<SCAN_OLD_ONLY, D>(
-                operator, rel, delta, indexes, rebound, governor,
-            ),
+            super::Scan::Full => {
+                self.advance_index::<SCAN_FULL, D>(operator, snapshot, rebound, governor, storage)
+            }
+            super::Scan::OldOnly => self
+                .advance_index::<SCAN_OLD_ONLY, D>(operator, snapshot, rebound, governor, storage),
         }
     }
 
     fn advance_index<const SCAN: u8, D: TermDictionary<Id = I>>(
         &mut self,
         operator: &AtomOperator<N>,
-        rel: &RelationStore<D, N>,
-        delta: Delta,
-        indexes: &DeltaIndexes<I>,
+        snapshot: JoinSnapshot<'_, D, N>,
         rebound: bool,
         governor: &mut StepGovernor<'_>,
-    ) -> Result<(), D::Error> {
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<(), DictionaryError<D::Error>> {
         if rebound {
-            return self.advance::<SCAN, INDEX_REBOUND, D>(operator, rel, delta, indexes, governor);
+            return self
+                .advance_in::<SCAN, INDEX_REBOUND, D>(operator, snapshot, governor, storage);
         }
         match operator.index() {
             IndexChoice::Any => {
-                self.advance::<SCAN, INDEX_ANY, D>(operator, rel, delta, indexes, governor)
+                self.advance_in::<SCAN, INDEX_ANY, D>(operator, snapshot, governor, storage)
             }
             IndexChoice::Subject => {
-                self.advance::<SCAN, INDEX_SUBJECT, D>(operator, rel, delta, indexes, governor)
+                self.advance_in::<SCAN, INDEX_SUBJECT, D>(operator, snapshot, governor, storage)
             }
             IndexChoice::Object => {
-                self.advance::<SCAN, INDEX_OBJECT, D>(operator, rel, delta, indexes, governor)
+                self.advance_in::<SCAN, INDEX_OBJECT, D>(operator, snapshot, governor, storage)
             }
             IndexChoice::Both => {
-                self.advance::<SCAN, INDEX_BOTH, D>(operator, rel, delta, indexes, governor)
+                self.advance_in::<SCAN, INDEX_BOTH, D>(operator, snapshot, governor, storage)
             }
         }
     }
@@ -149,6 +186,7 @@ where
     /// Drive the same operator until completion or a refused candidate credit.
     /// A refused match stays pending, so a fresh credit pool continues without
     /// another row visit, lookup of constants, or replay of an old input prefix.
+    #[cfg(test)]
     pub(super) fn advance<const SCAN: u8, const INDEX: u8, D: TermDictionary<Id = I>>(
         &mut self,
         operator: &AtomOperator<N>,
@@ -157,8 +195,37 @@ where
         indexes: &DeltaIndexes<I>,
         governor: &mut StepGovernor<'_>,
     ) -> Result<(), D::Error> {
+        self.advance_in::<SCAN, INDEX, D>(
+            operator,
+            JoinSnapshot {
+                rel,
+                delta,
+                indexes,
+                seed: None,
+            },
+            governor,
+            &mut JoinMemory::Resident,
+        )
+        .map_err(join::resident_error)
+    }
+
+    fn advance_in<const SCAN: u8, const INDEX: u8, D: TermDictionary<Id = I>>(
+        &mut self,
+        operator: &AtomOperator<N>,
+        snapshot: JoinSnapshot<'_, D, N>,
+        governor: &mut StepGovernor<'_>,
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<(), DictionaryError<D::Error>> {
+        let JoinSnapshot {
+            rel,
+            delta,
+            indexes,
+            ..
+        } = snapshot;
         let rel = rel.read_source(operator.shape().read_source());
-        rel.interner().check_read()?;
+        rel.interner()
+            .check_read()
+            .map_err(DictionaryError::Source)?;
         let run = if SCAN == SCAN_DELTA {
             indexes.get(delta, rel.row_slots())
         } else {
@@ -175,15 +242,21 @@ where
                 }
             }
             let scan = self.scan.as_mut().expect("the input scan was prepared");
-            if !scan.advance::<SCAN, INDEX, D>(operator, &source, input, &mut self.output, governor)
-            {
+            if !scan.advance::<SCAN, INDEX, D>(
+                operator,
+                &source,
+                input,
+                &mut self.output,
+                governor,
+                storage,
+            )? {
                 break;
             }
             self.scan = None;
             self.input += 1;
         }
         // Original storage failures keep precedence over a resource boundary.
-        rel.interner().check_read()
+        rel.interner().check_read().map_err(DictionaryError::Source)
     }
 }
 
@@ -259,16 +332,17 @@ where
         input: &SlotSolution<I, N>,
         output: &mut Vec<SlotSolution<I, N>>,
         governor: &mut StepGovernor<'_>,
-    ) -> bool {
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<bool, StorageError> {
         let shape = operator.shape();
         let Source { rel, run, delta } = *source;
         loop {
             if governor.stopped() {
-                return false;
+                return Ok(false);
             }
             if self.active.is_none() {
                 let Some(partition) = self.partitions.next(rel, run) else {
-                    return true;
+                    return Ok(true);
                 };
                 self.active = Some((
                     partition.id(),
@@ -283,7 +357,7 @@ where
             });
             loop {
                 if governor.stopped() {
-                    return false;
+                    return Ok(false);
                 }
                 if self.pending.is_none() {
                     let Some((subject, object, row)) = rows.next(partition.arrangement()) else {
@@ -307,10 +381,10 @@ where
                     self.pending = Some((matched, row));
                 }
                 if !governor.charge() {
-                    return false;
+                    return Ok(false);
                 }
                 let (matched, row) = self.pending.take().expect("a matched row was admitted");
-                let mut merged = input.clone();
+                let mut merged = input.clone_in(storage)?;
                 for (position, plan) in shape.positions().iter().enumerate() {
                     if let PositionPlan::Free(slot) | PositionPlan::Bound(slot) = plan
                         && (INDEX == INDEX_REBOUND || matches!(plan, PositionPlan::Free(_)))
@@ -326,7 +400,7 @@ where
                         row,
                     });
                 }
-                output.push(merged);
+                storage.push(output, merged)?;
             }
             self.active = None;
         }

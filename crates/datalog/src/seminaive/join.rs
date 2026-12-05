@@ -4,12 +4,97 @@
 //! Owned operator and semi-naive anchor progress through the native join kernels.
 
 use super::{
-    AtomOperator, Delta, JoinGroup, JoinScan, JoinSnapshot, JoinStrategy, LeapfrogRun, RulePlan,
-    Scan, SlotSolution, StepGovernor, TermDictionary, TermId, TermIdentity, atom,
-    constant_pattern_count, constant_pattern_counts, cycle, decomposition_seed, delta_can_match,
-    scan_for,
+    AtomOperator, Delta, DictionaryError, INLINE_BINDING_SLOTS, JoinGroup, JoinScan, JoinSnapshot,
+    JoinStrategy, LeapfrogRun, RulePlan, Scan, SlotSolution, StepGovernor, StorageError,
+    TermDictionary, TermId, TermIdentity, atom, constant_pattern_count, constant_pattern_counts_in,
+    cycle, decomposition_seed, delta_can_match, scan_for,
 };
+use crate::allocation::JoinMemory;
 use crate::store::{Arity, StoreShape};
+use purrdf_core::SmallVec;
+
+/// Legacy callers share the kernel but have no external allocation account.
+pub(super) fn resident_error<E>(error: DictionaryError<E>) -> E {
+    match error {
+        DictionaryError::Source(cause) => cause,
+        DictionaryError::Storage(_) => unreachable!("resident join uses ordinary resident storage"),
+    }
+}
+
+impl<I: TermIdentity, const N: usize> SlotSolution<I, N>
+where
+    Arity<N>: StoreShape<N>,
+{
+    /// The original-account path is a positive, unseeded body and does not
+    /// capture source rows. Only a wide native substitution owns payload.
+    pub(super) fn clone_in(&self, storage: &mut JoinMemory<'_, '_>) -> Result<Self, StorageError> {
+        if self.bindings.spilled()
+            && let JoinMemory::Original(_) = storage
+        {
+            debug_assert!(self.sources.is_empty() && self.computed.is_empty());
+            let mut slots = Vec::new();
+            storage.reserve(&mut slots, self.bindings.len())?;
+            slots.extend_from_slice(&self.bindings);
+            let mut copy = Self::empty(0);
+            copy.bindings = SmallVec::from_vec(slots);
+            return Ok(copy);
+        }
+        Ok(self.clone())
+    }
+
+    pub(super) fn spill_bytes(&self) -> usize {
+        if self.bindings.spilled() {
+            self.bindings.capacity() * size_of::<Option<I>>()
+        } else {
+            0
+        }
+    }
+
+    pub(super) fn release_in(self, storage: &mut JoinMemory<'_, '_>) -> Result<(), StorageError> {
+        let bytes = self.spill_bytes();
+        drop(self);
+        storage.release_bytes(bytes)
+    }
+}
+
+pub(super) fn release_rows<I: TermIdentity, const N: usize>(
+    rows: Vec<SlotSolution<I, N>>,
+    storage: &mut JoinMemory<'_, '_>,
+) -> Result<(), StorageError>
+where
+    Arity<N>: StoreShape<N>,
+{
+    let spills = if let JoinMemory::Original(_) = storage {
+        rows.iter().map(SlotSolution::spill_bytes).sum()
+    } else {
+        0
+    };
+    storage.release(rows)?;
+    storage.release_bytes(spills)
+}
+
+fn initial<D: TermDictionary, const N: usize>(
+    snapshot: JoinSnapshot<'_, D, N>,
+    plan: &RulePlan<N>,
+    storage: &mut JoinMemory<'_, '_>,
+) -> Result<SlotSolution<D::Id, N>, StorageError>
+where
+    Arity<N>: StoreShape<N>,
+{
+    let width = plan.variables().len();
+    if let JoinMemory::Original(_) = storage {
+        debug_assert!(snapshot.seed.is_none());
+        if width > INLINE_BINDING_SLOTS {
+            let mut slots = Vec::new();
+            storage.reserve(&mut slots, width)?;
+            slots.resize(width, None);
+            let mut row = SlotSolution::empty(0);
+            row.bindings = SmallVec::from_vec(slots);
+            return Ok(row);
+        }
+    }
+    Ok(snapshot.initial(plan))
+}
 
 /// Coordinates always address the original immutable rule plan.
 #[derive(Debug, Clone, Copy)]
@@ -58,6 +143,16 @@ pub(super) fn selected_steps<const N: usize>(
     selection: Selection,
     includes: impl Fn(&AtomOperator<N>) -> bool,
 ) -> (Vec<Step>, bool) {
+    selected_steps_in(plan, selection, includes, &mut JoinMemory::Resident)
+        .expect("resident step selection has no original account")
+}
+
+fn selected_steps_in<const N: usize>(
+    plan: &RulePlan<N>,
+    selection: Selection,
+    includes: impl Fn(&AtomOperator<N>) -> bool,
+    storage: &mut JoinMemory<'_, '_>,
+) -> Result<(Vec<Step>, bool), StorageError> {
     let mut steps = Vec::new();
     let seed_in_cycle = selection.cyclic
         && selection.seed.is_some_and(|seed| {
@@ -75,11 +170,10 @@ pub(super) fn selected_steps<const N: usize>(
         }
     };
     if let Some(seed) = selection.seed {
-        steps.push(Step::authored_atom(
-            plan,
-            seed,
-            atom::Access::Rebound(Scan::Delta),
-        ));
+        storage.push(
+            &mut steps,
+            Step::authored_atom(plan, seed, atom::Access::Rebound(Scan::Delta)),
+        )?;
     }
     if selection.cyclic {
         for (index, group) in plan.join_groups().iter().enumerate() {
@@ -94,27 +188,36 @@ pub(super) fn selected_steps<const N: usize>(
                 JoinGroup::Binary(atom) => {
                     let positive = atom.positive_position();
                     if selection.seed != Some(positive) {
-                        steps.push(Step::authored_atom(plan, positive, access(positive)));
+                        storage.push(
+                            &mut steps,
+                            Step::authored_atom(plan, positive, access(positive)),
+                        )?;
                     }
                 }
-                JoinGroup::Leapfrog(_) => steps.push(Step::Cycle {
-                    group: index,
-                    scan: selection.scan,
-                }),
+                JoinGroup::Leapfrog(_) => storage.push(
+                    &mut steps,
+                    Step::Cycle {
+                        group: index,
+                        scan: selection.scan,
+                    },
+                )?,
             }
         }
     } else {
         for (index, operator) in plan.operators().iter().enumerate() {
             let positive = operator.positive_position();
             if includes(operator) && selection.seed != Some(positive) {
-                steps.push(Step::Atom {
-                    operator: index,
-                    access: access(positive),
-                });
+                storage.push(
+                    &mut steps,
+                    Step::Atom {
+                        operator: index,
+                        access: access(positive),
+                    },
+                )?;
             }
         }
     }
-    (steps, seed_in_cycle)
+    Ok((steps, seed_in_cycle))
 }
 
 #[derive(Debug)]
@@ -168,13 +271,27 @@ where
         }
     }
 
-    pub(super) fn advance<D: TermDictionary<Id = I>>(
+    fn into_output_in(
+        mut self,
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<Vec<SlotSolution<I, N>>, StorageError> {
+        debug_assert!(self.is_complete() && self.active.is_none());
+        storage.release(std::mem::take(&mut self.steps))?;
+        Ok(self.partial)
+    }
+
+    pub(super) fn advance_in<D: TermDictionary<Id = I>>(
         &mut self,
         plan: &RulePlan<N>,
         snapshot: JoinSnapshot<'_, D, N>,
         governor: &mut StepGovernor<'_>,
-    ) -> Result<(), D::Error> {
-        snapshot.rel.interner().check_read()?;
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<(), DictionaryError<D::Error>> {
+        snapshot
+            .rel
+            .interner()
+            .check_read()
+            .map_err(DictionaryError::Source)?;
         while !self.is_complete() {
             let step = self.steps[self.next];
             if self.active.is_none() {
@@ -187,11 +304,10 @@ where
                 }
                 let inputs = std::mem::take(&mut self.partial);
                 self.active = Some(match step {
-                    Step::Atom { operator, .. } => Kernel::Atom(atom::Frame::new(
-                        &plan.operators()[operator],
-                        snapshot.rel,
-                        inputs,
-                    )?),
+                    Step::Atom { operator, .. } => Kernel::Atom(
+                        atom::Frame::new(&plan.operators()[operator], snapshot.rel, inputs)
+                            .map_err(DictionaryError::Source)?,
+                    ),
                     Step::Cycle { .. } => Kernel::Cycle(cycle::Frame::new(inputs)),
                 });
                 #[cfg(test)]
@@ -204,13 +320,12 @@ where
                 self.active.as_mut().expect("the operator was prepared"),
             ) {
                 (Step::Atom { operator, access }, Kernel::Atom(frame)) => {
-                    frame.advance_selected(
+                    frame.advance_selected_in(
                         &plan.operators()[operator],
-                        snapshot.rel,
-                        snapshot.delta,
-                        snapshot.indexes,
+                        snapshot,
                         access,
                         governor,
+                        storage,
                     )?;
                     frame.is_complete()
                 }
@@ -218,7 +333,7 @@ where
                     let JoinGroup::Leapfrog(cycle) = &plan.join_groups()[group] else {
                         unreachable!("a cycle step names its original certified group")
                     };
-                    frame.advance(
+                    frame.advance_in(
                         &LeapfrogRun {
                             plan,
                             cycle,
@@ -228,6 +343,7 @@ where
                             indexes: snapshot.indexes,
                         },
                         governor,
+                        storage,
                     )?;
                     frame.is_complete()
                 }
@@ -237,12 +353,16 @@ where
                 break;
             }
             self.partial = match self.active.take().expect("the operator completed") {
-                Kernel::Atom(frame) => frame.into_output(),
-                Kernel::Cycle(frame) => frame.into_output(),
+                Kernel::Atom(frame) => frame.into_output_in(storage)?,
+                Kernel::Cycle(frame) => frame.into_output_in(storage)?,
             };
             self.next += 1;
         }
-        snapshot.rel.interner().check_read()
+        snapshot
+            .rel
+            .interner()
+            .check_read()
+            .map_err(DictionaryError::Source)
     }
 }
 
@@ -289,18 +409,49 @@ where
         strategy: JoinStrategy,
         full_counts: Option<&[Option<usize>]>,
     ) -> Result<Self, D::Error> {
-        snapshot.rel.interner().check_read()?;
+        Self::new_in(
+            plan,
+            snapshot,
+            strategy,
+            full_counts,
+            &mut JoinMemory::Resident,
+        )
+        .map_err(resident_error)
+    }
+
+    pub(super) fn new_in<D: TermDictionary<Id = I>>(
+        plan: &RulePlan<N>,
+        snapshot: JoinSnapshot<'_, D, N>,
+        strategy: JoinStrategy,
+        full_counts: Option<&[Option<usize>]>,
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<Self, DictionaryError<D::Error>> {
+        snapshot
+            .rel
+            .interner()
+            .check_read()
+            .map_err(DictionaryError::Source)?;
         // Advice was frozen before any task could warm an access path. Own that
         // same small table across suspension rather than recomputing its answers.
         let full_counts = if let Some(seed) = snapshot.seed {
-            plan.operators()
-                .iter()
-                .map(|operator| constant_pattern_count(operator, snapshot.rel, None, Some(seed)))
-                .collect::<Result<_, _>>()?
+            let mut counts = Vec::new();
+            storage.reserve(&mut counts, plan.operators().len())?;
+            for operator in plan.operators() {
+                counts.push(
+                    constant_pattern_count(operator, snapshot.rel, None, Some(seed))
+                        .map_err(DictionaryError::Source)?,
+                );
+            }
+            counts
         } else {
             match full_counts {
-                Some(counts) => counts.to_vec(),
-                None => constant_pattern_counts(plan, snapshot.rel, snapshot.delta)?,
+                Some(counts) => {
+                    let mut advice = Vec::new();
+                    storage.reserve(&mut advice, counts.len())?;
+                    advice.extend_from_slice(counts);
+                    advice
+                }
+                None => constant_pattern_counts_in(plan, snapshot.rel, snapshot.delta, storage)?,
             }
         };
         let base = plan
@@ -341,19 +492,48 @@ where
         self.output
     }
 
+    pub(super) fn into_output_in(
+        self,
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<Vec<SlotSolution<I, N>>, StorageError> {
+        debug_assert!(self.is_complete());
+        storage.release(self.full_counts)?;
+        Ok(self.output)
+    }
+
     pub(super) fn advance<D: TermDictionary<Id = I>>(
         &mut self,
         plan: &RulePlan<N>,
         snapshot: JoinSnapshot<'_, D, N>,
         governor: &mut StepGovernor<'_>,
     ) -> Result<(), D::Error> {
-        snapshot.rel.interner().check_read()?;
+        self.advance_in(plan, snapshot, governor, &mut JoinMemory::Resident)
+            .map_err(resident_error)
+    }
+
+    pub(super) fn advance_in<D: TermDictionary<Id = I>>(
+        &mut self,
+        plan: &RulePlan<N>,
+        snapshot: JoinSnapshot<'_, D, N>,
+        governor: &mut StepGovernor<'_>,
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<(), DictionaryError<D::Error>> {
+        snapshot
+            .rel
+            .interner()
+            .check_read()
+            .map_err(DictionaryError::Source)?;
         if self.unit_pending {
             if governor.charge() {
-                self.output.push(snapshot.initial(plan));
+                let row = initial(snapshot, plan, storage)?;
+                storage.push(&mut self.output, row)?;
                 self.unit_pending = false;
             }
-            return snapshot.rel.interner().check_read();
+            return snapshot
+                .rel
+                .interner()
+                .check_read()
+                .map_err(DictionaryError::Source);
         }
         loop {
             if self.active.is_none() {
@@ -369,13 +549,15 @@ where
                     Mode::Hybrid => plan.operator_at(anchor),
                     Mode::Unit => unreachable!("the empty conjunction has no atom anchors"),
                 };
-                if !base && !delta_can_match(operator, snapshot)? {
+                if !base && !delta_can_match(operator, snapshot).map_err(DictionaryError::Source)? {
                     continue;
                 }
-                self.active = Some(self.prepare(plan, snapshot, anchor)?);
+                self.active = Some(self.prepare(plan, snapshot, anchor, storage)?);
             }
             let anchor = self.active.as_mut().expect("the anchor was prepared");
-            anchor.sequence.advance(plan, snapshot, governor)?;
+            anchor
+                .sequence
+                .advance_in(plan, snapshot, governor, storage)?;
             if !anchor.sequence.is_complete() {
                 break;
             }
@@ -384,7 +566,7 @@ where
             {
                 self.started += anchor.sequence.started;
             }
-            let mut partial = anchor.sequence.into_output();
+            let mut partial = anchor.sequence.into_output_in(storage)?;
             for solution in partial.iter_mut().filter(|_| governor.capture_sources) {
                 if anchor.seed_in_cycle {
                     solution.sources.remove(0);
@@ -410,12 +592,31 @@ where
             if self.output.is_empty()
                 && (self.anchors.is_empty() || partial.len() == partial.capacity())
             {
-                self.output = partial;
+                storage.release(std::mem::replace(&mut self.output, partial))?;
             } else {
+                if let JoinMemory::Original(memory) = storage
+                    && partial.len() > self.output.capacity() - self.output.len()
+                {
+                    let required = self
+                        .output
+                        .len()
+                        .checked_add(partial.len())
+                        .ok_or(StorageError::SizeOverflow)?;
+                    let capacity = purrdf_lex::allocation::growth_capacity::<SlotSolution<I, N>>(
+                        self.output.capacity(),
+                        required,
+                    )?;
+                    memory.reserve(&mut self.output, capacity)?;
+                }
                 self.output.append(&mut partial);
+                storage.release(partial)?;
             }
         }
-        snapshot.rel.interner().check_read()
+        snapshot
+            .rel
+            .interner()
+            .check_read()
+            .map_err(DictionaryError::Source)
     }
 
     fn prepare<D: TermDictionary<Id = I>>(
@@ -423,7 +624,8 @@ where
         plan: &RulePlan<N>,
         snapshot: JoinSnapshot<'_, D, N>,
         anchor: usize,
-    ) -> Result<Anchor<I, N>, D::Error> {
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<Anchor<I, N>, DictionaryError<D::Error>> {
         let mut steps = Vec::new();
         let (reordered, seed_in_cycle) = match self.mode {
             Mode::Binary { base } => {
@@ -439,7 +641,8 @@ where
                     })
                     .flatten();
                 let seed = if partial {
-                    decomposition_seed(plan, snapshot, anchor, &self.full_counts)?
+                    decomposition_seed(plan, snapshot, anchor, &self.full_counts)
+                        .map_err(DictionaryError::Source)?
                 } else {
                     bound.unwrap_or(anchor)
                 };
@@ -458,14 +661,17 @@ where
                     } else {
                         scan_for(operator, anchor)
                     };
-                    steps.push(Step::Atom {
-                        operator,
-                        access: if reordered || snapshot.seed.is_some() {
-                            atom::Access::Rebound(scan)
-                        } else {
-                            atom::Access::Planned(scan)
+                    storage.push(
+                        &mut steps,
+                        Step::Atom {
+                            operator,
+                            access: if reordered || snapshot.seed.is_some() {
+                                atom::Access::Rebound(scan)
+                            } else {
+                                atom::Access::Planned(scan)
+                            },
                         },
-                    });
+                    )?;
                 }
                 (reordered, false)
             }
@@ -477,14 +683,18 @@ where
                     cyclic: true,
                     rebound: reordered || snapshot.seed.is_some(),
                 };
-                let (selected, seed_in_cycle) = selected_steps(plan, selection, |_| true);
+                let (selected, seed_in_cycle) =
+                    selected_steps_in(plan, selection, |_| true, storage)?;
                 steps = selected;
                 (reordered, seed_in_cycle)
             }
             Mode::Unit => unreachable!("the empty conjunction needs no sequence"),
         };
+        let mut inputs = Vec::new();
+        storage.reserve(&mut inputs, 1)?;
+        inputs.push(initial(snapshot, plan, storage)?);
         Ok(Anchor {
-            sequence: Sequence::new(steps, vec![snapshot.initial(plan)]),
+            sequence: Sequence::new(steps, inputs),
             reordered,
             seed_in_cycle,
         })

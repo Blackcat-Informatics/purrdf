@@ -2287,15 +2287,18 @@ where
                     }
                     let native = plans.map(|passes| &passes.plans[self.firing]);
                     let plan = native.map(|entry| &entry.body);
-                    let active = join.get_or_insert_with(|| match plan {
-                        Some(plan) => BodyJoin::Native(
-                            self.input
-                                .as_ref()
-                                .expect("an active native round has a frozen input")
-                                .body(plan, &state.store),
-                        ),
-                        None => BodyJoin::Legacy(JoinFrame::new(&Binding::new())),
-                    });
+                    if join.is_none() {
+                        *join = Some(match plan {
+                            Some(plan) => BodyJoin::Native(
+                                self.input
+                                    .as_ref()
+                                    .expect("an active native round has a frozen input")
+                                    .body(plan, &state.store, memory)?,
+                            ),
+                            None => BodyJoin::Legacy(JoinFrame::new(&Binding::new())),
+                        });
+                    }
+                    let active = join.as_mut().expect("the current body has been prepared");
                     match active {
                         BodyJoin::Native(active) => {
                             // These are selected together by the round constructor.
@@ -2303,8 +2306,14 @@ where
                                 self.input.as_ref().expect("native body has a frozen input");
                             let plan = plan.expect("native body has a rule plan");
                             let allowance = state.meter.limit.saturating_sub(state.meter.consumed);
-                            let (spent, progress) =
-                                input.advance(active, plan, &state.store, allowance, stop);
+                            let (spent, progress) = input.advance(
+                                active,
+                                plan,
+                                &state.store,
+                                allowance,
+                                stop,
+                                memory,
+                            )?;
                             state.meter.consumed += spent;
                             match progress {
                                 ChaseJoinProgress::Complete => {}
@@ -2335,7 +2344,7 @@ where
                             probe: None,
                         },
                         BodyJoin::Native(join) => {
-                            let solutions = join.into_solutions();
+                            let solutions = join.into_solutions(memory)?;
                             if let Some(head) = native.and_then(|entry| entry.bound) {
                                 RoundPhase::BoundHeads {
                                     solutions,
@@ -2358,7 +2367,12 @@ where
                 } => {
                     if solutions.is_empty() {
                         self.firing += 1;
-                        self.phase = RoundPhase::Body(None);
+                        let RoundPhase::BoundHeads { solutions, .. } =
+                            std::mem::replace(&mut self.phase, RoundPhase::Body(None))
+                        else {
+                            unreachable!("this arm owns native bound-head solutions")
+                        };
+                        solutions.release(memory)?;
                         continue;
                     }
                     let passes = plans.expect("bound heads have native pass plans");
@@ -2370,7 +2384,14 @@ where
                         &mut state.meter,
                         stop_inside,
                     ) {
-                        BoundDecision::Present => {}
+                        BoundDecision::Present => {
+                            // Consume a satisfied row even when its hit was the
+                            // refusal observation. Resume must not charge it again.
+                            solutions.skip_front(memory)?;
+                            if state.meter.spent() {
+                                return Err(state.join_refusal());
+                            }
+                        }
                         BoundDecision::Paused if state.meter.spent() => {
                             return Err(state.join_refusal());
                         }
@@ -2401,7 +2422,7 @@ where
                                 },
                                 memory,
                             )?;
-                            solutions.skip_front();
+                            solutions.skip_front(memory)?;
                         }
                     }
                 }
@@ -2416,12 +2437,18 @@ where
                                 let plan = &plans.expect("native output has a rule plan").plans
                                     [self.firing]
                                     .body;
-                                solutions.next(plan, &state.store)
+                                solutions.next(plan, &state.store, memory)?
                             }
                         };
                         let Some(solution) = solution else {
                             self.firing += 1;
-                            self.phase = RoundPhase::Body(None);
+                            if let RoundPhase::Heads {
+                                solutions: BodySolutions::Native(rows),
+                                ..
+                            } = std::mem::replace(&mut self.phase, RoundPhase::Body(None))
+                            {
+                                rows.release(memory)?;
+                            }
                             continue;
                         };
                         // Existentials stay free in the head satisfaction probe.

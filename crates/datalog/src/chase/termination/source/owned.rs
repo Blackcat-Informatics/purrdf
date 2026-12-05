@@ -20,10 +20,11 @@ where
 {
     /// Consume the bound input while retaining the original account through
     /// suspended frames and the completed result. The native pass plans,
-    /// delta indexes, paused outer frame, source receipt, witness registry
-    /// and label buffers, staged facts, and completed derivations and their
-    /// projection are admitted by this account. The input and model store,
-    /// join and head bindings, and other payloads remain resident.
+    /// delta indexes, private positive-join buffers, paused outer frame,
+    /// source receipt, witness registry and label buffers, staged facts,
+    /// and completed derivations and their projection use this account.
+    /// The input and model store, their shared indexes, lexical head probes,
+    /// and other execution payloads remain resident.
     ///
     /// # Errors
     /// Returns the original storage or execution refusal.

@@ -3,11 +3,14 @@
 
 //! Owned progress through the original certified leapfrog traversal.
 
+#[cfg(test)]
+use super::join;
 use super::{
-    Delta, LeapfrogRun, SCAN_DELTA, SCAN_FULL, SCAN_OLD_ONLY, Scan, SlotSolution, SlotValue,
-    StepGovernor, TermDictionary, TermId, TermIdentity, cycle_atom_partition, cycle_atom_slots,
-    keep_row,
+    Delta, DictionaryError, LeapfrogRun, SCAN_DELTA, SCAN_FULL, SCAN_OLD_ONLY, Scan, SlotSolution,
+    SlotValue, StepGovernor, StorageError, TermDictionary, TermId, TermIdentity,
+    cycle_atom_partition, cycle_atom_slots, keep_row,
 };
+use crate::allocation::JoinMemory;
 use crate::cursor::{VALUE_OBJECT, VALUE_SUBJECT, ValuePosition};
 use crate::id::PartitionId;
 use crate::store::{Arity, PartitionRef, Relation, StoreShape};
@@ -60,12 +63,17 @@ enum ValueState<I> {
 }
 
 impl<const SCAN: u8, const COLUMN: u8, I: TermIdentity> Filtered<SCAN, COLUMN, I> {
-    fn new(rel: &Relation<I>, other: Option<I>, delta: Delta) -> Self {
-        Self {
-            rows: ValuePosition::new(rel, other),
+    fn new(
+        rel: &Relation<I>,
+        other: Option<I>,
+        delta: Delta,
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<Self, StorageError> {
+        Ok(Self {
+            rows: ValuePosition::new_in(rel, other, storage)?,
             delta,
             state: ValueState::Unopened,
-        }
+        })
     }
 
     fn seek(
@@ -149,20 +157,21 @@ impl<I: TermIdentity> Cursor<I> {
         other: Option<I>,
         scan: Scan,
         delta: Delta,
-    ) -> Self
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<Self, StorageError>
     where
         Arity<N>: StoreShape<N>,
     {
         let rel = partition.arrangement();
-        Self {
+        Ok(Self {
             partition: partition.id(),
             delta_source: matches!(scan, Scan::Delta),
             values: match scan {
-                Scan::Delta => Values::DeltaSubject(Filtered::new(rel, other, delta)),
-                Scan::Full => Values::FullSubject(Filtered::new(rel, other, delta)),
-                Scan::OldOnly => Values::OldOnlySubject(Filtered::new(rel, other, delta)),
+                Scan::Delta => Values::DeltaSubject(Filtered::new(rel, other, delta, storage)?),
+                Scan::Full => Values::FullSubject(Filtered::new(rel, other, delta, storage)?),
+                Scan::OldOnly => Values::OldOnlySubject(Filtered::new(rel, other, delta, storage)?),
             },
-        }
+        })
     }
 
     /// Retain object-ordered progress in this original partition and scan mode.
@@ -171,20 +180,21 @@ impl<I: TermIdentity> Cursor<I> {
         other: Option<I>,
         scan: Scan,
         delta: Delta,
-    ) -> Self
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<Self, StorageError>
     where
         Arity<N>: StoreShape<N>,
     {
         let rel = partition.arrangement();
-        Self {
+        Ok(Self {
             partition: partition.id(),
             delta_source: matches!(scan, Scan::Delta),
             values: match scan {
-                Scan::Delta => Values::DeltaObject(Filtered::new(rel, other, delta)),
-                Scan::Full => Values::FullObject(Filtered::new(rel, other, delta)),
-                Scan::OldOnly => Values::OldOnlyObject(Filtered::new(rel, other, delta)),
+                Scan::Delta => Values::DeltaObject(Filtered::new(rel, other, delta, storage)?),
+                Scan::Full => Values::FullObject(Filtered::new(rel, other, delta, storage)?),
+                Scan::OldOnly => Values::OldOnlyObject(Filtered::new(rel, other, delta, storage)?),
             },
-        }
+        })
     }
 
     /// Reborrow the original immutable arrangement, never a reconstructed trie.
@@ -241,6 +251,30 @@ impl<I: TermIdentity> Cursor<I> {
             Values::OldOnlyObject(cursor) => cursor.consume(),
         }
     }
+
+    fn layout_bytes(&self) -> usize {
+        match &self.values {
+            Values::DeltaSubject(c) => c.rows.layout_bytes(),
+            Values::FullSubject(c) => c.rows.layout_bytes(),
+            Values::OldOnlySubject(c) => c.rows.layout_bytes(),
+            Values::DeltaObject(c) => c.rows.layout_bytes(),
+            Values::FullObject(c) => c.rows.layout_bytes(),
+            Values::OldOnlyObject(c) => c.rows.layout_bytes(),
+        }
+    }
+}
+
+fn release_cursors<I: TermIdentity>(
+    cursors: Vec<Cursor<I>>,
+    storage: &mut JoinMemory<'_, '_>,
+) -> Result<(), StorageError> {
+    let nested = if let JoinMemory::Original(_) = storage {
+        cursors.iter().map(Cursor::layout_bytes).sum()
+    } else {
+        0
+    };
+    storage.release(cursors)?;
+    storage.release_bytes(nested)
 }
 
 /// Sorted distinct-value intersection. Each new maximum leapfrogs the other
@@ -310,6 +344,7 @@ where
     Arity<N>: StoreShape<N>,
 {
     inputs: std::vec::IntoIter<SlotSolution<I, N>>,
+    input_capacity: usize,
     working: Option<SlotSolution<I, N>>,
     levels: Vec<Intersection<I>>,
     depth: usize,
@@ -324,6 +359,7 @@ where
     /// Move the existing substitutions into the component's initial descent state.
     pub(super) fn new(inputs: Vec<SlotSolution<I, N>>) -> Self {
         Self {
+            input_capacity: inputs.capacity(),
             inputs: inputs.into_iter(),
             working: None,
             levels: Vec::new(),
@@ -339,15 +375,35 @@ where
     }
 
     /// Move admitted substitutions and source rows without revisiting a cursor.
+    #[cfg(test)]
     pub(super) fn into_output(self) -> Vec<SlotSolution<I, N>> {
         self.output
     }
 
+    pub(super) fn into_output_in(
+        self,
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<Vec<SlotSolution<I, N>>, StorageError> {
+        debug_assert!(self.is_complete() && self.levels.is_empty());
+        drop(self.inputs);
+        storage.release_bytes(self.input_capacity * size_of::<SlotSolution<I, N>>())?;
+        storage.release(self.levels)?;
+        Ok(self.output)
+    }
+
     /// Clear only a binding introduced by this descent; keep external bindings.
-    fn backtrack<D: TermDictionary<Id = I>>(&mut self, run: &LeapfrogRun<'_, D, N>) {
+    fn backtrack<D: TermDictionary<Id = I>>(
+        &mut self,
+        run: &LeapfrogRun<'_, D, N>,
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<(), StorageError> {
         if self.depth == 0 {
-            self.working = None;
-            self.levels.clear();
+            if let Some(row) = self.working.take() {
+                row.release_in(storage)?;
+            }
+            while let Some(level) = self.levels.pop() {
+                release_cursors(level.cursors, storage)?;
+            }
         } else {
             self.depth -= 1;
             if !self.levels[self.depth].fixed {
@@ -358,15 +414,30 @@ where
                     .bindings[slot] = None;
             }
         }
+        Ok(())
     }
 
     /// Drive until the next leaf credit refuses or every input is exhausted.
+    #[cfg(test)]
     pub(super) fn advance<D: TermDictionary<Id = I>>(
         &mut self,
         run: &LeapfrogRun<'_, D, N>,
         governor: &mut StepGovernor<'_>,
     ) -> Result<(), D::Error> {
-        run.rel.interner().check_read()?;
+        self.advance_in(run, governor, &mut JoinMemory::Resident)
+            .map_err(join::resident_error)
+    }
+
+    pub(super) fn advance_in<D: TermDictionary<Id = I>>(
+        &mut self,
+        run: &LeapfrogRun<'_, D, N>,
+        governor: &mut StepGovernor<'_>,
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<(), DictionaryError<D::Error>> {
+        run.rel
+            .interner()
+            .check_read()
+            .map_err(DictionaryError::Source)?;
         while !governor.spent() {
             if self.working.is_none() {
                 let Some(input) = self.inputs.next() else {
@@ -378,6 +449,7 @@ where
                     .iter()
                     .any(|&slot| matches!(input.value(slot), SlotValue::Computed(_)))
                 {
+                    input.release_in(storage)?;
                     continue;
                 }
                 self.working = Some(input);
@@ -389,11 +461,15 @@ where
                 }
                 let working = self.working.as_mut().expect("the leaf has an input");
                 let original = working.sources.len();
-                if run.append_sources(working, &self.work, governor.capture_sources)? {
-                    self.output.push(working.clone());
+                if run
+                    .append_sources(working, &self.work, governor.capture_sources)
+                    .map_err(DictionaryError::Source)?
+                {
+                    let row = working.clone_in(storage)?;
+                    storage.push(&mut self.output, row)?;
                     working.sources.truncate(original);
                 }
-                self.backtrack(run);
+                self.backtrack(run, storage)?;
                 continue;
             }
             if self.levels.len() == self.depth {
@@ -401,10 +477,10 @@ where
                     break;
                 }
                 let input = self.working.as_ref().expect("the level has an input");
-                match make_level(run, self.depth, input, &self.work)? {
-                    Some(level) => self.levels.push(level),
+                match make_level(run, self.depth, input, &self.work, storage)? {
+                    Some(level) => storage.push(&mut self.levels, level)?,
                     None => {
-                        self.backtrack(run);
+                        self.backtrack(run, storage)?;
                         continue;
                     }
                 }
@@ -421,13 +497,17 @@ where
                     self.depth += 1;
                 }
                 Poll::Ready(None) => {
-                    self.levels.pop();
-                    self.backtrack(run);
+                    let exhausted = self.levels.pop().expect("the current level was polled");
+                    release_cursors(exhausted.cursors, storage)?;
+                    self.backtrack(run, storage)?;
                 }
                 Poll::Pending => break,
             }
         }
-        run.rel.interner().check_read()
+        run.rel
+            .interner()
+            .check_read()
+            .map_err(DictionaryError::Source)
     }
 }
 
@@ -437,7 +517,8 @@ fn make_level<D: TermDictionary, const N: usize>(
     variable_position: usize,
     solution: &SlotSolution<D::Id, N>,
     work: &Work,
-) -> Result<Option<Intersection<D::Id>>, D::Error>
+    storage: &mut JoinMemory<'_, '_>,
+) -> Result<Option<Intersection<D::Id>>, DictionaryError<D::Error>>
 where
     Arity<N>: StoreShape<N>,
 {
@@ -453,16 +534,30 @@ where
         let scan = run.scan.at(planned.positive_position());
         work.record(Probe::PartitionLookup);
         let Some(partition) =
-            cycle_atom_partition(shape, run.rel, run.delta_run(planned.positive_position()))?
+            cycle_atom_partition(shape, run.rel, run.delta_run(planned.positive_position()))
+                .map_err(DictionaryError::Source)?
         else {
+            release_cursors(cursors, storage)?;
             return Ok(None);
         };
         let cursor = if subject_slot == variable_slot {
-            Cursor::subject(partition, solution.get(object_slot), scan, run.delta)
+            Cursor::subject(
+                partition,
+                solution.get(object_slot),
+                scan,
+                run.delta,
+                storage,
+            )?
         } else {
-            Cursor::object(partition, solution.get(subject_slot), scan, run.delta)
+            Cursor::object(
+                partition,
+                solution.get(subject_slot),
+                scan,
+                run.delta,
+                storage,
+            )?
         };
-        cursors.push(cursor);
+        storage.push(&mut cursors, cursor)?;
     }
     if cursors.is_empty() {
         return Ok(None);

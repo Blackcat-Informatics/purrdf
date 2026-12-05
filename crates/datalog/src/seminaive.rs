@@ -2538,7 +2538,27 @@ fn constant_pattern_counts<D: TermDictionary, const N: usize>(
 where
     Arity<N>: StoreShape<N>,
 {
-    rel.interner().check_read()?;
+    constant_pattern_counts_in(
+        plan,
+        rel,
+        delta,
+        &mut crate::allocation::JoinMemory::Resident,
+    )
+    .map_err(join::resident_error)
+}
+
+fn constant_pattern_counts_in<D: TermDictionary, const N: usize>(
+    plan: &RulePlan<N>,
+    rel: &RelationStore<D, N>,
+    delta: Delta,
+    storage: &mut crate::allocation::JoinMemory<'_, '_>,
+) -> Result<Vec<Option<usize>>, DictionaryError<D::Error>>
+where
+    Arity<N>: StoreShape<N>,
+{
+    rel.interner()
+        .check_read()
+        .map_err(DictionaryError::Source)?;
     if delta == Delta::all(rel.row_slots())
         || plan.operators().len() <= 1
         || plan
@@ -2548,12 +2568,16 @@ where
     {
         return Ok(Vec::new());
     }
-    let counts = plan
-        .operators()
-        .iter()
-        .map(|operator| constant_pattern_count(operator, rel, None, None))
-        .collect::<Result<_, _>>()?;
-    rel.interner().check_read()?;
+    let mut counts = Vec::new();
+    storage.reserve(&mut counts, plan.operators().len())?;
+    for operator in plan.operators() {
+        counts.push(
+            constant_pattern_count(operator, rel, None, None).map_err(DictionaryError::Source)?,
+        );
+    }
+    rel.interner()
+        .check_read()
+        .map_err(DictionaryError::Source)?;
     Ok(counts)
 }
 
