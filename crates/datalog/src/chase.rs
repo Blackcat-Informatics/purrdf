@@ -1653,14 +1653,12 @@ where
             ChaseSchedule::Interleaved => None,
             ChaseSchedule::DatalogFirstV1 => {
                 firings.sort_unstable_by_key(|firing| (firing.generative, firing.clause));
-                let mut plans = Vec::new();
-                Memory::new(&mut Resident).reserve(&mut plans, firings.len())?;
-                plans.extend(
-                    firings
-                        .iter()
-                        .map(|firing| RulePlan::for_rule(&program[firing.clause])),
-                );
-                Some(Memory::new(&mut Resident).boxed(ChasePasses {
+                let mut resident = Resident;
+                let mut memory = Memory::new(&mut resident);
+                let plans = memory.try_map(firings.iter(), |firing, memory| {
+                    RulePlan::for_rule_in(&program[firing.clause], memory)
+                })?;
+                Some(memory.boxed(ChasePasses {
                     split: firings.partition_point(|firing| !firing.generative),
                     pass: ChasePass::Datalog,
                     start: [None, None],

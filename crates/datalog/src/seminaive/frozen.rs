@@ -4,17 +4,117 @@
 //! Exact positive closure and existential probing over frozen native identities.
 
 use super::{
-    Arity, EvalError, EvalOptions, Evaluation, Executable, FixpointState, GroupArg, GroupProbe,
-    JoinStrategy, NegationRuntime, NoGuards, RelationStore, RoundExecution, SlotSolution,
-    StepGovernor, StopSignal, StoreShape, StratumRun, TermDictionary, negation, stratum,
+    ArgShape, Arity, Delta, EvalError, EvalOptions, Evaluation, FixpointState, GroupArg,
+    GroupProbe, JoinStrategy, NegationRuntime, NoGuards, RelationStore, RoundExecution, RuleEntry,
+    RuleRuntime, SlotSolution, StepGovernor, StopSignal, StoreShape, StratumRun, TermDictionary,
+    factors, negation, stratum,
 };
 use crate::clause::{DlClause, ReadSource};
 use crate::dictionary::try_map_row;
+use crate::plan::{RulePlan, plan_work};
 use purrdf_lex::allocation::{Admission, Memory, StorageError};
 use std::sync::atomic::Ordering;
 
+/// Compiled implications borrow the validated positive clauses. Their least
+/// model needs one pass family and no negative strata or copied syntax.
+#[derive(Debug)]
+pub(crate) struct FrozenProgram<'p, const N: usize>(Vec<FrozenRule<'p, N>>)
+where
+    Arity<N>: StoreShape<N>;
+
+#[derive(Debug)]
+struct FrozenRule<'p, const N: usize>
+where
+    Arity<N>: StoreShape<N>,
+{
+    index: usize,
+    rule: &'p DlClause<N>,
+    plan: RulePlan<N>,
+    runtime: RuleRuntime<N>,
+}
+
+impl<'p, const N: usize> FrozenProgram<'p, N>
+where
+    Arity<N>: StoreShape<N>,
+{
+    // Joint admission already validated the full positive, range-restricted
+    // fragment, so the witness-free subset needs no second validation pass.
+    pub(crate) fn compile<A: Admission + ?Sized>(
+        program: &'p [DlClause<N>],
+        memory: &mut Memory<'_, A>,
+    ) -> Result<Self, StorageError> {
+        memory.scope(|memory| {
+            let mut rules = Vec::new();
+            for (index, rule) in program.iter().enumerate() {
+                plan_work(memory, 1)?;
+                if !rule.existentials().is_empty() {
+                    continue;
+                }
+                let (plan, runtime) =
+                    RulePlan::for_rule_and(rule, memory, |plan, slots, memory| {
+                        let head = memory.try_map(rule.head_atoms(), |atom, memory| {
+                            try_map_row(atom.terms(), |term| {
+                                if let Some(name) = term.variable() {
+                                    Ok::<_, StorageError>(ArgShape::Slot(slots.slot(name, memory)?))
+                                } else {
+                                    use crate::clause::ClauseTerm;
+                                    let bytes = match term {
+                                        ClauseTerm::Iri(text) | ClauseTerm::Literal(text) => {
+                                            text.len()
+                                        }
+                                        _ => 0,
+                                    };
+                                    plan_work(memory, bytes.saturating_add(1))?;
+                                    let surface = term
+                                        .surface_in(memory)?
+                                        .expect("a non-variable head term has a lexical surface");
+                                    Ok(ArgShape::Const(surface))
+                                }
+                            })
+                        })?;
+                        let mut runtime = RuleRuntime {
+                            factors: Vec::new(),
+                            head,
+                            negated: Vec::new(),
+                            guards: Vec::new(),
+                            negations: Vec::new(),
+                        };
+                        runtime.factors = factors::certify_in(&plan, &runtime, memory)?;
+                        Ok((plan, runtime))
+                    })?;
+                memory.push(
+                    &mut rules,
+                    FrozenRule {
+                        index,
+                        rule,
+                        plan,
+                        runtime,
+                    },
+                )?;
+            }
+            Ok(Self(rules))
+        })
+    }
+
+    pub(super) fn entries(
+        &self,
+        delta: Delta,
+        first_round: bool,
+    ) -> impl Iterator<Item = RuleEntry<'_, N>> {
+        self.0.iter().filter_map(move |entry| {
+            (first_round || !entry.plan.positive().is_empty()).then_some(RuleEntry {
+                index: entry.index,
+                rule: entry.rule,
+                plan: &entry.plan,
+                runtime: &entry.runtime,
+                delta,
+            })
+        })
+    }
+}
+
 pub(crate) fn frozen_closure_in<D: TermDictionary, A: Admission + ?Sized, const N: usize>(
-    exe: &Executable<N>,
+    exe: &FrozenProgram<'_, N>,
     edb: RelationStore<D, N>,
     allowance: u64,
     stop: Option<&dyn StopSignal>,
@@ -35,13 +135,8 @@ where
         execution: RoundExecution::Sequential,
         strategy: JoinStrategy::Planned,
     };
-    for index in 0..exe.stratum_count() {
-        if !exe.stratum_is_empty(index) {
-            stratum::Frame::new(exe, exe.runtimes(), index, &state)
-                .interrupt_inner()
-                .advance_in_memory(&mut state, run, &mut None, memory)?;
-        }
-    }
+    stratum::Frame::new_frozen(exe, &state)
+        .advance_in_memory(&mut state, run, &mut None, memory)?;
     Ok(state.finish())
 }
 

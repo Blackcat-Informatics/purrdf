@@ -18,7 +18,6 @@ use crate::chase::ChaseSession;
 use crate::clause::{ClauseAtom, ClauseTerm, DlClause, HeadDisjunct, ReadSource};
 use crate::dictionary::try_map_row;
 use crate::id::TermId;
-use crate::plan::RulePlan;
 use crate::seminaive::{ChaseJoinProgress, ChaseJoinRound, EvalOptions};
 use crate::stop::StopSignal;
 use crate::store::{Arity, RelationStore, StoreShape, TermInterner};
@@ -295,7 +294,7 @@ fn specialize<const N: usize, A: Admission + ?Sized>(
 where
     Arity<N>: StoreShape<N>,
 {
-    let round = ChaseJoinRound::new(input, 0);
+    let round = ChaseJoinRound::new(input, 0).with_analysis_work();
     let mut analysis = Vec::new();
     for (rule, support) in program.iter().zip(&writers.rules) {
         meter.charge(1)?;
@@ -326,7 +325,9 @@ where
             }
             let selector_bytes = memory.admitted_bytes() - before_selectors;
             let query = DlClause::from_validated_positive(Vec::new(), Vec::new(), local);
-            let plan = RulePlan::for_rule(&query);
+            let before_plan = memory.admitted_bytes();
+            let plan = meter.plan(&query, memory)?;
+            let plan_bytes = memory.admitted_bytes() - before_plan;
             let mut slots = Vec::new();
             for (slot, name) in plan.variables().iter().enumerate() {
                 if exported(rule, flags, name, meter)? {
@@ -364,6 +365,8 @@ where
                 factor.release(memory)?;
             }
             memory.release_vec(slots)?;
+            drop(plan);
+            memory.release_bytes(plan_bytes)?;
             memory.release_vec(residual)?;
             // The temporary query owns the cloned selector atoms.
             drop(query);

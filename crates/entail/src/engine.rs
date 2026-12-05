@@ -1683,26 +1683,67 @@ pub(crate) fn surface_of(value: &TermValue) -> String {
     out
 }
 
+/// Render the same keys, admitting text conversion before every leaf.
+pub(crate) fn surface_of_with_work<E>(
+    value: &TermValue,
+    mut charge: impl FnMut(u64) -> Result<(), E>,
+) -> Result<String, E> {
+    let mut output = String::new();
+    write_surface_with(value, &mut output, |leaf, text| {
+        let text_bytes = match leaf {
+            Some(TermValue::Iri(iri)) => iri.len(),
+            Some(TermValue::Blank { label, .. }) => label.len(),
+            Some(TermValue::Literal {
+                lexical_form,
+                datatype,
+                language,
+                ..
+            }) => lexical_form
+                .len()
+                .saturating_add(datatype.len())
+                .saturating_add(language.as_deref().map_or(0, str::len)),
+            Some(TermValue::Triple { .. }) => {
+                unreachable!("a triple term is written from its parts")
+            }
+            None => return charge(text as u64),
+        };
+        // A UTF-8 byte can emit at most one fixed-width Unicode escape. Include
+        // delimiters and the decimal blank scope before starting the write.
+        charge((text_bytes as u64).saturating_mul(10).saturating_add(32))
+    })?;
+    Ok(output)
+}
+
 /// Append [`surface_of`]'s rendering of `value` to `out`, each triple term spelled
 /// `<<( s p o )>>` over [`TermValue::try_write_nested`]'s work list.
 fn write_surface(value: &TermValue, out: &mut String) {
-    let written = value.try_write_nested(
-        out,
-        "<<( ",
-        " ",
-        " )>>",
-        |out, leaf| {
-            write_leaf_surface(leaf, out);
-            Ok::<(), Infallible>(())
-        },
-        |out, text| {
-            out.push_str(text);
-            Ok(())
-        },
-    );
+    let written = write_surface_with(value, out, |_, _| Ok::<(), Infallible>(()));
     match written {
         Ok(()) => {}
     }
+}
+
+fn write_surface_with<E>(
+    value: &TermValue,
+    out: &mut String,
+    charge: impl FnMut(Option<&TermValue>, usize) -> Result<(), E>,
+) -> Result<(), E> {
+    value.try_write_nested(
+        &mut (out, charge),
+        "<<( ",
+        " ",
+        " )>>",
+        |(out, charge), leaf| {
+            charge(Some(leaf), 0)?;
+            write_leaf_surface(leaf, out);
+            Ok(())
+        },
+        |(out, charge), text| {
+            charge(None, text.len())?;
+            out.push_str(text);
+            Ok(())
+        },
+    )
 }
 
 /// Append the surface of a term that is not a triple term to `out`.

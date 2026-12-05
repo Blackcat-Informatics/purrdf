@@ -49,19 +49,19 @@
 //!
 //! # Determinism
 //!
-//! Every associative structure on this path is a `BTreeMap`/`BTreeSet`, and every
-//! remaining choice is broken by an explicit total order (authored position, then
-//! lexical name). No hash map participates, so a plan is a pure function of the rule
-//! program and, when supplied explicitly, immutable snapshot statistics. The same
-//! rules and statistical inputs compile to the same plan on every target.
+//! Authored positions assign variable slots. A fixed-key table looks up those
+//! slots without contributing its iteration order to a plan. Planning choices
+//! use explicit authored or lexical tie breaks, so identical rules and immutable
+//! snapshot statistics compile to the same plan on every target.
 
+use core::cmp::Ordering;
 use purrdf_lex::allocation::{Admission, Memory, OrderedTable, Resident, StorageError};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::binding_pattern::BindingPattern;
 use crate::clause::{ClauseAtom, ClauseTerm, DlClause, NonDatalogClause};
-use crate::dictionary::TermIdentity;
+use crate::dictionary::{TermIdentity, try_map_row};
 #[cfg(test)]
 use crate::id::TermId;
 use crate::paths::relax_strata;
@@ -497,110 +497,243 @@ impl IndexChoice {
     }
 }
 
-/// Whether a term's value is already known at this point in the execution order: a
-/// constant always is, a variable only once something has bound it.
-fn term_is_known(term: &ClauseTerm, bound: &BTreeSet<String>) -> bool {
-    match term {
-        ClauseTerm::Var(variable) => bound.contains(variable),
-        ClauseTerm::Iri(_) | ClauseTerm::Literal(_) | ClauseTerm::DefaultGraph => true,
+/// The governed planner charges native visits through the caller that also
+/// owns its allocations. The resident specialization has no progress calls.
+#[inline]
+pub(crate) fn plan_work<A: Admission + ?Sized>(
+    memory: &mut Memory<'_, A>,
+    units: usize,
+) -> Result<(), StorageError> {
+    if memory.admission().progress_enabled() {
+        memory.admission_mut().checkpoint(units as u64)?;
+    }
+    Ok(())
+}
+
+fn plan_sort<T, A: Admission + ?Sized>(
+    values: &mut [T],
+    memory: &mut Memory<'_, A>,
+    compare: impl Fn(&T, &T) -> Ordering,
+) -> Result<(), StorageError> {
+    if memory.admission().progress_enabled() {
+        purrdf_lex::walk::try_sort_unstable_by(values, |left, right| {
+            plan_work(memory, 1)?;
+            Ok(compare(left, right))
+        })
+    } else {
+        values.sort_unstable_by(compare);
+        Ok(())
     }
 }
 
-/// Record every variable of `atom` as bound: the atom has been scanned, so ALL of its
-/// positions carry values from here on — including a variable predicate, which the
-/// partition key binds, and a variable graph.
-fn bind_atom_variables<const N: usize>(atom: &ClauseAtom<N>, bound: &mut BTreeSet<String>) {
-    for term in atom.terms() {
-        if let ClauseTerm::Var(variable) = term {
-            bound.insert(variable.clone());
+/// The binding frontier uses the same dense authored slots as the lowered
+/// operators. Binding a variable needs no second string table.
+struct Frontier<'a, 'p> {
+    slots: &'a SlotIndex<'p>,
+    bound: Vec<bool>,
+}
+
+/// Keep borrowed names and their hashes together. Growing the table replays
+/// fixed-width fingerprints, and probes still decide membership by full spelling.
+#[derive(Default)]
+pub(crate) struct SlotIndex<'p>(purrdf_core::hash::table::HashTable<SlotName<'p>>);
+
+struct SlotName<'p> {
+    hash: u64,
+    name: &'p str,
+    slot: usize,
+}
+
+impl<'p> SlotIndex<'p> {
+    fn hash<A: Admission + ?Sized>(
+        name: &str,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<u64, StorageError> {
+        use core::hash::BuildHasher;
+        plan_work(memory, name.len().saturating_add(1))?;
+        Ok(purrdf_core::hash::FastHasher::default().hash_one(name))
+    }
+
+    fn find<A: Admission + ?Sized>(
+        &self,
+        name: &str,
+        hash: u64,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<Option<usize>, StorageError> {
+        let entry = if memory.admission().progress_enabled() {
+            self.0.find_with_control(
+                hash,
+                |entry, memory| {
+                    if entry.hash != hash || entry.name.len() != name.len() {
+                        return Ok(false);
+                    }
+                    plan_work(memory, name.len())?;
+                    Ok(entry.name == name)
+                },
+                memory,
+            )?
+        } else {
+            self.0
+                .find(hash, |entry| entry.hash == hash && entry.name == name)
+        };
+        Ok(entry.map(|entry| entry.slot))
+    }
+
+    pub(crate) fn slot<A: Admission + ?Sized>(
+        &self,
+        name: &str,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<usize, StorageError> {
+        let hash = Self::hash(name, memory)?;
+        // Every body name, guard output and head name entered the index first.
+        Ok(self
+            .find(name, hash, memory)?
+            .expect("authored variable has a slot"))
+    }
+
+    fn insert_unique<A: Admission + ?Sized>(
+        &mut self,
+        entry: SlotName<'p>,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<(), StorageError> {
+        let required = self
+            .0
+            .len()
+            .checked_add(1)
+            .ok_or(StorageError::SizeOverflow)?;
+        purrdf_core::hash::reserve_table_with_memory(
+            &mut self.0,
+            required,
+            |entry| entry.hash,
+            memory,
+        )?;
+        if memory.admission().progress_enabled() {
+            self.0
+                .try_insert_unique_with_control(
+                    entry.hash,
+                    entry,
+                    |entry, _| Ok(entry.hash),
+                    memory,
+                )
+                .map_err(|refusal| purrdf_core::hash::table_storage_error(&refusal.cause))?;
+        } else {
+            self.0.insert_unique(entry.hash, entry, |entry| entry.hash);
+        }
+        Ok(())
+    }
+
+    fn release<A: Admission + ?Sized>(
+        self,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<(), StorageError> {
+        let bytes = purrdf_core::hash::hash_table_retained_bound(&self.0)
+            .ok_or(StorageError::SizeOverflow)?;
+        drop(self);
+        memory.release_bytes(bytes)
+    }
+}
+
+impl Frontier<'_, '_> {
+    fn reset<const N: usize, A: Admission + ?Sized>(
+        &mut self,
+        rule: &DlClause<N>,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<(), StorageError> {
+        plan_work(memory, self.bound.len())?;
+        self.bound.fill(false);
+        if rule.guard_positions().is_some() {
+            for output in rule.guards().iter().flat_map(crate::guard::Guard::outputs) {
+                self.bound[self.slots.slot(output, memory)?] = true;
+            }
+        }
+        Ok(())
+    }
+
+    fn bind<const N: usize, A: Admission + ?Sized>(
+        &mut self,
+        atom: &ClauseAtom<N>,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<(), StorageError> {
+        for term in atom.terms() {
+            if let ClauseTerm::Var(variable) = term {
+                self.bound[self.slots.slot(variable, memory)?] = true;
+            } else {
+                plan_work(memory, 1)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+type AtomPriority = (bool, usize, usize, usize, u64);
+
+/// A shared bound variable takes precedence over other known positions.
+/// Compute the score in one walk and compare repeated variables by slot.
+fn atom_priority<const N: usize, A: Admission + ?Sized>(
+    atom: &ClauseAtom<N>,
+    frontier: &Frontier<'_, '_>,
+    estimate: &impl Fn(&ClauseAtom<N>) -> Option<purrdf_core::StatisticCount>,
+    memory: &mut Memory<'_, A>,
+) -> Result<AtomPriority, StorageError> {
+    let mut connected = false;
+    let mut known = 0;
+    let mut constants = 0;
+    let mut repeated = false;
+    let mut seen = [usize::MAX; N];
+    for (position, term) in atom.terms().into_iter().enumerate() {
+        if let ClauseTerm::Var(name) = term {
+            plan_work(memory, position)?;
+            let slot = frontier.slots.slot(name, memory)?;
+            repeated |= seen[..position].contains(&slot);
+            seen[position] = slot;
+            let bound = frontier.bound[slot];
+            connected |= bound;
+            known += usize::from(bound);
+        } else {
+            plan_work(memory, 1)?;
+            known += 1;
+            constants += 1;
         }
     }
-}
-
-/// Whether two of `atom`'s positions hold the SAME variable — an equality filter the atom
-/// carries on its own, over any pair of its stored positions.
-fn atom_has_repeated_variable<const N: usize>(atom: &ClauseAtom<N>) -> bool {
-    let terms = atom.terms();
-    (0..terms.len()).any(|left| {
-        ((left + 1)..terms.len()).any(|right| match (terms[left], terms[right]) {
-            (ClauseTerm::Var(left), ClauseTerm::Var(right)) => left == right,
-            _ => false,
-        })
-    })
-}
-
-/// Static selectivity of one atom at the current binding frontier.
-///
-/// A shared bound VARIABLE connects the atom to the current join; a shared constant
-/// does not. Connectivity takes precedence over known-position, constant and repeated-
-/// variable counts, so a selective disconnected atom cannot force a cross product while
-/// a connected atom remains. All stored positions participate, including predicate and, for quads, graph.
-fn atom_priority<const N: usize>(
-    atom: &ClauseAtom<N>,
-    bound: &BTreeSet<String>,
-    estimate: &impl Fn(&ClauseAtom<N>) -> Option<purrdf_core::StatisticCount>,
-) -> (bool, usize, usize, usize, u64) {
-    let connected = atom
-        .terms()
-        .into_iter()
-        .any(|term| matches!(term, ClauseTerm::Var(variable) if bound.contains(variable)));
-    let known = atom
-        .terms()
-        .into_iter()
-        .filter(|term| term_is_known(term, bound))
-        .count();
-    let constants = atom
-        .terms()
-        .into_iter()
-        .filter(|term| !term.is_var())
-        .count();
-    (
+    Ok((
         connected,
         known,
         constants,
-        usize::from(atom_has_repeated_variable(atom)),
+        usize::from(repeated),
         estimate(atom).map_or(0, |count| u64::MAX - count.value),
-    )
+    ))
 }
 
 /// The one binding-aware selection loop for ordinary atoms and certified join groups.
 ///
 /// The priority includes a unique authored coordinate as its last component. Each choice
 /// extends the binding frontier before the next choice; no store history participates.
-fn binding_aware_order<T, P: Ord>(
+fn binding_aware_order<T, P: Ord, A: Admission + ?Sized>(
     mut remaining: Vec<T>,
-    mut bound: BTreeSet<String>,
-    priority: impl Fn(&T, &BTreeSet<String>) -> P,
-    bind: impl Fn(&T, &mut BTreeSet<String>),
-) -> Vec<T> {
-    let mut order = Vec::with_capacity(remaining.len());
+    frontier: &mut Frontier<'_, '_>,
+    memory: &mut Memory<'_, A>,
+    priority: impl Fn(&T, &Frontier<'_, '_>, &mut Memory<'_, A>) -> Result<P, StorageError>,
+    bind: impl Fn(&T, &mut Frontier<'_, '_>, &mut Memory<'_, A>) -> Result<(), StorageError>,
+) -> Result<Vec<T>, StorageError> {
+    let mut order = Vec::new();
+    memory.reserve(&mut order, remaining.len())?;
     while !remaining.is_empty() {
-        let slot = remaining
-            .iter()
-            .enumerate()
-            .max_by_key(|&(_, item)| priority(item, &bound))
-            .expect("a non-empty remaining set has a best item")
-            .0;
-        let item = remaining.remove(slot);
-        bind(&item, &mut bound);
+        let mut winner = None;
+        for (slot, item) in remaining.iter().enumerate() {
+            plan_work(memory, 1)?;
+            let score = priority(item, frontier, memory)?;
+            if winner.as_ref().is_none_or(|(_, best)| score > *best) {
+                winner = Some((slot, score));
+            }
+        }
+        let (slot, _) = winner.expect("a non-empty remaining set has a best item");
+        // Authored ordinals break all priority ties, so this movement is invisible.
+        let item = remaining.swap_remove(slot);
+        bind(&item, frontier, memory)?;
         order.push(item);
     }
-    order
-}
-
-/// Guard-produced variables cannot occur before their producer: scoping would reject
-/// the overwrite. They can therefore be marked known for planning when barriers keep
-/// every atom in its authored stage. Execution still checks the actual bound value.
-fn guard_bound_variables<const N: usize>(rule: &DlClause<N>) -> BTreeSet<String> {
-    if rule.guard_positions().is_some() {
-        rule.guards()
-            .iter()
-            .flat_map(crate::guard::Guard::outputs)
-            .cloned()
-            .collect()
-    } else {
-        BTreeSet::new()
-    }
+    memory.release_vec(remaining)?;
+    Ok(order)
 }
 
 /// The stage containing an authored atom; multiple guards may separate two atoms.
@@ -615,18 +748,21 @@ fn body_stage<const N: usize>(rule: &DlClause<N>, body_index: usize) -> usize {
 /// Connected atoms run first; ties retain the known/constant/repeated-variable preference
 /// then available statistical counts and authored position. After a choice, all
 /// of its variables become bound.
-fn sips_order<const N: usize>(
+fn sips_order<const N: usize, A: Admission + ?Sized>(
     rule: &DlClause<N>,
     positive: &[usize],
     estimate: &impl Fn(&ClauseAtom<N>) -> Option<purrdf_core::StatisticCount>,
-) -> Vec<usize> {
+    frontier: &mut Frontier<'_, '_>,
+    memory: &mut Memory<'_, A>,
+) -> Result<Vec<usize>, StorageError> {
     binding_aware_order(
-        (0..positive.len()).collect(),
-        guard_bound_variables(rule),
-        |&position, bound| {
+        memory.collect(0..positive.len())?,
+        frontier,
+        memory,
+        |&position, frontier, memory| {
             let (connected, known, constants, repeated, statistical) =
-                atom_priority(&rule.body()[positive[position]], bound, estimate);
-            (
+                atom_priority(&rule.body()[positive[position]], frontier, estimate, memory)?;
+            Ok((
                 std::cmp::Reverse(body_stage(rule, positive[position])),
                 connected,
                 known,
@@ -634,9 +770,9 @@ fn sips_order<const N: usize>(
                 repeated,
                 statistical,
                 usize::MAX - position,
-            )
+            ))
         },
-        |&position, bound| bind_atom_variables(&rule.body()[positive[position]], bound),
+        |&position, frontier, memory| frontier.bind(&rule.body()[positive[position]], memory),
     )
 }
 
@@ -776,50 +912,57 @@ impl<const N: usize> AtomShape<N> {
 
 /// The plan for one argument position: its slot if it is a variable, its rendered surface
 /// if it is a constant, and whether an earlier atom already bound it.
-fn position_plan(
+fn position_plan<A: Admission + ?Sized>(
     term: &ClauseTerm,
-    bound: &BTreeSet<String>,
-    slots: &BTreeMap<String, usize>,
-) -> PositionPlan {
-    match term {
+    frontier: &Frontier<'_, '_>,
+    memory: &mut Memory<'_, A>,
+) -> Result<PositionPlan, StorageError> {
+    let bytes = match term {
+        ClauseTerm::Var(text) | ClauseTerm::Iri(text) | ClauseTerm::Literal(text) => text.len(),
+        ClauseTerm::DefaultGraph => 0,
+    };
+    plan_work(memory, bytes.saturating_add(1))?;
+    Ok(match term {
         ClauseTerm::Var(name) => {
-            let slot = slots[name];
-            if bound.contains(name) {
+            let slot = frontier.slots.slot(name, memory)?;
+            if frontier.bound[slot] {
                 PositionPlan::Bound(slot)
             } else {
                 PositionPlan::Free(slot)
             }
         }
-        constant => PositionPlan::Constant(constant.surface().unwrap_or_else(|| {
-            unreachable!("a non-variable clause term always has a lexical surface: {constant:?}")
-        })),
-    }
+        constant => PositionPlan::Constant(
+            constant
+                .surface_in(memory)?
+                .expect("a non-variable term has a surface"),
+        ),
+    })
 }
 
 /// The shape of `atom` against the variables bound before it runs.
-fn atom_shape<const N: usize>(
+fn atom_shape<const N: usize, A: Admission + ?Sized>(
     atom: &ClauseAtom<N>,
-    bound: &BTreeSet<String>,
-    slots: &BTreeMap<String, usize>,
-) -> AtomShape<N> {
+    frontier: &Frontier<'_, '_>,
+    memory: &mut Memory<'_, A>,
+) -> Result<AtomShape<N>, StorageError> {
     let terms = atom.terms();
-    let positions = std::array::from_fn(|position| position_plan(terms[position], bound, slots));
+    let positions = try_map_row(terms, |term| position_plan(term, frontier, memory))?;
     let mut equalities = Vec::new();
     for left in 0..N {
         for right in (left + 1)..N {
-            if let (ClauseTerm::Var(left_name), ClauseTerm::Var(right_name)) =
-                (terms[left], terms[right])
-                && left_name == right_name
+            plan_work(memory, 1)?;
+            if let (Some(a), Some(b)) = (positions[left].slot(), positions[right].slot())
+                && a == b
             {
-                equalities.push((left, right));
+                memory.push(&mut equalities, (left, right))?;
             }
         }
     }
-    AtomShape {
+    Ok(AtomShape {
         source: atom.read_source(),
         positions,
-        equalities: equalities.into_boxed_slice(),
-    }
+        equalities: memory.boxed_slice(equalities)?,
+    })
 }
 
 /// The guaranteed index shape of a lowered atom: the `(subject, object)` face of its
@@ -879,27 +1022,29 @@ impl<const N: usize> AtomOperator<N> {
 /// Lower every positive atom, in execution order, to its operator — computing each
 /// atom's index shape and position plans against exactly the variables bound before it
 /// runs.
-fn lower_operators<const N: usize>(
+fn lower_operators<const N: usize, A: Admission + ?Sized>(
     rule: &DlClause<N>,
     positive: &[usize],
     execution_order: &[usize],
-    slots: &BTreeMap<String, usize>,
-) -> Vec<AtomOperator<N>> {
-    let mut bound = guard_bound_variables(rule);
-    let mut operators = Vec::with_capacity(execution_order.len());
-    for &positive_position in execution_order {
-        let body_index = positive[positive_position];
-        let atom = &rule.body()[body_index];
-        let shape = atom_shape(atom, &bound, slots);
-        operators.push(AtomOperator {
-            body_index,
-            positive_position,
-            index: index_choice(&shape),
-            shape,
-        });
-        bind_atom_variables(atom, &mut bound);
-    }
-    operators
+    frontier: &mut Frontier<'_, '_>,
+    memory: &mut Memory<'_, A>,
+) -> Result<Vec<AtomOperator<N>>, StorageError> {
+    frontier.reset(rule, memory)?;
+    memory.try_map(
+        execution_order.iter().copied(),
+        |positive_position, memory| {
+            let body_index = positive[positive_position];
+            let atom = &rule.body()[body_index];
+            let shape = atom_shape(atom, frontier, memory)?;
+            frontier.bind(atom, memory)?;
+            Ok(AtomOperator {
+                body_index,
+                positive_position,
+                index: index_choice(&shape),
+                shape,
+            })
+        },
+    )
 }
 
 /// Precompute a minimal deterministic swap program from physical execution order back to
@@ -907,21 +1052,38 @@ fn lower_operators<const N: usize>(
 ///
 /// The executor applies these swaps directly to each completed solution, so restoring
 /// authored provenance order costs no per-solution permutation allocation.
-fn restore_body_order_swaps(execution_order: &[usize]) -> Vec<(usize, usize)> {
-    let mut current = execution_order.to_vec();
+fn restore_body_order_swaps<A: Admission + ?Sized>(
+    execution_order: &mut [usize],
+    memory: &mut Memory<'_, A>,
+) -> Result<Vec<(usize, usize)>, StorageError> {
     let mut swaps = Vec::new();
-    for wanted in 0..current.len() {
-        let position = current
-            .iter()
-            .position(|&value| value == wanted)
-            .expect("physical groups cover every positive atom exactly once");
+    plan_work(memory, execution_order.len())?;
+    if execution_order.iter().copied().eq(0..execution_order.len()) {
+        return Ok(swaps);
+    }
+
+    // Keep both directions of the permutation. Each swap updates two
+    // entries in the inverse, preserving the authored-first swap sequence
+    // without searching the remaining physical positions.
+    let mut position_of = memory.collect(core::iter::repeat_n(0, execution_order.len()))?;
+    for (position, &authored) in execution_order.iter().enumerate() {
+        plan_work(memory, 1)?;
+        position_of[authored] = position;
+    }
+    for wanted in 0..execution_order.len() {
+        plan_work(memory, 1)?;
+        let position = position_of[wanted];
         if position != wanted {
-            current.swap(wanted, position);
-            swaps.push((wanted, position));
+            let displaced = execution_order[wanted];
+            execution_order.swap(wanted, position);
+            position_of[displaced] = position;
+            position_of[wanted] = wanted;
+            memory.push(&mut swaps, (wanted, position))?;
         }
     }
-    debug_assert!(current.iter().copied().eq(0..current.len()));
-    swaps
+    debug_assert!(execution_order.iter().copied().eq(0..execution_order.len()));
+    memory.release_vec(position_of)?;
+    Ok(swaps)
 }
 
 // ── Cyclic certification ────────────────────────────────────────────────────────
@@ -1000,22 +1162,28 @@ impl JoinGroup {
 /// A group connects when ANY member shares a bound variable. Its best member supplies
 /// the remaining selectivity preferences, and its earliest authored atom breaks ties.
 /// Selecting a cycle binds all of its variables without changing its internal descent.
-fn sips_group_order<const N: usize>(
+fn sips_group_order<const N: usize, A: Admission + ?Sized>(
     rule: &DlClause<N>,
     groups: Vec<JoinGroup>,
     estimate: &impl Fn(&ClauseAtom<N>) -> Option<purrdf_core::StatisticCount>,
-) -> Vec<JoinGroup> {
+    frontier: &mut Frontier<'_, '_>,
+    memory: &mut Memory<'_, A>,
+) -> Result<Vec<JoinGroup>, StorageError> {
     binding_aware_order(
         groups,
-        guard_bound_variables(rule),
-        |group, bound| {
+        frontier,
+        memory,
+        |group, frontier, memory| {
             let atoms = group.atoms();
-            let (connected, known, constants, repeated, statistical) = atoms
-                .iter()
-                .map(|atom| atom_priority(&rule.body()[atom.body_index], bound, estimate))
-                .max()
-                .expect("a join group contains at least one atom");
-            (
+            let mut best = None;
+            for member in atoms {
+                let score =
+                    atom_priority(&rule.body()[member.body_index], frontier, estimate, memory)?;
+                best = Some(best.map_or(score, |old: AtomPriority| old.max(score)));
+            }
+            let (connected, known, constants, repeated, statistical) =
+                best.expect("a join group contains at least one atom");
+            Ok((
                 std::cmp::Reverse(body_stage(rule, atoms[0].body_index)),
                 connected,
                 known,
@@ -1023,12 +1191,13 @@ fn sips_group_order<const N: usize>(
                 repeated,
                 statistical,
                 usize::MAX - atoms[0].positive_position,
-            )
+            ))
         },
-        |group, bound| {
+        |group, frontier, memory| {
             for atom in group.atoms() {
-                bind_atom_variables(&rule.body()[atom.body_index], bound);
+                frontier.bind(&rule.body()[atom.body_index], memory)?;
             }
+            Ok(())
         },
     )
 }
@@ -1041,42 +1210,71 @@ fn sips_group_order<const N: usize>(
 /// components by their smallest node so that nothing observable depends on which element
 /// the forest happened to make a representative.
 #[derive(Debug)]
-struct UnionFind {
-    /// `parent[i]` is `i`'s parent, or `i` itself for a root.
-    parent: Vec<usize>,
-    /// Subtree size per root, for union by size.
-    size: Vec<usize>,
+pub(crate) struct UnionFind {
+    /// A parent index or, with the high bit set, a root's component size.
+    links: Vec<usize>,
 }
 
 impl UnionFind {
+    const ROOT: usize = 1usize << (usize::BITS - 1);
+
     /// A forest of `n` singleton sets.
-    fn new(n: usize) -> Self {
-        Self {
-            parent: (0..n).collect(),
-            size: vec![1; n],
-        }
+    pub(crate) fn new<A: Admission + ?Sized>(
+        n: usize,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<Self, StorageError> {
+        Ok(Self {
+            links: memory.collect(core::iter::repeat_n(Self::ROOT | 1, n))?,
+        })
+    }
+
+    pub(crate) fn release<A: Admission + ?Sized>(
+        self,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<(), StorageError> {
+        memory.release_vec(self.links)
     }
 
     /// The representative of `x`'s set, halving the path on the way up.
-    fn find(&mut self, mut x: usize) -> usize {
-        while self.parent[x] != x {
-            self.parent[x] = self.parent[self.parent[x]];
-            x = self.parent[x];
+    pub(crate) fn find<A: Admission + ?Sized>(
+        &mut self,
+        mut node: usize,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<usize, StorageError> {
+        loop {
+            plan_work(memory, 1)?;
+            let parent = self.links[node];
+            if parent >= Self::ROOT {
+                return Ok(node);
+            }
+            let ancestor = self.links[parent];
+            if ancestor >= Self::ROOT {
+                return Ok(parent);
+            }
+            self.links[node] = ancestor;
+            node = ancestor;
         }
-        x
     }
 
     /// Merge the sets of `a` and `b`.
-    fn union(&mut self, a: usize, b: usize) {
-        let (mut ra, mut rb) = (self.find(a), self.find(b));
+    pub(crate) fn union<A: Admission + ?Sized>(
+        &mut self,
+        a: usize,
+        b: usize,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<(), StorageError> {
+        let (mut ra, mut rb) = (self.find(a, memory)?, self.find(b, memory)?);
         if ra == rb {
-            return;
+            return Ok(());
         }
-        if self.size[ra] < self.size[rb] {
+        if self.links[ra] < self.links[rb] {
             core::mem::swap(&mut ra, &mut rb);
         }
-        self.parent[rb] = ra;
-        self.size[ra] += self.size[rb];
+        // A Vec's admitted array layout fits isize::MAX bytes. Its element
+        // count therefore leaves the tag bit clear in every index and size.
+        self.links[ra] += self.links[rb] & !Self::ROOT;
+        self.links[rb] = ra;
+        Ok(())
     }
 }
 
@@ -1087,21 +1285,49 @@ impl UnionFind {
 /// rule cannot overflow a small stack. `edges[e] = (u, v)`; the returned ids index that
 /// slice. Adjacency is built in edge order, so the traversal — and therefore the answer —
 /// is a pure function of the input.
-fn bridge_edges(node_count: usize, edges: &[(usize, usize)]) -> BTreeSet<usize> {
-    let mut adjacency: Vec<Vec<(usize, usize)>> = vec![Vec::new(); node_count];
-    for (id, &(u, v)) in edges.iter().enumerate() {
-        adjacency[u].push((v, id));
-        adjacency[v].push((u, id));
+fn bridge_edges<A: Admission + ?Sized>(
+    node_count: usize,
+    edges: &[(usize, usize)],
+    memory: &mut Memory<'_, A>,
+) -> Result<Vec<bool>, StorageError> {
+    let width = node_count
+        .checked_add(1)
+        .ok_or(StorageError::SizeOverflow)?;
+    let count = edges
+        .len()
+        .checked_mul(2)
+        .ok_or(StorageError::SizeOverflow)?;
+    let mut offsets = memory.collect(core::iter::repeat_n(0usize, width))?;
+    let mut adjacency = memory.collect(core::iter::repeat_n((0, 0), count))?;
+    for &(u, v) in edges {
+        plan_work(memory, 1)?;
+        offsets[u] += 1;
+        offsets[v] += 1;
+    }
+    let mut end = 0;
+    for offset in &mut offsets {
+        plan_work(memory, 1)?;
+        end += *offset;
+        *offset = end;
+    }
+    for (edge, &(u, v)) in edges.iter().enumerate().rev() {
+        plan_work(memory, 1)?;
+        offsets[u] -= 1;
+        adjacency[offsets[u]] = (v, edge);
+        offsets[v] -= 1;
+        adjacency[offsets[v]] = (u, edge);
     }
 
     /// Sentinel discovery time for a node the search has not reached.
     const UNVISITED: usize = usize::MAX;
-    let mut discovery = vec![UNVISITED; node_count];
-    let mut low = vec![0usize; node_count];
+    let mut discovery = memory.collect(core::iter::repeat_n(UNVISITED, node_count))?;
+    let mut low = memory.collect(core::iter::repeat_n(0usize, node_count))?;
     let mut timer = 0usize;
-    let mut bridges = BTreeSet::new();
+    let mut bridges = memory.collect(core::iter::repeat_n(false, edges.len()))?;
+    let mut stack = Vec::new();
 
     for start in 0..node_count {
+        plan_work(memory, 1)?;
         if discovery[start] != UNVISITED {
             continue;
         }
@@ -1109,11 +1335,12 @@ fn bridge_edges(node_count: usize, edges: &[(usize, usize)]) -> BTreeSet<usize> 
         low[start] = timer;
         timer += 1;
         // Each frame is (node, the edge id it was entered by, the next adjacency slot).
-        let mut stack: Vec<(usize, Option<usize>, usize)> = vec![(start, None, 0)];
+        memory.push(&mut stack, (start, None, offsets[start]))?;
         while let Some(&(node, entered_by, slot)) = stack.last() {
-            if slot < adjacency[node].len() {
+            plan_work(memory, 1)?;
+            if slot < offsets[node + 1] {
                 stack.last_mut().expect("the frame just observed").2 += 1;
-                let (next, edge) = adjacency[node][slot];
+                let (next, edge) = adjacency[slot];
                 // Skip only the exact edge the node was entered by, never every edge to
                 // the parent: parallel edges between two nodes are never bridges.
                 if Some(edge) == entered_by {
@@ -1123,7 +1350,7 @@ fn bridge_edges(node_count: usize, edges: &[(usize, usize)]) -> BTreeSet<usize> 
                     discovery[next] = timer;
                     low[next] = timer;
                     timer += 1;
-                    stack.push((next, Some(edge), 0));
+                    memory.push(&mut stack, (next, Some(edge), offsets[next]))?;
                 } else {
                     low[node] = low[node].min(discovery[next]);
                 }
@@ -1132,13 +1359,18 @@ fn bridge_edges(node_count: usize, edges: &[(usize, usize)]) -> BTreeSet<usize> 
                 if let Some(&(parent, _, _)) = stack.last() {
                     low[parent] = low[parent].min(low[node]);
                     if low[node] > discovery[parent] {
-                        bridges.insert(entered_by.expect("a child frame has an entering edge"));
+                        bridges[entered_by.expect("a child frame has an entering edge")] = true;
                     }
                 }
             }
         }
     }
-    bridges
+    memory.release_vec(offsets)?;
+    memory.release_vec(adjacency)?;
+    memory.release_vec(discovery)?;
+    memory.release_vec(low)?;
+    memory.release_vec(stack)?;
+    Ok(bridges)
 }
 
 /// Certify the positive-body cycle components eligible for a multiway join.
@@ -1159,140 +1391,240 @@ fn bridge_edges(node_count: usize, edges: &[(usize, usize)]) -> BTreeSet<usize> 
 /// certification rule, not a shortfall: the multiway kernel's precondition is a single
 /// trie, and an atom that does not name one does not meet it.
 ///
-/// Components are keyed by their SMALLEST variable node, so the emitted order depends on
-/// the (lexically ordered) variable numbering alone and never on a disjoint-set forest's
-/// internal choice of representative.
-fn certified_cyclic_components<const N: usize>(
+/// Components are keyed by their lexically smallest variable, so authored slot
+/// numbering and the disjoint-set forest's internal representatives do not
+/// affect the emitted order.
+fn certified_cyclic_components<const N: usize, A: Admission + ?Sized>(
     rule: &DlClause<N>,
     positive: &[usize],
-    slots: &BTreeMap<String, usize>,
-) -> Vec<CyclicPlan> {
-    let mut edge_atoms: BTreeMap<(String, String), Vec<PlannedAtom>> = BTreeMap::new();
-    let mut first_occurrence: BTreeMap<String, usize> = BTreeMap::new();
-    let mut occurrence = 0usize;
-
+    offset: usize,
+    slots: &SlotIndex<'_>,
+    names: &[String],
+    plans: &mut Vec<Option<CyclicPlan>>,
+    memory: &mut Memory<'_, A>,
+) -> Result<(), StorageError> {
+    let mut edge_atoms = Vec::new();
     for (positive_position, &body_index) in positive.iter().enumerate() {
-        let planned = PlannedAtom {
-            body_index,
-            positive_position,
-        };
+        plan_work(memory, 1)?;
         let atom = &rule.body()[body_index];
-        for term in [atom.subject(), atom.object()] {
-            if let ClauseTerm::Var(var) = term {
-                first_occurrence.entry(var.clone()).or_insert(occurrence);
-                occurrence += 1;
-            }
-        }
         if atom.predicate().is_var()
             || atom
                 .terms()
                 .get(POSITION_GRAPH)
                 .is_some_and(|term| term.is_var())
         {
-            // Not a single trie level — see the doc comment.
             continue;
         }
         let (ClauseTerm::Var(left), ClauseTerm::Var(right)) = (atom.subject(), atom.object())
         else {
             continue;
         };
-        if left == right {
-            continue;
+        plan_work(
+            memory,
+            left.len().saturating_add(right.len()).saturating_add(1),
+        )?;
+        if left != right {
+            let edge = if left < right {
+                (slots.slot(left, memory)?, slots.slot(right, memory)?)
+            } else {
+                (slots.slot(right, memory)?, slots.slot(left, memory)?)
+            };
+            memory.push(
+                &mut edge_atoms,
+                (
+                    edge,
+                    PlannedAtom {
+                        body_index,
+                        positive_position: offset + positive_position,
+                    },
+                ),
+            )?;
         }
-        let edge = if left < right {
-            (left.clone(), right.clone())
-        } else {
-            (right.clone(), left.clone())
-        };
-        edge_atoms.entry(edge).or_default().push(planned);
+    }
+    plan_sort(&mut edge_atoms, memory, |a, b| {
+        (a.0, a.1.positive_position).cmp(&(b.0, b.1.positive_position))
+    })?;
+    plan_work(memory, edge_atoms.len())?;
+
+    // One physical graph edge per distinct pair. Preserve authored atom
+    // coordinates in a flat range instead of allocating one list per edge.
+    let mut edges = Vec::new();
+    let mut starts = Vec::new();
+    let mut end = 0;
+    for group in edge_atoms.chunk_by(|a, b| a.0 == b.0) {
+        plan_work(memory, 1)?;
+        memory.push(&mut starts, end)?;
+        memory.push(&mut edges, group[0].0)?;
+        end += group.len();
+    }
+    memory.push(&mut starts, end)?;
+    if edges.len() < 3 {
+        memory.release_vec(edge_atoms)?;
+        memory.release_vec(edges)?;
+        memory.release_vec(starts)?;
+        return Ok(());
     }
 
-    // A simple undirected cycle needs at least three distinct edges.
-    if edge_atoms.len() < 3 {
-        return Vec::new();
+    // Scratch follows this stage's eligible graph, not all variables of the
+    // rule. An ordered rule may have many independent short guard segments.
+    let mut vertices = Vec::new();
+    let endpoints = edges
+        .len()
+        .checked_mul(2)
+        .ok_or(StorageError::SizeOverflow)?;
+    memory.reserve(&mut vertices, endpoints)?;
+    plan_work(memory, endpoints)?;
+    vertices.extend(edges.iter().flat_map(|&edge| <[_; 2]>::from(edge)));
+    plan_sort(&mut vertices, memory, usize::cmp)?;
+    plan_work(memory, vertices.len())?;
+    vertices.dedup();
+    for (left, right) in &mut edges {
+        *left = stage_slot(&vertices, *left, memory)?.expect("edge endpoint was indexed");
+        *right = stage_slot(&vertices, *right, memory)?.expect("edge endpoint was indexed");
     }
 
-    let variable_names: Vec<String> = edge_atoms
-        .keys()
-        .flat_map(|(left, right)| [left.clone(), right.clone()])
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let variable_id: BTreeMap<&str, usize> = variable_names
-        .iter()
-        .enumerate()
-        .map(|(id, name)| (name.as_str(), id))
-        .collect();
-
-    let edge_keys: Vec<(String, String)> = edge_atoms.keys().cloned().collect();
-    let edges: Vec<(usize, usize)> = edge_keys
-        .iter()
-        .map(|(left, right)| (variable_id[left.as_str()], variable_id[right.as_str()]))
-        .collect();
-
-    let bridge_ids = bridge_edges(variable_names.len(), &edges);
-    let mut union = UnionFind::new(variable_names.len());
-    for (id, &(left, right)) in edges.iter().enumerate() {
-        if bridge_ids.contains(&id) {
-            continue;
+    let bridges = bridge_edges(vertices.len(), &edges, memory)?;
+    let mut union = UnionFind::new(vertices.len(), memory)?;
+    for (&(left, right), &bridge) in edges.iter().zip(&bridges) {
+        plan_work(memory, 1)?;
+        if !bridge {
+            union.union(left, right, memory)?;
         }
-        union.union(left, right);
     }
 
-    // Group the surviving (cycle) edges by component, keyed by the component's smallest
-    // node, so the emitted order is a function of the lexical variable order alone.
-    let mut component_key: BTreeMap<usize, usize> = BTreeMap::new();
-    for (id, &(left, _)) in edges.iter().enumerate() {
-        if bridge_ids.contains(&id) {
-            continue;
+    // Keep the original lexical component order without another name map.
+    let mut component_key = memory.collect(core::iter::repeat_n(None::<usize>, vertices.len()))?;
+    for (&(left, _), &bridge) in edges.iter().zip(&bridges) {
+        plan_work(memory, 1)?;
+        if !bridge {
+            let key = &mut component_key[union.find(left, memory)?];
+            if let Some(prior) = *key {
+                let (a, b) = (&names[vertices[left]], &names[vertices[prior]]);
+                plan_work(memory, a.len().min(b.len()).saturating_add(1))?;
+                if a < b {
+                    *key = Some(left);
+                }
+            } else {
+                *key = Some(left);
+            }
         }
-        let root = union.find(left);
-        let key = component_key.entry(root).or_insert(left);
-        *key = (*key).min(left);
     }
-    let mut component_edges: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for (id, &(left, _)) in edges.iter().enumerate() {
-        if bridge_ids.contains(&id) {
-            continue;
+    let mut groups = Vec::new();
+    for (id, (&(left, _), &bridge)) in edges.iter().zip(&bridges).enumerate() {
+        plan_work(memory, 1)?;
+        if !bridge {
+            let key = component_key[union.find(left, memory)?]
+                .expect("a non-bridge edge names a component");
+            memory.push(&mut groups, (key, id))?;
         }
-        let root = union.find(left);
-        component_edges
-            .entry(component_key[&root])
-            .or_default()
-            .push(id);
+    }
+    union.release(memory)?;
+    memory.release_vec(component_key)?;
+    memory.release_vec(bridges)?;
+    if groups.is_empty() {
+        memory.release_vec(edge_atoms)?;
+        memory.release_vec(edges)?;
+        memory.release_vec(starts)?;
+        memory.release_vec(vertices)?;
+        return Ok(());
+    }
+    let compare_group = |a: &(usize, usize), b: &(usize, usize)| {
+        names[vertices[a.0]]
+            .cmp(&names[vertices[b.0]])
+            .then_with(|| a.1.cmp(&b.1))
+    };
+    if memory.admission().progress_enabled() {
+        purrdf_lex::walk::try_sort_unstable_by(&mut groups, |a, b| {
+            plan_work(
+                memory,
+                names[vertices[a.0]]
+                    .len()
+                    .min(names[vertices[b.0]].len())
+                    .saturating_add(1),
+            )?;
+            Ok::<_, StorageError>(compare_group(a, b))
+        })?;
+    } else {
+        groups.sort_unstable_by(compare_group);
+    }
+    plan_work(memory, groups.len())?;
+    let mut first = memory.collect(core::iter::repeat_n(usize::MAX, vertices.len()))?;
+    let mut occurrence = 0;
+    for &index in positive {
+        plan_work(memory, 1)?;
+        let atom = &rule.body()[index];
+        for term in [atom.subject(), atom.object()] {
+            if let ClauseTerm::Var(name) = term {
+                let slot = slots.slot(name, memory)?;
+                if let Some(node) = stage_slot(&vertices, slot, memory)? {
+                    first[node] = first[node].min(occurrence);
+                }
+                occurrence += 1;
+            }
+        }
     }
 
-    let mut plans = Vec::new();
-    for ids in component_edges.into_values() {
-        // A simple undirected cycle has at least three unique edges. This also makes the
-        // duplicate-pair exclusion explicit at the promotion boundary.
-        if ids.len() < 3 {
-            continue;
-        }
+    let mut degree = memory.collect(core::iter::repeat_n(0usize, vertices.len()))?;
+    let mut members = Vec::new();
+    for component in groups.chunk_by(|a, b| a.0 == b.0) {
         let mut atoms = Vec::new();
-        let mut degree: BTreeMap<String, usize> = BTreeMap::new();
-        for id in ids {
-            let key = &edge_keys[id];
-            atoms.extend(edge_atoms[key].iter().copied());
-            *degree.entry(key.0.clone()).or_default() += 1;
-            *degree.entry(key.1.clone()).or_default() += 1;
+        for &(_, id) in component {
+            plan_work(memory, 1)?;
+            for &(_, atom) in &edge_atoms[starts[id]..starts[id + 1]] {
+                memory.push(&mut atoms, atom)?;
+            }
+            for node in <[_; 2]>::from(edges[id]) {
+                if degree[node] == 0 {
+                    memory.push(&mut members, node)?;
+                }
+                degree[node] += 1;
+            }
         }
-        atoms.sort_by_key(|atom| atom.positive_position);
-        let mut variables: Vec<String> = degree.keys().cloned().collect();
-        variables.sort_by(|left, right| {
+        plan_sort(&mut atoms, memory, |a, b| {
+            a.positive_position.cmp(&b.positive_position)
+        })?;
+        plan_sort(&mut members, memory, |&left, &right| {
+            // The first authored occurrence is unique for every vertex.
             degree[right]
                 .cmp(&degree[left])
-                .then_with(|| first_occurrence[left].cmp(&first_occurrence[right]))
-                .then_with(|| left.cmp(right))
-        });
-        let variable_slots = variables.iter().map(|variable| slots[variable]).collect();
-        plans.push(CyclicPlan {
-            atoms,
-            variables,
-            variable_slots,
-        });
+                .then_with(|| first[left].cmp(&first[right]))
+        })?;
+        let variables = memory.try_map(members.iter().copied(), |node, memory| {
+            memory.string_with_progress(&names[vertices[node]])
+        })?;
+        let variable_slots = memory.collect(members.iter().map(|&node| vertices[node]))?;
+        memory.push(
+            plans,
+            Some(CyclicPlan {
+                atoms,
+                variables,
+                variable_slots,
+            }),
+        )?;
+        for &node in &members {
+            plan_work(memory, 1)?;
+            degree[node] = 0;
+        }
+        members.clear();
     }
-    plans
+    memory.release_vec(edge_atoms)?;
+    memory.release_vec(edges)?;
+    memory.release_vec(starts)?;
+    memory.release_vec(groups)?;
+    memory.release_vec(first)?;
+    memory.release_vec(degree)?;
+    memory.release_vec(members)?;
+    memory.release_vec(vertices)?;
+    Ok(())
+}
+
+fn stage_slot<A: Admission + ?Sized>(
+    vertices: &[usize],
+    slot: usize,
+    memory: &mut Memory<'_, A>,
+) -> Result<Option<usize>, StorageError> {
+    plan_work(memory, vertices.len().bit_width() as usize + 1)?;
+    Ok(vertices.binary_search(&slot).ok())
 }
 
 // ── The per-rule plan ───────────────────────────────────────────────────────────
@@ -1306,8 +1638,6 @@ fn certified_cyclic_components<const N: usize>(
 struct HybridPlan {
     /// The physical positive-join groups, in execution order.
     join_groups: Box<[JoinGroup]>,
-    /// Swaps restoring the cyclic execution order to authored order.
-    source_order_swaps: Box<[(usize, usize)]>,
 }
 
 /// A per-rule precomputed join plan.
@@ -1355,9 +1685,43 @@ impl<const N: usize> RulePlan<N> {
         rule: &DlClause<N>,
         estimate: &impl Fn(&ClauseAtom<N>) -> Option<purrdf_core::StatisticCount>,
     ) -> Self {
+        Memory::new(&mut Resident)
+            .scope(|memory| Self::build(rule, estimate, memory, |plan, _, _| Ok(plan)))
+            .expect("resident rule planning requires native storage")
+    }
+
+    /// Lower a rule through its original allocation owner. Only the
+    /// retained plan remains charged after a successful construction.
+    pub(crate) fn for_rule_in<A: Admission + ?Sized>(
+        rule: &DlClause<N>,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<Self, StorageError> {
+        Self::for_rule_and(rule, memory, |plan, _, _| Ok(plan))
+    }
+
+    /// Lower retained rule metadata while the original dense slot index is live.
+    pub(crate) fn for_rule_and<A: Admission + ?Sized, T>(
+        rule: &DlClause<N>,
+        memory: &mut Memory<'_, A>,
+        finish: impl FnOnce(Self, &SlotIndex<'_>, &mut Memory<'_, A>) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        memory.scope(|memory| Self::build(rule, &|_| None, memory, finish))
+    }
+
+    fn build<A: Admission + ?Sized, T>(
+        rule: &DlClause<N>,
+        estimate: &impl Fn(&ClauseAtom<N>) -> Option<purrdf_core::StatisticCount>,
+        memory: &mut Memory<'_, A>,
+        finish: impl FnOnce(Self, &SlotIndex<'_>, &mut Memory<'_, A>) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
         let mut positive = Vec::new();
         let mut negated = Vec::new();
+        plan_work(memory, rule.body().len())?;
+        let negative_count = rule.body().iter().filter(|atom| atom.is_negated()).count();
+        memory.reserve(&mut positive, rule.body().len() - negative_count)?;
+        memory.reserve(&mut negated, negative_count)?;
         for (i, atom) in rule.body().iter().enumerate() {
+            plan_work(memory, 1)?;
             if atom.is_negated() {
                 negated.push(i);
             } else {
@@ -1366,125 +1730,127 @@ impl<const N: usize> RulePlan<N> {
         }
 
         let mut variables = Vec::new();
-        let mut slots = BTreeMap::new();
-        let mut assign = |name: &String| {
-            if !slots.contains_key(name) {
-                let slot = variables.len();
-                variables.push(name.clone());
-                slots.insert(name.clone(), slot);
-            }
-        };
-        for atom in rule.body() {
-            for term in atom.terms() {
-                if let ClauseTerm::Var(name) = term {
-                    assign(name);
-                }
-            }
-        }
-        // A guard output is a body binding like any other, so it takes a frame slot
-        // after the atoms and before the head: the head reads it exactly as it reads a
-        // join binding. A negated conjunction's own variables are existentially
-        // quantified inside the group and never reach the frame.
-        for guard in rule.guards() {
-            for output in guard.outputs() {
-                assign(output);
-            }
-        }
-        for atom in rule.head_atoms() {
-            for term in atom.terms() {
-                if let ClauseTerm::Var(name) = term {
-                    assign(name);
-                }
-            }
-        }
-
-        // A simple undirected cycle requires at least three positive edges. Avoid all
-        // graph and planned-atom scratch for the very common 0/1/2-atom rules.
-        let cyclic = if positive.len() < 3 {
-            Vec::new()
-        } else if let Some(barriers) = rule.guard_positions() {
-            let mut plans = Vec::new();
-            let mut start = 0;
-            for end in barriers
-                .iter()
-                .copied()
-                .chain(std::iter::once(positive.len()))
-            {
-                let mut segment = certified_cyclic_components(rule, &positive[start..end], &slots);
-                for plan in &mut segment {
-                    for atom in &mut plan.atoms {
-                        atom.positive_position += start;
-                    }
-                }
-                plans.extend(segment);
-                start = end;
-            }
-            plans
-        } else {
-            certified_cyclic_components(rule, &positive, &slots)
-        };
-
-        if cyclic.is_empty() {
-            let execution_order = sips_order(rule, &positive, estimate);
-            let operators = lower_operators(rule, &positive, &execution_order, &slots);
-            let operator_source_order_swaps = restore_body_order_swaps(&execution_order);
-            return Self {
-                positive: positive.into_boxed_slice(),
-                negated: negated.into_boxed_slice(),
-                variables: variables.into_boxed_slice(),
-                operators: operators.into_boxed_slice(),
-                operator_source_order_swaps: operator_source_order_swaps.into_boxed_slice(),
-                hybrid: None,
-            };
-        }
-
-        // Map every promoted atom to its owning component. Components are edge-disjoint
-        // after bridge removal, so one atom belongs to at most one of them.
-        let mut component_of: Vec<Option<usize>> = vec![None; rule.body().len()];
-        for (component, plan) in cyclic.iter().enumerate() {
-            for atom in &plan.atoms {
-                component_of[atom.body_index] = Some(component);
-            }
-        }
-
-        // Emit a component at its first authored atom and skip its later atoms; any
-        // non-cycle atom stays a binary group at its own authored position.
-        let mut cyclic: Vec<Option<CyclicPlan>> = cyclic.into_iter().map(Some).collect();
-        let mut join_groups = Vec::new();
-        for (positive_position, &body_index) in positive.iter().enumerate() {
-            let atom = PlannedAtom {
-                body_index,
-                positive_position,
-            };
-            match component_of[atom.body_index] {
-                Some(component) => {
-                    if let Some(plan) = cyclic[component].take() {
-                        join_groups.push(JoinGroup::Leapfrog(plan));
-                    }
-                }
-                None => join_groups.push(JoinGroup::Binary(atom)),
-            }
-        }
-
-        let join_groups = sips_group_order(rule, join_groups, estimate);
-        let execution_source_order: Vec<usize> = join_groups
+        let mut slots = SlotIndex::default();
+        // Guard output slots follow body atoms and precede head atoms.
+        let names = rule
+            .body()
             .iter()
-            .flat_map(|group| group.atoms().iter().map(|atom| atom.positive_position))
-            .collect();
-        let source_order_swaps = restore_body_order_swaps(&execution_source_order);
-        let operators = lower_operators(rule, &positive, &execution_source_order, &slots);
-        let operator_source_order_swaps = restore_body_order_swaps(&execution_source_order);
-        Self {
-            positive: positive.into_boxed_slice(),
-            negated: negated.into_boxed_slice(),
-            variables: variables.into_boxed_slice(),
-            operators: operators.into_boxed_slice(),
-            operator_source_order_swaps: operator_source_order_swaps.into_boxed_slice(),
-            hybrid: Some(Box::new(HybridPlan {
-                join_groups: join_groups.into_boxed_slice(),
-                source_order_swaps: source_order_swaps.into_boxed_slice(),
-            })),
+            .flat_map(ClauseAtom::terms)
+            .map(ClauseTerm::variable)
+            .chain(
+                rule.guards()
+                    .iter()
+                    .flat_map(crate::guard::Guard::outputs)
+                    .map(|name| Some(name.as_str())),
+            )
+            .chain(
+                rule.head_atoms()
+                    .flat_map(ClauseAtom::terms)
+                    .map(ClauseTerm::variable),
+            );
+        for name in names {
+            plan_work(memory, 1)?;
+            let Some(name) = name else { continue };
+            let hash = SlotIndex::hash(name, memory)?;
+            if slots.find(name, hash, memory)?.is_none() {
+                let slot = variables.len();
+                let owned = memory.string_with_progress(name)?;
+                memory.push(&mut variables, owned)?;
+                slots.insert_unique(SlotName { hash, name, slot }, memory)?;
+            }
         }
+
+        // A simple undirected cycle requires at least three positive edges.
+        // Explicit guard barriers cut the dependency graph into separate joins.
+        let mut cyclic = Vec::new();
+        let mut start = 0;
+        for end in rule
+            .guard_positions()
+            .into_iter()
+            .flatten()
+            .copied()
+            .chain(core::iter::once(positive.len()))
+        {
+            plan_work(memory, 1)?;
+            if end - start >= 3 {
+                certified_cyclic_components(
+                    rule,
+                    &positive[start..end],
+                    start,
+                    &slots,
+                    &variables,
+                    &mut cyclic,
+                    memory,
+                )?;
+            }
+            start = end;
+        }
+
+        let mut frontier = Frontier {
+            slots: &slots,
+            bound: memory.collect(core::iter::repeat_n(false, variables.len()))?,
+        };
+        frontier.reset(rule, memory)?;
+        let (mut execution_order, hybrid) = if cyclic.is_empty() {
+            memory.release_vec(cyclic)?;
+            (
+                sips_order(rule, &positive, estimate, &mut frontier, memory)?,
+                None,
+            )
+        } else {
+            let mut component_of = memory.collect(core::iter::repeat_n(None, rule.body().len()))?;
+            for (component, plan) in cyclic.iter().flatten().enumerate() {
+                for atom in &plan.atoms {
+                    plan_work(memory, 1)?;
+                    component_of[atom.body_index] = Some(component);
+                }
+            }
+
+            // Move each component into the physical order at its first atom.
+            let mut join_groups = Vec::new();
+            for (positive_position, &body_index) in positive.iter().enumerate() {
+                plan_work(memory, 1)?;
+                let atom = PlannedAtom {
+                    body_index,
+                    positive_position,
+                };
+                let group = match component_of[body_index] {
+                    Some(component) => cyclic[component].take().map(JoinGroup::Leapfrog),
+                    None => Some(JoinGroup::Binary(atom)),
+                };
+                if let Some(group) = group {
+                    memory.push(&mut join_groups, group)?;
+                }
+            }
+            memory.release_vec(component_of)?;
+            memory.release_vec(cyclic)?;
+            let join_groups = sips_group_order(rule, join_groups, estimate, &mut frontier, memory)?;
+            let mut order = Vec::new();
+            memory.reserve(&mut order, positive.len())?;
+            plan_work(memory, positive.len())?;
+            order.extend(
+                join_groups
+                    .iter()
+                    .flat_map(|group| group.atoms().iter().map(|atom| atom.positive_position)),
+            );
+            let join_groups = memory.boxed_slice(join_groups)?;
+            (order, Some(memory.boxed(HybridPlan { join_groups })?))
+        };
+        let operators = lower_operators(rule, &positive, &execution_order, &mut frontier, memory)?;
+        let swaps = restore_body_order_swaps(&mut execution_order, memory)?;
+        memory.release_vec(execution_order)?;
+        memory.release_vec(frontier.bound)?;
+        let plan = Self {
+            positive: memory.boxed_slice(positive)?,
+            negated: memory.boxed_slice(negated)?,
+            variables: memory.boxed_slice(variables)?,
+            operators: memory.boxed_slice(operators)?,
+            operator_source_order_swaps: memory.boxed_slice(swaps)?,
+            hybrid,
+        };
+        let output = finish(plan, &slots, memory)?;
+        slots.release(memory)?;
+        Ok(output)
     }
 
     /// The positive body-atom indices, in body order.
@@ -1550,11 +1916,11 @@ impl<const N: usize> RulePlan<N> {
     ///
     /// Panics unless [`has_cyclic_subplan`](Self::has_cyclic_subplan).
     pub fn hybrid_source_order_swaps(&self) -> &[(usize, usize)] {
-        &self
-            .hybrid
-            .as_ref()
-            .expect("hybrid source swaps exist only for a cyclic plan")
-            .source_order_swaps
+        assert!(
+            self.has_cyclic_subplan(),
+            "hybrid source swaps exist only for a cyclic plan"
+        );
+        self.operator_source_order_swaps()
     }
 }
 
@@ -2020,6 +2386,30 @@ mod tests {
         };
         assert!(!RulePlan::for_rule(&program(true)).has_cyclic_subplan());
         assert!(RulePlan::for_rule(&program(false)).has_cyclic_subplan());
+
+        let rule = DlClause::datalog(atom("?U", R, "?W"), Vec::new()).with_ordered_body(vec![
+            Atom(atom("?X", P, "?Y")),
+            Atom(atom("?Y", Q, "?Z")),
+            Atom(atom("?Z", R, "?X")),
+            Compute(Guard::filter("test", vec!["?X".into()])),
+            Atom(atom("?U", P, "?V")),
+            Atom(atom("?V", Q, "?W")),
+            Atom(atom("?W", R, "?U")),
+        ]);
+        let plan = RulePlan::for_rule(&rule);
+        let [JoinGroup::Leapfrog(first), JoinGroup::Leapfrog(second)] = plan.join_groups() else {
+            panic!("both independent stages retain their cycle");
+        };
+        assert_eq!(first.variable_slots(), [0, 1, 2]);
+        assert_eq!(second.variable_slots(), [3, 4, 5]);
+        assert_eq!(
+            second
+                .atoms()
+                .iter()
+                .map(|atom| atom.positive_position())
+                .collect::<Vec<_>>(),
+            [3, 4, 5]
+        );
     }
     const S: &str = "https://example.org/s";
 
@@ -2546,10 +2936,15 @@ mod tests {
     #[test]
     fn restore_body_order_swaps_is_a_correct_in_place_program() {
         let identity: Vec<usize> = (0..7).collect();
-        assert_eq!(restore_body_order_swaps(&identity), [] as [_; 0]);
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        assert_eq!(
+            restore_body_order_swaps(&mut identity.clone(), &mut memory).unwrap(),
+            [] as [_; 0]
+        );
         for seed in 0..32u64 {
             let order = permute(&identity, seed);
-            let swaps = restore_body_order_swaps(&order);
+            let swaps = restore_body_order_swaps(&mut order.clone(), &mut memory).unwrap();
             let mut applied = order;
             for &(a, b) in &swaps {
                 applied.swap(a, b);
@@ -2566,8 +2961,19 @@ mod tests {
     /// deterministic descent order over all three variables.
     #[test]
     fn cyclic_certification_promotes_a_triangle() {
+        #[derive(Default)]
+        struct Peak(usize);
+        impl Admission for Peak {
+            fn resize(&mut self, bytes: usize) -> Result<(), StorageError> {
+                self.0 = self.0.max(bytes);
+                Ok(())
+            }
+        }
+
         let rule = triangle_rule(triangle_body());
-        let plan = RulePlan::for_rule(&rule);
+        let mut peak = Peak::default();
+        let mut memory = Memory::new(&mut peak);
+        let plan = RulePlan::for_rule_in(&rule, &mut memory).unwrap();
         assert!(plan.has_cyclic_subplan());
         let groups = plan.join_groups();
         assert_eq!(groups.len(), 1);
@@ -2586,6 +2992,57 @@ mod tests {
         assert_eq!(cyclic.variables(), ["?X", "?Y", "?Z"]);
         assert_eq!(cyclic.variable_slots(), [0, 1, 2]);
         assert_eq!(plan.hybrid_source_order_swaps(), []);
+
+        let text_bytes = |names: &[String]| names.iter().map(String::capacity).sum::<usize>();
+        let boxed_bytes = size_of_val(&*plan.positive)
+            + size_of_val(&*plan.negated)
+            + size_of_val(&*plan.variables)
+            + size_of_val(&*plan.operators)
+            + size_of_val(plan.operator_source_order_swaps())
+            + size_of::<HybridPlan>()
+            + size_of_val(groups);
+        let cyclic_bytes = cyclic.atoms.capacity() * size_of::<PlannedAtom>()
+            + cyclic.variable_slots.capacity() * size_of::<usize>()
+            + cyclic.variables.capacity() * size_of::<String>()
+            + text_bytes(&cyclic.variables);
+        let operator_bytes: usize = plan
+            .operators
+            .iter()
+            .map(|op| {
+                size_of_val(&*op.shape.equalities)
+                    + op.shape
+                        .positions
+                        .iter()
+                        .filter_map(|position| match position {
+                            PositionPlan::Constant(text) => Some(text.capacity()),
+                            _ => None,
+                        })
+                        .sum::<usize>()
+            })
+            .sum();
+        assert_eq!(
+            memory.admitted_bytes(),
+            boxed_bytes + cyclic_bytes + operator_bytes + text_bytes(&plan.variables),
+            "only the retained plan is still charged"
+        );
+
+        let mut short = purrdf_lex::allocation::Ceiling(peak.0 - 1);
+        let mut memory = Memory::new(&mut short);
+        assert_eq!(
+            RulePlan::for_rule_in(&rule, &mut memory),
+            Err(StorageError::AdmissionFailed)
+        );
+        assert_eq!(
+            memory.admitted_bytes(),
+            0,
+            "a refused planner leaves no outstanding grant"
+        );
+        let rebuilt = RulePlan::for_rule_in(
+            &rule,
+            &mut Memory::new(&mut purrdf_lex::allocation::Ceiling(peak.0)),
+        )
+        .unwrap();
+        assert_eq!(rebuilt, plan);
     }
 
     /// A tree (every edge a bridge) is never promoted, and neither is a body whose only
@@ -2953,41 +3410,66 @@ mod tests {
     /// bridges, a cycle has none, and a lollipop has exactly its stick.
     #[test]
     fn bridge_edges_identifies_exactly_the_non_cycle_edges() {
+        let find_bridges = |count, edges: &[_]| {
+            bridge_edges(count, edges, &mut Memory::new(&mut Resident))
+                .unwrap()
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, bridge)| bridge.then_some(index))
+                .collect::<BTreeSet<_>>()
+        };
         // Path 0-1-2: both edges are bridges.
         assert_eq!(
-            bridge_edges(3, &[(0, 1), (1, 2)]),
+            find_bridges(3, &[(0, 1), (1, 2)]),
             [0, 1].into_iter().collect()
         );
         // Triangle: no bridges.
-        assert!(bridge_edges(3, &[(0, 1), (1, 2), (2, 0)]).is_empty());
+        assert!(find_bridges(3, &[(0, 1), (1, 2), (2, 0)]).is_empty());
         // Lollipop: triangle 0-1-2 plus the stick 2-3.
         assert_eq!(
-            bridge_edges(4, &[(0, 1), (1, 2), (2, 0), (2, 3)]),
+            find_bridges(4, &[(0, 1), (1, 2), (2, 0), (2, 3)]),
             BTreeSet::from([3])
         );
         // Two parallel edges between the same pair form a cycle: neither is a bridge.
-        assert!(bridge_edges(2, &[(0, 1), (0, 1)]).is_empty());
+        assert!(find_bridges(2, &[(0, 1), (0, 1)]).is_empty());
         // A disconnected graph is handled component by component.
         assert_eq!(
-            bridge_edges(4, &[(0, 1), (2, 3)]),
+            find_bridges(4, &[(0, 1), (2, 3)]),
             [0, 1].into_iter().collect()
         );
-        assert!(bridge_edges(0, &[]).is_empty());
+        assert!(find_bridges(0, &[]).is_empty());
     }
 
     /// The disjoint-set forest merges exactly the connected components.
     #[test]
     fn union_find_merges_connected_components() {
-        let mut uf = UnionFind::new(6);
-        uf.union(0, 1);
-        uf.union(1, 2);
-        uf.union(4, 5);
-        assert_eq!(uf.find(0), uf.find(2));
-        assert_eq!(uf.find(4), uf.find(5));
-        assert_ne!(uf.find(0), uf.find(3));
-        assert_ne!(uf.find(0), uf.find(4));
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let mut uf = UnionFind::new(6, &mut memory).unwrap();
+        uf.union(0, 1, &mut memory).unwrap();
+        uf.union(1, 2, &mut memory).unwrap();
+        uf.union(4, 5, &mut memory).unwrap();
+        assert_eq!(
+            uf.find(0, &mut memory).unwrap(),
+            uf.find(2, &mut memory).unwrap()
+        );
+        assert_eq!(
+            uf.find(4, &mut memory).unwrap(),
+            uf.find(5, &mut memory).unwrap()
+        );
+        assert_ne!(
+            uf.find(0, &mut memory).unwrap(),
+            uf.find(3, &mut memory).unwrap()
+        );
+        assert_ne!(
+            uf.find(0, &mut memory).unwrap(),
+            uf.find(4, &mut memory).unwrap()
+        );
         // Merging an already-merged pair is a no-op.
-        uf.union(2, 0);
-        assert_eq!(uf.find(0), uf.find(1));
+        uf.union(2, 0, &mut memory).unwrap();
+        assert_eq!(
+            uf.find(0, &mut memory).unwrap(),
+            uf.find(1, &mut memory).unwrap()
+        );
     }
 }

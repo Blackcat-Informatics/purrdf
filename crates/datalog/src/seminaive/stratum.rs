@@ -3,6 +3,7 @@
 
 //! One stratum's original delta, round and publication owners across refusal.
 
+use super::frozen::FrozenProgram;
 use super::{
     BudgetResource, Delta, DeltaIndexes, DictionaryError, EvalError, Executable, FixpointState,
     RoundControl, RoundSnapshot, RuleEntry, RuleRuntime, StopSignal, StratumRun, TermDictionary,
@@ -34,14 +35,24 @@ pub(super) struct Frame<'r, I: TermIdentity = TermId, const N: usize = 4>
 where
     Arity<N>: StoreShape<N>,
 {
-    exe: &'r Executable<N>,
-    runtimes: &'r [RuleRuntime<N>],
-    stratum: usize,
+    rules: RulePass<'r, N>,
     delta: Delta,
     first_round: bool,
     round_lo: u64,
     phase: Phase<'r, I, N>,
-    inner_stop: bool,
+}
+
+#[derive(Debug)]
+enum RulePass<'r, const N: usize>
+where
+    Arity<N>: StoreShape<N>,
+{
+    Stratum {
+        exe: &'r Executable<N>,
+        runtimes: &'r [RuleRuntime<N>],
+        stratum: usize,
+    },
+    Frozen(&'r FrozenProgram<'r, N>),
 }
 
 impl<'r, I: TermIdentity, const N: usize> Frame<'r, I, N>
@@ -54,23 +65,34 @@ where
         stratum: usize,
         state: &FixpointState<D, N>,
     ) -> Self {
+        Self::with_rules(
+            RulePass::Stratum {
+                exe,
+                runtimes,
+                stratum,
+            },
+            state,
+        )
+    }
+
+    pub(super) fn new_frozen<D: TermDictionary<Id = I>>(
+        program: &'r FrozenProgram<'r, N>,
+        state: &FixpointState<D, N>,
+    ) -> Self {
+        Self::with_rules(RulePass::Frozen(program), state)
+    }
+
+    fn with_rules<D: TermDictionary<Id = I>>(
+        rules: RulePass<'r, N>,
+        state: &FixpointState<D, N>,
+    ) -> Self {
         Self {
-            exe,
-            runtimes,
-            stratum,
+            rules,
             delta: Delta::all(state.rel.row_slots()),
             first_round: true,
             round_lo: state.rel.row_slots(),
             phase: Phase::Ready,
-            inner_stop: false,
         }
-    }
-
-    /// Frozen implications may stop inside a query without changing the
-    /// original round-boundary cancellation law of ordinary evaluation.
-    pub(super) fn interrupt_inner(mut self) -> Self {
-        self.inner_stop = true;
-        self
     }
 
     pub(super) fn is_complete(&self) -> bool {
@@ -100,6 +122,7 @@ where
         memory: &mut Memory<'_, A>,
     ) -> Result<(), EvalError<D::Error>> {
         check_budget(state)?;
+        let governed = matches!(self.rules, RulePass::Frozen(_));
         loop {
             match &mut self.phase {
                 Phase::Ready => {
@@ -108,27 +131,40 @@ where
                             report: state.report(),
                         });
                     }
-                    let entries: Vec<_> = self
-                        .exe
-                        .stratum_rule_indices(self.stratum)
-                        .iter()
-                        .filter_map(|&index| {
-                            let (rule, plan) = self.exe.rule_entry(index);
-                            (self.first_round || !plan.positive().is_empty()).then_some(RuleEntry {
-                                index,
-                                rule,
-                                plan,
-                                runtime: &self.runtimes[index],
-                                delta: self.delta,
+                    let entries: Vec<_> = match self.rules {
+                        RulePass::Stratum {
+                            exe,
+                            runtimes,
+                            stratum,
+                        } => exe
+                            .stratum_rule_indices(stratum)
+                            .iter()
+                            .filter_map(|&index| {
+                                let (rule, plan) = exe.rule_entry(index);
+                                (self.first_round || !plan.positive().is_empty()).then_some(
+                                    RuleEntry {
+                                        index,
+                                        rule,
+                                        plan,
+                                        runtime: &runtimes[index],
+                                        delta: self.delta,
+                                    },
+                                )
                             })
-                        })
-                        .collect();
+                            .collect(),
+                        RulePass::Frozen(program) => {
+                            memory.collect(program.entries(self.delta, self.first_round))?
+                        }
+                    };
                     if entries.is_empty() {
+                        if governed {
+                            memory.release_vec(entries)?;
+                        }
                         self.phase = Phase::Complete;
                         continue;
                     }
                     let before = memory.admitted_bytes();
-                    let indexes = if self.inner_stop {
+                    let indexes = if governed {
                         Some(frozen_delta(self.delta, state, memory, run.stop)?)
                     } else {
                         None
@@ -145,6 +181,12 @@ where
                         },
                         indexes,
                     )?;
+                    let frame = if governed {
+                        memory.release_vec(entries)?;
+                        frame.with_analysis_work()
+                    } else {
+                        frame
+                    };
                     self.round_lo = state.rel.row_slots();
                     self.first_round = false;
                     self.phase = Phase::Evaluating { frame, delta_bytes };
@@ -164,7 +206,7 @@ where
                         state.allowance(),
                         RoundControl {
                             guards: run.guards,
-                            stop: if self.inner_stop { run.stop } else { None },
+                            stop: if governed { run.stop } else { None },
                         },
                         evidence,
                     )?;
@@ -178,7 +220,7 @@ where
                     }
                     if frame.refused() {
                         let mut report = state.report();
-                        if !self.inner_stop {
+                        if !governed {
                             report.join_steps = report.join_steps.saturating_add(1);
                         }
                         return Err(EvalError::BudgetExhausted {
@@ -207,7 +249,7 @@ where
                     let mut remaining = state.allowance();
                     let mut stopped = false;
                     let published = frame.advance_until(state, memory, |cost| {
-                        if !self.inner_stop {
+                        if !governed {
                             return true;
                         }
                         stopped = is_stopped(run.stop);

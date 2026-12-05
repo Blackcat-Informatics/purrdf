@@ -9,16 +9,15 @@ use purrdf_lex::allocation::{Admission, Memory, Shared, StorageError};
 use purrdf_lex::walk::try_sort_unstable_by;
 
 use super::{
-    Meter, SourcePosition, TerminationError, copy_positive_rule,
+    Meter, SourcePosition, TerminationError,
     joint::{Constant, constants, locate},
+    same_name,
 };
 use crate::clause::{ClauseAtom, ClauseTerm, DlClause};
 use crate::dictionary::{
     DictionaryError, DictionaryTerm, TermDictionary, compare_identity_terms, try_map_row,
 };
-use crate::seminaive::{
-    EvalError, Executable, FrozenDecision, FrozenHead, compile, frozen_closure_in,
-};
+use crate::seminaive::{EvalError, FrozenDecision, FrozenHead, FrozenProgram, frozen_closure_in};
 use crate::store::{Arity, MetadataPreparation, RelationStore, StoreShape};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,7 +110,7 @@ where
     Arity<N>: StoreShape<N>,
 {
     program: &'p [DlClause<N>],
-    compiled: Option<(Executable<N>, Constants<'p>, usize)>,
+    compiled: Option<(FrozenProgram<'p, N>, Constants<'p>, usize)>,
     last_origin: Option<SourcePosition>,
     producer: Option<ClosedProducer<'p, N>>,
 }
@@ -148,7 +147,7 @@ where
     /// therefore share the actual frozen implication, even after a cache miss.
     fn extend<A: Admission + ?Sized>(
         &mut self,
-        exe: &Executable<N>,
+        exe: &FrozenProgram<'p, N>,
         producer: &DlClause<N>,
         consumer: &DlClause<N>,
         frontier: &str,
@@ -161,11 +160,11 @@ where
             let end = next
                 .checked_add(names.len() as u64)
                 .ok_or(StorageError::SizeOverflow)?;
-            let pin = |name: &str| {
-                if name == frontier {
+            let pin = |name: &str, meter: &mut Meter<'_>| {
+                if same_name(name, frontier, meter)? {
                     Ok(self.id)
                 } else {
-                    Ok(next + find(&names, name)? as u64)
+                    Ok(next + find(&names, name, meter)? as u64)
                 }
             };
             let mut rows = Vec::new();
@@ -233,7 +232,7 @@ where
                 seed(
                     &mut facts,
                     atoms(),
-                    |name| Ok(base + find(&names, name)? as u64),
+                    |name, meter| Ok(base + find(&names, name, meter)? as u64),
                     memory,
                     meter,
                 )?;
@@ -279,21 +278,12 @@ where
             let values = constants(self.program, memory, meter)?;
             memory.add_bytes(Constants::allocation_layout().size())?;
             let values = Shared::try_new(values).map_err(|_| StorageError::AllocationFailed)?;
-            let before_clauses = memory.admitted_bytes();
-            let mut clauses = Vec::new();
-            for clause in self.program {
-                meter.charge(1)?;
-                if clause.existentials().is_empty() {
-                    let copied = copy_positive_rule(clause, memory, meter)?;
-                    memory.push(&mut clauses, copied)?;
-                }
-            }
-            let clause_bytes = memory.admitted_bytes() - before_clauses;
-            let exe = compile(clauses).map_err(|error| match error {
-                EvalError::Storage(cause) => TerminationError::Storage(cause),
-                _ => TerminationError::InvalidEvidence,
+            let before_program = memory.admitted_bytes();
+            let exe = meter.native(memory, |memory| {
+                FrozenProgram::compile(self.program, memory)
             })?;
-            self.compiled = Some((exe, values, clause_bytes));
+            let program_bytes = memory.admitted_bytes() - before_program;
+            self.compiled = Some((exe, values, program_bytes));
         }
         let same_origin = self.last_origin == Some(origin);
         if !same_origin {
@@ -328,12 +318,12 @@ where
                     let end = base
                         .checked_add(names.len() as u64)
                         .ok_or(StorageError::SizeOverflow)?;
-                    let id = base + find(&names, null)? as u64;
+                    let id = base + find(&names, null, meter)? as u64;
                     let mut facts = empty_store(values, end, memory, meter)?;
                     seed(
                         &mut facts,
                         atoms(),
-                        |name| Ok(base + find(&names, name)? as u64),
+                        |name, meter| Ok(base + find(&names, name, meter)? as u64),
                         memory,
                         meter,
                     )?;
@@ -401,17 +391,18 @@ where
             let producer_base = base
                 .checked_add(outer.len() as u64)
                 .ok_or(StorageError::SizeOverflow)?;
-            let carrier_id = base + find(&outer, frontier)? as u64;
+            let carrier_id = base + find(&outer, frontier, meter)? as u64;
             let end = producer_base
                 .checked_add(producer_names.len() as u64)
                 .ok_or(StorageError::SizeOverflow)?;
             let mut facts = empty_store(values, end, memory, meter)?;
-            let pin_consumer = |name: &str| Ok(base + find(&outer, name)? as u64);
-            let pin_producer = |name: &str| {
-                if name == null {
+            let pin_consumer =
+                |name: &str, meter: &mut Meter<'_>| Ok(base + find(&outer, name, meter)? as u64);
+            let pin_producer = |name: &str, meter: &mut Meter<'_>| {
+                if same_name(name, null, meter)? {
                     Ok(carrier_id)
                 } else {
-                    Ok(producer_base + find(&producer_names, name)? as u64)
+                    Ok(producer_base + find(&producer_names, name, meter)? as u64)
                 }
             };
             seed(
@@ -455,11 +446,11 @@ where
         memory: &mut Memory<'_, A>,
     ) -> Result<(), StorageError> {
         self.release_producer(memory)?;
-        if let Some((exe, values, clause_bytes)) = self.compiled {
+        if let Some((exe, values, program_bytes)) = self.compiled {
             drop(exe);
             let bytes = values.capacity() * size_of::<Constant<'_>>()
                 + Constants::allocation_layout().size()
-                + clause_bytes;
+                + program_bytes;
             drop(values);
             memory.release_bytes(bytes)?;
         }
@@ -485,18 +476,18 @@ fn single_frontier<const N: usize>(
     carrier: &str,
     meter: &mut Meter<'_>,
 ) -> Result<bool, TerminationError> {
-    for atom in rule.head_atoms() {
-        for term in atom.terms() {
-            meter.charge(1)?;
-            if let Some(name) = term.variable()
-                && name != carrier
-                && !rule
-                    .existentials()
-                    .iter()
-                    .any(|existential| existential == name)
-            {
-                return Ok(false);
+    'terms: for term in rule.head_atoms().flat_map(ClauseAtom::terms) {
+        meter.charge(1)?;
+        let Some(name) = term.variable() else {
+            continue;
+        };
+        if !same_name(name, carrier, meter)? {
+            for existential in rule.existentials() {
+                if same_name(existential, name, meter)? {
+                    continue 'terms;
+                }
             }
+            return Ok(false);
         }
     }
     Ok(true)
@@ -524,7 +515,7 @@ where
 }
 
 fn close<'p, const N: usize, A: Admission + ?Sized>(
-    exe: &Executable<N>,
+    exe: &FrozenProgram<'p, N>,
     facts: RelationStore<Domain<'p>, N>,
     memory: &mut Memory<'_, A>,
     meter: &mut Meter<'_>,
@@ -578,25 +569,41 @@ fn variable_names<'p, const N: usize, A: Admission + ?Sized>(
             }
         }
     }
-    try_sort_unstable_by(&mut names, |a, b| -> Result<Ordering, TerminationError> {
-        meter.charge(a.len().min(b.len()).saturating_add(1))?;
-        Ok(a.cmp(b))
-    })?;
-    meter.charge(names.len())?;
-    names.dedup();
+    try_sort_unstable_by(&mut names, |a, b| name_order(a, b, meter))?;
+    let mut keep = usize::from(!names.is_empty());
+    for read in 1..names.len() {
+        if !same_name(names[keep - 1], names[read], meter)? {
+            names[keep] = names[read];
+            keep += 1;
+        }
+    }
+    names.truncate(keep);
     Ok(names)
 }
 
-fn find(names: &[&str], name: &str) -> Result<usize, TerminationError> {
-    names
-        .binary_search(&name)
-        .map_err(|_| TerminationError::InvalidEvidence)
+fn name_order(
+    left: &str,
+    right: &str,
+    meter: &mut Meter<'_>,
+) -> Result<Ordering, TerminationError> {
+    meter.charge(left.len().min(right.len()).saturating_add(1))?;
+    Ok(left.cmp(right))
+}
+
+fn find(names: &[&str], name: &str, meter: &mut Meter<'_>) -> Result<usize, TerminationError> {
+    let index = locate(names, |candidate| name_order(candidate, name, meter))?;
+    if let Some(candidate) = names.get(index)
+        && same_name(candidate, name, meter)?
+    {
+        return Ok(index);
+    }
+    Err(TerminationError::InvalidEvidence)
 }
 
 fn seed<'p, const N: usize, A: Admission + ?Sized>(
     facts: &mut RelationStore<Domain<'_>, N>,
     atoms: impl Iterator<Item = &'p ClauseAtom<N>>,
-    pin: impl Fn(&str) -> Result<u64, TerminationError>,
+    pin: impl Fn(&str, &mut Meter<'_>) -> Result<u64, TerminationError>,
     memory: &mut Memory<'_, A>,
     meter: &mut Meter<'_>,
 ) -> Result<(), TerminationError>
@@ -613,7 +620,7 @@ where
 fn frozen_row<const N: usize>(
     domain: &Domain<'_>,
     atom: &ClauseAtom<N>,
-    pin: &impl Fn(&str) -> Result<u64, TerminationError>,
+    pin: &impl Fn(&str, &mut Meter<'_>) -> Result<u64, TerminationError>,
     meter: &mut Meter<'_>,
 ) -> Result<[u64; N], TerminationError> {
     try_map_row(atom.terms(), |term: &ClauseTerm| {
@@ -631,7 +638,10 @@ fn frozen_row<const N: usize>(
             }
             Ok(index as u64)
         } else {
-            pin(term.variable().ok_or(TerminationError::InvalidEvidence)?)
+            pin(
+                term.variable().ok_or(TerminationError::InvalidEvidence)?,
+                meter,
+            )
         }
     })
 }

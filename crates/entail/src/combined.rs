@@ -96,7 +96,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use purrdf_core::{BlankScope, DatasetView, RdfDataset, RdfDatasetBuilder, TermValue};
+use purrdf_core::{
+    BlankScope, DatasetView, RdfDataset, RdfDatasetBuilder, TermLookupError, TermRef, TermValue,
+};
 use purrdf_datalog::StopSignal;
 use purrdf_datalog::chase::{
     AnalysisLimits, ChaseError, TerminationError, certify_with, prepare_source_chase,
@@ -105,7 +107,9 @@ use purrdf_datalog::clause::{ClauseAtom, ClauseTerm, DlClause, HeadDisjunct};
 use purrdf_datalog::seminaive::EvalOptions;
 use purrdf_datalog::store::RelationStore;
 
-use crate::engine::surface_of;
+use purrdf_lex::allocation::{Admission, Memory, OrderedTable, Resident, StorageError};
+
+use crate::engine::surface_of_with_work;
 use crate::interner::intern_into;
 use crate::owl_dl::constructs::is_reserved;
 use crate::report::ReasoningReport;
@@ -197,25 +201,42 @@ fn every_statement_is_recognized<D: DatasetView>(
         if quad.g.is_some() {
             return Ok(false);
         }
-        let TermValue::Iri(predicate) = ds.term_value(quad.p)? else {
-            // A blank node or literal in predicate position is generalized RDF, which no
-            // OWL 2 axiom is written in.
-            return Ok(false);
+        let predicate_only = ds
+            .with_term(
+                quad.p,
+                |predicate| -> Result<Option<bool>, EntailError<D::ReadError>> {
+                    let TermRef::Iri(predicate) = predicate else {
+                        return Ok(Some(false));
+                    };
+                    charge(predicate.len() as u64)?;
+                    if !is_reserved(predicate) {
+                        return Ok(Some(true));
+                    }
+                    if !RECOGNIZED_PREDICATES.contains(&predicate) {
+                        return Ok(Some(false));
+                    }
+                    Ok((predicate != RDF_TYPE).then_some(true))
+                },
+            )
+            .map_err(TermLookupError::Read)??;
+        // Release the predicate pin before reading the class payload.
+        let recognized = match predicate_only {
+            Some(accepted) => accepted,
+            None => ds
+                .with_term(
+                    quad.o,
+                    |object| -> Result<bool, EntailError<D::ReadError>> {
+                        let TermRef::Iri(class) = object else {
+                            return Ok(false);
+                        };
+                        charge(class.len() as u64)?;
+                        Ok(!is_reserved(class) || RECOGNIZED_TYPES.contains(&class))
+                    },
+                )
+                .map_err(TermLookupError::Read)??,
         };
-        if !is_reserved(&predicate) {
-            continue;
-        }
-        if !RECOGNIZED_PREDICATES.contains(&predicate.as_str()) {
+        if !recognized {
             return Ok(false);
-        }
-        if predicate == RDF_TYPE {
-            let object = ds.term_value(quad.o)?;
-            let TermValue::Iri(class) = &object else {
-                return Ok(false);
-            };
-            if is_reserved(class) && !RECOGNIZED_TYPES.contains(&class.as_str()) {
-                return Ok(false);
-            }
         }
     }
     Ok(true)
@@ -253,6 +274,118 @@ pub struct CombinedMaterialization {
     /// obligation is to make that binding UNREACHABLE — see the module docs for why deleting
     /// the row instead loses correct answers.
     pub surrogates: BTreeSet<String>,
+}
+
+struct CopyWork<'f, F, E> {
+    charge: &'f mut F,
+    refusal: Option<E>,
+}
+
+impl<F: FnMut(u64) -> Result<(), E>, E> Admission for CopyWork<'_, F, E> {
+    fn progress_enabled(&self) -> bool {
+        true
+    }
+
+    fn resize(&mut self, _bytes: usize) -> Result<(), StorageError> {
+        Ok(())
+    }
+
+    fn checkpoint(&mut self, units: u64) -> Result<(), StorageError> {
+        if let Err(error) = (self.charge)(units) {
+            self.refusal.get_or_insert(error);
+            return Err(StorageError::AdmissionFailed);
+        }
+        Ok(())
+    }
+}
+
+fn copy_term<D: DatasetView>(
+    ds: &D,
+    id: D::Id,
+    charge: &mut impl FnMut(u64) -> Result<(), EntailError<D::ReadError>>,
+) -> Result<TermValue, EntailError<D::ReadError>> {
+    let mut account = CopyWork {
+        charge,
+        refusal: None,
+    };
+    ds.term_value_with_memory(
+        id,
+        &mut Memory::new(&mut account),
+        EntailError::from,
+        |error, memory| {
+            memory
+                .admission_mut()
+                .refusal
+                .take()
+                .unwrap_or(EntailError::Storage(error))
+        },
+    )
+}
+
+fn compare_key<E>(
+    left: &str,
+    right: &str,
+    charge: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<core::cmp::Ordering, E> {
+    charge((left.len().min(right.len()) as u64).saturating_add(1))?;
+    Ok(left.cmp(right))
+}
+
+/// Separate ordered lexical keys from append-owned mutable payloads. The
+/// canonical key traversal and authored order within a predicate stay intact.
+struct LoweringIndex<V> {
+    keys: OrderedTable<String, usize>,
+    values: Vec<V>,
+}
+
+impl<V> Default for LoweringIndex<V> {
+    fn default() -> Self {
+        Self {
+            keys: OrderedTable::default(),
+            values: Vec::new(),
+        }
+    }
+}
+
+impl<V> LoweringIndex<V> {
+    fn get_or_add<E: From<StorageError>>(
+        &mut self,
+        key: String,
+        make: impl FnOnce() -> V,
+        charge: &mut impl FnMut(u64) -> Result<(), E>,
+        memory: &mut Memory<'_, Resident>,
+    ) -> Result<&mut V, E> {
+        if let Some(&index) = self
+            .keys
+            .try_get_by(|candidate| compare_key(&key, candidate, charge))?
+        {
+            return Ok(&mut self.values[index]);
+        }
+        let entry = self
+            .keys
+            .prepare_insert(key, memory, |a, b| compare_key(a, b, charge))?;
+        let index = self.values.len();
+        memory.push(&mut self.values, make())?;
+        entry.publish(index);
+        Ok(&mut self.values[index])
+    }
+
+    fn get<E>(
+        &self,
+        key: &str,
+        charge: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<&V>, E> {
+        Ok(self
+            .keys
+            .try_get_by(|candidate| compare_key(key, candidate, charge))?
+            .map(|&index| &self.values[index]))
+    }
+
+    fn ordered(&self) -> impl Iterator<Item = (&str, &V)> {
+        self.keys
+            .ordered()
+            .map(|(key, &index)| (key.as_str(), &self.values[index]))
+    }
 }
 
 /// Attempt the combined approach for `ds`'s basic graph pattern `query_bgp`.
@@ -343,14 +476,13 @@ fn combined<D: DatasetView>(
         };
         let prepared = if source_bound.is_none() {
             let limit = AnalysisLimits::default();
-            let certificate =
-                match certify_with(&clauses, purrdf_lex::allocation::Resident, limit, signal) {
-                    Ok(certificate) => certificate,
-                    Err(TerminationError::Uncertified(_)) => return Ok(None),
-                    Err(error) => {
-                        return Err(super::engine::chase_error(ChaseError::Termination(error)));
-                    }
-                };
+            let certificate = match certify_with(&clauses, Resident, limit, signal) {
+                Ok(certificate) => certificate,
+                Err(TerminationError::Uncertified(_)) => return Ok(None),
+                Err(error) => {
+                    return Err(super::engine::chase_error(ChaseError::Termination(error)));
+                }
+            };
             Some(
                 certificate
                     .prepare(&clauses, limit, signal)
@@ -385,7 +517,10 @@ fn combined<D: DatasetView>(
             // Seed the restricted chase from the dataset's own default-graph facts, recording the
             // surface -> value dictionary this run needs to read a NAMED term back afterward (a
             // witness surface is looked up nowhere in it — see `resolve_surface`).
-            let mut by_surface: BTreeMap<String, TermValue> = BTreeMap::new();
+            let mut by_surface: OrderedTable<String, TermValue> = OrderedTable::default();
+            let mut resident = Resident;
+            let mut memory = Memory::new(&mut resident);
+            let mut charge = &charge_admission;
             let mut edb = RelationStore::new();
             for quad in ds.quads() {
                 charge_admission(1)?;
@@ -394,21 +529,30 @@ fn combined<D: DatasetView>(
                 }
                 charge_admission(3)?;
                 let (s, p, o) = (
-                    ds.term_value(quad.s)?,
-                    ds.term_value(quad.p)?,
-                    ds.term_value(quad.o)?,
+                    copy_term(ds, quad.s, &mut charge)?,
+                    copy_term(ds, quad.p, &mut charge)?,
+                    copy_term(ds, quad.o, &mut charge)?,
                 );
-                let (ss, ps, os) = (surface_of(&s), surface_of(&p), surface_of(&o));
+                let (ss, ps, os) = (
+                    surface_of_with_work(&s, &mut charge)?,
+                    surface_of_with_work(&p, &mut charge)?,
+                    surface_of_with_work(&o, &mut charge)?,
+                );
                 charge_admission(
                     (ss.len() as u64)
                         .saturating_add(ps.len() as u64)
                         .saturating_add(os.len() as u64),
                 )?;
-                by_surface.entry(ss.clone()).or_insert(s);
-                by_surface.entry(ps.clone()).or_insert(p);
-                by_surface.entry(os.clone()).or_insert(o);
                 edb.insert(&ss, &ps, &os, RelationStore::DEFAULT_GRAPH)
                     .map_err(|error| super::engine::chase_error(ChaseError::from(error)))?;
+                for (surface, value) in [(ss, s), (ps, p), (os, o)] {
+                    let entry = by_surface.prepare_insert(surface, &mut memory, |a, b| {
+                        compare_key(a, b, &mut charge)
+                    })?;
+                    if !entry.is_occupied() {
+                        entry.publish(value);
+                    }
+                }
             }
 
             let outcome = if let Some((admission, execution)) = source_bound {
@@ -418,7 +562,7 @@ fn combined<D: DatasetView>(
                     &clauses,
                     edb,
                     [0; 32],
-                    purrdf_lex::allocation::Resident,
+                    Resident,
                     AnalysisLimits {
                         work: admission.work - admission_work.get(),
                     },
@@ -532,7 +676,7 @@ fn witness_label(surface: &str) -> String {
 fn resolve_surface(
     surface: &str,
     witnesses: &BTreeSet<&str>,
-    by_surface: &BTreeMap<String, TermValue>,
+    by_surface: &OrderedTable<String, TermValue>,
     witness_terms: &mut BTreeMap<String, TermValue>,
 ) -> TermValue {
     if witnesses.contains(surface) {
@@ -544,13 +688,16 @@ fn resolve_surface(
             })
             .clone()
     } else {
-        by_surface.get(surface).cloned().unwrap_or_else(|| {
-            panic!(
-                "the combined approach's chase named a surface {surface} that was never \
+        by_surface
+            .get_by(|candidate| surface.cmp(candidate))
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!(
+                    "the combined approach's chase named a surface {surface} that was never \
                  seeded and is not a witness — every non-witness term must have come from \
                  the seeded EDB"
-            )
-        })
+                )
+            })
     }
 }
 
@@ -595,38 +742,48 @@ fn lower_horn_tbox_with<D: DatasetView>(
     }
 
     // subject surface -> (subject value, predicate iri -> objects), default graph only.
-    let mut index: BTreeMap<String, (TermValue, BTreeMap<String, Vec<TermValue>>)> =
-        BTreeMap::new();
+    let mut index: LoweringIndex<(TermValue, LoweringIndex<Vec<TermValue>>)> =
+        LoweringIndex::default();
+    let mut resident = Resident;
+    let mut memory = Memory::new(&mut resident);
     for quad in ds.quads() {
         charge(1)?;
         if quad.g.is_some() {
             continue;
         }
-        let subject = ds.term_value(quad.s)?;
-        let TermValue::Iri(predicate) = ds.term_value(quad.p)? else {
+        let subject = copy_term(ds, quad.s, &mut charge)?;
+        let TermValue::Iri(predicate) = copy_term(ds, quad.p, &mut charge)? else {
             continue;
         };
-        let object = ds.term_value(quad.o)?;
-        let entry = index
-            .entry(surface_of(&subject))
-            .or_insert_with(|| (subject, BTreeMap::new()));
-        entry.1.entry(predicate).or_default().push(object);
+        let object = copy_term(ds, quad.o, &mut charge)?;
+        let key = surface_of_with_work(&subject, &mut charge)?;
+        let entry = index.get_or_add(
+            key,
+            || (subject, LoweringIndex::default()),
+            &mut charge,
+            &mut memory,
+        )?;
+        let objects = entry
+            .1
+            .get_or_add(predicate, Vec::new, &mut charge, &mut memory)?;
+        memory.push(objects, object)?;
     }
 
     let mut clauses = Vec::new();
     let mut fresh = 0usize;
-    for (subject_value, predicates) in index.values() {
+    for (_, (subject_value, predicates)) in index.ordered() {
         charge(1)?;
+        let objects = predicates.get(RDFS_SUBCLASSOF, &mut charge)?;
         let TermValue::Iri(subject_iri) = subject_value else {
             // The subclass LHS must be a named class in this fragment; a class-expression
             // subject is outside it. It is only a problem if it ACTUALLY carries a
             // subclass axiom — otherwise it is just data this pass ignores.
-            if predicates.contains_key(RDFS_SUBCLASSOF) {
+            if objects.is_some() {
                 return Ok(None);
             }
             continue;
         };
-        let Some(objects) = predicates.get(RDFS_SUBCLASSOF) else {
+        let Some(objects) = objects else {
             continue;
         };
         // The axiom's SUBCLASS side has to be a class of the caller's own vocabulary: a
@@ -639,6 +796,7 @@ fn lower_horn_tbox_with<D: DatasetView>(
             charge(1)?;
             match object {
                 TermValue::Iri(object_iri) if !is_reserved(object_iri) => {
+                    charge((object_iri.len() as u64).saturating_add(subject_iri.len() as u64))?;
                     clauses.push(DlClause::datalog(
                         ClauseAtom::positive(
                             ClauseTerm::var("x"),
@@ -653,28 +811,34 @@ fn lower_horn_tbox_with<D: DatasetView>(
                     ));
                 }
                 TermValue::Blank { .. } => {
-                    let restriction_surface = surface_of(object);
-                    let Some((_, restriction_predicates)) = index.get(&restriction_surface) else {
+                    let restriction_surface = surface_of_with_work(object, &mut charge)?;
+                    let Some((_, restriction_predicates)) =
+                        index.get(&restriction_surface, &mut charge)?
+                    else {
                         return Ok(None);
                     };
                     let recognized_predicates = [RDF_TYPE, OWL_ONPROPERTY, OWL_SOMEVALUESFROM];
-                    if restriction_predicates
-                        .keys()
-                        .any(|p| !recognized_predicates.contains(&p.as_str()))
-                    {
-                        return Ok(None);
+                    for (predicate, _) in restriction_predicates.ordered() {
+                        charge(1)?;
+                        if !recognized_predicates.contains(&predicate) {
+                            return Ok(None);
+                        }
                     }
-                    let is_restriction =
-                        restriction_predicates.get(RDF_TYPE).is_some_and(|types| {
-                            types
-                                .iter()
-                                .any(|t| matches!(t, TermValue::Iri(iri) if iri == OWL_RESTRICTION))
-                        });
+                    let mut is_restriction = false;
+                    if let Some(types) = restriction_predicates.get(RDF_TYPE, &mut charge)? {
+                        for ty in types {
+                            charge(1)?;
+                            if matches!(ty, TermValue::Iri(iri) if iri == OWL_RESTRICTION) {
+                                is_restriction = true;
+                                break;
+                            }
+                        }
+                    }
                     let property = restriction_predicates
-                        .get(OWL_ONPROPERTY)
+                        .get(OWL_ONPROPERTY, &mut charge)?
                         .and_then(|v| v.first());
                     let filler = restriction_predicates
-                        .get(OWL_SOMEVALUESFROM)
+                        .get(OWL_SOMEVALUESFROM, &mut charge)?
                         .and_then(|v| v.first());
                     let (Some(property), Some(filler)) = (property, filler) else {
                         return Ok(None);
@@ -693,6 +857,11 @@ fn lower_horn_tbox_with<D: DatasetView>(
                     if !is_restriction {
                         return Ok(None);
                     }
+                    charge(
+                        (property_iri.len() as u64)
+                            .saturating_add(filler_iri.len() as u64)
+                            .saturating_add(subject_iri.len() as u64),
+                    )?;
                     fresh += 1;
                     let witness = format!("y{fresh}");
                     clauses.push(DlClause::new(
@@ -787,6 +956,46 @@ mod tests {
             .expect("recognized shape");
         assert_eq!(clauses.len(), 1);
         assert!(purrdf_datalog::chase::certify(&clauses).is_ok());
+    }
+
+    #[test]
+    fn source_bound_lowering_charges_before_copying_wide_subjects() {
+        let input = |size| {
+            let mut builder = RdfDatasetBuilder::new();
+            let subclass = builder.intern_iri(RDFS_SUBCLASSOF_IRI).unwrap();
+            let class = builder.intern_iri(&format!("{NS}A")).unwrap();
+            let superclass = builder.intern_iri(&format!("{NS}B")).unwrap();
+            builder
+                .push_quad(class, subclass, superclass, None)
+                .unwrap();
+            let subject = builder
+                .intern_iri(&format!("{NS}{}", "a".repeat(size)))
+                .unwrap();
+            let predicate = builder.intern_iri(&format!("{NS}p")).unwrap();
+            for index in 0..8 {
+                let object = builder.intern_iri(&format!("{NS}o{index}")).unwrap();
+                builder.push_quad(subject, predicate, object, None).unwrap();
+            }
+            builder.freeze().unwrap()
+        };
+        let work = 50_000;
+        let run = |dataset| {
+            materialize_combined_source_bound_until(
+                dataset,
+                &[],
+                AnalysisLimits { work },
+                &EvalOptions::default(),
+                None,
+            )
+        };
+        let short = input(1);
+        let wide = input(65_536);
+        assert!(run(&short).unwrap().is_some());
+        assert!(matches!(
+            run(&wide),
+            Err(EntailError::Chase(ChaseError::Termination(TerminationError::WorkExhausted { limit, .. })))
+                if limit == work
+        ));
     }
 
     /// The chase mints a witness typed `B` and `r`-related to `a` — the anonymous element

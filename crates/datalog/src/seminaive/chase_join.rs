@@ -14,6 +14,7 @@ use purrdf_lex::allocation::{Memory, Resident};
 /// The frozen native input of a positive chase pass. The indexed delta and
 /// candidate pool are shared by all its body joins and kept on suspension.
 pub(crate) struct ChaseJoinRound {
+    meter_traversal: bool,
     delta: Delta,
     indexes: DeltaIndexes<TermId>,
     preparing: Option<DeltaPreparation<TermId>>,
@@ -45,12 +46,18 @@ impl ChaseJoinRound {
             hi: store.row_slots(),
         };
         Self {
+            meter_traversal: false,
             delta,
             indexes: DeltaIndexes::empty(),
             preparing: (lo != 0).then(|| DeltaPreparation::new(lo..delta.hi, true)),
             index_bytes: 0,
             pool: StepGovernor::new(0).pool,
         }
+    }
+
+    pub(crate) fn with_analysis_work(mut self) -> Self {
+        self.meter_traversal = true;
+        self
     }
 
     pub(crate) fn prepare<const N: usize>(
@@ -138,6 +145,7 @@ impl ChaseJoinRound {
         let mut governor = StepGovernor {
             allowance,
             consumed: 0,
+            meter_traversal: self.meter_traversal,
             // Chase firing proofs ground the authored atoms from the exact
             // substitution. Native source row addresses are never consumed.
             capture_sources: false,

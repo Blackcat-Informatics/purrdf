@@ -183,7 +183,7 @@ where
                                     let slots: BTreeSet<_> = head
                                         .iter()
                                         .filter_map(|arg| match arg {
-                                            ArgShape::Slot(slot) if factor.slots.contains(slot) => {
+                                            ArgShape::Slot(slot) if factor.has_slot(*slot) => {
                                                 Some(*slot)
                                             }
                                             ArgShape::Slot(_) | ArgShape::Const(_) => None,

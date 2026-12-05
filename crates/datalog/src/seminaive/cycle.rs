@@ -73,7 +73,7 @@ impl<const SCAN: u8, const COLUMN: u8, I: TermIdentity> Filtered<SCAN, COLUMN, I
         rel: &Relation<I>,
         target: Option<I>,
         work: &Work,
-        governor: &StepGovernor<'_>,
+        governor: &mut StepGovernor<'_>,
     ) -> Poll<Option<I>> {
         let skip = match self.state {
             ValueState::Exhausted => return Poll::Ready(None),
@@ -83,6 +83,9 @@ impl<const SCAN: u8, const COLUMN: u8, I: TermIdentity> Filtered<SCAN, COLUMN, I
                 return Poll::Ready(Some(value));
             }
             ValueState::At(_) | ValueState::Unopened => {
+                if target.is_some() && governor.meter_traversal && !governor.charge() {
+                    return Poll::Pending;
+                }
                 work.record(Probe::FilterSeek);
                 if let Some(lower) = target {
                     work.record(Probe::ValueSeek);
@@ -93,7 +96,12 @@ impl<const SCAN: u8, const COLUMN: u8, I: TermIdentity> Filtered<SCAN, COLUMN, I
             }
         };
         loop {
-            if governor.stopped() {
+            let paused = if governor.meter_traversal {
+                !governor.charge()
+            } else {
+                governor.stopped()
+            };
+            if paused {
                 return Poll::Pending;
             }
             work.record(Probe::ValueNext);
@@ -207,7 +215,7 @@ impl<I: TermIdentity> Cursor<I> {
         run: &LeapfrogRun<'_, D, N>,
         target: Option<I>,
         work: &Work,
-        governor: &StepGovernor<'_>,
+        governor: &mut StepGovernor<'_>,
     ) -> Poll<Option<I>>
     where
         Arity<N>: StoreShape<N>,
@@ -252,7 +260,7 @@ impl<I: TermIdentity> Intersection<I> {
         &mut self,
         run: &LeapfrogRun<'_, D, N>,
         work: &Work,
-        governor: &StepGovernor<'_>,
+        governor: &mut StepGovernor<'_>,
     ) -> Poll<Option<I>>
     where
         Arity<N>: StoreShape<N>,
@@ -389,6 +397,9 @@ where
                 continue;
             }
             if self.levels.len() == self.depth {
+                if governor.meter_traversal && !governor.charge() {
+                    break;
+                }
                 let input = self.working.as_ref().expect("the level has an input");
                 match make_level(run, self.depth, input, &self.work)? {
                     Some(level) => self.levels.push(level),
@@ -591,6 +602,72 @@ mod tests {
                 atom("c", "https://example.org/r", "a"),
             ],
         )
+    }
+
+    #[test]
+    fn frozen_cycle_meter_can_refuse_before_a_leaf_exists() {
+        let mut store = RelationStore::<TermInterner, 3>::with_dictionary(TermInterner::default());
+        let node = |i: usize| format!("<https://example.org/n{i}>");
+        let b = "<https://example.org/b>";
+        let c = "<https://example.org/c>";
+        store.insert_row([b, "<https://example.org/q>", c]).unwrap();
+        for i in 0..12 {
+            let name = node(i);
+            let row = if i % 2 == 0 {
+                [name.as_str(), "<https://example.org/p>", b]
+            } else {
+                [c, "<https://example.org/r>", name.as_str()]
+            };
+            store.insert_row(row).unwrap();
+        }
+        let plan = RulePlan::for_rule(&triangle());
+        let [JoinGroup::Leapfrog(cycle)] = plan.join_groups() else {
+            panic!("the full triangle must use the native cursor");
+        };
+        let run = |store: &RelationStore<TermInterner, 3>, positive| {
+            let delta = Delta::all(store.row_slots());
+            let indexes = DeltaIndexes::build(store, [delta]).unwrap();
+            let run = LeapfrogRun {
+                plan: &plan,
+                cycle,
+                scan: JoinScan::Uniform(Scan::Full),
+                rel: store,
+                delta,
+                indexes: &indexes,
+            };
+            let inputs = || vec![SlotSolution::empty(plan.variables().len())];
+            let mut frame = Frame::new(inputs());
+            if !positive {
+                let mut ordinary = StepGovernor::new(0);
+                frame.advance(&run, &mut ordinary).unwrap();
+                assert!(frame.is_complete());
+                assert!(!ordinary.refused());
+                frame = Frame::new(inputs());
+            }
+            let mut reference = Frame::new(inputs());
+            let mut full = StepGovernor::new(u64::MAX);
+            full.meter_traversal = true;
+            reference.advance(&run, &mut full).unwrap();
+            let mut short = StepGovernor::new(3);
+            short.meter_traversal = true;
+            frame.advance(&run, &mut short).unwrap();
+            assert!(short.refused());
+            assert!(!frame.is_complete());
+            let mut rest = StepGovernor::new(full.observed() - 3);
+            rest.meter_traversal = true;
+            frame.advance(&run, &mut rest).unwrap();
+            assert!(!rest.refused());
+            assert!(frame.is_complete());
+            assert_eq!(reference.work, frame.work);
+            let expected = reference.into_output();
+            assert_eq!(expected.len(), usize::from(positive));
+            assert_eq!(frame.into_output(), expected);
+        };
+        run(&store, false);
+        store
+            .insert_row([c, "<https://example.org/r>", &node(0)])
+            .unwrap();
+        run(&store, true);
     }
 
     #[test]

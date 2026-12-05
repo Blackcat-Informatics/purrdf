@@ -102,7 +102,7 @@ mod session;
 mod stratum;
 pub(crate) use chase_join::{ChaseJoinBody, ChaseJoinProgress, ChaseJoinRound, ChaseJoinSolutions};
 pub use evidence::NegationScope;
-pub(crate) use frozen::{FrozenDecision, FrozenHead, frozen_closure_in};
+pub(crate) use frozen::{FrozenDecision, FrozenHead, FrozenProgram, frozen_closure_in};
 pub use maintained::{
     DeltaResult, Maintained, MaintenanceError, ModelDelta, PreparationPause, PreparationProgress,
     RelationProgress,
@@ -803,6 +803,8 @@ struct StepGovernor<'s> {
     allowance: u64,
     /// Candidates enumerated so far.
     consumed: u64,
+    /// Frozen proof searches also debit cursor operations that may yield no candidate.
+    meter_traversal: bool,
     /// Whether a join consumer reads native antecedent rows from its solutions.
     capture_sources: bool,
     /// Actual binary cursor rows, before semi-naive filtering, for complexity checks.
@@ -829,6 +831,7 @@ impl<'s> StepGovernor<'s> {
         Self {
             allowance,
             consumed: 0,
+            meter_traversal: false,
             capture_sources: true,
             #[cfg(test)]
             row_visits: 0,
@@ -911,6 +914,7 @@ impl<'s> StepGovernor<'s> {
         Self {
             allowance: self.allowance,
             consumed: 0,
+            meter_traversal: self.meter_traversal,
             capture_sources: self.capture_sources,
             #[cfg(test)]
             row_visits: 0,

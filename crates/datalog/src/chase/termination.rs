@@ -4,8 +4,9 @@
 //! Governed, program-bound acyclicity certificates for the native chase.
 
 use super::{ChaseError, ChaseOutcome, ChaseSchedule, ChaseTermination};
-use crate::clause::{ClauseAtom, ClauseTerm, DlClause, HeadDisjunct};
+use crate::clause::{ClauseAtom, ClauseTerm, DlClause, HeadDisjunct, ReadSource};
 use crate::dictionary::try_map_row;
+use crate::plan::RulePlan;
 use crate::seminaive::EvalOptions;
 use crate::stop::{StopSignal, is_stopped};
 use crate::store::{Arity, RelationStore, StoreShape, TermInterner};
@@ -279,6 +280,65 @@ impl Meter<'_> {
             }
             _ => Err(self.exhausted()),
         }
+    }
+
+    fn plan<const N: usize, A: Admission + ?Sized>(
+        &mut self,
+        rule: &DlClause<N>,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<RulePlan<N>, TerminationError> {
+        self.native(memory, |memory| RulePlan::for_rule_in(rule, memory))
+    }
+
+    fn native<A: Admission + ?Sized, T>(
+        &mut self,
+        memory: &mut Memory<'_, A>,
+        operation: impl FnOnce(
+            &mut Memory<'_, PlanningAdmission<'_, '_, '_, A>>,
+        ) -> Result<T, StorageError>,
+    ) -> Result<T, TerminationError> {
+        memory.with_account(|original, live| {
+            let mut account = PlanningAdmission {
+                original,
+                meter: self,
+                refusal: None,
+            };
+            let mut native = Memory::resume(&mut account, live);
+            let plan = operation(&mut native);
+            let live = native.admitted_bytes();
+            let result =
+                plan.map_err(|error| account.refusal.unwrap_or(TerminationError::Storage(error)));
+            (result, live)
+        })
+    }
+}
+
+/// Lend the original layout account while the native planner consumes the
+/// same work and cancellation authority as the rest of the proof.
+struct PlanningAdmission<'a, 'm, 's, A: Admission + ?Sized> {
+    original: &'a mut A,
+    meter: &'m mut Meter<'s>,
+    refusal: Option<TerminationError>,
+}
+
+impl<A: Admission + ?Sized> Admission for PlanningAdmission<'_, '_, '_, A> {
+    fn progress_enabled(&self) -> bool {
+        true
+    }
+
+    fn checkpoint(&mut self, units: u64) -> Result<(), StorageError> {
+        if let Err(error) = self.meter.charge_u64(units) {
+            self.refusal.get_or_insert(error);
+            return Err(StorageError::AdmissionFailed);
+        }
+        if self.original.progress_enabled() {
+            self.original.checkpoint(units)?;
+        }
+        Ok(())
+    }
+
+    fn resize(&mut self, live: usize) -> Result<(), StorageError> {
+        self.original.resize(live)
     }
 }
 
@@ -771,8 +831,7 @@ fn check_joint_fragment<const N: usize>(
 ) -> Result<(), TerminationError> {
     for (index, clause) in program.iter().enumerate() {
         meter.charge(1)?;
-        if clause.reads_base()
-            || clause.is_guarded()
+        if clause.is_guarded()
             || clause.head_disjuncts().len() != 1
             || clause.head_atoms().next().is_none()
         {
@@ -780,7 +839,7 @@ fn check_joint_fragment<const N: usize>(
         }
         for atom in clause.body() {
             meter.charge(1)?;
-            if atom.is_negated() {
+            if atom.is_negated() || atom.read_source() == ReadSource::Base {
                 return Err(TerminationError::UnsupportedJointFragment { clause: index });
             }
         }
@@ -1841,6 +1900,68 @@ mod tests {
                 Err(TerminationError::Stopped { .. })
             ));
         }
+    }
+
+    #[test]
+    fn selector_planning_preserves_typed_refusal_and_the_original_account() {
+        let rule = rule();
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let source = memory.string("unrelated admitted proof source").unwrap();
+        let before = memory.admitted_bytes();
+        let signal = StopAfter {
+            polls: AtomicUsize::new(0),
+            cut: usize::MAX,
+        };
+        let mut measure = Meter {
+            work: 0,
+            limits: AnalysisLimits::default(),
+            stop: Some(&signal),
+        };
+        let plan = measure.plan(&rule, &mut memory).unwrap();
+        let retained = memory.admitted_bytes() - before;
+        drop(plan);
+        memory.release_bytes(retained).unwrap();
+
+        let mut exact = Meter {
+            work: 0,
+            limits: AnalysisLimits { work: measure.work },
+            stop: None,
+        };
+        let plan = exact.plan(&rule, &mut memory).unwrap();
+        assert_eq!(exact.work, measure.work);
+        assert_eq!(memory.admitted_bytes() - before, retained);
+        drop(plan);
+        memory.release_bytes(retained).unwrap();
+
+        let mut short = Meter {
+            work: 0,
+            limits: AnalysisLimits {
+                work: measure.work - 1,
+            },
+            stop: None,
+        };
+        assert!(matches!(
+            short.plan(&rule, &mut memory),
+            Err(TerminationError::WorkExhausted { .. })
+        ));
+        assert_eq!(memory.admitted_bytes(), before);
+        let stop = StopAfter {
+            polls: AtomicUsize::new(0),
+            cut: signal.polls.load(AtomicOrdering::Relaxed) / 2,
+        };
+        let mut canceled = Meter {
+            work: 0,
+            limits: AnalysisLimits::default(),
+            stop: Some(&stop),
+        };
+        assert!(matches!(
+            canceled.plan(&rule, &mut memory),
+            Err(TerminationError::Stopped { work }) if work > 0
+        ));
+        assert_eq!(memory.admitted_bytes(), before);
+        memory.release_string(source).unwrap();
+        assert_eq!(memory.admitted_bytes(), 0);
     }
 
     struct Account {
