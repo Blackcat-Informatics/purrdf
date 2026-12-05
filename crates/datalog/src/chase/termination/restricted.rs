@@ -619,9 +619,17 @@ fn frozen_row<const N: usize>(
     try_map_row(atom.terms(), |term: &ClauseTerm| {
         meter.charge(1)?;
         if let Some(value) = Constant::of(term) {
-            Ok(locate(&domain.constants, |candidate| {
+            let index = locate(&domain.constants, |candidate| {
                 candidate.compare(&value, meter)
-            })? as u64)
+            })?;
+            let candidate = domain
+                .constants
+                .get(index)
+                .ok_or(TerminationError::InvalidEvidence)?;
+            if !candidate.compare(&value, meter)?.is_eq() {
+                return Err(TerminationError::InvalidEvidence);
+            }
+            Ok(index as u64)
         } else {
             pin(term.variable().ok_or(TerminationError::InvalidEvidence)?)
         }

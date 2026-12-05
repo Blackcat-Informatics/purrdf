@@ -1164,6 +1164,9 @@ impl<I: TermIdentity> Relation<I> {
 
     /// Whether a tuple with these interned terms is present — a galloping probe of each
     /// sorted batch plus a linear scan of the tail (no hashing).
+    // Keep the unmetered probe as the assembly audit boundary for full-width
+    // key comparisons and counted matches in the mutable tail.
+    #[inline(never)]
     fn contains(&self, subject: I, object: I) -> bool {
         self.contains_in(subject, object, &mut purrdf_lex::control::Unmetered)
             .unwrap_or_else(|never| match never {})
