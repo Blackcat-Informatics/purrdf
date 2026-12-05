@@ -22,10 +22,10 @@ where
     /// suspended frames and the completed result. The native pass plans,
     /// delta indexes, private positive joins and head probes, paused outer frame,
     /// source receipt, witness registry and label buffers, staged facts,
-    /// completed derivations and their projection, and model row publication
-    /// use this account. The seed's existing sealed batches and lexical
-    /// dictionary remain resident, as does an inherited dense row log
-    /// until an append replaces its backing. Model preparation does not prebuild
+    /// completed derivations and their projection, and new model rows and
+    /// lexical terms use this account. The seed's existing sealed batches
+    /// and spellings remain resident. Inherited dense row and lexical index
+    /// capacity remains resident until growth replaces it. Model preparation does not prebuild
     /// maintenance object permutations for seed batches.
     ///
     /// # Errors
@@ -67,6 +67,7 @@ where
             &mut memory,
         )?;
         session.model_preparation = Some(memory.boxed(crate::chase::ModelPreparation::default())?);
+        session.state.model_terms = Some(crate::store::OwnedTermMint::default());
         session.live_bytes = memory.admitted_bytes();
         Ok(OwnedSourceChaseSession { session, admission })
     }

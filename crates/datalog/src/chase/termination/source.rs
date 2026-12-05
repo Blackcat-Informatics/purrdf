@@ -655,10 +655,11 @@ mod tests {
                 .resume_publication(&mut input, &mut memory, |_| true)
                 .unwrap()
         );
+        let mut mint = crate::store::OwnedTermMint::default();
         for fact in derived {
             assert!(
                 input
-                    .insert_row_in(Arity::<4>::fact_terms(fact), &mut memory)
+                    .insert_owned_model_row_in(Arity::<4>::fact_terms(fact), &mut memory, &mut mint)
                     .unwrap()
                     .is_some()
             );
@@ -1082,13 +1083,20 @@ mod tests {
             .flat_map(Arity::<4>::fact_terms)
             .map(str::len)
             .sum::<usize>();
+        // Replay from the same cloned backing shape. The resident seed may
+        // have spare term slots that its exact-size clone does not retain.
+        let model_bytes = model_row_bytes(input.clone(), sealed.derived());
+        assert_eq!(
+            sealed.facts().row_count(),
+            input.row_count() + sealed.derived().len()
+        );
         assert_eq!(
             live.get(),
             size_of::<SourceBinding>()
                 + size_of_val(sealed.derived())
                 + sealed.derivation_backing_bytes()
                 + 2 * surfaces
-                + model_row_bytes(input, sealed.derived()),
+                + model_bytes,
         );
         drop(sealed);
         assert_eq!(live.get(), 0);

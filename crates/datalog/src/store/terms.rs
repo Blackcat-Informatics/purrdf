@@ -7,7 +7,13 @@ use super::{
     DictionaryError, DictionaryTerm, Memory, Resident, StorageError, TermDictionary, TermId,
     TermInterner, surface_hash, try_map_row,
 };
+use crate::allocation::{
+    construct_in, flush_retired_bytes, grow_resident_array, record_factory_retirement,
+    reserve_array_growth,
+};
 use core::fmt;
+use purrdf_core::hash::{hash_table_retained_bound, reserve_table_with_memory};
+use purrdf_lex::allocation::Admission;
 use purrdf_lex::allocation::OrderedTable;
 
 #[derive(Debug)]
@@ -93,16 +99,15 @@ impl TermArena {
             }
         }
     }
-    pub(super) fn pop(&mut self, id: TermId) {
+    pub(super) fn pop(&mut self, id: TermId) -> String {
         match self {
-            Self::Dense(values) => {
-                values.pop().expect("rolling back a newly minted term");
-            }
+            Self::Dense(values) => values.pop().expect("rolling back a newly minted term"),
             Self::Sparse { values, next } => {
-                values
+                let value = values
                     .remove(&id)
                     .expect("only unpublished contiguous terms are rolled back");
                 *next -= 1;
+                value
             }
         }
     }
@@ -278,10 +283,195 @@ impl InternOwner for ReclaimingInterner {
     }
 }
 
+pub(super) trait RowMint<D: TermDictionary> {
+    fn transaction<A: Admission + ?Sized, T, const N: usize>(
+        &mut self,
+        dictionary: &mut D,
+        terms: [DictionaryTerm<'_, D::Id>; N],
+        memory: &mut Memory<'_, A>,
+        validate: impl FnOnce(
+            &D,
+            [D::Id; N],
+            &mut Memory<'_, A>,
+        ) -> Result<T, DictionaryError<D::Error>>,
+    ) -> Result<T, DictionaryError<D::Error>>;
+}
+
+pub(super) struct ResidentMint;
+
+impl<D: TermDictionary> RowMint<D> for ResidentMint {
+    fn transaction<A: Admission + ?Sized, T, const N: usize>(
+        &mut self,
+        dictionary: &mut D,
+        terms: [DictionaryTerm<'_, D::Id>; N],
+        memory: &mut Memory<'_, A>,
+        validate: impl FnOnce(
+            &D,
+            [D::Id; N],
+            &mut Memory<'_, A>,
+        ) -> Result<T, DictionaryError<D::Error>>,
+    ) -> Result<T, DictionaryError<D::Error>> {
+        dictionary.with_interned(terms, |dictionary, ids| validate(dictionary, ids, memory))
+    }
+}
+
+/// Mutable accounting state for a permanent native dictionary during owned model publication.
+/// The caller supplied the seed, so its resident backing is not refunded from this account.
+#[derive(Debug, Default)]
+pub(crate) struct OwnedTermMint {
+    owns_slots: bool,
+    owns_table: bool,
+    retired: usize,
+}
+
+impl RowMint<TermInterner> for OwnedTermMint {
+    fn transaction<A: Admission + ?Sized, T, const N: usize>(
+        &mut self,
+        dictionary: &mut TermInterner,
+        terms: [DictionaryTerm<'_, TermId>; N],
+        memory: &mut Memory<'_, A>,
+        validate: impl FnOnce(
+            &TermInterner,
+            [TermId; N],
+            &mut Memory<'_, A>,
+        ) -> Result<T, DictionaryError<core::convert::Infallible>>,
+    ) -> Result<T, DictionaryError<core::convert::Infallible>> {
+        flush_retired_bytes(&mut self.retired, memory)?;
+        let mut terms_memory = TermMemory::Original { mint: self, memory };
+        intern_transaction_with(
+            dictionary,
+            terms,
+            &mut terms_memory,
+            |dictionary, ids, memory| {
+                let TermMemory::Original { memory, .. } = memory else {
+                    unreachable!("the model retains its original term owner");
+                };
+                validate(dictionary, ids, memory)
+            },
+        )
+    }
+}
+
+pub(super) enum TermMemory<'a, 's, A: Admission + ?Sized> {
+    Resident,
+    Original {
+        mint: &'a mut OwnedTermMint,
+        memory: &'a mut Memory<'s, A>,
+    },
+}
+
+impl<A: Admission + ?Sized> TermMemory<'_, '_, A> {
+    pub(super) fn admit_term(
+        &mut self,
+        dictionary: &mut TermInterner,
+        surface: &str,
+    ) -> Result<String, StorageError> {
+        let Self::Original { mint, memory } = self else {
+            dictionary.surfaces.reserve()?;
+            let surfaces = &dictionary.surfaces;
+            dictionary
+                .by_surface
+                .try_reserve(1, |&id| {
+                    surface_hash(surfaces.get(id).expect("a retained indexed surface"))
+                })
+                .map_err(|_| StorageError::AllocationFailed)?;
+            return Memory::new(&mut Resident).string(surface);
+        };
+        let TermArena::Dense(slots) = &mut dictionary.surfaces else {
+            unreachable!("the source-owned model uses permanent dense term IDs");
+        };
+        let required = slots
+            .len()
+            .checked_add(1)
+            .ok_or(StorageError::SizeOverflow)?;
+        if required > slots.capacity() {
+            if mint.owns_slots {
+                reserve_array_growth(slots, required, memory, &mut mint.retired)?;
+            } else {
+                grow_resident_array(slots, required, memory, &mut mint.retired)?;
+                mint.owns_slots = true;
+            }
+        }
+        let surfaces = &dictionary.surfaces;
+        let table = &mut dictionary.by_surface;
+        let hash =
+            |&id: &TermId| surface_hash(surfaces.get(id).expect("a retained indexed surface"));
+        if required > table.capacity() {
+            if mint.owns_table {
+                let old = hash_table_retained_bound(table).ok_or(StorageError::SizeOverflow)?;
+                let before = memory.admitted_bytes();
+                let result = reserve_table_with_memory(table, required, hash, memory);
+                if result.is_err() {
+                    let next =
+                        hash_table_retained_bound(table).ok_or(StorageError::SizeOverflow)?;
+                    record_factory_retirement(
+                        &mut mint.retired,
+                        before,
+                        old,
+                        next,
+                        memory.admitted_bytes(),
+                    );
+                }
+                result?;
+            } else {
+                // This is the first owned layout. The displaced seed index is
+                // resident and cannot be refunded from the original account.
+                let replacement = construct_in(memory, &mut mint.retired, |memory| {
+                    let mut replacement = super::HashTable::new();
+                    if memory.admission().progress_enabled() {
+                        memory.admission_mut().checkpoint(table.len() as u64)?;
+                    }
+                    reserve_table_with_memory(&mut replacement, required, hash, memory)?;
+                    for &id in table.iter() {
+                        replacement.insert_unique(hash(&id), id, hash);
+                    }
+                    Ok(replacement)
+                })?;
+                *table = replacement;
+                mint.owns_table = true;
+            }
+        }
+        construct_in(memory, &mut mint.retired, |memory| {
+            memory.string_with_progress(surface)
+        })
+    }
+
+    pub(super) fn retire_term(&mut self, value: String) {
+        if let Self::Original { mint, memory } = self {
+            let bytes = value.capacity();
+            if memory.release_string(value).is_err() {
+                // The string has died, but a refused shrink remains charged.
+                mint.retired = mint
+                    .retired
+                    .checked_add(bytes)
+                    .expect("retired term bytes fit their grant");
+            }
+        }
+    }
+}
+
 pub(super) fn intern_transaction<O: InternOwner, T, const N: usize>(
     owner: &mut O,
     terms: [DictionaryTerm<'_, TermId>; N],
     validate: impl FnOnce(&O, [TermId; N]) -> Result<T, DictionaryError<O::Error>>,
+) -> Result<T, DictionaryError<O::Error>> {
+    intern_transaction_with(
+        owner,
+        terms,
+        &mut TermMemory::<Resident>::Resident,
+        |owner, ids, _| validate(owner, ids),
+    )
+}
+
+fn intern_transaction_with<O: InternOwner, A: Admission + ?Sized, T, const N: usize>(
+    owner: &mut O,
+    terms: [DictionaryTerm<'_, TermId>; N],
+    memory: &mut TermMemory<'_, '_, A>,
+    validate: impl FnOnce(
+        &O,
+        [TermId; N],
+        &mut TermMemory<'_, '_, A>,
+    ) -> Result<T, DictionaryError<O::Error>>,
 ) -> Result<T, DictionaryError<O::Error>> {
     let checkpoint = owner.core().surfaces.next();
     let result = (|| {
@@ -292,15 +482,15 @@ pub(super) fn intern_transaction<O: InternOwner, T, const N: usize>(
             }
             DictionaryTerm::Surface(surface) => owner
                 .core_mut()
-                .intern(surface)
+                .intern_with(surface, memory)
                 .map_err(DictionaryError::Storage),
         })?;
-        validate(owner, ids)
+        validate(owner, ids, memory)
     })();
     if result.is_err() {
         owner
             .core_mut()
-            .rollback_to(checkpoint)
+            .rollback_to(checkpoint, memory)
             .map_err(DictionaryError::Storage)?;
     }
     result
@@ -371,6 +561,78 @@ impl crate::dictionary::ReclaimDictionary for ReclaimingInterner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn original_native_mint_refuses_and_rolls_back_without_renumbering_the_seed() {
+        use purrdf_lex::allocation::Ceiling;
+        let mut dictionary = TermInterner::default();
+        let seed = dictionary.intern("seed").unwrap();
+        let mut mint = OwnedTermMint::default();
+        let mut ceiling = Ceiling(0);
+        let mut memory = Memory::new(&mut ceiling);
+        let source = [
+            DictionaryTerm::Id(seed),
+            DictionaryTerm::Surface("fresh"),
+            DictionaryTerm::Surface("fresh"),
+        ];
+        let refused = mint.transaction(&mut dictionary, source, &mut memory, |_, ids, _| Ok(ids));
+        assert_eq!(
+            refused,
+            Err(DictionaryError::Storage(StorageError::AdmissionFailed))
+        );
+        assert!(dictionary.lookup("fresh").is_none());
+        assert_eq!(memory.admitted_bytes(), 0);
+
+        memory.admission_mut().0 = usize::MAX;
+        let refused = mint.transaction(
+            &mut dictionary,
+            source,
+            &mut memory,
+            |original, ids, memory| {
+                assert_eq!(ids[0], seed);
+                assert_eq!(original.resolve(ids[1]), "fresh");
+                assert_eq!(ids[1], ids[2]);
+                assert_eq!(memory.admitted_bytes(), "fresh".len());
+                Err::<(), _>(DictionaryError::Storage(StorageError::AdmissionFailed))
+            },
+        );
+        assert_eq!(
+            refused,
+            Err(DictionaryError::Storage(StorageError::AdmissionFailed))
+        );
+        assert!(dictionary.lookup("fresh").is_none());
+        assert_eq!(memory.admitted_bytes(), 0);
+
+        let ids = mint
+            .transaction(&mut dictionary, source, &mut memory, |_, ids, _| Ok(ids))
+            .unwrap();
+        assert_eq!(ids[0], seed);
+        assert_eq!(ids[1].index(), seed.index() + 1);
+        assert_eq!(ids[1], ids[2]);
+        let mut surfaces = "fresh".len();
+        for n in 0..32 {
+            let name = format!("fresh/{n}");
+            mint.transaction(
+                &mut dictionary,
+                [DictionaryTerm::Surface(&name)],
+                &mut memory,
+                |_, ids, _| Ok(ids),
+            )
+            .unwrap();
+            surfaces += name.len();
+        }
+        let TermArena::Dense(slots) = &dictionary.surfaces else {
+            panic!("the source dictionary remains dense");
+        };
+        let bytes = slots.capacity() * size_of::<String>()
+            + hash_table_retained_bound(&dictionary.by_surface).unwrap()
+            + surfaces;
+        assert_eq!(dictionary.lookup("seed"), Some(seed));
+        assert_eq!(memory.admitted_bytes(), bytes);
+        drop(dictionary);
+        memory.release_bytes(bytes).unwrap();
+        assert_eq!(memory.admitted_bytes(), 0);
+    }
 
     #[test]
     fn fresh_lexical_churn_reuses_storage_without_reusing_identities() {

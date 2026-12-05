@@ -1346,6 +1346,7 @@ where
 {
     /// The accumulated store: the seeded EDB plus everything derived so far.
     store: RelationStore<TermInterner, N>,
+    model_terms: Option<crate::store::OwnedTermMint>,
     /// Every derived fact with its producing clause, in commit order.
     derivations: Vec<ChaseDerivation<N>>,
     /// Optional firing evidence, indexed by committed derivation position.
@@ -2007,6 +2008,7 @@ where
         let witness_literals = authored_witness_literals(program, memory)?;
         let state = ChaseState {
             store: edb,
+            model_terms: None,
             derivations: Vec::new(),
             proofs: record.then(Vec::new),
             witnesses: WitnessBuilder::default(),
@@ -2821,7 +2823,11 @@ where
                             memory.reserve_for_push(proofs)?;
                         }
                         memory.reserve_for_push(&mut state.derivations)?;
-                        state.store.insert_row_in(row, memory)?;
+                        if let Some(mint) = &mut state.model_terms {
+                            state.store.insert_owned_model_row_in(row, memory, mint)?;
+                        } else {
+                            state.store.insert_row_in(row, memory)?;
+                        }
                         let head = pending.pop().expect("the admitted derivation was peeked");
                         state.derivations.push(ChaseDerivation {
                             fact: head.fact,
@@ -3904,6 +3910,7 @@ mod tests {
         let options = EvalOptions::default();
         let mut state = ChaseState {
             store: edb(),
+            model_terms: None,
             derivations: Vec::new(),
             proofs: None,
             witnesses: WitnessBuilder::default(),
