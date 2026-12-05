@@ -110,8 +110,8 @@
 //!
 //! # Determinism
 //!
-//! Every map and set that reaches an output is a `BTreeMap`/`BTreeSet`. A round's pending
-//! facts are accumulated in a `BTreeMap<ShapeFact<N>, clause index>`, so they are committed in total
+//! Every map that reaches an output iterates in lexical order. A round's pending
+//! facts are accumulated in a `BTreeMap`, so they are committed in total
 //! lexical `(subject, predicate, object, graph)` order regardless of which clause produced
 //! them or in which order the join enumerated rows, and a fact several clauses derive is
 //! credited to the lowest authored index rather than to whichever ran first. A witness
@@ -119,10 +119,12 @@
 //! no wall clock, no RNG, no filesystem and no thread: the module is
 //! `wasm32-unknown-unknown`-clean.
 
+use purrdf_core::hash::{hash_table_retained_bound, reserve_table_with_memory, table::HashTable};
 use purrdf_hash::Domain;
+use purrdf_hash::fixed::hash_one;
 use purrdf_hash::frame::frame_le_into;
 use purrdf_lex::allocation::{Admission, Memory, Resident, StorageError, shared::Shared};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::clause::{ClauseAtom, ClauseTerm, DlClause, HeadDisjunct, HeadForm};
@@ -281,13 +283,7 @@ impl fmt::Display for ChaseTermination {
 /// The repository renders a blank node as `_:<scope ordinal>.<label>`, and scope `0` is the
 /// default scope. A chase witness belongs to the dataset being closed, so it is minted
 /// there rather than into a scope of its own.
-const WITNESS_SCOPE: &str = "0";
-
-/// The first character of every witness label.
-///
-/// A leading letter keeps the label a well-formed blank-node label whatever the digest
-/// happens to start with, and it makes a witness visually identifiable in a fact dump.
-const WITNESS_LABEL_PREFIX: char = 'w';
+const WITNESS_SURFACE_PREFIX: &[u8] = b"_:0.w";
 
 /// How many digest bytes a witness label carries (rendered as twice as many hex digits).
 const WITNESS_LABEL_BYTES: usize = 16;
@@ -356,39 +352,67 @@ impl WitnessAddress {
 /// bytes it holds, and the encoding is injective. The surface is a deterministic,
 /// collision-resistant function of the address alone, identical on every target. The
 /// original domain remains exact for unoccupied labels.
-fn witness_digest(address: &WitnessAddress) -> purrdf_hash::blake3::Hash {
+fn witness_digest<'a>(
+    clause: usize,
+    ordinal: usize,
+    salt: u64,
+    frontier: impl ExactSizeIterator<Item = &'a str>,
+) -> purrdf_hash::blake3::Hash {
     let mut hasher = purrdf_hash::blake3::RecordHasher::new();
-    let domain = if address.salt == 0 {
+    let domain = if salt == 0 {
         WITNESS_DIGEST_TAG
     } else {
         WITNESS_ESCAPE_TAG
     };
     frame_le_into(&mut hasher, domain.as_bytes());
-    if address.salt != 0 {
-        hasher.update(&address.salt.to_le_bytes());
+    if salt != 0 {
+        hasher.update(&salt.to_le_bytes());
     }
-    hasher.update(&(address.clause as u64).to_le_bytes());
-    hasher.update(&(address.ordinal as u64).to_le_bytes());
-    hasher.update(&(address.frontier.len() as u64).to_le_bytes());
-    for value in &address.frontier {
+    hasher.update(&(clause as u64).to_le_bytes());
+    hasher.update(&(ordinal as u64).to_le_bytes());
+    hasher.update(&(frontier.len() as u64).to_le_bytes());
+    for value in frontier {
         frame_le_into(&mut hasher, value.as_bytes());
     }
     hasher.finalize()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct WitnessSurface([u8; WITNESS_SURFACE_PREFIX.len() + 2 * WITNESS_LABEL_BYTES]);
+
+impl fmt::Debug for WitnessSurface {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl WitnessSurface {
+    fn from_digest(digest: purrdf_hash::blake3::Hash) -> Self {
+        let mut surface = Self([0; WITNESS_SURFACE_PREFIX.len() + 2 * WITNESS_LABEL_BYTES]);
+        let (prefix, label) = surface.0.split_at_mut(WITNESS_SURFACE_PREFIX.len());
+        prefix.copy_from_slice(WITNESS_SURFACE_PREFIX);
+        purrdf_hash::hex::encode_to_slice(&digest.as_bytes()[..WITNESS_LABEL_BYTES], label)
+            .expect("the witness label holds exactly two hex digits per byte");
+        surface
+    }
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.0).expect("witness surfaces use only ASCII prefix and hex bytes")
+    }
+
+    fn of_address(address: &WitnessAddress) -> Self {
+        Self::from_digest(witness_digest(
+            address.clause,
+            address.ordinal,
+            address.salt,
+            address.frontier.iter().map(String::as_str),
+        ))
+    }
+}
+
+#[cfg(test)]
 fn witness_surface(address: &WitnessAddress) -> Result<String, StorageError> {
-    let digest = witness_digest(address);
-    let mut surface = String::new();
-    Memory::new(&mut Resident).reserve_string(
-        &mut surface,
-        "_:.".len() + WITNESS_SCOPE.len() + 1 + 2 * WITNESS_LABEL_BYTES,
-    )?;
-    surface.push_str("_:");
-    surface.push_str(WITNESS_SCOPE);
-    surface.push('.');
-    surface.push(WITNESS_LABEL_PREFIX);
-    purrdf_hash::hex::encode_into(&digest.as_bytes()[..WITNESS_LABEL_BYTES], &mut surface);
-    Ok(surface)
+    Memory::new(&mut Resident).string(WitnessSurface::of_address(address).as_str())
 }
 
 /// The witnesses one chase invented, keyed by blank-node surface.
@@ -401,52 +425,134 @@ fn witness_surface(address: &WitnessAddress) -> Result<String, StorageError> {
 /// witness and the round's fact set deduplicates. Without idempotence each re-derivation
 /// would invent a fresh null and the fixpoint would never close.
 ///
-/// **Deterministic**: a `BTreeMap`, so every sweep is sorted. The key is a content digest,
+/// **Deterministic**: completed registries store their witnesses in lexical order. The key is a content digest,
 /// with further deterministic candidates if a term already owns the original label.
 #[derive(Debug, Clone, Default)]
 pub struct SkolemRegistry {
-    /// Witness surface → the address it was minted against.
-    witnesses: BTreeMap<String, WitnessAddress>,
+    witnesses: Vec<(WitnessSurface, WitnessAddress)>,
 }
 
-impl SkolemRegistry {
+/// The mutable phase looks up exact lexical keys through a compact slot index.
+/// Finishing needs only the same entries, sorted in place without the index.
+#[derive(Debug, Default)]
+struct WitnessBuilder {
+    witnesses: Vec<(WitnessSurface, WitnessAddress)>,
+    by_surface: HashTable<usize>,
+}
+
+impl WitnessBuilder {
+    fn find(&self, surface: &[u8], hash: u64) -> Option<&WitnessAddress> {
+        let &index = self.by_surface.find(hash, |&index| {
+            self.witnesses[index].0.0.as_slice() == surface
+        })?;
+        Some(&self.witnesses[index].1)
+    }
+
+    fn explain(&self, surface: &str) -> Option<&WitnessAddress> {
+        if surface.len() != size_of::<WitnessSurface>() {
+            return None;
+        }
+        self.find(surface.as_bytes(), hash_one(surface.as_bytes()))
+    }
+
     /// Mint — or recover — the witness for `address`, returning its blank-node surface.
-    fn mint(
+    fn mint<'a, A: Admission + ?Sized>(
         &mut self,
-        mut address: WitnessAddress,
+        clause: usize,
+        ordinal: usize,
+        frontier: impl ExactSizeIterator<Item = &'a str> + Clone,
         occupied: impl Fn(&str) -> bool,
-    ) -> Result<String, StorageError> {
+        memory: &mut Memory<'_, A>,
+    ) -> Result<WitnessSurface, StorageError> {
+        let mut salt = 0;
         loop {
-            let surface = witness_surface(&address)?;
-            match self.witnesses.get(&surface) {
-                Some(previous) if *previous == address => return Ok(surface),
-                None if !occupied(&surface) => {
-                    self.witnesses
-                        .insert(Memory::new(&mut Resident).string(&surface)?, address);
+            let surface = WitnessSurface::from_digest(witness_digest(
+                clause,
+                ordinal,
+                salt,
+                frontier.clone(),
+            ));
+            let hash = hash_one(surface.0.as_slice());
+            match self.find(&surface.0, hash) {
+                Some(previous)
+                    if previous.clause == clause
+                        && previous.ordinal == ordinal
+                        && previous.salt == salt
+                        && previous
+                            .frontier
+                            .iter()
+                            .map(String::as_str)
+                            .eq(frontier.clone()) =>
+                {
+                    return Ok(surface);
+                }
+                None if !occupied(surface.as_str()) => {
+                    let index = self.witnesses.len();
+                    let slot_hash = |&slot: &usize| hash_one(self.witnesses[slot].0.0.as_slice());
+                    reserve_table_with_memory(
+                        &mut self.by_surface,
+                        index.checked_add(1).ok_or(StorageError::SizeOverflow)?,
+                        slot_hash,
+                        memory,
+                    )?;
+                    memory.reserve_for_push(&mut self.witnesses)?;
+                    let frontier =
+                        memory.try_map(frontier, |value, memory| memory.string(value))?;
+                    self.witnesses.push((
+                        surface,
+                        WitnessAddress {
+                            clause,
+                            ordinal,
+                            frontier,
+                            salt,
+                        },
+                    ));
+                    self.by_surface.insert_unique(hash, index, |&slot| {
+                        hash_one(self.witnesses[slot].0.0.as_slice())
+                    });
                     return Ok(surface);
                 }
                 _ => {
-                    address.salt = address
-                        .salt
-                        .checked_add(1)
-                        .ok_or(StorageError::SizeOverflow)?;
+                    salt = salt.checked_add(1).ok_or(StorageError::SizeOverflow)?;
                 }
             }
         }
     }
 
+    fn finish<A: Admission + ?Sized>(
+        self,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<SkolemRegistry, StorageError> {
+        let Self {
+            mut witnesses,
+            by_surface,
+        } = self;
+        let index_bytes =
+            hash_table_retained_bound(&by_surface).ok_or(StorageError::SizeOverflow)?;
+        drop(by_surface);
+        memory.release_bytes(index_bytes)?;
+        witnesses.sort_unstable_by_key(|entry| entry.0);
+        Ok(SkolemRegistry { witnesses })
+    }
+}
+
+impl SkolemRegistry {
     /// The address behind an invented witness, or `None` if this registry never minted it.
     ///
     /// This is the "explain an invented individual" surface: a witness is a blank node whose
     /// label is a digest and therefore says nothing on its own, but the registry retains the
     /// Skolem-function application — clause, ordinal, frontier binding — that produced it.
     pub fn explain(&self, witness: &str) -> Option<&WitnessAddress> {
-        self.witnesses.get(witness)
+        let index = self
+            .witnesses
+            .binary_search_by(|(candidate, _)| candidate.0.as_slice().cmp(witness.as_bytes()))
+            .ok()?;
+        Some(&self.witnesses[index].1)
     }
 
     /// Every invented witness surface, in sorted order.
     pub fn witnesses(&self) -> impl Iterator<Item = &str> {
-        self.witnesses.keys().map(String::as_str)
+        self.witnesses.iter().map(|(surface, _)| surface.as_str())
     }
 
     /// How many distinct witnesses were invented.
@@ -987,9 +1093,9 @@ fn restrict(solution: &Binding, variables: &[String]) -> Binding {
 /// frontier is bound by the body join, and every existential is bound to a freshly minted
 /// witness before this is reached, so an uncovered variable here is a contradiction in that
 /// check rather than a data state.
-fn ground<const N: usize>(
+fn ground<'a, const N: usize>(
     atom: &ClauseAtom<N>,
-    binding: &Binding,
+    binding: impl Fn(&str) -> Option<&'a str>,
 ) -> Result<ShapeFact<N>, StorageError>
 where
     Arity<N>: StoreShape<N>,
@@ -998,15 +1104,15 @@ where
     let mut memory = Memory::new(&mut resident);
     let mut surfaces = [const { String::new() }; N];
     for (surface, term) in surfaces.iter_mut().zip(atom.terms()) {
-        *surface =
-            match term {
-                ClauseTerm::Var(name) => memory.string(binding.get(name).expect(
+        *surface = match term {
+            ClauseTerm::Var(name) => memory
+                .string(binding(name).expect(
                     "every head variable is a bound frontier variable or a minted witness",
                 ))?,
-                constant => constant
-                    .surface_in(&mut memory)?
-                    .expect("a non-variable term always has a lexical surface"),
-            };
+            constant => constant
+                .surface_in(&mut memory)?
+                .expect("a non-variable term always has a lexical surface"),
+        };
     }
     Ok(Arity::<N>::fact(surfaces))
 }
@@ -1021,6 +1127,8 @@ struct Firing {
     /// The frontier variables, in lexical name order — the FIXED order a witness address's
     /// frontier values are listed in.
     frontier: Vec<String>,
+    /// Name-sorted authored ordinals for wide existential heads.
+    existential_order: Vec<usize>,
 }
 
 impl Firing {
@@ -1037,13 +1145,27 @@ impl Firing {
     }
 }
 
+fn existential_slot(names: &[String], order: &[usize], name: &str) -> Option<usize> {
+    if order.is_empty() {
+        return names.iter().position(|candidate| candidate == name);
+    }
+    order
+        .binary_search_by(|&ordinal| names[ordinal].as_str().cmp(name))
+        .ok()
+        .map(|index| order[index])
+}
+
 /// Decide which clauses the chase fires, refusing every head form it has no semantics for.
 ///
 /// The head form is decided FIRST, because the later checks are defined in terms of a head
 /// the clause may not have: naming an unbound head variable in a clause whose real defect is
 /// that its head is `false` would report a consequence rather than the cause.
-fn plan_firings<const N: usize>(program: &[DlClause<N>]) -> Result<Vec<Firing>, ChaseError> {
-    let mut firings = Vec::with_capacity(program.len());
+fn plan_firings<const N: usize, A: Admission + ?Sized>(
+    program: &[DlClause<N>],
+    memory: &mut Memory<'_, A>,
+) -> Result<Vec<Firing>, ChaseError> {
+    let mut firings = Vec::new();
+    memory.reserve(&mut firings, program.len())?;
     for (clause_index, clause) in program.iter().enumerate() {
         if clause.reads_base() {
             return Err(ChaseError::BaseReadClause {
@@ -1095,13 +1217,19 @@ fn plan_firings<const N: usize>(program: &[DlClause<N>]) -> Result<Vec<Firing>, 
         }
 
         let frontier = clause.frontier_variables();
-        let existentials: BTreeSet<&str> =
-            clause.existentials().iter().map(String::as_str).collect();
+        let existentials = clause.existentials();
+        let mut existential_order = Vec::new();
+        // Avoid an index allocation for the common one- and two-witness heads.
+        if existentials.len() > 2 {
+            memory.reserve(&mut existential_order, existentials.len())?;
+            existential_order.extend(0..existentials.len());
+            existential_order.sort_unstable_by_key(|&ordinal| existentials[ordinal].as_str());
+        }
         for atom in clause.head_atoms() {
             for term in atom.terms() {
                 if let Some(name) = term.variable()
                     && !frontier.contains(name)
-                    && !existentials.contains(name)
+                    && existential_slot(existentials, &existential_order, name).is_none()
                 {
                     return Err(ChaseError::UnboundHeadVariable {
                         clause: clause_index,
@@ -1115,6 +1243,7 @@ fn plan_firings<const N: usize>(program: &[DlClause<N>]) -> Result<Vec<Firing>, 
             clause: clause_index,
             generative: !clause.existentials().is_empty(),
             frontier: frontier.into_iter().collect(),
+            existential_order,
         });
     }
     Ok(firings)
@@ -1133,7 +1262,7 @@ where
     /// Optional firing evidence, indexed by committed derivation position.
     proofs: Option<Vec<ChaseFiring<N>>>,
     /// The witnesses invented so far.
-    witnesses: SkolemRegistry,
+    witnesses: WitnessBuilder,
     /// The candidate-solution meter.
     meter: StepMeter,
     /// The limits in force.
@@ -1624,6 +1753,10 @@ where
 /// Progress under caller-replaceable logical ceilings.
 #[derive(Debug)]
 #[non_exhaustive]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "the public by-value continuation avoids another allocation on each suspension"
+)]
 pub enum ChaseAdvance<'p, const N: usize = 4>
 where
     Arity<N>: StoreShape<N>,
@@ -1673,7 +1806,7 @@ where
         schedule: ChaseSchedule,
         memory: &mut Memory<'_, A>,
     ) -> Result<Self, ChaseError> {
-        let mut firings = plan_firings(program)?;
+        let mut firings = plan_firings(program, memory)?;
         let before = memory.admitted_bytes();
         let passes = match schedule {
             ChaseSchedule::Interleaved => None,
@@ -1693,12 +1826,12 @@ where
                 Some(passes)
             }
         };
-        let witness_literals = authored_witness_literals(program)?;
+        let witness_literals = authored_witness_literals(program, memory)?;
         let state = ChaseState {
             store: edb,
             derivations: Vec::new(),
             proofs: record.then(Vec::new),
-            witnesses: SkolemRegistry::default(),
+            witnesses: WitnessBuilder::default(),
             meter: StepMeter::new(options.max_join_steps()),
             options: *options,
         };
@@ -1773,7 +1906,8 @@ where
         // facts can add terms, but never turn one into an original seed term.
         let source_terms =
             u64::try_from(seed.interner().len()).map_err(|_| StorageError::SizeOverflow)?;
-        let witness_literals = authored_witness_literals(self.program)?;
+        let witness_literals =
+            authored_witness_literals(self.program, &mut Memory::new(&mut Resident))?;
         for (position, (derivation, proof)) in derived.iter().zip(proofs).enumerate() {
             let Some(clause) = self.program.get(derivation.clause) else {
                 return Err(ChaseProofError::InvalidFiring(position));
@@ -1897,15 +2031,18 @@ where
         let result = round.prepare(&mut session.state, stop_inside, &mut memory);
         let result = result.and_then(|()| {
             round.advance(
-                session.program,
-                &session.firings,
-                &session.witness_literals,
+                RoundRun {
+                    program: session.program,
+                    firings: &session.firings,
+                    witness_literals: &session.witness_literals,
+                    plans: session
+                        .passes
+                        .as_ref()
+                        .map(|passes| passes.plans.as_slice()),
+                    stop,
+                },
                 &mut session.state,
-                session
-                    .passes
-                    .as_ref()
-                    .map(|passes| passes.plans.as_slice()),
-                stop,
+                &mut memory,
             )
         });
         match result {
@@ -1915,6 +2052,7 @@ where
                     passes.finish(round.snapshot_end, changed)
                 });
                 let bytes = round.input.as_ref().map_or(0, ChaseJoinRound::index_bytes)
+                    + round.staged.witness_values.capacity() * size_of::<WitnessSurface>()
                     + saved.as_ref().map_or(0, |_| size_of::<RoundFrame<N>>());
                 drop(saved);
                 drop(inline);
@@ -1947,7 +2085,14 @@ where
         drop(passes);
         memory.release_bytes(bytes)?;
     }
+    memory.release_vec(session.witness_literals)?;
+    for firing in &mut session.firings {
+        memory.release_vec(core::mem::take(&mut firing.existential_order))?;
+    }
+    memory.release_vec(session.firings)?;
     let state = session.state;
+    let budget = state.report();
+    let witnesses = state.witnesses.finish(&mut memory)?;
     // Both public slices retain their original committed ordering.
     let derived = memory.try_map(state.derivations.iter(), |derivation, memory| {
         let terms = Arity::<N>::fact_terms(&derivation.fact);
@@ -1955,11 +2100,11 @@ where
         Ok::<_, StorageError>(Arity::<N>::fact(owned))
     })?;
     Ok(ChaseAdvance::Complete(ChaseOutcome {
-        budget: state.report(),
+        budget,
         facts: state.store,
         derived,
         derivations: state.derivations,
-        witnesses: state.witnesses,
+        witnesses,
         termination: session.termination,
         schedule,
         source_binding: session.source_binding,
@@ -1984,6 +2129,26 @@ type PendingHead<const N: usize> = (usize, Option<ChaseFiring<N>>);
 type PendingHeads<const N: usize> = BTreeMap<ShapeFact<N>, PendingHead<N>>;
 type PendingIter<const N: usize> =
     std::iter::Peekable<std::collections::btree_map::IntoIter<ShapeFact<N>, PendingHead<N>>>;
+
+struct StagedHeads<const N: usize>
+where
+    Arity<N>: StoreShape<N>,
+{
+    pending: PendingHeads<N>,
+    witness_values: Vec<WitnessSurface>,
+}
+
+#[derive(Clone, Copy)]
+struct RoundRun<'a, const N: usize>
+where
+    Arity<N>: StoreShape<N>,
+{
+    program: &'a [DlClause<N>],
+    firings: &'a [Firing],
+    witness_literals: &'a [&'a str],
+    plans: Option<&'a [RulePlan<N>]>,
+    stop: Option<&'a dyn StopSignal>,
+}
 
 enum RoundPhase<const N: usize>
 where
@@ -2032,7 +2197,7 @@ where
     has_new_rows: bool,
     input: Option<ChaseJoinRound>,
     phase: RoundPhase<N>,
-    pending: PendingHeads<N>,
+    staged: StagedHeads<N>,
 }
 
 impl<const N: usize> RoundFrame<N>
@@ -2058,7 +2223,10 @@ where
             has_new_rows,
             input,
             phase: RoundPhase::Body(None),
-            pending: BTreeMap::new(),
+            staged: StagedHeads {
+                pending: BTreeMap::new(),
+                witness_values: Vec::new(),
+            },
         }
     }
 
@@ -2083,22 +2251,28 @@ where
         }
     }
 
-    fn advance(
+    fn advance<A: Admission + ?Sized>(
         &mut self,
-        program: &[DlClause<N>],
-        firings: &[Firing],
-        witness_literals: &[&str],
+        run: RoundRun<'_, N>,
         state: &mut ChaseState<N>,
-        plans: Option<&[RulePlan<N>]>,
-        stop: Option<&dyn StopSignal>,
+        memory: &mut Memory<'_, A>,
     ) -> Result<RoundDone, ChaseError> {
+        let RoundRun {
+            program,
+            firings,
+            witness_literals,
+            plans,
+            stop,
+        } = run;
         let stop_inside = plans.and(stop);
         loop {
             match &mut self.phase {
                 RoundPhase::Body(join) => {
                     if self.firing == self.end {
                         self.phase = RoundPhase::Commit {
-                            heads: core::mem::take(&mut self.pending).into_iter().peekable(),
+                            heads: core::mem::take(&mut self.staged.pending)
+                                .into_iter()
+                                .peekable(),
                             changed: false,
                         };
                         continue;
@@ -2212,10 +2386,11 @@ where
                         stage_firing(
                             firing,
                             clause,
-                            active,
-                            &mut self.pending,
+                            &active,
+                            &mut self.staged,
                             state,
                             witness_literals,
+                            memory,
                         )?;
                     }
                 }
@@ -2266,48 +2441,48 @@ where
     }
 }
 
-fn stage_firing<const N: usize>(
+fn stage_firing<const N: usize, A: Admission + ?Sized>(
     firing: &Firing,
     clause: &DlClause<N>,
-    active: HeadProbe<N>,
-    pending: &mut PendingHeads<N>,
+    active: &HeadProbe<N>,
+    staged: &mut StagedHeads<N>,
     state: &mut ChaseState<N>,
     witness_literals: &[&str],
+    memory: &mut Memory<'_, A>,
 ) -> Result<(), ChaseError>
 where
     Arity<N>: StoreShape<N>,
 {
-    let mut extended = active.frontier;
-    let frontier: Vec<String> = firing
+    let frontier = firing
         .frontier
         .iter()
-        .map(|name| {
-            extended
-                .get(name)
-                .cloned()
-                .expect("a frontier variable is bound by the body join")
-        })
-        .collect();
-    for (ordinal, existential) in clause.existentials().iter().enumerate() {
+        .map(|name| active.frontier[name].as_str());
+    let labels = &mut staged.witness_values;
+    labels.clear();
+    memory.reserve(labels, clause.existentials().len())?;
+    for ordinal in 0..clause.existentials().len() {
         let witness = state.witnesses.mint(
-            WitnessAddress {
-                clause: firing.clause,
-                ordinal,
-                frontier: frontier.clone(),
-                salt: 0,
-            },
+            firing.clause,
+            ordinal,
+            frontier.clone(),
             |surface| {
                 state.store.term_id(surface).is_some()
                     || witness_literals.binary_search(&surface).is_ok()
             },
+            memory,
         )?;
-        extended.insert(existential.clone(), witness);
+        labels.push(witness);
     }
     // First authored producer wins; lexical fact order determines commit order.
     let mut premises = None;
     for (head, atom) in firing.disjunct(clause).atoms().iter().enumerate() {
         if let std::collections::btree_map::Entry::Vacant(entry) =
-            pending.entry(ground(atom, &extended)?)
+            staged.pending.entry(ground(atom, |name| {
+                active.frontier.get(name).map(String::as_str).or_else(|| {
+                    existential_slot(clause.existentials(), &firing.existential_order, name)
+                        .map(|ordinal| labels[ordinal].as_str())
+                })
+            })?)
         {
             let proof = match &active.solution {
                 Some(solution) => {
@@ -2364,7 +2539,7 @@ fn verify_firing<const N: usize>(
     derivation: &ChaseDerivation<N>,
     proof: &ChaseFiring<N>,
     seed: &RelationStore<TermInterner, N>,
-    witnesses: &SkolemRegistry,
+    witnesses: &WitnessBuilder,
     source_contains: impl Fn(&str) -> bool,
 ) -> Result<bool, StorageError>
 where
@@ -2451,11 +2626,10 @@ where
     Ok(true)
 }
 
-fn authored_witness_literals<const N: usize>(
-    program: &[DlClause<N>],
-) -> Result<Vec<&str>, StorageError> {
-    let mut resident = Resident;
-    let mut memory = Memory::new(&mut resident);
+fn authored_witness_literals<'p, const N: usize, A: Admission + ?Sized>(
+    program: &'p [DlClause<N>],
+    memory: &mut Memory<'_, A>,
+) -> Result<Vec<&'p str>, StorageError> {
     let mut reserved = Vec::new();
     for term in program
         .iter()
@@ -2476,22 +2650,15 @@ fn authored_witness_literals<const N: usize>(
 }
 
 fn matches_witness_surface(address: &WitnessAddress, surface: &str) -> bool {
-    let Some(label) = surface
-        .strip_prefix("_:")
-        .and_then(|suffix| suffix.strip_prefix(WITNESS_SCOPE))
-        .and_then(|suffix| suffix.strip_prefix('.'))
-        .and_then(|label| label.strip_prefix(WITNESS_LABEL_PREFIX))
-    else {
-        return false;
-    };
-    let mut decoded = [0; WITNESS_LABEL_BYTES];
-    purrdf_hash::hex::decode_canonical_to_slice(label, &mut decoded) == Ok(decoded.len())
-        && decoded == witness_digest(address).as_bytes()[..WITNESS_LABEL_BYTES]
+    surface.len() == size_of::<WitnessSurface>()
+        && surface.as_bytes().starts_with(WITNESS_SURFACE_PREFIX)
+        && surface.as_bytes() == WitnessSurface::of_address(address).0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     /// The `rdf:type`-shaped predicate a concept assertion lowers through. PurRDF mints no
     /// vocabulary, so the fixture names its own, under `example.org` like every other
@@ -3012,7 +3179,10 @@ mod tests {
                 panic!("the witness should have committed in the first round");
             };
             session.verify_recorded_prefix(seed()).unwrap();
-            let witness = session.state.witnesses.witnesses().next().unwrap();
+            let [(label, _)] = session.state.witnesses.witnesses.as_slice() else {
+                panic!("exactly one witness was minted before suspension");
+            };
+            let witness = label.as_str();
             assert_ne!(witness, occupied);
             assert_eq!(session.state.witnesses.explain(witness).unwrap().salt(), 1);
             let mut forged_seed = seed();
@@ -3171,7 +3341,7 @@ mod tests {
             store: edb(),
             derivations: Vec::new(),
             proofs: None,
-            witnesses: SkolemRegistry::default(),
+            witnesses: WitnessBuilder::default(),
             meter: StepMeter::new(options.max_join_steps()),
             options,
         };
@@ -3898,12 +4068,47 @@ mod tests {
             frontier: vec![iri("a"), iri("b")],
             salt: 0,
         };
-        let mut registry = SkolemRegistry::default();
-        assert!(registry.is_empty());
-        let first = registry.mint(address.clone(), |_| false).unwrap();
-        let second = registry.mint(address.clone(), |_| false).unwrap();
+        let mut registry = WitnessBuilder::default();
+        let mut limit = purrdf_lex::allocation::Ceiling(usize::MAX);
+        let mut memory = Memory::new(&mut limit);
+        let frontier = || address.frontier.iter().map(String::as_str);
+        let first = registry
+            .mint(
+                address.clause,
+                address.ordinal,
+                frontier(),
+                |_| false,
+                &mut memory,
+            )
+            .unwrap();
+        let live = memory.admitted_bytes();
+        memory.admission_mut().0 = live;
+        let second = registry
+            .mint(
+                address.clause,
+                address.ordinal,
+                frontier(),
+                |_| panic!("an exact registry hit precedes external occupancy"),
+                &mut memory,
+            )
+            .unwrap();
         assert_eq!(first, second);
-        assert_eq!(registry.len(), 1);
-        assert_eq!(registry.explain(&first), Some(&address));
+        assert_eq!(memory.admitted_bytes(), live);
+        assert_eq!(registry.witnesses.len(), 1);
+        assert_eq!(registry.explain(first.as_str()), Some(&address));
+        assert_eq!(
+            registry.mint(
+                address.clause,
+                address.ordinal + 1,
+                frontier(),
+                |_| false,
+                &mut memory
+            ),
+            Err(StorageError::AdmissionFailed),
+        );
+        assert_eq!(registry.witnesses.len(), 1);
+        assert_eq!(memory.admitted_bytes(), live);
+        let completed = registry.finish(&mut memory).unwrap();
+        assert_eq!(completed.explain(first.as_str()), Some(&address));
     }
 }

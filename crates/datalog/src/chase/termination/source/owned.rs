@@ -20,9 +20,10 @@ where
 {
     /// Consume the bound input while retaining the original account through
     /// suspended frames and the completed result. The native pass plans,
-    /// delta indexes, paused outer frame, source receipt and derived-fact
-    /// projection are admitted by this account. The input and model store,
-    /// join and witness scratch, and other payloads remain resident.
+    /// delta indexes, paused outer frame, source receipt, witness registry
+    /// and label buffers, and derived-fact projection are admitted by this
+    /// account. The input and model store, join and head bindings, and other
+    /// payloads remain resident.
     ///
     /// # Errors
     /// Returns the original storage or execution refusal.
@@ -57,6 +58,10 @@ where
 
 /// A stopped or completed source-bound execution with the original account.
 #[derive(Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "the returned continuation keeps its original frame and account without another heap owner"
+)]
 pub enum OwnedSourceChaseAdvance<'p, A: Admission, const N: usize = 4>
 where
     Arity<N>: StoreShape<N>,

@@ -983,7 +983,16 @@ mod tests {
     }
 
     #[test]
-    fn source_specialization_preserves_triple_terms_graphs_and_two_witness_ordinals() {
+    fn source_specialization_preserves_triple_terms_graphs_and_authored_witness_ordinals() {
+        use std::cell::Cell;
+
+        struct WitnessGrant<'a>(&'a Cell<usize>);
+        impl Admission for WitnessGrant<'_> {
+            fn resize(&mut self, live: usize) -> Result<(), StorageError> {
+                self.0.set(live);
+                Ok(())
+            }
+        }
         const TRIPLE: &str =
             "<<( <https://example.org/s> <https://example.org/p> <https://example.org/o> )>>";
         let live = ClauseAtom::quad(
@@ -1000,14 +1009,6 @@ mod tests {
                 ClauseTerm::var("g"),
             )
         };
-        let program = [DlClause::new(
-            vec![HeadDisjunct::new(vec![
-                reifier("x", L, "first"),
-                reifier("first", R, "second"),
-            ])],
-            vec!["first".into(), "second".into()],
-            vec![live],
-        )];
         let mut input = RelationStore::new();
         let graphs = [
             "<https://example.org/graphs/a>",
@@ -1023,46 +1024,102 @@ mod tests {
                 )
                 .unwrap();
         }
-        let prepared = prepare_source_chase(
-            &program,
-            input,
-            [3; 32],
-            Resident,
-            AnalysisLimits::default(),
-            None,
-        )
-        .unwrap();
-        let unlimited = EvalOptions::default();
-        let ChaseAdvance::Complete(outcome) = prepared
-            .start(&unlimited)
-            .unwrap()
-            .advance_with(&unlimited, None)
-            .unwrap()
-        else {
-            panic!("the source-selected pairs of witnesses must close");
-        };
-        assert_eq!(outcome.witnesses().witnesses().count(), 4);
-        for graph in graphs {
+        // Keep the count-two case and also exercise indexed lookup on an
+        // authored order that differs from lexical order.
+        for names in [&["first", "second"][..], &["z", "a", "m"][..]] {
+            let mut heads = vec![reifier("x", L, names[0])];
+            heads.extend(names.windows(2).map(|pair| reifier(pair[0], R, pair[1])));
+            let program = [DlClause::new(
+                vec![HeadDisjunct::new(heads)],
+                names.iter().map(|name| (*name).to_owned()).collect(),
+                vec![live.clone()],
+            )];
+            let held = Cell::new(0);
+            let prepared = prepare_source_chase(
+                &program,
+                input.clone(),
+                [3; 32],
+                WitnessGrant(&held),
+                AnalysisLimits::default(),
+                None,
+            )
+            .unwrap();
+            let unlimited = EvalOptions::default();
+            let session = prepared.start_owned(&unlimited).unwrap();
+            let startup = held.get();
+            let seed_only = unlimited.with_max_stored_facts(graphs.len() as u64);
+            let OwnedSourceChaseAdvance::Paused {
+                reason:
+                    ChaseError::BudgetExhausted {
+                        resource: crate::seminaive::BudgetResource::StoredFacts,
+                        ..
+                    },
+                session,
+            } = session.advance_with(&seed_only, None).unwrap()
+            else {
+                panic!("the witness round must pause at its first publication");
+            };
+            assert_eq!(session.budget().stored_facts(), graphs.len());
+            assert!(
+                held.get() > startup,
+                "staged witnesses remain admitted during suspension"
+            );
+            let OwnedSourceChaseAdvance::Complete(outcome) =
+                session.advance_with(&unlimited, None).unwrap()
+            else {
+                panic!("the source-selected pairs of witnesses must close");
+            };
             assert_eq!(
-                outcome
+                outcome.witnesses().witnesses().count(),
+                graphs.len() * names.len()
+            );
+            assert!(outcome.witnesses().witnesses().is_sorted());
+            for graph in graphs {
+                assert_eq!(
+                    outcome
+                        .derived()
+                        .iter()
+                        .filter(|fact| fact.graph == graph)
+                        .count(),
+                    names.len()
+                );
+                let mut subject = "<https://example.org/source>";
+                for ordinal in 0..names.len() {
+                    let step = outcome
+                        .derived()
+                        .iter()
+                        .find(|fact| fact.graph == graph && fact.subject == subject)
+                        .unwrap();
+                    let address = outcome.witnesses().explain(&step.object).unwrap();
+                    assert_eq!(address.ordinal(), ordinal);
+                    subject = &step.object;
+                }
+            }
+            let registry = &outcome.witnesses().witnesses;
+            let address_bytes: usize = registry
+                .iter()
+                .map(|(_, address)| {
+                    address.frontier.capacity() * size_of::<String>()
+                        + address.frontier.iter().map(String::capacity).sum::<usize>()
+                })
+                .sum();
+            let derived_bytes = size_of_val(outcome.derived())
+                + outcome
                     .derived()
                     .iter()
-                    .filter(|fact| fact.graph == graph)
-                    .count(),
-                2
-            );
-        }
-        for ordinal in 0..2 {
+                    .flat_map(Arity::<4>::fact_terms)
+                    .map(str::len)
+                    .sum::<usize>();
             assert_eq!(
-                outcome
-                    .witnesses()
-                    .witnesses()
-                    .filter(|term| {
-                        outcome.witnesses().explain(term).unwrap().ordinal() == ordinal
-                    })
-                    .count(),
-                2
+                held.get(),
+                size_of::<SourceBinding>()
+                    + registry.capacity()
+                        * size_of::<(crate::chase::WitnessSurface, crate::chase::WitnessAddress)>()
+                    + address_bytes
+                    + derived_bytes,
             );
+            drop(outcome);
+            assert_eq!(held.get(), 0);
         }
     }
 }
