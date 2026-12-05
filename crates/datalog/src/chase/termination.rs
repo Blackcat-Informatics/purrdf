@@ -4,7 +4,8 @@
 //! Governed, program-bound acyclicity certificates for the native chase.
 
 use super::{ChaseError, ChaseOutcome, ChaseSchedule, ChaseTermination};
-use crate::clause::{ClauseAtom, ClauseTerm, DlClause};
+use crate::clause::{ClauseAtom, ClauseTerm, DlClause, HeadDisjunct};
+use crate::dictionary::try_map_row;
 use crate::seminaive::EvalOptions;
 use crate::stop::{StopSignal, is_stopped};
 use crate::store::{Arity, RelationStore, StoreShape, TermInterner};
@@ -351,12 +352,27 @@ impl<A: Admission> WaCertificate<A> {
     /// # Errors
     /// Returns altered evidence/source, original work/stop or storage refusal.
     pub fn prepare<'p, const N: usize>(
-        mut self,
+        self,
         program: &'p [DlClause<N>],
         limits: AnalysisLimits,
         stop: Option<&dyn StopSignal>,
     ) -> Result<PreparedChase<'p, A, N>, TerminationError> {
-        let checked = self.verify(program, limits, stop);
+        self.prepare_meter(
+            program,
+            &mut Meter {
+                work: 0,
+                limits,
+                stop,
+            },
+        )
+    }
+
+    fn prepare_meter<'p, const N: usize>(
+        mut self,
+        program: &'p [DlClause<N>],
+        meter: &mut Meter<'_>,
+    ) -> Result<PreparedChase<'p, A, N>, TerminationError> {
+        let checked = self.verify_meter(program, meter);
         match checked {
             Ok(verification) => Ok(PreparedChase {
                 program,
@@ -380,11 +396,22 @@ impl<A: Admission> WaCertificate<A> {
         limits: AnalysisLimits,
         stop: Option<&dyn StopSignal>,
     ) -> Result<AnalysisReport, TerminationError> {
-        let mut meter = Meter {
-            work: 0,
-            limits,
-            stop,
-        };
+        self.verify_meter(
+            program,
+            &mut Meter {
+                work: 0,
+                limits,
+                stop,
+            },
+        )
+    }
+
+    fn verify_meter<const N: usize>(
+        &mut self,
+        program: &[DlClause<N>],
+        meter: &mut Meter<'_>,
+    ) -> Result<AnalysisReport, TerminationError> {
+        let before = meter.work;
         if self.law != WA_LAW_VERSION || self.arity != N {
             return Err(TerminationError::LawMismatch);
         }
@@ -395,7 +422,7 @@ impl<A: Admission> WaCertificate<A> {
         }
         let mut memory = Memory::resume(&mut self.account, self.report.retained_bytes);
         memory.try_scope(|memory| {
-            let positions = source_positions(program, memory, &mut meter)?;
+            let positions = source_positions(program, memory, meter)?;
             if positions.len() != self.positions.len() || self.ranks.len() != positions.len() {
                 return Err(TerminationError::InvalidEvidence);
             }
@@ -406,7 +433,7 @@ impl<A: Admission> WaCertificate<A> {
                 }
             }
             let mut specials = Vec::new();
-            walk_edges(program, &mut meter, |from, to, special, meter| {
+            walk_edges(program, meter, |from, to, special, meter| {
                 let from = locate(program, &positions, from, meter)?;
                 let to = locate(program, &positions, to, meter)?;
                 check_rank(&self.ranks, from, to, special)?;
@@ -418,7 +445,7 @@ impl<A: Admission> WaCertificate<A> {
             if specials.len() != self.existential_edges {
                 return Err(TerminationError::InvalidEvidence);
             }
-            compatibility(program, &positions, &mut meter, |from, to, _| {
+            compatibility(program, &positions, meter, |from, to, _| {
                 check_rank(&self.ranks, from, to, false)?;
                 check_rank(&self.ranks, to, from, false)
             })?;
@@ -426,7 +453,7 @@ impl<A: Admission> WaCertificate<A> {
             memory.release_vec(positions)?;
             meter.charge(0)?;
             Ok(AnalysisReport {
-                work: meter.work,
+                work: meter.work - before,
                 retained_bytes: memory.admitted_bytes(),
             })
         })
@@ -584,7 +611,7 @@ impl<A: Admission> ChaseCertificate<A> {
 ///
 /// The immutable program is bound to its canonical authored identity. The
 /// allocation account retains the rank evidence while the checking scratch
-/// is released. The same ceilings independently govern ranking and checking.
+/// is released. Ranking and checking share one work ceiling.
 ///
 /// # Errors
 /// An unsupported fragment, inconclusive certificate, invalid rank, work
@@ -664,7 +691,7 @@ where
                 report,
                 account,
             }
-            .prepare(program, limits, stop);
+            .prepare_meter(program, &mut meter);
         }
         Err(TerminationError::Uncertified(_)) => {}
         Err(error) => return Err(error),
@@ -709,7 +736,7 @@ where
         Ok::<_, TerminationError>((
             proof,
             AnalysisReport {
-                work: meter.work,
+                work: meter.work - work,
                 retained_bytes,
             },
             AnalysisReport {
@@ -761,15 +788,23 @@ fn check_joint_fragment<const N: usize>(
             for term in atom.terms() {
                 meter.charge(1)?;
                 if let Some(name) = term.variable() {
-                    meter.charge(clause.existentials().len())?;
-                    if clause.existentials().iter().any(|written| written == name) {
+                    let mut existential = false;
+                    for written in clause.existentials() {
+                        if same_name(written, name, meter)? {
+                            existential = true;
+                            break;
+                        }
+                    }
+                    if existential {
                         continue;
                     }
                     let mut bound = false;
                     'body: for atom in clause.body() {
                         for term in atom.terms() {
                             meter.charge(1)?;
-                            if term.variable() == Some(name) {
+                            if let Some(candidate) = term.variable()
+                                && same_name(candidate, name, meter)?
+                            {
                                 bound = true;
                                 break 'body;
                             }
@@ -783,6 +818,77 @@ fn check_joint_fragment<const N: usize>(
         }
     }
     Ok(())
+}
+
+fn copy_term<A: Admission + ?Sized>(
+    term: &ClauseTerm,
+    memory: &mut Memory<'_, A>,
+    meter: &mut Meter<'_>,
+) -> Result<ClauseTerm, TerminationError> {
+    meter.charge(1)?;
+    let mut text = |value: &str| -> Result<String, TerminationError> {
+        meter.charge(value.len())?;
+        Ok(memory.string(value)?)
+    };
+    Ok(match term {
+        ClauseTerm::Var(value) => ClauseTerm::Var(text(value)?),
+        ClauseTerm::Iri(value) => ClauseTerm::Iri(text(value)?),
+        ClauseTerm::Literal(value) => ClauseTerm::Literal(text(value)?),
+        ClauseTerm::DefaultGraph => ClauseTerm::DefaultGraph,
+    })
+}
+
+fn copy_positive_atom<const N: usize, A: Admission + ?Sized>(
+    atom: &ClauseAtom<N>,
+    memory: &mut Memory<'_, A>,
+    meter: &mut Meter<'_>,
+) -> Result<ClauseAtom<N>, TerminationError> {
+    Ok(ClauseAtom::from_positions(try_map_row(
+        atom.terms(),
+        |term| copy_term(term, memory, meter),
+    )?))
+}
+
+fn copy_positive_rule<const N: usize, A: Admission + ?Sized>(
+    rule: &DlClause<N>,
+    memory: &mut Memory<'_, A>,
+    meter: &mut Meter<'_>,
+) -> Result<DlClause<N>, TerminationError> {
+    let mut head = Vec::new();
+    let mut body = Vec::new();
+    meter.charge(rule.body().len())?;
+    memory.reserve(&mut body, rule.body().len())?;
+    for atom in rule.body() {
+        body.push(copy_positive_atom(atom, memory, meter)?);
+    }
+    meter.charge(rule.head_disjuncts().len())?;
+    memory.reserve(&mut head, rule.head_disjuncts().len())?;
+    for disjunct in rule.head_disjuncts() {
+        let mut atoms = Vec::new();
+        meter.charge(disjunct.atoms().len())?;
+        memory.reserve(&mut atoms, disjunct.atoms().len())?;
+        for atom in disjunct.atoms() {
+            atoms.push(copy_positive_atom(atom, memory, meter)?);
+        }
+        head.push(HeadDisjunct::new(atoms));
+    }
+    let existentials = copy_existentials(rule.existentials(), memory, meter)?;
+    Ok(DlClause::from_validated_positive(head, existentials, body))
+}
+
+fn copy_existentials<A: Admission + ?Sized>(
+    names: &[String],
+    memory: &mut Memory<'_, A>,
+    meter: &mut Meter<'_>,
+) -> Result<Vec<String>, TerminationError> {
+    let mut copy = Vec::new();
+    meter.charge(names.len())?;
+    memory.reserve(&mut copy, names.len())?;
+    for name in names {
+        meter.charge(name.len())?;
+        copy.push(memory.string(name)?);
+    }
+    Ok(copy)
 }
 
 fn checked_joint<const N: usize, A: Admission + ?Sized>(
@@ -805,11 +911,7 @@ where
             meter,
         ),
     }?;
-    let mut verifier = Meter {
-        work: 0,
-        limits: meter.limits,
-        stop: meter.stop,
-    };
+    let ranked_work = meter.work;
     if proof.requires_datalog_first {
         // Reconstruct blocking implications independently of rank production.
         blocked.release_producer(memory)?;
@@ -818,18 +920,18 @@ where
             joint::Obligation::Check(&proof.ranks),
             &mut blocked,
             memory,
-            &mut verifier,
+            meter,
         )?;
     } else {
         joint::verify_or_rank(
             program,
             joint::Obligation::Check(&proof.ranks),
             memory,
-            &mut verifier,
+            meter,
         )?;
     }
     blocked.release(memory)?;
-    Ok((proof, verifier.work))
+    Ok((proof, meter.work - ranked_work))
 }
 
 fn solve_restricted<const N: usize, A: Admission + ?Sized>(
@@ -870,6 +972,12 @@ impl<'p, A: Admission, const N: usize> PreparedChase<'p, A, N> {
     pub const fn certificate(&self) -> &ChaseCertificate<A> {
         &self.certificate
     }
+    /// Work and retained layout counts from producing the admission evidence.
+    #[must_use]
+    pub const fn analysis(&self) -> AnalysisReport {
+        self.certificate.report()
+    }
+
     /// Work spent checking, separate from production and execution work.
     #[must_use]
     pub const fn verification(&self) -> AnalysisReport {
@@ -1407,7 +1515,6 @@ fn walk_edges<const N: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clause::HeadDisjunct;
     use std::cell::Cell;
     use std::rc::Rc;
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
@@ -1547,11 +1654,11 @@ mod tests {
 
         let prepared =
             prepare_jointly_acyclic(&program, Resident, AnalysisLimits::default(), None).unwrap();
-        let bound = prepared
-            .certificate()
-            .report()
-            .work
-            .max(prepared.verification().work);
+        let bound = prepared.certificate().report().work + prepared.verification().work;
+        assert!(
+            prepare_jointly_acyclic(&program, Resident, AnalysisLimits { work: bound }, None)
+                .is_ok()
+        );
         assert!(matches!(
             prepare_jointly_acyclic(&program, Resident, AnalysisLimits { work: bound - 1 }, None),
             Err(TerminationError::WorkExhausted { .. })

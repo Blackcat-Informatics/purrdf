@@ -233,7 +233,11 @@ impl<'a> Constant<'a> {
         inner.map_or(Self { iri: false, text }, |text| Self { iri: true, text })
     }
 
-    fn compare(&self, other: &Self, meter: &mut Meter<'_>) -> Result<Ordering, TerminationError> {
+    pub(super) fn compare(
+        &self,
+        other: &Self,
+        meter: &mut Meter<'_>,
+    ) -> Result<Ordering, TerminationError> {
         meter.charge(1)?;
         let kind = self.iri.cmp(&other.iri);
         if !kind.is_eq() {
@@ -248,7 +252,7 @@ fn compare_name(a: &str, b: &str, meter: &mut Meter<'_>) -> Result<Ordering, Ter
     Ok(a.cmp(b))
 }
 
-fn locate<T>(
+pub(super) fn locate<T>(
     items: &[T],
     mut compare: impl FnMut(&T) -> Result<Ordering, TerminationError>,
 ) -> Result<usize, TerminationError> {

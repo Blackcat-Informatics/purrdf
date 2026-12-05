@@ -204,11 +204,29 @@ where
                     };
                 }
                 Phase::Publishing(frame) => {
-                    if !frame.advance_until(state, memory, |_| {
-                        !self.inner_stop || !is_stopped(run.stop)
-                    })? {
-                        return Err(EvalError::Stopped {
-                            report: state.report(),
+                    let mut remaining = state.allowance();
+                    let mut stopped = false;
+                    let published = frame.advance_until(state, memory, |cost| {
+                        if !self.inner_stop {
+                            return true;
+                        }
+                        stopped = is_stopped(run.stop);
+                        let cost = cost as u64;
+                        if stopped || cost > remaining {
+                            return false;
+                        }
+                        remaining -= cost;
+                        true
+                    });
+                    state.join_steps += state.allowance() - remaining;
+                    if !published? {
+                        let report = state.report();
+                        if stopped {
+                            return Err(EvalError::Stopped { report });
+                        }
+                        return Err(EvalError::BudgetExhausted {
+                            resource: BudgetResource::JoinSteps,
+                            report,
                         });
                     }
                     check_budget(state)?;

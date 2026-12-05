@@ -113,6 +113,8 @@ fn source_bound_owl_direct_admits_an_inactive_cycle_and_answers_over_the_witness
     else {
         panic!("the certified closure supports the anonymous match");
     };
+    assert!(report.budget().join_steps() > 0);
+    assert!(report.budget().stored_facts() > 0);
     let certificate = report.termination().unwrap();
     assert_eq!(
         certificate.criterion().label(),

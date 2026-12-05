@@ -1643,11 +1643,30 @@ where
         store: &'a RelationStore<D, N>,
         delta: Option<&'a DeltaRun<I>>,
     ) -> Option<PartitionRef<'a, I, N>> {
+        match self.next_with_charge(store, delta, || Ok::<_, Infallible>(())) {
+            Ok(partition) => partition,
+            Err(never) => match never {},
+        }
+    }
+
+    /// Admit each visited key before inspecting it, including keys a sweep
+    /// will discard. A refusal leaves that key pending.
+    pub(crate) fn next_with_charge<'a, D: TermDictionary<Id = I>, E>(
+        &mut self,
+        store: &'a RelationStore<D, N>,
+        delta: Option<&'a DeltaRun<I>>,
+        mut charge: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<PartitionRef<'a, I, N>>, E> {
         match &mut self.mode {
             PartitionMode::Single(found) => {
-                let partition = store.partition_with_id(found.take()?);
-                let partition = delta.map_or(Some(partition), |run| run.project(partition))?;
-                (partition.row_count() != 0).then_some(partition)
+                let Some(id) = *found else {
+                    return Ok(None);
+                };
+                charge()?;
+                *found = None;
+                let partition = store.partition_with_id(id);
+                let partition = delta.map_or(Some(partition), |run| run.project(partition));
+                Ok(partition.filter(|partition| partition.row_count() != 0))
             }
             PartitionMode::Sweep {
                 positions,
@@ -1658,11 +1677,17 @@ where
                     let order = positions[1].map_or(run.order.as_slice(), |predicate| {
                         run.by_predicate.get(&predicate).map_or(&[], Vec::as_slice)
                     });
-                    let slot = *order.get(*next)?;
+                    let Some(&slot) = order.get(*next) else {
+                        return Ok(None);
+                    };
+                    charge()?;
                     *next += 1;
                     slot
                 } else if store.order.is_sparse() {
-                    let slot = store.order.after(positions[1], *after)?;
+                    let Some(slot) = store.order.after(positions[1], *after) else {
+                        return Ok(None);
+                    };
+                    charge()?;
                     *after = Some(store.keys[slot].expect("live traversal key").0);
                     slot
                 } else {
@@ -1670,7 +1695,10 @@ where
                         || store.order.dense_order(),
                         |predicate| store.order.dense_predicate(predicate),
                     );
-                    let slot = *order.get(*next)?;
+                    let Some(&slot) = order.get(*next) else {
+                        return Ok(None);
+                    };
+                    charge()?;
                     *next += 1;
                     slot
                 };
@@ -1693,7 +1721,7 @@ where
                             .expect("delta order names an admitted arrangement")
                     });
                     if partition.row_count() != 0 {
-                        return Some(partition);
+                        return Ok(Some(partition));
                     }
                 }
             },
@@ -2579,6 +2607,12 @@ where
                     .expect("a live row retains its partition");
                 (row, Arity::<N>::row(subject, key, object))
             })
+    }
+
+    /// Vacant physical cells traversed by a full live-row scan. A sparse
+    /// log no longer visits its reclaimed cells.
+    pub(crate) fn vacant_row_cells(&self) -> usize {
+        self.row_log.retained() - self.row_count
     }
 
     /// The number of live rows currently in the store across all partitions.

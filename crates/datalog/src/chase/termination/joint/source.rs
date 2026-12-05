@@ -215,8 +215,9 @@ where
         (None, Some(o)) => Bound::Object(o),
         (None, None) => Bound::Any,
     };
-    for partition in source.partitions_for(ids) {
-        meter.charge(1)?;
+    meter.charge(1)?;
+    let mut partitions = crate::store::PartitionPosition::new(source, ids);
+    while let Some(partition) = partitions.next_with_charge(source, None, || meter.charge(1))? {
         let mut rows = partition.select(bound);
         while let Some((subject, object, _)) = rows.next() {
             meter.charge(1)?;

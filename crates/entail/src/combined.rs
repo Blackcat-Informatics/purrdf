@@ -190,8 +190,10 @@ const RECOGNIZED_TYPES: &[&str] = &[
 /// a caller's own vocabulary readable rather than turning every property into a boundary.
 fn every_statement_is_recognized<D: DatasetView>(
     ds: &D,
+    mut charge: impl FnMut(u64) -> Result<(), EntailError<D::ReadError>>,
 ) -> Result<bool, EntailError<D::ReadError>> {
     for quad in ds.quads() {
+        charge(1)?;
         if quad.g.is_some() {
             return Ok(false);
         }
@@ -316,10 +318,29 @@ fn combined<D: DatasetView>(
     stop: Option<&Arc<dyn StopSignal>>,
 ) -> Result<Option<CombinedMaterialization>, EntailError<D::ReadError>> {
     ds.checked_read(|ds| {
-        let Some(clauses) = lower_horn_tbox(ds)? else {
+        let signal = stop.map(|stop| &**stop as &dyn StopSignal);
+        let admission_work = core::cell::Cell::new(0u64);
+        let charge_admission = |cost: u64| {
+            if let Some((limits, _)) = source_bound {
+                if signal.is_some_and(StopSignal::stopped) {
+                    return Err(EntailError::Stopped);
+                }
+                if cost > limits.work - admission_work.get() {
+                    return Err(super::engine::chase_error(ChaseError::Termination(
+                        TerminationError::WorkExhausted {
+                            work: admission_work.get(),
+                            limit: limits.work,
+                        },
+                    )));
+                }
+                admission_work.set(admission_work.get() + cost);
+            }
+            Ok(())
+        };
+        charge_admission(0)?;
+        let Some(clauses) = lower_horn_tbox_with(ds, charge_admission)? else {
             return Ok(None);
         };
-        let signal = stop.map(|stop| &**stop as &dyn StopSignal);
         let prepared = if source_bound.is_none() {
             let limit = AnalysisLimits::default();
             let certificate =
@@ -367,15 +388,22 @@ fn combined<D: DatasetView>(
             let mut by_surface: BTreeMap<String, TermValue> = BTreeMap::new();
             let mut edb = RelationStore::new();
             for quad in ds.quads() {
+                charge_admission(1)?;
                 if quad.g.is_some() {
                     continue;
                 }
+                charge_admission(3)?;
                 let (s, p, o) = (
                     ds.term_value(quad.s)?,
                     ds.term_value(quad.p)?,
                     ds.term_value(quad.o)?,
                 );
                 let (ss, ps, os) = (surface_of(&s), surface_of(&p), surface_of(&o));
+                charge_admission(
+                    (ss.len() as u64)
+                        .saturating_add(ps.len() as u64)
+                        .saturating_add(os.len() as u64),
+                )?;
                 by_surface.entry(ss.clone()).or_insert(s);
                 by_surface.entry(ps.clone()).or_insert(p);
                 by_surface.entry(os.clone()).or_insert(o);
@@ -391,11 +419,21 @@ fn combined<D: DatasetView>(
                     edb,
                     [0; 32],
                     purrdf_lex::allocation::Resident,
-                    admission,
+                    AnalysisLimits {
+                        work: admission.work - admission_work.get(),
+                    },
                     signal,
                 ) {
                     Ok(bound) => bound,
                     Err(TerminationError::RestrictedJointUncertified { .. }) => return Ok(None),
+                    Err(TerminationError::WorkExhausted { work, .. }) => {
+                        return Err(super::engine::chase_error(ChaseError::Termination(
+                            TerminationError::WorkExhausted {
+                                work: admission_work.get() + work,
+                                limit: admission.work,
+                            },
+                        )));
+                    }
                     Err(error) => {
                         return Err(super::engine::chase_error(ChaseError::Termination(error)));
                     }
@@ -424,8 +462,8 @@ fn combined<D: DatasetView>(
                 Some(named) => named,
                 None => materialize_dl_reported_until(ds, query_bgp, stop)?,
             };
-            if source_bound.is_some() {
-                report = report.with_chase_termination(outcome.termination());
+            if let Some((_, execution)) = source_bound {
+                report = report.with_chase_run(outcome.termination(), outcome.budget(), execution);
             }
             let witnesses: BTreeSet<&str> = outcome.witnesses().witnesses().collect();
 
@@ -541,10 +579,18 @@ fn resolve_surface(
 ///
 /// See the module docs for why this module refuses a PARTIAL lowering rather than skipping
 /// the one axiom it cannot read.
+#[cfg(test)]
 fn lower_horn_tbox<D: DatasetView>(
     ds: &D,
 ) -> Result<Option<Vec<DlClause>>, EntailError<D::ReadError>> {
-    if !every_statement_is_recognized(ds)? {
+    lower_horn_tbox_with(ds, |_| Ok(()))
+}
+
+fn lower_horn_tbox_with<D: DatasetView>(
+    ds: &D,
+    mut charge: impl FnMut(u64) -> Result<(), EntailError<D::ReadError>>,
+) -> Result<Option<Vec<DlClause>>, EntailError<D::ReadError>> {
+    if !every_statement_is_recognized(ds, &mut charge)? {
         return Ok(None);
     }
 
@@ -552,6 +598,7 @@ fn lower_horn_tbox<D: DatasetView>(
     let mut index: BTreeMap<String, (TermValue, BTreeMap<String, Vec<TermValue>>)> =
         BTreeMap::new();
     for quad in ds.quads() {
+        charge(1)?;
         if quad.g.is_some() {
             continue;
         }
@@ -569,6 +616,7 @@ fn lower_horn_tbox<D: DatasetView>(
     let mut clauses = Vec::new();
     let mut fresh = 0usize;
     for (subject_value, predicates) in index.values() {
+        charge(1)?;
         let TermValue::Iri(subject_iri) = subject_value else {
             // The subclass LHS must be a named class in this fragment; a class-expression
             // subject is outside it. It is only a problem if it ACTUALLY carries a
@@ -588,6 +636,7 @@ fn lower_horn_tbox<D: DatasetView>(
             return Ok(None);
         }
         for object in objects {
+            charge(1)?;
             match object {
                 TermValue::Iri(object_iri) if !is_reserved(object_iri) => {
                     clauses.push(DlClause::datalog(

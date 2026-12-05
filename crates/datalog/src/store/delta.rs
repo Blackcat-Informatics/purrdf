@@ -72,10 +72,27 @@ impl<I: TermIdentity> DeltaPreparation<I> {
                 .from(self.next)
                 .take_while(|row| row.0.index() < self.end)
             {
-                if !allow_unit(&mut self.paid, 1, &mut allow) {
+                let new_partition = !self.run.relations.contains_key(&partition);
+                let rehash =
+                    if new_partition && self.run.relations.len() == self.run.relations.capacity() {
+                        self.run.relations.len()
+                    } else {
+                        0
+                    };
+                let reorder = if new_partition && self.run.order.len() == self.run.order.capacity()
+                {
+                    self.run.order.len()
+                } else {
+                    0
+                };
+                if !allow_unit(
+                    &mut self.paid,
+                    1usize.saturating_add(rehash).saturating_add(reorder),
+                    &mut allow,
+                ) {
                     return Ok(false);
                 }
-                if !self.run.relations.contains_key(&partition) {
+                if new_partition {
                     reserve_index_in(
                         &mut self.run.relations,
                         &mut self.relation_bytes,
@@ -131,11 +148,21 @@ impl<I: TermIdentity> DeltaPreparation<I> {
         }
         if let Phase::Predicates(next) = &mut self.phase {
             while let Some(&slot) = self.run.order.get(*next) {
-                if !allow_unit(&mut self.paid, 1, &mut allow) {
+                let predicate = Arity::<N>::key_term(store.keys[slot].expect("delta key").1, 0);
+                let capacity = self.run.by_predicate.capacity();
+                let len = self.run.by_predicate.len();
+                let existing = self.run.by_predicate.get(&predicate);
+                let moves = existing.map_or(if len == capacity { len } else { 0 }, |slots| {
+                    if slots.len() == slots.capacity() {
+                        slots.len()
+                    } else {
+                        0
+                    }
+                });
+                if !allow_unit(&mut self.paid, 1usize.saturating_add(moves), &mut allow) {
                     return Ok(false);
                 }
-                let predicate = Arity::<N>::key_term(store.keys[slot].expect("delta key").1, 0);
-                if !self.run.by_predicate.contains_key(&predicate) {
+                if existing.is_none() {
                     reserve_index_in(
                         &mut self.run.by_predicate,
                         &mut self.predicate_bytes,

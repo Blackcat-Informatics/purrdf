@@ -48,7 +48,7 @@ fn joint(origins: usize) {
     let model = prepare_jointly_acyclic(&program, Resident, AnalysisLimits::default(), None)
         .expect("the unused guard cannot receive a null");
     let allocation = window.close();
-    let analysis = model.certificate().report();
+    let analysis = model.analysis();
     println!(
         "joint origins={origins} analysis_work={} check_work={} admitted_bytes={} {allocation}",
         analysis.work,
@@ -158,7 +158,7 @@ fn restricted(size: usize, premise_required: bool) {
     let allocation = window.close();
     println!(
         "restricted cyclic_origins={size} premise_required={premise_required} analysis_work={} check_work={} {allocation}",
-        proof.certificate().report().work,
+        proof.analysis().work,
         proof.verification().work,
     );
     proof.close().unwrap();
@@ -212,7 +212,7 @@ fn source(size: usize) {
     println!(
         "source rows={} analysis_work={} check_work={} {allocation}",
         2 * size + 1,
-        proof.certificate().report().work,
+        proof.analysis().work,
         proof.verification().work,
     );
     proof.close().unwrap();
@@ -279,7 +279,7 @@ fn source_pairs(repetitions: usize, exchange: bool) {
     println!(
         "source-pairs exchange={exchange} pairs={pairs} selector_matches={} analysis_work={} check_work={} {allocation}",
         pairs * repetitions,
-        proof.certificate().report().work,
+        proof.analysis().work,
         proof.verification().work,
     );
     proof.close().unwrap();

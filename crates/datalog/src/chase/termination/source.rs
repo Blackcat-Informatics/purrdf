@@ -10,7 +10,9 @@ use std::num::NonZeroUsize;
 use super::{
     AnalysisLimits, AnalysisReport, ChaseCertificate, ChaseError, ChaseSchedule, Evidence,
     JointEvidence, JointLaw, Meter, TerminationError, check_joint_fragment, checked_joint,
+    copy_existentials, copy_positive_atom, copy_positive_rule, copy_term,
     joint::source::{WriterProof, reachable_writers},
+    same_name,
 };
 use crate::chase::ChaseSession;
 use crate::clause::{ClauseAtom, ClauseTerm, DlClause, HeadDisjunct, ReadSource};
@@ -74,9 +76,17 @@ where
     }
 
     /// Proof of termination over the analysis-only specialized program.
+    /// The certificate's program identity is the specialized rule hash.
+    /// Use [`Self::binding`] for the authored program identity and source receipt.
     #[must_use]
     pub const fn certificate(&self) -> &ChaseCertificate<A> {
         &self.certificate
+    }
+
+    /// Work and retained layout counts from producing the admission evidence.
+    #[must_use]
+    pub const fn analysis(&self) -> AnalysisReport {
+        self.certificate.report()
     }
 
     /// Work and retained bytes of the rank checker.
@@ -159,7 +169,9 @@ where
     let (proof, specialized, specialization, report, verification) = Memory::new(&mut account)
         .try_scope(|memory| {
             let writers = reachable_writers(program, &input, memory, &mut meter)?;
+            let before_analysis = memory.admitted_bytes();
             let analysis = specialize(program, &input, &writers, memory, &mut meter)?;
+            let analysis_bytes = memory.admitted_bytes() - before_analysis;
             let specialized =
                 crate::cache::canonical_rule_hash_with_control(&analysis, |n| meter.charge(n))?;
             let mut receipt = Hasher::new_derive_key("PurRDF source-bound chase specialization v1");
@@ -179,14 +191,15 @@ where
             memory.release_vec(writers.immutable)?;
             let (proof, checked) =
                 checked_joint(&analysis, JointLaw::Restricted, memory, &mut meter)?;
-            memory.release_vec(analysis)?;
+            drop(analysis);
+            memory.release_bytes(analysis_bytes)?;
             let retained_bytes = memory.admitted_bytes();
             Ok::<_, TerminationError>((
                 proof,
                 specialized,
                 *receipt.finalize().as_bytes(),
                 AnalysisReport {
-                    work: meter.work,
+                    work: meter.work - checked,
                     retained_bytes,
                 },
                 AnalysisReport {
@@ -255,6 +268,7 @@ where
     }
     hasher.update(&(input.row_count() as u64).to_le_bytes());
     hasher.update(&input.row_slots().to_le_bytes());
+    meter.charge(input.vacant_row_cells())?;
     for (address, row) in input.rows_from(0) {
         meter.charge(8)?;
         hasher.update(&address.index().to_le_bytes());
@@ -290,23 +304,28 @@ where
         }
         let flags = &writers.immutable[support.first_atom..][..rule.body().len()];
         if !flags.contains(&true) {
-            memory.push(&mut analysis, rule.clone())?;
+            let copied = copy_positive_rule(rule, memory, meter)?;
+            memory.push(&mut analysis, copied)?;
         } else {
             let factor = exchange::factor(rule, flags, input, memory, meter)?;
-            let mut local = Vec::new();
             let mut residual = Vec::new();
-            for (index, (atom, &immutable)) in rule.body().iter().zip(flags).enumerate() {
+            for (atom, &immutable) in rule.body().iter().zip(flags) {
                 meter.charge(1)?;
-                if immutable {
-                    if factor.as_ref().is_none_or(|pivot| pivot.atom != index) {
-                        memory.push(&mut local, atom.clone())?;
-                    }
-                } else {
+                if !immutable {
                     memory.push(&mut residual, atom)?;
                 }
             }
-            let selector_bytes = local.capacity() * size_of::<ClauseAtom<N>>();
-            let query = DlClause::new(Vec::new(), Vec::new(), local);
+            let before_selectors = memory.admitted_bytes();
+            let mut local = Vec::new();
+            for (index, (atom, &immutable)) in rule.body().iter().zip(flags).enumerate() {
+                meter.charge(1)?;
+                if immutable && factor.as_ref().is_none_or(|pivot| pivot.atom != index) {
+                    let copied = copy_positive_atom(atom, memory, meter)?;
+                    memory.push(&mut local, copied)?;
+                }
+            }
+            let selector_bytes = memory.admitted_bytes() - before_selectors;
+            let query = DlClause::from_validated_positive(Vec::new(), Vec::new(), local);
             let plan = RulePlan::for_rule(&query);
             let mut slots = Vec::new();
             for (slot, name) in plan.variables().iter().enumerate() {
@@ -360,19 +379,23 @@ fn exported<const N: usize>(
     variable: &str,
     meter: &mut Meter<'_>,
 ) -> Result<bool, TerminationError> {
-    let residual = rule
+    for (atom, local) in rule
         .body()
         .iter()
-        .zip(immutable)
-        .filter_map(|(atom, &local)| (!local).then_some(atom));
-    for atom in residual.chain(rule.head_atoms()) {
+        .zip(immutable.iter().copied())
+        .chain(rule.head_atoms().map(|atom| (atom, false)))
+    {
         meter.charge(1)?;
-        if atom
-            .terms()
-            .iter()
-            .any(|term| term.variable() == Some(variable))
-        {
-            return Ok(true);
+        if local {
+            continue;
+        }
+        for term in atom.terms() {
+            meter.charge(1)?;
+            if let Some(name) = term.variable()
+                && same_name(name, variable, meter)?
+            {
+                return Ok(true);
+            }
         }
     }
     Ok(false)
@@ -401,44 +424,52 @@ where
                     terms: &[TermId],
                     memory: &mut Memory<'_, A>,
                     meter: &mut Meter<'_>| {
-        let mut replace = |atom: &ClauseAtom<N>| -> Result<ClauseAtom<N>, TerminationError> {
+        let mut replace = |atom: &ClauseAtom<N>,
+                           memory: &mut Memory<'_, A>|
+         -> Result<ClauseAtom<N>, TerminationError> {
             meter.charge(N)?;
             let positions = try_map_row(atom.terms(), |term| {
-                let exact = term.variable().and_then(|name| {
-                    factor_bindings
-                        .iter()
-                        .find_map(|&(variable, id)| (variable == name).then_some(id))
-                        .or_else(|| {
-                            slots
-                                .iter()
-                                .position(|&slot| variables[slot] == name)
-                                .map(|index| terms[index])
-                        })
-                });
-                if let Some(id) = exact {
-                    Ok::<_, TerminationError>(ClauseTerm::literal(input.interner().resolve(id)))
+                let mut binding = None;
+                if let Some(name) = term.variable() {
+                    for &(variable, id) in factor_bindings {
+                        if same_name(variable, name, meter)? {
+                            binding = Some(id);
+                            break;
+                        }
+                    }
+                    if binding.is_none() {
+                        for (&slot, &id) in slots.iter().zip(terms) {
+                            if same_name(&variables[slot], name, meter)? {
+                                binding = Some(id);
+                                break;
+                            }
+                        }
+                    }
+                }
+                if let Some(id) = binding {
+                    let surface = input.interner().resolve(id);
+                    meter.charge(surface.len())?;
+                    Ok::<_, TerminationError>(ClauseTerm::Literal(memory.string(surface)?))
                 } else {
-                    Ok(term.clone())
+                    copy_term(term, memory, meter)
                 }
             })?;
             Ok(ClauseAtom::from_positions(positions))
         };
-        let body = residual
-            .iter()
-            .map(|atom| replace(atom))
-            .collect::<Result<Vec<_>, _>>()?;
-        let head = rule
-            .head_atoms()
-            .map(replace)
-            .collect::<Result<Vec<_>, _>>()?;
-        memory.push(
-            output,
-            DlClause::new(
-                vec![HeadDisjunct::new(head)],
-                rule.existentials().to_vec(),
-                body,
-            ),
-        )?;
+        let mut body = Vec::new();
+        memory.reserve(&mut body, residual.len())?;
+        for atom in residual {
+            body.push(replace(atom, memory)?);
+        }
+        let mut head_atoms = Vec::new();
+        for atom in rule.head_atoms() {
+            let atom = replace(atom, memory)?;
+            memory.push(&mut head_atoms, atom)?;
+        }
+        let mut head = Vec::new();
+        memory.push(&mut head, HeadDisjunct::new(head_atoms))?;
+        let names = copy_existentials(rule.existentials(), memory, meter)?;
+        memory.push(output, DlClause::from_validated_positive(head, names, body))?;
         Ok::<_, TerminationError>(())
     };
     let projection = if slots.is_empty() {

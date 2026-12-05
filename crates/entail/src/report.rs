@@ -1277,9 +1277,15 @@ impl purrdf_hash::error::StructuredError for ReasoningReport {
 }
 
 impl ReasoningReport {
-    pub(crate) fn with_chase_termination(mut self, termination: &ChaseTermination) -> Self {
+    pub(crate) fn with_chase_run(
+        mut self,
+        termination: &ChaseTermination,
+        budget: BudgetReport,
+        options: &EvalOptions,
+    ) -> Self {
         self.termination = TerminationCertificate::of_chase(termination);
-        self
+        self.budget = budget;
+        self.under(options)
     }
 
     /// A report holding exactly these facts.
@@ -1719,30 +1725,16 @@ impl ReasoningReport {
         self.withheld_surrogates
     }
 
-    /// The PROOF that this run's evaluation had to stop, when one was needed.
+    /// Termination evidence for a completed run that used the chase.
     ///
-    /// `Some` exactly for the two lanes whose rule tables state an existentially
-    /// quantified conclusion — `RDF` (`rdfD1`, `rdfD1a`) and `RDFS` (those two plus
-    /// `rdfs14`, `rdfs14a`). Those are evaluated by `purrdf-datalog`'s restricted chase,
-    /// which INVENTS terms, and a term-inventing fixpoint has to be shown to converge
-    /// rather than assumed to: the chase computes constant-refined weak acyclicity over
-    /// the clause set's position dependency graph before it runs a round, and refuses the
-    /// program outright if an existential edge lies in a cycle. This is that computation's
-    /// verdict, carried out rather than thrown away.
+    /// RDF and RDFS carry constant-refined weak-acyclicity evidence over
+    /// their rule programs, independent of the input. Source-bound combined
+    /// OWL-Direct instead carries restricted joint evidence for the exact
+    /// input snapshot and its specialized analysis program.
     ///
-    /// `None` for every other lane, and that is a claim rather than an absence: `Simple`,
-    /// `OWL-RL` and `D` state no existential rule, so their programs invent no term, their
-    /// fixpoints are bounded by the active domain, and there is nothing for an acyclicity
-    /// analysis to be about. `OWL-Direct` and `RIF` are not this chase's lanes at all.
-    ///
-    /// # It can only ever be a certificate, and it is not always the same one
-    ///
-    /// The uncertified verdict never reaches here — an existential edge in a cycle is
-    /// `ChaseError::Termination`, so the run produces no report to carry it — which is
-    /// why [`TerminationCertificate`] retains only a certified native summary.
-    /// What the evidence says still varies: the certificate is a function of
-    /// the CLAUSE SET, so the `RDF` lane's differs from the `RDFS` lane's, and a rule
-    /// added to either moves that lane's. It does not vary with the data.
+    /// Ordinary OWL-Direct uses a tableau, not this chase. Simple, OWL-RL,
+    /// D and RIF reports do not carry a chase certificate either.
+    /// An inconclusive or stopped analysis never yields a certificate.
     #[must_use]
     pub const fn termination(&self) -> Option<&TerminationCertificate> {
         self.termination.as_ref()

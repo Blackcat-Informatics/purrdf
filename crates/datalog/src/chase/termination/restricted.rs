@@ -9,8 +9,8 @@ use purrdf_lex::allocation::{Admission, Memory, Shared, StorageError};
 use purrdf_lex::walk::try_sort_unstable_by;
 
 use super::{
-    Meter, SourcePosition, TerminationError,
-    joint::{Constant, constants},
+    Meter, SourcePosition, TerminationError, copy_positive_rule,
+    joint::{Constant, constants, locate},
 };
 use crate::clause::{ClauseAtom, ClauseTerm, DlClause};
 use crate::dictionary::{
@@ -111,7 +111,7 @@ where
     Arity<N>: StoreShape<N>,
 {
     program: &'p [DlClause<N>],
-    compiled: Option<(Executable<N>, Constants<'p>)>,
+    compiled: Option<(Executable<N>, Constants<'p>, usize)>,
     last_origin: Option<SourcePosition>,
     producer: Option<ClosedProducer<'p, N>>,
 }
@@ -279,30 +279,28 @@ where
             let values = constants(self.program, memory, meter)?;
             memory.add_bytes(Constants::allocation_layout().size())?;
             let values = Shared::try_new(values).map_err(|_| StorageError::AllocationFailed)?;
+            let before_clauses = memory.admitted_bytes();
             let mut clauses = Vec::new();
-            for clause in self
-                .program
-                .iter()
-                .filter(|clause| clause.existentials().is_empty())
-            {
+            for clause in self.program {
                 meter.charge(1)?;
-                clauses
-                    .try_reserve(1)
-                    .map_err(|_| StorageError::AllocationFailed)?;
-                clauses.push(clause.clone());
+                if clause.existentials().is_empty() {
+                    let copied = copy_positive_rule(clause, memory, meter)?;
+                    memory.push(&mut clauses, copied)?;
+                }
             }
+            let clause_bytes = memory.admitted_bytes() - before_clauses;
             let exe = compile(clauses).map_err(|error| match error {
                 EvalError::Storage(cause) => TerminationError::Storage(cause),
                 _ => TerminationError::InvalidEvidence,
             })?;
-            self.compiled = Some((exe, values));
+            self.compiled = Some((exe, values, clause_bytes));
         }
         let same_origin = self.last_origin == Some(origin);
         if !same_origin {
             self.release_producer(memory)?;
             self.last_origin = Some(origin);
         }
-        let (exe, values) = self
+        let (exe, values, _) = self
             .compiled
             .as_ref()
             .ok_or(TerminationError::InvalidEvidence)?;
@@ -457,10 +455,11 @@ where
         memory: &mut Memory<'_, A>,
     ) -> Result<(), StorageError> {
         self.release_producer(memory)?;
-        if let Some((exe, values)) = self.compiled {
+        if let Some((exe, values, clause_bytes)) = self.compiled {
             drop(exe);
             let bytes = values.capacity() * size_of::<Constant<'_>>()
-                + Constants::allocation_layout().size();
+                + Constants::allocation_layout().size()
+                + clause_bytes;
             drop(values);
             memory.release_bytes(bytes)?;
         }
@@ -620,10 +619,9 @@ fn frozen_row<const N: usize>(
     try_map_row(atom.terms(), |term: &ClauseTerm| {
         meter.charge(1)?;
         if let Some(value) = Constant::of(term) {
-            Ok(domain
-                .constants
-                .binary_search(&value)
-                .map_err(|_| TerminationError::InvalidEvidence)? as u64)
+            Ok(locate(&domain.constants, |candidate| {
+                candidate.compare(&value, meter)
+            })? as u64)
         } else {
             pin(term.variable().ok_or(TerminationError::InvalidEvidence)?)
         }
