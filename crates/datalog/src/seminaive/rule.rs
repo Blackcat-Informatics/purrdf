@@ -6,7 +6,7 @@
 use super::{
     Delta, EvalError, GuardEvaluator, HeadEvidence, JoinSnapshot, JoinStrategy, RoundBuffer,
     RoundSnapshot, RuleEntry, SlotSolution, StepGovernor, TermDictionary, TermId, TermIdentity,
-    emit_solution, evidence::RuleEvidence, factors, guards, join, ordered,
+    emit_solution, evidence::RuleEvidence, exchange, factors, guards, join, ordered,
 };
 use crate::store::{Arity, StoreShape};
 
@@ -52,6 +52,7 @@ where
 {
     Factor(factors::Frame<'r, I, N>),
     Positive(join::Frame<I, N>),
+    Exchange(Box<exchange::Frame<I, N>>),
     Ordered(ordered::Frame<I, N>),
     Guards(guards::Body<I, N>),
     Filtering(Filtering<I, N>),
@@ -119,6 +120,18 @@ where
         })
     }
 
+    pub(super) fn with_exchange(frame: Box<exchange::Frame<I, N>>) -> Self {
+        Self {
+            phase: Phase::Exchange(frame),
+            buffer: RoundBuffer::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn uses_exchange(&self) -> bool {
+        matches!(self.phase, Phase::Exchange(_))
+    }
+
     pub(super) fn is_complete(&self) -> bool {
         matches!(self.phase, Phase::Complete)
     }
@@ -180,6 +193,17 @@ where
                         unreachable!("the original factor frame completed")
                     };
                     self.buffer = frame.into_buffer();
+                }
+                Phase::Exchange(frame) => {
+                    let captured = governor.capture_sources;
+                    governor.capture_sources = false;
+                    let result = frame.advance(&mut self.buffer, entry, snapshot, governor);
+                    governor.capture_sources = captured;
+                    result?;
+                    if !frame.is_complete() {
+                        break;
+                    }
+                    self.phase = Phase::Complete;
                 }
                 Phase::Positive(frame) => {
                     frame

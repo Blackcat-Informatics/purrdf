@@ -4,11 +4,13 @@
 //! Frozen round advice, original rule owners and ordered winner reduction.
 
 use super::{
-    DeltaIndexes, EvalError, GuardEvaluator, JoinStrategy, NoGuards, RelationStore, RoundBuffer,
-    RoundControl, RoundExecution, RoundSnapshot, RuleEntry, StepGovernor, TermDictionary, TermId,
-    TermIdentity, constant_pattern_counts, evidence::RuleEvidence, rule,
+    DeltaIndexes, EvalError, GuardEvaluator, JoinSnapshot, JoinStrategy, NoGuards, RelationStore,
+    RoundBuffer, RoundControl, RoundExecution, RoundSnapshot, RuleEntry, StepGovernor,
+    TermDictionary, TermId, TermIdentity, constant_pattern_counts, evidence::RuleEvidence,
+    exchange, rule,
 };
 use crate::store::{Arity, StoreShape};
+use purrdf_lex::allocation::{Admission, Memory};
 use rayon::prelude::*;
 use std::sync::atomic::Ordering;
 
@@ -112,6 +114,37 @@ where
             #[cfg(test)]
             row_visits: 0,
         })
+    }
+
+    pub(super) fn prepare_frozen_exchanges<D: TermDictionary<Id = I>, A: Admission + ?Sized>(
+        &mut self,
+        rel: &RelationStore<D, N>,
+        memory: &mut Memory<'_, A>,
+        charge: &mut impl FnMut(usize) -> Result<(), EvalError<D::Error>>,
+    ) -> Result<(), EvalError<D::Error>> {
+        for rule in &mut self.rules {
+            let first_count = rule.counts.first().copied().flatten();
+            let snapshot = JoinSnapshot {
+                rel,
+                delta: rule.entry.delta,
+                indexes: &self.indexes,
+                seed: None,
+            };
+            if let Some(frame) =
+                exchange::prepare(rule.entry, snapshot, first_count, memory, charge)?
+            {
+                rule.frame = Some(rule::Frame::with_exchange(memory.boxed(frame)?));
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn uses_exchange(&self, index: usize) -> bool {
+        self.rules[index]
+            .frame
+            .as_ref()
+            .is_some_and(rule::Frame::uses_exchange)
     }
 
     pub(super) fn is_complete(&self) -> bool {

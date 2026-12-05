@@ -3,7 +3,7 @@
 
 //! One stratum's original delta, round and publication owners across refusal.
 
-use super::frozen::{FrozenProgram, FrozenReaders};
+use super::frozen::{FrozenProgram, FrozenReaders, governed_setup};
 use super::{
     BudgetResource, Delta, DeltaIndexes, DictionaryError, EvalError, Executable, FixpointState,
     RoundControl, RoundSnapshot, RuleEntry, RuleRuntime, StopSignal, StratumRun, TermDictionary,
@@ -20,7 +20,7 @@ where
     Ready,
     Evaluating {
         frame: round::Frame<'r, I, N>,
-        delta_bytes: usize,
+        round_bytes: usize,
     },
     Publishing(commit::Frame<'r, I, N>),
     Evidence {
@@ -196,7 +196,7 @@ where
                         self.phase = Phase::Complete;
                         continue;
                     }
-                    let frame = round::Frame::with_indexes(
+                    let mut frame = round::Frame::with_indexes(
                         &entries,
                         RoundSnapshot {
                             probe: None,
@@ -209,13 +209,17 @@ where
                     )?;
                     let frame = if governed {
                         memory.release_vec(entries)?;
+                        governed_setup(state, run.stop, |rel, charge| {
+                            frame.prepare_frozen_exchanges(rel, memory, &mut |cost| charge(cost))
+                        })?;
                         frame.with_analysis_work()
                     } else {
                         frame
                     };
                     self.round_lo = state.rel.row_slots();
                     self.first_round = false;
-                    self.phase = Phase::Evaluating { frame, delta_bytes };
+                    let round_bytes = memory.admitted_bytes() - before;
+                    self.phase = Phase::Evaluating { frame, round_bytes };
                 }
                 Phase::Evaluating { frame, .. } => {
                     let before = frame.successful_steps();
@@ -256,14 +260,14 @@ where
                     }
                     debug_assert!(frame.is_complete());
                     check_budget(state)?;
-                    let Phase::Evaluating { frame, delta_bytes } =
+                    let Phase::Evaluating { frame, round_bytes } =
                         std::mem::replace(&mut self.phase, Phase::Ready)
                     else {
                         unreachable!("the original round just completed")
                     };
                     let buffer = frame.into_buffer(&state.rel)?;
-                    if delta_bytes != 0 {
-                        memory.release_bytes(delta_bytes)?;
+                    if round_bytes != 0 {
+                        memory.release_bytes(round_bytes)?;
                     }
                     self.phase = if buffer.is_empty() {
                         Phase::Evidence { had_facts: false }

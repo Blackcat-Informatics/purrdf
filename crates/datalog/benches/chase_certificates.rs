@@ -164,6 +164,58 @@ fn restricted(size: usize, premise_required: bool) {
     proof.close().unwrap();
 }
 
+fn restricted_exchange(width: usize) {
+    const CLASS: &str = "https://example.org/class";
+    const HUB: &str = "https://example.org/hub";
+    const LEFT: &str = "https://example.org/left";
+    const RIGHT: &str = "https://example.org/right";
+    const VALID: &str = "https://example.org/valid";
+
+    let mut quantified = vec!["y".to_owned()];
+    let mut head = vec![unary("y", CLASS), binary("x", EDGE, "y")];
+    for index in 0..width {
+        let witness = format!("w{index}");
+        head.extend([
+            ClauseAtom::positive(ClauseTerm::var(&witness), LEFT, ClauseTerm::iri(HUB)),
+            ClauseAtom::positive(
+                ClauseTerm::iri(HUB),
+                RIGHT,
+                ClauseTerm::iri(format!("https://example.org/target/{index}")),
+            ),
+        ]);
+        quantified.push(witness);
+    }
+    let program = [
+        DlClause::new(
+            vec![HeadDisjunct::new(head)],
+            quantified,
+            vec![unary("x", CLASS)],
+        ),
+        DlClause::datalog(
+            unary("hub", VALID),
+            vec![binary("term", LEFT, "hub"), binary("hub", RIGHT, "target")],
+        ),
+        DlClause::datalog(
+            binary("y", EDGE, "x"),
+            vec![
+                binary("x", EDGE, "y"),
+                ClauseAtom::positive(ClauseTerm::iri(HUB), VALID, ClauseTerm::iri(VALUE)),
+            ],
+        ),
+    ];
+    let window = CurrentThreadWindow::open();
+    let proof =
+        prepare_restricted_jointly_acyclic(&program, Resident, AnalysisLimits::default(), None)
+            .expect("the validated hub licenses the reciprocal edge and blocks the cyclic trigger");
+    let allocation = window.close();
+    println!(
+        "restricted-exchange width={width} analysis_work={} check_work={} {allocation}",
+        proof.analysis().work,
+        proof.verification().work,
+    );
+    proof.close().unwrap();
+}
+
 fn source(size: usize) {
     let left = "https://example.org/left";
     let right = "https://example.org/right";
@@ -289,8 +341,15 @@ fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some(
-            lane @ ("joint" | "restricted" | "restricted-miss" | "source" | "source-pairs"
-            | "source-exchange" | "interleaved" | "datalog-first"),
+            lane @ ("joint"
+            | "restricted"
+            | "restricted-miss"
+            | "restricted-exchange"
+            | "source"
+            | "source-pairs"
+            | "source-exchange"
+            | "interleaved"
+            | "datalog-first"),
         ) => {
             // Accept exactly one selected workload for hardware counter runs.
             let size = args
@@ -302,6 +361,7 @@ fn main() {
                 "joint" => joint(size),
                 "restricted" => restricted(size, false),
                 "restricted-miss" => restricted(size, true),
+                "restricted-exchange" => restricted_exchange(size),
                 "source" => source(size),
                 "source-pairs" => source_pairs(size, false),
                 "source-exchange" => source_pairs(size, true),

@@ -209,72 +209,88 @@ impl<I: TermIdentity> FrozenReaders<I> {
         if self.exact.is_empty() || max_fixed == 0 {
             return Ok(None);
         }
-        let allowance = state.allowance();
-        let mut remaining = allowance;
-        let mut report = state.report();
-        let mut charge = |cost: usize| {
-            if is_stopped(stop) {
-                return Err(EvalError::Stopped { report });
-            }
-            let cost = cost as u64;
-            if cost > remaining {
-                return Err(EvalError::BudgetExhausted {
-                    resource: BudgetResource::JoinSteps,
-                    report,
-                });
-            }
-            remaining -= cost;
-            report.join_steps += cost;
-            Ok(())
-        };
-        let selected = memory.try_scope(|memory| {
-            let mut selected = Vec::new();
-            let mut has_delta = false;
-            let mut position = PartitionPosition::new(&state.rel, [None; N]);
-            while let Some(partition) =
-                position.next_with_charge(&state.rel, Some(delta), || charge(1))?
-            {
-                has_delta = true;
-                let predicate = partition.predicate();
-                if !delta.first_for_predicate(&state.rel, partition) {
-                    continue;
+        governed_setup(state, stop, |rel, charge| {
+            memory.try_scope(|memory| {
+                let mut selected = Vec::new();
+                let mut has_delta = false;
+                let mut position = PartitionPosition::new(rel, [None; N]);
+                while let Some(partition) =
+                    position.next_with_charge(rel, Some(delta), || charge(1))?
+                {
+                    has_delta = true;
+                    let predicate = partition.predicate();
+                    if !delta.first_for_predicate(rel, partition) {
+                        continue;
+                    }
+                    // Charge the comparison bound of the two indexed probes,
+                    // independent of the compiler's partition-point implementation.
+                    let search_bound = self.exact.len().bit_width();
+                    charge(2 * search_bound as usize)?;
+                    let lo = self.exact.partition_point(|&(key, _)| key < predicate);
+                    let hi = self.exact[lo..].partition_point(|&(key, _)| key == predicate) + lo;
+                    // A single posting list contains no duplicate rule ordinals.
+                    // Several lists may repeat a rule, so don't use their raw sum.
+                    if hi - lo == max_fixed {
+                        memory.release_vec(selected)?;
+                        return Ok(None);
+                    }
+                    for &(_, index) in &self.exact[lo..hi] {
+                        charge(1)?;
+                        memory.push(&mut selected, index)?;
+                    }
                 }
-                // Charge the comparison bound of the two indexed probes,
-                // independent of the compiler's partition-point implementation.
-                let search_bound = self.exact.len().bit_width();
-                charge(2 * search_bound as usize)?;
-                let lo = self.exact.partition_point(|&(key, _)| key < predicate);
-                let hi = self.exact[lo..].partition_point(|&(key, _)| key == predicate) + lo;
-                // A single posting list contains no duplicate rule ordinals.
-                // Several lists may repeat a rule, so don't use their raw sum.
-                if hi - lo == max_fixed {
+                if has_delta {
+                    charge(self.open.len())?;
+                    memory.extend(&mut selected, self.open.iter().copied())?;
+                }
+                try_sort_unstable_by(&mut selected, |left, right| {
+                    charge(1)?;
+                    Ok::<_, EvalError<D::Error>>(left.cmp(right))
+                })?;
+                charge(selected.len())?;
+                selected.dedup();
+                if selected.len() == self.active {
                     memory.release_vec(selected)?;
                     return Ok(None);
                 }
-                for &(_, index) in &self.exact[lo..hi] {
-                    charge(1)?;
-                    memory.push(&mut selected, index)?;
-                }
-            }
-            if has_delta {
-                charge(self.open.len())?;
-                memory.extend(&mut selected, self.open.iter().copied())?;
-            }
-            try_sort_unstable_by(&mut selected, |left, right| {
-                charge(1)?;
-                Ok::<_, EvalError<D::Error>>(left.cmp(right))
-            })?;
-            charge(selected.len())?;
-            selected.dedup();
-            if selected.len() == self.active {
-                memory.release_vec(selected)?;
-                return Ok(None);
-            }
-            Ok::<_, EvalError<D::Error>>(Some(selected))
-        });
-        state.join_steps += allowance - remaining;
-        selected
+                Ok::<_, EvalError<D::Error>>(Some(selected))
+            })
+        })
     }
+}
+
+/// Account setup work in the same native allowance as delta preparation and execution.
+pub(super) fn governed_setup<D: TermDictionary, T, const N: usize>(
+    state: &mut FixpointState<D, N>,
+    stop: Option<&dyn StopSignal>,
+    prepare: impl FnOnce(
+        &RelationStore<D, N>,
+        &mut dyn FnMut(usize) -> Result<(), EvalError<D::Error>>,
+    ) -> Result<T, EvalError<D::Error>>,
+) -> Result<T, EvalError<D::Error>>
+where
+    Arity<N>: StoreShape<N>,
+{
+    let allowance = state.allowance();
+    let mut remaining = allowance;
+    let mut report = state.report();
+    let result = prepare(&state.rel, &mut |cost| {
+        if is_stopped(stop) {
+            return Err(EvalError::Stopped { report });
+        }
+        let cost = cost as u64;
+        if cost > remaining {
+            return Err(EvalError::BudgetExhausted {
+                resource: BudgetResource::JoinSteps,
+                report,
+            });
+        }
+        remaining -= cost;
+        report.join_steps += cost;
+        Ok(())
+    });
+    state.join_steps += allowance - remaining;
+    result
 }
 
 pub(crate) fn frozen_closure_in<D: TermDictionary, A: Admission + ?Sized, const N: usize>(
@@ -483,5 +499,154 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// A late writer makes two formerly equivalent-looking cumulative reads
+    /// differ at the delta boundary. A representative with only old premises
+    /// must not hide the new member's consequence.
+    #[test]
+    fn frozen_exchange_replays_exact_members_after_a_later_writer() {
+        use super::super::{RoundSnapshot, round};
+
+        const GRAPH: &str = "https://example.org/g";
+        const LINKS: &str = "https://example.org/links";
+        const TARGETS: &str = "https://example.org/targets";
+        const RESULT: &str = "https://example.org/result";
+        const TICK: &str = "https://example.org/tick";
+        const SEED: &str = "https://example.org/seed";
+        const MARK: &str = "https://example.org/mark";
+        const HUB: &str = "https://example.org/hub";
+        const END: &str = "https://example.org/end";
+        const DIFFERENT: &str = "https://example.org/different";
+        const SEEN: &str = "https://example.org/seen";
+        const LATE: &str = "https://example.org/late";
+
+        let quad = |subject, predicate, object| {
+            ClauseAtom::quad(
+                subject,
+                ClauseTerm::iri(predicate),
+                object,
+                ClauseTerm::iri(GRAPH),
+            )
+        };
+        let rules = vec![
+            DlClause::datalog(
+                quad(ClauseTerm::var("x"), RESULT, ClauseTerm::var("z")),
+                vec![
+                    quad(ClauseTerm::var("x"), LINKS, ClauseTerm::var("y")),
+                    quad(ClauseTerm::var("y"), TARGETS, ClauseTerm::var("z")),
+                ],
+            ),
+            DlClause::datalog(
+                quad(ClauseTerm::var("z"), SEEN, ClauseTerm::iri(MARK)),
+                vec![
+                    quad(ClauseTerm::var("x"), LINKS, ClauseTerm::var("y")),
+                    quad(ClauseTerm::var("x"), DIFFERENT, ClauseTerm::var("z")),
+                ],
+            ),
+            DlClause::datalog(
+                quad(ClauseTerm::iri(LATE), LINKS, ClauseTerm::iri(HUB)),
+                vec![quad(ClauseTerm::iri(SEED), TICK, ClauseTerm::iri(MARK))],
+            ),
+        ];
+        let mut interner = TermInterner::default();
+        for term in [
+            GRAPH, LINKS, TARGETS, RESULT, TICK, SEED, MARK, HUB, END, LATE, DIFFERENT, SEEN,
+        ] {
+            interner.intern(&format!("<{term}>")).unwrap();
+        }
+        let mut input = RelationStore::with_dictionary(interner);
+        let mut insert = |subject: &str, predicate: &str, object: &str| {
+            input
+                .insert(
+                    &format!("<{subject}>"),
+                    &format!("<{predicate}>"),
+                    &format!("<{object}>"),
+                    &format!("<{GRAPH}>"),
+                )
+                .unwrap();
+        };
+        for n in 0..40 {
+            let member = format!("https://example.org/member/{n}");
+            insert(&member, LINKS, HUB);
+            for other in (0..40).filter(|&other| other != n) {
+                insert(
+                    &member,
+                    DIFFERENT,
+                    &format!("https://example.org/member/{other}"),
+                );
+            }
+        }
+        for n in 0..48 {
+            insert(
+                "https://example.org/unreachable-hub",
+                TARGETS,
+                &format!("https://example.org/decoy/{n}"),
+            );
+        }
+        insert(HUB, TARGETS, END);
+        insert(SEED, TICK, MARK);
+
+        let mut account = Resident;
+        let mut memory = Memory::new(&mut account);
+        let exe = FrozenProgram::compile(&rules, &mut memory).unwrap();
+        let delta = Delta::all(input.row_slots());
+        let before = memory.admitted_bytes();
+        let state = FixpointState::seeded(input.clone(), EvalOptions::default());
+        let mut round = round::Frame::new(
+            &[exe.entry(0, delta), exe.entry(1, delta)],
+            RoundSnapshot {
+                probe: None,
+                rel: &input,
+                depth: state.depths(),
+                assumed: &purrdf_core::FastSet::default(),
+                delta_indexes: None,
+            },
+        )
+        .unwrap();
+        round
+            .prepare_frozen_exchanges(&input, &mut memory, &mut |_| Ok(()))
+            .unwrap();
+        assert!(
+            round.uses_exchange(0),
+            "the initial full round chooses the wide exchange path"
+        );
+        assert!(
+            round.uses_exchange(1),
+            "the projected head without the driver slot also uses exchange"
+        );
+        drop(round);
+        memory
+            .release_bytes(memory.admitted_bytes() - before)
+            .unwrap();
+
+        let readers = FrozenReaders::new(
+            &exe,
+            |surface, _| Ok::<_, StorageError>(input.term_id(surface).unwrap()),
+            &mut memory,
+            &mut |_| Ok::<_, StorageError>(()),
+        )
+        .unwrap();
+        let actual = frozen_closure_in(&exe, &readers, input.clone(), u64::MAX, None, &mut memory)
+            .unwrap()
+            .into_facts();
+        let reference = evaluate(&compile(rules.clone()).unwrap(), input)
+            .unwrap()
+            .into_facts();
+        assert!(actual.contains(
+            &format!("<{LATE}>"),
+            &format!("<{RESULT}>"),
+            &format!("<{END}>"),
+            &format!("<{GRAPH}>"),
+        ));
+        // The representative does not see itself through DIFFERENT. A
+        // member's swap must still produce that original identity in SEEN.
+        assert!(actual.contains(
+            "<https://example.org/member/0>",
+            &format!("<{SEEN}>"),
+            &format!("<{MARK}>"),
+            &format!("<{GRAPH}>"),
+        ));
+        assert_eq!(actual.facts_sorted(), reference.facts_sorted());
     }
 }
