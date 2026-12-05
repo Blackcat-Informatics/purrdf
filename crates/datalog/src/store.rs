@@ -2930,7 +2930,20 @@ where
             };
             ids[position] = Some(id);
         }
-        self.partition_for(&ids)
+        self.contains_projected_row(subject, object, &ids)
+    }
+
+    pub(crate) fn contains_known_row(&self, terms: [TermId; N]) -> bool {
+        self.contains_projected_row(terms[0], terms[2], &terms.map(Some))
+    }
+
+    fn contains_projected_row(
+        &self,
+        subject: TermId,
+        object: TermId,
+        terms: &[Option<TermId>; N],
+    ) -> bool {
+        self.partition_for(terms)
             .is_some_and(|partition| partition.relation.contains(subject, object))
     }
 

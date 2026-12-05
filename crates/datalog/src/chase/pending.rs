@@ -107,7 +107,7 @@ where
         }
     }
 
-    pub(super) fn vacant(&self, row: &Grounded<'_, N>) -> Option<Vacant> {
+    fn vacant(&self, row: &Grounded<'_, N>) -> Option<Vacant> {
         if let Some(first) = &self.first {
             return (!first.matches(row)).then(|| Vacant::Indexed(hash_one(row)));
         }
@@ -123,12 +123,15 @@ where
 
     pub(super) fn stage<A: Admission + ?Sized>(
         &mut self,
-        key: Vacant,
         row: &Grounded<'_, N>,
         clause: usize,
-        proof: Option<ChaseFiring<N>>,
+        proof: impl FnOnce(&mut Memory<'_, A>) -> Result<Option<ChaseFiring<N>>, StorageError>,
         memory: &mut Memory<'_, A>,
     ) -> Result<(), StorageError> {
+        let Some(key) = self.vacant(row) else {
+            return Ok(());
+        };
+        let proof = proof(memory)?;
         let before = memory.admitted_bytes();
         let fact = own_fact(row, memory)?;
         let mut head = PendingHead {
@@ -207,15 +210,12 @@ where
     Arity<N>: StoreShape<N>,
 {
     pub(super) fn record<'a, A: Admission + ?Sized>(
-        atoms: &'a [ClauseAtom<N>],
-        binding: impl Fn(&str) -> &'a str,
+        rows: impl Iterator<Item = Grounded<'a, N>>,
         memory: &mut Memory<'_, A>,
     ) -> Result<Self, StorageError> {
         memory.scope(|memory| {
             let before = memory.admitted_bytes();
-            let facts = memory.try_map(atoms, |atom, memory| {
-                own_fact(&ground(atom, &binding), memory)
-            })?;
+            let facts = memory.try_map(rows, |row, memory| own_fact(&row, memory))?;
             memory.add_bytes(Shared::<Vec<ShapeFact<N>>>::allocation_layout().size())?;
             let facts = Shared::try_new(facts).map_err(|_| StorageError::AllocationFailed)?;
             Ok(Self {

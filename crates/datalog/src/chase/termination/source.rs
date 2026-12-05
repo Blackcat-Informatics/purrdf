@@ -796,6 +796,7 @@ mod tests {
             live: &'a Cell<usize>,
             limit: &'a Cell<usize>,
             resizes: &'a Cell<usize>,
+            reject_work: &'a Cell<bool>,
         }
         impl Admission for Receipt<'_> {
             fn resize(&mut self, live: usize) -> Result<(), StorageError> {
@@ -806,6 +807,14 @@ mod tests {
                 self.live.set(live);
                 Ok(())
             }
+
+            fn checkpoint(&mut self, work: u64) -> Result<(), StorageError> {
+                if work != 0 && self.reject_work.get() {
+                    Err(StorageError::AdmissionFailed)
+                } else {
+                    Ok(())
+                }
+            }
         }
 
         let program = [
@@ -815,16 +824,19 @@ mod tests {
         let live = Cell::new(0);
         let limit = Cell::new(usize::MAX);
         let resizes = Cell::new(0);
+        let reject_work = Cell::new(false);
+        let receipt = || Receipt {
+            live: &live,
+            limit: &limit,
+            resizes: &resizes,
+            reject_work: &reject_work,
+        };
         let prepare = || {
             prepare_source_chase(
                 &program,
                 source(false),
                 [9; 32],
-                Receipt {
-                    live: &live,
-                    limit: &limit,
-                    resizes: &resizes,
-                },
+                receipt(),
                 AnalysisLimits::default(),
                 None,
             )
@@ -840,6 +852,32 @@ mod tests {
         assert_eq!(live.get(), 0);
 
         limit.set(usize::MAX);
+        // No variable or body work items can supply the checkpoint on behalf
+        // of this authored firing. Its startup admission must still be polled.
+        let fact_only = [DlClause::datalog(
+            ClauseAtom::positive(
+                ClauseTerm::iri("https://example.org/start"),
+                Q,
+                ClauseTerm::iri("https://example.org/value"),
+            ),
+            Vec::new(),
+        )];
+        let prepared = prepare_source_chase(
+            &fact_only,
+            source(false),
+            [9; 32],
+            receipt(),
+            AnalysisLimits::default(),
+            None,
+        )
+        .unwrap();
+        reject_work.set(true);
+        assert!(matches!(
+            prepared.start_owned(&limits),
+            Err(ChaseError::Storage(StorageError::AdmissionFailed)),
+        ));
+        assert_eq!(live.get(), 0);
+        reject_work.set(false);
         let prepared = prepare();
         let binding = prepared.binding();
         let session = prepared.start_owned(&limits).unwrap();

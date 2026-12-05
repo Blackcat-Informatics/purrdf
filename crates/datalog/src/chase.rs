@@ -126,6 +126,7 @@ use purrdf_hash::frame::frame_le_into;
 use purrdf_lex::allocation::{Admission, Memory, Resident, StorageError};
 use std::collections::BTreeMap;
 use std::fmt;
+use std::num::NonZeroUsize;
 
 use crate::clause::{ClauseAtom, ClauseTerm, DlClause, HeadDisjunct, HeadForm};
 use crate::cursor::RowPosition;
@@ -141,8 +142,10 @@ use crate::store::{
     Arity, Bound, PartitionPosition, RelationStore, ShapeFact, StoreShape, TermInterner,
 };
 
+mod bound_head;
 mod pending;
 mod termination;
+use bound_head::{BoundHead, BoundProbe, Decision as BoundDecision};
 use pending::{PendingFacts, Premises, ground};
 pub use termination::{
     AnalysisLimits, AnalysisReport, ChaseCertificate, JA_LAW_VERSION, OwnedSourceChaseAdvance,
@@ -1648,7 +1651,7 @@ where
     witness_literals: Vec<&'p str>,
     state: ChaseState<N>,
     round: Option<Box<RoundFrame<N>>>,
-    passes: Option<Box<ChasePasses<N>>>,
+    passes: Option<Box<ChasePasses<'p, N>>>,
     source_binding: Option<Box<SourceBinding>>,
     live_bytes: usize,
 }
@@ -1659,18 +1662,25 @@ enum ChasePass {
     Generative,
 }
 
-struct ChasePasses<const N: usize> {
+struct NativeFiring<const N: usize> {
+    body: RulePlan<N>,
+    /// One-based index into the dense plans for bound heads only.
+    bound: Option<NonZeroUsize>,
+}
+
+struct ChasePasses<'p, const N: usize> {
     /// First generating rule in the plan. Each class retains authored order.
     split: usize,
     pass: ChasePass,
     /// First unexplored append-log row for each producer class. A missing
     /// coordinate means even body-free rules have not yet been visited.
     start: [Option<u64>; 2],
-    plans: Vec<RulePlan<N>>,
+    plans: Vec<NativeFiring<N>>,
+    bound_heads: Vec<BoundHead<'p, N>>,
     admitted_bytes: usize,
 }
 
-impl<const N: usize> ChasePasses<N> {
+impl<const N: usize> ChasePasses<'_, N> {
     fn range(&self, count: usize) -> core::ops::Range<usize> {
         match self.pass {
             ChasePass::Datalog => 0..self.split,
@@ -1781,14 +1791,33 @@ where
             ChaseSchedule::Interleaved => None,
             ChaseSchedule::DatalogFirstV1 => {
                 firings.sort_unstable_by_key(|firing| (firing.generative, firing.clause));
-                let plans = memory.try_map(firings.iter(), |firing, memory| {
-                    RulePlan::for_rule_in(&program[firing.clause], memory)
+                let (plans, bound_heads) = memory.scope(|memory| {
+                    let mut plans = Vec::new();
+                    let mut bound_heads = Vec::new();
+                    memory.reserve(&mut plans, firings.len())?;
+                    for firing in &firings {
+                        memory.admission_mut().checkpoint(1)?;
+                        let clause = &program[firing.clause];
+                        let (body, head) =
+                            RulePlan::for_rule_and(clause, memory, |body, slots, memory| {
+                                Ok((body, BoundHead::compile(clause, slots, record, memory)?))
+                            })?;
+                        let bound = if let Some(head) = head {
+                            memory.push(&mut bound_heads, head)?;
+                            NonZeroUsize::new(bound_heads.len())
+                        } else {
+                            None
+                        };
+                        plans.push(NativeFiring { body, bound });
+                    }
+                    Ok((plans, bound_heads))
                 })?;
                 let mut passes = memory.boxed(ChasePasses {
                     split: firings.partition_point(|firing| !firing.generative),
                     pass: ChasePass::Datalog,
                     start: [None, None],
                     plans,
+                    bound_heads,
                     admitted_bytes: 0,
                 })?;
                 passes.admitted_bytes = memory.admitted_bytes() - before;
@@ -2004,10 +2033,7 @@ where
                     program: session.program,
                     firings: &session.firings,
                     witness_literals: &session.witness_literals,
-                    plans: session
-                        .passes
-                        .as_ref()
-                        .map(|passes| passes.plans.as_slice()),
+                    plans: session.passes.as_deref(),
                     stop,
                 },
                 &mut session.state,
@@ -2117,7 +2143,7 @@ where
     program: &'a [DlClause<N>],
     firings: &'a [Firing],
     witness_literals: &'a [&'a str],
-    plans: Option<&'a [RulePlan<N>]>,
+    plans: Option<&'a ChasePasses<'a, N>>,
     stop: Option<&'a dyn StopSignal>,
 }
 
@@ -2129,6 +2155,11 @@ where
     Heads {
         solutions: BodySolutions<N>,
         probe: Option<HeadProbe<N>>,
+    },
+    BoundHeads {
+        solutions: ChaseJoinSolutions<N>,
+        head: NonZeroUsize,
+        probe: BoundProbe<N>,
     },
     Commit {
         sealed: bool,
@@ -2178,7 +2209,7 @@ where
     fn new(
         store: &RelationStore<TermInterner, N>,
         count: usize,
-        passes: Option<&ChasePasses<N>>,
+        passes: Option<&ChasePasses<'_, N>>,
     ) -> Self {
         let snapshot_end = store.row_slots();
         let range = passes.map_or(0..count, |passes| passes.range(count));
@@ -2254,7 +2285,8 @@ where
                         self.firing += 1;
                         continue;
                     }
-                    let plan = plans.map(|plans| &plans[self.firing]);
+                    let native = plans.map(|passes| &passes.plans[self.firing]);
+                    let plan = native.map(|entry| &entry.body);
                     let active = join.get_or_insert_with(|| match plan {
                         Some(plan) => BodyJoin::Native(
                             self.input
@@ -2297,14 +2329,81 @@ where
                             }
                         }
                     }
-                    let solutions = match join.take().expect("the completed body is retained") {
-                        BodyJoin::Legacy(join) => BodySolutions::Legacy(join.solutions.into_iter()),
-                        BodyJoin::Native(join) => BodySolutions::Native(join.into_solutions()),
+                    self.phase = match join.take().expect("the completed body is retained") {
+                        BodyJoin::Legacy(join) => RoundPhase::Heads {
+                            solutions: BodySolutions::Legacy(join.solutions.into_iter()),
+                            probe: None,
+                        },
+                        BodyJoin::Native(join) => {
+                            let solutions = join.into_solutions();
+                            if let Some(head) = native.and_then(|entry| entry.bound) {
+                                RoundPhase::BoundHeads {
+                                    solutions,
+                                    head,
+                                    probe: BoundProbe::new(),
+                                }
+                            } else {
+                                RoundPhase::Heads {
+                                    solutions: BodySolutions::Native(solutions),
+                                    probe: None,
+                                }
+                            }
+                        }
                     };
-                    self.phase = RoundPhase::Heads {
+                }
+                RoundPhase::BoundHeads {
+                    solutions,
+                    head,
+                    probe,
+                } => {
+                    if solutions.is_empty() {
+                        self.firing += 1;
+                        self.phase = RoundPhase::Body(None);
+                        continue;
+                    }
+                    let passes = plans.expect("bound heads have native pass plans");
+                    let head = &passes.bound_heads[head.get() - 1];
+                    match probe.advance(
+                        head,
                         solutions,
-                        probe: None,
-                    };
+                        &state.store,
+                        &mut state.meter,
+                        stop_inside,
+                    ) {
+                        BoundDecision::Present => {}
+                        BoundDecision::Paused if state.meter.spent() => {
+                            return Err(state.join_refusal());
+                        }
+                        BoundDecision::Paused => {
+                            return Err(ChaseError::Stopped {
+                                report: state.report(),
+                            });
+                        }
+                        BoundDecision::Absent => {
+                            let firing = &firings[self.firing];
+                            let grounded = head.grounded(solutions, &state.store);
+                            self.staged.pending.stage(
+                                &grounded,
+                                firing.clause,
+                                |memory| {
+                                    if state.proofs.is_none() {
+                                        return Ok(None);
+                                    }
+                                    let rows = head.grounded_premises(
+                                        &program[firing.clause],
+                                        solutions,
+                                        &state.store,
+                                    );
+                                    Ok(Some(ChaseFiring {
+                                        head: 0,
+                                        premises: Premises::record(rows, memory)?,
+                                    }))
+                                },
+                                memory,
+                            )?;
+                            solutions.skip_front();
+                        }
+                    }
                 }
                 RoundPhase::Heads { solutions, probe } => {
                     let firing = &firings[self.firing];
@@ -2314,8 +2413,9 @@ where
                         let solution = match solutions {
                             BodySolutions::Legacy(solutions) => solutions.next(),
                             BodySolutions::Native(solutions) => {
-                                let plan =
-                                    &plans.expect("native output has a rule plan")[self.firing];
+                                let plan = &plans.expect("native output has a rule plan").plans
+                                    [self.firing]
+                                    .body;
                                 solutions.next(plan, &state.store)
                             }
                         };
@@ -2468,28 +2568,30 @@ where
                 })
                 .expect("every head variable has a frontier value or a minted witness")
         });
-        if let Some(key) = staged.pending.vacant(&grounded) {
-            let proof = match &active.solution {
-                Some(solution) => {
-                    let premises = match &premises {
-                        Some(record) => record,
-                        None => premises.insert(Premises::record(
-                            clause.body(),
-                            |name| solution[name].as_str(),
-                            memory,
-                        )?),
-                    };
-                    Some(ChaseFiring {
-                        head,
-                        premises: premises.share()?,
-                    })
-                }
-                None => None,
-            };
-            staged
-                .pending
-                .stage(key, &grounded, firing.clause, proof, memory)?;
-        }
+        staged.pending.stage(
+            &grounded,
+            firing.clause,
+            |memory| {
+                let Some(solution) = &active.solution else {
+                    return Ok(None);
+                };
+                let premises = match &premises {
+                    Some(record) => record,
+                    None => premises.insert(Premises::record(
+                        clause
+                            .body()
+                            .iter()
+                            .map(|atom| ground(atom, |name| solution[name].as_str())),
+                        memory,
+                    )?),
+                };
+                Ok(Some(ChaseFiring {
+                    head,
+                    premises: premises.share()?,
+                }))
+            },
+            memory,
+        )?;
     }
     Ok(())
 }
@@ -3084,6 +3186,97 @@ mod tests {
         };
         assert_eq!(resumed.derived(), []);
         assert_eq!(resumed.budget(), expected.budget());
+    }
+
+    #[test]
+    fn a_bound_native_head_refreshes_missing_constants_and_preserves_recorded_quads() {
+        const SELECT: &str = "https://example.org/select";
+        const TAG: &str = "https://example.org/tag";
+        const GRAPH: &str = "https://example.org/graph";
+        let quad =
+            |s: &str, p, o| ClauseAtom::quad(ClauseTerm::var(s), p, o, ClauseTerm::var("?g"));
+        let class = |s| quad(s, ClauseTerm::iri(TYPE), ClauseTerm::iri(A));
+        let reflexive = |s: &str| quad(s, ClauseTerm::iri(R), ClauseTerm::var(s));
+        let reach = || {
+            vec![
+                reflexive("?x"),
+                quad("?x", ClauseTerm::iri(P), ClauseTerm::var("?y")),
+            ]
+        };
+        let program = [
+            // R is not interned on this rule's first visit. Its later visit
+            // from the new class row must charge the already-satisfying hit.
+            DlClause::datalog(reflexive("?x"), vec![class("?x")]),
+            DlClause::datalog(class("?y"), reach()),
+            DlClause::datalog(reflexive("?y"), reach()),
+            DlClause::datalog(
+                quad("?x", ClauseTerm::var("?p"), ClauseTerm::var("?x")),
+                vec![
+                    reflexive("?x"),
+                    quad("?x", ClauseTerm::iri(SELECT), ClauseTerm::var("?p")),
+                ],
+            ),
+        ];
+        let seed = || {
+            let mut store = RelationStore::new();
+            for (subject, predicate, object) in [("a", TYPE, A), ("a", P, "b"), ("b", SELECT, TAG)]
+            {
+                store
+                    .insert(&iri(subject), &iri(predicate), &iri(object), &iri(GRAPH))
+                    .unwrap();
+            }
+            store
+        };
+        let prepared = certify(&program)
+            .unwrap()
+            .prepare(&program, AnalysisLimits::default(), None)
+            .unwrap();
+        let options = EvalOptions::default();
+        let execute = |indexed: bool| {
+            let polls = AfterNPolls(std::sync::atomic::AtomicU64::new(1000));
+            let mut session = prepared
+                .start_recorded_session_with_schedule(
+                    seed(),
+                    &options,
+                    ChaseSchedule::DatalogFirstV1,
+                )
+                .unwrap();
+            if !indexed {
+                for plan in &mut session.passes.as_mut().unwrap().plans {
+                    plan.bound = None;
+                }
+            }
+            let cap = options.with_max_stored_facts(6);
+            let ChaseAdvance::Paused {
+                session,
+                reason:
+                    ChaseError::BudgetExhausted {
+                        resource: BudgetResource::StoredFacts,
+                        ..
+                    },
+            } = session.advance_with(&cap, Some(&polls)).unwrap()
+            else {
+                panic!("the last derived quad must remain pending at the fact ceiling");
+            };
+            session.verify_recorded_prefix(seed()).unwrap();
+            let ChaseAdvance::Complete(outcome) =
+                session.advance_with(&options, Some(&polls)).unwrap()
+            else {
+                panic!("the pending quad must publish when the ceiling rises");
+            };
+            (outcome, polls.0.load(std::sync::atomic::Ordering::Relaxed))
+        };
+        let (indexed, indexed_polls) = execute(true);
+        let (general, general_polls) = execute(false);
+        assert_eq!(indexed_polls, general_polls);
+        assert_eq!(indexed.budget(), general.budget());
+        assert_eq!(indexed.derivations(), general.derivations());
+        assert_eq!(indexed.derived().len(), 4);
+        assert!(
+            indexed
+                .facts()
+                .contains(&iri("b"), &iri(TAG), &iri("b"), &iri(GRAPH))
+        );
     }
 
     /// An authored blank can spell the original digest without earning its

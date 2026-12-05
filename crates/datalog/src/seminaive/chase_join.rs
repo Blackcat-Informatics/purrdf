@@ -198,6 +198,20 @@ where
         self.0.len() == 0
     }
 
+    pub(crate) fn front_id(&self, slot: usize) -> TermId {
+        self.0
+            .as_slice()
+            .first()
+            .and_then(|row| row.get(slot))
+            .expect("a range-restricted head or premise reads a bound slot on the native front row")
+    }
+
+    pub(crate) fn skip_front(&mut self) {
+        self.0
+            .next()
+            .expect("the native front solution was just observed");
+    }
+
     pub(crate) fn into_column(
         self,
         slot: usize,
