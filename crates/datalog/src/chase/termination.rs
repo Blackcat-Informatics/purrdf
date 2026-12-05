@@ -3,7 +3,7 @@
 
 //! Governed, program-bound acyclicity certificates for the native chase.
 
-use super::{ChaseError, ChaseOutcome, ChaseTermination};
+use super::{ChaseError, ChaseOutcome, ChaseSchedule, ChaseTermination};
 use crate::clause::{ClauseAtom, ClauseTerm, DlClause};
 use crate::seminaive::EvalOptions;
 use crate::stop::{StopSignal, is_stopped};
@@ -13,12 +13,17 @@ use purrdf_core::graph::GraphError;
 use purrdf_lex::allocation::{Admission, Memory, Resident, StorageError};
 
 mod joint;
+mod restricted;
+mod source;
+pub use source::{SourceBinding, SourcePreparedChase, prepare_source_chase};
 
 /// Version of the refined, frontier-dependent WA proof law.
 pub const WA_LAW_VERSION: u32 = 1;
 
 /// Version of the native four-slot joint acyclicity law.
 pub const JA_LAW_VERSION: u32 = 1;
+/// Version of restricted joint acyclicity for the Datalog-first chase.
+pub const RJA_LAW_VERSION: u32 = 1;
 
 /// The sufficient termination criterion proved by native admission.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +33,8 @@ pub enum TerminationCriterion {
     WeaklyAcyclic,
     /// Joint acyclicity over constant-refined native positions.
     JointlyAcyclic,
+    /// Joint acyclicity after proving the blocked dependencies unreachable.
+    RestrictedJointlyAcyclic,
 }
 
 impl TerminationCriterion {
@@ -37,6 +44,7 @@ impl TerminationCriterion {
         match self {
             Self::WeaklyAcyclic => "weakly-acyclic",
             Self::JointlyAcyclic => "jointly-acyclic",
+            Self::RestrictedJointlyAcyclic => "restricted-jointly-acyclic",
         }
     }
 
@@ -46,6 +54,7 @@ impl TerminationCriterion {
         match self {
             Self::WeaklyAcyclic => WA_LAW_VERSION,
             Self::JointlyAcyclic => JA_LAW_VERSION,
+            Self::RestrictedJointlyAcyclic => RJA_LAW_VERSION,
         }
     }
 }
@@ -54,6 +63,7 @@ impl purrdf_hash::error::StructuredError for TerminationCriterion {
     purrdf_hash::error_visit! {
         WeaklyAcyclic => "chase-criterion-weakly-acyclic" {},
         JointlyAcyclic => "chase-criterion-jointly-acyclic" {},
+        RestrictedJointlyAcyclic => "chase-criterion-restricted-jointly-acyclic" {},
     }
 }
 
@@ -134,6 +144,13 @@ pub enum TerminationError {
         /// Authored head position of a witness origin in the cycle.
         origin: SourcePosition,
     },
+    /// A cyclic dependency remained after testing every possible blocker.
+    RestrictedJointUncertified {
+        /// Authored head position of a witness origin in the residual cycle.
+        origin: SourcePosition,
+    },
+    /// The checked law requires Datalog closure before every generative pass.
+    ScheduleMismatch,
     /// This authored clause is outside the positive single-conjunction law.
     UnsupportedJointFragment {
         /// The offending authored clause.
@@ -167,6 +184,8 @@ impl purrdf_hash::error::StructuredError for TerminationError {
     purrdf_hash::error_visit! {
         Uncertified(value) => "chase-wa-uncertified" { "edge" => Record(value) },
         JointUncertified { origin } => "chase-ja-uncertified" { "origin" => Record(origin) },
+        RestrictedJointUncertified { origin } => "chase-rja-uncertified" { "origin" => Record(origin) },
+        ScheduleMismatch => "chase-analysis-schedule" {},
         UnsupportedJointFragment { clause } => "chase-ja-fragment" { "clause" => Unsigned(*clause as u128) },
         Stopped { work } => "chase-analysis-stopped" { "work" => Unsigned(u128::from(*work)) },
         WorkExhausted { work, limit } => "chase-analysis-work" { "work" => Unsigned(u128::from(*work)), "limit" => Unsigned(u128::from(*limit)) },
@@ -186,6 +205,15 @@ impl core::fmt::Display for TerminationError {
                     out,
                     "witness origin {origin:?} lies in a dependency cycle; joint acyclicity is uncertified"
                 )
+            }
+            Self::RestrictedJointUncertified { origin } => {
+                write!(
+                    out,
+                    "witness origin {origin:?} remains in a dependency cycle; restricted joint acyclicity is uncertified"
+                )
+            }
+            Self::ScheduleMismatch => {
+                out.write_str("restricted joint acyclicity requires the Datalog-first v1 schedule")
             }
             Self::UnsupportedJointFragment { clause } => {
                 write!(
@@ -223,21 +251,32 @@ struct Meter<'a> {
 }
 impl Meter<'_> {
     fn charge(&mut self, units: usize) -> Result<(), TerminationError> {
+        self.charge_u64(u64::try_from(units).map_err(|_| self.exhausted())?)
+    }
+
+    const fn exhausted(&self) -> TerminationError {
+        TerminationError::WorkExhausted {
+            work: self.work,
+            limit: self.limits.work,
+        }
+    }
+
+    fn charge_u64(&mut self, units: u64) -> Result<(), TerminationError> {
         if is_stopped(self.stop) {
             return Err(TerminationError::Stopped { work: self.work });
         }
-        let next = u64::try_from(units)
-            .ok()
-            .and_then(|units| self.work.checked_add(units));
+        self.record_spent(units)
+    }
+
+    /// Incorporate completed native credits before inspecting its cancellation.
+    fn record_spent(&mut self, units: u64) -> Result<(), TerminationError> {
+        let next = self.work.checked_add(units);
         match next {
             Some(next) if next <= self.limits.work => {
                 self.work = next;
                 Ok(())
             }
-            _ => Err(TerminationError::WorkExhausted {
-                work: self.work,
-                limit: self.limits.work,
-            }),
+            _ => Err(self.exhausted()),
         }
     }
 }
@@ -404,6 +443,22 @@ struct JointEvidence<A: Admission> {
     proof: joint::JointRanks,
     report: AnalysisReport,
     account: A,
+    law: JointLaw,
+}
+
+#[derive(Clone, Copy)]
+enum JointLaw {
+    Plain,
+    Restricted,
+}
+
+impl JointLaw {
+    const fn criterion(self) -> TerminationCriterion {
+        match self {
+            Self::Plain => TerminationCriterion::JointlyAcyclic,
+            Self::Restricted => TerminationCriterion::RestrictedJointlyAcyclic,
+        }
+    }
 }
 
 impl<A: Admission> core::fmt::Debug for ChaseCertificate<A> {
@@ -423,7 +478,7 @@ impl<A: Admission> ChaseCertificate<A> {
     pub const fn criterion(&self) -> TerminationCriterion {
         match &self.evidence {
             Evidence::Wa(_) => TerminationCriterion::WeaklyAcyclic,
-            Evidence::Ja(_) => TerminationCriterion::JointlyAcyclic,
+            Evidence::Ja(proof) => proof.law.criterion(),
         }
     }
 
@@ -432,7 +487,7 @@ impl<A: Admission> ChaseCertificate<A> {
     pub const fn law_version(&self) -> u32 {
         match &self.evidence {
             Evidence::Wa(proof) => proof.law,
-            Evidence::Ja(_) => JA_LAW_VERSION,
+            Evidence::Ja(proof) => proof.law.criterion().law_version(),
         }
     }
 
@@ -459,9 +514,15 @@ impl<A: Admission> ChaseCertificate<A> {
     pub fn summary(&self) -> ChaseTermination {
         match &self.evidence {
             Evidence::Wa(proof) => proof.summary(),
-            Evidence::Ja(proof) => ChaseTermination::JointlyAcyclic {
-                origins: proof.proof.origins,
-                rules: proof.proof.rules,
+            Evidence::Ja(proof) => match proof.law {
+                JointLaw::Plain => ChaseTermination::JointlyAcyclic {
+                    origins: proof.proof.origins,
+                    rules: proof.proof.rules,
+                },
+                JointLaw::Restricted => ChaseTermination::RestrictedJointlyAcyclic {
+                    origins: proof.proof.origins,
+                    rules: proof.proof.rules,
+                },
             },
         }
     }
@@ -482,6 +543,15 @@ impl<A: Admission> ChaseCertificate<A> {
         match &self.evidence {
             Evidence::Wa(_) => None,
             Evidence::Ja(proof) => Some(&proof.proof.ranks),
+        }
+    }
+
+    /// The execution schedule the certificate requires, when it is restricted.
+    #[must_use]
+    pub const fn required_schedule(&self) -> Option<ChaseSchedule> {
+        match self.criterion() {
+            TerminationCriterion::RestrictedJointlyAcyclic => Some(ChaseSchedule::DatalogFirstV1),
+            _ => None,
         }
     }
 
@@ -513,6 +583,45 @@ impl<A: Admission> ChaseCertificate<A> {
 /// exhaustion, cancellation or an original allocation refusal.
 pub fn prepare_jointly_acyclic<'p, A: Admission, const N: usize>(
     program: &'p [DlClause<N>],
+    account: A,
+    limits: AnalysisLimits,
+    stop: Option<&dyn StopSignal>,
+) -> Result<PreparedChase<'p, A, N>, TerminationError>
+where
+    Arity<N>: StoreShape<N>,
+{
+    prepare_joint(program, account, limits, stop, JointLaw::Plain)
+}
+
+/// Prepare a positive native chase under restricted joint acyclicity.
+///
+/// Cyclic joint dependencies are removed only when all their frontier
+/// carriers have an exact Datalog-closed blocking implication. Execution
+/// uses the Datalog-first schedule; interleaved execution is not admitted.
+///
+/// # Errors
+/// An unsupported fragment, residual dependency cycle, invalid evidence,
+/// work exhaustion, cancellation or an original allocation refusal.
+pub fn prepare_restricted_jointly_acyclic<'p, A: Admission, const N: usize>(
+    program: &'p [DlClause<N>],
+    account: A,
+    limits: AnalysisLimits,
+    stop: Option<&dyn StopSignal>,
+) -> Result<PreparedChase<'p, A, N>, TerminationError>
+where
+    Arity<N>: StoreShape<N>,
+{
+    prepare_joint(program, account, limits, stop, JointLaw::Restricted)
+}
+
+/// Try weak, joint, then restricted joint acyclicity under one analysis ceiling.
+/// Only an inconclusive structural attempt advances the ladder.
+///
+/// # Errors
+/// A residual cycle, unsupported fragment, invalid evidence, work exhaustion,
+/// cancellation or original allocation refusal.
+pub fn prepare_acyclic<'p, A: Admission, const N: usize>(
+    program: &'p [DlClause<N>],
     mut account: A,
     limits: AnalysisLimits,
     stop: Option<&dyn StopSignal>,
@@ -525,6 +634,106 @@ where
         limits,
         stop,
     };
+    check_joint_fragment(program, &mut meter)?;
+    match certify_wa(program, &mut account, &mut meter) {
+        Ok(WaCertificate {
+            program: identity,
+            law,
+            arity,
+            positions,
+            ranks,
+            existential_edges,
+            report,
+            ..
+        }) => {
+            return WaCertificate {
+                program: identity,
+                law,
+                arity,
+                positions,
+                ranks,
+                existential_edges,
+                report,
+                account,
+            }
+            .prepare(program, limits, stop);
+        }
+        Err(TerminationError::Uncertified(_)) => {}
+        Err(error) => return Err(error),
+    }
+    prepare_joint_from_meter(program, account, meter, JointLaw::Restricted, true)
+}
+
+fn prepare_joint<'p, A: Admission, const N: usize>(
+    program: &'p [DlClause<N>],
+    account: A,
+    limits: AnalysisLimits,
+    stop: Option<&dyn StopSignal>,
+    law: JointLaw,
+) -> Result<PreparedChase<'p, A, N>, TerminationError>
+where
+    Arity<N>: StoreShape<N>,
+{
+    let meter = Meter {
+        work: 0,
+        limits,
+        stop,
+    };
+    prepare_joint_from_meter(program, account, meter, law, false)
+}
+
+fn prepare_joint_from_meter<'p, A: Admission, const N: usize>(
+    program: &'p [DlClause<N>],
+    mut account: A,
+    mut meter: Meter<'_>,
+    law: JointLaw,
+    prefer_plain: bool,
+) -> Result<PreparedChase<'p, A, N>, TerminationError>
+where
+    Arity<N>: StoreShape<N>,
+{
+    check_joint_fragment(program, &mut meter)?;
+    let program_identity =
+        crate::cache::canonical_rule_hash_with_control(program, |n| meter.charge(n))?;
+    let (proof, report, verification) = Memory::new(&mut account).try_scope(|memory| {
+        let (proof, work) = checked_joint(program, law, memory, &mut meter)?;
+        let retained_bytes = memory.admitted_bytes();
+        Ok::<_, TerminationError>((
+            proof,
+            AnalysisReport {
+                work: meter.work,
+                retained_bytes,
+            },
+            AnalysisReport {
+                work,
+                retained_bytes,
+            },
+        ))
+    })?;
+    let law = if prefer_plain && !proof.requires_datalog_first {
+        JointLaw::Plain
+    } else {
+        law
+    };
+    Ok(PreparedChase {
+        program,
+        certificate: ChaseCertificate {
+            evidence: Evidence::Ja(JointEvidence {
+                program: program_identity,
+                proof,
+                report,
+                account,
+                law,
+            }),
+        },
+        verification,
+    })
+}
+
+fn check_joint_fragment<const N: usize>(
+    program: &[DlClause<N>],
+    meter: &mut Meter<'_>,
+) -> Result<(), TerminationError> {
     for (index, clause) in program.iter().enumerate() {
         meter.charge(1)?;
         if clause.reads_base()
@@ -540,44 +749,73 @@ where
                 return Err(TerminationError::UnsupportedJointFragment { clause: index });
             }
         }
+        for atom in clause.head_atoms() {
+            for term in atom.terms() {
+                meter.charge(1)?;
+                if let Some(name) = term.variable() {
+                    meter.charge(clause.existentials().len())?;
+                    if clause.existentials().iter().any(|written| written == name) {
+                        continue;
+                    }
+                    let mut bound = false;
+                    'body: for atom in clause.body() {
+                        for term in atom.terms() {
+                            meter.charge(1)?;
+                            if term.variable() == Some(name) {
+                                bound = true;
+                                break 'body;
+                            }
+                        }
+                    }
+                    if !bound {
+                        return Err(TerminationError::UnsupportedJointFragment { clause: index });
+                    }
+                }
+            }
+        }
     }
-    let program_identity =
-        crate::cache::canonical_rule_hash_with_control(program, |n| meter.charge(n))?;
-    let (proof, report, verification) = Memory::new(&mut account).try_scope(|memory| {
-        let proof = joint::verify_or_rank(program, joint::Obligation::Rank, memory, &mut meter)?;
-        let report = AnalysisReport {
-            work: meter.work,
-            retained_bytes: memory.admitted_bytes(),
-        };
-        let mut verifier = Meter {
-            work: 0,
-            limits,
-            stop,
-        };
+    Ok(())
+}
+
+fn checked_joint<const N: usize, A: Admission + ?Sized>(
+    program: &[DlClause<N>],
+    law: JointLaw,
+    memory: &mut Memory<'_, A>,
+    meter: &mut Meter<'_>,
+) -> Result<(joint::JointRanks, u64), TerminationError>
+where
+    Arity<N>: StoreShape<N>,
+{
+    let mut blocked = restricted::Blocker::new(program);
+    let mut probe = |origin, carrier, memory: &mut Memory<'_, A>, meter: &mut Meter<'_>| {
+        blocked.blocks(origin, carrier, memory, meter)
+    };
+    let mut solve = |obligation, memory: &mut Memory<'_, A>, meter: &mut Meter<'_>| match law {
+        JointLaw::Plain => joint::verify_or_rank(program, obligation, memory, meter),
+        JointLaw::Restricted => joint::solve(program, obligation, Some(&mut probe), memory, meter),
+    };
+    let proof = solve(joint::Obligation::Rank, memory, meter)?;
+    let mut verifier = Meter {
+        work: 0,
+        limits: meter.limits,
+        stop: meter.stop,
+    };
+    if proof.requires_datalog_first {
+        solve(
+            joint::Obligation::Check(&proof.ranks),
+            memory,
+            &mut verifier,
+        )?;
+    } else {
         joint::verify_or_rank(
             program,
             joint::Obligation::Check(&proof.ranks),
             memory,
             &mut verifier,
         )?;
-        let verification = AnalysisReport {
-            work: verifier.work,
-            retained_bytes: memory.admitted_bytes(),
-        };
-        Ok::<_, TerminationError>((proof, report, verification))
-    })?;
-    Ok(PreparedChase {
-        program,
-        certificate: ChaseCertificate {
-            evidence: Evidence::Ja(JointEvidence {
-                program: program_identity,
-                proof,
-                report,
-                account,
-            }),
-        },
-        verification,
-    })
+    }
+    blocked.release(memory)?;
+    Ok((proof, verifier.work))
 }
 
 /// Immutable program and independently checked admission, reusable across source stores.
@@ -634,7 +872,7 @@ impl<'p, A: Admission, const N: usize> PreparedChase<'p, A, N> {
     where
         Arity<N>: StoreShape<N>,
     {
-        self.start_session_with_schedule(edb, options, super::ChaseSchedule::Interleaved)
+        self.start_session_with_schedule(edb, options, self.default_schedule())
     }
 
     /// Start this certified program on a fixed source under an explicit schedule.
@@ -645,11 +883,12 @@ impl<'p, A: Admission, const N: usize> PreparedChase<'p, A, N> {
         &self,
         edb: RelationStore<TermInterner, N>,
         options: &EvalOptions,
-        schedule: super::ChaseSchedule,
+        schedule: ChaseSchedule,
     ) -> Result<super::ChaseSession<'p, N>, ChaseError>
     where
         Arity<N>: StoreShape<N>,
     {
+        self.check_schedule(schedule)?;
         super::ChaseSession::start(
             self.program,
             edb,
@@ -673,7 +912,7 @@ impl<'p, A: Admission, const N: usize> PreparedChase<'p, A, N> {
     where
         Arity<N>: StoreShape<N>,
     {
-        self.start_recorded_session_with_schedule(edb, options, super::ChaseSchedule::Interleaved)
+        self.start_recorded_session_with_schedule(edb, options, self.default_schedule())
     }
 
     /// Start a proof-recording chase on a fixed source under an explicit schedule.
@@ -685,11 +924,12 @@ impl<'p, A: Admission, const N: usize> PreparedChase<'p, A, N> {
         &self,
         edb: RelationStore<TermInterner, N>,
         options: &EvalOptions,
-        schedule: super::ChaseSchedule,
+        schedule: ChaseSchedule,
     ) -> Result<super::ChaseSession<'p, N>, ChaseError>
     where
         Arity<N>: StoreShape<N>,
     {
+        self.check_schedule(schedule)?;
         super::ChaseSession::start(
             self.program,
             edb,
@@ -698,6 +938,23 @@ impl<'p, A: Admission, const N: usize> PreparedChase<'p, A, N> {
             true,
             schedule,
         )
+    }
+
+    fn default_schedule(&self) -> ChaseSchedule {
+        self.certificate
+            .required_schedule()
+            .unwrap_or(ChaseSchedule::Interleaved)
+    }
+
+    fn check_schedule(&self, schedule: ChaseSchedule) -> Result<(), TerminationError> {
+        if self
+            .certificate
+            .required_schedule()
+            .is_some_and(|required| schedule != required)
+        {
+            return Err(TerminationError::ScheduleMismatch);
+        }
+        Ok(())
     }
     /// Destroy evidence before releasing its original account.
     /// # Errors
@@ -720,7 +977,7 @@ pub fn certify<const N: usize>(program: &[DlClause<N>]) -> Result<WaCertificate,
 /// Returns uncertified WA, stop, work exhaustion or original storage/accounting failure.
 pub fn certify_with<const N: usize, A: Admission>(
     program: &[DlClause<N>],
-    mut account: A,
+    account: A,
     limits: AnalysisLimits,
     stop: Option<&dyn StopSignal>,
 ) -> Result<WaCertificate<A>, TerminationError> {
@@ -729,17 +986,25 @@ pub fn certify_with<const N: usize, A: Admission>(
         limits,
         stop,
     };
+    certify_wa(program, account, &mut meter)
+}
+
+fn certify_wa<const N: usize, A: Admission>(
+    program: &[DlClause<N>],
+    mut account: A,
+    meter: &mut Meter<'_>,
+) -> Result<WaCertificate<A>, TerminationError> {
     let identity = crate::cache::canonical_rule_hash_with_control(program, |n| meter.charge(n))?;
     let mut memory = Memory::new(&mut account);
     let (positions, ranks, existential_edges) = memory.try_scope(|memory| {
-        let positions = source_positions(program, memory, &mut meter)?;
+        let positions = source_positions(program, memory, meter)?;
         let mut adjacency = Vec::new();
         for _ in &positions {
             meter.charge(1)?;
             memory.push(&mut adjacency, Vec::new())?;
         }
         let mut specials = Vec::new();
-        walk_edges(program, &mut meter, |from, to, special, meter| {
+        walk_edges(program, meter, |from, to, special, meter| {
             let from = locate(program, &positions, from, meter)?;
             let to = locate(program, &positions, to, meter)?;
             insert_sorted(&mut adjacency[from], to, memory, meter)?;
@@ -748,7 +1013,7 @@ pub fn certify_with<const N: usize, A: Admission>(
             }
             Ok(())
         })?;
-        compatibility(program, &positions, &mut meter, |from, to, meter| {
+        compatibility(program, &positions, meter, |from, to, meter| {
             insert_sorted(&mut adjacency[from], to, memory, meter)?;
             insert_sorted(&mut adjacency[to], from, memory, meter)
         })?;
@@ -756,14 +1021,28 @@ pub fn certify_with<const N: usize, A: Admission>(
             purrdf_core::graph::scc_component_index_with_control(&adjacency, memory, || {
                 meter.charge(1)
             })?;
+        let mut cyclic = None;
         for &(from, to) in &specials {
             meter.charge(1)?;
             if components[from] == components[to] {
-                return Err(TerminationError::Uncertified(TerminationViolation {
+                cyclic = Some(TerminationViolation {
                     from: positions[from],
                     to: positions[to],
-                }));
+                });
+                break;
             }
+        }
+        let existential_edges = specials.len();
+        while let Some(edges) = adjacency.pop() {
+            memory.release_vec(edges)?;
+        }
+        memory.release_vec(adjacency)?;
+        memory.release_vec(specials)?;
+        if let Some(violation) = cyclic {
+            // The ladder can advance only after all grants were returned.
+            memory.release_vec(positions)?;
+            memory.release_vec(components)?;
+            return Err(TerminationError::Uncertified(violation));
         }
         let mut ranks = Vec::new();
         for &component in &components {
@@ -774,12 +1053,6 @@ pub fn certify_with<const N: usize, A: Admission>(
                     .map_err(|_| StorageError::SizeOverflow)?,
             )?;
         }
-        let existential_edges = specials.len();
-        while let Some(edges) = adjacency.pop() {
-            memory.release_vec(edges)?;
-        }
-        memory.release_vec(adjacency)?;
-        memory.release_vec(specials)?;
         memory.release_vec(components)?;
         meter.charge(0)?;
         Ok((positions, ranks, existential_edges))
@@ -1104,6 +1377,80 @@ mod tests {
 
     #[global_allocator]
     static ALLOCATOR: purrdf_alloc_probe::CountingAllocator = purrdf_alloc_probe::CountingAllocator;
+
+    #[test]
+    fn restricted_certificate_requires_the_schedule_that_blocks_the_reverse_witness() {
+        const TYPE: &str = "https://example.org/type";
+        const A: &str = "https://example.org/A";
+        const B: &str = "https://example.org/B";
+        const R: &str = "https://example.org/r";
+        const S: &str = "https://example.org/s";
+        let kind =
+            |name, class| ClauseAtom::positive(ClauseTerm::var(name), TYPE, ClauseTerm::iri(class));
+        let edge = |left, pred, right| {
+            ClauseAtom::positive(ClauseTerm::var(left), pred, ClauseTerm::var(right))
+        };
+        let program = [
+            DlClause::new(
+                vec![HeadDisjunct::new(vec![edge("x", R, "y"), kind("y", B)])],
+                vec!["y".into()],
+                vec![kind("x", A)],
+            ),
+            DlClause::new(
+                vec![HeadDisjunct::new(vec![edge("x", S, "y"), kind("y", A)])],
+                vec!["y".into()],
+                vec![kind("x", B)],
+            ),
+            DlClause::datalog(edge("y", S, "x"), vec![edge("x", R, "y")]),
+        ];
+        let limits = AnalysisLimits::default();
+        assert!(matches!(
+            prepare_jointly_acyclic(&program, Resident, limits, None),
+            Err(TerminationError::JointUncertified { .. })
+        ));
+        assert!(matches!(
+            prepare_restricted_jointly_acyclic(&program[..2], Resident, limits, None),
+            Err(TerminationError::RestrictedJointUncertified { .. })
+        ));
+        let certified =
+            prepare_restricted_jointly_acyclic(&program, Resident, limits, None).unwrap();
+        assert_eq!(
+            certified.certificate().required_schedule(),
+            Some(ChaseSchedule::DatalogFirstV1)
+        );
+        let options = EvalOptions::default();
+        assert!(matches!(
+            certified.start_session_with_schedule(
+                RelationStore::new(),
+                &options,
+                ChaseSchedule::Interleaved
+            ),
+            Err(ChaseError::Termination(TerminationError::ScheduleMismatch))
+        ));
+        let mut facts = RelationStore::new();
+        facts
+            .insert(
+                "<https://example.org/input>",
+                &format!("<{TYPE}>"),
+                &format!("<{A}>"),
+                "",
+            )
+            .unwrap();
+        let outcome = certified.chase_with(facts, &options, None).unwrap();
+        assert_eq!(outcome.schedule(), ChaseSchedule::DatalogFirstV1);
+        assert_eq!(outcome.witnesses().witnesses().count(), 1);
+        let work = certified.certificate().report().work;
+        assert!(matches!(
+            prepare_restricted_jointly_acyclic(
+                &program,
+                Resident,
+                AnalysisLimits { work: work - 1 },
+                None
+            ),
+            Err(TerminationError::WorkExhausted { .. })
+        ));
+        certified.close().unwrap();
+    }
 
     fn rule() -> DlClause {
         let body = ClauseAtom::quad(

@@ -88,6 +88,7 @@ mod commit;
 mod cycle;
 mod evidence;
 mod factors;
+mod frozen;
 mod guards;
 mod join;
 mod maintained;
@@ -101,6 +102,7 @@ mod session;
 mod stratum;
 pub(crate) use chase_join::{ChaseJoinBody, ChaseJoinProgress, ChaseJoinRound, ChaseJoinSolutions};
 pub use evidence::NegationScope;
+pub(crate) use frozen::{FrozenDecision, FrozenHead, frozen_closure_in};
 pub use maintained::{
     DeltaResult, Maintained, MaintenanceError, ModelDelta, PreparationPause, PreparationProgress,
     RelationProgress,

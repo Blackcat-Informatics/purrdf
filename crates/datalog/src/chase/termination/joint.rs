@@ -11,6 +11,8 @@ use purrdf_lex::walk::try_sort_unstable_by;
 use super::{Meter, SourcePosition, TerminationError};
 use crate::clause::{ClauseAtom, ClauseTerm, DlClause};
 
+pub(super) mod source;
+
 type Edge = (usize, usize);
 
 /// Packed adjacency, shared by the Horn and existential-dependency graphs.
@@ -71,6 +73,25 @@ impl Adjacency {
 
     fn row(&self, node: usize) -> &[usize] {
         &self.targets[self.offsets[node]..self.offsets[node + 1]]
+    }
+
+    fn components<A: Admission + ?Sized>(
+        &self,
+        memory: &mut Memory<'_, A>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Vec<usize>, TerminationError> {
+        let nodes = self.offsets.len() - 1;
+        let mut rows = Vec::new();
+        memory.reserve(&mut rows, nodes)?;
+        for node in 0..nodes {
+            meter.charge(1)?;
+            rows.push(Neighbors(self.row(node)));
+        }
+        let index = purrdf_core::graph::scc_component_index_with_control(&rows, memory, || {
+            meter.charge(1)
+        })?;
+        memory.release_vec(rows)?;
+        Ok(index)
     }
 
     fn release<A: Admission + ?Sized>(
@@ -175,6 +196,11 @@ impl Reach {
         memory.release_vec(self.queue)?;
         memory.release_vec(self.marks)
     }
+
+    fn contains(&self, node: usize) -> bool {
+        let cell = self.marks[node];
+        cell.origin == self.origin && cell.remaining == 0
+    }
 }
 
 const ANY: usize = 0;
@@ -182,13 +208,13 @@ const FRESH: usize = 1;
 
 /// A store surface without an allocation for an authored IRI's brackets.
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
-struct Constant<'a> {
+pub(super) struct Constant<'a> {
     iri: bool,
     text: &'a str,
 }
 
 impl<'a> Constant<'a> {
-    fn of(term: &'a ClauseTerm) -> Option<Self> {
+    pub(super) fn of(term: &'a ClauseTerm) -> Option<Self> {
         match term {
             ClauseTerm::Var(_) => None,
             ClauseTerm::Iri(text) => Some(Self { iri: true, text }),
@@ -196,13 +222,15 @@ impl<'a> Constant<'a> {
                 iri: false,
                 text: "",
             }),
-            ClauseTerm::Literal(text) => {
-                let inner = text
-                    .strip_prefix('<')
-                    .and_then(|text| text.strip_suffix('>'));
-                Some(inner.map_or(Self { iri: false, text }, |text| Self { iri: true, text }))
-            }
+            ClauseTerm::Literal(text) => Some(Self::surface(text)),
         }
+    }
+
+    pub(super) fn surface(text: &'a str) -> Self {
+        let inner = text
+            .strip_prefix('<')
+            .and_then(|text| text.strip_suffix('>'));
+        inner.map_or(Self { iri: false, text }, |text| Self { iri: true, text })
     }
 
     fn compare(&self, other: &Self, meter: &mut Meter<'_>) -> Result<Ordering, TerminationError> {
@@ -237,7 +265,7 @@ fn locate<T>(
     Ok(lo)
 }
 
-fn constants<'p, const N: usize, A: Admission + ?Sized>(
+pub(super) fn constants<'p, const N: usize, A: Admission + ?Sized>(
     program: &'p [DlClause<N>],
     memory: &mut Memory<'_, A>,
     meter: &mut Meter<'_>,
@@ -312,6 +340,14 @@ struct Origin {
     position: Option<SourcePosition>,
 }
 
+/// One conjunctive carrier of a dependency, rather than a whole rule gate.
+#[derive(Clone, Copy)]
+struct Carrier {
+    node: usize,
+    rule: usize,
+    source: SourcePosition,
+}
+
 struct Network<const N: usize> {
     required: Vec<usize>,
     arcs: Vec<Edge>,
@@ -319,6 +355,7 @@ struct Network<const N: usize> {
     origins: Vec<Origin>,
     seeds: Vec<usize>,
     rule_origins: Vec<core::ops::Range<usize>>,
+    carriers: Option<Vec<Carrier>>,
 }
 
 impl<const N: usize> Network<N> {
@@ -330,6 +367,7 @@ impl<const N: usize> Network<N> {
             origins: Vec::new(),
             seeds: Vec::new(),
             rule_origins: Vec::new(),
+            carriers: None,
         }
     }
 
@@ -489,6 +527,16 @@ impl<const N: usize> Network<N> {
                 }
                 if let Some(gate) = rule_gate {
                     memory.push(&mut self.arcs, (copy, gate))?;
+                    if let Some(carriers) = &mut self.carriers {
+                        memory.push(
+                            carriers,
+                            Carrier {
+                                node: copy,
+                                rule: gate,
+                                source: first.source,
+                            },
+                        )?;
+                    }
                 }
             }
             begin = end;
@@ -624,11 +672,32 @@ pub(super) struct JointRanks {
     pub(super) ranks: Vec<usize>,
     pub(super) origins: usize,
     pub(super) rules: usize,
+    pub(super) requires_datalog_first: bool,
 }
 
 pub(super) fn verify_or_rank<const N: usize, A: Admission + ?Sized>(
     program: &[DlClause<N>],
     obligation: Obligation<'_>,
+    memory: &mut Memory<'_, A>,
+    meter: &mut Meter<'_>,
+) -> Result<JointRanks, TerminationError> {
+    solve(program, obligation, None, memory, meter)
+}
+
+/// A true blocker must establish the existential head on the exact, closed
+/// frozen premise. Refusal is propagated and never converted to blocking.
+pub(super) type Blocker<'a, A> = dyn FnMut(
+        SourcePosition,
+        SourcePosition,
+        &mut Memory<'_, A>,
+        &mut Meter<'_>,
+    ) -> Result<bool, TerminationError>
+    + 'a;
+
+pub(super) fn solve<const N: usize, A: Admission + ?Sized>(
+    program: &[DlClause<N>],
+    obligation: Obligation<'_>,
+    mut blocker: Option<&mut Blocker<'_, A>>,
     memory: &mut Memory<'_, A>,
     meter: &mut Meter<'_>,
 ) -> Result<JointRanks, TerminationError> {
@@ -638,6 +707,7 @@ pub(super) fn verify_or_rank<const N: usize, A: Admission + ?Sized>(
         variables: Vec::new(),
     };
     let mut network = Network::new();
+    network.carriers = blocker.is_some().then(Vec::new);
     for clause in program {
         meter.charge(1)?;
         if !clause.existentials().is_empty() {
@@ -666,6 +736,7 @@ pub(super) fn verify_or_rank<const N: usize, A: Admission + ?Sized>(
         origins,
         seeds,
         rule_origins,
+        carriers,
     } = network;
     memory.release_vec(positions)?;
     let horn = Horn {
@@ -677,13 +748,6 @@ pub(super) fn verify_or_rank<const N: usize, A: Admission + ?Sized>(
         .checked_add(origins.len())
         .ok_or(StorageError::SizeOverflow)?;
     let mut dependency = Vec::new();
-    let mut prove_edge = |from: usize, to: usize, memory: &mut Memory<'_, A>| match obligation {
-        Obligation::Rank => memory
-            .push(&mut dependency, (from, to))
-            .map_err(TerminationError::from),
-        Obligation::Check(ranks) if ranks[from] > ranks[to] => Ok(()),
-        Obligation::Check(_) => Err(TerminationError::InvalidEvidence),
-    };
     if let Obligation::Check(ranks) = obligation
         && ranks.len() != nodes
     {
@@ -692,50 +756,90 @@ pub(super) fn verify_or_rank<const N: usize, A: Admission + ?Sized>(
     for (rule, owned) in rule_origins.iter().enumerate() {
         for origin in owned.clone() {
             meter.charge(1)?;
-            prove_edge(rule, rules + origin, memory)?;
+            prove_edge(obligation, &mut dependency, (rule, rules + origin), memory)?;
         }
     }
     let mut reach = Reach::new(horn.required.len(), memory, meter)?;
-    for (index, origin) in origins.iter().enumerate() {
-        meter.charge(1)?;
-        let reached = reach.propagate(&horn, &seeds[origin.seeds.clone()], memory, meter)?;
-        for &node in reached {
+    let restricted_check = blocker.is_some() && matches!(obligation, Obligation::Check(_));
+    if !restricted_check {
+        for (index, origin) in origins.iter().enumerate() {
             meter.charge(1)?;
-            // The first nodes are rule activations. Routing hubs, copy
-            // conjunctions and positions do not enter the existential graph.
-            if node < rules {
-                prove_edge(rules + index, node, memory)?;
+            let reached = reach.propagate(&horn, &seeds[origin.seeds.clone()], memory, meter)?;
+            for &node in reached {
+                meter.charge(1)?;
+                if node < rules {
+                    prove_edge(obligation, &mut dependency, (rules + index, node), memory)?;
+                }
             }
         }
+    }
+    let mut plain_ranks = None;
+    let ja = if blocker.is_some() && matches!(obligation, Obligation::Rank) {
+        // Every surviving cycle is inside an original SCC. Keep the edge
+        // directory so origins outside its cycles need not propagate twice.
+        let graph = Adjacency::build(nodes, core::mem::take(&mut dependency), memory, meter)?;
+        let components = graph.components(memory, meter)?;
+        if cycle(&components, &rule_origins, &origins, meter)?.is_none() {
+            graph.release(memory)?;
+            plain_ranks = Some(components);
+            None
+        } else {
+            for (rule, owned) in rule_origins.iter().enumerate() {
+                for origin in owned.clone() {
+                    meter.charge(1)?;
+                    memory.push(&mut dependency, (rule, rules + origin))?;
+                }
+            }
+            Some((graph, components))
+        }
+    } else {
+        None
+    };
+    if let Some(probe) = &mut blocker
+        && let Some(carriers) = carriers.as_deref()
+        && plain_ranks.is_none()
+    {
+        let filter = RestrictedFilter {
+            obligation,
+            ja: ja.as_ref(),
+            rules,
+            carriers,
+        };
+        filter.apply(
+            &horn,
+            &mut reach,
+            &origins,
+            &seeds,
+            &mut dependency,
+            probe,
+            memory,
+            meter,
+        )?;
+    }
+    if let Some((graph, cells)) = ja {
+        graph.release(memory)?;
+        memory.release_vec(cells)?;
+    }
+    if let Some(carriers) = carriers {
+        memory.release_vec(carriers)?;
     }
     reach.release(memory)?;
     horn.edges.release(memory)?;
     memory.release_vec(horn.required)?;
     memory.release_vec(seeds)?;
-    let ranks = if matches!(obligation, Obligation::Rank) {
+    let requires_datalog_first = blocker.is_some() && plain_ranks.is_none();
+    let ranks = if let Some(ranks) = plain_ranks {
+        ranks
+    } else if matches!(obligation, Obligation::Rank) {
         let graph = Adjacency::build(nodes, dependency, memory, meter)?;
-        let mut rows = Vec::new();
-        memory.reserve(&mut rows, nodes)?;
-        for node in 0..nodes {
-            meter.charge(1)?;
-            rows.push(Neighbors(graph.row(node)));
-        }
-        let components =
-            purrdf_core::graph::scc_component_index_with_control(&rows, memory, || {
-                meter.charge(1)
-            })?;
-        memory.release_vec(rows)?;
+        let components = graph.components(memory, meter)?;
         graph.release(memory)?;
-        for (rule, owned) in rule_origins.iter().enumerate() {
-            for origin in owned.clone() {
-                meter.charge(1)?;
-                if components[rule] == components[rules + origin] {
-                    let origin = origins[origin]
-                        .position
-                        .ok_or(TerminationError::InvalidEvidence)?;
-                    return Err(TerminationError::JointUncertified { origin });
-                }
-            }
+        if let Some(origin) = cycle(&components, &rule_origins, &origins, meter)? {
+            return Err(if requires_datalog_first {
+                TerminationError::RestrictedJointUncertified { origin }
+            } else {
+                TerminationError::JointUncertified { origin }
+            });
         }
         // Tarjan numbers from sink to source. In an acyclic dependency
         // graph, the existing component buffer already holds strict ranks.
@@ -751,7 +855,126 @@ pub(super) fn verify_or_rank<const N: usize, A: Admission + ?Sized>(
         ranks,
         origins: origin_count,
         rules,
+        requires_datalog_first,
     })
+}
+
+fn cycle(
+    components: &[usize],
+    rule_origins: &[core::ops::Range<usize>],
+    origins: &[Origin],
+    meter: &mut Meter<'_>,
+) -> Result<Option<SourcePosition>, TerminationError> {
+    for (rule, owned) in rule_origins.iter().enumerate() {
+        for origin in owned.clone() {
+            meter.charge(1)?;
+            if components[rule] == components[rule_origins.len() + origin] {
+                return origins[origin]
+                    .position
+                    .map(Some)
+                    .ok_or(TerminationError::InvalidEvidence);
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn prove_edge<A: Admission + ?Sized>(
+    obligation: Obligation<'_>,
+    dependency: &mut Vec<Edge>,
+    (from, to): Edge,
+    memory: &mut Memory<'_, A>,
+) -> Result<(), TerminationError> {
+    match obligation {
+        Obligation::Rank => Ok(memory.push(dependency, (from, to))?),
+        Obligation::Check(ranks) if ranks[from] > ranks[to] => Ok(()),
+        Obligation::Check(_) => Err(TerminationError::InvalidEvidence),
+    }
+}
+
+struct RestrictedFilter<'a> {
+    obligation: Obligation<'a>,
+    ja: Option<&'a (Adjacency, Vec<usize>)>,
+    rules: usize,
+    carriers: &'a [Carrier],
+}
+
+impl RestrictedFilter<'_> {
+    fn needs_probe(&self, from: usize, to: usize) -> bool {
+        match self.obligation {
+            Obligation::Rank => self.ja.is_some_and(|(_, scc)| scc[from] == scc[to]),
+            Obligation::Check(rank) => rank[from] <= rank[to],
+        }
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the filter borrows the shared Horn network and its admitted buffers, without copying or owning them"
+    )]
+    fn apply<A: Admission + ?Sized>(
+        &self,
+        horn: &Horn,
+        reach: &mut Reach,
+        origins: &[Origin],
+        seeds: &[usize],
+        edges: &mut Vec<Edge>,
+        probe: &mut Blocker<'_, A>,
+        memory: &mut Memory<'_, A>,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), TerminationError> {
+        // A per-rule generation mark records a surviving carrier. Subsequent
+        // carriers of that edge cannot change the answer and need no query.
+        let mut live = Vec::new();
+        memory.reserve(&mut live, self.rules)?;
+        meter.charge(self.rules)?;
+        live.resize(self.rules, usize::MAX);
+        for (index, origin) in origins.iter().enumerate() {
+            meter.charge(1)?;
+            let from = self.rules + index;
+            if let Some((graph, _)) = self.ja {
+                let mut cyclic = false;
+                for &to in graph.row(from) {
+                    meter.charge(1)?;
+                    if self.needs_probe(from, to) {
+                        cyclic = true;
+                    } else {
+                        memory.push(edges, (from, to))?;
+                    }
+                }
+                if !cyclic {
+                    continue;
+                }
+            }
+            let reached = reach.propagate(horn, &seeds[origin.seeds.clone()], memory, meter)?;
+            for &node in reached {
+                meter.charge(1)?;
+                if node < self.rules {
+                    continue;
+                }
+                let at = locate(self.carriers, |carrier| {
+                    meter.charge(1)?;
+                    Ok(carrier.node.cmp(&node))
+                })?;
+                if let Some(carrier) = self.carriers.get(at).filter(|c| c.node == node)
+                    && self.needs_probe(from, carrier.rule)
+                    && live[carrier.rule] != index
+                {
+                    let source = origin.position.ok_or(TerminationError::InvalidEvidence)?;
+                    if !probe(source, carrier.source, memory, meter)? {
+                        live[carrier.rule] = index;
+                    }
+                }
+            }
+            for &node in reached {
+                meter.charge(1)?;
+                if node < self.rules && self.needs_probe(from, node) && live[node] == index {
+                    prove_edge(self.obligation, edges, (from, node), memory)?;
+                }
+            }
+        }
+        memory.release_vec(live)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

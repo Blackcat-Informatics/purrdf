@@ -141,8 +141,10 @@ use crate::store::{
 mod termination;
 pub use termination::{
     AnalysisLimits, AnalysisReport, ChaseCertificate, JA_LAW_VERSION, PreparedChase,
-    SourcePosition, TerminationCriterion, TerminationError, TerminationViolation, WA_LAW_VERSION,
-    WaCertificate, certify, certify_with, prepare_jointly_acyclic,
+    RJA_LAW_VERSION, SourceBinding, SourcePosition, SourcePreparedChase, TerminationCriterion,
+    TerminationError, TerminationViolation, WA_LAW_VERSION, WaCertificate, certify, certify_with,
+    prepare_acyclic, prepare_jointly_acyclic, prepare_restricted_jointly_acyclic,
+    prepare_source_chase,
 };
 
 /// Selects the execution law of a prepared restricted chase.
@@ -184,6 +186,13 @@ pub enum ChaseTermination {
         /// The number of rules introducing those origins.
         rules: usize,
     },
+    /// The certified Datalog-first schedule blocks all cyclic dependencies.
+    RestrictedJointlyAcyclic {
+        /// The number of authored existential origins.
+        origins: usize,
+        /// The number of rules introducing those origins.
+        rules: usize,
+    },
     /// The analysis found an existential edge inside a cycle.
     ///
     /// This does NOT prove the program non-terminating — weak acyclicity is sufficient, not
@@ -199,7 +208,9 @@ impl ChaseTermination {
     /// Whether the analysis certified termination.
     pub const fn is_certified(&self) -> bool {
         match self {
-            Self::WeaklyAcyclic { .. } | Self::JointlyAcyclic { .. } => true,
+            Self::WeaklyAcyclic { .. }
+            | Self::JointlyAcyclic { .. }
+            | Self::RestrictedJointlyAcyclic { .. } => true,
             Self::Uncertified { .. } => false,
         }
     }
@@ -210,6 +221,9 @@ impl ChaseTermination {
         match self {
             Self::WeaklyAcyclic { .. } => Some(TerminationCriterion::WeaklyAcyclic),
             Self::JointlyAcyclic { .. } => Some(TerminationCriterion::JointlyAcyclic),
+            Self::RestrictedJointlyAcyclic { .. } => {
+                Some(TerminationCriterion::RestrictedJointlyAcyclic)
+            }
             Self::Uncertified { .. } => None,
         }
     }
@@ -221,6 +235,9 @@ impl purrdf_hash::error::StructuredError for ChaseTermination {
             "positions" => Unsigned(*positions as u128), "existential_edges" => Unsigned(*existential_edges as u128)
         },
         JointlyAcyclic { origins, rules } => "chase-jointly-acyclic" {
+            "origins" => Unsigned(*origins as u128), "rules" => Unsigned(*rules as u128)
+        },
+        RestrictedJointlyAcyclic { origins, rules } => "chase-restricted-jointly-acyclic" {
             "origins" => Unsigned(*origins as u128), "rules" => Unsigned(*rules as u128)
         },
         Uncertified { violation } => "chase-wa-uncertified" {
@@ -246,6 +263,10 @@ impl fmt::Display for ChaseTermination {
                     "jointly acyclic: {origins} witness origin(s) in {rules} generating rule(s)"
                 )
             }
+            Self::RestrictedJointlyAcyclic { origins, rules } => write!(
+                f,
+                "restricted jointly acyclic: {origins} witness origin(s) in {rules} generating rule(s)"
+            ),
             Self::Uncertified { violation } => violation.fmt(f),
         }
     }
@@ -1321,12 +1342,19 @@ where
     /// The termination certificate that admitted the program.
     termination: ChaseTermination,
     schedule: ChaseSchedule,
+    source_binding: Option<Box<SourceBinding>>,
 }
 
 impl<const N: usize> ChaseOutcome<N>
 where
     Arity<N>: StoreShape<N>,
 {
+    /// The original input and specialization receipt, for a source-bound run.
+    #[must_use]
+    pub fn source_binding(&self) -> Option<&SourceBinding> {
+        self.source_binding.as_deref()
+    }
+
     /// The universal model: the seeded EDB plus every derived fact.
     pub fn facts(&self) -> &RelationStore<TermInterner, N> {
         &self.facts
@@ -1521,6 +1549,7 @@ where
     state: ChaseState<N>,
     round: Option<Box<RoundFrame<N>>>,
     passes: Option<Box<ChasePasses<N>>>,
+    source_binding: Option<Box<SourceBinding>>,
 }
 
 #[derive(Clone, Copy)]
@@ -1658,7 +1687,14 @@ where
             state,
             round: None,
             passes,
+            source_binding: None,
         })
+    }
+
+    /// The unchanged input and specialization receipt, even after suspension.
+    #[must_use]
+    pub fn source_binding(&self) -> Option<&SourceBinding> {
+        self.source_binding.as_deref()
     }
 
     /// The execution law retained across pauses.
@@ -1861,6 +1897,7 @@ where
         witnesses: state.witnesses,
         termination: session.termination,
         schedule,
+        source_binding: session.source_binding,
     }))
 }
 
@@ -3365,7 +3402,9 @@ mod tests {
     fn termination_positions(termination: &ChaseTermination) -> usize {
         match termination {
             ChaseTermination::WeaklyAcyclic { positions, .. } => *positions,
-            ChaseTermination::Uncertified { .. } | ChaseTermination::JointlyAcyclic { .. } => {
+            ChaseTermination::Uncertified { .. }
+            | ChaseTermination::JointlyAcyclic { .. }
+            | ChaseTermination::RestrictedJointlyAcyclic { .. } => {
                 panic!("expected a weak-acyclicity verdict")
             }
         }

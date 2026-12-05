@@ -36,6 +36,7 @@ where
     first_round: bool,
     round_lo: u64,
     phase: Phase<'r, I, N>,
+    inner_stop: bool,
 }
 
 impl<'r, I: TermIdentity, const N: usize> Frame<'r, I, N>
@@ -56,7 +57,15 @@ where
             first_round: true,
             round_lo: state.rel.row_slots(),
             phase: Phase::Ready,
+            inner_stop: false,
         }
+    }
+
+    /// Frozen implications may stop inside a query without changing the
+    /// original round-boundary cancellation law of ordinary evaluation.
+    pub(super) fn interrupt_inner(mut self) -> Self {
+        self.inner_stop = true;
+        self
     }
 
     pub(super) fn is_complete(&self) -> bool {
@@ -142,13 +151,18 @@ where
                         state.allowance(),
                         RoundControl {
                             guards: run.guards,
-                            stop: None,
+                            stop: if self.inner_stop { run.stop } else { None },
                         },
                         evidence,
                     )?;
                     state.join_steps = state
                         .join_steps
                         .saturating_add(frame.successful_steps().saturating_sub(before));
+                    if frame.stopped() {
+                        return Err(EvalError::Stopped {
+                            report: state.report(),
+                        });
+                    }
                     if frame.refused() {
                         let mut report = state.report();
                         report.join_steps = report.join_steps.saturating_add(1);
@@ -171,10 +185,13 @@ where
                     };
                 }
                 Phase::Publishing(frame) => {
-                    assert!(
-                        frame.advance_until(state, memory, |_| true)?,
-                        "unlimited publication completes its original winners"
-                    );
+                    if !frame.advance_until(state, memory, |_| {
+                        !self.inner_stop || !is_stopped(run.stop)
+                    })? {
+                        return Err(EvalError::Stopped {
+                            report: state.report(),
+                        });
+                    }
                     check_budget(state)?;
                     self.phase = Phase::Evidence { had_facts: true };
                 }

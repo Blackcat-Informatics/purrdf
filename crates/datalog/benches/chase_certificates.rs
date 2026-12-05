@@ -6,6 +6,7 @@
 use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_datalog::chase::{
     AnalysisLimits, ChaseProgress, ChaseSchedule, certify, prepare_jointly_acyclic,
+    prepare_restricted_jointly_acyclic, prepare_source_chase,
 };
 use purrdf_datalog::clause::{ClauseAtom, ClauseTerm, DlClause, HeadDisjunct};
 use purrdf_datalog::seminaive::EvalOptions;
@@ -117,10 +118,97 @@ fn schedule(length: usize, only: Option<ChaseSchedule>) {
     prepared.close().unwrap();
 }
 
+fn restricted(size: usize) {
+    let class = |index| format!("https://example.org/type/{index}");
+    let mut program = Vec::with_capacity(size * 2 + 1);
+    for index in 0..size {
+        let a = class(index);
+        let b = class((index + 1) % size);
+        program.push(DlClause::new(
+            vec![HeadDisjunct::new(vec![
+                unary("y", &b),
+                binary("x", EDGE, "y"),
+            ])],
+            vec!["y".into()],
+            vec![unary("x", &a)],
+        ));
+        program.push(DlClause::datalog(unary("x", &b), vec![unary("x", &a)]));
+    }
+    program.push(DlClause::datalog(
+        binary("y", EDGE, "x"),
+        vec![binary("x", EDGE, "y")],
+    ));
+    let window = CurrentThreadWindow::open();
+    let proof =
+        prepare_restricted_jointly_acyclic(&program, Resident, AnalysisLimits::default(), None)
+            .expect("reciprocal edges and the type closure block every cyclic trigger");
+    let allocation = window.close();
+    println!(
+        "restricted cyclic_origins={size} analysis_work={} check_work={} {allocation}",
+        proof.certificate().report().work,
+        proof.verification().work,
+    );
+    proof.close().unwrap();
+}
+
+fn source(size: usize) {
+    let left = "https://example.org/left";
+    let right = "https://example.org/right";
+    let program = [DlClause::new(
+        vec![HeadDisjunct::new(vec![
+            unary("y", REACH),
+            binary("x", WITNESS, "y"),
+        ])],
+        vec!["y".into()],
+        vec![unary("x", REACH), unary("x", left), unary("x", right)],
+    )];
+    let mut facts = RelationStore::new();
+    let object = format!("<{VALUE}>");
+    facts
+        .insert(
+            "<https://example.org/start>",
+            &format!("<{REACH}>"),
+            &object,
+            "",
+        )
+        .unwrap();
+    for predicate in [left, right] {
+        let predicate = format!("<{predicate}>");
+        for n in 0..size {
+            facts
+                .insert(
+                    &format!("<https://example.org/value/{n}>"),
+                    &predicate,
+                    &object,
+                    "",
+                )
+                .unwrap();
+        }
+    }
+    let window = CurrentThreadWindow::open();
+    let proof = prepare_source_chase(
+        &program,
+        facts,
+        [0; 32],
+        Resident,
+        AnalysisLimits::default(),
+        None,
+    )
+    .expect("exact immutable subjects cannot contain newly invented witnesses");
+    let allocation = window.close();
+    println!(
+        "source rows={} analysis_work={} check_work={} {allocation}",
+        2 * size + 1,
+        proof.certificate().report().work,
+        proof.verification().work,
+    );
+    proof.close().unwrap();
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
-        Some(lane @ ("joint" | "interleaved" | "datalog-first")) => {
+        Some(lane @ ("joint" | "restricted" | "source" | "interleaved" | "datalog-first")) => {
             // Accept exactly one selected workload for hardware counter runs.
             let size = args
                 .next()
@@ -129,6 +217,8 @@ fn main() {
                 .expect("the size must be an integer");
             match lane {
                 "joint" => joint(size),
+                "restricted" => restricted(size),
+                "source" => source(size),
                 "interleaved" => schedule(size, Some(ChaseSchedule::Interleaved)),
                 _ => schedule(size, Some(ChaseSchedule::DatalogFirstV1)),
             }
@@ -136,7 +226,11 @@ fn main() {
         _ => {
             for length in [32, 128, 512] {
                 joint(length);
+                source(length);
                 schedule(length, None);
+            }
+            for size in [4, 16, 32] {
+                restricted(size);
             }
         }
     }

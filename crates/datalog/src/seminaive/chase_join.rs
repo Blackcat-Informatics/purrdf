@@ -130,6 +130,40 @@ impl<const N: usize> ChaseJoinSolutions<N>
 where
     Arity<N>: StoreShape<N>,
 {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.len() == 0
+    }
+
+    pub(crate) fn into_column(
+        self,
+        slot: usize,
+    ) -> impl ExactSizeIterator<Item = Result<TermId, StorageError>> {
+        self.0
+            .map(move |solution| solution.get(slot).ok_or(StorageError::SizeOverflow))
+    }
+
+    /// Append only the requested exact identities, in one flat allocation.
+    pub(crate) fn project<A: purrdf_lex::allocation::Admission + ?Sized>(
+        self,
+        slots: &[usize],
+        memory: &mut purrdf_lex::allocation::Memory<'_, A>,
+    ) -> Result<(usize, Vec<TermId>), StorageError> {
+        let count = self.0.len();
+        let capacity = count
+            .checked_mul(slots.len())
+            .ok_or(StorageError::SizeOverflow)?;
+        let mut projected = Vec::new();
+        memory.reserve(&mut projected, capacity)?;
+        if !slots.is_empty() {
+            for solution in self.0 {
+                for &slot in slots {
+                    projected.push(solution.get(slot).ok_or(StorageError::SizeOverflow)?);
+                }
+            }
+        }
+        Ok((count, projected))
+    }
+
     /// Resolve only a final match, not every intermediate join extension.
     pub(crate) fn next(
         &mut self,

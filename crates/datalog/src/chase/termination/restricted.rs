@@ -1,0 +1,351 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! Exact frozen implications used to remove restricted dependency edges.
+
+use core::cmp::Ordering;
+
+use purrdf_lex::allocation::{Admission, Memory, StorageError};
+use purrdf_lex::walk::try_sort_unstable_by;
+
+use super::{
+    Meter, SourcePosition, TerminationError,
+    joint::{Constant, constants},
+};
+use crate::clause::{ClauseAtom, ClauseTerm, DlClause};
+use crate::dictionary::{DictionaryError, DictionaryTerm, TermDictionary, try_map_row};
+use crate::seminaive::{
+    EvalError, Executable, FrozenDecision, FrozenHead, compile, frozen_closure_in,
+};
+use crate::store::{Arity, MetadataPreparation, RelationStore, StoreShape};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrozenError {
+    ForeignTerm,
+    LexicalAccess,
+}
+
+impl core::fmt::Display for FrozenError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::ForeignTerm => "the frozen implication refers to a term outside its domain",
+            Self::LexicalAccess => "frozen identities have no lexical representation",
+        })
+    }
+}
+
+impl std::error::Error for FrozenError {}
+
+struct Domain<'a> {
+    constants: &'a [Constant<'a>],
+    end: u64,
+}
+
+impl Domain<'_> {
+    fn identity(&self, term: DictionaryTerm<'_, u64>) -> Result<u64, FrozenError> {
+        match term {
+            DictionaryTerm::Id(id) if id < self.end => Ok(id),
+            DictionaryTerm::Id(_) => Err(FrozenError::ForeignTerm),
+            DictionaryTerm::Surface(surface) => {
+                self.lookup_term(surface)?.ok_or(FrozenError::ForeignTerm)
+            }
+        }
+    }
+}
+
+impl TermDictionary for Domain<'_> {
+    type Id = u64;
+    type Error = FrozenError;
+    type Lexical<'a>
+        = &'a str
+    where
+        Self: 'a;
+
+    fn lookup_term(&self, surface: &str) -> Result<Option<u64>, FrozenError> {
+        Ok(self
+            .constants
+            .binary_search(&Constant::surface(surface))
+            .ok()
+            .map(|index| index as u64))
+    }
+
+    fn resolve_term(&self, _: u64) -> Result<&str, FrozenError> {
+        Err(FrozenError::LexicalAccess)
+    }
+
+    fn compare_terms(
+        &self,
+        left: DictionaryTerm<'_, u64>,
+        right: DictionaryTerm<'_, u64>,
+    ) -> Result<Ordering, FrozenError> {
+        Ok(self.identity(left)?.cmp(&self.identity(right)?))
+    }
+
+    fn with_interned<T, const N: usize>(
+        &mut self,
+        terms: [DictionaryTerm<'_, u64>; N],
+        validate: impl FnOnce(&Self, [u64; N]) -> Result<T, DictionaryError<FrozenError>>,
+    ) -> Result<T, DictionaryError<FrozenError>> {
+        let ids =
+            try_map_row(terms, |term| self.identity(term)).map_err(DictionaryError::Source)?;
+        validate(self, ids)
+    }
+
+    fn check_read(&self) -> Result<(), FrozenError> {
+        Ok(())
+    }
+    fn term_count(&self) -> u64 {
+        self.end
+    }
+    fn resident_bytes(&self) -> usize {
+        0
+    }
+}
+
+pub(super) struct Blocker<'p, const N: usize>
+where
+    Arity<N>: StoreShape<N>,
+{
+    program: &'p [DlClause<N>],
+    compiled: Option<(Executable<N>, Vec<Constant<'p>>)>,
+}
+
+impl<'p, const N: usize> Blocker<'p, N>
+where
+    Arity<N>: StoreShape<N>,
+{
+    pub(super) const fn new(program: &'p [DlClause<N>]) -> Self {
+        Self {
+            program,
+            compiled: None,
+        }
+    }
+
+    pub(super) fn blocks<A: Admission + ?Sized>(
+        &mut self,
+        origin: SourcePosition,
+        carrier: SourcePosition,
+        memory: &mut Memory<'_, A>,
+        meter: &mut Meter<'_>,
+    ) -> Result<bool, TerminationError> {
+        if self.compiled.is_none() {
+            let values = constants(self.program, memory, meter)?;
+            let mut clauses = Vec::new();
+            for clause in self
+                .program
+                .iter()
+                .filter(|clause| clause.existentials().is_empty())
+            {
+                meter.charge(1)?;
+                clauses
+                    .try_reserve(1)
+                    .map_err(|_| StorageError::AllocationFailed)?;
+                clauses.push(clause.clone());
+            }
+            let exe = compile(clauses).map_err(|error| match error {
+                EvalError::Storage(cause) => TerminationError::Storage(cause),
+                _ => TerminationError::InvalidEvidence,
+            })?;
+            self.compiled = Some((exe, values));
+        }
+        let (exe, values) = self
+            .compiled
+            .as_ref()
+            .ok_or(TerminationError::InvalidEvidence)?;
+        let before = memory.admitted_bytes();
+        let found = memory.try_scope(|memory| {
+            let producer = &self.program[origin.clause];
+            let consumer = &self.program[carrier.clause];
+            let null = producer.head_disjuncts()[origin.disjunct].atoms()[origin.atom].terms()
+                [origin.slot]
+                .variable()
+                .ok_or(TerminationError::InvalidEvidence)?;
+            let frontier = consumer.body()[carrier.atom].terms()[carrier.slot]
+                .variable()
+                .ok_or(TerminationError::InvalidEvidence)?;
+            let outer = variable_names(consumer.body().iter(), memory, meter)?;
+            let producer_names = variable_names(
+                producer.body().iter().chain(producer.head_atoms()),
+                memory,
+                meter,
+            )?;
+            let base = values.len() as u64;
+            let producer_base = base
+                .checked_add(outer.len() as u64)
+                .ok_or(StorageError::SizeOverflow)?;
+            let carrier_id = base + find(&outer, frontier)? as u64;
+            let end = producer_base
+                .checked_add(producer_names.len() as u64)
+                .ok_or(StorageError::SizeOverflow)?;
+            let domain = Domain {
+                constants: values,
+                end,
+            };
+            let mut facts = RelationStore::with_dictionary(domain);
+            let mut denial = None;
+            let ready = MetadataPreparation::default()
+                .resume(&mut facts, memory, |cost| allow(meter, cost, &mut denial))
+                .map_err(|error| dictionary_failure(&error))?;
+            if !ready {
+                return Err(denial.unwrap_or(TerminationError::InvalidEvidence));
+            }
+            let pin_consumer = |name: &str| Ok(base + find(&outer, name)? as u64);
+            let pin_producer = |name: &str| {
+                if name == null {
+                    Ok(carrier_id)
+                } else {
+                    Ok(producer_base + find(&producer_names, name)? as u64)
+                }
+            };
+            seed(
+                &mut facts,
+                consumer.body().iter(),
+                pin_consumer,
+                memory,
+                meter,
+            )?;
+            seed(
+                &mut facts,
+                producer.body().iter().chain(producer.head_atoms()),
+                pin_producer,
+                memory,
+                meter,
+            )?;
+
+            let allowance = meter.limits.work - meter.work;
+            let closed = frozen_closure_in(exe, facts, allowance, meter.stop, memory)
+                .map_err(|error| refused(&error, meter))?;
+            meter.record_spent(closed.budget().join_steps())?;
+            let head = FrozenHead::new(consumer, carrier.clause, &outer, memory)?;
+            let mut ids = Vec::new();
+            memory.reserve(&mut ids, outer.len())?;
+            for id in base..producer_base {
+                meter.charge(1)?;
+                ids.push(id);
+            }
+            let allowance = meter.limits.work - meter.work;
+            let (spent, found) = head
+                .probe(consumer, closed.facts(), &ids, allowance, meter.stop)
+                .map_err(|error| refused(&error, meter))?;
+            meter.record_spent(spent)?;
+            match found {
+                FrozenDecision::Complete(found) => Ok(found),
+                FrozenDecision::Stopped => Err(TerminationError::Stopped { work: meter.work }),
+                FrozenDecision::Refused => Err(meter.exhausted()),
+            }
+        })?;
+        memory.release_bytes(memory.admitted_bytes() - before)?;
+        Ok(found)
+    }
+
+    pub(super) fn release<A: Admission + ?Sized>(
+        self,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<(), StorageError> {
+        if let Some((exe, values)) = self.compiled {
+            drop(exe);
+            memory.release_vec(values)?;
+        }
+        Ok(())
+    }
+}
+
+fn variable_names<'p, const N: usize, A: Admission + ?Sized>(
+    atoms: impl Iterator<Item = &'p ClauseAtom<N>>,
+    memory: &mut Memory<'_, A>,
+    meter: &mut Meter<'_>,
+) -> Result<Vec<&'p str>, TerminationError> {
+    let mut names = Vec::new();
+    for atom in atoms {
+        for term in atom.terms() {
+            meter.charge(1)?;
+            if let Some(name) = term.variable() {
+                memory.push(&mut names, name)?;
+            }
+        }
+    }
+    try_sort_unstable_by(&mut names, |a, b| -> Result<Ordering, TerminationError> {
+        meter.charge(a.len().min(b.len()).saturating_add(1))?;
+        Ok(a.cmp(b))
+    })?;
+    meter.charge(names.len())?;
+    names.dedup();
+    Ok(names)
+}
+
+fn find(names: &[&str], name: &str) -> Result<usize, TerminationError> {
+    names
+        .binary_search(&name)
+        .map_err(|_| TerminationError::InvalidEvidence)
+}
+
+fn seed<'p, const N: usize, A: Admission + ?Sized>(
+    facts: &mut RelationStore<Domain<'_>, N>,
+    atoms: impl Iterator<Item = &'p ClauseAtom<N>>,
+    pin: impl Fn(&str) -> Result<u64, TerminationError>,
+    memory: &mut Memory<'_, A>,
+    meter: &mut Meter<'_>,
+) -> Result<(), TerminationError>
+where
+    Arity<N>: StoreShape<N>,
+{
+    for atom in atoms {
+        let row = try_map_row(
+            atom.terms(),
+            |term: &ClauseTerm| -> Result<_, TerminationError> {
+                meter.charge(1)?;
+                if let Some(value) = Constant::of(term) {
+                    let id = facts
+                        .interner()
+                        .constants
+                        .binary_search(&value)
+                        .map_err(|_| TerminationError::InvalidEvidence)?;
+                    Ok(DictionaryTerm::Id(id as u64))
+                } else {
+                    Ok(DictionaryTerm::Id(pin(term
+                        .variable()
+                        .ok_or(TerminationError::InvalidEvidence)?)?))
+                }
+            },
+        )?;
+        let mut denial = None;
+        let result = facts
+            .insert_terms_until_in(row, memory, |cost| allow(meter, cost, &mut denial))
+            .map_err(|error| dictionary_failure(&error))?;
+        if result.is_break() {
+            return Err(denial.unwrap_or(TerminationError::InvalidEvidence));
+        }
+    }
+    Ok(())
+}
+
+fn dictionary_failure(error: &DictionaryError<FrozenError>) -> TerminationError {
+    match error {
+        DictionaryError::Storage(cause) => TerminationError::Storage(*cause),
+        DictionaryError::Source(_) => TerminationError::InvalidEvidence,
+    }
+}
+
+fn allow(meter: &mut Meter<'_>, cost: usize, denial: &mut Option<TerminationError>) -> bool {
+    if let Err(reason) = meter.charge(cost) {
+        *denial = Some(reason);
+        false
+    } else {
+        true
+    }
+}
+
+fn refused(error: &EvalError<FrozenError>, meter: &mut Meter<'_>) -> TerminationError {
+    match error {
+        EvalError::Storage(cause) => TerminationError::Storage(*cause),
+        EvalError::BudgetExhausted { report, .. } => {
+            meter.work += report.join_steps().min(meter.limits.work - meter.work);
+            meter.exhausted()
+        }
+        EvalError::Stopped { report } => {
+            meter.work += report.join_steps().min(meter.limits.work - meter.work);
+            TerminationError::Stopped { work: meter.work }
+        }
+        _ => TerminationError::InvalidEvidence,
+    }
+}
