@@ -104,7 +104,9 @@ where
 {
     let width = plan.variables().len();
     if let JoinMemory::Original(_) = storage {
-        debug_assert!(snapshot.seed.is_none());
+        if let Some(seed) = snapshot.seed {
+            return seed.clone_in(0, storage);
+        }
         if width > INLINE_BINDING_SLOTS {
             let mut slots = Vec::new();
             storage.reserve(&mut slots, width)?;
@@ -424,6 +426,7 @@ impl<I: TermIdentity, const N: usize> Frame<I, N>
 where
     Arity<N>: StoreShape<N>,
 {
+    #[cfg(test)]
     pub(super) fn new<D: TermDictionary<Id = I>>(
         plan: &RulePlan<N>,
         snapshot: JoinSnapshot<'_, D, N>,
@@ -509,6 +512,7 @@ where
         !self.unit_pending && self.anchors.is_empty() && self.active.is_none()
     }
 
+    #[cfg(test)]
     pub(super) fn into_output(self) -> Vec<SlotSolution<I, N>> {
         self.output
     }
@@ -522,6 +526,7 @@ where
         Ok(self.output)
     }
 
+    #[cfg(test)]
     pub(super) fn advance<D: TermDictionary<Id = I>>(
         &mut self,
         plan: &RulePlan<N>,

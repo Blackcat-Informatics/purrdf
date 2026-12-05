@@ -8,6 +8,7 @@ use super::{
     RoundBuffer, RoundSnapshot, RuleEntry, SlotSolution, StepGovernor, StoreShape, TermDictionary,
     TermIdentity, emit_solution, join, orbits,
 };
+use crate::allocation::JoinMemory;
 use crate::cursor::LendingIterator;
 use crate::store::{Bound, PartitionRef};
 use purrdf_lex::allocation::{Admission, Memory};
@@ -303,7 +304,7 @@ where
         entry: RuleEntry<'r, N>,
         snapshot: RoundSnapshot<'_, D, N>,
         governor: &mut StepGovernor<'_>,
-        storage: &mut crate::allocation::JoinMemory<'_, '_>,
+        storage: &mut JoinMemory<'_, '_>,
     ) -> ResultFor<(), D> {
         while !self.is_complete() && !governor.spent() {
             if self.join.is_none() && self.matches.is_none() {
@@ -313,36 +314,33 @@ where
                     self.members[start..].partition_point(|&(root, _)| root == representative);
                 self.class = start..start + following;
                 self.seed.bindings[self.slot] = Some(representative);
-                let join = self.snapshot(snapshot, entry);
+                let join = Self::snapshot(&self.seed, snapshot, entry);
                 self.join = Some(
-                    join::Frame::new(entry.plan, join, JoinStrategy::Planned, None)
-                        .map_err(EvalError::Source)?,
+                    join::Frame::new_in(entry.plan, join, JoinStrategy::Planned, None, storage)
+                        .map_err(EvalError::from_dictionary)?,
                 );
-                self.matches = None;
             }
             if let Some(frame) = &mut self.join {
-                let join = JoinSnapshot {
-                    rel: snapshot.rel,
-                    delta: entry.delta,
-                    indexes: snapshot
-                        .delta_indexes
-                        .expect("the frozen round owns its delta"),
-                    seed: Some(&self.seed),
-                };
+                let join = Self::snapshot(&self.seed, snapshot, entry);
                 frame
-                    .advance(entry.plan, join, governor)
-                    .map_err(EvalError::Source)?;
+                    .advance_in(entry.plan, join, governor, storage)
+                    .map_err(EvalError::from_dictionary)?;
                 if !frame.is_complete() {
                     break;
                 }
-                self.matches = self.join.take().map(join::Frame::into_output);
+                let completed = self.join.take().expect("the seeded join completed");
+                self.matches = Some(completed.into_output_in(storage)?);
             }
             let rows = self
                 .matches
                 .as_mut()
                 .expect("the original seeded join completed");
             let Some(row) = rows.get_mut(self.solution) else {
-                self.matches = None;
+                let completed = self
+                    .matches
+                    .take()
+                    .expect("all original rows were replayed");
+                join::release_rows(completed, storage)?;
                 self.solution = 0;
                 continue;
             };
@@ -404,7 +402,7 @@ where
     }
 
     fn snapshot<'a, D: TermDictionary<Id = I>>(
-        &'a self,
+        seed: &'a SlotSolution<I, N>,
         snapshot: RoundSnapshot<'a, D, N>,
         entry: RuleEntry<'_, N>,
     ) -> JoinSnapshot<'a, D, N> {
@@ -414,7 +412,7 @@ where
             indexes: snapshot
                 .delta_indexes
                 .expect("the frozen round owns its delta"),
-            seed: Some(&self.seed),
+            seed: Some(seed),
         }
     }
 }

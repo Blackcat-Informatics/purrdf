@@ -727,7 +727,7 @@ mod tests {
     /// must not hide the new member's consequence.
     #[test]
     fn frozen_exchange_replays_exact_members_after_a_later_writer() {
-        use super::super::{RoundSnapshot, round};
+        use super::super::{DeltaIndexes, round};
 
         const GRAPH: &str = "https://example.org/g";
         const LINKS: &str = "https://example.org/links";
@@ -808,38 +808,61 @@ mod tests {
         insert(HUB, TARGETS, END);
         insert(SEED, TICK, MARK);
 
-        let mut account = Resident;
+        let mut account = Ceiling(usize::MAX);
         let mut memory = Memory::new(&mut account);
         let exe = FrozenProgram::compile(&rules, &mut memory).unwrap();
         let delta = Delta::all(input.row_slots());
         let before = memory.admitted_bytes();
         let state = FixpointState::seeded(input.clone(), EvalOptions::default());
-        let mut round = round::Frame::new(
-            &[exe.entry(0, delta), exe.entry(1, delta)],
-            RoundSnapshot {
-                probe: None,
-                rel: &input,
-                depth: state.depths(),
-                assumed: &purrdf_core::FastSet::default(),
-                delta_indexes: None,
-            },
-        )
-        .unwrap();
-        round
-            .prepare_frozen_exchanges(&input, &mut memory, &mut |_| Ok(()))
-            .unwrap();
-        assert!(
-            round.uses_exchange(0),
-            "the initial full round chooses the wide exchange path"
+        let snapshot = RoundSnapshot {
+            probe: None,
+            rel: &input,
+            depth: state.depths(),
+            assumed: &purrdf_core::FastSet::default(),
+            delta_indexes: None,
+        };
+        let refused = memory.try_scope(|memory| {
+            let mut round = JoinMemory::with_original(memory, |storage| {
+                round::Frame::with_indexes_in(
+                    &[exe.entry(0, delta), exe.entry(1, delta)],
+                    snapshot,
+                    Some(DeltaIndexes::empty()),
+                    storage,
+                )
+            })?
+            .with_analysis_work();
+            round.prepare_frozen_exchanges(&input, memory, &mut |_| Ok(()))?;
+            assert!(round.uses_exchange(0), "the full round chooses exchange");
+            assert!(
+                round.uses_exchange(1),
+                "the head without the driver slot also uses exchange"
+            );
+            // Preparation fits, but the first representative join cannot
+            // buy its advice. One credit cannot reach winner publication.
+            memory.admission_mut().0 = memory.admitted_bytes();
+            JoinMemory::with_original(memory, |storage| {
+                round.advance_in(
+                    snapshot,
+                    &round::Drive {
+                        execution: RoundExecution::Sequential,
+                        strategy: JoinStrategy::Planned,
+                        allowance: 1,
+                        control: RoundControl {
+                            guards: &NoGuards,
+                            stop: None,
+                        },
+                    },
+                    &mut None,
+                    storage,
+                )
+            })
+        });
+        assert_eq!(
+            refused,
+            Err(EvalError::Storage(StorageError::AdmissionFailed))
         );
-        assert!(
-            round.uses_exchange(1),
-            "the projected head without the driver slot also uses exchange"
-        );
-        drop(round);
-        memory
-            .release_bytes(memory.admitted_bytes() - before)
-            .unwrap();
+        assert_eq!(memory.admitted_bytes(), before);
+        memory.admission_mut().0 = usize::MAX;
 
         let readers = FrozenReaders::new(
             &exe,
