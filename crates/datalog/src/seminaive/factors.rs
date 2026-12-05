@@ -32,10 +32,10 @@ use super::{
 };
 
 use super::{
-    ArgShape, BTreeMap, Delta, EvalError, GroupArg, HeadEvidence, JoinScan, JoinSnapshot,
+    ArgShape, Delta, EvalError, GroupArg, HeadEvidence, JoinMemory, JoinScan, JoinSnapshot,
     RelationStore, RoundBuffer, RoundSnapshot, RuleEntry, RulePlan, RuleRuntime, SlotSolution,
     StepGovernor, TermDictionary, TermId, TermIdentity, emit_solution, source_heights,
-    source_preference,
+    source_preference_in,
 };
 
 /// One component of the positive-variable incidence graph, including negative coupling.
@@ -582,14 +582,17 @@ struct Threshold {
 /// Exact prefix frontiers for one projected binding and one scan mode.
 #[derive(Debug)]
 struct Frontier {
-    /// Sorted distinct height thresholds; each stores both cumulative winners.
-    thresholds: Vec<Threshold>,
+    /// The minimum height always exists. The height-free proof needs only this.
+    first: Threshold,
+    /// Higher distinct thresholds, each with both cumulative winners.
+    higher: Vec<Threshold>,
     /// Original projected witnesses retained only by an evidence-enabled query.
     witnesses: Option<Vec<Witness>>,
 }
 
 impl Frontier {
     /// Build cumulative frontiers without assuming local height preference composes.
+    #[cfg(test)]
     fn new<D: TermDictionary, const N: usize>(
         mut witnesses: Vec<Witness>,
         matches: &[SlotSolution<D::Id, N>],
@@ -599,61 +602,117 @@ impl Frontier {
     where
         Arity<N>: StoreShape<N>,
     {
-        rel.interner().check_read()?;
-        witnesses.sort_by_key(|witness| witness.maximum);
-        let mut thresholds: Vec<Threshold> = Vec::new();
-        for witness in witnesses.iter().copied() {
-            let mut next = thresholds.last().copied().unwrap_or(Threshold {
-                height: witness.maximum,
-                summed: witness,
-                lexical: witness,
-            });
-            let lexical = |left: Witness, right: Witness| {
-                source_preference(
-                    &matches[left.row].sources,
-                    0,
-                    &matches[right.row].sources,
-                    0,
-                    rel,
-                )
-                .map(core::cmp::Ordering::is_lt)
-            };
+        witnesses.sort_unstable_by_key(|witness| (witness.maximum, witness.row));
+        Self::from_sorted(
+            witnesses.into_iter(),
+            matches,
+            rel,
+            retain_witnesses,
+            &mut JoinMemory::Resident,
+        )
+        .map(|frontier| frontier.expect("a frontier has a witness"))
+        .map_err(super::join::resident_error)
+    }
+
+    fn from_sorted<D: TermDictionary, const N: usize>(
+        mut rows: impl Iterator<Item = Witness>,
+        matches: &[SlotSolution<D::Id, N>],
+        rel: &RelationStore<D, N>,
+        retain_witnesses: bool,
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<Option<Self>, super::DictionaryError<D::Error>>
+    where
+        Arity<N>: StoreShape<N>,
+    {
+        use super::DictionaryError;
+
+        let Some(seed) = rows.next() else {
+            return Ok(None);
+        };
+        rel.interner()
+            .check_read()
+            .map_err(DictionaryError::Source)?;
+        let lexical = |left: Witness, right: Witness, storage: &mut JoinMemory<'_, '_>| {
+            source_preference_in(
+                &matches[left.row].sources,
+                0,
+                &matches[right.row].sources,
+                0,
+                rel,
+                storage,
+            )
+            .map(core::cmp::Ordering::is_lt)
+        };
+        // A singleton frontier still has to resolve its source identities.
+        // Checking that the dictionary is live does not validate each ID.
+        lexical(seed, seed, storage)?;
+        let mut first = Threshold {
+            height: seed.maximum,
+            summed: seed,
+            lexical: seed,
+        };
+        let mut higher: Vec<Threshold> = Vec::new();
+        let mut witnesses = retain_witnesses.then(Vec::new);
+        if let Some(witnesses) = &mut witnesses {
+            storage.push(witnesses, seed)?;
+        }
+        for witness in rows {
+            let current = higher.last_mut().unwrap_or(&mut first);
+            let mut next = *current;
+            let best_lexical = lexical(witness, next.lexical, storage)?;
             if witness.sum < next.summed.sum
-                || (witness.sum == next.summed.sum && lexical(witness, next.summed)?)
+                || (witness.sum == next.summed.sum
+                    && if next.summed.row == next.lexical.row {
+                        best_lexical
+                    } else {
+                        lexical(witness, next.summed, storage)?
+                    })
             {
                 next.summed = witness;
             }
-            if lexical(witness, next.lexical)? {
+            if best_lexical {
                 next.lexical = witness;
             }
             next.height = witness.maximum;
-            if thresholds
-                .last()
-                .is_some_and(|previous| previous.height == next.height)
-            {
-                *thresholds.last_mut().expect("the last threshold exists") = next;
+            if current.height == next.height {
+                *current = next;
             } else {
-                thresholds.push(next);
+                storage.push(&mut higher, next)?;
+            }
+            if let Some(witnesses) = &mut witnesses {
+                storage.push(witnesses, witness)?;
             }
         }
-        rel.interner().check_read()?;
-        Ok(Self {
-            thresholds,
-            witnesses: retain_witnesses.then_some(witnesses),
-        })
+        rel.interner()
+            .check_read()
+            .map_err(DictionaryError::Source)?;
+        Ok(Some(Self {
+            first,
+            higher,
+            witnesses,
+        }))
     }
 
     /// Minimum attainable raw maximum.
     fn minimum_height(&self) -> u32 {
-        self.thresholds[0].height
+        self.first.height
     }
 
     /// Both exact winners under a feasible global raw-height threshold.
     fn at(&self, maximum: u32) -> Threshold {
         let end = self
-            .thresholds
+            .higher
             .partition_point(|threshold| threshold.height <= maximum);
-        self.thresholds[end - 1]
+        if end == 0 {
+            self.first
+        } else {
+            self.higher[end - 1]
+        }
+    }
+
+    #[cfg(test)]
+    fn thresholds(&self) -> impl Iterator<Item = &Threshold> {
+        std::iter::once(&self.first).chain(&self.higher)
     }
 }
 
@@ -695,6 +754,25 @@ struct Projection {
     new: FrontierTable,
 }
 
+impl Projection {
+    fn release_in(self, storage: &mut JoinMemory<'_, '_>) -> Result<(), StorageError> {
+        if matches!(storage, JoinMemory::Resident) {
+            drop(self);
+            return Ok(());
+        }
+        for mut table in [self.full, self.old, self.new] {
+            for frontier in &mut table {
+                storage.release(std::mem::take(&mut frontier.higher))?;
+                if let Some(witnesses) = frontier.witnesses.take() {
+                    storage.release(witnesses)?;
+                }
+            }
+            storage.release(table)?;
+        }
+        Ok(())
+    }
+}
+
 /// The original disjoint first-new-factor decomposition, in factor order.
 fn mode_tables(projections: &[Projection], anchor: usize) -> Vec<&[Frontier]> {
     projections
@@ -709,6 +787,7 @@ fn mode_tables(projections: &[Projection], anchor: usize) -> Vec<&[Frontier]> {
 }
 
 /// Project one head's factor relation; callers consume only its required modes.
+#[cfg(test)]
 fn project<D: TermDictionary, const N: usize>(
     matches: &[SlotSolution<D::Id, N>],
     slots: &[usize],
@@ -719,45 +798,148 @@ fn project<D: TermDictionary, const N: usize>(
 where
     Arity<N>: StoreShape<N>,
 {
-    snapshot.rel.interner().check_read()?;
-    let mut full: BTreeMap<Vec<D::Id>, Vec<Witness>> = BTreeMap::new();
-    let mut old: BTreeMap<Vec<D::Id>, Vec<Witness>> = BTreeMap::new();
-    let mut new: BTreeMap<Vec<D::Id>, Vec<Witness>> = BTreeMap::new();
-    for (row, solution) in matches.iter().enumerate() {
-        let key: Vec<_> = slots
+    project_in(
+        matches,
+        slots,
+        snapshot,
+        delta,
+        retain_witnesses,
+        &mut JoinMemory::Resident,
+    )
+    .map_err(super::join::resident_error)
+}
+
+struct ProjectedRow<I, const N: usize> {
+    key: [Option<I>; N],
+    witness: Witness,
+    new: bool,
+}
+
+fn seal_group<D: TermDictionary, const N: usize>(
+    projection: &mut Projection,
+    rows: &(impl Iterator<Item = (Witness, bool)> + Clone),
+    matches: &[SlotSolution<D::Id, N>],
+    rel: &RelationStore<D, N>,
+    retain_witnesses: bool,
+    storage: &mut JoinMemory<'_, '_>,
+) -> Result<(), super::DictionaryError<D::Error>>
+where
+    Arity<N>: StoreShape<N>,
+{
+    for (mode, table) in [
+        (None, &mut projection.full),
+        (Some(false), &mut projection.old),
+        (Some(true), &mut projection.new),
+    ] {
+        let witnesses = (*rows)
+            .clone()
+            .filter(|&(_, new)| mode.is_none_or(|wanted| new == wanted))
+            .map(|(witness, _)| witness);
+        if let Some(frontier) =
+            Frontier::from_sorted(witnesses, matches, rel, retain_witnesses, storage)?
+        {
+            storage.push(table, frontier)?;
+        }
+    }
+    Ok(())
+}
+
+fn project_in<D: TermDictionary, const N: usize>(
+    matches: &[SlotSolution<D::Id, N>],
+    slots: &[usize],
+    snapshot: RoundSnapshot<'_, D, N>,
+    delta: Delta,
+    retain_witnesses: bool,
+    storage: &mut JoinMemory<'_, '_>,
+) -> Result<Projection, super::DictionaryError<D::Error>>
+where
+    Arity<N>: StoreShape<N>,
+{
+    use super::DictionaryError;
+
+    let rel = snapshot.rel;
+    rel.interner()
+        .check_read()
+        .map_err(DictionaryError::Source)?;
+    assert!(slots.len() <= N, "the projection fits its authored head");
+    let mut projection = Projection {
+        full: Vec::new(),
+        old: Vec::new(),
+        new: Vec::new(),
+    };
+    let in_delta = |solution: &SlotSolution<D::Id, N>| {
+        solution
+            .sources
             .iter()
-            .map(|&slot| {
+            .any(|source| delta.contains(source.row))
+    };
+    if matches!(snapshot.depth, super::Depths::Unused)
+        && let Some((first, rest)) = matches.split_first()
+        && slots.iter().all(|&slot| {
+            let expected = first.get(slot).expect("a factor binds its positive slots");
+            rest.iter().all(|row| row.get(slot) == Some(expected))
+        })
+    {
+        // A single key with uniform heights is already in the original
+        // witness order. No packed directory is needed in this case.
+        let witnesses = matches.iter().enumerate().map(|(row, solution)| {
+            (
+                Witness {
+                    row,
+                    maximum: 0,
+                    sum: 0,
+                },
+                in_delta(solution),
+            )
+        });
+        seal_group(
+            &mut projection,
+            &witnesses,
+            matches,
+            rel,
+            retain_witnesses,
+            storage,
+        )?;
+        rel.interner()
+            .check_read()
+            .map_err(DictionaryError::Source)?;
+        return Ok(projection);
+    }
+    let mut rows: Vec<ProjectedRow<D::Id, N>> = Vec::new();
+    storage.reserve(&mut rows, matches.len())?;
+    for (row, solution) in matches.iter().enumerate() {
+        let key = std::array::from_fn(|position| {
+            slots.get(position).map(|&slot| {
                 solution
                     .get(slot)
                     .expect("a factor binds its positive slots")
             })
-            .collect();
+        });
         let (maximum, sum) = source_heights(&solution.sources, snapshot.depth);
-        let witness = Witness { row, maximum, sum };
-        full.entry(key.clone()).or_default().push(witness);
-        let mode = if solution
-            .sources
-            .iter()
-            .any(|source| delta.contains(source.row))
-        {
-            &mut new
-        } else {
-            &mut old
-        };
-        mode.entry(key).or_default().push(witness);
+        rows.push(ProjectedRow {
+            key,
+            witness: Witness { row, maximum, sum },
+            new: in_delta(solution),
+        });
     }
-    let seal = |table: BTreeMap<Vec<D::Id>, Vec<Witness>>| {
-        table
-            .into_values()
-            .map(|witnesses| Frontier::new(witnesses, matches, snapshot.rel, retain_witnesses))
-            .collect::<Result<_, D::Error>>()
-    };
-    let projection = Projection {
-        full: seal(full)?,
-        old: seal(old)?,
-        new: seal(new)?,
-    };
-    snapshot.rel.interner().check_read()?;
+    // Including the original row ordinal preserves stable ties without a
+    // second sort or one heap key per match.
+    rows.sort_unstable_by_key(|row| (row.key, row.witness.maximum, row.witness.row));
+    for group in rows.chunk_by(|left, right| left.key == right.key) {
+        let witnesses = group.iter().map(|row| (row.witness, row.new));
+        seal_group(
+            &mut projection,
+            &witnesses,
+            matches,
+            rel,
+            retain_witnesses,
+            storage,
+        )?;
+    }
+    storage.release(rows)?;
+    rel.interner()
+        .check_read()
+        .map_err(DictionaryError::Source)?;
     Ok(projection)
 }
 
@@ -854,7 +1036,7 @@ where
                         buffer,
                         governor,
                         evidence,
-                        &mut super::JoinMemory::Resident,
+                        &mut JoinMemory::Resident,
                     )?;
                     chosen.pop();
                 } else {
@@ -878,7 +1060,7 @@ where
         buffer: &mut RoundBuffer<'r, D::Id, N>,
         governor: &mut StepGovernor<'_>,
         evidence: &mut Option<&mut dyn super::evidence::RuleEvidence<D, N>>,
-        storage: &mut super::JoinMemory<'_, '_>,
+        storage: &mut JoinMemory<'_, '_>,
     ) -> Result<bool, EvalError<D::Error>> {
         if !governor.charge() {
             return Ok(false);
@@ -1230,8 +1412,12 @@ mod tests {
 
     #[test]
     fn host_projection_retains_ids_and_fallible_lexical_frontiers() {
-        use crate::seminaive::{JoinSnapshot, join_body};
+        use super::{ProjectedRow, project_in};
+        use crate::seminaive::{
+            DictionaryError, JoinMemory, JoinSnapshot, StorageError, join_body,
+        };
         use crate::test_support::{HostDictionary, SourceLost};
+        use purrdf_lex::allocation::{Ceiling, Memory};
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         const FIRST: u64 = 0xa000_0000_1234_5678;
         let mut rel = RelationStore::with_dictionary(HostDictionary {
@@ -1280,7 +1466,33 @@ mod tests {
             delta_indexes: None,
         };
         let delta = Delta { lo: 1, hi: 2 };
-        let projection = project(&matches, &[], snapshot, delta, true).unwrap();
+        let mut ceiling = Ceiling(matches.len() * size_of::<ProjectedRow<u64, 4>>());
+        let mut memory = Memory::new(&mut ceiling);
+        let short = memory.try_scope(|memory| {
+            JoinMemory::with_original(memory, |storage| {
+                project_in(&matches, &[], snapshot, delta, true, storage)
+            })
+        });
+        assert!(matches!(
+            short,
+            Err(DictionaryError::Storage(StorageError::AdmissionFailed))
+        ));
+        assert_eq!(memory.admitted_bytes(), 0);
+        memory.admission_mut().0 = usize::MAX;
+        let uniform = RoundSnapshot {
+            depth: super::super::Depths::Unused,
+            ..snapshot
+        };
+        let value_slot = plan
+            .variables()
+            .iter()
+            .position(|name| name == "?v")
+            .unwrap();
+        let projection = JoinMemory::with_original(&mut memory, |storage| {
+            project_in(&matches, &[value_slot], uniform, delta, true, storage)
+        })
+        .unwrap();
+        assert_ne!(memory.admitted_bytes(), 0);
         // Frontiers must survive an actual relation move without a self-borrow.
         // Allocate the replacement while the old buffer is still alive.
         let original = matches.as_ptr();
@@ -1313,7 +1525,7 @@ mod tests {
             .iter()
             .position(|name| name == "?x")
             .unwrap();
-        let bound = project(&matches, &[slot], snapshot, delta, false).unwrap();
+        let bound = project(&matches, &[slot], uniform, delta, false).unwrap();
         assert_eq!(
             bound
                 .full
@@ -1323,7 +1535,9 @@ mod tests {
             vec![0, FIRST]
         );
         assert_eq!(rel.interner().pins.load(Ordering::Relaxed), 0);
-        drop((projection, bound));
+        drop(bound);
+        JoinMemory::with_original(&mut memory, |storage| projection.release_in(storage)).unwrap();
+        assert_eq!(memory.admitted_bytes(), 0);
         // Both production rule strategies consume the same original host IDs,
         // including disjoint factor products and each semi-naive delta anchor.
         let factor_rule = DlClause::datalog(
@@ -1418,10 +1632,12 @@ mod tests {
             assumed: &purrdf_core::FastSet::default(),
             delta_indexes: None,
         };
-        assert!(matches!(
-            project(&missing, &[], snapshot, delta, true),
-            Err(SourceLost(17))
-        ));
+        for rows in [&missing[..], &missing[1..]] {
+            assert!(matches!(
+                project(rows, &[], snapshot, delta, true),
+                Err(SourceLost(17))
+            ));
+        }
         assert_eq!(rel.interner().pins.load(Ordering::Relaxed), 0);
         rel.interner().lost.store(true, Ordering::Relaxed);
         assert!(matches!(
@@ -1859,8 +2075,8 @@ mod tests {
                 let projection = project(&matches, &slots, snapshot, entry.delta, false).unwrap();
                 assert!(projection.old.is_empty());
                 for frontier in projection.full.iter().chain(&projection.new) {
-                    stored_thresholds += frontier.thresholds.len();
-                    for threshold in &frontier.thresholds {
+                    stored_thresholds += frontier.thresholds().count();
+                    for threshold in frontier.thresholds() {
                         for witness in [threshold.summed, threshold.lexical] {
                             let original = &matches[witness.row];
                             assert_eq!(original.sources.len(), factor.positions.len());

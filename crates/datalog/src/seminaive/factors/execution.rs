@@ -3,12 +3,12 @@
 
 //! Whole-factor execution: preconditions, mode discovery and authored head products.
 
-use super::{FactorRelations, Product, Projection, filters, product, project, relations};
+use super::{FactorRelations, Product, Projection, filters, product, project_in, relations};
 use crate::dictionary::{TermDictionary, TermIdentity};
 use crate::id::TermId;
 use crate::seminaive::{
-    ArgShape, BTreeSet, Delta, EvalError, JoinSnapshot, RoundBuffer, RoundSnapshot, RuleEntry,
-    StepGovernor, delta_can_match, evidence::RuleEvidence,
+    ArgShape, Delta, EvalError, JoinSnapshot, RoundBuffer, RoundSnapshot, RuleEntry, StepGovernor,
+    delta_can_match, evidence::RuleEvidence,
 };
 use crate::store::{Arity, StoreShape};
 use purrdf_core::evidence::EvidenceId;
@@ -206,40 +206,51 @@ where
                         continue;
                     }
                     if state.projections.is_none() {
-                        state.projections = Some(
-                            entry
-                                .runtime
-                                .factors
-                                .iter()
-                                .zip(&state.relations)
-                                .map(|(factor, matches)| {
-                                    let slots: BTreeSet<_> = head
-                                        .iter()
-                                        .filter_map(|arg| match arg {
-                                            ArgShape::Slot(slot) if factor.has_slot(*slot) => {
-                                                Some(*slot)
-                                            }
-                                            ArgShape::Slot(_) | ArgShape::Const(_) => None,
-                                        })
-                                        .collect();
-                                    project(
-                                        matches,
-                                        &slots.into_iter().collect::<Vec<_>>(),
-                                        snapshot,
-                                        entry.delta,
-                                        evidence.is_some(),
-                                    )
-                                })
-                                .collect::<Result<_, _>>()
-                                .map_err(EvalError::Source)?,
-                        );
+                        let mut projections = Vec::new();
+                        storage.reserve(&mut projections, state.relations.len())?;
+                        for (factor, matches) in entry.runtime.factors.iter().zip(&state.relations)
+                        {
+                            let mut slots = [0; N];
+                            let mut width = 0;
+                            for argument in head {
+                                if let ArgShape::Slot(slot) = argument
+                                    && factor.has_slot(*slot)
+                                    && !slots[..width].contains(slot)
+                                {
+                                    slots[width] = *slot;
+                                    width += 1;
+                                }
+                            }
+                            let slots = &mut slots[..width];
+                            slots.sort_unstable();
+                            projections.push(
+                                project_in(
+                                    matches,
+                                    slots,
+                                    snapshot,
+                                    entry.delta,
+                                    evidence.is_some(),
+                                    storage,
+                                )
+                                .map_err(EvalError::from_dictionary)?,
+                            );
+                        }
+                        state.projections = Some(projections);
                     }
                     let projections = state
                         .projections
                         .as_ref()
                         .expect("the authored head projection is retained");
                     if state.anchor == projections.len() {
-                        state.projections = None;
+                        let finished = state
+                            .projections
+                            .take()
+                            .expect("the head projections just completed");
+                        let bytes = finished.capacity() * size_of::<Projection>();
+                        for projection in finished {
+                            projection.release_in(storage)?;
+                        }
+                        storage.release_bytes(bytes)?;
                         state.head += 1;
                         state.anchor = 0;
                         continue;

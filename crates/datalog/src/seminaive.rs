@@ -3740,6 +3740,7 @@ fn witness_preference<E>(
 }
 
 /// The dictionary-ordered tail of the canonical witness law.
+#[cfg(test)]
 fn source_preference<D: TermDictionary, const N: usize>(
     mine: &[SourceRow<D::Id, N>],
     my_rule: usize,
