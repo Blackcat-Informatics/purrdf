@@ -496,30 +496,29 @@ mod tests {
             atom(result_predicate),
             vec![atom(input_predicate)],
         )];
-        let mut store = RelationStore::new();
-        for i in 0..8 {
+        let insert = |store: &mut RelationStore, i, predicate, memory: &mut Memory<'_, Ceiling>| {
+            let subject = format!("<https://example.org/s{i}>");
+            let predicate = format!("<{predicate}>");
+            let object = format!("<{object}>");
             store
-                .insert(
-                    &format!("<https://example.org/s{i}>"),
-                    &format!("<{input_predicate}>"),
-                    &format!("<{object}>"),
-                    "",
+                .insert_terms_in(
+                    [subject.as_str(), &predicate, &object, ""]
+                        .map(crate::dictionary::DictionaryTerm::Surface),
+                    memory,
                 )
-                .unwrap();
-        }
+                .map_err(EvalError::from_dictionary)
+        };
+        let seeded = |memory: &mut Memory<'_, Ceiling>| -> Result<RelationStore, EvalError> {
+            let mut store = RelationStore::new();
+            // Mint IDs in reverse lexical order, so publication cannot use
+            // either insertion order or the raw native identities.
+            for i in (0..8).rev() {
+                insert(&mut store, i, input_predicate, memory)?;
+            }
+            Ok(store)
+        };
         let mut setup = Resident;
         let exe = FrozenProgram::compile(&rules, &mut Memory::new(&mut setup)).unwrap();
-        let mut state = FixpointState::seeded(store, EvalOptions::default());
-        state.native = None;
-        state.omit_heights = true;
-        let delta = Delta::all(state.rel.row_slots());
-        let snapshot = RoundSnapshot {
-            probe: None,
-            rel: &state.rel,
-            depth: state.depths(),
-            assumed: &purrdf_core::FastSet::default(),
-            delta_indexes: None,
-        };
         let drive = |allowance| round::Drive {
             execution: RoundExecution::Sequential,
             strategy: JoinStrategy::Planned,
@@ -533,6 +532,18 @@ mod tests {
             let mut cap = Ceiling(usize::MAX);
             let mut memory = Memory::new(&mut cap);
             let result = memory.try_scope(|memory| {
+                let mut state = FixpointState::seeded(seeded(memory)?, EvalOptions::default());
+                state.native = None;
+                state.omit_heights = true;
+                let original_store = memory.admitted_bytes();
+                let delta = Delta::all(state.rel.row_slots());
+                let snapshot = RoundSnapshot {
+                    probe: None,
+                    rel: &state.rel,
+                    depth: state.depths(),
+                    assumed: &purrdf_core::FastSet::default(),
+                    delta_indexes: None,
+                };
                 let mut round = JoinMemory::with_original(memory, |storage| {
                     round::Frame::with_indexes_in(
                         &[exe.entry(0, delta)],
@@ -542,12 +553,12 @@ mod tests {
                     )
                 })?
                 .with_analysis_work();
-                let setup_bytes = memory.admitted_bytes();
+                let setup_bytes = memory.admitted_bytes() - original_store;
                 JoinMemory::with_original(memory, |storage| {
                     round.advance_in(snapshot, &drive(1), &mut None, storage)
                 })?;
                 assert!(round.refused());
-                assert!(memory.admitted_bytes() > setup_bytes);
+                assert!(memory.admitted_bytes() > original_store + setup_bytes);
                 if !admits_growth {
                     memory.admission_mut().0 = memory.admitted_bytes();
                 }
@@ -556,21 +567,62 @@ mod tests {
                 })?;
                 assert!(round.is_complete());
                 let buffer = round.into_buffer(&state.rel)?;
-                assert_eq!(buffer.entries.len(), 8);
+                assert_eq!(buffer.entries.frozen_rows().len(), 8);
                 assert_eq!(buffer.join_steps, 8);
                 assert!(
                     buffer
                         .entries
-                        .values()
-                        .all(|winner| winner.sources.len() == 1),
+                        .frozen_rows()
+                        .iter()
+                        .all(|(_, winner)| winner.sources.len() == 1),
                     "the canonical winner's antecedents still price publication"
                 );
+                let (payload, index) = buffer.entries.frozen_layout();
+                assert!(index > 0, "eight distinct outputs exercise the dense index");
                 assert_eq!(
                     memory.admitted_bytes(),
-                    setup_bytes,
-                    "only original rule advice remains charged at the handoff"
+                    original_store + setup_bytes + payload + index
                 );
                 memory.release_bytes(setup_bytes)?;
+                memory.admission_mut().0 = memory.admitted_bytes();
+                let mut publication =
+                    super::super::commit::Frame::new_frozen(buffer, &state, memory)?;
+                assert_eq!(
+                    memory.admitted_bytes(),
+                    original_store + payload,
+                    "only the original array and its antecedents transfer"
+                );
+                let mut first_charge = None;
+                assert!(!publication.advance_until(&mut state, memory, |cost| {
+                    first_charge = Some(cost);
+                    false
+                })?);
+                assert_eq!(first_charge, Some(2));
+                assert_eq!(state.rel.row_slots(), 8);
+                assert_eq!(memory.admitted_bytes(), original_store + payload);
+                memory.admission_mut().0 = usize::MAX;
+                assert!(publication.advance_until(&mut state, memory, |_| true)?);
+                memory.release_bytes(publication.retire())?;
+                assert!(
+                    state
+                        .rel
+                        .rows_from(8)
+                        .map(|(_, row)| state.rel.interner().resolve(row[0]))
+                        .eq((0..8).map(|i| format!("<https://example.org/s{i}>")))
+                );
+                let mut reference_cap = Ceiling(usize::MAX);
+                let mut reference_memory = Memory::new(&mut reference_cap);
+                let mut reference = seeded(&mut reference_memory)?;
+                for i in 0..8 {
+                    insert(&mut reference, i, result_predicate, &mut reference_memory)?;
+                }
+                assert_eq!(
+                    memory.admitted_bytes(),
+                    reference_memory.admitted_bytes(),
+                    "no winning antecedents or publication array remain charged"
+                );
+                drop(state);
+                memory.release_bytes(memory.admitted_bytes())?;
                 Ok::<_, EvalError>(())
             });
             assert_eq!(

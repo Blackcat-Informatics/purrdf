@@ -303,6 +303,7 @@ where
         entry: RuleEntry<'r, N>,
         snapshot: RoundSnapshot<'_, D, N>,
         governor: &mut StepGovernor<'_>,
+        storage: &mut crate::allocation::JoinMemory<'_, '_>,
     ) -> ResultFor<(), D> {
         while !self.is_complete() && !governor.spent() {
             if self.join.is_none() && self.matches.is_none() {
@@ -385,14 +386,15 @@ where
                 buffer,
                 head,
                 row,
-                entry.index,
                 snapshot,
                 &mut None,
                 HeadEvidence {
+                    rule: entry.index,
                     head: self.head,
                     witness: None,
                     uses_absence: false,
                 },
+                storage,
             );
             swap(row);
             result?;

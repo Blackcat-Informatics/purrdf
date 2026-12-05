@@ -849,7 +849,13 @@ where
                     relation: &self.relations[position],
                 });
                 if chosen.len() == self.tables.len() {
-                    self.emit(&chosen, buffer, governor, evidence)?;
+                    self.emit(
+                        &chosen,
+                        buffer,
+                        governor,
+                        evidence,
+                        &mut super::JoinMemory::Resident,
+                    )?;
                     chosen.pop();
                 } else {
                     position += 1;
@@ -872,6 +878,7 @@ where
         buffer: &mut RoundBuffer<'r, D::Id, N>,
         governor: &mut StepGovernor<'_>,
         evidence: &mut Option<&mut dyn super::evidence::RuleEvidence<D, N>>,
+        storage: &mut super::JoinMemory<'_, '_>,
     ) -> Result<bool, EvalError<D::Error>> {
         if !governor.charge() {
             return Ok(false);
@@ -914,15 +921,16 @@ where
             buffer,
             self.head,
             &solution,
-            self.entry.index,
             self.snapshot,
             evidence,
             HeadEvidence {
+                rule: self.entry.index,
                 head: self.head_ordinal,
                 witness,
                 uses_absence: !self.entry.runtime.negated.is_empty()
                     || !self.entry.runtime.negations.is_empty(),
             },
+            storage,
         )?;
         Ok(true)
     }
@@ -1360,7 +1368,7 @@ mod tests {
                 if delta.lo == 0 && delta.hi == 2 { 4 } else { 3 }
             );
             assert_eq!(planned.entries.len(), binary.entries.len());
-            for (key, witness) in &planned.entries {
+            for (key, witness) in &*planned.entries {
                 assert!(matches!(key.positions[0].interned(), Some(0 | FIRST)));
                 assert!(matches!(key.positions[2].interned(), Some(0 | FIRST)));
                 assert_eq!(key.positions[3].interned(), Some(1));
@@ -1792,7 +1800,7 @@ mod tests {
                 )
                 .expect("exhaustive partial join matches");
                 assert_eq!(planned.entries.len(), binary.entries.len());
-                for (key, candidate) in &planned.entries {
+                for (key, candidate) in &*planned.entries {
                     let expected = binary.entries.get(key).expect("same projected fact");
                     assert_eq!(
                         candidate.source_facts(&rel).unwrap(),

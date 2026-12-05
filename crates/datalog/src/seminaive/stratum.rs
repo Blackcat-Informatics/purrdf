@@ -285,6 +285,8 @@ where
                     }
                     self.phase = if buffer.is_empty() {
                         Phase::Evidence { had_facts: false }
+                    } else if governed {
+                        Phase::Publishing(commit::Frame::new_frozen(buffer, state, memory)?)
                     } else {
                         Phase::Publishing(commit::Frame::new(buffer, state)?)
                     };
@@ -316,7 +318,14 @@ where
                         });
                     }
                     check_budget(state)?;
-                    self.phase = Phase::Evidence { had_facts: true };
+                    let phase =
+                        std::mem::replace(&mut self.phase, Phase::Evidence { had_facts: true });
+                    if governed {
+                        let Phase::Publishing(frame) = phase else {
+                            unreachable!("the frozen publication frame completed")
+                        };
+                        memory.release_bytes(frame.retire())?;
+                    }
                 }
                 Phase::Evidence { had_facts } => {
                     if let Some(owner) = evidence.as_mut()

@@ -136,7 +136,7 @@ where
             rules,
             indexes,
             merged: 0,
-            buffer: RoundBuffer::new(),
+            buffer: RoundBuffer::with_original(matches!(storage, JoinMemory::Original(_))),
             steps: 0,
             refused: false,
             stopped: false,
@@ -163,7 +163,10 @@ where
             if let Some(frame) =
                 exchange::prepare(rule.entry, snapshot, first_count, memory, charge)?
             {
-                rule.frame = Some(rule::Frame::with_exchange(memory.boxed(frame)?));
+                rule.frame = Some(rule::Frame::with_exchange(
+                    memory.boxed(frame)?,
+                    self.buffer.entries.is_original(),
+                ));
             }
         }
         Ok(())
@@ -278,6 +281,7 @@ where
                     &mut self.merged,
                     &mut self.buffer,
                     snapshot.rel,
+                    storage,
                 )?;
                 if pool.spent() {
                     break;
@@ -313,6 +317,7 @@ where
                 &mut self.merged,
                 &mut self.buffer,
                 snapshot.rel,
+                &mut JoinMemory::Resident,
             )?;
         }
         self.steps = self
@@ -333,15 +338,14 @@ where
         merged: &mut usize,
         buffer: &mut RoundBuffer<'r, I, N>,
         rel: &RelationStore<D, N>,
+        storage: &mut JoinMemory<'_, '_>,
     ) -> Result<(), EvalError<D::Error>> {
         while let Some(rule) = rules.get_mut(*merged) {
             if !rule.frame.as_ref().is_some_and(rule::Frame::is_complete) {
                 break;
             }
             let frame = rule.frame.take().expect("the original rule completed");
-            buffer
-                .merge_from(frame.into_buffer(), rel)
-                .map_err(EvalError::Source)?;
+            buffer.merge_from(frame.into_buffer(), rel, storage)?;
             *merged += 1;
         }
         Ok(())
@@ -355,8 +359,7 @@ where
         for rule in &mut self.rules[self.merged..] {
             if let Some(frame) = rule.frame.take() {
                 self.buffer
-                    .merge_from(frame.into_buffer(), rel)
-                    .map_err(EvalError::Source)?;
+                    .merge_from(frame.into_buffer(), rel, &mut JoinMemory::Resident)?;
             }
         }
         self.buffer.join_steps = self.steps.saturating_add(u64::from(self.refused));

@@ -28,12 +28,33 @@ impl Frame {
     }
 
     /// Emit each original combination once, advancing only after admitted output.
+    #[cfg(test)]
     pub(super) fn advance<'r, D: TermDictionary, const N: usize>(
         &mut self,
         product: &Product<'_, 'r, D, N>,
         buffer: &mut RoundBuffer<'r, D::Id, N>,
         governor: &mut StepGovernor<'_>,
         evidence: &mut Option<&mut dyn RuleEvidence<D, N>>,
+    ) -> Result<(), EvalError<D::Error>>
+    where
+        Arity<N>: StoreShape<N>,
+    {
+        self.advance_in(
+            product,
+            buffer,
+            governor,
+            evidence,
+            &mut crate::allocation::JoinMemory::Resident,
+        )
+    }
+
+    pub(super) fn advance_in<'r, D: TermDictionary, const N: usize>(
+        &mut self,
+        product: &Product<'_, 'r, D, N>,
+        buffer: &mut RoundBuffer<'r, D::Id, N>,
+        governor: &mut StepGovernor<'_>,
+        evidence: &mut Option<&mut dyn RuleEvidence<D, N>>,
+        storage: &mut crate::allocation::JoinMemory<'_, '_>,
     ) -> Result<(), EvalError<D::Error>>
     where
         Arity<N>: StoreShape<N>,
@@ -56,7 +77,7 @@ impl Frame {
                         relation: &product.relations[factor],
                     }),
             );
-            if !product.emit(&chosen, buffer, governor, evidence)? {
+            if !product.emit(&chosen, buffer, governor, evidence, storage)? {
                 break;
             }
             self.complete = true;

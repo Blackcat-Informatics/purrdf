@@ -124,7 +124,9 @@ where
             && entry.runtime.factors.len() > 1
             && matches!(strategy, JoinStrategy::Planned)
         {
-            Phase::Factor(factors::Frame::new())
+            Phase::Factor(factors::Frame::with_buffer(RoundBuffer::with_original(
+                matches!(storage, JoinMemory::Original(_)),
+            )))
         } else if entry.rule.guard_positions().is_some() {
             Phase::Ordered(ordered::Frame::new(entry, join, strategy)?)
         } else {
@@ -135,14 +137,14 @@ where
         };
         Ok(Self {
             phase,
-            buffer: RoundBuffer::new(),
+            buffer: RoundBuffer::with_original(matches!(storage, JoinMemory::Original(_))),
         })
     }
 
-    pub(super) fn with_exchange(frame: Box<exchange::Frame<I, N>>) -> Self {
+    pub(super) fn with_exchange(frame: Box<exchange::Frame<I, N>>, original: bool) -> Self {
         Self {
             phase: Phase::Exchange(frame),
-            buffer: RoundBuffer::new(),
+            buffer: RoundBuffer::with_original(original),
         }
     }
 
@@ -233,7 +235,7 @@ where
             match &mut self.phase {
                 Phase::Complete => break,
                 Phase::Factor(frame) => {
-                    frame.advance(entry, snapshot, governor, evidence)?;
+                    frame.advance_in(entry, snapshot, governor, evidence, storage)?;
                     if !frame.is_complete() {
                         break;
                     }
@@ -246,7 +248,8 @@ where
                 Phase::Exchange(frame) => {
                     let captured = governor.capture_sources;
                     governor.capture_sources = false;
-                    let result = frame.advance(&mut self.buffer, entry, snapshot, governor);
+                    let result =
+                        frame.advance(&mut self.buffer, entry, snapshot, governor, storage);
                     governor.capture_sources = captured;
                     result?;
                     if !frame.is_complete() {
@@ -361,15 +364,16 @@ where
                         &mut self.buffer,
                         head,
                         input,
-                        entry.index,
                         snapshot,
                         evidence,
                         HeadEvidence {
+                            rule: entry.index,
                             head: state.head,
                             witness: None,
                             uses_absence: !entry.runtime.negated.is_empty()
                                 || !entry.runtime.negations.is_empty(),
                         },
+                        storage,
                     )?;
                     state.head += 1;
                 }

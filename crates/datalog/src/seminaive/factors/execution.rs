@@ -55,10 +55,15 @@ impl<'r, I: TermIdentity, const N: usize> Frame<'r, I, N>
 where
     Arity<N>: StoreShape<N>,
 {
+    #[cfg(test)]
     pub(in crate::seminaive) fn new() -> Self {
+        Self::with_buffer(RoundBuffer::new())
+    }
+
+    pub(in crate::seminaive) fn with_buffer(buffer: RoundBuffer<'r, I, N>) -> Self {
         Self {
             phase: Phase::Eligibility,
-            buffer: RoundBuffer::new(),
+            buffer,
         }
     }
 
@@ -72,12 +77,30 @@ where
     }
 
     /// Advance the original phase, head and anchor before considering any later work.
+    #[cfg(test)]
     pub(in crate::seminaive) fn advance<D: TermDictionary<Id = I>>(
         &mut self,
         entry: RuleEntry<'r, N>,
         snapshot: RoundSnapshot<'_, D, N>,
         governor: &mut StepGovernor<'_>,
         evidence: &mut Option<&mut dyn RuleEvidence<D, N>>,
+    ) -> Result<(), EvalError<D::Error>> {
+        self.advance_in(
+            entry,
+            snapshot,
+            governor,
+            evidence,
+            &mut crate::allocation::JoinMemory::Resident,
+        )
+    }
+
+    pub(in crate::seminaive) fn advance_in<D: TermDictionary<Id = I>>(
+        &mut self,
+        entry: RuleEntry<'r, N>,
+        snapshot: RoundSnapshot<'_, D, N>,
+        governor: &mut StepGovernor<'_>,
+        evidence: &mut Option<&mut dyn RuleEvidence<D, N>>,
+        storage: &mut crate::allocation::JoinMemory<'_, '_>,
     ) -> Result<(), EvalError<D::Error>> {
         snapshot
             .rel
@@ -222,7 +245,7 @@ where
                     let active = state
                         .active
                         .get_or_insert_with(|| product::Frame::new(&product.tables));
-                    active.advance(&product, &mut self.buffer, governor, evidence)?;
+                    active.advance_in(&product, &mut self.buffer, governor, evidence, storage)?;
                     if !active.is_complete() {
                         break;
                     }
