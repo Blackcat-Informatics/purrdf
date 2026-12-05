@@ -3,10 +3,12 @@
 
 //! Restricted chase access to the same native semi-naive body planner.
 
+#[cfg(test)]
+use super::BTreeMap;
 use super::{
-    Arc, Arity, BTreeMap, Delta, DeltaIndexes, DictionaryError, JoinSnapshot, JoinStrategy,
-    Ordering, RelationStore, RulePlan, SlotSolution, StepGovernor, StepPool, StopSignal,
-    StorageError, StoreShape, TermId, TermInterner, join,
+    Arc, Arity, Delta, DeltaIndexes, DictionaryError, JoinSnapshot, JoinStrategy, Ordering,
+    RelationStore, RulePlan, SlotSolution, StepGovernor, StepPool, StopSignal, StorageError,
+    StoreShape, TermId, TermInterner, join,
 };
 use crate::allocation::JoinMemory;
 use crate::store::DeltaPreparation;
@@ -266,6 +268,7 @@ where
     }
 
     /// Resolve only a final match, not every intermediate join extension.
+    #[cfg(test)]
     pub(crate) fn next<A: Admission + ?Sized>(
         &mut self,
         plan: &RulePlan<N>,

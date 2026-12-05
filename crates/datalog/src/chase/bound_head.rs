@@ -48,29 +48,11 @@ where
         let positions = try_map_row(head.terms(), |term| {
             let position = match term {
                 ClauseTerm::Var(name) => Position::Slot(slots.slot(name, memory)?),
-                ClauseTerm::Iri(iri) => {
-                    plan_work(memory, iri.len().saturating_add(1))?;
-                    Position::Constant(Cow::Owned(
-                        term.surface_in(memory)?
-                            .expect("an authored IRI has a surface"),
-                    ))
-                }
-                ClauseTerm::Literal(surface) => Position::Constant(Cow::Borrowed(surface)),
-                ClauseTerm::DefaultGraph => Position::Constant(Cow::Borrowed("")),
+                constant => Position::Constant(constant_surface(constant, memory)?),
             };
             Ok::<_, StorageError>(position)
         })?;
-        let premise_slots = if record {
-            memory.try_map(clause.body(), |atom, memory| {
-                try_map_row(atom.terms(), |term| {
-                    term.variable()
-                        .map(|name| slots.slot(name, memory))
-                        .transpose()
-                })
-            })?
-        } else {
-            Vec::new()
-        };
+        let premise_slots = premise_slots(clause, slots, record, memory)?;
         Ok(Some(Self {
             positions,
             premise_slots,
@@ -96,27 +78,67 @@ where
         solutions: &'a ChaseJoinSolutions<N>,
         store: &'a RelationStore<TermInterner, N>,
     ) -> impl ExactSizeIterator<Item = Grounded<'a, N>> {
-        clause
-            .body()
-            .iter()
-            .zip(&self.premise_slots)
-            .map(|(atom, slots)| {
-                let terms = atom.terms();
-                core::array::from_fn(|position| {
-                    slots[position].map_or_else(
-                        || {
-                            ClauseSurface::of(terms[position])
-                                .expect("non-slot premise is a constant")
-                        },
-                        |slot| {
-                            ClauseSurface::surface(
-                                store.interner().resolve(solutions.front_id(slot)),
-                            )
-                        },
-                    )
-                })
-            })
+        grounded_premises(clause, solutions, store, &self.premise_slots)
     }
+}
+
+pub(super) fn constant_surface<'p, A: Admission + ?Sized>(
+    term: &'p ClauseTerm,
+    memory: &mut Memory<'_, A>,
+) -> Result<Cow<'p, str>, StorageError> {
+    Ok(match term {
+        ClauseTerm::Iri(iri) => {
+            plan_work(memory, iri.len().saturating_add(1))?;
+            Cow::Owned(
+                term.surface_in(memory)?
+                    .expect("an authored IRI has a surface"),
+            )
+        }
+        ClauseTerm::Literal(surface) => Cow::Borrowed(surface),
+        ClauseTerm::DefaultGraph => Cow::Borrowed(""),
+        ClauseTerm::Var(_) => unreachable!("variables are lowered to original slots"),
+    })
+}
+
+pub(super) fn premise_slots<const N: usize, A: Admission + ?Sized>(
+    clause: &DlClause<N>,
+    slots: &SlotIndex<'_>,
+    record: bool,
+    memory: &mut Memory<'_, A>,
+) -> Result<Vec<[Option<usize>; N]>, StorageError>
+where
+    Arity<N>: StoreShape<N>,
+{
+    if !record {
+        return Ok(Vec::new());
+    }
+    memory.try_map(clause.body(), |atom, memory| {
+        try_map_row(atom.terms(), |term| {
+            term.variable()
+                .map(|name| slots.slot(name, memory))
+                .transpose()
+        })
+    })
+}
+
+pub(super) fn grounded_premises<'a, const N: usize>(
+    clause: &'a DlClause<N>,
+    solutions: &'a ChaseJoinSolutions<N>,
+    store: &'a RelationStore<TermInterner, N>,
+    slots: &'a [[Option<usize>; N]],
+) -> impl ExactSizeIterator<Item = Grounded<'a, N>>
+where
+    Arity<N>: StoreShape<N>,
+{
+    clause.body().iter().zip(slots).map(|(atom, slots)| {
+        let terms = atom.terms();
+        core::array::from_fn(|position| {
+            slots[position].map_or_else(
+                || ClauseSurface::of(terms[position]).expect("non-slot premise is a constant"),
+                |slot| ClauseSurface::surface(store.interner().resolve(solutions.front_id(slot))),
+            )
+        })
+    })
 }
 
 enum Constants<const N: usize> {

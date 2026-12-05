@@ -2048,7 +2048,7 @@ where
 }
 
 /// Inline width shared by binding frames and transient positive-guard input views.
-const INLINE_BINDING_SLOTS: usize = 8;
+pub(crate) const INLINE_BINDING_SLOTS: usize = 8;
 
 /// A partial solution of one rule's positive body.
 ///

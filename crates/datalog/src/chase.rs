@@ -143,9 +143,11 @@ use crate::store::{
 };
 
 mod bound_head;
+mod general_head;
 mod pending;
 mod termination;
 use bound_head::{BoundHead, BoundProbe, Decision as BoundDecision};
+use general_head::{GeneralHead, HeadAtom, HeadConstants, HeadRow};
 use pending::{PendingFacts, Premises, ground};
 pub use termination::{
     AnalysisLimits, AnalysisReport, ChaseCertificate, JA_LAW_VERSION, OwnedSourceChaseAdvance,
@@ -904,17 +906,21 @@ where
                 ids[index] = Some(id);
             }
         }
+        Ok(Some(Self::from_ids(store, ids)))
+    }
+
+    fn from_ids(store: &RelationStore<TermInterner, N>, ids: [Option<TermId>; N]) -> Self {
         let bound = match (ids[POSITION_SUBJECT], ids[POSITION_OBJECT]) {
             (Some(subject), Some(object)) => Bound::Both(subject, object),
             (Some(subject), None) => Bound::Subject(subject),
             (None, Some(object)) => Bound::Object(object),
             (None, None) => Bound::Any,
         };
-        Ok(Some(Self {
+        Self {
             partitions: PartitionPosition::new(store, ids),
             bound,
             active: None,
-        }))
+        }
     }
 
     fn next(&mut self, store: &RelationStore<TermInterner, N>) -> Option<[TermId; N]> {
@@ -932,62 +938,111 @@ where
             ));
         }
     }
+}
 
-    fn advance(
-        &mut self,
-        atom: &ClauseAtom<N>,
+/// Storage and binding equality differ between the legacy and dense shapes,
+/// but they share the same breadth-first cursor, work and stop observations.
+trait JoinAtom<const N: usize>
+where
+    Arity<N>: StoreShape<N>,
+{
+    type Row;
+    type Constants: Default;
+
+    fn scan(
+        &self,
+        store: &RelationStore<TermInterner, N>,
+        input: &Self::Row,
+        constants: &mut Self::Constants,
+    ) -> Result<Option<AtomScan<N>>, StorageError>;
+
+    fn accept<A: Admission + ?Sized>(
+        &self,
+        store: &RelationStore<TermInterner, N>,
+        input: &Self::Row,
+        ids: [TermId; N],
+        output: Option<&mut Vec<Self::Row>>,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<bool, StorageError>;
+
+    fn retire<A: Admission + ?Sized>(
+        rows: Vec<Self::Row>,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<(), StorageError>;
+
+    fn retire_seed<A: Admission + ?Sized>(
+        row: Self::Row,
+        _memory: &mut Memory<'_, A>,
+    ) -> Result<(), StorageError> {
+        drop(row);
+        Ok(())
+    }
+}
+
+impl<const N: usize> JoinAtom<N> for ClauseAtom<N>
+where
+    Arity<N>: StoreShape<N>,
+{
+    type Row = Binding;
+    type Constants = ();
+
+    fn scan(
+        &self,
+        store: &RelationStore<TermInterner, N>,
+        input: &Binding,
+        (): &mut (),
+    ) -> Result<Option<AtomScan<N>>, StorageError> {
+        AtomScan::new(self, store, input)
+    }
+
+    fn accept<A: Admission + ?Sized>(
+        &self,
         store: &RelationStore<TermInterner, N>,
         solution: &Binding,
-        out: &mut Vec<Binding>,
-        meter: &mut StepMeter,
-        control: ScanControl<'_>,
-    ) -> bool {
-        let terms = atom.terms();
+        row: [TermId; N],
+        out: Option<&mut Vec<Binding>>,
+        _memory: &mut Memory<'_, A>,
+    ) -> Result<bool, StorageError> {
+        let terms = self.terms();
         let interner = store.interner();
-        while !meter.spent() && !is_stopped(control.stop) {
-            let Some(row) = self.next(store) else {
-                return true;
-            };
-            let matched = row.map(|id| interner.resolve(id));
-            // Agreement first, allocation second: a row that fails the diagonal never
-            // clones the binding.
-            let mut fresh: [Option<(&str, &str)>; N] = [None; N];
-            let mut agrees = true;
-            for (index, term) in terms.iter().enumerate() {
-                let Some(name) = term.variable() else {
-                    // A constant position was pinned through the index above, so it agrees.
-                    continue;
-                };
-                let already = solution.get(name).map(String::as_str).or_else(|| {
-                    fresh
-                        .iter()
-                        .flatten()
-                        .find(|(bound_name, _)| *bound_name == name)
-                        .map(|&(_, value)| value)
-                });
-                match already {
-                    Some(value) if value != matched[index] => {
-                        agrees = false;
-                        break;
-                    }
-                    Some(_) => {}
-                    None => fresh[index] = Some((name, matched[index])),
-                }
-            }
-            if !agrees {
+        let matched = row.map(|id| interner.resolve(id));
+        // Agreement first, allocation second: a row that fails the diagonal never
+        // clones the binding.
+        let mut fresh: [Option<(&str, &str)>; N] = [None; N];
+        for (index, term) in terms.iter().enumerate() {
+            let Some(name) = term.variable() else {
+                // A constant position was pinned through the index above, so it agrees.
                 continue;
+            };
+            let already = solution.get(name).map(String::as_str).or_else(|| {
+                fresh
+                    .iter()
+                    .flatten()
+                    .find(|(bound_name, _)| *bound_name == name)
+                    .map(|&(_, value)| value)
+            });
+            match already {
+                Some(value) if value != matched[index] => return Ok(false),
+                Some(_) => {}
+                None => fresh[index] = Some((name, matched[index])),
             }
+        }
+        if let Some(out) = out {
             let mut merged = solution.clone();
             for &(name, value) in fresh.iter().flatten() {
                 merged.insert(name.to_owned(), value.to_owned());
             }
-            meter.charge();
             out.push(merged);
-            if control.first {
-                return !meter.spent();
-            }
         }
-        false
+        Ok(true)
+    }
+
+    fn retire<A: Admission + ?Sized>(
+        rows: Vec<Binding>,
+        _memory: &mut Memory<'_, A>,
+    ) -> Result<(), StorageError> {
+        drop(rows);
+        Ok(())
     }
 }
 
@@ -999,15 +1054,18 @@ where
 /// "does this conjunctive query have a solution", so writing it as a second, subtly
 /// different traversal would be an opportunity for the two to disagree.
 #[derive(Debug)]
-struct JoinFrame<const N: usize>
+struct JoinFrame<const N: usize, B = Binding, C = ()>
 where
     Arity<N>: StoreShape<N>,
 {
     atom: usize,
     input: usize,
-    solutions: Vec<Binding>,
-    next: Vec<Binding>,
+    seed: Option<B>,
+    solutions: Vec<B>,
+    next: Vec<B>,
     scan: Option<AtomScan<N>>,
+    constants: C,
+    first_hit: bool,
 }
 
 impl<const N: usize> JoinFrame<N>
@@ -1015,24 +1073,43 @@ where
     Arity<N>: StoreShape<N>,
 {
     fn new(seed: &Binding) -> Self {
+        Self::from_seed(seed.clone())
+    }
+
+    fn into_legacy_solutions(self) -> std::vec::IntoIter<Binding> {
+        self.seed
+            .map_or(self.solutions, |seed| vec![seed])
+            .into_iter()
+    }
+}
+
+impl<const N: usize, B, C: Default> JoinFrame<N, B, C>
+where
+    Arity<N>: StoreShape<N>,
+{
+    fn from_seed(seed: B) -> Self {
         Self {
             atom: 0,
             input: 0,
-            solutions: vec![seed.clone()],
+            seed: Some(seed),
+            solutions: Vec::new(),
             next: Vec::new(),
             scan: None,
+            constants: C::default(),
+            first_hit: false,
         }
     }
 
-    fn advance(
+    fn advance<Q: JoinAtom<N, Row = B, Constants = C>, A: Admission + ?Sized>(
         &mut self,
-        atoms: &[ClauseAtom<N>],
+        atoms: &[Q],
         store: &RelationStore<TermInterner, N>,
         meter: &mut StepMeter,
         control: ScanControl<'_>,
+        memory: &mut Memory<'_, A>,
     ) -> Result<bool, StorageError> {
         while let Some(atom) = atoms.get(self.atom) {
-            if self.solutions.is_empty() {
+            if self.seed.is_none() && self.solutions.is_empty() {
                 return Ok(true);
             }
             let scan_control = ScanControl {
@@ -1041,39 +1118,79 @@ where
             };
             // The first match may have been the refusal observation. Keep it
             // without re-reading the underlying row when the ceiling rises.
-            if scan_control.first && !self.next.is_empty() {
+            if self.first_hit {
                 if meter.spent() {
                     return Ok(false);
                 }
-                self.solutions = core::mem::take(&mut self.next);
                 self.atom = atoms.len();
                 return Ok(true);
             }
-            while let Some(solution) = self.solutions.get(self.input) {
+            while let Some(solution) = if let Some(seed) = &self.seed {
+                (self.input == 0).then_some(seed)
+            } else {
+                self.solutions.get(self.input)
+            } {
                 if meter.spent() || is_stopped(control.stop) {
                     return Ok(false);
                 }
                 if self.scan.is_none() {
-                    self.scan = AtomScan::new(atom, store, solution)?;
+                    self.scan = atom.scan(store, solution, &mut self.constants)?;
                 }
-                if let Some(scan) = &mut self.scan
-                    && !scan.advance(atom, store, solution, &mut self.next, meter, scan_control)
-                {
-                    return Ok(false);
-                }
-                if scan_control.first && !self.next.is_empty() {
-                    self.solutions = core::mem::take(&mut self.next);
-                    self.atom = atoms.len();
-                    return Ok(true);
+                if let Some(scan) = &mut self.scan {
+                    loop {
+                        if meter.spent() || is_stopped(control.stop) {
+                            return Ok(false);
+                        }
+                        let Some(row) = scan.next(store) else { break };
+                        let output = if scan_control.first {
+                            None
+                        } else {
+                            Some(&mut self.next)
+                        };
+                        if !atom.accept(store, solution, row, output, memory)? {
+                            continue;
+                        }
+                        meter.charge();
+                        if scan_control.first {
+                            self.first_hit = true;
+                            if meter.spent() {
+                                return Ok(false);
+                            }
+                            self.atom = atoms.len();
+                            return Ok(true);
+                        }
+                    }
                 }
                 self.scan = None;
                 self.input += 1;
             }
-            self.solutions = core::mem::take(&mut self.next);
+            if let Some(seed) = self.seed.take() {
+                Q::retire_seed(seed, memory)?;
+            }
+            Q::retire(
+                core::mem::replace(&mut self.solutions, core::mem::take(&mut self.next)),
+                memory,
+            )?;
             self.atom += 1;
             self.input = 0;
+            self.constants = C::default();
         }
         Ok(true)
+    }
+
+    fn satisfied(&self) -> bool {
+        self.first_hit || self.seed.is_some() || !self.solutions.is_empty()
+    }
+
+    fn release<Q: JoinAtom<N, Row = B, Constants = C>, A: Admission + ?Sized>(
+        self,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<(), StorageError> {
+        if let Some(seed) = self.seed {
+            Q::retire_seed(seed, memory)?;
+        }
+        Q::retire(self.solutions, memory)?;
+        Q::retire(self.next, memory)
     }
 }
 
@@ -1666,6 +1783,7 @@ struct NativeFiring<const N: usize> {
     body: RulePlan<N>,
     /// One-based index into the dense plans for bound heads only.
     bound: Option<NonZeroUsize>,
+    general: Option<NonZeroUsize>,
 }
 
 struct ChasePasses<'p, const N: usize> {
@@ -1677,6 +1795,7 @@ struct ChasePasses<'p, const N: usize> {
     start: [Option<u64>; 2],
     plans: Vec<NativeFiring<N>>,
     bound_heads: Vec<BoundHead<'p, N>>,
+    general_heads: Vec<GeneralHead<'p, N>>,
     admitted_bytes: usize,
 }
 
@@ -1791,26 +1910,45 @@ where
             ChaseSchedule::Interleaved => None,
             ChaseSchedule::DatalogFirstV1 => {
                 firings.sort_unstable_by_key(|firing| (firing.generative, firing.clause));
-                let (plans, bound_heads) = memory.scope(|memory| {
+                let (plans, bound_heads, general_heads) = memory.scope(|memory| {
                     let mut plans = Vec::new();
                     let mut bound_heads = Vec::new();
+                    let mut general_heads = Vec::new();
                     memory.reserve(&mut plans, firings.len())?;
                     for firing in &firings {
                         memory.admission_mut().checkpoint(1)?;
                         let clause = &program[firing.clause];
-                        let (body, head) =
+                        let (body, bound, general) =
                             RulePlan::for_rule_and(clause, memory, |body, slots, memory| {
-                                Ok((body, BoundHead::compile(clause, slots, record, memory)?))
+                                let bound = BoundHead::compile(clause, slots, record, memory)?;
+                                let general = if bound.is_none() {
+                                    Some(GeneralHead::compile(
+                                        clause, firing, slots, record, memory,
+                                    )?)
+                                } else {
+                                    None
+                                };
+                                Ok((body, bound, general))
                             })?;
-                        let bound = if let Some(head) = head {
+                        let bound = if let Some(head) = bound {
                             memory.push(&mut bound_heads, head)?;
                             NonZeroUsize::new(bound_heads.len())
                         } else {
                             None
                         };
-                        plans.push(NativeFiring { body, bound });
+                        let general = if let Some(head) = general {
+                            memory.push(&mut general_heads, head)?;
+                            NonZeroUsize::new(general_heads.len())
+                        } else {
+                            None
+                        };
+                        plans.push(NativeFiring {
+                            body,
+                            bound,
+                            general,
+                        });
                     }
-                    Ok((plans, bound_heads))
+                    Ok((plans, bound_heads, general_heads))
                 })?;
                 let mut passes = memory.boxed(ChasePasses {
                     split: firings.partition_point(|firing| !firing.generative),
@@ -1818,6 +1956,7 @@ where
                     start: [None, None],
                     plans,
                     bound_heads,
+                    general_heads,
                     admitted_bytes: 0,
                 })?;
                 passes.admitted_bytes = memory.admitted_bytes() - before;
@@ -2161,6 +2300,11 @@ where
         head: NonZeroUsize,
         probe: BoundProbe<N>,
     },
+    GeneralHeads {
+        solutions: ChaseJoinSolutions<N>,
+        head: NonZeroUsize,
+        probe: Option<JoinFrame<N, HeadRow, HeadConstants<N>>>,
+    },
     Commit {
         sealed: bool,
         changed: bool,
@@ -2184,6 +2328,7 @@ where
     Arity<N>: StoreShape<N>,
 {
     Legacy(std::vec::IntoIter<Binding>),
+    #[cfg(test)]
     Native(ChaseJoinSolutions<N>),
 }
 
@@ -2333,6 +2478,7 @@ where
                                 &state.store,
                                 &mut state.meter,
                                 ScanControl::ALL,
+                                memory,
                             )? {
                                 return Err(state.join_refusal());
                             }
@@ -2340,22 +2486,34 @@ where
                     }
                     self.phase = match join.take().expect("the completed body is retained") {
                         BodyJoin::Legacy(join) => RoundPhase::Heads {
-                            solutions: BodySolutions::Legacy(join.solutions.into_iter()),
+                            solutions: BodySolutions::Legacy(join.into_legacy_solutions()),
                             probe: None,
                         },
                         BodyJoin::Native(join) => {
                             let solutions = join.into_solutions(memory)?;
-                            if let Some(head) = native.and_then(|entry| entry.bound) {
+                            let entry = native.expect("a native body has a firing plan");
+                            if let Some(head) = entry.bound {
                                 RoundPhase::BoundHeads {
                                     solutions,
                                     head,
                                     probe: BoundProbe::new(),
                                 }
-                            } else {
-                                RoundPhase::Heads {
-                                    solutions: BodySolutions::Native(solutions),
+                            } else if let Some(head) = entry.general {
+                                RoundPhase::GeneralHeads {
+                                    solutions,
+                                    head,
                                     probe: None,
                                 }
+                            } else {
+                                #[cfg(test)]
+                                {
+                                    RoundPhase::Heads {
+                                        solutions: BodySolutions::Native(solutions),
+                                        probe: None,
+                                    }
+                                }
+                                #[cfg(not(test))]
+                                unreachable!("every native firing has a head plan")
                             }
                         }
                     };
@@ -2426,6 +2584,75 @@ where
                         }
                     }
                 }
+                RoundPhase::GeneralHeads {
+                    solutions,
+                    head,
+                    probe,
+                } => {
+                    if solutions.is_empty() {
+                        self.firing += 1;
+                        let RoundPhase::GeneralHeads { solutions, .. } =
+                            core::mem::replace(&mut self.phase, RoundPhase::Body(None))
+                        else {
+                            unreachable!("this arm owns native general-head solutions")
+                        };
+                        solutions.release(memory)?;
+                        continue;
+                    }
+                    let head = &plans
+                        .expect("general heads have native pass plans")
+                        .general_heads[head.get() - 1];
+                    if probe.is_none() {
+                        *probe = Some(head.seed(solutions, memory)?);
+                    }
+                    let control = ScanControl {
+                        stop: stop_inside,
+                        first: true,
+                    };
+                    if !probe
+                        .as_mut()
+                        .expect("the general head probe is selected")
+                        .advance(&head.atoms, &state.store, &mut state.meter, control, memory)?
+                    {
+                        if state.meter.spent() {
+                            return Err(state.join_refusal());
+                        }
+                        return Err(ChaseError::Stopped {
+                            report: state.report(),
+                        });
+                    }
+                    let active = probe
+                        .take()
+                        .expect("the completed general head probe is retained");
+                    let satisfied = active.satisfied();
+                    active.release::<HeadAtom<'_, N>, _>(memory)?;
+                    if !satisfied {
+                        let firing = &firings[self.firing];
+                        let clause = &program[firing.clause];
+                        let store = &state.store;
+                        stage_firing(
+                            AuthoredFiring {
+                                firing,
+                                clause,
+                                store,
+                                witness_literals,
+                            },
+                            |at| {
+                                store
+                                    .interner()
+                                    .resolve(solutions.front_id(head.body_slot(at)))
+                            },
+                            state
+                                .proofs
+                                .is_some()
+                                .then(|| head.grounds(clause, solutions, store)),
+                            &mut self.staged,
+                            &mut state.witnesses,
+                            memory,
+                        )?;
+                    }
+                    solutions.skip_front(memory)?;
+                }
                 RoundPhase::Heads { solutions, probe } => {
                     let firing = &firings[self.firing];
                     let clause = &program[firing.clause];
@@ -2433,6 +2660,7 @@ where
                     if probe.is_none() {
                         let solution = match solutions {
                             BodySolutions::Legacy(solutions) => solutions.next(),
+                            #[cfg(test)]
                             BodySolutions::Native(solutions) => {
                                 let plan = &plans.expect("native output has a rule plan").plans
                                     [self.firing]
@@ -2442,12 +2670,17 @@ where
                         };
                         let Some(solution) = solution else {
                             self.firing += 1;
+                            #[cfg(test)]
                             if let RoundPhase::Heads {
                                 solutions: BodySolutions::Native(rows),
                                 ..
                             } = std::mem::replace(&mut self.phase, RoundPhase::Body(None))
                             {
                                 rows.release(memory)?;
+                            }
+                            #[cfg(not(test))]
+                            {
+                                self.phase = RoundPhase::Body(None);
                             }
                             continue;
                         };
@@ -2469,6 +2702,7 @@ where
                             stop: stop_inside,
                             first: plans.is_some(),
                         },
+                        memory,
                     )? {
                         if !state.meter.spent() {
                             return Err(ChaseError::Stopped {
@@ -2478,14 +2712,24 @@ where
                         return Err(state.join_refusal());
                     }
                     let active = probe.take().expect("the completed head probe is retained");
-                    if active.join.solutions.is_empty() {
+                    if !active.join.satisfied() {
+                        let store = &state.store;
                         stage_firing(
-                            firing,
-                            clause,
-                            &active,
+                            AuthoredFiring {
+                                firing,
+                                clause,
+                                store,
+                                witness_literals,
+                            },
+                            |at| active.frontier[&firing.frontier[at]].as_str(),
+                            active.solution.as_ref().map(|solution| {
+                                clause
+                                    .body()
+                                    .iter()
+                                    .map(|atom| ground(atom, |name| solution[name].as_str()))
+                            }),
                             &mut self.staged,
-                            state,
-                            witness_literals,
+                            &mut state.witnesses,
                             memory,
                         )?;
                     }
@@ -2549,33 +2793,45 @@ where
     }
 }
 
-fn stage_firing<const N: usize, A: Admission + ?Sized>(
-    firing: &Firing,
-    clause: &DlClause<N>,
-    active: &HeadProbe<N>,
+#[derive(Clone, Copy)]
+struct AuthoredFiring<'a, const N: usize>
+where
+    Arity<N>: StoreShape<N>,
+{
+    firing: &'a Firing,
+    clause: &'a DlClause<N>,
+    store: &'a RelationStore<TermInterner, N>,
+    witness_literals: &'a [&'a str],
+}
+
+fn stage_firing<'a, const N: usize, A: Admission + ?Sized>(
+    authored: AuthoredFiring<'_, N>,
+    frontier_at: impl Fn(usize) -> &'a str,
+    mut premise_rows: Option<impl ExactSizeIterator<Item = pending::Grounded<'a, N>>>,
     staged: &mut StagedHeads<N>,
-    state: &mut ChaseState<N>,
-    witness_literals: &[&str],
+    witnesses: &mut WitnessBuilder,
     memory: &mut Memory<'_, A>,
 ) -> Result<(), ChaseError>
 where
     Arity<N>: StoreShape<N>,
 {
-    let frontier = firing
-        .frontier
-        .iter()
-        .map(|name| active.frontier[name].as_str());
+    let AuthoredFiring {
+        firing,
+        clause,
+        store,
+        witness_literals,
+    } = authored;
+    let frontier = (0..firing.frontier.len()).map(&frontier_at);
     let labels = &mut staged.witness_values;
     labels.clear();
     memory.reserve(labels, clause.existentials().len())?;
     for ordinal in 0..clause.existentials().len() {
-        let witness = state.witnesses.mint(
+        let witness = witnesses.mint(
             firing.clause,
             ordinal,
             frontier.clone(),
             |surface| {
-                state.store.term_id(surface).is_some()
-                    || witness_literals.binary_search(&surface).is_ok()
+                store.term_id(surface).is_some() || witness_literals.binary_search(&surface).is_ok()
             },
             memory,
         )?;
@@ -2585,10 +2841,11 @@ where
     let mut premises = None;
     for (head, atom) in firing.disjunct(clause).atoms().iter().enumerate() {
         let grounded = ground(atom, |name| {
-            active
+            firing
                 .frontier
-                .get(name)
-                .map(String::as_str)
+                .binary_search_by(|var| var.as_str().cmp(name))
+                .ok()
+                .map(&frontier_at)
                 .or_else(|| {
                     existential_slot(clause.existentials(), &firing.existential_order, name)
                         .map(|ordinal| labels[ordinal].as_str())
@@ -2599,18 +2856,14 @@ where
             &grounded,
             firing.clause,
             |memory| {
-                let Some(solution) = &active.solution else {
-                    return Ok(None);
-                };
                 let premises = match &premises {
                     Some(record) => record,
-                    None => premises.insert(Premises::record(
-                        clause
-                            .body()
-                            .iter()
-                            .map(|atom| ground(atom, |name| solution[name].as_str())),
-                        memory,
-                    )?),
+                    None => {
+                        let Some(rows) = premise_rows.take() else {
+                            return Ok(None);
+                        };
+                        premises.insert(Premises::record(rows, memory)?)
+                    }
                 };
                 Ok(Some(ChaseFiring {
                     head,
@@ -3304,6 +3557,84 @@ mod tests {
                 .facts()
                 .contains(&iri("b"), &iri(TAG), &iri("b"), &iri(GRAPH))
         );
+    }
+
+    #[test]
+    fn native_conjunctive_heads_match_lexical_work_polls_and_witness_evidence() {
+        let binary = |left, predicate, right| {
+            ClauseAtom::positive(ClauseTerm::var(left), predicate, ClauseTerm::var(right))
+        };
+        let program = [DlClause::new(
+            vec![HeadDisjunct::new(vec![
+                binary("x", R, "y"),
+                binary("y", P, "y"),
+            ])],
+            vec!["y".into()],
+            vec![ClauseAtom::positive(
+                ClauseTerm::var("x"),
+                TYPE,
+                ClauseTerm::iri(A),
+            )],
+        )];
+        let seed = || {
+            store_of(&[
+                ("a", TYPE, A),
+                ("b", TYPE, A),
+                ("a", R, "existing"),
+                ("existing", P, "existing"),
+                ("b", R, "other"),
+                ("other", P, "existing"),
+            ])
+        };
+        let prepared = certify(&program)
+            .unwrap()
+            .prepare(&program, AnalysisLimits::default(), None)
+            .unwrap();
+        let unlimited = EvalOptions::default();
+        let execute = |dense: bool| {
+            let mut session = prepared
+                .start_recorded_session_with_schedule(
+                    seed(),
+                    &unlimited,
+                    ChaseSchedule::DatalogFirstV1,
+                )
+                .unwrap();
+            if !dense {
+                for plan in &mut session.passes.as_mut().unwrap().plans {
+                    plan.general = None;
+                }
+            }
+            let polls = AfterNPolls(std::sync::atomic::AtomicU64::new(1000));
+            // The existing conjunctive head's last hit crosses this ceiling.
+            let ChaseAdvance::Paused {
+                session,
+                reason:
+                    ChaseError::BudgetExhausted {
+                        resource: BudgetResource::JoinSteps,
+                        ..
+                    },
+            } = session
+                .advance_with(&unlimited.with_max_join_steps(3), Some(&polls))
+                .unwrap()
+            else {
+                panic!("the satisfying final hit must remain resumable")
+            };
+            session.verify_recorded_prefix(seed()).unwrap();
+            let ChaseAdvance::Complete(outcome) =
+                session.advance_with(&unlimited, Some(&polls)).unwrap()
+            else {
+                panic!("the original probe reaches its fixpoint")
+            };
+            (outcome, polls.0.load(std::sync::atomic::Ordering::Relaxed))
+        };
+        let (dense, dense_polls) = execute(true);
+        let (legacy, legacy_polls) = execute(false);
+        assert_eq!(dense_polls, legacy_polls);
+        assert_eq!(dense.budget(), legacy.budget());
+        assert_eq!(dense.derivations(), legacy.derivations());
+        assert_eq!(dense.facts().facts_sorted(), legacy.facts().facts_sorted());
+        assert_eq!(dense.derived().len(), 2);
+        assert_eq!(dense.witnesses().witnesses().count(), 1);
     }
 
     /// An authored blank can spell the original digest without earning its
