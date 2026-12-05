@@ -7,8 +7,8 @@ use purrdf_lex::allocation::{Admission, Memory, OwnedAdmission};
 
 use super::{SourceBinding, SourcePreparedChase, start_source_in};
 use crate::chase::{
-    ChaseAdvance, ChaseDerivation, ChaseError, ChaseOutcome, ChaseSession, ChaseTermination,
-    SkolemRegistry, drive_chase_in,
+    ChaseAdvance, ChaseDerivation, ChaseError, ChaseFiring, ChaseOutcome, ChaseProofError,
+    ChaseSession, ChaseTermination, SkolemRegistry, drive_chase_in,
 };
 use crate::seminaive::{BudgetReport, EvalOptions};
 use crate::stop::StopSignal;
@@ -21,15 +21,35 @@ where
     /// Consume the bound input while retaining the original account through
     /// suspended frames and the completed result. The native pass plans,
     /// delta indexes, paused outer frame, source receipt, witness registry
-    /// and label buffers, and derived-fact projection are admitted by this
-    /// account. The input and model store, join and head bindings, and other
-    /// payloads remain resident.
+    /// and label buffers, staged facts, and completed derivations and their
+    /// projection are admitted by this account. The input and model store,
+    /// join and head bindings, and other payloads remain resident.
     ///
     /// # Errors
     /// Returns the original storage or execution refusal.
     pub fn start_owned(
         self,
         options: &EvalOptions,
+    ) -> Result<OwnedSourceChaseSession<'p, A, N>, ChaseError> {
+        self.start_owned_inner(options, false)
+    }
+
+    /// Start an owned execution that records the exact committed firing prefix.
+    /// Premises and prefix storage share the original execution account.
+    ///
+    /// # Errors
+    /// Returns the original storage or execution refusal.
+    pub fn start_recorded_owned(
+        self,
+        options: &EvalOptions,
+    ) -> Result<OwnedSourceChaseSession<'p, A, N>, ChaseError> {
+        self.start_owned_inner(options, true)
+    }
+
+    fn start_owned_inner(
+        self,
+        options: &EvalOptions,
+        record: bool,
     ) -> Result<OwnedSourceChaseSession<'p, A, N>, ChaseError> {
         let summary = self.certificate.summary();
         let mut admission = OwnedAdmission::new(self.certificate.into_refunded_account()?);
@@ -39,7 +59,7 @@ where
             options,
             summary,
             self.binding,
-            false,
+            record,
             &mut Memory::new(&mut admission),
         )?;
         Ok(OwnedSourceChaseSession { session, admission })
@@ -81,6 +101,24 @@ impl<'p, A: Admission, const N: usize> OwnedSourceChaseSession<'p, A, N>
 where
     Arity<N>: StoreShape<N>,
 {
+    /// Borrow the exact committed prefix if this execution records it.
+    #[must_use]
+    pub fn recorded_prefix(&self) -> Option<(&[ChaseDerivation<N>], &[ChaseFiring<N>])> {
+        self.session.recorded_prefix()
+    }
+
+    /// Verify the committed prefix against a supplied seed. The caller must
+    /// first establish that the seed matches the original source receipt.
+    ///
+    /// # Errors
+    /// Returns missing recording, invalid firing evidence or storage refusal.
+    pub fn verify_recorded_prefix(
+        &self,
+        seed: RelationStore<TermInterner, N>,
+    ) -> Result<(), ChaseProofError> {
+        self.session.verify_recorded_prefix(seed)
+    }
+
     /// Cumulative work and stored fact and term counts.
     #[must_use]
     pub fn budget(&self) -> BudgetReport {
@@ -177,6 +215,11 @@ where
     #[must_use]
     pub fn derivations(&self) -> &[ChaseDerivation<N>] {
         self.outcome.derivations()
+    }
+
+    #[cfg(test)]
+    pub(super) fn derivation_backing_bytes(&self) -> usize {
+        self.outcome.derivations.capacity() * size_of::<ChaseDerivation<N>>()
     }
 
     /// Borrow the original witness registry.

@@ -337,6 +337,53 @@ fn source_pairs(repetitions: usize, exchange: bool) {
     proof.close().unwrap();
 }
 
+fn pending_fanout(fanout: usize) {
+    const SUBJECTS: usize = 32;
+    let program = [DlClause::datalog(
+        unary("x", REACH),
+        vec![binary("x", EDGE, "ignored")],
+    )];
+    let prepared = certify(&program)
+        .unwrap()
+        .prepare(&program, AnalysisLimits::default(), None)
+        .unwrap();
+    let mut input = RelationStore::new();
+    let edge = format!("<{EDGE}>");
+    for subject in 0..SUBJECTS {
+        let subject = format!("<https://example.org/subject/{subject}>");
+        for branch in 0..fanout {
+            input
+                .insert(
+                    &subject,
+                    &edge,
+                    &format!("<https://example.org/branch/{branch}>"),
+                    "",
+                )
+                .unwrap();
+        }
+    }
+    let window = CurrentThreadWindow::open();
+    let ChaseProgress::Complete(outcome) = prepared
+        .start_session_with_schedule(
+            input,
+            &EvalOptions::default(),
+            ChaseSchedule::DatalogFirstV1,
+        )
+        .unwrap()
+        .advance(None)
+        .unwrap()
+    else {
+        panic!("the benchmark chase has no caller stop");
+    };
+    let allocation = window.close();
+    assert_eq!(outcome.derived().len(), SUBJECTS);
+    println!(
+        "pending-fanout subjects={SUBJECTS} fanout={fanout} join_work={} {allocation}",
+        outcome.budget().join_steps(),
+    );
+    prepared.close().unwrap();
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
@@ -348,6 +395,7 @@ fn main() {
             | "source"
             | "source-pairs"
             | "source-exchange"
+            | "pending-fanout"
             | "interleaved"
             | "datalog-first"),
         ) => {
@@ -365,6 +413,7 @@ fn main() {
                 "source" => source(size),
                 "source-pairs" => source_pairs(size, false),
                 "source-exchange" => source_pairs(size, true),
+                "pending-fanout" => pending_fanout(size),
                 "interleaved" => schedule(size, Some(ChaseSchedule::Interleaved)),
                 _ => schedule(size, Some(ChaseSchedule::DatalogFirstV1)),
             }

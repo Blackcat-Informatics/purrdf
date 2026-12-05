@@ -256,14 +256,61 @@ impl ClauseTerm {
         &self,
         memory: &mut purrdf_lex::allocation::Memory<'_, A>,
     ) -> Result<Option<String>, purrdf_lex::allocation::StorageError> {
+        ClauseSurface::of(self)
+            .map(|surface| surface.owned_in(memory))
+            .transpose()
+    }
+}
+
+/// One exact lexical surface, with one outer pair of brackets held implicitly.
+/// The representation is the same whether the lexical bytes were authored
+/// as an IRI, supplied verbatim, or borrowed from a native binding.
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub(crate) struct ClauseSurface<'a> {
+    bracketed: bool,
+    text: &'a str,
+}
+
+impl<'a> ClauseSurface<'a> {
+    pub(crate) fn of(term: &'a ClauseTerm) -> Option<Self> {
+        match term {
+            ClauseTerm::Var(_) => None,
+            ClauseTerm::Iri(text) => Some(Self {
+                bracketed: true,
+                text,
+            }),
+            ClauseTerm::Literal(text) => Some(Self::surface(text)),
+            ClauseTerm::DefaultGraph => Some(Self::surface("")),
+        }
+    }
+
+    pub(crate) fn surface(text: &'a str) -> Self {
+        match text
+            .strip_prefix('<')
+            .and_then(|inner| inner.strip_suffix('>'))
+        {
+            Some(text) => Self {
+                bracketed: true,
+                text,
+            },
+            None => Self {
+                bracketed: false,
+                text,
+            },
+        }
+    }
+
+    pub(crate) const fn parts(self) -> (bool, &'a str) {
+        (self.bracketed, self.text)
+    }
+
+    pub(crate) fn owned_in<A: purrdf_lex::allocation::Admission + ?Sized>(
+        self,
+        memory: &mut purrdf_lex::allocation::Memory<'_, A>,
+    ) -> Result<String, purrdf_lex::allocation::StorageError> {
         use purrdf_lex::allocation::StorageError;
         memory.scope(|memory| {
-            let (text, bracketed) = match self {
-                Self::Iri(text) => (text.as_str(), true),
-                Self::Literal(text) => (text.as_str(), false),
-                Self::DefaultGraph => ("", false),
-                Self::Var(_) => return Ok(None),
-            };
+            let (bracketed, text) = self.parts();
             let capacity = text
                 .len()
                 .checked_add(usize::from(bracketed) * 2)
@@ -277,7 +324,7 @@ impl ClauseTerm {
             if bracketed {
                 surface.push('>');
             }
-            Ok(Some(surface))
+            Ok(surface)
         })
     }
 }

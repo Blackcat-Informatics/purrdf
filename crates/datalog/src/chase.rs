@@ -110,8 +110,8 @@
 //!
 //! # Determinism
 //!
-//! Every map that reaches an output iterates in lexical order. A round's pending
-//! facts are accumulated in a `BTreeMap`, so they are committed in total
+//! A round sorts its exact pending facts by their lexical surfaces before
+//! committing them in total
 //! lexical `(subject, predicate, object, graph)` order regardless of which clause produced
 //! them or in which order the join enumerated rows, and a fact several clauses derive is
 //! credited to the lowest authored index rather than to whichever ran first. A witness
@@ -123,7 +123,7 @@ use purrdf_core::hash::{hash_table_retained_bound, reserve_table_with_memory, ta
 use purrdf_hash::Domain;
 use purrdf_hash::fixed::hash_one;
 use purrdf_hash::frame::frame_le_into;
-use purrdf_lex::allocation::{Admission, Memory, Resident, StorageError, shared::Shared};
+use purrdf_lex::allocation::{Admission, Memory, Resident, StorageError};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -141,7 +141,9 @@ use crate::store::{
     Arity, Bound, PartitionPosition, RelationStore, ShapeFact, StoreShape, TermInterner,
 };
 
+mod pending;
 mod termination;
+use pending::{PendingFacts, Premises, ground};
 pub use termination::{
     AnalysisLimits, AnalysisReport, ChaseCertificate, JA_LAW_VERSION, OwnedSourceChaseAdvance,
     OwnedSourceChaseOutcome, OwnedSourceChaseSession, PreparedChase, RJA_LAW_VERSION,
@@ -1084,39 +1086,6 @@ fn restrict(solution: &Binding, variables: &[String]) -> Binding {
         .collect()
 }
 
-/// Ground one head atom under a binding that covers every variable it mentions.
-///
-/// # Panics
-///
-/// Panics on a variable the binding does not cover. [`plan_firings`] refuses a clause whose
-/// head carries a variable that is neither a frontier variable nor an existential, the
-/// frontier is bound by the body join, and every existential is bound to a freshly minted
-/// witness before this is reached, so an uncovered variable here is a contradiction in that
-/// check rather than a data state.
-fn ground<'a, const N: usize>(
-    atom: &ClauseAtom<N>,
-    binding: impl Fn(&str) -> Option<&'a str>,
-) -> Result<ShapeFact<N>, StorageError>
-where
-    Arity<N>: StoreShape<N>,
-{
-    let mut resident = Resident;
-    let mut memory = Memory::new(&mut resident);
-    let mut surfaces = [const { String::new() }; N];
-    for (surface, term) in surfaces.iter_mut().zip(atom.terms()) {
-        *surface = match term {
-            ClauseTerm::Var(name) => memory
-                .string(binding(name).expect(
-                    "every head variable is a bound frontier variable or a minted witness",
-                ))?,
-            constant => constant
-                .surface_in(&mut memory)?
-                .expect("a non-variable term always has a lexical surface"),
-        };
-    }
-    Ok(Arity::<N>::fact(surfaces))
-}
-
 /// One clause the chase will actually fire, with its loop-invariant shapes hoisted out of
 /// every round.
 #[derive(Debug, Clone)]
@@ -1370,7 +1339,7 @@ where
     Arity<N>: StoreShape<N>,
 {
     head: usize,
-    premises: Shared<Vec<ShapeFact<N>>>,
+    premises: Premises<N>,
 }
 
 impl<const N: usize> ChaseFiring<N>
@@ -1384,7 +1353,7 @@ where
 
     /// Grounded antecedents in authored order, including repeats.
     pub fn premises(&self) -> &[ShapeFact<N>] {
-        &self.premises
+        &self.premises.facts
     }
 }
 
@@ -1514,8 +1483,8 @@ where
     /// **Which clause gets the credit.** Exactly one derivation per COMMITTED fact, and the
     /// credit goes to the FIRST commit: a fact a later round re-derives is already in the
     /// store and never enters the vector again, so it keeps the attribution it entered the
-    /// closure with. Within a single round the round's candidates are accumulated in a
-    /// `BTreeMap` keyed by the fact's lexical surfaces and attributed by the LOWEST
+    /// closure with. Within a single round the round's candidates are deduplicated by
+    /// the fact's lexical surfaces and attributed by the LOWEST
     /// authored clause index that produced them, so "first" is decided by the program and
     /// the data — never by which clause the loop happened to reach first, and never by the
     /// order the join enumerated rows in.
@@ -2053,6 +2022,7 @@ where
                 });
                 let bytes = round.input.as_ref().map_or(0, ChaseJoinRound::index_bytes)
                     + round.staged.witness_values.capacity() * size_of::<WitnessSurface>()
+                    + round.staged.pending.scratch_bytes()
                     + saved.as_ref().map_or(0, |_| size_of::<RoundFrame<N>>());
                 drop(saved);
                 drop(inline);
@@ -2092,6 +2062,12 @@ where
     memory.release_vec(session.firings)?;
     let state = session.state;
     let budget = state.report();
+    if let Some(mut proofs) = state.proofs {
+        while let Some(proof) = proofs.pop() {
+            proof.premises.retire(&mut memory)?;
+        }
+        memory.release_vec(proofs)?;
+    }
     let witnesses = state.witnesses.finish(&mut memory)?;
     // Both public slices retain their original committed ordering.
     let derived = memory.try_map(state.derivations.iter(), |derivation, memory| {
@@ -2125,16 +2101,11 @@ where
     solution: Option<Binding>,
 }
 
-type PendingHead<const N: usize> = (usize, Option<ChaseFiring<N>>);
-type PendingHeads<const N: usize> = BTreeMap<ShapeFact<N>, PendingHead<N>>;
-type PendingIter<const N: usize> =
-    std::iter::Peekable<std::collections::btree_map::IntoIter<ShapeFact<N>, PendingHead<N>>>;
-
 struct StagedHeads<const N: usize>
 where
     Arity<N>: StoreShape<N>,
 {
-    pending: PendingHeads<N>,
+    pending: PendingFacts<N>,
     witness_values: Vec<WitnessSurface>,
 }
 
@@ -2160,7 +2131,7 @@ where
         probe: Option<HeadProbe<N>>,
     },
     Commit {
-        heads: PendingIter<N>,
+        sealed: bool,
         changed: bool,
     },
 }
@@ -2224,7 +2195,7 @@ where
             input,
             phase: RoundPhase::Body(None),
             staged: StagedHeads {
-                pending: BTreeMap::new(),
+                pending: PendingFacts::new(),
                 witness_values: Vec::new(),
             },
         }
@@ -2270,9 +2241,7 @@ where
                 RoundPhase::Body(join) => {
                     if self.firing == self.end {
                         self.phase = RoundPhase::Commit {
-                            heads: core::mem::take(&mut self.staged.pending)
-                                .into_iter()
-                                .peekable(),
+                            sealed: false,
                             changed: false,
                         };
                         continue;
@@ -2394,18 +2363,27 @@ where
                         )?;
                     }
                 }
-                RoundPhase::Commit { heads, changed } => {
-                    while let Some((fact, _)) = heads.peek() {
+                RoundPhase::Commit { sealed, changed } => {
+                    let pending = &mut self.staged.pending;
+                    while pending.peek().is_some() {
                         if is_stopped(stop_inside) {
                             return Err(ChaseError::Stopped {
                                 report: state.report(),
                             });
                         }
-                        let row = Arity::<N>::fact_terms(fact);
+                        if !*sealed {
+                            pending.seal(memory)?;
+                            *sealed = true;
+                        }
+                        let head = pending.peek().expect("sealing retains the pending facts");
+                        let row = Arity::<N>::fact_terms(&head.fact);
                         // Each staged key is unique, so a previous commit
                         // cannot change membership for this key.
                         if state.store.contains_row(row) {
-                            heads.next();
+                            pending
+                                .pop()
+                                .expect("the original head was peeked")
+                                .discard(memory)?;
                             continue;
                         }
                         state.report().admit_fact().map_err(|report| {
@@ -2415,18 +2393,21 @@ where
                             }
                         })?;
                         state.admit_row_terms(row)?;
-                        let mut resident = Resident;
-                        let mut memory = Memory::new(&mut resident);
                         if let Some(proofs) = &mut state.proofs {
                             memory.reserve_for_push(proofs)?;
                         }
                         memory.reserve_for_push(&mut state.derivations)?;
                         state.store.insert_row(row)?;
-                        let (fact, (clause, proof)) =
-                            heads.next().expect("the admitted derivation was peeked");
-                        state.derivations.push(ChaseDerivation { fact, clause });
+                        let head = pending.pop().expect("the admitted derivation was peeked");
+                        state.derivations.push(ChaseDerivation {
+                            fact: head.fact,
+                            clause: head.clause,
+                        });
                         if let Some(proofs) = &mut state.proofs {
-                            proofs.push(proof.expect("recorded heads carry their firing evidence"));
+                            proofs.push(
+                                head.proof
+                                    .expect("recorded heads carry their firing evidence"),
+                            );
                         }
                         *changed = true;
                     }
@@ -2476,62 +2457,41 @@ where
     // First authored producer wins; lexical fact order determines commit order.
     let mut premises = None;
     for (head, atom) in firing.disjunct(clause).atoms().iter().enumerate() {
-        if let std::collections::btree_map::Entry::Vacant(entry) =
-            staged.pending.entry(ground(atom, |name| {
-                active.frontier.get(name).map(String::as_str).or_else(|| {
+        let grounded = ground(atom, |name| {
+            active
+                .frontier
+                .get(name)
+                .map(String::as_str)
+                .or_else(|| {
                     existential_slot(clause.existentials(), &firing.existential_order, name)
                         .map(|ordinal| labels[ordinal].as_str())
                 })
-            })?)
-        {
+                .expect("every head variable has a frontier value or a minted witness")
+        });
+        if let Some(key) = staged.pending.vacant(&grounded) {
             let proof = match &active.solution {
                 Some(solution) => {
                     let premises = match &premises {
                         Some(record) => record,
-                        None => premises.insert(record_premises(clause, solution)?),
+                        None => premises.insert(Premises::record(
+                            clause.body(),
+                            |name| solution[name].as_str(),
+                            memory,
+                        )?),
                     };
                     Some(ChaseFiring {
                         head,
-                        premises: premises
-                            .try_clone()
-                            .map_err(|_| ChaseError::Storage(StorageError::SizeOverflow))?,
+                        premises: premises.share()?,
                     })
                 }
                 None => None,
             };
-            entry.insert((firing.clause, proof));
+            staged
+                .pending
+                .stage(key, &grounded, firing.clause, proof, memory)?;
         }
     }
     Ok(())
-}
-
-fn record_premises<const N: usize>(
-    clause: &DlClause<N>,
-    solution: &Binding,
-) -> Result<Shared<Vec<ShapeFact<N>>>, ChaseError>
-where
-    Arity<N>: StoreShape<N>,
-{
-    let mut resident = Resident;
-    let mut memory = Memory::new(&mut resident);
-    let mut premises = Vec::new();
-    memory
-        .reserve(&mut premises, clause.body().len())
-        .map_err(ChaseError::Storage)?;
-    for atom in clause.body() {
-        let mut surfaces = std::array::from_fn(|_| String::new());
-        for (output, term) in surfaces.iter_mut().zip(atom.terms()) {
-            *output = match term {
-                ClauseTerm::Var(name) => memory.string(&solution[name]),
-                constant => constant
-                    .surface_in(&mut memory)
-                    .map(|surface| surface.expect("an authored constant has a surface")),
-            }
-            .map_err(ChaseError::Storage)?;
-        }
-        premises.push(Arity::<N>::fact(surfaces));
-    }
-    Shared::try_new(premises).map_err(|_| ChaseError::Storage(StorageError::AllocationFailed))
 }
 
 fn verify_firing<const N: usize>(
@@ -3806,15 +3766,35 @@ mod tests {
     /// attribution is a function of the program, not of which clause the loop reached first.
     #[test]
     fn a_shared_conclusion_is_credited_to_the_lower_authored_clause() {
-        // Both clauses conclude `C(?x)` from `A(?x)`; only one derivation may result.
+        // Two distinct winners activate the index before the second author
+        // repeats one of their exact lexical keys using a different term form.
         let program = [
-            DlClause::datalog(concept("?x", CONCEPT_C), vec![concept("?x", A)]),
-            DlClause::datalog(concept("?x", CONCEPT_C), vec![concept("?x", A)]),
+            DlClause::new(
+                vec![HeadDisjunct::new(vec![
+                    concept("?x", CONCEPT_D),
+                    concept("?x", CONCEPT_C),
+                ])],
+                Vec::new(),
+                vec![concept("?x", A)],
+            ),
+            DlClause::datalog(
+                ClauseAtom::positive(
+                    ClauseTerm::var("?x"),
+                    TYPE,
+                    ClauseTerm::literal(iri(CONCEPT_C)),
+                ),
+                vec![concept("?x", A)],
+            ),
         ];
         let outcome = run(&program, store_of(&[("a", TYPE, A)]));
-        assert_eq!(outcome.derivations().len(), 1, "{:?}", outcome.derived());
-        assert_eq!(outcome.derivations()[0].clause(), 0);
-        assert_eq!(outcome.derivations()[0].fact().object, iri(CONCEPT_C));
+        assert_eq!(
+            outcome
+                .derivations()
+                .iter()
+                .map(|d| (d.fact().object.as_str(), d.clause()))
+                .collect::<Vec<_>>(),
+            [(iri(CONCEPT_C).as_str(), 0), (iri(CONCEPT_D).as_str(), 0)],
+        );
     }
 
     /// A CONJUNCTIVE head (`m = 1`, several conjuncts, no existential) fires: it is a

@@ -240,3 +240,52 @@ where
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use purrdf_lex::allocation::Ceiling;
+
+    #[test]
+    fn a_partial_chase_delta_reserves_on_the_supplied_account() {
+        let mut store = RelationStore::new();
+        store
+            .insert(
+                "<https://example.org/a>",
+                "<https://example.org/p>",
+                "<https://example.org/o>",
+                "",
+            )
+            .unwrap();
+        let lo = store.row_slots();
+        store
+            .insert(
+                "<https://example.org/b>",
+                "<https://example.org/p>",
+                "<https://example.org/o>",
+                "",
+            )
+            .unwrap();
+        let mut account = Ceiling(0);
+        let mut memory = Memory::new(&mut account);
+        let mut refused = ChaseJoinRound::new(&store, lo);
+        assert!(matches!(
+            refused.prepare(&store, u64::MAX, None, &mut memory),
+            Err(StorageError::AdmissionFailed),
+        ));
+        assert_eq!(memory.admitted_bytes(), 0);
+        drop(refused);
+
+        memory.admission_mut().0 = usize::MAX;
+        let mut admitted = ChaseJoinRound::new(&store, lo);
+        assert!(matches!(
+            admitted.prepare(&store, u64::MAX, None, &mut memory),
+            Ok((_, ChaseJoinProgress::Complete)),
+        ));
+        let bytes = admitted.index_bytes();
+        assert!(bytes > 0);
+        assert_eq!(memory.admitted_bytes(), bytes);
+        drop(admitted);
+        memory.release_bytes(bytes).unwrap();
+    }
+}

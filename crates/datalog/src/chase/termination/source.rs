@@ -886,7 +886,10 @@ mod tests {
             .sum();
         assert_eq!(
             live.get(),
-            size_of::<SourceBinding>() + size_of_val(result.derived()) + surface_bytes,
+            size_of::<SourceBinding>()
+                + size_of_val(result.derived())
+                + result.derivation_backing_bytes()
+                + 2 * surface_bytes,
             "round and pass scratch are gone while each result layout remains admitted",
         );
         let expected = prepare_source_chase(
@@ -916,7 +919,7 @@ mod tests {
                 session.advance(None),
                 Err(ChaseError::Storage(StorageError::AdmissionFailed))
             ),
-            "a later partial delta cannot outgrow the original account"
+            "staging cannot outgrow the original account"
         );
         assert_eq!(live.get(), 0);
     }
@@ -995,6 +998,7 @@ mod tests {
         }
         const TRIPLE: &str =
             "<<( <https://example.org/s> <https://example.org/p> <https://example.org/o> )>>";
+        const PRESENT: &str = "https://example.org/already";
         let live = ClauseAtom::quad(
             ClauseTerm::var("x"),
             ClauseTerm::var("p"),
@@ -1023,11 +1027,21 @@ mod tests {
                     graph,
                 )
                 .unwrap();
+            input
+                .insert(
+                    "<https://example.org/source>",
+                    &format!("<{PRESENT}>"),
+                    "<https://example.org/source>",
+                    graph,
+                )
+                .unwrap();
         }
         // Keep the count-two case and also exercise indexed lookup on an
         // authored order that differs from lexical order.
         for names in [&["first", "second"][..], &["z", "a", "m"][..]] {
-            let mut heads = vec![reifier("x", L, names[0])];
+            // The existing head shares its proof with novel heads, but must
+            // be discarded without changing the committed prefix.
+            let mut heads = vec![reifier("x", PRESENT, "x"), reifier("x", L, names[0])];
             heads.extend(names.windows(2).map(|pair| reifier(pair[0], R, pair[1])));
             let program = [DlClause::new(
                 vec![HeadDisjunct::new(heads)],
@@ -1045,9 +1059,10 @@ mod tests {
             )
             .unwrap();
             let unlimited = EvalOptions::default();
-            let session = prepared.start_owned(&unlimited).unwrap();
+            let session = prepared.start_recorded_owned(&unlimited).unwrap();
             let startup = held.get();
-            let seed_only = unlimited.with_max_stored_facts(graphs.len() as u64);
+            let seed_rows = input.row_count();
+            let seed_only = unlimited.with_max_stored_facts(seed_rows as u64);
             let OwnedSourceChaseAdvance::Paused {
                 reason:
                     ChaseError::BudgetExhausted {
@@ -1059,11 +1074,21 @@ mod tests {
             else {
                 panic!("the witness round must pause at its first publication");
             };
-            assert_eq!(session.budget().stored_facts(), graphs.len());
+            assert_eq!(session.budget().stored_facts(), seed_rows);
             assert!(
                 held.get() > startup,
                 "staged witnesses remain admitted during suspension"
             );
+            let one_commit = unlimited.with_max_stored_facts(seed_rows as u64 + 1);
+            let OwnedSourceChaseAdvance::Paused { session, .. } =
+                session.advance_with(&one_commit, None).unwrap()
+            else {
+                panic!("the next staged publication must stay pending");
+            };
+            let (committed, proofs) = session.recorded_prefix().unwrap();
+            assert_eq!(committed.len(), 1);
+            assert_eq!(proofs.len(), 1);
+            session.verify_recorded_prefix(input.clone()).unwrap();
             let OwnedSourceChaseAdvance::Complete(outcome) =
                 session.advance_with(&unlimited, None).unwrap()
             else {
@@ -1103,13 +1128,15 @@ mod tests {
                         + address.frontier.iter().map(String::capacity).sum::<usize>()
                 })
                 .sum();
+            let surface_bytes: usize = outcome
+                .derived()
+                .iter()
+                .flat_map(Arity::<4>::fact_terms)
+                .map(str::len)
+                .sum();
             let derived_bytes = size_of_val(outcome.derived())
-                + outcome
-                    .derived()
-                    .iter()
-                    .flat_map(Arity::<4>::fact_terms)
-                    .map(str::len)
-                    .sum::<usize>();
+                + outcome.derivation_backing_bytes()
+                + 2 * surface_bytes;
             assert_eq!(
                 held.get(),
                 size_of::<SourceBinding>()
