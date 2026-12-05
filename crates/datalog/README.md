@@ -121,6 +121,23 @@ and are explicitly refused by that checker.
   [`purrdf-entail`](https://crates.io/crates/purrdf-entail)'s OWL-Direct
   hypertableau, which classifies its own `SHOIQ(D)` DL-clauses through this
   crate's `HeadForm` and branches on exactly that form.
+* **Prepared existential chase.** Weak acyclicity remains the default
+  admission law. Use `chase::prepare_acyclic` to try weak, joint, and restricted
+  joint acyclicity for a positive program whose rules each have one head
+  conjunction. The certificate binds the full authored program and checks
+  the ranks of its existential dependencies. A failed sufficient criterion
+  leaves termination undecided. Restricted certificates require Datalog-first
+  execution and reject interleaved execution. Use
+  `PreparedChase::start_session_with_schedule` to select
+  `ChaseSchedule::DatalogFirstV1`. This schedule closes witness-free rules
+  before each generative pass and retains both append-log positions across
+  pauses. It checks a witness against the full closed head, even when only
+  some body rows were new. The original interleaved schedule remains available.
+  Use `chase::prepare_source_chase` to transfer one exact snapshot into
+  source-bound admission. It derives reachable writer envelopes before
+  discharging immutable selector joins over the original rows. It executes the
+  authored rules, not the specialized analysis program, so rule and witness
+  addresses remain unchanged.
 * **Guards and an ordered schedule, still one evaluator.** A guard literal is a
   body literal whose meaning a caller supplies at evaluation time — a SPARQL
   `FILTER` or assignment, a SHACL node expression, a CONSTRUCT query — so a rule

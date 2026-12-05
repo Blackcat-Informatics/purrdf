@@ -30,7 +30,8 @@ use purrdf::ir::GraphExistenceMode;
 use purrdf::xsd::exact::DivisionPolicy;
 use purrdf::{
     ClosureRelations, EntailmentClosure, GovernedEntailment, JsonLdSerializeOptions,
-    QueryEntailmentPlan, RdfDataset, ReasoningError, query_with_entailment_closure_governed,
+    QueryEntailment, QueryEntailmentPlan, RdfDataset, ReasoningError,
+    query_with_entailment_closure_governed,
 };
 use purrdf_core::xsd_regex::xpath::Profile;
 use purrdf_core::{DiagnosticPresentation, RdfDiagnostic, SparqlResult};
@@ -766,6 +767,7 @@ pub(crate) struct ClosureInputs {
     pub(crate) max_stored_facts: Option<u64>,
     pub(crate) max_join_steps: Option<u64>,
     pub(crate) max_term_arena_bytes: Option<u64>,
+    pub(crate) max_chase_analysis_work: Option<u64>,
 }
 
 /// Everything an operation is built from.
@@ -1095,6 +1097,20 @@ impl OperationInput<'_> {
                         closure.max_join_steps,
                         closure.max_term_arena_bytes,
                     );
+                    let entailment = plan.entailment();
+                    let requested = match closure.max_chase_analysis_work {
+                        Some(work) => {
+                            if !matches!(entailment, QueryEntailment::OwlDirect) {
+                                return Err(JobError::message(
+                                    OPTIONS_CODE,
+                                    "maxChaseAnalysisWork requires the owl-direct regime",
+                                ));
+                            }
+                            EntailmentClosure::owl_direct_source_bound(&imports, work)
+                        }
+                        None => EntailmentClosure::new(entailment, &imports),
+                    }
+                    .with_limits(limits.eval_options());
                     let env = governed_env(aggregate_namespace.as_deref())?;
                     let governors = run.governors(
                         ceilings
@@ -1107,8 +1123,7 @@ impl OperationInput<'_> {
                                 &engine,
                                 &frozen,
                                 request,
-                                &EntailmentClosure::new(plan.entailment(), &imports)
-                                    .with_limits(limits.eval_options()),
+                                &requested,
                                 &run.selected_options(
                                     &env,
                                     division,

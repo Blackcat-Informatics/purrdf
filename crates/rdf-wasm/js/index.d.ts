@@ -2147,6 +2147,8 @@ export interface AsyncGovernedQueryOptions
     AsyncHostOptions {}
 
 export interface AsyncEntailmentQueryOptions extends AsyncGovernedQueryOptions {
+  /** Opt in to source-bound OWL Direct chase admission with this analysis work ceiling. */
+  readonly maxChaseAnalysisWork?: bigint | number | null;
   /** RIF-in-XML program for the `rif` regime; invalid on every fixed regime. */
   readonly program?: string | null;
   /** The dataset's `owl:imports` table's IRIs, exactly as on `EntailmentQueryOptions`. */

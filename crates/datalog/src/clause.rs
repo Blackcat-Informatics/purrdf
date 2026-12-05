@@ -843,6 +843,17 @@ impl<const N: usize> DlClause<N> {
             );
         }
 
+        Self::from_validated_positive(head, existentials, body)
+    }
+
+    /// Repackage a verified positive clause after copying it or substituting
+    /// constants for universally quantified variables. Such transformations
+    /// preserve the authored existential scope and cannot introduce guards.
+    pub(crate) fn from_validated_positive(
+        head: Vec<HeadDisjunct<N>>,
+        existentials: Vec<String>,
+        body: Vec<ClauseAtom<N>>,
+    ) -> Self {
         Self {
             no_output: false,
             body,

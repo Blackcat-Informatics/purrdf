@@ -10,7 +10,12 @@
 //! first and build Old/Full context only for productive anchors. Source coordinates
 //! always remain authored.
 
+use crate::plan::{UnionFind, plan_work};
 use crate::store::{Arity, StoreShape};
+use purrdf_lex::allocation::{Admission, Memory, Resident, StorageError};
+
+#[cfg(test)]
+use super::BTreeSet;
 
 mod execution;
 pub(super) mod filters;
@@ -27,41 +32,50 @@ use super::{
 };
 
 use super::{
-    ArgShape, BTreeMap, BTreeSet, Delta, EvalError, GroupArg, HeadEvidence, JoinScan, JoinSnapshot,
-    PositionPlan, RelationStore, RoundBuffer, RoundSnapshot, RuleEntry, RulePlan, RuleRuntime,
-    SlotSolution, StepGovernor, TermDictionary, TermId, TermIdentity, emit_solution,
-    source_heights, source_preference,
+    ArgShape, BTreeMap, Delta, EvalError, GroupArg, HeadEvidence, JoinScan, JoinSnapshot,
+    RelationStore, RoundBuffer, RoundSnapshot, RuleEntry, RulePlan, RuleRuntime, SlotSolution,
+    StepGovernor, TermDictionary, TermId, TermIdentity, emit_solution, source_heights,
+    source_preference,
 };
 
 /// One component of the positive-variable incidence graph, including negative coupling.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct Factor {
     /// Positive operator positions, in physical order.
     positions: Vec<usize>,
-    /// Global frame slots owned by this factor.
-    slots: BTreeSet<usize>,
+    /// Global frame slots owned by this factor, strictly ascending.
+    slots: Vec<usize>,
     /// Single-atom negative filters owned by this factor.
     negated: Vec<usize>,
     /// Guard-free negative conjunctions owned by this factor.
     negations: Vec<usize>,
 }
 
-/// Union every positive component touched by a negative predicate's OUTER slots.
-fn couple(components: &mut [usize], slots: &[BTreeSet<usize>], outer: &[usize]) {
-    let touched: Vec<_> = slots
-        .iter()
-        .enumerate()
-        .filter(|(_, owned)| outer.iter().any(|slot| owned.contains(slot)))
-        .map(|(position, _)| components[position])
-        .collect();
-    let Some(&first) = touched.iter().min() else {
-        return;
-    };
-    for component in components {
-        if touched.contains(component) {
-            *component = first;
+impl Factor {
+    fn has_slot(&self, slot: usize) -> bool {
+        self.slots.binary_search(&slot).is_ok()
+    }
+}
+
+/// Union only the operators named by the filter's bound outer arguments.
+fn couple_outer<A: Admission + ?Sized>(
+    components: &mut UnionFind,
+    owners: &[Option<usize>],
+    outer: impl Iterator<Item = Option<usize>>,
+    memory: &mut Memory<'_, A>,
+) -> Result<Option<usize>, StorageError> {
+    let mut anchor = None;
+    for slot in outer {
+        plan_work(memory, 1)?;
+        if let Some(owner) = slot.and_then(|slot| owners[slot]) {
+            if let Some(first) = anchor {
+                components.union(first, owner, memory)?;
+            } else {
+                anchor = Some(owner);
+            }
         }
     }
+    Ok(anchor)
 }
 
 /// Statically certify factor independence in the existing global frame.
@@ -69,6 +83,41 @@ pub(super) fn certify<const N: usize>(plan: &RulePlan<N>, runtime: &RuleRuntime<
 where
     Arity<N>: StoreShape<N>,
 {
+    certify_in(plan, runtime, &mut Memory::new(&mut Resident))
+        .expect("resident factor certification needs native storage")
+}
+
+pub(super) fn certify_in<const N: usize, A: Admission + ?Sized>(
+    plan: &RulePlan<N>,
+    runtime: &RuleRuntime<N>,
+    memory: &mut Memory<'_, A>,
+) -> Result<Vec<Factor>, StorageError>
+where
+    Arity<N>: StoreShape<N>,
+{
+    memory.scope(|memory| certify_owned(plan, runtime, memory))
+}
+
+fn certify_owned<const N: usize, A: Admission + ?Sized>(
+    plan: &RulePlan<N>,
+    runtime: &RuleRuntime<N>,
+    memory: &mut Memory<'_, A>,
+) -> Result<Vec<Factor>, StorageError>
+where
+    Arity<N>: StoreShape<N>,
+{
+    let count = plan.operators().len();
+    if count < 2 {
+        return Ok(Vec::new());
+    }
+
+    // Charge the preflight scans before inspecting the runtime fragments.
+    plan_work(memory, count)?;
+    plan_work(memory, runtime.negated.len())?;
+    for group in &runtime.negations {
+        plan_work(memory, group.sources.len().saturating_add(1))?;
+    }
+
     // Immutable-base atoms use the original indexed binary join. Their row identities
     // belong to another source, so evaluation-model delta frontiers do not apply.
     if plan
@@ -84,7 +133,7 @@ where
             .iter()
             .any(|group| group.sources.contains(&crate::clause::ReadSource::Base))
     {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     // Even a bindings-only guard can mint state. A negative group's callbacks also
     // observe the whole model and authored evaluation order, so neither is replayable.
@@ -94,94 +143,106 @@ where
             .iter()
             .any(|group| !group.guards.is_empty())
     {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let slots: Vec<BTreeSet<_>> = plan
-        .operators()
-        .iter()
-        .map(|operator| {
-            operator
-                .shape()
-                .positions()
-                .iter()
-                .filter_map(PositionPlan::slot)
-                .collect()
-        })
-        .collect();
-    let mut components: Vec<_> = (0..slots.len()).collect();
-    for outer in &slots {
-        couple(
-            &mut components,
-            &slots,
-            &outer.iter().copied().collect::<Vec<_>>(),
-        );
+    let mut owners = memory.collect(core::iter::repeat_n(None, plan.variables().len()))?;
+    let mut components = UnionFind::new(count, memory)?;
+    for (position, operator) in plan.operators().iter().enumerate() {
+        for argument in operator.shape().positions() {
+            plan_work(memory, 1)?;
+            if let Some(slot) = argument.slot() {
+                let owner = owners[slot].get_or_insert(position);
+                components.union(*owner, position, memory)?;
+            }
+        }
     }
-    let negative_slots: Vec<Vec<_>> = runtime
-        .negated
-        .iter()
-        .map(|atom| {
-            atom.args
-                .iter()
-                .filter_map(|arg| match arg {
-                    ArgShape::Slot(slot) => Some(*slot),
-                    ArgShape::Const(_) => None,
-                })
-                .collect()
-        })
-        .collect();
-    let group_slots: Vec<Vec<_>> = runtime
-        .negations
-        .iter()
-        .map(|group| {
-            group
-                .atoms
-                .iter()
-                .flatten()
-                .filter_map(|arg| match arg {
-                    GroupArg::Outer(slot) => Some(*slot),
-                    GroupArg::Local(_) | GroupArg::Const(_) => None,
-                })
-                .collect()
-        })
-        .collect();
-    for outer in negative_slots.iter().chain(&group_slots) {
-        couple(&mut components, &slots, outer);
-    }
-    let mut grouped: BTreeMap<usize, Factor> = BTreeMap::new();
-    for (position, component) in components.into_iter().enumerate() {
-        let factor = grouped.entry(component).or_insert_with(|| Factor {
-            positions: Vec::new(),
-            slots: BTreeSet::new(),
-            negated: Vec::new(),
-            negations: Vec::new(),
+
+    let mut negative_anchors = Vec::new();
+    memory.reserve(&mut negative_anchors, runtime.negated.len())?;
+    for atom in &runtime.negated {
+        let arguments = atom.args.iter().map(|arg| match arg {
+            ArgShape::Slot(slot) => Some(*slot),
+            ArgShape::Const(_) => None,
         });
-        factor
-            .positions
-            .push(plan.operators()[position].positive_position());
-        factor.slots.extend(&slots[position]);
+        negative_anchors.push(couple_outer(&mut components, &owners, arguments, memory)?);
     }
-    let mut factors: Vec<_> = grouped.into_values().collect();
-    if factors.len() < 2 {
-        return Vec::new();
+    let mut group_anchors = Vec::new();
+    memory.reserve(&mut group_anchors, runtime.negations.len())?;
+    for group in &runtime.negations {
+        let arguments = group.atoms.iter().flatten().map(|arg| match arg {
+            GroupArg::Outer(slot) => Some(*slot),
+            GroupArg::Local(_) | GroupArg::Const(_) => None,
+        });
+        group_anchors.push(couple_outer(&mut components, &owners, arguments, memory)?);
     }
-    let owner = |outer: &[usize]| {
-        factors
-            .iter()
-            .position(|factor| outer.iter().any(|slot| factor.slots.contains(slot)))
+
+    // Read each component once. The common connected rule never
+    // allocates any retained factor payload or component directory.
+    let first = components.find(0, memory)?;
+    let mut split = false;
+    for position in 1..count {
+        if components.find(position, memory)? != first {
+            split = true;
+            break;
+        }
+    }
+    if !split {
+        memory.release_vec(negative_anchors)?;
+        memory.release_vec(group_anchors)?;
+        memory.release_vec(owners)?;
+        components.release(memory)?;
+        return Ok(Vec::new());
+    }
+
+    let mut by_root = memory.collect(core::iter::repeat_n(None, count))?;
+    let mut factors = Vec::new();
+    for (position, operator) in plan.operators().iter().enumerate() {
+        let root = components.find(position, memory)?;
+        let factor = if let Some(index) = by_root[root] {
+            index
+        } else {
+            // First physical position determines authored factor order,
+            // independent of the disjoint-set forest's representatives.
+            let index = factors.len();
+            memory.push(&mut factors, Factor::default())?;
+            by_root[root] = Some(index);
+            index
+        };
+        memory.push(&mut factors[factor].positions, operator.positive_position())?;
+    }
+
+    let mut factor_of = |position, memory: &mut Memory<'_, A>| {
+        let root = components.find(position, memory)?;
+        Ok::<_, StorageError>(by_root[root].expect("every operator has a factor"))
     };
-    let atom_owners: Vec<_> = negative_slots.iter().map(|outer| owner(outer)).collect();
-    let group_owners: Vec<_> = group_slots.iter().map(|outer| owner(outer)).collect();
-    for (index, owner) in atom_owners.into_iter().enumerate() {
-        if let Some(owner) = owner {
-            factors[owner].negated.push(index);
+    for (slot, owner) in owners.iter().copied().enumerate() {
+        plan_work(memory, 1)?;
+        if let Some(position) = owner {
+            let index = factor_of(position, memory)?;
+            memory.push(&mut factors[index].slots, slot)?;
         }
     }
-    for (index, owner) in group_owners.into_iter().enumerate() {
-        if let Some(owner) = owner {
-            factors[owner].negations.push(index);
+    for (index, anchor) in negative_anchors.iter().copied().enumerate() {
+        plan_work(memory, 1)?;
+        if let Some(position) = anchor {
+            let factor = factor_of(position, memory)?;
+            memory.push(&mut factors[factor].negated, index)?;
         }
     }
-    factors
+    for (index, anchor) in group_anchors.iter().copied().enumerate() {
+        plan_work(memory, 1)?;
+        if let Some(position) = anchor {
+            let factor = factor_of(position, memory)?;
+            memory.push(&mut factors[factor].negations, index)?;
+        }
+    }
+
+    memory.release_vec(by_root)?;
+    memory.release_vec(owners)?;
+    memory.release_vec(negative_anchors)?;
+    memory.release_vec(group_anchors)?;
+    components.release(memory)?;
+    Ok(factors)
 }
 
 /// Evaluate one factor Full with the existing indexed and certified cyclic kernels.
@@ -992,7 +1053,7 @@ where
                     let slots: BTreeSet<_> = head
                         .iter()
                         .filter_map(|arg| match arg {
-                            ArgShape::Slot(slot) if factor.slots.contains(slot) => Some(*slot),
+                            ArgShape::Slot(slot) if factor.has_slot(*slot) => Some(*slot),
                             ArgShape::Slot(_) | ArgShape::Const(_) => None,
                         })
                         .collect();
@@ -1782,7 +1843,7 @@ mod tests {
                 let matches = full_matches(factor, entry, snapshot, &mut governor, &mut None)
                     .expect("Full factor completes");
                 stored_rows += matches.len();
-                let slots = if factor.slots.contains(&head_slot) {
+                let slots = if factor.has_slot(head_slot) {
                     vec![head_slot]
                 } else {
                     Vec::new()
