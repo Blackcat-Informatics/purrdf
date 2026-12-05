@@ -1360,6 +1360,7 @@ pub fn read_with_inputs<'a>(
         signatures,
         sealing,
         &mut InitialReadEvidence::default(),
+        None,
     )?;
     evaluate_bundle(result, limits, signatures, sealing)
 }
@@ -1486,7 +1487,7 @@ fn whole_file_outcome<'a, 'keys>(
     source_failure: Option<SourceReadFailure>,
     readers: report_header::ReaderClaim,
 ) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
-    let mut result = shallow_file_outcome(
+    let result = shallow_file_outcome(
         bytes,
         limits,
         signatures,
@@ -1495,6 +1496,16 @@ fn whole_file_outcome<'a, 'keys>(
         readers,
         false,
     )?;
+    complete_whole_file(result, limits, signatures, sealing, readers)
+}
+
+fn complete_whole_file<'a, 'keys>(
+    mut result: WholeFileRead<'a, 'keys>,
+    limits: ReadLimits,
+    signatures: &'keys SignatureInputs<'keys>,
+    sealing: Option<&'a super::sealing::SealingInputs>,
+    readers: report_header::ReaderClaim,
+) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
     if let WholeFileRead::Opened(file) = &mut result
         && let ReadGraph::Second(graph) = &mut file.graph
     {
@@ -1520,7 +1531,14 @@ pub(super) fn read_for_append<'a, 'keys>(
         append_extension,
         ..InitialReadEvidence::default()
     };
-    file_outcome_with_evidence(&extended[..length], limits, signatures, sealing, evidence)
+    file_outcome_with_evidence(
+        &extended[..length],
+        limits,
+        signatures,
+        sealing,
+        evidence,
+        None,
+    )
 }
 
 fn shallow_file_outcome<'a, 'keys>(
@@ -1538,7 +1556,34 @@ fn shallow_file_outcome<'a, 'keys>(
         nested,
         ..InitialReadEvidence::default()
     };
-    file_outcome_with_evidence(bytes, limits, signatures, sealing, evidence)
+    file_outcome_with_evidence(bytes, limits, signatures, sealing, evidence, None)
+}
+
+pub(super) fn read_proof_file<'a, 'keys>(
+    bytes: &'a [u8],
+    limits: ReadLimits,
+    signatures: &'keys SignatureInputs<'keys>,
+    sealing: Option<&'a super::sealing::SealingInputs>,
+    proof: &mut super::proof::file::Observations,
+) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
+    let result = file_outcome_with_evidence(
+        bytes,
+        limits,
+        signatures,
+        sealing,
+        InitialReadEvidence {
+            readers: report_header::ReaderClaim::SecondOnly,
+            ..InitialReadEvidence::default()
+        },
+        Some(proof),
+    )?;
+    complete_whole_file(
+        result,
+        limits,
+        signatures,
+        sealing,
+        report_header::ReaderClaim::SecondOnly,
+    )
 }
 
 fn file_outcome_with_evidence<'a, 'keys>(
@@ -1547,6 +1592,7 @@ fn file_outcome_with_evidence<'a, 'keys>(
     signatures: &'keys SignatureInputs<'keys>,
     sealing: Option<&'a super::sealing::SealingInputs>,
     mut evidence: InitialReadEvidence<'a>,
+    proof: Option<&mut super::proof::file::Observations>,
 ) -> Result<WholeFileRead<'a, 'keys>, ReadError> {
     let source_failure = evidence.source_failure;
     let readers = evidence.readers;
@@ -1559,7 +1605,7 @@ fn file_outcome_with_evidence<'a, 'keys>(
         labelling,
         signatures,
     };
-    match read_and_label(bytes, limits, signatures, sealing, &mut evidence) {
+    match read_and_label(bytes, limits, signatures, sealing, &mut evidence, proof) {
         Ok(graph) => Ok(WholeFileRead::Opened(OpenedFile { graph, header })),
         Err(error) => {
             let (finding, recovery) = if let Some((finding, refused)) = evidence.recovery {
@@ -1636,8 +1682,9 @@ fn read_and_label<'a>(
     signatures: &SignatureInputs<'_>,
     sealing: Option<&'a super::sealing::SealingInputs>,
     evidence: &mut InitialReadEvidence<'a>,
+    proof: Option<&mut super::proof::file::Observations>,
 ) -> Result<ReadGraph<'a>, ReadError> {
-    let result = read_whole_graph(bytes, limits, signatures, sealing, evidence)?;
+    let result = read_whole_graph(bytes, limits, signatures, sealing, evidence, proof)?;
     let extra = match &result {
         // This private append read observed a prefix whose closing witness
         // changes after filler. Its fold is not delivered. The appender
@@ -1720,6 +1767,7 @@ fn read_whole_graph<'a>(
     signatures: &SignatureInputs<'_>,
     sealing: Option<&'a super::sealing::SealingInputs>,
     evidence: &mut InitialReadEvidence<'a>,
+    proof: Option<&mut super::proof::file::Observations>,
 ) -> Result<ReadGraph<'a>, ReadError> {
     let capacity = limits.second_generation;
     // A nested read shares its P7 allowance even if its opener delegates
@@ -1750,6 +1798,7 @@ fn read_whole_graph<'a>(
             )
             .with_sealing(sealing)
             .with_source_failure(evidence.source_failure)
+            .with_proof_observation(proof)
             .with_append_extension(evidence.append_extension)
             .recover_initial(error, None, evidence)
             .map(ReadGraph::Second);
@@ -1789,6 +1838,7 @@ fn read_whole_graph<'a>(
             )
             .with_sealing(sealing)
             .with_source_failure(evidence.source_failure)
+            .with_proof_observation(proof)
             .with_append_extension(evidence.append_extension)
             .read_first(opener, generation, evidence)
             .map(ReadGraph::Second)
@@ -2107,6 +2157,7 @@ struct GraphReader<'a, 'keys> {
     sealing: Option<&'a super::sealing::SealingInputs>,
     failures: super::sealing::OpeningCounts,
     signature_inputs: &'keys SignatureInputs<'keys>,
+    proof_observation: Option<&'keys mut super::proof::file::Observations>,
 }
 
 impl<'a, 'keys> GraphReader<'a, 'keys> {
@@ -2197,12 +2248,36 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             sealing: None,
             failures: super::sealing::OpeningCounts::default(),
             signature_inputs,
+            proof_observation: None,
         }
     }
 
     fn with_sealing(mut self, sealing: Option<&'a super::sealing::SealingInputs>) -> Self {
         self.sealing = sealing;
         self
+    }
+
+    fn with_proof_observation(
+        mut self,
+        proof: Option<&'keys mut super::proof::file::Observations>,
+    ) -> Self {
+        self.proof_observation = proof;
+        self
+    }
+
+    fn observe_proof_opener(
+        &mut self,
+        ordinal: u64,
+        offset: usize,
+        identifier: Option<[u8; DIGEST_LENGTH]>,
+    ) -> Result<(), ReadError> {
+        if let Some(proof) = &mut self.proof_observation {
+            proof.open(ordinal, identifier).map_err(|cause| ReadError {
+                offset,
+                failure: cause.into(),
+            })?;
+        }
+        Ok(())
     }
 
     fn with_append_extension(mut self, extended: Option<&'a [u8]>) -> Self {
@@ -2386,6 +2461,14 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         Ok(Some(counted))
     }
 
+    fn note_unchecked_recovery(&mut self, start: usize, end: usize) {
+        if start < end
+            && let Some(proof) = &mut self.proof_observation
+        {
+            proof.recovery_unchecked = true;
+        }
+    }
+
     fn scan_resync(
         &mut self,
         start: usize,
@@ -2393,8 +2476,15 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
     ) -> Result<Option<ResyncCandidate<'a>>, RecoveryFailure> {
         // A resync opener starts a new run. No such opener was admitted
         // inside the verified run, even when its prefix ends at the commit.
-        if self.state_replay || self.items == self.item_limit {
+        if self.state_replay {
             return Ok(None);
+        }
+        if self.items == self.item_limit {
+            self.note_unchecked_recovery(start, end);
+            return Ok(None);
+        }
+        if self.payload.total_refused() {
+            self.note_unchecked_recovery(start, end);
         }
         let initial_end = self.initial_end;
         let initial = self.initial_scan.is_some();
@@ -2435,6 +2525,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             return Ok(None);
         };
         if self.items == self.item_limit || self.payload.total_refused() {
+            self.note_unchecked_recovery(scan_start, self.bytes.len());
             return Ok(None);
         }
         let damaged_start = failure.offset;
@@ -2802,6 +2893,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             self.skipped_registry = Some(registry);
             return Ok(None);
         };
+        self.observe_proof_opener(file_ordinal, offset, Some(identifier))?;
         let mut segment = segment_from_header(header, identifier, extent, file_ordinal)
             .map_err(|failure| ReadError { offset, failure })?;
         if self.stop_after_segment {
@@ -2913,6 +3005,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         self.skipped_registry = None;
         self.values.set_state_run(None);
         let ordinal = self.next_segment_ordinal();
+        self.observe_proof_opener(ordinal, offset, None)?;
         let bytes = &self.bytes[offset..offset + opener_length];
         let unreadable_resync_displaced = (header.is_none()
             && matches!(
@@ -3136,7 +3229,10 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                         }
                         Err(RecoveryFailure::Depth(depth)) => return Err(depth.into()),
                     },
-                    Err(error) if matches!(error.failure, ReadFailure::ItemCapacity(_)) => None,
+                    Err(error) if matches!(error.failure, ReadFailure::ItemCapacity(_)) => {
+                        self.note_unchecked_recovery(scan_start, end);
+                        None
+                    }
                     Err(error) => return Err(error),
                 };
                 if candidate.is_none()
@@ -4045,7 +4141,15 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
         let stopped = segment.verifier.content_stopped();
         let mut checked = segment
             .verifier
-            .accept_checked(&frame, checked, &self.payload, Some(&segment.index_content))
+            .accept_checked(
+                &frame,
+                checked,
+                &self.payload,
+                Some(&segment.index_content),
+                self.proof_observation
+                    .as_deref_mut()
+                    .and_then(|proof| proof.segment(segment.file_ordinal)),
+            )
             .map_err(ReadFailure::Segment)?;
         let fold = FrameFold::wire_checks(
             kind,

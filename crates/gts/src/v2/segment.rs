@@ -251,7 +251,7 @@ impl SegmentVerifier {
         let checked = frame
             .check(self.predecessor(), witness, self.registry, &mut next_budget)
             .map_err(SegmentCheckError::Payload)?;
-        let accepted = self.accept_checked(frame, checked, budget, None)?;
+        let accepted = self.accept_checked(frame, checked, budget, None, None)?;
         *budget = next_budget;
         Ok(accepted)
     }
@@ -311,6 +311,7 @@ impl SegmentVerifier {
         checked: FrameCheck<'a>,
         budget: &PayloadBudget,
         index_content: Option<&IndexContent>,
+        mut proof: Option<&mut super::proof::file::SegmentObservation>,
     ) -> Result<SegmentFrame<'a>, SegmentCheckError> {
         let commit = checked.commit_claim.map(|claim| {
             let mut commit = self.range.check_commit(claim, checked.link.state);
@@ -386,13 +387,30 @@ impl SegmentVerifier {
         } else {
             None
         };
+        if let Some(proof) = &mut proof {
+            if !frame.transparent()
+                && (checked.link.state == super::LinkState::Broken
+                    || self.predecessor() != &self.head)
+            {
+                proof.observe_bad_ordinary();
+            }
+            if let Some(claim) = checked
+                .commit_claim
+                .filter(|_| commit.is_some_and(|c| c.valid))
+            {
+                proof.cover(&self.range, *claim.root);
+            }
+        }
         if let Some(identifier) = checked.link.effective_identifier {
             self.types
                 .reserve_next(checked.frame_type)
                 .map_err(SegmentCheckError::IndexHistory)?;
-            self.range
-                .append(&identifier)
-                .map_err(SegmentCheckError::Range)?;
+            if let Some(proof) = proof {
+                proof.append(&mut self.range, identifier)
+            } else {
+                self.range.append(&identifier)
+            }
+            .map_err(SegmentCheckError::Range)?;
             self.head = identifier;
             self.resume_anchor = None;
             self.types.record(checked.frame_type);

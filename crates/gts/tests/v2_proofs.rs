@@ -236,3 +236,318 @@ fn transport_admission_bounds_bytes_without_reordering_wire_findings() {
         Finding::Malformed(Malformed::Order),
     );
 }
+
+#[test]
+fn whole_file_proofs_keep_segment_and_commit_finding_order() {
+    use purrdf_core::canonical_labelling::Limit;
+    use purrdf_gts::v2::proof::file::{self as file_proof, ReadInputs};
+    use purrdf_gts::v2::{
+        PayloadCapacity, ReadCapacity, ReadLabellingLimits, ReadLimits, SignatureInputs,
+    };
+
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v2/P5");
+    let descriptors = [
+        "proof-file-detached-frame.json",
+        "proof-file-empty-source-empty-target.json",
+        "proof-file-empty-source-one-entry.json",
+        "proof-file-empty-source-one-segment.json",
+        "proof-file-empty-target.json",
+        "proof-file-equal-heads.json",
+        "proof-file-negative.json",
+        "proof-file-source-broken.json",
+        "proof-file.json",
+    ];
+    let signatures = SignatureInputs::default();
+    let (mut verified, mut produced, mut unretained) = (0, 0, 0);
+    for descriptor in descriptors {
+        let json = std::fs::read_to_string(directory.join(descriptor)).unwrap();
+        let cases = json::read(&json).unwrap();
+        for case in cases["cases"].as_array().unwrap() {
+            let Some(proof_file) = case.get("proof_file").and_then(json::Value::as_str) else {
+                continue;
+            };
+            let load =
+                |name: &str| std::fs::read(directory.join(case[name].as_str().unwrap())).unwrap();
+            let proof = std::fs::read(directory.join(proof_file)).unwrap();
+            let (source, target) = if case.get("source_file").is_some() {
+                (load("source_file"), load("input_file"))
+            } else {
+                (load("input_file"), load("later_file"))
+            };
+            let cap = &case["capacity"];
+            let mut limits = ReadLimits::default();
+            assert_eq!(cap["access"].as_str(), Some("whole"));
+            limits.second_generation = ReadCapacity {
+                payload: PayloadCapacity {
+                    stored_bytes_per_frame: number(cap, "stored_bytes_per_frame"),
+                    decoded_bytes_per_frame: number(cap, "decoded_bytes_per_frame"),
+                    decoded_bytes_per_read: number(cap, "decoded_bytes_per_read"),
+                },
+                formed_bytes: number(cap, "formed_bytes_per_read"),
+                rebuilt_bytes: number(cap, "rebuilt_bytes_per_read"),
+                items: number(cap, "items_per_read"),
+            };
+            limits.labelling = Some(ReadLabellingLimits {
+                lines_per_fold: number(cap, "labelled_lines"),
+                bytes_per_read: number(cap, "labelled_bytes_per_read"),
+                work: Limit::new(number(cap, "labelling_units")),
+            });
+            let inputs = ReadInputs {
+                limits,
+                signatures: &signatures,
+                sealing: None,
+            };
+            let finding = file_proof::verify(&source, &target, inputs, &proof)
+                .unwrap_or_else(|error| panic!("{proof_file}: {error}"));
+            if case.get("verify").is_some() {
+                assert_finding(finding, case);
+            } else {
+                assert_eq!(
+                    case["result"]["verify"].as_str(),
+                    Some("proof_failed/consistency_diverged")
+                );
+                assert_eq!(finding, Finding::Failed(Failure::ConsistencyDiverged));
+            }
+            verified += 1;
+            match file_proof::retain_source(&source, inputs) {
+                Ok(receipt) => {
+                    assert_eq!(
+                        file_proof::verify_retained(&receipt, &target, inputs, &proof).unwrap(),
+                        finding,
+                        "{proof_file}"
+                    );
+                    if matches!(finding, Finding::Holds(Assertion::Consistency)) {
+                        let mut output = Vec::new();
+                        file_proof::write(&receipt, &target, inputs, &mut output).unwrap();
+                        assert_eq!(output, proof, "{proof_file}");
+                        produced += 1;
+                    }
+                }
+                Err(file_proof::Error::SourceNotClean) => {
+                    assert_eq!(finding, Finding::Failed(Failure::ConsistencyOldRoot));
+                    unretained += 1;
+                }
+                Err(error) => panic!("{proof_file}: {error}"),
+            }
+        }
+    }
+    assert_eq!((verified, produced, unretained), (18, 7, 1));
+}
+
+#[test]
+fn file_proofs_use_the_first_covering_commit_before_its_own_leaf() {
+    use purrdf_gts::v2::proof::file::{self as file_proof, ReadInputs};
+    use purrdf_gts::v2::{ReadLimits, SegmentWriter, SignatureInputs};
+
+    let source = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+    let mut target = SegmentWriter::new(Vec::new()).unwrap();
+    let opener = *target.head().unwrap();
+    target.add_blob(b"before the first commit", None).unwrap();
+    let first_blob = *target.head().unwrap();
+    let first_commit = target.add_commit().unwrap();
+    target.add_blob(b"before the second commit", None).unwrap();
+    let second_blob = *target.head().unwrap();
+    target.add_commit().unwrap();
+    let target = target.into_inner();
+    let signatures = SignatureInputs::default();
+    let inputs = ReadInputs {
+        limits: ReadLimits::default(),
+        signatures: &signatures,
+        sealing: None,
+    };
+
+    let envelope = |leaves: &[[u8; 32]]| {
+        let mut proof = vec![0x81, 0x84, 0, 0];
+        head::write_bytes(&mut proof, &opener).unwrap();
+        proof.extend_from_slice(&[0x82, 2]);
+        proof::write_inclusion(leaves, 0, &mut proof).unwrap();
+        proof
+    };
+    let original = file_proof::retain_source(&source, inputs).unwrap();
+    let mut actual = Vec::new();
+    file_proof::write(&original, &target, inputs, &mut actual).unwrap();
+    assert_eq!(actual, envelope(&[opener, first_blob]));
+    assert_eq!(
+        file_proof::verify_retained(&original, &target, inputs, &actual).unwrap(),
+        Finding::Holds(Assertion::Consistency)
+    );
+
+    let under_second_commit = envelope(&[opener, first_blob, first_commit, second_blob]);
+    assert_eq!(
+        file_proof::verify_retained(&original, &target, inputs, &under_second_commit).unwrap(),
+        Finding::Malformed(Malformed::Count)
+    );
+}
+
+#[test]
+fn a_recovery_refusal_cannot_mask_a_segment_in_file_proof_evidence() {
+    use purrdf_gts::v2::proof::file::{self as file_proof, ReadInputs};
+    use purrdf_gts::v2::{Item, ReadLimits, SignatureInputs};
+
+    let source = include_bytes!("fixtures/v2/P1/resync-item-limit-region.whole.bin");
+    let signatures = SignatureInputs::default();
+    let mut inputs = ReadInputs {
+        limits: ReadLimits::default(),
+        signatures: &signatures,
+        sealing: None,
+    };
+    // The first segment spends 17 bytes before a 4,096-byte recovery charge.
+    inputs
+        .limits
+        .second_generation
+        .payload
+        .decoded_bytes_per_read = 4_112;
+    assert!(matches!(
+        file_proof::retain_source(source, inputs),
+        Err(file_proof::Error::SourceUnavailable)
+    ));
+
+    inputs
+        .limits
+        .second_generation
+        .payload
+        .decoded_bytes_per_read += 1;
+    let retained = file_proof::retain_source(source, inputs).unwrap();
+    let mut proof = Vec::new();
+    file_proof::write(&retained, source, inputs, &mut proof).unwrap();
+    assert_eq!(proof[0], 0x82, "both segment entries are present");
+    assert_eq!(
+        file_proof::verify_retained(&retained, source, inputs, &proof).unwrap(),
+        Finding::Holds(Assertion::Consistency)
+    );
+
+    inputs
+        .limits
+        .second_generation
+        .payload
+        .decoded_bytes_per_read -= 1;
+    assert!(matches!(
+        file_proof::verify_retained(&retained, source, inputs, &proof),
+        Err(file_proof::Error::TargetUnavailable)
+    ));
+
+    // Exhausting the total in the aligned frame must not hide skipped recovery
+    // afterward. The same budget still admits the complete, aligned prefix.
+    inputs
+        .limits
+        .second_generation
+        .payload
+        .decoded_bytes_per_read = 16;
+    assert!(matches!(
+        file_proof::retain_source(source, inputs),
+        Err(file_proof::Error::SourceUnavailable)
+    ));
+    let opener = Item::first(source).unwrap().unwrap().bytes().len();
+    let frame = Item::first(&source[opener..])
+        .unwrap()
+        .unwrap()
+        .bytes()
+        .len();
+    assert!(file_proof::retain_source(&source[..opener + frame], inputs).is_ok());
+
+    inputs.limits = ReadLimits::default();
+    inputs.limits.second_generation.items = 3;
+    assert!(matches!(
+        file_proof::retain_source(source, inputs),
+        Err(file_proof::Error::SourceUnavailable)
+    ));
+}
+
+#[test]
+fn file_proofs_do_not_collapse_an_unreadable_ordinal() {
+    use purrdf_gts::v2::proof::file::{self as file_proof, ReadInputs};
+    use purrdf_gts::v2::{ReadLimits, SegmentWriter, SignatureInputs};
+
+    let source = SegmentWriter::new(Vec::new()).unwrap().into_inner();
+    let mut target = include_bytes!("fixtures/v2/P1/header-outcome-unreadable-first.bin").to_vec();
+    target.extend_from_slice(&source);
+    let signatures = SignatureInputs::default();
+    let inputs = ReadInputs {
+        limits: ReadLimits::default(),
+        signatures: &signatures,
+        sealing: None,
+    };
+    let original = file_proof::retain_source(&source, inputs).unwrap();
+    let mut proof = Vec::new();
+    file_proof::write(&original, &target, inputs, &mut proof).unwrap();
+    assert_eq!(
+        file_proof::verify_retained(&original, &target, inputs, &proof).unwrap(),
+        Finding::Failed(Failure::ConsistencyDiverged)
+    );
+    assert_eq!(
+        file_proof::verify_retained(&original, &source, inputs, &proof).unwrap(),
+        Finding::Holds(Assertion::Consistency)
+    );
+    assert!(matches!(
+        file_proof::retain_source(&target, inputs),
+        Err(file_proof::Error::SourceUnavailable)
+    ));
+}
+
+#[test]
+fn a_broken_ordinary_frame_without_an_identifier_disqualifies_the_source() {
+    use purrdf_gts::v2::proof::file::{self as file_proof, ReadInputs};
+    use purrdf_gts::v2::{FrameField, Item, LinkState, ReadLimits, SegmentWriter, SignatureInputs};
+
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    let opener = *writer.head().unwrap();
+    writer.add_blob(b"ordinary frame", None).unwrap();
+    let written = writer.into_inner();
+    let header_len = Item::first(&written).unwrap().unwrap().bytes().len();
+    let header = &written[..header_len];
+    let frame = Item::first(&written[header_len..])
+        .unwrap()
+        .unwrap()
+        .frame()
+        .unwrap()
+        .unwrap();
+    let mut broken = header.to_vec();
+    head::write_head(&mut broken, head::ARRAY, 11).unwrap();
+    head::write_head(&mut broken, head::UNSIGNED, 2).unwrap();
+    for field in [
+        FrameField::FrameType,
+        FrameField::Critical,
+        FrameField::Transparent,
+        FrameField::Content,
+        FrameField::DecodedLength,
+        FrameField::PayloadDigest,
+        FrameField::Storage,
+        FrameField::Payload,
+        FrameField::Identifier,
+        FrameField::Signatures,
+    ] {
+        if matches!(field, FrameField::PayloadDigest | FrameField::Identifier) {
+            broken.push(0);
+        } else {
+            broken.extend_from_slice(frame.field(field));
+        }
+    }
+    let link = Item::first(&broken[header_len..])
+        .unwrap()
+        .unwrap()
+        .frame()
+        .unwrap()
+        .unwrap()
+        .check_link(&opener, None);
+    assert_eq!(
+        (link.state, link.effective_identifier),
+        (LinkState::Broken, None)
+    );
+    let signatures = SignatureInputs::default();
+    let inputs = ReadInputs {
+        limits: ReadLimits::default(),
+        signatures: &signatures,
+        sealing: None,
+    };
+    let receipt = file_proof::retain_source(header, inputs).unwrap();
+    let mut proof = Vec::new();
+    file_proof::write(&receipt, header, inputs, &mut proof).unwrap();
+    assert_eq!(
+        file_proof::verify(&broken, header, inputs, &proof).unwrap(),
+        Finding::Failed(Failure::ConsistencyOldRoot)
+    );
+    assert!(matches!(
+        file_proof::retain_source(&broken, inputs),
+        Err(file_proof::Error::SourceNotClean)
+    ));
+}

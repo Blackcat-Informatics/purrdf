@@ -29,6 +29,12 @@ reading. `v2::SegmentWriter` writes generation 2 segments to a caller-owned
 sink. The `reader` and `writer` modules below provide the generation 1
 interfaces.
 
+Use `v2::proof::file` to write or verify a whole-file extension proof from
+generation 2 reads. A retained source receipt contains the observed segment
+counts and heads and requires clean ordinary links. A present entry uses the
+first valid commit covering the original head. This proves identifier
+continuity, not payload integrity or trust in a signer.
+
 Generation 2 commit and snapshot signatures use the ML-DSA-65 and Ed25519 composite.
 Keep standalone Ed25519 pins for generation 1 in a separate trust policy. Every
 generation 2 pin must identify a supported composite, including during a staged cutover.
