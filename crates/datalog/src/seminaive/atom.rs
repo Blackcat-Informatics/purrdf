@@ -384,7 +384,7 @@ where
                     return Ok(false);
                 }
                 let (matched, row) = self.pending.take().expect("a matched row was admitted");
-                let mut merged = input.clone_in(storage)?;
+                let mut merged = input.clone_in(usize::from(governor.capture_sources), storage)?;
                 for (position, plan) in shape.positions().iter().enumerate() {
                     if let PositionPlan::Free(slot) | PositionPlan::Bound(slot) = plan
                         && (INDEX == INDEX_REBOUND || matches!(plan, PositionPlan::Free(_)))
@@ -393,12 +393,15 @@ where
                     }
                 }
                 if governor.capture_sources {
-                    merged.sources.push(SourceRow {
-                        source: shape.read_source(),
-                        body_index: operator.body_index(),
-                        terms: matched,
-                        row,
-                    });
+                    storage.push(
+                        &mut merged.sources,
+                        SourceRow {
+                            source: shape.read_source(),
+                            body_index: operator.body_index(),
+                            terms: matched,
+                            row,
+                        },
+                    )?;
                 }
                 storage.push(output, merged)?;
             }

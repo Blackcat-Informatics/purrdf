@@ -5,10 +5,11 @@
 
 use super::{
     ArgShape, Arity, BudgetResource, Delta, EvalError, EvalOptions, Evaluation, FixpointState,
-    GroupArg, GroupProbe, JoinStrategy, NegationRuntime, NoGuards, RelationStore, RoundExecution,
-    RuleEntry, RuleRuntime, SlotSolution, StepGovernor, StopSignal, StoreShape, StratumRun,
-    TermDictionary, TermIdentity, factors, is_stopped, negation, stratum,
+    GroupArg, GroupOuter, GroupProbe, JoinStrategy, NegationRuntime, NoGuards, RelationStore,
+    RoundExecution, RuleEntry, RuleRuntime, StepGovernor, StepPool, StepPoolOwner, StopSignal,
+    StoreShape, StratumRun, TermDictionary, TermIdentity, factors, is_stopped, negation, stratum,
 };
+use crate::allocation::JoinMemory;
 use crate::clause::{DlClause, ReadSource};
 use crate::dictionary::try_map_row;
 use crate::plan::{RulePlan, plan_work};
@@ -375,46 +376,214 @@ where
     }
 
     /// On incompletion the caller receives work but no Boolean decision.
-    pub(crate) fn probe<D: TermDictionary>(
+    pub(crate) fn probe<D: TermDictionary, A: Admission + ?Sized>(
         &self,
         clause: &DlClause<N>,
         rel: &RelationStore<D, N>,
         terms: &[D::Id],
         allowance: u64,
         stop: Option<&dyn StopSignal>,
+        memory: &mut Memory<'_, A>,
     ) -> Result<(u64, FrozenDecision), EvalError<D::Error>> {
-        let mut solution = SlotSolution::empty(terms.len());
-        for (slot, term) in solution.bindings.iter_mut().zip(terms) {
-            *slot = Some(*term);
-        }
         let probe = GroupProbe {
-            solution: &solution,
+            solution: GroupOuter::Frozen(terms),
             rel,
             guards: &NoGuards,
             rule: self.0.index,
             clause,
         };
-        let mut governor = StepGovernor::new(allowance).with_stop(stop);
-        let mut frame = negation::Frame::new(false);
-        frame.advance(&self.0, probe, &mut governor, &mut None)?;
-        let status = if frame.is_complete() {
-            FrozenDecision::Complete(frame.outcome().0)
-        } else if governor.pool.stopped.load(Ordering::Relaxed) {
-            FrozenDecision::Stopped
-        } else {
-            FrozenDecision::Refused
-        };
-        Ok((governor.pool.used.load(Ordering::Relaxed), status))
+        let pool = StepPool::default();
+        let mut governor =
+            StepGovernor::with_pool(allowance, StepPoolOwner::Borrowed(&pool)).with_stop(stop);
+        let status = memory.try_scope(|memory| {
+            JoinMemory::with_original(memory, |storage| {
+                let mut frame = negation::Frame::new(false);
+                frame.advance_in(&self.0, probe, &mut governor, &mut None, storage)?;
+                if frame.is_complete() {
+                    return Ok::<_, EvalError<D::Error>>(FrozenDecision::Complete(
+                        frame.outcome().0,
+                    ));
+                }
+                frame.release_scratch(storage)?;
+                Ok(if pool.stopped.load(Ordering::Relaxed) {
+                    FrozenDecision::Stopped
+                } else {
+                    FrozenDecision::Refused
+                })
+            })
+        })?;
+        Ok((pool.used.load(Ordering::Relaxed), status))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clause::{ClauseAtom, ClauseTerm};
-    use crate::seminaive::{compile, evaluate};
+    use crate::clause::{ClauseAtom, ClauseTerm, HeadDisjunct};
+    use crate::seminaive::{RoundControl, RoundSnapshot, compile, evaluate};
     use crate::store::TermInterner;
-    use purrdf_lex::allocation::Resident;
+    use purrdf_lex::allocation::{Ceiling, Resident};
+
+    #[test]
+    fn frozen_head_refunds_scratch_on_match_and_undecided_search() {
+        let p = "https://example.org/p";
+        let q = "https://example.org/q";
+        let x = "<https://example.org/x>";
+        let bad = "<https://example.org/bad>";
+        let good = "<https://example.org/good>";
+        let quad = |s, predicate, o| {
+            ClauseAtom::positive(ClauseTerm::var(s), predicate, ClauseTerm::var(o))
+        };
+        let clause = DlClause::new(
+            vec![HeadDisjunct::new(vec![
+                quad("x", p, "e"),
+                quad("e", q, "e"),
+            ])],
+            vec!["e".into()],
+            vec![ClauseAtom::positive(
+                ClauseTerm::var("x"),
+                p,
+                ClauseTerm::iri("https://example.org/source"),
+            )],
+        );
+        let mut rel = RelationStore::new();
+        for (subject, predicate, object) in
+            [(x, p, bad), (x, p, good), (bad, q, good), (good, q, good)]
+        {
+            rel.insert(subject, &format!("<{predicate}>"), object, "")
+                .unwrap();
+        }
+        let ids = [rel.term_id(x).unwrap()];
+        let mut setup = Resident;
+        let head = FrozenHead::new(&clause, 0, &["x"], &mut Memory::new(&mut setup)).unwrap();
+        let mut cap = Ceiling(0);
+        let mut memory = Memory::new(&mut cap);
+        assert!(matches!(
+            head.probe(&clause, &rel, &ids, u64::MAX, None, &mut memory),
+            Err(EvalError::Storage(StorageError::AdmissionFailed))
+        ));
+        assert_eq!(memory.admitted_bytes(), 0);
+        memory.admission_mut().0 = usize::MAX;
+        let (work, decision) = head
+            .probe(&clause, &rel, &ids, u64::MAX, None, &mut memory)
+            .unwrap();
+        assert!(matches!(decision, FrozenDecision::Complete(true)));
+        assert_eq!(memory.admitted_bytes(), 0);
+        assert!(work > 2);
+        let (spent, decision) = head
+            .probe(&clause, &rel, &ids, work - 1, None, &mut memory)
+            .unwrap();
+        assert_eq!(spent, work - 1);
+        assert!(matches!(decision, FrozenDecision::Refused));
+        assert_eq!(
+            memory.admitted_bytes(),
+            0,
+            "incomplete proof scratch must die"
+        );
+    }
+
+    #[test]
+    fn frozen_positive_round_retires_row_scratch_before_publication() {
+        use crate::seminaive::round;
+
+        let input_predicate = "https://example.org/input";
+        let result_predicate = "https://example.org/result";
+        let object = "https://example.org/object";
+        let atom = |predicate| {
+            ClauseAtom::positive(ClauseTerm::var("s"), predicate, ClauseTerm::iri(object))
+        };
+        let rules = [DlClause::datalog(
+            atom(result_predicate),
+            vec![atom(input_predicate)],
+        )];
+        let mut store = RelationStore::new();
+        for i in 0..8 {
+            store
+                .insert(
+                    &format!("<https://example.org/s{i}>"),
+                    &format!("<{input_predicate}>"),
+                    &format!("<{object}>"),
+                    "",
+                )
+                .unwrap();
+        }
+        let mut setup = Resident;
+        let exe = FrozenProgram::compile(&rules, &mut Memory::new(&mut setup)).unwrap();
+        let mut state = FixpointState::seeded(store, EvalOptions::default());
+        state.native = None;
+        state.omit_heights = true;
+        let delta = Delta::all(state.rel.row_slots());
+        let snapshot = RoundSnapshot {
+            probe: None,
+            rel: &state.rel,
+            depth: state.depths(),
+            assumed: &purrdf_core::FastSet::default(),
+            delta_indexes: None,
+        };
+        let drive = |allowance| round::Drive {
+            execution: RoundExecution::Sequential,
+            strategy: JoinStrategy::Planned,
+            allowance,
+            control: RoundControl {
+                guards: &NoGuards,
+                stop: None,
+            },
+        };
+        for admits_growth in [false, true] {
+            let mut cap = Ceiling(usize::MAX);
+            let mut memory = Memory::new(&mut cap);
+            let result = memory.try_scope(|memory| {
+                let mut round = JoinMemory::with_original(memory, |storage| {
+                    round::Frame::with_indexes_in(
+                        &[exe.entry(0, delta)],
+                        snapshot,
+                        Some(super::super::DeltaIndexes::empty()),
+                        storage,
+                    )
+                })?
+                .with_analysis_work();
+                let setup_bytes = memory.admitted_bytes();
+                JoinMemory::with_original(memory, |storage| {
+                    round.advance_in(snapshot, &drive(1), &mut None, storage)
+                })?;
+                assert!(round.refused());
+                assert!(memory.admitted_bytes() > setup_bytes);
+                if !admits_growth {
+                    memory.admission_mut().0 = memory.admitted_bytes();
+                }
+                JoinMemory::with_original(memory, |storage| {
+                    round.advance_in(snapshot, &drive(u64::MAX), &mut None, storage)
+                })?;
+                assert!(round.is_complete());
+                let buffer = round.into_buffer(&state.rel)?;
+                assert_eq!(buffer.entries.len(), 8);
+                assert_eq!(buffer.join_steps, 8);
+                assert!(
+                    buffer
+                        .entries
+                        .values()
+                        .all(|winner| winner.sources.len() == 1),
+                    "the canonical winner's antecedents still price publication"
+                );
+                assert_eq!(
+                    memory.admitted_bytes(),
+                    setup_bytes,
+                    "only original rule advice remains charged at the handoff"
+                );
+                memory.release_bytes(setup_bytes)?;
+                Ok::<_, EvalError>(())
+            });
+            assert_eq!(
+                result,
+                if admits_growth {
+                    Ok(())
+                } else {
+                    Err(EvalError::Storage(StorageError::AdmissionFailed))
+                }
+            );
+            assert_eq!(memory.admitted_bytes(), 0);
+        }
+    }
 
     /// A variable-predicate reader must wake for a fact created in a later delta,
     /// including when unrelated fixed-predicate readers did not fire.

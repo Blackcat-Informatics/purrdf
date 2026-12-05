@@ -105,7 +105,7 @@ where
                 frame.advance(
                     &selection.entry.runtime.negations[index],
                     GroupProbe {
-                        solution,
+                        solution: super::super::GroupOuter::Slots(solution),
                         rel,
                         guards: selection.guards,
                         rule: selection.entry.index,

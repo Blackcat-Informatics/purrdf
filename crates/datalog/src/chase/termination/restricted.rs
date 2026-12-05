@@ -576,7 +576,7 @@ where
     let head = FrozenHead::new(consumer, clause, outer, memory)?;
     let allowance = meter.limits.work - meter.work;
     let (spent, found) = head
-        .probe(consumer, closed, ids, allowance, meter.stop)
+        .probe(consumer, closed, ids, allowance, meter.stop, memory)
         .map_err(|error| refused(&error, meter))?;
     meter.record_spent(spent)?;
     match found {

@@ -6,23 +6,22 @@
 #[cfg(test)]
 use super::BTreeMap;
 use super::{
-    Arc, Arity, Delta, DeltaIndexes, DictionaryError, JoinSnapshot, JoinStrategy, Ordering,
-    RelationStore, RulePlan, SlotSolution, StepGovernor, StepPool, StopSignal, StorageError,
-    StoreShape, TermId, TermInterner, join,
+    Arity, Delta, DeltaIndexes, DictionaryError, JoinSnapshot, JoinStrategy, Ordering,
+    RelationStore, RulePlan, SlotSolution, StepGovernor, StepPool, StepPoolOwner, StopSignal,
+    StorageError, StoreShape, TermId, TermInterner, join,
 };
 use crate::allocation::JoinMemory;
 use crate::store::DeltaPreparation;
 use purrdf_lex::allocation::{Admission, Memory};
 
 /// The frozen native input of a positive chase pass. The indexed delta and
-/// candidate pool are shared by all its body joins and kept on suspension.
+/// cursor coordinates are retained across all its body joins.
 pub(crate) struct ChaseJoinRound {
     meter_traversal: bool,
     delta: Delta,
     indexes: DeltaIndexes<TermId>,
     preparing: Option<DeltaPreparation<TermId>>,
     index_bytes: usize,
-    pool: Arc<StepPool>,
 }
 
 pub(crate) enum ChaseJoinProgress {
@@ -65,7 +64,6 @@ impl ChaseJoinRound {
             indexes: DeltaIndexes::empty(),
             preparing: (lo != 0).then(|| DeltaPreparation::new(lo..delta.hi, true)),
             index_bytes: 0,
-            pool: StepGovernor::new(0).pool,
         }
     }
 
@@ -162,9 +160,7 @@ impl ChaseJoinRound {
     where
         Arity<N>: StoreShape<N>,
     {
-        self.pool.used.store(0, Ordering::Relaxed);
-        self.pool.refused.store(false, Ordering::Relaxed);
-        self.pool.stopped.store(false, Ordering::Relaxed);
+        let pool = StepPool::default();
         let mut governor = StepGovernor {
             allowance,
             consumed: 0,
@@ -174,7 +170,7 @@ impl ChaseJoinRound {
             capture_sources: false,
             #[cfg(test)]
             row_visits: 0,
-            pool: Arc::clone(&self.pool),
+            pool: StepPoolOwner::Borrowed(&pool),
             stop,
         };
         let snapshot = JoinSnapshot {
@@ -190,12 +186,12 @@ impl ChaseJoinRound {
         })?;
         let progress = if body.0.is_complete() {
             ChaseJoinProgress::Complete
-        } else if self.pool.stopped.load(Ordering::Relaxed) {
+        } else if pool.stopped.load(Ordering::Relaxed) {
             ChaseJoinProgress::Stopped
         } else {
             ChaseJoinProgress::Refused(1)
         };
-        Ok((self.pool.used.load(Ordering::Relaxed), progress))
+        Ok((pool.used.load(Ordering::Relaxed), progress))
     }
 }
 
@@ -239,7 +235,7 @@ where
             .rows
             .next()
             .expect("the native front solution was just observed");
-        let bytes = row.spill_bytes();
+        let bytes = row.owned_payload_bytes();
         drop(row);
         memory.release_bytes(bytes)
     }
@@ -302,7 +298,7 @@ where
                 .rows
                 .as_slice()
                 .iter()
-                .map(SlotSolution::spill_bytes)
+                .map(SlotSolution::owned_payload_bytes)
                 .sum::<usize>();
         drop(self);
         memory.release_bytes(bytes)

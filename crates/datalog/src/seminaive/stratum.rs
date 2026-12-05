@@ -196,17 +196,20 @@ where
                         self.phase = Phase::Complete;
                         continue;
                     }
-                    let mut frame = round::Frame::with_indexes(
-                        &entries,
-                        RoundSnapshot {
-                            probe: None,
-                            rel: &state.rel,
-                            depth: state.depths(),
-                            assumed: &purrdf_core::FastSet::default(),
-                            delta_indexes: None,
-                        },
-                        indexes,
-                    )?;
+                    let snapshot = RoundSnapshot {
+                        probe: None,
+                        rel: &state.rel,
+                        depth: state.depths(),
+                        assumed: &purrdf_core::FastSet::default(),
+                        delta_indexes: None,
+                    };
+                    let mut frame = if governed {
+                        crate::allocation::JoinMemory::with_original(memory, |storage| {
+                            round::Frame::with_indexes_in(&entries, snapshot, indexes, storage)
+                        })?
+                    } else {
+                        round::Frame::with_indexes(&entries, snapshot, indexes)?
+                    };
                     let frame = if governed {
                         memory.release_vec(entries)?;
                         governed_setup(state, run.stop, |rel, charge| {
@@ -223,23 +226,34 @@ where
                 }
                 Phase::Evaluating { frame, .. } => {
                     let before = frame.successful_steps();
-                    frame.advance(
-                        RoundSnapshot {
-                            probe: None,
-                            rel: &state.rel,
-                            depth: state.depths(),
-                            assumed: &purrdf_core::FastSet::default(),
-                            delta_indexes: None,
-                        },
-                        run.execution,
-                        run.strategy,
-                        state.allowance(),
-                        RoundControl {
+                    let snapshot = RoundSnapshot {
+                        probe: None,
+                        rel: &state.rel,
+                        depth: state.depths(),
+                        assumed: &purrdf_core::FastSet::default(),
+                        delta_indexes: None,
+                    };
+                    let drive = round::Drive {
+                        execution: run.execution,
+                        strategy: run.strategy,
+                        allowance: state.allowance(),
+                        control: RoundControl {
                             guards: run.guards,
                             stop: if governed { run.stop } else { None },
                         },
-                        evidence,
-                    )?;
+                    };
+                    if governed {
+                        crate::allocation::JoinMemory::with_original(memory, |storage| {
+                            frame.advance_in(snapshot, &drive, evidence, storage)
+                        })?;
+                    } else {
+                        frame.advance_in(
+                            snapshot,
+                            &drive,
+                            evidence,
+                            &mut crate::allocation::JoinMemory::Resident,
+                        )?;
+                    }
                     state.join_steps = state
                         .join_steps
                         .saturating_add(frame.successful_steps().saturating_sub(before));

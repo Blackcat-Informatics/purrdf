@@ -461,11 +461,8 @@ where
                 }
                 let working = self.working.as_mut().expect("the leaf has an input");
                 let original = working.sources.len();
-                if run
-                    .append_sources(working, &self.work, governor.capture_sources)
-                    .map_err(DictionaryError::Source)?
-                {
-                    let row = working.clone_in(storage)?;
+                if run.append_sources(working, &self.work, governor.capture_sources, storage)? {
+                    let row = working.clone_in(0, storage)?;
                     storage.push(&mut self.output, row)?;
                     working.sources.truncate(original);
                 }

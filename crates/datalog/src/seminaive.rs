@@ -815,23 +815,45 @@ struct StepGovernor<'s> {
     #[cfg(test)]
     row_visits: u64,
     /// One shared round-wide credit pool.
-    pool: Arc<StepPool>,
+    pool: StepPoolOwner<'s>,
     /// Borrowed host cancellation; never part of the program's identity.
     stop: Option<&'s dyn StopSignal>,
 }
 
 /// Successful credits and refusal are separate so the full-width ceiling cannot
 /// lose its final credit or silently truncate on an unrepresentable sentinel.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct StepPool {
     used: AtomicU64,
     refused: AtomicBool,
     stopped: AtomicBool,
 }
 
+#[derive(Debug, Clone)]
+enum StepPoolOwner<'s> {
+    Shared(Arc<StepPool>),
+    Borrowed(&'s StepPool),
+}
+
+impl core::ops::Deref for StepPoolOwner<'_> {
+    type Target = StepPool;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Shared(pool) => pool,
+            Self::Borrowed(pool) => pool,
+        }
+    }
+}
+
 impl<'s> StepGovernor<'s> {
     /// A governor permitting `allowance` candidates.
     fn new(allowance: u64) -> Self {
+        Self::with_pool(allowance, StepPoolOwner::Shared(Arc::default()))
+    }
+
+    fn with_pool(allowance: u64, pool: StepPoolOwner<'s>) -> Self {
         Self {
             allowance,
             consumed: 0,
@@ -839,11 +861,7 @@ impl<'s> StepGovernor<'s> {
             capture_sources: true,
             #[cfg(test)]
             row_visits: 0,
-            pool: Arc::new(StepPool {
-                used: AtomicU64::new(0),
-                refused: AtomicBool::new(false),
-                stopped: AtomicBool::new(false),
-            }),
+            pool,
             stop: None,
         }
     }
@@ -922,7 +940,7 @@ impl<'s> StepGovernor<'s> {
             capture_sources: self.capture_sources,
             #[cfg(test)]
             row_visits: 0,
-            pool: Arc::clone(&self.pool),
+            pool: self.pool.clone(),
             stop: self.stop,
         }
     }
@@ -1127,6 +1145,13 @@ pub enum EvalError<E = core::convert::Infallible> {
 }
 
 impl<E> EvalError<E> {
+    fn from_dictionary(error: DictionaryError<E>) -> Self {
+        match error {
+            DictionaryError::Source(cause) => Self::Source(cause),
+            DictionaryError::Storage(cause) => Self::Storage(cause),
+        }
+    }
+
     /// Transform only the original source failure, preserving every other refusal.
     ///
     /// # Errors
@@ -2410,7 +2435,8 @@ where
         solution: &mut SlotSolution<D::Id, N>,
         work: &cycle::Work,
         capture_sources: bool,
-    ) -> Result<bool, D::Error> {
+        storage: &mut crate::allocation::JoinMemory<'_, '_>,
+    ) -> Result<bool, DictionaryError<D::Error>> {
         let original = solution.sources.len();
         for &planned in self.cycle.atoms() {
             let operator = self.plan.operator_at(planned.positive_position());
@@ -2420,7 +2446,8 @@ where
             let (Some(subject), Some(object), Some(partition)) = (
                 solution.get(subject_slot),
                 solution.get(object_slot),
-                cycle_atom_partition(shape, self.rel, self.delta_run(planned.positive_position()))?,
+                cycle_atom_partition(shape, self.rel, self.delta_run(planned.positive_position()))
+                    .map_err(DictionaryError::Source)?,
             ) else {
                 solution.sources.truncate(original);
                 return Ok(false);
@@ -2443,12 +2470,15 @@ where
                 return Ok(false);
             };
             if capture_sources {
-                solution.sources.push(SourceRow {
-                    source: crate::clause::ReadSource::Evaluation,
-                    body_index: planned.body_index(),
-                    terms: partition.row(subject, object),
-                    row,
-                });
+                storage.push(
+                    &mut solution.sources,
+                    SourceRow {
+                        source: crate::clause::ReadSource::Evaluation,
+                        body_index: planned.body_index(),
+                        terms: partition.row(subject, object),
+                        row,
+                    },
+                )?;
             }
         }
         Ok(true)
@@ -2530,6 +2560,7 @@ where
 
 /// Freeze metadata advice before any task can warm an access path. Empty means
 /// this all-row, single-atom or Base-reading join needs no adaptive advice.
+#[cfg(test)]
 fn constant_pattern_counts<D: TermDictionary, const N: usize>(
     plan: &RulePlan<N>,
     rel: &RelationStore<D, N>,
@@ -2958,13 +2989,36 @@ where
     locals: usize,
 }
 
+/// Outer bindings are either an enclosing rule row or frozen exact identities
+/// that the proof already owns. The latter need no copied slot frame.
+#[derive(Clone, Copy)]
+enum GroupOuter<'a, I: TermIdentity, const N: usize>
+where
+    Arity<N>: StoreShape<N>,
+{
+    Slots(&'a SlotSolution<I, N>),
+    Frozen(&'a [I]),
+}
+
+impl<'a, I: TermIdentity, const N: usize> GroupOuter<'a, I, N>
+where
+    Arity<N>: StoreShape<N>,
+{
+    fn value(self, slot: usize) -> SlotValue<'a, I> {
+        match self {
+            Self::Slots(row) => row.value(slot),
+            Self::Frozen(ids) => SlotValue::Interned(ids[slot]),
+        }
+    }
+}
+
 /// What one probe of a negated conjunction needs besides the group itself.
 struct GroupProbe<'a, D: TermDictionary = TermInterner, const N: usize = 4>
 where
     Arity<N>: StoreShape<N>,
 {
     /// The enclosing rule's solution.
-    solution: &'a SlotSolution<D::Id, N>,
+    solution: GroupOuter<'a, D::Id, N>,
     /// The accumulated store.
     rel: &'a RelationStore<D, N>,
     /// The caller's guard evaluator.
@@ -4170,7 +4224,7 @@ where
                 for negation in &runtime.negations {
                     let (holds, negative) = negation.blocks(
                         GroupProbe {
-                            solution: &solution,
+                            solution: GroupOuter::Slots(&solution),
                             rel,
                             guards,
                             rule: entry.index,
@@ -6270,7 +6324,7 @@ mod tests {
                 calls: AtomicUsize::new(0),
             };
             let probe = GroupProbe {
-                solution: &frame,
+                solution: GroupOuter::Slots(&frame),
                 rel: &store,
                 guards: &guards,
                 rule: 0,

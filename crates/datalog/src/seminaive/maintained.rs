@@ -1106,7 +1106,7 @@ where
         let ids = state
             .rel
             .intern_terms(terms)
-            .map_err(|error| MaintenanceError::Failed(native_error(error)))?;
+            .map_err(|error| MaintenanceError::Failed(EvalError::from_dictionary(error)))?;
         if let Some(uses) = &mut state.native.as_mut().expect("native proof owner").term_uses {
             for id in ids {
                 if !uses.counts.contains_key(&id) {
@@ -1898,7 +1898,7 @@ where
                     .insert_terms_until_in(terms.map(DictionaryTerm::Id), memory, |cost| {
                         meter.allow(cost)
                     })
-                    .map_err(native_error)?;
+                    .map_err(EvalError::from_dictionary)?;
                 let core::ops::ControlFlow::Continue(inserted) = inserted else {
                     return meter.paused(state.report());
                 };
@@ -2110,7 +2110,7 @@ where
         state
             .rel
             .retire_empty_partition(terms)
-            .map_err(native_error)?;
+            .map_err(EvalError::from_dictionary)?;
         pending.retirement += 1;
     }
     if !pending.delta_gathered {
@@ -2216,11 +2216,4 @@ where
         .flush_metadata_retirement_in(memory)
         .map_err(EvalError::Storage)?;
     Ok(true)
-}
-
-fn native_error<E>(error: DictionaryError<E>) -> EvalError<E> {
-    match error {
-        DictionaryError::Source(error) => EvalError::Source(error),
-        DictionaryError::Storage(error) => EvalError::Storage(error),
-    }
 }

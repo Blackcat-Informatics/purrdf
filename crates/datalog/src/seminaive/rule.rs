@@ -8,6 +8,7 @@ use super::{
     RoundSnapshot, RuleEntry, SlotSolution, StepGovernor, TermDictionary, TermId, TermIdentity,
     emit_solution, evidence::RuleEvidence, exchange, factors, guards, join, ordered,
 };
+use crate::allocation::JoinMemory;
 use crate::store::{Arity, StoreShape};
 
 #[derive(Debug)]
@@ -28,6 +29,7 @@ where
     Arity<N>: StoreShape<N>,
 {
     inputs: std::vec::IntoIter<SlotSolution<I, N>>,
+    input_capacity: usize,
     active: Option<SlotSolution<I, N>>,
     head: usize,
 }
@@ -38,6 +40,7 @@ where
 {
     fn new(inputs: Vec<SlotSolution<I, N>>) -> Self {
         Self {
+            input_capacity: inputs.capacity(),
             inputs: inputs.into_iter(),
             active: None,
             head: 0,
@@ -81,6 +84,22 @@ where
         strategy: JoinStrategy,
         full_counts: &[Option<usize>],
     ) -> Result<Self, EvalError<D::Error>> {
+        Self::new_in(
+            entry,
+            snapshot,
+            strategy,
+            full_counts,
+            &mut JoinMemory::Resident,
+        )
+    }
+
+    pub(super) fn new_in<D: TermDictionary<Id = I>>(
+        entry: RuleEntry<'r, N>,
+        snapshot: RoundSnapshot<'_, D, N>,
+        strategy: JoinStrategy,
+        full_counts: &[Option<usize>],
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<Self, EvalError<D::Error>> {
         snapshot
             .rel
             .interner()
@@ -110,8 +129,8 @@ where
             Phase::Ordered(ordered::Frame::new(entry, join, strategy)?)
         } else {
             Phase::Positive(
-                join::Frame::new(entry.plan, join, strategy, Some(full_counts))
-                    .map_err(EvalError::Source)?,
+                join::Frame::new_in(entry.plan, join, strategy, Some(full_counts), storage)
+                    .map_err(EvalError::from_dictionary)?,
             )
         };
         Ok(Self {
@@ -167,6 +186,36 @@ where
         governor: &mut StepGovernor<'_>,
         evidence: &mut Option<&mut dyn RuleEvidence<D, N>>,
     ) -> Result<(), EvalError<D::Error>> {
+        self.advance_in(
+            entry,
+            snapshot,
+            guards,
+            governor,
+            evidence,
+            &mut JoinMemory::Resident,
+        )
+    }
+
+    pub(super) fn advance_in<D: TermDictionary<Id = I>>(
+        &mut self,
+        entry: RuleEntry<'r, N>,
+        snapshot: RoundSnapshot<'_, D, N>,
+        guards: &dyn GuardEvaluator<D, N>,
+        governor: &mut StepGovernor<'_>,
+        evidence: &mut Option<&mut dyn RuleEvidence<D, N>>,
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<(), EvalError<D::Error>> {
+        let accounted = matches!(storage, JoinMemory::Original(_));
+        debug_assert!(
+            !accounted
+                || (entry.runtime.guards.is_empty()
+                    && entry.runtime.negated.is_empty()
+                    && entry.runtime.negations.is_empty()
+                    && snapshot.probe.is_none()
+                    && snapshot.assumed.is_empty()
+                    && evidence.is_none()),
+            "the original-account round policy is for closed positive implications",
+        );
         snapshot
             .rel
             .interner()
@@ -207,8 +256,8 @@ where
                 }
                 Phase::Positive(frame) => {
                     frame
-                        .advance(entry.plan, join, governor)
-                        .map_err(EvalError::Source)?;
+                        .advance_in(entry.plan, join, governor, storage)
+                        .map_err(EvalError::from_dictionary)?;
                     if !frame.is_complete() {
                         break;
                     }
@@ -219,7 +268,7 @@ where
                     };
                     self.phase = Phase::Guards(guards::Body::new(
                         0..entry.runtime.guards.len(),
-                        frame.into_output(),
+                        frame.into_output_in(storage)?,
                     ));
                 }
                 Phase::Ordered(frame) => {
@@ -285,11 +334,15 @@ where
                         state.head = 0;
                     }
                     let Some(input) = &state.active else {
+                        let bytes = state.input_capacity * size_of::<SlotSolution<I, N>>();
                         self.phase = Phase::Complete;
+                        storage.release_bytes(bytes)?;
                         continue;
                     };
                     let Some(head) = entry.runtime.head.get(state.head) else {
-                        state.active = None;
+                        if let Some(input) = state.active.take() {
+                            input.release_in(storage)?;
+                        }
                         continue;
                     };
                     if snapshot

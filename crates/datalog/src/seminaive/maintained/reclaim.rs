@@ -5,7 +5,7 @@
 
 use super::{
     Admission, Arity, EvalError, FixpointState, Memory, RowSet, StorageError, StoreShape,
-    TermDictionary, TermIdentity, flush_retired_bytes, native_error, reserve_array_in,
+    TermDictionary, TermIdentity, flush_retired_bytes, reserve_array_in,
 };
 use purrdf_lex::walk::HeapSortFrame;
 
@@ -131,7 +131,7 @@ impl<I: TermIdentity> Frame<I> {
                     if !allow(1) {
                         return Ok(false);
                     }
-                    release(state.rel.interner_mut(), id).map_err(native_error)?;
+                    release(state.rel.interner_mut(), id).map_err(EvalError::from_dictionary)?;
                     assert!(uses.zero.remove(&id));
                     self.cursor += 1;
                 }

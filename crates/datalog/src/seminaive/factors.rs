@@ -441,7 +441,7 @@ where
         for &index in &factor.negations {
             let (holds, negative) = entry.runtime.negations[index].blocks(
                 GroupProbe {
-                    solution: &solution,
+                    solution: super::GroupOuter::Slots(&solution),
                     rel: snapshot.rel,
                     guards: &NoGuards,
                     rule: entry.index,
@@ -1138,7 +1138,7 @@ where
         {
             let (blocked, negative) = group.blocks(
                 GroupProbe {
-                    solution: &empty,
+                    solution: super::GroupOuter::Slots(&empty),
                     rel: snapshot.rel,
                     guards: &NoGuards,
                     rule: entry.index,

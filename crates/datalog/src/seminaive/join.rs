@@ -25,33 +25,54 @@ impl<I: TermIdentity, const N: usize> SlotSolution<I, N>
 where
     Arity<N>: StoreShape<N>,
 {
-    /// The original-account path is a positive, unseeded body and does not
-    /// capture source rows. Only a wide native substitution owns payload.
-    pub(super) fn clone_in(&self, storage: &mut JoinMemory<'_, '_>) -> Result<Self, StorageError> {
-        if self.bindings.spilled()
-            && let JoinMemory::Original(_) = storage
-        {
-            debug_assert!(self.sources.is_empty() && self.computed.is_empty());
+    /// Copy a positive-row payload through its original account. Reserve
+    /// room for the adjacent atom's provenance in the same allocation.
+    pub(super) fn clone_in(
+        &self,
+        additional_sources: usize,
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<Self, StorageError> {
+        let JoinMemory::Original(memory) = storage else {
+            return Ok(self.clone());
+        };
+        debug_assert_eq!(self.computed.as_slice(), &[]);
+        let bindings = if self.bindings.spilled() {
             let mut slots = Vec::new();
-            storage.reserve(&mut slots, self.bindings.len())?;
+            memory.reserve(&mut slots, self.bindings.len())?;
             slots.extend_from_slice(&self.bindings);
-            let mut copy = Self::empty(0);
-            copy.bindings = SmallVec::from_vec(slots);
-            return Ok(copy);
+            SmallVec::from_vec(slots)
+        } else {
+            self.bindings.clone()
+        };
+        let mut sources = Vec::new();
+        let required = self
+            .sources
+            .len()
+            .checked_add(additional_sources)
+            .ok_or(StorageError::SizeOverflow)?;
+        if required != 0 {
+            memory.reserve(&mut sources, required)?;
+            sources.extend_from_slice(&self.sources);
         }
-        Ok(self.clone())
+        Ok(Self {
+            bindings,
+            sources,
+            computed: Vec::new(),
+            negative_evidence: self.negative_evidence,
+        })
     }
 
-    pub(super) fn spill_bytes(&self) -> usize {
-        if self.bindings.spilled() {
+    pub(super) fn owned_payload_bytes(&self) -> usize {
+        let bindings = if self.bindings.spilled() {
             self.bindings.capacity() * size_of::<Option<I>>()
         } else {
             0
-        }
+        };
+        bindings + self.sources.capacity() * size_of::<super::SourceRow<I, N>>()
     }
 
     pub(super) fn release_in(self, storage: &mut JoinMemory<'_, '_>) -> Result<(), StorageError> {
-        let bytes = self.spill_bytes();
+        let bytes = self.owned_payload_bytes();
         drop(self);
         storage.release_bytes(bytes)
     }
@@ -64,13 +85,13 @@ pub(super) fn release_rows<I: TermIdentity, const N: usize>(
 where
     Arity<N>: StoreShape<N>,
 {
-    let spills = if let JoinMemory::Original(_) = storage {
-        rows.iter().map(SlotSolution::spill_bytes).sum()
+    let payload = if let JoinMemory::Original(_) = storage {
+        rows.iter().map(SlotSolution::owned_payload_bytes).sum()
     } else {
         0
     };
     storage.release(rows)?;
-    storage.release_bytes(spills)
+    storage.release_bytes(payload)
 }
 
 fn initial<D: TermDictionary, const N: usize>(
