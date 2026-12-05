@@ -39,6 +39,15 @@ pub enum DictionaryTerm<'a, I: TermIdentity> {
     Surface(&'a str),
 }
 
+/// Compare opaque dictionary ordinals after validating both caller terms.
+pub(crate) fn compare_identity_terms<'a, I: TermIdentity, E>(
+    left: DictionaryTerm<'a, I>,
+    right: DictionaryTerm<'a, I>,
+    mut identity: impl FnMut(DictionaryTerm<'a, I>) -> Result<I, E>,
+) -> Result<Ordering, E> {
+    Ok(identity(left)?.cmp(&identity(right)?))
+}
+
 impl<'a, I: TermIdentity> DictionaryTerm<'a, I> {
     /// Pin an original dictionary spelling at an explicit lexical boundary.
     ///

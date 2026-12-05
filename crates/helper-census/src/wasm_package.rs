@@ -21,6 +21,10 @@ const CASES: &[(&str, &[&str])] = &[
         &["reasoning errors retain native handles across direct and query exports"],
     ),
     (
+        "chase-admission.test.mjs",
+        &["source-bound OWL chase admits through the packaged host route"],
+    ),
+    (
         "roundtrip.test.mjs",
         &[
             "literal_component_native_error_transport",

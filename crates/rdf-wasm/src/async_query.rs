@@ -3572,7 +3572,7 @@ enum OptionShape {
 }
 
 /// Every option key an asynchronous operation reads, and its shape.
-const OPTION_SHAPES: [(&str, OptionShape); 33] = [
+const OPTION_SHAPES: [(&str, OptionShape); 34] = [
     ("now", OptionShape::Text),
     ("entropySeed", OptionShape::Limit),
     ("base", OptionShape::Text),
@@ -3606,6 +3606,7 @@ const OPTION_SHAPES: [(&str, OptionShape); 33] = [
     ("maxStoredFacts", OptionShape::Limit),
     ("maxJoinSteps", OptionShape::Limit),
     ("maxTermArenaBytes", OptionShape::Limit),
+    ("maxChaseAnalysisWork", OptionShape::Limit),
 ];
 
 /// The shape of option `key`, or `None` for a key no operation reads.
@@ -3732,6 +3733,7 @@ impl AsyncOperationKind {
                     "maxStoredFacts",
                     "maxJoinSteps",
                     "maxTermArenaBytes",
+                    "maxChaseAnalysisWork",
                 ],
                 true,
                 Some("regime"),
@@ -4299,6 +4301,9 @@ impl AsyncJobOptions {
                 }
                 ("maxTermArenaBytes", OptionValue::Limit(limit)) => {
                     options.closure.max_term_arena_bytes = Some(limit);
+                }
+                ("maxChaseAnalysisWork", OptionValue::Limit(limit)) => {
+                    options.closure.max_chase_analysis_work = Some(limit);
                 }
                 ("accept", OptionValue::Text(text)) => options.accept = Some(text),
                 ("provenanceNamespace", OptionValue::Provenance { prefix, iri }) => {

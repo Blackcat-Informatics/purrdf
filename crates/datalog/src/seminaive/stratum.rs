@@ -3,12 +3,13 @@
 
 //! One stratum's original delta, round and publication owners across refusal.
 
+use super::frozen::FrozenProgram;
 use super::{
-    BudgetResource, Delta, EvalError, Executable, FixpointState, RoundControl, RoundSnapshot,
-    RuleEntry, RuleRuntime, StratumRun, TermDictionary, TermId, TermIdentity, check_budget, commit,
-    evidence::RuleEvidence, is_stopped, round,
+    BudgetResource, Delta, DeltaIndexes, DictionaryError, EvalError, Executable, FixpointState,
+    RoundControl, RoundSnapshot, RuleEntry, RuleRuntime, StopSignal, StratumRun, TermDictionary,
+    TermId, TermIdentity, check_budget, commit, evidence::RuleEvidence, is_stopped, round,
 };
-use crate::store::{Arity, StoreShape};
+use crate::store::{Arity, DeltaPreparation, StoreShape};
 use purrdf_lex::allocation::{Admission, Memory, Resident};
 
 #[derive(Debug)]
@@ -17,9 +18,14 @@ where
     Arity<N>: StoreShape<N>,
 {
     Ready,
-    Evaluating(round::Frame<'r, I, N>),
+    Evaluating {
+        frame: round::Frame<'r, I, N>,
+        delta_bytes: usize,
+    },
     Publishing(commit::Frame<'r, I, N>),
-    Evidence { had_facts: bool },
+    Evidence {
+        had_facts: bool,
+    },
     Complete,
 }
 
@@ -29,13 +35,24 @@ pub(super) struct Frame<'r, I: TermIdentity = TermId, const N: usize = 4>
 where
     Arity<N>: StoreShape<N>,
 {
-    exe: &'r Executable<N>,
-    runtimes: &'r [RuleRuntime<N>],
-    stratum: usize,
+    rules: RulePass<'r, N>,
     delta: Delta,
     first_round: bool,
     round_lo: u64,
     phase: Phase<'r, I, N>,
+}
+
+#[derive(Debug)]
+enum RulePass<'r, const N: usize>
+where
+    Arity<N>: StoreShape<N>,
+{
+    Stratum {
+        exe: &'r Executable<N>,
+        runtimes: &'r [RuleRuntime<N>],
+        stratum: usize,
+    },
+    Frozen(&'r FrozenProgram<'r, N>),
 }
 
 impl<'r, I: TermIdentity, const N: usize> Frame<'r, I, N>
@@ -48,10 +65,29 @@ where
         stratum: usize,
         state: &FixpointState<D, N>,
     ) -> Self {
+        Self::with_rules(
+            RulePass::Stratum {
+                exe,
+                runtimes,
+                stratum,
+            },
+            state,
+        )
+    }
+
+    pub(super) fn new_frozen<D: TermDictionary<Id = I>>(
+        program: &'r FrozenProgram<'r, N>,
+        state: &FixpointState<D, N>,
+    ) -> Self {
+        Self::with_rules(RulePass::Frozen(program), state)
+    }
+
+    fn with_rules<D: TermDictionary<Id = I>>(
+        rules: RulePass<'r, N>,
+        state: &FixpointState<D, N>,
+    ) -> Self {
         Self {
-            exe,
-            runtimes,
-            stratum,
+            rules,
             delta: Delta::all(state.rel.row_slots()),
             first_round: true,
             round_lo: state.rel.row_slots(),
@@ -86,6 +122,7 @@ where
         memory: &mut Memory<'_, A>,
     ) -> Result<(), EvalError<D::Error>> {
         check_budget(state)?;
+        let governed = matches!(self.rules, RulePass::Frozen(_));
         loop {
             match &mut self.phase {
                 Phase::Ready => {
@@ -94,26 +131,46 @@ where
                             report: state.report(),
                         });
                     }
-                    let entries: Vec<_> = self
-                        .exe
-                        .stratum_rule_indices(self.stratum)
-                        .iter()
-                        .filter_map(|&index| {
-                            let (rule, plan) = self.exe.rule_entry(index);
-                            (self.first_round || !plan.positive().is_empty()).then_some(RuleEntry {
-                                index,
-                                rule,
-                                plan,
-                                runtime: &self.runtimes[index],
-                                delta: self.delta,
+                    let entries: Vec<_> = match self.rules {
+                        RulePass::Stratum {
+                            exe,
+                            runtimes,
+                            stratum,
+                        } => exe
+                            .stratum_rule_indices(stratum)
+                            .iter()
+                            .filter_map(|&index| {
+                                let (rule, plan) = exe.rule_entry(index);
+                                (self.first_round || !plan.positive().is_empty()).then_some(
+                                    RuleEntry {
+                                        index,
+                                        rule,
+                                        plan,
+                                        runtime: &runtimes[index],
+                                        delta: self.delta,
+                                    },
+                                )
                             })
-                        })
-                        .collect();
+                            .collect(),
+                        RulePass::Frozen(program) => {
+                            memory.collect(program.entries(self.delta, self.first_round))?
+                        }
+                    };
                     if entries.is_empty() {
+                        if governed {
+                            memory.release_vec(entries)?;
+                        }
                         self.phase = Phase::Complete;
                         continue;
                     }
-                    let frame = round::Frame::new(
+                    let before = memory.admitted_bytes();
+                    let indexes = if governed {
+                        Some(frozen_delta(self.delta, state, memory, run.stop)?)
+                    } else {
+                        None
+                    };
+                    let delta_bytes = memory.admitted_bytes() - before;
+                    let frame = round::Frame::with_indexes(
                         &entries,
                         RoundSnapshot {
                             probe: None,
@@ -122,12 +179,19 @@ where
                             assumed: &purrdf_core::FastSet::default(),
                             delta_indexes: None,
                         },
+                        indexes,
                     )?;
+                    let frame = if governed {
+                        memory.release_vec(entries)?;
+                        frame.with_analysis_work()
+                    } else {
+                        frame
+                    };
                     self.round_lo = state.rel.row_slots();
                     self.first_round = false;
-                    self.phase = Phase::Evaluating(frame);
+                    self.phase = Phase::Evaluating { frame, delta_bytes };
                 }
-                Phase::Evaluating(frame) => {
+                Phase::Evaluating { frame, .. } => {
                     let before = frame.successful_steps();
                     frame.advance(
                         RoundSnapshot {
@@ -142,16 +206,23 @@ where
                         state.allowance(),
                         RoundControl {
                             guards: run.guards,
-                            stop: None,
+                            stop: if governed { run.stop } else { None },
                         },
                         evidence,
                     )?;
                     state.join_steps = state
                         .join_steps
                         .saturating_add(frame.successful_steps().saturating_sub(before));
+                    if frame.stopped() {
+                        return Err(EvalError::Stopped {
+                            report: state.report(),
+                        });
+                    }
                     if frame.refused() {
                         let mut report = state.report();
-                        report.join_steps = report.join_steps.saturating_add(1);
+                        if !governed {
+                            report.join_steps = report.join_steps.saturating_add(1);
+                        }
                         return Err(EvalError::BudgetExhausted {
                             resource: BudgetResource::JoinSteps,
                             report,
@@ -159,11 +230,15 @@ where
                     }
                     debug_assert!(frame.is_complete());
                     check_budget(state)?;
-                    let Phase::Evaluating(frame) = std::mem::replace(&mut self.phase, Phase::Ready)
+                    let Phase::Evaluating { frame, delta_bytes } =
+                        std::mem::replace(&mut self.phase, Phase::Ready)
                     else {
                         unreachable!("the original round just completed")
                     };
                     let buffer = frame.into_buffer(&state.rel)?;
+                    if delta_bytes != 0 {
+                        memory.release_bytes(delta_bytes)?;
+                    }
                     self.phase = if buffer.is_empty() {
                         Phase::Evidence { had_facts: false }
                     } else {
@@ -171,10 +246,31 @@ where
                     };
                 }
                 Phase::Publishing(frame) => {
-                    assert!(
-                        frame.advance_until(state, memory, |_| true)?,
-                        "unlimited publication completes its original winners"
-                    );
+                    let mut remaining = state.allowance();
+                    let mut stopped = false;
+                    let published = frame.advance_until(state, memory, |cost| {
+                        if !governed {
+                            return true;
+                        }
+                        stopped = is_stopped(run.stop);
+                        let cost = cost as u64;
+                        if stopped || cost > remaining {
+                            return false;
+                        }
+                        remaining -= cost;
+                        true
+                    });
+                    state.join_steps += state.allowance() - remaining;
+                    if !published? {
+                        let report = state.report();
+                        if stopped {
+                            return Err(EvalError::Stopped { report });
+                        }
+                        return Err(EvalError::BudgetExhausted {
+                            resource: BudgetResource::JoinSteps,
+                            report,
+                        });
+                    }
                     check_budget(state)?;
                     self.phase = Phase::Evidence { had_facts: true };
                 }
@@ -197,5 +293,96 @@ where
                 Phase::Complete => return Ok(()),
             }
         }
+    }
+}
+
+/// A frozen implication is complete-only. Its private delta is charged to
+/// the proof's owner and dies at the round boundary, before any next delta.
+fn frozen_delta<D: TermDictionary, A: Admission + ?Sized, const N: usize>(
+    delta: Delta,
+    state: &mut FixpointState<D, N>,
+    memory: &mut Memory<'_, A>,
+    stop: Option<&dyn StopSignal>,
+) -> Result<DeltaIndexes<D::Id>, EvalError<D::Error>>
+where
+    Arity<N>: StoreShape<N>,
+{
+    let mut indexes = DeltaIndexes::empty();
+    if delta == Delta::all(state.rel.row_slots()) {
+        return Ok(indexes);
+    }
+    let mut build = DeltaPreparation::new(delta.lo..delta.hi, true);
+    let mut remaining = state.allowance();
+    let mut stopped = false;
+    let ready = build
+        .resume(&state.rel, memory, |cost| {
+            stopped = is_stopped(stop);
+            let cost = cost as u64;
+            if stopped || cost > remaining {
+                return false;
+            }
+            remaining -= cost;
+            true
+        })
+        .map_err(|error| match error {
+            DictionaryError::Source(cause) => EvalError::Source(cause),
+            DictionaryError::Storage(cause) => EvalError::Storage(cause),
+        })?;
+    state.join_steps += state.allowance() - remaining;
+    if !ready {
+        let report = state.report();
+        if stopped {
+            return Err(EvalError::Stopped { report });
+        }
+        return Err(EvalError::BudgetExhausted {
+            resource: BudgetResource::JoinSteps,
+            report,
+        });
+    }
+    indexes.push_in(delta, build.finish(), memory)?;
+    Ok(indexes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::seminaive::EvalOptions;
+    use crate::store::{RelationStore, TAIL_SEAL_THRESHOLD};
+
+    #[test]
+    fn frozen_delta_refusal_does_not_report_unused_work_as_spent() {
+        let mut store = RelationStore::new();
+        store.insert("<prefix>", "<p>", "<o>", "").unwrap();
+        for index in 0..TAIL_SEAL_THRESHOLD {
+            store
+                .insert(&format!("<s/{index}>"), "<p>", "<o>", "")
+                .unwrap();
+        }
+        let delta = Delta {
+            lo: 1,
+            hi: store.row_slots(),
+        };
+        let mut spent = 0;
+        let mut probe = DeltaPreparation::new(delta.lo..delta.hi, true);
+        assert!(
+            !probe
+                .resume(&store, &mut Memory::new(&mut Resident), |cost| {
+                    if cost > 1 {
+                        return false;
+                    }
+                    spent += cost as u64;
+                    true
+                })
+                .unwrap()
+        );
+        drop(probe);
+        let opts = EvalOptions::default().with_max_join_steps(spent + 1);
+        let mut state = FixpointState::seeded(store, opts);
+        let error =
+            frozen_delta(delta, &mut state, &mut Memory::new(&mut Resident), None).unwrap_err();
+        assert!(
+            matches!(error, EvalError::BudgetExhausted { resource: BudgetResource::JoinSteps, report }
+            if report.join_steps() == spent && report.join_steps() < report.join_step_limit())
+        );
     }
 }

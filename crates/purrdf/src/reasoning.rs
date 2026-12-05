@@ -8,10 +8,11 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use purrdf_datalog::chase::AnalysisLimits;
 use purrdf_datalog::seminaive::{BudgetReport, EvalOptions};
 use purrdf_entail::{
     Construct, EntailError, ImportMap, Materialization, QNode, QTriple, ReasoningReport, Regime,
-    RuleSet, materialize_combined_until,
+    RuleSet, materialize_combined_source_bound_until, materialize_combined_until,
 };
 use purrdf_rdf::{
     DatasetView, RdfDataset, RdfDatasetBuilder, RdfDiagnostic, RdfQuad, RdfTerm, SparqlRequest,
@@ -545,6 +546,7 @@ pub struct EntailmentClosure<'a> {
     imports: &'a ImportMap,
     /// The evaluation limits the closure is materialized under.
     limits: EvalOptions,
+    source_bound_work: Option<u64>,
 }
 
 impl<'a> EntailmentClosure<'a> {
@@ -557,6 +559,18 @@ impl<'a> EntailmentClosure<'a> {
             entailment,
             imports,
             limits: EvalOptions::default(),
+            source_bound_work: None,
+        }
+    }
+
+    /// Select OWL Direct with source-bound combined-chase admission and an
+    /// explicit analysis work ceiling. Without this selection, OWL Direct
+    /// retains its original weak-acyclicity admission.
+    #[must_use]
+    pub fn owl_direct_source_bound(imports: &'a ImportMap, analysis_work: u64) -> Self {
+        Self {
+            source_bound_work: Some(analysis_work),
+            ..Self::new(QueryEntailment::OwlDirect, imports)
         }
     }
 
@@ -621,7 +635,7 @@ fn close_premise<D: DatasetView>(
                     .map_err(EntailError::SourceRead)?
                     .is_empty()
             {
-                return close_lane(dataset, closure.entailment, pattern, &closure.limits, stop);
+                return close_lane(dataset, closure, pattern, stop);
             }
             let premise = dataset_from_view(dataset)?;
             let merged = purrdf_entail::resolve_imports(&premise, imports)
@@ -629,9 +643,8 @@ fn close_premise<D: DatasetView>(
             let resolved = merged.is_some() || !imports.imported_iris(&premise).is_empty();
             let run = close_lane(
                 merged.as_deref().unwrap_or(&premise),
-                closure.entailment,
+                closure,
                 pattern,
-                &closure.limits,
                 stop,
             )
             .map_err(ReasoningError::with_read_error);
@@ -664,17 +677,17 @@ fn close_premise<D: DatasetView>(
 /// the combined approach was tried first and declined.
 fn close_lane<D: DatasetView>(
     dataset: &D,
-    entailment: QueryEntailment<'_>,
+    closure: &EntailmentClosure<'_>,
     pattern: &[QTriple],
-    limits: &EvalOptions,
     stop: Option<&Arc<dyn purrdf_datalog::StopSignal>>,
 ) -> Result<Closed, ReasoningError<D::ReadError>> {
+    let limits = &closure.limits;
     let plain = |(dataset, report): (Arc<RdfDataset>, ReasoningReport)| Closed {
         dataset,
         report,
         surrogates: None,
     };
-    let closed = match entailment {
+    let closed = match closure.entailment {
         // Simple runs no fixpoint (it cannot be stopped), so it builds its owned closure
         // directly; the reasoning lanes seed from the view with no rebuild.
         QueryEntailment::Simple => plain((dataset_from_view(dataset)?, simple_report())),
@@ -702,7 +715,16 @@ fn close_lane<D: DatasetView>(
             limits,
             stop,
         )?),
-        QueryEntailment::OwlDirect => match materialize_combined_until(dataset, pattern, stop)? {
+        QueryEntailment::OwlDirect => match match closure.source_bound_work {
+            Some(work) => materialize_combined_source_bound_until(
+                dataset,
+                pattern,
+                AnalysisLimits { work },
+                limits,
+                stop,
+            ),
+            None => materialize_combined_until(dataset, pattern, stop),
+        }? {
             Some(combined) => Closed {
                 dataset: combined.dataset,
                 report: combined.report,
