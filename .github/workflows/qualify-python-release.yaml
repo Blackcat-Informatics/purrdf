@@ -408,8 +408,8 @@ jobs:
               export PATH="$rust_runtime/bin:$wheel_tools/tools/bin:$PATH"
               test -f "$PURRDF_RELEASE_SOURCE/Cargo.lock"
               # release-download: python-linux-wheel-cargo-dependencies
-              cargo fetch --locked --target "$RUST_TARGET" \
-                --manifest-path "$PURRDF_RELEASE_SOURCE/Cargo.toml"
+              # Every lockfile and platform: the wheel build re-runs the same fetch offline.
+              python3 "$PURRDF_RELEASE_SOURCE/scripts/fetch-locked-deps.py"
               export CARGO_NET_OFFLINE=true
               bash scripts/build-python-release-wheel.sh "$RUST_TARGET" "$WHEEL_PLATFORM" \
                 "$RELEASE_VERSION" "$minimum" "$newer" "$current"
@@ -425,8 +425,8 @@ jobs:
         run: |
           test -f "$PURRDF_RELEASE_SOURCE/Cargo.lock"
           # release-download: python-native-wheel-cargo-dependencies
-          cargo fetch --locked --target "$RUST_TARGET" \
-            --manifest-path "$PURRDF_RELEASE_SOURCE/Cargo.toml"
+          # Every lockfile and platform: the wheel build re-runs the same fetch offline.
+          python3 "$PURRDF_RELEASE_SOURCE/scripts/fetch-locked-deps.py"
           printf 'CARGO_NET_OFFLINE=true\n' >> "$GITHUB_ENV"
       - if: matrix.image == ''
         name: Install the verified uv qualification runtime
