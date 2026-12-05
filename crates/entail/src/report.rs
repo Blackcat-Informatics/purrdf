@@ -1277,6 +1277,11 @@ impl purrdf_hash::error::StructuredError for ReasoningReport {
 }
 
 impl ReasoningReport {
+    pub(crate) fn with_chase_termination(mut self, termination: &ChaseTermination) -> Self {
+        self.termination = TerminationCertificate::of_chase(termination);
+        self
+    }
+
     /// A report holding exactly these facts.
     ///
     /// The one constructor every other one goes through, and the reason a

@@ -260,6 +260,13 @@ entailment workflows; their native jobs and test bodies carry them. Coordinate
 jobs run the cases that need no host source, where a default clock or entropy
 read is refused.
 
+`chase-admission.test.mjs` exercises the package-only `maxChaseAnalysisWork`
+option through the actual asynchronous OWL Direct query. Select
+`source-bound OWL chase admits through the packaged host route` against fresh
+`make wasm-pkg` output. The fixture is shared with the native governed
+entailment test. It checks the same anonymous ASK answer and certificate
+criterion and law, the unchanged default, and the typed zero-work refusal.
+
 Runner preflight exercises planted failure, rejected flags and sealed host
 imports. After preflight, `PURRDF_TEST_REQUIRE_EXACT=1` requires each named case
 exactly once; missing, ignored, duplicate or skipped selections fail.

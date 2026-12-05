@@ -140,7 +140,10 @@ pub(crate) mod surrogates;
 pub(crate) mod vocab;
 
 pub use calculus::calculus_program;
-pub use combined::{CombinedMaterialization, materialize_combined, materialize_combined_until};
+pub use combined::{
+    CombinedMaterialization, materialize_combined, materialize_combined_source_bound_until,
+    materialize_combined_until,
+};
 pub use engine::rdfs::{
     RdfsConclusion, RdfsNamedResult, RdfsPause, RdfsProgress, RdfsSession, RdfsSessionError,
 };

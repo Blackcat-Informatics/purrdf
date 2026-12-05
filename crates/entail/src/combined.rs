@@ -98,8 +98,11 @@ use std::sync::Arc;
 
 use purrdf_core::{BlankScope, DatasetView, RdfDataset, RdfDatasetBuilder, TermValue};
 use purrdf_datalog::StopSignal;
-use purrdf_datalog::chase::{AnalysisLimits, ChaseError, TerminationError, certify_with};
+use purrdf_datalog::chase::{
+    AnalysisLimits, ChaseError, TerminationError, certify_with, prepare_source_chase,
+};
 use purrdf_datalog::clause::{ClauseAtom, ClauseTerm, DlClause, HeadDisjunct};
+use purrdf_datalog::seminaive::EvalOptions;
 use purrdf_datalog::store::RelationStore;
 
 use crate::engine::surface_of;
@@ -286,27 +289,55 @@ pub fn materialize_combined_until<D: DatasetView>(
     query_bgp: &[QTriple],
     stop: Option<&Arc<dyn StopSignal>>,
 ) -> Result<Option<CombinedMaterialization>, EntailError<D::ReadError>> {
+    combined(ds, query_bgp, None, stop)
+}
+
+/// Opt in to bounded, source-specific admission for combined OWL reasoning.
+/// The lowered chase runs only against the owned seed that was certified.
+/// Unsupported ontologies or an inconclusive structural proof return `None`.
+/// The completed report includes the criterion that admitted the chase.
+///
+/// # Errors
+/// Returns typed work, storage and stop refusals and the original reasoning errors.
+pub fn materialize_combined_source_bound_until<D: DatasetView>(
+    ds: &D,
+    query_bgp: &[QTriple],
+    admission: AnalysisLimits,
+    execution: &EvalOptions,
+    stop: Option<&Arc<dyn StopSignal>>,
+) -> Result<Option<CombinedMaterialization>, EntailError<D::ReadError>> {
+    combined(ds, query_bgp, Some((admission, execution)), stop)
+}
+
+fn combined<D: DatasetView>(
+    ds: &D,
+    query_bgp: &[QTriple],
+    source_bound: Option<(AnalysisLimits, &EvalOptions)>,
+    stop: Option<&Arc<dyn StopSignal>>,
+) -> Result<Option<CombinedMaterialization>, EntailError<D::ReadError>> {
     ds.checked_read(|ds| {
         let Some(clauses) = lower_horn_tbox(ds)? else {
             return Ok(None);
         };
-        let certificate = match certify_with(
-            &clauses,
-            purrdf_lex::allocation::Resident,
-            AnalysisLimits::default(),
-            stop.map(|stop| &**stop as &dyn StopSignal),
-        ) {
-            Ok(certificate) => certificate,
-            Err(TerminationError::Uncertified(_)) => return Ok(None),
-            Err(error) => return Err(super::engine::chase_error(ChaseError::Termination(error))),
-        };
-        let prepared = certificate
-            .prepare(
-                &clauses,
-                AnalysisLimits::default(),
-                stop.map(|stop| &**stop as &dyn StopSignal),
+        let signal = stop.map(|stop| &**stop as &dyn StopSignal);
+        let prepared = if source_bound.is_none() {
+            let limit = AnalysisLimits::default();
+            let certificate =
+                match certify_with(&clauses, purrdf_lex::allocation::Resident, limit, signal) {
+                    Ok(certificate) => certificate,
+                    Err(TerminationError::Uncertified(_)) => return Ok(None),
+                    Err(error) => {
+                        return Err(super::engine::chase_error(ChaseError::Termination(error)));
+                    }
+                };
+            Some(
+                certificate
+                    .prepare(&clauses, limit, signal)
+                    .map_err(|error| super::engine::chase_error(ChaseError::Termination(error)))?,
             )
-            .map_err(|error| super::engine::chase_error(ChaseError::Termination(error)))?;
+        } else {
+            None
+        };
 
         let result = (|| {
             // The whole-vocabulary augmentation of the NAMED part is unchanged: it is already
@@ -315,16 +346,20 @@ pub fn materialize_combined_until<D: DatasetView>(
             // report too, because the chase step below is a STRICT EXTENSION within a fragment this
             // function already certified terminating — it adds facts, it never revokes the
             // named-part guarantee the reused report already states.
-            let (named_dataset, report) = materialize_dl_reported_until(ds, query_bgp, stop)?;
-
             if clauses.is_empty() {
+                let (dataset, report) = materialize_dl_reported_until(ds, query_bgp, stop)?;
                 // No existential axiom at all: there is nothing for the chase to add.
                 return Ok(Some(CombinedMaterialization {
-                    dataset: named_dataset,
+                    dataset,
                     report,
                     surrogates: BTreeSet::new(),
                 }));
             }
+            let named = if prepared.is_some() {
+                Some(materialize_dl_reported_until(ds, query_bgp, stop)?)
+            } else {
+                None
+            };
 
             // Seed the restricted chase from the dataset's own default-graph facts, recording the
             // surface -> value dictionary this run needs to read a NAMED term back afterward (a
@@ -344,18 +379,54 @@ pub fn materialize_combined_until<D: DatasetView>(
                 by_surface.entry(ss.clone()).or_insert(s);
                 by_surface.entry(ps.clone()).or_insert(p);
                 by_surface.entry(os.clone()).or_insert(o);
-                let _ = edb.insert(&ss, &ps, &os, RelationStore::DEFAULT_GRAPH);
+                edb.insert(&ss, &ps, &os, RelationStore::DEFAULT_GRAPH)
+                    .map_err(|error| super::engine::chase_error(ChaseError::from(error)))?;
             }
 
-            let outcome = prepared.chase_with(
-                edb,
-                &purrdf_datalog::seminaive::EvalOptions::default(),
-                stop.map(|stop| &**stop as &dyn StopSignal),
-            );
+            let outcome = if let Some((admission, execution)) = source_bound {
+                // This boundary has no external revision label. The certificate
+                // still binds the complete lowered program and the exact native seed.
+                let bound = match prepare_source_chase(
+                    &clauses,
+                    edb,
+                    [0; 32],
+                    purrdf_lex::allocation::Resident,
+                    admission,
+                    signal,
+                ) {
+                    Ok(bound) => bound,
+                    Err(TerminationError::RestrictedJointUncertified { .. }) => return Ok(None),
+                    Err(error) => {
+                        return Err(super::engine::chase_error(ChaseError::Termination(error)));
+                    }
+                };
+                let session = bound.start(execution).map_err(super::engine::chase_error)?;
+                match session.advance(signal) {
+                    Ok(purrdf_datalog::chase::ChaseProgress::Complete(outcome)) => Ok(outcome),
+                    Ok(purrdf_datalog::chase::ChaseProgress::Paused(session)) => {
+                        Err(ChaseError::Stopped {
+                            report: session.budget(),
+                        })
+                    }
+                    Err(error) => Err(error),
+                }
+            } else {
+                prepared
+                    .as_ref()
+                    .expect("default combined admission was checked")
+                    .chase_with(edb, &EvalOptions::default(), signal)
+            };
             let outcome = outcome.map_err(|error| match error {
                 ChaseError::Stopped { .. } => EntailError::Stopped,
                 other => EntailError::Chase(other),
             })?;
+            let (named_dataset, mut report) = match named {
+                Some(named) => named,
+                None => materialize_dl_reported_until(ds, query_bgp, stop)?,
+            };
+            if source_bound.is_some() {
+                report = report.with_chase_termination(outcome.termination());
+            }
             let witnesses: BTreeSet<&str> = outcome.witnesses().witnesses().collect();
 
             let mut b = RdfDatasetBuilder::new();
@@ -397,9 +468,11 @@ pub fn materialize_combined_until<D: DatasetView>(
                 surrogates,
             }))
         })();
-        prepared
-            .close()
-            .map_err(|error| super::engine::chase_error(ChaseError::Termination(error)))?;
+        if let Some(prepared) = prepared {
+            prepared
+                .close()
+                .map_err(|error| super::engine::chase_error(ChaseError::Termination(error)))?;
+        }
         result
     })
     .map_err(EntailError::source_read)?
