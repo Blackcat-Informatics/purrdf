@@ -1936,6 +1936,10 @@ where
     },
 }
 
+#[allow(
+    clippy::large_enum_variant,
+    reason = "an already-owned round holds one body at a time, inline to avoid allocating another frame for every native rule visit"
+)]
 enum BodyJoin<const N: usize>
 where
     Arity<N>: StoreShape<N>,
@@ -2882,7 +2886,7 @@ mod tests {
         let ChaseProgress::Complete(expected) = start(&unlimited).advance(None).unwrap() else {
             panic!("the same probe completes without a ceiling");
         };
-        assert!(resumed.derived().is_empty());
+        assert_eq!(resumed.derived(), []);
         assert_eq!(resumed.budget(), expected.budget());
     }
 

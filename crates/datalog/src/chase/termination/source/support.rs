@@ -264,6 +264,7 @@ impl ExactSupport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chase::AnalysisLimits;
     use purrdf_lex::allocation::Resident;
     use std::collections::BTreeSet;
 
@@ -273,7 +274,7 @@ mod tests {
         let mut memory = Memory::new(&mut resident);
         let mut meter = Meter {
             work: 0,
-            limits: Default::default(),
+            limits: AnalysisLimits::default(),
             stop: None,
         };
         for width in 2..=4 {
@@ -317,7 +318,7 @@ mod tests {
         let mut memory = Memory::new(&mut resident);
         let mut meter = Meter {
             work: 0,
-            limits: Default::default(),
+            limits: AnalysisLimits::default(),
             stop: None,
         };
         let sparse = ExactSupport::collect(inputs(), 8192, &mut memory, &mut meter).unwrap();
@@ -332,7 +333,7 @@ mod tests {
         let mut memory = Memory::new(&mut resident);
         let mut meter = Meter {
             work: 0,
-            limits: Default::default(),
+            limits: AnalysisLimits::default(),
             stop: None,
         };
         let id = TermId::from_index(4_095).unwrap();

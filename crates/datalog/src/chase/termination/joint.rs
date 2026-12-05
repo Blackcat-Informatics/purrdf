@@ -1085,12 +1085,12 @@ mod tests {
                     }
                 }
             }
+            required.resize(required.len() + 12, 2);
             for _ in 0..12 {
                 let left = POSITIONS / 2 + rng.below_usize(POSITIONS / 2);
                 let right = POSITIONS / 2 + (left + 1) % (POSITIONS / 2);
                 let sink = rng.below_usize(POSITIONS / 2);
                 let gate = network.node(2, &mut memory).unwrap();
-                required.push(2);
                 let arcs = [(left, gate), (right, gate), (gate, sink)];
                 dense.extend(arcs);
                 for arc in arcs {

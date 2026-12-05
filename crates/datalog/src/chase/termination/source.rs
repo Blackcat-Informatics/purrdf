@@ -379,6 +379,159 @@ fn exported<const N: usize>(
     Ok(false)
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "borrow the admitted flat projection and original source without copying"
+)]
+fn publish_specializations<const N: usize, A: Admission + ?Sized>(
+    rule: &DlClause<N>,
+    residual: &[&ClauseAtom<N>],
+    variables: &[String],
+    slots: &[usize],
+    factor: Option<&exchange::Factor<'_>>,
+    solutions: crate::seminaive::ChaseJoinSolutions<N>,
+    input: &RelationStore<TermInterner, N>,
+    output: &mut Vec<DlClause<N>>,
+    memory: &mut Memory<'_, A>,
+    meter: &mut Meter<'_>,
+) -> Result<(), TerminationError>
+where
+    Arity<N>: StoreShape<N>,
+{
+    let mut emit = |factor_bindings: &[(&str, TermId)],
+                    terms: &[TermId],
+                    memory: &mut Memory<'_, A>,
+                    meter: &mut Meter<'_>| {
+        let mut replace = |atom: &ClauseAtom<N>| -> Result<ClauseAtom<N>, TerminationError> {
+            meter.charge(N)?;
+            let positions = try_map_row(atom.terms(), |term| {
+                let exact = term.variable().and_then(|name| {
+                    factor_bindings
+                        .iter()
+                        .find_map(|&(variable, id)| (variable == name).then_some(id))
+                        .or_else(|| {
+                            slots
+                                .iter()
+                                .position(|&slot| variables[slot] == name)
+                                .map(|index| terms[index])
+                        })
+                });
+                if let Some(id) = exact {
+                    Ok::<_, TerminationError>(ClauseTerm::literal(input.interner().resolve(id)))
+                } else {
+                    Ok(term.clone())
+                }
+            })?;
+            Ok(ClauseAtom::from_positions(positions))
+        };
+        let body = residual
+            .iter()
+            .map(|atom| replace(atom))
+            .collect::<Result<Vec<_>, _>>()?;
+        let head = rule
+            .head_atoms()
+            .map(replace)
+            .collect::<Result<Vec<_>, _>>()?;
+        memory.push(
+            output,
+            DlClause::new(
+                vec![HeadDisjunct::new(head)],
+                rule.existentials().to_vec(),
+                body,
+            ),
+        )?;
+        Ok::<_, TerminationError>(())
+    };
+    let projection = if slots.is_empty() {
+        Projection::Unit
+    } else if let [slot] = slots {
+        let scalar = support::ExactSupport::collect(
+            solutions.into_column(*slot),
+            input.interner().len(),
+            memory,
+            meter,
+        )?;
+        Projection::Scalar(if factor.is_some() {
+            scalar.for_replay(memory, meter)?
+        } else {
+            scalar
+        })
+    } else {
+        let width = NonZeroUsize::new(slots.len()).expect("two or more projected columns");
+        Projection::Rows(support::ExactRows::collect(
+            solutions.into_rows(slots),
+            width,
+            memory,
+            meter,
+        )?)
+    };
+    if let Some(factor) = factor {
+        factor.visit(memory, meter, |bindings, memory, meter| {
+            projection.visit(memory, meter, |terms, memory, meter| {
+                emit(bindings, terms, memory, meter)
+            })
+        })?;
+    } else {
+        projection.visit(memory, meter, |terms, memory, meter| {
+            emit(&[], terms, memory, meter)
+        })?;
+    }
+    Ok(projection.release(memory)?)
+}
+
+enum Projection {
+    Unit,
+    Scalar(support::ExactSupport),
+    Rows(support::ExactRows),
+}
+
+impl Projection {
+    fn visit<A: Admission + ?Sized>(
+        &self,
+        memory: &mut Memory<'_, A>,
+        meter: &mut Meter<'_>,
+        mut emit: impl FnMut(
+            &[TermId],
+            &mut Memory<'_, A>,
+            &mut Meter<'_>,
+        ) -> Result<(), TerminationError>,
+    ) -> Result<(), TerminationError> {
+        match self {
+            Self::Unit => emit(&[], memory, meter),
+            Self::Scalar(support) => {
+                support.charge_scan(meter)?;
+                for id in support.ids() {
+                    meter.charge(1)?;
+                    emit(
+                        &[TermId::from_index(id).map_err(StorageError::from)?],
+                        memory,
+                        meter,
+                    )?;
+                }
+                Ok(())
+            }
+            Self::Rows(support) => {
+                for terms in support.rows() {
+                    meter.charge(terms.len())?;
+                    emit(terms, memory, meter)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn release<A: Admission + ?Sized>(
+        self,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<(), StorageError> {
+        match self {
+            Self::Unit => Ok(()),
+            Self::Scalar(support) => support.release(memory),
+            Self::Rows(support) => support.release(memory),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -716,159 +869,6 @@ mod tests {
                     .count(),
                 2
             );
-        }
-    }
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "borrow the admitted flat projection and original source without copying"
-)]
-fn publish_specializations<const N: usize, A: Admission + ?Sized>(
-    rule: &DlClause<N>,
-    residual: &[&ClauseAtom<N>],
-    variables: &[String],
-    slots: &[usize],
-    factor: Option<&exchange::Factor<'_>>,
-    solutions: crate::seminaive::ChaseJoinSolutions<N>,
-    input: &RelationStore<TermInterner, N>,
-    output: &mut Vec<DlClause<N>>,
-    memory: &mut Memory<'_, A>,
-    meter: &mut Meter<'_>,
-) -> Result<(), TerminationError>
-where
-    Arity<N>: StoreShape<N>,
-{
-    let mut emit = |factor_bindings: &[(&str, TermId)],
-                    terms: &[TermId],
-                    memory: &mut Memory<'_, A>,
-                    meter: &mut Meter<'_>| {
-        let mut replace = |atom: &ClauseAtom<N>| -> Result<ClauseAtom<N>, TerminationError> {
-            meter.charge(N)?;
-            let positions = try_map_row(atom.terms(), |term| {
-                let exact = term.variable().and_then(|name| {
-                    factor_bindings
-                        .iter()
-                        .find_map(|&(variable, id)| (variable == name).then_some(id))
-                        .or_else(|| {
-                            slots
-                                .iter()
-                                .position(|&slot| variables[slot] == name)
-                                .map(|index| terms[index])
-                        })
-                });
-                if let Some(id) = exact {
-                    Ok::<_, TerminationError>(ClauseTerm::literal(input.interner().resolve(id)))
-                } else {
-                    Ok(term.clone())
-                }
-            })?;
-            Ok(ClauseAtom::from_positions(positions))
-        };
-        let body = residual
-            .iter()
-            .map(|atom| replace(atom))
-            .collect::<Result<Vec<_>, _>>()?;
-        let head = rule
-            .head_atoms()
-            .map(replace)
-            .collect::<Result<Vec<_>, _>>()?;
-        memory.push(
-            output,
-            DlClause::new(
-                vec![HeadDisjunct::new(head)],
-                rule.existentials().to_vec(),
-                body,
-            ),
-        )?;
-        Ok::<_, TerminationError>(())
-    };
-    let projection = if slots.is_empty() {
-        Projection::Unit
-    } else if let [slot] = slots {
-        let scalar = support::ExactSupport::collect(
-            solutions.into_column(*slot),
-            input.interner().len(),
-            memory,
-            meter,
-        )?;
-        Projection::Scalar(if factor.is_some() {
-            scalar.for_replay(memory, meter)?
-        } else {
-            scalar
-        })
-    } else {
-        let width = NonZeroUsize::new(slots.len()).expect("two or more projected columns");
-        Projection::Rows(support::ExactRows::collect(
-            solutions.into_rows(slots),
-            width,
-            memory,
-            meter,
-        )?)
-    };
-    if let Some(factor) = factor {
-        factor.visit(memory, meter, |bindings, memory, meter| {
-            projection.visit(memory, meter, |terms, memory, meter| {
-                emit(bindings, terms, memory, meter)
-            })
-        })?;
-    } else {
-        projection.visit(memory, meter, |terms, memory, meter| {
-            emit(&[], terms, memory, meter)
-        })?;
-    }
-    Ok(projection.release(memory)?)
-}
-
-enum Projection {
-    Unit,
-    Scalar(support::ExactSupport),
-    Rows(support::ExactRows),
-}
-
-impl Projection {
-    fn visit<A: Admission + ?Sized>(
-        &self,
-        memory: &mut Memory<'_, A>,
-        meter: &mut Meter<'_>,
-        mut emit: impl FnMut(
-            &[TermId],
-            &mut Memory<'_, A>,
-            &mut Meter<'_>,
-        ) -> Result<(), TerminationError>,
-    ) -> Result<(), TerminationError> {
-        match self {
-            Self::Unit => emit(&[], memory, meter),
-            Self::Scalar(support) => {
-                support.charge_scan(meter)?;
-                for id in support.ids() {
-                    meter.charge(1)?;
-                    emit(
-                        &[TermId::from_index(id).map_err(StorageError::from)?],
-                        memory,
-                        meter,
-                    )?;
-                }
-                Ok(())
-            }
-            Self::Rows(support) => {
-                for terms in support.rows() {
-                    meter.charge(terms.len())?;
-                    emit(terms, memory, meter)?;
-                }
-                Ok(())
-            }
-        }
-    }
-
-    fn release<A: Admission + ?Sized>(
-        self,
-        memory: &mut Memory<'_, A>,
-    ) -> Result<(), StorageError> {
-        match self {
-            Self::Unit => Ok(()),
-            Self::Scalar(support) => support.release(memory),
-            Self::Rows(support) => support.release(memory),
         }
     }
 }
