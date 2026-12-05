@@ -3,6 +3,7 @@
 
 //! Native factory retirement bookkeeping under the original supplemental grant.
 
+use crate::store::ObjectGrant;
 use purrdf_core::FastMap;
 use purrdf_lex::allocation::{Admission, Memory, OrderedTable, StorageError};
 
@@ -10,7 +11,26 @@ use purrdf_lex::allocation::{Admission, Memory, OrderedTable, StorageError};
 /// existing resident allocation policy. The policy never owns a cursor.
 pub(crate) enum JoinMemory<'a, 's> {
     Resident,
-    Original(&'a mut Memory<'s, dyn Admission + 's>),
+    Original(JoinAccount<'a, 's>),
+}
+
+pub(crate) struct JoinAccount<'a, 's> {
+    memory: &'a mut Memory<'s, dyn Admission + 's>,
+    pub(crate) index_grant: ObjectGrant,
+}
+
+impl<'s> core::ops::Deref for JoinAccount<'_, 's> {
+    type Target = Memory<'s, dyn Admission + 's>;
+
+    fn deref(&self) -> &Self::Target {
+        self.memory
+    }
+}
+
+impl core::ops::DerefMut for JoinAccount<'_, '_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.memory
+    }
 }
 
 impl JoinMemory<'_, '_> {
@@ -18,9 +38,21 @@ impl JoinMemory<'_, '_> {
         memory: &mut Memory<'_, A>,
         operation: impl FnOnce(&mut JoinMemory<'_, '_>) -> T,
     ) -> T {
+        Self::with_original_source(memory, ObjectGrant::Resident, operation)
+    }
+
+    /// Authorize caches retained by an input that moves with this account.
+    pub(crate) fn with_original_source<T, A: Admission + ?Sized>(
+        memory: &mut Memory<'_, A>,
+        index_grant: ObjectGrant,
+        operation: impl FnOnce(&mut JoinMemory<'_, '_>) -> T,
+    ) -> T {
         memory.with_account(|mut original, live| {
             let mut memory = Memory::resume(&mut original as &mut dyn Admission, live);
-            let result = operation(&mut JoinMemory::Original(&mut memory));
+            let result = operation(&mut JoinMemory::Original(JoinAccount {
+                memory: &mut memory,
+                index_grant,
+            }));
             (result, memory.admitted_bytes())
         })
     }

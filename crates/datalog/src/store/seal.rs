@@ -341,7 +341,11 @@ impl<I: TermIdentity> Preparation<I> {
                 .object_index
                 .set(ObjectIndex {
                     perm: core::mem::take(&mut self.permutation),
-                    admitted: self.admitted,
+                    grant: if self.admitted {
+                        super::ObjectGrant::Model
+                    } else {
+                        super::ObjectGrant::Resident
+                    },
                 })
                 .expect("the original prepared batch has no published permutation");
         }

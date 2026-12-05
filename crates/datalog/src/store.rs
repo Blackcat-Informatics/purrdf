@@ -100,6 +100,8 @@ mod delta;
 mod index;
 mod maintenance_indexes;
 mod metadata;
+mod object_order;
+pub(crate) use object_order::{ObjectGrant, ObjectReadPreparation};
 mod seal;
 pub use columns::RowColumns;
 pub(crate) use delta::DeltaPreparation;
@@ -479,14 +481,14 @@ impl Weight for i64 {
 struct ObjectIndex {
     /// Row positions of the batch, sorted by `(object_id, subject_id)`.
     perm: Vec<usize>,
-    admitted: bool,
+    grant: ObjectGrant,
 }
 
 impl Clone for ObjectIndex {
     fn clone(&self) -> Self {
         Self {
             perm: self.perm.clone(),
-            admitted: false,
+            grant: ObjectGrant::Resident,
         }
     }
 }
@@ -563,7 +565,11 @@ impl<W: Weight, I: TermIdentity> Batch<W, I> {
         } else {
             0
         };
-        if let Some(index) = self.object_index.get().filter(|index| index.admitted) {
+        if let Some(index) = self
+            .object_index
+            .get()
+            .filter(|index| index.grant != ObjectGrant::Resident)
+        {
             bytes = bytes
                 .checked_add(index.perm.capacity() * size_of::<usize>())
                 .expect("original batch permutation layout");
@@ -660,10 +666,60 @@ impl<W: Weight, I: TermIdentity> Batch<W, I> {
     /// The selected range in the original object permutation, without borrowing
     /// its slice into a cursor's retained position.
     pub(crate) fn object_run(&self, o: I) -> (usize, usize) {
-        let perm = self.object_order();
+        self.object_range(o, self.object_order())
+    }
+
+    /// Use the object run only if the source already owns its permutation.
+    pub(crate) fn cached_object_run(&self, o: I) -> Option<(usize, usize)> {
+        self.cached_object_order()
+            .map(|order| self.object_range(o, order))
+    }
+
+    pub(crate) fn cached_object_order(&self) -> Option<&[usize]> {
+        self.object_index.get().map(|index| index.perm.as_slice())
+    }
+
+    pub(crate) fn cold_object_len(&self) -> usize {
+        if self.cached_object_order().is_none() && self.has_live_rows() {
+            self.len()
+        } else {
+            0
+        }
+    }
+
+    pub(crate) fn object_range(&self, o: I, perm: &[usize]) -> (usize, usize) {
         let lo = perm.partition_point(|&p| self.data.column(1)[p] < o);
         let hi = perm.partition_point(|&p| self.data.column(1)[p] <= o);
         (lo, hi)
+    }
+
+    /// Build a temporary object order without populating this batch's resident cache.
+    /// The primary positions already break equal-object ties by subject.
+    pub(crate) fn source_object_order<A: Admission + ?Sized>(
+        &self,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<Vec<usize>, StorageError> {
+        let objects = self.data.column(1);
+        if self.cold_object_len() == 0 {
+            return Ok(Vec::new());
+        }
+        memory.scope(|memory| {
+            let mut order = Vec::new();
+            memory.reserve(&mut order, objects.len())?;
+            let mut sorted = true;
+            for position in 0..objects.len() {
+                memory.admission_mut().checkpoint(1)?;
+                sorted &= position == 0 || objects[position - 1] <= objects[position];
+                order.push(position);
+            }
+            if !sorted {
+                purrdf_lex::walk::try_sort_unstable_by(&mut order, |&left, &right| {
+                    memory.admission_mut().checkpoint(1)?;
+                    Ok::<_, StorageError>(objects[left].cmp(&objects[right]).then(left.cmp(&right)))
+                })?;
+            }
+            Ok(order)
+        })
     }
 
     /// Every batch position in `(object_id, subject_id)` order.
@@ -674,7 +730,7 @@ impl<W: Weight, I: TermIdentity> Batch<W, I> {
         &self
             .object_index
             .get_or_init(|| {
-                self.object_index_in(false, &mut Memory::new(&mut Resident))
+                self.object_index_in(ObjectGrant::Resident, &mut Memory::new(&mut Resident))
                     .expect("constructing original resident object permutation")
             })
             .perm
@@ -682,7 +738,7 @@ impl<W: Weight, I: TermIdentity> Batch<W, I> {
 
     fn object_index_in<A: Admission + ?Sized>(
         &self,
-        admitted: bool,
+        grant: ObjectGrant,
         memory: &mut Memory<'_, A>,
     ) -> Result<ObjectIndex, StorageError> {
         memory.scope(|memory| {
@@ -698,7 +754,7 @@ impl<W: Weight, I: TermIdentity> Batch<W, I> {
                     &[1, 0],
                 );
             }
-            Ok(ObjectIndex { perm, admitted })
+            Ok(ObjectIndex { perm, grant })
         })
     }
 }

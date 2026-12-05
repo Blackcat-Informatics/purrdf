@@ -87,6 +87,38 @@ spelling or existing ID. A namespace refusal during transaction preparation leav
 the preceding complete answers, delta and applied watermark available. All term
 positions are checked before `admit_terms` can intern any fresh spelling.
 
+## Source-bound chase storage
+
+`prepare_source_chase` takes ownership of one exact source snapshot. During
+admission, a fixed-object support scan can filter the existing subject order
+without building a secondary index. Repeated cold scans can justify a
+temporary permutation. Native immutable-selector joins can also build a
+temporary order when they need indexed access. These layouts use the original
+analysis account. Analysis charges the physical work and releases its
+temporary orders before returning the prepared source. It does not replace
+inherited resident orders.
+
+`start_owned` and `start_recorded_owned` keep the original account through
+execution, suspension and the completed model. A native binary join, cyclic
+join or general head probe can build a secondary object order on demand.
+It admits the new permutation before allocation and shares the published
+order with subsequent probes. Existing resident rows, spellings and
+permutations keep their existing ownership. Retirement of a model-owned
+permutation releases its original grant.
+
+When there is neither a stop signal nor an admission progress callback,
+construction sorts directly in the final allocation. Otherwise, it retains
+the unfinished order and resumes without changing the row sequence or
+charging another logical join candidate. Physical construction reports
+progress through the original callback. A refusal leaves no completed model.
+
+Order preparation is currently partition-wide once a native probe needs the
+secondary arrangement. A head probe can stop after the first successful
+match, so such a probe can prepare batches it never scans. Analysis-only
+orders do not transfer into the execution account. A later owned probe can
+therefore rebuild an order used earlier by analysis. The native account does
+not extend to a caller's separately materialized host output.
+
 ## Design commitments
 
 `seminaive::Maintained` owns a materialized model across signed base transactions.

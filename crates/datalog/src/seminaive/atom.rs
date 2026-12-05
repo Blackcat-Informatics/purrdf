@@ -16,7 +16,7 @@ use crate::allocation::JoinMemory;
 use crate::cursor::RowPosition;
 use crate::id::{PartitionId, RowId};
 use crate::plan::IndexChoice;
-use crate::store::{Arity, DeltaRun, PartitionPosition, StoreShape};
+use crate::store::{Arity, DeltaRun, ObjectReadPreparation, PartitionPosition, StoreShape};
 
 /// Original planned bounds or bounds rebound after a physical reordering.
 #[derive(Debug, Clone, Copy)]
@@ -46,8 +46,15 @@ where
 {
     partitions: PartitionPosition<I, N>,
     bound: Bound<I>,
-    active: Option<(PartitionId, RowPosition<I>)>,
+    position: ScanPosition<I>,
     pending: Option<Pending<I, N>>,
+}
+
+#[derive(Debug)]
+enum ScanPosition<I: TermIdentity> {
+    Selecting,
+    Preparing(PartitionId, Box<ObjectReadPreparation>),
+    Rows(PartitionId, RowPosition<I>),
 }
 
 /// The single atom kernel's input, output and native enumeration state.
@@ -315,7 +322,7 @@ where
     Some(Scan {
         partitions: PartitionPosition::new(rel, values.map(PositionValue::known)),
         bound,
-        active: None,
+        position: ScanPosition::Selecting,
         pending: None,
     })
 }
@@ -340,16 +347,38 @@ where
             if governor.stopped() {
                 return Ok(false);
             }
-            if self.active.is_none() {
-                let Some(partition) = self.partitions.next(rel, run) else {
-                    return Ok(true);
-                };
-                self.active = Some((
+            if !matches!(self.position, ScanPosition::Rows(..)) {
+                let (partition, mut preparing) =
+                    match core::mem::replace(&mut self.position, ScanPosition::Selecting) {
+                        ScanPosition::Selecting => {
+                            let Some(partition) = self.partitions.next(rel, run) else {
+                                return Ok(true);
+                            };
+                            (partition, None)
+                        }
+                        ScanPosition::Preparing(id, frame) => {
+                            (rel.partition_with_id(id), Some((id, frame)))
+                        }
+                        ScanPosition::Rows(..) => {
+                            unreachable!("the row position is already active")
+                        }
+                    };
+                if run.is_none()
+                    && matches!(self.bound, Bound::Object(_))
+                    && !governor.prepare_owned_object_order(partition, storage, &mut preparing)?
+                {
+                    let (id, frame) = preparing.expect("a paused permutation retains its frame");
+                    self.position = ScanPosition::Preparing(id, frame);
+                    return Ok(false);
+                }
+                self.position = ScanPosition::Rows(
                     partition.id(),
                     RowPosition::new(partition.arrangement(), self.bound),
-                ));
+                );
             }
-            let (id, rows) = self.active.as_mut().expect("the partition was selected");
+            let ScanPosition::Rows(id, rows) = &mut self.position else {
+                unreachable!("the selected partition has an active row position")
+            };
             let original = rel.partition_with_id(*id);
             let partition = run.map_or(original, |run| {
                 run.project(original)
@@ -405,7 +434,7 @@ where
                 }
                 storage.push(output, merged)?;
             }
-            self.active = None;
+            self.position = ScanPosition::Selecting;
         }
     }
 }
@@ -498,6 +527,74 @@ mod tests {
         check_cuts::<SCAN_OLD_ONLY, INDEX, _, N>(operator, store, delta, &indexes, &inputs);
     }
 
+    fn check_owned_object_atom(pattern: ClauseAtom<3>, store: &RelationStore<TermInterner, 3>) {
+        use purrdf_lex::allocation::{Ceiling, Memory};
+
+        let plan = RulePlan::for_rule(&DlClause::datalog(pattern.clone(), vec![pattern]));
+        let operator = &plan.operators()[0];
+        let input = SlotSolution::empty(plan.variables().len());
+        let owned = store.clone();
+        let partition = owned
+            .partition_for(&[None, owned.term_id("<https://example.org/p>"), None])
+            .unwrap();
+        let bound = Bound::Object(owned.term_id("<https://example.org/o005>").unwrap());
+        assert_eq!(partition.indexed_count(bound), None);
+        let delta = Delta::all(owned.row_slots());
+        let indexes = DeltaIndexes::empty();
+        let mut resident = Frame::new(operator, store, vec![input.clone()]).unwrap();
+        let mut reference = StepGovernor::new(u64::MAX);
+        resident
+            .advance::<SCAN_FULL, INDEX_OBJECT, _>(operator, store, delta, &indexes, &mut reference)
+            .unwrap();
+        let expected = resident.into_output();
+        assert_eq!(expected.len(), 2);
+
+        let snapshot = JoinSnapshot {
+            rel: &owned,
+            delta,
+            indexes: &indexes,
+            seed: None,
+        };
+        let mut account = Ceiling(usize::MAX);
+        let mut memory = Memory::new(&mut account);
+        JoinMemory::with_original_source(
+            &mut memory,
+            crate::store::ObjectGrant::Model,
+            |storage| {
+                let mut inputs = Vec::new();
+                let input = input.clone_in(0, storage).unwrap();
+                storage.push(&mut inputs, input).unwrap();
+                let mut frame = Frame::new(operator, &owned, inputs).unwrap();
+                let mut first = StepGovernor::new(1);
+                frame
+                    .advance_in::<SCAN_FULL, INDEX_OBJECT, _>(
+                        operator, snapshot, &mut first, storage,
+                    )
+                    .unwrap();
+                assert!(first.refused());
+                assert_eq!(partition.indexed_count(bound), Some(2));
+                let mut last = StepGovernor::new(1);
+                frame
+                    .advance_in::<SCAN_FULL, INDEX_OBJECT, _>(
+                        operator, snapshot, &mut last, storage,
+                    )
+                    .unwrap();
+                assert!(frame.is_complete());
+                assert_eq!(first.row_visits + last.row_visits, reference.row_visits);
+                let output = frame.into_output_in(storage).unwrap();
+                assert_eq!(output, expected);
+                join::release_rows(output, storage).unwrap();
+            },
+        );
+        let retained = memory.admitted_bytes();
+        assert!(
+            retained > 0,
+            "the object probe's layout is owned by the source account"
+        );
+        drop(owned);
+        memory.release_bytes(retained).unwrap();
+    }
+
     #[test]
     fn atom_frames_resume_every_credit_cut_without_replaying_rows_or_inputs() {
         let mut store = RelationStore::<TermInterner, 3>::with_dictionary(TermInterner::default());
@@ -536,6 +633,13 @@ mod tests {
         let pattern = |subject, object| {
             ClauseAtom::triple(subject, ClauseTerm::iri("https://example.org/p"), object)
         };
+        check_owned_object_atom(
+            pattern(
+                ClauseTerm::var("s"),
+                ClauseTerm::iri("https://example.org/o005"),
+            ),
+            &store,
+        );
         check_modes::<INDEX_ANY, 3>(
             pattern(ClauseTerm::var("s"), ClauseTerm::var("o")),
             &store,

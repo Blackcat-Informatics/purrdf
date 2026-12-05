@@ -337,6 +337,46 @@ impl<I: TermIdentity> Intersection<I> {
     }
 }
 
+/// The current level's unpublished cursors and at most one cold object source.
+#[derive(Debug)]
+struct LevelPreparation<I: TermIdentity> {
+    next_atom: usize,
+    cursors: Vec<Cursor<I>>,
+    pending: Option<(PartitionId, Box<crate::store::ObjectReadPreparation>)>,
+}
+
+impl<I: TermIdentity> Default for LevelPreparation<I> {
+    fn default() -> Self {
+        Self {
+            next_atom: 0,
+            cursors: Vec::new(),
+            pending: None,
+        }
+    }
+}
+
+#[derive(Debug)]
+enum Level<I: TermIdentity> {
+    Preparing(LevelPreparation<I>),
+    Searching(Intersection<I>),
+}
+
+impl<I: TermIdentity> Level<I> {
+    fn search(&mut self) -> &mut Intersection<I> {
+        let Self::Searching(level) = self else {
+            unreachable!("a visited level has established its cursors")
+        };
+        level
+    }
+
+    fn into_cursors(self) -> Vec<Cursor<I>> {
+        let Self::Searching(level) = self else {
+            unreachable!("backtracking only discards visited levels")
+        };
+        level.cursors
+    }
+}
+
 /// One cyclic component's native inputs, descent stack and uncommitted output.
 #[derive(Debug)]
 pub(super) struct Frame<I: TermIdentity = TermId, const N: usize = 4>
@@ -346,7 +386,7 @@ where
     inputs: std::vec::IntoIter<SlotSolution<I, N>>,
     input_capacity: usize,
     working: Option<SlotSolution<I, N>>,
-    levels: Vec<Intersection<I>>,
+    levels: Vec<Level<I>>,
     depth: usize,
     output: Vec<SlotSolution<I, N>>,
     work: Work,
@@ -402,11 +442,11 @@ where
                 row.release_in(storage)?;
             }
             while let Some(level) = self.levels.pop() {
-                release_cursors(level.cursors, storage)?;
+                release_cursors(level.into_cursors(), storage)?;
             }
         } else {
             self.depth -= 1;
-            if !self.levels[self.depth].fixed {
+            if !self.levels[self.depth].search().fixed {
                 let slot = run.cycle.variable_slots()[self.depth];
                 self.working
                     .as_mut()
@@ -469,20 +509,42 @@ where
                 self.backtrack(run, storage)?;
                 continue;
             }
-            if self.levels.len() == self.depth {
-                if governor.meter_traversal && !governor.charge() {
-                    break;
-                }
+            if !matches!(self.levels.get(self.depth), Some(Level::Searching(_))) {
+                let mut preparation = if self.levels.len() == self.depth {
+                    if governor.meter_traversal && !governor.charge() {
+                        break;
+                    }
+                    LevelPreparation::default()
+                } else {
+                    let Some(Level::Preparing(preparation)) = self.levels.pop() else {
+                        unreachable!("only the current level's preparation can be paused")
+                    };
+                    preparation
+                };
                 let input = self.working.as_ref().expect("the level has an input");
-                match make_level(run, self.depth, input, &self.work, storage)? {
-                    Some(level) => storage.push(&mut self.levels, level)?,
-                    None => {
+                match make_level(
+                    &mut preparation,
+                    run,
+                    self.depth,
+                    input,
+                    &self.work,
+                    governor,
+                    storage,
+                )? {
+                    Poll::Pending => {
+                        storage.push(&mut self.levels, Level::Preparing(preparation))?;
+                        break;
+                    }
+                    Poll::Ready(Some(level)) => {
+                        storage.push(&mut self.levels, Level::Searching(level))?;
+                    }
+                    Poll::Ready(None) => {
                         self.backtrack(run, storage)?;
                         continue;
                     }
                 }
             }
-            let level = &mut self.levels[self.depth];
+            let level = self.levels[self.depth].search();
             match level.next(run, &self.work, governor) {
                 Poll::Ready(Some(value)) => {
                     if !level.fixed {
@@ -495,7 +557,7 @@ where
                 }
                 Poll::Ready(None) => {
                     let exhausted = self.levels.pop().expect("the current level was polled");
-                    release_cursors(exhausted.cursors, storage)?;
+                    release_cursors(exhausted.into_cursors(), storage)?;
                     self.backtrack(run, storage)?;
                 }
                 Poll::Pending => break,
@@ -508,35 +570,55 @@ where
     }
 }
 
+type LevelResult<I, E> = Result<Poll<Option<Intersection<I>>>, DictionaryError<E>>;
+
 /// Prepare the original level intersection, preserving an external binding as fixed.
 fn make_level<D: TermDictionary, const N: usize>(
+    preparation: &mut LevelPreparation<D::Id>,
     run: &LeapfrogRun<'_, D, N>,
     variable_position: usize,
     solution: &SlotSolution<D::Id, N>,
     work: &Work,
+    governor: &mut StepGovernor<'_>,
     storage: &mut JoinMemory<'_, '_>,
-) -> Result<Option<Intersection<D::Id>>, DictionaryError<D::Error>>
+) -> LevelResult<D::Id, D::Error>
 where
     Arity<N>: StoreShape<N>,
 {
     let variable_slot = run.cycle.variable_slots()[variable_position];
-    let mut cursors = Vec::new();
-    for &planned in run.cycle.atoms() {
+    while let Some(&planned) = run.cycle.atoms().get(preparation.next_atom) {
         let operator = run.plan.operator_at(planned.positive_position());
         let shape = operator.shape();
         let (subject_slot, object_slot) = cycle_atom_slots(shape);
         if subject_slot != variable_slot && object_slot != variable_slot {
+            preparation.next_atom += 1;
             continue;
         }
         let scan = run.scan.at(planned.positive_position());
-        work.record(Probe::PartitionLookup);
-        let Some(partition) =
-            cycle_atom_partition(shape, run.rel, run.delta_run(planned.positive_position()))
-                .map_err(DictionaryError::Source)?
-        else {
-            release_cursors(cursors, storage)?;
-            return Ok(None);
+        let delta = run.delta_run(planned.positive_position());
+        let partition = if let Some((id, _)) = &preparation.pending {
+            run.rel.partition_with_id(*id)
+        } else {
+            work.record(Probe::PartitionLookup);
+            let Some(partition) =
+                cycle_atom_partition(shape, run.rel, delta).map_err(DictionaryError::Source)?
+            else {
+                release_cursors(core::mem::take(&mut preparation.cursors), storage)?;
+                return Ok(Poll::Ready(None));
+            };
+            partition
         };
+        let object_order_needed = if subject_slot == variable_slot {
+            solution.get(object_slot).is_some()
+        } else {
+            solution.get(subject_slot).is_none()
+        };
+        if delta.is_none()
+            && object_order_needed
+            && !governor.prepare_owned_object_order(partition, storage, &mut preparation.pending)?
+        {
+            return Ok(Poll::Pending);
+        }
         let cursor = if subject_slot == variable_slot {
             Cursor::subject(
                 partition,
@@ -554,19 +636,20 @@ where
                 storage,
             )?
         };
-        storage.push(&mut cursors, cursor)?;
+        storage.push(&mut preparation.cursors, cursor)?;
+        preparation.next_atom += 1;
     }
-    if cursors.is_empty() {
-        return Ok(None);
+    if preparation.cursors.is_empty() {
+        return Ok(Poll::Ready(None));
     }
     let target = solution.get(variable_slot);
-    Ok(Some(Intersection {
-        cursors,
+    Ok(Poll::Ready(Some(Intersection {
+        cursors: core::mem::take(&mut preparation.cursors),
         target,
         next: 0,
         matched: 0,
         fixed: target.is_some(),
-    }))
+    })))
 }
 
 #[cfg(test)]
@@ -676,6 +759,113 @@ mod tests {
             assert_eq!(frame.work, work, "no repeated probes at stop cut {cut}");
             assert_eq!(frame.into_output(), expected, "stop cut {cut}");
         }
+    }
+
+    /// A physical stop during the first owned permutation does not charge
+    /// another logical candidate or recreate a completed trie cursor.
+    fn check_owned_cold_cycle(
+        run: &LeapfrogRun<'_, TermInterner, 3>,
+        empty: &SlotSolution<TermId, 3>,
+    ) {
+        use core::sync::atomic::AtomicU64;
+        use purrdf_lex::allocation::{Admission, Memory};
+
+        struct PhysicalCredits<'a>(&'a AtomicU64);
+        impl Admission for PhysicalCredits<'_> {
+            fn resize(&mut self, _bytes: usize) -> Result<(), StorageError> {
+                Ok(())
+            }
+
+            fn progress_enabled(&self) -> bool {
+                true
+            }
+
+            fn checkpoint(&mut self, work: u64) -> Result<(), StorageError> {
+                self.0.fetch_add(work, Ordering::Relaxed);
+                Ok(())
+            }
+        }
+
+        #[derive(Debug)]
+        struct StopDuringSort<'a>(&'a AtomicU64);
+        impl crate::stop::StopSignal for StopDuringSort<'_> {
+            fn stopped(&self) -> bool {
+                self.0.load(Ordering::Relaxed) >= 7
+            }
+        }
+
+        let mut cold = run.rel.clone();
+        // Every direction can now need an object permutation. These disjoint
+        // rows do not add any triangle to the original model.
+        for index in 0..64 {
+            for predicate in ["<https://example.org/q>", "<https://example.org/r>"] {
+                cold.insert_row([
+                    &format!("<https://example.org/island/{index}>"),
+                    predicate,
+                    "<https://example.org/island/tail>",
+                ])
+                .unwrap();
+            }
+        }
+        let warm = cold.clone();
+        let delta = Delta::all(cold.row_slots());
+        let indexes = DeltaIndexes::empty();
+        let resident = LeapfrogRun {
+            rel: &warm,
+            delta,
+            indexes: &indexes,
+            ..*run
+        };
+        let owned = LeapfrogRun {
+            rel: &cold,
+            delta,
+            indexes: &indexes,
+            ..resident
+        };
+        let mut expected = Frame::new(vec![empty.clone()]);
+        let mut resident_credits = StepGovernor::new(u64::MAX);
+        expected.advance(&resident, &mut resident_credits).unwrap();
+        let expected_work = expected.work.clone();
+        let expected = expected.into_output();
+        assert_eq!(expected.len(), 13);
+
+        let measured = AtomicU64::new(0);
+        let stop = StopDuringSort(&measured);
+        let mut grant = PhysicalCredits(&measured);
+        let mut memory = Memory::new(&mut grant);
+        JoinMemory::with_original_source(
+            &mut memory,
+            crate::store::ObjectGrant::Model,
+            |storage| {
+                let mut inputs = Vec::new();
+                let admitted = empty.clone_in(0, storage).unwrap();
+                storage.push(&mut inputs, admitted).unwrap();
+                let mut actual = Frame::new(inputs);
+                let mut first = StepGovernor::new(u64::MAX).with_stop(Some(&stop));
+                actual.advance_in(&owned, &mut first, storage).unwrap();
+                assert!(first.stopped());
+                assert!(matches!(
+                    actual.levels.last(),
+                    Some(Level::Preparing(level)) if level.pending.is_some()
+                ));
+                let mut rest = StepGovernor::new(u64::MAX);
+                actual.advance_in(&owned, &mut rest, storage).unwrap();
+                assert!(actual.is_complete());
+                assert_eq!(
+                    first.observed() + rest.observed(),
+                    resident_credits.observed()
+                );
+                assert_eq!(actual.work, expected_work);
+                let output = actual.into_output_in(storage).unwrap();
+                assert_eq!(output, expected);
+                join::release_rows(output, storage).unwrap();
+            },
+        );
+        let retained = memory.admitted_bytes();
+        assert!(retained > 0, "the store retains admitted secondary orders");
+        drop(cold);
+        memory.release_bytes(retained).unwrap();
+        assert_eq!(memory.admitted_bytes(), 0);
     }
 
     fn triangle() -> DlClause<3> {
@@ -798,6 +988,7 @@ mod tests {
             delta: Delta::all(store.row_slots()),
             indexes: &indexes,
         };
+        check_owned_cold_cycle(&full, &empty);
         let reference = check_cuts(&full, std::slice::from_ref(&empty));
         assert_eq!(reference.len(), 13, "the triangle's analytic cardinality");
         let mut inputs = vec![empty.clone(), empty];

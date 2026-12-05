@@ -11,13 +11,14 @@ use super::{
     StorageError, StoreShape, TermId, TermInterner, join,
 };
 use crate::allocation::JoinMemory;
-use crate::store::DeltaPreparation;
+use crate::store::{DeltaPreparation, ObjectGrant};
 use purrdf_lex::allocation::{Admission, Memory};
 
 /// The frozen native input of a positive chase pass. The indexed delta and
 /// cursor coordinates are retained across all its body joins.
 pub(crate) struct ChaseJoinRound {
     meter_traversal: bool,
+    index_grant: ObjectGrant,
     delta: Delta,
     indexes: DeltaIndexes<TermId>,
     preparing: Option<DeltaPreparation<TermId>>,
@@ -60,6 +61,7 @@ impl ChaseJoinRound {
         };
         Self {
             meter_traversal: false,
+            index_grant: ObjectGrant::Resident,
             delta,
             indexes: DeltaIndexes::empty(),
             preparing: (lo != 0).then(|| DeltaPreparation::new(lo..delta.hi, true)),
@@ -67,8 +69,18 @@ impl ChaseJoinRound {
         }
     }
 
-    pub(crate) fn with_analysis_work(mut self) -> Self {
+    pub(crate) const fn with_source_index_ownership(mut self, owned: bool) -> Self {
+        self.index_grant = if owned {
+            ObjectGrant::Model
+        } else {
+            ObjectGrant::Resident
+        };
+        self
+    }
+
+    pub(crate) fn with_owned_proof(mut self) -> Self {
         self.meter_traversal = true;
+        self.index_grant = ObjectGrant::Proof;
         self
     }
 
@@ -179,7 +191,7 @@ impl ChaseJoinRound {
             indexes: &self.indexes,
             seed: None,
         };
-        JoinMemory::with_original(memory, |storage| {
+        JoinMemory::with_original_source(memory, self.index_grant, |storage| {
             body.0
                 .advance_in(plan, snapshot, &mut governor, storage)
                 .map_err(|error| native_error(&error))

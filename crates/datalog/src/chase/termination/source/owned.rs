@@ -23,10 +23,11 @@ where
     /// delta indexes, private positive joins and head probes, paused outer frame,
     /// source receipt, witness registry and label buffers, staged facts,
     /// completed derivations and their projection, and new model rows and
-    /// lexical terms use this account. The seed's existing sealed batches
-    /// and spellings remain resident. Inherited dense row and lexical index
-    /// capacity remains resident until growth replaces it. Model preparation does not prebuild
-    /// maintenance object permutations for seed batches.
+    /// lexical terms use this account. Existing seed rows, spellings and
+    /// secondary orders remain resident. Inherited dense row and lexical index
+    /// capacity stays resident until growth replaces it. Owned probes admit new
+    /// secondary object orders on demand and retain them with the model.
+    /// Physical preparation does not change the logical join candidate count.
     ///
     /// # Errors
     /// Returns the original storage or execution refusal.

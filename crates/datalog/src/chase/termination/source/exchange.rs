@@ -5,7 +5,10 @@
 
 use super::support::ContentIndex;
 use super::{Arity, ClauseAtom, DlClause, Meter, RelationStore, StoreShape, TermId, TermInterner};
-use crate::chase::termination::{TerminationError, joint::source::scan_seed};
+use crate::chase::termination::{
+    TerminationError,
+    joint::source::{SeedObjectOrders, scan_seed},
+};
 use purrdf_hash::fixed::FixedState;
 use purrdf_lex::allocation::{Admission, Memory, StorageError};
 use purrdf_lex::walk::try_sort_unstable_by;
@@ -94,6 +97,7 @@ pub(super) fn factor<'p, const N: usize, A: Admission + ?Sized>(
     input: &RelationStore<TermInterner, N>,
     memory: &mut Memory<'_, A>,
     meter: &mut Meter<'_>,
+    orders: &mut SeedObjectOrders,
 ) -> Result<Option<Factor<'p>>, TerminationError>
 where
     Arity<N>: StoreShape<N>,
@@ -144,7 +148,15 @@ where
         && super::exported(rule, immutable, secondary, meter)?
     {
         // Both variables were first encountered in this atom, in slot order.
-        let support = paired(input, atom, (slot, opposite), secondary, memory, meter)?;
+        let support = paired(
+            input,
+            atom,
+            (slot, opposite),
+            secondary,
+            memory,
+            meter,
+            orders,
+        )?;
         return Ok(Some(Factor {
             atom: index,
             pivot: variable,
@@ -153,7 +165,7 @@ where
     }
 
     let mut members = Vec::new();
-    scan_seed(input, atom, memory, meter, |row, memory, _| {
+    scan_seed(input, atom, memory, meter, orders, |row, memory, _| {
         memory.push(&mut members, row[slot])?;
         Ok(false)
     })?;
@@ -191,12 +203,13 @@ fn paired<'p, const N: usize, A: Admission + ?Sized>(
     secondary: &'p str,
     memory: &mut Memory<'_, A>,
     meter: &mut Meter<'_>,
+    orders: &mut SeedObjectOrders,
 ) -> Result<Support<'p>, TerminationError>
 where
     Arity<N>: StoreShape<N>,
 {
     let mut pairs = Vec::new();
-    scan_seed(input, atom, memory, meter, |row, memory, _| {
+    scan_seed(input, atom, memory, meter, orders, |row, memory, _| {
         memory.push(&mut pairs, (row[pivot], row[opposite]))?;
         Ok(false)
     })?;
