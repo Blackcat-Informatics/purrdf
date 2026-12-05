@@ -101,7 +101,8 @@ use purrdf_core::{
 };
 use purrdf_datalog::StopSignal;
 use purrdf_datalog::chase::{
-    AnalysisLimits, ChaseError, TerminationError, certify_with, prepare_source_chase,
+    AnalysisLimits, ChaseError, ChaseOutcome, OwnedSourceChaseAdvance, OwnedSourceChaseOutcome,
+    TerminationError, certify_with, prepare_source_chase,
 };
 use purrdf_datalog::clause::{ClauseAtom, ClauseTerm, DlClause, HeadDisjunct};
 use purrdf_datalog::seminaive::EvalOptions;
@@ -113,6 +114,11 @@ use crate::engine::surface_of_with_work;
 use crate::interner::intern_into;
 use crate::owl_dl::constructs::is_reserved;
 use crate::report::ReasoningReport;
+
+enum CombinedChase {
+    Ordinary(ChaseOutcome),
+    SourceBound(OwnedSourceChaseOutcome<Resident>, EvalOptions),
+}
 use crate::vocab::{
     OWL_ANNOTATIONPROPERTY, OWL_CLASS, OWL_DATATYPEPROPERTY, OWL_NAMEDINDIVIDUAL,
     OWL_OBJECTPROPERTY, OWL_ONPROPERTY, OWL_ONTOLOGY, OWL_RESTRICTION, OWL_SOMEVALUESFROM,
@@ -582,14 +588,14 @@ fn combined<D: DatasetView>(
                         return Err(super::engine::chase_error(ChaseError::Termination(error)));
                     }
                 };
-                let session = bound.start(execution).map_err(super::engine::chase_error)?;
+                let session = bound
+                    .start_owned(execution)
+                    .map_err(super::engine::chase_error)?;
                 match session.advance(signal) {
-                    Ok(purrdf_datalog::chase::ChaseProgress::Complete(outcome)) => Ok(outcome),
-                    Ok(purrdf_datalog::chase::ChaseProgress::Paused(session)) => {
-                        Err(ChaseError::Stopped {
-                            report: session.budget(),
-                        })
+                    Ok(OwnedSourceChaseAdvance::Complete(outcome)) => {
+                        Ok(CombinedChase::SourceBound(outcome, *execution))
                     }
+                    Ok(OwnedSourceChaseAdvance::Paused { reason, .. }) => Err(reason),
                     Err(error) => Err(error),
                 }
             } else {
@@ -597,6 +603,7 @@ fn combined<D: DatasetView>(
                     .as_ref()
                     .expect("default combined admission was checked")
                     .chase_with(edb, &EvalOptions::default(), signal)
+                    .map(CombinedChase::Ordinary)
             };
             let outcome = outcome.map_err(|error| match error {
                 ChaseError::Stopped { .. } => EntailError::Stopped,
@@ -606,17 +613,22 @@ fn combined<D: DatasetView>(
                 Some(named) => named,
                 None => materialize_dl_reported_until(ds, query_bgp, stop)?,
             };
-            if let Some((_, execution)) = source_bound {
-                report = report.with_chase_run(outcome.termination(), outcome.budget(), execution);
-            }
-            let witnesses: BTreeSet<&str> = outcome.witnesses().witnesses().collect();
+            let (registry, derivations) = match &outcome {
+                CombinedChase::Ordinary(outcome) => (outcome.witnesses(), outcome.derivations()),
+                CombinedChase::SourceBound(outcome, execution) => {
+                    report =
+                        report.with_chase_run(outcome.termination(), outcome.budget(), execution);
+                    (outcome.witnesses(), outcome.derivations())
+                }
+            };
+            let witnesses: BTreeSet<&str> = registry.witnesses().collect();
 
             let mut b = RdfDatasetBuilder::new();
             b.push_dataset(&named_dataset)?;
             let mut surrogates: BTreeSet<String> = BTreeSet::new();
             let mut witness_terms: BTreeMap<String, TermValue> = BTreeMap::new();
 
-            for derivation in outcome.derivations() {
+            for derivation in derivations {
                 let fact = derivation.fact();
                 // A fact that touches no witness is already covered by `materialize_dl_reported`'s
                 // own (complete, tableau-backed) realization/classification injections over the

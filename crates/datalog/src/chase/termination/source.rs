@@ -14,7 +14,7 @@ use super::{
     joint::source::{WriterProof, reachable_writers},
     same_name,
 };
-use crate::chase::ChaseSession;
+use crate::chase::{ChaseSession, ChaseTermination};
 use crate::clause::{ClauseAtom, ClauseTerm, DlClause, HeadDisjunct, ReadSource};
 use crate::dictionary::try_map_row;
 use crate::id::TermId;
@@ -23,7 +23,10 @@ use crate::stop::StopSignal;
 use crate::store::{Arity, RelationStore, StoreShape, TermInterner};
 
 mod exchange;
+mod owned;
 mod support;
+
+pub use owned::{OwnedSourceChaseAdvance, OwnedSourceChaseOutcome, OwnedSourceChaseSession};
 
 /// Versioned receipt for one exact selected source and authored program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,16 +120,15 @@ where
     ) -> Result<ChaseSession<'p, N>, ChaseError> {
         let summary = self.certificate.summary();
         self.certificate.close()?;
-        let mut session = ChaseSession::start(
+        start_source_in(
             self.program,
             self.input,
             options,
             summary,
+            self.binding,
             record,
-            ChaseSchedule::DatalogFirstV1,
-        )?;
-        session.source_binding = Some(Memory::new(&mut Resident).boxed(self.binding)?);
-        Ok(session)
+            &mut Memory::new(&mut Resident),
+        )
     }
 
     /// Destroy the original source and refund the analysis account.
@@ -137,6 +139,32 @@ where
         drop(self.input);
         self.certificate.close()
     }
+}
+
+fn start_source_in<'p, A: Admission + ?Sized, const N: usize>(
+    program: &'p [DlClause<N>],
+    input: RelationStore<TermInterner, N>,
+    options: &EvalOptions,
+    termination: ChaseTermination,
+    binding: SourceBinding,
+    record: bool,
+    memory: &mut Memory<'_, A>,
+) -> Result<ChaseSession<'p, N>, ChaseError>
+where
+    Arity<N>: StoreShape<N>,
+{
+    let mut session = ChaseSession::start_in(
+        program,
+        input,
+        options,
+        termination,
+        record,
+        ChaseSchedule::DatalogFirstV1,
+        memory,
+    )?;
+    session.source_binding = Some(memory.boxed(binding)?);
+    session.live_bytes = memory.admitted_bytes();
+    Ok(session)
 }
 
 /// Prove termination for one exact source by saturating reachable writers,
@@ -758,6 +786,139 @@ mod tests {
             prepare_source_chase(&program, source(true), [8; 32], Resident, limits, None),
             Err(TerminationError::RestrictedJointUncertified { .. })
         ));
+    }
+
+    #[test]
+    fn source_account_survives_pause_and_owns_the_completed_projection() {
+        use std::cell::Cell;
+
+        struct Receipt<'a> {
+            live: &'a Cell<usize>,
+            limit: &'a Cell<usize>,
+            resizes: &'a Cell<usize>,
+        }
+        impl Admission for Receipt<'_> {
+            fn resize(&mut self, live: usize) -> Result<(), StorageError> {
+                self.resizes.set(self.resizes.get() + 1);
+                if live > self.limit.get() {
+                    return Err(StorageError::AdmissionFailed);
+                }
+                self.live.set(live);
+                Ok(())
+            }
+        }
+
+        let program = [
+            DlClause::datalog(atom("x", Q), vec![atom("x", P)]),
+            DlClause::datalog(atom("x", R), vec![atom("x", Q)]),
+        ];
+        let live = Cell::new(0);
+        let limit = Cell::new(usize::MAX);
+        let resizes = Cell::new(0);
+        let prepare = || {
+            prepare_source_chase(
+                &program,
+                source(false),
+                [9; 32],
+                Receipt {
+                    live: &live,
+                    limit: &limit,
+                    resizes: &resizes,
+                },
+                AnalysisLimits::default(),
+                None,
+            )
+            .unwrap()
+        };
+        let limits = EvalOptions::default();
+        let prepared = prepare();
+        limit.set(0);
+        assert!(matches!(
+            prepared.start_owned(&limits),
+            Err(ChaseError::Storage(StorageError::AdmissionFailed))
+        ));
+        assert_eq!(live.get(), 0);
+
+        limit.set(usize::MAX);
+        let prepared = prepare();
+        let binding = prepared.binding();
+        let session = prepared.start_owned(&limits).unwrap();
+        let startup_bytes = live.get();
+        assert!(startup_bytes > size_of::<SourceBinding>());
+        let low = limits.with_max_join_steps(1);
+        let OwnedSourceChaseAdvance::Paused { session, .. } =
+            session.advance_with(&low, None).unwrap()
+        else {
+            panic!("the first credit cannot finish the source-bound closure");
+        };
+        assert_eq!(session.source_binding(), &binding);
+        assert!(
+            live.get() > startup_bytes,
+            "mid-round scratch remains admitted"
+        );
+        let paused_bytes = live.get();
+        let paused_resizes = resizes.get();
+        limit.set(paused_bytes);
+        let OwnedSourceChaseAdvance::Paused { session, .. } =
+            session.advance_with(&low, None).unwrap()
+        else {
+            panic!("the same ceiling must keep the same round suspended");
+        };
+        assert_eq!(live.get(), paused_bytes);
+        assert_eq!(
+            resizes.get(),
+            paused_resizes,
+            "the stalled round reuses its box"
+        );
+        limit.set(usize::MAX);
+        let OwnedSourceChaseAdvance::Complete(result) =
+            session.advance_with(&limits, None).unwrap()
+        else {
+            panic!("the original continuation reaches its fixpoint");
+        };
+        assert_eq!(result.source_binding(), &binding);
+        assert_eq!(result.derived().len(), 2);
+        let surface_bytes: usize = result
+            .derived()
+            .iter()
+            .flat_map(Arity::<4>::fact_terms)
+            .map(str::len)
+            .sum();
+        assert_eq!(
+            live.get(),
+            size_of::<SourceBinding>() + size_of_val(result.derived()) + surface_bytes,
+            "round and pass scratch are gone while each result layout remains admitted",
+        );
+        let expected = prepare_source_chase(
+            &program,
+            source(false),
+            [9; 32],
+            Resident,
+            AnalysisLimits::default(),
+            None,
+        )
+        .unwrap()
+        .start(&limits)
+        .unwrap();
+        let crate::chase::ChaseProgress::Complete(expected) = expected.advance(None).unwrap()
+        else {
+            panic!("uninterrupted execution reaches its fixpoint");
+        };
+        assert_eq!(result.derived(), expected.derived());
+        assert_eq!(result.budget().join_steps(), expected.budget().join_steps());
+        drop(result);
+        assert_eq!(live.get(), 0);
+
+        let session = prepare().start_owned(&limits).unwrap();
+        limit.set(live.get());
+        assert!(
+            matches!(
+                session.advance(None),
+                Err(ChaseError::Storage(StorageError::AdmissionFailed))
+            ),
+            "a later partial delta cannot outgrow the original account"
+        );
+        assert_eq!(live.get(), 0);
     }
 
     #[test]

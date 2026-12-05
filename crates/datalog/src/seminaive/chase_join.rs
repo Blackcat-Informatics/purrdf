@@ -9,7 +9,7 @@ use super::{
     StorageError, StoreShape, TermId, TermInterner, join,
 };
 use crate::store::DeltaPreparation;
-use purrdf_lex::allocation::{Memory, Resident};
+use purrdf_lex::allocation::{Admission, Memory};
 
 /// The frozen native input of a positive chase pass. The indexed delta and
 /// candidate pool are shared by all its body joins and kept on suspension.
@@ -60,11 +60,16 @@ impl ChaseJoinRound {
         self
     }
 
-    pub(crate) fn prepare<const N: usize>(
+    pub(crate) const fn index_bytes(&self) -> usize {
+        self.index_bytes
+    }
+
+    pub(crate) fn prepare<const N: usize, A: Admission + ?Sized>(
         &mut self,
         store: &RelationStore<TermInterner, N>,
         allowance: u64,
         stop: Option<&dyn StopSignal>,
+        memory: &mut Memory<'_, A>,
     ) -> Result<(u64, ChaseJoinProgress), StorageError>
     where
         Arity<N>: StoreShape<N>,
@@ -74,10 +79,9 @@ impl ChaseJoinRound {
         };
         let mut progress = ChaseJoinProgress::Complete;
         let mut used = 0;
-        let mut resident = Resident;
-        let mut memory = Memory::resume(&mut resident, self.index_bytes);
+        let previous = memory.admitted_bytes();
         if build
-            .resume(store, &mut memory, |cost| {
+            .resume(store, memory, |cost| {
                 if crate::stop::is_stopped(stop) {
                     progress = ChaseJoinProgress::Stopped;
                     return false;
@@ -100,9 +104,12 @@ impl ChaseJoinRound {
                 .take()
                 .expect("completed delta preparation")
                 .finish();
-            self.indexes.push_in(self.delta, run, &mut memory)?;
+            self.indexes.push_in(self.delta, run, memory)?;
         }
-        self.index_bytes = memory.admitted_bytes();
+        self.index_bytes = previous
+            .checked_sub(self.index_bytes)
+            .and_then(|unrelated| memory.admitted_bytes().checked_sub(unrelated))
+            .ok_or(StorageError::SizeOverflow)?;
         Ok((used, progress))
     }
 

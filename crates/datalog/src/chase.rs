@@ -121,12 +121,13 @@
 
 use purrdf_hash::Domain;
 use purrdf_hash::frame::frame_le_into;
-use purrdf_lex::allocation::{Memory, Resident, StorageError, shared::Shared};
+use purrdf_lex::allocation::{Admission, Memory, Resident, StorageError, shared::Shared};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::clause::{ClauseAtom, ClauseTerm, DlClause, HeadDisjunct, HeadForm};
 use crate::cursor::RowPosition;
+use crate::dictionary::try_map_row;
 use crate::id::TermId;
 use crate::plan::{POSITION_OBJECT, POSITION_SUBJECT, RulePlan};
 use crate::seminaive::{
@@ -140,11 +141,11 @@ use crate::store::{
 
 mod termination;
 pub use termination::{
-    AnalysisLimits, AnalysisReport, ChaseCertificate, JA_LAW_VERSION, PreparedChase,
-    RJA_LAW_VERSION, SourceBinding, SourcePosition, SourcePreparedChase, TerminationCriterion,
-    TerminationError, TerminationViolation, WA_LAW_VERSION, WaCertificate, certify, certify_with,
-    prepare_acyclic, prepare_jointly_acyclic, prepare_restricted_jointly_acyclic,
-    prepare_source_chase,
+    AnalysisLimits, AnalysisReport, ChaseCertificate, JA_LAW_VERSION, OwnedSourceChaseAdvance,
+    OwnedSourceChaseOutcome, OwnedSourceChaseSession, PreparedChase, RJA_LAW_VERSION,
+    SourceBinding, SourcePosition, SourcePreparedChase, TerminationCriterion, TerminationError,
+    TerminationViolation, WA_LAW_VERSION, WaCertificate, certify, certify_with, prepare_acyclic,
+    prepare_jointly_acyclic, prepare_restricted_jointly_acyclic, prepare_source_chase,
 };
 
 /// Selects the execution law of a prepared restricted chase.
@@ -1551,6 +1552,7 @@ where
     round: Option<Box<RoundFrame<N>>>,
     passes: Option<Box<ChasePasses<N>>>,
     source_binding: Option<Box<SourceBinding>>,
+    live_bytes: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -1567,6 +1569,7 @@ struct ChasePasses<const N: usize> {
     /// coordinate means even body-free rules have not yet been visited.
     start: [Option<u64>; 2],
     plans: Vec<RulePlan<N>>,
+    admitted_bytes: usize,
 }
 
 impl<const N: usize> ChasePasses<N> {
@@ -1648,22 +1651,46 @@ where
         record: bool,
         schedule: ChaseSchedule,
     ) -> Result<Self, ChaseError> {
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        Self::start_in(
+            program,
+            edb,
+            options,
+            termination,
+            record,
+            schedule,
+            &mut memory,
+        )
+    }
+
+    fn start_in<A: Admission + ?Sized>(
+        program: &'p [DlClause<N>],
+        edb: RelationStore<TermInterner, N>,
+        options: &EvalOptions,
+        termination: ChaseTermination,
+        record: bool,
+        schedule: ChaseSchedule,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<Self, ChaseError> {
         let mut firings = plan_firings(program)?;
+        let before = memory.admitted_bytes();
         let passes = match schedule {
             ChaseSchedule::Interleaved => None,
             ChaseSchedule::DatalogFirstV1 => {
                 firings.sort_unstable_by_key(|firing| (firing.generative, firing.clause));
-                let mut resident = Resident;
-                let mut memory = Memory::new(&mut resident);
                 let plans = memory.try_map(firings.iter(), |firing, memory| {
                     RulePlan::for_rule_in(&program[firing.clause], memory)
                 })?;
-                Some(memory.boxed(ChasePasses {
+                let mut passes = memory.boxed(ChasePasses {
                     split: firings.partition_point(|firing| !firing.generative),
                     pass: ChasePass::Datalog,
                     start: [None, None],
                     plans,
-                })?)
+                    admitted_bytes: 0,
+                })?;
+                passes.admitted_bytes = memory.admitted_bytes() - before;
+                Some(passes)
             }
         };
         let witness_literals = authored_witness_literals(program)?;
@@ -1687,6 +1714,7 @@ where
             round: None,
             passes,
             source_binding: None,
+            live_bytes: memory.admitted_bytes(),
         })
     }
 
@@ -1820,16 +1848,30 @@ where
 }
 
 fn drive_chase<'p, const N: usize>(
-    mut session: ChaseSession<'p, N>,
+    session: ChaseSession<'p, N>,
     stop: Option<&dyn StopSignal>,
     retain_budget: bool,
 ) -> Result<ChaseAdvance<'p, N>, ChaseError>
 where
     Arity<N>: StoreShape<N>,
 {
+    drive_chase_in(session, stop, retain_budget, &mut Resident)
+}
+
+fn drive_chase_in<'p, A: Admission + ?Sized, const N: usize>(
+    mut session: ChaseSession<'p, N>,
+    stop: Option<&dyn StopSignal>,
+    retain_budget: bool,
+    account: &mut A,
+) -> Result<ChaseAdvance<'p, N>, ChaseError>
+where
+    Arity<N>: StoreShape<N>,
+{
+    let mut memory = Memory::resume(account, session.live_bytes);
     loop {
         if let Err(reason) = session.state.check_budget() {
             return if retain_budget {
+                session.live_bytes = memory.admitted_bytes();
                 Ok(ChaseAdvance::Paused { reason, session })
             } else {
                 Err(reason)
@@ -1839,32 +1881,46 @@ where
             let reason = ChaseError::Stopped {
                 report: session.state.report(),
             };
+            session.live_bytes = memory.admitted_bytes();
             return Ok(ChaseAdvance::Paused { reason, session });
         }
-        let mut round = match session.round.take() {
-            Some(saved) => *saved,
-            None => RoundFrame::new(
+        let mut saved = session.round.take();
+        let mut inline = None;
+        let round = saved.as_deref_mut().unwrap_or_else(|| {
+            inline.insert(RoundFrame::new(
                 &session.state.store,
                 session.firings.len(),
                 session.passes.as_deref(),
-            ),
-        };
-        match round.advance(
-            session.program,
-            &session.firings,
-            &session.witness_literals,
-            &mut session.state,
-            session
-                .passes
-                .as_ref()
-                .map(|passes| passes.plans.as_slice()),
-            stop,
-        ) {
+            ))
+        });
+        let stop_inside = session.passes.as_ref().and(stop);
+        let result = round.prepare(&mut session.state, stop_inside, &mut memory);
+        let result = result.and_then(|()| {
+            round.advance(
+                session.program,
+                &session.firings,
+                &session.witness_literals,
+                &mut session.state,
+                session
+                    .passes
+                    .as_ref()
+                    .map(|passes| passes.plans.as_slice()),
+                stop,
+            )
+        });
+        match result {
             Ok(done) => {
                 let changed = matches!(done, RoundDone::Committed);
                 let complete = session.passes.as_mut().map_or(!changed, |passes| {
                     passes.finish(round.snapshot_end, changed)
                 });
+                let bytes = round.input.as_ref().map_or(0, ChaseJoinRound::index_bytes)
+                    + saved.as_ref().map_or(0, |_| size_of::<RoundFrame<N>>());
+                drop(saved);
+                drop(inline);
+                if bytes != 0 {
+                    memory.release_bytes(bytes)?;
+                }
                 if complete {
                     break;
                 }
@@ -1873,8 +1929,12 @@ where
                 if matches!(reason, ChaseError::Stopped { .. })
                     || (retain_budget && matches!(reason, ChaseError::BudgetExhausted { .. })) =>
             {
-                // Only a mid-round refusal allocates an owned suspended frame.
-                session.round = Some(Memory::new(&mut Resident).boxed(round)?);
+                // Only the first suspension needs to allocate a round owner.
+                session.round = Some(match saved {
+                    Some(saved) => saved,
+                    None => memory.boxed(inline.expect("a fresh round is still inline"))?,
+                });
+                session.live_bytes = memory.admitted_bytes();
                 return Ok(ChaseAdvance::Paused { reason, session });
             }
             Err(reason) => return Err(reason),
@@ -1882,16 +1942,22 @@ where
     }
 
     let schedule = session.schedule();
+    if let Some(passes) = session.passes {
+        let bytes = passes.admitted_bytes;
+        drop(passes);
+        memory.release_bytes(bytes)?;
+    }
     let state = session.state;
+    // Both public slices retain their original committed ordering.
+    let derived = memory.try_map(state.derivations.iter(), |derivation, memory| {
+        let terms = Arity::<N>::fact_terms(&derivation.fact);
+        let owned = try_map_row(terms, |surface| memory.string(surface))?;
+        Ok::<_, StorageError>(Arity::<N>::fact(owned))
+    })?;
     Ok(ChaseAdvance::Complete(ChaseOutcome {
         budget: state.report(),
         facts: state.store,
-        // The two accessors retain their original committed ordering.
-        derived: state
-            .derivations
-            .iter()
-            .map(|derivation| derivation.fact.clone())
-            .collect(),
+        derived,
         derivations: state.derivations,
         witnesses: state.witnesses,
         termination: session.termination,
@@ -1996,6 +2062,27 @@ where
         }
     }
 
+    fn prepare<A: Admission + ?Sized>(
+        &mut self,
+        state: &mut ChaseState<N>,
+        stop: Option<&dyn StopSignal>,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<(), ChaseError> {
+        let Some(input) = &mut self.input else {
+            return Ok(());
+        };
+        let allowance = state.meter.limit.saturating_sub(state.meter.consumed);
+        let (spent, progress) = input.prepare(&state.store, allowance, stop, memory)?;
+        state.meter.consumed += spent;
+        match progress {
+            ChaseJoinProgress::Complete => Ok(()),
+            ChaseJoinProgress::Stopped => Err(ChaseError::Stopped {
+                report: state.report(),
+            }),
+            ChaseJoinProgress::Refused(needed) => Err(state.join_reservation_refusal(needed)),
+        }
+    }
+
     fn advance(
         &mut self,
         program: &[DlClause<N>],
@@ -2006,22 +2093,6 @@ where
         stop: Option<&dyn StopSignal>,
     ) -> Result<RoundDone, ChaseError> {
         let stop_inside = plans.and(stop);
-        if let Some(input) = &mut self.input {
-            let allowance = state.meter.limit.saturating_sub(state.meter.consumed);
-            let (spent, progress) = input.prepare(&state.store, allowance, stop_inside)?;
-            state.meter.consumed += spent;
-            match progress {
-                ChaseJoinProgress::Complete => {}
-                ChaseJoinProgress::Stopped => {
-                    return Err(ChaseError::Stopped {
-                        report: state.report(),
-                    });
-                }
-                ChaseJoinProgress::Refused(needed) => {
-                    return Err(state.join_reservation_refusal(needed));
-                }
-            }
-        }
         loop {
             match &mut self.phase {
                 RoundPhase::Body(join) => {
