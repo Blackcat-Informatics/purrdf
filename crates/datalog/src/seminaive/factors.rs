@@ -34,8 +34,7 @@ use super::{
 use super::{
     ArgShape, Delta, EvalError, GroupArg, HeadEvidence, JoinMemory, JoinScan, JoinSnapshot,
     RelationStore, RoundBuffer, RoundSnapshot, RuleEntry, RulePlan, RuleRuntime, SlotSolution,
-    StepGovernor, TermDictionary, TermId, TermIdentity, emit_solution, source_heights,
-    source_preference_in,
+    StepGovernor, TermDictionary, TermId, TermIdentity, source_heights, source_preference_in,
 };
 
 /// One component of the positive-variable incidence graph, including negative coupling.
@@ -721,6 +720,7 @@ type FrontierTable = Vec<Frontier>;
 
 /// A drive-local view pairing retained coordinates with their original relation.
 /// The execution owns the relation and frontiers separately; no self-borrow persists.
+#[derive(Clone, Copy)]
 pub(super) struct Witnesses<'a, I: TermIdentity = TermId, const N: usize = 4>
 where
     Arity<N>: StoreShape<N>,
@@ -773,17 +773,29 @@ impl Projection {
     }
 }
 
-/// The original disjoint first-new-factor decomposition, in factor order.
-fn mode_tables(projections: &[Projection], anchor: usize) -> Vec<&[Frontier]> {
-    projections
-        .iter()
-        .enumerate()
-        .map(|(position, projection)| match position.cmp(&anchor) {
-            std::cmp::Ordering::Less => projection.old.as_slice(),
-            std::cmp::Ordering::Equal => projection.new.as_slice(),
-            std::cmp::Ordering::Greater => projection.full.as_slice(),
-        })
-        .collect()
+/// Borrow the original disjoint first-new-factor modes without a directory copy.
+struct ModeTables<'a> {
+    projections: &'a [Projection],
+    anchor: usize,
+}
+
+impl<'a> ModeTables<'a> {
+    fn len(&self) -> usize {
+        self.projections.len()
+    }
+
+    fn at(&self, position: usize) -> &'a [Frontier] {
+        let projection = &self.projections[position];
+        match position.cmp(&self.anchor) {
+            std::cmp::Ordering::Less => &projection.old,
+            std::cmp::Ordering::Equal => &projection.new,
+            std::cmp::Ordering::Greater => &projection.full,
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &'a [Frontier]> + '_ {
+        (0..self.len()).map(|position| self.at(position))
+    }
 }
 
 /// Project one head's factor relation; callers consume only its required modes.
@@ -964,7 +976,7 @@ where
     Arity<N>: StoreShape<N>,
 {
     /// One mode table per certified factor.
-    tables: Vec<&'a [Frontier]>,
+    tables: ModeTables<'a>,
     /// Original owned relations addressed by the corresponding mode tables.
     relations: &'a [Vec<SlotSolution<D::Id, N>>],
     /// The authored head currently emitted.
@@ -990,7 +1002,10 @@ where
         anchor: usize,
     ) -> Self {
         Self {
-            tables: mode_tables(projections, anchor),
+            tables: ModeTables {
+                projections,
+                anchor,
+            },
             relations,
             head: &entry.runtime.head[head_ordinal],
             head_ordinal,
@@ -1023,6 +1038,7 @@ where
     ) -> Result<(), EvalError<D::Error>> {
         let mut cursors: Vec<_> = self.tables.iter().map(|table| table.iter()).collect();
         let mut chosen = Vec::with_capacity(self.tables.len());
+        let mut sources = Vec::new();
         let mut position = 0;
         while !governor.spent() {
             if let Some(frontier) = cursors[position].next() {
@@ -1032,11 +1048,12 @@ where
                 });
                 if chosen.len() == self.tables.len() {
                     self.emit(
-                        &chosen,
+                        chosen.iter().copied(),
                         buffer,
                         governor,
                         evidence,
                         &mut JoinMemory::Resident,
+                        &mut sources,
                     )?;
                     chosen.pop();
                 } else {
@@ -1045,7 +1062,7 @@ where
             } else if position == 0 {
                 break;
             } else {
-                cursors[position] = self.tables[position].iter();
+                cursors[position] = self.tables.at(position).iter();
                 position -= 1;
                 chosen.pop();
             }
@@ -1054,55 +1071,94 @@ where
     }
 
     /// Choose the exact global witness for one projected combination, then emit it.
-    fn emit(
+    fn emit<'s>(
         &self,
-        chosen: &[Witnesses<'_, D::Id, N>],
+        mut chosen: impl Iterator<Item = Witnesses<'s, D::Id, N>> + Clone,
         buffer: &mut RoundBuffer<'r, D::Id, N>,
         governor: &mut StepGovernor<'_>,
         evidence: &mut Option<&mut dyn super::evidence::RuleEvidence<D, N>>,
         storage: &mut JoinMemory<'_, '_>,
+        sources: &mut Vec<super::SourceRow<D::Id, N>>,
     ) -> Result<bool, EvalError<D::Error>> {
         if !governor.charge() {
             return Ok(false);
         }
-        // Height masking means a factor's locally shortest proof may not minimize the
-        // global sum. Saturated sums in turn mask that sum: pure lex then decides.
-        let threshold = global_threshold(
-            chosen
-                .iter()
-                .map(|view| view.frontier.minimum_height())
-                .max()
-                .unwrap_or(0),
-        );
-        let winners: Vec<_> = chosen
-            .iter()
-            .map(|view| view.frontier.at(threshold))
-            .collect();
-        let lexical = saturated_sum(winners.iter().map(|winner| winner.summed.sum));
-        let mut solution = SlotSolution::empty(self.entry.plan.variables().len());
-        for (winner, view) in winners.into_iter().zip(chosen) {
+        // Height masking means a factor's locally shortest proof may not minimize
+        // the global sum. Saturated sums in turn mask that sum: pure lex decides.
+        let (threshold, lexical) = if matches!(self.snapshot.depth, super::Depths::Unused) {
+            (0, false)
+        } else {
+            let threshold = global_threshold(
+                chosen
+                    .clone()
+                    .map(|view| view.frontier.minimum_height())
+                    .max()
+                    .unwrap_or(0),
+            );
+            let lexical = saturated_sum(
+                chosen
+                    .clone()
+                    .map(|view| view.frontier.at(threshold).summed.sum),
+            );
+            (threshold, lexical)
+        };
+        let mut positions = [None; N];
+        sources.clear();
+        for view in chosen.clone() {
+            let winner = view.frontier.at(threshold);
             let witness = if lexical {
                 winner.lexical
             } else {
                 winner.summed
             };
             let original = &view.relation[witness.row];
-            for (slot, binding) in original.bindings.iter().enumerate() {
-                if binding.is_some() {
-                    solution.bindings[slot] = *binding;
+            for (position, argument) in self.head.iter().enumerate() {
+                if let ArgShape::Slot(slot) = argument
+                    && let Some(term) = original.get(*slot)
+                {
+                    positions[position] = Some(term);
                 }
             }
-            solution.sources.extend_from_slice(&original.sources);
+            let required = sources
+                .len()
+                .checked_add(original.sources.len())
+                .ok_or(StorageError::SizeOverflow)?;
+            if required > sources.capacity() {
+                storage.reserve(sources, required.max(self.entry.plan.positive().len()))?;
+            }
+            sources.extend_from_slice(&original.sources);
         }
-        solution.sources.sort_by_key(|source| source.body_index);
+        if matches!(storage, JoinMemory::Original(_)) {
+            sources.sort_unstable_by_key(|source| source.body_index);
+            debug_assert!(
+                sources
+                    .windows(2)
+                    .all(|pair| pair[0].body_index < pair[1].body_index)
+            );
+        } else {
+            sources.sort_by_key(|source| source.body_index);
+        }
         let witness = match evidence.as_mut() {
-            Some(owner) => Some(owner.product(chosen)?),
+            Some(owner) => Some(owner.product(&mut chosen)?),
             None => None,
         };
-        emit_solution(
+        super::offer_head(
             buffer,
-            self.head,
-            &solution,
+            || super::HeadKey {
+                positions: std::array::from_fn(|position| match &self.head[position] {
+                    ArgShape::Slot(_) => super::HeadTerm::Interned(
+                        positions[position]
+                            .expect("the authored head variable is positively bound"),
+                    ),
+                    ArgShape::Const(surface) => {
+                        super::HeadTerm::Fresh(std::borrow::Cow::Borrowed(surface.as_str()))
+                    }
+                }),
+            },
+            super::HeadPremises {
+                sources,
+                negative: None,
+            },
             self.snapshot,
             evidence,
             HeadEvidence {
@@ -1266,7 +1322,7 @@ where
                     head_ordinal,
                     anchor,
                 );
-                if product.tables.iter().any(|table| table.is_empty()) {
+                if product.tables.iter().any(<[_]>::is_empty) {
                     continue;
                 }
                 product.visit(&mut buffer, governor, &mut evidence)?;

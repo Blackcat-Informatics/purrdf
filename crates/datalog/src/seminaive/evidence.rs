@@ -49,7 +49,7 @@ where
     ) -> Result<EvidenceId, EvalError<D::Error>>;
     fn product(
         &mut self,
-        factors: &[Witnesses<'_, D::Id, N>],
+        factors: &mut dyn Iterator<Item = Witnesses<'_, D::Id, N>>,
     ) -> Result<EvidenceId, EvalError<D::Error>>;
     fn emit(
         &mut self,
@@ -191,7 +191,7 @@ where
 
     fn product_native(
         &mut self,
-        factors: &[Witnesses<'_, I, N>],
+        factors: &mut dyn Iterator<Item = Witnesses<'_, I, N>>,
     ) -> Result<EvidenceId, EvidenceWorkspaceError> {
         let mut groups = Vec::new();
         for factor in factors {
@@ -361,7 +361,7 @@ where
 
     fn product(
         &mut self,
-        factors: &[Witnesses<'_, D::Id, N>],
+        factors: &mut dyn Iterator<Item = Witnesses<'_, D::Id, N>>,
     ) -> Result<EvidenceId, EvalError<D::Error>> {
         self.product_native(factors).map_err(EvalError::Evidence)
     }

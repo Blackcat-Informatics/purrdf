@@ -19,6 +19,7 @@ where
     Arity<N>: StoreShape<N>,
 {
     relations: FactorRelations<I, N>,
+    sources: Vec<crate::seminaive::SourceRow<I, N>>,
     head: usize,
     projections: Option<Vec<Projection>>,
     anchor: usize,
@@ -184,6 +185,7 @@ where
                     }
                     self.phase = Phase::Products(Products {
                         relations,
+                        sources: Vec::new(),
                         head: 0,
                         projections: None,
                         anchor: 0,
@@ -193,7 +195,9 @@ where
                 Phase::Products(state) => {
                     let Some(head) = entry.runtime.head.get(state.head) else {
                         let relations = std::mem::take(&mut state.relations);
+                        let sources = std::mem::take(&mut state.sources);
                         self.phase = Phase::Complete;
+                        storage.release(sources)?;
                         relations::release_relations(relations, storage)?;
                         continue;
                     };
@@ -263,14 +267,29 @@ where
                         state.head,
                         state.anchor,
                     );
+                    if state.active.is_none() {
+                        state.active = Some(product::Frame::new_in(&product.tables, storage)?);
+                    }
                     let active = state
                         .active
-                        .get_or_insert_with(|| product::Frame::new(&product.tables));
-                    active.advance_in(&product, &mut self.buffer, governor, evidence, storage)?;
+                        .as_mut()
+                        .expect("the anchor coordinates are retained");
+                    active.advance_in(
+                        &product,
+                        &mut self.buffer,
+                        governor,
+                        evidence,
+                        storage,
+                        &mut state.sources,
+                    )?;
                     if !active.is_complete() {
                         break;
                     }
-                    state.active = None;
+                    state
+                        .active
+                        .take()
+                        .expect("the anchor just completed")
+                        .release_in(storage)?;
                     state.anchor += 1;
                 }
             }

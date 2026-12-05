@@ -4448,13 +4448,47 @@ fn emit_solution<'r, D: TermDictionary, const N: usize>(
 where
     Arity<N>: StoreShape<N>,
 {
+    offer_head(
+        buffer,
+        || HeadKey {
+            positions: head.each_ref().map(|term| head_term(term, solution)),
+        },
+        HeadPremises {
+            sources: &solution.sources,
+            negative: solution.negative_evidence,
+        },
+        snapshot,
+        evidence,
+        head_evidence,
+        storage,
+    )
+}
+
+#[derive(Clone, Copy)]
+struct HeadPremises<'a, I: TermIdentity, const N: usize>
+where
+    Arity<N>: StoreShape<N>,
+{
+    sources: &'a [SourceRow<I, N>],
+    negative: Option<purrdf_core::evidence::EvidenceId>,
+}
+
+fn offer_head<'r, D: TermDictionary, const N: usize>(
+    buffer: &mut RoundBuffer<'r, D::Id, N>,
+    key: impl FnOnce() -> HeadKey<'r, D::Id, N>,
+    premises: HeadPremises<'_, D::Id, N>,
+    snapshot: RoundSnapshot<'_, D, N>,
+    evidence: &mut Option<&mut dyn evidence::RuleEvidence<D, N>>,
+    head_evidence: HeadEvidence,
+    storage: &mut JoinMemory<'_, '_>,
+) -> Result<(), EvalError<D::Error>>
+where
+    Arity<N>: StoreShape<N>,
+{
     let rel = snapshot.rel;
     rel.interner().check_read().map_err(EvalError::Source)?;
-    let (proof_height, sum_source_height) = source_heights(&solution.sources, snapshot.depth);
-    let key = HeadKey {
-        positions: head.each_ref().map(|term| head_term(term, solution)),
-    };
-    let key = intern_key(key, rel).map_err(EvalError::Source)?;
+    let (proof_height, sum_source_height) = source_heights(premises.sources, snapshot.depth);
+    let key = intern_key(key(), rel).map_err(EvalError::Source)?;
     if let Some((head, terms)) = snapshot.probe.and_then(|probe| probe.target)
         && (head != head_evidence.head || key.terms().map(HeadTerm::interned) != terms.map(Some))
     {
@@ -4463,9 +4497,9 @@ where
     if let Some(owner) = evidence.as_mut() {
         let mut witness = match head_evidence.witness {
             Some(witness) => witness,
-            None => owner.conjunction(&solution.sources)?,
+            None => owner.conjunction(premises.sources)?,
         };
-        if let Some(negative) = solution.negative_evidence {
+        if let Some(negative) = premises.negative {
             witness = owner.combine(
                 witness,
                 negative,
@@ -4486,7 +4520,7 @@ where
                     fact: key.fact(rel).map_err(EvalError::Source)?,
                     rule: head_evidence.rule,
                     head: head_evidence.head,
-                    sources: solution
+                    sources: premises
                         .sources
                         .iter()
                         .map(|s| s.fact(rel))
@@ -4510,7 +4544,7 @@ where
         CandidateView {
             rule: head_evidence.rule,
             head: head_evidence.head,
-            sources: &solution.sources,
+            sources: premises.sources,
             proof_height: proof_height.saturating_add(1),
             sum_source_height,
         },

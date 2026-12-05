@@ -1138,6 +1138,139 @@ mod tests {
         });
     }
 
+    #[test]
+    fn wide_factor_product_admits_coordinates_and_antecedents_before_emission() {
+        use crate::seminaive::StorageError;
+        use purrdf_lex::allocation::{Ceiling, Memory};
+
+        let rel = fixture::<3>();
+        let rule = DlClause::datalog(
+            ClauseAtom::triple(
+                ClauseTerm::iri("https://example.org/result"),
+                ClauseTerm::iri("https://example.org/from"),
+                ClauseTerm::iri("https://example.org/body"),
+            ),
+            (0..9)
+                .map(|i| {
+                    ClauseAtom::triple(
+                        ClauseTerm::var(format!("?left{i}")),
+                        ClauseTerm::iri("https://example.org/p"),
+                        ClauseTerm::var(format!("?right{i}")),
+                    )
+                })
+                .collect(),
+        );
+        let plan = RulePlan::for_rule(&rule);
+        let runtime = RuleRuntime::new(&rule, &plan);
+        assert_eq!(runtime.factors.len(), 9);
+        let delta = Delta::all(rel.row_slots());
+        let entry = RuleEntry {
+            index: 0,
+            rule: &rule,
+            plan: &plan,
+            runtime: &runtime,
+            delta,
+        };
+        let indexes = DeltaIndexes::build(&rel, [delta]).unwrap();
+        let join = JoinSnapshot {
+            seed: None,
+            rel: &rel,
+            delta,
+            indexes: &indexes,
+        };
+        let snapshot = RoundSnapshot {
+            probe: None,
+            rel: &rel,
+            depth: crate::seminaive::Depths::Unused,
+            assumed: &purrdf_core::FastSet::default(),
+            delta_indexes: Some(&indexes),
+        };
+        let mut modes = relations::Frame::new(9, true);
+        modes
+            .advance(entry, join, &mut StepGovernor::new(u64::MAX), &mut None)
+            .unwrap();
+        let relations = modes.into_output();
+        let projections = relations
+            .iter()
+            .map(|rows| project(rows, &[], snapshot, delta, false).unwrap())
+            .collect::<Vec<_>>();
+        let execution = Product::new(entry, snapshot, &relations, &projections, 0, 0);
+        let mut expected = RoundBuffer::new();
+        let mut resident = StepGovernor::new(u64::MAX);
+        execution
+            .reference_visit(&mut expected, &mut resident, &mut None)
+            .unwrap();
+        assert_eq!(expected.entries.len(), 1);
+
+        let mut ceiling = Ceiling(0);
+        let mut memory = Memory::new(&mut ceiling);
+        let coordinates = JoinMemory::with_original(&mut memory, |storage| {
+            product::Frame::new_in(&execution.tables, storage)
+        });
+        assert!(matches!(coordinates, Err(StorageError::AdmissionFailed)));
+        assert_eq!(memory.admitted_bytes(), 0);
+
+        for funded in [false, true] {
+            memory.admission_mut().0 = usize::MAX;
+            let mut cursor = JoinMemory::with_original(&mut memory, |storage| {
+                product::Frame::new_in(&execution.tables, storage)
+            })
+            .unwrap();
+            let coordinate_bytes = memory.admitted_bytes();
+            assert!(coordinate_bytes >= 9 * size_of::<usize>());
+            if !funded {
+                memory.admission_mut().0 = coordinate_bytes;
+            }
+            let mut actual = RoundBuffer::with_original(true);
+            let mut sources = Vec::new();
+            let mut governor = StepGovernor::new(1);
+            let result = JoinMemory::with_original(&mut memory, |storage| {
+                cursor.advance_in(
+                    &execution,
+                    &mut actual,
+                    &mut governor,
+                    &mut None,
+                    storage,
+                    &mut sources,
+                )
+            });
+            assert_eq!(
+                governor.pool.used.load(Ordering::Relaxed),
+                resident.pool.used.load(Ordering::Relaxed)
+            );
+            if funded {
+                result.unwrap();
+                assert!(cursor.is_complete());
+                let [(key, winner)] = actual.entries.frozen_rows() else {
+                    panic!("the product offers exactly one head");
+                };
+                assert_eq!(expected.entries.get(key), Some(winner));
+                assert!(memory.admitted_bytes() > coordinate_bytes);
+            } else {
+                assert_eq!(
+                    result,
+                    Err(EvalError::Storage(StorageError::AdmissionFailed))
+                );
+                assert!(actual.entries.is_empty());
+                assert_eq!(sources.capacity(), 0, "the scratch itself was refused");
+                assert_eq!(memory.admitted_bytes(), coordinate_bytes);
+            }
+            JoinMemory::with_original(&mut memory, |storage| {
+                cursor.release_in(storage)?;
+                storage.release(sources)
+            })
+            .unwrap();
+            let mut winners = actual.entries.into_frozen(&mut memory).unwrap();
+            for (_, winner) in &mut winners {
+                memory
+                    .release_vec(std::mem::take(&mut winner.sources))
+                    .unwrap();
+            }
+            memory.release_vec(winners).unwrap();
+            assert_eq!(memory.admitted_bytes(), 0);
+        }
+    }
+
     fn compare_product<const N: usize>(
         entry: RuleEntry<'_, N>,
         snapshot: RoundSnapshot<'_, HostDictionary, N>,
@@ -1153,7 +1286,7 @@ mod tests {
         let mut expected = RoundBuffer::new();
         let mut full = StepGovernor::new(u64::MAX);
         let execution = Product::new(entry, snapshot, relations, projections, head, anchor);
-        if !execution.tables.iter().any(|table| table.is_empty()) {
+        if !execution.tables.iter().any(<[_]>::is_empty) {
             execution
                 .reference_visit(
                     &mut expected,
