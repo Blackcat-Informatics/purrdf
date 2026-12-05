@@ -1842,6 +1842,23 @@ pub(crate) struct DeltaRun<I: TermIdentity> {
 }
 
 impl<I: TermIdentity> DeltaRun<I> {
+    /// The first changed arrangement for this predicate, in the original
+    /// delta partition order. A grouped reader need not revisit its other graphs.
+    pub(crate) fn first_for_predicate<D: TermDictionary<Id = I>, const N: usize>(
+        &self,
+        store: &RelationStore<D, N>,
+        partition: PartitionRef<'_, I, N>,
+    ) -> bool
+    where
+        Arity<N>: StoreShape<N>,
+    {
+        let slot = self.by_predicate[&partition.predicate()][0];
+        store.keys[slot]
+            .expect("delta predicate names a live partition")
+            .0
+            == partition.id()
+    }
+
     pub(crate) fn project<'a, const N: usize>(
         &'a self,
         partition: PartitionRef<'a, I, N>,

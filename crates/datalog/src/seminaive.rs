@@ -102,7 +102,9 @@ mod session;
 mod stratum;
 pub(crate) use chase_join::{ChaseJoinBody, ChaseJoinProgress, ChaseJoinRound, ChaseJoinSolutions};
 pub use evidence::NegationScope;
-pub(crate) use frozen::{FrozenDecision, FrozenHead, FrozenProgram, frozen_closure_in};
+pub(crate) use frozen::{
+    FrozenDecision, FrozenHead, FrozenProgram, FrozenReaders, frozen_closure_in,
+};
 pub use maintained::{
     DeltaResult, Maintained, MaintenanceError, ModelDelta, PreparationPause, PreparationProgress,
     RelationProgress,

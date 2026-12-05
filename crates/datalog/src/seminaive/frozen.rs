@@ -4,15 +4,18 @@
 //! Exact positive closure and existential probing over frozen native identities.
 
 use super::{
-    ArgShape, Arity, Delta, EvalError, EvalOptions, Evaluation, FixpointState, GroupArg,
-    GroupProbe, JoinStrategy, NegationRuntime, NoGuards, RelationStore, RoundExecution, RuleEntry,
-    RuleRuntime, SlotSolution, StepGovernor, StopSignal, StoreShape, StratumRun, TermDictionary,
-    factors, negation, stratum,
+    ArgShape, Arity, BudgetResource, Delta, EvalError, EvalOptions, Evaluation, FixpointState,
+    GroupArg, GroupProbe, JoinStrategy, NegationRuntime, NoGuards, RelationStore, RoundExecution,
+    RuleEntry, RuleRuntime, SlotSolution, StepGovernor, StopSignal, StoreShape, StratumRun,
+    TermDictionary, TermIdentity, factors, is_stopped, negation, stratum,
 };
 use crate::clause::{DlClause, ReadSource};
 use crate::dictionary::try_map_row;
 use crate::plan::{RulePlan, plan_work};
+use crate::store::{DeltaRun, PartitionPosition};
 use purrdf_lex::allocation::{Admission, Memory, StorageError};
+use purrdf_lex::control::Progress;
+use purrdf_lex::walk::try_sort_unstable_by;
 use std::sync::atomic::Ordering;
 
 /// Compiled implications borrow the validated positive clauses. Their least
@@ -111,10 +114,172 @@ where
             })
         })
     }
+    pub(super) fn entry(&self, index: usize, delta: Delta) -> RuleEntry<'_, N> {
+        let entry = &self.0[index];
+        RuleEntry {
+            index: entry.index,
+            rule: entry.rule,
+            plan: &entry.plan,
+            runtime: &entry.runtime,
+            delta,
+        }
+    }
+}
+
+/// Reverse read index for exact, positive frozen implications. Any delta
+/// derivation must use at least one newly admitted positive premise.
+#[derive(Debug)]
+pub(crate) struct FrozenReaders<I: TermIdentity> {
+    exact: Vec<(I, usize)>,
+    open: Vec<usize>,
+    active: usize,
+}
+
+impl<I: TermIdentity> FrozenReaders<I> {
+    /// Compile once per immutable proof program, not once per premise model.
+    pub(crate) fn new<A: Admission + ?Sized, C: Progress + ?Sized, const N: usize>(
+        exe: &FrozenProgram<'_, N>,
+        mut constant_id: impl FnMut(&str, &mut C) -> Result<I, C::Error>,
+        memory: &mut Memory<'_, A>,
+        control: &mut C,
+    ) -> Result<Self, C::Error>
+    where
+        Arity<N>: StoreShape<N>,
+        C::Error: From<StorageError>,
+    {
+        let mut exact = Vec::new();
+        let mut open = Vec::new();
+        let mut active = 0;
+        for (index, entry) in exe.0.iter().enumerate() {
+            control.charge(1)?;
+            let plan = &entry.plan;
+            if plan.positive().is_empty() {
+                continue;
+            }
+            active += 1;
+            let predicates = plan
+                .operators()
+                .iter()
+                .map(|op| op.shape().predicate().constant());
+            let start = exact.len();
+            for predicate in predicates {
+                control.charge(1)?;
+                if let Some(surface) = predicate {
+                    memory.push(&mut exact, (constant_id(surface, control)?, index))?;
+                } else {
+                    // A variable predicate can read any new partition. Do not
+                    // also retain redundant fixed subscriptions for this rule.
+                    exact.truncate(start);
+                    memory.push(&mut open, index)?;
+                    break;
+                }
+            }
+        }
+        try_sort_unstable_by(&mut exact, |left, right| {
+            control.charge(1)?;
+            Ok::<_, C::Error>(left.cmp(right))
+        })?;
+        control.charge(exact.len() as u64)?;
+        exact.dedup();
+        Ok(Self {
+            exact,
+            open,
+            active,
+        })
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.active == 0
+    }
+
+    /// Read the admitted delta partitions and restore authored rule order.
+    /// Separate graph partitions may report the same predicate more than once.
+    /// When the worklist reaches the original pass size, keep the original pass.
+    pub(super) fn select<D: TermDictionary<Id = I>, A: Admission + ?Sized, const N: usize>(
+        &self,
+        state: &mut FixpointState<D, N>,
+        delta: &DeltaRun<I>,
+        stop: Option<&dyn StopSignal>,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<Option<Vec<usize>>, EvalError<D::Error>>
+    where
+        Arity<N>: StoreShape<N>,
+    {
+        let max_fixed = self.active - self.open.len();
+        if self.exact.is_empty() || max_fixed == 0 {
+            return Ok(None);
+        }
+        let allowance = state.allowance();
+        let mut remaining = allowance;
+        let mut report = state.report();
+        let mut charge = |cost: usize| {
+            if is_stopped(stop) {
+                return Err(EvalError::Stopped { report });
+            }
+            let cost = cost as u64;
+            if cost > remaining {
+                return Err(EvalError::BudgetExhausted {
+                    resource: BudgetResource::JoinSteps,
+                    report,
+                });
+            }
+            remaining -= cost;
+            report.join_steps += cost;
+            Ok(())
+        };
+        let selected = memory.try_scope(|memory| {
+            let mut selected = Vec::new();
+            let mut has_delta = false;
+            let mut position = PartitionPosition::new(&state.rel, [None; N]);
+            while let Some(partition) =
+                position.next_with_charge(&state.rel, Some(delta), || charge(1))?
+            {
+                has_delta = true;
+                let predicate = partition.predicate();
+                if !delta.first_for_predicate(&state.rel, partition) {
+                    continue;
+                }
+                // Charge the comparison bound of the two indexed probes,
+                // independent of the compiler's partition-point implementation.
+                let search_bound = self.exact.len().bit_width();
+                charge(2 * search_bound as usize)?;
+                let lo = self.exact.partition_point(|&(key, _)| key < predicate);
+                let hi = self.exact[lo..].partition_point(|&(key, _)| key == predicate) + lo;
+                // A single posting list contains no duplicate rule ordinals.
+                // Several lists may repeat a rule, so don't use their raw sum.
+                if hi - lo == max_fixed {
+                    memory.release_vec(selected)?;
+                    return Ok(None);
+                }
+                for &(_, index) in &self.exact[lo..hi] {
+                    charge(1)?;
+                    memory.push(&mut selected, index)?;
+                }
+            }
+            if has_delta {
+                charge(self.open.len())?;
+                memory.extend(&mut selected, self.open.iter().copied())?;
+            }
+            try_sort_unstable_by(&mut selected, |left, right| {
+                charge(1)?;
+                Ok::<_, EvalError<D::Error>>(left.cmp(right))
+            })?;
+            charge(selected.len())?;
+            selected.dedup();
+            if selected.len() == self.active {
+                memory.release_vec(selected)?;
+                return Ok(None);
+            }
+            Ok::<_, EvalError<D::Error>>(Some(selected))
+        });
+        state.join_steps += allowance - remaining;
+        selected
+    }
 }
 
 pub(crate) fn frozen_closure_in<D: TermDictionary, A: Admission + ?Sized, const N: usize>(
     exe: &FrozenProgram<'_, N>,
+    readers: &FrozenReaders<D::Id>,
     edb: RelationStore<D, N>,
     allowance: u64,
     stop: Option<&dyn StopSignal>,
@@ -135,7 +300,7 @@ where
         execution: RoundExecution::Sequential,
         strategy: JoinStrategy::Planned,
     };
-    stratum::Frame::new_frozen(exe, &state)
+    stratum::Frame::new_frozen(exe, readers, &state)
         .advance_in_memory(&mut state, run, &mut None, memory)?;
     Ok(state.finish())
 }
@@ -224,5 +389,99 @@ where
             FrozenDecision::Refused
         };
         Ok((governor.pool.used.load(Ordering::Relaxed), status))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clause::{ClauseAtom, ClauseTerm};
+    use crate::seminaive::{compile, evaluate};
+    use crate::store::TermInterner;
+    use purrdf_lex::allocation::Resident;
+
+    /// A variable-predicate reader must wake for a fact created in a later delta,
+    /// including when unrelated fixed-predicate readers did not fire.
+    #[test]
+    fn frozen_sparse_delta_keeps_wildcard_readers_and_the_exact_model() {
+        const GRAPH: &str = "https://example.org/g";
+        const TRIGGER: &str = "https://example.org/trigger";
+        const EDGE: &str = "https://example.org/edge";
+        const MARK: &str = "https://example.org/mark";
+        const DISCOVERED: &str = "https://example.org/discovered";
+        const FINAL: &str = "https://example.org/final";
+        const INACTIVE: &str = "https://example.org/inactive";
+        let atom = |predicate, object| {
+            ClauseAtom::quad(
+                ClauseTerm::var("s"),
+                predicate,
+                object,
+                ClauseTerm::iri(GRAPH),
+            )
+        };
+        let relation = |predicate, object| atom(ClauseTerm::iri(predicate), object);
+        let rules = vec![
+            DlClause::datalog(
+                relation(EDGE, ClauseTerm::iri(MARK)),
+                vec![relation(TRIGGER, ClauseTerm::iri(MARK))],
+            ),
+            DlClause::datalog(
+                relation(DISCOVERED, ClauseTerm::var("p")),
+                vec![atom(ClauseTerm::var("p"), ClauseTerm::iri(MARK))],
+            ),
+            DlClause::datalog(
+                relation(FINAL, ClauseTerm::iri(MARK)),
+                vec![relation(DISCOVERED, ClauseTerm::iri(EDGE))],
+            ),
+            DlClause::datalog(
+                relation(FINAL, ClauseTerm::iri(INACTIVE)),
+                vec![relation(INACTIVE, ClauseTerm::iri(MARK))],
+            ),
+        ];
+
+        let mut interner = TermInterner::default();
+        for iri in [GRAPH, TRIGGER, EDGE, MARK, DISCOVERED, FINAL, INACTIVE] {
+            interner.intern(&format!("<{iri}>")).unwrap();
+        }
+        let mut input = RelationStore::with_dictionary(interner);
+        input
+            .insert(
+                "<https://example.org/seed>",
+                &format!("<{TRIGGER}>"),
+                &format!("<{MARK}>"),
+                &format!("<{GRAPH}>"),
+            )
+            .unwrap();
+        let mut account = Resident;
+        let mut memory = Memory::new(&mut account);
+        let exe = FrozenProgram::compile(&rules, &mut memory).unwrap();
+        let readers = FrozenReaders::new(
+            &exe,
+            |surface, _| Ok::<_, StorageError>(input.term_id(surface).unwrap()),
+            &mut memory,
+            &mut |_| Ok::<_, StorageError>(()),
+        )
+        .unwrap();
+        let exact =
+            frozen_closure_in(&exe, &readers, input.clone(), u64::MAX, None, &mut memory).unwrap();
+        let spent = exact.budget().join_steps();
+        let model = exact.into_facts();
+        assert!(model.contains(
+            "<https://example.org/seed>",
+            &format!("<{FINAL}>"),
+            &format!("<{MARK}>"),
+            &format!("<{GRAPH}>"),
+        ));
+        let reference = evaluate(&compile(rules.clone()).unwrap(), input.clone())
+            .unwrap()
+            .into_facts();
+        assert_eq!(model.facts_sorted(), reference.facts_sorted());
+        assert!(matches!(
+            frozen_closure_in(&exe, &readers, input, spent - 1, None, &mut memory),
+            Err(EvalError::BudgetExhausted {
+                resource: BudgetResource::JoinSteps,
+                ..
+            })
+        ));
     }
 }

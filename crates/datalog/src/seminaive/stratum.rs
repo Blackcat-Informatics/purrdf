@@ -3,7 +3,7 @@
 
 //! One stratum's original delta, round and publication owners across refusal.
 
-use super::frozen::FrozenProgram;
+use super::frozen::{FrozenProgram, FrozenReaders};
 use super::{
     BudgetResource, Delta, DeltaIndexes, DictionaryError, EvalError, Executable, FixpointState,
     RoundControl, RoundSnapshot, RuleEntry, RuleRuntime, StopSignal, StratumRun, TermDictionary,
@@ -35,7 +35,7 @@ pub(super) struct Frame<'r, I: TermIdentity = TermId, const N: usize = 4>
 where
     Arity<N>: StoreShape<N>,
 {
-    rules: RulePass<'r, N>,
+    rules: RulePass<'r, I, N>,
     delta: Delta,
     first_round: bool,
     round_lo: u64,
@@ -43,7 +43,7 @@ where
 }
 
 #[derive(Debug)]
-enum RulePass<'r, const N: usize>
+enum RulePass<'r, I: TermIdentity, const N: usize>
 where
     Arity<N>: StoreShape<N>,
 {
@@ -52,7 +52,7 @@ where
         runtimes: &'r [RuleRuntime<N>],
         stratum: usize,
     },
-    Frozen(&'r FrozenProgram<'r, N>),
+    Frozen(&'r FrozenProgram<'r, N>, &'r FrozenReaders<I>),
 }
 
 impl<'r, I: TermIdentity, const N: usize> Frame<'r, I, N>
@@ -77,13 +77,14 @@ where
 
     pub(super) fn new_frozen<D: TermDictionary<Id = I>>(
         program: &'r FrozenProgram<'r, N>,
+        readers: &'r FrozenReaders<I>,
         state: &FixpointState<D, N>,
     ) -> Self {
-        Self::with_rules(RulePass::Frozen(program), state)
+        Self::with_rules(RulePass::Frozen(program, readers), state)
     }
 
     fn with_rules<D: TermDictionary<Id = I>>(
-        rules: RulePass<'r, N>,
+        rules: RulePass<'r, I, N>,
         state: &FixpointState<D, N>,
     ) -> Self {
         Self {
@@ -122,7 +123,7 @@ where
         memory: &mut Memory<'_, A>,
     ) -> Result<(), EvalError<D::Error>> {
         check_budget(state)?;
-        let governed = matches!(self.rules, RulePass::Frozen(_));
+        let governed = matches!(self.rules, RulePass::Frozen(..));
         loop {
             match &mut self.phase {
                 Phase::Ready => {
@@ -131,6 +132,20 @@ where
                             report: state.report(),
                         });
                     }
+                    if !self.first_round
+                        && let RulePass::Frozen(_, readers) = self.rules
+                        && readers.is_empty()
+                    {
+                        self.phase = Phase::Complete;
+                        continue;
+                    }
+                    let before = memory.admitted_bytes();
+                    let indexes = if governed {
+                        Some(frozen_delta(self.delta, state, memory, run.stop)?)
+                    } else {
+                        None
+                    };
+                    let delta_bytes = memory.admitted_bytes() - before;
                     let entries: Vec<_> = match self.rules {
                         RulePass::Stratum {
                             exe,
@@ -152,24 +167,35 @@ where
                                 )
                             })
                             .collect(),
-                        RulePass::Frozen(program) => {
-                            memory.collect(program.entries(self.delta, self.first_round))?
+                        RulePass::Frozen(program, readers) => {
+                            let delta = indexes
+                                .as_ref()
+                                .and_then(|indexes| indexes.get(self.delta, state.rel.row_slots()));
+                            let selected = delta
+                                .map(|delta| readers.select(state, delta, run.stop, memory))
+                                .transpose()?
+                                .flatten();
+                            if let Some(selected) = selected {
+                                let entries = memory.collect(
+                                    selected
+                                        .iter()
+                                        .map(|&index| program.entry(index, self.delta)),
+                                );
+                                memory.release_vec_after(selected, entries)?
+                            } else {
+                                memory.collect(program.entries(self.delta, self.first_round))?
+                            }
                         }
                     };
                     if entries.is_empty() {
                         if governed {
                             memory.release_vec(entries)?;
+                            drop(indexes);
+                            memory.release_bytes(delta_bytes)?;
                         }
                         self.phase = Phase::Complete;
                         continue;
                     }
-                    let before = memory.admitted_bytes();
-                    let indexes = if governed {
-                        Some(frozen_delta(self.delta, state, memory, run.stop)?)
-                    } else {
-                        None
-                    };
-                    let delta_bytes = memory.admitted_bytes() - before;
                     let frame = round::Frame::with_indexes(
                         &entries,
                         RoundSnapshot {
