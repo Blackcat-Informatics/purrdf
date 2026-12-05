@@ -8,10 +8,11 @@ use std::borrow::Cow;
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_gts::v2::{
     Binding, CanonicalForm, CompactionOutcome, FileEnd, FilePermission, FilesAppendError,
-    FilesBlob, FilesCheck, FilesWriteProblem, Header, Item, Line, Profile, RdfFold, RdfGraph,
-    ReadFailure, ReadGraph, ReadLabellingLimits, ReadLimits, ReferenceFold, Referent, ResolvedLeaf,
-    SegmentWriteError, SegmentWriter, Suppression, Term, TermId, TypedValue, ValueName,
-    append_files_segment, compact, rdf_segment_bytes, read_with_limits,
+    FilesBlob, FilesCheck, FilesWriteProblem, Header, Item, Line, OrderedContent, Profile,
+    ProfileCheck, RdfFold, RdfGraph, ReadFailure, ReadGraph, ReadLabellingLimits, ReadLimits,
+    ReferenceFold, Referent, ResolvedLeaf, SegmentWriteError, SegmentWriter, Suppression, Term,
+    TermId, TypedValue, ValueName, append_files_segment, compact, rdf_segment_bytes,
+    read_with_limits,
 };
 use purrdf_iri::vocab::rdf;
 
@@ -560,4 +561,113 @@ fn refused_labelling_orders_equal_record_keys_by_source_blank_place() {
     };
     assert_eq!(labels(&entry.extended_attributes), [b"rx", b"ry"]);
     assert_eq!(labels(&entry.archive_records), [b"ax", b"ay"]);
+}
+
+macro_rules! vector {
+    ($case:literal) => {
+        include_bytes!(concat!("fixtures/v2/PF-files/files-", $case, ".bin"))
+    };
+}
+
+fn read_archive(input: &[u8], lines_per_fold: u64) -> RdfGraph<'_> {
+    let mut limits = ReadLimits::default();
+    limits.labelling = Some(ReadLabellingLimits {
+        lines_per_fold,
+        ..ReadLabellingLimits::default()
+    });
+    let ReadGraph::Second(graph) = read_with_limits(input, limits).unwrap() else {
+        panic!("generation 2 archive")
+    };
+    graph
+}
+
+// These vectors use ASCII blank labels and place IRIs in two fixed namespaces.
+fn term_name<'a>(order: &OrderedContent<'a, '_>, id: TermId) -> &'a str {
+    match order.term(id).unwrap() {
+        Term::Iri(iri) => iri
+            .strip_prefix("http://ex.example/e/")
+            .or_else(|| iri.strip_prefix("https://w3id.org/gts/pf/files#"))
+            .unwrap(),
+        Term::Blank { label, .. } => std::str::from_utf8(label).unwrap(),
+        _ => panic!("entry or record handle"),
+    }
+}
+
+/// The visible fold, not any one segment, decides the file-tree findings, and the listing
+/// follows unsigned component order with the term place breaking ties.
+#[test]
+fn visible_paths_decide_findings_and_listing_across_segments() {
+    let graph = read_archive(vector!("entry-order"), 1 << 26);
+    let findings: Vec<_> = graph
+        .profile_violations
+        .iter()
+        .map(|v| {
+            assert_eq!((v.position, v.offset, v.length), (None, None, None));
+            (v.segment, v.check, v.count)
+        })
+        .collect();
+    assert_eq!(
+        findings,
+        [
+            FilesCheck::EntryPath,
+            FilesCheck::Component,
+            FilesCheck::DuplicatePath
+        ]
+        .into_iter()
+        .zip([1, 1, 3])
+        .map(|(check, count)| (1, ProfileCheck::Files(check), Some(count)))
+        .collect::<Vec<_>>()
+    );
+    assert!(
+        graph
+            .profile_capabilities
+            .iter()
+            .any(|v| v.profile == Profile::Files && v.checks == 11)
+    );
+    let order = graph.ordered_content().unwrap().unwrap();
+    let entries = order.files_entries().unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| term_name(&order, entry.term))
+            .collect::<Vec<_>>(),
+        [
+            "docs", "pa", "pax", "a", "pab", "dup0", "dup1", "dupb", "hard", "link", "null", "x",
+            "ff41"
+        ]
+    );
+}
+
+/// Permissions follow profile order, and attribute and archive records follow their key
+/// order, with term place breaking ties, when labelling is admitted.
+#[test]
+fn permissions_and_record_keys_drive_set_order_with_term_place_for_ties() {
+    let graph = read_archive(vector!("set-order"), 1 << 26);
+    assert!(
+        graph
+            .profile_violations
+            .iter()
+            .all(|v| v.check != ProfileCheck::Files(FilesCheck::Record))
+    );
+    let order = graph.ordered_content().unwrap().unwrap();
+    let files = order.files_entries().unwrap();
+    let [entry] = files.as_slice() else {
+        panic!("one file entry")
+    };
+    assert_eq!(
+        entry.permissions,
+        [
+            FilePermission::OwnerRead,
+            FilePermission::GroupWrite,
+            FilePermission::OtherRead,
+            FilePermission::Sticky
+        ]
+    );
+    let names = |ids: &[TermId]| {
+        ids.iter()
+            .map(|&id| term_name(&order, id))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&entry.extended_attributes), ["z-rec", "a-rec"]);
+    assert_eq!(names(&entry.archive_records), ["y-rec", "b-rec"]);
 }
