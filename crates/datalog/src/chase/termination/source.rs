@@ -640,6 +640,33 @@ mod tests {
         input
     }
 
+    /// Replay only published model rows into a new account, without retaining
+    /// evaluation frames, witnesses or the caller's public projection.
+    fn model_row_bytes(mut input: RelationStore, derived: &[crate::store::ShapeFact<4>]) -> usize {
+        let mut native = Resident;
+        let mut memory = Memory::new(&mut native);
+        assert!(
+            crate::store::MetadataPreparation::default()
+                .resume_model_rows(&mut input, &mut memory, |_| true)
+                .unwrap()
+        );
+        assert!(
+            crate::store::MaintenanceIndexPreparation::default()
+                .resume_publication(&mut input, &mut memory, |_| true)
+                .unwrap()
+        );
+        for fact in derived {
+            assert!(
+                input
+                    .insert_row_in(Arity::<4>::fact_terms(fact), &mut memory)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        input.flush_metadata_retirement_in(&mut memory).unwrap();
+        memory.admitted_bytes()
+    }
+
     #[test]
     fn exchangeable_pivots_preserve_exact_pairs_with_a_shared_value_domain() {
         const A: &str = "<https://example.org/a>";
@@ -795,6 +822,16 @@ mod tests {
     #[test]
     fn source_account_survives_pause_and_owns_the_completed_projection() {
         use std::cell::Cell;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Debug, Default)]
+        struct StopDuringAdmission(AtomicUsize);
+
+        impl StopSignal for StopDuringAdmission {
+            fn stopped(&self) -> bool {
+                self.0.fetch_add(1, Ordering::Relaxed) >= 2
+            }
+        }
 
         struct Receipt<'a> {
             live: &'a Cell<usize>,
@@ -835,10 +872,21 @@ mod tests {
             resizes: &resizes,
             reject_work: &reject_work,
         };
+        let mut input = source(true);
+        let predicate = format!("<{Q}>");
+        input
+            .remove_row([
+                "<https://example.org/a>",
+                &predicate,
+                "<https://example.org/yes>",
+                "",
+            ])
+            .expect("the removed row leaves an occupied partition");
+        let original_partition = input.partition_id(&predicate, "").unwrap();
         let prepare = || {
             prepare_source_chase(
                 &program,
-                source(false),
+                input.clone(),
                 [9; 32],
                 receipt(),
                 AnalysisLimits::default(),
@@ -885,8 +933,24 @@ mod tests {
         let prepared = prepare();
         let binding = prepared.binding();
         let session = prepared.start_owned(&limits).unwrap();
+        let seed_facts = session.budget().stored_facts();
         let startup_bytes = live.get();
         assert!(startup_bytes > size_of::<SourceBinding>());
+        let OwnedSourceChaseAdvance::Paused {
+            reason: ChaseError::Stopped { .. },
+            session,
+        } = session
+            .advance(Some(&StopDuringAdmission::default()))
+            .unwrap()
+        else {
+            panic!("model admission can stop before the first rule runs");
+        };
+        assert_eq!(session.budget().join_steps(), 0);
+        assert_eq!(session.budget().stored_facts(), seed_facts);
+        assert!(
+            live.get() > startup_bytes,
+            "the partial native model stays admitted"
+        );
         let low = limits.with_max_join_steps(1);
         let OwnedSourceChaseAdvance::Paused { session, .. } =
             session.advance_with(&low, None).unwrap()
@@ -926,17 +990,18 @@ mod tests {
             .flat_map(Arity::<4>::fact_terms)
             .map(str::len)
             .sum();
+        let projection_bytes = size_of::<SourceBinding>()
+            + size_of_val(result.derived())
+            + result.derivation_backing_bytes()
+            + 2 * surface_bytes;
         assert_eq!(
             live.get(),
-            size_of::<SourceBinding>()
-                + size_of_val(result.derived())
-                + result.derivation_backing_bytes()
-                + 2 * surface_bytes,
-            "round and pass scratch are gone while each result layout remains admitted",
+            projection_bytes + model_row_bytes(input.clone(), result.derived()),
+            "only the completed model and projection remain admitted"
         );
         let expected = prepare_source_chase(
             &program,
-            source(false),
+            input.clone(),
             [9; 32],
             Resident,
             AnalysisLimits::default(),
@@ -950,7 +1015,21 @@ mod tests {
             panic!("uninterrupted execution reaches its fixpoint");
         };
         assert_eq!(result.derived(), expected.derived());
+        assert_eq!(
+            result.facts().facts_sorted(),
+            expected.facts().facts_sorted()
+        );
         assert_eq!(result.budget().join_steps(), expected.budget().join_steps());
+        assert_eq!(
+            result.facts().partition_id(&predicate, ""),
+            Some(original_partition)
+        );
+        assert!(
+            result
+                .facts()
+                .rows_from(0)
+                .eq(expected.facts().rows_from(0))
+        );
         drop(result);
         assert_eq!(live.get(), 0);
 
@@ -963,6 +1042,55 @@ mod tests {
             ),
             "runtime scratch cannot outgrow the original account"
         );
+        assert_eq!(live.get(), 0);
+
+        // End with a full native seal. No later insertion can refund its
+        // preparation buffers on behalf of the completed model.
+        limit.set(usize::MAX);
+        let mut input = RelationStore::new();
+        for index in 0..crate::store::TAIL_SEAL_THRESHOLD {
+            input
+                .insert(
+                    &format!("<https://example.org/row/{index}>"),
+                    &format!("<{P}>"),
+                    "<https://example.org/yes>",
+                    "",
+                )
+                .unwrap();
+        }
+        let prepared = prepare_source_chase(
+            &program[..1],
+            input.clone(),
+            [7; 32],
+            receipt(),
+            AnalysisLimits::default(),
+            None,
+        )
+        .unwrap();
+        let OwnedSourceChaseAdvance::Complete(sealed) = prepared
+            .start_owned(&limits)
+            .unwrap()
+            .advance(None)
+            .unwrap()
+        else {
+            panic!("the source produces one complete native batch");
+        };
+        assert_eq!(sealed.derived().len(), crate::store::TAIL_SEAL_THRESHOLD);
+        let surfaces = sealed
+            .derived()
+            .iter()
+            .flat_map(Arity::<4>::fact_terms)
+            .map(str::len)
+            .sum::<usize>();
+        assert_eq!(
+            live.get(),
+            size_of::<SourceBinding>()
+                + size_of_val(sealed.derived())
+                + sealed.derivation_backing_bytes()
+                + 2 * surfaces
+                + model_row_bytes(input, sealed.derived()),
+        );
+        drop(sealed);
         assert_eq!(live.get(), 0);
     }
 
@@ -1185,7 +1313,8 @@ mod tests {
                     + registry.capacity()
                         * size_of::<(crate::chase::WitnessSurface, crate::chase::WitnessAddress)>()
                     + address_bytes
-                    + derived_bytes,
+                    + derived_bytes
+                    + model_row_bytes(input.clone(), outcome.derived()),
             );
             drop(outcome);
             assert_eq!(held.get(), 0);

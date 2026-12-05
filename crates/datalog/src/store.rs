@@ -2973,6 +2973,18 @@ where
             })
     }
 
+    pub(crate) fn insert_row_in<A: Admission + ?Sized>(
+        &mut self,
+        terms: [&str; N],
+        memory: &mut Memory<'_, A>,
+    ) -> Result<InsertedRow<TermId>, StorageError> {
+        self.insert_terms_in(terms.map(DictionaryTerm::Surface), memory)
+            .map_err(|error| match error {
+                DictionaryError::Storage(cause) => cause,
+                DictionaryError::Source(never) => match never {},
+            })
+    }
+
     /// Project native rows through the original lexical owner, pinning each key once.
     fn projected_rows(&self) -> impl Iterator<Item = (RowId, ShapeFact<N>)> + '_ {
         self.partitions_for(core::array::from_fn(|_| None))

@@ -3366,20 +3366,6 @@ anchor = "purrdf_sparql_eval::workspace::array::WorkspaceArray"
 reason = "The immutable and exclusive mutable slice views must have distinct Rust borrow signatures. Both preserve the original caller/native array owner and grant; sharing a mutable accessor with the immutable one would require an invalid exclusive borrow or unsafe aliasing."
 
 [[distinct]]
-members = ["purrdf_datalog::store::rows::RowLog::next", "purrdf_datalog::store::terms::TermArena::next"]
-kind = "body"
-criterion = "b"
-anchor = "purrdf_datalog::store::rows::RowLog"
-reason = "The row log reports the next stable row publication coordinate; the lexical arena reports the next term identity. Each reads its own dense length or retained sparse watermark, without minting an ID, reclaiming storage or duplicating an allocation algorithm. Their row/partition and spelling ownership protocols are distinct."
-
-[[distinct]]
-members = ["purrdf_datalog::store::rows::RowLog::default", "purrdf_datalog::store::terms::TermArena::default"]
-kind = "shim"
-criterion = "b"
-anchor = "purrdf_datalog::store::rows::RowLog"
-reason = "The two typed arena defaults select their own empty dense representation. Neither allocates, mints an identity or implements a shared storage job; row publication and lexical ownership retain different payload and reclamation contracts."
-
-[[distinct]]
 members = ["purrdf_datalog::seminaive::probe::ProbeError::source", "purrdf_datalog::seminaive::session::SessionError::source"]
 kind = "body"
 criterion = "a"

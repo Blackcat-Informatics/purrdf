@@ -207,6 +207,29 @@ pub(crate) fn reserve_array_growth<T, A: Admission + ?Sized>(
     })
 }
 
+/// First growth of a caller-resident array. Admit its replacement without
+/// releasing any of the displaced backing from the new account.
+pub(crate) fn grow_resident_array<T, A: Admission + ?Sized>(
+    values: &mut Vec<T>,
+    required: usize,
+    memory: &mut Memory<'_, A>,
+    retired: &mut usize,
+) -> Result<(), StorageError> {
+    debug_assert!(required > values.capacity());
+    let capacity = purrdf_lex::allocation::growth_capacity::<T>(values.capacity(), required)?;
+    let replacement = construct_in(memory, retired, |memory| {
+        let mut replacement = Vec::new();
+        memory.reserve(&mut replacement, capacity)?;
+        if memory.admission().progress_enabled() {
+            memory.admission_mut().checkpoint(values.len() as u64)?;
+        }
+        replacement.append(values);
+        Ok(replacement)
+    })?;
+    *values = replacement;
+    Ok(())
+}
+
 pub(crate) fn flush_retired_bytes<A: Admission + ?Sized>(
     bytes: &mut usize,
     memory: &mut Memory<'_, A>,

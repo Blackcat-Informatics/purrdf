@@ -35,7 +35,34 @@ impl Preparation {
         &mut self,
         store: &mut RelationStore<D, N>,
         memory: &mut Memory<'_, A>,
+        allow: impl FnMut(usize) -> bool,
+    ) -> Result<bool, DictionaryError<D::Error>>
+    where
+        Arity<N>: StoreShape<N>,
+    {
+        self.resume_to(store, memory, allow, true)
+    }
+
+    /// Prepare the publication directory without retiring occupied slots or
+    /// constructing maintenance object permutations for existing batches.
+    pub(crate) fn resume_publication<D: TermDictionary, const N: usize, A: Admission + ?Sized>(
+        &mut self,
+        store: &mut RelationStore<D, N>,
+        memory: &mut Memory<'_, A>,
+        allow: impl FnMut(usize) -> bool,
+    ) -> Result<bool, DictionaryError<D::Error>>
+    where
+        Arity<N>: StoreShape<N>,
+    {
+        self.resume_to(store, memory, allow, false)
+    }
+
+    fn resume_to<D: TermDictionary, const N: usize, A: Admission + ?Sized>(
+        &mut self,
+        store: &mut RelationStore<D, N>,
+        memory: &mut Memory<'_, A>,
         mut allow: impl FnMut(usize) -> bool,
+        maintain: bool,
     ) -> Result<bool, DictionaryError<D::Error>>
     where
         Arity<N>: StoreShape<N>,
@@ -62,8 +89,9 @@ impl Preparation {
                             self.unit_admitted = true;
                         }
                         let slot = frame.next;
-                        if store.relations[slot].row_count() != 0 {
-                            let (id, key) = store.keys[slot].expect("live original key");
+                        if let Some((id, key)) = store.keys[slot]
+                            && (!maintain || store.relations[slot].row_count() != 0)
+                        {
                             frame.directory.insert_live_in::<D, N, A>(
                                 &store.interner,
                                 (slot, id, key),
@@ -85,7 +113,11 @@ impl Preparation {
                         .take()
                         .expect("completed original directory")
                         .directory;
-                    self.phase = Phase::Empty;
+                    self.phase = if maintain {
+                        Phase::Empty
+                    } else {
+                        Phase::Complete
+                    };
                 }
                 Phase::Empty => {
                     while self.slot < store.keys.len() {

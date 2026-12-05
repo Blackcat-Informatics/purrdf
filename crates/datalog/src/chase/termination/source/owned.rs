@@ -22,9 +22,11 @@ where
     /// suspended frames and the completed result. The native pass plans,
     /// delta indexes, private positive joins and head probes, paused outer frame,
     /// source receipt, witness registry and label buffers, staged facts,
-    /// and completed derivations and their projection use this account.
-    /// The input and model store, their shared indexes, and other execution
-    /// payloads remain resident.
+    /// completed derivations and their projection, and model row publication
+    /// use this account. The seed's existing sealed batches and lexical
+    /// dictionary remain resident, as does an inherited dense row log
+    /// until an append replaces its backing. Model preparation does not prebuild
+    /// maintenance object permutations for seed batches.
     ///
     /// # Errors
     /// Returns the original storage or execution refusal.
@@ -54,15 +56,18 @@ where
     ) -> Result<OwnedSourceChaseSession<'p, A, N>, ChaseError> {
         let summary = self.certificate.summary();
         let mut admission = OwnedAdmission::new(self.certificate.into_refunded_account()?);
-        let session = start_source_in(
+        let mut memory = Memory::new(&mut admission);
+        let mut session = start_source_in(
             self.program,
             self.input,
             options,
             summary,
             self.binding,
             record,
-            &mut Memory::new(&mut admission),
+            &mut memory,
         )?;
+        session.model_preparation = Some(memory.boxed(crate::chase::ModelPreparation::default())?);
+        session.live_bytes = memory.admitted_bytes();
         Ok(OwnedSourceChaseSession { session, admission })
     }
 }

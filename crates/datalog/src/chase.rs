@@ -1768,9 +1768,50 @@ where
     witness_literals: Vec<&'p str>,
     state: ChaseState<N>,
     round: Option<Box<RoundFrame<N>>>,
+    model_preparation: Option<Box<ModelPreparation<N>>>,
     passes: Option<Box<ChasePasses<'p, N>>>,
     source_binding: Option<Box<SourceBinding>>,
     live_bytes: usize,
+}
+
+#[derive(Default)]
+struct ModelPreparation<const N: usize>
+where
+    Arity<N>: StoreShape<N>,
+{
+    rows: crate::store::MetadataPreparation<TermId, N>,
+    directory: crate::store::MaintenanceIndexPreparation,
+    rows_ready: bool,
+}
+
+impl<const N: usize> ModelPreparation<N>
+where
+    Arity<N>: StoreShape<N>,
+{
+    fn resume<A: Admission + ?Sized>(
+        &mut self,
+        store: &mut RelationStore<TermInterner, N>,
+        memory: &mut Memory<'_, A>,
+        stop: Option<&dyn StopSignal>,
+    ) -> Result<bool, StorageError> {
+        let storage_error = |error| match error {
+            crate::dictionary::DictionaryError::Storage(cause) => cause,
+            crate::dictionary::DictionaryError::Source(never) => match never {},
+        };
+        let allow = |_| !is_stopped(stop);
+        if !self.rows_ready {
+            self.rows_ready = self
+                .rows
+                .resume_model_rows(store, memory, allow)
+                .map_err(storage_error)?;
+            if !self.rows_ready {
+                return Ok(false);
+            }
+        }
+        self.directory
+            .resume_publication(store, memory, allow)
+            .map_err(storage_error)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1982,6 +2023,7 @@ where
             witness_literals,
             state,
             round: None,
+            model_preparation: None,
             passes,
             source_binding: None,
             live_bytes: memory.admitted_bytes(),
@@ -2154,6 +2196,17 @@ where
             };
             session.live_bytes = memory.admitted_bytes();
             return Ok(ChaseAdvance::Paused { reason, session });
+        }
+        if let Some(preparation) = &mut session.model_preparation {
+            if !preparation.resume(&mut session.state.store, &mut memory, stop)? {
+                let reason = ChaseError::Stopped {
+                    report: session.state.report(),
+                };
+                session.live_bytes = memory.admitted_bytes();
+                return Ok(ChaseAdvance::Paused { reason, session });
+            }
+            drop(session.model_preparation.take());
+            memory.release_bytes(size_of::<ModelPreparation<N>>())?;
         }
         let mut saved = session.round.take();
         let mut inline = None;
@@ -2768,7 +2821,7 @@ where
                             memory.reserve_for_push(proofs)?;
                         }
                         memory.reserve_for_push(&mut state.derivations)?;
-                        state.store.insert_row(row)?;
+                        state.store.insert_row_in(row, memory)?;
                         let head = pending.pop().expect("the admitted derivation was peeked");
                         state.derivations.push(ChaseDerivation {
                             fact: head.fact,
@@ -2781,6 +2834,7 @@ where
                             );
                         }
                         *changed = true;
+                        state.store.flush_metadata_retirement_in(memory)?;
                     }
                     return Ok(if *changed {
                         RoundDone::Committed

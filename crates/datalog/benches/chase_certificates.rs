@@ -5,13 +5,14 @@
 
 use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_datalog::chase::{
-    AnalysisLimits, ChaseProgress, ChaseSchedule, certify, prepare_jointly_acyclic,
-    prepare_restricted_jointly_acyclic, prepare_source_chase,
+    AnalysisLimits, ChaseProgress, ChaseSchedule, OwnedSourceChaseAdvance, certify,
+    prepare_jointly_acyclic, prepare_restricted_jointly_acyclic, prepare_source_chase,
 };
 use purrdf_datalog::clause::{ClauseAtom, ClauseTerm, DlClause, HeadDisjunct};
 use purrdf_datalog::seminaive::EvalOptions;
 use purrdf_datalog::store::RelationStore;
-use purrdf_lex::allocation::Resident;
+use purrdf_lex::allocation::{Admission, Resident, StorageError};
+use std::cell::Cell;
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -398,6 +399,76 @@ fn pending_fanout(fanout: usize) {
     prepared.close().unwrap();
 }
 
+fn owned_model(rows: usize) {
+    struct Account<'a> {
+        live: &'a Cell<usize>,
+        peak: &'a Cell<usize>,
+    }
+
+    impl Admission for Account<'_> {
+        fn resize(&mut self, live: usize) -> Result<(), StorageError> {
+            self.live.set(live);
+            self.peak.set(self.peak.get().max(live));
+            Ok(())
+        }
+    }
+
+    let program = [DlClause::datalog(unary("x", REACH), vec![unary("x", NEED)])];
+    let mut input = RelationStore::new();
+    let body = format!("<{NEED}>");
+    let value = format!("<{VALUE}>");
+    for index in 0..rows {
+        let subject = format!("<https://example.org/row/{index}>");
+        input.insert(&subject, &body, &value, "").unwrap();
+        if index % 8 == 0 {
+            input
+                .insert(
+                    &subject,
+                    &format!("<https://example.org/partition/{index}>"),
+                    &value,
+                    "",
+                )
+                .unwrap();
+        }
+    }
+    let seed_rows = input.row_count();
+    let live = Cell::new(0);
+    let peak = Cell::new(0);
+    let prepared = prepare_source_chase(
+        &program,
+        input,
+        [0; 32],
+        Account {
+            live: &live,
+            peak: &peak,
+        },
+        AnalysisLimits::default(),
+        None,
+    )
+    .unwrap();
+    peak.set(0);
+    let window = CurrentThreadWindow::open();
+    let OwnedSourceChaseAdvance::Complete(model) = prepared
+        .start_owned(&EvalOptions::default())
+        .unwrap()
+        .advance(None)
+        .unwrap()
+    else {
+        panic!("the model has no caller stop");
+    };
+    let allocation = window.close();
+    assert_eq!(model.derived().len(), rows);
+    assert_eq!(model.facts().row_count(), seed_rows + rows);
+    println!(
+        "owned-model rows={rows} join_work={} admitted_retained={} admitted_peak={} {allocation}",
+        model.budget().join_steps(),
+        live.get(),
+        peak.get(),
+    );
+    drop(model);
+    assert_eq!(live.get(), 0);
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
@@ -411,6 +482,7 @@ fn main() {
             | "source-pairs"
             | "source-exchange"
             | "pending-fanout"
+            | "owned-model"
             | "interleaved"
             | "datalog-first"),
         ) => {
@@ -430,6 +502,7 @@ fn main() {
                 "source-pairs" => source_pairs(size, false),
                 "source-exchange" => source_pairs(size, true),
                 "pending-fanout" => pending_fanout(size),
+                "owned-model" => owned_model(size),
                 "interleaved" => schedule(size, Some(ChaseSchedule::Interleaved)),
                 _ => schedule(size, Some(ChaseSchedule::DatalogFirstV1)),
             }
