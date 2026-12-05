@@ -3451,6 +3451,10 @@ where
     chunk_workers(sequential, items, &init, &push, &harvest)
 }
 
+/// Appends the rows one chunk of input yields to the worker's output.
+type ChunkPush<'f, T, S, R> =
+    dyn Fn(&mut S, &mut Vec<R>, &[T]) -> Result<(), EvalError> + Sync + 'f;
+
 /// The one body of the ordered chunk workers.
 ///
 /// The callbacks arrive as trait objects so the rayon closures below name only the
@@ -3464,7 +3468,7 @@ fn chunk_workers<T, S, R, H, O: WorkerRows<R>>(
     sequential: bool,
     items: &[T],
     init: &(dyn Fn() -> Result<S, EvalError> + Sync),
-    push: &(dyn Fn(&mut S, &mut Vec<R>, &[T]) -> Result<(), EvalError> + Sync),
+    push: &ChunkPush<'_, T, S, R>,
     harvest: &(dyn Fn(&mut S) -> H + Sync),
 ) -> Result<(O, purrdf_core::SmallVec<[H; 1]>), EvalError>
 where
