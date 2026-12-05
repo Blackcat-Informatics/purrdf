@@ -205,10 +205,78 @@ fn source(size: usize) {
     proof.close().unwrap();
 }
 
+fn source_pairs(repetitions: usize) {
+    const KEY: &str = "https://example.org/key";
+    const TAG: &str = "https://example.org/tag";
+    const CHOSEN: &str = "https://example.org/chosen";
+    const PAIRS: usize = 16;
+    let program = [DlClause::new(
+        vec![HeadDisjunct::new(vec![
+            unary("y", REACH),
+            binary("x", WITNESS, "y"),
+            binary("x", CHOSEN, "key"),
+        ])],
+        vec!["y".into()],
+        vec![
+            unary("x", REACH),
+            binary("x", KEY, "key"),
+            binary("x", TAG, "tag"),
+        ],
+    )];
+    let mut facts = RelationStore::new();
+    let value = format!("<{VALUE}>");
+    let reach = format!("<{REACH}>");
+    let key = format!("<{KEY}>");
+    let tag = format!("<{TAG}>");
+    for pair in 0..PAIRS {
+        let subject = format!("<https://example.org/value/{pair}>");
+        facts.insert(&subject, &reach, &value, "").unwrap();
+        facts
+            .insert(
+                &subject,
+                &key,
+                &format!("<https://example.org/key/{pair}>"),
+                "",
+            )
+            .unwrap();
+        for index in 0..repetitions {
+            facts
+                .insert(
+                    &subject,
+                    &tag,
+                    &format!("<https://example.org/tag/{index}>"),
+                    "",
+                )
+                .unwrap();
+        }
+    }
+    let window = CurrentThreadWindow::open();
+    let proof = prepare_source_chase(
+        &program,
+        facts,
+        [0; 32],
+        Resident,
+        AnalysisLimits::default(),
+        None,
+    )
+    .expect("exact immutable subjects cannot contain newly invented witnesses");
+    let allocation = window.close();
+    println!(
+        "source-pairs pairs={PAIRS} selector_matches={} analysis_work={} check_work={} {allocation}",
+        PAIRS * repetitions,
+        proof.certificate().report().work,
+        proof.verification().work,
+    );
+    proof.close().unwrap();
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
-        Some(lane @ ("joint" | "restricted" | "source" | "interleaved" | "datalog-first")) => {
+        Some(
+            lane @ ("joint" | "restricted" | "source" | "source-pairs" | "interleaved"
+            | "datalog-first"),
+        ) => {
             // Accept exactly one selected workload for hardware counter runs.
             let size = args
                 .next()
@@ -219,6 +287,7 @@ fn main() {
                 "joint" => joint(size),
                 "restricted" => restricted(size),
                 "source" => source(size),
+                "source-pairs" => source_pairs(size),
                 "interleaved" => schedule(size, Some(ChaseSchedule::Interleaved)),
                 _ => schedule(size, Some(ChaseSchedule::DatalogFirstV1)),
             }

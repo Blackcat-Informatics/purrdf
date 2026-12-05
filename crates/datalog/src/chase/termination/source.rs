@@ -5,7 +5,7 @@
 
 use purrdf_hash::blake3::Hasher;
 use purrdf_lex::allocation::{Admission, Memory, Resident, StorageError};
-use purrdf_lex::walk::try_sort_unstable_by;
+use std::num::NonZeroUsize;
 
 use super::{
     AnalysisLimits, AnalysisReport, ChaseCertificate, ChaseError, ChaseSchedule, Evidence,
@@ -614,8 +614,6 @@ fn publish_specializations<const N: usize, A: Admission + ?Sized>(
 where
     Arity<N>: StoreShape<N>,
 {
-    let width = slots.len();
-    let mut order = Vec::new();
     let mut emit = |terms: &[TermId], memory: &mut Memory<'_, A>, meter: &mut Meter<'_>| {
         let mut replace = |atom: &ClauseAtom<N>| -> Result<ClauseAtom<N>, TerminationError> {
             meter.charge(N)?;
@@ -650,9 +648,9 @@ where
         )?;
         Ok::<_, TerminationError>(())
     };
-    if width == 0 {
+    let Some(width) = NonZeroUsize::new(slots.len()) else {
         return emit(&[], memory, meter);
-    }
+    };
     if let [slot] = slots {
         let support = support::ExactSupport::collect(
             solutions.into_column(*slot),
@@ -667,26 +665,11 @@ where
         support.release(memory)?;
         return Ok(());
     }
-    let (_, rows) = solutions.project(slots, memory)?;
-    let count = rows.len() / width;
-    memory.reserve(&mut order, count)?;
-    meter.charge(count)?;
-    order.extend((0..rows.len()).step_by(width));
-    let row = |offset| &rows[offset..offset + width];
-    try_sort_unstable_by(&mut order, |&left, &right| {
-        meter.charge(width)?;
-        Ok::<_, TerminationError>(row(left).cmp(row(right)))
-    })?;
-    let mut previous = None;
-    for &offset in &order {
-        meter.charge(width)?;
-        let terms = row(offset);
-        if previous != Some(terms) {
-            emit(terms, memory, meter)?;
-            previous = Some(terms);
-        }
+    let support = support::ExactRows::collect(solutions.into_rows(slots), width, memory, meter)?;
+    for terms in support.rows() {
+        meter.charge(width.get())?;
+        emit(terms, memory, meter)?;
     }
-    memory.release_vec(order)?;
-    memory.release_vec(rows)?;
+    support.release(memory)?;
     Ok(())
 }

@@ -4,8 +4,103 @@
 //! Representation changes do not alter exact source support identities.
 
 use super::{Meter, TermId, TerminationError};
-use purrdf_lex::allocation::{Admission, Memory, StorageError};
+use purrdf_core::hash::table::HashTable;
+use purrdf_core::hash::{hash_table_retained_bound, reserve_table_with_memory};
+use purrdf_hash::fixed::FixedState;
+use purrdf_lex::allocation::{Admission, Memory, StorageError, growth_capacity};
 use purrdf_lex::walk::try_sort_unstable_by;
+use std::hash::BuildHasher;
+use std::num::NonZeroUsize;
+
+/// Retain one row per exact projected tuple, including cross-column correlations.
+/// Match multiplicity and hash-table order do not enter the published support.
+pub(super) struct ExactRows {
+    width: usize,
+    terms: Vec<TermId>,
+    order: Vec<usize>,
+}
+
+impl ExactRows {
+    pub(super) fn collect<A: Admission + ?Sized>(
+        rows: impl Iterator<Item = impl ExactSizeIterator<Item = Result<TermId, StorageError>>>,
+        width: NonZeroUsize,
+        memory: &mut Memory<'_, A>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, TerminationError> {
+        let width = width.get();
+        let mut terms = Vec::new();
+        let mut index: HashTable<(u64, usize)> = HashTable::new();
+        let state = FixedState::new();
+        for row in rows {
+            if row.len() != width {
+                return Err(TerminationError::InvalidEvidence);
+            }
+            meter.charge(width)?;
+            let start = terms.len();
+            let end = start.checked_add(width).ok_or(StorageError::SizeOverflow)?;
+            if end > terms.capacity() {
+                let capacity = growth_capacity::<TermId>(terms.capacity(), end)?;
+                memory.reserve(&mut terms, capacity)?;
+            }
+            for term in row {
+                terms.push(term?);
+            }
+            let candidate = &terms[start..end];
+            let hash = state.hash_one(candidate);
+            let mut failure = Ok(());
+            let duplicate = index.find(hash, |&(previous_hash, offset)| {
+                if previous_hash != hash || failure.is_err() {
+                    return false;
+                }
+                failure = meter.charge(width);
+                failure.is_ok() && terms[offset..offset + width] == *candidate
+            });
+            failure?;
+            if duplicate.is_some() {
+                terms.truncate(start);
+                continue;
+            }
+            let required = index.len() + 1;
+            if required > index.capacity() {
+                meter.charge(index.len())?;
+                reserve_table_with_memory(&mut index, required, |&(hash, _)| hash, memory)?;
+            }
+            index.insert_unique(hash, (hash, start), |&(hash, _)| hash);
+        }
+        let index_bytes = hash_table_retained_bound(&index).ok_or(StorageError::SizeOverflow)?;
+        drop(index);
+        memory.release_bytes(index_bytes)?;
+        let count = terms.len() / width;
+        let mut order = Vec::new();
+        meter.charge(count)?;
+        memory.reserve(&mut order, count)?;
+        order.extend((0..terms.len()).step_by(width));
+        let row = |offset| &terms[offset..offset + width];
+        try_sort_unstable_by(&mut order, |&left, &right| {
+            meter.charge(width)?;
+            Ok::<_, TerminationError>(row(left).cmp(row(right)))
+        })?;
+        Ok(Self {
+            width,
+            terms,
+            order,
+        })
+    }
+
+    pub(super) fn rows(&self) -> impl Iterator<Item = &[TermId]> {
+        self.order
+            .iter()
+            .map(|&offset| &self.terms[offset..offset + self.width])
+    }
+
+    pub(super) fn release<A: Admission + ?Sized>(
+        self,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<(), StorageError> {
+        memory.release_vec(self.order)?;
+        memory.release_vec(self.terms)
+    }
+}
 
 pub(super) enum ExactSupport {
     Sparse(Vec<u64>),
@@ -91,6 +186,45 @@ impl ExactSupport {
 mod tests {
     use super::*;
     use purrdf_lex::allocation::Resident;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn shared_multicolumn_support_matches_exact_projected_sets() {
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let mut meter = Meter {
+            work: 0,
+            limits: Default::default(),
+            stop: None,
+        };
+        for width in 2..=4 {
+            for seed in 0..12_u64 {
+                let mut random = seed;
+                let mut samples = Vec::new();
+                for _ in 0..257 {
+                    let mut tuple = Vec::new();
+                    for _ in 0..width {
+                        random = random
+                            .wrapping_mul(6_364_136_223_846_793_005)
+                            .wrapping_add(1);
+                        tuple.push(TermId::from_index((random >> 55) % 7).unwrap());
+                    }
+                    samples.push(tuple);
+                }
+                let expected: BTreeSet<_> = samples.iter().map(Vec::as_slice).collect();
+                let support = ExactRows::collect(
+                    samples.iter().rev().map(|row| row.iter().copied().map(Ok)),
+                    NonZeroUsize::new(width).unwrap(),
+                    &mut memory,
+                    &mut meter,
+                )
+                .unwrap();
+                assert!(support.rows().eq(expected));
+                support.release(&mut memory).unwrap();
+                assert_eq!(memory.admitted_bytes(), 0);
+            }
+        }
+    }
 
     #[test]
     fn sparse_and_dense_support_publish_the_same_exact_term_stream() {

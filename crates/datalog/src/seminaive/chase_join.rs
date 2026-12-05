@@ -188,26 +188,17 @@ where
             .map(move |solution| solution.get(slot).ok_or(StorageError::SizeOverflow))
     }
 
-    /// Append only the requested exact identities, in one flat allocation.
-    pub(crate) fn project<A: purrdf_lex::allocation::Admission + ?Sized>(
+    /// Project exact identities without materializing another row per match.
+    pub(crate) fn into_rows(
         self,
         slots: &[usize],
-        memory: &mut Memory<'_, A>,
-    ) -> Result<(usize, Vec<TermId>), StorageError> {
-        let count = self.0.len();
-        let capacity = count
-            .checked_mul(slots.len())
-            .ok_or(StorageError::SizeOverflow)?;
-        let mut projected = Vec::new();
-        memory.reserve(&mut projected, capacity)?;
-        if !slots.is_empty() {
-            for solution in self.0 {
-                for &slot in slots {
-                    projected.push(solution.get(slot).ok_or(StorageError::SizeOverflow)?);
-                }
-            }
-        }
-        Ok((count, projected))
+    ) -> impl Iterator<Item = impl ExactSizeIterator<Item = Result<TermId, StorageError>> + '_> + '_
+    {
+        self.0.map(move |solution| {
+            slots
+                .iter()
+                .map(move |&slot| solution.get(slot).ok_or(StorageError::SizeOverflow))
+        })
     }
 
     /// Resolve only a final match, not every intermediate join extension.
