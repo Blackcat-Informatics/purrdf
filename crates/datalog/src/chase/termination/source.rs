@@ -281,7 +281,7 @@ fn specialize<const N: usize, A: Admission + ?Sized>(
 where
     Arity<N>: StoreShape<N>,
 {
-    let round = ChaseJoinRound::new(input, 0)?;
+    let round = ChaseJoinRound::new(input, 0);
     let mut analysis = Vec::new();
     for (rule, support) in program.iter().zip(&writers.rules) {
         meter.charge(1)?;
@@ -328,7 +328,7 @@ where
                 ChaseJoinProgress::Stopped => {
                     return Err(TerminationError::Stopped { work: meter.work });
                 }
-                ChaseJoinProgress::Refused => return Err(meter.exhausted()),
+                ChaseJoinProgress::Refused(_) => return Err(meter.exhausted()),
                 ChaseJoinProgress::Complete => {}
             }
             let solutions = query_body.into_solutions();

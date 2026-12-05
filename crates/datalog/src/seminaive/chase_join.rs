@@ -8,19 +8,23 @@ use super::{
     Ordering, RelationStore, RulePlan, SlotSolution, StepGovernor, StepPool, StopSignal,
     StorageError, StoreShape, TermId, TermInterner, join,
 };
+use crate::store::DeltaPreparation;
+use purrdf_lex::allocation::{Memory, Resident};
 
 /// The frozen native input of a positive chase pass. The indexed delta and
 /// candidate pool are shared by all its body joins and kept on suspension.
 pub(crate) struct ChaseJoinRound {
     delta: Delta,
     indexes: DeltaIndexes<TermId>,
+    preparing: Option<DeltaPreparation<TermId>>,
+    index_bytes: usize,
     pool: Arc<StepPool>,
 }
 
 pub(crate) enum ChaseJoinProgress {
     Complete,
     Stopped,
-    Refused,
+    Refused(u64),
 }
 
 pub(crate) struct ChaseJoinBody<const N: usize>(join::Frame<TermId, N>)
@@ -32,10 +36,7 @@ where
     Arity<N>: StoreShape<N>;
 
 impl ChaseJoinRound {
-    pub(crate) fn new<const N: usize>(
-        store: &RelationStore<TermInterner, N>,
-        lo: u64,
-    ) -> Result<Self, StorageError>
+    pub(crate) fn new<const N: usize>(store: &RelationStore<TermInterner, N>, lo: u64) -> Self
     where
         Arity<N>: StoreShape<N>,
     {
@@ -43,14 +44,59 @@ impl ChaseJoinRound {
             lo,
             hi: store.row_slots(),
         };
-        Ok(Self {
+        Self {
             delta,
-            indexes: DeltaIndexes::one(store, delta).map_err(|error| match error {
+            indexes: DeltaIndexes::empty(),
+            preparing: (lo != 0).then(|| DeltaPreparation::new(lo..delta.hi, true)),
+            index_bytes: 0,
+            pool: StepGovernor::new(0).pool,
+        }
+    }
+
+    pub(crate) fn prepare<const N: usize>(
+        &mut self,
+        store: &RelationStore<TermInterner, N>,
+        allowance: u64,
+        stop: Option<&dyn StopSignal>,
+    ) -> Result<(u64, ChaseJoinProgress), StorageError>
+    where
+        Arity<N>: StoreShape<N>,
+    {
+        let Some(build) = &mut self.preparing else {
+            return Ok((0, ChaseJoinProgress::Complete));
+        };
+        let mut progress = ChaseJoinProgress::Complete;
+        let mut used = 0;
+        let mut resident = Resident;
+        let mut memory = Memory::resume(&mut resident, self.index_bytes);
+        if build
+            .resume(store, &mut memory, |cost| {
+                if crate::stop::is_stopped(stop) {
+                    progress = ChaseJoinProgress::Stopped;
+                    return false;
+                }
+                let cost = cost as u64;
+                if cost > allowance - used {
+                    progress = ChaseJoinProgress::Refused(cost);
+                    return false;
+                }
+                used += cost;
+                true
+            })
+            .map_err(|error| match error {
                 DictionaryError::Storage(cause) => cause,
                 DictionaryError::Source(never) => match never {},
-            })?,
-            pool: StepGovernor::new(0).pool,
-        })
+            })?
+        {
+            let run = self
+                .preparing
+                .take()
+                .expect("completed delta preparation")
+                .finish();
+            self.indexes.push_in(self.delta, run, &mut memory)?;
+        }
+        self.index_bytes = memory.admitted_bytes();
+        Ok((used, progress))
     }
 
     pub(crate) fn body<const N: usize>(
@@ -111,7 +157,7 @@ impl ChaseJoinRound {
         } else if self.pool.stopped.load(Ordering::Relaxed) {
             ChaseJoinProgress::Stopped
         } else {
-            ChaseJoinProgress::Refused
+            ChaseJoinProgress::Refused(1)
         };
         (self.pool.used.load(Ordering::Relaxed), progress)
     }
@@ -146,7 +192,7 @@ where
     pub(crate) fn project<A: purrdf_lex::allocation::Admission + ?Sized>(
         self,
         slots: &[usize],
-        memory: &mut purrdf_lex::allocation::Memory<'_, A>,
+        memory: &mut Memory<'_, A>,
     ) -> Result<(usize, Vec<TermId>), StorageError> {
         let count = self.0.len();
         let capacity = count

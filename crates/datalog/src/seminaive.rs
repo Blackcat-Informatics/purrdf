@@ -1858,20 +1858,17 @@ pub(crate) struct DeltaIndexes<I: TermIdentity> {
 }
 
 impl<I: TermIdentity> DeltaIndexes<I> {
-    fn one<D: TermDictionary<Id = I>, const N: usize>(
-        rel: &RelationStore<D, N>,
+    fn empty() -> Self {
+        Self { runs: Vec::new() }
+    }
+
+    fn push_in<A: Admission + ?Sized>(
+        &mut self,
         delta: Delta,
-    ) -> Result<Self, DictionaryError<D::Error>>
-    where
-        Arity<N>: StoreShape<N>,
-    {
-        let mut runs = Vec::new();
-        if delta != Delta::all(rel.row_slots()) {
-            runs.try_reserve_exact(1)
-                .map_err(|_| DictionaryError::Storage(StorageError::AllocationFailed))?;
-            runs.push(((delta.lo, delta.hi), rel.delta_run(delta.lo..delta.hi)?));
-        }
-        Ok(Self { runs })
+        run: DeltaRun<I>,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<(), StorageError> {
+        memory.push(&mut self.runs, ((delta.lo, delta.hi), run))
     }
 
     fn build<D: TermDictionary<Id = I>, const N: usize>(

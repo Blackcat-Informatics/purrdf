@@ -4,11 +4,11 @@
 //! One stratum's original delta, round and publication owners across refusal.
 
 use super::{
-    BudgetResource, Delta, EvalError, Executable, FixpointState, RoundControl, RoundSnapshot,
-    RuleEntry, RuleRuntime, StratumRun, TermDictionary, TermId, TermIdentity, check_budget, commit,
-    evidence::RuleEvidence, is_stopped, round,
+    BudgetResource, Delta, DeltaIndexes, DictionaryError, EvalError, Executable, FixpointState,
+    RoundControl, RoundSnapshot, RuleEntry, RuleRuntime, StopSignal, StratumRun, TermDictionary,
+    TermId, TermIdentity, check_budget, commit, evidence::RuleEvidence, is_stopped, round,
 };
-use crate::store::{Arity, StoreShape};
+use crate::store::{Arity, DeltaPreparation, StoreShape};
 use purrdf_lex::allocation::{Admission, Memory, Resident};
 
 #[derive(Debug)]
@@ -17,9 +17,14 @@ where
     Arity<N>: StoreShape<N>,
 {
     Ready,
-    Evaluating(round::Frame<'r, I, N>),
+    Evaluating {
+        frame: round::Frame<'r, I, N>,
+        delta_bytes: usize,
+    },
     Publishing(commit::Frame<'r, I, N>),
-    Evidence { had_facts: bool },
+    Evidence {
+        had_facts: bool,
+    },
     Complete,
 }
 
@@ -122,7 +127,14 @@ where
                         self.phase = Phase::Complete;
                         continue;
                     }
-                    let frame = round::Frame::new(
+                    let before = memory.admitted_bytes();
+                    let indexes = if self.inner_stop {
+                        Some(frozen_delta(self.delta, state, memory, run.stop)?)
+                    } else {
+                        None
+                    };
+                    let delta_bytes = memory.admitted_bytes() - before;
+                    let frame = round::Frame::with_indexes(
                         &entries,
                         RoundSnapshot {
                             probe: None,
@@ -131,12 +143,13 @@ where
                             assumed: &purrdf_core::FastSet::default(),
                             delta_indexes: None,
                         },
+                        indexes,
                     )?;
                     self.round_lo = state.rel.row_slots();
                     self.first_round = false;
-                    self.phase = Phase::Evaluating(frame);
+                    self.phase = Phase::Evaluating { frame, delta_bytes };
                 }
-                Phase::Evaluating(frame) => {
+                Phase::Evaluating { frame, .. } => {
                     let before = frame.successful_steps();
                     frame.advance(
                         RoundSnapshot {
@@ -173,11 +186,15 @@ where
                     }
                     debug_assert!(frame.is_complete());
                     check_budget(state)?;
-                    let Phase::Evaluating(frame) = std::mem::replace(&mut self.phase, Phase::Ready)
+                    let Phase::Evaluating { frame, delta_bytes } =
+                        std::mem::replace(&mut self.phase, Phase::Ready)
                     else {
                         unreachable!("the original round just completed")
                     };
                     let buffer = frame.into_buffer(&state.rel)?;
+                    if delta_bytes != 0 {
+                        memory.release_bytes(delta_bytes)?;
+                    }
                     self.phase = if buffer.is_empty() {
                         Phase::Evidence { had_facts: false }
                     } else {
@@ -215,4 +232,53 @@ where
             }
         }
     }
+}
+
+/// A frozen implication is complete-only. Its private delta is charged to
+/// the proof's owner and dies at the round boundary, before any next delta.
+fn frozen_delta<D: TermDictionary, A: Admission + ?Sized, const N: usize>(
+    delta: Delta,
+    state: &mut FixpointState<D, N>,
+    memory: &mut Memory<'_, A>,
+    stop: Option<&dyn StopSignal>,
+) -> Result<DeltaIndexes<D::Id>, EvalError<D::Error>>
+where
+    Arity<N>: StoreShape<N>,
+{
+    let mut indexes = DeltaIndexes::empty();
+    if delta == Delta::all(state.rel.row_slots()) {
+        return Ok(indexes);
+    }
+    let mut build = DeltaPreparation::new(delta.lo..delta.hi, true);
+    let mut remaining = state.allowance();
+    let mut stopped = false;
+    let mut requested = 0;
+    let ready = build
+        .resume(&state.rel, memory, |cost| {
+            stopped = is_stopped(stop);
+            requested = cost as u64;
+            if stopped || requested > remaining {
+                return false;
+            }
+            remaining -= requested;
+            true
+        })
+        .map_err(|error| match error {
+            DictionaryError::Source(cause) => EvalError::Source(cause),
+            DictionaryError::Storage(cause) => EvalError::Storage(cause),
+        })?;
+    state.join_steps += state.allowance() - remaining;
+    if !ready {
+        let mut report = state.report();
+        if stopped {
+            return Err(EvalError::Stopped { report });
+        }
+        report.join_steps = report.join_steps.saturating_add(requested);
+        return Err(EvalError::BudgetExhausted {
+            resource: BudgetResource::JoinSteps,
+            report,
+        });
+    }
+    indexes.push_in(delta, build.finish(), memory)?;
+    Ok(indexes)
 }

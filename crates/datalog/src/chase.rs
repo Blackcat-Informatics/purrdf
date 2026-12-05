@@ -157,7 +157,8 @@ pub enum ChaseSchedule {
     ///
     /// Version one commits each pass in lexical fact order. A generative pass
     /// sees every new body match since the previous generative pass, and tests
-    /// witnesses against the full, Datalog-closed snapshot.
+    /// witnesses against the full, Datalog-closed snapshot. The work ceiling also
+    /// covers resumable preparation of the pass's partial-delta arrangements.
     DatalogFirstV1,
 }
 
@@ -1184,10 +1185,10 @@ where
         }
     }
 
-    fn join_reservation_refusal(&self) -> ChaseError {
+    fn join_reservation_refusal(&self, needed: u64) -> ChaseError {
         ChaseError::BudgetExhausted {
             resource: BudgetResource::JoinSteps,
-            report: self.report_steps(self.meter.consumed.saturating_add(1)),
+            report: self.report_steps(self.meter.consumed.saturating_add(needed)),
         }
     }
 
@@ -1848,7 +1849,7 @@ where
                 &session.state.store,
                 session.firings.len(),
                 session.passes.as_deref(),
-            )?,
+            ),
         };
         match round.advance(
             session.program,
@@ -1974,15 +1975,14 @@ where
         store: &RelationStore<TermInterner, N>,
         count: usize,
         passes: Option<&ChasePasses<N>>,
-    ) -> Result<Self, StorageError> {
+    ) -> Self {
         let snapshot_end = store.row_slots();
         let range = passes.map_or(0..count, |passes| passes.range(count));
         let start = passes.and_then(|passes| passes.start[passes.pass as usize]);
         let has_new_rows = start.is_none_or(|lo| lo < snapshot_end);
         let input = (passes.is_some() && has_new_rows && !range.is_empty())
-            .then(|| ChaseJoinRound::new(store, start.unwrap_or(0)))
-            .transpose()?;
-        Ok(Self {
+            .then(|| ChaseJoinRound::new(store, start.unwrap_or(0)));
+        Self {
             firing: range.start,
             end: range.end,
             snapshot_end,
@@ -1991,7 +1991,7 @@ where
             input,
             phase: RoundPhase::Body(None),
             pending: BTreeMap::new(),
-        })
+        }
     }
 
     fn advance(
@@ -2004,6 +2004,22 @@ where
         stop: Option<&dyn StopSignal>,
     ) -> Result<RoundDone, ChaseError> {
         let stop_inside = plans.and(stop);
+        if let Some(input) = &mut self.input {
+            let allowance = state.meter.limit.saturating_sub(state.meter.consumed);
+            let (spent, progress) = input.prepare(&state.store, allowance, stop_inside)?;
+            state.meter.consumed += spent;
+            match progress {
+                ChaseJoinProgress::Complete => {}
+                ChaseJoinProgress::Stopped => {
+                    return Err(ChaseError::Stopped {
+                        report: state.report(),
+                    });
+                }
+                ChaseJoinProgress::Refused(needed) => {
+                    return Err(state.join_reservation_refusal(needed));
+                }
+            }
+        }
         loop {
             match &mut self.phase {
                 RoundPhase::Body(join) => {
@@ -2049,8 +2065,8 @@ where
                                         report: state.report(),
                                     });
                                 }
-                                ChaseJoinProgress::Refused => {
-                                    return Err(state.join_reservation_refusal());
+                                ChaseJoinProgress::Refused(needed) => {
+                                    return Err(state.join_reservation_refusal(needed));
                                 }
                             }
                         }

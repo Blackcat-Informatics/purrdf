@@ -96,11 +96,13 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 mod columns;
+mod delta;
 mod index;
 mod maintenance_indexes;
 mod metadata;
 mod seal;
 pub use columns::RowColumns;
+pub(crate) use delta::DeltaPreparation;
 pub use index::{RowIndex, RowIndexError};
 pub(crate) use maintenance_indexes::Preparation as MaintenanceIndexPreparation;
 pub(crate) use metadata::Preparation as MetadataPreparation;
@@ -2675,58 +2677,9 @@ where
         &self,
         range: core::ops::Range<u64>,
     ) -> Result<DeltaRun<D::Id>, DictionaryError<D::Error>> {
-        self.interner
-            .check_read()
-            .map_err(DictionaryError::Source)?;
-        let mut run = DeltaRun {
-            relations: purrdf_core::FastMap::default(),
-            order: Vec::new(),
-            by_predicate: purrdf_core::FastMap::default(),
-        };
-        for (row, partition, subject, object) in self
-            .row_log
-            .from(range.start)
-            .take_while(|row| row.0.index() < range.end)
-        {
-            if !run.relations.contains_key(&partition) {
-                run.relations
-                    .try_reserve(1)
-                    .map_err(|_| StorageError::AllocationFailed)?;
-                run.order
-                    .try_reserve(1)
-                    .map_err(|_| StorageError::AllocationFailed)?;
-                let slot = self.order.slot(partition);
-                run.order.push(slot);
-                run.relations.insert(partition, Relation::default());
-            }
-            let relation = run
-                .relations
-                .get_mut(&partition)
-                .expect("the delta arrangement was admitted");
-            relation.reserve_row_in(&mut Memory::new(&mut Resident), &mut 0)?;
-            assert!(relation.prepare_row_work(|_| true)?);
-            relation.insert_reserved(subject, object, row);
-        }
-        // This private physical run uses original partition ordinals. It never
-        // resolves a term; public store traversal and sorted commits retain
-        // their lexical ordering.
-        run.order
-            .sort_unstable_by_key(|&slot| self.keys[slot].expect("delta partition").0);
-        for &slot in &run.order {
-            let predicate = Arity::<N>::key_term(self.keys[slot].expect("delta key").1, 0);
-            run.by_predicate
-                .try_reserve(1)
-                .map_err(|_| StorageError::AllocationFailed)?;
-            let slots = run.by_predicate.entry(predicate).or_default();
-            slots
-                .try_reserve(1)
-                .map_err(|_| StorageError::AllocationFailed)?;
-            slots.push(slot);
-        }
-        self.interner
-            .check_read()
-            .map_err(DictionaryError::Source)?;
-        Ok(run)
+        let mut build = DeltaPreparation::new(range, false);
+        assert!(build.resume(self, &mut Memory::new(&mut Resident), |_| true)?);
+        Ok(build.finish())
     }
 
     /// Original rows for one predicate, without scanning other predicates or

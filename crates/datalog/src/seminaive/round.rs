@@ -76,6 +76,14 @@ where
         entries: &[RuleEntry<'r, N>],
         snapshot: RoundSnapshot<'_, D, N>,
     ) -> Result<Self, EvalError<D::Error>> {
+        Self::with_indexes(entries, snapshot, None)
+    }
+
+    pub(super) fn with_indexes<D: TermDictionary<Id = I>>(
+        entries: &[RuleEntry<'r, N>],
+        snapshot: RoundSnapshot<'_, D, N>,
+        indexes: Option<DeltaIndexes<I>>,
+    ) -> Result<Self, EvalError<D::Error>> {
         let rules = entries
             .iter()
             .map(|&entry| {
@@ -87,7 +95,10 @@ where
             })
             .collect::<Result<Vec<_>, D::Error>>()
             .map_err(EvalError::Source)?;
-        let indexes = DeltaIndexes::build(snapshot.rel, entries.iter().map(|entry| entry.delta))?;
+        let indexes = match indexes {
+            Some(indexes) => indexes,
+            None => DeltaIndexes::build(snapshot.rel, entries.iter().map(|entry| entry.delta))?,
+        };
         Ok(Self {
             rules,
             indexes,
