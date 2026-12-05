@@ -83,10 +83,12 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod atom;
+mod chase_join;
 mod commit;
 mod cycle;
 mod evidence;
 mod factors;
+mod frozen;
 mod guards;
 mod join;
 mod maintained;
@@ -98,7 +100,9 @@ mod round;
 mod rule;
 mod session;
 mod stratum;
+pub(crate) use chase_join::{ChaseJoinBody, ChaseJoinProgress, ChaseJoinRound, ChaseJoinSolutions};
 pub use evidence::NegationScope;
+pub(crate) use frozen::{FrozenDecision, FrozenHead, FrozenProgram, frozen_closure_in};
 pub use maintained::{
     DeltaResult, Maintained, MaintenanceError, ModelDelta, PreparationPause, PreparationProgress,
     RelationProgress,
@@ -799,6 +803,10 @@ struct StepGovernor<'s> {
     allowance: u64,
     /// Candidates enumerated so far.
     consumed: u64,
+    /// Frozen proof searches also debit cursor operations that may yield no candidate.
+    meter_traversal: bool,
+    /// Whether a join consumer reads native antecedent rows from its solutions.
+    capture_sources: bool,
     /// Actual binary cursor rows, before semi-naive filtering, for complexity checks.
     #[cfg(test)]
     row_visits: u64,
@@ -823,6 +831,8 @@ impl<'s> StepGovernor<'s> {
         Self {
             allowance,
             consumed: 0,
+            meter_traversal: false,
+            capture_sources: true,
             #[cfg(test)]
             row_visits: 0,
             pool: Arc::new(StepPool {
@@ -904,6 +914,8 @@ impl<'s> StepGovernor<'s> {
         Self {
             allowance: self.allowance,
             consumed: 0,
+            meter_traversal: self.meter_traversal,
+            capture_sources: self.capture_sources,
             #[cfg(test)]
             row_visits: 0,
             pool: Arc::clone(&self.pool),
@@ -1854,6 +1866,19 @@ pub(crate) struct DeltaIndexes<I: TermIdentity> {
 }
 
 impl<I: TermIdentity> DeltaIndexes<I> {
+    fn empty() -> Self {
+        Self { runs: Vec::new() }
+    }
+
+    fn push_in<A: Admission + ?Sized>(
+        &mut self,
+        delta: Delta,
+        run: DeltaRun<I>,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<(), StorageError> {
+        memory.push(&mut self.runs, ((delta.lo, delta.hi), run))
+    }
+
     fn build<D: TermDictionary<Id = I>, const N: usize>(
         rel: &RelationStore<D, N>,
         deltas: impl IntoIterator<Item = Delta>,
@@ -2380,6 +2405,7 @@ where
         &self,
         solution: &mut SlotSolution<D::Id, N>,
         work: &cycle::Work,
+        capture_sources: bool,
     ) -> Result<bool, D::Error> {
         let original = solution.sources.len();
         for &planned in self.cycle.atoms() {
@@ -2404,20 +2430,22 @@ where
                     break;
                 };
                 if keep_row_for_scan(scan, self.delta, row) {
-                    matched = Some(SourceRow {
-                        source: crate::clause::ReadSource::Evaluation,
-                        body_index: planned.body_index(),
-                        terms: partition.row(subject, object),
-                        row,
-                    });
+                    matched = Some((subject, object, row));
                     break;
                 }
             }
-            let Some(source) = matched else {
+            let Some((subject, object, row)) = matched else {
                 solution.sources.truncate(original);
                 return Ok(false);
             };
-            solution.sources.push(source);
+            if capture_sources {
+                solution.sources.push(SourceRow {
+                    source: crate::clause::ReadSource::Evaluation,
+                    body_index: planned.body_index(),
+                    terms: partition.row(subject, object),
+                    row,
+                });
+            }
         }
         Ok(true)
     }
@@ -3809,6 +3837,8 @@ where
 {
     Dense(&'a [u32]),
     Native(&'a maintained::Supports<I, N>),
+    /// The frozen, positive implication retains facts, not preferred proofs.
+    Unused,
 }
 
 impl<I: TermIdentity, const N: usize> Depths<'_, I, N>
@@ -3819,6 +3849,7 @@ where
         match self {
             Self::Dense(values) => values[row.resident_index()],
             Self::Native(native) => native.height(row),
+            Self::Unused => 0,
         }
     }
 }
@@ -4529,6 +4560,7 @@ where
     pub(crate) rel: RelationStore<D, N>,
     /// Per-row proof heights, indexed by [`RowId`] and pushed in lockstep with the store.
     pub(crate) depth: Vec<u32>,
+    omit_heights: bool,
     /// Every committed derivation.
     pub(crate) derivations: Vec<Derivation<N>>,
     /// Native chosen proofs retained only by a maintained execution.
@@ -4587,6 +4619,7 @@ where
         Self {
             rel: edb,
             depth,
+            omit_heights: false,
             derivations: Vec::new(),
             native: sparse.then(maintained::Supports::native_heights),
             native_bytes: 0,
@@ -4682,6 +4715,9 @@ where
 
     /// The budget consumption observed so far.
     pub(crate) fn depths(&self) -> Depths<'_, D::Id, N> {
+        if self.omit_heights {
+            return Depths::Unused;
+        }
         self.native
             .as_ref()
             .filter(|native| native.uses_native_heights())

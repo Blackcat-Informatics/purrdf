@@ -64,6 +64,7 @@ where
     steps: u64,
     refused: bool,
     stopped: bool,
+    meter_traversal: bool,
     #[cfg(test)]
     row_visits: u64,
 }
@@ -76,6 +77,14 @@ where
         entries: &[RuleEntry<'r, N>],
         snapshot: RoundSnapshot<'_, D, N>,
     ) -> Result<Self, EvalError<D::Error>> {
+        Self::with_indexes(entries, snapshot, None)
+    }
+
+    pub(super) fn with_indexes<D: TermDictionary<Id = I>>(
+        entries: &[RuleEntry<'r, N>],
+        snapshot: RoundSnapshot<'_, D, N>,
+        indexes: Option<DeltaIndexes<I>>,
+    ) -> Result<Self, EvalError<D::Error>> {
         let rules = entries
             .iter()
             .map(|&entry| {
@@ -87,7 +96,10 @@ where
             })
             .collect::<Result<Vec<_>, D::Error>>()
             .map_err(EvalError::Source)?;
-        let indexes = DeltaIndexes::build(snapshot.rel, entries.iter().map(|entry| entry.delta))?;
+        let indexes = match indexes {
+            Some(indexes) => indexes,
+            None => DeltaIndexes::build(snapshot.rel, entries.iter().map(|entry| entry.delta))?,
+        };
         Ok(Self {
             rules,
             indexes,
@@ -96,6 +108,7 @@ where
             steps: 0,
             refused: false,
             stopped: false,
+            meter_traversal: false,
             #[cfg(test)]
             row_visits: 0,
         })
@@ -103,6 +116,11 @@ where
 
     pub(super) fn is_complete(&self) -> bool {
         self.merged == self.rules.len()
+    }
+
+    pub(super) fn with_analysis_work(mut self) -> Self {
+        self.meter_traversal = true;
+        self
     }
 
     pub(super) fn refused(&self) -> bool {
@@ -142,7 +160,8 @@ where
             delta_indexes: Some(&self.indexes),
             ..snapshot
         };
-        let pool = StepGovernor::new(allowance).with_stop(control.stop);
+        let mut pool = StepGovernor::new(allowance).with_stop(control.stop);
+        pool.meter_traversal = self.meter_traversal;
         let guarded = self.rules.iter().any(|rule| rule.entry.rule.is_guarded());
         if evidence.is_some() || guarded || !execution.should_parallelize(self.rules.len()) {
             while self.merged < self.rules.len() {

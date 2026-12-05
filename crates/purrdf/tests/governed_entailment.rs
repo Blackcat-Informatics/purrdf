@@ -59,6 +59,70 @@ fn hierarchy() -> Arc<RdfDataset> {
 /// The query every closure test below answers: three rows under RDFS, zero without it.
 const DERIVED_ANIMALS: &str = "SELECT ?x WHERE { ?x <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/Animal> }";
 
+#[test]
+fn source_bound_owl_direct_admits_an_inactive_cycle_and_answers_over_the_witness() {
+    let dataset = purrdf::parse_dataset(
+        include_bytes!("fixtures/source-bound-combined.ttl"),
+        "text/turtle",
+        None,
+    )
+    .unwrap();
+    let imports = purrdf::entail::ImportMap::default();
+    let run = |closure: &purrdf::EntailmentClosure<'_>| {
+        purrdf::query_with_entailment_closure_governed(
+            &NativeSparqlEngine::new(),
+            &dataset,
+            SparqlRequest {
+                query: "PREFIX ex: <https://example.org/chase/> ASK { ex:start ex:edge _:w . _:w a ex:B }",
+                base_iri: None,
+                substitutions: &[],
+            },
+            closure,
+            &QueryOptions::EMPTY,
+            &ClosureRelations::NONE,
+            &QueryGovernors::UNBOUNDED,
+        )
+    };
+    let GovernedEntailment::Answered { report, .. } = run(&purrdf::EntailmentClosure::new(
+        QueryEntailment::OwlDirect,
+        &imports,
+    ))
+    .unwrap() else {
+        panic!("the default lane answers via its fallback");
+    };
+    assert!(report.termination().is_none());
+    assert!(matches!(
+        run(&purrdf::EntailmentClosure::owl_direct_source_bound(
+            &imports, 0
+        )),
+        Err(purrdf::ReasoningError::Entailment(
+            purrdf::entail::EntailError::Chase(_)
+        ))
+    ));
+    let GovernedEntailment::Answered {
+        outcome:
+            GovernedOutcome::Complete {
+                result: SparqlResult::Boolean(true),
+                ..
+            },
+        report,
+    } = run(&purrdf::EntailmentClosure::owl_direct_source_bound(
+        &imports, 1_000_000,
+    ))
+    .unwrap()
+    else {
+        panic!("the certified closure supports the anonymous match");
+    };
+    assert!(report.budget().join_steps() > 0);
+    assert!(report.budget().stored_facts() > 0);
+    let certificate = report.termination().unwrap();
+    assert_eq!(
+        certificate.criterion().label(),
+        "restricted-jointly-acyclic"
+    );
+    assert_eq!(certificate.law_version(), 1);
+}
+
 /// Run `query` over `dataset` under `entailment` and `governors`.
 fn governed(
     dataset: &Arc<RdfDataset>,

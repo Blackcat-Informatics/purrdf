@@ -3118,7 +3118,7 @@ summary = "`Relation::contains`, the galloping batch probe plus the tail's dupli
 
 [[site]]
 id = "datalog.gallop-leapfrog"
-summary = "`purrdf_core::gallop::run_end` (inlined into `Batch::subject_run`) and the owned `cycle::Cursor::seek`"
+summary = "`purrdf_core::gallop::run_end` (inlined into `Batch::subject_run`) and the six emitted `cycle::Filtered::seek` kernels reached through inlined cursor dispatch"
 
   [[site.measure]]
   label = "gallop"
@@ -3129,14 +3129,57 @@ summary = "`purrdf_core::gallop::run_end` (inlined into `Batch::subject_run`) an
   max_fma = 0
   forbid_relaxed = true
 
+  # These configurations inline dispatch and emit each specialized filtered seek.
   [[site.measure]]
-  label = "leapfrog"
+  label = "delta subject"
   configs = ["x86_64", "x86_64-v3", "x86_64-v4", "aarch64", "aarch64-neoverse-v1", "wasm32", "wasm32-simd128"]
   crate = "purrdf_datalog"
-  # The owned cursor has an explicit identity parameter rather than a default.
-  # Name its native TermId instantiation exactly; this one seek dispatches the
-  # same six scan/orientation cases the original default-ID cursor covered.
-  symbol = "<purrdf_datalog::seminaive::cycle::Cursor<purrdf_datalog::id::Id<purrdf_datalog::id::Term>>>::seek"
+  symbol = "<purrdf_datalog::seminaive::cycle::Filtered<0, 0, purrdf_datalog::id::Id<purrdf_datalog::id::Term>>>::seek"
+  min_vector_ops = 0
+  max_fma = 0
+  forbid_relaxed = true
+
+  [[site.measure]]
+  label = "delta object"
+  configs = ["x86_64", "x86_64-v3", "x86_64-v4", "aarch64", "aarch64-neoverse-v1", "wasm32", "wasm32-simd128"]
+  crate = "purrdf_datalog"
+  symbol = "<purrdf_datalog::seminaive::cycle::Filtered<0, 1, purrdf_datalog::id::Id<purrdf_datalog::id::Term>>>::seek"
+  min_vector_ops = 0
+  max_fma = 0
+  forbid_relaxed = true
+
+  [[site.measure]]
+  label = "full subject"
+  configs = ["x86_64", "x86_64-v3", "x86_64-v4", "aarch64", "aarch64-neoverse-v1", "wasm32", "wasm32-simd128"]
+  crate = "purrdf_datalog"
+  symbol = "<purrdf_datalog::seminaive::cycle::Filtered<1, 0, purrdf_datalog::id::Id<purrdf_datalog::id::Term>>>::seek"
+  min_vector_ops = 0
+  max_fma = 0
+  forbid_relaxed = true
+
+  [[site.measure]]
+  label = "full object"
+  configs = ["x86_64", "x86_64-v3", "x86_64-v4", "aarch64", "aarch64-neoverse-v1", "wasm32", "wasm32-simd128"]
+  crate = "purrdf_datalog"
+  symbol = "<purrdf_datalog::seminaive::cycle::Filtered<1, 1, purrdf_datalog::id::Id<purrdf_datalog::id::Term>>>::seek"
+  min_vector_ops = 0
+  max_fma = 0
+  forbid_relaxed = true
+
+  [[site.measure]]
+  label = "old subject"
+  configs = ["x86_64", "x86_64-v3", "x86_64-v4", "aarch64", "aarch64-neoverse-v1", "wasm32", "wasm32-simd128"]
+  crate = "purrdf_datalog"
+  symbol = "<purrdf_datalog::seminaive::cycle::Filtered<2, 0, purrdf_datalog::id::Id<purrdf_datalog::id::Term>>>::seek"
+  min_vector_ops = 0
+  max_fma = 0
+  forbid_relaxed = true
+
+  [[site.measure]]
+  label = "old object"
+  configs = ["x86_64", "x86_64-v3", "x86_64-v4", "aarch64", "aarch64-neoverse-v1", "wasm32", "wasm32-simd128"]
+  crate = "purrdf_datalog"
+  symbol = "<purrdf_datalog::seminaive::cycle::Filtered<2, 1, purrdf_datalog::id::Id<purrdf_datalog::id::Term>>>::seek"
   min_vector_ops = 0
   max_fma = 0
   forbid_relaxed = true

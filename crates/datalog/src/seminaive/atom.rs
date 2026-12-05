@@ -318,12 +318,14 @@ where
                         merged.bindings[*slot] = Some(matched[position]);
                     }
                 }
-                merged.sources.push(SourceRow {
-                    source: shape.read_source(),
-                    body_index: operator.body_index(),
-                    terms: matched,
-                    row,
-                });
+                if governor.capture_sources {
+                    merged.sources.push(SourceRow {
+                        source: shape.read_source(),
+                        body_index: operator.body_index(),
+                        terms: matched,
+                        row,
+                    });
+                }
                 output.push(merged);
             }
             self.active = None;

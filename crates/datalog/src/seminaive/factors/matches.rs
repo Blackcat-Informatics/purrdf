@@ -1142,9 +1142,7 @@ mod tests {
                             let slots = arguments
                                 .iter()
                                 .filter_map(|arg| match arg {
-                                    ArgShape::Slot(slot) if factor.slots.contains(slot) => {
-                                        Some(*slot)
-                                    }
+                                    ArgShape::Slot(slot) if factor.has_slot(*slot) => Some(*slot),
                                     ArgShape::Slot(_) | ArgShape::Const(_) => None,
                                 })
                                 .collect::<std::collections::BTreeSet<_>>();

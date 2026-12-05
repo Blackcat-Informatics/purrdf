@@ -11,6 +11,7 @@ use super::{
 use crate::cursor::{VALUE_OBJECT, VALUE_SUBJECT, ValuePosition};
 use crate::id::PartitionId;
 use crate::store::{Arity, PartitionRef, Relation, StoreShape};
+use core::task::Poll;
 
 /// Traversal probes, absent from shipping state and code after optimization.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -47,73 +48,79 @@ impl Work {
 struct Filtered<const SCAN: u8, const COLUMN: u8, I: TermIdentity> {
     rows: ValuePosition<COLUMN, I>,
     delta: Delta,
-    current: Option<I>,
+    state: ValueState<I>,
+}
+
+#[derive(Debug)]
+enum ValueState<I> {
+    Unopened,
+    Scanning { skip: Option<I> },
+    At(I),
+    Exhausted,
 }
 
 impl<const SCAN: u8, const COLUMN: u8, I: TermIdentity> Filtered<SCAN, COLUMN, I> {
-    fn new(
-        rel: &Relation<I>,
-        other: Option<I>,
-        delta: Delta,
-        work: &Work,
-        governor: &StepGovernor<'_>,
-    ) -> Self {
-        let mut cursor = Self {
+    fn new(rel: &Relation<I>, other: Option<I>, delta: Delta) -> Self {
+        Self {
             rows: ValuePosition::new(rel, other),
             delta,
-            current: None,
-        };
-        cursor.fill(rel, None, work, governor);
-        cursor
-    }
-
-    fn fill(
-        &mut self,
-        rel: &Relation<I>,
-        prior: Option<I>,
-        work: &Work,
-        governor: &StepGovernor<'_>,
-    ) -> Option<I> {
-        self.current = None;
-        loop {
-            if governor.stopped() {
-                break;
-            }
-            work.record(Probe::ValueNext);
-            let Some((value, row)) = self.rows.next(rel) else {
-                break;
-            };
-            if keep_row::<SCAN>(self.delta, row) && Some(value) != prior {
-                self.current = Some(value);
-                break;
-            }
+            state: ValueState::Unopened,
         }
-        self.current
     }
 
     fn seek(
         &mut self,
         rel: &Relation<I>,
-        target: I,
+        target: Option<I>,
         work: &Work,
-        governor: &StepGovernor<'_>,
-    ) -> Option<I> {
-        work.record(Probe::FilterSeek);
-        if self.current.is_some_and(|value| value >= target) {
-            return self.current;
+        governor: &mut StepGovernor<'_>,
+    ) -> Poll<Option<I>> {
+        let skip = match self.state {
+            ValueState::Exhausted => return Poll::Ready(None),
+            ValueState::Scanning { skip } => skip,
+            ValueState::At(value) if target.is_none_or(|lower| value >= lower) => {
+                work.record(Probe::FilterSeek);
+                return Poll::Ready(Some(value));
+            }
+            ValueState::At(_) | ValueState::Unopened => {
+                if target.is_some() && governor.meter_traversal && !governor.charge() {
+                    return Poll::Pending;
+                }
+                work.record(Probe::FilterSeek);
+                if let Some(lower) = target {
+                    work.record(Probe::ValueSeek);
+                    self.rows.seek(rel, lower);
+                }
+                self.state = ValueState::Scanning { skip: None };
+                None
+            }
+        };
+        loop {
+            let paused = if governor.meter_traversal {
+                !governor.charge()
+            } else {
+                governor.stopped()
+            };
+            if paused {
+                return Poll::Pending;
+            }
+            work.record(Probe::ValueNext);
+            let Some((value, row)) = self.rows.next(rel) else {
+                self.state = ValueState::Exhausted;
+                return Poll::Ready(None);
+            };
+            if keep_row::<SCAN>(self.delta, row) && Some(value) != skip {
+                self.state = ValueState::At(value);
+                return Poll::Ready(Some(value));
+            }
         }
-        work.record(Probe::ValueSeek);
-        self.rows.seek(rel, target);
-        self.fill(rel, None, work, governor)
     }
 
-    fn advance(
-        &mut self,
-        rel: &Relation<I>,
-        work: &Work,
-        governor: &StepGovernor<'_>,
-    ) -> Option<I> {
-        self.fill(rel, self.current, work, governor)
+    fn consume(&mut self) {
+        let ValueState::At(value) = self.state else {
+            unreachable!("a common value was found on every cursor");
+        };
+        self.state = ValueState::Scanning { skip: Some(value) };
     }
 }
 
@@ -142,8 +149,6 @@ impl<I: TermIdentity> Cursor<I> {
         other: Option<I>,
         scan: Scan,
         delta: Delta,
-        work: &Work,
-        governor: &StepGovernor<'_>,
     ) -> Self
     where
         Arity<N>: StoreShape<N>,
@@ -153,13 +158,9 @@ impl<I: TermIdentity> Cursor<I> {
             partition: partition.id(),
             delta_source: matches!(scan, Scan::Delta),
             values: match scan {
-                Scan::Delta => {
-                    Values::DeltaSubject(Filtered::new(rel, other, delta, work, governor))
-                }
-                Scan::Full => Values::FullSubject(Filtered::new(rel, other, delta, work, governor)),
-                Scan::OldOnly => {
-                    Values::OldOnlySubject(Filtered::new(rel, other, delta, work, governor))
-                }
+                Scan::Delta => Values::DeltaSubject(Filtered::new(rel, other, delta)),
+                Scan::Full => Values::FullSubject(Filtered::new(rel, other, delta)),
+                Scan::OldOnly => Values::OldOnlySubject(Filtered::new(rel, other, delta)),
             },
         }
     }
@@ -170,8 +171,6 @@ impl<I: TermIdentity> Cursor<I> {
         other: Option<I>,
         scan: Scan,
         delta: Delta,
-        work: &Work,
-        governor: &StepGovernor<'_>,
     ) -> Self
     where
         Arity<N>: StoreShape<N>,
@@ -181,26 +180,10 @@ impl<I: TermIdentity> Cursor<I> {
             partition: partition.id(),
             delta_source: matches!(scan, Scan::Delta),
             values: match scan {
-                Scan::Delta => {
-                    Values::DeltaObject(Filtered::new(rel, other, delta, work, governor))
-                }
-                Scan::Full => Values::FullObject(Filtered::new(rel, other, delta, work, governor)),
-                Scan::OldOnly => {
-                    Values::OldOnlyObject(Filtered::new(rel, other, delta, work, governor))
-                }
+                Scan::Delta => Values::DeltaObject(Filtered::new(rel, other, delta)),
+                Scan::Full => Values::FullObject(Filtered::new(rel, other, delta)),
+                Scan::OldOnly => Values::OldOnlyObject(Filtered::new(rel, other, delta)),
             },
-        }
-    }
-
-    /// Inspect the retained distinct value without advancing or rendering it.
-    fn current(&self) -> Option<I> {
-        match &self.values {
-            Values::DeltaSubject(cursor) => cursor.current,
-            Values::FullSubject(cursor) => cursor.current,
-            Values::OldOnlySubject(cursor) => cursor.current,
-            Values::DeltaObject(cursor) => cursor.current,
-            Values::FullObject(cursor) => cursor.current,
-            Values::OldOnlyObject(cursor) => cursor.current,
         }
     }
 
@@ -230,10 +213,10 @@ impl<I: TermIdentity> Cursor<I> {
     fn seek<D: TermDictionary<Id = I>, const N: usize>(
         &mut self,
         run: &LeapfrogRun<'_, D, N>,
-        target: I,
+        target: Option<I>,
         work: &Work,
-        governor: &StepGovernor<'_>,
-    ) -> Option<I>
+        governor: &mut StepGovernor<'_>,
+    ) -> Poll<Option<I>>
     where
         Arity<N>: StoreShape<N>,
     {
@@ -248,100 +231,74 @@ impl<I: TermIdentity> Cursor<I> {
         }
     }
 
-    fn advance<D: TermDictionary<Id = I>, const N: usize>(
-        &mut self,
-        run: &LeapfrogRun<'_, D, N>,
-        work: &Work,
-        governor: &StepGovernor<'_>,
-    ) -> Option<I>
-    where
-        Arity<N>: StoreShape<N>,
-    {
-        let rel = self.relation(run);
+    fn consume(&mut self) {
         match &mut self.values {
-            Values::DeltaSubject(cursor) => cursor.advance(rel, work, governor),
-            Values::FullSubject(cursor) => cursor.advance(rel, work, governor),
-            Values::OldOnlySubject(cursor) => cursor.advance(rel, work, governor),
-            Values::DeltaObject(cursor) => cursor.advance(rel, work, governor),
-            Values::FullObject(cursor) => cursor.advance(rel, work, governor),
-            Values::OldOnlyObject(cursor) => cursor.advance(rel, work, governor),
+            Values::DeltaSubject(cursor) => cursor.consume(),
+            Values::FullSubject(cursor) => cursor.consume(),
+            Values::OldOnlySubject(cursor) => cursor.consume(),
+            Values::DeltaObject(cursor) => cursor.consume(),
+            Values::FullObject(cursor) => cursor.consume(),
+            Values::OldOnlyObject(cursor) => cursor.consume(),
         }
     }
 }
 
-/// The same sorted distinct-value intersection, retaining its actual cursors.
+/// Sorted distinct-value intersection. Each new maximum leapfrogs the other
+/// cursors. Retain the next cursor across a stop, including a partially filtered
+/// scan, so neither exhaustion nor a match is synthesized on resume.
 #[derive(Debug)]
 struct Intersection<I: TermIdentity> {
     cursors: Vec<Cursor<I>>,
+    target: Option<I>,
+    next: usize,
+    matched: usize,
+    fixed: bool,
 }
 
 impl<I: TermIdentity> Intersection<I> {
-    /// Find a common value, advancing the first cursor before returning it.
     fn next<D: TermDictionary<Id = I>, const N: usize>(
         &mut self,
         run: &LeapfrogRun<'_, D, N>,
         work: &Work,
-        governor: &StepGovernor<'_>,
-    ) -> Option<I>
+        governor: &mut StepGovernor<'_>,
+    ) -> Poll<Option<I>>
     where
         Arity<N>: StoreShape<N>,
     {
-        let mut target = self.cursors.iter().filter_map(Cursor::current).max()?;
+        if self.fixed && self.matched == self.cursors.len() {
+            return Poll::Ready(None);
+        }
         loop {
             if governor.stopped() {
-                return None;
+                return Poll::Pending;
             }
-            let mut aligned = true;
-            for cursor in &mut self.cursors {
-                let value = cursor.seek(run, target, work, governor)?;
-                if value > target {
-                    target = value;
-                    aligned = false;
+            let value = match self.cursors[self.next].seek(run, self.target, work, governor) {
+                Poll::Ready(Some(value)) => value,
+                other => return other,
+            };
+            if self.target == Some(value) {
+                self.matched += 1;
+            } else if self.fixed {
+                return Poll::Ready(None);
+            } else {
+                self.target = Some(value);
+                self.matched = 1;
+            }
+            self.next += 1;
+            if self.next == self.cursors.len() {
+                self.next = 0;
+            }
+            if self.matched == self.cursors.len() {
+                if !self.fixed {
+                    // Continue above this value on one cursor, without an
+                    // arithmetic successor or looking ahead before emission.
+                    self.cursors[0].consume();
+                    self.target = None;
+                    self.next = 0;
+                    self.matched = 0;
                 }
+                return Poll::Ready(Some(value));
             }
-            if aligned {
-                self.cursors[0].advance(run, work, governor);
-                return Some(target);
-            }
-        }
-    }
-
-    /// Check an external binding against every original native value cursor.
-    fn contains<D: TermDictionary<Id = I>, const N: usize>(
-        &mut self,
-        run: &LeapfrogRun<'_, D, N>,
-        wanted: I,
-        work: &Work,
-        governor: &StepGovernor<'_>,
-    ) -> bool
-    where
-        Arity<N>: StoreShape<N>,
-    {
-        self.cursors
-            .iter_mut()
-            .all(|cursor| cursor.seek(run, wanted, work, governor) == Some(wanted))
-    }
-}
-
-#[derive(Debug)]
-enum Level<I: TermIdentity> {
-    Fixed(Option<I>),
-    Open(Intersection<I>),
-}
-
-impl<I: TermIdentity> Level<I> {
-    fn next<D: TermDictionary<Id = I>, const N: usize>(
-        &mut self,
-        run: &LeapfrogRun<'_, D, N>,
-        work: &Work,
-        governor: &StepGovernor<'_>,
-    ) -> Option<I>
-    where
-        Arity<N>: StoreShape<N>,
-    {
-        match self {
-            Self::Fixed(value) => value.take(),
-            Self::Open(intersection) => intersection.next(run, work, governor),
         }
     }
 }
@@ -354,7 +311,7 @@ where
 {
     inputs: std::vec::IntoIter<SlotSolution<I, N>>,
     working: Option<SlotSolution<I, N>>,
-    levels: Vec<Level<I>>,
+    levels: Vec<Intersection<I>>,
     depth: usize,
     output: Vec<SlotSolution<I, N>>,
     work: Work,
@@ -393,7 +350,7 @@ where
             self.levels.clear();
         } else {
             self.depth -= 1;
-            if matches!(self.levels[self.depth], Level::Open(_)) {
+            if !self.levels[self.depth].fixed {
                 let slot = run.cycle.variable_slots()[self.depth];
                 self.working
                     .as_mut()
@@ -432,7 +389,7 @@ where
                 }
                 let working = self.working.as_mut().expect("the leaf has an input");
                 let original = working.sources.len();
-                if run.append_sources(working, &self.work)? {
+                if run.append_sources(working, &self.work, governor.capture_sources)? {
                     self.output.push(working.clone());
                     working.sources.truncate(original);
                 }
@@ -440,8 +397,11 @@ where
                 continue;
             }
             if self.levels.len() == self.depth {
+                if governor.meter_traversal && !governor.charge() {
+                    break;
+                }
                 let input = self.working.as_ref().expect("the level has an input");
-                match make_level(run, self.depth, input, &self.work, governor)? {
+                match make_level(run, self.depth, input, &self.work)? {
                     Some(level) => self.levels.push(level),
                     None => {
                         self.backtrack(run);
@@ -450,17 +410,21 @@ where
                 }
             }
             let level = &mut self.levels[self.depth];
-            if let Some(value) = level.next(run, &self.work, governor) {
-                if matches!(level, Level::Open(_)) {
-                    let slot = run.cycle.variable_slots()[self.depth];
-                    let working = self.working.as_mut().expect("the level has an input");
-                    debug_assert!(working.bindings[slot].is_none());
-                    working.bindings[slot] = Some(value);
+            match level.next(run, &self.work, governor) {
+                Poll::Ready(Some(value)) => {
+                    if !level.fixed {
+                        let slot = run.cycle.variable_slots()[self.depth];
+                        let working = self.working.as_mut().expect("the level has an input");
+                        debug_assert!(working.bindings[slot].is_none());
+                        working.bindings[slot] = Some(value);
+                    }
+                    self.depth += 1;
                 }
-                self.depth += 1;
-            } else {
-                self.levels.pop();
-                self.backtrack(run);
+                Poll::Ready(None) => {
+                    self.levels.pop();
+                    self.backtrack(run);
+                }
+                Poll::Pending => break,
             }
         }
         run.rel.interner().check_read()
@@ -473,8 +437,7 @@ fn make_level<D: TermDictionary, const N: usize>(
     variable_position: usize,
     solution: &SlotSolution<D::Id, N>,
     work: &Work,
-    governor: &StepGovernor<'_>,
-) -> Result<Option<Level<D::Id>>, D::Error>
+) -> Result<Option<Intersection<D::Id>>, D::Error>
 where
     Arity<N>: StoreShape<N>,
 {
@@ -495,37 +458,22 @@ where
             return Ok(None);
         };
         let cursor = if subject_slot == variable_slot {
-            Cursor::subject(
-                partition,
-                solution.get(object_slot),
-                scan,
-                run.delta,
-                work,
-                governor,
-            )
+            Cursor::subject(partition, solution.get(object_slot), scan, run.delta)
         } else {
-            Cursor::object(
-                partition,
-                solution.get(subject_slot),
-                scan,
-                run.delta,
-                work,
-                governor,
-            )
+            Cursor::object(partition, solution.get(subject_slot), scan, run.delta)
         };
         cursors.push(cursor);
     }
     if cursors.is_empty() {
         return Ok(None);
     }
-    let mut intersection = Intersection { cursors };
-    Ok(Some(match solution.get(variable_slot) {
-        Some(value) => Level::Fixed(
-            intersection
-                .contains(run, value, work, governor)
-                .then_some(value),
-        ),
-        None => Level::Open(intersection),
+    let target = solution.get(variable_slot);
+    Ok(Some(Intersection {
+        cursors,
+        target,
+        next: 0,
+        matched: 0,
+        fixed: target.is_some(),
     }))
 }
 
@@ -590,6 +538,54 @@ mod tests {
         expected
     }
 
+    /// Every cancellation cut retains all original range scans and fixed
+    /// bindings. The independent credit cuts above do not stop inside a seek.
+    fn check_stop_cuts<D: TermDictionary, const N: usize>(
+        run: &LeapfrogRun<'_, D, N>,
+        inputs: &[SlotSolution<D::Id, N>],
+    ) where
+        Arity<N>: StoreShape<N>,
+    {
+        use crate::stop::StopSignal;
+        use core::sync::atomic::AtomicU64;
+
+        #[derive(Debug)]
+        struct StopAfter(AtomicU64);
+        impl StopSignal for StopAfter {
+            fn stopped(&self) -> bool {
+                let left = self.0.load(Ordering::Relaxed);
+                self.0.store(left.saturating_sub(1), Ordering::Relaxed);
+                left == 0
+            }
+        }
+
+        let mut full = Frame::new(inputs.to_vec());
+        let counter = StopAfter(AtomicU64::new(u64::MAX));
+        let mut governor = StepGovernor::new(u64::MAX).with_stop(Some(&counter));
+        full.advance(run, &mut governor).unwrap();
+        let credits = governor.observed();
+        let work = full.work.clone();
+        let expected = full.into_output();
+
+        for cut in 0..u64::MAX - counter.0.load(Ordering::Relaxed) {
+            let mut frame = Frame::new(inputs.to_vec());
+            let stop = StopAfter(AtomicU64::new(cut));
+            let mut first = StepGovernor::new(u64::MAX).with_stop(Some(&stop));
+            frame.advance(run, &mut first).unwrap();
+            assert!(first.stopped());
+            let mut rest = StepGovernor::new(u64::MAX);
+            frame.advance(run, &mut rest).unwrap();
+            assert!(frame.is_complete());
+            assert_eq!(
+                first.observed() + rest.observed(),
+                credits,
+                "stop cut {cut}"
+            );
+            assert_eq!(frame.work, work, "no repeated probes at stop cut {cut}");
+            assert_eq!(frame.into_output(), expected, "stop cut {cut}");
+        }
+    }
+
     fn triangle() -> DlClause<3> {
         let atom = |subject, predicate, object| {
             ClauseAtom::triple(
@@ -606,6 +602,72 @@ mod tests {
                 atom("c", "https://example.org/r", "a"),
             ],
         )
+    }
+
+    #[test]
+    fn frozen_cycle_meter_can_refuse_before_a_leaf_exists() {
+        let mut store = RelationStore::<TermInterner, 3>::with_dictionary(TermInterner::default());
+        let node = |i: usize| format!("<https://example.org/n{i}>");
+        let b = "<https://example.org/b>";
+        let c = "<https://example.org/c>";
+        store.insert_row([b, "<https://example.org/q>", c]).unwrap();
+        for i in 0..12 {
+            let name = node(i);
+            let row = if i % 2 == 0 {
+                [name.as_str(), "<https://example.org/p>", b]
+            } else {
+                [c, "<https://example.org/r>", name.as_str()]
+            };
+            store.insert_row(row).unwrap();
+        }
+        let plan = RulePlan::for_rule(&triangle());
+        let [JoinGroup::Leapfrog(cycle)] = plan.join_groups() else {
+            panic!("the full triangle must use the native cursor");
+        };
+        let run = |store: &RelationStore<TermInterner, 3>, positive| {
+            let delta = Delta::all(store.row_slots());
+            let indexes = DeltaIndexes::build(store, [delta]).unwrap();
+            let run = LeapfrogRun {
+                plan: &plan,
+                cycle,
+                scan: JoinScan::Uniform(Scan::Full),
+                rel: store,
+                delta,
+                indexes: &indexes,
+            };
+            let inputs = || vec![SlotSolution::empty(plan.variables().len())];
+            let mut frame = Frame::new(inputs());
+            if !positive {
+                let mut ordinary = StepGovernor::new(0);
+                frame.advance(&run, &mut ordinary).unwrap();
+                assert!(frame.is_complete());
+                assert!(!ordinary.refused());
+                frame = Frame::new(inputs());
+            }
+            let mut reference = Frame::new(inputs());
+            let mut full = StepGovernor::new(u64::MAX);
+            full.meter_traversal = true;
+            reference.advance(&run, &mut full).unwrap();
+            let mut short = StepGovernor::new(3);
+            short.meter_traversal = true;
+            frame.advance(&run, &mut short).unwrap();
+            assert!(short.refused());
+            assert!(!frame.is_complete());
+            let mut rest = StepGovernor::new(full.observed() - 3);
+            rest.meter_traversal = true;
+            frame.advance(&run, &mut rest).unwrap();
+            assert!(!rest.refused());
+            assert!(frame.is_complete());
+            assert_eq!(reference.work, frame.work);
+            let expected = reference.into_output();
+            assert_eq!(expected.len(), usize::from(positive));
+            assert_eq!(frame.into_output(), expected);
+        };
+        run(&store, false);
+        store
+            .insert_row([c, "<https://example.org/r>", &node(0)])
+            .unwrap();
+        run(&store, true);
     }
 
     #[test]
@@ -666,6 +728,7 @@ mod tests {
             .push((slot, "<https://example.org/absent>".into()));
         inputs.push(computed);
         check_cuts(&full, &inputs);
+        check_stop_cuts(&full, &inputs[..3]);
         for delta in [
             Delta::all(store.row_slots()),
             Delta { lo: 70, hi: 150 },

@@ -4270,16 +4270,6 @@ reason = "The core carrier supports immutable borrowing only. The parser carrier
 
 [[distinct]]
 members = [
-    "purrdf_core::canonical_labelling::reference::Classes::find",
-    "purrdf_datalog::plan::UnionFind::find",
-]
-kind = "body"
-criterion = "layering"
-anchor = "purrdf_core::canonical_labelling::reference::Classes::find"
-reason = "purrdf-core sits below purrdf-datalog and cannot reach its union-find; the two share only the path-halving idiom over a parent vector."
-
-[[distinct]]
-members = [
     "purrdf_core::ir::composite::CompositeDatasetView::content_identity",
     "purrdf_core::ir::mutable::delta_view::DeltaDatasetView::content_identity",
 ]

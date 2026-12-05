@@ -96,11 +96,13 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 mod columns;
+mod delta;
 mod index;
 mod maintenance_indexes;
 mod metadata;
 mod seal;
 pub use columns::RowColumns;
+pub(crate) use delta::DeltaPreparation;
 pub use index::{RowIndex, RowIndexError};
 pub(crate) use maintenance_indexes::Preparation as MaintenanceIndexPreparation;
 pub(crate) use metadata::Preparation as MetadataPreparation;
@@ -1162,16 +1164,32 @@ impl<I: TermIdentity> Relation<I> {
 
     /// Whether a tuple with these interned terms is present — a galloping probe of each
     /// sorted batch plus a linear scan of the tail (no hashing).
+    // Keep the unmetered probe as the assembly audit boundary for full-width
+    // key comparisons and counted matches in the mutable tail.
+    #[inline(never)]
     fn contains(&self, subject: I, object: I) -> bool {
+        self.contains_in(subject, object, &mut purrdf_lex::control::Unmetered)
+            .unwrap_or_else(|never| match never {})
+    }
+
+    fn contains_in<C: purrdf_lex::control::Progress + ?Sized>(
+        &self,
+        subject: I,
+        object: I,
+        progress: &mut C,
+    ) -> Result<bool, C::Error> {
         if self.len == 0 {
-            return false;
+            return Ok(false);
         }
         // The batch probes already visit these headers. Reuse their live counts
         // to prove tail liveness, without another per-partition flag or a scan.
         let mut sealed_live = 0usize;
         for batch in &self.batches {
+            if C::ENABLED {
+                progress.charge(1)?;
+            }
             if batch.contains(subject, object) {
-                return true;
+                return Ok(true);
             }
             sealed_live = sealed_live
                 .checked_add(batch.live)
@@ -1181,13 +1199,18 @@ impl<I: TermIdentity> Relation<I> {
             .len
             .checked_sub(sealed_live)
             .expect("sealed live rows are included in relation membership");
-        if tail_live == self.tail.len() {
+        if C::ENABLED {
+            // One bounded native key-count scan, with its whole original tail
+            // paid before any comparison or vector load.
+            progress.charge(self.tail.len() as u64)?;
+        }
+        Ok(if tail_live == self.tail.len() {
             // Removing the third comparison under this exact proof preserves the
             // original SSE2 key-count kernel; only vacant tails check handles.
             self.tail.contains::<false>(subject, object)
         } else {
             self.tail.contains::<true>(subject, object)
-        }
+        })
     }
 
     /// Remove one live row through existing key indexes, retaining other handles.
@@ -1426,6 +1449,15 @@ impl<'a, I: TermIdentity, const N: usize> PartitionRef<'a, I, N>
 where
     Arity<N>: StoreShape<N>,
 {
+    pub(crate) fn contains_in<C: purrdf_lex::control::Progress + ?Sized>(
+        &self,
+        subject: I,
+        object: I,
+        progress: &mut C,
+    ) -> Result<bool, C::Error> {
+        self.relation.contains_in(subject, object, progress)
+    }
+
     /// The partition's dense slot handle.
     pub fn id(self) -> PartitionId {
         self.id
@@ -1614,11 +1646,30 @@ where
         store: &'a RelationStore<D, N>,
         delta: Option<&'a DeltaRun<I>>,
     ) -> Option<PartitionRef<'a, I, N>> {
+        match self.next_with_charge(store, delta, || Ok::<_, Infallible>(())) {
+            Ok(partition) => partition,
+            Err(never) => match never {},
+        }
+    }
+
+    /// Admit each visited key before inspecting it, including keys a sweep
+    /// will discard. A refusal leaves that key pending.
+    pub(crate) fn next_with_charge<'a, D: TermDictionary<Id = I>, E>(
+        &mut self,
+        store: &'a RelationStore<D, N>,
+        delta: Option<&'a DeltaRun<I>>,
+        mut charge: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<PartitionRef<'a, I, N>>, E> {
         match &mut self.mode {
             PartitionMode::Single(found) => {
-                let partition = store.partition_with_id(found.take()?);
-                let partition = delta.map_or(Some(partition), |run| run.project(partition))?;
-                (partition.row_count() != 0).then_some(partition)
+                let Some(id) = *found else {
+                    return Ok(None);
+                };
+                charge()?;
+                *found = None;
+                let partition = store.partition_with_id(id);
+                let partition = delta.map_or(Some(partition), |run| run.project(partition));
+                Ok(partition.filter(|partition| partition.row_count() != 0))
             }
             PartitionMode::Sweep {
                 positions,
@@ -1629,11 +1680,17 @@ where
                     let order = positions[1].map_or(run.order.as_slice(), |predicate| {
                         run.by_predicate.get(&predicate).map_or(&[], Vec::as_slice)
                     });
-                    let slot = *order.get(*next)?;
+                    let Some(&slot) = order.get(*next) else {
+                        return Ok(None);
+                    };
+                    charge()?;
                     *next += 1;
                     slot
                 } else if store.order.is_sparse() {
-                    let slot = store.order.after(positions[1], *after)?;
+                    let Some(slot) = store.order.after(positions[1], *after) else {
+                        return Ok(None);
+                    };
+                    charge()?;
                     *after = Some(store.keys[slot].expect("live traversal key").0);
                     slot
                 } else {
@@ -1641,7 +1698,10 @@ where
                         || store.order.dense_order(),
                         |predicate| store.order.dense_predicate(predicate),
                     );
-                    let slot = *order.get(*next)?;
+                    let Some(&slot) = order.get(*next) else {
+                        return Ok(None);
+                    };
+                    charge()?;
                     *next += 1;
                     slot
                 };
@@ -1664,7 +1724,7 @@ where
                             .expect("delta order names an admitted arrangement")
                     });
                     if partition.row_count() != 0 {
-                        return Some(partition);
+                        return Ok(Some(partition));
                     }
                 }
             },
@@ -2552,6 +2612,12 @@ where
             })
     }
 
+    /// Vacant physical cells traversed by a full live-row scan. A sparse
+    /// log no longer visits its reclaimed cells.
+    pub(crate) fn vacant_row_cells(&self) -> usize {
+        self.row_log.retained() - self.row_count
+    }
+
     /// The number of live rows currently in the store across all partitions.
     pub fn row_count(&self) -> usize {
         self.row_count
@@ -2675,58 +2741,9 @@ where
         &self,
         range: core::ops::Range<u64>,
     ) -> Result<DeltaRun<D::Id>, DictionaryError<D::Error>> {
-        self.interner
-            .check_read()
-            .map_err(DictionaryError::Source)?;
-        let mut run = DeltaRun {
-            relations: purrdf_core::FastMap::default(),
-            order: Vec::new(),
-            by_predicate: purrdf_core::FastMap::default(),
-        };
-        for (row, partition, subject, object) in self
-            .row_log
-            .from(range.start)
-            .take_while(|row| row.0.index() < range.end)
-        {
-            if !run.relations.contains_key(&partition) {
-                run.relations
-                    .try_reserve(1)
-                    .map_err(|_| StorageError::AllocationFailed)?;
-                run.order
-                    .try_reserve(1)
-                    .map_err(|_| StorageError::AllocationFailed)?;
-                let slot = self.order.slot(partition);
-                run.order.push(slot);
-                run.relations.insert(partition, Relation::default());
-            }
-            let relation = run
-                .relations
-                .get_mut(&partition)
-                .expect("the delta arrangement was admitted");
-            relation.reserve_row_in(&mut Memory::new(&mut Resident), &mut 0)?;
-            assert!(relation.prepare_row_work(|_| true)?);
-            relation.insert_reserved(subject, object, row);
-        }
-        // This private physical run uses original partition ordinals. It never
-        // resolves a term; public store traversal and sorted commits retain
-        // their lexical ordering.
-        run.order
-            .sort_unstable_by_key(|&slot| self.keys[slot].expect("delta partition").0);
-        for &slot in &run.order {
-            let predicate = Arity::<N>::key_term(self.keys[slot].expect("delta key").1, 0);
-            run.by_predicate
-                .try_reserve(1)
-                .map_err(|_| StorageError::AllocationFailed)?;
-            let slots = run.by_predicate.entry(predicate).or_default();
-            slots
-                .try_reserve(1)
-                .map_err(|_| StorageError::AllocationFailed)?;
-            slots.push(slot);
-        }
-        self.interner
-            .check_read()
-            .map_err(DictionaryError::Source)?;
-        Ok(run)
+        let mut build = DeltaPreparation::new(range, false);
+        assert!(build.resume(self, &mut Memory::new(&mut Resident), |_| true)?);
+        Ok(build.finish())
     }
 
     /// Original rows for one predicate, without scanning other predicates or

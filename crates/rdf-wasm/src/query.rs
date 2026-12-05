@@ -1924,6 +1924,7 @@ impl QueryEngine {
             max_stored_facts,
             max_join_steps,
             max_term_arena_bytes,
+            max_chase_analysis_work: None,
         };
         input.aggregate_namespace = aggregate_namespace;
         input.ceilings = args;

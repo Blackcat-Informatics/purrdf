@@ -385,7 +385,7 @@ where
                 self.started += anchor.sequence.started;
             }
             let mut partial = anchor.sequence.into_output();
-            for solution in &mut partial {
+            for solution in partial.iter_mut().filter(|_| governor.capture_sources) {
                 if anchor.seed_in_cycle {
                     solution.sources.remove(0);
                 }

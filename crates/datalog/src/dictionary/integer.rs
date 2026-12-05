@@ -4,7 +4,8 @@
 //! Caller-owned integer identities with explicit program symbols and no text projection.
 
 use super::{
-    DictionaryError, DictionaryTerm, TermDictionary, TermIdentity, TypedLiteral, try_map_row,
+    DictionaryError, DictionaryTerm, TermDictionary, TermIdentity, TypedLiteral,
+    compare_identity_terms, try_map_row,
 };
 use core::{cmp::Ordering, fmt};
 use purrdf_core::literal_comparison::LiteralOperand;
@@ -165,7 +166,7 @@ impl<I: TermIdentity + Into<u64>> TermDictionary for IntegerDictionary<'_, I> {
         left: DictionaryTerm<'_, I>,
         right: DictionaryTerm<'_, I>,
     ) -> Result<Ordering, Self::Error> {
-        Ok(self.identity(left)?.cmp(&self.identity(right)?))
+        compare_identity_terms(left, right, |term| self.identity(term))
     }
 
     fn with_interned<T, const N: usize>(
