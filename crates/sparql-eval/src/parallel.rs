@@ -3458,8 +3458,8 @@ where
 /// names the dataset view it evaluates, and a view that nests many layers deep makes
 /// every closure type wrapped around it another full copy of that nesting in rayon's
 /// `StackJob: Job` requirement chain; stacking the adapters in `par_chunk_try_map_*`
-/// over it overflows the trait solver's recursion limit in the caller's crate. One
-/// dynamic call per chunk is the whole cost.
+/// over it overflows the trait solver's recursion limit in the caller's crate.
+/// Three dynamic calls per chunk (`init`, `push`, `harvest`) are the whole cost.
 fn chunk_workers<T, S, R, H, O: WorkerRows<R>>(
     sequential: bool,
     items: &[T],
