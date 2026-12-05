@@ -624,7 +624,7 @@ mod tests {
         let [JoinGroup::Leapfrog(cycle)] = plan.join_groups() else {
             panic!("the full triangle must use the native cursor");
         };
-        let run = |store: &RelationStore<TermInterner, 3>, positive| {
+        let run = |store: &RelationStore<TermInterner, 3>, positive: bool| {
             let delta = Delta::all(store.row_slots());
             let indexes = DeltaIndexes::build(store, [delta]).unwrap();
             let run = LeapfrogRun {

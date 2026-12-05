@@ -215,7 +215,7 @@ jobs:
         run: |
           test -f Cargo.lock
           # release-download: cargo-wasm-dependencies
-          cargo fetch --locked --target wasm32-unknown-unknown
+          cargo fetch --locked
           printf 'CARGO_NET_OFFLINE=true\n' >> "$GITHUB_ENV"
       - name: Verify release crates on WebAssembly
         run: |
@@ -280,7 +280,7 @@ jobs:
 
       - name: Audit actual crate archives
         run: |
-          python3 scripts/fetch-locked-deps.py
+          CARGO_NET_OFFLINE=false python3 scripts/fetch-locked-deps.py
           python3 scripts/package-licenses.py --check
           python3 scripts/package-licenses.py --audit target/package/*.crate --require-cargo-set --receipt target/license-evidence-cargo.json
 
