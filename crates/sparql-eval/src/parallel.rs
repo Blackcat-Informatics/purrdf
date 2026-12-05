@@ -3426,12 +3426,12 @@ where
     R: Send,
     H: Send,
 {
-    par_chunk_try_map_slice(
+    chunk_workers(
         sequential,
         items,
-        init,
-        |state, out, slice| slice.iter().try_for_each(|item| push(state, out, item)),
-        harvest,
+        &init,
+        &|state, out, slice| slice.iter().try_for_each(|item| push(state, out, item)),
+        &harvest,
     )
 }
 
@@ -3442,6 +3442,34 @@ pub(crate) fn par_chunk_try_map_slice<T, S, R, H, O: WorkerRows<R>>(
     init: impl Fn() -> Result<S, EvalError> + Sync,
     push: impl Fn(&mut S, &mut Vec<R>, &[T]) -> Result<(), EvalError> + Sync,
     harvest: impl Fn(&mut S) -> H + Sync,
+) -> Result<(O, purrdf_core::SmallVec<[H; 1]>), EvalError>
+where
+    T: Sync,
+    R: Send,
+    H: Send,
+{
+    chunk_workers(sequential, items, &init, &push, &harvest)
+}
+
+/// Appends the rows one chunk of input yields to the worker's output.
+type ChunkPush<'f, T, S, R> =
+    dyn Fn(&mut S, &mut Vec<R>, &[T]) -> Result<(), EvalError> + Sync + 'f;
+
+/// The one body of the ordered chunk workers.
+///
+/// The callbacks arrive as trait objects so the rayon closures below name only the
+/// row, state and harvest types, never the caller's closure types. A caller's closure
+/// names the dataset view it evaluates, and a view that nests many layers deep makes
+/// every closure type wrapped around it another full copy of that nesting in rayon's
+/// `StackJob: Job` requirement chain; stacking the adapters in `par_chunk_try_map_*`
+/// over it overflows the trait solver's recursion limit in the caller's crate.
+/// Three dynamic calls per chunk (`init`, `push`, `harvest`) are the whole cost.
+fn chunk_workers<T, S, R, H, O: WorkerRows<R>>(
+    sequential: bool,
+    items: &[T],
+    init: &(dyn Fn() -> Result<S, EvalError> + Sync),
+    push: &ChunkPush<'_, T, S, R>,
+    harvest: &(dyn Fn(&mut S) -> H + Sync),
 ) -> Result<(O, purrdf_core::SmallVec<[H; 1]>), EvalError>
 where
     T: Sync,
