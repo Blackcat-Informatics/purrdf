@@ -1,0 +1,143 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! Logical work and allocator observations for native chase preparation and execution.
+
+use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
+use purrdf_datalog::chase::{
+    AnalysisLimits, ChaseProgress, ChaseSchedule, certify, prepare_jointly_acyclic,
+};
+use purrdf_datalog::clause::{ClauseAtom, ClauseTerm, DlClause, HeadDisjunct};
+use purrdf_datalog::seminaive::EvalOptions;
+use purrdf_datalog::store::RelationStore;
+use purrdf_lex::allocation::Resident;
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+const EDGE: &str = "https://example.org/edge";
+const REACH: &str = "https://example.org/reach";
+const NEED: &str = "https://example.org/need";
+const WITNESS: &str = "https://example.org/witness";
+const VALUE: &str = "https://example.org/value";
+
+fn unary(variable: &str, predicate: &str) -> ClauseAtom {
+    ClauseAtom::positive(ClauseTerm::var(variable), predicate, ClauseTerm::iri(VALUE))
+}
+
+fn binary(left: &str, predicate: &str, right: &str) -> ClauseAtom {
+    ClauseAtom::positive(ClauseTerm::var(left), predicate, ClauseTerm::var(right))
+}
+
+fn joint(origins: usize) {
+    let program: Vec<_> = (0..origins)
+        .map(|origin| {
+            let p = format!("https://example.org/class/{origin}");
+            DlClause::new(
+                vec![HeadDisjunct::new(vec![
+                    unary("y", &p),
+                    binary("x", WITNESS, "y"),
+                ])],
+                vec!["y".into()],
+                vec![unary("x", &p), unary("x", NEED)],
+            )
+        })
+        .collect();
+    let window = CurrentThreadWindow::open();
+    let model = prepare_jointly_acyclic(&program, Resident, AnalysisLimits::default(), None)
+        .expect("the unused guard cannot receive a null");
+    let allocation = window.close();
+    let analysis = model.certificate().report();
+    println!(
+        "joint origins={origins} analysis_work={} check_work={} admitted_bytes={} {allocation}",
+        analysis.work,
+        model.verification().work,
+        analysis.retained_bytes,
+    );
+    model.close().unwrap();
+}
+
+fn seed(length: usize) -> RelationStore {
+    let term = |id| format!("<https://example.org/node/{id}>");
+    let mut seed = RelationStore::new();
+    seed.insert(&term(0), &format!("<{REACH}>"), &format!("<{VALUE}>"), "")
+        .unwrap();
+    let edge = format!("<{EDGE}>");
+    for id in 0..length {
+        seed.insert(&term(id), &edge, &term(id + 1), "").unwrap();
+    }
+    seed
+}
+
+fn schedule(length: usize, only: Option<ChaseSchedule>) {
+    let program = [
+        DlClause::datalog(
+            unary("y", REACH),
+            vec![unary("x", REACH), binary("x", EDGE, "y")],
+        ),
+        DlClause::new(
+            vec![HeadDisjunct::new(vec![binary("x", WITNESS, "z")])],
+            vec!["z".into()],
+            vec![unary("x", REACH)],
+        ),
+    ];
+    let prepared = certify(&program)
+        .unwrap()
+        .prepare(&program, AnalysisLimits::default(), None)
+        .unwrap();
+    let options = EvalOptions::default();
+    let run = |law| {
+        let seed = seed(length);
+        let window = CurrentThreadWindow::open();
+        let ChaseProgress::Complete(outcome) = prepared
+            .start_session_with_schedule(seed, &options, law)
+            .unwrap()
+            .advance(None)
+            .unwrap()
+        else {
+            panic!("the certified schedule has no caller stop");
+        };
+        let allocation = window.close();
+        println!(
+            "execution links={length} schedule={law:?} join_work={} {allocation}",
+            outcome.budget().join_steps(),
+        );
+        outcome
+    };
+    if let Some(law) = only {
+        run(law);
+    } else {
+        let interleaved = run(ChaseSchedule::Interleaved);
+        let datalog_first = run(ChaseSchedule::DatalogFirstV1);
+        assert_eq!(
+            interleaved.facts().facts_sorted(),
+            datalog_first.facts().facts_sorted()
+        );
+    }
+    prepared.close().unwrap();
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    match args.next().as_deref() {
+        Some(lane @ ("joint" | "interleaved" | "datalog-first")) => {
+            // Accept exactly one selected workload for hardware counter runs.
+            let size = args
+                .next()
+                .expect("the selected workload needs a size")
+                .parse()
+                .expect("the size must be an integer");
+            match lane {
+                "joint" => joint(size),
+                "interleaved" => schedule(size, Some(ChaseSchedule::Interleaved)),
+                _ => schedule(size, Some(ChaseSchedule::DatalogFirstV1)),
+            }
+        }
+        _ => {
+            for length in [32, 128, 512] {
+                joint(length);
+                schedule(length, None);
+            }
+        }
+    }
+}

@@ -83,6 +83,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod atom;
+mod chase_join;
 mod commit;
 mod cycle;
 mod evidence;
@@ -98,6 +99,7 @@ mod round;
 mod rule;
 mod session;
 mod stratum;
+pub(crate) use chase_join::{ChaseJoinBody, ChaseJoinProgress, ChaseJoinRound, ChaseJoinSolutions};
 pub use evidence::NegationScope;
 pub use maintained::{
     DeltaResult, Maintained, MaintenanceError, ModelDelta, PreparationPause, PreparationProgress,
@@ -1854,6 +1856,22 @@ pub(crate) struct DeltaIndexes<I: TermIdentity> {
 }
 
 impl<I: TermIdentity> DeltaIndexes<I> {
+    fn one<D: TermDictionary<Id = I>, const N: usize>(
+        rel: &RelationStore<D, N>,
+        delta: Delta,
+    ) -> Result<Self, DictionaryError<D::Error>>
+    where
+        Arity<N>: StoreShape<N>,
+    {
+        let mut runs = Vec::new();
+        if delta != Delta::all(rel.row_slots()) {
+            runs.try_reserve_exact(1)
+                .map_err(|_| DictionaryError::Storage(StorageError::AllocationFailed))?;
+            runs.push(((delta.lo, delta.hi), rel.delta_run(delta.lo..delta.hi)?));
+        }
+        Ok(Self { runs })
+    }
+
     fn build<D: TermDictionary<Id = I>, const N: usize>(
         rel: &RelationStore<D, N>,
         deltas: impl IntoIterator<Item = Delta>,

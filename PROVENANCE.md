@@ -428,6 +428,20 @@ map iteration order may reach an output path. Nightly `portable_simd` and
 `unsafe` are absent from the ported subset, so the crate holds
 `#![forbid(unsafe_code)]` on stable without rewriting.
 
+### Joint acyclicity and chase scheduling
+
+The [upstream Horn null-flow implementation](https://github.com/Blackcat-Informatics/gmeow-ontology/commit/895166f8b588b285a4ff50c325c3989aa90a6b3c)
+establishes the watcher formulation of joint acyclicity. The native
+implementation uses factored constant-mask routes over every RDF slot, packed
+adjacency, reusable origin marks and the shared Tarjan kernel.
+The [upstream Datalog-first schedule](https://github.com/Blackcat-Informatics/gmeow-ontology/commit/0e9a889a4ee167f56cac1c2f46e5fd7a45f96c35)
+and [producer-class partition](https://github.com/Blackcat-Informatics/gmeow-ontology/commit/12e5c4f8a395971c49126dbcdb6d822eb04f635f)
+specify which passes accumulate deltas. The native chase uses store row
+positions and the existing semi-naive planner to realize those passes.
+The [corrected restricted chase report](https://iccl.inf.tu-dresden.de/w/images/4/4f/Technical_report_RJA_correction.pdf)
+gives the restricted dependency criterion and its reliance on a closed
+Datalog premise.
+
 ## Goal-directed backward resolution (SLG/WFS)
 
 The same later snapshot as above — `../gmeow-ontology` at

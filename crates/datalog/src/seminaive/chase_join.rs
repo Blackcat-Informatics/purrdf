@@ -1,0 +1,153 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! Restricted chase access to the same native semi-naive body planner.
+
+use super::{
+    Arc, Arity, BTreeMap, Delta, DeltaIndexes, DictionaryError, JoinSnapshot, JoinStrategy,
+    Ordering, RelationStore, RulePlan, SlotSolution, StepGovernor, StepPool, StopSignal,
+    StorageError, StoreShape, TermId, TermInterner, join,
+};
+
+/// The frozen native input of a positive chase pass. The indexed delta and
+/// candidate pool are shared by all its body joins and kept on suspension.
+pub(crate) struct ChaseJoinRound {
+    delta: Delta,
+    indexes: DeltaIndexes<TermId>,
+    pool: Arc<StepPool>,
+}
+
+pub(crate) enum ChaseJoinProgress {
+    Complete,
+    Stopped,
+    Refused,
+}
+
+pub(crate) struct ChaseJoinBody<const N: usize>(join::Frame<TermId, N>)
+where
+    Arity<N>: StoreShape<N>;
+
+pub(crate) struct ChaseJoinSolutions<const N: usize>(std::vec::IntoIter<SlotSolution<TermId, N>>)
+where
+    Arity<N>: StoreShape<N>;
+
+impl ChaseJoinRound {
+    pub(crate) fn new<const N: usize>(
+        store: &RelationStore<TermInterner, N>,
+        lo: u64,
+    ) -> Result<Self, StorageError>
+    where
+        Arity<N>: StoreShape<N>,
+    {
+        let delta = Delta {
+            lo,
+            hi: store.row_slots(),
+        };
+        Ok(Self {
+            delta,
+            indexes: DeltaIndexes::one(store, delta).map_err(|error| match error {
+                DictionaryError::Storage(cause) => cause,
+                DictionaryError::Source(never) => match never {},
+            })?,
+            pool: StepGovernor::new(0).pool,
+        })
+    }
+
+    pub(crate) fn body<const N: usize>(
+        &self,
+        plan: &RulePlan<N>,
+        rel: &RelationStore<TermInterner, N>,
+    ) -> ChaseJoinBody<N>
+    where
+        Arity<N>: StoreShape<N>,
+    {
+        let snapshot = JoinSnapshot {
+            rel,
+            delta: self.delta,
+            indexes: &self.indexes,
+            seed: None,
+        };
+        match join::Frame::new(plan, snapshot, JoinStrategy::Planned, None) {
+            Ok(frame) => ChaseJoinBody(frame),
+            Err(never) => match never {},
+        }
+    }
+
+    /// Return the completed candidate reservations, excluding a refused
+    /// reservation whose candidate is still pending on the native cursor.
+    pub(crate) fn advance<const N: usize>(
+        &self,
+        body: &mut ChaseJoinBody<N>,
+        plan: &RulePlan<N>,
+        rel: &RelationStore<TermInterner, N>,
+        allowance: u64,
+        stop: Option<&dyn StopSignal>,
+    ) -> (u64, ChaseJoinProgress)
+    where
+        Arity<N>: StoreShape<N>,
+    {
+        self.pool.used.store(0, Ordering::Relaxed);
+        self.pool.refused.store(false, Ordering::Relaxed);
+        self.pool.stopped.store(false, Ordering::Relaxed);
+        let mut governor = StepGovernor {
+            allowance,
+            consumed: 0,
+            #[cfg(test)]
+            row_visits: 0,
+            pool: Arc::clone(&self.pool),
+            stop,
+        };
+        let snapshot = JoinSnapshot {
+            rel,
+            delta: self.delta,
+            indexes: &self.indexes,
+            seed: None,
+        };
+        if let Err(never) = body.0.advance(plan, snapshot, &mut governor) {
+            match never {}
+        }
+        let progress = if body.0.is_complete() {
+            ChaseJoinProgress::Complete
+        } else if self.pool.stopped.load(Ordering::Relaxed) {
+            ChaseJoinProgress::Stopped
+        } else {
+            ChaseJoinProgress::Refused
+        };
+        (self.pool.used.load(Ordering::Relaxed), progress)
+    }
+}
+
+impl<const N: usize> ChaseJoinBody<N>
+where
+    Arity<N>: StoreShape<N>,
+{
+    pub(crate) fn into_solutions(self) -> ChaseJoinSolutions<N> {
+        ChaseJoinSolutions(self.0.into_output().into_iter())
+    }
+}
+
+impl<const N: usize> ChaseJoinSolutions<N>
+where
+    Arity<N>: StoreShape<N>,
+{
+    /// Resolve only a final match, not every intermediate join extension.
+    pub(crate) fn next(
+        &mut self,
+        plan: &RulePlan<N>,
+        rel: &RelationStore<TermInterner, N>,
+    ) -> Option<BTreeMap<String, String>> {
+        let solution = self.0.next()?;
+        let interner = rel.interner();
+        Some(
+            plan.variables()
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, name)| {
+                    solution
+                        .get(slot)
+                        .map(|id| (name.clone(), interner.resolve(id).to_owned()))
+                })
+                .collect(),
+        )
+    }
+}

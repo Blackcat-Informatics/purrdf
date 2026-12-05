@@ -1,10 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! Independently checked, program-bound constant-refined weak acyclicity.
-//! This is the frontier-dependent WA law used by the restricted witness recipe,
-//! not joint acyclicity. New analysis and evidence are governed; execution's
-//! existing allocation and interruption contract is separate.
+//! Governed, program-bound acyclicity certificates for the native chase.
 
 use super::{ChaseError, ChaseOutcome, ChaseTermination};
 use crate::clause::{ClauseAtom, ClauseTerm, DlClause};
@@ -15,8 +12,13 @@ use core::cmp::Ordering;
 use purrdf_core::graph::GraphError;
 use purrdf_lex::allocation::{Admission, Memory, Resident, StorageError};
 
+mod joint;
+
 /// Version of the refined, frontier-dependent WA proof law.
 pub const WA_LAW_VERSION: u32 = 1;
+
+/// Version of the native four-slot joint acyclicity law.
+pub const JA_LAW_VERSION: u32 = 1;
 
 /// The sufficient termination criterion proved by native admission.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +26,8 @@ pub const WA_LAW_VERSION: u32 = 1;
 pub enum TerminationCriterion {
     /// Constant-refined, frontier-dependent weak acyclicity.
     WeaklyAcyclic,
+    /// Joint acyclicity over constant-refined native positions.
+    JointlyAcyclic,
 }
 
 impl TerminationCriterion {
@@ -32,6 +36,7 @@ impl TerminationCriterion {
     pub const fn label(self) -> &'static str {
         match self {
             Self::WeaklyAcyclic => "weakly-acyclic",
+            Self::JointlyAcyclic => "jointly-acyclic",
         }
     }
 
@@ -40,6 +45,7 @@ impl TerminationCriterion {
     pub const fn law_version(self) -> u32 {
         match self {
             Self::WeaklyAcyclic => WA_LAW_VERSION,
+            Self::JointlyAcyclic => JA_LAW_VERSION,
         }
     }
 }
@@ -47,6 +53,7 @@ impl TerminationCriterion {
 impl purrdf_hash::error::StructuredError for TerminationCriterion {
     purrdf_hash::error_visit! {
         WeaklyAcyclic => "chase-criterion-weakly-acyclic" {},
+        JointlyAcyclic => "chase-criterion-jointly-acyclic" {},
     }
 }
 
@@ -122,6 +129,16 @@ impl core::fmt::Display for TerminationViolation {
 pub enum TerminationError {
     /// The sufficient WA criterion did not hold.
     Uncertified(TerminationViolation),
+    /// The existential dependency graph does not establish joint acyclicity.
+    JointUncertified {
+        /// Authored head position of a witness origin in the cycle.
+        origin: SourcePosition,
+    },
+    /// This authored clause is outside the positive single-conjunction law.
+    UnsupportedJointFragment {
+        /// The offending authored clause.
+        clause: usize,
+    },
     /// Caller cancellation, with actual analysis work retained.
     Stopped {
         /// Work already admitted.
@@ -149,6 +166,8 @@ purrdf_lex::variant_from!(TerminationError { Storage(StorageError), Graph(GraphE
 impl purrdf_hash::error::StructuredError for TerminationError {
     purrdf_hash::error_visit! {
         Uncertified(value) => "chase-wa-uncertified" { "edge" => Record(value) },
+        JointUncertified { origin } => "chase-ja-uncertified" { "origin" => Record(origin) },
+        UnsupportedJointFragment { clause } => "chase-ja-fragment" { "clause" => Unsigned(*clause as u128) },
         Stopped { work } => "chase-analysis-stopped" { "work" => Unsigned(u128::from(*work)) },
         WorkExhausted { work, limit } => "chase-analysis-work" { "work" => Unsigned(u128::from(*work)), "limit" => Unsigned(u128::from(*limit)) },
         Storage(cause) => "chase-analysis-storage" { "cause" => Cause(cause) },
@@ -162,6 +181,18 @@ impl core::fmt::Display for TerminationError {
     fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Uncertified(edge) => edge.fmt(out),
+            Self::JointUncertified { origin } => {
+                write!(
+                    out,
+                    "witness origin {origin:?} lies in a dependency cycle; joint acyclicity is uncertified"
+                )
+            }
+            Self::UnsupportedJointFragment { clause } => {
+                write!(
+                    out,
+                    "clause {clause} is outside the positive single-conjunction joint acyclicity law"
+                )
+            }
             Self::Stopped { work } => {
                 write!(out, "termination analysis stopped after {work} work units")
             }
@@ -282,7 +313,9 @@ impl<A: Admission> WaCertificate<A> {
         match checked {
             Ok(verification) => Ok(PreparedChase {
                 program,
-                certificate: ChaseCertificate { evidence: self },
+                certificate: ChaseCertificate {
+                    evidence: Evidence::Wa(self),
+                },
                 verification,
             }),
             Err(original) => {
@@ -358,53 +391,193 @@ impl<A: Admission> WaCertificate<A> {
 /// evidence without changing the prepared executor's public certificate type.
 /// This owner neither clones evidence nor allocates another copy of it.
 pub struct ChaseCertificate<A: Admission = Resident> {
-    evidence: WaCertificate<A>,
+    evidence: Evidence<A>,
 }
-purrdf_hash::debug_non_exhaustive!([A: Admission] ChaseCertificate<A> { evidence });
+
+enum Evidence<A: Admission> {
+    Wa(WaCertificate<A>),
+    Ja(JointEvidence<A>),
+}
+
+struct JointEvidence<A: Admission> {
+    program: [u8; 32],
+    proof: joint::JointRanks,
+    report: AnalysisReport,
+    account: A,
+}
+
+impl<A: Admission> core::fmt::Debug for ChaseCertificate<A> {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        out.debug_struct("ChaseCertificate")
+            .field("criterion", &self.criterion())
+            .field("law_version", &self.law_version())
+            .field("program", self.program_identity())
+            .field("report", &self.report())
+            .finish_non_exhaustive()
+    }
+}
 
 impl<A: Admission> ChaseCertificate<A> {
     /// The criterion independently checked before this owner was constructed.
     #[must_use]
     pub const fn criterion(&self) -> TerminationCriterion {
-        TerminationCriterion::WeaklyAcyclic
+        match &self.evidence {
+            Evidence::Wa(_) => TerminationCriterion::WeaklyAcyclic,
+            Evidence::Ja(_) => TerminationCriterion::JointlyAcyclic,
+        }
     }
 
     /// Version retained in the original admitted evidence.
     #[must_use]
     pub const fn law_version(&self) -> u32 {
-        self.evidence.law
+        match &self.evidence {
+            Evidence::Wa(proof) => proof.law,
+            Evidence::Ja(_) => JA_LAW_VERSION,
+        }
     }
 
     /// Identity of the complete authored program admitted by this evidence.
     #[must_use]
     pub const fn program_identity(&self) -> &[u8; 32] {
-        self.evidence.program_identity()
+        match &self.evidence {
+            Evidence::Wa(proof) => proof.program_identity(),
+            Evidence::Ja(proof) => &proof.program,
+        }
     }
 
     /// Original production work and retained evidence layouts.
     #[must_use]
     pub const fn report(&self) -> AnalysisReport {
-        self.evidence.report()
+        match &self.evidence {
+            Evidence::Wa(proof) => proof.report(),
+            Evidence::Ja(proof) => proof.report,
+        }
     }
 
     /// Native summary carried by an execution admitted under this certificate.
     #[must_use]
     pub fn summary(&self) -> ChaseTermination {
-        self.evidence.summary()
+        match &self.evidence {
+            Evidence::Wa(proof) => proof.summary(),
+            Evidence::Ja(proof) => ChaseTermination::JointlyAcyclic {
+                origins: proof.proof.origins,
+                rules: proof.proof.rules,
+            },
+        }
     }
 
     /// Original WA positions and ranks, when this is a WA proof.
     #[must_use]
     pub const fn weakly_acyclic(&self) -> Option<&WaCertificate<A>> {
-        Some(&self.evidence)
+        match &self.evidence {
+            Evidence::Wa(proof) => Some(proof),
+            Evidence::Ja(_) => None,
+        }
+    }
+
+    /// Joint dependency ranks, with the generating rules followed by their
+    /// existential origins, each in authored order.
+    #[must_use]
+    pub fn joint_ranks(&self) -> Option<&[usize]> {
+        match &self.evidence {
+            Evidence::Wa(_) => None,
+            Evidence::Ja(proof) => Some(&proof.proof.ranks),
+        }
     }
 
     /// Destroy evidence before returning its original allocation grant.
     /// # Errors
     /// Preserves the original account's refund refusal.
     pub fn close(self) -> Result<(), TerminationError> {
-        self.evidence.close()
+        match self.evidence {
+            Evidence::Wa(proof) => proof.close(),
+            Evidence::Ja(JointEvidence {
+                proof, mut account, ..
+            }) => {
+                drop(proof);
+                account.resize(0)?;
+                Ok(())
+            }
+        }
     }
+}
+
+/// Prepare a positive native chase under the joint acyclicity law.
+///
+/// The immutable program is bound to its canonical authored identity. The
+/// allocation account retains the rank evidence while the checking scratch
+/// is released. The same ceilings independently govern ranking and checking.
+///
+/// # Errors
+/// An unsupported fragment, inconclusive certificate, invalid rank, work
+/// exhaustion, cancellation or an original allocation refusal.
+pub fn prepare_jointly_acyclic<'p, A: Admission, const N: usize>(
+    program: &'p [DlClause<N>],
+    mut account: A,
+    limits: AnalysisLimits,
+    stop: Option<&dyn StopSignal>,
+) -> Result<PreparedChase<'p, A, N>, TerminationError>
+where
+    Arity<N>: StoreShape<N>,
+{
+    let mut meter = Meter {
+        work: 0,
+        limits,
+        stop,
+    };
+    for (index, clause) in program.iter().enumerate() {
+        meter.charge(1)?;
+        if clause.reads_base()
+            || clause.is_guarded()
+            || clause.head_disjuncts().len() != 1
+            || clause.head_atoms().next().is_none()
+        {
+            return Err(TerminationError::UnsupportedJointFragment { clause: index });
+        }
+        for atom in clause.body() {
+            meter.charge(1)?;
+            if atom.is_negated() {
+                return Err(TerminationError::UnsupportedJointFragment { clause: index });
+            }
+        }
+    }
+    let program_identity =
+        crate::cache::canonical_rule_hash_with_control(program, |n| meter.charge(n))?;
+    let (proof, report, verification) = Memory::new(&mut account).try_scope(|memory| {
+        let proof = joint::verify_or_rank(program, joint::Obligation::Rank, memory, &mut meter)?;
+        let report = AnalysisReport {
+            work: meter.work,
+            retained_bytes: memory.admitted_bytes(),
+        };
+        let mut verifier = Meter {
+            work: 0,
+            limits,
+            stop,
+        };
+        joint::verify_or_rank(
+            program,
+            joint::Obligation::Check(&proof.ranks),
+            memory,
+            &mut verifier,
+        )?;
+        let verification = AnalysisReport {
+            work: verifier.work,
+            retained_bytes: memory.admitted_bytes(),
+        };
+        Ok::<_, TerminationError>((proof, report, verification))
+    })?;
+    Ok(PreparedChase {
+        program,
+        certificate: ChaseCertificate {
+            evidence: Evidence::Ja(JointEvidence {
+                program: program_identity,
+                proof,
+                report,
+                account,
+            }),
+        },
+        verification,
+    })
 }
 
 /// Immutable program and independently checked admission, reusable across source stores.
@@ -461,12 +634,29 @@ impl<'p, A: Admission, const N: usize> PreparedChase<'p, A, N> {
     where
         Arity<N>: StoreShape<N>,
     {
+        self.start_session_with_schedule(edb, options, super::ChaseSchedule::Interleaved)
+    }
+
+    /// Start this certified program on a fixed source under an explicit schedule.
+    ///
+    /// # Errors
+    /// Returns an unsupported fragment or initial budget refusal.
+    pub fn start_session_with_schedule(
+        &self,
+        edb: RelationStore<TermInterner, N>,
+        options: &EvalOptions,
+        schedule: super::ChaseSchedule,
+    ) -> Result<super::ChaseSession<'p, N>, ChaseError>
+    where
+        Arity<N>: StoreShape<N>,
+    {
         super::ChaseSession::start(
             self.program,
             edb,
             options,
             self.certificate.summary(),
             false,
+            schedule,
         )
     }
 
@@ -483,7 +673,31 @@ impl<'p, A: Admission, const N: usize> PreparedChase<'p, A, N> {
     where
         Arity<N>: StoreShape<N>,
     {
-        super::ChaseSession::start(self.program, edb, options, self.certificate.summary(), true)
+        self.start_recorded_session_with_schedule(edb, options, super::ChaseSchedule::Interleaved)
+    }
+
+    /// Start a proof-recording chase on a fixed source under an explicit schedule.
+    /// Initial logical ceilings are checked when the session advances.
+    ///
+    /// # Errors
+    /// Returns an unsupported fragment refusal.
+    pub fn start_recorded_session_with_schedule(
+        &self,
+        edb: RelationStore<TermInterner, N>,
+        options: &EvalOptions,
+        schedule: super::ChaseSchedule,
+    ) -> Result<super::ChaseSession<'p, N>, ChaseError>
+    where
+        Arity<N>: StoreShape<N>,
+    {
+        super::ChaseSession::start(
+            self.program,
+            edb,
+            options,
+            self.certificate.summary(),
+            true,
+            schedule,
+        )
     }
     /// Destroy evidence before releasing its original account.
     /// # Errors
@@ -917,6 +1131,68 @@ mod tests {
             )
             .unwrap();
         store
+    }
+
+    #[test]
+    fn joint_admission_distinguishes_a_conjunctive_guard_from_a_witness_cycle() {
+        let p = "https://example.org/p";
+        let q = "https://example.org/q";
+        let r = "https://example.org/r";
+        let marker = ClauseTerm::iri("https://example.org/marker");
+        let value = |name, pred| ClauseAtom::positive(ClauseTerm::var(name), pred, marker.clone());
+        let pair = ClauseAtom::positive(ClauseTerm::var("x"), r, ClauseTerm::var("y"));
+        let head = HeadDisjunct::new(vec![pair, value("y", p)]);
+        let program = [DlClause::new(
+            vec![head.clone()],
+            vec!["y".into()],
+            vec![value("x", p), value("x", q)],
+        )];
+        let cyclic = [DlClause::new(
+            vec![head],
+            vec!["y".into()],
+            vec![value("x", p)],
+        )];
+        assert!(matches!(
+            certify(&program),
+            Err(TerminationError::Uncertified(_))
+        ));
+        assert!(matches!(
+            prepare_jointly_acyclic(&cyclic, Resident, AnalysisLimits::default(), None),
+            Err(TerminationError::JointUncertified { .. })
+        ));
+
+        let prepared =
+            prepare_jointly_acyclic(&program, Resident, AnalysisLimits::default(), None).unwrap();
+        let bound = prepared
+            .certificate()
+            .report()
+            .work
+            .max(prepared.verification().work);
+        assert!(matches!(
+            prepare_jointly_acyclic(&program, Resident, AnalysisLimits { work: bound - 1 }, None),
+            Err(TerminationError::WorkExhausted { .. })
+        ));
+        let mut source = RelationStore::new();
+        for predicate in [p, q] {
+            source
+                .insert(
+                    "<https://example.org/a>",
+                    &format!("<{predicate}>"),
+                    "<https://example.org/marker>",
+                    RelationStore::DEFAULT_GRAPH,
+                )
+                .unwrap();
+        }
+        let outcome = prepared
+            .chase_with(source, &EvalOptions::default(), None)
+            .unwrap();
+        assert_eq!(
+            outcome.termination().criterion(),
+            Some(TerminationCriterion::JointlyAcyclic)
+        );
+        assert_eq!(outcome.witnesses().witnesses().count(), 1);
+        assert_eq!(outcome.derived().len(), 2);
+        prepared.close().unwrap();
     }
 
     /// Prepared admission reuses exact source proof while retaining native model and witness attribution.

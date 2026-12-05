@@ -128,9 +128,10 @@ use std::fmt;
 use crate::clause::{ClauseAtom, ClauseTerm, DlClause, HeadDisjunct, HeadForm};
 use crate::cursor::RowPosition;
 use crate::id::TermId;
-use crate::plan::{POSITION_OBJECT, POSITION_SUBJECT};
+use crate::plan::{POSITION_OBJECT, POSITION_SUBJECT, RulePlan};
 use crate::seminaive::{
-    BudgetReport, BudgetResource, EvalOptions, render_budget_refusal, render_capacity_refusal,
+    BudgetReport, BudgetResource, ChaseJoinBody, ChaseJoinProgress, ChaseJoinRound,
+    ChaseJoinSolutions, EvalOptions, render_budget_refusal, render_capacity_refusal,
 };
 use crate::stop::{StopSignal, is_stopped};
 use crate::store::{
@@ -139,10 +140,24 @@ use crate::store::{
 
 mod termination;
 pub use termination::{
-    AnalysisLimits, AnalysisReport, ChaseCertificate, PreparedChase, SourcePosition,
-    TerminationCriterion, TerminationError, TerminationViolation, WA_LAW_VERSION, WaCertificate,
-    certify, certify_with,
+    AnalysisLimits, AnalysisReport, ChaseCertificate, JA_LAW_VERSION, PreparedChase,
+    SourcePosition, TerminationCriterion, TerminationError, TerminationViolation, WA_LAW_VERSION,
+    WaCertificate, certify, certify_with, prepare_jointly_acyclic,
 };
+
+/// Selects the execution law of a prepared restricted chase.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ChaseSchedule {
+    /// The original law: consider all rules against the same frozen round.
+    Interleaved,
+    /// Close witness-free rules before every witness-producing pass.
+    ///
+    /// Version one commits each pass in lexical fact order. A generative pass
+    /// sees every new body match since the previous generative pass, and tests
+    /// witnesses against the full, Datalog-closed snapshot.
+    DatalogFirstV1,
+}
 
 /// What the termination analysis proved about a clause set.
 ///
@@ -162,6 +177,13 @@ pub enum ChaseTermination {
         /// How many distinct existential edges were checked.
         existential_edges: usize,
     },
+    /// Every existential dependency descends in the joint acyclicity rank.
+    JointlyAcyclic {
+        /// The number of authored existential origins.
+        origins: usize,
+        /// The number of rules introducing those origins.
+        rules: usize,
+    },
     /// The analysis found an existential edge inside a cycle.
     ///
     /// This does NOT prove the program non-terminating — weak acyclicity is sufficient, not
@@ -177,7 +199,7 @@ impl ChaseTermination {
     /// Whether the analysis certified termination.
     pub const fn is_certified(&self) -> bool {
         match self {
-            Self::WeaklyAcyclic { .. } => true,
+            Self::WeaklyAcyclic { .. } | Self::JointlyAcyclic { .. } => true,
             Self::Uncertified { .. } => false,
         }
     }
@@ -187,6 +209,7 @@ impl ChaseTermination {
     pub const fn criterion(&self) -> Option<TerminationCriterion> {
         match self {
             Self::WeaklyAcyclic { .. } => Some(TerminationCriterion::WeaklyAcyclic),
+            Self::JointlyAcyclic { .. } => Some(TerminationCriterion::JointlyAcyclic),
             Self::Uncertified { .. } => None,
         }
     }
@@ -196,6 +219,9 @@ impl purrdf_hash::error::StructuredError for ChaseTermination {
     purrdf_hash::error_visit! {
         WeaklyAcyclic { positions, existential_edges } => "chase-weakly-acyclic" {
             "positions" => Unsigned(*positions as u128), "existential_edges" => Unsigned(*existential_edges as u128)
+        },
+        JointlyAcyclic { origins, rules } => "chase-jointly-acyclic" {
+            "origins" => Unsigned(*origins as u128), "rules" => Unsigned(*rules as u128)
         },
         Uncertified { violation } => "chase-wa-uncertified" {
             "edge" => Record(violation)
@@ -214,6 +240,12 @@ impl fmt::Display for ChaseTermination {
                 "weakly acyclic: {positions} refined position(s), {existential_edges} \
                  existential edge(s), none in a cycle"
             ),
+            Self::JointlyAcyclic { origins, rules } => {
+                write!(
+                    f,
+                    "jointly acyclic: {origins} witness origin(s) in {rules} generating rule(s)"
+                )
+            }
             Self::Uncertified { violation } => violation.fmt(f),
         }
     }
@@ -699,6 +731,19 @@ where
     active: Option<(crate::id::PartitionId, RowPosition)>,
 }
 
+#[derive(Clone, Copy)]
+struct ScanControl<'a> {
+    stop: Option<&'a dyn StopSignal>,
+    first: bool,
+}
+
+impl ScanControl<'_> {
+    const ALL: Self = Self {
+        stop: None,
+        first: false,
+    };
+}
+
 impl<const N: usize> AtomScan<N>
 where
     Arity<N>: StoreShape<N>,
@@ -761,10 +806,11 @@ where
         solution: &Binding,
         out: &mut Vec<Binding>,
         meter: &mut StepMeter,
+        control: ScanControl<'_>,
     ) -> bool {
         let terms = atom.terms();
         let interner = store.interner();
-        while !meter.spent() {
+        while !meter.spent() && !is_stopped(control.stop) {
             let Some(row) = self.next(store) else {
                 return true;
             };
@@ -803,6 +849,9 @@ where
             }
             meter.charge();
             out.push(merged);
+            if control.first {
+                return !meter.spent();
+            }
         }
         false
     }
@@ -846,22 +895,42 @@ where
         atoms: &[ClauseAtom<N>],
         store: &RelationStore<TermInterner, N>,
         meter: &mut StepMeter,
+        control: ScanControl<'_>,
     ) -> Result<bool, StorageError> {
         while let Some(atom) = atoms.get(self.atom) {
             if self.solutions.is_empty() {
                 return Ok(true);
             }
-            while let Some(solution) = self.solutions.get(self.input) {
+            let scan_control = ScanControl {
+                first: control.first && self.atom + 1 == atoms.len(),
+                ..control
+            };
+            // The first match may have been the refusal observation. Keep it
+            // without re-reading the underlying row when the ceiling rises.
+            if scan_control.first && !self.next.is_empty() {
                 if meter.spent() {
+                    return Ok(false);
+                }
+                self.solutions = core::mem::take(&mut self.next);
+                self.atom = atoms.len();
+                return Ok(true);
+            }
+            while let Some(solution) = self.solutions.get(self.input) {
+                if meter.spent() || is_stopped(control.stop) {
                     return Ok(false);
                 }
                 if self.scan.is_none() {
                     self.scan = AtomScan::new(atom, store, solution)?;
                 }
                 if let Some(scan) = &mut self.scan
-                    && !scan.advance(atom, store, solution, &mut self.next, meter)
+                    && !scan.advance(atom, store, solution, &mut self.next, meter, scan_control)
                 {
                     return Ok(false);
+                }
+                if scan_control.first && !self.next.is_empty() {
+                    self.solutions = core::mem::take(&mut self.next);
+                    self.atom = atoms.len();
+                    return Ok(true);
                 }
                 self.scan = None;
                 self.input += 1;
@@ -925,6 +994,7 @@ where
 struct Firing {
     /// The clause's index in authored program order.
     clause: usize,
+    generative: bool,
     /// The frontier variables, in lexical name order — the FIXED order a witness address's
     /// frontier values are listed in.
     frontier: Vec<String>,
@@ -1020,6 +1090,7 @@ fn plan_firings<const N: usize>(program: &[DlClause<N>]) -> Result<Vec<Firing>, 
 
         firings.push(Firing {
             clause: clause_index,
+            generative: !clause.existentials().is_empty(),
             frontier: frontier.into_iter().collect(),
         });
     }
@@ -1052,12 +1123,12 @@ where
 {
     /// The budget consumption observed so far.
     fn report(&self) -> BudgetReport {
-        BudgetReport::new(
-            self.meter.consumed,
-            self.store.retained_rows(),
-            self.store.term_bytes(),
-        )
-        .governed_by(&self.options)
+        self.report_steps(self.meter.consumed)
+    }
+
+    fn report_steps(&self, steps: u64) -> BudgetReport {
+        BudgetReport::new(steps, self.store.retained_rows(), self.store.term_bytes())
+            .governed_by(&self.options)
     }
 
     /// Refuse if any limit is already passed.
@@ -1089,6 +1160,13 @@ where
         ChaseError::BudgetExhausted {
             resource: BudgetResource::JoinSteps,
             report: self.report(),
+        }
+    }
+
+    fn join_reservation_refusal(&self) -> ChaseError {
+        ChaseError::BudgetExhausted {
+            resource: BudgetResource::JoinSteps,
+            report: self.report_steps(self.meter.consumed.saturating_add(1)),
         }
     }
 
@@ -1242,6 +1320,7 @@ where
     budget: BudgetReport,
     /// The termination certificate that admitted the program.
     termination: ChaseTermination,
+    schedule: ChaseSchedule,
 }
 
 impl<const N: usize> ChaseOutcome<N>
@@ -1303,6 +1382,12 @@ where
     /// so a caller can report the proof alongside the conclusions it justifies.
     pub fn termination(&self) -> &ChaseTermination {
         &self.termination
+    }
+
+    /// The execution law used to construct this model and its witnesses.
+    #[must_use]
+    pub const fn schedule(&self) -> ChaseSchedule {
+        self.schedule
     }
 }
 
@@ -1435,6 +1520,48 @@ where
     witness_literals: Vec<&'p str>,
     state: ChaseState<N>,
     round: Option<Box<RoundFrame<N>>>,
+    passes: Option<Box<ChasePasses<N>>>,
+}
+
+#[derive(Clone, Copy)]
+enum ChasePass {
+    Datalog,
+    Generative,
+}
+
+struct ChasePasses<const N: usize> {
+    /// First generating rule in the plan. Each class retains authored order.
+    split: usize,
+    pass: ChasePass,
+    /// First unexplored append-log row for each producer class. A missing
+    /// coordinate means even body-free rules have not yet been visited.
+    start: [Option<u64>; 2],
+    plans: Vec<RulePlan<N>>,
+}
+
+impl<const N: usize> ChasePasses<N> {
+    fn range(&self, count: usize) -> core::ops::Range<usize> {
+        match self.pass {
+            ChasePass::Datalog => 0..self.split,
+            ChasePass::Generative => self.split..count,
+        }
+    }
+
+    fn finish(&mut self, snapshot_end: u64, changed: bool) -> bool {
+        self.start[self.pass as usize] = Some(snapshot_end);
+        match (self.pass, changed) {
+            (ChasePass::Datalog, true) => false,
+            (ChasePass::Datalog, false) => {
+                self.pass = ChasePass::Generative;
+                false
+            }
+            (ChasePass::Generative, true) => {
+                self.pass = ChasePass::Datalog;
+                false
+            }
+            (ChasePass::Generative, false) => true,
+        }
+    }
 }
 
 impl<const N: usize> fmt::Debug for ChaseSession<'_, N>
@@ -1489,8 +1616,28 @@ where
         options: &EvalOptions,
         termination: ChaseTermination,
         record: bool,
+        schedule: ChaseSchedule,
     ) -> Result<Self, ChaseError> {
-        let firings = plan_firings(program)?;
+        let mut firings = plan_firings(program)?;
+        let passes = match schedule {
+            ChaseSchedule::Interleaved => None,
+            ChaseSchedule::DatalogFirstV1 => {
+                firings.sort_unstable_by_key(|firing| (firing.generative, firing.clause));
+                let mut plans = Vec::new();
+                Memory::new(&mut Resident).reserve(&mut plans, firings.len())?;
+                plans.extend(
+                    firings
+                        .iter()
+                        .map(|firing| RulePlan::for_rule(&program[firing.clause])),
+                );
+                Some(Memory::new(&mut Resident).boxed(ChasePasses {
+                    split: firings.partition_point(|firing| !firing.generative),
+                    pass: ChasePass::Datalog,
+                    start: [None, None],
+                    plans,
+                })?)
+            }
+        };
         let witness_literals = authored_witness_literals(program)?;
         let state = ChaseState {
             store: edb,
@@ -1510,7 +1657,18 @@ where
             witness_literals,
             state,
             round: None,
+            passes,
         })
+    }
+
+    /// The execution law retained across pauses.
+    #[must_use]
+    pub const fn schedule(&self) -> ChaseSchedule {
+        if self.passes.is_some() {
+            ChaseSchedule::DatalogFirstV1
+        } else {
+            ChaseSchedule::Interleaved
+        }
     }
 
     /// Cumulative work and stored fact and term counts at this round boundary.
@@ -1648,19 +1806,38 @@ where
             };
             return Ok(ChaseAdvance::Paused { reason, session });
         }
-        let mut round = session
-            .round
-            .take()
-            .map_or_else(RoundFrame::new, |saved| *saved);
+        let mut round = match session.round.take() {
+            Some(saved) => *saved,
+            None => RoundFrame::new(
+                &session.state.store,
+                session.firings.len(),
+                session.passes.as_deref(),
+            )?,
+        };
         match round.advance(
             session.program,
             &session.firings,
             &session.witness_literals,
             &mut session.state,
+            session
+                .passes
+                .as_ref()
+                .map(|passes| passes.plans.as_slice()),
+            stop,
         ) {
-            Ok(RoundDone::Fixpoint) => break,
-            Ok(RoundDone::Committed) => {}
-            Err(reason @ ChaseError::BudgetExhausted { .. }) if retain_budget => {
+            Ok(done) => {
+                let changed = matches!(done, RoundDone::Committed);
+                let complete = session.passes.as_mut().map_or(!changed, |passes| {
+                    passes.finish(round.snapshot_end, changed)
+                });
+                if complete {
+                    break;
+                }
+            }
+            Err(reason)
+                if matches!(reason, ChaseError::Stopped { .. })
+                    || (retain_budget && matches!(reason, ChaseError::BudgetExhausted { .. })) =>
+            {
                 // Only a mid-round refusal allocates an owned suspended frame.
                 session.round = Some(Memory::new(&mut Resident).boxed(round)?);
                 return Ok(ChaseAdvance::Paused { reason, session });
@@ -1669,6 +1846,7 @@ where
         }
     }
 
+    let schedule = session.schedule();
     let state = session.state;
     Ok(ChaseAdvance::Complete(ChaseOutcome {
         budget: state.report(),
@@ -1682,6 +1860,7 @@ where
         derivations: state.derivations,
         witnesses: state.witnesses,
         termination: session.termination,
+        schedule,
     }))
 }
 
@@ -1708,9 +1887,9 @@ enum RoundPhase<const N: usize>
 where
     Arity<N>: StoreShape<N>,
 {
-    Body(JoinFrame<N>),
+    Body(Option<BodyJoin<N>>),
     Heads {
-        solutions: std::vec::IntoIter<Binding>,
+        solutions: BodySolutions<N>,
         probe: Option<HeadProbe<N>>,
     },
     Commit {
@@ -1719,12 +1898,33 @@ where
     },
 }
 
+enum BodyJoin<const N: usize>
+where
+    Arity<N>: StoreShape<N>,
+{
+    Legacy(JoinFrame<N>),
+    Native(ChaseJoinBody<N>),
+}
+
+enum BodySolutions<const N: usize>
+where
+    Arity<N>: StoreShape<N>,
+{
+    Legacy(std::vec::IntoIter<Binding>),
+    Native(ChaseJoinSolutions<N>),
+}
+
 /// Owns one round's joins, lexical winner map, and commit coordinate.
 struct RoundFrame<const N: usize>
 where
     Arity<N>: StoreShape<N>,
 {
     firing: usize,
+    end: usize,
+    snapshot_end: u64,
+    first_visit: bool,
+    has_new_rows: bool,
+    input: Option<ChaseJoinRound>,
     phase: RoundPhase<N>,
     pending: PendingHeads<N>,
 }
@@ -1733,12 +1933,28 @@ impl<const N: usize> RoundFrame<N>
 where
     Arity<N>: StoreShape<N>,
 {
-    fn new() -> Self {
-        Self {
-            firing: 0,
-            phase: RoundPhase::Body(JoinFrame::new(&Binding::new())),
+    fn new(
+        store: &RelationStore<TermInterner, N>,
+        count: usize,
+        passes: Option<&ChasePasses<N>>,
+    ) -> Result<Self, StorageError> {
+        let snapshot_end = store.row_slots();
+        let range = passes.map_or(0..count, |passes| passes.range(count));
+        let start = passes.and_then(|passes| passes.start[passes.pass as usize]);
+        let has_new_rows = start.is_none_or(|lo| lo < snapshot_end);
+        let input = (passes.is_some() && has_new_rows && !range.is_empty())
+            .then(|| ChaseJoinRound::new(store, start.unwrap_or(0)))
+            .transpose()?;
+        Ok(Self {
+            firing: range.start,
+            end: range.end,
+            snapshot_end,
+            first_visit: start.is_none(),
+            has_new_rows,
+            input,
+            phase: RoundPhase::Body(None),
             pending: BTreeMap::new(),
-        }
+        })
     }
 
     fn advance(
@@ -1747,26 +1963,77 @@ where
         firings: &[Firing],
         witness_literals: &[&str],
         state: &mut ChaseState<N>,
+        plans: Option<&[RulePlan<N>]>,
+        stop: Option<&dyn StopSignal>,
     ) -> Result<RoundDone, ChaseError> {
+        let stop_inside = plans.and(stop);
         loop {
             match &mut self.phase {
                 RoundPhase::Body(join) => {
-                    let Some(firing) = firings.get(self.firing) else {
+                    if self.firing == self.end {
                         self.phase = RoundPhase::Commit {
                             heads: core::mem::take(&mut self.pending).into_iter().peekable(),
                             changed: false,
                         };
                         continue;
-                    };
-                    if !join.advance(
-                        program[firing.clause].body(),
-                        &state.store,
-                        &mut state.meter,
-                    )? {
-                        return Err(state.join_refusal());
                     }
+                    let firing = &firings[self.firing];
+                    let body = program[firing.clause].body();
+                    if (body.is_empty() && !self.first_visit)
+                        || (!body.is_empty() && !self.has_new_rows)
+                    {
+                        self.firing += 1;
+                        continue;
+                    }
+                    let plan = plans.map(|plans| &plans[self.firing]);
+                    let active = join.get_or_insert_with(|| match plan {
+                        Some(plan) => BodyJoin::Native(
+                            self.input
+                                .as_ref()
+                                .expect("an active native round has a frozen input")
+                                .body(plan, &state.store),
+                        ),
+                        None => BodyJoin::Legacy(JoinFrame::new(&Binding::new())),
+                    });
+                    match active {
+                        BodyJoin::Native(active) => {
+                            // These are selected together by the round constructor.
+                            let input =
+                                self.input.as_ref().expect("native body has a frozen input");
+                            let plan = plan.expect("native body has a rule plan");
+                            let allowance = state.meter.limit.saturating_sub(state.meter.consumed);
+                            let (spent, progress) =
+                                input.advance(active, plan, &state.store, allowance, stop);
+                            state.meter.consumed += spent;
+                            match progress {
+                                ChaseJoinProgress::Complete => {}
+                                ChaseJoinProgress::Stopped => {
+                                    return Err(ChaseError::Stopped {
+                                        report: state.report(),
+                                    });
+                                }
+                                ChaseJoinProgress::Refused => {
+                                    return Err(state.join_reservation_refusal());
+                                }
+                            }
+                        }
+                        BodyJoin::Legacy(active) => {
+                            if !active.advance(
+                                body,
+                                &state.store,
+                                &mut state.meter,
+                                ScanControl::ALL,
+                            )? {
+                                return Err(state.join_refusal());
+                            }
+                        }
+                    }
+                    let solutions = match join.take().expect("the completed body is retained") {
+                        BodyJoin::Legacy(join) => BodySolutions::Legacy(join.solutions.into_iter()),
+                        BodyJoin::Native(join) => BodySolutions::Native(join.into_solutions()),
+                    };
                     self.phase = RoundPhase::Heads {
-                        solutions: core::mem::take(&mut join.solutions).into_iter(),
+                        solutions,
                         probe: None,
                     };
                 }
@@ -1775,9 +2042,17 @@ where
                     let clause = &program[firing.clause];
                     let disjunct = firing.disjunct(clause);
                     if probe.is_none() {
-                        let Some(solution) = solutions.next() else {
+                        let solution = match solutions {
+                            BodySolutions::Legacy(solutions) => solutions.next(),
+                            BodySolutions::Native(solutions) => {
+                                let plan =
+                                    &plans.expect("native output has a rule plan")[self.firing];
+                                solutions.next(plan, &state.store)
+                            }
+                        };
+                        let Some(solution) = solution else {
                             self.firing += 1;
-                            self.phase = RoundPhase::Body(JoinFrame::new(&Binding::new()));
+                            self.phase = RoundPhase::Body(None);
                             continue;
                         };
                         // Existentials stay free in the head satisfaction probe.
@@ -1790,10 +2065,20 @@ where
                         });
                     }
                     let active = probe.as_mut().expect("the head probe was selected");
-                    if !active
-                        .join
-                        .advance(disjunct.atoms(), &state.store, &mut state.meter)?
-                    {
+                    if !active.join.advance(
+                        disjunct.atoms(),
+                        &state.store,
+                        &mut state.meter,
+                        ScanControl {
+                            stop: stop_inside,
+                            first: plans.is_some(),
+                        },
+                    )? {
+                        if !state.meter.spent() {
+                            return Err(ChaseError::Stopped {
+                                report: state.report(),
+                            });
+                        }
                         return Err(state.join_refusal());
                     }
                     let active = probe.take().expect("the completed head probe is retained");
@@ -1810,6 +2095,11 @@ where
                 }
                 RoundPhase::Commit { heads, changed } => {
                     while let Some((fact, _)) = heads.peek() {
+                        if is_stopped(stop_inside) {
+                            return Err(ChaseError::Stopped {
+                                report: state.report(),
+                            });
+                        }
                         let row = Arity::<N>::fact_terms(fact);
                         // Each staged key is unique, so a previous commit
                         // cannot change membership for this key.
@@ -2364,6 +2654,185 @@ mod tests {
         );
     }
 
+    #[test]
+    fn datalog_first_uses_the_closed_head_and_keeps_the_cumulative_body_delta() {
+        const S: &str = "https://example.org/s";
+        const E: &str = "https://example.org/E";
+        let program = [
+            restriction(),
+            DlClause::new(
+                vec![HeadDisjunct::new(vec![
+                    role("?x", R, "?y"),
+                    concept("?y", CONCEPT_C),
+                ])],
+                Vec::new(),
+                vec![role("?x", P, "?y")],
+            ),
+            DlClause::new(
+                vec![HeadDisjunct::new(vec![concept("?x", CONCEPT_D)])],
+                Vec::new(),
+                vec![concept("?x", CONCEPT_C)],
+            ),
+            DlClause::new(
+                vec![HeadDisjunct::new(vec![concept("?x", E)])],
+                Vec::new(),
+                vec![concept("?x", CONCEPT_D)],
+            ),
+            DlClause::new(
+                vec![HeadDisjunct::new(vec![role("?x", S, "?z")])],
+                vec!["?z".to_owned()],
+                vec![concept("?x", CONCEPT_C), concept("?x", CONCEPT_D)],
+            ),
+        ];
+        let seed = || store_of(&[("a", TYPE, A), ("b", TYPE, A), ("b", P, "c")]);
+        let law = ChaseSchedule::DatalogFirstV1;
+        let options = EvalOptions::default();
+        let prepared = certify(&program)
+            .unwrap()
+            .prepare(&program, AnalysisLimits::default(), None)
+            .unwrap();
+        let start = |options: &EvalOptions| {
+            prepared
+                .start_recorded_session_with_schedule(seed(), options, law)
+                .unwrap()
+        };
+        let ChaseAdvance::Complete(expected) =
+            start(&options).advance_with(&options, None).unwrap()
+        else {
+            panic!("the well-founded schedule completes");
+        };
+        let rows = closure(&expected);
+        let edges: Vec<_> = rows.iter().filter(|row| row.1 == iri(R)).collect();
+        assert_eq!(edges.len(), 2, "the closed head blocks a witness for b");
+        let a_witness = &edges.iter().find(|row| row.0 == iri("a")).unwrap().2;
+        let lifted: Vec<_> = rows.iter().filter(|row| row.1 == iri(S)).collect();
+        assert_eq!(
+            lifted.len(),
+            2,
+            "two delta atoms must not duplicate a trigger"
+        );
+        assert!(
+            lifted.iter().any(|row| &row.0 == a_witness),
+            "C and D made before the quiescent pass must remain visible to the generative pass"
+        );
+        assert_eq!(expected.witnesses().witnesses().count(), 3);
+        assert_eq!(expected.schedule(), law);
+
+        let joins = options.with_max_join_steps(0);
+        let ChaseAdvance::Paused {
+            reason:
+                ChaseError::BudgetExhausted {
+                    resource: BudgetResource::JoinSteps,
+                    ..
+                },
+            session,
+        } = start(&joins).advance_with(&joins, None).unwrap()
+        else {
+            panic!("the pending indexed match must be resumable");
+        };
+        let facts = options.with_max_stored_facts(4);
+        let ChaseAdvance::Paused {
+            reason:
+                ChaseError::BudgetExhausted {
+                    resource: BudgetResource::StoredFacts,
+                    ..
+                },
+            session,
+        } = session.advance_with(&facts, None).unwrap()
+        else {
+            panic!("the lexical commit suffix must be resumable");
+        };
+        session.verify_recorded_prefix(seed()).unwrap();
+        let stop = AfterNPolls(std::sync::atomic::AtomicU64::new(3));
+        let ChaseAdvance::Paused {
+            reason: ChaseError::Stopped { .. },
+            session,
+        } = session.advance_with(&options, Some(&stop)).unwrap()
+        else {
+            panic!("the class boundaries must survive an interruption");
+        };
+        session.verify_recorded_prefix(seed()).unwrap();
+        let ChaseAdvance::Complete(actual) = session.advance_with(&options, None).unwrap() else {
+            panic!("the resumed chase completes");
+        };
+        assert_eq!(closure(&actual), rows);
+        assert_eq!(actual.derivations(), expected.derivations());
+        assert_eq!(actual.budget(), expected.budget());
+        assert!(
+            actual
+                .witnesses()
+                .witnesses()
+                .eq(expected.witnesses().witnesses())
+        );
+    }
+
+    #[test]
+    fn datalog_first_visits_body_free_rules_on_an_empty_source() {
+        let program = [DlClause::new(
+            vec![HeadDisjunct::new(vec![concept("?x", A)])],
+            vec!["?x".to_owned()],
+            Vec::new(),
+        )];
+        let prepared = certify(&program)
+            .unwrap()
+            .prepare(&program, AnalysisLimits::default(), None)
+            .unwrap();
+        let options = EvalOptions::default();
+        let session = prepared
+            .start_session_with_schedule(
+                RelationStore::new(),
+                &options,
+                ChaseSchedule::DatalogFirstV1,
+            )
+            .unwrap();
+        let ChaseProgress::Complete(outcome) = session.advance(None).unwrap() else {
+            panic!("an unpaused seed rule must complete");
+        };
+        assert_eq!(outcome.derived().len(), 1);
+        assert_eq!(outcome.witnesses().witnesses().count(), 1);
+    }
+
+    #[test]
+    fn a_satisfying_head_keeps_the_first_match_across_a_work_refusal() {
+        let atom = ClauseAtom::positive(ClauseTerm::iri("a"), TYPE, ClauseTerm::iri(A));
+        let program = [DlClause::datalog(atom, Vec::new())];
+        let prepared = certify(&program)
+            .unwrap()
+            .prepare(&program, AnalysisLimits::default(), None)
+            .unwrap();
+        let unlimited = EvalOptions::default();
+        let limited = unlimited.with_max_join_steps(1);
+        let start = |options: &EvalOptions| {
+            prepared
+                .start_session_with_schedule(
+                    store_of(&[("a", TYPE, A)]),
+                    options,
+                    ChaseSchedule::DatalogFirstV1,
+                )
+                .unwrap()
+        };
+        let ChaseAdvance::Paused {
+            reason:
+                ChaseError::BudgetExhausted {
+                    resource: BudgetResource::JoinSteps,
+                    ..
+                },
+            session,
+        } = start(&limited).advance_with(&limited, None).unwrap()
+        else {
+            panic!("finding an existing head must still honor the join ceiling");
+        };
+        let ChaseAdvance::Complete(resumed) = session.advance_with(&unlimited, None).unwrap()
+        else {
+            panic!("the already-found head remains available to the resumed probe");
+        };
+        let ChaseProgress::Complete(expected) = start(&unlimited).advance(None).unwrap() else {
+            panic!("the same probe completes without a ceiling");
+        };
+        assert!(resumed.derived().is_empty());
+        assert_eq!(resumed.budget(), expected.budget());
+    }
+
     /// An authored blank can spell the original digest without earning its
     /// existential meaning. Do not join facts about it to invented facts.
     #[test]
@@ -2896,7 +3365,9 @@ mod tests {
     fn termination_positions(termination: &ChaseTermination) -> usize {
         match termination {
             ChaseTermination::WeaklyAcyclic { positions, .. } => *positions,
-            ChaseTermination::Uncertified { .. } => panic!("expected a certified verdict"),
+            ChaseTermination::Uncertified { .. } | ChaseTermination::JointlyAcyclic { .. } => {
+                panic!("expected a weak-acyclicity verdict")
+            }
         }
     }
 
