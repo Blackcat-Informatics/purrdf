@@ -10,7 +10,7 @@ use purrdf_lex::walk::try_sort_unstable_by;
 
 use super::{
     Meter, SourcePosition, TerminationError,
-    joint::{Constant, constants, locate},
+    joint::{Constant, compare_name, constants, locate},
     same_name,
 };
 use crate::clause::{ClauseAtom, ClauseTerm, DlClause};
@@ -569,7 +569,7 @@ fn variable_names<'p, const N: usize, A: Admission + ?Sized>(
             }
         }
     }
-    try_sort_unstable_by(&mut names, |a, b| name_order(a, b, meter))?;
+    try_sort_unstable_by(&mut names, |a, b| compare_name(a, b, meter))?;
     let mut keep = usize::from(!names.is_empty());
     for read in 1..names.len() {
         if !same_name(names[keep - 1], names[read], meter)? {
@@ -581,17 +581,8 @@ fn variable_names<'p, const N: usize, A: Admission + ?Sized>(
     Ok(names)
 }
 
-fn name_order(
-    left: &str,
-    right: &str,
-    meter: &mut Meter<'_>,
-) -> Result<Ordering, TerminationError> {
-    meter.charge(left.len().min(right.len()).saturating_add(1))?;
-    Ok(left.cmp(right))
-}
-
 fn find(names: &[&str], name: &str, meter: &mut Meter<'_>) -> Result<usize, TerminationError> {
-    let index = locate(names, |candidate| name_order(candidate, name, meter))?;
+    let index = locate(names, |candidate| compare_name(candidate, name, meter))?;
     if let Some(candidate) = names.get(index)
         && same_name(candidate, name, meter)?
     {

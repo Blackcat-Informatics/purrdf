@@ -247,7 +247,11 @@ impl<'a> Constant<'a> {
     }
 }
 
-fn compare_name(a: &str, b: &str, meter: &mut Meter<'_>) -> Result<Ordering, TerminationError> {
+pub(super) fn compare_name(
+    a: &str,
+    b: &str,
+    meter: &mut Meter<'_>,
+) -> Result<Ordering, TerminationError> {
     meter.charge(a.len().min(b.len()).saturating_add(1))?;
     Ok(a.cmp(b))
 }
