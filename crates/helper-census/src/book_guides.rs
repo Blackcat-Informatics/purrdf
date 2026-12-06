@@ -115,7 +115,7 @@ fn render(tree: &dyn Tree) -> Result<BTreeMap<String, String>, String> {
                 }
                 let source = &page.source;
                 let footer = format!(
-                    "\n---\n\n*This page is generated from [`{source}`]({FORGE_FILE}{source}). \\
+                    "\n---\n\n*This page is generated from [`{source}`]({FORGE_FILE}{source}). \
                      Edit that file; the book build regenerates the page.*\n"
                 );
                 body.push_str(&footer);
@@ -468,10 +468,14 @@ fn anchors(text: &str) -> Vec<String> {
     found
 }
 
-/// Every violation of the book contract in `tree`: `SUMMARY.md` lists exactly
-/// the generated pages, and each Rust crate root links its own page.
+/// Every violation of the book contract in `tree`: the pages render (a dry
+/// run of generation), `SUMMARY.md` lists exactly the generated pages, and each
+/// Rust crate root links its own page.
 pub(crate) fn check(tree: &dyn Tree) -> Vec<String> {
     let mut problems = Vec::new();
+    if let Err(error) = render(tree) {
+        problems.push(format!("the guide pages do not render: {error}"));
+    }
     let pages = pages(tree);
     match tree.read(SUMMARY) {
         None => problems.push(format!("{SUMMARY} is missing")),
@@ -594,9 +598,11 @@ mod tests {
     /// and raw HTML each fail; the same page with valid neighbours renders.
     #[test]
     fn a_link_that_cannot_be_rewritten_fails_generation() {
-        let valid = "[ok](README.md) [anchor](#a-heading)\n\n## A heading\n";
+        let valid = "[ok](README.md) [anchor](#a-heading) <https://example.org/>\n\n\
+                     [d]: README.md\n\n## A heading\n";
         assert!(render(&tree(&base("# U\n", "# O\n", valid))).is_ok());
         for bad in [
+            "[x]()",
             "[x](missing.md)",
             "[x](#no-such-heading)",
             "[x](../../../../outside.md)",
@@ -679,5 +685,26 @@ mod tests {
         );
         files.pop();
         assert_eq!(check(&tree(&files)), Vec::<String>::new());
+    }
+
+    /// The check runs generation without writing: a guide whose link target was
+    /// renamed or deleted fails it, and the same tree with the target present
+    /// passes.
+    #[test]
+    fn the_check_fails_when_a_linked_file_is_gone() {
+        let all = summary(&[
+            "guides/usage.md",
+            "guides/optimization.md",
+            "guides/crates/a.md",
+        ]);
+        let mut files = base("", "", "[r](README.md)\n");
+        files.push((SUMMARY_PATH, &all));
+        assert_eq!(check(&tree(&files)), Vec::<String>::new());
+        files.retain(|(path, _)| *path != "crates/a/README.md");
+        let problems = check(&tree(&files));
+        assert!(
+            problems.len() == 1 && problems[0].contains("crates/a/README.md does not exist"),
+            "{problems:?}"
+        );
     }
 }
