@@ -157,8 +157,9 @@ mod order_tests;
 mod output;
 mod prepared;
 pub use prepared::{
-    CanonRequest, PreparedCanon, PreparedCanonError, PreparedRefusal, prepare_canon_view,
-    try_blake3_prepared_view, try_canonicalize_prepared_view, try_digest_prepared_view,
+    CanonFamily, CanonRequest, PreparedCanon, PreparedCanonError, PreparedRefusal,
+    prepare_canon_view, try_blake3_prepared_view, try_canonicalize_prepared_view,
+    try_digest_prepared_view, try_lines_digest_prepared_view,
 };
 mod rendering;
 

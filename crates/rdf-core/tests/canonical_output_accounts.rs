@@ -21,9 +21,10 @@ use purrdf_hash::hex::Digest32;
 
 use purrdf_core::ir::canon::CanonError;
 use purrdf_core::rdfc12::{
-    self, CanonHash, CanonPresentation, CanonRequest, PreparedCanon, PreparedCanonError,
-    PreparedRefusal, RDFC_V2_CORPUS_POLICY, prepare_canon_view, try_blake3_prepared_view,
-    try_canonicalize_prepared_view, try_digest_prepared_view,
+    self, CanonFamily, CanonHash, CanonPresentation, CanonRequest, PreparedCanon,
+    PreparedCanonError, PreparedRefusal, RDFC_V2_CORPUS_POLICY, prepare_canon_view,
+    try_blake3_prepared_view, try_canonicalize_prepared_view, try_digest_prepared_view,
+    try_lines_digest_prepared_view,
 };
 use purrdf_core::{
     BlankScope, CANON_CORPUS_POLICY, CanonOutput, CanonPhase, CanonSelection,
@@ -34,6 +35,13 @@ use purrdf_core::{
     try_canonical_digest_checked_view, try_canonical_digest_view, try_canonicalize_checked_view,
     try_canonicalize_digest_view, try_canonicalize_view, try_graph_digest_view,
 };
+
+/// A control under the labelling's corpus policy with no stop signal.
+macro_rules! lines_control {
+    () => {
+        CanonicalizationControl::new(CANON_CORPUS_POLICY, None)
+    };
+}
 
 const GRAPH: &str = "https://example.org/g/1";
 const LIST: &str = "http://w3id.org/awslabs/neptune/SPARQL-CDTs/List";
@@ -1146,8 +1154,10 @@ fn inconsistent<T>(result: Prepared<T>) -> bool {
 type Served = (purrdf_core::Canonicalized, ContentDigest, [u8; 32]);
 
 fn fresh_outputs(request: CanonRequest<'_>, view: &Recording) -> Served {
-    let hash = request.hash;
-    match request.presentation {
+    let CanonFamily::Rdfc { hash, presentation } = request.family else {
+        panic!("an RDFC request is expected");
+    };
+    match presentation {
         CanonPresentation::Overlay => (
             rdfc12::try_canonicalize_view(view, hash, &mut quiet()).unwrap(),
             rdfc12::try_canonical_sha256_view(view, hash, &mut quiet()).unwrap(),
@@ -1188,7 +1198,7 @@ fn a_prepared_state_serves_the_outputs_of_a_fresh_run_on_every_fixture() {
                 reused,
                 fresh_outputs(request, &view),
                 "{name} {:?}",
-                request.presentation
+                request.family
             );
         }
     }
@@ -1536,11 +1546,13 @@ fn tokens(row: &str) -> Vec<&str> {
 
 /// Holds one prepared state to the bound [`PreparedCanon`] states, with `I` the
 /// size of the view's term identifier: at most
-/// `4W + (I + 8)S + 16R + (I + 8)B + T` plus a fixed header for `W` rank words,
-/// `S` symbols (the distinct leaves and the six fixed tokens), `R` rewritten
-/// literals, `B` blank nodes and `T` bytes of label and rewritten literal text;
-/// and, for this quad data, at most `(20 + 4(I + 8))L + 6(I + 8)` for `L`
-/// lines plus the same blank-node and rewritten-literal terms.
+/// `4W + (I + 8)S + 16R + (I + 8)B + T + N` plus a fixed header for `W` rank
+/// words, `S` symbols (the distinct leaves and the six fixed tokens), `R`
+/// rewritten literals, `B` blank nodes, `T` bytes of label and rewritten literal
+/// text and `N` bytes of the graph IRI; and, for this quad data, at most
+/// `(20 + 4(I + 8))L + 6(I + 8)` for `L` lines plus the same blank-node,
+/// rewritten-literal and graph terms. A state for a graph the view does not hold
+/// has no lines and no blank nodes, and keeps only the header and the IRI.
 fn assert_within_the_stated_bound<D>(view: &D, lines: usize, blanks: usize, lists: usize)
 where
     D: FallibleDatasetView + ContentIdentified,
@@ -1588,6 +1600,56 @@ where
     let case = format!("{lines} lines, {blanks} blanks, {lists} lists, {id}-byte id");
     assert!(held <= stated, "{case}: {held} > {stated}");
     assert!(held <= per_line, "{case}: {held} > {per_line}");
+
+    let long_graph = format!("https://example.org/g/{}", "x".repeat(4000));
+    let absent =
+        prepare_canon_view(view, FLAT_REQUEST.in_graph(&long_graph), &mut quiet()).unwrap();
+    assert_eq!(absent.line_count(), 0, "{case}: the graph is absent");
+    assert!(
+        absent.retained_bytes() >= long_graph.len(),
+        "{case}: the graph IRI is charged"
+    );
+    assert!(
+        absent.retained_bytes() <= long_graph.len() + HEADER,
+        "{case}: a graph-scoped state is held to the header and the IRI: {} > {}",
+        absent.retained_bytes(),
+        long_graph.len() + HEADER
+    );
+    assert_default_within_the_stated_bound(view, blanks, &long_graph);
+}
+
+/// Holds one default-family state to its bound `D + B * size_of::<(Id,
+/// Range<usize>)>() + T + N` plus a fixed header, for `D` document bytes, `B`
+/// blank nodes, `T` bytes of label text and `N` bytes of graph IRI: whole-dataset,
+/// and for a graph the view does not hold, where only the header and the IRI
+/// remain.
+fn assert_default_within_the_stated_bound<D>(view: &D, blanks: usize, long_graph: &str)
+where
+    D: FallibleDatasetView + ContentIdentified,
+    D::Error: fmt::Debug,
+    D::Evidence: fmt::Debug,
+    D::IdentityError: fmt::Debug,
+{
+    const HEADER: usize = 1024;
+    let entry = size_of::<(D::Id, std::ops::Range<usize>)>();
+    let request = CanonRequest::labelling();
+    let prepared = prepare_canon_view(view, request, &mut lines_control!()).unwrap();
+    let document =
+        try_canonicalize_prepared_view(view, request, &prepared, &mut lines_control!()).unwrap();
+    assert_eq!(prepared.blank_count(), blanks);
+    assert_eq!(prepared.document_len(), document.nquads().len());
+    let text: usize = document.labels().map(|(_, label)| label.len()).sum();
+    let stated = document.nquads().len() + entry * blanks + text + HEADER;
+    assert!(
+        prepared.retained_bytes() <= stated,
+        "default family, {blanks} blanks: {} > {stated}",
+        prepared.retained_bytes()
+    );
+    let absent =
+        prepare_canon_view(view, request.in_graph(long_graph), &mut lines_control!()).unwrap();
+    assert_eq!(absent.line_count(), 0);
+    assert!(absent.retained_bytes() >= long_graph.len());
+    assert!(absent.retained_bytes() <= long_graph.len() + HEADER);
 }
 
 /// The retained bytes of a prepared state stay within the bound its
@@ -1679,4 +1741,322 @@ fn a_view_presenting_other_terms_under_the_state_identity_is_refused() {
             "{case}"
         );
     }
+}
+
+// -----------------------------------------------------------------------------
+// The default family: a canonical state of the nested-refinement labelling.
+// -----------------------------------------------------------------------------
+
+fn blake3_of(bytes: &[u8]) -> [u8; 32] {
+    let mut hasher = purrdf_hash::blake3::Hasher::new();
+    hasher.update(bytes);
+    *hasher.finalize().as_bytes()
+}
+
+/// What a default-family state serves: the document, the digest of its line
+/// sequence, and SHA-256 and BLAKE3 over the document.
+type ServedLines = (
+    purrdf_core::Canonicalized,
+    Digest32,
+    ContentDigest,
+    [u8; 32],
+);
+
+fn fresh_lines(graph: Option<&str>, view: &Recording) -> ServedLines {
+    let (document, digest) = match graph {
+        None => (
+            try_canonicalize_view(view, &mut lines_control!()).unwrap(),
+            try_canonical_digest_view(view, &mut lines_control!()).unwrap(),
+        ),
+        Some(graph) => (
+            purrdf_core::try_canonicalize_graph_view(view, graph, &mut lines_control!()).unwrap(),
+            try_graph_digest_view(view, graph, &mut lines_control!()).unwrap(),
+        ),
+    };
+    let bytes = document.nquads().as_bytes();
+    let (sha, blake) = (ContentDigest::of(bytes), blake3_of(bytes));
+    (document, digest, sha, blake)
+}
+
+fn reused_lines(
+    request: CanonRequest<'_>,
+    view: &Recording,
+    prepared: &PreparedCanon,
+) -> Prepared<ServedLines> {
+    Ok((
+        try_canonicalize_prepared_view(view, request, prepared, &mut lines_control!())?,
+        try_lines_digest_prepared_view(view, request, prepared, &mut lines_control!())?,
+        try_digest_prepared_view(view, request, prepared, &mut lines_control!())?,
+        try_blake3_prepared_view(view, request, prepared, &mut lines_control!())?,
+    ))
+}
+
+/// On every fixture, whole and per graph, a default-family state serves the
+/// document (bytes, labels and presentation), the digest of the line sequence
+/// and the hashes of the document of the entries that take no state, and serves
+/// them again on a second use.
+#[test]
+fn a_prepared_default_state_serves_the_outputs_of_a_fresh_run_on_every_fixture() {
+    for (name, dataset) in fixtures() {
+        for graph in [None, Some(GRAPH), Some("https://example.org/g/absent")] {
+            let view = identified(&dataset);
+            let request = graph.map_or(CanonRequest::labelling(), |g| {
+                CanonRequest::labelling().in_graph(g)
+            });
+            let prepared = prepare_canon_view(&view, request, &mut lines_control!()).unwrap();
+            let fresh = fresh_lines(graph, &view);
+            assert_eq!(prepared.line_count(), fresh.0.nquads().lines().count());
+            assert_eq!(prepared.blank_count(), fresh.0.label_count());
+            assert_eq!(prepared.document_len(), fresh.0.nquads().len());
+            for use_number in 0..2 {
+                let reused = reused_lines(request, &view, &prepared).unwrap();
+                assert_eq!(reused, fresh, "{name} {graph:?} use {use_number}");
+            }
+        }
+    }
+}
+
+/// A default-family state is refused for the key component that differs, by
+/// every reusing entry, beside neighbours that are served: the same request over
+/// the same snapshot and over a rebuilt equal dataset. An RDFC-1.0 request is
+/// refused for a default-family state, a default-family request for an RDFC-1.0
+/// state, and the digest of a line sequence for any RDFC-1.0 request.
+#[test]
+fn a_prepared_default_state_is_refused_for_the_key_component_that_differs() {
+    let dataset = reifier();
+    let prepared = prepare_canon_view(
+        &identified(&dataset),
+        CanonRequest::labelling(),
+        &mut lines_control!(),
+    )
+    .unwrap();
+    let rdfc = prepare_canon_view(&identified(&dataset), FLAT_REQUEST, &mut quiet()).unwrap();
+    let rebuilt = reifier();
+    let cases: [(&str, CanonRequest<'_>, Recording, Option<PreparedRefusal>); 5] = [
+        (
+            "same",
+            CanonRequest::labelling(),
+            identified(&dataset),
+            None,
+        ),
+        (
+            "rebuilt",
+            CanonRequest::labelling(),
+            identified(&rebuilt),
+            None,
+        ),
+        (
+            "family",
+            FLAT_REQUEST,
+            identified(&dataset),
+            Some(PreparedRefusal::Family),
+        ),
+        (
+            "scope",
+            CanonRequest::labelling().in_graph(GRAPH),
+            identified(&dataset),
+            Some(PreparedRefusal::Selection),
+        ),
+        (
+            "snapshot",
+            CanonRequest::labelling(),
+            identified(&mixed()),
+            Some(PreparedRefusal::Snapshot),
+        ),
+    ];
+    for (what, request, view, expected) in cases {
+        let results = [
+            mismatch(
+                try_canonicalize_prepared_view(&view, request, &prepared, &mut quiet()).map(drop),
+            ),
+            mismatch(try_digest_prepared_view(&view, request, &prepared, &mut quiet()).map(drop)),
+            mismatch(try_blake3_prepared_view(&view, request, &prepared, &mut quiet()).map(drop)),
+            mismatch(
+                try_lines_digest_prepared_view(&view, request, &prepared, &mut quiet()).map(drop),
+            ),
+        ];
+        assert_eq!([expected; 4], results, "{what}");
+        if expected.is_none() {
+            reused_lines(request, &view, &prepared).unwrap_or_else(|_| panic!("{what} is served"));
+        }
+    }
+    // The state of the other family is refused for a default-family request, and
+    // the RDFC-1.0 state keeps being served for its own request.
+    let view = identified(&dataset);
+    for refused in [
+        mismatch(
+            try_canonicalize_prepared_view(&view, CanonRequest::labelling(), &rdfc, &mut quiet())
+                .map(drop),
+        ),
+        mismatch(
+            try_lines_digest_prepared_view(&view, FLAT_REQUEST, &rdfc, &mut quiet()).map(drop),
+        ),
+    ] {
+        assert_eq!(refused, Some(PreparedRefusal::Family));
+    }
+    reused_outputs(FLAT_REQUEST, &view, &rdfc).expect("the RDFC-1.0 state is served");
+    let unidentified = Recording::new(&dataset, u64::MAX, u64::MAX);
+    assert!(matches!(
+        prepare_canon_view(
+            &unidentified,
+            CanonRequest::labelling(),
+            &mut lines_control!()
+        ),
+        Err(PreparedCanonError::Identity(Refused(0)))
+    ));
+}
+
+/// The label search is paid once, by the call that prepares: the preparing call
+/// charges the labelling work of a fresh run, and each reusing call charges none,
+/// states the configuration of the matching entry and completes in the output
+/// phase.
+#[test]
+fn a_reusing_default_run_charges_no_search_work_and_states_its_configuration() {
+    let dataset = symmetric();
+    let view = identified(&dataset);
+    let mut fresh = lines_control!();
+    let expected = try_canonical_digest_view(&view, &mut fresh).unwrap();
+    assert!(fresh.receipts()[0].work.total() > 0, "the fixture searches");
+    let mut preparing = lines_control!();
+    let request = CanonRequest::labelling();
+    let prepared = prepare_canon_view(&view, request, &mut preparing).unwrap();
+    assert_eq!(preparing.receipts()[0].work, fresh.receipts()[0].work);
+    let mut reusing = lines_control!();
+    let digest = try_lines_digest_prepared_view(&view, request, &prepared, &mut reusing).unwrap();
+    try_canonicalize_prepared_view(&view, request, &prepared, &mut reusing).unwrap();
+    try_digest_prepared_view(&view, request, &prepared, &mut reusing).unwrap();
+    try_blake3_prepared_view(&view, request, &prepared, &mut reusing).unwrap();
+    assert_eq!(digest, expected);
+    for (receipt, output) in reusing.receipts().iter().zip([
+        CanonOutput::LinesDigest,
+        CanonOutput::Document,
+        CanonOutput::Sha256Digest,
+        CanonOutput::Blake3Digest,
+    ]) {
+        assert_eq!(receipt.work.total(), 0, "{output:?} repeated no search");
+        assert_eq!(receipt.phase, CanonPhase::Output);
+        assert!(receipt.completed);
+        assert_eq!(
+            receipt.configuration,
+            SearchConfiguration::Labelling {
+                version: purrdf_core::CANON_LABELLING_VERSION,
+                selection: CanonSelection::Dataset,
+                output,
+            }
+        );
+    }
+}
+
+/// The caller's stop is honoured at every poll of a default-family reusing run,
+/// which then returns no result and a receipt that says it did not complete; a
+/// stop after the last poll leaves the run complete. A reusing call does not
+/// apply a search policy that would refuse the search.
+#[test]
+fn a_stop_on_any_poll_of_a_default_reusing_run_refuses_and_one_after_the_last_does_not() {
+    type Run = fn(&Recording, &PreparedCanon, &mut CanonicalizationControl<'_>) -> bool;
+    let dataset = reifier();
+    let view = identified(&dataset);
+    let request = CanonRequest::labelling();
+    let prepared = prepare_canon_view(&view, request, &mut lines_control!()).unwrap();
+    let entries: [(&str, Run); 4] = [
+        ("document", |v, p, c| {
+            try_canonicalize_prepared_view(v, CanonRequest::labelling(), p, c).is_ok()
+        }),
+        ("lines digest", |v, p, c| {
+            try_lines_digest_prepared_view(v, CanonRequest::labelling(), p, c).is_ok()
+        }),
+        ("sha256", |v, p, c| {
+            try_digest_prepared_view(v, CanonRequest::labelling(), p, c).is_ok()
+        }),
+        ("blake3", |v, p, c| {
+            try_blake3_prepared_view(v, CanonRequest::labelling(), p, c).is_ok()
+        }),
+    ];
+    for (name, entry) in entries {
+        let counting = Polls::counting();
+        let mut control =
+            CanonicalizationControl::new(CANON_CORPUS_POLICY, Some(&counting as &dyn StopSignal));
+        assert!(entry(&view, &prepared, &mut control), "{name} completes");
+        let total = counting.seen.load(Ordering::Relaxed);
+        assert!(total >= 2, "{name} polls at the start and before it ends");
+        for n in 1..=total + 1 {
+            let polls = Polls::stopping_at(n);
+            let mut control =
+                CanonicalizationControl::new(CANON_CORPUS_POLICY, Some(&polls as &dyn StopSignal));
+            let completed = entry(&view, &prepared, &mut control);
+            assert_eq!(
+                completed,
+                n > total,
+                "{name} stopped at poll {n} of {total}"
+            );
+            assert_eq!(control.receipts()[0].completed, completed, "{name} at {n}");
+        }
+    }
+    // The search policy governs the call that prepares, not the calls that reuse.
+    let searching = identified(&symmetric());
+    let prepared = prepare_canon_view(&searching, FLAT_REQUEST, &mut quiet()).unwrap();
+    let mut refusing = CanonicalizationControl::new(purrdf_core::SearchPolicy::Finite(0), None);
+    assert!(
+        prepare_canon_view(&searching, FLAT_REQUEST, &mut refusing).is_err(),
+        "a policy that refuses the search refuses the call that prepares"
+    );
+    assert!(
+        try_canonicalize_prepared_view(&searching, FLAT_REQUEST, &prepared, &mut refusing).is_ok(),
+        "the search policy governed the call that prepared the state"
+    );
+    let lines = prepare_canon_view(&searching, request, &mut lines_control!()).unwrap();
+    assert!(
+        try_canonicalize_prepared_view(&searching, request, &lines, &mut refusing).is_ok(),
+        "the default family does not apply it either"
+    );
+}
+
+/// A default-family state is charged to the source's owned account, document
+/// included, and released with its last clone; an account of exactly its size
+/// admits it and one byte less refuses it with the provider's own refusal.
+#[test]
+fn the_prepared_default_state_is_charged_to_the_owned_account_and_released_with_it() {
+    let dataset = reifier();
+    let view = identified(&dataset);
+    let request = CanonRequest::labelling();
+    let prepared = prepare_canon_view(&view, request, &mut lines_control!()).unwrap();
+    let held = prepared.retained_bytes() as u64;
+    assert!(held as usize > prepared.document_len());
+    assert_eq!(view.owned.live(), held, "the account holds the state");
+    assert_eq!(view.scratch.live(), 0, "no scratch outlives the call");
+    let served =
+        try_canonicalize_prepared_view(&view, request, &prepared, &mut lines_control!()).unwrap();
+    assert_eq!(
+        view.owned.live(),
+        held,
+        "serving the document admits nothing"
+    );
+    drop(prepared);
+    let kept = view.owned.live();
+    assert!(
+        kept >= served.nquads().len() as u64 && kept < held,
+        "the served document keeps its own charge and the state's header is released: {kept}"
+    );
+    drop(served);
+    assert_eq!(view.owned.live(), 0, "the last holder releases it");
+
+    // The state holds the document's own admission and its header's: the account
+    // is one ceiling over both.
+    let limited = |limit: u64| {
+        let mut view = Recording::new(&dataset, u64::MAX, limit);
+        Arc::get_mut(&mut view.owned).unwrap().shared = true;
+        view.identified()
+    };
+    prepare_canon_view(&limited(held), request, &mut lines_control!())
+        .expect("the exact size is admitted");
+    let refused = prepare_canon_view(&limited(held - 1), request, &mut lines_control!());
+    assert!(
+        matches!(
+            refused,
+            Err(PreparedCanonError::View(ViewCanonError::Refused(
+                CanonError::OwnedAdmission(Refused(_))
+            )))
+        ),
+        "{refused:?}"
+    );
 }

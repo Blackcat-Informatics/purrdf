@@ -24,7 +24,12 @@
 //!   document and the digest against a state prepared once before the calls;
 //!   `prepare` prepares and drops a state, the first call also computing the
 //!   dataset's content identity, which the dataset then keeps; `identity`
-//!   reads the content identity. The shapes are `reifier` (32,768 lines,
+//!   reads the content identity. The entries `lines`, `lines_digest` and
+//!   `lines_prepare` run the default family (the nested-refinement labelling,
+//!   under the corpus policy) fresh, and `lines_prepared`,
+//!   `lines_prepared_digest` and `lines_prepared_lines` take its document, the
+//!   SHA-256 of the document and the digest of the line sequence against a state
+//!   prepared once before the calls. The shapes are `reifier` (32,768 lines,
 //!   sorted), `collision`, and, at 131,072 lines, `blank_free_sorted`,
 //!   `blank_free_unsorted`, `reifier_large_sorted`, `reifier_large_unsorted`,
 //!   `shared_prefix_sorted` and `shared_prefix_unsorted`. The shared-prefix
@@ -44,10 +49,11 @@ use purrdf_rdf::rdfc12::{
     try_blake3_prepared_view, try_canonical_sha256_view, try_canonicalize_flat_view,
     try_canonicalize_prepared_view, try_canonicalize_sha256_view, try_digest_prepared_view,
     try_flat_blake3_measured_view, try_flat_blake3_view, try_flat_digest_view,
+    try_lines_digest_prepared_view,
 };
 use purrdf_rdf::{
     ContentDigest, ContentStore, DatasetProvenance, PipelineBundle, RdfDataset, RdfLookaside,
-    StopSignal, try_canonicalize_view,
+    StopSignal, try_canonical_digest_view, try_canonicalize_view,
 };
 
 #[path = "support/canon_load.rs"]
@@ -402,6 +408,88 @@ fn probe(shape: &str, order: load::Order, scale: usize, lines: usize, with_pre_o
     line("overlay_doc_sha256", &f, &overlay, doc_m, None);
 
     prepared_rows(ds, &f, &flat);
+    lines_rows(ds, &f);
+}
+
+/// The default family: the fresh document and line-sequence digest, then what
+/// preparing once costs and retains, then a second run of each output against that
+/// state. Each must equal the fresh run.
+fn lines_rows(ds: &RdfDataset, f: &Fixture<'_>) {
+    let lines_control = || CanonicalizationControl::new(CANON_CORPUS_POLICY, None);
+    let window = WholeProcessWindow::open();
+    let doc = try_canonicalize_view(ds, &mut lines_control()).expect("default document");
+    let m = window.close();
+    let fresh = Document::of(doc.nquads());
+    line("lines_doc", f, &fresh, m, None);
+    drop(doc);
+
+    let window = WholeProcessWindow::open();
+    let lines_digest =
+        try_canonical_digest_view(ds, &mut lines_control()).expect("default line digest");
+    let m = window.close();
+    line("lines_digest", f, &fresh, m, None);
+
+    let window = WholeProcessWindow::open();
+    let prepared =
+        prepare_canon_view(ds, CanonRequest::labelling(), &mut lines_control()).expect("prepare");
+    let m = window.close();
+    line("lines_prepare", f, &fresh, m, None);
+    product_line(
+        &format!("lines_{}", f.shape),
+        f.order.label(),
+        f.scale,
+        f.lines,
+        &prepared,
+    );
+
+    let window = WholeProcessWindow::open();
+    let doc = try_canonicalize_prepared_view(
+        ds,
+        CanonRequest::labelling(),
+        &prepared,
+        &mut lines_control(),
+    )
+    .expect("prepared default document");
+    let composed = ContentDigest::of(doc.nquads().as_bytes());
+    drop(doc);
+    let m = window.close();
+    assert_eq!(
+        composed.to_hex(),
+        fresh.sha256,
+        "the prepared default document equals the fresh one"
+    );
+    line("lines_prepared_doc", f, &fresh, m, None);
+
+    let window = WholeProcessWindow::open();
+    let digest = try_lines_digest_prepared_view(
+        ds,
+        CanonRequest::labelling(),
+        &prepared,
+        &mut lines_control(),
+    )
+    .expect("prepared line digest");
+    let m = window.close();
+    assert_eq!(
+        digest, lines_digest,
+        "the prepared line digest equals the fresh one"
+    );
+    line("lines_prepared_lines_digest", f, &fresh, m, None);
+
+    let window = WholeProcessWindow::open();
+    let sha = try_digest_prepared_view(
+        ds,
+        CanonRequest::labelling(),
+        &prepared,
+        &mut lines_control(),
+    )
+    .expect("prepared default digest");
+    let m = window.close();
+    assert_eq!(
+        sha.to_hex(),
+        fresh.sha256,
+        "the prepared default digest equals the digest of the fresh document"
+    );
+    line("lines_prepared_sha256", f, &fresh, m, None);
 }
 
 /// The request every prepared row uses: the label hash and presentation of the
@@ -563,10 +651,22 @@ fn calls(spec: &str) {
     assert!(
         matches!(
             entry,
-            "document" | "digest" | "prepared" | "prepared_digest" | "prepare" | "identity"
+            "document"
+                | "digest"
+                | "prepared"
+                | "prepared_digest"
+                | "prepare"
+                | "identity"
+                | "lines"
+                | "lines_digest"
+                | "lines_prepared"
+                | "lines_prepared_digest"
+                | "lines_prepared_lines"
+                | "lines_prepare"
         ),
         "unknown entry {entry}; the entries are the document, `digest`, `prepared`, \
-         `prepared_digest`, `prepare` and `identity`"
+         `prepared_digest`, `prepare`, `identity`, `lines`, `lines_digest`, `lines_prepared`, \
+         `lines_prepared_digest`, `lines_prepared_lines` and `lines_prepare`"
     );
     let ds: Arc<RdfDataset> = match shape {
         "reifier" => load::reifier(32_768, 1, load::Order::Sorted).dataset,
@@ -583,8 +683,43 @@ fn calls(spec: &str) {
     let prepared = entry
         .starts_with("prepared")
         .then(|| prepare_canon_view(&*ds, FLAT_REQUEST, &mut control(None)).expect("prepare"));
+    let lines = || CanonicalizationControl::new(CANON_CORPUS_POLICY, None);
+    let labelling = CanonRequest::labelling();
+    let lines_prepared = entry.starts_with("lines_prepared").then(|| {
+        prepare_canon_view(&*ds, labelling, &mut lines()).expect("prepare the default family")
+    });
     for _ in 0..n {
         match (entry, &prepared) {
+            ("lines", _) => {
+                let doc = try_canonicalize_view(&*ds, &mut lines()).expect("default document");
+                std::hint::black_box(doc);
+            }
+            ("lines_digest", _) => {
+                let digest = try_canonical_digest_view(&*ds, &mut lines()).expect("default digest");
+                std::hint::black_box(digest);
+            }
+            ("lines_prepare", _) => {
+                let state = prepare_canon_view(&*ds, labelling, &mut lines()).expect("prepare");
+                std::hint::black_box(state);
+            }
+            ("lines_prepared", _) => {
+                let state = lines_prepared.as_ref().expect("prepared");
+                let doc = try_canonicalize_prepared_view(&*ds, labelling, state, &mut lines())
+                    .expect("prepared default document");
+                std::hint::black_box(doc);
+            }
+            ("lines_prepared_digest", _) => {
+                let state = lines_prepared.as_ref().expect("prepared");
+                let digest = try_digest_prepared_view(&*ds, labelling, state, &mut lines())
+                    .expect("prepared default digest");
+                std::hint::black_box(digest);
+            }
+            ("lines_prepared_lines", _) => {
+                let state = lines_prepared.as_ref().expect("prepared");
+                let digest = try_lines_digest_prepared_view(&*ds, labelling, state, &mut lines())
+                    .expect("prepared line digest");
+                std::hint::black_box(digest);
+            }
             ("prepared", Some(state)) => {
                 let doc =
                     try_canonicalize_prepared_view(&*ds, FLAT_REQUEST, state, &mut control(None))

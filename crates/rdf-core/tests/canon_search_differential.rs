@@ -378,3 +378,38 @@ fn a_prepared_state_reproduces_every_byte_label_and_digest_of_a_fresh_run() {
         }
     }
 }
+
+/// A default-family state serves the document (bytes, labels), the digest of the
+/// line sequence and the hashes of the document of a run that takes no state, for
+/// every case of the set, and keeps doing so on a second use.
+#[test]
+fn a_prepared_default_state_reproduces_every_byte_label_and_digest_of_a_fresh_run() {
+    let quiet = || CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None);
+    for (name, ds) in cases() {
+        let ds: &RdfDataset = &ds;
+        let document = purrdf_core::try_canonicalize_view(ds, &mut quiet()).unwrap();
+        let digest = purrdf_core::try_canonical_digest_view(ds, &mut quiet()).unwrap();
+        let request = CanonRequest::labelling();
+        let prepared = prepare_canon_view(ds, request, &mut quiet()).unwrap();
+        assert_eq!(prepared.line_count(), document.nquads().lines().count());
+        assert_eq!(prepared.blank_count(), document.label_count());
+        for use_number in 0..2 {
+            assert_eq!(
+                try_canonicalize_prepared_view(ds, request, &prepared, &mut quiet()).unwrap(),
+                document,
+                "{name} use {use_number}"
+            );
+            assert_eq!(
+                purrdf_core::try_lines_digest_prepared_view(ds, request, &prepared, &mut quiet())
+                    .unwrap(),
+                digest,
+                "{name} use {use_number}"
+            );
+            assert_eq!(
+                try_digest_prepared_view(ds, request, &prepared, &mut quiet()).unwrap(),
+                ContentDigest::of(document.nquads().as_bytes()),
+                "{name} use {use_number}"
+            );
+        }
+    }
+}

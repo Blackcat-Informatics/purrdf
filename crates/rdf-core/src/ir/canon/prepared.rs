@@ -1,19 +1,24 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! An RDFC-1.0 canonical state kept between calls over the same snapshot.
+//! A canonical state kept between calls over the same snapshot.
 //!
 //! Most of the work of one canonical run goes into the label of each blank node
-//! and the order of the lines. A [`PreparedCanon`] keeps exactly those two
-//! results, so a later document or digest run over the same snapshot only spells
-//! each line from the view again. It is built under the source's owned account,
-//! like [`Canonicalized`], and the caller decides when it is dropped.
+//! and, for the RDFC-1.0 family, the order of the lines. A [`PreparedCanon`]
+//! keeps the result of that work, so a later document or digest run over the
+//! same snapshot does not search again. For the RDFC-1.0 family it keeps the
+//! labels and the line order and spells each line from the view again; for the
+//! default family (the nested-refinement labelling) it keeps the canonical
+//! document with its labels and the digest of its line sequence. It is built
+//! under the source's owned account, like [`Canonicalized`], and the caller
+//! decides when it is dropped.
 
 use purrdf_hash::hex::Digest32;
 use purrdf_hash::sha2::Sha256;
 use purrdf_lex::allocation::{Admission, Memory, SharedOwned, StorageError};
 
 use super::control::{SearchRequest, SearchRun};
+use super::labelled::{self, CANON_LABELLING_VERSION};
 use super::order::{self, Retained};
 use super::ownership::SourceGrant;
 use super::{
@@ -21,6 +26,7 @@ use super::{
     CanonScope, CanonSelection, CanonState, CanonicalizationControl, Canonicalized, IdIssuer, Leaf,
     LeafKind, ViewCanonError, graph_scope, output, rendering, result,
 };
+use crate::canonical_labelling::Scope;
 use crate::content_store::ContentDigest;
 use crate::dataset_view::{
     ContentIdentified, DatasetView, DrainFailure, FallibleDatasetView, TermGuard, ViewTermId,
@@ -29,30 +35,55 @@ use crate::dataset_view::{
 use crate::ir::dataset::TermRef;
 use purrdf_lex::term_syntax::write_blank;
 
-/// What an RDFC-1.0 canonical run computes: the blank-label hash, the
-/// presentation and the scope.
+/// The canonical family a [`PreparedCanon`] belongs to, with the choices that
+/// family takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CanonFamily {
+    /// The RDFC-1.0 family: the blank-label hash and the presentation of the
+    /// statement layer.
+    Rdfc {
+        /// The blank-label hash algorithm.
+        hash: CanonHash,
+        /// How the statement layer is spelled.
+        presentation: CanonPresentation,
+    },
+    /// The default family: the nested-refinement labelling at
+    /// [`CANON_LABELLING_VERSION`], which has no hash to select and one
+    /// presentation.
+    Labelling,
+}
+
+/// What a canonical run computes: the family with its choices, and the scope.
 ///
 /// A [`PreparedCanon`] is built for one request and refused for any other, so the
 /// same value is given to the call that prepares and to every call that reuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct CanonRequest<'a> {
-    /// The blank-label hash algorithm.
-    pub hash: CanonHash,
-    /// How the statement layer is spelled.
-    pub presentation: CanonPresentation,
+    /// The family and its choices.
+    pub family: CanonFamily,
     /// The named graph to canonicalize, by its exact IRI, or `None` for the whole
     /// dataset.
     pub graph: Option<&'a str>,
 }
 
 impl<'a> CanonRequest<'a> {
-    /// The whole dataset under `hash` and `presentation`.
+    /// The whole dataset under the RDFC-1.0 family, `hash` and `presentation`.
     #[must_use]
     pub const fn new(hash: CanonHash, presentation: CanonPresentation) -> Self {
         Self {
-            hash,
-            presentation,
+            family: CanonFamily::Rdfc { hash, presentation },
+            graph: None,
+        }
+    }
+
+    /// The whole dataset under the default family, the nested-refinement
+    /// labelling.
+    #[must_use]
+    pub const fn labelling() -> Self {
+        Self {
+            family: CanonFamily::Labelling,
             graph: None,
         }
     }
@@ -65,7 +96,12 @@ impl<'a> CanonRequest<'a> {
     }
 
     const fn search(self, output: CanonOutput) -> SearchRequest<'a> {
-        SearchRequest::rdfc(self.hash, self.presentation, self.graph, output)
+        match self.family {
+            CanonFamily::Rdfc { hash, presentation } => {
+                SearchRequest::rdfc(hash, presentation, self.graph, output)
+            }
+            CanonFamily::Labelling => SearchRequest::labelling(self.graph, output),
+        }
     }
 }
 
@@ -75,6 +111,9 @@ impl<'a> CanonRequest<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PreparedRefusal {
+    /// The state belongs to the other canonical family, or to another version of
+    /// the labelling, or the entry has no output in the state's family.
+    Family,
     /// The state was prepared under a different blank-label hash.
     Hash,
     /// The state was prepared under a different presentation.
@@ -89,6 +128,7 @@ pub enum PreparedRefusal {
 impl std::fmt::Display for PreparedRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::Family => "the prepared canonical state belongs to another canonical family",
             Self::Hash => "the prepared canonical state was built under another label hash",
             Self::Presentation => {
                 "the prepared canonical state was built under another presentation"
@@ -103,6 +143,7 @@ impl std::error::Error for PreparedRefusal {}
 
 impl purrdf_hash::error::StructuredError for PreparedRefusal {
     purrdf_hash::error_visit! {
+        Family => "canonical-prepared-family" {},
         Hash => "canonical-prepared-hash" {},
         Presentation => "canonical-prepared-presentation" {},
         Selection => "canonical-prepared-selection" {},
@@ -212,20 +253,55 @@ const fn storage_refusal<E, Ev, I>(cause: StorageError) -> PreparedCanonError<E,
 /// Everything a state is bound to. The snapshot is the view's own identity.
 #[derive(Debug)]
 struct Key {
-    hash: CanonHash,
-    presentation: CanonPresentation,
+    family: KeyFamily,
     selection: CanonSelection,
     snapshot: Digest32,
+}
+
+/// The family of a key, with the version of the labelling where there is one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyFamily {
+    Rdfc {
+        hash: CanonHash,
+        presentation: CanonPresentation,
+    },
+    Labelling {
+        version: u64,
+    },
+}
+
+impl KeyFamily {
+    const fn of(family: CanonFamily) -> Self {
+        match family {
+            CanonFamily::Rdfc { hash, presentation } => Self::Rdfc { hash, presentation },
+            CanonFamily::Labelling => Self::Labelling {
+                version: CANON_LABELLING_VERSION,
+            },
+        }
+    }
 }
 
 impl Key {
     /// The first request component in which `request` differs from this key.
     fn check_request(&self, request: CanonRequest<'_>) -> Result<(), PreparedRefusal> {
-        if self.hash != request.hash {
-            return Err(PreparedRefusal::Hash);
-        }
-        if self.presentation != request.presentation {
-            return Err(PreparedRefusal::Presentation);
+        match (self.family, KeyFamily::of(request.family)) {
+            (
+                KeyFamily::Rdfc { hash, presentation },
+                KeyFamily::Rdfc {
+                    hash: wanted_hash,
+                    presentation: wanted_presentation,
+                },
+            ) => {
+                if hash != wanted_hash {
+                    return Err(PreparedRefusal::Hash);
+                }
+                if presentation != wanted_presentation {
+                    return Err(PreparedRefusal::Presentation);
+                }
+            }
+            (KeyFamily::Labelling { version }, KeyFamily::Labelling { version: wanted })
+                if version == wanted => {}
+            _ => return Err(PreparedRefusal::Family),
         }
         let same = match (&self.selection, request.graph) {
             (CanonSelection::Dataset, None) => true,
@@ -278,32 +354,57 @@ impl<Id: ViewTermId> Labels<Id> {
     }
 }
 
+/// What the RDFC-1.0 family keeps: the labels and the line order.
+struct Rdfc<Id> {
+    labels: Labels<Id>,
+    lines: Retained<Id>,
+}
+
+/// What the default family keeps: the canonical document with its labels, and
+/// the digest of its line sequence.
+struct Kept<Id> {
+    document: Canonicalized<Id>,
+    line_count: usize,
+    digest: Digest32,
+}
+
+/// What a state keeps, by family.
+enum Body<Id> {
+    Rdfc(Rdfc<Id>),
+    Kept(Kept<Id>),
+}
+
 /// The kept fields, bound to one key.
 struct Fields<Id> {
     key: Key,
-    labels: Labels<Id>,
-    lines: Retained<Id>,
+    body: Body<Id>,
     /// Bytes admitted to the source's owned account for this state.
     admitted: usize,
 }
 
-/// An RDFC-1.0 canonical state kept for reuse: the label of every blank node and
-/// the canonical lines in document order, for one snapshot, label hash,
-/// presentation and scope.
+/// A canonical state kept for reuse, for one snapshot, family and scope.
 ///
-/// A document, SHA-256 or BLAKE3 run against it ([`try_canonicalize_prepared_view`],
-/// [`try_digest_prepared_view`], [`try_blake3_prepared_view`]) returns exactly the
-/// bytes, labels and digests of the matching entry that takes no state, without
-/// repeating the label search, the symbol discovery or the ranking.
+/// A document or digest run against it ([`try_canonicalize_prepared_view`],
+/// [`try_digest_prepared_view`], [`try_blake3_prepared_view`],
+/// [`try_lines_digest_prepared_view`]) returns exactly the bytes, labels and
+/// digests of the matching entry that takes no state, without repeating the label
+/// search. The RDFC-1.0 family also does not repeat the symbol discovery or the
+/// ranking and spells each line from the view again; the default family keeps
+/// the document it would return and shares it.
 ///
 /// The state is retained memory. It is admitted to the source's owned account
 /// when it is built, so a bounded source can refuse it, and the account is
 /// released when the last clone is dropped. Cloning shares one immutable payload.
 ///
-/// [`retained_bytes`](Self::retained_bytes) is at most
-/// `4W + (I + 8)S + 16(G + R) + (I + 8)B + T` plus a header of fixed size, where
+/// # Retained bytes
+/// [`retained_bytes`](Self::retained_bytes) is at most the bound of the family,
+/// plus a header of fixed size, where `I` is the size in bytes of the view's term
+/// identifier `Id`, `B` is the number of blank nodes and `N` is the length in
+/// bytes of the selected graph IRI (zero for the whole dataset).
 ///
-/// * `I` is the size in bytes of the view's term identifier `Id`;
+/// For the RDFC-1.0 family the bound is `4W + (I + 8)S + 16(G + R) + (I + 8)B +
+/// T + N`, where
+///
 /// * `W` is the number of rank words: one per symbol occurrence in the canonical
 ///   document plus one per line;
 /// * `S` is the number of distinct symbols (the distinct leaf terms of the
@@ -311,7 +412,6 @@ struct Fields<Id> {
 /// * `G` is the number of symbols whose text is 2^27 - 1 bytes or longer and `R`
 ///   the number of literals whose lexical form names a blank node and is
 ///   rewritten with its label;
-/// * `B` is the number of blank nodes;
 /// * `T` is the bytes of label text plus the bytes of rewritten literal text.
 ///
 /// Every array is reserved at its exact length, so there is no capacity slack.
@@ -319,6 +419,12 @@ struct Fields<Id> {
 /// `W <= 5L` and `S <= 4L + 6` for `L` lines, and the first two terms are at
 /// most `(20 + 4(I + 8))L + 6(I + 8)`: 68 bytes per line for a four-byte
 /// identifier and 84 for an eight-byte one.
+///
+/// For the default family the bound is `D + B * size_of::<(Id, Range<usize>)>() +
+/// T + N`, where `D` is [`document_len`](Self::document_len) and `T` is the bytes
+/// of the decimal labels, at most 20 per blank node. The document is the one
+/// term that grows with the length of the terms rather than with the number of
+/// lines.
 #[derive(Clone)]
 pub struct PreparedCanon<Id = crate::TermId> {
     payload: SharedOwned<Fields<Id>>,
@@ -328,8 +434,8 @@ impl<Id: ViewTermId> std::fmt::Debug for PreparedCanon<Id> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PreparedCanon")
             .field("key", &self.payload.key)
-            .field("lines", &self.payload.lines.lines())
-            .field("blank_nodes", &self.payload.labels.len())
+            .field("lines", &self.line_count())
+            .field("blank_nodes", &self.blank_count())
             .field("retained_bytes", &self.payload.admitted)
             .finish()
     }
@@ -339,23 +445,33 @@ impl<Id: ViewTermId> PreparedCanon<Id> {
     /// The number of canonical lines the state reproduces.
     #[must_use]
     pub fn line_count(&self) -> usize {
-        self.payload.lines.lines()
+        match &self.payload.body {
+            Body::Rdfc(rdfc) => rdfc.lines.lines(),
+            Body::Kept(lines) => lines.line_count,
+        }
     }
 
     /// The number of blank nodes the state holds a label for.
     #[must_use]
     pub fn blank_count(&self) -> usize {
-        self.payload.labels.len()
+        match &self.payload.body {
+            Body::Rdfc(rdfc) => rdfc.labels.len(),
+            Body::Kept(lines) => lines.document.label_count(),
+        }
     }
 
     /// The length in bytes of the canonical document the state reproduces.
     #[must_use]
     pub fn document_len(&self) -> usize {
-        self.payload.lines.total()
+        match &self.payload.body {
+            Body::Rdfc(rdfc) => rdfc.lines.total(),
+            Body::Kept(lines) => lines.document.nquads().len(),
+        }
     }
 
     /// Bytes admitted to the source's owned account for this state, including
-    /// its shared header. Released when the last clone is dropped.
+    /// its shared header and the selected graph IRI. Released when the last clone
+    /// is dropped.
     #[must_use]
     pub fn retained_bytes(&self) -> usize {
         self.payload.admitted
@@ -365,8 +481,7 @@ impl<Id: ViewTermId> PreparedCanon<Id> {
 /// Builds a state under the source's owned account.
 struct Builder<Id, E> {
     key: Key,
-    labels: Labels<Id>,
-    lines: Retained<Id>,
+    rdfc: Rdfc<Id>,
     grant: SourceGrant<E>,
 }
 
@@ -383,20 +498,21 @@ impl<Id: ViewTermId, E: Send + Sync + 'static> Builder<Id, E> {
         };
         Ok(Self {
             key: Key {
-                hash: request.hash,
-                presentation: request.presentation,
+                family: KeyFamily::of(request.family),
                 selection,
                 snapshot,
             },
-            labels: Labels::empty(),
-            lines: Retained::empty(),
+            rdfc: Rdfc {
+                labels: Labels::empty(),
+                lines: Retained::empty(),
+            },
             grant,
         })
     }
 
     /// Keep the labels `issuer` issued.
     fn labels(&mut self, issuer: &IdIssuer<Id>) -> Result<(), CanonError<E>> {
-        let labels = &mut self.labels;
+        let labels = &mut self.rdfc.labels;
         self.grant.memory(|memory| {
             labels.ids = memory.collect(issuer.issued.keys().copied())?;
             labels.ids.sort_unstable();
@@ -409,7 +525,7 @@ impl<Id: ViewTermId, E: Send + Sync + 'static> Builder<Id, E> {
 
     /// Keep what spelling `ordered` again needs.
     fn lines(&mut self, ordered: &order::Ordered<Id>) -> Result<(), CanonError<E>> {
-        self.lines = self
+        self.rdfc.lines = self
             .grant
             .memory(|memory| Retained::capture(ordered, memory))?;
         Ok(())
@@ -419,44 +535,78 @@ impl<Id: ViewTermId, E: Send + Sync + 'static> Builder<Id, E> {
         self,
         stop: Option<&dyn crate::StopSignal>,
     ) -> Result<PreparedCanon<Id>, CanonError<E>> {
-        let Self {
-            key,
-            labels,
-            lines,
-            mut grant,
-        } = self;
-        let header = SharedOwned::<Fields<Id>>::allocation_layout::<SourceGrant<E>>().size();
-        grant.memory(|memory| memory.add_bytes(header))?;
-        super::check_stop(stop).map_err(CanonError::with_read_error)?;
-        let fields = Fields {
-            key,
-            labels,
-            lines,
-            admitted: grant.live(),
-        };
-        SharedOwned::try_from_admitted(fields, grant)
-            .map(|payload| PreparedCanon { payload })
-            .map_err(|_| CanonError::Storage(StorageError::AllocationFailed))
+        let Self { key, rdfc, grant } = self;
+        publish(key, Body::Rdfc(rdfc), 0, grant, stop)
+    }
+
+    /// Keep `document` and the digest of its line sequence. The document holds
+    /// its own admission, which this state adds to its figure.
+    fn finish_lines(
+        self,
+        document: Canonicalized<Id>,
+        digest: Digest32,
+        stop: Option<&dyn crate::StopSignal>,
+    ) -> Result<PreparedCanon<Id>, CanonError<E>> {
+        let Self { key, grant, .. } = self;
+        let lines = document
+            .nquads()
+            .bytes()
+            .filter(|&byte| byte == b'\n')
+            .count();
+        let outside = document.retained_bytes();
+        let body = Body::Kept(Kept {
+            document,
+            line_count: lines,
+            digest,
+        });
+        publish(key, body, outside, grant, stop)
     }
 }
 
-/// Run the label search and the line ordering of `view` once, under `request`,
-/// and keep both, so that later document and digest runs over the same snapshot
-/// do not repeat them.
+/// Freeze a state: its header joins the grant, and `outside` is the admission of
+/// kept results that hold their own.
+fn publish<Id: ViewTermId, E: Send + Sync + 'static>(
+    key: Key,
+    body: Body<Id>,
+    outside: usize,
+    mut grant: SourceGrant<E>,
+    stop: Option<&dyn crate::StopSignal>,
+) -> Result<PreparedCanon<Id>, CanonError<E>> {
+    let header = SharedOwned::<Fields<Id>>::allocation_layout::<SourceGrant<E>>().size();
+    grant.memory(|memory| memory.add_bytes(header))?;
+    super::check_stop(stop).map_err(CanonError::with_read_error)?;
+    let admitted = grant
+        .live()
+        .checked_add(outside)
+        .ok_or(CanonError::CounterCapacity)?;
+    let fields = Fields {
+        key,
+        body,
+        admitted,
+    };
+    SharedOwned::try_from_admitted(fields, grant)
+        .map(|payload| PreparedCanon { payload })
+        .map_err(|_| CanonError::Storage(StorageError::AllocationFailed))
+}
+
+/// Run the label search of `view` once, under `request`, and keep its result, so
+/// that later document and digest runs over the same snapshot do not repeat it.
+/// The RDFC-1.0 family keeps the labels and the line order; the default family
+/// keeps the document, its labels and the digest of its line sequence.
 ///
 /// The state is bound to `request` and to the view's
 /// [`ContentIdentified::content_identity`], which this call reads and a view may
 /// compute on first request. It is admitted to the source's owned account, like
 /// [`Canonicalized`], and released when its last clone is dropped. The run is
 /// recorded as one receipt with the configuration of the matching document
-/// entry ([`CanonOutput::Document`]) and its search work; nothing is spelled,
-/// hashed or published. The stop signal is polled once before the identity is
-/// read and then as the matching document entry polls it up to its first spelled
-/// line, and twice before the state is published.
+/// entry ([`CanonOutput::Document`]) and its search work; nothing is hashed or
+/// published. The stop signal is polled once before the identity is read and
+/// then as the matching document entry polls it up to its first spelled line,
+/// and twice before the state is published.
 ///
 /// The identity must bind the view's assignment of term identifiers, not only its
 /// content, because the state keeps identifiers. Where a view presents other data
-/// under the identity a state is bound to, a reusing run refuses with
+/// under the identity a state is bound to, an RDFC-1.0 reusing run refuses with
 /// [`CanonError::SourceInconsistent`] when a term it reads has another kind or
 /// length than the one recorded.
 ///
@@ -490,13 +640,17 @@ fn prepare_run<D: DatasetView + ContentIdentified>(
 ) -> Drained<D, PreparedCanon<D::Id>> {
     run.check_stop().map_err(|_| CanonError::Stopped)?;
     let snapshot = view.content_identity().map_err(Refusal::Identity)?;
+    let CanonFamily::Rdfc { hash, presentation } = request.family else {
+        return Ok(prepare_lines(view, request, snapshot, run)?);
+    };
     let scope = match request.graph {
         None => Some(CanonScope::Dataset),
         Some(graph) => graph_scope(view, graph),
     };
     let prepared = match scope {
-        Some(scope) => CanonState::new(view, scope, request.presentation, request.hash, run)
-            .prepare(request, snapshot),
+        Some(scope) => {
+            CanonState::new(view, scope, presentation, hash, run).prepare(request, snapshot)
+        }
         None => {
             run.phase(CanonPhase::Output);
             Builder::new(view, request, snapshot)?.finish(run.stop())
@@ -505,29 +659,57 @@ fn prepare_run<D: DatasetView + ContentIdentified>(
     Ok(prepared?)
 }
 
-/// The state `prepared` holds, once the request and the view's identity have been
-/// checked against its key: the request first, so a request it was not built for
-/// is refused before the identity is read.
-fn bound<'a, D: DatasetView + ContentIdentified>(
-    view: &'a D,
+/// Label `view` with the nested-refinement labelling and keep the document and
+/// the digest of its line sequence.
+fn prepare_lines<D: DatasetView>(
+    view: &D,
+    request: CanonRequest<'_>,
+    snapshot: Digest32,
+    run: &SearchRun<'_>,
+) -> Result<PreparedCanon<D::Id>, CanonError<D::ReadError>> {
+    let scope = match request.graph {
+        None => Scope::Dataset,
+        Some(graph) => Scope::Graph(graph),
+    };
+    let (document, digest) = labelled::document_and_digest(view, scope, run)?;
+    let builder = Builder::new(view, request, snapshot)?;
+    run.check_stop().map_err(|_| CanonError::Stopped)?;
+    builder.finish_lines(document, digest, run.stop())
+}
+
+/// Check the request and the view's identity against the key of `prepared`: the
+/// request first, so a request it was not built for is refused before the
+/// identity is read.
+fn check<D: DatasetView + ContentIdentified>(
+    view: &D,
     request: CanonRequest<'_>,
     prepared: &PreparedCanon<D::Id>,
-    run: &'a SearchRun<'a>,
-) -> Drained<D, CanonState<'a, D>> {
+    run: &SearchRun<'_>,
+) -> Drained<D, ()> {
     run.check_stop().map_err(|_| CanonError::Stopped)?;
     let key = &prepared.payload.key;
     key.check_request(request).map_err(Refusal::Mismatch)?;
     if view.content_identity().map_err(Refusal::Identity)? != key.snapshot {
         return Err(Refusal::Mismatch(PreparedRefusal::Snapshot));
     }
-    // The scope is not read again: the state already holds the selected lines.
-    Ok(CanonState::new(
-        view,
-        CanonScope::Dataset,
-        request.presentation,
-        request.hash,
-        run,
-    ))
+    Ok(())
+}
+
+/// The canonical state that spells an RDFC-1.0 run again, once the key has been
+/// checked. The scope is not read again: the state already holds the selected
+/// lines.
+fn rdfc_state<'a, D: DatasetView>(
+    view: &'a D,
+    (hash, presentation): (CanonHash, CanonPresentation),
+    run: &'a SearchRun<'a>,
+) -> CanonState<'a, D> {
+    CanonState::new(view, CanonScope::Dataset, presentation, hash, run)
+}
+
+/// The refusal for a state whose family differs from the request's, which
+/// [`check`] has excluded.
+const fn other_family<R, I>() -> Refusal<R, I> {
+    Refusal::Mismatch(PreparedRefusal::Family)
 }
 
 /// The canonical document of `view` from a [`PreparedCanon`]: the bytes, labels
@@ -536,20 +718,26 @@ fn bound<'a, D: DatasetView + ContentIdentified>(
 /// [`try_canonicalize_view`](super::try_canonicalize_view) and their graph forms,
 /// by `request`).
 ///
-/// The label search, symbol discovery and ranking are not repeated; each line is
-/// spelled from the view again. The receipt states the configuration of the
-/// matching entry, charged search work of zero and, on success, phase
-/// [`CanonPhase::Output`]. The stop signal is polled once at the start, once per
-/// line, once per label and twice before the document is published.
+/// The label search is not repeated. The RDFC-1.0 family spells each line from the
+/// view again; the default family returns the kept document, sharing its payload
+/// and its admission. The receipt states the configuration of the matching entry,
+/// charged search work of zero and, on success, phase [`CanonPhase::Output`]. The
+/// stop signal is polled once at the start and, for the RDFC-1.0 family, once per
+/// line, once per label and twice before the document is published; the default
+/// family polls once more before the document is returned.
+///
+/// The search policy of `control` is not applied: it governed the call that
+/// prepared the state.
 ///
 /// # Errors
-/// [`PreparedCanonError::Mismatch`] naming the first of hash, presentation,
-/// scope and snapshot in which `prepared` differs from `request` and `view`,
-/// before any canonical work; [`PreparedCanonError::Identity`] when the view
-/// cannot produce its identity; [`PreparedCanonError::View`] with the output
+/// [`PreparedCanonError::Mismatch`] naming the first of family, hash,
+/// presentation, scope and snapshot in which `prepared` differs from `request` and
+/// `view`, before any canonical work; [`PreparedCanonError::Identity`] when the
+/// view cannot produce its identity; [`PreparedCanonError::View`] with the output
 /// refusals of the matching entry ([`CanonError::Stopped`], the owned-account
-/// refusals, a failed checkpoint), and [`CanonError::SourceInconsistent`] when
-/// the view presents a term with another kind or length than the one recorded.
+/// refusals, a failed checkpoint), and, for the RDFC-1.0 family,
+/// [`CanonError::SourceInconsistent`] when the view presents a term with another
+/// kind or length than the one recorded.
 pub fn try_canonicalize_prepared_view<D: FallibleDatasetView + ContentIdentified>(
     view: &D,
     request: CanonRequest<'_>,
@@ -561,7 +749,14 @@ pub fn try_canonicalize_prepared_view<D: FallibleDatasetView + ContentIdentified
         storage_refusal,
         |run| {
             settle(checkpointed_drain(view, |view| {
-                Ok(bound(view, request, prepared, run)?.document_prepared(&prepared.payload)?)
+                check(view, request, prepared, run)?;
+                match (&prepared.payload.body, request.family) {
+                    (Body::Rdfc(rdfc), CanonFamily::Rdfc { hash, presentation }) => {
+                        Ok(rdfc_state(view, (hash, presentation), run).document_prepared(rdfc)?)
+                    }
+                    (Body::Kept(lines), CanonFamily::Labelling) => Ok(lines_document(lines, run)?),
+                    _ => Err(other_family()),
+                }
             }))
         },
     )
@@ -570,11 +765,14 @@ pub fn try_canonicalize_prepared_view<D: FallibleDatasetView + ContentIdentified
 /// The SHA-256 [`ContentDigest`] of the document
 /// [`try_canonicalize_prepared_view`] returns, equal to the matching entry that
 /// takes no state ([`try_flat_digest_view`](super::try_flat_digest_view),
-/// [`try_canonical_sha256_view`](super::try_canonical_sha256_view)). The document
-/// is not built.
+/// [`try_canonical_sha256_view`](super::try_canonical_sha256_view)) and, for the
+/// default family, to SHA-256 over the bytes of the document of
+/// [`try_canonicalize_view`](super::try_canonicalize_view). The document is not
+/// built.
 ///
 /// The stop signal is polled once at the start, once per line, once per label,
-/// before each 64 KiB of the document is hashed and once at the end.
+/// before each 64 KiB of the document is hashed and once at the end; the default
+/// family has no per-line or per-label poll.
 ///
 /// # Errors
 /// Exactly [`try_canonicalize_prepared_view`]'s, except that nothing is admitted
@@ -590,9 +788,18 @@ pub fn try_digest_prepared_view<D: FallibleDatasetView + ContentIdentified>(
         storage_refusal,
         |run| {
             settle(checkpointed_drain(view, |view| {
-                Ok(bound(view, request, prepared, run)?
-                    .digest_prepared(&prepared.payload, Sha256::new())
-                    .map(ContentDigest::from_raw)?)
+                check(view, request, prepared, run)?;
+                match (&prepared.payload.body, request.family) {
+                    (Body::Rdfc(rdfc), CanonFamily::Rdfc { hash, presentation }) => {
+                        Ok(rdfc_state(view, (hash, presentation), run)
+                            .digest_prepared(rdfc, Sha256::new())
+                            .map(ContentDigest::from_raw)?)
+                    }
+                    (Body::Kept(lines), CanonFamily::Labelling) => {
+                        Ok(lines_hash(lines, Sha256::new(), run).map(ContentDigest::from_raw)?)
+                    }
+                    _ => Err(other_family()),
+                }
             }))
         },
     )
@@ -600,8 +807,10 @@ pub fn try_digest_prepared_view<D: FallibleDatasetView + ContentIdentified>(
 
 /// BLAKE3-256 over the document [`try_canonicalize_prepared_view`] returns, as
 /// [`try_flat_blake3_view`](super::try_flat_blake3_view) and
-/// [`try_canonical_blake3_view`](super::try_canonical_blake3_view) compute it.
-/// The document is not built; the stop signal is polled as by
+/// [`try_canonical_blake3_view`](super::try_canonical_blake3_view) compute it for
+/// the RDFC-1.0 family. For the default family it is BLAKE3-256 over the bytes of
+/// the document of [`try_canonicalize_view`](super::try_canonicalize_view). The
+/// document is not built; the stop signal is polled as by
 /// [`try_digest_prepared_view`].
 ///
 /// # Errors
@@ -617,11 +826,81 @@ pub fn try_blake3_prepared_view<D: FallibleDatasetView + ContentIdentified>(
         storage_refusal,
         |run| {
             settle(checkpointed_drain(view, |view| {
-                Ok(bound(view, request, prepared, run)?
-                    .digest_prepared(&prepared.payload, purrdf_hash::blake3::Hasher::new())?)
+                check(view, request, prepared, run)?;
+                match (&prepared.payload.body, request.family) {
+                    (Body::Rdfc(rdfc), CanonFamily::Rdfc { hash, presentation }) => {
+                        Ok(rdfc_state(view, (hash, presentation), run)
+                            .digest_prepared(rdfc, purrdf_hash::blake3::Hasher::new())?)
+                    }
+                    (Body::Kept(lines), CanonFamily::Labelling) => {
+                        Ok(lines_hash(lines, purrdf_hash::blake3::Hasher::new(), run)?)
+                    }
+                    _ => Err(other_family()),
+                }
             }))
         },
     )
+}
+
+/// The digest of the canonical line sequence of the default family, as
+/// [`try_canonical_digest_view`](crate::try_canonical_digest_view) and
+/// [`try_graph_digest_view`](crate::try_graph_digest_view) compute it. It is kept,
+/// so the call reads the view's identity and nothing else.
+///
+/// # Errors
+/// [`PreparedCanonError::Mismatch`] with [`PreparedRefusal::Family`] for a state
+/// or a request of the RDFC-1.0 family, which has no digest of a line sequence;
+/// otherwise exactly [`try_canonicalize_prepared_view`]'s, without any
+/// owned-account refusal.
+pub fn try_lines_digest_prepared_view<D: FallibleDatasetView + ContentIdentified>(
+    view: &D,
+    request: CanonRequest<'_>,
+    prepared: &PreparedCanon<D::Id>,
+    control: &mut CanonicalizationControl<'_>,
+) -> PreparedResult<D, Digest32> {
+    control.run(
+        request.search(CanonOutput::LinesDigest),
+        storage_refusal,
+        |run| {
+            settle(checkpointed_drain(view, |view| {
+                check(view, request, prepared, run)?;
+                let Body::Kept(lines) = &prepared.payload.body else {
+                    return Err(other_family());
+                };
+                run.phase(CanonPhase::Output);
+                run.check_stop().map_err(|_| CanonError::Stopped)?;
+                Ok(lines.digest)
+            }))
+        },
+    )
+}
+
+/// The kept document of a default-family state.
+fn lines_document<Id: ViewTermId, R>(
+    lines: &Kept<Id>,
+    run: &SearchRun<'_>,
+) -> Result<Canonicalized<Id>, CanonError<R>> {
+    run.phase(CanonPhase::Output);
+    run.check_stop().map_err(|_| CanonError::Stopped)?;
+    Ok(lines.document.clone())
+}
+
+/// `hasher` over the kept document of a default-family state, polled before each
+/// 64 KiB.
+fn lines_hash<Id: ViewTermId, R, H: output::Absorb>(
+    lines: &Kept<Id>,
+    mut hasher: H,
+    run: &SearchRun<'_>,
+) -> Result<[u8; 32], CanonError<R>> {
+    /// Bytes hashed between two polls of the caller's stop signal.
+    const CHUNK: usize = 64 * 1024;
+    run.phase(CanonPhase::Output);
+    for block in lines.document.nquads().as_bytes().chunks(CHUNK) {
+        run.check_stop().map_err(|_| CanonError::Stopped)?;
+        hasher.absorb(block);
+    }
+    run.check_stop().map_err(|_| CanonError::Stopped)?;
+    Ok(hasher.digest())
 }
 
 impl<D: DatasetView> CanonState<'_, D> {
@@ -658,7 +937,7 @@ impl<D: DatasetView> CanonState<'_, D> {
     /// The document of a prepared state, spelled from the view with its labels.
     fn document_prepared(
         self,
-        prepared: &Fields<D::Id>,
+        prepared: &Rdfc<D::Id>,
     ) -> Result<Canonicalized<D::Id>, CanonError<D::ReadError>> {
         self.run.phase(CanonPhase::Output);
         let mut result = result::ResultBuilder::new(self.ds, self.presentation)?;
@@ -682,7 +961,7 @@ impl<D: DatasetView> CanonState<'_, D> {
     /// it, and nothing is charged to it.
     fn digest_prepared<H: output::Absorb>(
         self,
-        prepared: &Fields<D::Id>,
+        prepared: &Rdfc<D::Id>,
         hasher: H,
     ) -> Result<[u8; 32], CanonError<D::ReadError>> {
         self.run.phase(CanonPhase::Output);
@@ -703,7 +982,7 @@ impl<D: DatasetView> CanonState<'_, D> {
     /// labels, into `sink`.
     fn emit_prepared_lines<S: Admission + ?Sized>(
         &self,
-        prepared: &Fields<D::Id>,
+        prepared: &Rdfc<D::Id>,
         memory: &mut Memory<'_, S>,
         sink: &mut dyn output::LineSink<D::ReadError>,
     ) -> Result<(), CanonError<D::ReadError>> {
@@ -796,5 +1075,30 @@ impl<D: DatasetView> CanonState<'_, D> {
         }
         memory.push_char(out, ' ')?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(version: u64) -> Key {
+        Key {
+            family: KeyFamily::Labelling { version },
+            selection: CanonSelection::Dataset,
+            snapshot: Digest32::new([0; 32]),
+        }
+    }
+
+    /// A state of another version of the labelling is not served to a request of
+    /// this one, and the state of this version is.
+    #[test]
+    fn a_state_of_another_labelling_version_is_refused_as_another_family() {
+        let request = CanonRequest::labelling();
+        assert_eq!(key(CANON_LABELLING_VERSION).check_request(request), Ok(()));
+        assert_eq!(
+            key(CANON_LABELLING_VERSION + 1).check_request(request),
+            Err(PreparedRefusal::Family)
+        );
     }
 }
