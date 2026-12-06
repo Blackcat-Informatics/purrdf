@@ -32,16 +32,26 @@ const JOB_QUEUE_CAPACITY: usize = 1024;
 /// Jobs a worker's own queue holds before it grows.
 const LOCAL_CAPACITY: usize = 256;
 
+/// Plan invitations the shared queue holds before it grows. A plan posts at most one fewer
+/// than the pool's threads, and idle workers drain stale ones, so a steady state stays well
+/// below it.
+const SHARED_CAPACITY: usize = 1024;
+
 /// A closure every worker runs once, first, on its own thread.
 type StartHandler = Arc<dyn Fn(usize) + Send + Sync>;
 
 struct Queue {
     /// Plans any idle worker may help with.
     shared: VecDeque<Arc<Region>>,
-    /// Plans one worker must take part in, by worker index.
+    /// Plans one worker must take part in, by worker index. Only the broadcast that holds
+    /// the gate posts here, and unless a panic cancels it, it returns only after every copy
+    /// was taken, so each queue holds at most one live plan. A cancelled broadcast's copies
+    /// stay until their workers take them and find the plan exhausted.
     directed: Vec<VecDeque<Arc<Region>>>,
     /// Closures an idle worker may run, each waited for by the frame that owns it.
     jobs: VecDeque<JobRef>,
+    /// Whether a broadcast holds the pool's broadcast gate.
+    broadcasting: bool,
     shutdown: bool,
 }
 
@@ -58,6 +68,10 @@ pub(super) struct Shared {
     threads: usize,
     queue: Mutex<Queue>,
     wake: Condvar,
+    /// Workers waiting for the broadcast gate, woken when it opens or when a broadcast hands
+    /// them a directed plan. Kept apart from `wake`, so a wake meant for an idle worker is
+    /// never spent on one of them.
+    gate: Condvar,
     /// Workers asleep waiting for a plan, kept under `queue`'s lock and read without it.
     idle: AtomicUsize,
     /// The closures each worker's own `join` calls queued, which idle workers steal from the
@@ -202,6 +216,38 @@ impl Shared {
             }
         }
         self.wake.notify_all();
+        self.gate.notify_all();
+    }
+
+    /// Take the pool's broadcast gate for worker `index`, which belongs to this pool and is
+    /// inside no plan, taking part in the broadcast that holds the gate while waiting.
+    ///
+    /// A broadcast needs every other worker to take its directed copy, and its owner takes
+    /// no other work until they have. Two broadcasts in flight at once could each wait for
+    /// the other's owner, so one holds the gate at a time, and it is taken before any copy
+    /// is posted. A worker waiting here takes the copy the holder posts to it, so the holder
+    /// never waits on a waiter.
+    fn enter_broadcast(&self, index: usize) -> BroadcastGate<'_> {
+        let mut queue = lock(&self.queue);
+        loop {
+            if !queue.broadcasting {
+                queue.broadcasting = true;
+                return BroadcastGate(self);
+            }
+            if let Some(region) = queue.directed[index].pop_front() {
+                self.pending.fetch_sub(1, Ordering::Relaxed);
+                drop(queue);
+                region.participate();
+                queue = lock(&self.queue);
+            } else {
+                // The gate and the directed queue change under this lock, and both changes
+                // notify `gate` after them, so the wake cannot be lost.
+                queue = self
+                    .gate
+                    .wait(queue)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        }
     }
 
     /// Run `body` on this pool from a worker of it: the calling worker takes part and idle
@@ -251,6 +297,16 @@ impl Shared {
             resume_unwind(payload);
         }
         finished(out)
+    }
+}
+
+/// The pool's broadcast gate, held by one broadcast and opened on drop, including an unwind.
+struct BroadcastGate<'a>(&'a Shared);
+
+impl Drop for BroadcastGate<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.queue).broadcasting = false;
+        self.0.gate.notify_all();
     }
 }
 
@@ -433,12 +489,14 @@ impl PoolBuilder {
         let shared = Arc::new(Shared {
             threads,
             queue: Mutex::new(Queue {
-                shared: VecDeque::new(),
+                shared: VecDeque::with_capacity(SHARED_CAPACITY),
                 jobs: VecDeque::with_capacity(JOB_QUEUE_CAPACITY),
-                directed: (0..threads).map(|_| VecDeque::new()).collect(),
+                directed: (0..threads).map(|_| VecDeque::with_capacity(1)).collect(),
+                broadcasting: false,
                 shutdown: false,
             }),
             wake: Condvar::new(),
+            gate: Condvar::new(),
             idle: AtomicUsize::new(0),
             locals: (0..threads)
                 .map(|_| Local {
@@ -475,6 +533,11 @@ impl PoolBuilder {
     /// As [`build`](Self::build), and [`PoolError::DefaultAlreadyStarted`] when the default
     /// pool already exists.
     pub fn build_default(self) -> Result<(), PoolError> {
+        // Refused before any thread starts; `set` below stays the authoritative refusal for
+        // a race with another configuration.
+        if DEFAULT.get().is_some() {
+            return Err(PoolError::DefaultAlreadyStarted);
+        }
         let pool = self.build()?;
         DEFAULT
             .set(pool)
@@ -620,7 +683,9 @@ pub fn current_num_threads() -> usize {
 /// belongs to no pool.
 ///
 /// It is also `None` inside a plan of one chunk started outside every pool: that plan runs
-/// on the calling thread (unless the default pool has a start handler), not on a worker.
+/// on the calling thread (unless the default pool has a start handler), not on a worker. On a
+/// host with one thread no default pool starts, so every plan, `join` and `broadcast` started
+/// outside every pool runs on the calling thread and this is `None` throughout.
 #[must_use]
 pub fn current_thread_index() -> Option<usize> {
     WORKER.with(|cell| cell.get().map(|worker| worker.index))
@@ -708,6 +773,10 @@ where
 /// It is for per-thread setup and for starting the pool before a measurement; an `f` that
 /// waits for another worker's `f` may wait forever if that worker is busy.
 ///
+/// Broadcasts on one pool run one at a time, whether they come from threads outside it or
+/// from closures [`Pool::install`] runs on it; a worker waiting its turn takes part in the
+/// broadcast that runs, so concurrent callers all complete.
+///
 /// # Errors
 ///
 /// [`PoolError::BroadcastInsidePlan`] when called from inside a chunk of a plan or the second
@@ -723,7 +792,7 @@ pub fn broadcast<R: Send>(f: impl Fn(usize) -> R + Sync) -> Result<Vec<R>, PoolE
 }
 
 fn broadcast_dyn<R: Send>(f: &(dyn Fn(usize) -> R + Sync)) -> Result<Vec<R>, PoolError> {
-    let Some((shared, _)) = current_worker() else {
+    let Some((shared, me)) = current_worker() else {
         return match default_pool() {
             Some(pool) => pool.shared.ship(|| broadcast_dyn(f)),
             None => Ok(vec![f(0)]),
@@ -732,6 +801,14 @@ fn broadcast_dyn<R: Send>(f: &(dyn Fn(usize) -> R + Sync)) -> Result<Vec<R>, Poo
     if busy::is_busy() {
         return Err(PoolError::BroadcastInsidePlan);
     }
+    // Liveness: the gate holder waits only for every other worker to take its directed copy
+    // and finish `f`. A worker idle in `next_work` or waiting for the gate takes the copy.
+    // A worker running other work returns to one of those: that work is a chunk, a joined
+    // closure or a plan this worker owns, none of which may broadcast (they are busy), and
+    // each completes by running its own chunks and jobs. `f` runs busy too, so a helper
+    // inside it never waits for the gate. Only an `install` closure that blocks outside the
+    // pool can hold a worker away, as with any closure that never returns.
+    let _gate = shared.enter_broadcast(me);
     let slots: Vec<Mutex<Option<R>>> = (0..shared.threads).map(|_| Mutex::new(None)).collect();
     let body = |claimer: &Claimer<'_>| {
         if claimer.claim().is_some()
@@ -741,7 +818,6 @@ fn broadcast_dyn<R: Send>(f: &(dyn Fn(usize) -> R + Sync)) -> Result<Vec<R>, Poo
             *lock(&slots[index]) = Some(value);
         }
     };
-    let me = current_thread_index().unwrap_or(0);
     let payload = scoped(shared.threads, &body, |region| {
         shared.post_directed(region, me);
         region.run_owner();

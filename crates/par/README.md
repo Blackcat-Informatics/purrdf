@@ -41,7 +41,15 @@ Workers are long-lived, so per-thread state (a plan cache, a floating-point
 environment installed by a start handler) survives from one plan to the next.
 Work started on a thread that belongs to no pool runs on the pool's workers, not
 on that thread. The one exception is a plan of a single chunk on the default pool
-when no start handler is set: it has nothing to share and runs on the caller.
+when no start handler is set: it has nothing to share and runs on the caller. On a
+host with one thread no default pool starts, so work started outside every pool
+runs on the caller and `current_thread_index()` is `None` there.
+
+Broadcasts on one pool run one at a time. A worker waiting its turn takes part in
+the broadcast that is running, so concurrent callers, from outside the pool or
+from inside `install`, all complete. A broadcast from inside a chunk of a plan or
+the second closure of a `join` is refused with `PoolError::BroadcastInsidePlan`,
+because the thread waiting for that work cannot take part.
 
 On `wasm32-unknown-unknown` there are no threads: every plan runs in chunk order
 on the calling thread and the results are those of the threaded build. The crate

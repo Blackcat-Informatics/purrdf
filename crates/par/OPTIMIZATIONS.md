@@ -40,7 +40,7 @@ operation returns what a single thread computes in a loop; see the
 - **`broadcast`** runs a closure once on every worker, to warm per-thread
   caches or start the pool before a measurement.
 - **`init()`** starts the default pool and returns `PoolError::Spawn` as a
-  typed error where `default_pool` would panic.
+  typed error where the first parallel call would panic.
 
 ## Maximum throughput
 
@@ -69,5 +69,8 @@ operation returns what a single thread computes in a loop; see the
 - A host-independent plan, from a fixed `threads` argument, keeps chunk
   boundaries identical across hosts at the cost of less balanced load on a host
   with a different core count.
-- `broadcast` called from inside a running chunk can wait on a worker that is
-  itself waiting for that chunk; call it from outside the pool.
+- Broadcasts on one pool run one at a time, so concurrent callers queue behind
+  each other; a worker waiting its turn takes part in the running broadcast
+  instead of idling. A broadcast from inside a chunk or a joined closure is
+  refused with `PoolError::BroadcastInsidePlan`; call it from outside the pool or
+  from inside `install`.

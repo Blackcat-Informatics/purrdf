@@ -46,10 +46,11 @@ pub fn measure<T>(operation: impl FnOnce() -> T) -> (T, Measurement) {
 /// How many times [`measure_min`] executes a region before keeping the smallest
 /// allocation count it saw.
 ///
-/// One. The pool submits a plan without a once-in-a-while allocation (its queues are sized
-/// when it starts and a plan's own bookkeeping is the same on every submission), so a warm
-/// execution reports the same count every time and a repetition could only hide a term
-/// that comes and goes in the CODE. The function stays so that a region that must be
+/// One. The pool submits a plan without a once-in-a-while allocation (its queues are
+/// allocated when it starts, with room for far more queued invitations and jobs than a
+/// region leaves outstanding, and a plan's own bookkeeping is the same on every submission),
+/// so a warm execution reports the same count every time and a repetition could only hide
+/// a term that comes and goes in the CODE. The function stays so that a region that must be
 /// measured more than once names the count in one place.
 pub const REPETITIONS: usize = 1;
 

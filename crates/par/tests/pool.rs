@@ -531,3 +531,40 @@ fn many_joins_on_workers_return_the_sequential_values() {
         .expect("install");
     assert_eq!(nested, (0..NESTED).map(|i| 2 * i + 1).sum::<u64>());
 }
+
+/// Concurrent broadcasts on one pool all complete with every worker's result in order: each
+/// owner of a broadcast needs every other worker, so two owners waiting on each other would
+/// hang. Callers outside the pool and closures `install` runs on it race, released together,
+/// with an `f` slow enough that every owner is still running its own share when the others
+/// post theirs.
+#[test]
+fn concurrent_broadcasts_on_one_pool_all_complete() {
+    const WORKERS: usize = 4;
+    const CALLERS: usize = 6;
+    const ROUNDS: usize = 20;
+    let pool = Pool::new(WORKERS).expect("the pool starts");
+    let start = Barrier::new(CALLERS);
+    let expected: Vec<usize> = (0..WORKERS).collect();
+    let slow = |index: usize| {
+        std::thread::sleep(std::time::Duration::from_micros(300));
+        index
+    };
+    std::thread::scope(|scope| {
+        for caller in 0..CALLERS {
+            let (pool, start, expected) = (&pool, &start, &expected);
+            scope.spawn(move || {
+                for _ in 0..ROUNDS {
+                    start.wait();
+                    let seen = if caller % 2 == 0 {
+                        pool.broadcast(slow).expect("outside every plan")
+                    } else {
+                        pool.install(|| purrdf_par::broadcast(slow))
+                            .expect("install")
+                            .expect("inside install, outside every plan")
+                    };
+                    assert_eq!(&seen, expected);
+                }
+            });
+        }
+    });
+}
