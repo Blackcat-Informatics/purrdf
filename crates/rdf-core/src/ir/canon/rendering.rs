@@ -90,6 +90,11 @@ where
         result.map_err(|error| self.restore(error))
     }
 
+    /// The provider's own refusal of this grant, if it refused one.
+    pub(super) fn take_failure(&mut self) -> Option<R::Error> {
+        self.failure.take()
+    }
+
     /// Restore a callback's original provider refusal before crossing another
     /// scratch scope whose cleanup may have its own refusal.
     pub(super) fn restore(&mut self, error: CanonError<R::Error>) -> CanonError<R::Error> {

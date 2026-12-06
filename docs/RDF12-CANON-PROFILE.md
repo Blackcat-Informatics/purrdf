@@ -467,7 +467,8 @@ canonicalize. A refused or stopped run publishes no partial identity.
 
 Successful canonical bytes and their content digests do not incorporate policy
 or observed work. Execution configuration is separate evidence. Unlimited search
-makes no whole-operation physical-memory containment claim.
+bounds no search work; physical memory is bounded only by the admission
+options described below.
 
 An RDFC run always admits its component footprints, collected blank list,
 first-degree line structures and digests, hash-group ordering, root-sort
@@ -492,7 +493,10 @@ default, which keeps the original limit and lifetimes.
 - `CanonicalizationControl::with_rdfc_search_state_admission` admits each
   frame's digest input, each permutation group's position vector, candidate and
   winning paths, recursion lists and winning suffix, the stack of suspended
-  frames, and the run's receipt and exact graph name while the run executes. A
+  frames, and, for an RDFC run through a view, the receipt slot and exact graph
+  name. The receipt storage is reserved on the view's workspace before the run
+  starts and returned when it ends; a refusal there starts no run and records no
+  receipt. Receipts the caller keeps afterwards are not charged. A
   group keeps one path and one recursion buffer for its permutations, so an
   attempt allocates nothing once the longest has been seen.
 - `CanonicalizationControl::with_rdfc_search_admission` selects all four.
@@ -509,7 +513,8 @@ A view that presents a non-IRI predicate or datatype, a blank it did not
 present during collection, or an unresolvable term with no latched failure is
 refused as `CanonError::SourceInconsistent`; the engine does not panic for it.
 Receipt storage of composite operations and of the nested-refinement and
-complete-state runs is fallible but not charged to the search account.
+complete-state runs is fallible but not charged to the search account, and a
+non-RDFC run charges no receipt.
 A digest-only run (the SHA-256 and
 BLAKE3 digest entries) hashes each line in final order and builds no document: it
 charges the same scratch account and charges the owned account nothing beyond its

@@ -522,7 +522,8 @@ pub fn try_canonicalize_view<D: DatasetView>(
     hash: CanonHash,
     control: &mut CanonicalizationControl<'_>,
 ) -> Result<Canonicalized<D::Id>, CanonError<D::ReadError>> {
-    control.run(
+    control.run_in_view(
+        view,
         SearchRequest::rdfc(
             hash,
             CanonPresentation::Overlay,
@@ -530,6 +531,7 @@ pub fn try_canonicalize_view<D: DatasetView>(
             CanonOutput::Document,
         ),
         CanonError::Storage,
+        CanonError::Read,
         |run| {
             view.checked_read(|view| {
                 CanonState::new(
@@ -557,7 +559,8 @@ pub fn try_canonical_blake3_view<D: DatasetView>(
     hash: CanonHash,
     control: &mut CanonicalizationControl<'_>,
 ) -> Result<[u8; 32], CanonError<D::ReadError>> {
-    control.run(
+    control.run_in_view(
+        view,
         SearchRequest::rdfc(
             hash,
             CanonPresentation::Overlay,
@@ -565,6 +568,7 @@ pub fn try_canonical_blake3_view<D: DatasetView>(
             CanonOutput::Blake3Digest,
         ),
         CanonError::Storage,
+        CanonError::Read,
         |run| {
             view.checked_read(|view| {
                 CanonState::new(
@@ -591,7 +595,8 @@ pub fn try_canonical_sha256_view<D: DatasetView>(
     hash: CanonHash,
     control: &mut CanonicalizationControl<'_>,
 ) -> Result<ContentDigest, CanonError<D::ReadError>> {
-    control.run(
+    control.run_in_view(
+        view,
         SearchRequest::rdfc(
             hash,
             CanonPresentation::Overlay,
@@ -599,6 +604,7 @@ pub fn try_canonical_sha256_view<D: DatasetView>(
             CanonOutput::Sha256Digest,
         ),
         CanonError::Storage,
+        CanonError::Read,
         |run| {
             view.checked_read(|view| {
                 CanonState::new(
@@ -637,7 +643,8 @@ fn canonical_sha256_view<D: DatasetView>(
     hash: CanonHash,
     control: &mut CanonicalizationControl<'_>,
 ) -> CanonicalDigestResult<D::Id, D::ReadError> {
-    control.run(
+    control.run_in_view(
+        view,
         SearchRequest::rdfc(
             hash,
             CanonPresentation::Overlay,
@@ -645,6 +652,7 @@ fn canonical_sha256_view<D: DatasetView>(
             CanonOutput::DocumentSha256Digest,
         ),
         CanonError::Storage,
+        CanonError::Read,
         |run| {
             view.checked_read(|view| {
                 let canonical = CanonState::new(
@@ -729,7 +737,8 @@ pub fn try_canonicalize_graph_view<D: DatasetView>(
     hash: CanonHash,
     control: &mut CanonicalizationControl<'_>,
 ) -> Result<Canonicalized<D::Id>, CanonError<D::ReadError>> {
-    control.run(
+    control.run_in_view(
+        view,
         SearchRequest::rdfc(
             hash,
             CanonPresentation::Overlay,
@@ -737,6 +746,7 @@ pub fn try_canonicalize_graph_view<D: DatasetView>(
             CanonOutput::Document,
         ),
         CanonError::Storage,
+        CanonError::Read,
         |run| {
             view.checked_read(|view| {
                 run.check_stop().map_err(|_| CanonError::Stopped)?;
@@ -766,7 +776,8 @@ pub fn try_graph_digest_view<D: DatasetView>(
     graph: &str,
     control: &mut CanonicalizationControl<'_>,
 ) -> Result<ContentDigest, CanonError<D::ReadError>> {
-    control.run(
+    control.run_in_view(
+        view,
         SearchRequest::rdfc(
             CanonHash::Sha256,
             CanonPresentation::Overlay,
@@ -774,6 +785,7 @@ pub fn try_graph_digest_view<D: DatasetView>(
             CanonOutput::Sha256Digest,
         ),
         CanonError::Storage,
+        CanonError::Read,
         |run| {
             view.checked_read(|view| {
                 run.check_stop().map_err(|_| CanonError::Stopped)?;
@@ -884,7 +896,8 @@ pub fn try_canonicalize_flat_view<D: FallibleDatasetView>(
     hash: CanonHash,
     control: &mut CanonicalizationControl<'_>,
 ) -> FlatViewResult<D> {
-    control.run(
+    control.run_in_view(
+        view,
         SearchRequest::rdfc(
             hash,
             CanonPresentation::FlatAssertion,
@@ -892,6 +905,7 @@ pub fn try_canonicalize_flat_view<D: FallibleDatasetView>(
             CanonOutput::Document,
         ),
         |cause| ViewCanonError::Refused(CanonError::Storage(cause)),
+        |cause| ViewCanonError::Refused(CanonError::Read(cause)),
         |run| match checkpointed_drain(view, |v| {
             CanonState::new(
                 v,
@@ -929,7 +943,8 @@ pub fn try_canonicalize_flat_graph_view<D: FallibleDatasetView>(
     hash: CanonHash,
     control: &mut CanonicalizationControl<'_>,
 ) -> FlatViewResult<D> {
-    control.run(
+    control.run_in_view(
+        view,
         SearchRequest::rdfc(
             hash,
             CanonPresentation::FlatAssertion,
@@ -937,6 +952,7 @@ pub fn try_canonicalize_flat_graph_view<D: FallibleDatasetView>(
             CanonOutput::Document,
         ),
         |cause| ViewCanonError::Refused(CanonError::Storage(cause)),
+        |cause| ViewCanonError::Refused(CanonError::Read(cause)),
         |run| match checkpointed_drain(view, |v| {
             run.check_stop().map_err(|_| CanonError::Stopped)?;
             match graph_scope(v, graph) {
@@ -1005,7 +1021,8 @@ pub fn try_flat_digest_view<D: FallibleDatasetView>(
     hash: CanonHash,
     control: &mut CanonicalizationControl<'_>,
 ) -> Result<ContentDigest, ViewCanonError<D::Error, D::Evidence>> {
-    control.run(
+    control.run_in_view(
+        view,
         SearchRequest::rdfc(
             hash,
             CanonPresentation::FlatAssertion,
@@ -1013,6 +1030,7 @@ pub fn try_flat_digest_view<D: FallibleDatasetView>(
             CanonOutput::Sha256Digest,
         ),
         |cause| ViewCanonError::Refused(CanonError::Storage(cause)),
+        |cause| ViewCanonError::Refused(CanonError::Read(cause)),
         |run| match checkpointed_drain(view, |view| {
             CanonState::new(
                 view,
@@ -1049,7 +1067,8 @@ pub fn try_flat_blake3_view<D: FallibleDatasetView>(
     hash: CanonHash,
     control: &mut CanonicalizationControl<'_>,
 ) -> Result<[u8; 32], ViewCanonError<D::Error, D::Evidence>> {
-    control.run(
+    control.run_in_view(
+        view,
         SearchRequest::rdfc(
             hash,
             CanonPresentation::FlatAssertion,
@@ -1057,6 +1076,7 @@ pub fn try_flat_blake3_view<D: FallibleDatasetView>(
             CanonOutput::Blake3Digest,
         ),
         |cause| ViewCanonError::Refused(CanonError::Storage(cause)),
+        |cause| ViewCanonError::Refused(CanonError::Read(cause)),
         |run| match checkpointed_drain(view, |view| {
             CanonState::new(
                 view,
@@ -1097,7 +1117,8 @@ pub fn try_flat_blake3_measured_view<D: FallibleDatasetView>(
     control: &mut CanonicalizationControl<'_>,
 ) -> Result<FlatBlake3Measured, ViewCanonError<D::Error, D::Evidence>> {
     let mut bytes = 0u64;
-    let digest = control.run(
+    let digest = control.run_in_view(
+        view,
         SearchRequest::rdfc(
             hash,
             CanonPresentation::FlatAssertion,
@@ -1105,6 +1126,7 @@ pub fn try_flat_blake3_measured_view<D: FallibleDatasetView>(
             CanonOutput::Blake3Digest,
         ),
         |cause| ViewCanonError::Refused(CanonError::Storage(cause)),
+        |cause| ViewCanonError::Refused(CanonError::Read(cause)),
         |run| match checkpointed_drain(view, |view| {
             CanonState::new(
                 view,
@@ -1188,7 +1210,8 @@ pub fn canonical_relabel(
     ds: &RdfDataset,
     control: &mut CanonicalizationControl<'_>,
 ) -> Result<RdfDataset, CanonError> {
-    control.run(
+    control.run_in_view(
+        ds,
         SearchRequest::rdfc(
             CanonHash::Sha256,
             CanonPresentation::Overlay,
@@ -1196,6 +1219,7 @@ pub fn canonical_relabel(
             CanonOutput::RelabeledDataset,
         ),
         CanonError::Storage,
+        CanonError::Read,
         |run| relabel_recording(ds, |_, _| {}, run),
     )
 }
@@ -1261,7 +1285,8 @@ pub fn canonical_relabel_with_mapping(
     ds: &RdfDataset,
     control: &mut CanonicalizationControl<'_>,
 ) -> Result<CanonicalRelabeling, CanonError> {
-    control.run(
+    control.run_in_view(
+        ds,
         SearchRequest::rdfc(
             CanonHash::Sha256,
             CanonPresentation::Overlay,
@@ -1269,6 +1294,7 @@ pub fn canonical_relabel_with_mapping(
             CanonOutput::RelabeledMapping,
         ),
         CanonError::Storage,
+        CanonError::Read,
         |run| {
             run.check_stop().map_err(|_| CanonError::Stopped)?;
             let mut mapping = RelabelMapping::new(ds)?;
@@ -3600,31 +3626,23 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
         }
         let source = self.ds;
         let scratch = rendering::ScratchGrant::deferred(|| source.reserve_workspace(0));
-        let receipt = self.run.receipt_bytes;
         if !self.run.admit.issuers() {
             // The default drops the source workspace before output as before.
-            scratch.run(|memory| {
-                memory.add_bytes(receipt)?;
-                self.search(memory)?;
-                memory.release_bytes(receipt).map_err(CanonError::Storage)
-            })?;
+            scratch.run(|memory| self.search(memory))?;
             let mut resident = purrdf_lex::allocation::Resident;
             let bytes = self.canonical.retained_bytes()?;
             let mut local = Memory::resume(&mut resident as &mut dyn Admission, bytes);
             return consume(&mut self, &mut local);
         }
         scratch.run(move |memory| {
-            memory.add_bytes(receipt)?;
             self.search(memory)?;
             // Only output needs an erased borrow. Search retains its native
             // concrete account, and issued labels cannot leave its scope.
-            let value = memory.with_account(|account, live| {
+            memory.with_account(|account, live| {
                 let mut retained = Memory::resume(account as &mut dyn Admission, live);
                 let value = consume(&mut self, &mut retained);
                 (value, retained.admitted_bytes())
-            })?;
-            memory.release_bytes(receipt).map_err(CanonError::Storage)?;
-            Ok(value)
+            })
         })
     }
 
@@ -4159,6 +4177,9 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                     },
                 )?;
             }
+            // INVARIANT: the loop above sets `pending = Some(related)` immediately before
+            // it suspends this candidate and pushes the child frame; only that child's
+            // completion reaches this point, and nothing clears `pending` in between.
             let related = candidate
                 .pending
                 .take()

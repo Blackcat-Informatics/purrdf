@@ -14,7 +14,7 @@
 //! why each moved.
 
 use std::fmt;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use purrdf_hash::hex::Digest32;
@@ -288,6 +288,28 @@ struct Recording {
     has_owned: bool,
     /// The dataset whose content identity this view reports, if any.
     identity_of: Option<Arc<RdfDataset>>,
+    /// A term that stops reading as it did, if any.
+    flicker: Option<Flicker>,
+}
+
+/// How a read of a term turns hostile.
+#[derive(Clone, Copy, Debug)]
+enum Hostile {
+    /// The term reads as a blank node.
+    Blank,
+    /// The term is refused with no latched failure on the view.
+    Unresolvable,
+}
+
+/// A term whose reads from the `after`th on are hostile.
+#[derive(Debug)]
+struct Flicker {
+    target: TermId,
+    mode: Hostile,
+    after: usize,
+    reads: AtomicUsize,
+    /// Set by the first refused read, as the view contract requires.
+    latched: AtomicBool,
 }
 
 impl Recording {
@@ -307,6 +329,7 @@ impl Recording {
             owned_growth: None,
             has_owned: true,
             identity_of: None,
+            flicker: None,
         }
     }
 
@@ -347,10 +370,31 @@ impl DatasetView for Recording {
         self.inner.annotation_quads()
     }
     fn resolve(&self, id: TermId) -> Result<TermRef<'_, TermId>, Refused> {
+        if let Some(flicker) = &self.flicker
+            && flicker.target == id
+            && flicker.reads.fetch_add(1, Ordering::Relaxed) >= flicker.after
+        {
+            return match flicker.mode {
+                Hostile::Blank => Ok(TermRef::Blank {
+                    label: "ghost",
+                    scope: BlankScope::DEFAULT,
+                }),
+                Hostile::Unresolvable => {
+                    flicker.latched.store(true, Ordering::Relaxed);
+                    Err(Refused(0))
+                }
+            };
+        }
         Ok(self.inner.as_ref().resolve(id))
     }
     fn term_id_by_value(&self, value: &TermValue) -> Result<Option<TermId>, Refused> {
         Ok(self.inner.as_ref().term_id_by_value(value))
+    }
+    fn read_error(&self) -> Option<Refused> {
+        self.flicker
+            .as_ref()
+            .is_some_and(|flicker| flicker.latched.load(Ordering::Relaxed))
+            .then_some(Refused(0))
     }
     fn capabilities(&self) -> RdfStoreCapabilities {
         self.inner.capabilities()
@@ -2205,10 +2249,17 @@ fn rdfc_search_admission_refuses_at_every_growth_and_returns_the_account() {
                 // so its last size is returned when the provider drops it: the
                 // account itself is level, which `live` shows.
                 assert_eq!(view.owned.live(), 0, "{at} growth {refused} owned");
-                let [receipt] = control.receipts() else {
-                    panic!("{at} growth {refused}: one receipt per refused run");
-                };
-                assert!(!receipt.completed, "{at} growth {refused}");
+                if refused == 1 {
+                    assert!(
+                        control.receipts().is_empty(),
+                        "{at}: a refused receipt slot starts no run and records none"
+                    );
+                } else {
+                    let [receipt] = control.receipts() else {
+                        panic!("{at} growth {refused}: one receipt per refused run");
+                    };
+                    assert!(!receipt.completed, "{at} growth {refused}");
+                }
             }
 
             let past = Recording::new(&data, u64::MAX, u64::MAX);
@@ -2247,4 +2298,257 @@ fn rdfc_search_admission_refuses_at_every_growth_and_returns_the_account() {
             );
         }
     }
+}
+
+// -----------------------------------------------------------------------------
+// A source that contradicts itself mid-run is refused, never a panic.
+// -----------------------------------------------------------------------------
+
+/// A symmetric ring whose members each carry an IRI object and a typed literal,
+/// so the n-degree search runs and every kind of term is read again by it.
+fn hostile_ring() -> Arc<RdfDataset> {
+    let mut b = RdfDatasetBuilder::new();
+    let p = b.intern_iri("https://example.org/p").unwrap();
+    let q = b.intern_iri("https://example.org/q").unwrap();
+    let v = b.intern_iri("https://example.org/v").unwrap();
+    let x = b.intern_iri("https://example.org/x").unwrap();
+    let nodes: Vec<_> = (0..4)
+        .map(|k| {
+            b.intern_blank(&format!("r{k}"), BlankScope::DEFAULT)
+                .unwrap()
+        })
+        .collect();
+    for (k, &node) in nodes.iter().enumerate() {
+        let lit = b
+            .intern_literal(RdfLiteral::typed("1", "https://example.org/dt"))
+            .unwrap();
+        b.push_quad(node, p, nodes[(k + 1) % 4], None).unwrap();
+        b.push_quad(node, q, x, None).unwrap();
+        b.push_quad(node, v, lit, None).unwrap();
+    }
+    b.freeze().unwrap()
+}
+
+fn flickering(data: &Arc<RdfDataset>, value: &TermValue, mode: Hostile, after: usize) -> Recording {
+    let target = data
+        .term_id_by_value(value)
+        .unwrap()
+        .expect("the term is present");
+    let mut view = Recording::new(data, u64::MAX, u64::MAX);
+    view.flicker = Some(Flicker {
+        target,
+        mode,
+        after,
+        reads: AtomicUsize::new(0),
+        latched: AtomicBool::new(false),
+    });
+    view
+}
+
+/// A predicate or a datatype that reads as a blank node is a source that
+/// contradicts itself, refused as such. The neighbouring valid case is the same
+/// run whose terms keep reading as they are: it returns the document.
+#[test]
+fn a_predicate_or_datatype_that_reads_as_a_blank_node_is_refused() {
+    let data = hostile_ring();
+    let selected = quiet().with_rdfc_search_admission();
+    let expected = rdfc_search(
+        &Recording::new(&data, u64::MAX, u64::MAX),
+        false,
+        &mut selected.fork(),
+    )
+    .unwrap();
+    for (name, value) in [
+        ("predicate", TermValue::Iri("https://example.org/p".into())),
+        ("datatype", TermValue::Iri("https://example.org/dt".into())),
+    ] {
+        for digest in [false, true] {
+            let view = flickering(&data, &value, Hostile::Blank, 0);
+            let outcome = rdfc_search(&view, digest, &mut selected.fork());
+            assert!(
+                matches!(outcome, Err(CanonError::SourceInconsistent)),
+                "{name} digest={digest}: {outcome:?}"
+            );
+            assert_eq!(view.scratch.live(), 0, "{name} returns its account");
+        }
+    }
+    let steady = flickering(
+        &data,
+        &TermValue::Iri("https://example.org/p".into()),
+        Hostile::Blank,
+        usize::MAX,
+    );
+    assert_eq!(
+        rdfc_search(&steady, false, &mut selected.fork()).unwrap(),
+        expected
+    );
+}
+
+/// Whichever read a term turns hostile at, the run returns the document, a typed
+/// refusal or `SourceInconsistent`; it never panics. A refusal occurs, and a
+/// read past the last one changes nothing.
+#[test]
+fn a_term_that_turns_hostile_mid_run_never_panics_the_search() {
+    let data = hostile_ring();
+    let selected = quiet().with_rdfc_search_admission();
+    let expected = rdfc_search(
+        &Recording::new(&data, u64::MAX, u64::MAX),
+        false,
+        &mut selected.fork(),
+    )
+    .unwrap();
+    let blank = |k: usize| TermValue::Blank {
+        label: format!("r{k}"),
+        scope: BlankScope::DEFAULT,
+    };
+    let cases = [
+        (
+            TermValue::Iri("https://example.org/x".into()),
+            Hostile::Blank,
+        ),
+        (
+            TermValue::Iri("https://example.org/q".into()),
+            Hostile::Blank,
+        ),
+        (blank(0), Hostile::Unresolvable),
+        (blank(2), Hostile::Unresolvable),
+        (blank(1), Hostile::Blank),
+    ];
+    let mut inconsistent = 0;
+    for (value, mode) in cases {
+        for after in 0..64 {
+            let view = flickering(&data, &value, mode, after);
+            match rdfc_search(&view, false, &mut selected.fork()) {
+                // A source that lies from its first read is a different, consistent graph.
+                Ok(document) if after == 63 => {
+                    assert_eq!(document, expected, "{value:?} {mode:?}: past the last read");
+                }
+                Ok(_) | Err(CanonError::Read(Refused(_))) => {}
+                Err(CanonError::SourceInconsistent) => inconsistent += 1,
+                Err(other) => panic!("{value:?} {mode:?} after {after}: {other:?}"),
+            }
+            assert_eq!(view.scratch.live(), 0, "{value:?} after {after}");
+        }
+    }
+    assert!(inconsistent > 0, "a contradicting term is refused as such");
+}
+
+// -----------------------------------------------------------------------------
+// The state option's own charge, and the receipt's.
+// -----------------------------------------------------------------------------
+
+/// A ring long enough that the frame stack outgrows its inline slots.
+fn long_ring() -> Arc<RdfDataset> {
+    let mut b = RdfDatasetBuilder::new();
+    let p = b.intern_iri("https://example.org/p").unwrap();
+    let nodes: Vec<_> = (0..12)
+        .map(|k| {
+            b.intern_blank(&format!("r{k}"), BlankScope::DEFAULT)
+                .unwrap()
+        })
+        .collect();
+    for (k, &node) in nodes.iter().enumerate() {
+        b.push_quad(node, p, nodes[(k + 1) % 12], None).unwrap();
+    }
+    b.freeze().unwrap()
+}
+
+/// The peak scratch reservation of a run, or its typed refusal at a limit.
+fn peak(data: &Arc<RdfDataset>, control: &CanonicalizationControl<'_>) -> u64 {
+    let view = Recording::with_shared_limit(data, u64::MAX);
+    rdfc_search(&view, false, &mut control.fork()).unwrap();
+    view.scratch.max()
+}
+
+/// Selecting the search state charges the permutation, frame and path storage
+/// the three older options leave to the provider: the peak rises, the run
+/// succeeds at that peak and is refused one byte under it, and the older
+/// options alone still succeed under it.
+#[test]
+fn the_search_state_option_charges_what_the_older_options_do_not() {
+    let older = quiet()
+        .with_rdfc_issuer_admission()
+        .with_rdfc_position_path_admission()
+        .with_rdfc_related_inventory_admission();
+    let all = quiet().with_rdfc_search_admission();
+    let mut fixtures = search_fixtures();
+    fixtures.push(("long ring", long_ring()));
+    for (name, data) in fixtures {
+        if !matches!(name, "ring" | "twin chains" | "long ring") {
+            continue;
+        }
+        let expected = rdfc_search(
+            &Recording::new(&data, u64::MAX, u64::MAX),
+            false,
+            &mut quiet(),
+        )
+        .unwrap();
+        let (before, after) = (peak(&data, &older), peak(&data, &all));
+        assert!(
+            after > before,
+            "{name}: the state is charged ({before} < {after})"
+        );
+
+        let exact = Recording::with_shared_limit(&data, after);
+        assert_eq!(
+            rdfc_search(&exact, false, &mut all.fork()).unwrap(),
+            expected,
+            "{name} at its peak"
+        );
+        let tight = Recording::with_shared_limit(&data, after - 1);
+        assert!(
+            matches!(
+                rdfc_search(&tight, false, &mut all.fork()),
+                Err(CanonError::Read(Refused(_)))
+            ),
+            "{name} one byte under its peak"
+        );
+        assert_eq!(tight.scratch.live(), 0, "{name} returns its account");
+        let relaxed = Recording::with_shared_limit(&data, after - 1);
+        assert_eq!(
+            rdfc_search(&relaxed, false, &mut older.fork()).unwrap(),
+            expected,
+            "{name}: the older options do not charge the state"
+        );
+    }
+}
+
+/// With the state option the receipt's slot is reserved on the view before the
+/// run starts: a refusal there starts no run and records no receipt, earlier
+/// receipts stay, and the same call with the provider willing records one.
+#[test]
+fn a_refused_receipt_slot_starts_no_run_and_keeps_earlier_receipts() {
+    let data = hostile_ring();
+    let selected = quiet().with_rdfc_search_admission();
+    let mut control = selected.fork();
+    rdfc_search(
+        &Recording::new(&data, u64::MAX, u64::MAX),
+        false,
+        &mut control,
+    )
+    .unwrap();
+    assert_eq!(control.receipts().len(), 1);
+
+    let view = Recording::new(&data, u64::MAX, u64::MAX);
+    view.scratch.refuse_growth.store(1, Ordering::Relaxed);
+    let outcome = rdfc_search(&view, false, &mut control);
+    assert!(
+        matches!(outcome, Err(CanonError::Read(Refused(_)))),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        control.receipts().len(),
+        1,
+        "no receipt for a run that never began"
+    );
+    assert_eq!(view.scratch.live(), 0);
+
+    let willing = Recording::new(&data, u64::MAX, u64::MAX);
+    rdfc_search(&willing, false, &mut control).unwrap();
+    assert_eq!(control.receipts().len(), 2);
+    assert_eq!(
+        willing.scratch.live(),
+        0,
+        "the slot is returned with the run"
+    );
 }
