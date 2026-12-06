@@ -4519,7 +4519,7 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
             let ordinal = self
                 .blanks
                 .binary_search(&related)
-                .map_err(|_| CanonError::SourceInconsistent)?;
+                .map_err(|_| inconsistent())?;
             input.update(self.first_degree[ordinal].as_str().as_bytes());
         }
         Ok(input.finish())
@@ -4541,13 +4541,13 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                     return Ok(());
                 };
                 let TermRef::Iri(iri) = guard.term() else {
-                    return Err(CanonError::SourceInconsistent);
+                    return Err(inconsistent());
                 };
                 input.update(iri.as_bytes());
             }
             // `Component::slots` places only `Term` and `Sentinel` in the predicate
             // position; the annotation marker occupies the graph position.
-            Slot::AnnotationGraph(_) => return Err(CanonError::SourceInconsistent),
+            Slot::AnnotationGraph(_) => return Err(inconsistent()),
         }
         Ok(())
     }
@@ -4759,10 +4759,12 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
 
     /// The failure a view latched when it could not resolve a term. A view that
     /// could not resolve a term and latched nothing is refused as inconsistent.
+    #[cold]
+    #[inline(never)]
     fn latched_read_error(&self) -> CanonError<D::ReadError> {
         self.ds
             .read_error()
-            .map_or(CanonError::SourceInconsistent, CanonError::Read)
+            .map_or_else(inconsistent, CanonError::Read)
     }
 
     /// Walk every component once, numbering each distinct leaf and recording
@@ -5175,7 +5177,7 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
             }
             TermRef::Blank { .. } => {
                 let Some(label) = render.label(id) else {
-                    return Err(CanonError::SourceInconsistent);
+                    return Err(inconsistent());
                 };
                 memory.append_text(out, |out| write_blank(label, out))?;
                 Ok(Leaf::Written(LeafKind::Blank))
@@ -5202,10 +5204,7 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                 };
                 let TermRef::Iri(dt) = datatype_guard.term() else {
                     // A caller-implemented view can name a non-IRI datatype.
-                    if let Cow::Owned(rendered) = rendered {
-                        memory.release_string(rendered)?;
-                    }
-                    return Err(CanonError::SourceInconsistent);
+                    return Err(refuse_inconsistent_datatype(rendered, memory));
                 };
                 memory.append_text(out, |out| {
                     write_literal_rdfc12_v3(
@@ -5282,7 +5281,7 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
             if let Cow::Owned(text) = rewritten {
                 memory.release_string(text)?;
             }
-            return Err(CanonError::SourceInconsistent);
+            return Err(inconsistent());
         }
         Ok(rewritten)
     }
@@ -5621,6 +5620,30 @@ fn fixed_label_order(left: &str, right: &str) -> Ordering {
                 .chain(b"_:".iter().copied())
                 .chain(left.bytes()),
         )
+}
+
+/// The refusal of a source that contradicts itself. Out of line so the
+/// engine's hot paths carry a call, not the construction.
+#[cold]
+#[inline(never)]
+const fn inconsistent<E>() -> CanonError<E> {
+    CanonError::SourceInconsistent
+}
+
+/// Refuse a literal whose datatype is not an IRI, returning the lexical form's
+/// admitted storage first. Out of line like [`inconsistent`].
+#[cold]
+#[inline(never)]
+fn refuse_inconsistent_datatype<E, S: Admission + ?Sized>(
+    rendered: Cow<'_, str>,
+    memory: &mut Memory<'_, S>,
+) -> CanonError<E> {
+    if let Cow::Owned(rendered) = rendered
+        && let Err(error) = memory.release_string(rendered)
+    {
+        return CanonError::Storage(error);
+    }
+    CanonError::SourceInconsistent
 }
 
 /// A **lazy** permutation generator, exhaustive by default (identity first, then
