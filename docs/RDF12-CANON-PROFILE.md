@@ -494,12 +494,12 @@ default, which keeps the original limit and lifetimes.
   frame's digest input, each permutation group's position vector, candidate and
   winning paths, recursion lists and winning suffix, the stack of suspended
   frames, and, for an RDFC run through a view (including preparing a state
-  and reusing one), the receipt slot and exact graph name. The receipt
-  storage is reserved on the view's workspace before the run starts and
-  returned before the receipt is final; a refusal of the reservation starts
-  no run and records no receipt, and a refusal of the return makes the run
-  fail with the provider's own refusal and records it as not completed.
-  Receipts the caller keeps afterwards are not charged. A group keeps one
+  and reusing one), the receipt slot and exact graph name. A run is charged one
+  receipt slot when the receipt list has spare capacity, and the list's growth
+  when it is full, never the receipts it already holds. The receipt storage is
+  reserved on the view's workspace before the run starts and returned before
+  the receipt is final; a refusal of the reservation starts no run and records
+  no receipt. Receipts the caller keeps afterwards are not charged. A group keeps one
   path and one recursion buffer for its permutations, so an attempt
   allocates nothing once the longest has been seen.
 - `CanonicalizationControl::with_rdfc_search_admission` selects all four.
@@ -523,10 +523,10 @@ composite literal that names a blank the search never issued, the last during
 output. A predicate outside related-blank hashing is not checked, so that the
 per-line path carries no extra test.
 
-When the return of the receipt charge is refused, the provider's refusal to return
-the receipt's charge replaces an otherwise successful result with that
-refusal; a run that has already failed keeps its own error, for example
-`CanonError::Stopped`, and records an incomplete receipt.
+When the provider refuses the return of the receipt charge, a run that
+otherwise succeeded fails with the provider's own refusal, and a run that had
+already failed keeps its own error, for example `CanonError::Stopped`; either
+way the receipt is recorded as not completed.
 Receipt storage of composite operations and of the nested-refinement and
 complete-state runs is fallible but not charged to the search account, and a
 non-RDFC run charges no receipt.

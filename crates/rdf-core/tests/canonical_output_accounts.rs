@@ -2842,6 +2842,11 @@ fn a_reused_control_is_charged_no_more_than_a_fresh_one() {
         let exact = Recording::with_shared_limit(&data, peak);
         rdfc_search(&exact, false, &mut control).unwrap();
         assert_eq!(control.receipts().len(), runs + 1, "{name}");
+        assert_eq!(
+            exact.scratch.live(),
+            0,
+            "{name}: a reused run returns its charge"
+        );
         let mut control = held(runs);
         let tight = Recording::with_shared_limit(&data, peak - 1);
         assert!(
