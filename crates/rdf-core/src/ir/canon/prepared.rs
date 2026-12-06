@@ -622,9 +622,11 @@ pub fn prepare_canon_view<D: FallibleDatasetView + ContentIdentified>(
     request: CanonRequest<'_>,
     control: &mut CanonicalizationControl<'_>,
 ) -> PreparedResult<D, PreparedCanon<D::Id>> {
-    control.run(
+    control.run_in_view(
+        view,
         request.search(CanonOutput::Document),
         storage_refusal,
+        |cause| PreparedCanonError::View(ViewCanonError::Refused(CanonError::Read(cause))),
         |run| {
             settle(checkpointed_drain(view, |view| {
                 prepare_run(view, request, run)
@@ -744,9 +746,11 @@ pub fn try_canonicalize_prepared_view<D: FallibleDatasetView + ContentIdentified
     prepared: &PreparedCanon<D::Id>,
     control: &mut CanonicalizationControl<'_>,
 ) -> PreparedResult<D, Canonicalized<D::Id>> {
-    control.run(
+    control.run_in_view(
+        view,
         request.search(CanonOutput::Document),
         storage_refusal,
+        |cause| PreparedCanonError::View(ViewCanonError::Refused(CanonError::Read(cause))),
         |run| {
             settle(checkpointed_drain(view, |view| {
                 check(view, request, prepared, run)?;
@@ -783,9 +787,11 @@ pub fn try_digest_prepared_view<D: FallibleDatasetView + ContentIdentified>(
     prepared: &PreparedCanon<D::Id>,
     control: &mut CanonicalizationControl<'_>,
 ) -> PreparedResult<D, ContentDigest> {
-    control.run(
+    control.run_in_view(
+        view,
         request.search(CanonOutput::Sha256Digest),
         storage_refusal,
+        |cause| PreparedCanonError::View(ViewCanonError::Refused(CanonError::Read(cause))),
         |run| {
             settle(checkpointed_drain(view, |view| {
                 check(view, request, prepared, run)?;
@@ -821,9 +827,11 @@ pub fn try_blake3_prepared_view<D: FallibleDatasetView + ContentIdentified>(
     prepared: &PreparedCanon<D::Id>,
     control: &mut CanonicalizationControl<'_>,
 ) -> PreparedResult<D, [u8; 32]> {
-    control.run(
+    control.run_in_view(
+        view,
         request.search(CanonOutput::Blake3Digest),
         storage_refusal,
+        |cause| PreparedCanonError::View(ViewCanonError::Refused(CanonError::Read(cause))),
         |run| {
             settle(checkpointed_drain(view, |view| {
                 check(view, request, prepared, run)?;
@@ -858,9 +866,11 @@ pub fn try_lines_digest_prepared_view<D: FallibleDatasetView + ContentIdentified
     prepared: &PreparedCanon<D::Id>,
     control: &mut CanonicalizationControl<'_>,
 ) -> PreparedResult<D, Digest32> {
-    control.run(
+    control.run_in_view(
+        view,
         request.search(CanonOutput::LinesDigest),
         storage_refusal,
+        |cause| PreparedCanonError::View(ViewCanonError::Refused(CanonError::Read(cause))),
         |run| {
             settle(checkpointed_drain(view, |view| {
                 check(view, request, prepared, run)?;

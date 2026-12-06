@@ -29,6 +29,8 @@ where
             if bytes == 0 {
                 return Ok(());
             }
+            // INVARIANT: the factory is taken only here, and a refused factory sets
+            // `failure`, which the first check above reports before any retry.
             let factory = self
                 .factory
                 .take()
@@ -38,6 +40,7 @@ where
                 StorageError::AdmissionFailed
             })?);
         }
+        // INVARIANT: the branch above left `reservation` set or returned.
         super::ownership::resize_reservation(
             self.reservation
                 .as_mut()
@@ -85,6 +88,11 @@ where
     ) -> Result<T, CanonError<R::Error>> {
         let result = Memory::new(&mut self).try_scope(operation);
         result.map_err(|error| self.restore(error))
+    }
+
+    /// The provider's own refusal of this grant, if it refused one.
+    pub(super) fn take_failure(&mut self) -> Option<R::Error> {
+        self.failure.take()
     }
 
     /// Restore a callback's original provider refusal before crossing another
