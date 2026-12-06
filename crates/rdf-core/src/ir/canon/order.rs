@@ -88,6 +88,41 @@ pub(super) fn bracketed_head_key(iri: &[u8]) -> [u8; HEAD] {
     key
 }
 
+/// [`HEAD`] bytes of a clean IRI's spelling, `<`, the IRI, `>` and a space,
+/// starting `offset` bytes in and padded with zero bytes past its end,
+/// without writing it.
+///
+/// The spelling never holds a `>` before its last two bytes, so no spelling is
+/// a proper prefix of another, and the padded key orders as the spelling does.
+pub(super) fn bracketed_key_at(iri: &[u8], offset: usize) -> [u8; HEAD] {
+    if offset == 0 {
+        return bracketed_head_key(iri);
+    }
+    let mut key = [0; HEAD];
+    let total = iri.len() + 3;
+    let end = offset.saturating_add(HEAD).min(total);
+    if offset >= end {
+        return key;
+    }
+    // Spelling byte `at` is `<` at 0, `iri[at - 1]` up to the IRI's end, then
+    // `>` and a space.
+    let body = (iri.len() + 1).min(end);
+    if offset == 0 {
+        key[0] = b'<';
+    }
+    let from = offset.max(1);
+    if from < body {
+        let slot = from - offset;
+        key[slot..slot + (body - from)].copy_from_slice(&iri[from - 1..body - 1]);
+    }
+    for (at, byte) in [(iri.len() + 1, b'>'), (iri.len() + 2, b' ')] {
+        if (offset..end).contains(&at) {
+            key[at - offset] = byte;
+        }
+    }
+    key
+}
+
 /// Every symbol's head key, read by `key_of` into an array admitted at its
 /// exact length, so no growth copy is ever held beside it.
 ///
@@ -481,12 +516,54 @@ impl<Id: Copy + Eq + std::hash::Hash> Symbols<Id> {
         text: &str,
         memory: &mut Memory<'_, S>,
     ) -> Result<(u32, Meta), StorageError> {
-        let symbol = symbol_number(self.reps.len())?;
         let aligned = leaf_aligned(kind, clean, text);
-        let meta = Meta::new(text.len(), kind, clean, rewritten, aligned);
-        self.max_len = self.max_len.max(text.len() + 1);
+        self.push_numbered(
+            id,
+            kind,
+            clean,
+            rewritten,
+            text,
+            text.len(),
+            aligned,
+            memory,
+        )
+    }
+
+    /// Number a newly seen clean IRI of `iri_len` bytes without its spelling in
+    /// hand: nothing in it is escaped, so it is `<`, the IRI and `>`, it is
+    /// aligned, and none of it is kept.
+    pub(super) fn push_clean_iri<S: Admission + ?Sized>(
+        &mut self,
+        id: Id,
+        iri_len: usize,
+        memory: &mut Memory<'_, S>,
+    ) -> Result<(u32, Meta), StorageError> {
+        let len = iri_len.checked_add(2).ok_or(StorageError::SizeOverflow)?;
+        self.push_numbered(id, Kind::Iri, true, false, "", len, true, memory)
+    }
+
+    /// The one body of numbering a leaf, whether or not its text is in hand:
+    /// `len` is the spelling's length, and `text` is kept only when `rewritten`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one body behind two entry points"
+    )]
+    fn push_numbered<S: Admission + ?Sized>(
+        &mut self,
+        id: Id,
+        kind: Kind,
+        clean: bool,
+        rewritten: bool,
+        text: &str,
+        len: usize,
+        aligned: bool,
+        memory: &mut Memory<'_, S>,
+    ) -> Result<(u32, Meta), StorageError> {
+        let symbol = symbol_number(self.reps.len())?;
+        let meta = Meta::new(len, kind, clean, rewritten, aligned);
+        self.max_len = self.max_len.max(len + 1);
         if meta.len_field() == LONG {
-            let len = u64::try_from(text.len()).map_err(|_| StorageError::SizeOverflow)?;
+            let len = u64::try_from(len).map_err(|_| StorageError::SizeOverflow)?;
             push_bounded(memory, &mut self.long_lens, (symbol, len))?;
         }
         if rewritten {
@@ -562,6 +639,111 @@ impl Ranked {
     }
 }
 
+/// A tied run of at most this many symbols is settled by the comparator; a
+/// longer one is offered to the refinement first.
+const REFINE_RUN: usize = 8;
+
+/// A run this short is ordered by insertion; a longer one by a radix pass.
+const RADIX_RUN: usize = 64;
+
+/// Order `heads` by their keys, bytewise, in place.
+///
+/// An in-place most-significant-byte radix sort (an "American flag" sort): each
+/// pass counts the byte at `depth`, moves every entry to its bucket by cycles
+/// of swaps, and orders each bucket by the next byte. A byte every entry of a
+/// run agrees on is skipped without moving anything, which is the common case
+/// for spellings that share a long prefix, and a short run is ordered by
+/// insertion. No key is compared whole, so a pass costs a count and a move per
+/// entry instead of `log n` comparisons of 32 bytes. Entries with equal keys end
+/// in no particular order, as with any unstable sort, and the caller orders them
+/// by what the key does not hold. The depth of the recursion is at most [`HEAD`].
+fn sort_heads(heads: &mut [Head], mut depth: usize) {
+    loop {
+        if depth >= HEAD || heads.len() < 2 {
+            return;
+        }
+        if heads.len() <= RADIX_RUN {
+            for at in 1..heads.len() {
+                let mut to = at;
+                while to > 0 && heads[to - 1].0[depth..] > heads[to].0[depth..] {
+                    heads.swap(to - 1, to);
+                    to -= 1;
+                }
+            }
+            return;
+        }
+        let mut counts = [0_u32; 256];
+        for head in &*heads {
+            counts[usize::from(head.0[depth])] += 1;
+        }
+        let first = usize::from(heads[0].0[depth]);
+        if counts[first] as usize == heads.len() {
+            depth += 1;
+            continue;
+        }
+        let mut starts = [0_usize; 256];
+        let mut total = 0;
+        for (start, count) in starts.iter_mut().zip(&counts) {
+            *start = total;
+            total += *count as usize;
+        }
+        let mut next = starts;
+        for bucket in 0..256 {
+            let end = starts[bucket] + counts[bucket] as usize;
+            while next[bucket] < end {
+                let target = usize::from(heads[next[bucket]].0[depth]);
+                if target == bucket {
+                    next[bucket] += 1;
+                } else {
+                    heads.swap(next[bucket], next[target]);
+                    next[target] += 1;
+                }
+            }
+        }
+        for bucket in 0..256 {
+            let (start, count) = (starts[bucket], counts[bucket] as usize);
+            if count > 1 {
+                sort_heads(&mut heads[start..start + count], depth + 1);
+            }
+        }
+        return;
+    }
+}
+
+/// How many leading heads share the first one's key.
+fn equal_key_run(heads: &[Head]) -> usize {
+    let key = heads[0].0;
+    heads.iter().take_while(|head| head.0 == key).count()
+}
+
+/// Order a run of symbols whose keys tie by `compare`, which may fail.
+fn sort_tied<Id: Copy + Eq + std::hash::Hash, E, S: Admission + ?Sized>(
+    symbols: &Symbols<Id>,
+    memory: &mut Memory<'_, S>,
+    run: &mut [Head],
+    compare: &mut impl FnMut(&Symbols<Id>, &mut Memory<'_, S>, u32, u32) -> Result<Ordering, E>,
+) -> Result<(), E> {
+    match run {
+        [] | [_] => return Ok(()),
+        // The common tie is one pair: one comparison and a swap.
+        [first, second] => {
+            if first.1 != second.1
+                && compare(symbols, memory, first.1, second.1)? == Ordering::Greater
+            {
+                std::mem::swap(first, second);
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+    try_sort_unstable_by(run, |a, b| {
+        if a.1 == b.1 {
+            return Ok(Ordering::Equal);
+        }
+        compare(symbols, memory, a.1, b.1)
+    })
+}
+
 /// Order all symbols by their text and give equal text one dense rank.
 ///
 /// `heads` holds every symbol's head key (see [`head_keys`]). They are sorted
@@ -570,6 +752,11 @@ impl Ranked {
 /// the fallible sort, so a failure is returned as it was met. Only two symbols
 /// of equal keys are compared again when equal text is grouped. The head keys
 /// are released before this returns.
+///
+/// A run of more than [`REFINE_RUN`] tied keys is first offered to `refine`,
+/// which may replace the keys of the run, in place, by keys that order it
+/// further and returns whether it did; what still ties afterwards is ordered by
+/// `compare`.
 ///
 /// On return each symbol's
 /// entry in `symbols` is its rank, and the result lists, per rank, the symbol that
@@ -589,25 +776,26 @@ pub(super) fn rank<
     memory: &mut Memory<'_, S>,
     mut heads: Vec<Head>,
     mut compare: impl FnMut(&Symbols<Id>, &mut Memory<'_, S>, u32, u32) -> Result<Ordering, E>,
+    mut refine: impl FnMut(&Symbols<Id>, &mut Memory<'_, S>, &mut [Head]) -> Result<bool, E>,
 ) -> Result<Ranked, E> {
     let count = symbols.count();
     debug_assert_eq!(heads.len(), count, "every symbol has a head key");
-    heads.sort_unstable_by_key(|head| head.0);
+    sort_heads(&mut heads, 0);
     let mut start = 0;
     while start < heads.len() {
-        let key = heads[start].0;
-        let end = start
-            + heads[start..]
-                .iter()
-                .take_while(|head| head.0 == key)
-                .count();
-        if end - start > 1 {
-            try_sort_unstable_by(&mut heads[start..end], |a, b| {
-                if a.1 == b.1 {
-                    return Ok(Ordering::Equal);
-                }
-                compare(symbols, memory, a.1, b.1)
-            })?;
+        let end = start + equal_key_run(&heads[start..]);
+        if end - start > REFINE_RUN && refine(symbols, memory, &mut heads[start..end])? {
+            // The run shares its head, so `refine` replaced each key by one that
+            // orders the run; what still ties is settled by `compare` below.
+            sort_heads(&mut heads[start..end], 0);
+            let mut at = start;
+            while at < end {
+                let stop = at + equal_key_run(&heads[at..end]);
+                sort_tied(symbols, memory, &mut heads[at..stop], &mut compare)?;
+                at = stop;
+            }
+        } else {
+            sort_tied(symbols, memory, &mut heads[start..end], &mut compare)?;
         }
         start = end;
     }
@@ -940,6 +1128,78 @@ mod tests {
         }
     }
 
+    /// A key taken `offset` bytes into a clean IRI's spelling equals the key of
+    /// that spelling's remainder, for every length and offset around the head
+    /// and past the spelling's end, so a refined run is ordered as the written
+    /// spellings are.
+    #[test]
+    fn a_clean_iri_key_at_an_offset_equals_the_key_of_the_written_remainder() {
+        for len in 0..=2 * HEAD + 4 {
+            let iri: String = (0..len)
+                .map(|at| char::from(b'a' + (at % 26) as u8))
+                .collect();
+            let spelled = format!("<{iri}> ");
+            for offset in 0..=spelled.len() + HEAD {
+                let rest = spelled.as_bytes().get(offset..).unwrap_or_default();
+                assert_eq!(
+                    bracketed_key_at(iri.as_bytes(), offset),
+                    head_key(rest),
+                    "an IRI of {len} bytes at offset {offset}"
+                );
+            }
+        }
+    }
+
+    /// The radix ordering of head keys equals the bytewise order of the keys and
+    /// keeps every entry, on runs below and above the insertion cutoff, keys that
+    /// share a long prefix or differ only in their last byte, and heavy
+    /// duplication. It protects the order every rank is built on.
+    #[test]
+    fn the_radix_ordering_of_head_keys_equals_the_bytewise_order() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for (count, shared, alphabet) in [
+            (0, 0, 2),
+            (1, 0, 2),
+            (RADIX_RUN, 5, 3),
+            (RADIX_RUN + 1, 5, 3),
+            (5_000, 0, 256),
+            (5_000, 23, 10),
+            (5_000, 31, 2),
+            (5_000, 32, 2),
+            (20_000, 9, 4),
+        ] {
+            let mut heads: Vec<Head> = (0..count)
+                .map(|symbol| {
+                    let mut key = [b'p'; HEAD];
+                    for byte in &mut key[shared..] {
+                        *byte = u8::try_from(next() % alphabet).unwrap();
+                    }
+                    (key, u32::try_from(symbol).unwrap())
+                })
+                .collect();
+            let mut expected: Vec<[u8; HEAD]> = heads.iter().map(|head| head.0).collect();
+            expected.sort_unstable();
+            sort_heads(&mut heads, 0);
+            assert_eq!(
+                heads.iter().map(|head| head.0).collect::<Vec<_>>(),
+                expected,
+                "{count} keys sharing {shared} bytes over {alphabet} values"
+            );
+            let mut symbols: Vec<u32> = heads.iter().map(|head| head.1).collect();
+            symbols.sort_unstable();
+            assert!(
+                symbols.iter().copied().eq(0..u32::try_from(count).unwrap()),
+                "every entry is kept once"
+            );
+        }
+    }
+
     /// Rank `leaves` (each spelled with its trailing space) after the six fixed
     /// symbols, comparing full spellings; the ranks in symbol order, and how
     /// many comparisons ranking made.
@@ -967,10 +1227,16 @@ mod tests {
         })
         .unwrap();
         let mut compares = 0;
-        rank::<u32, StorageError, _>(&mut symbols, &mut memory, heads, |_, _, a, b| {
-            compares += 1;
-            Ok(spellings[a as usize].cmp(&spellings[b as usize]))
-        })
+        rank::<u32, StorageError, _>(
+            &mut symbols,
+            &mut memory,
+            heads,
+            |_, _, a, b| {
+                compares += 1;
+                Ok(spellings[a as usize].cmp(&spellings[b as usize]))
+            },
+            |_, _, _| Ok(false),
+        )
         .unwrap();
         let ranks = (0..u32::try_from(spellings.len()).unwrap())
             .map(|symbol| symbols.rank_of(symbol))
@@ -1076,8 +1342,11 @@ mod tests {
             Ok(head_key(texts[symbol as usize].as_bytes()))
         })
         .unwrap();
-        let ranked =
-            rank::<u32, StorageError, _>(&mut symbols, &mut memory, heads, |s, _, a, b| {
+        let ranked = rank::<u32, StorageError, _>(
+            &mut symbols,
+            &mut memory,
+            heads,
+            |s, _, a, b| {
                 for symbol in [a, b] {
                     assert_eq!(
                         s.meta_of(symbol).bits(),
@@ -1087,8 +1356,10 @@ mod tests {
                     ranked_reads += 1;
                 }
                 Ok(texts[a as usize].cmp(texts[b as usize]))
-            })
-            .unwrap();
+            },
+            |_, _, _| Ok(false),
+        )
+        .unwrap();
         assert!(ranked_reads > 0);
         let mut distinct: Vec<&str> = texts.to_vec();
         distinct.sort_unstable();

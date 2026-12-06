@@ -17,7 +17,7 @@
 //! * `PURRDF_CANON_ALLOC_PRE_OUTPUT_LARGE=1` also measures the pre-output peak
 //!   at that added size (routine sizes always measure it).
 //! * `PURRDF_CANON_ALLOC_CALLS=<shape>:<n>` skips the rows and runs only `n`
-//!   flat document calls over the `reifier` (32,768 lines, sorted) or `collision`
+//!   flat document calls over the `reifier` (32,768 lines, sorted), the `blank_free_*`, `reifier_large_*` and `shared_prefix_*` shapes at 131,072 lines (`sorted` or `unsorted`), or `collision`
 //!   fixture, so an external instruction counter can compare `n` calls with none.
 
 use std::sync::Arc;
@@ -448,6 +448,12 @@ fn calls(spec: &str) {
     let n: usize = n.parse().expect("n is an integer");
     let ds: Arc<RdfDataset> = match shape {
         "reifier" => load::reifier(32_768, 1, load::Order::Sorted).dataset,
+        "reifier_large_sorted" => load::reifier(131_072, 1, load::Order::Sorted).dataset,
+        "reifier_large_unsorted" => load::reifier(131_072, 1, load::Order::Unsorted).dataset,
+        "blank_free_sorted" => load::blank_free(131_072, 1, load::Order::Sorted).dataset,
+        "blank_free_unsorted" => load::blank_free(131_072, 1, load::Order::Unsorted).dataset,
+        "shared_prefix_sorted" => load::shared_prefix(131_072, load::Order::Sorted).dataset,
+        "shared_prefix_unsorted" => load::shared_prefix(131_072, load::Order::Unsorted).dataset,
         "collision" => Arc::new(collision()),
         other => panic!("unknown shape {other}"),
     };

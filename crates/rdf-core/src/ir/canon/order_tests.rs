@@ -884,6 +884,24 @@ fn shared_heads(apart: bool) -> Table {
     t.build()
 }
 
+/// Clean IRIs that share 77 bytes, so every head key ties and the run is long
+/// enough to be refined past the common prefix. Some are prefixes of others
+/// and one is the prefix alone.
+fn shared_prefix_run() -> Table {
+    let mut t = TableBuilder::new();
+    let p = t.iri(P);
+    let o = t.iri("http://example.org/object");
+    let prefix = format!("http://example.org/{}/", "q".repeat(57));
+    assert_eq!(prefix.len(), 77, "the prefix outruns the 32-byte head");
+    let mut tails: Vec<String> = (0..24).map(|k| k.to_string()).collect();
+    tails.extend(["", "1/a", "1/", "z"].map(String::from));
+    for tail in tails {
+        let s = t.iri(&format!("{prefix}{tail}"));
+        t.quad(s, p, o, None);
+    }
+    t.build()
+}
+
 /// Rank the symbols of `view` with the comparator a run uses and check every
 /// pair of ranks against comparator C's verdict on the two spellings, read
 /// before any rank replaced the metadata C needs. Returns how many comparisons
@@ -916,10 +934,16 @@ fn ranks_agree_with_c<D: DatasetView>(view: &D) -> usize {
         })
         .expect("every head key reads");
         let mut compares = 0;
-        order::rank(&mut symbols, memory, heads, |symbols, memory, a, b| {
-            compares += 1;
-            state.compare_symbols(symbols, memory, a, b, &mut first, &mut second)
-        })
+        order::rank(
+            &mut symbols,
+            memory,
+            heads,
+            |symbols, memory, a, b| {
+                compares += 1;
+                state.compare_symbols(symbols, memory, a, b, &mut first, &mut second)
+            },
+            |symbols, memory, run| state.refine_clean_iri_run(symbols, memory, run),
+        )
         .expect("the symbols rank");
         for a in 0..count {
             for b in 0..count {
@@ -948,6 +972,7 @@ fn head_key_ranking_with_tie_refinement_equals_comparator_c() {
     for seed in 0..96_u64 {
         ranks_agree_with_c(&generated(seed));
     }
+    ranks_agree_with_c(&shared_prefix_run());
     let tied = ranks_agree_with_c(&shared_heads(false));
     let apart = ranks_agree_with_c(&shared_heads(true));
     assert!(
@@ -976,6 +1001,25 @@ fn a_read_failure_while_ties_are_refined_is_refused_with_the_source_failure() {
     );
     for at in 1..=tied_reads {
         let mut table = shared_heads(false);
+        table.fail_at = Some(at);
+        assert_eq!(
+            document(&table),
+            Err(CanonError::Read(TableFault)),
+            "a failure at resolution {at} must be the run's result"
+        );
+    }
+}
+
+/// A run of clean IRIs that is re-keyed past its common prefix gives the
+/// oracle's document, and a read failure at any resolution while it is re-keyed
+/// is the run's result. It protects the refinement's order and failure path.
+#[test]
+fn a_clean_iri_run_is_refined_past_its_prefix_and_a_read_failure_is_refused() {
+    let table = shared_prefix_run();
+    assert_eq!(document(&table).unwrap(), oracle(&shared_prefix_run()));
+    let reads = table.reads.get();
+    for at in 1..=reads {
+        let mut table = shared_prefix_run();
         table.fail_at = Some(at);
         assert_eq!(
             document(&table),

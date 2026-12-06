@@ -413,6 +413,14 @@ fn load_benches(c: &mut Bench) {
             "reifier order=unsorted",
             load::reifier(lines, 1, load::Order::Unsorted),
         ),
+        (
+            "shared_prefix",
+            load::shared_prefix(lines, load::Order::Sorted),
+        ),
+        (
+            "shared_prefix order=unsorted",
+            load::shared_prefix(lines, load::Order::Unsorted),
+        ),
     ] {
         let ds = loaded.dataset;
         let doc = borrowed_route(&*ds, hash);
