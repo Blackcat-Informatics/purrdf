@@ -493,7 +493,17 @@ impl<'a> CanonicalizationControl<'a> {
         }
         let mut run = SearchRun::new(self.policy, self.stop);
         run.admit = self.admit;
-        let result = operation(&run);
+        let mut result = operation(&run);
+        if charged {
+            // The receipt's charge is returned before the receipt is final, so a
+            // refused return is part of the outcome the receipt records. An
+            // original failure keeps its cause; the grant's owner still returns
+            // the whole reservation when it drops.
+            let live = memory.admitted_bytes();
+            if let Err(error) = memory.release_bytes(live) {
+                result = result.and_then(|_| Err(storage_error(error)));
+            }
+        }
         // A complete-state run admits all of its source work under a single
         // scoped owner. Receipt growth must not add a detached allocation
         // to that working set. Preserve an original refusal if both fail.
@@ -515,12 +525,6 @@ impl<'a> CanonicalizationControl<'a> {
             }),
         });
         self.last_rdfc_refusal = run.rdfc_refusal.get();
-        if charged {
-            // A refused refund leaves the grant to its owner, which returns it
-            // whole when it drops; it is not a failure of the canonical run.
-            let live = memory.admitted_bytes();
-            let _ = memory.release_bytes(live);
-        }
         result
     }
 

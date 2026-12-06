@@ -175,6 +175,10 @@ struct Account {
     refuse_growth: AtomicU64,
     /// The largest size a reservation still held when it was dropped.
     residual: AtomicU64,
+    /// The number of shrink requests received, counted from one.
+    shrinks: AtomicU64,
+    /// Refuse the shrink request with this number; zero refuses none.
+    refuse_shrink: AtomicU64,
 }
 
 impl Account {
@@ -187,6 +191,8 @@ impl Account {
             growths: AtomicU64::new(0),
             refuse_growth: AtomicU64::new(0),
             residual: AtomicU64::new(0),
+            shrinks: AtomicU64::new(0),
+            refuse_shrink: AtomicU64::new(0),
         })
     }
     fn max(&self) -> u64 {
@@ -252,6 +258,12 @@ impl WorkspaceReservation for Reservation {
         if bytes > self.bytes {
             let growth = self.account.growths.fetch_add(1, Ordering::Relaxed) + 1;
             if growth == self.account.refuse_growth.load(Ordering::Relaxed) {
+                return Err(Refused(requested));
+            }
+        }
+        if bytes < self.bytes {
+            let shrink = self.account.shrinks.fetch_add(1, Ordering::Relaxed) + 1;
+            if shrink == self.account.refuse_shrink.load(Ordering::Relaxed) {
                 return Err(Refused(requested));
             }
         }
@@ -2730,4 +2742,47 @@ fn a_refused_receipt_slot_refuses_preparation_and_reuse_without_a_receipt() {
     );
     try_canonicalize_prepared_view(&identified(&data), request, &prepared, &mut control).unwrap();
     assert_eq!(control.receipts().len(), 2);
+}
+
+// -----------------------------------------------------------------------------
+// The receipt's charge is returned before the receipt is final.
+// -----------------------------------------------------------------------------
+
+/// A provider that refuses the shrink returning the receipt's charge turns an
+/// otherwise successful run into the typed storage refusal, and the receipt
+/// records the run as not completed; the account still ends level once the grant
+/// drops. The willing provider returns the document and a completed receipt.
+#[test]
+fn a_refused_return_of_the_receipt_charge_is_the_runs_typed_refusal() {
+    let data = hostile_ring();
+    let selected = quiet().with_rdfc_search_admission();
+
+    let willing = Recording::new(&data, u64::MAX, u64::MAX);
+    let mut control = selected.fork();
+    let expected = rdfc_search(&willing, false, &mut control).unwrap();
+    let [receipt] = control.receipts() else {
+        panic!("one receipt per run");
+    };
+    assert!(receipt.completed, "the willing provider completes the run");
+    let shrinks = willing.scratch.shrinks.load(Ordering::Relaxed);
+    assert!(shrinks > 0);
+
+    // The receipt's charge is the last thing a run returns, so it is the last
+    // shrink the provider sees.
+    let view = Recording::new(&data, u64::MAX, u64::MAX);
+    view.scratch.refuse_shrink.store(shrinks, Ordering::Relaxed);
+    let mut control = selected.fork();
+    let outcome = rdfc_search(&view, false, &mut control);
+    assert!(
+        matches!(outcome, Err(CanonError::Storage(_))),
+        "{outcome:?} for {expected}"
+    );
+    let [receipt] = control.receipts() else {
+        panic!("one receipt per run");
+    };
+    assert!(
+        !receipt.completed,
+        "a refused return is not a completed run"
+    );
+    assert_eq!(view.scratch.live(), 0, "the grant returns whole on drop");
 }

@@ -494,11 +494,14 @@ default, which keeps the original limit and lifetimes.
   frame's digest input, each permutation group's position vector, candidate and
   winning paths, recursion lists and winning suffix, the stack of suspended
   frames, and, for an RDFC run through a view (including preparing a state
-  and reusing one), the receipt slot and exact graph name. The receipt storage is reserved on the view's workspace before the run
-  starts and returned when it ends; a refusal there starts no run and records no
-  receipt. Receipts the caller keeps afterwards are not charged. A
-  group keeps one path and one recursion buffer for its permutations, so an
-  attempt allocates nothing once the longest has been seen.
+  and reusing one), the receipt slot and exact graph name. The receipt
+  storage is reserved on the view's workspace before the run starts and
+  returned before the receipt is final; a refusal of the reservation starts
+  no run and records no receipt, and a refusal of the return makes the run
+  fail with the typed storage refusal and records it as not completed.
+  Receipts the caller keeps afterwards are not charged. A group keeps one
+  path and one recursion buffer for its permutations, so an attempt
+  allocates nothing once the longest has been seen.
 - `CanonicalizationControl::with_rdfc_search_admission` selects all four.
   A run under a bounded search account then either succeeds with all of its
   search storage charged or returns a typed storage refusal, and the account is
