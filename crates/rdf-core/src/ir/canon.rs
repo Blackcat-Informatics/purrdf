@@ -4022,7 +4022,7 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                     }
 
                     // 5.5–5.6: finish this related-hash group and adopt its winner.
-                    // INVARIANT: this branch is inside `if let Some(group) = frame.group.as_mut()`.
+                    // INVARIANT: this arm is inside `if let Some(group) = frame.group.as_mut()`.
                     let group = frame.group.take().expect("the active group is present");
                     charge.push_str(
                         memory,
