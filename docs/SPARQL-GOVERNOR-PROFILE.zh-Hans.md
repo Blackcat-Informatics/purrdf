@@ -327,7 +327,7 @@ sha256sum scripts/conformance-frozen/vectors-sparql-governors.sha256
 | 版本 | 变化内容 |
 |---|---|
 | 1 | 初始规则 |
-| 2 | 规则逐字节不变；嵌入表达式的 `EXISTS` 不再按每个 the pool 分块重新求值，因此其 fuel 不再依赖机器线程数 |
+| 2 | 规则逐字节不变；嵌入表达式的 `EXISTS` 不再按每个线程池分块重新求值，因此其 fuel 不再依赖机器线程数 |
 | 3 | 规则逐字节不变；答案上限和 `LIMIT` 沿经过认证的前缀单调路径下推，使行上限下的叶节点到达上限就停止扫描，而非物化全部输出。还新增 `Refused`，并把答案上限应用于 `CONSTRUCT`／`DESCRIBE` 输出陈述 |
 | 4 | 首个规则**并非**逐字节相同的版本：追加 `update-mutated-quad`，因为 SPARQL `UPDATE` 开始受 governor 管控，而修改是预算必须能够限制的工作。没有任何**查询**对此点计费 |
 | 5 | 追加 `property-function-invocation` 和 `property-function-row`，因为求值器增加了第二种由外部决定多重集大小的生产方，即从谓词位置调用的宿主关系。准入控制也开始根据关系声明的行界限为调用计价。未注册属性函数的查询不计这两个点 |

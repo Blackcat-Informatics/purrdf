@@ -35,12 +35,10 @@ A violating population scales with the results it produces, not with the focus
 count, which is the property that stops a cheap row from being a row that quietly
 stopped validating.
 
-Two residuals are excluded from those exact equalities and both are third-party:
-the pool's global injector queue, whose block boundary is periodic rather than
-per-item, and the `regex` crate's thread-sharded cache pool. Neither is a
-per-focus-node term. Each is named where it is excluded, and a compensating
-single-threaded companion measures a slope of exactly zero for the same
-constraint.
+One residual is excluded from those exact equalities and it is third-party: the
+`regex` crate's thread-sharded cache pool. It is not a per-focus-node term. It is
+named where it is excluded, and a compensating single-threaded companion measures
+a slope of exactly zero for the same constraint.
 
 Coverage is not a matter of anyone remembering to add a case. A wildcard-free
 match over the lowered constraint enum makes a newly added variant fail to

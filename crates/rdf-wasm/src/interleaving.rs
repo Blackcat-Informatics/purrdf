@@ -79,6 +79,12 @@ pub const LEDGER: &[ThreadLocal] = &[
         reason: "The pool a worker thread belongs to, set once as the thread starts; the threaded scheduler is compiled only for targets with threads, so it is absent from the shipped WASM package.",
     },
     ThreadLocal {
+        file: "crates/par/src/native/busy.rs",
+        name: "BUSY",
+        safety: Safety::NotCompiledIn,
+        reason: "How many pieces of work another thread waits on the current thread to finish; the threaded scheduler is compiled only for targets with threads, so it is absent from the shipped WASM package.",
+    },
+    ThreadLocal {
         file: "crates/shex/src/validate/matcher.rs",
         name: "SEARCH_WORK",
         safety: Safety::NotCompiledIn,

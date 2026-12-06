@@ -207,11 +207,11 @@
 //! memo's — indistinguishable from the memo saving nothing at all. So this file
 //! brackets its measured window with
 //! `purrdf_sparql_eval::set_memo_verification_enabled(false)`, broadcast to every
-//! the pool worker (see [`without_memo_verification`]) and restored immediately
+//! pool worker (see [`without_memo_verification`]) and restored immediately
 //! after; every OTHER debug test in the workspace, and every call these figures
 //! don't bracket, still runs the oracle. An instrumented run of this same fixture
 //! confirmed the shape the numbers imply: inside the measured window every one of
-//! `sh:sparql`'s 11,520 calls into `substituted` (`REPETITIONS` × (`N` + `2N`)) was
+//! `sh:sparql`'s 3,840 calls into `substituted` (`N` + `2N`) was
 //! a memo HIT — building happens once per case, entirely inside
 //! [`warm_every_worker`]'s second broadcast, ahead of the window — so the whole
 //! marginal drop is the avoided oracle recompute, at 10–14 allocations per hit
@@ -297,17 +297,16 @@
 //!   [`WholeProcessWindow`].
 //! * The shared serial runner executes cases and reporting synchronously on
 //!   the same thread, keeping runner allocation traffic outside each window.
-//!   Concurrent test requests are refused; The pool workers remain parallel.
+//!   Concurrent test requests are refused; the pool workers remain parallel.
 //! * [`FOCUS_NODES`] and its double both sit above [`PARALLEL_MIN_FOCUS_NODES`],
 //!   checked when the file compiles, and [`assert_parallel_path_is_reachable`]
 //!   refuses to report a figure from a host whose pool cannot take that path.
 //! * Every measured region is executed once, with the same arguments, BEFORE its
-//!   window opens: the pool's global pool, the thread-local SPARQL engine's plan
+//!   window opens: the default pool, the thread-local SPARQL engine's plan
 //!   cache and the allocator's arenas are all first-touch lazies.
-//! * [`measure_min`] keeps the smallest of [`REPETITIONS`] executions, because
-//!   the pool's work-stealing deque allocates a block every 63 pushes and a single
-//!   sample can read one extra. A minimum is not a tolerance: a real per-focus
-//!   term is charged to every execution and so to the minimum too.
+//! * [`measure_min`] runs each region [`REPETITIONS`] times and keeps the smallest
+//!   count; a minimum is not a tolerance, because a real per-focus term is charged
+//!   to every execution and so to the minimum too.
 //! * Both the `N` and the `2N` warm-up run TWICE, because an `N`-sized fan-out
 //!   reaches a different set of workers than a `2N`-sized one and the engine's
 //!   plan cache is a thread-local. See the warm-up block in the headline test.
@@ -813,10 +812,8 @@ impl Fixture {
 ///
 /// Warming by running the workload is therefore a RACE against which workers a
 /// chunking happens to reach, and it is one this file kept losing: a worker still
-/// cold when the window opened added its 56 to that sample, and [`measure_min`]'s
-/// minimum only removes it if at least one of the [`REPETITIONS`] samples found
-/// every worker warm. Left to chance it failed about half of a twelve-run stress
-/// on a 32-thread pool.
+/// cold when the window opened added its 56 to the measured count. Left to chance it
+/// failed about half of a twelve-run stress on a 32-thread pool.
 ///
 /// [`purrdf_par::broadcast`] does not leave it to chance: it runs the closure ONCE ON
 /// EVERY THREAD in the pool, so no worker can still be cold afterwards. Each
@@ -835,7 +832,7 @@ impl Fixture {
 /// build (several extra rewrites, charged once) still ahead of it. Left there, that
 /// build is the SAME kind of race this function already exists to close: it lands
 /// on whichever worker a later chunked pass happens to schedule its SECOND focus
-/// node onto, and the pool's work-stealing does not guarantee that is every worker
+/// node onto, and the pool's scheduling does not guarantee that is every worker
 /// before the window opens — an unlucky schedule at the smaller `N` size left a
 /// straggler's build inside the MEASURED region often enough to redden this file's
 /// headline assertion nondeterministically. Calling [`purrdf_par::broadcast`] a second
@@ -845,7 +842,8 @@ fn warm_every_worker(fixture: &Fixture, case: usize) {
     for _ in 0..2 {
         purrdf_par::broadcast(|_| {
             drop(fixture.validate_conforming(case, 1));
-        });
+        })
+        .expect("broadcast runs from outside every plan");
     }
 }
 
@@ -886,7 +884,8 @@ fn without_memo_verification<T>(operation: impl FnOnce() -> T) -> T {
     #[cfg(debug_assertions)]
     {
         purrdf_sparql_eval::set_memo_verification_enabled(false);
-        purrdf_par::broadcast(|_| purrdf_sparql_eval::set_memo_verification_enabled(false));
+        purrdf_par::broadcast(|_| purrdf_sparql_eval::set_memo_verification_enabled(false))
+            .expect("broadcast runs from outside every plan");
     }
     // `AssertUnwindSafe`, not a real `UnwindSafe` bound: `operation` only reads the
     // fixture (validation takes `&self`) and this function never inspects any state
@@ -896,7 +895,8 @@ fn without_memo_verification<T>(operation: impl FnOnce() -> T) -> T {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation));
     #[cfg(debug_assertions)]
     {
-        purrdf_par::broadcast(|_| purrdf_sparql_eval::set_memo_verification_enabled(true));
+        purrdf_par::broadcast(|_| purrdf_sparql_eval::set_memo_verification_enabled(true))
+            .expect("broadcast runs from outside every plan");
         purrdf_sparql_eval::set_memo_verification_enabled(true);
     }
     match result {
@@ -1204,7 +1204,8 @@ fn warm_every_worker_governed(case: usize) {
     for _ in 0..2 {
         purrdf_par::broadcast(|_| {
             drop(one.validate(case));
-        });
+        })
+        .expect("broadcast runs from outside every plan");
     }
 }
 
@@ -1532,7 +1533,8 @@ fn warm_every_worker_fallback(fixture: &FallbackFixture) {
     for _ in 0..2 {
         purrdf_par::broadcast(|_| {
             drop(fixture.validate_conforming(1));
-        });
+        })
+        .expect("broadcast runs from outside every plan");
     }
 }
 

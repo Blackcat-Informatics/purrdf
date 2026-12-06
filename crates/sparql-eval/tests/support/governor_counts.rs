@@ -336,7 +336,7 @@ fn worker_sample(threads: usize, target: usize) {
     assert!(target < threads);
     assert!(
         purrdf_par::current_thread_index().is_none(),
-        "the external caller must block on broadcast, not steal worker tasks"
+        "the external caller must block on broadcast, not run worker tasks"
     );
     let caller = std::thread::current().id();
     let expected = worker_work();

@@ -34,6 +34,13 @@ fn chunk_of<T>(items: &[T], chunk_len: usize, index: usize) -> &[T] {
 /// `f` runs concurrently with itself; it communicates through shared state of its own.
 /// A panic in `f` stops the indexes not yet claimed and is resumed on the caller after the
 /// running ones finish.
+///
+/// # Panics
+///
+/// Resumes a panic raised by a closure, after the running chunks finish. Called from a
+/// thread outside every pool it starts the default pool on first use, and panics if the
+/// operating system refuses a worker thread; call [`init`](crate::init) at startup to get
+/// that failure as an error instead.
 pub fn for_each_index(count: usize, f: impl Fn(usize) + Sync) {
     run_region(count, &|claimer: &Claimer<'_>| {
         while let Some(index) = claimer.claim() {
@@ -47,6 +54,13 @@ pub fn for_each_index(count: usize, f: impl Fn(usize) + Sync) {
 ///
 /// Which indexes ran before a break is a scheduling matter, so a caller that must pick among
 /// failures records each one's index and selects by index itself.
+///
+/// # Panics
+///
+/// Resumes a panic raised by a closure, after the running chunks finish. Called from a
+/// thread outside every pool it starts the default pool on first use, and panics if the
+/// operating system refuses a worker thread; call [`init`](crate::init) at startup to get
+/// that failure as an error instead.
 pub fn for_each_until<T: Sync>(items: &[T], f: impl Fn(usize, &T) -> ControlFlow<()> + Sync) {
     run_region(items.len(), &|claimer: &Claimer<'_>| {
         while let Some(index) = claimer.claim() {
@@ -60,6 +74,13 @@ pub fn for_each_until<T: Sync>(items: &[T], f: impl Fn(usize, &T) -> ControlFlow
 
 /// Map each chunk of `chunk_len` consecutive items to a value; the values come back in chunk
 /// order. `f` receives the chunk's index and the chunk. A chunk length of zero is read as one.
+///
+/// # Panics
+///
+/// Resumes a panic raised by a closure, after the running chunks finish. Called from a
+/// thread outside every pool it starts the default pool on first use, and panics if the
+/// operating system refuses a worker thread; call [`init`](crate::init) at startup to get
+/// that failure as an error instead.
 pub fn map_chunks<T: Sync, R: Send>(
     items: &[T],
     chunk_len: usize,
@@ -79,6 +100,13 @@ pub fn map_chunks<T: Sync, R: Send>(
 /// A thread that takes no chunk builds no state. Which chunks share a state is a scheduling
 /// matter, so the result is independent of it only if `f` leaves no trace of the state in
 /// its value.
+///
+/// # Panics
+///
+/// Resumes a panic raised by a closure, after the running chunks finish. Called from a
+/// thread outside every pool it starts the default pool on first use, and panics if the
+/// operating system refuses a worker thread; call [`init`](crate::init) at startup to get
+/// that failure as an error instead.
 pub fn map_chunks_init<T: Sync, S, R: Send>(
     items: &[T],
     chunk_len: usize,
@@ -100,6 +128,13 @@ pub fn map_chunks_init<T: Sync, S, R: Send>(
 
 /// Map every item, in order. The chunk plan follows [`current_num_threads`]; the result does
 /// not depend on it.
+///
+/// # Panics
+///
+/// Resumes a panic raised by a closure, after the running chunks finish. Called from a
+/// thread outside every pool it starts the default pool on first use, and panics if the
+/// operating system refuses a worker thread; call [`init`](crate::init) at startup to get
+/// that failure as an error instead.
 pub fn map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     flatten(map_chunks(
         items,
@@ -109,6 +144,13 @@ pub fn map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> 
 }
 
 /// [`map`] with a per-thread state, as in [`map_chunks_init`].
+///
+/// # Panics
+///
+/// Resumes a panic raised by a closure, after the running chunks finish. Called from a
+/// thread outside every pool it starts the default pool on first use, and panics if the
+/// operating system refuses a worker thread; call [`init`](crate::init) at startup to get
+/// that failure as an error instead.
 pub fn map_init<T: Sync, S, R: Send>(
     items: &[T],
     init: impl Fn() -> S + Sync,
@@ -123,6 +165,13 @@ pub fn map_init<T: Sync, S, R: Send>(
 }
 
 /// Map every item by mutable reference, in order.
+///
+/// # Panics
+///
+/// Resumes a panic raised by a closure, after the running chunks finish. Called from a
+/// thread outside every pool it starts the default pool on first use, and panics if the
+/// operating system refuses a worker thread; call [`init`](crate::init) at startup to get
+/// that failure as an error instead.
 pub fn map_mut<T: Send, R: Send>(items: &mut [T], f: impl Fn(&mut T) -> R + Sync) -> Vec<R> {
     let chunk_len = auto_chunk_len(items.len());
     let chunks: Vec<Mutex<Option<&mut [T]>>> = items
@@ -140,6 +189,13 @@ pub fn map_mut<T: Send, R: Send>(items: &mut [T], f: impl Fn(&mut T) -> R + Sync
 }
 
 /// Run `f` on every item.
+///
+/// # Panics
+///
+/// Resumes a panic raised by a closure, after the running chunks finish. Called from a
+/// thread outside every pool it starts the default pool on first use, and panics if the
+/// operating system refuses a worker thread; call [`init`](crate::init) at startup to get
+/// that failure as an error instead.
 pub fn for_each<T: Sync>(items: &[T], f: impl Fn(&T) + Sync) {
     drop(map_chunks(
         items,

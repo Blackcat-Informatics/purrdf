@@ -22,6 +22,13 @@ const SPLIT_FLOOR: usize = 2 * 1024;
 /// a strict total order over the items, the result is the unique sorted order and equals the
 /// standard library's `sort_unstable_by`. Input already in order, or strictly reversed, is
 /// settled in one pass.
+///
+/// # Panics
+///
+/// Resumes a panic raised by a closure, after the running chunks finish. Called from a
+/// thread outside every pool it starts the default pool on first use, and panics if the
+/// operating system refuses a worker thread; call [`init`](crate::init) at startup to get
+/// that failure as an error instead.
 pub fn sort_unstable_by<T: Send>(items: &mut [T], compare: impl Fn(&T, &T) -> Ordering + Sync) {
     // Input that already is in order, or strictly reversed, is common (focus nodes arrive in
     // dataset order) and one pass settles it; an out-of-order pair ends the scan at once.

@@ -2731,7 +2731,7 @@ mod tests {
 
         let build = |order: &[usize]| {
             // Fill the indexed slots in the given "completion order", exactly as a
-            // work-stealing pool would: the slot index is the item's position in the
+            // pool whose threads finish in any order would: the slot index is the item's position in the
             // source, never the order the worker holding it finished in.
             let mut ledger = vec![ItemCharge::default(); item_fuel.len()];
             for &slot in order {

@@ -347,7 +347,9 @@ fn a_start_handler_and_broadcast_reach_every_worker_once() {
         .build()
         .expect("pool");
     let indexes = pool
-        .install(|| purrdf_par::broadcast(|index| index))
+        .install(|| {
+            purrdf_par::broadcast(|index| index).expect("broadcast runs from outside every plan")
+        })
         .expect("install");
     assert_eq!(indexes, vec![0, 1, 2]);
     assert_eq!(started.load(Ordering::SeqCst), 3);
@@ -472,4 +474,60 @@ fn ordered_and_reversed_inputs_sort_to_the_reference() {
             assert_eq!(got, expected);
         }
     }
+}
+
+/// `broadcast` needs every worker to take part, so from inside a chunk of a plan, where the
+/// thread that started the plan waits, it is refused rather than left to deadlock; from a
+/// thread that is not inside a plan it runs.
+#[test]
+fn broadcast_inside_a_plan_is_refused_and_outside_one_runs() {
+    let pool = Pool::new(4).expect("the pool starts");
+    let items: Vec<usize> = (0..64).collect();
+    let refused = pool
+        .install(|| {
+            purrdf_par::map_chunks(&items, 1, |_, _| {
+                matches!(
+                    purrdf_par::broadcast(|index| index),
+                    Err(PoolError::BroadcastInsidePlan)
+                )
+            })
+        })
+        .expect("install");
+    assert!(refused.iter().all(|&was_refused| was_refused));
+
+    let seen = pool.broadcast(|index| index).expect("outside every plan");
+    assert_eq!(seen, vec![0, 1, 2, 3]);
+}
+
+/// The completion signal of `join` never touches a frame its owner has left: thousands of
+/// joins whose second closure runs on a worker, each returning at once, complete and agree
+/// with the single-threaded value.
+#[test]
+fn many_joins_on_workers_return_the_sequential_values() {
+    const JOINS: u64 = if cfg!(miri) { 40 } else { 20_000 };
+    const NESTED: u64 = if cfg!(miri) { 20 } else { 2_000 };
+    let pool = Pool::new(8).expect("the pool starts");
+    let total = pool
+        .install(|| {
+            (0..JOINS)
+                .map(|i| {
+                    let (a, b) = purrdf_par::join(|| i + 1, || i * 2);
+                    a + b
+                })
+                .sum::<u64>()
+        })
+        .expect("install");
+    assert_eq!(total, (0..JOINS).map(|i| 3 * i + 1).sum::<u64>());
+
+    let nested = pool
+        .install(|| {
+            purrdf_par::map_chunks(&(0..NESTED).collect::<Vec<_>>(), 1, |_, chunk| {
+                let (a, b) = purrdf_par::join(|| chunk[0], || chunk[0] + 1);
+                a + b
+            })
+            .iter()
+            .sum::<u64>()
+        })
+        .expect("install");
+    assert_eq!(nested, (0..NESTED).map(|i| 2 * i + 1).sum::<u64>());
 }

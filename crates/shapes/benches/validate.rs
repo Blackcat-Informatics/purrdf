@@ -10,7 +10,7 @@
 //! Sweeps the whole committed conformance corpus through
 //! [`purrdf_shapes::engine::validate_graphs`] — parse data + shapes, resolve focus
 //! nodes, run every constraint. This is the end-to-end number regex, subclass-closure and SPARQL caching and
-//! focus-node the pool parallelism move.
+//! focus-node parallelism move.
 //!
 //! `shacl_focus_closed` is the per-value-node constraint path: a `sh:closed` shape
 //! with several property shapes over many focus nodes, whose values are checked

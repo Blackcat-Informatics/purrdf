@@ -3,6 +3,13 @@
 
 //! Worker threads and the queue idle ones take plans from.
 
+// Each queue's `pending` count changes under that queue's lock, so the guards are held to the
+// end of their blocks on purpose.
+#![allow(
+    clippy::significant_drop_tightening,
+    reason = "a queue's pending count must change under the lock that guards the queue"
+)]
+
 use core::cell::OnceCell;
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -11,6 +18,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
+use super::busy;
 use super::job::{JobRef, StackJob};
 use super::region::{Region, scoped};
 use crate::claim::{Body, Claimer};
@@ -20,6 +28,9 @@ use crate::slot::{finished, lock};
 /// Jobs the queue holds before it grows: the nesting of `join` the sort and the BLAKE3 split
 /// reach stays well below it, so a steady-state `join` allocates nothing.
 const JOB_QUEUE_CAPACITY: usize = 1024;
+
+/// Jobs a worker's own queue holds before it grows.
+const LOCAL_CAPACITY: usize = 256;
 
 /// A closure every worker runs once, first, on its own thread.
 type StartHandler = Arc<dyn Fn(usize) + Send + Sync>;
@@ -34,6 +45,14 @@ struct Queue {
     shutdown: bool,
 }
 
+/// One worker's queue of jobs and a count of them that idle workers read without locking, so
+/// that looking for work does not contend with the owner.
+#[repr(align(128))]
+struct Local {
+    jobs: Mutex<VecDeque<JobRef>>,
+    len: AtomicUsize,
+}
+
 /// What the workers and the pool handle share.
 pub(super) struct Shared {
     threads: usize,
@@ -41,6 +60,13 @@ pub(super) struct Shared {
     wake: Condvar,
     /// Workers asleep waiting for a plan, kept under `queue`'s lock and read without it.
     idle: AtomicUsize,
+    /// The closures each worker's own `join` calls queued, which idle workers steal from the
+    /// front; the owner pushes and takes back at the end.
+    locals: Vec<Local>,
+    /// Items queued, so a worker that polls before sleeping sees new work without the lock.
+    pending: AtomicUsize,
+    /// Idle workers polling for work instead of sleeping.
+    spinners: AtomicUsize,
     start: Option<StartHandler>,
 }
 
@@ -64,9 +90,11 @@ fn current_worker() -> Option<(Arc<Shared>, usize)> {
 impl Shared {
     /// Invite `copies` idle workers to help with `region`, waking as many sleepers.
     fn post(&self, region: &Arc<Region>, copies: usize) {
-        lock(&self.queue)
-            .shared
-            .extend((0..copies).map(|_| Arc::clone(region)));
+        {
+            let mut queue = lock(&self.queue);
+            queue.shared.extend((0..copies).map(|_| Arc::clone(region)));
+            self.pending.fetch_add(copies, Ordering::Release);
+        }
         // Read after the push: a worker that slept before it is counted, and one that has
         // not yet slept finds the plan queued when it looks.
         let idle = self.idle.load(Ordering::Relaxed);
@@ -77,23 +105,89 @@ impl Shared {
 
     /// Queue `job` for an idle worker and wake one if any sleeps.
     fn push_job(&self, job: JobRef) {
-        lock(&self.queue).jobs.push_back(job);
-        if self.idle.load(Ordering::Relaxed) > 0 {
-            self.wake.notify_one();
+        {
+            let mut queue = lock(&self.queue);
+            queue.jobs.push_back(job);
+            self.pending.fetch_add(1, Ordering::Release);
+        }
+        self.wake_for_job();
+    }
+
+    /// Queue `job` on worker `index`'s own queue, where idle workers steal it from.
+    fn push_local(&self, index: usize, job: JobRef) {
+        {
+            let local = &self.locals[index];
+            let mut jobs = lock(&local.jobs);
+            jobs.push_back(job);
+            local.len.fetch_add(1, Ordering::Release);
+            self.pending.fetch_add(1, Ordering::Release);
+        }
+        self.wake_for_job();
+    }
+
+    /// Remove `job` from worker `index`'s own queue if no worker has stolen it, so its owner
+    /// may run it in place and no thread holds a pointer to it. Jobs a `join` queues are
+    /// taken back in reverse order, so an unstolen job is the last one.
+    fn take_local(&self, index: usize, job: &JobRef) -> bool {
+        let local = &self.locals[index];
+        let mut jobs = lock(&local.jobs);
+        if jobs.back().is_some_and(|queued| queued.is(job)) {
+            jobs.pop_back();
+            local.len.fetch_sub(1, Ordering::Relaxed);
+            self.pending.fetch_sub(1, Ordering::Relaxed);
+            true
+        } else {
+            false
         }
     }
 
-    /// Remove `job` from the queue if no worker has popped it, so its owner may run it in
-    /// place and no thread holds a pointer to it.
-    fn take_job(&self, job: &JobRef) -> bool {
-        let mut queue = lock(&self.queue);
-        match queue.jobs.iter().rposition(|queued| queued.is(job)) {
-            Some(position) => {
-                queue.jobs.remove(position);
-                true
+    /// Take the oldest job from another worker's queue without waiting for its lock.
+    fn steal(&self, index: usize) -> Option<JobRef> {
+        // Thieves that start at different victims do not all contend for the same one.
+        let first = self.pending.load(Ordering::Relaxed).wrapping_mul(index | 1);
+        for step in 1..self.threads {
+            let victim = (index + (first + step) % (self.threads - 1) + 1) % self.threads;
+            let local = &self.locals[victim];
+            if local.len.load(Ordering::Acquire) > 0
+                && let Ok(mut jobs) = local.jobs.try_lock()
+                && let Some(job) = jobs.pop_front()
+            {
+                local.len.fetch_sub(1, Ordering::Relaxed);
+                self.pending.fetch_sub(1, Ordering::Relaxed);
+                return Some(job);
             }
-            None => false,
         }
+        None
+    }
+
+    /// Run one job stolen from another worker's queue, if any; whether one ran.
+    #[allow(
+        unsafe_code,
+        reason = "the worker that steals a job reference is that job's one runner; the owner's \
+                  frame outlives the run (see the job module)"
+    )]
+    fn run_stolen(&self, index: usize) -> bool {
+        let Some(job) = self.steal(index) else {
+            return false;
+        };
+        // SAFETY: this worker removed the reference from its owner's queue, so it is the
+        // job's one runner, and the owner returns only after seeing the job finish.
+        unsafe { job.run() };
+        true
+    }
+
+    /// Wake a sleeper for a queued job unless a polling worker will take it.
+    fn wake_for_job(&self) {
+        if self.spinners.load(Ordering::Relaxed) == 0 && self.idle.load(Ordering::Relaxed) > 0 {
+            self.wake_one();
+        }
+    }
+
+    /// Wake one sleeper. Taking the queue lock first orders the wake after any sleeper's
+    /// check of `pending` and before its wait, so the wake cannot be lost.
+    fn wake_one(&self) {
+        drop(lock(&self.queue));
+        self.wake.notify_one();
     }
 
     /// Hand `region` to each worker but `except`, which must each take part once.
@@ -103,6 +197,7 @@ impl Shared {
             for (index, directed) in queue.directed.iter_mut().enumerate() {
                 if index != except {
                     directed.push_back(Arc::clone(region));
+                    self.pending.fetch_add(1, Ordering::Release);
                 }
             }
         }
@@ -159,38 +254,90 @@ impl Shared {
     }
 }
 
+/// How many times an idle worker looks for new work before it sleeps.
+const SPIN_ROUNDS: u32 = 4096;
+
 /// What an idle worker takes from the queue.
 enum Work {
     Region(Arc<Region>),
     Job(JobRef),
 }
 
-/// The next plan or job this worker should run, waiting for one; `None` once the pool is
-/// shutting down.
-#[allow(
-    clippy::significant_drop_tightening,
-    reason = "the queue guard is the condition variable's guard, held across the whole wait loop"
-)]
-fn next_work(shared: &Shared, index: usize) -> Option<Work> {
-    let mut queue = lock(&shared.queue);
-    loop {
-        if queue.shutdown {
-            return None;
-        }
-        if let Some(job) = queue.jobs.pop_back() {
-            return Some(Work::Job(job));
-        }
-        if let Some(region) = queue.directed[index]
+/// Take the next job, directed plan or shared plan for worker `index`, if any is queued.
+fn pop_work(shared: &Shared, queue: &mut Queue, index: usize) -> Option<Work> {
+    let work = queue.jobs.pop_back().map(Work::Job).or_else(|| {
+        queue.directed[index]
             .pop_front()
             .or_else(|| queue.shared.pop_front())
+            .map(Work::Region)
+    })?;
+    shared.pending.fetch_sub(1, Ordering::Relaxed);
+    Some(work)
+}
+
+/// Take queued work without blocking on a lock another thread holds.
+fn poll_work(shared: &Shared, index: usize) -> Option<Work> {
+    if let Some(job) = shared.steal(index) {
+        return Some(Work::Job(job));
+    }
+    let mut queue = shared.queue.try_lock().ok()?;
+    pop_work(shared, &mut queue, index)
+}
+
+/// The next plan or job this worker should run, waiting for one; `None` once the pool is
+/// shutting down.
+///
+/// A worker that finishes work looks for more without the queue lock, so that workers that
+/// finish together do not queue up on it. Only one about to sleep takes the lock.
+fn next_work(shared: &Shared, index: usize) -> Option<Work> {
+    loop {
+        if shared.pending.load(Ordering::Acquire) > 0
+            && let Some(work) = poll_work(shared, index)
         {
-            return Some(Work::Region(region));
+            return Some(work);
         }
         shared.idle.fetch_add(1, Ordering::Relaxed);
-        queue = shared
-            .wake
-            .wait(queue)
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Plans arrive in bursts, and waking a sleeper costs far more than a short plan
+        // takes, so an idle worker polls for queued work before sleeping. Polling reads
+        // counters and takes a lock only when work is visible, so many pollers do not
+        // contend with the workers that queue it.
+        shared.spinners.fetch_add(1, Ordering::AcqRel);
+        for _ in 0..SPIN_ROUNDS {
+            if shared.pending.load(Ordering::Acquire) > 0
+                && let Some(work) = poll_work(shared, index)
+            {
+                shared.idle.fetch_sub(1, Ordering::Relaxed);
+                // Keep the chain of pollers going: the next one finds its work without
+                // a wake and a sleeper is woken when none polls.
+                if shared.spinners.fetch_sub(1, Ordering::AcqRel) == 1
+                    && shared.pending.load(Ordering::Relaxed) > 0
+                {
+                    shared.wake_one();
+                }
+                return Some(work);
+            }
+            std::hint::spin_loop();
+        }
+        shared.spinners.fetch_sub(1, Ordering::AcqRel);
+        let mut queue = lock(&shared.queue);
+        let found = if queue.shutdown {
+            shared.idle.fetch_sub(1, Ordering::Relaxed);
+            return None;
+        } else if let Some(work) = pop_work(shared, &mut queue, index) {
+            Some(work)
+        } else {
+            shared.steal(index).map(Work::Job)
+        };
+        if let Some(work) = found {
+            shared.idle.fetch_sub(1, Ordering::Relaxed);
+            return Some(work);
+        }
+        drop(
+            shared
+                .wake
+                .wait(queue)
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         shared.idle.fetch_sub(1, Ordering::Relaxed);
     }
 }
@@ -293,6 +440,14 @@ impl PoolBuilder {
             }),
             wake: Condvar::new(),
             idle: AtomicUsize::new(0),
+            locals: (0..threads)
+                .map(|_| Local {
+                    jobs: Mutex::new(VecDeque::with_capacity(LOCAL_CAPACITY)),
+                    len: AtomicUsize::new(0),
+                })
+                .collect(),
+            pending: AtomicUsize::new(0),
+            spinners: AtomicUsize::new(0),
             start: self.start,
         });
         // Built first so that a failed spawn below drops it, which stops the workers
@@ -388,9 +543,10 @@ impl Pool {
     ///
     /// # Errors
     ///
-    /// [`PoolError::NestedInstall`] when the caller is a worker of a different pool.
+    /// [`PoolError::NestedInstall`] when the caller is a worker of a different pool, and
+    /// [`PoolError::BroadcastInsidePlan`] as for the free function [`broadcast`].
     pub fn broadcast<R: Send>(&self, f: impl Fn(usize) -> R + Sync) -> Result<Vec<R>, PoolError> {
-        self.install(|| broadcast(&f))
+        self.install(|| broadcast(&f))?
     }
 }
 
@@ -408,8 +564,10 @@ impl Drop for Pool {
 
 static DEFAULT: OnceLock<Pool> = OnceLock::new();
 
+/// The host's thread count, read once: the lookup can read cgroup files.
 fn default_threads() -> usize {
-    std::thread::available_parallelism().map_or(1, NonZeroUsize::get)
+    static HOST: OnceLock<usize> = OnceLock::new();
+    *HOST.get_or_init(|| std::thread::available_parallelism().map_or(1, NonZeroUsize::get))
 }
 
 /// The default pool, started with the host's thread count if nothing configured it, or
@@ -460,6 +618,9 @@ pub fn current_num_threads() -> usize {
 
 /// The index of the current thread among its pool's workers, or `None` on a thread that
 /// belongs to no pool.
+///
+/// It is also `None` inside a plan of one chunk started outside every pool: that plan runs
+/// on the calling thread (unless the default pool has a start handler), not on a worker.
 #[must_use]
 pub fn current_thread_index() -> Option<usize> {
     WORKER.with(|cell| cell.get().map(|worker| worker.index))
@@ -492,6 +653,13 @@ pub(crate) fn run_region(total: usize, body: &Body<'_>) {
 /// It cannot deadlock from a worker: the caller never waits for `b` unless `b` is already
 /// running on another thread, and a thread that runs `b` waits for nothing the caller holds.
 /// A panic in either is resumed on the caller after both have finished, `a`'s first.
+///
+/// # Panics
+///
+/// Resumes a panic raised by a closure, after the running chunks finish. Called from a
+/// thread outside every pool it starts the default pool on first use, and panics if the
+/// operating system refuses a worker thread; call [`init`](crate::init) at startup to get
+/// that failure as an error instead.
 pub fn join<A, B, RA, RB>(a: A, b: B) -> (RA, RB)
 where
     A: FnOnce() -> RA + Send,
@@ -499,7 +667,7 @@ where
     RA: Send,
     RB: Send,
 {
-    let Some((shared, _)) = current_worker() else {
+    let Some((shared, index)) = current_worker() else {
         return match default_pool() {
             Some(pool) => {
                 // The caller belongs to no pool, so the whole `join` runs on a worker.
@@ -519,13 +687,14 @@ where
     }
     let job = StackJob::new(b);
     let queued = job.job_ref();
-    shared.push_job(queued);
+    shared.push_local(index, queued);
     let left = catch_unwind(AssertUnwindSafe(a));
-    if shared.take_job(&queued) {
+    if shared.take_local(index, &queued) {
         // No idle worker took `b`: run it in place.
         job.run_here();
     } else {
-        job.wait();
+        // Stolen: run other workers' queued jobs while it finishes.
+        job.wait_helping(|| shared.run_stolen(index));
     }
     match (left, job.into_outcome()) {
         (Ok(left), Ok(right)) => (left, right),
@@ -538,17 +707,31 @@ where
 ///
 /// It is for per-thread setup and for starting the pool before a measurement; an `f` that
 /// waits for another worker's `f` may wait forever if that worker is busy.
-pub fn broadcast<R: Send>(f: impl Fn(usize) -> R + Sync) -> Vec<R> {
+///
+/// # Errors
+///
+/// [`PoolError::BroadcastInsidePlan`] when called from inside a chunk of a plan or the second
+/// closure of a `join`, where the thread that started that work waits and cannot take part.
+///
+/// # Panics
+///
+/// Resumes a panic raised by `f`. Called from a thread outside every pool it starts the
+/// default pool on first use, and panics if the operating system refuses a worker thread;
+/// call [`init`] at startup to get that failure as an error instead.
+pub fn broadcast<R: Send>(f: impl Fn(usize) -> R + Sync) -> Result<Vec<R>, PoolError> {
     broadcast_dyn(&f)
 }
 
-fn broadcast_dyn<R: Send>(f: &(dyn Fn(usize) -> R + Sync)) -> Vec<R> {
+fn broadcast_dyn<R: Send>(f: &(dyn Fn(usize) -> R + Sync)) -> Result<Vec<R>, PoolError> {
     let Some((shared, _)) = current_worker() else {
         return match default_pool() {
             Some(pool) => pool.shared.ship(|| broadcast_dyn(f)),
-            None => vec![f(0)],
+            None => Ok(vec![f(0)]),
         };
     };
+    if busy::is_busy() {
+        return Err(PoolError::BroadcastInsidePlan);
+    }
     let slots: Vec<Mutex<Option<R>>> = (0..shared.threads).map(|_| Mutex::new(None)).collect();
     let body = |claimer: &Claimer<'_>| {
         if claimer.claim().is_some()
@@ -566,5 +749,5 @@ fn broadcast_dyn<R: Send>(f: &(dyn Fn(usize) -> R + Sync)) -> Vec<R> {
     if let Some(payload) = payload {
         resume_unwind(payload);
     }
-    slots.into_iter().map(finished).collect()
+    Ok(slots.into_iter().map(finished).collect())
 }

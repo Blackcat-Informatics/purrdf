@@ -65,9 +65,8 @@
 //! — `(proof height, summed source heights, sorted source facts, rule index, source
 //! facts)` — never by arrival order, so neither the row enumeration order nor the rule
 //! scheduling can reach an output. Rule-parallel rounds
-//! use the pool's indexed `par_iter` over a rule-index slice and merge the per-rule buffers
-//! strictly in program order; `par_sort`/`par_bridge` are never used, because they are not
-//! order-stable.
+//! run a fixed chunk plan over a rule-index slice and merge the per-rule buffers strictly in
+//! program order, so no result depends on which thread finished first.
 //!
 //! # Limits and exported evidence are caller parameters
 //!

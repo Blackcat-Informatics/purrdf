@@ -57,47 +57,16 @@
 //! in [`CASES`] but one — where it allocated 6,171 and 12,320 before. Binding the
 //! seam dataset costs 59 either way, where it cost 94 against 97.
 //!
-//! Two residuals remain, both of them inside third-party crates, and neither of
-//! them a per-focus-node term. Each was located by tracing the backtrace of every
-//! allocation inside the window rather than by inference, and each is quantified
-//! below because "it is probably the runtime" is the sentence a real growth term
-//! hides behind.
-//!
-//! ## the pool's job injector, once every 63 submissions
-//!
-//! Submitting parallel work from a thread that is not a pool worker pushes one
-//! job onto the pool's global injector queue.
-//! That queue is a `crossbeam_deque::Injector`, a linked list of fixed blocks
-//! whose `BLOCK_CAP` is **63**: every 63rd push allocates the next block, and the
-//! other 62 allocate nothing. So one window in a few dozen reads one higher than
-//! its neighbours, and WHICH window is not luck — it is the phase of a
-//! process-global push counter, which is why the step lands on the same case on
-//! every run of a deterministic test binary and looks like a property of that
-//! case.
-//!
-//! Three measurements say it is the injector and not this crate:
-//!
-//! * With **no PurRDF code in the window at all** — a bare
-//!   `(0..4096).collect::<Vec<u64>>().par_chunks(64).map(<[u64]>::len).collect()`
-//!   — 600 consecutive windows read 1 allocation except for 10 that read 2, and
-//!   the windows that read 2 are spaced **exactly 63 apart**.
-//! * Holding the focus count, the chunk count and the data **completely fixed**
-//!   and repeating one 4,096-node validation 600 times, 581 windows read 6 and 19
-//!   read 7, spaced 31–32 apart — the same 63-push period at the two injections a
-//!   validation makes. A constant workload whose measurement still steps cannot be
-//!   carrying a growth term in an input it never varied.
-//! * The step disappears entirely when the submitting thread IS a worker, which
-//!   is the one case `Registry::inject` is not on the path: 400 windows over the
-//!   same two focus counts inside a `ThreadPool::install` read 6 and only 6.
-//!
-//! [`measure_min`] is what keeps it out of the figures, and it removes it by
-//! construction rather than by tolerance: see that function.
+//! One residual remains, inside a third-party crate, and it is not a per-focus-node
+//! term. It was located by tracing the backtrace of every allocation inside the
+//! window rather than by inference, and it is quantified below because "it is
+//! probably the runtime" is the sentence a real growth term hides behind.
 //!
 //! ## The `regex` crate's cache pool, in the `pattern` case only
 //!
 //! `regex::Regex::is_match` borrows a scratch `Cache` from a pool inside the
 //! `regex` crate, sharded by thread. A worker that finds its shard empty builds a
-//! fresh one, which costs 43 allocations, and 32 the pool workers hammering eight
+//! fresh one, which costs 43 allocations, and 32 pool workers hammering eight
 //! shards do that constantly. Measured over 200 windows at 2,048 conforming
 //! `pattern` focus nodes the count takes 36 distinct values from 6 to 3,618 in
 //! steps of 43; at 4,096 it takes 72 distinct values from 264 to 4,865 and never
@@ -141,7 +110,7 @@
 //! each case and its reporting synchronously on the same thread, so runner
 //! allocation traffic cannot overlap a measurement. A test-body mutex alone
 //! cannot isolate libtest reporting or thread lifecycle outside that body.
-//! Concurrent test requests are refused; The pool workers remain parallel.
+//! Concurrent test requests are refused; the pool workers remain parallel.
 //!
 //! [`FOCUS_NODES`] and its double are both above [`PARALLEL_MIN_FOCUS_NODES`], so
 //! the invariant is stated over the parallel path rather than over a
@@ -152,7 +121,7 @@
 //!
 //! Plenty of first-touch work in this stack allocates exactly once and would
 //! otherwise be charged to whichever measurement happened to run first: the pool
-//! builds its global thread pool lazily on the first parallel validation, the
+//! starts its default worker threads lazily on the first parallel validation, the
 //! regex cache and the class-membership index are populated on first use, the
 //! SPARQL plan cache fills on first evaluation, and the allocator's own arenas
 //! grow. Every measured region below is therefore executed once, with the same
@@ -183,11 +152,10 @@
 //!
 //! Nothing here is `#[ignore]`d any more, and no assertion carries a tolerance.
 //! Weakening one of them to make it pass would remove the only statement of the
-//! contract this file exists for; the two residuals named above are properties of
-//! the pool and of the `regex` crate's cache pool, not of the change path, and
-//! each is answered by an instrument that removes a KNOWN third-party artefact
-//! whose period or whose absence was measured first — never by widening what
-//! counts as equal.
+//! contract this file exists for; the residual named above is a property of the
+//! `regex` crate's cache pool, not of the change path, and it is answered by
+//! holding the one case out of the two exact-equality assertions — never by
+//! widening what counts as equal.
 
 use purrdf_core::FastSet;
 use std::fmt::Write as _;

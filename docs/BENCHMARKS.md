@@ -866,8 +866,8 @@ as the realtime path. Publishing an overlay or replacement snapshot requires a
 new prepared validator.
 
 The production scheduler preserves serial semantics. At 1,024 or fewer focus
-nodes it stays serial. Above that boundary, a multi-threaded build uses indexed
-Pool chunks with a 64-node minimum and approximately four chunks per worker.
+nodes it stays serial. Above that boundary, a multi-threaded build uses
+fixed pool chunks with a 64-node minimum and approximately four chunks per worker.
 Each chunk evaluates in canonical source order; chunk outputs are reduced in
 that same order, so report bytes and the selected earliest hard error do not
 depend on worker timing. Canonical focus sorting also stays serial below 4,096
@@ -877,7 +877,7 @@ pools, several chunk geometries, SHACL-AF user functions, and competing hard
 errors; a separate test proves genuine four-worker participation.
 
 The following selected one-operation probes were observed on 2026-07-20 with
-rustc 1.97.1, Linux 7.1.4, 32 pool workers, and an AMD Ryzen AI MAX+ 395. They
+rustc 1.97.1, Linux 7.1.4, 32 Rayon workers, and an AMD Ryzen AI MAX+ 395. They
 are report-only host observations, rounded from the emitted probes:
 
 | Operation | Earlier baseline | Current observation |

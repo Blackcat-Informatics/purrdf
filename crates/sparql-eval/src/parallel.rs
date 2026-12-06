@@ -12,8 +12,8 @@
 //!    `Send` child context with its own scratch/constructed state, so workers
 //!    never contend on a lock or share mutable evaluation state.
 //! 2. **Join.** [`par_chunk_try_map_init`]/[`par_retain`] run
-//!    the workers via the pool's *indexed* `par_chunks`/`par_iter` (never
-//!    `par_sort`/`par_bridge`, which are not order-stable) and then reduce
+//!    the workers over a fixed chunk plan of `purrdf-par` (never an unordered
+//!    adaptor) and then reduce
 //!    strictly in source-index order: successes retain chunk (hence source)
 //!    order and the first `Err` **by chunk index** wins, regardless of
 //!    which worker finished first.
@@ -108,8 +108,8 @@ const PARALLEL_MIN_CHUNK_ITEMS: usize = 16;
 
 /// The chunk size for a [`par_chunk_map_metered`]/
 /// [`par_chunk_try_map_init`]/[`par_retain`] run over `len` items: aim for
-/// roughly four chunks per pool worker thread, so work-stealing has enough
-/// slices to balance ragged per-item costs (a BGP pattern whose candidate
+/// roughly four chunks per pool worker thread, so the threads that finish early claim
+/// more slices and balance ragged per-item costs (a BGP pattern whose candidate
 /// count varies row to row, a GROUP BY group whose size varies group to
 /// group) without handing every thread only one coarse-grained slice. Clamped
 /// below by [`PARALLEL_MIN_CHUNK_ITEMS`] so a small-but-still-parallel input
@@ -138,7 +138,7 @@ fn chunk_size_for(len: usize) -> usize {
     )
 }
 
-/// The fork-join chunk geometry every parallel engine shares, from the pool's home.
+/// The fork-join chunk geometry every parallel engine shares, from its one home in `purrdf-par`.
 pub use purrdf_par::chunk_len_for_threads;
 
 /// The fixed reference parallelism [`aggregate_chunk_size_for`] assumes in place of
@@ -187,10 +187,10 @@ const AGGREGATE_CHUNK_REFERENCE_THREADS: usize = 8;
 /// wasm32's plan instead of the other way around).
 ///
 /// Real parallelism is unaffected: [`par_chunk_reduce_init`] still hands the resulting
-/// chunks to `the pool::par_chunks`, which work-steals them across however many threads the
+/// chunks to the pool, whose threads claim them across however many threads the
 /// host actually has. A fixed PLAN is a fixed grouping of rows into the partials that
 /// execution folds — it says nothing about how many of those partials run concurrently,
-/// which is exactly what a work-stealing scheduler is for.
+/// which is exactly what claiming chunks from one counter is for.
 fn aggregate_chunk_size_for(len: usize) -> usize {
     #[cfg(test)]
     if let Some(forced) = FORCE_CHUNK_SIZE.with(std::cell::Cell::get) {
@@ -343,7 +343,7 @@ pub(crate) fn planned_aggregate_chunk_count(sequential: bool, len: usize) -> usi
 
 /// Whether a batch of `work_items` (rows, groups, branches) should run in
 /// parallel rather than sequentially. Small inputs stay sequential because
-/// pool thread hand-off cost would dominate the actual work.
+/// the cost of handing work to pool threads would dominate the actual work.
 ///
 /// `sequential` is the running evaluation's own decision
 /// (`EvalCtx::sequential_operation_required`: the evaluation was opened sequential), and
@@ -1134,7 +1134,7 @@ pub(crate) fn index_in<T>(items: &[T], item: &T) -> usize {
     offset / size_of::<T>().max(1)
 }
 
-/// Fallible, fork-per-worker chunk collection: each the pool
+/// Fallible, fork-per-worker chunk collection: each pool
 /// *chunk* worker first runs `init` **once** to build its own `S` (e.g. an
 /// `EvalCtx::fork_for_worker` child), then folds `push` over every item of its
 /// chunk into one `Vec<R>` accumulator, short-circuiting the chunk on the
@@ -1146,8 +1146,8 @@ pub(crate) fn index_in<T>(items: &[T], item: &T) -> usize {
 /// Internally gated on [`should_parallelize`]: at or below [`PARALLEL_MIN_ROWS`],
 /// `init` runs exactly once and every item folds sequentially over that single
 /// state into one `Vec` (bit-identical to a hand-written sequential loop, no
-/// the pool hand-off, no extra `init` calls); above it, `items.par_chunks(..)`
-/// (an *indexed*, order-preserving split) runs each chunk to completion,
+/// hand-off to the pool, no extra `init` calls); above it, a fixed chunk plan over
+/// `items` (an order-preserving split) runs each chunk to completion,
 /// collecting `Vec<Result<Vec<R>, EvalError>>` in chunk order, then reduces
 /// strictly in that order: successes concatenate in chunk (hence source)
 /// order and the first `Err` **by chunk index** wins regardless of which
@@ -1488,8 +1488,8 @@ const ORDERED_MIN_BLOCK_LEN: usize = 64;
 /// Internally gated on [`should_parallelize`], mirroring [`par_chunk_try_map_init`]
 /// exactly: at or below [`PARALLEL_MIN_ROWS`], `init` runs once and every item
 /// folds directly into that one state (`combine` is never called) — bit-
-/// identical to a hand-written sequential loop; above it, `items.par_chunks(..)`
-/// folds each chunk independently and the results are reduced in chunk order.
+/// identical to a hand-written sequential loop; above it, a fixed chunk plan over
+/// `items` folds each chunk independently and the results are reduced in chunk order.
 /// `items.is_empty()` is `init()`'s state with no `step` at all, exactly the
 /// same empty-group answer either branch gives.
 ///
@@ -1577,9 +1577,8 @@ where
 /// An order-stable, internally-gated parallel filter-clone: keep every item of
 /// `items` for which `keep` returns `true`, cloning it into the output in
 /// source order. Sequential at/below [`PARALLEL_MIN_ROWS`] (a plain retain);
-/// above it, the pool's indexed `par_iter().filter().cloned()`, which preserves
-/// source order exactly like the sequential path (never `par_sort`/
-/// `par_bridge`). Used by `MINUS`, whose predicate is a pure read-only
+/// above it, a fixed chunk plan whose per-chunk results are concatenated in chunk order,
+/// which preserves source order exactly like the sequential path. Used by `MINUS`, whose predicate is a pure read-only
 /// compatibility check.
 pub(crate) fn par_retain<T, F>(sequential: bool, items: &[T], keep: F) -> Vec<T>
 where
@@ -3448,11 +3447,11 @@ type ChunkPush<'f, T, S, R> =
 
 /// The one body of the ordered chunk workers.
 ///
-/// The callbacks arrive as trait objects so the pool closures below name only the
+/// The callbacks arrive as trait objects so the closures below name only the
 /// row, state and harvest types, never the caller's closure types. A caller's closure
 /// names the dataset view it evaluates, and a view that nests many layers deep makes
-/// every closure type wrapped around it another full copy of that nesting in the pool's
-/// `StackJob: Job` requirement chain; stacking the adapters in `par_chunk_try_map_*`
+/// every closure type wrapped around it another full copy of that nesting in the
+/// requirement chain of the parallel call; stacking the adapters in `par_chunk_try_map_*`
 /// over it overflows the trait solver's recursion limit in the caller's crate.
 /// Three dynamic calls per chunk (`init`, `push`, `harvest`) are the whole cost.
 fn chunk_workers<T, S, R, H, O: WorkerRows<R>>(

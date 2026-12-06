@@ -11,14 +11,14 @@
 //! work, rather than carrying the calling thread's handle to them (which the compiler
 //! refuses: `Resolved` is neither `Send` nor `Sync`).
 //!
-//! This binary makes the pool's **global** pool flush-to-zero, from a start handler that sets
+//! This binary makes the **default** pool flush-to-zero, from a start handler that sets
 //! the MXCSR's FTZ bit on every worker as it starts, and holds a second, clean pool
-//! beside it. A parallel iterator driven from a thread outside any pool runs every job on
-//! the global pool's workers, so a call from the (clean) test thread passes its own check
+//! beside it. A parallel call made from a thread outside any pool runs every job on
+//! the default pool's workers, so a call from the (clean) test thread passes its own check
 //! and then fans out onto flushing workers; the same call installed on the clean pool
 //! fans out onto clean ones. The one difference between the treatment and the control is
 //! the environment of the workers, so the refusal can only have come from the workers'
-//! own resolve. The global pool is process-wide, which is why this is its own test
+//! own resolve. The default pool is process-wide, which is why this is its own test
 //! binary with a single test.
 //!
 //! Only where MXCSR governs double precision: `x86_64`, and 32-bit `x86` with SSE2. The x87's
@@ -46,13 +46,13 @@ fn flush_this_thread() {
 
 #[test]
 fn a_flushing_pool_worker_refuses_its_share_and_a_clean_one_answers_the_single_thread_bits() {
-    // The global pool flushes; nothing in this binary has touched the pool before, so this is
+    // The default pool flushes; nothing in this binary has touched the pool before, so this is
     // the pool every parallel iterator driven from outside a pool runs on.
     purrdf_par::Pool::builder()
         .threads(2)
         .start_handler(|_| flush_this_thread())
         .build_default()
-        .expect("the first pool use in this binary configures the global pool");
+        .expect("the first pool use in this binary configures the default pool");
     let clean = purrdf_par::Pool::builder()
         .threads(2)
         .build()
@@ -84,7 +84,7 @@ fn a_flushing_pool_worker_refuses_its_share_and_a_clean_one_answers_the_single_t
         .collect();
 
     // The treatment: called from the clean test thread, which passes its own check, and
-    // run on the flushing global pool's workers, each of which resolves for itself.
+    // run on the flushing default pool's workers, each of which resolves for itself.
     assert!(
         is_ftz(
             &exact

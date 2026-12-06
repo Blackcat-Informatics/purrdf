@@ -4,15 +4,15 @@
 //! On the x87, a pool worker checks its own control word: the calling thread's check
 //! does not vouch for the workers a batch fans out to.
 //!
-//! The x87 counterpart of `float_environment_pool`. This binary makes the pool's **global**
+//! The x87 counterpart of `float_environment_pool`. This binary makes the **default**
 //! pool round toward zero, from a start handler that loads the rounding-control field of
 //! every worker's x87 control word as it starts, and holds a second, clean pool beside
-//! it. A parallel iterator driven from a thread outside any pool runs every job on the
-//! global pool's workers, so a call from the (clean) test thread passes its own check and
+//! it. A parallel call made from a thread outside any pool runs every job on the
+//! default pool's workers, so a call from the (clean) test thread passes its own check and
 //! then fans out onto directed workers; the same call installed on the clean pool fans
 //! out onto clean ones. The one difference between the treatment and the control is the
 //! workers' control word, so the refusal can only have come from the workers' own
-//! resolve. The global pool is process-wide, which is why this is its own test binary
+//! resolve. The default pool is process-wide, which is why this is its own test binary
 //! with a single test.
 
 #![cfg(all(target_arch = "x86", not(target_feature = "sse2")))]
@@ -29,7 +29,7 @@ use purrdf_xsd::ieee::x87;
 const TOWARD_ZERO: u16 = 0b11 << 10;
 
 /// Load round-toward-zero into the calling thread's control word for the rest of its
-/// life: called only from the global pool's start handler, on threads this binary's pool
+/// life: called only from the default pool's start handler, on threads this binary's pool
 /// owns and no other test shares.
 fn round_this_thread_toward_zero() {
     let word = (x87::control_word() & !x87::ROUNDING_CONTROL) | TOWARD_ZERO;
@@ -59,7 +59,7 @@ fn a_directed_pool_worker_refuses_its_share_and_a_clean_one_answers_the_single_t
         .threads(2)
         .start_handler(|_| round_this_thread_toward_zero())
         .build_default()
-        .expect("the first pool use in this binary configures the global pool");
+        .expect("the first pool use in this binary configures the default pool");
     let clean = purrdf_par::Pool::builder()
         .threads(2)
         .build()
@@ -92,7 +92,7 @@ fn a_directed_pool_worker_refuses_its_share_and_a_clean_one_answers_the_single_t
         .collect();
 
     // The treatment: called from the clean test thread, which passes its own check, and
-    // run on the directed global pool's workers, each of which resolves for itself.
+    // run on the directed default pool's workers, each of which resolves for itself.
     assert!(
         is_toward_zero_refusal(
             &exact

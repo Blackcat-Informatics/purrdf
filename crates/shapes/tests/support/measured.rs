@@ -46,33 +46,14 @@ pub fn measure<T>(operation: impl FnOnce() -> T) -> (T, Measurement) {
 /// How many times [`measure_min`] executes a region before keeping the smallest
 /// allocation count it saw.
 ///
-/// Three, and the three is derived rather than tuned. the pool's global injector
-/// queue allocates a fresh block every `crossbeam_deque` `BLOCK_CAP` = **63**
-/// pushes; a change-path validation pushes one job per parallel submission, which
-/// for every measured shape is a small single-digit number. Three consecutive
-/// executions therefore make well under 63 pushes between them, so AT MOST ONE of
-/// the three windows can straddle a block boundary and at least two of them
-/// cannot. Any `k >= 2` satisfying `k * pushes_per_validation < 63` would do; the
-/// third execution is margin, not calibration, and no value of it can hide a
-/// per-focus-node term, because a term that is present is present in all three.
-pub const REPETITIONS: usize = 3;
-
-/// At least two executions, or the property the constant is chosen for — that one
-/// of them must miss the block boundary — is not available at all.
-const _: () = assert!(
-    REPETITIONS >= 2,
-    "a single execution cannot exclude the injector's block allocation"
-);
+/// One. The pool submits a plan without a once-in-a-while allocation (its queues are sized
+/// when it starts and a plan's own bookkeeping is the same on every submission), so a warm
+/// execution reports the same count every time and a repetition could only hide a term
+/// that comes and goes in the CODE. The function stays so that a region that must be
+/// measured more than once names the count in one place.
+pub const REPETITIONS: usize = 1;
 
 /// Execute a measured region [`REPETITIONS`] times and keep the smallest.
-///
-/// This is the same kind of instrument as the warm-up calls beside it, aimed at a
-/// different once-in-a-while cost. A warm-up removes first-touch work by making
-/// sure it has already happened; this removes the pool's injector block allocation
-/// by making sure at least one execution falls between two of them. Both remove a
-/// cost that is NOT the measured code's, and neither changes what is compared: the
-/// figures that come out are still exact allocation counts, still compared with
-/// `==`, and still fail on a difference of one.
 ///
 /// What it deliberately is not is a tolerance. A tolerance would let a real
 /// per-focus-node term of the same magnitude through; a minimum cannot, because

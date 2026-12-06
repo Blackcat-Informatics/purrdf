@@ -33,7 +33,7 @@
 //! - `same_term_iri` — `FILTER(sameTerm(?r, ex:ref7))`, term identity on IRIs.
 //! - `equal_iri` — `FILTER(?r = ex:ref7)`, the `=` operator on the same IRIs.
 //!
-//! All IRIs are `example.org` fixtures. The the pool global pool is left at its
+//! All IRIs are `example.org` fixtures. The default pool is left at its
 //! default; a case whose expression is parallel-safe forks its row loop exactly as
 //! production does.
 //!

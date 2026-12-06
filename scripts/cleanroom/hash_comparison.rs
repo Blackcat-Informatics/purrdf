@@ -543,7 +543,7 @@ fn main() {
             }
             if len >= 65536 {
                 pair(
-                    "blake3/the pool",
+                    "blake3/par",
                     len,
                     1,
                     || digest_word(*blake3::hash(black_box(&bytes)).as_bytes()),

@@ -68,7 +68,7 @@ fn bookkeeping_optional_filters_fork_and_reachable_cell_bounds_stay_sequential()
             if workers.count_ones() > 1 {
                 arrived.notify_all();
             } else if overlap.load(Ordering::Relaxed) {
-                // Runnable pool chunks need not be stolen. Hold the first actual
+                // Runnable pool chunks need not be claimed by another thread. Hold the first actual
                 // predicate invocation until a distinct worker reaches the same
                 // production callback. The timeout is a hard failure, not a retry
                 // or a timing claim; serial neighbours never enter this wait.

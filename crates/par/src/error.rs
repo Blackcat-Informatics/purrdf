@@ -21,6 +21,10 @@ pub enum PoolError {
     /// pool. The worker would block on the other pool while that pool's work could
     /// need this one, so the call is refused; install from outside either pool.
     NestedInstall,
+    /// [`broadcast`](crate::broadcast) was called from inside work another thread waits
+    /// on: a chunk of a plan or the second closure of a `join`. Every worker must take part
+    /// in a broadcast, and the waiting thread cannot; broadcast from outside the plan.
+    BroadcastInsidePlan,
 }
 
 impl purrdf_hash::error::StructuredError for PoolError {
@@ -29,6 +33,7 @@ impl purrdf_hash::error::StructuredError for PoolError {
         Spawn(cause) => "par-spawn" { "cause" => Cause(cause) },
         DefaultAlreadyStarted => "par-default-already-started" {},
         NestedInstall => "par-nested-install" {},
+        BroadcastInsidePlan => "par-broadcast-inside-plan" {},
     }
 }
 
@@ -47,6 +52,10 @@ impl fmt::Display for PoolError {
                 "install was called on a worker of a different pool; call it from a thread \
                  outside both pools",
             ),
+            Self::BroadcastInsidePlan => f.write_str(
+                "broadcast was called from inside a plan or a join; call it from a thread \
+                 that is not running work another thread waits for",
+            ),
         }
     }
 }
@@ -55,7 +64,10 @@ impl std::error::Error for PoolError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Spawn(error) => Some(error),
-            Self::ZeroThreads | Self::DefaultAlreadyStarted | Self::NestedInstall => None,
+            Self::ZeroThreads
+            | Self::DefaultAlreadyStarted
+            | Self::NestedInstall
+            | Self::BroadcastInsidePlan => None,
         }
     }
 }

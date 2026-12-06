@@ -83,13 +83,13 @@
 //!   measurement here uses a [`WholeProcessWindow`].
 //! * The shared serial runner executes cases and reporting synchronously on
 //!   the same thread, keeping runner allocation traffic outside each window.
-//!   Concurrent test requests are refused; The pool workers remain parallel.
+//!   Concurrent test requests are refused; the pool workers remain parallel.
 //! * [`FOCUS_NODES`] and its double both sit above
 //!   [`PARALLEL_MIN_FOCUS_NODES`], checked when the file compiles, and
 //!   [`assert_parallel_path_is_reachable`] refuses to report a figure from a host
 //!   whose pool cannot take that path.
 //! * Every measured region is executed once, with the same arguments, BEFORE its
-//!   window opens. the pool's global pool, the class-membership index and the
+//!   window opens. The default pool, the class-membership index and the
 //!   allocator's own arenas are all first-touch lazies, and charging them to
 //!   whichever measurement ran first would make these figures about start-up.
 //!

@@ -266,7 +266,7 @@ harness = false
 # translation was inserted: a constant pattern (cache hit — matching, not
 # compiling), `REPLACE` through `CompiledPattern::replace_all`, and a
 # per-row-distinct pattern (the cache-miss control), at two row counts with the
-# the pool global pool pinned. Report-only; `make bench` lane only — excluded from
+# the default pool pinned. Report-only; `make bench` lane only — excluded from
 # `make check`.
 name = "regex_eval"
 harness = false

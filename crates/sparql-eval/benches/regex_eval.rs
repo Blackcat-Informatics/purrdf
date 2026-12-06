@@ -31,11 +31,11 @@
 //! Both row counts are parameterized, and the default pool is pinned to a
 //! fixed size before the first query. The evaluator forks a per-chunk context
 //! whose geometry follows `purrdf_par::current_num_threads()`, so leaving the pool
-//! implicit lets the numbers move with background the pool work on the same host.
+//! implicit lets the numbers move with background pool work on the same host.
 //! The pin is global rather than a scoped pool because
 //! [`NativeSparqlEngine`] holds a `RefCell` plan cache and is therefore
 //! `!Sync`; it cannot be captured by a pool `install` closure, so the pool
-//! the main-thread evaluation drives must be the shared one.
+//! the main-thread evaluation drives must be the default one.
 //!
 //! A second group, `regex_long_literals`, filters 2,048 literals of 4 KiB of
 //! lowercase filler, one in sixteen ending with the text every pattern matches,
@@ -133,10 +133,10 @@ fn run(engine: &NativeSparqlEngine, ds: &Arc<RdfDataset>, query: &str) -> usize 
 }
 
 fn bench_regex_eval(c: &mut Bench) {
-    // Pin the pool's global worker count once, before the first query: the
+    // Pin the default pool's worker count once, before the first query: the
     // evaluator forks a per-chunk context whose geometry tracks
     // `purrdf_par::current_num_threads()`, so an implicit pool would let the numbers
-    // drift with background the pool work. A scoped `install` pool is not an
+    // drift with background pool work. A scoped `install` pool is not an
     // option here — `NativeSparqlEngine` holds a `RefCell` plan cache and is
     // `!Sync`, so it cannot be captured by an `install` closure.
     let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
@@ -147,7 +147,7 @@ fn bench_regex_eval(c: &mut Bench) {
     assert_eq!(
         purrdf_par::current_num_threads(),
         threads,
-        "the pinned global pool must report the size this benchmark asked for"
+        "the pinned default pool must report the size this benchmark asked for"
     );
 
     let queries = queries();

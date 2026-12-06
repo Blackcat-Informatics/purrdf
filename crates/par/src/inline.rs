@@ -101,7 +101,7 @@ impl Pool {
     ///
     /// Never on this target; the signature is the threaded one's.
     pub fn broadcast<R: Send>(&self, f: impl Fn(usize) -> R + Sync) -> Result<Vec<R>, PoolError> {
-        Ok(vec![f(0)])
+        broadcast(f)
     }
 }
 
@@ -133,6 +133,10 @@ pub(crate) fn run_region(total: usize, body: &Body<'_>) {
 }
 
 /// Run `a`, then `b`, and return both results.
+///
+/// # Panics
+///
+/// Resumes a panic raised by a closure.
 pub fn join<A, B, RA, RB>(a: A, b: B) -> (RA, RB)
 where
     A: FnOnce() -> RA + Send,
@@ -144,6 +148,10 @@ where
 }
 
 /// Run `f` once, with index zero, and return its result.
-pub fn broadcast<R: Send>(f: impl Fn(usize) -> R + Sync) -> Vec<R> {
-    vec![f(0)]
+///
+/// # Errors
+///
+/// Never on this target; the signature is the threaded one's.
+pub fn broadcast<R: Send>(f: impl Fn(usize) -> R + Sync) -> Result<Vec<R>, PoolError> {
+    Ok(vec![f(0)])
 }

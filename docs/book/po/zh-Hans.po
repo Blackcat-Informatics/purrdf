@@ -25841,13 +25841,11 @@ msgstr ""
 
 #: src/datalog.md:154
 msgid ""
-"Where work is parallelised it uses indexed `par_iter`/`par_chunks` reduced "
-"in source order, never `par_sort` or `par_bridge`, and degrades to inline-"
-"sequential on `wasm32-unknown-unknown`."
+"Where work is parallelised it uses `purrdf-par`'s fixed chunk plans, reduced "
+"in source order, and degrades to inline-sequential on `wasm32-unknown-unknown`."
 msgstr ""
-"凡是并行化的工作，都使用按源顺序归约的带索引 `par_iter`/`par_chunks`，从不使"
-"用 `par_sort` 或 `par_bridge`，并在 `wasm32-unknown-unknown` 上退化为内联顺序"
-"执行。"
+"凡是并行化的工作，都使用 `purrdf-par` 的固定分块方案并按源顺序归约，并在 "
+"`wasm32-unknown-unknown` 上退化为内联顺序执行。"
 
 #: src/datalog.md:158
 msgid "Identical input yields byte-identical output, on every target."

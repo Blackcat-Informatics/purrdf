@@ -878,7 +878,7 @@ fn subject_key<A: Admission + ?Sized>(
 const PARALLEL_MIN_BYTES: usize = 1 << 20;
 
 /// Smallest line-aligned chunk phase 1 hands a pool worker (256 KiB). Chunks are
-/// sized `len / (threads * 4)` — enough splits for work-stealing to balance ragged
+/// sized `len / (threads * 4)` — enough splits for threads that finish early to claim more and balance ragged
 /// lines — clamped to [256 KiB, 4 MiB] so tiny chunks never drown in dispatch
 /// overhead and huge ones never serialize the tail. Chunk geometry affects ONLY
 /// scheduling, never output: phase 2 re-joins chunks in document order.

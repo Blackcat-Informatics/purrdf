@@ -20,11 +20,17 @@
 //! per plan costs far more than the claim of a chunk. Workers that outlive the plan need the
 //! erasure to run a closure the caller borrows.
 
+#![allow(
+    clippy::significant_drop_tightening,
+    reason = "a guard that decides whether a payload is kept spans the check"
+)]
+
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
+use super::busy;
 use crate::claim::{Body, Claimer};
 use crate::slot::lock;
 
@@ -106,12 +112,10 @@ impl Region {
             }
             state.active += 1;
         }
+        // Deregisters on every exit, including an unwind out of `run`, so the owner's wait
+        // for `active == 0` ends.
+        let _registered = Registered(self);
         self.run();
-        let mut state = lock(&self.state);
-        state.active -= 1;
-        if state.active == 0 {
-            self.settled.notify_all();
-        }
     }
 
     /// The owner takes part in the plan on its own thread.
@@ -122,18 +126,46 @@ impl Region {
     /// Run the body once, recording a panic and cancelling the remaining chunks.
     fn run(&self) {
         let claimer = Claimer::new(&self.next, self.total);
+        // A one-chunk plan is a handoff (`install`), and nothing waits on this thread for it.
+        let _busy = (self.total > 1).then(busy::enter);
         // SAFETY: the owner calls this inside `scoped`, which has not returned; a helper
         // calls it between registering and deregistering in `participate`, and `scoped`
         // does not return while a helper is registered. Either way the body is live.
         let outcome = catch_unwind(AssertUnwindSafe(|| unsafe { self.body.call(&claimer) }));
         if let Err(payload) = outcome {
-            lock(&self.state).panic.get_or_insert(payload);
+            let surplus = {
+                let mut state = lock(&self.state);
+                if state.panic.is_none() {
+                    state.panic = Some(payload);
+                    None
+                } else {
+                    Some(payload)
+                }
+            };
             claimer.cancel();
+            // A later panic's payload is dropped outside the lock and outside the plan's
+            // bookkeeping; if dropping it panics, the payload of that panic is leaked.
+            if let Some(surplus) = surplus
+                && let Err(again) = catch_unwind(AssertUnwindSafe(|| drop(surplus)))
+            {
+                core::mem::forget(again);
+            }
         }
     }
 
     /// Wait until every chunk is claimed and no helper is inside the body.
     fn settle(&self) -> Option<Payload> {
+        // A short plan is usually finished by the time the owner has done its share, and a
+        // sleep and wake costs more than the plan, so poll before waiting.
+        for _ in 0..SETTLE_SPIN_ROUNDS {
+            if self.next.load(Ordering::Acquire) >= self.total
+                && let Ok(mut state) = self.state.try_lock()
+                && state.active == 0
+            {
+                return state.panic.take();
+            }
+            core::hint::spin_loop();
+        }
         let mut state = lock(&self.state);
         while self.next.load(Ordering::Acquire) < self.total || state.active != 0 {
             state = self
@@ -142,6 +174,22 @@ impl Region {
                 .unwrap_or_else(PoisonError::into_inner);
         }
         state.panic.take()
+    }
+}
+
+/// How many times the owner polls for a finished plan before it sleeps.
+const SETTLE_SPIN_ROUNDS: u32 = 2048;
+
+/// A helper registered in a [`Region`], deregistered on drop.
+struct Registered<'a>(&'a Region);
+
+impl Drop for Registered<'_> {
+    fn drop(&mut self) {
+        let mut state = lock(&self.0.state);
+        state.active -= 1;
+        if state.active == 0 {
+            self.0.settled.notify_all();
+        }
     }
 }
 

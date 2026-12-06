@@ -42,7 +42,7 @@ use crate::term::{
 /// would pass an all-interned test and an all-foreign test alike, since both
 /// would merely be self-consistent. See [`canonical_cmp_ids`].
 ///
-/// Large target sets use pool's deterministic parallel sort; small bounded
+/// Large target sets use the pool's deterministic parallel sort; small bounded
 /// requests avoid scheduler overhead.
 ///
 /// # Why an UNSTABLE sort, and why that changes nothing
@@ -763,7 +763,7 @@ fn source_sparql_target(
 /// executed, over every [`Target`] variant.
 ///
 /// Immutable behind `&` once built, and every field is `Send + Sync`, because the
-/// claims derived from it are read from the pool focus-chunk workers.
+/// claims derived from it are read from the pool's focus-chunk workers.
 #[derive(Debug, Default)]
 pub(crate) struct TargetDispatch {
     /// `sh:targetNode` identity → the shapes declaring it.
@@ -1018,7 +1018,7 @@ fn instances_of_class(
 /// node never produces. [`Self::to_term`] is where the cost is paid, at the one
 /// boundary that needs it.
 ///
-/// `Send + Sync` and free of a lifetime parameter: the pool focus-chunk workers
+/// `Send + Sync` and free of a lifetime parameter: the pool's focus-chunk workers
 /// share the focus set, and this is deferred MATERIALIZATION rather than a borrow
 /// of the dataset.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -2946,11 +2946,10 @@ impl PreparedValidator {
     /// conforming population fixed while the violations double, so "bounded" cannot
     /// be satisfied by a validator that stopped validating.
     ///
-    /// Two THIRD-PARTY residuals are documented there, neither of them a
-    /// per-focus-node term: the pool's global injector queue allocates one block
-    /// every 63 submissions, and the `regex` crate's thread-sharded cache pool
-    /// allocates when a worker finds its shard empty, which is reachable under
-    /// `sh:pattern` above the parallel threshold.
+    /// One THIRD-PARTY residual is documented there, not a per-focus-node term: the
+    /// `regex` crate's thread-sharded cache pool allocates when a worker finds its
+    /// shard empty, which is reachable under `sh:pattern` above the parallel
+    /// threshold.
     ///
     /// ## The SPARQL-bearing surfaces DO carry a per-focus-node term
     ///
@@ -6803,7 +6802,7 @@ mod tests {
     ///
     /// This is the only deterministic way to observe the chunk fork's environment. An
     /// outcome-level oracle cannot do it: the pool runs the orchestrating closure on a
-    /// pool thread that DOES carry the scope, so that thread steals chunks too, and a
+    /// pool thread that DOES carry the scope, so that thread takes chunks too, and a
     /// single correctly-parsed chunk is enough to mask every wrongly-parsed one behind
     /// an identical verdict. Asking the relation itself moves the question to the
     /// thread that actually did the work.
@@ -6874,7 +6873,7 @@ mod tests {
     ///
     /// The assertion is on the WORKER's view rather than on the report, because the
     /// report cannot see it: the orchestrating closure runs on a pool thread that
-    /// carries the scope, so it steals chunks that parse correctly and one such chunk
+    /// carries the scope, so it takes chunks that parse correctly and one such chunk
     /// masks every incorrect one. A probe relation answers from the thread that did
     /// the work.
     ///

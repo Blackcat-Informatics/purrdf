@@ -2068,7 +2068,7 @@ fn aggregate_retention_cannot_hide_the_finished_results_scratch_charge() {
 /// every band in `vectors/sparql-governors` — so this test does not silently stop meaning
 /// anything if an unrelated change moves the per-accumulator interning cost. What it checks
 /// is that the measurement — and the governed outcome at both the boundary and one unit
-/// below it — is the SAME regardless of which real the pool thread pool the fold actually
+/// below it — is the SAME regardless of which real thread pool the fold actually
 /// runs under.
 #[test]
 fn within_group_chunk_plan_and_governed_outcome_are_invariant_under_worker_count() {
@@ -2172,7 +2172,7 @@ fn within_group_chunk_plan_and_governed_outcome_are_invariant_under_worker_count
     }
 }
 
-/// An `OrderDependent` custom aggregate (SPARQL 1.2's `FIRST`) folded under REAL the pool
+/// An `OrderDependent` custom aggregate (SPARQL 1.2's `FIRST`) folded under REAL
 /// thread pools pinned at 1, 2, 8 and 32 threads — no `force_parallel_for_test`/
 /// `force_chunk_size_for_test` seam engaged, so this exercises the production chunk
 /// planner exactly as a real deployment would, on a fold whose `combine` is order-sensitive
