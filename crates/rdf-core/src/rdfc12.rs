@@ -31,3 +31,7 @@ pub use crate::ir::canon::{
     try_canonicalize_view, try_canonicalize_with, try_flat_blake3_measured_view,
     try_flat_blake3_view, try_flat_digest_view, try_graph_digest_view,
 };
+pub use crate::ir::canon::{
+    CanonRequest, PreparedCanon, PreparedCanonError, PreparedRefusal, prepare_canon_view,
+    try_blake3_prepared_view, try_canonicalize_prepared_view, try_digest_prepared_view,
+};

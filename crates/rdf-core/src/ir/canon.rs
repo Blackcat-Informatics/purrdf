@@ -155,6 +155,11 @@ mod order;
 #[cfg(test)]
 mod order_tests;
 mod output;
+mod prepared;
+pub use prepared::{
+    CanonRequest, PreparedCanon, PreparedCanonError, PreparedRefusal, prepare_canon_view,
+    try_blake3_prepared_view, try_canonicalize_prepared_view, try_digest_prepared_view,
+};
 mod rendering;
 
 use purrdf_lex::allocation::{Admission, Memory};
@@ -4390,6 +4395,51 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
         memory: &mut Memory<'_, S>,
         sink: &mut dyn output::LineSink<D::ReadError>,
     ) -> Result<(), CanonError<D::ReadError>> {
+        let order::Ordered {
+            symbols,
+            ranked,
+            lines,
+            term,
+            total,
+            longest,
+            buffers: [mut first, second],
+        } = self.order_canonical_lines(memory)?;
+        memory.reserve_string(&mut first, longest)?;
+        memory.release_string(second)?;
+        sink.begin(total)?;
+        let table = ranked.table(term);
+        let spelling = symbols.spelling();
+        let mut written = 0usize;
+        for start in lines.merged() {
+            self.check_stop().map_err(CanonError::with_read_error)?;
+            first.clear();
+            order::spell_line(table, &lines.seq, start, |symbol, meta| {
+                self.render_symbol(&spelling, symbol, meta, &mut first, memory)
+            })?;
+            written = written
+                .checked_add(first.len())
+                .filter(|&written| written <= total)
+                .ok_or(CanonError::SourceInconsistent)?;
+            sink.line(&first)?;
+        }
+        if written != total {
+            return Err(CanonError::SourceInconsistent);
+        }
+        memory.release_string(first)?;
+        lines.release(memory)?;
+        ranked.release(memory)?;
+        symbols.release(memory)?;
+        Ok(())
+    }
+
+    /// Find, rank, order and measure every canonical line of the run, stopping
+    /// before the first line is spelled for output. The two returned buffers
+    /// are reserved to the longest symbol, or to the longest line when lines
+    /// had to be spelled to be placed.
+    fn order_canonical_lines<S: Admission + ?Sized>(
+        &self,
+        memory: &mut Memory<'_, S>,
+    ) -> Result<order::Ordered<D::Id>, CanonError<D::ReadError>> {
         let (mut symbols, mut lines) = self.discover_symbols(memory)?;
         let mut first = String::new();
         let mut second = String::new();
@@ -4411,63 +4461,37 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
         lines.remap(&symbols);
         symbols.release_meta(memory)?;
         lines.order_regular(term);
+        let table = ranked.table(term);
         let spelling = symbols.spelling();
         let len_of = |rank: u32| {
-            let meta = order::Meta::from_bits(ranked.meta[rank as usize]);
-            let len = spelling.len(ranked.symbols[rank as usize], meta);
+            let meta = order::Meta::from_bits(table.meta[rank as usize]);
+            let len = spelling.len(table.symbols[rank as usize], meta);
             // A leaf is followed by its space; a fixed symbol is its whole text.
             len + usize::from(meta.kind() != order::Kind::Fixed)
-        };
-        let spell_line = |memory: &mut Memory<'_, S>,
-                          seq: &[u32],
-                          start: usize,
-                          out: &mut String|
-         -> Result<(), CanonError<D::ReadError>> {
-            let mut at = start;
-            loop {
-                let rank = seq[at];
-                let symbol = ranked.symbols[rank as usize];
-                let meta = order::Meta::from_bits(ranked.meta[rank as usize]);
-                self.render_symbol(&spelling, symbol, meta, out, memory)?;
-                if rank == term {
-                    return Ok(());
-                }
-                at += 1;
-            }
         };
         if !lines.irregular.is_empty() {
             let (_, longest) = lines.measure(term, len_of)?;
             memory.reserve_string(&mut first, longest)?;
             memory.reserve_string(&mut second, longest)?;
             lines.place_irregular(&mut first, &mut second, |seq, start, out| {
-                spell_line(memory, seq, start, out)
+                order::spell_line(table, seq, start, |symbol, meta| {
+                    self.render_symbol(&spelling, symbol, meta, out, memory)
+                })
+                .map(drop)
             })?;
         }
         self.check_stop().map_err(CanonError::with_read_error)?;
         let (total, longest) = lines.measure(term, len_of)?;
         self.check_stop().map_err(CanonError::with_read_error)?;
-        memory.reserve_string(&mut first, longest)?;
-        memory.release_string(second)?;
-        sink.begin(total)?;
-        let mut written = 0usize;
-        for start in lines.merged() {
-            self.check_stop().map_err(CanonError::with_read_error)?;
-            first.clear();
-            spell_line(memory, &lines.seq, start, &mut first)?;
-            written = written
-                .checked_add(first.len())
-                .filter(|&written| written <= total)
-                .ok_or(CanonError::SourceInconsistent)?;
-            sink.line(&first)?;
-        }
-        if written != total {
-            return Err(CanonError::SourceInconsistent);
-        }
-        memory.release_string(first)?;
-        lines.release(memory)?;
-        ranked.release(memory)?;
-        symbols.release(memory)?;
-        Ok(())
+        Ok(order::Ordered {
+            symbols,
+            ranked,
+            lines,
+            term,
+            total,
+            longest,
+            buffers: [first, second],
+        })
     }
 
     /// Spell one symbol, a leaf with its trailing space, at `out`'s end, from what
@@ -4492,18 +4516,7 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
         if meta.arena() {
             memory.push_str(out, spelling.arena_text(symbol))?;
         } else if meta.kind() == order::Kind::Iri && meta.clean() {
-            // Discovery established that nothing in this IRI is escaped, so its
-            // spelling is the IRI between brackets; the length check below is the
-            // same guard `head_key_of` relies on.
-            let Some(guard) = self.ds.resolve_if_ready(spelling.rep(symbol)) else {
-                return Err(self.latched_read_error());
-            };
-            let TermRef::Iri(iri) = guard.term() else {
-                return Err(CanonError::SourceInconsistent);
-            };
-            memory.push_char(out, '<')?;
-            memory.push_str(out, iri)?;
-            memory.push_char(out, '>')?;
+            self.write_clean_iri(spelling.rep(symbol), out, memory)?;
         } else {
             let render = BlankRender::Canonical {
                 issuer: &self.canonical,
@@ -4518,6 +4531,28 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
             return Err(CanonError::SourceInconsistent);
         }
         memory.push_char(out, ' ')?;
+        Ok(())
+    }
+
+    /// Spell a clean IRI at `out`'s end. Discovery established that nothing in
+    /// it is escaped, so its spelling is the IRI between brackets; the caller's
+    /// length check is the same guard `head_key_of` relies on.
+    #[inline]
+    fn write_clean_iri<S: Admission + ?Sized>(
+        &self,
+        id: D::Id,
+        out: &mut String,
+        memory: &mut Memory<'_, S>,
+    ) -> Result<(), CanonError<D::ReadError>> {
+        let Some(guard) = self.ds.resolve_if_ready(id) else {
+            return Err(self.latched_read_error());
+        };
+        let TermRef::Iri(iri) = guard.term() else {
+            return Err(CanonError::SourceInconsistent);
+        };
+        memory.push_char(out, '<')?;
+        memory.push_str(out, iri)?;
+        memory.push_char(out, '>')?;
         Ok(())
     }
 

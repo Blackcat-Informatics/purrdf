@@ -210,6 +210,15 @@ impl<Id: ViewTermId, E: Send + Sync + 'static> ResultBuilder<Id, E> {
         Ok(())
     }
 
+    /// Copy a label arena kept from an earlier run, at its exact length, for
+    /// [`issued_label`](Self::issued_label) ranges into it.
+    pub(super) fn copy_label_text(&mut self, text: &str) -> Result<(), CanonError<E>> {
+        self.grant.memory(|memory| {
+            memory.reserve_string(&mut self.label_text, text.len())?;
+            memory.push_str(&mut self.label_text, text)
+        })
+    }
+
     pub(super) fn sort_issued_labels(&mut self) {
         self.labels.sort_unstable_by_key(|(id, _)| *id);
     }
