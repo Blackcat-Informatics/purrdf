@@ -13,7 +13,7 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
   `bind_delta_with_shapes_graph` read the original dictionaries and indexes through one SHACL
   adapter and do not rebuild the base dataset to evaluate ordinary constraints, paths or
   SPARQL targets.
-- **Deterministic parallel phases.** Validation phases run on rayon with an ordered fold;
+- **Deterministic parallel phases.** Validation phases run on the `purrdf-par` pool with an ordered fold;
   tests check identical results under serial and parallel chunk geometries.
 - **Canonical ordering by cached key.** Focus nodes are ordered with `sort_by_cached_key`
   so a report is deterministic (`benches/canonical_sort.rs`).
@@ -93,4 +93,4 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   superset; `Everything` pays for a full validation anyway.
 - Complete reports (`validate_complete_dataset`) retain the exact data and shapes
   acquisitions beside each report, which costs more than the closed report.
-- The parallel phases run on the calling rayon pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).
+- The parallel phases run on the calling `purrdf-par` pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).

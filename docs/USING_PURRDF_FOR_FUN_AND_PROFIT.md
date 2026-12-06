@@ -32,7 +32,7 @@ what it uses.
 
 1. **Foundations.** `purrdf-hash` is the zero-dependency root. `purrdf-lex`
    (scanners, JSON, YAML, CBOR, XML, Unicode), `purrdf-iri`, `purrdf-xsd`,
-   `purrdf-events`, `purrdf-cdt`, `purrdf-stack`, and the native
+   `purrdf-events`, `purrdf-cdt`, `purrdf-stack`, `purrdf-par`, and the native
    `purrdf-deflate`, `purrdf-zstd` and `purrdf-ed25519` sit on it.
 2. **Formats and containers.** `purrdf-gts` and the lossless document covers
    (`purrdf-json`, `purrdf-yaml`, `purrdf-toml`, `purrdf-markdown`,
@@ -61,6 +61,7 @@ what it uses.
 | Parse, resolve or normalize IRIs and URLs | [`purrdf-iri`](#purrdf-iri) |
 | Compare typed values such as decimals and dates exactly | [`purrdf-xsd`](#purrdf-xsd), [`purrdf-cdt`](#purrdf-cdt) |
 | Stop recursion before the stack overflows | [`purrdf-stack`](#purrdf-stack) |
+| Run work on several threads and get the single-thread answer | [`purrdf-par`](#purrdf-par) |
 | Build, canonicalize and hash an RDF graph | [`purrdf-core`](#purrdf-core) |
 | Convert between Turtle, TriG, N-Triples, N-Quads, RDF/XML and JSON-LD | [`purrdf-rdf`](#purrdf-rdf) |
 | Ship a graph as Parquet or as a signed append-only file | [`purrdf-columnar`](#purrdf-columnar), [`purrdf-gts`](#purrdf-gts) |
@@ -141,6 +142,24 @@ under `crates/` differs for a few, and the performance link names the directory.
 **Pairs with.** [`purrdf-sparql-eval`](#purrdf-sparql-eval) for the evaluator that measures plans with it; [`purrdf-shapes`](#purrdf-shapes) for recursive shape validation; [`purrdf-wasm`](#purrdf-wasm) for the wasm package that installs the stack floor; [`purrdf-lex`](#purrdf-lex) for the non-recursive walk structures that avoid the problem.
 
 **Performance page.** [OPTIMIZATIONS](../crates/stack/OPTIMIZATIONS.md)
+
+### `purrdf-par`
+
+**What it is.** The workspace's one worker pool: fixed chunk plans (`map`, `map_chunks`, `for_each`, `for_each_until` and their stateful forms), `join`, an in-place ordered sort and `broadcast`, with an inline path on `wasm32-unknown-unknown`.
+
+**Why use it.** Every operation returns what a single thread computes in a loop, at every thread count and whichever thread finishes first, so parallel output is reproducible byte for byte. Chunk boundaries are a pure function of the input length and chunk length, results land in per-chunk slots read back in order, and `join` and the sort allocate nothing. Workers are long-lived, so per-thread caches and a start handler's floating-point environment survive between plans. Its only dependency is `purrdf-hash`.
+
+**Its job inside PurRDF.** The N-Triples and N-Quads parser, the GTS reader and BLAKE3 split, the SPARQL evaluator, SHACL validation, semi-naive Datalog, the HNSW build and search, and slice discovery all fan out through it.
+
+**Outside PurRDF.**
+
+- Parallelize a loop over a slice whose result must not depend on the host's core count, with `map_chunks` and a plan from `chunk_len_for_threads` given a fixed thread count.
+- Run a library call on a pool of a chosen size with `Pool::new(n)` and `install`, or set the process default once with `Pool::builder().threads(n).build_default()`.
+- Sort a large slice in parallel with `sort_unstable_by` and get the same arrangement of equal items at every thread count.
+
+**Pairs with.** [`purrdf-sparql-eval`](#purrdf-sparql-eval), [`purrdf-shapes`](#purrdf-shapes) and [`purrdf-datalog`](#purrdf-datalog) for the engines that fan out through it; [`purrdf-hash`](#purrdf-hash) for the BLAKE3 entry point that takes its `join`; [`purrdf-alloc-probe`](#purrdf-alloc-probe) for whole-process allocation windows across its workers.
+
+**Performance page.** [OPTIMIZATIONS](../crates/par/OPTIMIZATIONS.md)
 
 ### `purrdf-iri`
 

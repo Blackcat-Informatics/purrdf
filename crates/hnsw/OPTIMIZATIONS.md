@@ -9,7 +9,7 @@ and the measured recall and build-cost tables.
 ## Automatic
 
 - **Round-structured parallel build.** Batches start at one row and double up to 2048; each
-  round proposes against a frozen snapshot on rayon and the proposals merge canonically. The
+  round proposes against a frozen snapshot on the `purrdf-par` pool and the proposals merge canonically. The
   index is identical at any worker count, so parallelism is free of reproducibility cost. The
   schedule is part of artifact identity and is not a caller parameter.
 - **Diverse neighbour selection.** The relative-neighbourhood condition keeps edges useful for
@@ -17,7 +17,7 @@ and the measured recall and build-cost tables.
 - **Kernel dispatch.** Distances come from the exact kNN path's kernels
   (`purrdf_sparql_eval::knn::{Kernel, Ranked}`); the default `Exact` arithmetic gives the same
   bits on every target and dispatch path.
-- **Reused search scratch.** `search_batch` maps queries on rayon with indexed order preserved;
+- **Reused search scratch.** `search_batch` maps queries on the pool with order preserved;
   each worker reuses its visited scratch, and each query gets its own distance memo.
 - **Distance memo per query.** A search memoizes distances by candidate row.
 
@@ -76,7 +76,7 @@ let answers = index.search_batch(&query_rows, 10)?;
   the grants.
 - Smaller `M` and `M0` give a smaller graph and image; this also changes recall and identity.
   This relation is general HNSW behavior, not a figure from this crate's docs.
-- Build with fewer rayon workers only to lower concurrent working memory; the result is
+- Build with fewer pool workers only to lower concurrent working memory; the result is
   unchanged.
 
 ## Trade-offs
@@ -86,5 +86,5 @@ let answers = index.search_batch(&query_rows, 10)?;
   `Reassociated`) dispatch path and build shape.
 - Results are an offer of candidates, not a proof of absence; the exact kNN path stays the
   oracle.
-- On `wasm32` rayon runs inline-sequentially, so the build is slower but not different.
-- The parallel phases run on the calling rayon pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).
+- On `wasm32` the rounds run in order on the calling thread, so the build is slower but not different.
+- The parallel phases run on the calling `purrdf-par` pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).

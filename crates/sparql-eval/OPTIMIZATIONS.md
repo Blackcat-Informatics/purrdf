@@ -19,7 +19,7 @@ contract; this file covers cost.
 - **`EXISTS` decorrelation.** With `EvalOptions::exists_memo` (default `true`) the inner
   pattern of `FILTER (NOT) EXISTS` is evaluated and indexed once per site, then probed per
   outer row (`benches/exists_decorrelation.rs`).
-- **Ordered parallel fold.** Row loops fork over rayon with a chunk plan from
+- **Ordered parallel fold.** Row loops fork over the `purrdf-par` pool with a chunk plan from
   `chunk_len_for_threads`; results keep a deterministic order. `EvalOptions::force_sequential`
   exists only as a measurement seam.
 - **Pre-binding fast path.** A query that only reads pre-bound variables from the seed row
@@ -96,5 +96,5 @@ let result = engine.query_prepared(&dataset, &plan, &[], &QueryOptions::EMPTY)?;
   counters can differ from a completed run.
 - Governors add charging and checkpoints; finite governors can withdraw tentative rows at a
   later barrier.
-- Parallel evaluation forks over rayon worker threads; a single-threaded pool gets no gain.
-- The parallel phases run on the calling rayon pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).
+- Parallel evaluation forks over the pool's worker threads; a single-threaded pool gets no gain.
+- The parallel phases run on the calling `purrdf-par` pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).

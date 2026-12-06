@@ -17,7 +17,7 @@ development dependency.
 - `CurrentThreadWindow::open()`, `sample()` and `close()` count the opening
   thread only: use it in `cargo test`, where tests run concurrently.
 - `WholeProcessWindow::open()`, `sample()`, `close()` and `metered(leg)` count
-  every thread: use it for rayon fan-out. Only one may be open at a time;
+  every thread: use it for `purrdf-par` fan-out. Only one may be open at a time;
   opening a second panics.
 - `whole_process_report(work)` returns the value and the rendered `Measurement`.
 - `resident_kib()` reads `/proc/self/statm` on Linux and returns `0` elsewhere.
