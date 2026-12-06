@@ -38,7 +38,7 @@ runs:
         curl --fail --location --proto '=https' --tlsv1.2 --max-time 180 \
           --output "$archive" "https://static.rust-lang.org/dist/2026-11-27/$artifact"
         test "$(openssl dgst -sha256 -r "$archive" | awk '{print $1}')" = "$digest"
-        tar -xJf "$archive" -C "$RUNNER_TEMP"
+        tar -xJf "$archive" -C "$archive_dir"
         "$source/install.sh" --prefix="$runtime" --disable-ldconfig
         "$runtime/bin/rustc" --version | grep -F 'rustc 1.100.1 '
         "$runtime/bin/cargo" --version | grep -F 'cargo 1.100.1 '

@@ -1507,7 +1507,7 @@ def main() -> int:
             vendor = Path(cleanup.enter_context(
                 tempfile.TemporaryDirectory(prefix="license-vendor-", dir=scratch))).resolve() / "sources"
             command = ["cargo", "vendor", "--locked", "--versioned-dirs", str(vendor)]
-            environment = os.environ | dict.fromkeys(("CARGO_HOME", "STAGE_CARGO_HOME"), str(vendor.parent))
+            environment = os.environ | dict.fromkeys(("CARGO_HOME", "STAGE_CARGO_HOME"), str(vendor.parent)) | {"CARGO_NET_OFFLINE": "false"}
             subprocess.run(command, cwd=ROOT, stdout=subprocess.DEVNULL, check=True, env=environment)
         expected = {name: bundle(name, details, meta, inherited, vendor)
                     for name, details in selected.items()}
