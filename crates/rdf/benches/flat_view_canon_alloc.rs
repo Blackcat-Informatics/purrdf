@@ -16,15 +16,21 @@
 //!   needs `PURRDF_CANON_ALLOC_ALLOW_LARGE=1`.
 //! * `PURRDF_CANON_ALLOC_PRE_OUTPUT_LARGE=1` also measures the pre-output peak
 //!   at that added size (routine sizes always measure it).
-//! * `PURRDF_CANON_ALLOC_CALLS=<shape>:<n>` skips the rows and runs only `n`
-//!   calls over the `reifier` (32,768 lines, sorted), the `blank_free_*`, `reifier_large_*` and `shared_prefix_*` shapes at 131,072 lines (`sorted` or `unsorted`), or `collision`
-//!   fixture, so an external instruction counter can compare `n` calls with none.
-//!   With no suffix each call is a flat document run. `<shape>_digest` runs the
-//!   flat SHA-256 digest; `<shape>_prepared` and `<shape>_prepared_digest` run
-//!   the flat document and digest against a state prepared once before the
-//!   calls; `<shape>_prepare` prepares and drops a state, the first call also
-//!   computing the dataset's content identity, which the dataset then keeps;
-//!   `<shape>_identity` reads the content identity.
+//! * `PURRDF_CANON_ALLOC_CALLS=<shape>:<n>[:<entry>]` skips the rows and runs
+//!   only `n` flat calls of the `rdfc12` algorithm under the v2 corpus policy
+//!   with SHA-256, so that an external instruction counter can compare `n`
+//!   calls with none. The calls build the document, or with `digest` take
+//!   the digest-only entry. `prepared` and `prepared_digest` take the
+//!   document and the digest against a state prepared once before the calls;
+//!   `prepare` prepares and drops a state, the first call also computing the
+//!   dataset's content identity, which the dataset then keeps; `identity`
+//!   reads the content identity. The shapes are `reifier` (32,768 lines,
+//!   sorted), `collision`, and, at 131,072 lines, `blank_free_sorted`,
+//!   `blank_free_unsorted`, `reifier_large_sorted`, `reifier_large_unsorted`,
+//!   `shared_prefix_sorted` and `shared_prefix_unsorted`. The shared-prefix
+//!   shapes, whose IRIs all begin with the same 77 bytes, are held to at most
+//!   1.35 times the instructions of the ordering that compared whole
+//!   spellings.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -546,18 +552,22 @@ fn probe_collision() {
 
 /// `n` calls and nothing else, for an external instruction counter.
 fn calls(spec: &str) {
-    let (shape, n) = spec.split_once(':').expect("<shape>:<n>");
-    let n: usize = n.parse().expect("n is an integer");
-    let (shape, mode) = [
-        "_prepared_digest",
-        "_prepared",
-        "_prepare",
-        "_identity",
-        "_digest",
-    ]
-    .into_iter()
-    .find_map(|suffix| shape.strip_suffix(suffix).map(|name| (name, suffix)))
-    .unwrap_or((shape, ""));
+    let mut fields = spec.split(':');
+    let shape = fields.next().expect("<shape>:<n>[:<entry>]");
+    let n: usize = fields
+        .next()
+        .expect("<shape>:<n>[:<entry>]")
+        .parse()
+        .expect("n is an integer");
+    let entry = fields.next().unwrap_or("document");
+    assert!(
+        matches!(
+            entry,
+            "document" | "digest" | "prepared" | "prepared_digest" | "prepare" | "identity"
+        ),
+        "unknown entry {entry}; the entries are the document, `digest`, `prepared`, \
+         `prepared_digest`, `prepare` and `identity`"
+    );
     let ds: Arc<RdfDataset> = match shape {
         "reifier" => load::reifier(32_768, 1, load::Order::Sorted).dataset,
         "reifier_large_sorted" => load::reifier(131_072, 1, load::Order::Sorted).dataset,
@@ -570,33 +580,33 @@ fn calls(spec: &str) {
         other => panic!("unknown shape {other}"),
     };
     // Prepared before the calls, so that `n` calls less none is `n` reuses.
-    let prepared = mode
-        .starts_with("_prepared")
+    let prepared = entry
+        .starts_with("prepared")
         .then(|| prepare_canon_view(&*ds, FLAT_REQUEST, &mut control(None)).expect("prepare"));
     for _ in 0..n {
-        match (mode, &prepared) {
-            ("_prepared", Some(state)) => {
+        match (entry, &prepared) {
+            ("prepared", Some(state)) => {
                 let doc =
                     try_canonicalize_prepared_view(&*ds, FLAT_REQUEST, state, &mut control(None))
                         .expect("prepared document");
                 std::hint::black_box(doc);
             }
-            ("_prepared_digest", Some(state)) => {
+            ("prepared_digest", Some(state)) => {
                 let digest =
                     try_digest_prepared_view(&*ds, FLAT_REQUEST, state, &mut control(None))
                         .expect("prepared digest");
                 std::hint::black_box(digest);
             }
-            ("_digest", _) => {
+            ("digest", _) => {
                 let digest = try_flat_digest_view(&*ds, HASH, &mut control(None)).expect("digest");
                 std::hint::black_box(digest);
             }
-            ("_prepare", _) => {
+            ("prepare", _) => {
                 let state =
                     prepare_canon_view(&*ds, FLAT_REQUEST, &mut control(None)).expect("prepare");
                 std::hint::black_box(state);
             }
-            ("_identity", _) => {
+            ("identity", _) => {
                 let identity = ds.content_identity().expect("identity");
                 std::hint::black_box(identity);
             }

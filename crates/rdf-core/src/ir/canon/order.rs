@@ -39,7 +39,7 @@
 use std::cmp::Ordering;
 
 use purrdf_lex::allocation::{Admission, Memory, StorageError, bounded_growth_capacity};
-use purrdf_lex::walk::{try_dedup_by, try_sort_unstable_by};
+use purrdf_lex::walk::{WorkList, try_dedup_by, try_sort_unstable_by};
 
 use crate::hash::table::HashTable;
 
@@ -107,10 +107,7 @@ pub(super) fn bracketed_key_at(iri: &[u8], offset: usize) -> [u8; HEAD] {
     // Spelling byte `at` is `<` at 0, `iri[at - 1]` up to the IRI's end, then
     // `>` and a space.
     let body = (iri.len() + 1).min(end);
-    if offset == 0 {
-        key[0] = b'<';
-    }
-    let from = offset.max(1);
+    let from = offset;
     if from < body {
         let slot = from - offset;
         key[slot..slot + (body - from)].copy_from_slice(&iri[from - 1..body - 1]);
@@ -884,65 +881,86 @@ const RADIX_RUN: usize = 64;
 /// Order `heads` by their keys, bytewise, in place.
 ///
 /// An in-place most-significant-byte radix sort (an "American flag" sort): each
-/// pass counts the byte at `depth`, moves every entry to its bucket by cycles
-/// of swaps, and orders each bucket by the next byte. A byte every entry of a
-/// run agrees on is skipped without moving anything, which is the common case
-/// for spellings that share a long prefix, and a short run is ordered by
-/// insertion. No key is compared whole, so a pass costs a count and a move per
-/// entry instead of `log n` comparisons of 32 bytes. Entries with equal keys end
+/// pass counts the byte at one depth of a range, moves every entry to its
+/// bucket by cycles of swaps, and leaves each bucket to be ordered by the next
+/// byte. A byte every entry of a range agrees on is skipped without moving
+/// anything, which is the common case for spellings that share a long prefix,
+/// and a short range is ordered by insertion. A pass costs a count and a move
+/// per entry instead of `log n` comparisons of keys. Entries with equal keys end
 /// in no particular order, as with any unstable sort, and the caller orders them
-/// by what the key does not hold. The depth of the recursion is at most [`HEAD`].
-fn sort_heads(heads: &mut [Head], mut depth: usize) {
-    loop {
-        if depth >= HEAD || heads.len() < 2 {
-            return;
-        }
-        if heads.len() <= RADIX_RUN {
-            for at in 1..heads.len() {
-                let mut to = at;
-                while to > 0 && heads[to - 1].0[depth..] > heads[to].0[depth..] {
-                    heads.swap(to - 1, to);
-                    to -= 1;
-                }
+/// by what the key does not hold.
+///
+/// Pending ranges are held in a work list, not on the machine stack, so the
+/// keys of an input cannot deepen the stack; past the inline entries, the list
+/// is admitted through `memory` and released before this returns.
+///
+/// # Errors
+/// The refusal to admit the pending ranges.
+fn sort_heads<S: Admission + ?Sized>(
+    heads: &mut [Head],
+    memory: &mut Memory<'_, S>,
+) -> Result<(), StorageError> {
+    let mut pending: WorkList<(usize, usize, usize), 128> = WorkList::new();
+    let mut next_range = Some((0, heads.len(), 0));
+    while let Some((start, len, mut depth)) = next_range.take().or_else(|| pending.pop()) {
+        let range = &mut heads[start..start + len];
+        // Skip the bytes every entry agrees on.
+        let counts = loop {
+            if depth >= HEAD || range.len() < 2 {
+                break None;
             }
-            return;
-        }
-        let mut counts = [0_u32; 256];
-        for head in &*heads {
-            counts[usize::from(head.0[depth])] += 1;
-        }
-        let first = usize::from(heads[0].0[depth]);
-        if counts[first] as usize == heads.len() {
-            depth += 1;
+            if range.len() <= RADIX_RUN {
+                for at in 1..range.len() {
+                    let mut to = at;
+                    while to > 0 && range[to - 1].0[depth..] > range[to].0[depth..] {
+                        range.swap(to - 1, to);
+                        to -= 1;
+                    }
+                }
+                break None;
+            }
+            let mut counts = [0_usize; 256];
+            for head in &*range {
+                counts[usize::from(head.0[depth])] += 1;
+            }
+            if counts[usize::from(range[0].0[depth])] == range.len() {
+                depth += 1;
+                continue;
+            }
+            break Some(counts);
+        };
+        let Some(counts) = counts else {
             continue;
-        }
+        };
         let mut starts = [0_usize; 256];
         let mut total = 0;
-        for (start, count) in starts.iter_mut().zip(&counts) {
-            *start = total;
-            total += *count as usize;
+        for (bucket_start, count) in starts.iter_mut().zip(&counts) {
+            *bucket_start = total;
+            total += count;
         }
         let mut next = starts;
         for bucket in 0..256 {
-            let end = starts[bucket] + counts[bucket] as usize;
+            let end = starts[bucket] + counts[bucket];
             while next[bucket] < end {
-                let target = usize::from(heads[next[bucket]].0[depth]);
+                let target = usize::from(range[next[bucket]].0[depth]);
                 if target == bucket {
                     next[bucket] += 1;
                 } else {
-                    heads.swap(next[bucket], next[target]);
+                    range.swap(next[bucket], next[target]);
                     next[target] += 1;
                 }
             }
         }
         for bucket in 0..256 {
-            let (start, count) = (starts[bucket], counts[bucket] as usize);
-            if count > 1 {
-                sort_heads(&mut heads[start..start + count], depth + 1);
+            if counts[bucket] > 1 {
+                pending.try_push_admitted(
+                    (start + starts[bucket], counts[bucket], depth + 1),
+                    memory,
+                )?;
             }
         }
-        return;
     }
+    pending.release_admitted(memory)
 }
 
 /// How many leading heads share the first one's key.
@@ -981,10 +999,11 @@ fn sort_tied<Id: Copy + Eq + std::hash::Hash, E, S: Admission + ?Sized>(
 
 /// Order all symbols by their text and give equal text one dense rank.
 ///
-/// `heads` holds every symbol's head key (see [`head_keys`]). They are sorted
-/// by key with the standard sort, which sees only that total, infallible order. Each run of equal keys is then ordered by
-/// `compare`, which orders two symbols by their full text and may fail, through
-/// the fallible sort, so a failure is returned as it was met. Only two symbols
+/// `heads` holds every symbol's head key (see [`head_keys`]). They are ordered
+/// by key with the radix sort of [`sort_heads`], which sees only that total,
+/// infallible order. Each run of equal keys is then ordered by `compare`, which
+/// orders two symbols by their full text and may fail, through the fallible
+/// sort, so a failure is returned as it was met. Only two symbols
 /// of equal keys are compared again when equal text is grouped. The head keys
 /// are released before this returns.
 ///
@@ -1015,14 +1034,14 @@ pub(super) fn rank<
 ) -> Result<Ranked, E> {
     let count = symbols.count();
     debug_assert_eq!(heads.len(), count, "every symbol has a head key");
-    sort_heads(&mut heads, 0);
+    sort_heads(&mut heads, memory)?;
     let mut start = 0;
     while start < heads.len() {
         let end = start + equal_key_run(&heads[start..]);
         if end - start > REFINE_RUN && refine(symbols, memory, &mut heads[start..end])? {
             // The run shares its head, so `refine` replaced each key by one that
             // orders the run; what still ties is settled by `compare` below.
-            sort_heads(&mut heads[start..end], 0);
+            sort_heads(&mut heads[start..end], memory)?;
             let mut at = start;
             while at < end {
                 let stop = at + equal_key_run(&heads[at..end]);
@@ -1420,7 +1439,8 @@ mod tests {
                 .collect();
             let mut expected: Vec<[u8; HEAD]> = heads.iter().map(|head| head.0).collect();
             expected.sort_unstable();
-            sort_heads(&mut heads, 0);
+            let mut resident = purrdf_lex::allocation::Resident;
+            sort_heads(&mut heads, &mut Memory::new(&mut resident)).unwrap();
             assert_eq!(
                 heads.iter().map(|head| head.0).collect::<Vec<_>>(),
                 expected,
