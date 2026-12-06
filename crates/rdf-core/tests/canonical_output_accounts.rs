@@ -2749,7 +2749,7 @@ fn a_refused_receipt_slot_refuses_preparation_and_reuse_without_a_receipt() {
 // -----------------------------------------------------------------------------
 
 /// A provider that refuses the shrink returning the receipt's charge turns an
-/// otherwise successful run into the typed storage refusal, and the receipt
+/// otherwise successful run into the provider's own refusal, and the receipt
 /// records the run as not completed; the account still ends level once the grant
 /// drops. The willing provider returns the document and a completed receipt.
 #[test]
@@ -2774,7 +2774,7 @@ fn a_refused_return_of_the_receipt_charge_is_the_runs_typed_refusal() {
     let mut control = selected.fork();
     let outcome = rdfc_search(&view, false, &mut control);
     assert!(
-        matches!(outcome, Err(CanonError::Storage(_))),
+        matches!(outcome, Err(CanonError::Read(Refused(_)))),
         "{outcome:?} for {expected}"
     );
     let [receipt] = control.receipts() else {

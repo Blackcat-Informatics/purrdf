@@ -532,8 +532,10 @@ impl<'a> CanonicalizationControl<'a> {
     /// when the search-state option is selected and the request is an RDFC run,
     /// and as before otherwise.
     ///
-    /// A refusal of that admission is returned before the operation starts,
-    /// as `read_error` of the provider's own cause.
+    /// A refusal of that admission is returned before the operation starts, and
+    /// a refusal of its return after an operation that succeeded is returned
+    /// the same way: as `read_error` of the provider's own cause. A failed
+    /// operation keeps its own error.
     pub(super) fn run_in_view<D: crate::DatasetView, T, E>(
         &mut self,
         view: &D,
@@ -546,13 +548,16 @@ impl<'a> CanonicalizationControl<'a> {
             return self.run(request, storage_error, operation);
         }
         let started = Cell::new(false);
+        let succeeded = Cell::new(false);
         let mut grant = super::rendering::ScratchGrant::deferred(|| view.reserve_workspace(0));
         let result = self.run_with_receipt_storage(request, &mut grant, &storage_error, |run| {
             started.set(true);
-            operation(run)
+            let outcome = operation(run);
+            succeeded.set(outcome.is_ok());
+            outcome
         });
-        match (started.get(), grant.take_failure()) {
-            (false, Some(cause)) => Err(read_error(cause)),
+        match grant.take_failure() {
+            Some(cause) if !started.get() || succeeded.get() => Err(read_error(cause)),
             _ => result,
         }
     }

@@ -498,7 +498,7 @@ default, which keeps the original limit and lifetimes.
   storage is reserved on the view's workspace before the run starts and
   returned before the receipt is final; a refusal of the reservation starts
   no run and records no receipt, and a refusal of the return makes the run
-  fail with the typed storage refusal and records it as not completed.
+  fail with the provider's own refusal and records it as not completed.
   Receipts the caller keeps afterwards are not charged. A group keeps one
   path and one recursion buffer for its permutations, so an attempt
   allocates nothing once the longest has been seen.
