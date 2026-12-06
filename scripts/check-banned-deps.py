@@ -72,7 +72,6 @@ BANNED_ANY_EDGE: dict[str, str] = {
     "thiserror-impl": "plain error types and std::error::Error implementations (thiserror macro backend)",
     "tempfile": "purrdf_testkit::{TempDir, NamedTempFile} (temp_dir!/temp_file!, for_unit_test)",
     "insta": "purrdf_testkit::assert_golden! (byte-exact checked-in goldens)",
-    # The previous insta snapshot UI's own transitive closure.
     "console": "purrdf_testkit::assert_golden! (no interactive snapshot UI)",
     "encode_unicode": "purrdf_testkit::assert_golden! (no terminal Unicode encoder)",
     "similar": "purrdf_testkit::assert_golden! (no snapshot diff engine)",
@@ -80,8 +79,7 @@ BANNED_ANY_EDGE: dict[str, str] = {
     "diff": "ordinary Rust assertions (no assertion diff engine)",
     "yansi": "ordinary Rust assertions (no coloured assertion output)",
     "proptest": "purrdf_testkit::prop (the choice-sequence property harness, prop_test!)",
-    # proptest's own closure: its RNG stack, its fork/timeout runner and its
-    # array helpers. Nothing else in the graph pulled any of them in.
+    # proptest's own closure: its RNG stack, fork/timeout runner and array helpers.
     "rand": "purrdf_testkit::prop's in-house SplitMix64/xoshiro256** stream",
     "rand_chacha": "purrdf_testkit::prop's in-house SplitMix64/xoshiro256** stream",
     "rand_xorshift": "purrdf_testkit::prop's in-house SplitMix64/xoshiro256** stream",
@@ -92,23 +90,19 @@ BANNED_ANY_EDGE: dict[str, str] = {
     "wait-timeout": "purrdf_testkit::prop (cases run in-process under catch_unwind)",
     "quick-error": "purrdf_testkit::prop (cases run in-process under catch_unwind)",
     "fnv": "purrdf_testkit::prop (cases run in-process under catch_unwind)",
-    # Pulled in by proptest's bit-set strategies and by fancy-regex; with both
-    # gone nothing else in the graph resolves them.
+    # Pulled in by proptest's bit-set strategies and by fancy-regex only.
     "bit-set": "purrdf_testkit::prop (no bit-set strategies are needed)",
     "bit-vec": "purrdf_testkit::prop (no bit-set strategies are needed)",
     "datatest-stable": "purrdf_testkit::harness fed by purrdf_sparql_conformance::paths::suite_manifests",
-    # datatest-stable's own closure: its UTF-8 path type, its libtest runner,
-    # the runner's JSON string escaper, and the backtracking regex engine its
-    # file pattern was matched with. Nothing else in the graph pulled any of them in.
+    # datatest-stable's own closure: its path type, libtest runner, JSON escaper
+    # and the regex engine its file pattern used.
     "camino": "std::path (case names are the UTF-8-checked, /-joined relative path)",
     "libtest-mimic": "purrdf_testkit::harness (the libtest-compatible harness = false runner)",
     "escape8259": "purrdf_testkit::harness (the libtest-compatible harness = false runner)",
     "fancy-regex": "purrdf_sparql_conformance::paths::suite_manifests (an exact file-name match)",
     "boon": "purrdf-jsonschema (native JSON Schema 2020-12, 2019-09 and draft-07 validation)",
-    # boon's own closure: its URL/IDNA stack (url, idna and the ICU4X Unicode
-    # data it normalizes with), its URI parser and its append-only list. Nothing
-    # else in the graph pulled any of them in; purrdf-jsonschema resolves every
-    # reference through purrdf-iri.
+    # boon's own closure: its URL/IDNA stack with the ICU4X data, its URI parser
+    # and its append-only list; purrdf-jsonschema resolves through purrdf-iri.
     "appendlist": "purrdf-jsonschema (compiled subschemas live in one arena)",
     "fluent-uri": "purrdf-iri (the workspace's one RFC 3986 resolver)",
     "borrow-or-share": "purrdf-iri (the workspace's one RFC 3986 resolver)",
@@ -144,9 +138,8 @@ BANNED_ANY_EDGE: dict[str, str] = {
     "synstructure": "purrdf-iri (no Unicode normalization on the IRI path)",
     "wasm-bindgen-test": "purrdf_testkit::harness run on wasm32 by scripts/wasm-test-runner.sh",
     "js-sys": "direct wasm-bindgen imports of Date.now and Math.random",
-    # wasm-bindgen-test's own closure: its attribute macro and shared descriptor
-    # crate, its async test executor, its coverage hook and its console colours.
-    # Nothing else in the graph pulled any of them in.
+    # wasm-bindgen-test's own closure: its macro, descriptors, executor, coverage
+    # hook and console colours.
     "wasm-bindgen-test-macro": "purrdf_testkit::harness_main! (cases named by their functions)",
     "wasm-bindgen-test-shared": "purrdf_testkit::harness run on wasm32 by scripts/wasm-test-runner.sh",
     "wasm-bindgen-futures": "purrdf_testkit::harness (wasm32 cases run synchronously)",
@@ -154,9 +147,8 @@ BANNED_ANY_EDGE: dict[str, str] = {
     "scoped-tls": "purrdf_testkit::harness (wasm32 cases run synchronously)",
     "minicov": "purrdf_testkit::harness (no coverage hook in the wasm32 test binaries)",
     "nu-ansi-term": "purrdf_testkit::harness (libtest's own ANSI colour codes)",
-    # js-sys's `std` feature pulled futures-util and its closure in for a stream
-    # adapter nothing here uses; the workspace takes js-sys with default features
-    # off, so nothing else resolves them.
+    # js-sys's `std` feature pulled futures-util and its closure in; the workspace
+    # takes js-sys with default features off.
     "futures-util": "js-sys with default-features = false (its `std` feature pulled it in)",
     "futures-core": "js-sys with default-features = false (its `std` feature pulled it in)",
     "futures-task": "js-sys with default-features = false (its `std` feature pulled it in)",
@@ -177,13 +169,20 @@ BANNED_ANY_EDGE: dict[str, str] = {
     "keccak": "purrdf_hash::sha3::keccak_f1600 (FIPS 202 Keccak-f[1600])",
     "ahash": "purrdf_hash::fixed::FixedHasher",
     # Removed hashbrown allocator and hasher integrations stay banned on every
-    # edge; the shared native table engine needs neither external package.
-    # This also keeps the older hashbrown closure from silently returning.
+    # edge; the shared native table engine needs neither package.
     "allocator-api2": "purrdf_core::hash::table (native global allocator)",
     "foldhash": "purrdf_hash::fixed::FixedHasher (old hashbrown 0.15 closure)",
     "version_check": "const and build-time declarations (old ahash/generic-array version probe)",
-    # RustCrypto 0.11 removed the older 0.10/0.7 crypto trait closure, and
-    # Ed25519 keys are raw 32-byte values with no key-encoding closure.
+    # purrdf_aes replaces the RustCrypto AEAD closure; Ed25519 keys are raw bytes.
+    **dict.fromkeys(
+        ("aes", "aes-gcm", "aes-gcm-siv", "ghash", "polyval", "aead", "cipher", "ctr",
+         "universal-hash", "inout", "crypto-common", "hybrid-array", "typenum",
+         "block-buffer", "cpubits", "cpufeatures"),
+        "purrdf_aes (AES-256-GCM, AES-256-GCM-SIV and the closure of the old crates)",
+    ),
+    **dict.fromkeys(
+        ("cmov", "ctutils"), "purrdf_ed25519::constant_time_eq (the one comparison)"
+    ),
     "generic-array": "RustCrypto 0.11 hybrid-array-backed traits",
     "opaque-debug": "current RustCrypto GHash/POLYVAL implementation",
     "pkcs8": "purrdf-ed25519 raw 32-byte keys (no PKCS#8 import path)",

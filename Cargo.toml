@@ -5,6 +5,7 @@
 resolver = "2"
 members = [
     "bindings/python",
+    "crates/aes",
     "crates/alloc-probe",
     "crates/bench",
     "crates/cdt",
@@ -82,6 +83,7 @@ purrdf = { path = "crates/purrdf", version = "5.1.1" }
 purrdf-rs = { package = "purrdf", path = "crates/purrdf", version = "5.1.1" }
 # Published development instruments keep explicit versions so registry packages
 # retain their dev-dependencies and publication can verify the complete graph.
+purrdf-aes = { path = "crates/aes", version = "5.1.1" }
 purrdf-alloc-probe = { path = "crates/alloc-probe", version = "5.1.1" }
 purrdf-cdt = { path = "crates/cdt", version = "5.1.1" }
 purrdf-columnar = { path = "crates/columnar", version = "5.1.1" }
@@ -129,8 +131,6 @@ purrdf-zstd = { path = "crates/zstd", version = "5.1.1" }
 # re-lexes function bodies from; it changes nothing inside a real proc macro.
 proc-macro2 = { version = "1", features = ["span-locations"] }
 syn = { version = "3", features = ["full", "visit"] }
-aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
-aes-gcm-siv = { version = "0.12.1", default-features = false, features = ["aes"] }
 # Argument parsing for the `purrdf` CLI (native-only binary crate `crates/cli`).
 # `derive` supplies the `Parser`/`Subcommand`/`ValueEnum` macros the CLI models
 # its command tree with. Not a library dependency, so the wasm gate (which

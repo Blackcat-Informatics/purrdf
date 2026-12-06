@@ -1550,8 +1550,9 @@ jobs:
           environmentVariableName: SDE_PATH
           sdeVersion: 10.13.1
 
-      - name: Build BLAKE3, SHA-2, distance, kNN and HNSW test binaries
+      - name: Build AES, BLAKE3, SHA-2, distance, kNN and HNSW test binaries
         run: |
+          cargo test --locked --no-run -p purrdf-aes --test known_answers --test equivalence
           cargo test --locked --no-run -p purrdf-hash-conformance --test blake3 --test digest_differential
           cargo test --locked --no-run -p purrdf-core --lib
           cargo test --locked --no-run -p purrdf-sparql-eval --lib
@@ -1562,8 +1563,9 @@ jobs:
       - name: Run them on an emulated AVX-512F processor, requiring every x86_64 path
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ env.SDE_PATH }}/sde64 -spr --
-          PURRDF_REQUIRE_SIMD_PATHS: distance:portable,distance:avx2,distance:sse2,distance:avx2+fma,distance:avx512f,blake3:portable,blake3:sse2,blake3:ssse3,blake3:avx2,blake3:avx512,sha256:portable,sha256:x86-sha-avx2,sha256-batch:x86-avx512,sha512:portable,sha512:x86-avx512vl
+          PURRDF_REQUIRE_SIMD_PATHS: aes:portable,aes:x86-aesni,aes:x86-vaes,distance:portable,distance:avx2,distance:sse2,distance:avx2+fma,distance:avx512f,blake3:portable,blake3:sse2,blake3:ssse3,blake3:avx2,blake3:avx512,sha256:portable,sha256:x86-sha-avx2,sha256-batch:x86-avx512,sha512:portable,sha512:x86-avx512vl
         run: |
+          cargo test --locked -p purrdf-aes --test known_answers --test equivalence
           cargo test --locked -p purrdf-hash-conformance --test blake3
           cargo test --locked -p purrdf-hash-conformance --test digest_differential sha2
           cargo test --locked -p purrdf-core --lib distance

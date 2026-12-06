@@ -598,13 +598,14 @@ surfaces install no federation resolver, and the core ships no HTTP client.
 | [`purrdf-zstd`](./crates/zstd/) | Native Zstandard frames and deterministic FastCOVER dictionary training. |
 | [`purrdf-yaml`](./crates/yaml/) | Lossless YAML document model and RDF cover. |
 | [`purrdf-ed25519`](./crates/ed25519/) | Ed25519 signing and strict verification. |
+| [`purrdf-aes`](./crates/aes/) | AES-256-GCM and AES-256-GCM-SIV authenticated encryption. |
 | [`purrdf-stack`](./crates/stack/) | Native/WASM stack admission. |
 | [`purrdf-wasm`](./crates/rdf-wasm/) | Engine and ESM bindings for JavaScript. |
 | [`purrdf-testkit`](./crates/testkit/) | Published development library: goldens, properties and benchmark harness. |
 | [`purrdf-alloc-probe`](./crates/alloc-probe/) | Published development library: allocation measurement. |
 | [`purrdf-conformance-kit`](./crates/conformance-kit/) | Published development library: conformance grading. |
 
-These 40 crates are published to crates.io. The C ABI, CLI, Python extension,
+These 41 crates are published to crates.io. The C ABI, CLI, Python extension,
 conformance harnesses and benchmark tools live in the same workspace but are not
 published as Cargo packages. Shared first-party lexical,
 codec, hashing and signature foundations reduce the external dependency surface;

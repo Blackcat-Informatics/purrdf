@@ -44,6 +44,7 @@ pub const REQUIRE_SIMD_PATHS: &str = "PURRDF_REQUIRE_SIMD_PATHS";
 ///
 /// | Family | Paths of |
 /// |---|---|
+/// | `aes` | AES-256-GCM and AES-256-GCM-SIV kernels (`purrdf_aes`) |
 /// | `blake3` | BLAKE3 chunk and block kernels (`purrdf_hash::blake3`) |
 /// | `crc32` | the CRC-32 register update (`purrdf_hash::crc32`) |
 /// | `csv` | the CSV field scanner (`purrdf_core::csv`) |
@@ -55,7 +56,8 @@ pub const REQUIRE_SIMD_PATHS: &str = "PURRDF_REQUIRE_SIMD_PATHS";
 /// | `sha256` | SHA-224 and SHA-256 compression (`purrdf_hash::sha2`) |
 /// | `sha256-batch` | batching independent SHA-256 messages (`purrdf_hash::sha2`) |
 /// | `sha512` | SHA-384 and SHA-512 compression (`purrdf_hash::sha2`) |
-pub const ALL_FAMILIES: [&str; 11] = [
+pub const ALL_FAMILIES: [&str; 12] = [
+    "aes",
     "blake3",
     "crc32",
     "csv",

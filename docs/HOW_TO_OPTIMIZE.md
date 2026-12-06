@@ -172,6 +172,7 @@ Cost on each frontier:
 | `purrdf-deflate` | [crates/deflate/OPTIMIZATIONS.md](../crates/deflate/OPTIMIZATIONS.md) | `Level`, decompression limits, caller-owned output buffers (`Backend` pinning is for measurement and testing) |
 | `purrdf-zstd` | [crates/zstd/OPTIMIZATIONS.md](../crates/zstd/OPTIMIZATIONS.md) | `CompressionLevel`, `CompressionParameters`, `FrameCompressor` reuse, dictionaries |
 | `purrdf-ed25519` | [crates/ed25519/OPTIMIZATIONS.md](../crates/ed25519/OPTIMIZATIONS.md) | No options; keep one `SigningKey` or `VerifyingKey` across calls |
+| `purrdf-aes` | [crates/aes/OPTIMIZATIONS.md](../crates/aes/OPTIMIZATIONS.md) | Keep one `Aes256Gcm` per key; seal in place; batch frames per key; `Backend` pinning is for measurement and testing |
 | `purrdf-stack` | [crates/stack/OPTIMIZATIONS.md](../crates/stack/OPTIMIZATIONS.md) | `on_stack`, `reserve`, `walk` and floor replacement for stack-bounded work |
 | `purrdf-wasm` | [crates/rdf-wasm/OPTIMIZATIONS.md](../crates/rdf-wasm/OPTIMIZATIONS.md) | Reuse a `QueryEngine`, governed and asynchronous evaluation, receipt binding, empty-graph policy |
 | `purrdf-capi` | [crates/rdf-capi/OPTIMIZATIONS.md](../crates/rdf-capi/OPTIMIZATIONS.md) | Compiled JSON-LD context, callback serialization, governed queries, GTS read limits, `PurrdfTermView` |

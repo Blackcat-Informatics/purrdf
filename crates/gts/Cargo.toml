@@ -63,11 +63,10 @@ purrdf-ed25519 = { workspace = true }
 # wasm-clean) for the segment-decode / event-bridge dedup maps and the digest
 # index. The workspace's zero-dependency hashing leaf.
 purrdf-hash = { workspace = true }
-# pure-Rust AES-256-GCM (COSE_Encrypt0, §9.3). Callers provide the nonce/IV
-# through the portable core API, so this crate does not need an OS RNG.
-aes-gcm = { workspace = true }
-# RFC 8452 misuse-resistant authenticated encryption for P8 inner frames.
-aes-gcm-siv.workspace = true
+# Native AES-256-GCM (COSE_Encrypt0, §9.3) and RFC 8452 AES-256-GCM-SIV (P8
+# inner frames). Callers provide the nonce/IV through the portable core API, so
+# this crate does not need an OS RNG.
+purrdf-aes = { workspace = true }
 
 [dev-dependencies]
 # Runs the deep-structure tests on a stack of a stated size: a fresh thread

@@ -33,7 +33,7 @@ what it uses.
 1. **Foundations.** `purrdf-hash` is the zero-dependency root. `purrdf-lex`
    (scanners, JSON, YAML, CBOR, XML, Unicode), `purrdf-iri`, `purrdf-xsd`,
    `purrdf-events`, `purrdf-cdt`, `purrdf-stack`, and the native
-   `purrdf-deflate`, `purrdf-zstd` and `purrdf-ed25519` sit on it.
+   `purrdf-deflate`, `purrdf-zstd`, `purrdf-ed25519` and `purrdf-aes` sit on it.
 2. **Formats and containers.** `purrdf-gts` and the lossless document covers
    (`purrdf-json`, `purrdf-yaml`, `purrdf-toml`, `purrdf-markdown`,
    `purrdf-mime`), plus `purrdf-jsonschema` and `purrdf-glob`.
@@ -55,6 +55,7 @@ what it uses.
 | Hash bytes, or keep a map's iteration order reproducible | [`purrdf-hash`](#purrdf-hash) |
 | Compress or decompress gzip, DEFLATE or Zstandard safely | [`purrdf-deflate`](#purrdf-deflate), [`purrdf-zstd`](#purrdf-zstd) |
 | Sign and verify with Ed25519 | [`purrdf-ed25519`](#purrdf-ed25519) |
+| Encrypt and authenticate bytes with AES-256-GCM or nonce-misuse-resistant AES-256-GCM-SIV | [`purrdf-aes`](#purrdf-aes) |
 | Parse JSON, YAML, TOML, Markdown or a MIME message and keep every byte | [`purrdf-json`](#purrdf-json), [`purrdf-yaml`](#purrdf-yaml), [`purrdf-toml`](#purrdf-toml), [`purrdf-markdown`](#purrdf-markdown), [`purrdf-mime`](#purrdf-mime) |
 | Validate a JSON document against a JSON Schema | [`purrdf-jsonschema`](#purrdf-jsonschema) |
 | Match file paths against include and exclude patterns | [`purrdf-glob`](#purrdf-glob) |
@@ -268,6 +269,24 @@ under `crates/` differs for a few, and the performance link names the directory.
 
 **Performance page.** [OPTIMIZATIONS](../crates/ed25519/OPTIMIZATIONS.md)
 
+### `purrdf-aes`
+
+**What it is.** The one AES-256 authenticated-encryption implementation: AES-256-GCM (NIST SP 800-38D) and the nonce-misuse-resistant AES-256-GCM-SIV (RFC 8452), each with a 96-bit nonce and a 128-bit tag, sealing and opening a buffer in place.
+
+**Why use it.** Every execution path computes the same bytes: AES-NI with carry-less multiplication on x86-64 (VAES on 256-bit vectors where the processor has it), the Armv8 crypto extensions on 64-bit Arm, and a bit-sliced portable path with no table lookups and no secret-dependent branch for everything else, WebAssembly included. The path is chosen once per process from the processor. A failed opening returns a typed error and leaves the buffer zeroed, so unauthenticated plaintext never escapes. Round keys, derived keys and hash-key powers are overwritten when their owner is dropped. It is tested against the NIST CAVP AES-256 vectors and RFC 8452 appendix C, and every path is compared with the portable one.
+
+**Its job inside PurRDF.** The GTS COSE_Encrypt0 envelope, the recipient key wrap and the sealed frames of GTS version 2 encrypt through it; `purrdf-gts` depends on it.
+
+**Outside PurRDF.**
+
+- Seal a record with `Aes256Gcm::new(&key).encrypt_in_place_detached(&nonce, aad, &mut buffer)` and store the returned tag beside it. You supply a 32-byte key and a nonce that never repeats under that key.
+- Seal under a nonce you cannot guarantee unique with `Aes256GcmSiv`, which discloses only whether the same message was sealed twice. You supply the key and a nonce.
+- Pin a path with `Aes256Gcm::with_backend` to measure or to test a processor you target. You name the `Backend`.
+
+**Pairs with.** [`purrdf-ed25519`](#purrdf-ed25519) for the constant-time comparison it checks tags with; [`purrdf-hash`](#purrdf-hash) for the path family and secret wiping; [`purrdf-gts`](#purrdf-gts) for the container that carries the ciphertext.
+
+**Performance page.** [OPTIMIZATIONS](../crates/aes/OPTIMIZATIONS.md)
+
 
 ## Formats and containers
 
@@ -277,7 +296,7 @@ under `crates/` differs for a few, and the performance link names the directory.
 
 **Why use it.** A GTS file is a CBOR Sequence of segments, each an append-only log of frames chained by BLAKE3 content id. The reader verifies the chain and folds it into a container graph, degrading undecodable frames to opaque nodes instead of aborting, so the reader is total. Generation 2 adds composite ML-DSA-65 and Ed25519 signatures, bounded reads (`v2::read_with_limits`), whole-file extension proofs, live and indexed segment writers, and archival certification with timestamp and revocation evidence. The format is shared with a Python reference oracle and gated against the same frozen conformance corpus.
 
-**Its job inside PurRDF.** It is the transport format behind the GTS adapters in the codecs. `purrdf`, `purrdf-rdf` and `purrdf-slice` depend on it, and `purrdf-sparql-conformance` and the Python binding use it directly. It sits on top of [`purrdf-deflate`](#purrdf-deflate), [`purrdf-zstd`](#purrdf-zstd) and [`purrdf-ed25519`](#purrdf-ed25519).
+**Its job inside PurRDF.** It is the transport format behind the GTS adapters in the codecs. `purrdf`, `purrdf-rdf` and `purrdf-slice` depend on it, and `purrdf-sparql-conformance` and the Python binding use it directly. It sits on top of [`purrdf-deflate`](#purrdf-deflate), [`purrdf-zstd`](#purrdf-zstd), [`purrdf-ed25519`](#purrdf-ed25519) and [`purrdf-aes`](#purrdf-aes).
 
 **Outside PurRDF.**
 

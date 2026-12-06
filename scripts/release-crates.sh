@@ -55,6 +55,7 @@ PURRDF_RELEASE_CRATES=(
   purrdf-deflate
   purrdf-zstd
   purrdf-ed25519
+  purrdf-aes
   purrdf-core
   purrdf-gts
   purrdf-geo-kernel

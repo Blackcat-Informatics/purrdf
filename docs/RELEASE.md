@@ -124,6 +124,7 @@ workflow, the bootstrap script and the crates.io preflight all source, and which
 - `purrdf-deflate`
 - `purrdf-zstd`
 - `purrdf-ed25519`
+- `purrdf-aes`
 - `purrdf-core`
 - `purrdf-gts`
 - `purrdf-geo-kernel`
@@ -230,7 +231,7 @@ first tagged run can publish the complete workspace in dependency order.
 
 ### Bootstrap: complete (ledger empty)
 
-All 40 release crates have crates.io records, and each carries a Trusted
+All 41 release crates have crates.io records, and each carries a Trusted
 Publisher entry and the *Require trusted publishing* lock. The strict public
 preflight verifies **Require trusted publishing** on every release record
 (`trustpub_only=true`). Publisher entries have no public read API; maintainer

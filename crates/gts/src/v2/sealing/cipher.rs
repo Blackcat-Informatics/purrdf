@@ -7,8 +7,7 @@ use std::collections::TryReserveError;
 use std::io::{self, Cursor, Write};
 
 use crate::v2::WireError;
-use aes_gcm::aead::{AeadInOut, KeyInit};
-use aes_gcm_siv::Aes256GcmSiv;
+use purrdf_aes::Aes256GcmSiv;
 use purrdf_ed25519::constant_time_eq;
 use purrdf_hash::{SecretArray, sha2::Sha256, wipe_secret};
 use purrdf_lex::cbor::head;
@@ -108,10 +107,10 @@ impl SegmentKey {
         }
         body.resize(padded, 0);
         let sv = hmac(&self.commitment[..], &[ad, &body]);
-        let cipher = Aes256GcmSiv::new((&*self.aead).into());
-        let nonce = (&sv.as_chunks::<12>().0[0]).into();
+        let cipher = Aes256GcmSiv::new(&self.aead);
+        let nonce = &sv.as_chunks::<12>().0[0];
         let tag = cipher
-            .encrypt_inout_detached(nonce, ad, body.as_mut_slice().into())
+            .encrypt_in_place_detached(nonce, ad, body.as_mut_slice())
             .map_err(|_| SealError::Aead)?;
         body.extend_from_slice(&tag);
         Ok(SealedPayload {
@@ -165,13 +164,13 @@ impl SegmentKey {
         let ad = address.encode(&mut storage)?;
         let (body, tag) = ciphertext.split_at(ciphertext.len() - 16);
         let mut result = super::super::fields::copy_bytes(body)?;
-        let cipher = Aes256GcmSiv::new((&*self.aead).into());
+        let cipher = Aes256GcmSiv::new(&self.aead);
         if cipher
-            .decrypt_inout_detached(
-                (&sv.as_chunks::<12>().0[0]).into(),
+            .decrypt_in_place_detached(
+                &sv.as_chunks::<12>().0[0],
                 ad,
-                result.as_mut_slice().into(),
-                (&tag.as_chunks::<16>().0[0]).into(),
+                result.as_mut_slice(),
+                &tag.as_chunks::<16>().0[0],
             )
             .is_err()
         {
@@ -338,12 +337,11 @@ mod tests {
         .unwrap();
         for case in kat["cases"].as_array().unwrap() {
             let bytes = |name: &str| hex::decode(case[name].as_str().unwrap()).unwrap();
-            let cipher = Aes256GcmSiv::new_from_slice(&bytes("key")).unwrap();
-            let n: [u8; 12] = bytes("nonce").try_into().unwrap();
-            let nonce = aes_gcm_siv::Nonce::from(n);
+            let cipher = Aes256GcmSiv::new(&bytes("key").try_into().unwrap());
+            let nonce: [u8; 12] = bytes("nonce").try_into().unwrap();
             let mut plaintext = bytes("plaintext");
             let tag = cipher
-                .encrypt_inout_detached(&nonce, &bytes("aad"), plaintext.as_mut_slice().into())
+                .encrypt_in_place_detached(&nonce, &bytes("aad"), plaintext.as_mut_slice())
                 .unwrap();
             plaintext.extend_from_slice(&tag);
             assert_eq!(plaintext, bytes("result"));
