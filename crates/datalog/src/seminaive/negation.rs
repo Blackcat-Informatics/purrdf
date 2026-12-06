@@ -10,10 +10,17 @@ use super::{
     guards,
     negative::{ScanStep, Selection},
 };
+use crate::allocation::JoinMemory;
 use crate::dictionary::DictionaryValue;
 use crate::guard::UndeterminedComparison;
 use crate::store::{Arity, StoreShape};
+use purrdf_core::SmallVec;
 use purrdf_core::evidence::{EvidenceCombination, EvidenceId};
+use purrdf_lex::allocation::StorageError;
+
+/// The common one- and two-witness probes hold both locals without a heap
+/// buffer, without placing a wide slot frame in every rule's union.
+const INLINE_LOCALS: usize = 2;
 
 #[derive(Debug)]
 struct Trace {
@@ -23,7 +30,8 @@ struct Trace {
 
 #[derive(Debug)]
 struct Undo {
-    locals: Vec<usize>,
+    /// Authored positions that introduced a previously unbound local.
+    positions: u8,
     previous: Option<EvidenceId>,
 }
 
@@ -72,7 +80,7 @@ where
     Arity<N>: StoreShape<N>,
 {
     started: bool,
-    locals: Vec<Option<LocalValue<I>>>,
+    locals: SmallVec<[Option<LocalValue<I>>; INLINE_LOCALS]>,
     stack: Vec<Level<I, N>>,
     next: Option<usize>,
     trace: Option<Trace>,
@@ -91,7 +99,7 @@ where
     pub(super) fn new(evidenced: bool) -> Self {
         Self {
             started: false,
-            locals: Vec::new(),
+            locals: SmallVec::new(),
             stack: Vec::new(),
             next: None,
             trace: evidenced.then_some(Trace {
@@ -121,6 +129,7 @@ where
         probe: GroupProbe<'_, D, N>,
         found: bool,
         evidence: &mut Option<&mut dyn RuleEvidence<D, N>>,
+        storage: &mut JoinMemory<'_, '_>,
     ) -> Result<(), EvalError<D::Error>> {
         probe
             .rel
@@ -147,10 +156,26 @@ where
             });
         }
         self.outcome = Some(decision);
-        self.stack = Vec::new();
-        self.locals = Vec::new();
+        self.release_scratch(storage)?;
         self.next = None;
         probe.rel.interner().check_read().map_err(EvalError::Source)
+    }
+
+    /// Destroy native search state before returning any original grant.
+    /// The frozen caller may also retire an incomplete, undecided probe.
+    pub(super) fn release_scratch(
+        &mut self,
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<(), StorageError> {
+        storage.release(core::mem::take(&mut self.stack))?;
+        let locals = core::mem::take(&mut self.locals);
+        let bytes = if locals.spilled() {
+            locals.capacity() * size_of::<Option<LocalValue<I>>>()
+        } else {
+            0
+        };
+        drop(locals);
+        storage.release_bytes(bytes)
     }
 
     /// Resume the same original DFS; a refused admission never unwinds its parents.
@@ -161,6 +186,28 @@ where
         governor: &mut StepGovernor<'_>,
         evidence: &mut Option<&mut dyn RuleEvidence<D, N>>,
     ) -> Result<(), EvalError<D::Error>> {
+        self.advance_in(
+            runtime,
+            probe,
+            governor,
+            evidence,
+            &mut JoinMemory::Resident,
+        )
+    }
+
+    pub(super) fn advance_in<D: TermDictionary<Id = I>>(
+        &mut self,
+        runtime: &NegationRuntime<N>,
+        probe: GroupProbe<'_, D, N>,
+        governor: &mut StepGovernor<'_>,
+        evidence: &mut Option<&mut dyn RuleEvidence<D, N>>,
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<(), EvalError<D::Error>> {
+        debug_assert!(
+            matches!(storage, JoinMemory::Resident)
+                || (runtime.guards.is_empty() && self.trace.is_none()),
+            "original-account probes use the guard-free exact proof fragment"
+        );
         probe
             .rel
             .interner()
@@ -171,7 +218,14 @@ where
                 return probe.rel.interner().check_read().map_err(EvalError::Source);
             }
             self.started = true;
-            self.locals = vec![None; runtime.locals];
+            if runtime.locals > INLINE_LOCALS {
+                let mut locals = Vec::new();
+                storage.reserve(&mut locals, runtime.locals)?;
+                locals.resize_with(runtime.locals, || None);
+                self.locals = SmallVec::from_vec(locals);
+            } else {
+                self.locals.resize_with(runtime.locals, || None);
+            }
             self.next = Some(0);
         }
         while !self.is_complete() {
@@ -194,18 +248,24 @@ where
                     if !absent {
                         let source = probe.rel.read_source(runtime.sources[position]);
                         source.interner().check_read().map_err(EvalError::Source)?;
-                        self.stack.push(Level::Atom(Atom {
-                            index: position,
-                            scan: Selection::new(source, values),
-                            undo: None,
-                        }));
+                        storage.push(
+                            &mut self.stack,
+                            Level::Atom(Atom {
+                                index: position,
+                                scan: Selection::new(source, values),
+                                undo: None,
+                            }),
+                        )?;
                     }
                 } else if position - runtime.atoms.len() < runtime.guards.len() {
-                    self.stack.push(Level::Guard(Guard {
-                        index: position - runtime.atoms.len(),
-                        call: Call::Reserve,
-                        bound: false,
-                    }));
+                    storage.push(
+                        &mut self.stack,
+                        Level::Guard(Guard {
+                            index: position - runtime.atoms.len(),
+                            call: Call::Reserve,
+                            bound: false,
+                        }),
+                    )?;
                 } else if let Some(first) = self.first_undetermined_guard {
                     // The whole extension reached the end, but one conjunct
                     // was undetermined. It is not a witness. Keep searching for
@@ -233,20 +293,18 @@ where
                         )?,
                     });
                 } else {
-                    self.finish(probe, true, evidence)?;
+                    self.finish(probe, true, evidence, storage)?;
                 }
                 continue;
             }
             let Some(level) = self.stack.pop() else {
-                self.finish(probe, false, evidence)?;
+                self.finish(probe, false, evidence, storage)?;
                 break;
             };
             match level {
                 Level::Atom(mut atom) => {
                     if let Some(undo) = atom.undo.take() {
-                        for local in undo.locals {
-                            self.locals[local] = None;
-                        }
+                        clear_locals(&mut self.locals, &runtime.atoms[atom.index], undo.positions);
                         if let (Some(trace), Some(previous)) = (&mut self.trace, undo.previous) {
                             trace.current = previous;
                         }
@@ -269,7 +327,7 @@ where
                         }
                         ScanStep::Exhausted => {}
                         ScanStep::Matched(terms, row) => {
-                            let mut newly = Vec::new();
+                            let mut newly = 0;
                             let mut consistent = true;
                             for (position, arg) in runtime.atoms[atom.index].iter().enumerate() {
                                 if let GroupArg::Local(local) = arg {
@@ -277,7 +335,7 @@ where
                                         None => {
                                             self.locals[*local] =
                                                 Some(LocalValue::Interned(terms[position]));
-                                            newly.push(*local);
+                                            newly |= 1 << position;
                                         }
                                         Some(LocalValue::Interned(id))
                                             if *id == terms[position] => {}
@@ -305,14 +363,12 @@ where
                                     None
                                 };
                                 atom.undo = Some(Undo {
-                                    locals: newly,
+                                    positions: newly,
                                     previous,
                                 });
                                 self.next = Some(atom.index + 1);
                             } else {
-                                for local in newly {
-                                    self.locals[local] = None;
-                                }
+                                clear_locals(&mut self.locals, &runtime.atoms[atom.index], newly);
                             }
                             self.stack.push(Level::Atom(atom));
                         }
@@ -406,6 +462,21 @@ where
             }
         }
         probe.rel.interner().check_read().map_err(EvalError::Source)
+    }
+}
+
+fn clear_locals<I: TermIdentity, const N: usize>(
+    locals: &mut [Option<LocalValue<I>>],
+    atom: &[GroupArg; N],
+    mut positions: u8,
+) {
+    while positions != 0 {
+        let position = positions.trailing_zeros() as usize;
+        positions &= positions - 1;
+        let GroupArg::Local(slot) = atom[position] else {
+            unreachable!("only a newly bound local position can be rewound");
+        };
+        locals[slot] = None;
     }
 }
 
@@ -791,7 +862,7 @@ mod tests {
                     compare(
                         &runtime.negations[0],
                         GroupProbe {
-                            solution: &solution,
+                            solution: super::super::GroupOuter::Slots(&solution),
                             rel: &rel,
                             guards: &super::super::NoGuards,
                             rule: 2,
@@ -845,7 +916,7 @@ mod tests {
         solution.bindings[slot_of("?x", plan.variables())] = Some(WIDE);
         let callbacks = Callbacks::default();
         let probe = GroupProbe {
-            solution: &solution,
+            solution: super::super::GroupOuter::Slots(&solution),
             rel: &rel,
             guards: &callbacks,
             rule: 2,
@@ -910,7 +981,7 @@ mod tests {
         solution.bindings[slot_of("?x", plan.variables())] = Some(WIDE);
         solution.bindings[slot_of("?y", plan.variables())] = Some(u64::MAX);
         let probe = GroupProbe {
-            solution: &solution,
+            solution: super::super::GroupOuter::Slots(&solution),
             rel: &rel,
             guards: &super::super::NoGuards,
             rule: 0,

@@ -4,17 +4,28 @@
 //! Append coordinates remain logical u64 identities after vacant metadata is reclaimed.
 
 use super::{LoggedRow, PartitionId, RowId, StorageError, TermIdentity};
-use crate::allocation::{flush_retired_bytes, reserve_ordered_in};
+use crate::allocation::{
+    flush_retired_bytes, grow_resident_array, reserve_array_growth, reserve_ordered_in,
+};
 use purrdf_lex::allocation::{Admission, Memory, OrderedTable, Resident};
 
 type Row<I> = (RowId, PartitionId, I, I);
+
+#[derive(Debug, Default)]
+pub(super) struct AppendGrant {
+    owns_backing: bool,
+    retired_bytes: usize,
+}
 
 /// Row publication coordinates and their independently reclaimable physical cells.
 /// Unlike lexical ownership, this log also retains native partition locations
 /// and supplemental storage debt; its watermark is the next original row ID.
 #[derive(Debug)]
 pub(super) enum RowLog<I: TermIdentity> {
-    Dense(Vec<LoggedRow<I>>),
+    Dense {
+        rows: Vec<LoggedRow<I>>,
+        append_grant: Option<AppendGrant>,
+    },
     Sparse {
         live: OrderedTable<u64, Row<I>>,
         next: u64,
@@ -26,7 +37,10 @@ pub(super) enum RowLog<I: TermIdentity> {
 impl<I: TermIdentity> Clone for RowLog<I> {
     fn clone(&self) -> Self {
         match self {
-            Self::Dense(rows) => Self::Dense(rows.clone()),
+            Self::Dense { rows, .. } => Self::Dense {
+                rows: rows.clone(),
+                append_grant: None,
+            },
             Self::Sparse { live, next, .. } => Self::Sparse {
                 live: live
                     .try_clone(&mut Memory::new(&mut Resident))
@@ -42,7 +56,7 @@ impl<I: TermIdentity> Clone for RowLog<I> {
 impl<I: TermIdentity> PartialEq for RowLog<I> {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Dense(a), Self::Dense(b)) => a == b,
+            (Self::Dense { rows: a, .. }, Self::Dense { rows: b, .. }) => a == b,
             (
                 Self::Sparse {
                     live: a, next: an, ..
@@ -59,21 +73,24 @@ impl<I: TermIdentity> Eq for RowLog<I> {}
 
 impl<I: TermIdentity> Default for RowLog<I> {
     fn default() -> Self {
-        Self::Dense(Vec::new())
+        Self::Dense {
+            rows: Vec::new(),
+            append_grant: None,
+        }
     }
 }
 
 impl<I: TermIdentity> RowLog<I> {
     pub(super) fn next(&self) -> u64 {
         match self {
-            Self::Dense(rows) => rows.len() as u64,
+            Self::Dense { rows, .. } => rows.len() as u64,
             Self::Sparse { next, .. } => *next,
         }
     }
 
     pub(super) fn retained(&self) -> usize {
         match self {
-            Self::Dense(rows) => rows.len(),
+            Self::Dense { rows, .. } => rows.len(),
             Self::Sparse { live, .. } => live.len(),
         }
     }
@@ -88,7 +105,7 @@ impl<I: TermIdentity> RowLog<I> {
             "supplemental row growth retains its original memory"
         );
         match self {
-            Self::Dense(rows) => rows
+            Self::Dense { rows, .. } => rows
                 .try_reserve(1)
                 .map_err(|_| StorageError::AllocationFailed),
             Self::Sparse { live, .. } => {
@@ -101,7 +118,10 @@ impl<I: TermIdentity> RowLog<I> {
     pub(super) const fn is_supplemental(&self) -> bool {
         matches!(
             self,
-            Self::Sparse {
+            Self::Dense {
+                append_grant: Some(_),
+                ..
+            } | Self::Sparse {
                 supplemental: true,
                 ..
             }
@@ -112,32 +132,66 @@ impl<I: TermIdentity> RowLog<I> {
         &mut self,
         memory: &mut Memory<'_, A>,
     ) -> Result<(), StorageError> {
-        let Self::Sparse {
-            live,
-            supplemental: true,
-            retired_bytes,
-            ..
-        } = self
-        else {
-            return self.reserve();
-        };
-        flush_retired_bytes(retired_bytes, memory)?;
-        reserve_ordered_in(live, memory, retired_bytes)
+        match self {
+            Self::Dense {
+                rows,
+                append_grant: Some(grant),
+            } => {
+                flush_retired_bytes(&mut grant.retired_bytes, memory)?;
+                let required = rows
+                    .len()
+                    .checked_add(1)
+                    .ok_or(StorageError::SizeOverflow)?;
+                if required > rows.capacity() {
+                    if grant.owns_backing {
+                        reserve_array_growth(rows, required, memory, &mut grant.retired_bytes)?;
+                    } else {
+                        grow_resident_array(rows, required, memory, &mut grant.retired_bytes)?;
+                        grant.owns_backing = true;
+                    }
+                }
+                Ok(())
+            }
+            Self::Sparse {
+                live,
+                supplemental: true,
+                retired_bytes,
+                ..
+            } => {
+                flush_retired_bytes(retired_bytes, memory)?;
+                reserve_ordered_in(live, memory, retired_bytes)
+            }
+            _ => self.reserve(),
+        }
     }
 
     pub(super) fn flush_retired_in<A: Admission + ?Sized>(
         &mut self,
         memory: &mut Memory<'_, A>,
     ) -> Result<(), StorageError> {
-        if let Self::Sparse {
-            supplemental: true,
-            retired_bytes,
-            ..
-        } = self
-        {
-            flush_retired_bytes(retired_bytes, memory)?;
+        match self {
+            Self::Dense {
+                append_grant: Some(grant),
+                ..
+            } => flush_retired_bytes(&mut grant.retired_bytes, memory),
+            Self::Sparse {
+                supplemental: true,
+                retired_bytes,
+                ..
+            } => flush_retired_bytes(retired_bytes, memory),
+            _ => Ok(()),
         }
-        Ok(())
+    }
+
+    pub(super) fn admit_dense_appends(&mut self) {
+        let Self::Dense { append_grant, .. } = self else {
+            unreachable!("the append-only model preserves dense seed rows");
+        };
+        assert!(
+            append_grant.is_none(),
+            "the original row log is transferred once"
+        );
+        *append_grant = Some(AppendGrant::default());
     }
 
     /// Build new metadata under the supplied owner; existing buffers keep theirs.
@@ -182,7 +236,7 @@ impl<I: TermIdentity> RowLog<I> {
         flush_retired_bytes(retired_bytes, memory)?;
         loop {
             let (row, following) = match self {
-                Self::Dense(rows) => {
+                Self::Dense { rows, .. } => {
                     let index = usize::try_from((*cursor).min(rows.len() as u64))
                         .expect("bounded resident cursor");
                     let Some(&(id, partition, subject, object)) = rows.get(index) else {
@@ -222,7 +276,7 @@ impl<I: TermIdentity> RowLog<I> {
             "append identities never alias a retired row"
         );
         match self {
-            Self::Dense(rows) => rows.push((Some(row.0), row.1, row.2, row.3)),
+            Self::Dense { rows, .. } => rows.push((Some(row.0), row.1, row.2, row.3)),
             Self::Sparse {
                 live,
                 next,
@@ -237,7 +291,7 @@ impl<I: TermIdentity> RowLog<I> {
 
     pub(super) fn remove(&mut self, row: RowId) -> Row<I> {
         match self {
-            Self::Dense(rows) => {
+            Self::Dense { rows, .. } => {
                 let (live, partition, subject, object) = &mut rows[row.resident_index()];
                 assert_eq!(live.take(), Some(row));
                 (row, *partition, *subject, *object)
@@ -254,7 +308,7 @@ impl<I: TermIdentity> RowLog<I> {
             "restoration never mints a foreign append coordinate"
         );
         match self {
-            Self::Dense(rows) => {
+            Self::Dense { rows, .. } => {
                 assert_eq!(rows[row.0.resident_index()], (None, row.1, row.2, row.3));
             }
             Self::Sparse { live, .. } => assert!(live.get(&row.0.index()).is_none()),
@@ -268,7 +322,7 @@ impl<I: TermIdentity> RowLog<I> {
     ) {
         self.check_restore(row);
         match self {
-            Self::Dense(rows) => rows[row.0.resident_index()].0 = Some(row.0),
+            Self::Dense { rows, .. } => rows[row.0.resident_index()].0 = Some(row.0),
             Self::Sparse {
                 live, supplemental, ..
             } => {
@@ -279,7 +333,7 @@ impl<I: TermIdentity> RowLog<I> {
 
     pub(super) fn from(&self, since: u64) -> impl Iterator<Item = Row<I>> + '_ {
         let dense = match self {
-            Self::Dense(rows) => {
+            Self::Dense { rows, .. } => {
                 let start =
                     usize::try_from(since.min(rows.len() as u64)).expect("bounded resident slice");
                 Some(rows[start..].iter())
@@ -288,7 +342,7 @@ impl<I: TermIdentity> RowLog<I> {
         };
         let sparse = match self {
             Self::Sparse { live, .. } => Some(live.range(since..)),
-            Self::Dense(_) => None,
+            Self::Dense { .. } => None,
         };
         dense
             .into_iter()
@@ -344,6 +398,55 @@ mod tests {
     };
     use purrdf_hash::hex::Digest32;
     use purrdf_lex::allocation::Resident;
+
+    #[test]
+    fn owned_dense_append_keeps_the_seed_backing_until_it_must_grow() {
+        use purrdf_lex::allocation::Ceiling;
+
+        let mut store = RelationStore::<TermInterner, 3>::with_dictionary(TermInterner::default());
+        store.insert_row(["seed", "in", "o"]).unwrap();
+        let mut log = store.row_log;
+        let first = log.from(0).next().unwrap();
+        let (at, partition, subject, object) = first;
+        assert_eq!(at.index(), 0);
+        log.admit_dense_appends();
+        let mut ceiling = Ceiling(0);
+        let mut memory = Memory::new(&mut ceiling);
+        // Use all existing capacity without claiming the resident allocation.
+        let RowLog::Dense { rows, .. } = &log else {
+            panic!("the seed uses dense append coordinates");
+        };
+        let old_capacity = rows.capacity();
+        while log.next() < old_capacity as u64 {
+            log.reserve_in(&mut memory).unwrap();
+            let row = RowId::from_index(log.next()).unwrap();
+            log.append_in((row, partition, subject, object), &mut memory);
+        }
+        assert_eq!(memory.admitted_bytes(), 0);
+        assert_eq!(
+            log.reserve_in(&mut memory),
+            Err(StorageError::AdmissionFailed)
+        );
+        assert_eq!(log.next(), old_capacity as u64);
+        assert_eq!(log.from(0).next(), Some(first));
+        memory.admission_mut().0 = usize::MAX;
+        log.reserve_in(&mut memory).unwrap();
+        let row = RowId::from_index(log.next()).unwrap();
+        log.append_in((row, partition, subject, object), &mut memory);
+        assert_eq!(
+            log.from(row.index()).next(),
+            Some((row, partition, subject, object))
+        );
+        let RowLog::Dense { rows, .. } = log else {
+            panic!("growth preserves the dense representation");
+        };
+        assert_eq!(
+            memory.admitted_bytes(),
+            rows.capacity() * size_of_val(&rows[0])
+        );
+        memory.release_vec(rows).unwrap();
+        assert_eq!(memory.admitted_bytes(), 0);
+    }
 
     #[test]
     fn sparse_copy_charges_vacant_dense_prefix_and_suffix_before_advancing() {

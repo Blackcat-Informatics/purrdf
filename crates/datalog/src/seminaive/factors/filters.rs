@@ -105,7 +105,7 @@ where
                 frame.advance(
                     &selection.entry.runtime.negations[index],
                     GroupProbe {
-                        solution,
+                        solution: super::super::GroupOuter::Slots(solution),
                         rel,
                         guards: selection.guards,
                         rule: selection.entry.index,
@@ -155,7 +155,14 @@ where
         entry: RuleEntry<'_, N>,
         evidenced: bool,
         seed: Option<&SlotSolution<I, N>>,
+        closed_positive: bool,
     ) -> Self {
+        debug_assert!(
+            !closed_positive
+                || (seed.is_none()
+                    && entry.runtime.negated.is_empty()
+                    && entry.runtime.negations.is_empty())
+        );
         Self {
             atoms: (0..entry.runtime.negated.len())
                 .filter(|index| {
@@ -175,9 +182,13 @@ where
                         .any(|factor| factor.negations.contains(index))
                 })
                 .collect(),
-            solution: seed
-                .cloned()
-                .unwrap_or_else(|| SlotSolution::empty(entry.plan.variables().len())),
+            solution: seed.cloned().unwrap_or_else(|| {
+                SlotSolution::empty(if closed_positive {
+                    0
+                } else {
+                    entry.plan.variables().len()
+                })
+            }),
             filters: Frame::new(evidenced),
         }
     }

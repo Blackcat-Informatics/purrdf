@@ -106,6 +106,7 @@ pub(crate) use delta::DeltaPreparation;
 pub use index::{RowIndex, RowIndexError};
 pub(crate) use maintenance_indexes::Preparation as MaintenanceIndexPreparation;
 pub(crate) use metadata::Preparation as MetadataPreparation;
+pub(crate) use terms::OwnedTermMint;
 mod rows;
 use rows::RowLog;
 mod terms;
@@ -163,6 +164,14 @@ impl TermInterner {
     /// Intern `surface`, minting a new insertion-ordered id if it is new, else
     /// returning the existing id.
     pub fn intern(&mut self, surface: &str) -> Result<TermId, StorageError> {
+        self.intern_with::<Resident>(surface, &mut terms::TermMemory::Resident)
+    }
+
+    fn intern_with<A: Admission + ?Sized>(
+        &mut self,
+        surface: &str,
+        memory: &mut terms::TermMemory<'_, '_, A>,
+    ) -> Result<TermId, StorageError> {
         let hash = surface_hash(surface);
         let surfaces = &self.surfaces;
         if let Some(&id) = self.by_surface.find(hash, |&id| {
@@ -181,15 +190,7 @@ impl TermInterner {
             .bytes
             .checked_add(surface.len())
             .ok_or(StorageError::SizeOverflow)?;
-        self.surfaces.reserve()?;
-        let surfaces = &self.surfaces;
-        self.by_surface
-            .try_reserve(1, |&id| {
-                surface_hash(surfaces.get(id).expect("a retained indexed surface"))
-            })
-            .map_err(|_| StorageError::AllocationFailed)?;
-        let mut resident = Resident;
-        let value = Memory::new(&mut resident).string(surface)?;
+        let value = memory.admit_term(self, surface)?;
         self.surfaces.publish(id, value);
         self.bytes = bytes;
         let surfaces = &self.surfaces;
@@ -237,7 +238,11 @@ impl TermInterner {
     }
 
     /// Undo only the new lexical identities of a failed enclosing insertion.
-    fn rollback_to(&mut self, checkpoint: u64) -> Result<(), StorageError> {
+    fn rollback_to<A: Admission + ?Sized>(
+        &mut self,
+        checkpoint: u64,
+        memory: &mut terms::TermMemory<'_, '_, A>,
+    ) -> Result<(), StorageError> {
         while self.surfaces.next() > checkpoint {
             let id = TermId::from_index(self.surfaces.next() - 1)?;
             let value = self
@@ -250,7 +255,7 @@ impl TermInterner {
                 .expect("every retained lexical identity has its original index entry");
             entry.remove();
             self.bytes -= value.len();
-            self.surfaces.pop(id);
+            memory.retire_term(self.surfaces.pop(id));
         }
         Ok(())
     }
@@ -1842,6 +1847,23 @@ pub(crate) struct DeltaRun<I: TermIdentity> {
 }
 
 impl<I: TermIdentity> DeltaRun<I> {
+    /// The first changed arrangement for this predicate, in the original
+    /// delta partition order. A grouped reader need not revisit its other graphs.
+    pub(crate) fn first_for_predicate<D: TermDictionary<Id = I>, const N: usize>(
+        &self,
+        store: &RelationStore<D, N>,
+        partition: PartitionRef<'_, I, N>,
+    ) -> bool
+    where
+        Arity<N>: StoreShape<N>,
+    {
+        let slot = self.by_predicate[&partition.predicate()][0];
+        store.keys[slot]
+            .expect("delta predicate names a live partition")
+            .0
+            == partition.id()
+    }
+
     pub(crate) fn project<'a, const N: usize>(
         &'a self,
         partition: PartitionRef<'a, I, N>,
@@ -2208,6 +2230,16 @@ where
         memory: &mut Memory<'_, A>,
         allow: impl FnMut(usize) -> bool,
     ) -> InsertProgress<D::Id, D::Error> {
+        self.insert_terms_with(terms, memory, allow, &mut terms::ResidentMint)
+    }
+
+    fn insert_terms_with<A: Admission + ?Sized>(
+        &mut self,
+        terms: [DictionaryTerm<'_, D::Id>; N],
+        memory: &mut Memory<'_, A>,
+        allow: impl FnMut(usize) -> bool,
+        mint: &mut impl terms::RowMint<D>,
+    ) -> InsertProgress<D::Id, D::Error> {
         self.interner
             .check_read()
             .map_err(DictionaryError::Source)?;
@@ -2247,34 +2279,39 @@ where
                 .copied()
                 .unwrap_or(self.relations.len())
         });
-        let (ids, position) = self.interner.with_interned(ordered, |dictionary, minted| {
-            let mut ids = minted;
-            for (index, position) in Arity::<N>::MINT_ORDER.into_iter().enumerate() {
-                ids[position] = minted[index];
-            }
-            dictionary.check_read().map_err(DictionaryError::Source)?;
-            let position = if existing.is_some() {
-                None
-            } else if order.is_sparse() {
-                Some(order.prepare_sparse_in::<D, N, A>(
-                    dictionary,
-                    Arity::<N>::key(&ids),
-                    memory,
-                )?)
-            } else {
-                Some(directory::Prepared::Dense(
-                    partition_position::<D, N>(
+        let (ids, position) = mint.transaction(
+            &mut self.interner,
+            ordered,
+            memory,
+            |dictionary, minted, memory| {
+                let mut ids = minted;
+                for (index, position) in Arity::<N>::MINT_ORDER.into_iter().enumerate() {
+                    ids[position] = minted[index];
+                }
+                dictionary.check_read().map_err(DictionaryError::Source)?;
+                let position = if existing.is_some() {
+                    None
+                } else if order.is_sparse() {
+                    Some(order.prepare_sparse_in::<D, N, A>(
                         dictionary,
-                        keys,
-                        order.dense_order(),
                         Arity::<N>::key(&ids),
-                    )
-                    .map_err(DictionaryError::Source)?,
-                ))
-            };
-            dictionary.check_read().map_err(DictionaryError::Source)?;
-            Ok((ids, position))
-        })?;
+                        memory,
+                    )?)
+                } else {
+                    Some(directory::Prepared::Dense(
+                        partition_position::<D, N>(
+                            dictionary,
+                            keys,
+                            order.dense_order(),
+                            Arity::<N>::key(&ids),
+                        )
+                        .map_err(DictionaryError::Source)?,
+                    ))
+                };
+                dictionary.check_read().map_err(DictionaryError::Source)?;
+                Ok((ids, position))
+            },
+        )?;
         let position = position.map(|prepared| prepared.publish(partition_id, partition_slot));
         Ok(core::ops::ControlFlow::Continue(Some(
             self.publish_row(ids, existing, position, admission, memory),
@@ -2913,7 +2950,20 @@ where
             };
             ids[position] = Some(id);
         }
-        self.partition_for(&ids)
+        self.contains_projected_row(subject, object, &ids)
+    }
+
+    pub(crate) fn contains_known_row(&self, terms: [TermId; N]) -> bool {
+        self.contains_projected_row(terms[0], terms[2], &terms.map(Some))
+    }
+
+    fn contains_projected_row(
+        &self,
+        subject: TermId,
+        object: TermId,
+        terms: &[Option<TermId>; N],
+    ) -> bool {
+        self.partition_for(terms)
             .is_some_and(|partition| partition.relation.contains(subject, object))
     }
 
@@ -2941,6 +2991,34 @@ where
                 DictionaryError::Storage(error) => error,
                 DictionaryError::Source(never) => match never {},
             })
+    }
+
+    pub(crate) fn insert_row_in<A: Admission + ?Sized>(
+        &mut self,
+        terms: [&str; N],
+        memory: &mut Memory<'_, A>,
+    ) -> Result<InsertedRow<TermId>, StorageError> {
+        self.insert_terms_in(terms.map(DictionaryTerm::Surface), memory)
+            .map_err(|error| match error {
+                DictionaryError::Storage(cause) => cause,
+                DictionaryError::Source(never) => match never {},
+            })
+    }
+
+    pub(crate) fn insert_owned_model_row_in<A: Admission + ?Sized>(
+        &mut self,
+        terms: [&str; N],
+        memory: &mut Memory<'_, A>,
+        mint: &mut OwnedTermMint,
+    ) -> Result<InsertedRow<TermId>, StorageError> {
+        match self.insert_terms_with(terms.map(DictionaryTerm::Surface), memory, |_| true, mint) {
+            Ok(core::ops::ControlFlow::Continue(inserted)) => Ok(inserted),
+            Ok(core::ops::ControlFlow::Break(())) => {
+                unreachable!("unrestricted seal work completes")
+            }
+            Err(DictionaryError::Storage(cause)) => Err(cause),
+            Err(DictionaryError::Source(never)) => match never {},
+        }
     }
 
     /// Project native rows through the original lexical owner, pinning each key once.

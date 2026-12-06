@@ -68,7 +68,27 @@ where
         &mut self,
         store: &mut RelationStore<D, N>,
         memory: &mut Memory<'_, A>,
+        allow: impl FnMut(usize) -> bool,
+    ) -> Result<bool, DictionaryError<D::Error>> {
+        self.resume_with_tail_capacity(store, memory, allow, true)
+    }
+
+    /// Keep no speculative append space for untouched seed tails.
+    pub(crate) fn resume_model_rows<D: TermDictionary<Id = I>, A: Admission + ?Sized>(
+        &mut self,
+        store: &mut RelationStore<D, N>,
+        memory: &mut Memory<'_, A>,
+        allow: impl FnMut(usize) -> bool,
+    ) -> Result<bool, DictionaryError<D::Error>> {
+        self.resume_with_tail_capacity(store, memory, allow, false)
+    }
+
+    fn resume_with_tail_capacity<D: TermDictionary<Id = I>, A: Admission + ?Sized>(
+        &mut self,
+        store: &mut RelationStore<D, N>,
+        memory: &mut Memory<'_, A>,
         mut allow: impl FnMut(usize) -> bool,
+        reserve_full_tails: bool,
     ) -> Result<bool, DictionaryError<D::Error>> {
         if self.phase == Phase::Complete {
             return Ok(true);
@@ -82,12 +102,14 @@ where
         loop {
             match self.phase {
                 Phase::Rows => {
-                    if !store.row_log.copy_sparse_until_in(
-                        &mut self.rows,
-                        &mut self.cursor,
-                        memory,
-                        &mut allow,
-                    )? {
+                    if (reserve_full_tails || store.row_log.is_sparse())
+                        && !store.row_log.copy_sparse_until_in(
+                            &mut self.rows,
+                            &mut self.cursor,
+                            memory,
+                            &mut allow,
+                        )?
+                    {
                         return Ok(false);
                     }
                     self.phase = Phase::Lookup;
@@ -159,8 +181,13 @@ where
                             self.relations.push(Relation::supplemental());
                         }
                         let replacement = &mut self.relations[index];
+                        let capacity = if reserve_full_tails {
+                            super::TAIL_SEAL_THRESHOLD
+                        } else {
+                            original.tail.len()
+                        };
                         replacement.tail.data.reserve_capacity_in(
-                            super::TAIL_SEAL_THRESHOLD,
+                            capacity,
                             memory,
                             &mut self.retired,
                         )?;
@@ -207,7 +234,11 @@ where
                     store.relations = core::mem::take(&mut self.relations);
                     store.keys = core::mem::take(&mut self.keys);
                     store.free_partitions = core::mem::take(&mut self.free);
-                    store.row_log = core::mem::take(&mut self.rows);
+                    if reserve_full_tails || store.row_log.is_sparse() {
+                        store.row_log = core::mem::take(&mut self.rows);
+                    } else {
+                        store.row_log.admit_dense_appends();
+                    }
                     store.by_key = core::mem::take(&mut self.lookup);
                     store.metadata_supplemental = true;
                     store.spare_relation = Relation::supplemental();

@@ -38,9 +38,11 @@ use core::cmp::{Ordering, Reverse};
 use core::fmt;
 use std::collections::BinaryHeap;
 
+use crate::allocation::JoinMemory;
 use crate::dictionary::TermIdentity;
 use crate::id::{RowId, TermId};
 use crate::store::{Batch, Bound, Relation, Tail};
+use purrdf_lex::allocation::StorageError;
 
 /// The sealing supertrait: only types in THIS module can implement
 /// [`LendingIterator`], so the cursor contract cannot be re-implemented — or its `next`
@@ -550,13 +552,23 @@ impl<'a, const COLUMN: u8, I: TermIdentity> ValueCursor<'a, COLUMN, I> {
 impl<const COLUMN: u8, I: TermIdentity> ValuePosition<COLUMN, I> {
     /// Build the existing merge frontier once against the original arrangement.
     pub(crate) fn new(rel: &Relation<I>, other: Option<I>) -> Self {
+        Self::new_in(rel, other, &mut JoinMemory::Resident)
+            .expect("a resident cursor has no original-account refusal")
+    }
+
+    pub(crate) fn new_in(
+        rel: &Relation<I>,
+        other: Option<I>,
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<Self, StorageError> {
         if rel.row_count() == 0 {
-            return Self {
+            return Ok(Self {
                 sources: Vec::new(),
                 frontier: BinaryHeap::new(),
-            };
+            });
         }
-        let mut sources = Vec::with_capacity(rel.batches().len() + 1);
+        let mut sources = Vec::new();
+        storage.reserve(&mut sources, rel.batches().len() + 1)?;
         for (index, batch) in rel.batches().iter().enumerate() {
             if !batch.has_live_rows() {
                 continue;
@@ -596,32 +608,53 @@ impl<const COLUMN: u8, I: TermIdentity> ValuePosition<COLUMN, I> {
         }
 
         if !rel.tail().is_empty() {
-            let mut positions: Vec<u32> = (0..rel.tail().len())
-                .filter_map(|position| {
-                    let (subject, object, _) = rel.tail().live_row(position)?;
-                    other
-                        .is_none_or(|bound| Self::other_matches(bound, subject, object))
-                        .then_some(position as u32)
-                })
-                .collect();
+            let mut positions = Vec::new();
+            for position in 0..rel.tail().len() {
+                if let Some((subject, object, _)) = rel.tail().live_row(position)
+                    && other.is_none_or(|bound| Self::other_matches(bound, subject, object))
+                {
+                    storage.push(&mut positions, position as u32)?;
+                }
+            }
             positions.sort_unstable_by_key(|&position| {
                 let (subject, object, row) = rel.tail().row(position as usize);
                 (Self::project(subject, object), row)
             });
             if !positions.is_empty() {
                 sources.push(OrderedSource::Tail {
-                    positions: positions.into_boxed_slice(),
+                    positions: match storage {
+                        JoinMemory::Resident => positions.into_boxed_slice(),
+                        JoinMemory::Original(memory) => memory.boxed_slice(positions)?,
+                    },
                     pos: 0,
                 });
             }
         }
 
+        // Rebuild and next never require more than one node per run.
+        let mut frontier = Vec::new();
+        storage.reserve(&mut frontier, sources.len())?;
         let mut cursor = Self {
             sources,
-            frontier: BinaryHeap::new(),
+            frontier: BinaryHeap::from(frontier),
         };
         cursor.rebuild_frontier(rel);
-        cursor
+        Ok(cursor)
+    }
+
+    /// All private layouts of an already admitted cursor. The shared object
+    /// permutation belongs to the source arrangement, not this cursor.
+    pub(crate) fn layout_bytes(&self) -> usize {
+        self.sources.capacity() * size_of::<OrderedSource>()
+            + self.frontier.capacity() * size_of::<Reverse<(I, RowId, usize)>>()
+            + self
+                .sources
+                .iter()
+                .map(|source| match source {
+                    OrderedSource::Tail { positions, .. } => size_of_val(positions.as_ref()),
+                    _ => 0,
+                })
+                .sum::<usize>()
     }
 
     /// The column this orientation orders by.

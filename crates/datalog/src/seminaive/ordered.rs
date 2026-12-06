@@ -246,7 +246,13 @@ where
                 Phase::Segment(segment) => {
                     segment
                         .sequence
-                        .advance(entry.plan, snapshot, governor)
+                        .advance_in(
+                            entry.plan,
+                            snapshot,
+                            governor,
+                            &mut crate::allocation::JoinMemory::Resident,
+                        )
+                        .map_err(join::resident_error)
                         .map_err(EvalError::Source)?;
                     if !segment.is_complete() {
                         break;

@@ -14,7 +14,7 @@ use super::{
     joint::source::{WriterProof, reachable_writers},
     same_name,
 };
-use crate::chase::ChaseSession;
+use crate::chase::{ChaseSession, ChaseTermination};
 use crate::clause::{ClauseAtom, ClauseTerm, DlClause, HeadDisjunct, ReadSource};
 use crate::dictionary::try_map_row;
 use crate::id::TermId;
@@ -23,7 +23,10 @@ use crate::stop::StopSignal;
 use crate::store::{Arity, RelationStore, StoreShape, TermInterner};
 
 mod exchange;
+mod owned;
 mod support;
+
+pub use owned::{OwnedSourceChaseAdvance, OwnedSourceChaseOutcome, OwnedSourceChaseSession};
 
 /// Versioned receipt for one exact selected source and authored program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,16 +120,15 @@ where
     ) -> Result<ChaseSession<'p, N>, ChaseError> {
         let summary = self.certificate.summary();
         self.certificate.close()?;
-        let mut session = ChaseSession::start(
+        start_source_in(
             self.program,
             self.input,
             options,
             summary,
+            self.binding,
             record,
-            ChaseSchedule::DatalogFirstV1,
-        )?;
-        session.source_binding = Some(Memory::new(&mut Resident).boxed(self.binding)?);
-        Ok(session)
+            &mut Memory::new(&mut Resident),
+        )
     }
 
     /// Destroy the original source and refund the analysis account.
@@ -137,6 +139,32 @@ where
         drop(self.input);
         self.certificate.close()
     }
+}
+
+fn start_source_in<'p, A: Admission + ?Sized, const N: usize>(
+    program: &'p [DlClause<N>],
+    input: RelationStore<TermInterner, N>,
+    options: &EvalOptions,
+    termination: ChaseTermination,
+    binding: SourceBinding,
+    record: bool,
+    memory: &mut Memory<'_, A>,
+) -> Result<ChaseSession<'p, N>, ChaseError>
+where
+    Arity<N>: StoreShape<N>,
+{
+    let mut session = ChaseSession::start_in(
+        program,
+        input,
+        options,
+        termination,
+        record,
+        ChaseSchedule::DatalogFirstV1,
+        memory,
+    )?;
+    session.source_binding = Some(memory.boxed(binding)?);
+    session.live_bytes = memory.admitted_bytes();
+    Ok(session)
 }
 
 /// Prove termination for one exact source by saturating reachable writers,
@@ -334,10 +362,10 @@ where
                     memory.push(&mut slots, slot)?;
                 }
             }
-            let mut query_body = round.body(&plan, input);
+            let mut query_body = round.body(&plan, input, memory)?;
             let allowance = meter.limits.work - meter.work;
             let (used, progress) =
-                round.advance(&mut query_body, &plan, input, allowance, meter.stop);
+                round.advance(&mut query_body, &plan, input, allowance, meter.stop, memory)?;
             meter.record_spent(used)?;
             match progress {
                 ChaseJoinProgress::Stopped => {
@@ -346,7 +374,7 @@ where
                 ChaseJoinProgress::Refused(_) => return Err(meter.exhausted()),
                 ChaseJoinProgress::Complete => {}
             }
-            let solutions = query_body.into_solutions();
+            let solutions = query_body.into_solutions(memory)?;
             if !solutions.is_empty() {
                 publish_specializations(
                     rule,
@@ -360,6 +388,8 @@ where
                     memory,
                     meter,
                 )?;
+            } else {
+                solutions.release(memory)?;
             }
             if let Some(factor) = factor {
                 factor.release(memory)?;
@@ -478,25 +508,27 @@ where
     let projection = if slots.is_empty() {
         Projection::Unit
     } else if let [slot] = slots {
-        let scalar = support::ExactSupport::collect(
-            solutions.into_column(*slot),
+        Projection::Scalar(support::ExactSupport::collect(
+            solutions.column(*slot),
             input.interner().len(),
             memory,
             meter,
-        )?;
-        Projection::Scalar(if factor.is_some() {
-            scalar.for_replay(memory, meter)?
-        } else {
-            scalar
-        })
+        )?)
     } else {
         let width = NonZeroUsize::new(slots.len()).expect("two or more projected columns");
         Projection::Rows(support::ExactRows::collect(
-            solutions.into_rows(slots),
+            solutions.rows(slots),
             width,
             memory,
             meter,
         )?)
+    };
+    solutions.release(memory)?;
+    let projection = match projection {
+        Projection::Scalar(scalar) if factor.is_some() => {
+            Projection::Scalar(scalar.for_replay(memory, meter)?)
+        }
+        other => other,
     };
     if let Some(factor) = factor {
         factor.visit(memory, meter, |bindings, memory, meter| {
@@ -606,6 +638,34 @@ mod tests {
             fact("<https://example.org/a>", Q);
         }
         input
+    }
+
+    /// Replay only published model rows into a new account, without retaining
+    /// evaluation frames, witnesses or the caller's public projection.
+    fn model_row_bytes(mut input: RelationStore, derived: &[crate::store::ShapeFact<4>]) -> usize {
+        let mut native = Resident;
+        let mut memory = Memory::new(&mut native);
+        assert!(
+            crate::store::MetadataPreparation::default()
+                .resume_model_rows(&mut input, &mut memory, |_| true)
+                .unwrap()
+        );
+        assert!(
+            crate::store::MaintenanceIndexPreparation::default()
+                .resume_publication(&mut input, &mut memory, |_| true)
+                .unwrap()
+        );
+        let mut mint = crate::store::OwnedTermMint::default();
+        for fact in derived {
+            assert!(
+                input
+                    .insert_owned_model_row_in(Arity::<4>::fact_terms(fact), &mut memory, &mut mint)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        input.flush_metadata_retirement_in(&mut memory).unwrap();
+        memory.admitted_bytes()
     }
 
     #[test]
@@ -761,6 +821,288 @@ mod tests {
     }
 
     #[test]
+    fn source_account_survives_pause_and_owns_the_completed_projection() {
+        use std::cell::Cell;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Debug, Default)]
+        struct StopDuringAdmission(AtomicUsize);
+
+        impl StopSignal for StopDuringAdmission {
+            fn stopped(&self) -> bool {
+                self.0.fetch_add(1, Ordering::Relaxed) >= 2
+            }
+        }
+
+        struct Receipt<'a> {
+            live: &'a Cell<usize>,
+            limit: &'a Cell<usize>,
+            resizes: &'a Cell<usize>,
+            reject_work: &'a Cell<bool>,
+        }
+        impl Admission for Receipt<'_> {
+            fn resize(&mut self, live: usize) -> Result<(), StorageError> {
+                self.resizes.set(self.resizes.get() + 1);
+                if live > self.limit.get() {
+                    return Err(StorageError::AdmissionFailed);
+                }
+                self.live.set(live);
+                Ok(())
+            }
+
+            fn checkpoint(&mut self, work: u64) -> Result<(), StorageError> {
+                if work != 0 && self.reject_work.get() {
+                    Err(StorageError::AdmissionFailed)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+
+        let program = [
+            DlClause::datalog(atom("x", Q), vec![atom("x", P)]),
+            DlClause::datalog(atom("x", R), vec![atom("x", Q)]),
+        ];
+        let live = Cell::new(0);
+        let limit = Cell::new(usize::MAX);
+        let resizes = Cell::new(0);
+        let reject_work = Cell::new(false);
+        let receipt = || Receipt {
+            live: &live,
+            limit: &limit,
+            resizes: &resizes,
+            reject_work: &reject_work,
+        };
+        let mut input = source(true);
+        let predicate = format!("<{Q}>");
+        input
+            .remove_row([
+                "<https://example.org/a>",
+                &predicate,
+                "<https://example.org/yes>",
+                "",
+            ])
+            .expect("the removed row leaves an occupied partition");
+        let original_partition = input.partition_id(&predicate, "").unwrap();
+        let prepare = || {
+            prepare_source_chase(
+                &program,
+                input.clone(),
+                [9; 32],
+                receipt(),
+                AnalysisLimits::default(),
+                None,
+            )
+            .unwrap()
+        };
+        let limits = EvalOptions::default();
+        let prepared = prepare();
+        limit.set(0);
+        assert!(matches!(
+            prepared.start_owned(&limits),
+            Err(ChaseError::Storage(StorageError::AdmissionFailed))
+        ));
+        assert_eq!(live.get(), 0);
+
+        limit.set(usize::MAX);
+        // No variable or body work items can supply the checkpoint on behalf
+        // of this authored firing. Its startup admission must still be polled.
+        let fact_only = [DlClause::datalog(
+            ClauseAtom::positive(
+                ClauseTerm::iri("https://example.org/start"),
+                Q,
+                ClauseTerm::iri("https://example.org/value"),
+            ),
+            Vec::new(),
+        )];
+        let prepared = prepare_source_chase(
+            &fact_only,
+            source(false),
+            [9; 32],
+            receipt(),
+            AnalysisLimits::default(),
+            None,
+        )
+        .unwrap();
+        reject_work.set(true);
+        assert!(matches!(
+            prepared.start_owned(&limits),
+            Err(ChaseError::Storage(StorageError::AdmissionFailed)),
+        ));
+        assert_eq!(live.get(), 0);
+        reject_work.set(false);
+        let prepared = prepare();
+        let binding = prepared.binding();
+        let session = prepared.start_owned(&limits).unwrap();
+        let seed_facts = session.budget().stored_facts();
+        let startup_bytes = live.get();
+        assert!(startup_bytes > size_of::<SourceBinding>());
+        let OwnedSourceChaseAdvance::Paused {
+            reason: ChaseError::Stopped { .. },
+            session,
+        } = session
+            .advance(Some(&StopDuringAdmission::default()))
+            .unwrap()
+        else {
+            panic!("model admission can stop before the first rule runs");
+        };
+        assert_eq!(session.budget().join_steps(), 0);
+        assert_eq!(session.budget().stored_facts(), seed_facts);
+        assert!(
+            live.get() > startup_bytes,
+            "the partial native model stays admitted"
+        );
+        let low = limits.with_max_join_steps(1);
+        let OwnedSourceChaseAdvance::Paused { session, .. } =
+            session.advance_with(&low, None).unwrap()
+        else {
+            panic!("the first credit cannot finish the source-bound closure");
+        };
+        assert_eq!(session.source_binding(), &binding);
+        assert!(
+            live.get() > startup_bytes,
+            "mid-round scratch remains admitted"
+        );
+        let paused_bytes = live.get();
+        let paused_resizes = resizes.get();
+        limit.set(paused_bytes);
+        let OwnedSourceChaseAdvance::Paused { session, .. } =
+            session.advance_with(&low, None).unwrap()
+        else {
+            panic!("the same ceiling must keep the same round suspended");
+        };
+        assert_eq!(live.get(), paused_bytes);
+        assert_eq!(
+            resizes.get(),
+            paused_resizes,
+            "the stalled round reuses its box"
+        );
+        limit.set(usize::MAX);
+        let OwnedSourceChaseAdvance::Complete(result) =
+            session.advance_with(&limits, None).unwrap()
+        else {
+            panic!("the original continuation reaches its fixpoint");
+        };
+        assert_eq!(result.source_binding(), &binding);
+        assert_eq!(result.derived().len(), 2);
+        let surface_bytes: usize = result
+            .derived()
+            .iter()
+            .flat_map(Arity::<4>::fact_terms)
+            .map(str::len)
+            .sum();
+        let projection_bytes = size_of::<SourceBinding>()
+            + size_of_val(result.derived())
+            + result.derivation_backing_bytes()
+            + 2 * surface_bytes;
+        assert_eq!(
+            live.get(),
+            projection_bytes + model_row_bytes(input.clone(), result.derived()),
+            "only the completed model and projection remain admitted"
+        );
+        let expected = prepare_source_chase(
+            &program,
+            input.clone(),
+            [9; 32],
+            Resident,
+            AnalysisLimits::default(),
+            None,
+        )
+        .unwrap()
+        .start(&limits)
+        .unwrap();
+        let crate::chase::ChaseProgress::Complete(expected) = expected.advance(None).unwrap()
+        else {
+            panic!("uninterrupted execution reaches its fixpoint");
+        };
+        assert_eq!(result.derived(), expected.derived());
+        assert_eq!(
+            result.facts().facts_sorted(),
+            expected.facts().facts_sorted()
+        );
+        assert_eq!(result.budget().join_steps(), expected.budget().join_steps());
+        assert_eq!(
+            result.facts().partition_id(&predicate, ""),
+            Some(original_partition)
+        );
+        assert!(
+            result
+                .facts()
+                .rows_from(0)
+                .eq(expected.facts().rows_from(0))
+        );
+        drop(result);
+        assert_eq!(live.get(), 0);
+
+        let session = prepare().start_owned(&limits).unwrap();
+        limit.set(live.get());
+        assert!(
+            matches!(
+                session.advance(None),
+                Err(ChaseError::Storage(StorageError::AdmissionFailed))
+            ),
+            "runtime scratch cannot outgrow the original account"
+        );
+        assert_eq!(live.get(), 0);
+
+        // End with a full native seal. No later insertion can refund its
+        // preparation buffers on behalf of the completed model.
+        limit.set(usize::MAX);
+        let mut input = RelationStore::new();
+        for index in 0..crate::store::TAIL_SEAL_THRESHOLD {
+            input
+                .insert(
+                    &format!("<https://example.org/row/{index}>"),
+                    &format!("<{P}>"),
+                    "<https://example.org/yes>",
+                    "",
+                )
+                .unwrap();
+        }
+        let prepared = prepare_source_chase(
+            &program[..1],
+            input.clone(),
+            [7; 32],
+            receipt(),
+            AnalysisLimits::default(),
+            None,
+        )
+        .unwrap();
+        let OwnedSourceChaseAdvance::Complete(sealed) = prepared
+            .start_owned(&limits)
+            .unwrap()
+            .advance(None)
+            .unwrap()
+        else {
+            panic!("the source produces one complete native batch");
+        };
+        assert_eq!(sealed.derived().len(), crate::store::TAIL_SEAL_THRESHOLD);
+        let surfaces = sealed
+            .derived()
+            .iter()
+            .flat_map(Arity::<4>::fact_terms)
+            .map(str::len)
+            .sum::<usize>();
+        // Replay from the same cloned backing shape. The resident seed may
+        // have spare term slots that its exact-size clone does not retain.
+        let model_bytes = model_row_bytes(input.clone(), sealed.derived());
+        assert_eq!(
+            sealed.facts().row_count(),
+            input.row_count() + sealed.derived().len()
+        );
+        assert_eq!(
+            live.get(),
+            size_of::<SourceBinding>()
+                + size_of_val(sealed.derived())
+                + sealed.derivation_backing_bytes()
+                + 2 * surfaces
+                + model_bytes,
+        );
+        drop(sealed);
+        assert_eq!(live.get(), 0);
+    }
+
+    #[test]
     fn source_identity_includes_unused_witness_spellings() {
         let read = |input| {
             prepare_source_chase(
@@ -822,9 +1164,19 @@ mod tests {
     }
 
     #[test]
-    fn source_specialization_preserves_triple_terms_graphs_and_two_witness_ordinals() {
+    fn source_specialization_preserves_triple_terms_graphs_and_authored_witness_ordinals() {
+        use std::cell::Cell;
+
+        struct WitnessGrant<'a>(&'a Cell<usize>);
+        impl Admission for WitnessGrant<'_> {
+            fn resize(&mut self, live: usize) -> Result<(), StorageError> {
+                self.0.set(live);
+                Ok(())
+            }
+        }
         const TRIPLE: &str =
             "<<( <https://example.org/s> <https://example.org/p> <https://example.org/o> )>>";
+        const PRESENT: &str = "https://example.org/already";
         let live = ClauseAtom::quad(
             ClauseTerm::var("x"),
             ClauseTerm::var("p"),
@@ -839,14 +1191,6 @@ mod tests {
                 ClauseTerm::var("g"),
             )
         };
-        let program = [DlClause::new(
-            vec![HeadDisjunct::new(vec![
-                reifier("x", L, "first"),
-                reifier("first", R, "second"),
-            ])],
-            vec!["first".into(), "second".into()],
-            vec![live],
-        )];
         let mut input = RelationStore::new();
         let graphs = [
             "<https://example.org/graphs/a>",
@@ -861,47 +1205,127 @@ mod tests {
                     graph,
                 )
                 .unwrap();
+            input
+                .insert(
+                    "<https://example.org/source>",
+                    &format!("<{PRESENT}>"),
+                    "<https://example.org/source>",
+                    graph,
+                )
+                .unwrap();
         }
-        let prepared = prepare_source_chase(
-            &program,
-            input,
-            [3; 32],
-            Resident,
-            AnalysisLimits::default(),
-            None,
-        )
-        .unwrap();
-        let unlimited = EvalOptions::default();
-        let ChaseAdvance::Complete(outcome) = prepared
-            .start(&unlimited)
-            .unwrap()
-            .advance_with(&unlimited, None)
-            .unwrap()
-        else {
-            panic!("the source-selected pairs of witnesses must close");
-        };
-        assert_eq!(outcome.witnesses().witnesses().count(), 4);
-        for graph in graphs {
-            assert_eq!(
-                outcome
-                    .derived()
-                    .iter()
-                    .filter(|fact| fact.graph == graph)
-                    .count(),
-                2
+        // Keep the count-two case and also exercise indexed lookup on an
+        // authored order that differs from lexical order.
+        for names in [&["first", "second"][..], &["z", "a", "m"][..]] {
+            // The existing head shares its proof with novel heads, but must
+            // be discarded without changing the committed prefix.
+            let mut heads = vec![reifier("x", PRESENT, "x"), reifier("x", L, names[0])];
+            heads.extend(names.windows(2).map(|pair| reifier(pair[0], R, pair[1])));
+            let program = [DlClause::new(
+                vec![HeadDisjunct::new(heads)],
+                names.iter().map(|name| (*name).to_owned()).collect(),
+                vec![live.clone()],
+            )];
+            let held = Cell::new(0);
+            let prepared = prepare_source_chase(
+                &program,
+                input.clone(),
+                [3; 32],
+                WitnessGrant(&held),
+                AnalysisLimits::default(),
+                None,
+            )
+            .unwrap();
+            let unlimited = EvalOptions::default();
+            let session = prepared.start_recorded_owned(&unlimited).unwrap();
+            let startup = held.get();
+            let seed_rows = input.row_count();
+            let seed_only = unlimited.with_max_stored_facts(seed_rows as u64);
+            let OwnedSourceChaseAdvance::Paused {
+                reason:
+                    ChaseError::BudgetExhausted {
+                        resource: crate::seminaive::BudgetResource::StoredFacts,
+                        ..
+                    },
+                session,
+            } = session.advance_with(&seed_only, None).unwrap()
+            else {
+                panic!("the witness round must pause at its first publication");
+            };
+            assert_eq!(session.budget().stored_facts(), seed_rows);
+            assert!(
+                held.get() > startup,
+                "staged witnesses remain admitted during suspension"
             );
-        }
-        for ordinal in 0..2 {
+            let one_commit = unlimited.with_max_stored_facts(seed_rows as u64 + 1);
+            let OwnedSourceChaseAdvance::Paused { session, .. } =
+                session.advance_with(&one_commit, None).unwrap()
+            else {
+                panic!("the next staged publication must stay pending");
+            };
+            let (committed, proofs) = session.recorded_prefix().unwrap();
+            assert_eq!(committed.len(), 1);
+            assert_eq!(proofs.len(), 1);
+            session.verify_recorded_prefix(input.clone()).unwrap();
+            let OwnedSourceChaseAdvance::Complete(outcome) =
+                session.advance_with(&unlimited, None).unwrap()
+            else {
+                panic!("the source-selected pairs of witnesses must close");
+            };
             assert_eq!(
-                outcome
-                    .witnesses()
-                    .witnesses()
-                    .filter(|term| {
-                        outcome.witnesses().explain(term).unwrap().ordinal() == ordinal
-                    })
-                    .count(),
-                2
+                outcome.witnesses().witnesses().count(),
+                graphs.len() * names.len()
             );
+            assert!(outcome.witnesses().witnesses().is_sorted());
+            for graph in graphs {
+                assert_eq!(
+                    outcome
+                        .derived()
+                        .iter()
+                        .filter(|fact| fact.graph == graph)
+                        .count(),
+                    names.len()
+                );
+                let mut subject = "<https://example.org/source>";
+                for ordinal in 0..names.len() {
+                    let step = outcome
+                        .derived()
+                        .iter()
+                        .find(|fact| fact.graph == graph && fact.subject == subject)
+                        .unwrap();
+                    let address = outcome.witnesses().explain(&step.object).unwrap();
+                    assert_eq!(address.ordinal(), ordinal);
+                    subject = &step.object;
+                }
+            }
+            let registry = &outcome.witnesses().witnesses;
+            let address_bytes: usize = registry
+                .iter()
+                .map(|(_, address)| {
+                    address.frontier.capacity() * size_of::<String>()
+                        + address.frontier.iter().map(String::capacity).sum::<usize>()
+                })
+                .sum();
+            let surface_bytes: usize = outcome
+                .derived()
+                .iter()
+                .flat_map(Arity::<4>::fact_terms)
+                .map(str::len)
+                .sum();
+            let derived_bytes = size_of_val(outcome.derived())
+                + outcome.derivation_backing_bytes()
+                + 2 * surface_bytes;
+            assert_eq!(
+                held.get(),
+                size_of::<SourceBinding>()
+                    + registry.capacity()
+                        * size_of::<(crate::chase::WitnessSurface, crate::chase::WitnessAddress)>()
+                    + address_bytes
+                    + derived_bytes
+                    + model_row_bytes(input.clone(), outcome.derived()),
+            );
+            drop(outcome);
+            assert_eq!(held.get(), 0);
         }
     }
 }

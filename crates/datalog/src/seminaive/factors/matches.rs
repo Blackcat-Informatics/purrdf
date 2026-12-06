@@ -4,19 +4,11 @@
 //! One factor's owned native positive sequence and negative-filter progress.
 
 use super::{Factor, JoinScan, JoinSnapshot, RuleEntry, SlotSolution, filters};
-use crate::dictionary::{TermDictionary, TermIdentity};
+use crate::allocation::JoinMemory;
+use crate::dictionary::{DictionaryError, TermDictionary, TermIdentity};
 use crate::id::TermId;
 use crate::seminaive::{Delta, EvalError, StepGovernor, evidence::RuleEvidence, join};
 use crate::store::{Arity, StoreShape};
-
-#[derive(Debug)]
-struct Input<I: TermIdentity, const N: usize>
-where
-    Arity<N>: StoreShape<N>,
-{
-    solution: SlotSolution<I, N>,
-    filters: filters::Frame<I, N>,
-}
 
 #[derive(Debug)]
 enum Phase<I: TermIdentity, const N: usize>
@@ -28,8 +20,9 @@ where
         seed_in_cycle: bool,
     },
     Filter {
-        inputs: std::vec::IntoIter<SlotSolution<I, N>>,
-        active: Option<Input<I, N>>,
+        next: usize,
+        kept: usize,
+        active: Option<filters::Frame<I, N>>,
     },
     Complete,
 }
@@ -49,13 +42,29 @@ where
     Arity<N>: StoreShape<N>,
 {
     /// Freeze this factor's existing scan law and certified native groups once.
+    #[cfg(test)]
     pub(super) fn new<D: TermDictionary<Id = I>>(
         factor: &Factor,
         entry: RuleEntry<'_, N>,
         snapshot: JoinSnapshot<'_, D, N>,
         scan: JoinScan,
     ) -> Result<Self, D::Error> {
-        snapshot.rel.interner().check_read()?;
+        Self::new_in(factor, entry, snapshot, scan, &mut JoinMemory::Resident)
+            .map_err(join::resident_error)
+    }
+
+    pub(super) fn new_in<D: TermDictionary<Id = I>>(
+        factor: &Factor,
+        entry: RuleEntry<'_, N>,
+        snapshot: JoinSnapshot<'_, D, N>,
+        scan: JoinScan,
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<Self, DictionaryError<D::Error>> {
+        snapshot
+            .rel
+            .interner()
+            .check_read()
+            .map_err(DictionaryError::Source)?;
         let seed = match scan {
             JoinScan::DeltaPosition(anchor)
                 if entry.delta != Delta::all(snapshot.rel.row_slots()) =>
@@ -64,7 +73,7 @@ where
             }
             _ => None,
         };
-        let (steps, seed_in_cycle) = join::selected_steps(
+        let (steps, seed_in_cycle) = join::selected_steps_in(
             entry.plan,
             join::Selection {
                 scan,
@@ -73,10 +82,11 @@ where
                 rebound: seed.is_some() || snapshot.seed.is_some(),
             },
             |operator| factor.positions.contains(&operator.positive_position()),
-        );
+            storage,
+        )?;
         Ok(Self {
             phase: Phase::Join {
-                sequence: join::Sequence::new(steps, vec![snapshot.initial(entry.plan)]),
+                sequence: join::Sequence::seeded_in(steps, snapshot, entry.plan, storage)?,
                 seed_in_cycle,
             },
             output: Vec::new(),
@@ -97,6 +107,7 @@ where
     }
 
     /// Continue native joining and each original negative witness without replay.
+    #[cfg(test)]
     pub(super) fn advance<D: TermDictionary<Id = I>>(
         &mut self,
         factor: &Factor,
@@ -104,6 +115,25 @@ where
         snapshot: JoinSnapshot<'_, D, N>,
         governor: &mut StepGovernor<'_>,
         evidence: &mut Option<&mut dyn RuleEvidence<D, N>>,
+    ) -> Result<(), EvalError<D::Error>> {
+        self.advance_in(
+            factor,
+            entry,
+            snapshot,
+            governor,
+            evidence,
+            &mut JoinMemory::Resident,
+        )
+    }
+
+    pub(super) fn advance_in<D: TermDictionary<Id = I>>(
+        &mut self,
+        factor: &Factor,
+        entry: RuleEntry<'_, N>,
+        snapshot: JoinSnapshot<'_, D, N>,
+        governor: &mut StepGovernor<'_>,
+        evidence: &mut Option<&mut dyn RuleEvidence<D, N>>,
+        storage: &mut JoinMemory<'_, '_>,
     ) -> Result<(), EvalError<D::Error>> {
         snapshot
             .rel
@@ -115,8 +145,8 @@ where
                 Phase::Complete => break,
                 Phase::Join { sequence, .. } => {
                     sequence
-                        .advance(entry.plan, snapshot, governor)
-                        .map_err(EvalError::Source)?;
+                        .advance_in(entry.plan, snapshot, governor, storage)
+                        .map_err(EvalError::from_dictionary)?;
                     if !sequence.is_complete() {
                         break;
                     }
@@ -127,37 +157,48 @@ where
                     else {
                         unreachable!("the native factor sequence just completed")
                     };
-                    let mut solutions = sequence.into_output();
+                    let mut solutions = sequence.into_output_in(storage)?;
                     for solution in &mut solutions {
                         if seed_in_cycle {
                             solution.sources.remove(0);
                         }
-                        solution.sources.sort_by_key(|source| source.body_index);
+                        if matches!(storage, JoinMemory::Original(_)) {
+                            solution
+                                .sources
+                                .sort_unstable_by_key(|source| source.body_index);
+                            debug_assert!(
+                                solution
+                                    .sources
+                                    .windows(2)
+                                    .all(|pair| pair[0].body_index < pair[1].body_index)
+                            );
+                        } else {
+                            solution.sources.sort_by_key(|source| source.body_index);
+                        }
                     }
-                    self.output = Vec::with_capacity(solutions.len());
+                    self.output = solutions;
                     self.phase = Phase::Filter {
-                        inputs: solutions.into_iter(),
+                        next: 0,
+                        kept: 0,
                         active: None,
                     };
                 }
-                Phase::Filter { inputs, active } => {
+                Phase::Filter { next, kept, active } => {
                     if active.is_none() {
-                        if inputs.len() == 0 {
+                        if *next == self.output.len() {
+                            self.output.truncate(*kept);
                             self.phase = Phase::Complete;
                             continue;
                         }
                         if governor.spent() {
                             break;
                         }
-                        *active = Some(Input {
-                            solution: inputs.next().expect("an original input remains"),
-                            filters: filters::Frame::new(evidence.is_some()),
-                        });
+                        *active = Some(filters::Frame::new(evidence.is_some()));
                     }
-                    let input = active
+                    let filters = active
                         .as_mut()
                         .expect("the original substitution is active");
-                    input.filters.advance(
+                    filters.advance(
                         &filters::Selection {
                             atoms: &factor.negated,
                             groups: &factor.negations,
@@ -165,23 +206,27 @@ where
                             guards: &super::super::NoGuards,
                         },
                         snapshot.rel,
-                        &mut input.solution,
+                        &mut self.output[*next],
                         governor,
                         evidence,
                     )?;
-                    if !input.filters.is_complete() {
+                    if !filters.is_complete() {
                         break;
                     }
-                    if !input.filters.blocked() {
-                        self.output.push(
-                            active
-                                .take()
-                                .expect("all original filters completed")
-                                .solution,
-                        );
+                    if filters.blocked() {
+                        let discarded =
+                            std::mem::replace(&mut self.output[*next], SlotSolution::empty(0));
+                        discarded.release_in(storage)?;
                     } else {
-                        *active = None;
+                        // Stable compaction needs no second array. The space
+                        // between the retained prefix and the cursor is empty.
+                        if *kept != *next {
+                            self.output.swap(*kept, *next);
+                        }
+                        *kept += 1;
                     }
+                    *next += 1;
+                    *active = None;
                 }
             }
         }
@@ -711,6 +756,128 @@ mod tests {
         });
     }
 
+    #[test]
+    fn productive_partial_factors_share_the_original_grant_until_retirement() {
+        use crate::seminaive::StorageError;
+        use purrdf_lex::allocation::{Ceiling, Memory};
+
+        let rel = fixture::<3>();
+        let atom = |subject, predicate, object| {
+            ClauseAtom::triple(
+                ClauseTerm::var(subject),
+                ClauseTerm::iri(predicate),
+                ClauseTerm::var(object),
+            )
+        };
+        let rule = DlClause::datalog(
+            atom("a", "https://example.org/result", "u"),
+            vec![
+                atom("a", "https://example.org/p", "b"),
+                atom("b", "https://example.org/q", "c"),
+                atom("c", "https://example.org/r", "a"),
+                atom("u", "https://example.org/enabled", "v"),
+            ],
+        );
+        let plan = RulePlan::for_rule(&rule);
+        let runtime = RuleRuntime::new(&rule, &plan);
+        assert_eq!(runtime.factors.len(), 2);
+        let delta = Delta { lo: 1, hi: 10 };
+        let entry = RuleEntry {
+            index: 0,
+            rule: &rule,
+            plan: &plan,
+            runtime: &runtime,
+            delta,
+        };
+        let indexes = DeltaIndexes::build(&rel, [delta]).unwrap();
+        let snapshot = JoinSnapshot {
+            seed: None,
+            rel: &rel,
+            delta,
+            indexes: &indexes,
+        };
+        let mut resident = relations::Frame::new(2, false);
+        let mut full = StepGovernor::new(u64::MAX);
+        resident
+            .advance(entry, snapshot, &mut full, &mut None)
+            .unwrap();
+        assert!(resident.is_complete());
+        let expected = resident.into_output();
+        assert_eq!(expected.iter().map(Vec::len).sum::<usize>(), 4);
+
+        let mut account = Ceiling(usize::MAX);
+        let mut memory = Memory::new(&mut account);
+        let refused = memory.try_scope(|memory| {
+            let mut frame = JoinMemory::with_original(memory, |storage| {
+                relations::Frame::new_in(2, false, storage)
+            })?;
+            let setup = memory.admitted_bytes();
+            let mut first = StepGovernor::new(1);
+            JoinMemory::with_original(memory, |storage| {
+                frame.advance_in(entry, snapshot, &mut first, &mut None, storage)
+            })?;
+            assert_eq!(first.pool.used.load(Ordering::Relaxed), 1);
+            assert!(!frame.is_complete());
+            assert!(memory.admitted_bytes() > setup);
+            memory.admission_mut().0 = memory.admitted_bytes();
+            JoinMemory::with_original(memory, |storage| {
+                frame.advance_in(
+                    entry,
+                    snapshot,
+                    &mut StepGovernor::new(u64::MAX),
+                    &mut None,
+                    storage,
+                )
+            })
+        });
+        assert_eq!(
+            refused,
+            Err(EvalError::Storage(StorageError::AdmissionFailed))
+        );
+        assert_eq!(memory.admitted_bytes(), 0);
+        memory.admission_mut().0 = usize::MAX;
+
+        let mut frame = JoinMemory::with_original(&mut memory, |storage| {
+            relations::Frame::new_in(2, false, storage)
+        })
+        .unwrap();
+        let (mut credits, mut visits) = (0, 0);
+        while !frame.is_complete() {
+            let mut page = StepGovernor::new(1);
+            JoinMemory::with_original(&mut memory, |storage| {
+                frame.advance_in(entry, snapshot, &mut page, &mut None, storage)
+            })
+            .unwrap();
+            let charged = page.pool.used.load(Ordering::Relaxed);
+            assert!(charged > 0 || frame.is_complete());
+            credits += charged;
+            visits += page.row_visits;
+        }
+        let actual = frame.into_output();
+        assert_eq!(actual, expected);
+        assert_eq!(
+            (credits, visits),
+            (full.pool.used.load(Ordering::Relaxed), full.row_visits)
+        );
+        let retained = actual.capacity() * size_of::<Vec<SlotSolution<u64, 3>>>()
+            + actual
+                .iter()
+                .map(|rows| {
+                    rows.capacity() * size_of::<SlotSolution<u64, 3>>()
+                        + rows
+                            .iter()
+                            .map(SlotSolution::owned_payload_bytes)
+                            .sum::<usize>()
+                })
+                .sum::<usize>();
+        assert_eq!(memory.admitted_bytes(), retained);
+        JoinMemory::with_original(&mut memory, |storage| {
+            relations::release_relations(actual, storage)
+        })
+        .unwrap();
+        assert_eq!(memory.admitted_bytes(), 0);
+    }
+
     /// Force a different allocation while the original buffer remains live.
     fn relocate<T>(original: Vec<T>) -> Vec<T> {
         let mut moved = Vec::with_capacity(original.len() + 1);
@@ -971,6 +1138,139 @@ mod tests {
         });
     }
 
+    #[test]
+    fn wide_factor_product_admits_coordinates_and_antecedents_before_emission() {
+        use crate::seminaive::StorageError;
+        use purrdf_lex::allocation::{Ceiling, Memory};
+
+        let rel = fixture::<3>();
+        let rule = DlClause::datalog(
+            ClauseAtom::triple(
+                ClauseTerm::iri("https://example.org/result"),
+                ClauseTerm::iri("https://example.org/from"),
+                ClauseTerm::iri("https://example.org/body"),
+            ),
+            (0..9)
+                .map(|i| {
+                    ClauseAtom::triple(
+                        ClauseTerm::var(format!("?left{i}")),
+                        ClauseTerm::iri("https://example.org/p"),
+                        ClauseTerm::var(format!("?right{i}")),
+                    )
+                })
+                .collect(),
+        );
+        let plan = RulePlan::for_rule(&rule);
+        let runtime = RuleRuntime::new(&rule, &plan);
+        assert_eq!(runtime.factors.len(), 9);
+        let delta = Delta::all(rel.row_slots());
+        let entry = RuleEntry {
+            index: 0,
+            rule: &rule,
+            plan: &plan,
+            runtime: &runtime,
+            delta,
+        };
+        let indexes = DeltaIndexes::build(&rel, [delta]).unwrap();
+        let join = JoinSnapshot {
+            seed: None,
+            rel: &rel,
+            delta,
+            indexes: &indexes,
+        };
+        let snapshot = RoundSnapshot {
+            probe: None,
+            rel: &rel,
+            depth: crate::seminaive::Depths::Unused,
+            assumed: &purrdf_core::FastSet::default(),
+            delta_indexes: Some(&indexes),
+        };
+        let mut modes = relations::Frame::new(9, true);
+        modes
+            .advance(entry, join, &mut StepGovernor::new(u64::MAX), &mut None)
+            .unwrap();
+        let relations = modes.into_output();
+        let projections = relations
+            .iter()
+            .map(|rows| project(rows, &[], snapshot, delta, false).unwrap())
+            .collect::<Vec<_>>();
+        let execution = Product::new(entry, snapshot, &relations, &projections, 0, 0);
+        let mut expected = RoundBuffer::new();
+        let mut resident = StepGovernor::new(u64::MAX);
+        execution
+            .reference_visit(&mut expected, &mut resident, &mut None)
+            .unwrap();
+        assert_eq!(expected.entries.len(), 1);
+
+        let mut ceiling = Ceiling(0);
+        let mut memory = Memory::new(&mut ceiling);
+        let coordinates = JoinMemory::with_original(&mut memory, |storage| {
+            product::Frame::new_in(&execution.tables, storage)
+        });
+        assert!(matches!(coordinates, Err(StorageError::AdmissionFailed)));
+        assert_eq!(memory.admitted_bytes(), 0);
+
+        for funded in [false, true] {
+            memory.admission_mut().0 = usize::MAX;
+            let mut cursor = JoinMemory::with_original(&mut memory, |storage| {
+                product::Frame::new_in(&execution.tables, storage)
+            })
+            .unwrap();
+            let coordinate_bytes = memory.admitted_bytes();
+            assert!(coordinate_bytes >= 9 * size_of::<usize>());
+            if !funded {
+                memory.admission_mut().0 = coordinate_bytes;
+            }
+            let mut actual = RoundBuffer::with_original(true);
+            let mut sources = Vec::new();
+            let mut governor = StepGovernor::new(1);
+            let result = JoinMemory::with_original(&mut memory, |storage| {
+                cursor.advance_in(
+                    &execution,
+                    &mut actual,
+                    &mut governor,
+                    &mut None,
+                    storage,
+                    &mut sources,
+                )
+            });
+            assert_eq!(
+                governor.pool.used.load(Ordering::Relaxed),
+                resident.pool.used.load(Ordering::Relaxed)
+            );
+            if funded {
+                result.unwrap();
+                assert!(cursor.is_complete());
+                let [(key, winner)] = actual.entries.frozen_rows() else {
+                    panic!("the product offers exactly one head");
+                };
+                assert_eq!(expected.entries.get(key), Some(winner));
+                assert!(memory.admitted_bytes() > coordinate_bytes);
+            } else {
+                assert_eq!(
+                    result,
+                    Err(EvalError::Storage(StorageError::AdmissionFailed))
+                );
+                assert!(actual.entries.is_empty());
+                assert_eq!(sources.capacity(), 0, "the scratch itself was refused");
+                assert_eq!(memory.admitted_bytes(), coordinate_bytes);
+            }
+            JoinMemory::with_original(&mut memory, |storage| {
+                cursor.release_in(storage)?;
+                storage.release(sources)
+            })
+            .unwrap();
+            let mut winners = actual.entries.into_frozen(&mut memory).unwrap();
+            for (_, winner) in &mut winners {
+                memory
+                    .release_vec(std::mem::take(&mut winner.sources))
+                    .unwrap();
+            }
+            memory.release_vec(winners).unwrap();
+            assert_eq!(memory.admitted_bytes(), 0);
+        }
+    }
+
     fn compare_product<const N: usize>(
         entry: RuleEntry<'_, N>,
         snapshot: RoundSnapshot<'_, HostDictionary, N>,
@@ -986,7 +1286,7 @@ mod tests {
         let mut expected = RoundBuffer::new();
         let mut full = StepGovernor::new(u64::MAX);
         let execution = Product::new(entry, snapshot, relations, projections, head, anchor);
-        if !execution.tables.iter().any(|table| table.is_empty()) {
+        if !execution.tables.iter().any(<[_]>::is_empty) {
             execution
                 .reference_visit(
                     &mut expected,

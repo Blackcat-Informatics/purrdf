@@ -87,6 +87,7 @@ mod chase_join;
 mod commit;
 mod cycle;
 mod evidence;
+mod exchange;
 mod factors;
 mod frozen;
 mod guards;
@@ -94,15 +95,20 @@ mod join;
 mod maintained;
 mod negation;
 mod negative;
+mod orbits;
 mod ordered;
 mod probe;
 mod round;
 mod rule;
 mod session;
 mod stratum;
+mod winners;
+use crate::allocation::JoinMemory;
 pub(crate) use chase_join::{ChaseJoinBody, ChaseJoinProgress, ChaseJoinRound, ChaseJoinSolutions};
 pub use evidence::NegationScope;
-pub(crate) use frozen::{FrozenDecision, FrozenHead, FrozenProgram, frozen_closure_in};
+pub(crate) use frozen::{
+    FrozenDecision, FrozenHead, FrozenProgram, FrozenReaders, frozen_closure_in,
+};
 pub use maintained::{
     DeltaResult, Maintained, MaintenanceError, ModelDelta, PreparationPause, PreparationProgress,
     RelationProgress,
@@ -811,23 +817,45 @@ struct StepGovernor<'s> {
     #[cfg(test)]
     row_visits: u64,
     /// One shared round-wide credit pool.
-    pool: Arc<StepPool>,
+    pool: StepPoolOwner<'s>,
     /// Borrowed host cancellation; never part of the program's identity.
     stop: Option<&'s dyn StopSignal>,
 }
 
 /// Successful credits and refusal are separate so the full-width ceiling cannot
 /// lose its final credit or silently truncate on an unrepresentable sentinel.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct StepPool {
     used: AtomicU64,
     refused: AtomicBool,
     stopped: AtomicBool,
 }
 
+#[derive(Debug, Clone)]
+enum StepPoolOwner<'s> {
+    Shared(Arc<StepPool>),
+    Borrowed(&'s StepPool),
+}
+
+impl core::ops::Deref for StepPoolOwner<'_> {
+    type Target = StepPool;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Shared(pool) => pool,
+            Self::Borrowed(pool) => pool,
+        }
+    }
+}
+
 impl<'s> StepGovernor<'s> {
     /// A governor permitting `allowance` candidates.
     fn new(allowance: u64) -> Self {
+        Self::with_pool(allowance, StepPoolOwner::Shared(Arc::default()))
+    }
+
+    fn with_pool(allowance: u64, pool: StepPoolOwner<'s>) -> Self {
         Self {
             allowance,
             consumed: 0,
@@ -835,11 +863,7 @@ impl<'s> StepGovernor<'s> {
             capture_sources: true,
             #[cfg(test)]
             row_visits: 0,
-            pool: Arc::new(StepPool {
-                used: AtomicU64::new(0),
-                refused: AtomicBool::new(false),
-                stopped: AtomicBool::new(false),
-            }),
+            pool,
             stop: None,
         }
     }
@@ -918,7 +942,7 @@ impl<'s> StepGovernor<'s> {
             capture_sources: self.capture_sources,
             #[cfg(test)]
             row_visits: 0,
-            pool: Arc::clone(&self.pool),
+            pool: self.pool.clone(),
             stop: self.stop,
         }
     }
@@ -1123,6 +1147,13 @@ pub enum EvalError<E = core::convert::Infallible> {
 }
 
 impl<E> EvalError<E> {
+    fn from_dictionary(error: DictionaryError<E>) -> Self {
+        match error {
+            DictionaryError::Source(cause) => Self::Source(cause),
+            DictionaryError::Storage(cause) => Self::Storage(cause),
+        }
+    }
+
     /// Transform only the original source failure, preserving every other refusal.
     ///
     /// # Errors
@@ -2044,7 +2075,7 @@ where
 }
 
 /// Inline width shared by binding frames and transient positive-guard input views.
-const INLINE_BINDING_SLOTS: usize = 8;
+pub(crate) const INLINE_BINDING_SLOTS: usize = 8;
 
 /// A partial solution of one rule's positive body.
 ///
@@ -2406,7 +2437,8 @@ where
         solution: &mut SlotSolution<D::Id, N>,
         work: &cycle::Work,
         capture_sources: bool,
-    ) -> Result<bool, D::Error> {
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<bool, DictionaryError<D::Error>> {
         let original = solution.sources.len();
         for &planned in self.cycle.atoms() {
             let operator = self.plan.operator_at(planned.positive_position());
@@ -2416,7 +2448,8 @@ where
             let (Some(subject), Some(object), Some(partition)) = (
                 solution.get(subject_slot),
                 solution.get(object_slot),
-                cycle_atom_partition(shape, self.rel, self.delta_run(planned.positive_position()))?,
+                cycle_atom_partition(shape, self.rel, self.delta_run(planned.positive_position()))
+                    .map_err(DictionaryError::Source)?,
             ) else {
                 solution.sources.truncate(original);
                 return Ok(false);
@@ -2439,12 +2472,15 @@ where
                 return Ok(false);
             };
             if capture_sources {
-                solution.sources.push(SourceRow {
-                    source: crate::clause::ReadSource::Evaluation,
-                    body_index: planned.body_index(),
-                    terms: partition.row(subject, object),
-                    row,
-                });
+                storage.push(
+                    &mut solution.sources,
+                    SourceRow {
+                        source: crate::clause::ReadSource::Evaluation,
+                        body_index: planned.body_index(),
+                        terms: partition.row(subject, object),
+                        row,
+                    },
+                )?;
             }
         }
         Ok(true)
@@ -2526,6 +2562,7 @@ where
 
 /// Freeze metadata advice before any task can warm an access path. Empty means
 /// this all-row, single-atom or Base-reading join needs no adaptive advice.
+#[cfg(test)]
 fn constant_pattern_counts<D: TermDictionary, const N: usize>(
     plan: &RulePlan<N>,
     rel: &RelationStore<D, N>,
@@ -2534,7 +2571,22 @@ fn constant_pattern_counts<D: TermDictionary, const N: usize>(
 where
     Arity<N>: StoreShape<N>,
 {
-    rel.interner().check_read()?;
+    constant_pattern_counts_in(plan, rel, delta, &mut JoinMemory::Resident)
+        .map_err(join::resident_error)
+}
+
+fn constant_pattern_counts_in<D: TermDictionary, const N: usize>(
+    plan: &RulePlan<N>,
+    rel: &RelationStore<D, N>,
+    delta: Delta,
+    storage: &mut JoinMemory<'_, '_>,
+) -> Result<Vec<Option<usize>>, DictionaryError<D::Error>>
+where
+    Arity<N>: StoreShape<N>,
+{
+    rel.interner()
+        .check_read()
+        .map_err(DictionaryError::Source)?;
     if delta == Delta::all(rel.row_slots())
         || plan.operators().len() <= 1
         || plan
@@ -2544,12 +2596,16 @@ where
     {
         return Ok(Vec::new());
     }
-    let counts = plan
-        .operators()
-        .iter()
-        .map(|operator| constant_pattern_count(operator, rel, None, None))
-        .collect::<Result<_, _>>()?;
-    rel.interner().check_read()?;
+    let mut counts = Vec::new();
+    storage.reserve(&mut counts, plan.operators().len())?;
+    for operator in plan.operators() {
+        counts.push(
+            constant_pattern_count(operator, rel, None, None).map_err(DictionaryError::Source)?,
+        );
+    }
+    rel.interner()
+        .check_read()
+        .map_err(DictionaryError::Source)?;
     Ok(counts)
 }
 
@@ -2930,13 +2986,36 @@ where
     locals: usize,
 }
 
+/// Outer bindings are either an enclosing rule row or frozen exact identities
+/// that the proof already owns. The latter need no copied slot frame.
+#[derive(Clone, Copy)]
+enum GroupOuter<'a, I: TermIdentity, const N: usize>
+where
+    Arity<N>: StoreShape<N>,
+{
+    Slots(&'a SlotSolution<I, N>),
+    Frozen(&'a [I]),
+}
+
+impl<'a, I: TermIdentity, const N: usize> GroupOuter<'a, I, N>
+where
+    Arity<N>: StoreShape<N>,
+{
+    fn value(self, slot: usize) -> SlotValue<'a, I> {
+        match self {
+            Self::Slots(row) => row.value(slot),
+            Self::Frozen(ids) => SlotValue::Interned(ids[slot]),
+        }
+    }
+}
+
 /// What one probe of a negated conjunction needs besides the group itself.
 struct GroupProbe<'a, D: TermDictionary = TermInterner, const N: usize = 4>
 where
     Arity<N>: StoreShape<N>,
 {
     /// The enclosing rule's solution.
-    solution: &'a SlotSolution<D::Id, N>,
+    solution: GroupOuter<'a, D::Id, N>,
     /// The accumulated store.
     rel: &'a RelationStore<D, N>,
     /// The caller's guard evaluator.
@@ -3421,7 +3500,7 @@ where
 /// The derived order is deterministic (interned before fresh, then by id / by surface); it
 /// is a grouping order only, never an emission order: winners are re-sorted lexically
 /// before they are committed.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum HeadTerm<'r, I: TermIdentity = TermId> {
     /// A term already present in the store's dictionary.
     Interned(I),
@@ -3470,7 +3549,7 @@ impl<I: TermIdentity> HeadTerm<'_, I> {
 /// predicate can be a bound variable, so it cannot be a borrowed `&str` naming a relation.
 /// The field order is the [`ShapeFact<N>`] order, so the derived `Ord` groups candidates the way
 /// the commit sweep will emit them.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct HeadKey<'r, I: TermIdentity = TermId, const N: usize = 4>
 where
     Arity<N>: StoreShape<N>,
@@ -3523,6 +3602,67 @@ where
     sum_source_height: u64,
 }
 
+/// Only winning antecedents need another owned array.
+#[derive(Clone, Copy)]
+struct CandidateView<'a, I: TermIdentity, const N: usize>
+where
+    Arity<N>: StoreShape<N>,
+{
+    rule: usize,
+    head: usize,
+    sources: &'a [SourceRow<I, N>],
+    proof_height: u32,
+    sum_source_height: u64,
+}
+
+impl<I: TermIdentity, const N: usize> CandidateView<'_, I, N>
+where
+    Arity<N>: StoreShape<N>,
+{
+    fn own(self, storage: &mut JoinMemory<'_, '_>) -> Result<Candidate<I, N>, StorageError> {
+        let sources = match storage {
+            JoinMemory::Resident => self.sources.to_vec(),
+            JoinMemory::Original(memory) => memory.collect(self.sources.iter().copied())?,
+        };
+        Ok(Candidate {
+            rule: self.rule,
+            head: self.head,
+            sources,
+            proof_height: self.proof_height,
+            sum_source_height: self.sum_source_height,
+        })
+    }
+
+    fn preferred_over<D: TermDictionary<Id = I>>(
+        self,
+        other: Self,
+        rel: &RelationStore<D, N>,
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<bool, DictionaryError<D::Error>> {
+        rel.interner()
+            .check_read()
+            .map_err(DictionaryError::Source)?;
+        let order = witness_preference(
+            (self.proof_height, self.sum_source_height),
+            (other.proof_height, other.sum_source_height),
+            || {
+                source_preference_in(
+                    self.sources,
+                    self.rule,
+                    other.sources,
+                    other.rule,
+                    rel,
+                    storage,
+                )
+            },
+        )?;
+        rel.interner()
+            .check_read()
+            .map_err(DictionaryError::Source)?;
+        Ok(order.then_with(|| self.head.cmp(&other.head)).is_lt())
+    }
+}
+
 impl<I: TermIdentity, const N: usize> Candidate<I, N>
 where
     Arity<N>: StoreShape<N>,
@@ -3532,13 +3672,17 @@ where
         &self,
         memory: &mut Memory<'_, A>,
     ) -> Result<Self, StorageError> {
-        Ok(Self {
+        JoinMemory::with_original(memory, |storage| self.view().own(storage))
+    }
+
+    fn view(&self) -> CandidateView<'_, I, N> {
+        CandidateView {
             rule: self.rule,
             head: self.head,
-            sources: memory.collect(self.sources.iter().copied())?,
+            sources: &self.sources,
             proof_height: self.proof_height,
             sum_source_height: self.sum_source_height,
-        })
+        }
     }
 
     /// The candidate's source facts, in authored body order.
@@ -3577,14 +3721,9 @@ where
         other: &Self,
         rel: &RelationStore<D, N>,
     ) -> Result<bool, D::Error> {
-        rel.interner().check_read()?;
-        let order = witness_preference(
-            (self.proof_height, self.sum_source_height),
-            (other.proof_height, other.sum_source_height),
-            || source_preference(&self.sources, self.rule, &other.sources, other.rule, rel),
-        )?;
-        rel.interner().check_read()?;
-        Ok(order.then_with(|| self.head.cmp(&other.head)).is_lt())
+        self.view()
+            .preferred_over(other.view(), rel, &mut JoinMemory::Resident)
+            .map_err(join::resident_error)
     }
 }
 
@@ -3601,6 +3740,7 @@ fn witness_preference<E>(
 }
 
 /// The dictionary-ordered tail of the canonical witness law.
+#[cfg(test)]
 fn source_preference<D: TermDictionary, const N: usize>(
     mine: &[SourceRow<D::Id, N>],
     my_rule: usize,
@@ -3611,26 +3751,81 @@ fn source_preference<D: TermDictionary, const N: usize>(
 where
     Arity<N>: StoreShape<N>,
 {
-    rel.interner().check_read()?;
+    source_preference_in(
+        mine,
+        my_rule,
+        theirs,
+        their_rule,
+        rel,
+        &mut JoinMemory::Resident,
+    )
+    .map_err(join::resident_error)
+}
+
+fn source_preference_in<D: TermDictionary, const N: usize>(
+    mine: &[SourceRow<D::Id, N>],
+    my_rule: usize,
+    theirs: &[SourceRow<D::Id, N>],
+    their_rule: usize,
+    rel: &RelationStore<D, N>,
+    storage: &mut JoinMemory<'_, '_>,
+) -> Result<std::cmp::Ordering, DictionaryError<D::Error>>
+where
+    Arity<N>: StoreShape<N>,
+{
+    rel.interner()
+        .check_read()
+        .map_err(DictionaryError::Source)?;
     let compare = |left: &SourceRow<D::Id, N>, right: &SourceRow<D::Id, N>| {
         rel.interner().compare_rows(
             &left.terms.map(DictionaryTerm::Id),
             &right.terms.map(DictionaryTerm::Id),
         )
     };
-    let mut mine_sorted = mine.to_vec();
-    let mut theirs_sorted = theirs.to_vec();
-    purrdf_lex::walk::try_sort_unstable_by(&mut mine_sorted, compare)?;
-    purrdf_lex::walk::try_sort_unstable_by(&mut theirs_sorted, compare)?;
-    let mut order = crate::dictionary::compare_sequences(&mine_sorted, &theirs_sorted, compare)?;
+    let mut left = copy_source_tail(mine, storage)?;
+    let mut right = copy_source_tail(theirs, storage)?;
+    let order = (|| {
+        purrdf_lex::walk::try_sort_unstable_by(&mut left, compare)?;
+        purrdf_lex::walk::try_sort_unstable_by(&mut right, compare)?;
+        crate::dictionary::compare_sequences(&left, &right, compare)
+    })();
+    let bytes = [&left, &right]
+        .into_iter()
+        .filter(|rows| rows.spilled())
+        .map(|rows| rows.capacity() * size_of::<SourceRow<D::Id, N>>())
+        .sum();
+    drop(left);
+    drop(right);
+    let retired = storage.release_bytes(bytes);
+    let mut order = order.map_err(DictionaryError::Source)?;
+    retired?;
     if order.is_eq() {
         order = my_rule.cmp(&their_rule);
     }
     if order.is_eq() {
-        order = crate::dictionary::compare_sequences(mine, theirs, compare)?;
+        order = crate::dictionary::compare_sequences(mine, theirs, compare)
+            .map_err(DictionaryError::Source)?;
     }
-    rel.interner().check_read()?;
+    rel.interner()
+        .check_read()
+        .map_err(DictionaryError::Source)?;
     Ok(order)
+}
+
+fn copy_source_tail<I: TermIdentity, const N: usize>(
+    sources: &[SourceRow<I, N>],
+    storage: &mut JoinMemory<'_, '_>,
+) -> Result<SmallVec<[SourceRow<I, N>; 2]>, StorageError>
+where
+    Arity<N>: StoreShape<N>,
+{
+    if sources.len() <= 2 {
+        return Ok(SmallVec::from_slice(sources));
+    }
+    let mut wide = Vec::new();
+    storage.reserve(&mut wide, sources.len())?;
+    wide.extend_from_slice(sources);
+    Ok(SmallVec::from_vec(wide))
 }
 
 /// The lexical tail over owned surfaces, also valid after a store rebuild.
@@ -3716,15 +3911,15 @@ where
 
 /// One round's candidate winners, keyed by head fact.
 ///
-/// A `BTreeMap` rather than a hash table: the merge sweep and the commit sweep both
-/// iterate it, so its order reaches an output path and must be total and content-derived.
+/// Both storage policies use the canonical witness comparator. Publication
+/// sorts the exact keys by the source's total term order.
 #[derive(Debug)]
 pub(crate) struct RoundBuffer<'r, I: TermIdentity = TermId, const N: usize = 4>
 where
     Arity<N>: StoreShape<N>,
 {
     /// The best candidate seen so far per head fact.
-    entries: BTreeMap<HeadKey<'r, I, N>, Candidate<I, N>>,
+    entries: winners::Set<'r, I, N>,
     /// Candidate solutions enumerated by the task that produced this buffer.
     join_steps: u64,
     /// A refused reservation; independent of saturated observable counts.
@@ -3749,8 +3944,12 @@ where
 {
     /// An empty buffer.
     fn new() -> Self {
+        Self::with_original(false)
+    }
+
+    fn with_original(original: bool) -> Self {
         Self {
-            entries: BTreeMap::new(),
+            entries: winners::Set::new(original),
             join_steps: 0,
             join_refused: false,
             stopped: false,
@@ -3770,27 +3969,38 @@ where
         self.confirmed.values()
     }
 
-    /// Insert or quality-merge one candidate.
-    fn insert<D: TermDictionary<Id = I>>(
+    fn offer<D: TermDictionary<Id = I>>(
         &mut self,
         key: HeadKey<'r, I, N>,
-        candidate: Candidate<I, N>,
+        candidate: CandidateView<'_, I, N>,
         rel: &RelationStore<D, N>,
-    ) -> Result<(), D::Error> {
-        rel.interner().check_read()?;
-        let replace = match self.entries.get(&key) {
-            Some(existing) => candidate.preferred_over(existing, rel)?,
-            None => true,
-        };
-        rel.interner().check_read()?;
-        if key.terms().iter().any(|term| term.is_generated()) {
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<(), EvalError<D::Error>> {
+        let generated = key.terms().iter().any(|term| term.is_generated());
+        assert!(
+            !generated || !self.entries.is_original(),
+            "a positive frozen proof cannot create a guard-owned surface"
+        );
+        self.entries.offer(key, candidate, rel, storage)?;
+        if generated {
             self.generates_terms = true;
             self.generating_rules.insert(candidate.rule);
         }
-        if replace {
-            self.entries.insert(key, candidate);
-        }
         Ok(())
+    }
+
+    #[cfg(test)]
+    fn insert<D: TermDictionary<Id = I>>(
+        &mut self,
+        key: HeadKey<'r, I, N>,
+        candidate: &Candidate<I, N>,
+        rel: &RelationStore<D, N>,
+    ) -> Result<(), D::Error> {
+        self.offer(key, candidate.view(), rel, &mut JoinMemory::Resident)
+            .map_err(|error| match error {
+                EvalError::Source(cause) => cause,
+                _ => unreachable!("resident winner selection only returns source errors"),
+            })
     }
 
     /// Fold a completed rule-local buffer in at the scheduling-erasing serial boundary.
@@ -3798,8 +4008,9 @@ where
         &mut self,
         other: Self,
         rel: &RelationStore<D, N>,
-    ) -> Result<(), D::Error> {
-        rel.interner().check_read()?;
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<(), EvalError<D::Error>> {
+        rel.interner().check_read().map_err(EvalError::Source)?;
         self.join_steps = self.join_steps.saturating_add(other.join_steps);
         self.join_refused |= other.join_refused;
         self.stopped |= other.stopped;
@@ -3811,10 +4022,20 @@ where
                 }
             }
         }
-        for (key, candidate) in other.entries {
-            self.insert(key, candidate, rel)?;
+        if other.generates_terms {
+            for (key, candidate) in other
+                .entries
+                .as_resident()
+                .expect("guard-generated terms use resident winners")
+            {
+                if key.terms().iter().any(|term| term.is_generated()) {
+                    self.generates_terms = true;
+                    self.generating_rules.insert(candidate.rule);
+                }
+            }
         }
-        rel.interner().check_read()
+        self.entries.merge_from(other.entries, rel, storage)?;
+        rel.interner().check_read().map_err(EvalError::Source)
     }
 }
 
@@ -4142,7 +4363,7 @@ where
                 for negation in &runtime.negations {
                     let (holds, negative) = negation.blocks(
                         GroupProbe {
-                            solution: &solution,
+                            solution: GroupOuter::Slots(&solution),
                             rel,
                             guards,
                             rule: entry.index,
@@ -4182,14 +4403,15 @@ where
                     &mut buffer,
                     head,
                     &solution,
-                    entry.index,
                     snapshot,
                     &mut evidence,
                     HeadEvidence {
+                        rule: entry.index,
                         head: position,
                         witness: None,
                         uses_absence: !runtime.negated.is_empty() || !runtime.negations.is_empty(),
                     },
+                    &mut JoinMemory::Resident,
                 )?;
             }
         }
@@ -4207,6 +4429,7 @@ where
 /// The witness and absence dependency of one emitted head.
 #[derive(Clone, Copy)]
 struct HeadEvidence {
+    rule: usize,
     head: usize,
     witness: Option<purrdf_core::evidence::EvidenceId>,
     uses_absence: bool,
@@ -4217,21 +4440,55 @@ fn emit_solution<'r, D: TermDictionary, const N: usize>(
     buffer: &mut RoundBuffer<'r, D::Id, N>,
     head: &'r [ArgShape; N],
     solution: &SlotSolution<D::Id, N>,
-    rule: usize,
     snapshot: RoundSnapshot<'_, D, N>,
     evidence: &mut Option<&mut dyn evidence::RuleEvidence<D, N>>,
     head_evidence: HeadEvidence,
+    storage: &mut JoinMemory<'_, '_>,
+) -> Result<(), EvalError<D::Error>>
+where
+    Arity<N>: StoreShape<N>,
+{
+    offer_head(
+        buffer,
+        || HeadKey {
+            positions: head.each_ref().map(|term| head_term(term, solution)),
+        },
+        HeadPremises {
+            sources: &solution.sources,
+            negative: solution.negative_evidence,
+        },
+        snapshot,
+        evidence,
+        head_evidence,
+        storage,
+    )
+}
+
+#[derive(Clone, Copy)]
+struct HeadPremises<'a, I: TermIdentity, const N: usize>
+where
+    Arity<N>: StoreShape<N>,
+{
+    sources: &'a [SourceRow<I, N>],
+    negative: Option<purrdf_core::evidence::EvidenceId>,
+}
+
+fn offer_head<'r, D: TermDictionary, const N: usize>(
+    buffer: &mut RoundBuffer<'r, D::Id, N>,
+    key: impl FnOnce() -> HeadKey<'r, D::Id, N>,
+    premises: HeadPremises<'_, D::Id, N>,
+    snapshot: RoundSnapshot<'_, D, N>,
+    evidence: &mut Option<&mut dyn evidence::RuleEvidence<D, N>>,
+    head_evidence: HeadEvidence,
+    storage: &mut JoinMemory<'_, '_>,
 ) -> Result<(), EvalError<D::Error>>
 where
     Arity<N>: StoreShape<N>,
 {
     let rel = snapshot.rel;
     rel.interner().check_read().map_err(EvalError::Source)?;
-    let (proof_height, sum_source_height) = source_heights(&solution.sources, snapshot.depth);
-    let key = HeadKey {
-        positions: head.each_ref().map(|term| head_term(term, solution)),
-    };
-    let key = intern_key(key, rel).map_err(EvalError::Source)?;
+    let (proof_height, sum_source_height) = source_heights(premises.sources, snapshot.depth);
+    let key = intern_key(key(), rel).map_err(EvalError::Source)?;
     if let Some((head, terms)) = snapshot.probe.and_then(|probe| probe.target)
         && (head != head_evidence.head || key.terms().map(HeadTerm::interned) != terms.map(Some))
     {
@@ -4240,9 +4497,9 @@ where
     if let Some(owner) = evidence.as_mut() {
         let mut witness = match head_evidence.witness {
             Some(witness) => witness,
-            None => owner.conjunction(&solution.sources)?,
+            None => owner.conjunction(premises.sources)?,
         };
-        if let Some(negative) = solution.negative_evidence {
+        if let Some(negative) = premises.negative {
             witness = owner.combine(
                 witness,
                 negative,
@@ -4261,9 +4518,9 @@ where
             let confirmation = Confirmation {
                 derivation: Derivation {
                     fact: key.fact(rel).map_err(EvalError::Source)?,
-                    rule,
+                    rule: head_evidence.rule,
                     head: head_evidence.head,
-                    sources: solution
+                    sources: premises
                         .sources
                         .iter()
                         .map(|s| s.fact(rel))
@@ -4282,19 +4539,18 @@ where
         }
         return Ok(());
     }
-    buffer
-        .insert(
-            key,
-            Candidate {
-                rule,
-                head: head_evidence.head,
-                sources: solution.sources.clone(),
-                proof_height: proof_height.saturating_add(1),
-                sum_source_height,
-            },
-            rel,
-        )
-        .map_err(EvalError::Source)?;
+    buffer.offer(
+        key,
+        CandidateView {
+            rule: head_evidence.rule,
+            head: head_evidence.head,
+            sources: premises.sources,
+            proof_height: proof_height.saturating_add(1),
+            sum_source_height,
+        },
+        rel,
+        storage,
+    )?;
     rel.interner().check_read().map_err(EvalError::Source)?;
     Ok(())
 }
@@ -4499,9 +4755,7 @@ where
                         Some(&full_counts[position]),
                     )?,
                 };
-                round
-                    .merge_from(buffer, snapshot.rel)
-                    .map_err(EvalError::Source)?;
+                round.merge_from(buffer, snapshot.rel, &mut JoinMemory::Resident)?;
                 if pool.spent() {
                     break;
                 }
@@ -4532,9 +4786,7 @@ where
             .collect();
 
         for buffer in buffers {
-            round
-                .merge_from(buffer?, snapshot.rel)
-                .map_err(EvalError::Source)?;
+            round.merge_from(buffer?, snapshot.rel, &mut JoinMemory::Resident)?;
         }
         round.join_steps = pool.observed();
         round.join_refused = pool.spent();
@@ -5419,6 +5671,7 @@ where
 {
     let mut winners: Vec<_> = round
         .entries
+        .into_resident()
         .into_iter()
         .map(|(key, candidate)| {
             let fact = if state.derivation_mode == DerivationMode::Record {
@@ -6010,7 +6263,7 @@ mod tests {
                 local
                     .insert(
                         key,
-                        Candidate {
+                        &Candidate {
                             rule: 0,
                             head: 0,
                             sources: solution.sources.clone(),
@@ -6020,7 +6273,9 @@ mod tests {
                         &store,
                     )
                     .unwrap();
-                round.merge_from(local, &store).unwrap();
+                round
+                    .merge_from(local, &store, &mut JoinMemory::Resident)
+                    .unwrap();
             }
             assert_eq!(round.entries.len(), 1);
             let (key, winner) = round.entries.first_key_value().unwrap();
@@ -6038,7 +6293,7 @@ mod tests {
             let mut refused = expected.clone();
             refused.sources[0].terms[0] = 404;
             assert_eq!(
-                round.insert(key.clone(), refused, &store),
+                round.insert(key.clone(), &refused, &store),
                 Err(SourceLost(404))
             );
             assert_eq!(round.entries[&key], expected);
@@ -6052,14 +6307,14 @@ mod tests {
             let mut better = expected.clone();
             better.proof_height = 0;
             assert_eq!(
-                round.insert(key.clone(), better, &store),
+                round.insert(key.clone(), &better, &store),
                 Err(SourceLost(99))
             );
             assert_eq!(round.entries[&key], expected);
             assert_eq!(present_row(&key, &store), Err(SourceLost(99)));
             assert_eq!(
-                round.merge_from(RoundBuffer::new(), &store),
-                Err(SourceLost(99))
+                round.merge_from(RoundBuffer::new(), &store, &mut JoinMemory::Resident),
+                Err(EvalError::Source(SourceLost(99)))
             );
             store.interner().lost.store(false, Ordering::Relaxed);
             store
@@ -6099,7 +6354,6 @@ mod tests {
                 &mut emitted,
                 &head,
                 solution,
-                0,
                 RoundSnapshot {
                     probe: None,
                     rel: &store,
@@ -6109,10 +6363,12 @@ mod tests {
                 },
                 &mut Some(&mut capture),
                 HeadEvidence {
+                    rule: 0,
                     head: 0,
                     witness: None,
                     uses_absence: false,
                 },
+                &mut JoinMemory::Resident,
             )
             .unwrap();
         }
@@ -6242,7 +6498,7 @@ mod tests {
                 calls: AtomicUsize::new(0),
             };
             let probe = GroupProbe {
-                solution: &frame,
+                solution: GroupOuter::Slots(&frame),
                 rel: &store,
                 guards: &guards,
                 rule: 0,
