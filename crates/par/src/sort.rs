@@ -12,7 +12,7 @@ const LEAF: usize = 2 * 1024;
 
 /// A partition of at least this many items is sorted as two parallel halves; below it the
 /// halves run one after the other on the same thread.
-const SPLIT_FLOOR: usize = 8 * 1024;
+const SPLIT_FLOOR: usize = 2 * 1024;
 
 /// Sort `items` by `compare`, in place, with the same order at every thread count.
 ///
@@ -20,8 +20,24 @@ const SPLIT_FLOOR: usize = 8 * 1024;
 /// same order whatever the thread count, because the pivots, the partitions and the points
 /// where the slice splits depend only on the items. It allocates nothing. Where `compare` is
 /// a strict total order over the items, the result is the unique sorted order and equals the
-/// standard library's `sort_unstable_by`.
+/// standard library's `sort_unstable_by`. Input already in order, or strictly reversed, is
+/// settled in one pass.
 pub fn sort_unstable_by<T: Send>(items: &mut [T], compare: impl Fn(&T, &T) -> Ordering + Sync) {
+    // Input that already is in order, or strictly reversed, is common (focus nodes arrive in
+    // dataset order) and one pass settles it; an out-of-order pair ends the scan at once.
+    if items
+        .windows(2)
+        .all(|pair| compare(&pair[0], &pair[1]) != Ordering::Greater)
+    {
+        return;
+    }
+    if items
+        .windows(2)
+        .all(|pair| compare(&pair[0], &pair[1]) == Ordering::Greater)
+    {
+        items.reverse();
+        return;
+    }
     let depth = 2 * (items.len().max(1).ilog2() as usize + 1);
     quicksort(items, &compare, depth);
 }
@@ -50,28 +66,23 @@ fn quicksort<T: Send, C: Fn(&T, &T) -> Ordering + Sync>(
     }
 }
 
-/// Partition `items` around a median-of-three pivot into three runs: those that compare
+/// Partition `items` around a ninther pivot into three runs: those that compare
 /// less than the pivot, those equal to it and those greater, and return where the first run
 /// ends and where the second does.
 fn partition<T, C: Fn(&T, &T) -> Ordering>(items: &mut [T], compare: &C) -> (usize, usize) {
     let last = items.len() - 1;
     let middle = last / 2;
-    // Median of the first, middle and last items, moved to the front to act as the pivot.
-    let median = if compare(&items[0], &items[middle]).is_lt() {
-        if compare(&items[middle], &items[last]).is_lt() {
-            middle
-        } else if compare(&items[0], &items[last]).is_lt() {
-            last
-        } else {
-            0
-        }
-    } else if compare(&items[0], &items[last]).is_lt() {
-        0
-    } else if compare(&items[middle], &items[last]).is_lt() {
-        last
-    } else {
-        middle
-    };
+    // The median of three medians of three (the "ninther") of items spread across the slice,
+    // moved to the front to act as the pivot: a better-balanced split keeps the sequential
+    // partition at the top of the recursion, which bounds the parallel speedup, short.
+    let step = (last / 8).max(1);
+    let median = median_of_three(
+        items,
+        compare,
+        median_of_three(items, compare, 0, step, 2 * step),
+        median_of_three(items, compare, middle - step, middle, middle + step),
+        median_of_three(items, compare, last - 2 * step, last - step, last),
+    );
     items.swap(0, median);
     let Some((pivot, rest)) = items.split_first_mut() else {
         // Not reached: the caller passes more than `LEAF` items.
@@ -101,4 +112,29 @@ fn partition<T, C: Fn(&T, &T) -> Ordering>(items: &mut [T], compare: &C) -> (usi
     // less run first and the pivot at the head of the equal run.
     items.swap(0, less);
     (less, greater + 1)
+}
+
+/// The index of the median of the items at `a`, `b` and `c`.
+fn median_of_three<T, C: Fn(&T, &T) -> Ordering>(
+    items: &[T],
+    compare: &C,
+    a: usize,
+    b: usize,
+    c: usize,
+) -> usize {
+    if compare(&items[a], &items[b]).is_lt() {
+        if compare(&items[b], &items[c]).is_lt() {
+            b
+        } else if compare(&items[a], &items[c]).is_lt() {
+            c
+        } else {
+            a
+        }
+    } else if compare(&items[a], &items[c]).is_lt() {
+        a
+    } else if compare(&items[b], &items[c]).is_lt() {
+        c
+    } else {
+        b
+    }
 }

@@ -10,6 +10,13 @@
 )]
 mod region;
 
+#[allow(
+    unsafe_code,
+    reason = "the type-erased stack job a worker runs while its owner waits; its argument is \
+              stated in the module"
+)]
+mod job;
+
 mod pool;
 
 pub(crate) use pool::run_region;

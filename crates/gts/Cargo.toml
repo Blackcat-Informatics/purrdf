@@ -92,6 +92,11 @@ name = "authoring"
 harness = false
 
 [[bench]]
+# The parallel BLAKE3 split of `blake3_256`. Report-only; excluded from check.
+name = "blake3_split"
+harness = false
+
+[[bench]]
 name = "v2_streaming"
 harness = false
 

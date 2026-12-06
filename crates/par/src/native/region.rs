@@ -7,6 +7,18 @@
 //! is run by a thread that was started before the closure existed. That needs one lifetime
 //! erasure, kept here with the argument for it; everything above this module is safe code
 //! that writes each result into its chunk's own slot.
+//!
+//! The erasure holds on every exit path. A panic in a chunk is caught on the thread that ran
+//! it, recorded, and cancels the chunks not yet claimed. A panic in the owner's own share is
+//! caught in [`scoped`], which cancels the plan too. In both cases [`scoped`] still waits
+//! until every claimed chunk has finished and no helper is registered before it unwinds or
+//! returns, so no thread touches the borrowed body after its owner's frame is gone.
+//!
+//! Scoped threads (`std::thread::scope`) would need no erasure but start fresh threads for
+//! every plan: thread-local state (plan caches, a start handler's floating-point
+//! environment, per-worker flags) would not survive from one plan to the next, and a spawn
+//! per plan costs far more than the claim of a chunk. Workers that outlive the plan need the
+//! erasure to run a closure the caller borrows.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::any::Any;

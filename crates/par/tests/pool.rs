@@ -363,3 +363,113 @@ fn work_outside_every_pool_runs_on_the_default_pool() {
     assert!(purrdf_par::current_num_threads() >= 1);
     assert_eq!(purrdf_par::join(|| 1, || 2), (1, 2));
 }
+
+/// No thread touches the caller's borrowed data after the plan returns, even when a chunk
+/// panics: when the panic reaches the caller, every chunk another thread had started has
+/// finished, and the chunks nobody claimed never start.
+#[test]
+fn a_panicking_plan_returns_only_after_every_started_chunk_finished() {
+    for pool in pools() {
+        let in_flight = AtomicUsize::new(0);
+        let started = AtomicUsize::new(0);
+        let items: Vec<usize> = (0..400).collect();
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            pool.install(|| {
+                purrdf_par::map_chunks(&items, 1, |index, _| {
+                    started.fetch_add(1, Ordering::SeqCst);
+                    in_flight.fetch_add(1, Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_micros(200));
+                    in_flight.fetch_sub(1, Ordering::SeqCst);
+                    assert!(index != 3, "chunk three failed");
+                    index
+                })
+            })
+        }));
+        assert!(outcome.is_err(), "the panic propagates");
+        assert_eq!(
+            in_flight.load(Ordering::SeqCst),
+            0,
+            "a chunk was still running when the plan returned"
+        );
+        let after = started.load(Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            after,
+            "a chunk started after the plan returned"
+        );
+    }
+}
+
+/// The second closure of `join` borrows the caller's stack and may run on a worker; a panic
+/// in it reaches the caller only after it has finished, and a panic in `join` nested inside
+/// a chunk running on a worker neither deadlocks nor leaves the pool unusable.
+#[test]
+fn a_panic_in_a_joined_closure_on_a_worker_is_contained() {
+    for pool in pools() {
+        let in_flight = AtomicUsize::new(0);
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            pool.install(|| {
+                purrdf_par::join(
+                    || std::thread::sleep(std::time::Duration::from_millis(2)),
+                    || {
+                        in_flight.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                        in_flight.fetch_sub(1, Ordering::SeqCst);
+                        panic!("second closure failed")
+                    },
+                )
+            })
+        }));
+        assert!(outcome.is_err());
+        assert_eq!(in_flight.load(Ordering::SeqCst), 0);
+
+        let items: Vec<usize> = (0..64).collect();
+        let nested = catch_unwind(AssertUnwindSafe(|| {
+            pool.install(|| {
+                purrdf_par::map_chunks(&items, 1, |index, _| {
+                    purrdf_par::join(|| index, || assert!(index != 17, "nested second failed")).0
+                })
+            })
+        }));
+        assert!(nested.is_err(), "the nested panic reaches the caller");
+        let again = pool
+            .install(|| purrdf_par::join(|| 1, || 2))
+            .expect("install");
+        assert_eq!(again, (1, 2), "the pool runs the next plan");
+    }
+}
+
+/// A one-chunk plan from a thread outside every pool returns the reference on the caller
+/// when the default pool has no start handler: no handoff, same result.
+#[test]
+fn a_one_chunk_plan_outside_every_pool_matches_the_pool_result() {
+    let items = [7_u32];
+    let inline = purrdf_par::map_chunks(&items, 1, |index, chunk| (index, chunk[0] * 3));
+    let pooled = pools()[2]
+        .install(|| purrdf_par::map_chunks(&items, 1, |index, chunk| (index, chunk[0] * 3)))
+        .expect("install");
+    assert_eq!(inline, pooled);
+}
+
+/// Input that is already ordered, strictly reversed, or one swap away from either sorts to
+/// the standard library's order at every thread count.
+#[test]
+fn ordered_and_reversed_inputs_sort_to_the_reference() {
+    let ordered: Vec<u32> = (0..40_000).collect();
+    let mut nearly = ordered.clone();
+    nearly.swap(5, 39_000);
+    let reversed: Vec<u32> = ordered.iter().rev().copied().collect();
+    let mut nearly_reversed = reversed.clone();
+    nearly_reversed.swap(7, 20_000);
+    for input in [&ordered, &nearly, &reversed, &nearly_reversed] {
+        let mut expected = input.clone();
+        expected.sort_unstable();
+        for pool in pools() {
+            let mut got = input.clone();
+            pool.install(|| purrdf_par::sort_unstable_by(&mut got, Ord::cmp))
+                .expect("install");
+            assert_eq!(got, expected);
+        }
+    }
+}

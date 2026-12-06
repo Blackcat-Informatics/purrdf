@@ -11,10 +11,15 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
+use super::job::{JobRef, StackJob};
 use super::region::{Region, scoped};
 use crate::claim::{Body, Claimer};
 use crate::error::PoolError;
 use crate::slot::{finished, lock};
+
+/// Jobs the queue holds before it grows: the nesting of `join` the sort and the BLAKE3 split
+/// reach stays well below it, so a steady-state `join` allocates nothing.
+const JOB_QUEUE_CAPACITY: usize = 1024;
 
 /// A closure every worker runs once, first, on its own thread.
 type StartHandler = Arc<dyn Fn(usize) + Send + Sync>;
@@ -24,6 +29,8 @@ struct Queue {
     shared: VecDeque<Arc<Region>>,
     /// Plans one worker must take part in, by worker index.
     directed: Vec<VecDeque<Arc<Region>>>,
+    /// Closures an idle worker may run, each waited for by the frame that owns it.
+    jobs: VecDeque<JobRef>,
     shutdown: bool,
 }
 
@@ -65,6 +72,27 @@ impl Shared {
         let idle = self.idle.load(Ordering::Relaxed);
         for _ in 0..copies.min(idle) {
             self.wake.notify_one();
+        }
+    }
+
+    /// Queue `job` for an idle worker and wake one if any sleeps.
+    fn push_job(&self, job: JobRef) {
+        lock(&self.queue).jobs.push_back(job);
+        if self.idle.load(Ordering::Relaxed) > 0 {
+            self.wake.notify_one();
+        }
+    }
+
+    /// Remove `job` from the queue if no worker has popped it, so its owner may run it in
+    /// place and no thread holds a pointer to it.
+    fn take_job(&self, job: &JobRef) -> bool {
+        let mut queue = lock(&self.queue);
+        match queue.jobs.iter().rposition(|queued| queued.is(job)) {
+            Some(position) => {
+                queue.jobs.remove(position);
+                true
+            }
+            None => false,
         }
     }
 
@@ -131,23 +159,32 @@ impl Shared {
     }
 }
 
-/// The next plan this worker should take part in, waiting for one; `None` once the pool is
+/// What an idle worker takes from the queue.
+enum Work {
+    Region(Arc<Region>),
+    Job(JobRef),
+}
+
+/// The next plan or job this worker should run, waiting for one; `None` once the pool is
 /// shutting down.
 #[allow(
     clippy::significant_drop_tightening,
     reason = "the queue guard is the condition variable's guard, held across the whole wait loop"
 )]
-fn next_region(shared: &Shared, index: usize) -> Option<Arc<Region>> {
+fn next_work(shared: &Shared, index: usize) -> Option<Work> {
     let mut queue = lock(&shared.queue);
     loop {
         if queue.shutdown {
             return None;
         }
+        if let Some(job) = queue.jobs.pop_back() {
+            return Some(Work::Job(job));
+        }
         if let Some(region) = queue.directed[index]
             .pop_front()
             .or_else(|| queue.shared.pop_front())
         {
-            return Some(region);
+            return Some(Work::Region(region));
         }
         shared.idle.fetch_add(1, Ordering::Relaxed);
         queue = shared
@@ -158,6 +195,11 @@ fn next_region(shared: &Shared, index: usize) -> Option<Arc<Region>> {
     }
 }
 
+#[allow(
+    unsafe_code,
+    reason = "the worker that pops a job reference is that job's one runner; the owner's frame \
+              outlives the run (see the job module)"
+)]
 fn worker_main(shared: &Arc<Shared>, index: usize) {
     let worker = Worker {
         shared: Arc::clone(shared),
@@ -174,8 +216,14 @@ fn worker_main(shared: &Arc<Shared>, index: usize) {
         // runs them; stopping the process is the only honest outcome.
         std::process::abort();
     }
-    while let Some(region) = next_region(shared, index) {
-        region.participate();
+    while let Some(work) = next_work(shared, index) {
+        match work {
+            Work::Region(region) => region.participate(),
+            // SAFETY: this worker popped the reference, so it is the job's one runner, and
+            // the job's owner returns only after removing an unpopped reference or after
+            // seeing the job finish.
+            Work::Job(job) => unsafe { job.run() },
+        }
     }
 }
 
@@ -239,6 +287,7 @@ impl PoolBuilder {
             threads,
             queue: Mutex::new(Queue {
                 shared: VecDeque::new(),
+                jobs: VecDeque::with_capacity(JOB_QUEUE_CAPACITY),
                 directed: (0..threads).map(|_| VecDeque::new()).collect(),
                 shutdown: false,
             }),
@@ -417,14 +466,19 @@ pub fn current_thread_index() -> Option<usize> {
 }
 
 /// Run a chunk plan: `body` runs once on each participating thread and claims chunk
-/// indexes until none is left.
+/// indexes until none is left. A one-chunk plan started outside every pool runs on the
+/// caller unless the default pool has a start handler.
 pub(crate) fn run_region(total: usize, body: &Body<'_>) {
     if total == 0 {
         return;
     }
     if let Some((shared, _)) = current_worker() {
         shared.run_on_worker(total, body);
-    } else if let Some(pool) = default_pool() {
+    } else if let Some(pool) = default_pool()
+        && !(total == 1 && pool.shared.start.is_none())
+    {
+        // One chunk has nothing to share, so a handoff is pure cost; it stays on the caller
+        // unless the pool's start handler gives its workers state the chunk may rely on.
         pool.shared.run_from_outside(total, body);
     } else {
         let next = AtomicUsize::new(0);
@@ -447,36 +501,35 @@ where
 {
     let Some((shared, _)) = current_worker() else {
         return match default_pool() {
-            Some(pool) => pool.shared.ship(move || join(a, b)),
+            Some(pool) => {
+                // The caller belongs to no pool, so the whole `join` runs on a worker.
+                let job = StackJob::new(move || join(a, b));
+                pool.shared.push_job(job.job_ref());
+                job.wait();
+                match job.into_outcome() {
+                    Ok(pair) => pair,
+                    Err(payload) => resume_unwind(payload),
+                }
+            }
             None => crate::in_place::join(a, b),
         };
     };
     if shared.threads == 1 || shared.idle.load(Ordering::Relaxed) == 0 {
         return crate::in_place::join(a, b);
     }
-    let job = Mutex::new(Some(b));
-    let out = Mutex::new(None);
-    let body = |claimer: &Claimer<'_>| {
-        if claimer.claim().is_some() {
-            let b = lock(&job).take();
-            if let Some(b) = b {
-                let value = b();
-                *lock(&out) = Some(value);
-            }
-        }
-    };
-    let mut left = None;
-    let payload = scoped(1, &body, |region| {
-        shared.post(region, 1);
-        left = Some(catch_unwind(AssertUnwindSafe(a)));
-        // Take `b` in place if no idle worker has.
-        region.run_owner();
-    });
-    match (left, payload) {
-        (Some(Ok(left)), None) => (left, finished(out)),
-        (Some(Err(own)), _) => resume_unwind(own),
-        (_, Some(other)) => resume_unwind(other),
-        (None, None) => unreachable!("INVARIANT: the drive closure ran, so `left` is set"),
+    let job = StackJob::new(b);
+    let queued = job.job_ref();
+    shared.push_job(queued);
+    let left = catch_unwind(AssertUnwindSafe(a));
+    if shared.take_job(&queued) {
+        // No idle worker took `b`: run it in place.
+        job.run_here();
+    } else {
+        job.wait();
+    }
+    match (left, job.into_outcome()) {
+        (Ok(left), Ok(right)) => (left, right),
+        (Err(own), _) | (Ok(_), Err(own)) => resume_unwind(own),
     }
 }
 

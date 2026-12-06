@@ -40,17 +40,21 @@ the thread that started the plan.
 Workers are long-lived, so per-thread state (a plan cache, a floating-point
 environment installed by a start handler) survives from one plan to the next.
 Work started on a thread that belongs to no pool runs on the pool's workers, not
-on that thread.
+on that thread. The one exception is a plan of a single chunk on the default pool
+when no start handler is set: it has nothing to share and runs on the caller.
 
 On `wasm32-unknown-unknown` there are no threads: every plan runs in chunk order
 on the calling thread and the results are those of the threaded build. The crate
 has no Cargo features and no optional dependency; its only dependency is
 `purrdf-hash`.
 
-One module, `src/native/region.rs`, contains `unsafe` code: the lifetime erasure
-that lets already-running workers run a closure borrowed from the caller's
-stack. Its safety argument is stated beside it: a plan returns only after every
-claimed chunk has finished and no helper can still enter it.
+Two modules contain `unsafe` code, each with its safety argument beside it.
+`src/native/region.rs` erases the lifetime that lets already-running workers run a
+closure borrowed from the caller's stack: a plan returns only after every claimed
+chunk has finished and no helper can still enter it, on every path including a
+panic. `src/native/job.rs` lets a worker run the second closure of `join` from the
+caller's frame without allocating: the caller either removes the queued reference
+before any worker pops it or waits for the worker that did.
 
 ## Build and test
 
