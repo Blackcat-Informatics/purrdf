@@ -25,8 +25,8 @@
 //!   `blank_free_unsorted`, `reifier_large_sorted`, `reifier_large_unsorted`,
 //!   `shared_prefix_sorted` and `shared_prefix_unsorted`. The shared-prefix
 //!   shapes, whose IRIs all begin with the same 77 bytes, are held to at most
-//!   1.35 times the instructions of the ordering that compared whole
-//!   spellings.
+//!   1.35 times the instructions per call that revision `ed759cca3` spends on
+//!   the same shape.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
