@@ -632,7 +632,7 @@ the exact kernels, the norm, and the SPARQL operators and aggregates on double-r
 witnesses equal it bit for bit on every target, and the CI runs the `purrdf-xsd` unit
 tests, the SPARQL arithmetic tests and the distance, kNN and HNSW suites on `i586`. A
 thread that loaded a directed rounding control into its x87 control word is refused by
-name at every distance entry point, on the thread that computes, rayon workers included.
+name at every distance entry point, on the thread that computes, pool workers included.
 
 The law is behavioural, and it holds on every target. Resolving an arithmetic runs a
 probe of thirteen binary64 operations whose correctly rounded results under the
@@ -708,14 +708,14 @@ path (`HnswIndex::arithmetic`), and the kNN relation and its cursor the path a
 reassociated relation selected at construction (`EmbeddingKnnRelation::selected`).
 Every compute entry resolves on the thread that computes: HNSW search, `search_batch`,
 `row_distance`, `verify_rebuild` and the kNN scan and membership lookup once per call,
-and `search_batch` and the build's parallel proposals once inside each rayon worker,
+and `search_batch` and the build's parallel proposals once inside each pool worker,
 per worker's share rather than per query or pair.
 `crates/purrdf/tests/hnsw_float_environment.rs` builds every index and relation on the test
 thread and executes the refusal from a worker thread that set flush-to-zero on itself
 (`search_batch` and `row_distance` on both indexes, the scan and the membership lookup
 on both kNN relations), with the same calls from a clean worker answering the test
-thread's bits as the valid neighbour; `crates/purrdf/tests/hnsw_float_environment_rayon.rs`
-makes rayon's global pool flush-to-zero and shows a batch called from a clean thread
+thread's bits as the valid neighbour; `crates/purrdf/tests/hnsw_float_environment_pool.rs`
+makes the default pool flush-to-zero and shows a batch called from a clean thread
 refused by its workers, while the same batch on a clean pool answers the single-thread
 bits.
 
@@ -739,7 +739,7 @@ verifier and the normalized row, with a raw artifact written and verified under 
 flushed register as the neighbour.
 
 The probe runs on every resolve, which is once per scan, search, lookup, rebuild, pair
-call site or rayon worker's share of a batch, never once per pair: the handle is `Copy`,
+call site or pool worker's share of a batch, never once per pair: the handle is `Copy`,
 and a loop on one thread passes the one it holds.
 A resolve is a handful of operations and no allocation. The `cross-arch` check
 requires both architecture jobs to pass. `cross-arch-i686` type-checks the kernels

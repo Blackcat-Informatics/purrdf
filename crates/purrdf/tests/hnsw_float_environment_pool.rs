@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! A rayon worker checks its own float environment: the calling thread's check does not
+//! A pool worker checks its own float environment: the calling thread's check does not
 //! vouch for the workers a batch fans out to.
 //!
 //! The float environment is per-thread control state, so a batch search whose calling
@@ -11,7 +11,7 @@
 //! work, rather than carrying the calling thread's handle to them (which the compiler
 //! refuses: `Resolved` is neither `Send` nor `Sync`).
 //!
-//! This binary makes rayon's **global** pool flush-to-zero, from a start handler that sets
+//! This binary makes the pool's **global** pool flush-to-zero, from a start handler that sets
 //! the MXCSR's FTZ bit on every worker as it starts, and holds a second, clean pool
 //! beside it. A parallel iterator driven from a thread outside any pool runs every job on
 //! the global pool's workers, so a call from the (clean) test thread passes its own check
@@ -23,7 +23,7 @@
 //!
 //! Only where MXCSR governs double precision: `x86_64`, and 32-bit `x86` with SSE2. The x87's
 //! counterpart, workers that load a directed rounding control, is
-//! `float_environment_x87_rayon`.
+//! `float_environment_x87_pool`.
 
 #![cfg(any(
     target_arch = "x86_64",
@@ -45,29 +45,31 @@ fn flush_this_thread() {
 }
 
 #[test]
-fn a_flushing_rayon_worker_refuses_its_share_and_a_clean_one_answers_the_single_thread_bits() {
-    // The global pool flushes; nothing in this binary has touched rayon before, so this is
+fn a_flushing_pool_worker_refuses_its_share_and_a_clean_one_answers_the_single_thread_bits() {
+    // The global pool flushes; nothing in this binary has touched the pool before, so this is
     // the pool every parallel iterator driven from outside a pool runs on.
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(2)
+    purrdf_par::Pool::builder()
+        .threads(2)
         .start_handler(|_| flush_this_thread())
-        .build_global()
-        .expect("the first rayon use in this binary configures the global pool");
-    let clean = rayon::ThreadPoolBuilder::new()
-        .num_threads(2)
+        .build_default()
+        .expect("the first pool use in this binary configures the global pool");
+    let clean = purrdf_par::Pool::builder()
+        .threads(2)
         .build()
         .expect("a clean pool");
 
     // Everything is built on the clean pool, whose workers run the build's proposals.
     let data = seeded_matrix(48, 70, 0xF7A3_0000_5EED_0001, None);
     let metric = DistanceMetric::SquaredEuclidean;
-    let (exact, fast) = clean.install(|| {
-        (
-            HnswIndex::build(data.clone(), &metric, params()).expect("builds on clean workers"),
-            purrdf_hnsw::build::<Reassociated>(data.clone(), &metric, params())
-                .expect("builds on clean workers"),
-        )
-    });
+    let (exact, fast) = clean
+        .install(|| {
+            (
+                HnswIndex::build(data.clone(), &metric, params()).expect("builds on clean workers"),
+                purrdf_hnsw::build::<Reassociated>(data.clone(), &metric, params())
+                    .expect("builds on clean workers"),
+            )
+        })
+        .expect("the pool is installed from outside every pool");
     let queries: Vec<usize> = (0..data.rows()).collect();
 
     // The single-thread oracle: one query at a time on the test thread, which is clean and
@@ -119,14 +121,16 @@ fn a_flushing_rayon_worker_refuses_its_share_and_a_clean_one_answers_the_single_
     // The valid neighbour: the same calls, installed on the clean pool, answer — and
     // answer the single-thread bits, so nothing about the batch path other than its
     // workers' environment decided the refusal above.
-    let (batch_exact, batch_fast, rebuilt_exact, rebuilt_fast) = clean.install(|| {
-        (
-            exact.search_batch(&queries, 4),
-            fast.search_batch(&queries, 4),
-            exact.verify_rebuild(),
-            fast.verify_rebuild(),
-        )
-    });
+    let (batch_exact, batch_fast, rebuilt_exact, rebuilt_fast) = clean
+        .install(|| {
+            (
+                exact.search_batch(&queries, 4),
+                fast.search_batch(&queries, 4),
+                exact.verify_rebuild(),
+                fast.verify_rebuild(),
+            )
+        })
+        .expect("the pool is installed from outside every pool");
     assert_eq!(
         bits(&batch_exact.expect("clean workers answer")),
         bits(&single_exact),

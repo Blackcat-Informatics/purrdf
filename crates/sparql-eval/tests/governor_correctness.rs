@@ -1124,10 +1124,10 @@ fn certified_prefix_is_stable_across_budget_increases() {
 // 7. The fork-per-worker lane's meter
 // ---------------------------------------------------------------------------
 
-/// A chain wide enough that the row loops really run on rayon.
+/// A chain wide enough that the row loops really run on the pool.
 ///
 /// `crate::parallel::PARALLEL_MIN_ROWS` gates the fork, and `chunk_size_for` derives the
-/// chunk geometry from `rayon::current_num_threads()`, so an input this size is split
+/// chunk geometry from `purrdf_par::current_num_threads()`, so an input this size is split
 /// into a genuinely different number of differently-sized chunks by each pool below. A
 /// test that quietly ran the sequential branch would prove nothing about the fork.
 const PARALLEL_ROWS: usize = 1_500;
@@ -1185,7 +1185,7 @@ fn filter_exists_fuel_is_invariant_under_worker_count() {
     // The fork-per-worker lane, which is the one with NO ordered per-item ledger. Its
     // workers share one `Arc<GovernorState>` and charge it directly, so anything they
     // charge lands in atomics whose total is a function of the chunk geometry — and the
-    // chunk geometry is derived from `rayon::current_num_threads()`.
+    // chunk geometry is derived from `purrdf_par::current_num_threads()`.
     //
     // `FILTER EXISTS` is the only expression that can charge from inside such a worker:
     // ordinary expression evaluation spends nothing (the row's whole cost is charged
@@ -1216,26 +1216,28 @@ fn filter_exists_fuel_is_invariant_under_worker_count() {
     for query in [&filter_exists, &plain_filter] {
         let mut per_pool: Vec<(usize, Observation, Observation)> = Vec::new();
         for threads in [1_usize, 2, 3, 5, 8] {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
+            let pool = purrdf_par::Pool::builder()
+                .threads(threads)
                 .build()
                 .expect("building a fixed-size pool");
-            let observed = pool.install(|| {
-                assert_eq!(
-                    rayon::current_num_threads(),
-                    threads,
-                    "the pool must actually be the size this iteration asked for"
-                );
-                // Metered: the reported cost of the whole query, which is the number a
-                // caller uses to size the next budget. If this moves with the worker
-                // count, every budget derived from it is machine-specific.
-                let metered = observe(&dataset, query, &QueryGovernors::METERED);
-                // And a budget set from it, aimed at half the measured cost, so the run
-                // really trips and the trip point is observable too.
-                let half = QueryGovernors::UNBOUNDED.with_fuel(metered.fuel / 2);
-                let bounded = observe(&dataset, query, &half);
-                (metered, bounded)
-            });
+            let observed = pool
+                .install(|| {
+                    assert_eq!(
+                        purrdf_par::current_num_threads(),
+                        threads,
+                        "the pool must actually be the size this iteration asked for"
+                    );
+                    // Metered: the reported cost of the whole query, which is the number a
+                    // caller uses to size the next budget. If this moves with the worker
+                    // count, every budget derived from it is machine-specific.
+                    let metered = observe(&dataset, query, &QueryGovernors::METERED);
+                    // And a budget set from it, aimed at half the measured cost, so the run
+                    // really trips and the trip point is observable too.
+                    let half = QueryGovernors::UNBOUNDED.with_fuel(metered.fuel / 2);
+                    let bounded = observe(&dataset, query, &half);
+                    (metered, bounded)
+                })
+                .expect("the pool is installed from outside every pool");
             per_pool.push((threads, observed.0, observed.1));
         }
 
@@ -1268,7 +1270,7 @@ fn filter_exists_fuel_is_invariant_under_worker_count() {
 fn a_governed_union_reports_one_outcome_however_it_is_scheduled() {
     // `UNION` is the only operator that starts both of its arms at once, and both arms
     // are whole patterns, so both charge the shared `GovernorState` — from two threads.
-    // Whichever rayon happened to schedule first drained the budget, and this exact query
+    // Whichever the pool happened to schedule first drained the budget, and this exact query
     // under nine fuel produced SEVEN distinct outcomes across sixty runs of one process:
     // the certified answer was five rows or none, and the reported consumption was 10, 12,
     // 13 or 14. No certificate can repair that, because the two arms disagreed about how

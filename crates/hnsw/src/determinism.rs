@@ -5,7 +5,7 @@
 //!
 //! This crate's central claim is that a build is a pure function of its input: the same
 //! corpus under the same parameters produces the **same canonical byte image** whether
-//! one rayon worker or eight ran, and whether the target is native or
+//! one pool worker or eight ran, and whether the target is native or
 //! `wasm32-unknown-unknown`. The corpus and the level formula are already deterministic by
 //! construction (splitmix64 over the stable row index, round-structured batches, a
 //! canonical merge). This module turns that argument into **evidence**: it builds the

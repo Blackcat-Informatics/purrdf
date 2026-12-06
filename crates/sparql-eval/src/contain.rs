@@ -18,7 +18,7 @@
 //!
 //! The panic payload is deliberately never interpolated into the returned
 //! error: rendering it would make the message depend on which worker thread
-//! panicked (a rayon-parallel host call can be reached from any of them), and a
+//! panicked (a pool-parallel host call can be reached from any of them), and a
 //! query's result text must not depend on scheduling.
 //!
 //! # wasm32 note

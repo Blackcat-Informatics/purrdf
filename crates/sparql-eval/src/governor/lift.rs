@@ -67,7 +67,7 @@
 //! # One observable rule per operator, whichever path evaluated it
 //!
 //! A governor may not report a different partial result because a different scheduler
-//! ran. Only `UNION` starts two sibling patterns at once (`rayon::join`), and under
+//! ran. Only `UNION` starts two sibling patterns at once (`purrdf_par::join`), and under
 //! engaged governors it no longer does: both branches are whole patterns, so both charge
 //! the one shared `GovernorState`, and forking them let the two arms race the same
 //! counter. That was not a theoretical hazard — `{ ?s ex:p ?o } UNION { ?s ex:q ?o }`

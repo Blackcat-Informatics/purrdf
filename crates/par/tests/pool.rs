@@ -1,0 +1,365 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! The pool's contract: every operation returns the single-threaded reference at every
+//! thread count, a panic reaches the caller, and each refusal has a valid neighbour.
+
+#![cfg(not(target_arch = "wasm32"))]
+
+use std::collections::BTreeSet;
+use std::ops::ControlFlow;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Barrier, Mutex, OnceLock};
+
+use purrdf_par::{Pool, PoolError};
+use purrdf_testkit::prop::prelude::*;
+
+/// Thread counts: one, two, a count the engines' determinism checks use, and a count larger
+/// than any chunk count the properties produce.
+const THREADS: [usize; 5] = [1, 2, 3, 8, 64];
+
+/// One pool per thread count, built once: a pool owns its threads.
+fn pools() -> &'static [Pool] {
+    static POOLS: OnceLock<Vec<Pool>> = OnceLock::new();
+    POOLS.get_or_init(|| {
+        THREADS
+            .iter()
+            .map(|&threads| Pool::new(threads).expect("the pool starts"))
+            .collect()
+    })
+}
+
+fn on_each_pool<R: Send>(f: impl Fn() -> R + Sync) -> Vec<R> {
+    pools()
+        .iter()
+        .map(|pool| {
+            pool.install(&f)
+                .expect("installed from a thread outside every pool")
+        })
+        .collect()
+}
+
+prop_test! {
+    /// Every operation over a chunk plan returns, at every thread count, exactly what one
+    /// thread computes in a loop: the same values, in the same order, for the same chunks.
+    #[test]
+    fn every_thread_count_yields_the_single_threaded_reference(
+        items in prop::collection::vec(0u32..1000, 0..400),
+        chunk_len in 0usize..50,
+    ) {
+        let step = chunk_len.max(1);
+        let chunked: Vec<(usize, u64)> = items
+            .chunks(step)
+            .enumerate()
+            .map(|(index, chunk)| (index, chunk.iter().map(|&x| u64::from(x)).sum()))
+            .collect();
+        let mapped: Vec<u64> = items.iter().map(|&x| u64::from(x) * 3 + 1).collect();
+        let mut mutated = items.clone();
+        let mutated_out: Vec<u32> = mutated.iter_mut().map(|x| { *x += 1; *x * 2 }).collect();
+        let mut sorted = items.clone();
+        sorted.sort_unstable_by(|a, b| b.cmp(a));
+
+        for result in on_each_pool(|| {
+            let by_chunk = purrdf_par::map_chunks(&items, chunk_len, |index, chunk| {
+                (index, chunk.iter().map(|&x| u64::from(x)).sum::<u64>())
+            });
+            let by_chunk_init = purrdf_par::map_chunks_init(&items, chunk_len, Vec::<u8>::new, |scratch, index, chunk| {
+                scratch.push(0);
+                (index, chunk.iter().map(|&x| u64::from(x)).sum::<u64>())
+            });
+            let by_item = purrdf_par::map(&items, |&x| u64::from(x) * 3 + 1);
+            let by_item_init = purrdf_par::map_init(&items, || 3u64, |three, &x| u64::from(x) * *three + 1);
+            let mut in_place = items.clone();
+            let in_place_out = purrdf_par::map_mut(&mut in_place, |x| { *x += 1; *x * 2 });
+            let mut by_sort = items.clone();
+            purrdf_par::sort_unstable_by(&mut by_sort, |a, b| b.cmp(a));
+            (by_chunk, by_chunk_init, by_item, by_item_init, in_place, in_place_out, by_sort)
+        }) {
+            let (by_chunk, by_chunk_init, by_item, by_item_init, in_place, in_place_out, by_sort) = result;
+            prop_assert_eq!(&by_chunk, &chunked);
+            prop_assert_eq!(&by_chunk_init, &chunked);
+            prop_assert_eq!(&by_item, &mapped);
+            prop_assert_eq!(&by_item_init, &mapped);
+            prop_assert_eq!(&in_place, &mutated);
+            prop_assert_eq!(&in_place_out, &mutated_out);
+            prop_assert_eq!(&by_sort, &sorted);
+        }
+    }
+
+    /// The sort is one function of its input at every thread count, ties included: items
+    /// that compare equal land in the same order whatever the thread count, and the keys
+    /// are those the standard sort yields. Inputs are long enough to split across threads.
+    #[test]
+    fn the_sort_places_ties_identically_at_every_thread_count(
+        keys in prop::collection::vec(0u8..16, 9_000..12_000),
+    ) {
+        let tagged: Vec<(u8, usize)> = keys.iter().copied().zip(0..).collect();
+        let mut by_key = keys;
+        by_key.sort_unstable();
+        let results = on_each_pool(|| {
+            let mut sorted = tagged.clone();
+            purrdf_par::sort_unstable_by(&mut sorted, |a, b| a.0.cmp(&b.0));
+            sorted
+        });
+        for sorted in &results {
+            prop_assert_eq!(sorted.iter().map(|&(key, _)| key).collect::<Vec<_>>(), by_key.clone());
+            prop_assert_eq!(sorted, &results[0]);
+        }
+    }
+}
+
+/// An empty input is an empty result, and a one-chunk input runs as one chunk, at every
+/// thread count.
+#[test]
+fn empty_and_one_chunk_inputs_run_at_every_thread_count() {
+    for outputs in on_each_pool(|| {
+        let empty: [u8; 0] = [];
+        (
+            purrdf_par::map_chunks(&empty, 4, |_, chunk| chunk.len()),
+            purrdf_par::map(&empty, |&x| x),
+            purrdf_par::map_chunks(&[1u8, 2, 3], 3, |index, chunk| (index, chunk.to_vec())),
+            purrdf_par::map_chunks(&[1u8, 2, 3], 1_000, |index, chunk| (index, chunk.to_vec())),
+        )
+    }) {
+        assert_eq!(outputs.0, Vec::<usize>::new());
+        assert_eq!(outputs.1, Vec::<u8>::new());
+        assert_eq!(outputs.2, vec![(0, vec![1, 2, 3])]);
+        assert_eq!(outputs.3, vec![(0, vec![1, 2, 3])]);
+    }
+}
+
+/// A one-thread pool runs the plan in chunk order on its single worker.
+#[test]
+fn a_pool_of_one_thread_runs_chunks_in_order() {
+    let pool = Pool::new(1).expect("one thread is a valid pool");
+    let order = Mutex::new(Vec::new());
+    pool.install(|| {
+        purrdf_par::for_each_index(16, |index| order.lock().expect("lock").push(index));
+        assert_eq!(purrdf_par::current_num_threads(), 1);
+    })
+    .expect("install");
+    assert_eq!(
+        order.into_inner().expect("lock"),
+        (0..16).collect::<Vec<_>>()
+    );
+}
+
+/// A zero thread count is refused; a pool of one thread, its neighbour, is built.
+#[test]
+fn a_zero_thread_count_is_refused() {
+    assert!(matches!(Pool::new(0), Err(PoolError::ZeroThreads)));
+    assert!(matches!(
+        Pool::builder().threads(0).build(),
+        Err(PoolError::ZeroThreads)
+    ));
+    assert_eq!(Pool::new(1).expect("the neighbour is valid").threads(), 1);
+}
+
+/// `install` from a worker of a different pool is refused; the same call from a worker of
+/// the same pool, and from outside every pool, runs.
+#[test]
+fn a_nested_install_on_a_different_pool_is_refused() {
+    let outer = Pool::new(2).expect("pool");
+    let other = Pool::new(2).expect("pool");
+    let refused = outer
+        .install(|| {
+            other
+                .install(|| 7)
+                .map_err(|error| matches!(error, PoolError::NestedInstall))
+        })
+        .expect("outside install");
+    assert_eq!(refused, Err(true));
+    let same = outer
+        .install(|| outer.install(|| 7))
+        .expect("outside install");
+    assert_eq!(same.expect("the same pool runs in place"), 7);
+    assert_eq!(other.install(|| 7).expect("outside every pool"), 7);
+}
+
+/// Inside `install` the pool's own thread count and a worker index are visible; outside
+/// they are not.
+#[test]
+fn install_scopes_the_thread_count_and_index_to_the_pool() {
+    assert_eq!(purrdf_par::current_thread_index(), None);
+    for (pool, &threads) in pools().iter().zip(&THREADS) {
+        let (count, index) = pool
+            .install(|| {
+                (
+                    purrdf_par::current_num_threads(),
+                    purrdf_par::current_thread_index(),
+                )
+            })
+            .expect("install");
+        assert_eq!(count, threads);
+        assert!(index.is_some_and(|index| index < threads));
+    }
+}
+
+/// A panic in a chunk reaches the caller with its payload, the chunks not yet claimed are
+/// dropped, and the pool runs the next plan.
+#[test]
+fn a_panic_in_a_chunk_reaches_the_caller_and_the_pool_survives() {
+    for pool in pools() {
+        let items: Vec<usize> = (0..200).collect();
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            pool.install(|| {
+                purrdf_par::map_chunks(&items, 7, |index, _| {
+                    assert!(index != 11, "chunk eleven failed");
+                    index
+                })
+            })
+        }));
+        let payload = outcome.expect_err("the panic propagates");
+        let message = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied());
+        assert_eq!(message, Some("chunk eleven failed"));
+        let again = pool
+            .install(|| purrdf_par::map_chunks(&items, 7, |index, _| index))
+            .expect("install");
+        assert_eq!(again, (0..items.len().div_ceil(7)).collect::<Vec<_>>());
+    }
+}
+
+/// `join` returns both results, runs from a worker without deadlock, and resumes a panic
+/// from either side after both finish.
+#[test]
+fn join_returns_both_results_and_propagates_a_panic() {
+    for pool in pools() {
+        let (left, right) = pool
+            .install(|| {
+                purrdf_par::join(
+                    || purrdf_par::join(|| 1, || 2),
+                    || purrdf_par::map(&[1u8, 2, 3], |&x| u32::from(x)),
+                )
+            })
+            .expect("install");
+        assert_eq!(left, (1, 2));
+        assert_eq!(right, vec![1, 2, 3]);
+
+        let finished = AtomicUsize::new(0);
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            pool.install(|| {
+                purrdf_par::join(
+                    || panic!("left failed"),
+                    || finished.fetch_add(1, Ordering::SeqCst),
+                )
+            })
+        }));
+        assert!(outcome.is_err(), "the left panic propagates");
+        assert_eq!(
+            finished.load(Ordering::SeqCst),
+            1,
+            "the right side still ran"
+        );
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            pool.install(|| purrdf_par::join(|| 1, || -> u8 { panic!("right failed") }))
+        }));
+        assert!(outcome.is_err(), "the right panic propagates");
+    }
+}
+
+/// Plans started from inside chunks of a plan finish even on a pool with fewer threads
+/// than the outer plan has chunks.
+#[test]
+fn nested_plans_do_not_deadlock() {
+    for pool in pools() {
+        let total = pool
+            .install(|| {
+                let sums =
+                    purrdf_par::map_chunks(&(0..32u64).collect::<Vec<_>>(), 1, |_, outer| {
+                        let inner = purrdf_par::map(&(0..32u64).collect::<Vec<_>>(), |&x| x);
+                        let (a, b) = purrdf_par::join(|| inner.iter().sum::<u64>(), || outer[0]);
+                        a + b
+                    });
+                sums.iter().sum::<u64>()
+            })
+            .expect("install");
+        assert_eq!(total, 32 * (31 * 32 / 2) + 31 * 32 / 2);
+    }
+}
+
+/// A plan on a pool of four threads runs on all four at once.
+#[test]
+fn a_plan_runs_on_every_worker_of_the_pool() {
+    const WORKERS: usize = 4;
+    let pool = Pool::new(WORKERS).expect("pool");
+    let rendezvous = Barrier::new(WORKERS);
+    let seen = Mutex::new(BTreeSet::new());
+    pool.install(|| {
+        purrdf_par::for_each_index(256, |_| {
+            let worker = purrdf_par::current_thread_index().expect("work runs on the pool");
+            if seen.lock().expect("lock").insert(worker) {
+                rendezvous.wait();
+            }
+        });
+    })
+    .expect("install");
+    assert_eq!(seen.into_inner().expect("lock").len(), WORKERS);
+}
+
+/// `for_each_until` stops claiming after a break; without one every index runs.
+#[test]
+fn for_each_until_stops_claiming_after_a_break() {
+    let pool = Pool::new(1).expect("pool");
+    let items: Vec<usize> = (0..100).collect();
+    let ran = AtomicUsize::new(0);
+    pool.install(|| {
+        purrdf_par::for_each_until(&items, |index, _| {
+            ran.fetch_add(1, Ordering::SeqCst);
+            if index == 10 {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+    })
+    .expect("install");
+    assert_eq!(
+        ran.load(Ordering::SeqCst),
+        11,
+        "indexes after the break never ran"
+    );
+    ran.store(0, Ordering::SeqCst);
+    pool.install(|| {
+        purrdf_par::for_each_until(&items, |_, _| {
+            ran.fetch_add(1, Ordering::SeqCst);
+            ControlFlow::Continue(())
+        });
+    })
+    .expect("install");
+    assert_eq!(ran.load(Ordering::SeqCst), 100);
+}
+
+/// A start handler runs once on every worker before it takes work, and `broadcast` reaches
+/// every worker once, in index order.
+#[test]
+fn a_start_handler_and_broadcast_reach_every_worker_once() {
+    let started = std::sync::Arc::new(AtomicUsize::new(0));
+    let counter = std::sync::Arc::clone(&started);
+    let pool = Pool::builder()
+        .threads(3)
+        .start_handler(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+        })
+        .build()
+        .expect("pool");
+    let indexes = pool
+        .install(|| purrdf_par::broadcast(|index| index))
+        .expect("install");
+    assert_eq!(indexes, vec![0, 1, 2]);
+    assert_eq!(started.load(Ordering::SeqCst), 3);
+}
+
+/// Work started on a thread outside every pool runs on the default pool and returns the
+/// reference.
+#[test]
+fn work_outside_every_pool_runs_on_the_default_pool() {
+    let items: Vec<u32> = (0..5_000).collect();
+    let doubled = purrdf_par::map(&items, |&x| x * 2);
+    assert_eq!(doubled, items.iter().map(|&x| x * 2).collect::<Vec<_>>());
+    assert!(purrdf_par::current_num_threads() >= 1);
+    assert_eq!(purrdf_par::join(|| 1, || 2), (1, 2));
+}

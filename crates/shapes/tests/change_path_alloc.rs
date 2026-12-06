@@ -63,10 +63,10 @@
 //! below because "it is probably the runtime" is the sentence a real growth term
 //! hides behind.
 //!
-//! ## `rayon`'s job injector, once every 63 submissions
+//! ## the pool's job injector, once every 63 submissions
 //!
-//! Submitting parallel work from a thread that is not a `rayon` worker pushes one
-//! job onto the pool's global injector queue (`rayon_core::Registry::inject`).
+//! Submitting parallel work from a thread that is not a pool worker pushes one
+//! job onto the pool's global injector queue.
 //! That queue is a `crossbeam_deque::Injector`, a linked list of fixed blocks
 //! whose `BLOCK_CAP` is **63**: every 63rd push allocates the next block, and the
 //! other 62 allocate nothing. So one window in a few dozen reads one higher than
@@ -97,7 +97,7 @@
 //!
 //! `regex::Regex::is_match` borrows a scratch `Cache` from a pool inside the
 //! `regex` crate, sharded by thread. A worker that finds its shard empty builds a
-//! fresh one, which costs 43 allocations, and 32 `rayon` workers hammering eight
+//! fresh one, which costs 43 allocations, and 32 the pool workers hammering eight
 //! shards do that constantly. Measured over 200 windows at 2,048 conforming
 //! `pattern` focus nodes the count takes 36 distinct values from 6 to 3,618 in
 //! steps of 43; at 4,096 it takes 72 distinct values from 264 to 4,865 and never
@@ -130,7 +130,7 @@
 //!
 //! # The instrument, and the trap it is threaded around
 //!
-//! SHACL validation fans focus nodes out over `rayon` above its parallel
+//! SHACL validation fans focus nodes out over the pool above its parallel
 //! threshold, and that is precisely the regime whose allocation behaviour matters.
 //! A [`purrdf_alloc_probe::CurrentThreadWindow`] cannot see a worker thread, so it
 //! would report the parallel path as almost free and every assertion below would
@@ -141,7 +141,7 @@
 //! each case and its reporting synchronously on the same thread, so runner
 //! allocation traffic cannot overlap a measurement. A test-body mutex alone
 //! cannot isolate libtest reporting or thread lifecycle outside that body.
-//! Concurrent test requests are refused; Rayon workers remain parallel.
+//! Concurrent test requests are refused; The pool workers remain parallel.
 //!
 //! [`FOCUS_NODES`] and its double are both above [`PARALLEL_MIN_FOCUS_NODES`], so
 //! the invariant is stated over the parallel path rather than over a
@@ -151,7 +151,7 @@
 //! # Warm-up is part of the measurement
 //!
 //! Plenty of first-touch work in this stack allocates exactly once and would
-//! otherwise be charged to whichever measurement happened to run first: `rayon`
+//! otherwise be charged to whichever measurement happened to run first: the pool
 //! builds its global thread pool lazily on the first parallel validation, the
 //! regex cache and the class-membership index are populated on first use, the
 //! SPARQL plan cache fills on first evaluation, and the allocator's own arenas
@@ -184,7 +184,7 @@
 //! Nothing here is `#[ignore]`d any more, and no assertion carries a tolerance.
 //! Weakening one of them to make it pass would remove the only statement of the
 //! contract this file exists for; the two residuals named above are properties of
-//! `rayon` and of the `regex` crate's cache pool, not of the change path, and
+//! the pool and of the `regex` crate's cache pool, not of the change path, and
 //! each is answered by an instrument that removes a KNOWN third-party artefact
 //! whose period or whose absence was measured first — never by widening what
 //! counts as equal.
@@ -1386,7 +1386,7 @@ const ALLOCATION_EXCLUSIONS: &[(&str, &str)] = &[(
     "pattern",
     "`regex::Regex::is_match` borrows a scratch `Cache` from a thread-sharded pool inside the \
      `regex` crate, and a worker that finds its shard empty builds a fresh one for 43 \
-     allocations. With 32 rayon workers over eight shards that happens constantly and \
+     allocations. With 32 pool workers over eight shards that happens constantly and \
      nondeterministically: measured over 200 windows, 2,048 conforming pattern focus nodes take \
      36 distinct counts from 6 to 3,618 and 4,096 take 72 distinct counts from 264 to 4,865. The \
      cost is the regex crate's pool, not the change path — see \
@@ -1675,14 +1675,14 @@ const _: () = assert!(
 /// cannot be taken.
 ///
 /// Both sizes under measurement are above the threshold at compile time, but a
-/// single-threaded `rayon` pool keeps validation serial whatever the sizes are,
+/// single-threaded pool keeps validation serial whatever the sizes are,
 /// and a serial figure asserted under a parallel test name is exactly the
 /// "green because it measured almost nothing" failure this file is built to
 /// avoid. That is a property of the host, so it is checked at run time.
 fn assert_parallel_path_is_reachable() {
     assert!(
-        rayon::current_num_threads() > 1,
-        "SHACL validation stays serial on a single-threaded rayon pool, so this host cannot \
+        purrdf_par::current_num_threads() > 1,
+        "SHACL validation stays serial on a single-threaded pool, so this host cannot \
          exercise the parallel change path these assertions are written about"
     );
 }
@@ -1810,7 +1810,7 @@ fn conforming_change_path_allocation_has_no_growth_term_in_focus_count() {
         let fixture = build_case(case, 2 * FOCUS_NODES, 0);
         for path in [ChangePath::Ids, ChangePath::Terms] {
             // Warm-up, OUTSIDE every window and with the exact arguments measured
-            // below: rayon's global pool, the regex cache, the class-membership
+            // below: the default pool, the regex cache, the class-membership
             // index and the SPARQL plan cache are all first-touch lazies, and
             // charging them to whichever measurement ran first would make the
             // comparison a statement about start-up rather than about focus-node

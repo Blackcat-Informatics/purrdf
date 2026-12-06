@@ -10,7 +10,7 @@
 //! Sweeps the whole committed conformance corpus through
 //! [`purrdf_shapes::engine::validate_graphs`] — parse data + shapes, resolve focus
 //! nodes, run every constraint. This is the end-to-end number regex, subclass-closure and SPARQL caching and
-//! focus-node `rayon` parallelism move.
+//! focus-node the pool parallelism move.
 //!
 //! `shacl_focus_closed` is the per-value-node constraint path: a `sh:closed` shape
 //! with several property shapes over many focus nodes, whose values are checked
@@ -108,7 +108,7 @@
 //! windows in one process:
 //!
 //! * the validation, preparation, pattern and rule probes wrap code that fans
-//!   focus nodes out over `rayon` above `PARALLEL_MIN_FOCUS_NODES`, so they use
+//!   focus nodes out over the pool above `PARALLEL_MIN_FOCUS_NODES`, so they use
 //!   a [`WholeProcessWindow`]; a per-thread window would miss every worker and
 //!   report the parallel sizes as the cheapest in the sweep;
 //! * the schema-import, LinkML-import and slot-emission probes are
@@ -980,7 +980,7 @@ fn print_validation_probe(label: &str, fixture: &ValidationFixture) {
         fixture.focus_nodes,
         fixture.dataset.quad_count(),
         fixture.dataset.term_count(),
-        rayon::current_num_threads(),
+        purrdf_par::current_num_threads(),
         elapsed.as_nanos(),
         measured.allocations,
         measured.requested_bytes,

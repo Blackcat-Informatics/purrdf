@@ -6,7 +6,7 @@
 //! A downstream store nests its view type many layers deep (an index over a
 //! claim view over a store handle behind shared pointers). Each closure the
 //! evaluator hands to the ordered chunk workers names that view, so the trait
-//! solver evaluates the whole chain `par_chunk_try_map_*` -> rayon bridge ->
+//! solver evaluates the whole chain `par_chunk_try_map_*` -> the pool bridge ->
 //! `StackJob: Job` once per distinct closure type. If the evaluator adds
 //! closure layers around a worker, this target stops compiling under the
 //! default recursion limit (this file deliberately sets none) before any

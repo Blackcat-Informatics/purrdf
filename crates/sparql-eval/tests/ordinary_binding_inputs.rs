@@ -39,8 +39,8 @@ fn ungoverned_optional_driver_chunks_preserve_bags_and_order() {
         "PREFIX ex: <{EX}> SELECT ?x ?z ?carry WHERE {{ VALUES ?x {{ {drivers} }} \
          BIND(\"fresh\" AS ?carry) OPTIONAL {{ ?x ex:p _:middle . _:middle ex:q ?z }} }}"
     );
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(4)
+    let pool = purrdf_par::Pool::builder()
+        .threads(4)
         .build()
         .expect("four-worker fork proof");
     let run = |force_sequential| {
@@ -60,6 +60,7 @@ fn ungoverned_optional_driver_chunks_preserve_bags_and_order() {
                 )
                 .expect("complete ungoverned OPTIONAL")
         })
+        .expect("the pool is installed from outside every pool")
     };
     let parallel = run(false);
     let sequential = run(true);

@@ -124,7 +124,7 @@ use purrdf_sparql_eval::{
 ///
 /// Process-global rather than thread-local because a registered relation is held
 /// as `Arc<dyn PropertyFunction>` and is therefore `Send + Sync` by that seam's own
-/// signature — the evaluator may in principle open it from a `rayon` worker, and a
+/// signature — the evaluator may in principle open it from a pool worker, and a
 /// thread-local would then silently read zero. [`MEASURE_LOCK`] is what keeps two
 /// readings from overlapping.
 static ASKS: AtomicUsize = AtomicUsize::new(0);

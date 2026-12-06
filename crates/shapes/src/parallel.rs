@@ -3,7 +3,7 @@
 
 //! Deterministic adaptive scheduling for independent SHACL focus nodes.
 //!
-//! Work is split with rayon's indexed `par_chunks`, evaluated in source order
+//! Work is split into a fixed chunk plan, evaluated in source order
 //! inside each chunk, and reduced strictly in chunk order. Output and hard-error
 //! selection therefore match the serial traversal regardless of worker timing.
 
@@ -21,7 +21,7 @@ fn chunk_size_for(len: usize) -> usize {
     }
     purrdf_sparql_eval::chunk_len_for_threads(
         len,
-        rayon::current_num_threads(),
+        purrdf_par::current_num_threads(),
         PARALLEL_MIN_CHUNK_ITEMS,
     )
 }
@@ -64,7 +64,7 @@ fn should_parallelize(work_items: usize) -> bool {
     if let Some(forced) = FORCE_PARALLEL.with(std::cell::Cell::get) {
         return forced;
     }
-    work_items > PARALLEL_MIN_FOCUS_NODES && rayon::current_num_threads() > 1
+    work_items > PARALLEL_MIN_FOCUS_NODES && purrdf_par::current_num_threads() > 1
 }
 
 /// Evaluate independent items with one worker-local state per chunk.
@@ -90,20 +90,16 @@ where
         return Ok(out);
     }
 
-    use rayon::prelude::*;
-
     let chunk_size = chunk_size_for(items.len());
-    let per_chunk: Vec<Result<Vec<R>, E>> = items
-        .par_chunks(chunk_size)
-        .map(|chunk| {
+    let per_chunk: Vec<Result<Vec<R>, E>> =
+        purrdf_par::map_chunks(items, chunk_size, |_, chunk| {
             let mut state = init();
             let mut out = Vec::new();
             for item in chunk {
                 push(&mut state, &mut out, item)?;
             }
             Ok(out)
-        })
-        .collect();
+        });
 
     let mut out = Vec::with_capacity(
         per_chunk
@@ -154,8 +150,8 @@ mod tests {
     fn exact_error_is_stable_across_workers_and_chunks() {
         let items: Vec<usize> = (0..32).collect();
         let run = |threads, parallel, chunk_size| {
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
+            purrdf_par::Pool::builder()
+                .threads(threads)
                 .build()
                 .expect("test pool must build")
                 .install(|| {
@@ -173,6 +169,7 @@ mod tests {
                         },
                     )
                 })
+                .expect("the pool is installed from outside every pool")
         };
         let expected = run(1, false, 1);
         assert_eq!(expected, Err("focus-7 failed".to_owned()));
@@ -196,8 +193,8 @@ mod tests {
         let items: Vec<usize> = (0..256).collect();
         let workers = Mutex::new(BTreeSet::new());
         let rendezvous = Barrier::new(WORKERS);
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(WORKERS)
+        let pool = purrdf_par::Pool::builder()
+            .threads(WORKERS)
             .build()
             .expect("test pool must build");
         let output = pool
@@ -207,7 +204,7 @@ mod tests {
                     &items,
                     || (),
                     |(), out, item| {
-                        let worker = rayon::current_thread_index()
+                        let worker = purrdf_par::current_thread_index()
                             .expect("parallel work must run on the configured pool");
                         let first_visit = workers
                             .lock()
@@ -221,6 +218,7 @@ mod tests {
                     },
                 )
             })
+            .expect("the pool is installed from outside every pool")
             .expect("forced parallel work must succeed");
 
         assert_eq!(output, items);

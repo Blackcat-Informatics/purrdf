@@ -134,7 +134,7 @@ fn chain_pattern() -> GraphPattern {
 fn ac3_effective_budget_is_invariant_under_worker_count() {
     // The sequential guard is deliberately NOT engaged: no `force_parallel_for_test` in
     // either direction, and an input of 1500 rows, which is above
-    // `PARALLEL_MIN_ROWS`. The row loop therefore really runs on rayon, and each pool
+    // `PARALLEL_MIN_ROWS`. The row loop therefore really runs on the pool, and each pool
     // below really splits it into a different number of differently-sized chunks —
     // `chunk_size_for` is `len / (threads * 4)`, so one thread gives chunks of 375 and
     // eight gives chunks of 46. A test that quietly ran the sequential branch would
@@ -148,22 +148,24 @@ fn ac3_effective_budget_is_invariant_under_worker_count() {
 
     let mut observed: Vec<(usize, Run)> = Vec::new();
     for threads in [1_usize, 2, 3, 5, 8] {
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
+        let pool = purrdf_par::Pool::builder()
+            .threads(threads)
             .build()
             .expect("building a fixed-size pool");
-        let outcome = pool.install(|| {
-            assert_eq!(
-                rayon::current_num_threads(),
-                threads,
-                "the pool must actually be the size this iteration asked for"
-            );
-            run(
-                &pattern,
-                &dataset,
-                &QueryGovernors::UNBOUNDED.with_fuel(budget),
-            )
-        });
+        let outcome = pool
+            .install(|| {
+                assert_eq!(
+                    purrdf_par::current_num_threads(),
+                    threads,
+                    "the pool must actually be the size this iteration asked for"
+                );
+                run(
+                    &pattern,
+                    &dataset,
+                    &QueryGovernors::UNBOUNDED.with_fuel(budget),
+                )
+            })
+            .expect("the pool is installed from outside every pool");
         observed.push((threads, outcome));
     }
 
@@ -1213,7 +1215,7 @@ fn reported_work_can_trip_a_fuel_ceiling_the_rows_alone_never_would() {
 #[test]
 fn a_property_function_call_trips_at_the_same_point_parallel_and_sequential() {
     // Above `PARALLEL_MIN_ROWS`, so the driving row loop the call rides is genuinely a
-    // candidate for the rayon branch rather than merely reachable from it.
+    // candidate for the pool branch rather than merely reachable from it.
     let dataset = pf_dataset(1500);
     let relation = Arc::new(CountingRelation::emitting(2));
     let registry =
@@ -2056,7 +2058,7 @@ fn aggregate_retention_cannot_hide_the_finished_results_scratch_charge() {
 }
 
 /// **The exact reported reproduction, as a test.** Before this increment,
-/// `crate::parallel::chunk_size_for` read `rayon::current_num_threads()`, so the SAME
+/// `crate::parallel::chunk_size_for` read `purrdf_par::current_num_threads()`, so the SAME
 /// query/data/ceiling triple was admitted on a small pool and refused on a big one — see
 /// [`PartialCounterAccumulator`]'s doc comment for why this aggregate's finished answer IS
 /// the within-group fold's chunk count, which is what makes the divergence directly
@@ -2066,7 +2068,7 @@ fn aggregate_retention_cannot_hide_the_finished_results_scratch_charge() {
 /// every band in `vectors/sparql-governors` — so this test does not silently stop meaning
 /// anything if an unrelated change moves the per-accumulator interning cost. What it checks
 /// is that the measurement — and the governed outcome at both the boundary and one unit
-/// below it — is the SAME regardless of which real `rayon` thread pool the fold actually
+/// below it — is the SAME regardless of which real the pool thread pool the fold actually
 /// runs under.
 #[test]
 fn within_group_chunk_plan_and_governed_outcome_are_invariant_under_worker_count() {
@@ -2119,18 +2121,26 @@ fn within_group_chunk_plan_and_governed_outcome_are_invariant_under_worker_count
         let governors = QueryGovernors::UNBOUNDED.with_max_scratch_bytes(ceiling);
         let mut observed: Vec<(usize, AggregateAnswer)> = Vec::new();
         for threads in [1_usize, 2, 8, 32] {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
+            let pool = purrdf_par::Pool::builder()
+                .threads(threads)
                 .build()
                 .expect("building a fixed-size pool");
-            let answer = pool.install(|| {
-                assert_eq!(
-                    rayon::current_num_threads(),
-                    threads,
-                    "the pool must actually be the size this iteration asked for"
-                );
-                run_aggregate_answer(&pattern, &dataset, Some(&registry), &governors, "partials")
-            });
+            let answer = pool
+                .install(|| {
+                    assert_eq!(
+                        purrdf_par::current_num_threads(),
+                        threads,
+                        "the pool must actually be the size this iteration asked for"
+                    );
+                    run_aggregate_answer(
+                        &pattern,
+                        &dataset,
+                        Some(&registry),
+                        &governors,
+                        "partials",
+                    )
+                })
+                .expect("the pool is installed from outside every pool");
             observed.push((threads, answer));
         }
 
@@ -2162,7 +2172,7 @@ fn within_group_chunk_plan_and_governed_outcome_are_invariant_under_worker_count
     }
 }
 
-/// An `OrderDependent` custom aggregate (SPARQL 1.2's `FIRST`) folded under REAL `rayon`
+/// An `OrderDependent` custom aggregate (SPARQL 1.2's `FIRST`) folded under REAL the pool
 /// thread pools pinned at 1, 2, 8 and 32 threads — no `force_parallel_for_test`/
 /// `force_chunk_size_for_test` seam engaged, so this exercises the production chunk
 /// planner exactly as a real deployment would, on a fold whose `combine` is order-sensitive
@@ -2196,19 +2206,21 @@ fn order_dependent_custom_aggregate_is_byte_identical_under_worker_count() {
 
     let mut observed: Vec<(usize, AggregateAnswer)> = Vec::new();
     for threads in [1_usize, 2, 8, 32] {
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
+        let pool = purrdf_par::Pool::builder()
+            .threads(threads)
             .build()
             .expect("building a fixed-size pool");
-        let answer = pool.install(|| {
-            run_aggregate_answer(
-                &pattern,
-                &dataset,
-                Some(&registry),
-                &QueryGovernors::METERED,
-                "first",
-            )
-        });
+        let answer = pool
+            .install(|| {
+                run_aggregate_answer(
+                    &pattern,
+                    &dataset,
+                    Some(&registry),
+                    &QueryGovernors::METERED,
+                    "first",
+                )
+            })
+            .expect("the pool is installed from outside every pool");
         observed.push((threads, answer));
     }
 

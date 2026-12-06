@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use purrdf_hash::sha2::Sha256;
-use rayon::prelude::*;
 
 use purrdf_lex::json::{Object as JsonObject, Value as JsonValue};
 use purrdf_rdf::RdfDataset;
@@ -249,12 +248,11 @@ impl SliceInventory {
     /// # Errors
     /// Returns directory, file, path or mandatory manifest failures.
     pub fn discover(root: &Path, vocab: SliceVocab) -> Result<Self, SliceError> {
-        let records = find_slice_dirs(root)?
-            .par_iter()
-            .map(|dir| Self::from_slice_dir(dir, &vocab))
-            .collect::<Vec<_>>()
-            .into_iter()
-            .collect::<Result<Vec<_>, _>>()?;
+        let records = purrdf_par::map(&find_slice_dirs(root)?, |dir| {
+            Self::from_slice_dir(dir, &vocab)
+        })
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
         Ok(Self { records, vocab })
     }
 
@@ -352,7 +350,7 @@ impl SliceCatalog {
         let completed = std::sync::Mutex::new(Vec::new());
         // The unit error only stops dispatch. Every started task first retains its
         // actual result and completed evidence, including an original native error.
-        let _dispatch = dirs.par_iter().enumerate().try_for_each(|(index, dir)| {
+        purrdf_par::for_each_until(&dirs, |index, dir| {
             let mut child = control.fork();
             let result = Self::from_slice_dir(dir, &vocab, &mut child);
             let failed = result.is_err();
@@ -360,7 +358,11 @@ impl SliceCatalog {
                 .lock()
                 .expect("catalog receipt lock is not held during task execution")
                 .push((index, result, child));
-            if failed { Err(()) } else { Ok(()) }
+            if failed {
+                core::ops::ControlFlow::Break(())
+            } else {
+                core::ops::ControlFlow::Continue(())
+            }
         });
         let mut completed = completed
             .into_inner()

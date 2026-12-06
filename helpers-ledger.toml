@@ -4273,3 +4273,56 @@ kind = "body"
 criterion = "b"
 anchor = "purrdf_testkit::vectors::is_header_key"
 reason = "Release acquisition markers and test-vector metadata are independent wire grammars that currently admit the same ASCII spelling. Keeping their private validators separate prevents a future extension of either protocol from silently widening the other security boundary."
+
+[[job]]
+id = "structured-parallelism"
+summary = "Running work on more than one thread: a pool of workers, fixed chunk plans claimed from one atomic counter with one result slot per chunk, join, and an ordered in-place sort, with an inline path on wasm32"
+home = "purrdf_par::Pool"
+entry_points = [
+    "purrdf_par::map",
+    "purrdf_par::map_init",
+    "purrdf_par::map_mut",
+    "purrdf_par::map_chunks",
+    "purrdf_par::map_chunks_init",
+    "purrdf_par::for_each",
+    "purrdf_par::for_each_index",
+    "purrdf_par::for_each_until",
+    "purrdf_par::join",
+    "purrdf_par::sort_unstable_by",
+    "purrdf_par::broadcast",
+    "purrdf_par::current_num_threads",
+    "purrdf_par::current_thread_index",
+    "purrdf_par::chunk_len_for_threads",
+    "purrdf_sparql_eval::chunk_len_for_threads",
+]
+spec = "the purrdf_par contract: every operation returns the value a single thread computes in a loop, at every thread count, with chunk results read in chunk order and a panic resumed on the caller"
+vectors = []
+bench = ["purrdf-par:pool"]
+sites = []
+replaces_external = ["rayon", "rayon-core", "crossbeam-deque", "crossbeam-epoch", "crossbeam-utils", "either"]
+enforced = true
+
+[job.forbidden]
+constants = []
+fingerprints = []
+names = ['^(par_chunks|par_iter|par_sort_unstable_by|chunk_len_for_threads)$']
+
+[[distinct]]
+members = [
+    "purrdf_par::inline::PoolBuilder::build_default",
+    "purrdf_par::native::pool::PoolBuilder::build_default",
+]
+kind = "body"
+criterion = "layering"
+anchor = "purrdf_par::native::pool::PoolBuilder::build_default"
+reason = "The threaded and the single-threaded scheduler are one per target and are never compiled together; each builds its own pool type, so the two bodies cannot share a call."
+
+[[distinct]]
+members = [
+    "purrdf_par::inline::Pool::new",
+    "purrdf_par::native::pool::Pool::new",
+]
+kind = "shim"
+criterion = "layering"
+anchor = "purrdf_par::native::pool::Pool::new"
+reason = "The threaded and the single-threaded scheduler are one per target and are never compiled together; each forwards to its own builder."

@@ -8432,10 +8432,10 @@ mod tests {
     /// The same overflow-cancelling total from
     /// [`sum_overflow_cancelling_values_answers_exact_total`], but folded across
     /// a genuinely large group (well above `crate::parallel::PARALLEL_MIN_ROWS`)
-    /// on rayon pools of 1, 2, 8, and 32 workers — the multi-thread-pool harness
+    /// on pools of 1, 2, 8, and 32 workers — the multi-thread-pool harness
     /// pattern from `tests/governor_correctness.rs`'s
     /// `filter_exists_fuel_is_invariant_under_worker_count`. Chunk PLANNING is
-    /// already a pure function of row count, never of `rayon::current_num_threads()`
+    /// already a pure function of row count, never of `purrdf_par::current_num_threads()`
     /// (see `crate::parallel::aggregate_chunk_size_for`), so this does not probe a
     /// different chunk boundary per pool; it proves the `BigInt` accumulation
     /// itself is race-free and produces the identical exact answer however many
@@ -8466,15 +8466,17 @@ mod tests {
         assert_eq!(sequential.as_deref(), Some(expected.as_str()));
 
         for threads in [1_usize, 2, 8, 32] {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
+            let pool = purrdf_par::Pool::builder()
+                .threads(threads)
                 .build()
                 .expect("building a fixed-size pool");
-            let observed = pool.install(|| {
-                assert_eq!(rayon::current_num_threads(), threads);
-                let _guard = crate::parallel::force_parallel_for_test(true);
-                eval_numeric_fold(&ds, AggregateFunction::Sum)
-            });
+            let observed = pool
+                .install(|| {
+                    assert_eq!(purrdf_par::current_num_threads(), threads);
+                    let _guard = crate::parallel::force_parallel_for_test(true);
+                    eval_numeric_fold(&ds, AggregateFunction::Sum)
+                })
+                .expect("the pool is installed from outside every pool");
             assert_eq!(
                 observed, sequential,
                 "SUM disagreed at {threads} worker(s): expected {sequential:?}, got {observed:?}"
@@ -8651,15 +8653,17 @@ mod tests {
         assert_eq!(sequential.as_deref(), Some("P2000D"));
 
         for threads in [1_usize, 2, 8, 32] {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
+            let pool = purrdf_par::Pool::builder()
+                .threads(threads)
                 .build()
                 .expect("building a fixed-size pool");
-            let observed = pool.install(|| {
-                assert_eq!(rayon::current_num_threads(), threads);
-                let _guard = crate::parallel::force_parallel_for_test(true);
-                eval_numeric_fold(&ds, AggregateFunction::Sum)
-            });
+            let observed = pool
+                .install(|| {
+                    assert_eq!(purrdf_par::current_num_threads(), threads);
+                    let _guard = crate::parallel::force_parallel_for_test(true);
+                    eval_numeric_fold(&ds, AggregateFunction::Sum)
+                })
+                .expect("the pool is installed from outside every pool");
             assert_eq!(
                 observed, sequential,
                 "duration SUM disagreed at {threads} worker(s): expected {sequential:?}, got {observed:?}"
@@ -9798,15 +9802,17 @@ mod tests {
                 run()
             };
             for threads in [1_usize, 2, 8, 32] {
-                let pool = rayon::ThreadPoolBuilder::new()
-                    .num_threads(threads)
+                let pool = purrdf_par::Pool::builder()
+                    .threads(threads)
                     .build()
                     .expect("building a fixed-size pool");
-                let observed = pool.install(|| {
-                    assert_eq!(rayon::current_num_threads(), threads);
-                    let _guard = crate::parallel::force_parallel_for_test(true);
-                    run()
-                });
+                let observed = pool
+                    .install(|| {
+                        assert_eq!(purrdf_par::current_num_threads(), threads);
+                        let _guard = crate::parallel::force_parallel_for_test(true);
+                        run()
+                    })
+                    .expect("the pool is installed from outside every pool");
                 assert_eq!(
                     observed, sequential,
                     "{function:?} disagreed at {threads} worker(s): expected {sequential:?}, \

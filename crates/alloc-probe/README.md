@@ -39,7 +39,7 @@ assert_eq!(measured.allocations, 0);
 | Window | Counts | Use it for | Failure mode of the other one |
 | --- | --- | --- | --- |
 | `CurrentThreadWindow` | the opening thread only | `cargo test`, where the harness runs a binary's tests **concurrently** over one allocator | a whole-process window there absorbs a sibling test's traffic, so the same assertion passes or fails by scheduling |
-| `WholeProcessWindow` | every thread | code that fans out over `rayon` — SHACL validation above its focus-node threshold, for instance | a per-thread window misses the worker threads entirely and reports a parallel phase as nearly free |
+| `WholeProcessWindow` | every thread | code that fans out over the pool — SHACL validation above its focus-node threshold, for instance | a per-thread window misses the worker threads entirely and reports a parallel phase as nearly free |
 
 Neither is a default. Picking the wrong one does not error; it returns a
 plausible number that means nothing, which is why the names say what they

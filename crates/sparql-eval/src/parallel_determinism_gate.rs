@@ -20,7 +20,7 @@
 //!    two runs; the *only* difference is the forced threshold), asserting the
 //!    two [`SparqlResult`]s match exactly.
 //! 2. [`default_pool_runs_a_genuinely_parallel_query`] — one query, run under
-//!    the real (unforced) rayon global pool, whose hot BGP scan exceeds
+//!    the real (unforced) the pool global pool, whose hot BGP scan exceeds
 //!    [`crate::parallel::PARALLEL_MIN_ROWS`] — proving the parallel path
 //!    actually compiles and schedules under a live multi-thread pool, not just
 //!    under the test-only force seam.
@@ -43,7 +43,7 @@ const EX: &str = "https://example.org/";
 /// whole corpus twice (forced-parallel + forced-sequential) quickly in `cargo
 /// test`, but large enough that the hot predicates (`knows` at 3x, `name`,
 /// `age`, `dept`, `city`, ...) comfortably exceed [`PARALLEL_MIN_ROWS`] (1024),
-/// so the forced-parallel run genuinely exercises rayon's `par_iter` branch
+/// so the forced-parallel run genuinely exercises the pool's `par_iter` branch
 /// (see [`gate_dataset_crosses_the_parallel_threshold`]) rather than the
 /// trivial one-chunk case.
 const PEOPLE: usize = 5_000;
@@ -156,7 +156,7 @@ fn people_dataset() -> Arc<RdfDataset> {
 /// Sanity check that this gate's dataset is not a toy: the `knows` predicate
 /// (the hot join/BGP-scan predicate exercised by most of the corpus) has
 /// `3 * PEOPLE` rows, which must clear [`PARALLEL_MIN_ROWS`] — otherwise the
-/// forced-parallel runs below would still take the `rayon::par_iter` branch
+/// forced-parallel runs below would still take the `the pool::par_iter` branch
 /// (the force seam makes that unconditional), but this test documents *why*
 /// the dataset size was chosen: even an unforced run over this predicate
 /// would genuinely parallelize.
@@ -578,10 +578,10 @@ fn parallel_paths_are_byte_identical_across_the_corpus() {
 /// **Default-pool instantiation test** (deliberately NOT using the force
 /// seam): evaluate a query whose hot BGP scan (`ex:knows`, `3 * PEOPLE` rows,
 /// see [`gate_dataset_crosses_the_parallel_threshold`]) genuinely exceeds
-/// [`PARALLEL_MIN_ROWS`] under the real, default rayon global pool. The
+/// [`PARALLEL_MIN_ROWS`] under the real, default the pool global pool. The
 /// byte-identity test above proves order-stability between the two forced
 /// paths; this test proves the parallel path actually *compiles and runs*
-/// under live rayon scheduling (real `Send`/`Sync` bounds honored, no forced
+/// under live the pool scheduling (real `Send`/`Sync` bounds honored, no forced
 /// override), by checking the returned rows are exactly what the dataset
 /// construction guarantees.
 #[test]
@@ -609,7 +609,7 @@ SELECT ?p ?f WHERE {
             assert_eq!(
                 rows.len(),
                 3 * PEOPLE,
-                "expected exactly 3 * PEOPLE `knows` edges under the default rayon pool"
+                "expected exactly 3 * PEOPLE `knows` edges under the default pool"
             );
         }
         other => panic!("expected Solutions, got {other:?}"),

@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! On the x87, a rayon worker checks its own control word: the calling thread's check
+//! On the x87, a pool worker checks its own control word: the calling thread's check
 //! does not vouch for the workers a batch fans out to.
 //!
-//! The x87 counterpart of `float_environment_rayon`. This binary makes rayon's **global**
+//! The x87 counterpart of `float_environment_pool`. This binary makes the pool's **global**
 //! pool round toward zero, from a start handler that loads the rounding-control field of
 //! every worker's x87 control word as it starts, and holds a second, clean pool beside
 //! it. A parallel iterator driven from a thread outside any pool runs every job on the
@@ -54,27 +54,29 @@ fn is_toward_zero_refusal(error: &HnswError) -> bool {
 }
 
 #[test]
-fn a_directed_rayon_worker_refuses_its_share_and_a_clean_one_answers_the_single_thread_bits() {
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(2)
+fn a_directed_pool_worker_refuses_its_share_and_a_clean_one_answers_the_single_thread_bits() {
+    purrdf_par::Pool::builder()
+        .threads(2)
         .start_handler(|_| round_this_thread_toward_zero())
-        .build_global()
-        .expect("the first rayon use in this binary configures the global pool");
-    let clean = rayon::ThreadPoolBuilder::new()
-        .num_threads(2)
+        .build_default()
+        .expect("the first pool use in this binary configures the global pool");
+    let clean = purrdf_par::Pool::builder()
+        .threads(2)
         .build()
         .expect("a clean pool");
 
     // Everything is built on the clean pool, whose workers run the build's proposals.
     let data = seeded_matrix(48, 70, 0xF7A3_0000_5EED_0001, None);
     let metric = DistanceMetric::SquaredEuclidean;
-    let (exact, fast) = clean.install(|| {
-        (
-            HnswIndex::build(data.clone(), &metric, params()).expect("builds on clean workers"),
-            purrdf_hnsw::build::<Reassociated>(data.clone(), &metric, params())
-                .expect("builds on clean workers"),
-        )
-    });
+    let (exact, fast) = clean
+        .install(|| {
+            (
+                HnswIndex::build(data.clone(), &metric, params()).expect("builds on clean workers"),
+                purrdf_hnsw::build::<Reassociated>(data.clone(), &metric, params())
+                    .expect("builds on clean workers"),
+            )
+        })
+        .expect("the pool is installed from outside every pool");
     let queries: Vec<usize> = (0..data.rows()).collect();
 
     // The single-thread oracle: one query at a time on the test thread, which is clean and
@@ -126,14 +128,16 @@ fn a_directed_rayon_worker_refuses_its_share_and_a_clean_one_answers_the_single_
 
     // The valid neighbour: the same calls, installed on the clean pool, answer -- and
     // answer the single-thread bits.
-    let (batch_exact, batch_fast, rebuilt_exact, rebuilt_fast) = clean.install(|| {
-        (
-            exact.search_batch(&queries, 4),
-            fast.search_batch(&queries, 4),
-            exact.verify_rebuild(),
-            fast.verify_rebuild(),
-        )
-    });
+    let (batch_exact, batch_fast, rebuilt_exact, rebuilt_fast) = clean
+        .install(|| {
+            (
+                exact.search_batch(&queries, 4),
+                fast.search_batch(&queries, 4),
+                exact.verify_rebuild(),
+                fast.verify_rebuild(),
+            )
+        })
+        .expect("the pool is installed from outside every pool");
     assert_eq!(
         bits(&batch_exact.expect("clean workers answer")),
         bits(&single_exact),

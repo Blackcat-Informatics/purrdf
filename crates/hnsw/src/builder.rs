@@ -52,8 +52,6 @@
 
 use std::collections::BTreeSet;
 
-use rayon::prelude::*;
-
 use purrdf_core::distance::{Arithmetic, Exact, Resolved};
 use purrdf_sparql_eval::knn::{Kernel, Ranked};
 
@@ -385,19 +383,17 @@ fn propose_round<A: Arithmetic>(
 ) -> Result<Vec<Edge>> {
     let node_count = round.frozen.node_count();
     let recorded = arithmetic.image_code();
-    let results: Vec<Result<NodeProposal>> = batch
-        .par_iter()
-        .map_init(
-            // Resolved per worker: the float environment belongs to the thread that runs
-            // the proposal, not to the one that started the build. The worker must land on
-            // the path the build resolved, since the image records that one.
-            || (Visited::new(node_count), resolve_recorded::<A>(recorded)),
-            |(visited, arithmetic), &node| {
-                let arithmetic = arithmetic.clone()?;
-                propose_node(round, arithmetic, visited, node, levels[node])
-            },
-        )
-        .collect();
+    let results: Vec<Result<NodeProposal>> = purrdf_par::map_init(
+        batch,
+        // Resolved per worker: the float environment belongs to the thread that runs
+        // the proposal, not to the one that started the build. The worker must land on
+        // the path the build resolved, since the image records that one.
+        || (Visited::new(node_count), resolve_recorded::<A>(recorded)),
+        |(visited, arithmetic), &node| {
+            let arithmetic = arithmetic.clone()?;
+            propose_node(round, arithmetic, visited, node, levels[node])
+        },
+    );
 
     let mut edges = Vec::new();
     for (index, result) in results.into_iter().enumerate() {

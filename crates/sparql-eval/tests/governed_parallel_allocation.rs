@@ -52,8 +52,8 @@ fn high_cost_calibration(
     request: SparqlRequest<'_>,
     options: &QueryOptions<'_, '_>,
 ) -> (u64, u64, purrdf_alloc_probe::Measurement) {
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(1)
+    let pool = purrdf_par::Pool::builder()
+        .threads(1)
         .build()
         .expect("pool");
     let single = high_cost_dataset(1);
@@ -67,6 +67,7 @@ fn high_cost_calibration(
                 &QueryGovernors::METERED,
             )
         })
+        .expect("the pool is installed from outside every pool")
         .expect("single heavy row");
     let allocation = window.close();
     let GovernedOutcome::Complete {
@@ -92,6 +93,7 @@ fn high_cost_calibration(
                 &QueryGovernors::METERED,
             )
         })
+        .expect("the pool is installed from outside every pool")
         .expect("two heavy rows");
     let GovernedOutcome::Complete {
         result: SparqlResult::Solutions { rows, .. },
@@ -113,8 +115,8 @@ fn high_cost_calibration(
 }
 
 fn high_cost_input_peak(ds: &std::sync::Arc<purrdf_core::RdfDataset>, rows: usize) -> u64 {
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(1)
+    let pool = purrdf_par::Pool::builder()
+        .threads(1)
         .build()
         .expect("pool");
     let window = WholeProcessWindow::open();
@@ -131,6 +133,7 @@ fn high_cost_input_peak(ds: &std::sync::Arc<purrdf_core::RdfDataset>, rows: usiz
                 &QueryGovernors::UNBOUNDED,
             )
         })
+        .expect("the pool is installed from outside every pool")
         .expect("input relation control");
     let allocation = window.close();
     let GovernedOutcome::Complete {
@@ -210,8 +213,8 @@ fn forked_high_cost_rows_stop_with_bounded_workspace_and_work() {
         let governors = QueryGovernors::UNBOUNDED.with_max_scratch_bytes(ceiling);
         let mut reference = None;
         for threads in [1, 4, 32] {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
+            let pool = purrdf_par::Pool::builder()
+                .threads(threads)
                 .build()
                 .expect("pool");
             visits.store(0, Ordering::Relaxed);
@@ -223,6 +226,7 @@ fn forked_high_cost_rows_stop_with_bounded_workspace_and_work() {
                 .install(|| {
                     NativeSparqlEngine::new().query_governed(&ds, request, &options, &governors)
                 })
+                .expect("the pool is installed from outside every pool")
                 .expect("bounded heavy rows");
             let allocation = window.close();
             let visited = visits.load(Ordering::Relaxed);

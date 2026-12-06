@@ -675,7 +675,7 @@ Two residuals remain. Both are inside third-party crates, both were located by
 tracing the backtrace of every allocation inside the measurement window rather
 than by inference, and neither is a per-focus-node term:
 
-* **`rayon`'s job injector.** Submitting work from a non-worker thread pushes onto
+* **the pool's job injector.** Submitting work from a non-worker thread pushes onto
   a `crossbeam_deque::Injector`, a linked list of fixed blocks whose `BLOCK_CAP`
   is 63: every 63rd push allocates the next block and the other 62 allocate
   nothing. It is removed by taking a **minimum over three repetitions**, and the

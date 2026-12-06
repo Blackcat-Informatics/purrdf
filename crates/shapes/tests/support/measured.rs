@@ -46,7 +46,7 @@ pub fn measure<T>(operation: impl FnOnce() -> T) -> (T, Measurement) {
 /// How many times [`measure_min`] executes a region before keeping the smallest
 /// allocation count it saw.
 ///
-/// Three, and the three is derived rather than tuned. `rayon`'s global injector
+/// Three, and the three is derived rather than tuned. the pool's global injector
 /// queue allocates a fresh block every `crossbeam_deque` `BLOCK_CAP` = **63**
 /// pushes; a change-path validation pushes one job per parallel submission, which
 /// for every measured shape is a small single-digit number. Three consecutive
@@ -68,7 +68,7 @@ const _: () = assert!(
 ///
 /// This is the same kind of instrument as the warm-up calls beside it, aimed at a
 /// different once-in-a-while cost. A warm-up removes first-touch work by making
-/// sure it has already happened; this removes `rayon`'s injector block allocation
+/// sure it has already happened; this removes the pool's injector block allocation
 /// by making sure at least one execution falls between two of them. Both remove a
 /// cost that is NOT the measured code's, and neither changes what is compared: the
 /// figures that come out are still exact allocation counts, still compared with
@@ -100,14 +100,14 @@ pub fn measure_min<T>(mut operation: impl FnMut() -> T) -> (T, Measurement) {
 /// Refuse to report a figure from a run where the parallel path cannot be taken.
 ///
 /// The sizes under measurement are above the parallel threshold at compile time,
-/// but a single-threaded `rayon` pool keeps validation serial whatever the sizes
+/// but a single-threaded pool keeps validation serial whatever the sizes
 /// are, and a serial figure asserted under a parallel test name is the "green
 /// because it measured almost nothing" failure these instruments exist to avoid.
 /// That is a property of the host, so it is checked at run time.
 pub fn assert_parallel_path_is_reachable() {
     assert!(
-        rayon::current_num_threads() > 1,
-        "SHACL validation stays serial on a single-threaded rayon pool, so this host cannot \
+        purrdf_par::current_num_threads() > 1,
+        "SHACL validation stays serial on a single-threaded pool, so this host cannot \
          exercise the parallel path these assertions are written about"
     );
 }

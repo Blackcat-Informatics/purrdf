@@ -2211,7 +2211,7 @@ pub(crate) fn eval_native_function<D: DatasetView + Sync>(
     }
 
     // Guard the host closure with catch_unwind: a panicking closure (dim
-    // mismatch, unwrap, OOB index) must not abort a rayon worker or otherwise
+    // mismatch, unwrap, OOB index) must not abort a pool worker or otherwise
     // surface nondeterministically. The error message is fixed and
     // payload-free so it is identical no matter which worker panicked. Mirrors
     // `purrdf_rdf::native_codecs::parse`'s `native-codec-panic` guard.
@@ -3130,8 +3130,8 @@ mod tests {
             );
             let bound = BoundFunctionRegistry::bound_for_test(registry);
             let dataset = empty_dataset();
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(2)
+            let pool = purrdf_par::Pool::builder()
+                .threads(2)
                 .build()
                 .expect("two-worker test pool");
             for (iris, expected) in [([EX_INC, EX_EVEN], &first), ([EX_EVEN, EX_INC], &second)] {
@@ -3149,29 +3149,31 @@ mod tests {
                             .expect("worker query parses")
                     })
                     .collect();
-                let error = pool.install(|| {
-                    let _parallel = crate::parallel::force_parallel_for_test(true);
-                    let _chunk = crate::parallel::force_chunk_size_for_test(1);
-                    let parent = EvalCtx::new(&dataset)
-                        .with_user_functions(&bound)
-                        .with_user_function_admission(Some(&law));
-                    let result: Result<(Vec<()>, purrdf_core::SmallVec<[(); 1]>), EvalError> =
-                        crate::parallel::par_chunk_try_map_init(
-                            false,
-                            &queries,
-                            || {
-                                parent
-                                    .fork_for_worker()
-                                    .expect("resident worker owner admission")
-                            },
-                            |child, _rows, query| {
-                                evaluate_query_evaluated(query, child)?;
-                                Ok(())
-                            },
-                            |_| (),
-                        );
-                    result.expect_err("both worker queries refuse")
-                });
+                let error = pool
+                    .install(|| {
+                        let _parallel = crate::parallel::force_parallel_for_test(true);
+                        let _chunk = crate::parallel::force_chunk_size_for_test(1);
+                        let parent = EvalCtx::new(&dataset)
+                            .with_user_functions(&bound)
+                            .with_user_function_admission(Some(&law));
+                        let result: Result<(Vec<()>, purrdf_core::SmallVec<[(); 1]>), EvalError> =
+                            crate::parallel::par_chunk_try_map_init(
+                                false,
+                                &queries,
+                                || {
+                                    parent
+                                        .fork_for_worker()
+                                        .expect("resident worker owner admission")
+                                },
+                                |child, _rows, query| {
+                                    evaluate_query_evaluated(query, child)?;
+                                    Ok(())
+                                },
+                                |_| (),
+                            );
+                        result.expect_err("both worker queries refuse")
+                    })
+                    .expect("the pool is installed from outside every pool");
                 let calls = exact.calls.lock().expect("calls");
                 assert_eq!(calls.len(), 2);
                 assert_ne!(
@@ -3216,29 +3218,31 @@ mod tests {
                         .expect("worker query parses")
                 })
                 .collect();
-            let error = pool.install(|| {
-                let _parallel = crate::parallel::force_parallel_for_test(true);
-                let _chunk = crate::parallel::force_chunk_size_for_test(1);
-                let parent = EvalCtx::new(&dataset)
-                    .with_user_functions(&bound)
-                    .with_user_function_admission(Some(&law));
-                let result: Result<(Vec<()>, purrdf_core::SmallVec<[(); 1]>), EvalError> =
-                    crate::parallel::par_chunk_try_map_init(
-                        false,
-                        &queries,
-                        || {
-                            parent
-                                .fork_for_worker()
-                                .expect("resident worker owner admission")
-                        },
-                        |child, _rows, query| {
-                            evaluate_query_evaluated(query, child)?;
-                            Ok(())
-                        },
-                        |_| (),
-                    );
-                result.expect_err("earlier host worker fails")
-            });
+            let error = pool
+                .install(|| {
+                    let _parallel = crate::parallel::force_parallel_for_test(true);
+                    let _chunk = crate::parallel::force_chunk_size_for_test(1);
+                    let parent = EvalCtx::new(&dataset)
+                        .with_user_functions(&bound)
+                        .with_user_function_admission(Some(&law));
+                    let result: Result<(Vec<()>, purrdf_core::SmallVec<[(); 1]>), EvalError> =
+                        crate::parallel::par_chunk_try_map_init(
+                            false,
+                            &queries,
+                            || {
+                                parent
+                                    .fork_for_worker()
+                                    .expect("resident worker owner admission")
+                            },
+                            |child, _rows, query| {
+                                evaluate_query_evaluated(query, child)?;
+                                Ok(())
+                            },
+                            |_| (),
+                        );
+                    result.expect_err("earlier host worker fails")
+                })
+                .expect("the pool is installed from outside every pool");
             assert_eq!(
                 error,
                 EvalError::function_operational("earlier host failure")
@@ -4742,7 +4746,7 @@ mod tests {
             "expected a clean 'panicked' error, got {err}"
         );
         // The panic payload is deliberately NOT interpolated (deterministic across
-        // rayon workers), so the closure's own message must not leak into the error.
+        // pool workers), so the closure's own message must not leak into the error.
         assert!(
             !err.to_string().contains("exploded"),
             "panic payload must not leak into the deterministic error message, got {err}"

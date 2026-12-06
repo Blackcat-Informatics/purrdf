@@ -15,7 +15,7 @@
 //! values past the machine words, at fuel and scratch ceilings that trip partway
 //! through: `FILTER`, a projection (`BIND`), the per-group `SUM`/`AVG` fold, the
 //! statistical aggregates, and an `OPTIONAL` filter. Each runs repeatedly under
-//! rayon pools of 1, 2, 4, 8 and 32 threads, and every run must report the same trip,
+//! pools of 1, 2, 4, 8 and 32 threads, and every run must report the same trip,
 //! the same consumption in every dimension, the same F&O error counts and the same
 //! answer.
 
@@ -61,14 +61,14 @@ fn bookkeeping_optional_filters_fork_and_reachable_cell_bounds_stay_sequential()
         Arity::Exact(1),
         Volatility::Stable,
         Arc::new(move |_: &[&purrdf_core::TermValue]| {
-            let worker = rayon::current_thread_index().expect("query executes in its pool");
+            let worker = purrdf_par::current_thread_index().expect("query executes in its pool");
             let (workers, arrived) = &*seen;
             let mut workers = workers.lock().expect("predicate witness lock");
             *workers |= 1 << worker;
             if workers.count_ones() > 1 {
                 arrived.notify_all();
             } else if overlap.load(Ordering::Relaxed) {
-                // Runnable Rayon chunks need not be stolen. Hold the first actual
+                // Runnable pool chunks need not be stolen. Hold the first actual
                 // predicate invocation until a distinct worker reaches the same
                 // production callback. The timeout is a hard failure, not a retry
                 // or a timing claim; serial neighbours never enter this wait.
@@ -100,8 +100,8 @@ fn bookkeeping_optional_filters_fork_and_reachable_cell_bounds_stay_sequential()
     let cells = (ROWS * 3) as u64;
     let mut expected: Option<Observation> = None;
     for threads in [1, 2, 4, 8, 32] {
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
+        let pool = purrdf_par::Pool::builder()
+            .threads(threads)
             .build()
             .expect("predicate pool");
         for (label, governors, forks) in [
@@ -121,7 +121,9 @@ fn bookkeeping_optional_filters_fork_and_reachable_cell_bounds_stay_sequential()
             *mask.0.lock().expect("reset predicate witness") = 0;
             require_overlap.store(forks && threads > 1, Ordering::Relaxed);
             visits.store(0, Ordering::Relaxed);
-            let observed = pool.install(|| observe(&dataset, &query, &options, &governors));
+            let observed = pool
+                .install(|| observe(&dataset, &query, &options, &governors))
+                .expect("the pool is installed from outside every pool");
             let workers = mask.0.lock().expect("read predicate witness").count_ones();
             assert_eq!(visits.load(Ordering::Relaxed), ROWS, "{label}/{threads}");
             assert!(
@@ -163,14 +165,16 @@ fn bookkeeping_optional_filters_fork_and_reachable_cell_bounds_stay_sequential()
                 }
             }
         }
-        let refused = pool.install(|| {
-            observe(
-                &dataset,
-                &query,
-                &options,
-                &QueryGovernors::METERED.with_max_intermediate_cells(cells - 1),
-            )
-        });
+        let refused = pool
+            .install(|| {
+                observe(
+                    &dataset,
+                    &query,
+                    &options,
+                    &QueryGovernors::METERED.with_max_intermediate_cells(cells - 1),
+                )
+            })
+            .expect("the pool is installed from outside every pool");
         assert!(
             refused
                 .tripped
@@ -289,11 +293,12 @@ fn observe(
 fn assert_deterministic(query: &str, options: &QueryOptions<'_, '_>) {
     const REPEATS: usize = 6;
     let dataset = dataset();
-    let metered = rayon::ThreadPoolBuilder::new()
-        .num_threads(1)
+    let metered = purrdf_par::Pool::builder()
+        .threads(1)
         .build()
         .expect("a pool")
-        .install(|| observe(&dataset, query, options, &QueryGovernors::METERED));
+        .install(|| observe(&dataset, query, options, &QueryGovernors::METERED))
+        .expect("the pool is installed from outside every pool");
     assert!(metered.tripped.is_none(), "{query}: {metered:?}");
     let spent = |label: &str| {
         metered
@@ -322,12 +327,14 @@ fn assert_deterministic(query: &str, options: &QueryOptions<'_, '_>) {
     for (label, governors) in &ceilings {
         let mut seen: Option<(usize, Observation)> = None;
         for threads in [1_usize, 2, 4, 8, 32] {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
+            let pool = purrdf_par::Pool::builder()
+                .threads(threads)
                 .build()
                 .expect("a pool");
             for _ in 0..REPEATS {
-                let observed = pool.install(|| observe(&dataset, query, options, governors));
+                let observed = pool
+                    .install(|| observe(&dataset, query, options, governors))
+                    .expect("the pool is installed from outside every pool");
                 assert!(
                     observed.tripped.is_some() || !label.ends_with("fuel"),
                     "{query}: half the metered fuel must trip: {observed:?}"
@@ -427,19 +434,21 @@ fn a_chain_of_forked_loops_reports_one_scratch_figure_at_a_fuel_trip() {
          FILTER(?v * ?v > 0) }} }} BIND(?q * ?q AS ?r) FILTER(?r > 0) }}"
     );
     let pool = |threads| {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
+        purrdf_par::Pool::builder()
+            .threads(threads)
             .build()
             .expect("a pool")
     };
-    let metered = pool(1).install(|| {
-        observe(
-            &dataset,
-            &query,
-            &QueryOptions::EMPTY,
-            &QueryGovernors::METERED,
-        )
-    });
+    let metered = pool(1)
+        .install(|| {
+            observe(
+                &dataset,
+                &query,
+                &QueryOptions::EMPTY,
+                &QueryGovernors::METERED,
+            )
+        })
+        .expect("the pool is installed from outside every pool");
     let fuel = metered
         .consumed
         .iter()
@@ -447,13 +456,15 @@ fn a_chain_of_forked_loops_reports_one_scratch_figure_at_a_fuel_trip() {
         .map_or(0, |(_, value)| *value);
     for parts in [2_u64, 5] {
         let governors = QueryGovernors::METERED.with_fuel(fuel * parts / 7);
-        let reference =
-            pool(1).install(|| observe(&dataset, &query, &QueryOptions::EMPTY, &governors));
+        let reference = pool(1)
+            .install(|| observe(&dataset, &query, &QueryOptions::EMPTY, &governors))
+            .expect("the pool is installed from outside every pool");
         assert!(reference.tripped.is_some(), "{parts}/7 of the fuel trips");
         for threads in [2_usize, 4, 8, 32] {
             for _ in 0..3 {
                 let observed = pool(threads)
-                    .install(|| observe(&dataset, &query, &QueryOptions::EMPTY, &governors));
+                    .install(|| observe(&dataset, &query, &QueryOptions::EMPTY, &governors))
+                    .expect("the pool is installed from outside every pool");
                 assert_eq!(
                     observed, reference,
                     "{parts}/7 of the fuel on {threads} threads"
@@ -486,8 +497,8 @@ fn a_scratch_ceiling_trips_at_one_row() {
     let dataset = dataset();
     let query = format!("SELECT ?s WHERE {{ ?s <{EX}w> ?w FILTER(?w * ?w > 0) }}");
     let run = |ceiling: u64| {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(1)
+        purrdf_par::Pool::builder()
+            .threads(1)
             .build()
             .expect("a pool")
             .install(|| {
@@ -498,6 +509,7 @@ fn a_scratch_ceiling_trips_at_one_row() {
                     &QueryGovernors::UNBOUNDED.with_max_scratch_bytes(ceiling),
                 )
             })
+            .expect("the pool is installed from outside every pool")
     };
     // The smallest ceiling the whole loop fits under, by bisection.
     let (mut low, mut high) = (0_u64, 1_u64 << 30);
@@ -523,19 +535,21 @@ fn a_scratch_ceiling_trips_at_one_row() {
         "the ceiling trips partway, inside a predicate: {reference:.200?}"
     );
     for threads in [1_usize, 2, 4, 8, 32] {
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
+        let pool = purrdf_par::Pool::builder()
+            .threads(threads)
             .build()
             .expect("a pool");
         for _ in 0..6 {
-            let observed = pool.install(|| {
-                observe(
-                    &dataset,
-                    &query,
-                    &QueryOptions::EMPTY,
-                    &QueryGovernors::UNBOUNDED.with_max_scratch_bytes(ceiling),
-                )
-            });
+            let observed = pool
+                .install(|| {
+                    observe(
+                        &dataset,
+                        &query,
+                        &QueryOptions::EMPTY,
+                        &QueryGovernors::UNBOUNDED.with_max_scratch_bytes(ceiling),
+                    )
+                })
+                .expect("the pool is installed from outside every pool");
             assert_eq!(observed, reference, "{threads} threads");
         }
     }
@@ -547,18 +561,20 @@ fn a_scratch_ceiling_trips_at_one_row() {
             "inclusive scratch ceiling"
         );
         for threads in [1, 4, 32] {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
+            let pool = purrdf_par::Pool::builder()
+                .threads(threads)
                 .build()
                 .expect("pool");
-            let observed = pool.install(|| {
-                observe(
-                    &dataset,
-                    &query,
-                    &QueryOptions::EMPTY,
-                    &QueryGovernors::UNBOUNDED.with_max_scratch_bytes(boundary),
-                )
-            });
+            let observed = pool
+                .install(|| {
+                    observe(
+                        &dataset,
+                        &query,
+                        &QueryOptions::EMPTY,
+                        &QueryGovernors::UNBOUNDED.with_max_scratch_bytes(boundary),
+                    )
+                })
+                .expect("the pool is installed from outside every pool");
             assert_eq!(
                 observed, expected,
                 "scratch boundary {boundary} at {threads} workers"
@@ -585,11 +601,12 @@ fn inclusive_fuel_boundary_keeps_full_values_and_all_dimensions() {
         .1;
     for boundary in [fuel - 1, fuel, fuel + 1] {
         let governors = QueryGovernors::METERED.with_fuel(boundary);
-        let reference = rayon::ThreadPoolBuilder::new()
-            .num_threads(1)
+        let reference = purrdf_par::Pool::builder()
+            .threads(1)
             .build()
             .expect("pool")
-            .install(|| observe(&dataset, &query, &QueryOptions::EMPTY, &governors));
+            .install(|| observe(&dataset, &query, &QueryOptions::EMPTY, &governors))
+            .expect("the pool is installed from outside every pool");
         assert_eq!(
             reference.tripped.is_some(),
             boundary < fuel,
@@ -599,12 +616,13 @@ fn inclusive_fuel_boundary_keeps_full_values_and_all_dimensions() {
             assert_eq!(reference, metered);
         }
         for threads in [4, 32] {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
+            let pool = purrdf_par::Pool::builder()
+                .threads(threads)
                 .build()
                 .expect("pool");
-            let observed =
-                pool.install(|| observe(&dataset, &query, &QueryOptions::EMPTY, &governors));
+            let observed = pool
+                .install(|| observe(&dataset, &query, &QueryOptions::EMPTY, &governors))
+                .expect("the pool is installed from outside every pool");
             assert_eq!(
                 observed, reference,
                 "fuel boundary {boundary} at {threads} workers"

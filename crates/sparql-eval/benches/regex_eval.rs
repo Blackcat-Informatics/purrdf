@@ -28,13 +28,13 @@
 //! both explicitly dated native XPath laws. The native groups record whole-query
 //! compiler, cache, linking and matcher costs; no timing threshold is asserted.
 //!
-//! Both row counts are parameterized, and rayon's global pool is pinned to a
+//! Both row counts are parameterized, and the default pool is pinned to a
 //! fixed size before the first query. The evaluator forks a per-chunk context
-//! whose geometry follows `rayon::current_num_threads()`, so leaving the pool
-//! implicit lets the numbers move with background rayon work on the same host.
+//! whose geometry follows `purrdf_par::current_num_threads()`, so leaving the pool
+//! implicit lets the numbers move with background the pool work on the same host.
 //! The pin is global rather than a scoped pool because
 //! [`NativeSparqlEngine`] holds a `RefCell` plan cache and is therefore
-//! `!Sync`; it cannot be captured by a rayon `install` closure, so the pool
+//! `!Sync`; it cannot be captured by a pool `install` closure, so the pool
 //! the main-thread evaluation drives must be the shared one.
 //!
 //! A second group, `regex_long_literals`, filters 2,048 literals of 4 KiB of
@@ -133,19 +133,19 @@ fn run(engine: &NativeSparqlEngine, ds: &Arc<RdfDataset>, query: &str) -> usize 
 }
 
 fn bench_regex_eval(c: &mut Bench) {
-    // Pin rayon's global worker count once, before the first query: the
+    // Pin the pool's global worker count once, before the first query: the
     // evaluator forks a per-chunk context whose geometry tracks
-    // `rayon::current_num_threads()`, so an implicit pool would let the numbers
-    // drift with background rayon work. A scoped `install` pool is not an
+    // `purrdf_par::current_num_threads()`, so an implicit pool would let the numbers
+    // drift with background the pool work. A scoped `install` pool is not an
     // option here — `NativeSparqlEngine` holds a `RefCell` plan cache and is
     // `!Sync`, so it cannot be captured by an `install` closure.
     let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build_global()
-        .expect("the benchmark must own rayon's global pool so its thread count is pinned");
+    purrdf_par::Pool::builder()
+        .threads(threads)
+        .build_default()
+        .expect("the benchmark must own the default pool so its thread count is pinned");
     assert_eq!(
-        rayon::current_num_threads(),
+        purrdf_par::current_num_threads(),
         threads,
         "the pinned global pool must report the size this benchmark asked for"
     );

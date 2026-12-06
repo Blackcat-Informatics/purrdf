@@ -42,7 +42,7 @@ fn main() {
                 let _ = op.run(Detail::Count);
             }
             // The global pool's workers exist before the window opens.
-            rayon::broadcast(|_| ());
+            purrdf_par::broadcast(|_| ());
             let window = WholeProcessWindow::open();
             let witness = op.run(Detail::Count);
             let measured = window.close();

@@ -468,7 +468,7 @@ fn main() {
                 left: impl FnOnce() -> A + Send,
                 right: impl FnOnce() -> B + Send,
             ) -> (A, B) {
-                rayon::join(left, right)
+                purrdf_par::join(left, right)
             }
         }
         for len in [131072usize, 1048576, 16777216] {
@@ -543,7 +543,7 @@ fn main() {
             }
             if len >= 65536 {
                 pair(
-                    "blake3/rayon",
+                    "blake3/the pool",
                     len,
                     1,
                     || digest_word(*blake3::hash(black_box(&bytes)).as_bytes()),

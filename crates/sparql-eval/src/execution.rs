@@ -70,9 +70,9 @@ use crate::substitute::ParameterValue;
 /// about what a memo hit ANSWERS, only whether that answer is re-derived and
 /// compared; the memo itself is unconditional and identical in both states.
 ///
-/// SHACL validation fans focus nodes over `rayon`'s worker pool, so a caller
+/// SHACL validation fans focus nodes over the pool's worker pool, so a caller
 /// measuring that path must set this on every worker, not on the calling thread —
-/// `rayon::broadcast` is the tool for that, and
+/// `purrdf_par::broadcast` is the tool for that, and
 /// `crates/shapes/tests/sparql_path_alloc.rs` already carries one for warming the
 /// per-worker plan cache; the same mechanism sets this flag.
 ///

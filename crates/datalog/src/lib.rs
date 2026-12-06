@@ -187,7 +187,7 @@
 //!   least fixpoint over a seeded store. The positive body of every rule goes through one
 //!   of two kernels — the indexed binary join, or a leapfrog triejoin over a
 //!   planner-certified cyclic component — and the two are held to producing identical
-//!   relations by a differential test. Rounds are rule-parallel through rayon's indexed
+//!   relations by a differential test. Rounds are rule-parallel through the pool's indexed
 //!   `par_iter`, merged strictly in program order.
 //! - [`chase`] — the restricted existential chase, the consumer the existential head form
 //!   was represented for. [`certify`](chase::certify) is a pure function of the clause set

@@ -71,9 +71,9 @@ purrdf-deflate = { workspace = true }
 purrdf-iri = { workspace = true }
 # Shared PyO3-free RDF 1.2 kernel and native GTS/text-codec boundary.
 purrdf-rdf = { workspace = true }
-# Deterministic indexed focus-node scheduling. Rayon is always-on and
+# Deterministic indexed focus-node scheduling. purrdf-par is always-on and
 # wasm32-clean; on single-threaded wasm it executes the same indexed work inline.
-rayon = { workspace = true }
+purrdf-par = { workspace = true }
 # The workspace's ONE RFC-8089 `file://` retrieval-IRI derivation
 # (`retrieval_base_iri`, RFC-3986 §5.1.3): `shape_union::load_shapes` reads shape files
 # off disk, so each parses under its own document base rather than under none. The
@@ -94,7 +94,7 @@ purrdf-gts = { workspace = true }
 # The workspace's shared counting allocator, for `benches/validate.rs`, which is
 # the one target here needing BOTH measurement modes in one process: per-thread
 # figures for the single-threaded import/emission probes, whole-process figures
-# for the rayon-parallel validation phases. Path-only and unpublished, so it is
+# for the pool-parallel validation phases. Path-only and unpublished, so it is
 # stripped from the packaged manifest; std-only and dependency-free, so unlike
 # the three harness crates below it is wasm32-clean and needs no target gate.
 purrdf-alloc-probe = { workspace = true }

@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+[package]
+name = "purrdf-par"
+description = "Structured parallelism for PurRDF: a pool of worker threads, fixed chunk plans claimed from one atomic counter with each result in its chunk's own slot, join, an in-place ordered sort, and an inline single-threaded path on wasm32 with identical results"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/purrdf-par"
+rust-version.workspace = true
+keywords = ["parallel", "thread-pool", "fork-join", "deterministic", "wasm"]
+categories = ["concurrency", "wasm"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints]
+workspace = true
+
+[dependencies]
+purrdf-hash.workspace = true
+
+[lib]
+# rlib-only leaf: the one place the workspace runs work on more than one thread.
+# The text, GTS and SPARQL codecs, the SHACL, Datalog and HNSW engines and the
+# slice catalog fan out through it, and every one of them reads the same thread
+# count and the same chunk plan.
+crate-type = ["rlib"]
+path = "src/lib.rs"
+name = "purrdf_par"
+
+[dev-dependencies]
+# The property harness the determinism test runs on. Test-only: no normal edge,
+# no layering change.
+purrdf-testkit = { workspace = true }
+
+[[bench]]
+# What starting parallel work costs by input size (a plan over 64 to 1,048,576
+# items, one fork, the ordered sort), on the default pool. Report-only.
+name = "pool"
+harness = false

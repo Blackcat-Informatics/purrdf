@@ -33,7 +33,7 @@
 //! Each phase is bracketed by a [`WholeProcessWindow`] from the workspace's
 //! shared instrument, which is the window that counts **every** thread —
 //! `bind/dataset` and `eval/validate` reach SHACL validation, which fans focus
-//! nodes out over `rayon`, and a per-thread window would report those phases as
+//! nodes out over the pool, and a per-thread window would report those phases as
 //! nearly free. It reports four quantities and never blends them:
 //!
 //! * **`allocations`** — how many allocation calls the phase made.

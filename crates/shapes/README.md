@@ -491,7 +491,7 @@ zero growth:
 allocations(N) == CHANGE_PATH_CONSTANT + per_focus_node * N
 ```
 
-`CHANGE_PATH_CONSTANT` is the same entry cost the zero-growth cases pin.
+`CHANGE_PATH_CONSTANT` is the entry cost of the change path plus the focus-node plan.
 `per_focus_node` is measured and asserted EXACTLY, at `N` and at `2N`, in
 `tests/sparql_path_alloc.rs`: **41** for a `sh:sparql` SELECT constraint, **95**
 for a custom `sh:ask` component over a two-valued path, **53** for a custom

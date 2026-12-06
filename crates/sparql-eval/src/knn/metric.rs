@@ -30,7 +30,7 @@
 //!   binary64 lanes, lane `l` summing the terms at indices `16·c + l` over the whole
 //!   sixteen-element chunks in ascending `c`; then the pairwise tree `(l, l+8)`,
 //!   `(l, l+4)`, `(l, l+2)`, `(0, 1)`; then the remaining terms added one at a time in
-//!   ascending index. No accumulation is ever split across rayon workers. Because the
+//!   ascending index. No accumulation is ever split across pool workers. Because the
 //!   order is the definition and not an accident of compilation, every target and every
 //!   dispatch path computes it, and the sixteen independent lanes are what lets it
 //!   vectorize without licensing the compiler to reorder anything.

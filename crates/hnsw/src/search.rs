@@ -202,7 +202,7 @@ struct CacheState {
 /// all: a pair key needs two row identities, and an external query has only one.
 ///
 /// The cell is a [`RefCell`], not a mutex, because **no cache is ever shared between
-/// threads**. A build round used to hand every rayon worker one cache behind a
+/// threads**. A build round used to hand every pool worker one cache behind a
 /// `Mutex<BTreeMap<_, _>>` and take that lock twice for every distance — once to look up,
 /// once to insert — which put a single global lock in the innermost loop of the parallel
 /// phase and made the parallel phase contend with itself. The memo is only ever useful

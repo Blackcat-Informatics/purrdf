@@ -189,13 +189,15 @@ impl Workload {
     }
 }
 
-fn pool(threads: usize) -> rayon::ThreadPool {
+fn pool(threads: usize) -> purrdf_par::Pool {
     assert!(threads > 0, "worker count must be positive");
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
+    let pool = purrdf_par::Pool::builder()
+        .threads(threads)
         .build()
         .expect("count worker pool");
-    let mut initialized = pool.broadcast(|context| context.index());
+    let mut initialized = pool
+        .broadcast(|index| index)
+        .expect("the pool is installed from outside every pool");
     initialized.sort_unstable();
     assert_eq!(
         initialized,
@@ -286,7 +288,8 @@ fn sample(mode: CountMode, case: &str, lane: &str, threads: usize) {
                 report_guard(&workload, expected_receipt.as_ref());
             }
         }
-    });
+    })
+    .expect("the pool is installed from outside every pool");
 }
 
 fn report_guard(workload: &Workload, receipt: Option<&GovernorEvidence>) {
@@ -315,7 +318,7 @@ fn worker_sample(threads: usize, target: usize) {
         released: bool,
     }
 
-    // A failed native command must wake the other callbacks before Rayon joins
+    // A failed native command must wake the other callbacks before pool joins
     // the panic. Cleanup recovers the lock solely to release those waiters.
     struct Release<'a>(&'a (Mutex<Gate>, Condvar));
     impl Drop for Release<'_> {
@@ -332,61 +335,63 @@ fn worker_sample(threads: usize, target: usize) {
     let pool = pool(threads);
     assert!(target < threads);
     assert!(
-        rayon::current_thread_index().is_none(),
+        purrdf_par::current_thread_index().is_none(),
         "the external caller must block on broadcast, not steal worker tasks"
     );
     let caller = std::thread::current().id();
     let expected = worker_work();
     let gate = (Mutex::new(Gate::default()), Condvar::new());
-    let output = pool.broadcast(|context| {
-        // Declare cleanup before the lock guard, so a panic drops the guard
-        // before the selected callback tries to release the parked callbacks.
-        let selected = context.index() == target;
-        let release = selected.then(|| Release(&gate));
-        let (state, _) = gate
-            .1
-            .wait_timeout_while(
-                {
-                    let mut arrival = gate.0.lock().expect("worker coverage rendezvous");
-                    arrival.arrived += 1;
-                    gate.1.notify_all();
-                    arrival
-                },
-                std::time::Duration::from_secs(10),
-                |state| {
-                    if selected {
-                        state.arrived != threads
-                    } else {
-                        !state.released
-                    }
-                },
-            )
-            .expect("bounded selected/parked worker rendezvous");
-        if !selected {
-            assert!(
-                state.released,
-                "selected worker did not release the witness"
+    let output = pool
+        .broadcast(|index| {
+            // Declare cleanup before the lock guard, so a panic drops the guard
+            // before the selected callback tries to release the parked callbacks.
+            let selected = index == target;
+            let release = selected.then(|| Release(&gate));
+            let (state, _) = gate
+                .1
+                .wait_timeout_while(
+                    {
+                        let mut arrival = gate.0.lock().expect("worker coverage rendezvous");
+                        arrival.arrived += 1;
+                        gate.1.notify_all();
+                        arrival
+                    },
+                    std::time::Duration::from_secs(10),
+                    |state| {
+                        if selected {
+                            state.arrived != threads
+                        } else {
+                            !state.released
+                        }
+                    },
+                )
+                .expect("bounded selected/parked worker rendezvous");
+            if !selected {
+                assert!(
+                    state.released,
+                    "selected worker did not release the witness"
+                );
+                drop(state);
+                return None;
+            }
+            assert_eq!(
+                state.arrived, threads,
+                "worker coverage rendezvous incomplete"
             );
             drop(state);
-            return None;
-        }
-        assert_eq!(
-            state.arrived, threads,
-            "worker coverage rendezvous incomplete"
-        );
-        drop(state);
-        assert_ne!(std::thread::current().id(), caller);
-        let mut control = CounterControl::required().expect("worker coverage counter");
-        control
-            .command(CounterCommand::Enable)
-            .expect("enable selected worker witness");
-        let value = worker_work();
-        control
-            .command(CounterCommand::Disable)
-            .expect("disable before releasing other workers or the caller");
-        drop(release);
-        Some((context.index(), value))
-    });
+            assert_ne!(std::thread::current().id(), caller);
+            let mut control = CounterControl::required().expect("worker coverage counter");
+            control
+                .command(CounterCommand::Enable)
+                .expect("enable selected worker witness");
+            let value = worker_work();
+            control
+                .command(CounterCommand::Disable)
+                .expect("disable before releasing other workers or the caller");
+            drop(release);
+            Some((index, value))
+        })
+        .expect("the pool is installed from outside every pool");
     let results: Vec<_> = output.into_iter().flatten().collect();
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].0, target);
@@ -687,8 +692,9 @@ fn executable_identity(path: &Path) -> String {
 fn allocation_coverage(threads: usize) {
     let pool = pool(threads);
     let window = WholeProcessWindow::open();
-    let buffers =
-        pool.broadcast(|context| vec![u8::try_from(context.index() % 256).unwrap(); 4096]);
+    let buffers = pool
+        .broadcast(|index| vec![u8::try_from(index % 256).unwrap(); 4096])
+        .expect("the pool is installed from outside every pool");
     let measurement = window.close();
     assert_eq!(buffers.len(), threads);
     for (index, buffer) in buffers.iter().enumerate() {
@@ -738,7 +744,8 @@ pub fn entry(mode: CountMode) {
                         println!("FUNCTIONAL {case}/{lane} {}", workload.guard.signature());
                     }
                 }
-            });
+            })
+            .expect("the pool is installed from outside every pool");
         }
         Some("--sample") => {
             assert_eq!(args.len(), 4);

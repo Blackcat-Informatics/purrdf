@@ -363,11 +363,12 @@ fn assert_forked_is_direct_below_the_spend(pattern: &GraphPattern, dataset: &Rdf
             // On one worker and on two, the commit trips without a worker having stopped
             // early, as well as after.
             for threads in [1, 2] {
-                let pooled = rayon::ThreadPoolBuilder::new()
-                    .num_threads(threads)
+                let pooled = purrdf_par::Pool::builder()
+                    .threads(threads)
                     .build()
                     .expect("a pool")
-                    .install(|| run_spent(pattern, dataset, &governors, true));
+                    .install(|| run_spent(pattern, dataset, &governors, true))
+                    .expect("the pool is installed from outside every pool");
                 assert_eq!(pooled, direct, "{governors:?} on {threads} threads");
             }
         }
@@ -579,8 +580,8 @@ fn a_forked_loop_does_about_one_headroom_of_work_on_sixteen_workers() {
     let dataset = growing_dataset(ROWS);
     let pattern = select("SELECT ?s ?x WHERE { ?s ex:w ?w BIND(STR(?w * ?w * ?w * ?w) AS ?x) }");
     let full = full_cost(&pattern, &dataset);
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(16)
+    let pool = purrdf_par::Pool::builder()
+        .threads(16)
         .build()
         .expect("a pool");
     for parts in [4_u64, 8, 16] {
@@ -589,21 +590,23 @@ fn a_forked_loop_does_about_one_headroom_of_work_on_sixteen_workers() {
             origin: std::sync::Mutex::new(None),
             work: AtomicU64::new(0),
         });
-        let tripped = pool.install(|| {
-            *log.origin
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some(std::thread::current().id());
-            let _guard = force_parallel_for_test(true);
-            let state = Arc::new(GovernorState::new(
-                &QueryGovernors::UNBOUNDED
-                    .with_fuel(budget)
-                    .with_stop_signal(Arc::clone(&log) as Arc<dyn StopSignal>),
-            ));
-            let mut ctx = EvalCtx::new(&*dataset).with_governors(Arc::clone(&state));
-            eval_evaluated(&pattern, &mut ctx).expect("evaluation must not fail");
-            state.evidence().tripped()
-        });
+        let tripped = pool
+            .install(|| {
+                *log.origin
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some(std::thread::current().id());
+                let _guard = force_parallel_for_test(true);
+                let state = Arc::new(GovernorState::new(
+                    &QueryGovernors::UNBOUNDED
+                        .with_fuel(budget)
+                        .with_stop_signal(Arc::clone(&log) as Arc<dyn StopSignal>),
+                ));
+                let mut ctx = EvalCtx::new(&*dataset).with_governors(Arc::clone(&state));
+                eval_evaluated(&pattern, &mut ctx).expect("evaluation must not fail");
+                state.evidence().tripped()
+            })
+            .expect("the pool is installed from outside every pool");
         assert!(tripped.is_some(), "a {parts}th of the loop's fuel trips");
         let work = log.work.load(Ordering::Relaxed);
         assert!(

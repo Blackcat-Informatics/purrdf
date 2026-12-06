@@ -36,7 +36,7 @@ count, which is the property that stops a cheap row from being a row that quietl
 stopped validating.
 
 Two residuals are excluded from those exact equalities and both are third-party:
-`rayon`'s global injector queue, whose block boundary is periodic rather than
+the pool's global injector queue, whose block boundary is periodic rather than
 per-item, and the `regex` crate's thread-sharded cache pool. Neither is a
 per-focus-node term. Each is named where it is excluded, and a compensating
 single-threaded companion measures a slope of exactly zero for the same

@@ -307,14 +307,16 @@ fn canonical_focus_error_keeps_its_own_cause_across_actual_worker_geometries() {
             _ => panic!("earliest canonical root returned the wrong cause: {baseline}"),
         }
         for (workers, chunk) in [(2, 1), (4, 1), (4, 2), (4, 7)] {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(workers)
+            let pool = purrdf_par::Pool::builder()
+                .threads(workers)
                 .build()
                 .unwrap();
-            let actual = pool.install(|| {
-                let _guard = crate::parallel::force_scheduler_for_test(true, chunk);
-                bound.validate().unwrap_err()
-            });
+            let actual = pool
+                .install(|| {
+                    let _guard = crate::parallel::force_scheduler_for_test(true, chunk);
+                    bound.validate().unwrap_err()
+                })
+                .expect("the pool is installed from outside every pool");
             assert_eq!(
                 actual.to_string(),
                 baseline.to_string(),

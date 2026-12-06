@@ -12,7 +12,6 @@ use super::{
 use crate::allocation::JoinMemory;
 use crate::store::{Arity, StoreShape};
 use purrdf_lex::allocation::{Admission, Memory};
-use rayon::prelude::*;
 use std::sync::atomic::Ordering;
 
 #[derive(Debug)]
@@ -290,19 +289,16 @@ where
         } else {
             debug_assert!(matches!(storage, JoinMemory::Resident));
             // Indexed collection keeps the original first error and program order.
-            let tasks: Vec<_> = self.rules[self.merged..]
-                .par_iter_mut()
-                .map(|rule| {
-                    rule.advance(
-                        snapshot,
-                        strategy,
-                        &NoGuards,
-                        pool.task(),
-                        &mut None,
-                        &mut JoinMemory::Resident,
-                    )
-                })
-                .collect();
+            let tasks: Vec<_> = purrdf_par::map_mut(&mut self.rules[self.merged..], |rule| {
+                rule.advance(
+                    snapshot,
+                    strategy,
+                    &NoGuards,
+                    pool.task(),
+                    &mut None,
+                    &mut JoinMemory::Resident,
+                )
+            });
             for task in tasks {
                 let task = task?;
                 #[cfg(test)]

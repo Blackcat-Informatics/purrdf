@@ -53,7 +53,6 @@ use purrdf_iri::scan::find_byte2;
 use purrdf_iri::terminals;
 use purrdf_iri::{BaseOrigin, BaseScope, Iri, IriError, Position};
 use purrdf_sparql_algebra::lexer::{Spanned, Token, tokenize};
-use rayon::prelude::*;
 
 use super::media_type::NativeRdfFormat;
 use super::ser_model::{SerGraph, SerQuad, SerReifierRow, SerTerm, SerTermKind, SerTriple3};
@@ -870,7 +869,7 @@ fn subject_key<A: Admission + ?Sized>(
 /// Inputs at or above this many bytes take the chunk-parallel phase-1 pipeline.
 ///
 /// Rationale: below ~1 MiB the whole parse completes in single-digit milliseconds,
-/// so rayon's fork/join dispatch plus the per-chunk `Vec` staging would cost a
+/// so the pool's fork/join dispatch plus the per-chunk `Vec` staging would cost a
 /// larger fraction of the runtime than the parallelism recovers — and 1 MiB also
 /// guarantees at least four [`PARALLEL_MIN_CHUNK_BYTES`] chunks, so the parallel
 /// path never degenerates into "one chunk plus overhead". Small documents (the
@@ -878,7 +877,7 @@ fn subject_key<A: Admission + ?Sized>(
 /// ZERO added overhead.
 const PARALLEL_MIN_BYTES: usize = 1 << 20;
 
-/// Smallest line-aligned chunk phase 1 hands a rayon worker (256 KiB). Chunks are
+/// Smallest line-aligned chunk phase 1 hands a pool worker (256 KiB). Chunks are
 /// sized `len / (threads * 4)` — enough splits for work-stealing to balance ragged
 /// lines — clamped to [256 KiB, 4 MiB] so tiny chunks never drown in dispatch
 /// overhead and huge ones never serialize the tail. Chunk geometry affects ONLY
@@ -1073,7 +1072,7 @@ fn split_line_chunks(text: &str, target_bytes: usize) -> Vec<&str> {
 
 /// Phase 1 + 2 of the chunk-parallel line parse.
 ///
-/// Phase 1 (parallel): rayon maps [`parse_lines_sequential`] over line-aligned chunks
+/// Phase 1 (parallel): the pool maps [`parse_lines_sequential`] over line-aligned chunks
 /// — each chunk's lines are tokenized/parsed independently (the grammar has no
 /// cross-line state) into a per-chunk statement buffer.
 ///
@@ -1088,7 +1087,7 @@ fn parse_lines_parallel(
     allow_graph: bool,
     base: &BaseScope,
 ) -> Result<Vec<Statement>, RdfDiagnostic> {
-    let threads = rayon::current_num_threads().max(1);
+    let threads = purrdf_par::current_num_threads().max(1);
     let target = (text.len() / (threads * 4).max(1))
         .clamp(PARALLEL_MIN_CHUNK_BYTES, PARALLEL_MAX_CHUNK_BYTES);
     parse_lines_parallel_with_chunk_size(text, allow_graph, target, base)
@@ -1119,14 +1118,11 @@ fn parse_lines_parallel_with_chunk_size(
             .checked_add(count_line_terminators(chunk))
             .expect("buffer line count fits u64");
     }
-    // Phase 1: parallel per-chunk tokenize+parse (on `wasm32` rayon runs this inline).
-    let per_chunk: Vec<Result<Vec<Statement>, RdfDiagnostic>> = chunks
-        .par_iter()
-        .enumerate()
-        .map(|(i, chunk)| {
-            parse_lines_sequential(chunk, allow_graph, base_lines[i], base, &mut NoSpans)
-        })
-        .collect();
+    // Phase 1: parallel per-chunk tokenize+parse (on `wasm32` the pool runs this inline).
+    let per_chunk: Vec<Result<Vec<Statement>, RdfDiagnostic>> =
+        purrdf_par::map_chunks(&chunks, 1, |i, chunk| {
+            parse_lines_sequential(chunk[0], allow_graph, base_lines[i], base, &mut NoSpans)
+        });
     // Phase 2: document order — first error wins, then in-order concatenation.
     let mut statements = Vec::with_capacity(
         per_chunk

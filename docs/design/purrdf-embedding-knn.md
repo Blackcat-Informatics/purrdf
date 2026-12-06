@@ -51,7 +51,7 @@ closed structurally rather than hoped about:
 
 | hazard | why it would diverge | what closes it |
 |---|---|---|
-| **reassociation** | float addition is not associative, so a sum depends on the order it was folded in | the order is part of the arithmetic's definition (`Exact`, identifier `binary64-lane16-tree-v1`): sixteen binary64 lanes, lane `l` summing the terms at indices `16·c + l` over the whole sixteen-element chunks in ascending `c`; the pairwise tree `(l, l+8)`, `(l, l+4)`, `(l, l+2)`, `(0, 1)`; then the remaining terms one at a time in ascending index. No accumulator is ever split across rayon workers. Every target and every dispatch path computes that one order |
+| **reassociation** | float addition is not associative, so a sum depends on the order it was folded in | the order is part of the arithmetic's definition (`Exact`, identifier `binary64-lane16-tree-v1`): sixteen binary64 lanes, lane `l` summing the terms at indices `16·c + l` over the whole sixteen-element chunks in ascending `c`; the pairwise tree `(l, l+8)`, `(l, l+4)`, `(l, l+2)`, `(0, 1)`; then the remaining terms one at a time in ascending index. No accumulator is ever split across pool workers. Every target and every dispatch path computes that one order |
 | **fused multiply-add** | `a * b + c` as a single FMA rounds once where the written form rounds twice | every product is bound to a named local before it is added; Rust never contracts implicitly, no exact path enables `fma`, and PURREMB forbids the fusion |
 
 Fixing the order as sixteen independent lanes is what lets the fold vectorize without

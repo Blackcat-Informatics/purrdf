@@ -162,6 +162,7 @@ holds the detail):
 | `purrdf-iri`, `purrdf-xsd`, `purrdf-events`, `purrdf-cdt` | IRIs and W3C vocabulary terms; XSD values and exact arithmetic; the event protocol; composite datatypes |
 | `purrdf-deflate`, `purrdf-zstd`, `purrdf-ed25519` | Native DEFLATE and gzip; Zstandard; Ed25519 |
 | `purrdf-stack` | Remaining stack and running a computation on a stack of a stated size |
+| `purrdf-par` | Structured parallelism: the worker pool, fixed chunk plans, join and the ordered sort, with an inline path on wasm |
 | `purrdf-wasm` (`crates/rdf-wasm`), `purrdf-capi` (`crates/rdf-capi`), `bindings/python` | WebAssembly, C and Python bindings |
 | `purrdf-cli` | The `purrdf` command |
 | `purrdf-testkit`, `purrdf-alloc-probe`, `purrdf-conformance-kit` | Published development libraries: goldens, properties, benches; allocation measurement; conformance grading |
@@ -330,7 +331,7 @@ package/crate/binary identifiers are lowercase `purrdf`. See
 
 ## 6. Releases
 
-Tag-driven trusted publishing: `rust-v*` → crates.io (40 crates, ordered),
+Tag-driven trusted publishing: `rust-v*` → crates.io (41 crates, ordered),
 `py-v*` → PyPI (`purrdf`). See [`docs/RELEASE.md`](./docs/RELEASE.md). Version
 is single-sourced in `[workspace.package]`. Ten members never reach
 crates.io: `purrdf-capi`, `purrdf-sparql-conformance`,

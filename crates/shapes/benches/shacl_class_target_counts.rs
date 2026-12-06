@@ -32,7 +32,7 @@ fn child(subjects: usize) {
     let fx = fixture::fixture(subjects, CLASSES);
     let _ = fixture::validate(&fx);
     // The global pool's workers exist before the counter is enabled.
-    rayon::broadcast(|_| ());
+    purrdf_par::broadcast(|_| ());
     let mut control = CounterControl::required().expect("admitted instruction counter");
     control.command(CounterCommand::Enable).expect("enable");
     let results = fixture::validate(&fx);

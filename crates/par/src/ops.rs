@@ -1,0 +1,164 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! Data-parallel operations over a fixed chunk plan.
+//!
+//! Every operation here splits its input into chunks by a plan that is a pure function of
+//! the input length and a chunk length, lets the participating threads claim chunk indexes
+//! from one counter, and writes each chunk's result into that chunk's own slot. The result
+//! is read back in chunk order, so it is the value a single thread computes in a loop
+//! whatever the thread count or the order threads happen to finish in.
+
+use core::ops::ControlFlow;
+use std::sync::Mutex;
+
+use crate::claim::Claimer;
+use crate::plan::chunk_len_for_threads;
+use crate::slot::{Slots, lock};
+use crate::{current_num_threads, run_region};
+
+/// The number of chunks `len` items make at `chunk_len` per chunk (a length of zero is read
+/// as one).
+fn chunk_count(len: usize, chunk_len: usize) -> usize {
+    len.div_ceil(chunk_len.max(1))
+}
+
+/// The `index`th chunk of `items`.
+fn chunk_of<T>(items: &[T], chunk_len: usize, index: usize) -> &[T] {
+    let start = index * chunk_len;
+    &items[start..(start + chunk_len).min(items.len())]
+}
+
+/// Run `f` on each index in `0..count`, each exactly once, on any of the pool's threads.
+///
+/// `f` runs concurrently with itself; it communicates through shared state of its own.
+/// A panic in `f` stops the indexes not yet claimed and is resumed on the caller after the
+/// running ones finish.
+pub fn for_each_index(count: usize, f: impl Fn(usize) + Sync) {
+    run_region(count, &|claimer: &Claimer<'_>| {
+        while let Some(index) = claimer.claim() {
+            f(index);
+        }
+    });
+}
+
+/// Run `f` on each item with its index until one returns [`ControlFlow::Break`]; indexes not
+/// yet claimed then never run, and those already claimed finish.
+///
+/// Which indexes ran before a break is a scheduling matter, so a caller that must pick among
+/// failures records each one's index and selects by index itself.
+pub fn for_each_until<T: Sync>(items: &[T], f: impl Fn(usize, &T) -> ControlFlow<()> + Sync) {
+    run_region(items.len(), &|claimer: &Claimer<'_>| {
+        while let Some(index) = claimer.claim() {
+            if f(index, &items[index]).is_break() {
+                claimer.cancel();
+                return;
+            }
+        }
+    });
+}
+
+/// Map each chunk of `chunk_len` consecutive items to a value; the values come back in chunk
+/// order. `f` receives the chunk's index and the chunk. A chunk length of zero is read as one.
+pub fn map_chunks<T: Sync, R: Send>(
+    items: &[T],
+    chunk_len: usize,
+    f: impl Fn(usize, &[T]) -> R + Sync,
+) -> Vec<R> {
+    let chunk_len = chunk_len.max(1);
+    let slots = Slots::new(chunk_count(items.len(), chunk_len));
+    for_each_index(chunk_count(items.len(), chunk_len), |index| {
+        slots.put(index, f(index, chunk_of(items, chunk_len, index)));
+    });
+    slots.into_vec()
+}
+
+/// [`map_chunks`] with a state built by `init` on each participating thread, the first time
+/// it takes a chunk, and handed to every chunk that thread runs.
+///
+/// A thread that takes no chunk builds no state. Which chunks share a state is a scheduling
+/// matter, so the result is independent of it only if `f` leaves no trace of the state in
+/// its value.
+pub fn map_chunks_init<T: Sync, S, R: Send>(
+    items: &[T],
+    chunk_len: usize,
+    init: impl Fn() -> S + Sync,
+    f: impl Fn(&mut S, usize, &[T]) -> R + Sync,
+) -> Vec<R> {
+    let chunk_len = chunk_len.max(1);
+    let count = chunk_count(items.len(), chunk_len);
+    let slots = Slots::new(count);
+    run_region(count, &|claimer: &Claimer<'_>| {
+        let mut state = None;
+        while let Some(index) = claimer.claim() {
+            let state = state.get_or_insert_with(&init);
+            slots.put(index, f(state, index, chunk_of(items, chunk_len, index)));
+        }
+    });
+    slots.into_vec()
+}
+
+/// Map every item, in order. The chunk plan follows [`current_num_threads`]; the result does
+/// not depend on it.
+pub fn map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    flatten(map_chunks(
+        items,
+        auto_chunk_len(items.len()),
+        |_, chunk| chunk.iter().map(&f).collect::<Vec<R>>(),
+    ))
+}
+
+/// [`map`] with a per-thread state, as in [`map_chunks_init`].
+pub fn map_init<T: Sync, S, R: Send>(
+    items: &[T],
+    init: impl Fn() -> S + Sync,
+    f: impl Fn(&mut S, &T) -> R + Sync,
+) -> Vec<R> {
+    flatten(map_chunks_init(
+        items,
+        auto_chunk_len(items.len()),
+        init,
+        |state, _, chunk| chunk.iter().map(|item| f(state, item)).collect::<Vec<R>>(),
+    ))
+}
+
+/// Map every item by mutable reference, in order.
+pub fn map_mut<T: Send, R: Send>(items: &mut [T], f: impl Fn(&mut T) -> R + Sync) -> Vec<R> {
+    let chunk_len = auto_chunk_len(items.len());
+    let chunks: Vec<Mutex<Option<&mut [T]>>> = items
+        .chunks_mut(chunk_len)
+        .map(|chunk| Mutex::new(Some(chunk)))
+        .collect();
+    let slots = Slots::new(chunks.len());
+    for_each_index(chunks.len(), |index| {
+        let taken = lock(&chunks[index]).take();
+        if let Some(chunk) = taken {
+            slots.put(index, chunk.iter_mut().map(&f).collect::<Vec<R>>());
+        }
+    });
+    flatten(slots.into_vec())
+}
+
+/// Run `f` on every item.
+pub fn for_each<T: Sync>(items: &[T], f: impl Fn(&T) + Sync) {
+    drop(map_chunks(
+        items,
+        auto_chunk_len(items.len()),
+        |_, chunk| {
+            chunk.iter().for_each(&f);
+        },
+    ));
+}
+
+/// The chunk length [`map`] and its relatives use: about four chunks per thread.
+fn auto_chunk_len(len: usize) -> usize {
+    chunk_len_for_threads(len, current_num_threads(), 1)
+}
+
+fn flatten<R>(chunks: Vec<Vec<R>>) -> Vec<R> {
+    let mut out = Vec::with_capacity(chunks.iter().map(Vec::len).sum());
+    for chunk in chunks {
+        out.extend(chunk);
+    }
+    out
+}

@@ -30,6 +30,7 @@ members = [
     "crates/lex",
     "crates/markdown",
     "crates/mime",
+    "crates/par",
     "crates/purrdf",
     "crates/rdf",
     "crates/rdf-capi",
@@ -105,6 +106,7 @@ purrdf-jsonschema = { path = "crates/jsonschema", version = "5.1.1" }
 purrdf-lex = { path = "crates/lex", version = "5.1.1" }
 purrdf-markdown = { path = "crates/markdown", version = "5.1.1" }
 purrdf-mime = { path = "crates/mime", version = "5.1.1" }
+purrdf-par = { path = "crates/par", version = "5.1.1" }
 purrdf-rdf = { path = "crates/rdf", version = "5.1.1" }
 purrdf-retrieval = { path = "crates/retrieval", version = "5.1.1" }
 purrdf-shapes = { path = "crates/shapes", version = "5.1.1" }
@@ -149,7 +151,6 @@ libc = "0.2"
 # purrdf-stack also uses these target-gated declarations to measure the current
 # native thread stack; wasm32 uses its own shadow-stack floor and no libc.
 pyo3 = { version = "0.30", features = ["abi3-py313", "extension-module"] }
-rayon = "1"
 # Built without `perf-literal`: its literal prefilter is aho-corasick and memchr,
 # a second byte-search implementation beside `purrdf_lex::scan`. Every other
 # performance feature (lazy DFA, one-pass, bounded backtracker, cache, inline)
