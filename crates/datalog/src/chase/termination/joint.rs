@@ -9,7 +9,7 @@ use purrdf_lex::allocation::{Admission, Memory, StorageError};
 use purrdf_lex::walk::try_sort_unstable_by;
 
 use super::{Meter, SourcePosition, TerminationError};
-use crate::clause::{ClauseAtom, ClauseTerm, DlClause};
+use crate::clause::{ClauseAtom, DlClause};
 
 pub(super) mod source;
 
@@ -206,44 +206,22 @@ impl Reach {
 const ANY: usize = 0;
 const FRESH: usize = 1;
 
-/// A store surface without an allocation for an authored IRI's brackets.
-#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
-pub(super) struct Constant<'a> {
-    iri: bool,
-    text: &'a str,
-}
+pub(super) type Constant<'a> = crate::clause::ClauseSurface<'a>;
 
-impl<'a> Constant<'a> {
-    pub(super) fn of(term: &'a ClauseTerm) -> Option<Self> {
-        match term {
-            ClauseTerm::Var(_) => None,
-            ClauseTerm::Iri(text) => Some(Self { iri: true, text }),
-            ClauseTerm::DefaultGraph => Some(Self {
-                iri: false,
-                text: "",
-            }),
-            ClauseTerm::Literal(text) => Some(Self::surface(text)),
-        }
-    }
-
-    pub(super) fn surface(text: &'a str) -> Self {
-        let inner = text
-            .strip_prefix('<')
-            .and_then(|text| text.strip_suffix('>'));
-        inner.map_or(Self { iri: false, text }, |text| Self { iri: true, text })
-    }
-
+impl crate::clause::ClauseSurface<'_> {
     pub(super) fn compare(
         &self,
         other: &Self,
         meter: &mut Meter<'_>,
     ) -> Result<Ordering, TerminationError> {
         meter.charge(1)?;
-        let kind = self.iri.cmp(&other.iri);
+        let (bracketed, text) = self.parts();
+        let (other_bracketed, other_text) = other.parts();
+        let kind = bracketed.cmp(&other_bracketed);
         if !kind.is_eq() {
             return Ok(kind);
         }
-        compare_name(self.text, other.text, meter)
+        compare_name(text, other_text, meter)
     }
 }
 

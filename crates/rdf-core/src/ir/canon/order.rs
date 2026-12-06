@@ -107,10 +107,8 @@ pub(super) fn bracketed_key_at(iri: &[u8], offset: usize) -> [u8; HEAD] {
     // Spelling byte `at` is `<` at 0, `iri[at - 1]` up to the IRI's end, then
     // `>` and a space.
     let body = (iri.len() + 1).min(end);
-    let from = offset;
-    if from < body {
-        let slot = from - offset;
-        key[slot..slot + (body - from)].copy_from_slice(&iri[from - 1..body - 1]);
+    if offset < body {
+        key[..body - offset].copy_from_slice(&iri[offset - 1..body - 1]);
     }
     for (at, byte) in [(iri.len() + 1, b'>'), (iri.len() + 2, b' ')] {
         if (offset..end).contains(&at) {
@@ -892,7 +890,8 @@ const RADIX_RUN: usize = 64;
 ///
 /// Pending ranges are held in a work list, not on the machine stack, so the
 /// keys of an input cannot deepen the stack; past the inline entries, the list
-/// is admitted through `memory` and released before this returns.
+/// is admitted through `memory` and released before this returns, whether it
+/// succeeds or is refused.
 ///
 /// # Errors
 /// The refusal to admit the pending ranges.
@@ -953,10 +952,11 @@ fn sort_heads<S: Admission + ?Sized>(
         }
         for bucket in 0..256 {
             if counts[bucket] > 1 {
-                pending.try_push_admitted(
-                    (start + starts[bucket], counts[bucket], depth + 1),
-                    memory,
-                )?;
+                let range = (start + starts[bucket], counts[bucket], depth + 1);
+                if let Err(refused) = pending.try_push_admitted(range, memory) {
+                    pending.release_admitted(memory)?;
+                    return Err(refused);
+                }
             }
         }
     }

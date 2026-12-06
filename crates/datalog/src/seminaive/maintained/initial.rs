@@ -6,8 +6,7 @@
 use super::{
     Admission, Arity, Cell, EvalError, EvalOptions, Limits, Maintained, MaintenanceError,
     ReclaimDictionary, ResumeProgress, Run, StopSignal, StorageError, StoreShape, Task,
-    TermDictionary, advance, check_budget, flush_retired_bytes, native_error, push_task,
-    reserve_index_in, work,
+    TermDictionary, advance, check_budget, flush_retired_bytes, push_task, reserve_index_in, work,
 };
 
 #[derive(Default)]
@@ -129,7 +128,7 @@ where
                             } else if !frame
                                 .metadata
                                 .resume(&mut state.rel, memory, |cost| meter.allow(cost))
-                                .map_err(native_error)?
+                                .map_err(EvalError::from_dictionary)?
                             {
                                 return meter.paused(state.report());
                             }
@@ -228,7 +227,7 @@ where
                             if !frame
                                 .indexes
                                 .resume(&mut state.rel, memory, |cost| meter.allow(cost))
-                                .map_err(native_error)?
+                                .map_err(EvalError::from_dictionary)?
                             {
                                 return meter.paused(state.report());
                             }

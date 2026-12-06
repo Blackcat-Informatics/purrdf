@@ -6,12 +6,33 @@
 use super::{
     BTreeSet, BudgetResource, Candidate, Derivation, DerivationMode, DictionaryError,
     DictionaryTerm, EvalError, FixpointState, HeadKey, HeadTerm, RoundBuffer, ShapeFact,
-    StorageError, TermDictionary, TermId, TermIdentity,
+    StorageError, TermDictionary, TermId, TermIdentity, winners,
 };
 use crate::store::{Arity, StoreShape};
 use purrdf_lex::allocation::{Admission, Memory, Resident};
 
 type Winner<'r, I, const N: usize> = (HeadKey<'r, I, N>, Candidate<I, N>, Option<ShapeFact<N>>);
+
+#[derive(Debug)]
+enum Rows<'r, I: TermIdentity, const N: usize>
+where
+    Arity<N>: StoreShape<N>,
+{
+    Resident(std::vec::IntoIter<Winner<'r, I, N>>),
+    Frozen(std::vec::IntoIter<winners::Entry<'r, I, N>>),
+}
+
+impl<'r, I: TermIdentity, const N: usize> Rows<'r, I, N>
+where
+    Arity<N>: StoreShape<N>,
+{
+    fn next(&mut self) -> Option<Winner<'r, I, N>> {
+        match self {
+            Self::Resident(rows) => rows.next(),
+            Self::Frozen(rows) => rows.next().map(|(key, proof)| (key, proof, None)),
+        }
+    }
+}
 
 #[derive(Debug)]
 struct Preparation<'r, I: TermIdentity, const N: usize>
@@ -34,9 +55,8 @@ pub(super) struct Frame<'r, I: TermIdentity = TermId, const N: usize = 4>
 where
     Arity<N>: StoreShape<N>,
 {
-    winners: std::vec::IntoIter<Winner<'r, I, N>>,
-    /// Deferred array storage belongs to the supplemental owner; ordinary
-    /// producer arrays retain their existing resident owner.
+    winners: Rows<'r, I, N>,
+    /// Deferred and frozen arrays belong to the original supplemental owner.
     winners_bytes: usize,
     pending: Option<Winner<'r, I, N>>,
     sources: Option<Vec<ShapeFact<N>>>,
@@ -59,6 +79,7 @@ where
     ) -> Result<Self, EvalError<D::Error>> {
         let mut winners = round
             .entries
+            .into_resident()
             .into_iter()
             .map(|(key, candidate)| {
                 let fact = Self::project_fact(&key, state)?;
@@ -67,24 +88,57 @@ where
             .collect::<Result<Vec<_>, D::Error>>()
             .map_err(EvalError::Source)?;
         purrdf_lex::walk::try_sort_unstable_by(&mut winners, |(left, _, _), (right, _, _)| {
-            state.rel.interner().compare_rows(
-                &left.terms().map(HeadTerm::as_term),
-                &right.terms().map(HeadTerm::as_term),
-            )
+            compare_keys(left, right, &state.rel)
         })
         .map_err(EvalError::Source)?;
-        Ok(Self {
-            winners: winners.into_iter(),
-            winners_bytes: 0,
+        Ok(Self::ready(
+            Rows::Resident(winners.into_iter()),
+            0,
+            round.generates_terms,
+            round.generating_rules,
+        ))
+    }
+
+    /// Drop the temporary key index, then sort and publish the same admitted
+    /// array and candidate payload. Frozen proofs project no recorded facts.
+    pub(super) fn new_frozen<D: TermDictionary<Id = I>, A: Admission + ?Sized>(
+        round: RoundBuffer<'r, I, N>,
+        state: &FixpointState<D, N>,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<Self, EvalError<D::Error>> {
+        assert!(state.native.is_none() && state.derivation_mode != DerivationMode::Record);
+        let mut winners = round.entries.into_frozen(memory)?;
+        purrdf_lex::walk::try_sort_unstable_by(&mut winners, |(left, _), (right, _)| {
+            compare_keys(left, right, &state.rel)
+        })
+        .map_err(EvalError::Source)?;
+        let bytes = winners.capacity() * size_of::<winners::Entry<'r, I, N>>();
+        Ok(Self::ready(
+            Rows::Frozen(winners.into_iter()),
+            bytes,
+            round.generates_terms,
+            round.generating_rules,
+        ))
+    }
+
+    fn ready(
+        winners: Rows<'r, I, N>,
+        winners_bytes: usize,
+        generates_terms: bool,
+        generating_rules: BTreeSet<usize>,
+    ) -> Self {
+        Self {
+            winners,
+            winners_bytes,
             pending: None,
             sources: None,
             native_proof: None,
-            generates_terms: round.generates_terms,
-            generating_rules: round.generating_rules,
+            generates_terms,
+            generating_rules,
             complete: false,
             winner_work_admitted: false,
             preparation: Vec::new(),
-        })
+        }
     }
 
     fn project_fact<D: TermDictionary<Id = I>>(
@@ -115,13 +169,13 @@ where
         mut slot: PreparationSlot<'r, I, N>,
     ) -> Self {
         slot.0.push(Preparation {
-            original: round.entries.into_iter(),
+            original: round.entries.into_resident().into_iter(),
             pending: None,
             winners: Vec::new(),
             sort: None,
         });
         Self {
-            winners: Vec::new().into_iter(),
+            winners: Rows::Resident(Vec::new().into_iter()),
             winners_bytes: 0,
             pending: None,
             sources: None,
@@ -177,12 +231,7 @@ where
             .expect("retained publication sorter")
             .resume(
                 &mut frame.winners,
-                |(a, _, _), (b, _, _)| {
-                    state.rel.interner().compare_rows(
-                        &a.terms().map(HeadTerm::as_term),
-                        &b.terms().map(HeadTerm::as_term),
-                    )
-                },
+                |(a, _, _), (b, _, _)| compare_keys(a, b, &state.rel),
                 || allow(1),
             )
             .map_err(EvalError::Source)?
@@ -194,7 +243,7 @@ where
             .capacity()
             .checked_mul(size_of::<Winner<'r, I, N>>())
             .expect("the original admitted winner array has a valid layout");
-        self.winners = std::mem::take(&mut frame.winners).into_iter();
+        self.winners = Rows::Resident(std::mem::take(&mut frame.winners).into_iter());
         self.preparation.clear();
         Ok(true)
     }
@@ -203,7 +252,7 @@ where
         self.complete
     }
 
-    /// Destroy completed deferred payloads before returning their original charge.
+    /// Destroy completed publication payloads before returning their original charge.
     /// A caller retains this amount if its original admission refuses the shrink.
     pub(super) fn retire(self) -> usize {
         assert!(
@@ -445,6 +494,9 @@ where
                 native.record(row, terms, proof, existing.is_none());
                 native.flush_retired(memory).map_err(EvalError::Storage)?;
             }
+            if matches!(self.winners, Rows::Frozen(_)) {
+                memory.release_vec(candidate.sources)?;
+            }
             state
                 .rel
                 .flush_metadata_retirement_in(memory)
@@ -457,4 +509,18 @@ where
             .map_err(EvalError::Source)?;
         Ok(true)
     }
+}
+
+fn compare_keys<D: TermDictionary, const N: usize>(
+    left: &HeadKey<'_, D::Id, N>,
+    right: &HeadKey<'_, D::Id, N>,
+    rel: &super::RelationStore<D, N>,
+) -> Result<std::cmp::Ordering, D::Error>
+where
+    Arity<N>: StoreShape<N>,
+{
+    rel.interner().compare_rows(
+        &left.terms().map(HeadTerm::as_term),
+        &right.terms().map(HeadTerm::as_term),
+    )
 }

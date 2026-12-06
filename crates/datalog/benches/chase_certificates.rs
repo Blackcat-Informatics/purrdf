@@ -5,13 +5,14 @@
 
 use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_datalog::chase::{
-    AnalysisLimits, ChaseProgress, ChaseSchedule, certify, prepare_jointly_acyclic,
-    prepare_restricted_jointly_acyclic, prepare_source_chase,
+    AnalysisLimits, ChaseProgress, ChaseSchedule, OwnedSourceChaseAdvance, certify,
+    prepare_jointly_acyclic, prepare_restricted_jointly_acyclic, prepare_source_chase,
 };
 use purrdf_datalog::clause::{ClauseAtom, ClauseTerm, DlClause, HeadDisjunct};
 use purrdf_datalog::seminaive::EvalOptions;
 use purrdf_datalog::store::RelationStore;
-use purrdf_lex::allocation::Resident;
+use purrdf_lex::allocation::{Admission, Resident, StorageError};
+use std::cell::Cell;
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -164,6 +165,72 @@ fn restricted(size: usize, premise_required: bool) {
     proof.close().unwrap();
 }
 
+fn restricted_closure(width: usize, factored: bool) {
+    const CLASS: &str = "https://example.org/class";
+    const HUB: &str = "https://example.org/hub";
+    const LEFT: &str = "https://example.org/left";
+    const RIGHT: &str = "https://example.org/right";
+    const VALID: &str = "https://example.org/valid";
+    const TAG: &str = "https://example.org/tag";
+
+    let mut quantified = vec!["y".to_owned()];
+    let mut head = vec![unary("y", CLASS), binary("x", EDGE, "y")];
+    for index in 0..width {
+        let witness = format!("w{index}");
+        head.extend([
+            ClauseAtom::positive(ClauseTerm::var(&witness), LEFT, ClauseTerm::iri(HUB)),
+            ClauseAtom::positive(
+                ClauseTerm::iri(HUB),
+                RIGHT,
+                ClauseTerm::iri(format!("https://example.org/target/{index}")),
+            ),
+        ]);
+        if factored {
+            head.push(ClauseAtom::positive(
+                ClauseTerm::var(&witness),
+                TAG,
+                ClauseTerm::iri(format!("https://example.org/target/{index}")),
+            ));
+        }
+        quantified.push(witness);
+    }
+    let mut validity = vec![binary("term", LEFT, "hub"), binary("hub", RIGHT, "target")];
+    if factored {
+        validity.push(binary("a", TAG, "b"));
+    }
+    let program = [
+        DlClause::new(
+            vec![HeadDisjunct::new(head)],
+            quantified,
+            vec![unary("x", CLASS)],
+        ),
+        DlClause::datalog(unary("hub", VALID), validity),
+        DlClause::datalog(
+            binary("y", EDGE, "x"),
+            vec![
+                binary("x", EDGE, "y"),
+                ClauseAtom::positive(ClauseTerm::iri(HUB), VALID, ClauseTerm::iri(VALUE)),
+            ],
+        ),
+    ];
+    let window = CurrentThreadWindow::open();
+    let proof =
+        prepare_restricted_jointly_acyclic(&program, Resident, AnalysisLimits::default(), None)
+            .expect("the validated hub licenses the reciprocal edge and blocks the cyclic trigger");
+    let allocation = window.close();
+    println!(
+        "{} width={width} analysis_work={} check_work={} {allocation}",
+        if factored {
+            "restricted-factors"
+        } else {
+            "restricted-exchange"
+        },
+        proof.analysis().work,
+        proof.verification().work,
+    );
+    proof.close().unwrap();
+}
+
 fn source(size: usize) {
     let left = "https://example.org/left";
     let right = "https://example.org/right";
@@ -285,12 +352,152 @@ fn source_pairs(repetitions: usize, exchange: bool) {
     proof.close().unwrap();
 }
 
+fn pending_fanout(fanout: usize) {
+    const SUBJECTS: usize = 32;
+    let program = [DlClause::datalog(
+        unary("x", REACH),
+        vec![binary("x", EDGE, "ignored")],
+    )];
+    let prepared = certify(&program)
+        .unwrap()
+        .prepare(&program, AnalysisLimits::default(), None)
+        .unwrap();
+    let mut input = RelationStore::new();
+    let edge = format!("<{EDGE}>");
+    for subject in 0..SUBJECTS {
+        let subject = format!("<https://example.org/subject/{subject}>");
+        for branch in 0..fanout {
+            input
+                .insert(
+                    &subject,
+                    &edge,
+                    &format!("<https://example.org/branch/{branch}>"),
+                    "",
+                )
+                .unwrap();
+        }
+    }
+    let window = CurrentThreadWindow::open();
+    let ChaseProgress::Complete(outcome) = prepared
+        .start_session_with_schedule(
+            input,
+            &EvalOptions::default(),
+            ChaseSchedule::DatalogFirstV1,
+        )
+        .unwrap()
+        .advance(None)
+        .unwrap()
+    else {
+        panic!("the benchmark chase has no caller stop");
+    };
+    let allocation = window.close();
+    assert_eq!(outcome.derived().len(), SUBJECTS);
+    println!(
+        "pending-fanout subjects={SUBJECTS} fanout={fanout} join_work={} {allocation}",
+        outcome.budget().join_steps(),
+    );
+    prepared.close().unwrap();
+}
+
+fn owned_model(rows: usize, cold: bool) {
+    struct Account<'a> {
+        live: &'a Cell<usize>,
+        peak: &'a Cell<usize>,
+    }
+
+    impl Admission for Account<'_> {
+        fn resize(&mut self, live: usize) -> Result<(), StorageError> {
+            self.live.set(live);
+            self.peak.set(self.peak.get().max(live));
+            Ok(())
+        }
+    }
+
+    let mut program = vec![DlClause::datalog(unary("x", REACH), vec![unary("x", NEED)])];
+    if cold {
+        // A reachable writer keeps the runtime selector in the original rule.
+        program.push(DlClause::datalog(unary("x", NEED), vec![unary("x", NEED)]));
+    }
+    let mut input = RelationStore::new();
+    let body = format!("<{NEED}>");
+    let value = format!("<{VALUE}>");
+    for index in 0..rows {
+        let subject = format!("<https://example.org/row/{index}>");
+        let other = ["<https://example.org/b>", "<https://example.org/a>"];
+        let selected = index % 8 == 0;
+        let object = if cold && !selected {
+            other[index % 2]
+        } else {
+            &value
+        };
+        input.insert(&subject, &body, object, "").unwrap();
+        if index % 8 == 0 {
+            input
+                .insert(
+                    &subject,
+                    &format!("<https://example.org/partition/{index}>"),
+                    &value,
+                    "",
+                )
+                .unwrap();
+        }
+    }
+    let seed_rows = input.row_count();
+    let live = Cell::new(0);
+    let peak = Cell::new(0);
+    let prepared = prepare_source_chase(
+        &program,
+        input,
+        [0; 32],
+        Account {
+            live: &live,
+            peak: &peak,
+        },
+        AnalysisLimits::default(),
+        None,
+    )
+    .unwrap();
+    peak.set(0);
+    let window = CurrentThreadWindow::open();
+    let OwnedSourceChaseAdvance::Complete(model) = prepared
+        .start_owned(&EvalOptions::default())
+        .unwrap()
+        .advance(None)
+        .unwrap()
+    else {
+        panic!("the model has no caller stop");
+    };
+    let allocation = window.close();
+    let expected = if cold { rows.div_ceil(8) } else { rows };
+    assert_eq!(model.derived().len(), expected);
+    assert_eq!(model.facts().row_count(), seed_rows + expected);
+    println!(
+        "owned-model rows={rows} cold={cold} join_work={} admitted_retained={} admitted_peak={} {allocation}",
+        model.budget().join_steps(),
+        live.get(),
+        peak.get(),
+    );
+    drop(model);
+    assert_eq!(live.get(), 0);
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some(
-            lane @ ("joint" | "restricted" | "restricted-miss" | "source" | "source-pairs"
-            | "source-exchange" | "interleaved" | "datalog-first"),
+            lane @ ("joint"
+            | "restricted"
+            | "restricted-miss"
+            | "restricted-exchange"
+            | "restricted-factors"
+            | "source"
+            | "source-pairs"
+            | "source-exchange"
+            | "pending-fanout"
+            | "owned-model"
+            | "owned-cold-object"
+            | "interleaved"
+            | "datalog-first"),
         ) => {
             // Accept exactly one selected workload for hardware counter runs.
             let size = args
@@ -302,9 +509,14 @@ fn main() {
                 "joint" => joint(size),
                 "restricted" => restricted(size, false),
                 "restricted-miss" => restricted(size, true),
+                "restricted-exchange" => restricted_closure(size, false),
+                "restricted-factors" => restricted_closure(size, true),
                 "source" => source(size),
                 "source-pairs" => source_pairs(size, false),
                 "source-exchange" => source_pairs(size, true),
+                "pending-fanout" => pending_fanout(size),
+                "owned-model" => owned_model(size, false),
+                "owned-cold-object" => owned_model(size, true),
                 "interleaved" => schedule(size, Some(ChaseSchedule::Interleaved)),
                 _ => schedule(size, Some(ChaseSchedule::DatalogFirstV1)),
             }

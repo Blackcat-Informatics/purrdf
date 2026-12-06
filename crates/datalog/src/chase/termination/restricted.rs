@@ -17,7 +17,9 @@ use crate::clause::{ClauseAtom, ClauseTerm, DlClause};
 use crate::dictionary::{
     DictionaryError, DictionaryTerm, TermDictionary, compare_identity_terms, try_map_row,
 };
-use crate::seminaive::{EvalError, FrozenDecision, FrozenHead, FrozenProgram, frozen_closure_in};
+use crate::seminaive::{
+    EvalError, FrozenDecision, FrozenHead, FrozenProgram, FrozenReaders, frozen_closure_in,
+};
 use crate::store::{Arity, MetadataPreparation, RelationStore, StoreShape};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +40,14 @@ impl core::fmt::Display for FrozenError {
 impl std::error::Error for FrozenError {}
 
 type Constants<'p> = Shared<Vec<Constant<'p>>>;
+
+struct Implication<'p, const N: usize>
+where
+    Arity<N>: StoreShape<N>,
+{
+    program: FrozenProgram<'p, N>,
+    readers: FrozenReaders<u64>,
+}
 
 struct Domain<'p> {
     constants: Constants<'p>,
@@ -110,7 +120,7 @@ where
     Arity<N>: StoreShape<N>,
 {
     program: &'p [DlClause<N>],
-    compiled: Option<(FrozenProgram<'p, N>, Constants<'p>, usize)>,
+    compiled: Option<(Implication<'p, N>, Constants<'p>, usize)>,
     last_origin: Option<SourcePosition>,
     producer: Option<ClosedProducer<'p, N>>,
 }
@@ -147,7 +157,7 @@ where
     /// therefore share the actual frozen implication, even after a cache miss.
     fn extend<A: Admission + ?Sized>(
         &mut self,
-        exe: &FrozenProgram<'p, N>,
+        exe: &Implication<'p, N>,
         producer: &DlClause<N>,
         consumer: &DlClause<N>,
         frontier: &str,
@@ -279,11 +289,25 @@ where
             memory.add_bytes(Constants::allocation_layout().size())?;
             let values = Shared::try_new(values).map_err(|_| StorageError::AllocationFailed)?;
             let before_program = memory.admitted_bytes();
-            let exe = meter.native(memory, |memory| {
+            let program = meter.native(memory, |memory| {
                 FrozenProgram::compile(self.program, memory)
             })?;
+            let readers = FrozenReaders::new(
+                &program,
+                |surface, meter| {
+                    let key = Constant::surface(surface);
+                    let index = locate(&values, |candidate| candidate.compare(&key, meter))?;
+                    let candidate = values.get(index).ok_or(TerminationError::InvalidEvidence)?;
+                    if !candidate.compare(&key, meter)?.is_eq() {
+                        return Err(TerminationError::InvalidEvidence);
+                    }
+                    Ok(index as u64)
+                },
+                memory,
+                meter,
+            )?;
             let program_bytes = memory.admitted_bytes() - before_program;
-            self.compiled = Some((exe, values, program_bytes));
+            self.compiled = Some((Implication { program, readers }, values, program_bytes));
         }
         let same_origin = self.last_origin == Some(origin);
         if !same_origin {
@@ -515,7 +539,7 @@ where
 }
 
 fn close<'p, const N: usize, A: Admission + ?Sized>(
-    exe: &FrozenProgram<'p, N>,
+    exe: &Implication<'p, N>,
     facts: RelationStore<Domain<'p>, N>,
     memory: &mut Memory<'_, A>,
     meter: &mut Meter<'_>,
@@ -524,8 +548,15 @@ where
     Arity<N>: StoreShape<N>,
 {
     let allowance = meter.limits.work - meter.work;
-    let closed = frozen_closure_in(exe, facts, allowance, meter.stop, memory)
-        .map_err(|error| refused(&error, meter))?;
+    let closed = frozen_closure_in(
+        &exe.program,
+        &exe.readers,
+        facts,
+        allowance,
+        meter.stop,
+        memory,
+    )
+    .map_err(|error| refused(&error, meter))?;
     meter.record_spent(closed.budget().join_steps())?;
     Ok(closed.into_facts())
 }
@@ -545,7 +576,7 @@ where
     let head = FrozenHead::new(consumer, clause, outer, memory)?;
     let allowance = meter.limits.work - meter.work;
     let (spent, found) = head
-        .probe(consumer, closed, ids, allowance, meter.stop)
+        .probe(consumer, closed, ids, allowance, meter.stop, memory)
         .map_err(|error| refused(&error, meter))?;
     meter.record_spent(spent)?;
     match found {

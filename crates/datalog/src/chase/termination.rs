@@ -17,7 +17,10 @@ use purrdf_lex::allocation::{Admission, Memory, Resident, StorageError};
 mod joint;
 mod restricted;
 mod source;
-pub use source::{SourceBinding, SourcePreparedChase, prepare_source_chase};
+pub use source::{
+    OwnedSourceChaseAdvance, OwnedSourceChaseOutcome, OwnedSourceChaseSession, SourceBinding,
+    SourcePreparedChase, prepare_source_chase,
+};
 
 /// Version of the refined, frontier-dependent WA proof law.
 pub const WA_LAW_VERSION: u32 = 1;
@@ -401,11 +404,21 @@ impl<A: Admission> WaCertificate<A> {
     /// Destroy all evidence before releasing its original grant.
     /// # Errors
     /// Returns the account's original refund refusal; no evidence remains alive.
-    pub fn close(mut self) -> Result<(), TerminationError> {
-        drop(core::mem::take(&mut self.positions));
-        drop(core::mem::take(&mut self.ranks));
-        self.account.resize(0)?;
-        Ok(())
+    pub fn close(self) -> Result<(), TerminationError> {
+        self.into_refunded_account().map(drop)
+    }
+
+    fn into_refunded_account(self) -> Result<A, TerminationError> {
+        let Self {
+            positions,
+            ranks,
+            mut account,
+            ..
+        } = self;
+        drop(positions);
+        drop(ranks);
+        account.resize(0)?;
+        Ok(account)
     }
     /// Check every obligation independently and bind this evidence to immutable source.
     /// The checker rebuilds source obligations, but performs no SCC or termination search.
@@ -654,14 +667,18 @@ impl<A: Admission> ChaseCertificate<A> {
     /// # Errors
     /// Preserves the original account's refund refusal.
     pub fn close(self) -> Result<(), TerminationError> {
+        self.into_refunded_account().map(drop)
+    }
+
+    fn into_refunded_account(self) -> Result<A, TerminationError> {
         match self.evidence {
-            Evidence::Wa(proof) => proof.close(),
+            Evidence::Wa(proof) => proof.into_refunded_account(),
             Evidence::Ja(JointEvidence {
                 proof, mut account, ..
             }) => {
                 drop(proof);
                 account.resize(0)?;
-                Ok(())
+                Ok(account)
             }
         }
     }

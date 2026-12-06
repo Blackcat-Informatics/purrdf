@@ -3186,12 +3186,12 @@ summary = "`purrdf_core::gallop::run_end` (inlined into `Batch::subject_run`) an
 
 [[site]]
 id = "datalog.chase"
-summary = "`chase::drive_chase`, the shared restricted-chase fixpoint reached by ordinary and resumable admission"
+summary = "`chase::drive_chase_in`, the shared restricted-chase fixpoint for resident and original-account execution"
 
   [[site.measure]]
   configs = ["x86_64", "x86_64-v3", "x86_64-v4", "aarch64", "aarch64-neoverse-v1", "wasm32", "wasm32-simd128"]
   crate = "purrdf_datalog"
-  symbol = "purrdf_datalog::chase::drive_chase"
+  symbol = "purrdf_datalog::chase::drive_chase_in"
   min_vector_ops = 0
   max_fma = 0
   forbid_relaxed = true

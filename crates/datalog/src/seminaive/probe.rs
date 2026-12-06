@@ -486,7 +486,13 @@ where
         Ok(self
             .output
             .as_ref()
-            .and_then(|buffer| buffer.entries.first_key_value())
+            .and_then(|buffer| {
+                buffer
+                    .entries
+                    .as_resident()
+                    .expect("a resident probe buffer")
+                    .first_key_value()
+            })
             .map(|(_, candidate)| HeadWitness {
                 rel: &state.rel,
                 terms: &self

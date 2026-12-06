@@ -35,12 +35,15 @@
 //! arrangement.
 
 use core::cmp::{Ordering, Reverse};
+use core::convert::Infallible;
 use core::fmt;
 use std::collections::BinaryHeap;
 
+use crate::allocation::JoinMemory;
 use crate::dictionary::TermIdentity;
 use crate::id::{RowId, TermId};
 use crate::store::{Batch, Bound, Relation, Tail};
+use purrdf_lex::allocation::StorageError;
 
 /// The sealing supertrait: only types in THIS module can implement
 /// [`LendingIterator`], so the cursor contract cannot be re-implemented — or its `next`
@@ -172,19 +175,23 @@ impl<'a, I: TermIdentity> RowCursor<'a, I> {
 impl<I: TermIdentity> RowPosition<I> {
     /// Start at the first original batch, then its bounded mutable tail.
     pub(crate) fn new(rel: &Relation<I>, bound: Bound<I>) -> Self {
+        Self::start::<true>(rel, bound, &[])
+    }
+
+    fn start<const WARM: bool>(rel: &Relation<I>, bound: Bound<I>, orders: &[Vec<usize>]) -> Self {
         let mut cursor = Self {
             bound,
             src: 0,
             inner: Inner::Done,
         };
-        cursor.enter(rel, 0);
+        cursor.enter::<WARM>(rel, 0, orders);
         cursor
     }
 
     /// Position the cursor at source `src`, computing its bound-run. A batch source
     /// gallops the sorted columns for the run; the tail source is a linear scan; past
     /// the tail is exhausted.
-    fn enter(&mut self, rel: &Relation<I>, src: usize) {
+    fn enter<const WARM: bool>(&mut self, rel: &Relation<I>, src: usize, orders: &[Vec<usize>]) {
         self.src = src;
         if rel.row_count() == 0 {
             self.inner = Inner::Done;
@@ -208,8 +215,21 @@ impl<I: TermIdentity> RowPosition<I> {
                         Inner::Range { pos: lo, end: hi }
                     }
                     Bound::Object(o) => {
-                        let (pos, end) = b.object_run(o);
-                        Inner::Perm { pos, end }
+                        let run = if WARM {
+                            Some(b.object_run(o))
+                        } else if let Some(order) = temporary_order(orders, src) {
+                            Some(b.object_range(o, order))
+                        } else {
+                            b.cached_object_run(o)
+                        };
+                        if let Some((pos, end)) = run {
+                            Inner::Perm { pos, end }
+                        } else {
+                            Inner::Range {
+                                pos: 0,
+                                end: b.len(),
+                            }
+                        }
                     }
                     Bound::Both(s, o) => Inner::One(b.both_pos(s, o)),
                 }
@@ -261,61 +281,119 @@ impl<I: TermIdentity> RowPosition<I> {
                     .count(),
                 Inner::Done => return count,
             };
-            self.enter(rel, self.src + 1);
+            self.enter::<true>(rel, self.src + 1, &[]);
         }
     }
 
     /// Continue directly from the retained indices in the original arrangement.
     pub(crate) fn next(&mut self, rel: &Relation<I>) -> Option<(I, I, RowId)> {
+        self.next_with::<true, Infallible>(rel, &[], &mut |_| Ok(()))
+            .unwrap_or_else(|never| match never {})
+    }
+
+    fn next_with<const WARM: bool, E>(
+        &mut self,
+        rel: &Relation<I>,
+        orders: &[Vec<usize>],
+        charge: &mut impl FnMut(bool) -> Result<(), E>,
+    ) -> Result<Option<(I, I, RowId)>, E> {
         let bound = self.bound;
         loop {
             match &mut self.inner {
                 Inner::Range { pos, end } => {
                     if *pos < *end {
+                        charge(!WARM && matches!(bound, Bound::Object(_)))?;
                         let p = *pos;
                         *pos += 1;
-                        if let Some(row) = rel.batches()[self.src].row_at(p) {
-                            return Some(row);
+                        let batch = &rel.batches()[self.src];
+                        // With a pinned object, the matching subsequence is
+                        // already in the permutation's subject order.
+                        if (!matches!(bound, Bound::Object(o) if !WARM && batch.key_at(p).1 != o))
+                            && let Some(row) = batch.row_at(p)
+                        {
+                            return Ok(Some(row));
                         }
                         continue;
                     }
                 }
                 Inner::Perm { pos, end } => {
                     if *pos < *end {
-                        let p = rel.batches()[self.src].object_order()[*pos];
+                        charge(false)?;
+                        let batch = &rel.batches()[self.src];
+                        let order = if WARM {
+                            batch.object_order()
+                        } else {
+                            temporary_order(orders, self.src)
+                                .or_else(|| batch.cached_object_order())
+                                .expect("the object run already selected one of these orders")
+                        };
+                        let p = order[*pos];
                         *pos += 1;
-                        if let Some(row) = rel.batches()[self.src].row_at(p) {
-                            return Some(row);
+                        if let Some(row) = batch.row_at(p) {
+                            return Ok(Some(row));
                         }
                         continue;
                     }
                 }
                 Inner::One(slot) => {
-                    if let Some(p) = slot.take()
-                        && let Some(row) = rel.batches()[self.src].row_at(p)
-                    {
-                        return Some(row);
+                    if let Some(p) = *slot {
+                        charge(false)?;
+                        *slot = None;
+                        if let Some(row) = rel.batches()[self.src].row_at(p) {
+                            return Ok(Some(row));
+                        }
                     }
                 }
                 Inner::Tail { pos } => {
                     let tail = rel.tail();
                     while *pos < tail.len() {
+                        charge(false)?;
                         let row = tail.live_row(*pos);
                         *pos += 1;
                         if let Some((s, o, r)) = row
                             && Self::tail_matches(bound, s, o)
                         {
-                            return Some((s, o, r));
+                            return Ok(Some((s, o, r)));
                         }
                     }
                 }
-                Inner::Done => return None,
+                Inner::Done => return Ok(None),
             }
             // The current source is exhausted; advance to the next.
             let next_src = self.src + 1;
-            self.enter(rel, next_src);
+            self.enter::<WARM>(rel, next_src, orders);
         }
     }
+}
+
+fn temporary_order(orders: &[Vec<usize>], batch: usize) -> Option<&[usize]> {
+    orders
+        .get(batch)
+        .filter(|order| !order.is_empty())
+        .map(Vec::as_slice)
+}
+
+/// Inspect original rows without building a secondary arrangement. Every tested
+/// position, including a vacant or nonmatching position, consumes one unit.
+pub(crate) fn visit_source_rows<I: TermIdentity, C: purrdf_lex::control::Progress>(
+    rel: &Relation<I>,
+    bound: Bound<I>,
+    orders: &[Vec<usize>],
+    progress: &mut C,
+    cold_visits: &mut u64,
+    mut visit: impl FnMut((I, I, RowId), &mut C) -> Result<bool, C::Error>,
+) -> Result<bool, C::Error> {
+    let mut rows = RowPosition::start::<false>(rel, bound, orders);
+    while let Some(row) = rows.next_with::<false, _>(rel, orders, &mut |cold| {
+        progress.charge(1)?;
+        *cold_visits += u64::from(cold);
+        Ok(())
+    })? {
+        if visit(row, progress)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 impl<I: TermIdentity> LendingIterator for RowCursor<'_, I> {
@@ -550,13 +628,23 @@ impl<'a, const COLUMN: u8, I: TermIdentity> ValueCursor<'a, COLUMN, I> {
 impl<const COLUMN: u8, I: TermIdentity> ValuePosition<COLUMN, I> {
     /// Build the existing merge frontier once against the original arrangement.
     pub(crate) fn new(rel: &Relation<I>, other: Option<I>) -> Self {
+        Self::new_in(rel, other, &mut JoinMemory::Resident)
+            .expect("a resident cursor has no original-account refusal")
+    }
+
+    pub(crate) fn new_in(
+        rel: &Relation<I>,
+        other: Option<I>,
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<Self, StorageError> {
         if rel.row_count() == 0 {
-            return Self {
+            return Ok(Self {
                 sources: Vec::new(),
                 frontier: BinaryHeap::new(),
-            };
+            });
         }
-        let mut sources = Vec::with_capacity(rel.batches().len() + 1);
+        let mut sources = Vec::new();
+        storage.reserve(&mut sources, rel.batches().len() + 1)?;
         for (index, batch) in rel.batches().iter().enumerate() {
             if !batch.has_live_rows() {
                 continue;
@@ -596,32 +684,53 @@ impl<const COLUMN: u8, I: TermIdentity> ValuePosition<COLUMN, I> {
         }
 
         if !rel.tail().is_empty() {
-            let mut positions: Vec<u32> = (0..rel.tail().len())
-                .filter_map(|position| {
-                    let (subject, object, _) = rel.tail().live_row(position)?;
-                    other
-                        .is_none_or(|bound| Self::other_matches(bound, subject, object))
-                        .then_some(position as u32)
-                })
-                .collect();
+            let mut positions = Vec::new();
+            for position in 0..rel.tail().len() {
+                if let Some((subject, object, _)) = rel.tail().live_row(position)
+                    && other.is_none_or(|bound| Self::other_matches(bound, subject, object))
+                {
+                    storage.push(&mut positions, position as u32)?;
+                }
+            }
             positions.sort_unstable_by_key(|&position| {
                 let (subject, object, row) = rel.tail().row(position as usize);
                 (Self::project(subject, object), row)
             });
             if !positions.is_empty() {
                 sources.push(OrderedSource::Tail {
-                    positions: positions.into_boxed_slice(),
+                    positions: match storage {
+                        JoinMemory::Resident => positions.into_boxed_slice(),
+                        JoinMemory::Original(memory) => memory.boxed_slice(positions)?,
+                    },
                     pos: 0,
                 });
             }
         }
 
+        // Rebuild and next never require more than one node per run.
+        let mut frontier = Vec::new();
+        storage.reserve(&mut frontier, sources.len())?;
         let mut cursor = Self {
             sources,
-            frontier: BinaryHeap::new(),
+            frontier: BinaryHeap::from(frontier),
         };
         cursor.rebuild_frontier(rel);
-        cursor
+        Ok(cursor)
+    }
+
+    /// All private layouts of an already admitted cursor. The shared object
+    /// permutation belongs to the source arrangement, not this cursor.
+    pub(crate) fn layout_bytes(&self) -> usize {
+        self.sources.capacity() * size_of::<OrderedSource>()
+            + self.frontier.capacity() * size_of::<Reverse<(I, RowId, usize)>>()
+            + self
+                .sources
+                .iter()
+                .map(|source| match source {
+                    OrderedSource::Tail { positions, .. } => size_of_val(positions.as_ref()),
+                    _ => 0,
+                })
+                .sum::<usize>()
     }
 
     /// The column this orientation orders by.

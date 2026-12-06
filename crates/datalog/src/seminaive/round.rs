@@ -4,11 +4,14 @@
 //! Frozen round advice, original rule owners and ordered winner reduction.
 
 use super::{
-    DeltaIndexes, EvalError, GuardEvaluator, JoinStrategy, NoGuards, RelationStore, RoundBuffer,
-    RoundControl, RoundExecution, RoundSnapshot, RuleEntry, StepGovernor, TermDictionary, TermId,
-    TermIdentity, constant_pattern_counts, evidence::RuleEvidence, rule,
+    DeltaIndexes, EvalError, GuardEvaluator, JoinSnapshot, JoinStrategy, NoGuards, RelationStore,
+    RoundBuffer, RoundControl, RoundExecution, RoundSnapshot, RuleEntry, StepGovernor, StepPool,
+    StepPoolOwner, TermDictionary, TermId, TermIdentity, constant_pattern_counts_in,
+    evidence::RuleEvidence, exchange, rule,
 };
+use crate::allocation::JoinMemory;
 use crate::store::{Arity, StoreShape};
+use purrdf_lex::allocation::{Admission, Memory};
 use rayon::prelude::*;
 use std::sync::atomic::Ordering;
 
@@ -34,21 +37,40 @@ where
         guards: &dyn GuardEvaluator<D, N>,
         mut governor: StepGovernor<'s>,
         evidence: &mut Option<&mut dyn RuleEvidence<D, N>>,
+        storage: &mut JoinMemory<'_, '_>,
     ) -> Result<StepGovernor<'s>, EvalError<D::Error>> {
         if self.frame.is_none() {
-            self.frame = Some(rule::Frame::new(
+            self.frame = Some(rule::Frame::new_in(
                 self.entry,
                 snapshot,
                 strategy,
                 &self.counts,
+                storage,
             )?);
         }
         let frame = self.frame.as_mut().expect("the original rule was entered");
         if !frame.is_complete() {
-            frame.advance(self.entry, snapshot, guards, &mut governor, evidence)?;
+            frame.advance_in(
+                self.entry,
+                snapshot,
+                guards,
+                &mut governor,
+                evidence,
+                storage,
+            )?;
         }
         Ok(governor)
     }
+}
+
+pub(super) struct Drive<'a, D: TermDictionary, const N: usize>
+where
+    Arity<N>: StoreShape<N>,
+{
+    pub(super) execution: RoundExecution,
+    pub(super) strategy: JoinStrategy,
+    pub(super) allowance: u64,
+    pub(super) control: RoundControl<'a, D, N>,
 }
 
 /// Retains rule-local work and freezes access-path advice before any task runs.
@@ -85,17 +107,27 @@ where
         snapshot: RoundSnapshot<'_, D, N>,
         indexes: Option<DeltaIndexes<I>>,
     ) -> Result<Self, EvalError<D::Error>> {
-        let rules = entries
-            .iter()
-            .map(|&entry| {
-                Ok(Rule {
-                    entry,
-                    counts: constant_pattern_counts(entry.plan, snapshot.rel, entry.delta)?,
-                    frame: None,
-                })
-            })
-            .collect::<Result<Vec<_>, D::Error>>()
-            .map_err(EvalError::Source)?;
+        Self::with_indexes_in(entries, snapshot, indexes, &mut JoinMemory::Resident)
+    }
+
+    pub(super) fn with_indexes_in<D: TermDictionary<Id = I>>(
+        entries: &[RuleEntry<'r, N>],
+        snapshot: RoundSnapshot<'_, D, N>,
+        indexes: Option<DeltaIndexes<I>>,
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<Self, EvalError<D::Error>> {
+        debug_assert!(matches!(storage, JoinMemory::Resident) || indexes.is_some());
+        let mut rules = Vec::new();
+        storage.reserve(&mut rules, entries.len())?;
+        for &entry in entries {
+            let counts = constant_pattern_counts_in(entry.plan, snapshot.rel, entry.delta, storage)
+                .map_err(EvalError::from_dictionary)?;
+            rules.push(Rule {
+                entry,
+                counts,
+                frame: None,
+            });
+        }
         let indexes = match indexes {
             Some(indexes) => indexes,
             None => DeltaIndexes::build(snapshot.rel, entries.iter().map(|entry| entry.delta))?,
@@ -104,7 +136,7 @@ where
             rules,
             indexes,
             merged: 0,
-            buffer: RoundBuffer::new(),
+            buffer: RoundBuffer::with_original(matches!(storage, JoinMemory::Original(_))),
             steps: 0,
             refused: false,
             stopped: false,
@@ -112,6 +144,40 @@ where
             #[cfg(test)]
             row_visits: 0,
         })
+    }
+
+    pub(super) fn prepare_frozen_exchanges<D: TermDictionary<Id = I>, A: Admission + ?Sized>(
+        &mut self,
+        rel: &RelationStore<D, N>,
+        memory: &mut Memory<'_, A>,
+        charge: &mut impl FnMut(usize) -> Result<(), EvalError<D::Error>>,
+    ) -> Result<(), EvalError<D::Error>> {
+        for rule in &mut self.rules {
+            let first_count = rule.counts.first().copied().flatten();
+            let snapshot = JoinSnapshot {
+                rel,
+                delta: rule.entry.delta,
+                indexes: &self.indexes,
+                seed: None,
+            };
+            if let Some(frame) =
+                exchange::prepare(rule.entry, snapshot, first_count, memory, charge)?
+            {
+                rule.frame = Some(rule::Frame::with_exchange(
+                    memory.boxed(frame)?,
+                    self.buffer.entries.is_original(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn uses_exchange(&self, index: usize) -> bool {
+        self.rules[index]
+            .frame
+            .as_ref()
+            .is_some_and(rule::Frame::uses_exchange)
     }
 
     pub(super) fn is_complete(&self) -> bool {
@@ -151,6 +217,32 @@ where
         control: RoundControl<'_, D, N>,
         evidence: &mut Option<&mut dyn RuleEvidence<D, N>>,
     ) -> Result<(), EvalError<D::Error>> {
+        self.advance_in(
+            snapshot,
+            &Drive {
+                execution,
+                strategy,
+                allowance,
+                control,
+            },
+            evidence,
+            &mut JoinMemory::Resident,
+        )
+    }
+
+    pub(super) fn advance_in<D: TermDictionary<Id = I>>(
+        &mut self,
+        snapshot: RoundSnapshot<'_, D, N>,
+        drive: &Drive<'_, D, N>,
+        evidence: &mut Option<&mut dyn RuleEvidence<D, N>>,
+        storage: &mut JoinMemory<'_, '_>,
+    ) -> Result<(), EvalError<D::Error>> {
+        let Drive {
+            execution,
+            strategy,
+            allowance,
+            control,
+        } = *drive;
         snapshot
             .rel
             .interner()
@@ -160,7 +252,11 @@ where
             delta_indexes: Some(&self.indexes),
             ..snapshot
         };
-        let mut pool = StepGovernor::new(allowance).with_stop(control.stop);
+        // Even parallel tasks complete their indexed collection before this
+        // invocation returns, so their atomic credits can borrow the stack.
+        let shared = StepPool::default();
+        let mut pool = StepGovernor::with_pool(allowance, StepPoolOwner::Borrowed(&shared))
+            .with_stop(control.stop);
         pool.meter_traversal = self.meter_traversal;
         let guarded = self.rules.iter().any(|rule| rule.entry.rule.is_guarded());
         if evidence.is_some() || guarded || !execution.should_parallelize(self.rules.len()) {
@@ -172,6 +268,7 @@ where
                     control.guards,
                     pool.task(),
                     evidence,
+                    storage,
                 )?;
                 #[cfg(test)]
                 {
@@ -184,16 +281,27 @@ where
                     &mut self.merged,
                     &mut self.buffer,
                     snapshot.rel,
+                    storage,
                 )?;
                 if pool.spent() {
                     break;
                 }
             }
         } else {
+            debug_assert!(matches!(storage, JoinMemory::Resident));
             // Indexed collection keeps the original first error and program order.
             let tasks: Vec<_> = self.rules[self.merged..]
                 .par_iter_mut()
-                .map(|rule| rule.advance(snapshot, strategy, &NoGuards, pool.task(), &mut None))
+                .map(|rule| {
+                    rule.advance(
+                        snapshot,
+                        strategy,
+                        &NoGuards,
+                        pool.task(),
+                        &mut None,
+                        &mut JoinMemory::Resident,
+                    )
+                })
                 .collect();
             for task in tasks {
                 let task = task?;
@@ -209,6 +317,7 @@ where
                 &mut self.merged,
                 &mut self.buffer,
                 snapshot.rel,
+                &mut JoinMemory::Resident,
             )?;
         }
         self.steps = self
@@ -229,15 +338,14 @@ where
         merged: &mut usize,
         buffer: &mut RoundBuffer<'r, I, N>,
         rel: &RelationStore<D, N>,
+        storage: &mut JoinMemory<'_, '_>,
     ) -> Result<(), EvalError<D::Error>> {
         while let Some(rule) = rules.get_mut(*merged) {
             if !rule.frame.as_ref().is_some_and(rule::Frame::is_complete) {
                 break;
             }
             let frame = rule.frame.take().expect("the original rule completed");
-            buffer
-                .merge_from(frame.into_buffer(), rel)
-                .map_err(EvalError::Source)?;
+            buffer.merge_from(frame.into_buffer(), rel, storage)?;
             *merged += 1;
         }
         Ok(())
@@ -251,8 +359,7 @@ where
         for rule in &mut self.rules[self.merged..] {
             if let Some(frame) = rule.frame.take() {
                 self.buffer
-                    .merge_from(frame.into_buffer(), rel)
-                    .map_err(EvalError::Source)?;
+                    .merge_from(frame.into_buffer(), rel, &mut JoinMemory::Resident)?;
             }
         }
         self.buffer.join_steps = self.steps.saturating_add(u64::from(self.refused));

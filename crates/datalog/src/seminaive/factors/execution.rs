@@ -3,12 +3,12 @@
 
 //! Whole-factor execution: preconditions, mode discovery and authored head products.
 
-use super::{FactorRelations, Product, Projection, filters, product, project, relations};
+use super::{FactorRelations, Product, Projection, filters, product, project_in, relations};
 use crate::dictionary::{TermDictionary, TermIdentity};
 use crate::id::TermId;
 use crate::seminaive::{
-    ArgShape, BTreeSet, Delta, EvalError, JoinSnapshot, RoundBuffer, RoundSnapshot, RuleEntry,
-    StepGovernor, delta_can_match, evidence::RuleEvidence,
+    ArgShape, Delta, EvalError, JoinSnapshot, RoundBuffer, RoundSnapshot, RuleEntry, StepGovernor,
+    delta_can_match, evidence::RuleEvidence,
 };
 use crate::store::{Arity, StoreShape};
 use purrdf_core::evidence::EvidenceId;
@@ -19,6 +19,7 @@ where
     Arity<N>: StoreShape<N>,
 {
     relations: FactorRelations<I, N>,
+    sources: Vec<crate::seminaive::SourceRow<I, N>>,
     head: usize,
     projections: Option<Vec<Projection>>,
     anchor: usize,
@@ -55,10 +56,15 @@ impl<'r, I: TermIdentity, const N: usize> Frame<'r, I, N>
 where
     Arity<N>: StoreShape<N>,
 {
+    #[cfg(test)]
     pub(in crate::seminaive) fn new() -> Self {
+        Self::with_buffer(RoundBuffer::new())
+    }
+
+    pub(in crate::seminaive) fn with_buffer(buffer: RoundBuffer<'r, I, N>) -> Self {
         Self {
             phase: Phase::Eligibility,
-            buffer: RoundBuffer::new(),
+            buffer,
         }
     }
 
@@ -72,12 +78,30 @@ where
     }
 
     /// Advance the original phase, head and anchor before considering any later work.
+    #[cfg(test)]
     pub(in crate::seminaive) fn advance<D: TermDictionary<Id = I>>(
         &mut self,
         entry: RuleEntry<'r, N>,
         snapshot: RoundSnapshot<'_, D, N>,
         governor: &mut StepGovernor<'_>,
         evidence: &mut Option<&mut dyn RuleEvidence<D, N>>,
+    ) -> Result<(), EvalError<D::Error>> {
+        self.advance_in(
+            entry,
+            snapshot,
+            governor,
+            evidence,
+            &mut crate::allocation::JoinMemory::Resident,
+        )
+    }
+
+    pub(in crate::seminaive) fn advance_in<D: TermDictionary<Id = I>>(
+        &mut self,
+        entry: RuleEntry<'r, N>,
+        snapshot: RoundSnapshot<'_, D, N>,
+        governor: &mut StepGovernor<'_>,
+        evidence: &mut Option<&mut dyn RuleEvidence<D, N>>,
+        storage: &mut crate::allocation::JoinMemory<'_, '_>,
     ) -> Result<(), EvalError<D::Error>> {
         snapshot
             .rel
@@ -104,11 +128,12 @@ where
                         }
                     }
                     self.phase = if can_match {
-                        Phase::Ground(Box::new(filters::Ground::new(
+                        Phase::Ground(storage.boxed(filters::Ground::new(
                             entry,
                             evidence.is_some(),
                             snapshot.probe.map(|probe| &probe.seed),
-                        )))
+                            matches!(storage, crate::allocation::JoinMemory::Original(_)),
+                        ))?)
                     } else {
                         Phase::Complete
                     };
@@ -118,30 +143,37 @@ where
                     let Some((blocked, ground)) = frame.outcome() else {
                         break;
                     };
-                    self.phase = if blocked {
-                        Phase::Complete
-                    } else {
-                        Phase::Relations {
-                            frame: Box::new(relations::Frame::new(
-                                entry.runtime.factors.len(),
-                                entry.delta == Delta::all(snapshot.rel.row_slots()),
-                            )),
-                            ground,
-                        }
+                    let Phase::Ground(frame) = std::mem::replace(&mut self.phase, Phase::Complete)
+                    else {
+                        unreachable!("the ground selection just completed")
                     };
+                    storage.release_box(frame)?;
+                    if !blocked {
+                        let frame = relations::Frame::new_in(
+                            entry.runtime.factors.len(),
+                            entry.delta == Delta::all(snapshot.rel.row_slots()),
+                            storage,
+                        )?;
+                        self.phase = Phase::Relations {
+                            frame: storage.boxed(frame)?,
+                            ground,
+                        };
+                    }
                 }
                 Phase::Relations { frame, .. } => {
-                    frame.advance(entry, join, governor, evidence)?;
+                    frame.advance_in(entry, join, governor, evidence, storage)?;
                     if !frame.is_complete() {
                         break;
                     }
-                    let Phase::Relations { frame, ground } =
+                    let Phase::Relations { mut frame, ground } =
                         std::mem::replace(&mut self.phase, Phase::Complete)
                     else {
                         unreachable!("the original mode discovery just completed")
                     };
-                    let mut relations = (*frame).into_output();
+                    let mut relations = frame.take_output();
+                    storage.release_box(frame)?;
                     if relations.is_empty() {
+                        storage.release(relations)?;
                         continue;
                     }
                     // Carry the round-wide signed premise once, through the same first
@@ -153,6 +185,7 @@ where
                     }
                     self.phase = Phase::Products(Products {
                         relations,
+                        sources: Vec::new(),
                         head: 0,
                         projections: None,
                         anchor: 0,
@@ -161,7 +194,11 @@ where
                 }
                 Phase::Products(state) => {
                     let Some(head) = entry.runtime.head.get(state.head) else {
+                        let relations = std::mem::take(&mut state.relations);
+                        let sources = std::mem::take(&mut state.sources);
                         self.phase = Phase::Complete;
+                        storage.release(sources)?;
+                        relations::release_relations(relations, storage)?;
                         continue;
                     };
                     if snapshot
@@ -173,40 +210,51 @@ where
                         continue;
                     }
                     if state.projections.is_none() {
-                        state.projections = Some(
-                            entry
-                                .runtime
-                                .factors
-                                .iter()
-                                .zip(&state.relations)
-                                .map(|(factor, matches)| {
-                                    let slots: BTreeSet<_> = head
-                                        .iter()
-                                        .filter_map(|arg| match arg {
-                                            ArgShape::Slot(slot) if factor.has_slot(*slot) => {
-                                                Some(*slot)
-                                            }
-                                            ArgShape::Slot(_) | ArgShape::Const(_) => None,
-                                        })
-                                        .collect();
-                                    project(
-                                        matches,
-                                        &slots.into_iter().collect::<Vec<_>>(),
-                                        snapshot,
-                                        entry.delta,
-                                        evidence.is_some(),
-                                    )
-                                })
-                                .collect::<Result<_, _>>()
-                                .map_err(EvalError::Source)?,
-                        );
+                        let mut projections = Vec::new();
+                        storage.reserve(&mut projections, state.relations.len())?;
+                        for (factor, matches) in entry.runtime.factors.iter().zip(&state.relations)
+                        {
+                            let mut slots = [0; N];
+                            let mut width = 0;
+                            for argument in head {
+                                if let ArgShape::Slot(slot) = argument
+                                    && factor.has_slot(*slot)
+                                    && !slots[..width].contains(slot)
+                                {
+                                    slots[width] = *slot;
+                                    width += 1;
+                                }
+                            }
+                            let slots = &mut slots[..width];
+                            slots.sort_unstable();
+                            projections.push(
+                                project_in(
+                                    matches,
+                                    slots,
+                                    snapshot,
+                                    entry.delta,
+                                    evidence.is_some(),
+                                    storage,
+                                )
+                                .map_err(EvalError::from_dictionary)?,
+                            );
+                        }
+                        state.projections = Some(projections);
                     }
                     let projections = state
                         .projections
                         .as_ref()
                         .expect("the authored head projection is retained");
                     if state.anchor == projections.len() {
-                        state.projections = None;
+                        let finished = state
+                            .projections
+                            .take()
+                            .expect("the head projections just completed");
+                        let bytes = finished.capacity() * size_of::<Projection>();
+                        for projection in finished {
+                            projection.release_in(storage)?;
+                        }
+                        storage.release_bytes(bytes)?;
                         state.head += 1;
                         state.anchor = 0;
                         continue;
@@ -219,14 +267,29 @@ where
                         state.head,
                         state.anchor,
                     );
+                    if state.active.is_none() {
+                        state.active = Some(product::Frame::new_in(&product.tables, storage)?);
+                    }
                     let active = state
                         .active
-                        .get_or_insert_with(|| product::Frame::new(&product.tables));
-                    active.advance(&product, &mut self.buffer, governor, evidence)?;
+                        .as_mut()
+                        .expect("the anchor coordinates are retained");
+                    active.advance_in(
+                        &product,
+                        &mut self.buffer,
+                        governor,
+                        evidence,
+                        storage,
+                        &mut state.sources,
+                    )?;
                     if !active.is_complete() {
                         break;
                     }
-                    state.active = None;
+                    state
+                        .active
+                        .take()
+                        .expect("the anchor just completed")
+                        .release_in(storage)?;
                     state.anchor += 1;
                 }
             }
