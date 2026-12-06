@@ -21,7 +21,7 @@ toolkit: the neutral event seam an RDF *source* (a parser, a GTS reader, a
 frozen-dataset replayer) uses to push a dataset into a *sink* (an IR builder,
 a serializer) without either side knowing the other's concrete types.
 
-The crate has **zero dependencies** on purpose — it is the contract that both
+The crate has a single dependency, `purrdf-hash`, the workspace's zero-dependency root, on purpose — it is the contract that both
 the IR engine (`purrdf-core`) and the GTS container (`purrdf-gts`) depend *on*.
 Its value types (`EventTerm`, `EventQuad`, `EventTriple`) are self-contained:
 the protocol carries its own `EventTermId` term ids, never a store's

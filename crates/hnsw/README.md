@@ -186,7 +186,7 @@ index is measured where it has been measured, and the regime that motivates an A
 all is one order of magnitude beyond it.
 
 Building at 4,096 dimensions is expensive and is disclosed rather than tuned
-away. `cargo bench -p purrdf-hnsw --bench build` times the shipped build path
+away. `cargo bench -p purrdf --bench hnsw_build` times the shipped build path
 at 5,000, 50,000, 200,000 and 1,000,000 rows — every scale, with no opt-in,
 because a default that skips the one scale the offer is about reports a missing
 measurement as a completed run. The million-row rung needs about 30.5 GiB
@@ -200,7 +200,7 @@ sample from
 whatever host runs it, reported for disclosure and never as an acceptance
 threshold. The cost that is deterministic and hardware-independent is distance
 evaluations: `CacheState::evaluations` (`crates/hnsw/src/search.rs`) counts
-every one a search performs, and `cargo bench -p purrdf-hnsw --bench recall`
+every one a search performs, and `cargo bench -p purrdf --bench hnsw_recall`
 reports the mean and maximum rows visited per query at each `ef_search`.
 
 ## Usage
@@ -250,8 +250,8 @@ completeness claim.
 cargo test -p purrdf-hnsw                 # unit, invariant, guard and oracle suites
 make wasm                                 # builds the crate for wasm32-unknown-unknown
 make wasm-test                          # actual WASM dispatch, SIMD kernels and path admission
-cargo bench -p purrdf-hnsw --bench recall # recall/work/latency against the exact oracle
-cargo bench -p purrdf-hnsw --bench build  # build cost, exact and reassociated, report-only
+cargo bench -p purrdf --bench hnsw_recall # recall/work/latency against the exact oracle
+cargo bench -p purrdf --bench hnsw_build  # build cost, exact and reassociated, report-only
 ```
 
 ## License

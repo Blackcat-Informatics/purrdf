@@ -1,0 +1,101 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# Optimizing `purrdf-validate`
+
+`purrdf-validate` is the string boundary over the SHACL engine, entailment,
+rules and SARIF rendering. Its string-in, string-out calls parse their inputs on
+every call, so performance depends on how much work you keep out of that path.
+The contract is in the [README](README.md).
+
+## Automatic
+
+- **Byte-deterministic reports.** The same inputs always produce the same SARIF
+  JSON; the crate samples no clock (invocation times are caller-supplied).
+- **One implementation for every host.** Python, WebAssembly, C and the command
+  line route through these functions, so a fix or speedup here reaches all of
+  them.
+- **Options travel with the call.** `validate_with_shapes_product` reuses the
+  admitted shapes value when the request's `ValidationOptions` equal the
+  product's, and clones the shapes value only when they differ.
+- **Change-scoped validation.** `validate_changes_to_sarif_string` validates a
+  data graph plus added and removed rows through the engine's change path and
+  returns the `ChangeScope` it validated (for example
+  `ChangeScope::Bounded { focus_nodes }`); a change that moves a
+  `sh:shapesGraph` link falls back to `ChangeScope::Everything`.
+
+## Opt-in
+
+| Need | Call |
+|---|---|
+| Compile shapes once, validate many times | `pack_shapes_product(shapes_ttl, base, imports, &mut control)` once; then `validate_with_shapes_product(&product, data_nt, &options)` per data graph |
+| Hold the prepared shapes in process | `admit_shapes_product(&product)` returns `PreparedShapes` |
+| Bind a product to its expected identity | `validate_with_shapes_product_expecting`, `admit_shapes_product_expecting` |
+| Validate an edit instead of the whole graph | `validate_changes_to_sarif_string` |
+| Bound rule runs | `RuleLimits { max_term_generating_rounds, max_generated_terms, max_stored_facts, max_join_steps }` (`None` selects the finite engine default for rounds and generated terms, and no ceiling for stored facts and join steps) |
+| Bound materialization | `MaterializeLimits { max_stored_facts, max_join_steps, max_term_arena_bytes, host }` |
+| Governed query calls | `governors::from_parts` |
+
+```rust,ignore
+use purrdf_validate::{SarifOptions, pack_shapes_product, validate_with_shapes_product};
+
+// Once: parse and prepare the shapes, write the product bytes.
+let product = pack_shapes_product(shapes_ttl, None, &[], &mut control)?;
+// Many times: only the data graph is parsed per call.
+for data_nt in graphs {
+    let sarif = validate_with_shapes_product(&product, data_nt, &SarifOptions::default())?;
+}
+```
+
+## Maximum throughput
+
+- **Do not call `validate_to_sarif_string` in a loop with the same shapes.** It
+  takes the shapes as Turtle text, so shapes parsing and import resolution
+  repeat on each call. Pack a product once instead.
+- **`validate_with_shapes_product` restores the product on every call**
+  (`restore_shapes_product_with_options` runs inside it). For a Rust caller that
+  validates many graphs in process, call `admit_shapes_product` once and keep
+  the `PreparedShapes`; validate each data graph through the shapes engine with
+  `prepared.bind_shared_dataset(data)?.validate()?` (`data` an
+  `Arc<RdfDataset>`; `bind_dataset(&data)` takes a borrowed dataset and builds
+  an owned projection), set request options once with
+  `PreparedShapes::with_validation_options`, and render with
+  `report_to_sarif_string(&report, &options)`. This crate's own product path
+  instead calls `engine::validate_dataset_with_shapes_graph` with
+  `prepared.shapes()` on every call.
+- **Validate edits with the change path** when the data changes by a small
+  delta; a bounded scope validates only the affected focus nodes.
+- **Data graphs are N-Triples text.** Producing N-Triples once and passing the
+  same string avoids reserialization.
+- **Keep the import table small and complete.** Every shapes-graph entry point
+  resolves `owl:imports` from the table you pass; an unresolved import is a
+  refusal, not a silent omission.
+- **Parallelism.** None in the crate; validation calls are independent.
+
+## Minimum memory
+
+- **Bound rule and entailment runs** with `RuleLimits` and `MaterializeLimits`;
+  `None` imposes no logical ceiling on `MaterializeLimits` or on the stored-fact and
+  join-step fields of `RuleLimits` (rounds and generated terms keep finite defaults), so
+  set them for untrusted input. A run past
+  a limit fails naming the limit and the knob.
+- **Use change-scoped validation** to avoid re-validating a full graph.
+- **Free the product bytes or `PreparedShapes`** when finished.
+- **No streaming interface.** Documents are in-memory strings.
+
+## Trade-offs
+
+- A packed product removes shapes parsing from every call but must be stored
+  and admitted; a product written by another build can be refused (a
+  `StageId` refusal), and `rebuild_shapes_product` re-derives the preparation
+  from the carried dataset at extra cost.
+- The change path narrows the work but returns `ChangeScope::Everything`, a
+  full validation of the mutated graph, when the shapes graph has no bounded
+  footprint (its constraints read through SPARQL query text) or when a change
+  moves a `sh:shapesGraph` link, so do not assume a bounded run. A bounded
+  report covers only the affected focus nodes: its `conforms` means the change
+  introduced no violation, not that the graph conforms.
+- Limits bound memory and time but refuse legitimate large runs.
+
+`tests/evaluation_limits.rs` and the DL budget tests exercise the limits; the
+repository holds no recorded throughput figures for this crate, and it has no
+bench target.

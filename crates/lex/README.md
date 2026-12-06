@@ -21,8 +21,8 @@ the IRI parser, the Turtle/TriG/N-Triples/N-Quads codecs, the SPARQL lexer,
 the SPARQL results writers, JSON-LD, JSON Schema and the GTS container all
 decide token boundaries and escapes with it, so each lexical law is written
 down once. Its one runtime dependency is `purrdf-hash`, the workspace's
-zero-dependency root (for its hex-digit reader); it contains no `unsafe` code
-and builds for `wasm32-unknown-unknown`.
+zero-dependency root (for its hex-digit reader); its `unsafe` code is confined to the allocation module
+and the crate builds for `wasm32-unknown-unknown`.
 
 Its scope is the workspace's lexical foundations: byte-class scanning,
 grammar terminals, term syntax, literal and IRI escaping, percent encoding,

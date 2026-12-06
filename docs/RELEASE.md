@@ -55,12 +55,26 @@ make capi-header
 # Use make changelog only for history-generated notes (see below).
 # Add the reviewed short summary at docs/releases/<version>.md.
 
-# 5. Review, then commit the bump, re-keyed pins, generated header, changelog and summary.
+# 5. Refresh the documentation that describes the public API (see below).
+
+# 6. Review, then commit the bump, re-keyed pins, generated header, changelog, summary and
+# refreshed documentation.
 git add -A && git commit -m "chore(release): 0.2.2"
 
-# 6. From an up-to-date main, run every release gate, then push all three tags.
+# 7. From an up-to-date main, run every release gate, then push all three tags.
 make release-tags VERSION=0.2.2
 ```
+
+Step 5 updates [USING_PURRDF_FOR_FUN_AND_PROFIT](./USING_PURRDF_FOR_FUN_AND_PROFIT.md),
+[HOW_TO_OPTIMIZE](./HOW_TO_OPTIMIZE.md) and the per-crate `OPTIMIZATIONS.md` files the
+two guides link, before the tag. Check that:
+
+- every published crate and every directory under `bindings/` has exactly one entry in
+  the using guide, and no entry names a crate that no longer exists;
+- each entry's purpose, public items, dependents and pairings match the release's public
+  API and `Cargo.toml` files, and every "Outside PurRDF" use names items that still exist;
+- the optimization guide and each linked `OPTIMIZATIONS.md` describe the release's
+  measured behavior, hot paths and benches, and every link between the pages resolves.
 
 `make release-tags` refuses to run unless the working tree is clean, the branch
 is `main` and synchronized with `origin/main`, `scripts/check-versions.py`

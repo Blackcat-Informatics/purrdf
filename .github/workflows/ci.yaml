@@ -92,6 +92,9 @@ jobs:
       - name: Enforce workflow supply-chain policy
         run: cargo run -q --locked -p helper-census -- --workflow-security
 
+      - name: Require an optimization guide for every package
+        run: cargo run -q --locked -p helper-census -- --crate-docs
+
       - name: Install the Cargo source policy checker
         run: |
           version=$(sed -n 's/^override CARGO_DENY_VERSION := //p' Makefile)
