@@ -32,8 +32,8 @@ runs:
           *) echo "unsupported Rust standalone target: $target" >&2; exit 1 ;;
         esac
         archive="$archive_dir/$artifact"
-        source="$RUNNER_TEMP/${artifact%.tar.xz}"
-        runtime="$RUNNER_TEMP/rust-1.100.1"
+        source="$archive_dir/${artifact%.tar.xz}"
+        runtime="$archive_dir/rust-1.100.1"
         # release-download: rust-standalone-runtime
         curl --fail --location --proto '=https' --tlsv1.2 --max-time 180 \
           --output "$archive" "https://static.rust-lang.org/dist/2026-11-27/$artifact"
@@ -42,4 +42,4 @@ runs:
         "$source/install.sh" --prefix="$runtime" --disable-ldconfig
         "$runtime/bin/rustc" --version | grep -F 'rustc 1.100.1 '
         "$runtime/bin/cargo" --version | grep -F 'cargo 1.100.1 '
-        printf '%s\n' "$runtime/bin" >> "$GITHUB_PATH"
+        printf '%s\n' "$RUNNER_TEMP/rust-1.100.1/bin" >> "$GITHUB_PATH"
