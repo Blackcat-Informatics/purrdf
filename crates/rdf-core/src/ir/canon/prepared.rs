@@ -776,7 +776,7 @@ pub fn try_canonicalize_prepared_view<D: FallibleDatasetView + ContentIdentified
 ///
 /// # Errors
 /// Exactly [`try_canonicalize_prepared_view`]'s, except that nothing is admitted
-/// to the owned account; the account must still exist, as for the matching entry.
+/// to the owned account; the RDFC-1.0 family still needs the account to exist, as for the matching entry, and the default family does not check it.
 pub fn try_digest_prepared_view<D: FallibleDatasetView + ContentIdentified>(
     view: &D,
     request: CanonRequest<'_>,

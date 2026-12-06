@@ -29,7 +29,7 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   is known. The state is admitted to the caller's owned account and held to the
   bound its documentation states: 42 to 43 bytes per line for the RDFC-1.0 family
   on the measured fixtures, and the document, the labels and a fixed header for
-  the default family, which is 314 to 317 bytes per line.
+  the default family, which is 314 to 317 bytes per line on the first bench scale and 593 to 617 on the second.
 
 ## [5.1.1] - 2026-12-05
 
