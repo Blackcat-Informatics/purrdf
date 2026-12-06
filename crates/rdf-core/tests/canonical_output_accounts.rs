@@ -2636,15 +2636,27 @@ fn a_composite_literal_naming_an_unissued_blank_is_refused() {
     let mut inconsistent = 0;
     for after in 0..64 {
         let view = flickering(&data, &literal, Hostile::Lexical("[_:c]"), after);
-        match rdfc_search(&view, false, &mut selected.fork()) {
+        let mut control = selected.fork();
+        match rdfc_search(&view, false, &mut control) {
             Ok(document) if after == 63 => assert_eq!(document, expected, "past the last read"),
             Ok(_) | Err(CanonError::Read(Refused(_))) => {}
-            Err(CanonError::SourceInconsistent) => inconsistent += 1,
+            Err(CanonError::SourceInconsistent) => {
+                let [receipt] = control.receipts() else {
+                    panic!("after {after}: one receipt");
+                };
+                assert!(!receipt.completed);
+                if receipt.phase == CanonPhase::Output {
+                    inconsistent += 1;
+                }
+            }
             Err(other) => panic!("after {after}: {other:?}"),
         }
         assert_eq!(view.scratch.live(), 0, "after {after}");
     }
-    assert!(inconsistent > 0, "an unissued blank is refused as such");
+    assert!(
+        inconsistent > 0,
+        "an unissued blank is refused during output"
+    );
 }
 
 /// A view that reports a failed read once and then forgets it breaks the
@@ -2785,4 +2797,75 @@ fn a_refused_return_of_the_receipt_charge_is_the_runs_typed_refusal() {
         "a refused return is not a completed run"
     );
     assert_eq!(view.scratch.live(), 0, "the grant returns whole on drop");
+}
+
+// -----------------------------------------------------------------------------
+// A reused control is charged no more than a fresh one.
+// -----------------------------------------------------------------------------
+
+/// The largest summed reservation of one run under the state option on `control`.
+fn receipt_peak(data: &Arc<RdfDataset>, control: &mut CanonicalizationControl<'_>) -> u64 {
+    let view = Recording::with_shared_limit(data, u64::MAX);
+    rdfc_search(&view, false, control).unwrap();
+    view.scratch.max()
+}
+
+/// A control already holding receipts with spare capacity is charged one slot,
+/// not its history, so a ceiling a fresh control passes is passed by it too. A
+/// control whose receipt vector is full is charged the growth, which is more
+/// than a spare slot; a refused growth leaves its receipts as they were.
+#[test]
+fn a_reused_control_is_charged_no_more_than_a_fresh_one() {
+    let data = hostile_ring();
+    let selected = quiet().with_rdfc_search_admission();
+    let held = |runs: usize| {
+        let mut control = selected.fork();
+        for _ in 0..runs {
+            rdfc_search(
+                &Recording::new(&data, u64::MAX, u64::MAX),
+                false,
+                &mut control,
+            )
+            .unwrap();
+        }
+        control
+    };
+    let fresh = receipt_peak(&data, &mut selected.fork());
+    // Five receipts leave a capacity of eight; four fill a capacity of four.
+    let spare = receipt_peak(&data, &mut held(5));
+    let full = receipt_peak(&data, &mut held(4));
+    assert!(spare <= fresh, "history is not charged ({spare} > {fresh})");
+    assert!(full > spare, "growth is charged ({full} <= {spare})");
+
+    for (name, runs, peak) in [("spare", 5, spare), ("full", 4, full)] {
+        let mut control = held(runs);
+        let exact = Recording::with_shared_limit(&data, peak);
+        rdfc_search(&exact, false, &mut control).unwrap();
+        assert_eq!(control.receipts().len(), runs + 1, "{name}");
+        let mut control = held(runs);
+        let tight = Recording::with_shared_limit(&data, peak - 1);
+        assert!(
+            matches!(
+                rdfc_search(&tight, false, &mut control),
+                Err(CanonError::Read(Refused(_)))
+            ),
+            "{name} one byte under"
+        );
+        assert_eq!(tight.scratch.live(), 0, "{name}");
+
+        // A refused slot or growth, before the run starts, leaves the receipts as
+        // they were.
+        let mut control = held(runs);
+        let view = Recording::new(&data, u64::MAX, u64::MAX);
+        view.scratch.refuse_growth.store(1, Ordering::Relaxed);
+        assert!(matches!(
+            rdfc_search(&view, false, &mut control),
+            Err(CanonError::Read(Refused(_)))
+        ));
+        assert_eq!(
+            control.receipts().len(),
+            runs,
+            "{name}: a refusal adds none"
+        );
+    }
 }

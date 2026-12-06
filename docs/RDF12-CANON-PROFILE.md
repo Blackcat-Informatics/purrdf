@@ -512,9 +512,21 @@ default, which keeps the original limit and lifetimes.
 Hashing a related blank, a predicate or a position path of any length builds no
 joined text: the digest input is fed to the hash as it is spelled.
 
-A view that presents a non-IRI predicate or datatype, a blank it did not
-present during collection, or an unresolvable term with no latched failure is
-refused as `CanonError::SourceInconsistent`; the engine does not panic for it.
+A failure the view latches is returned as the run's read error. A view whose
+term resolution fails without latching anything breaks the `DatasetView`
+contract, and the trait's `resolve_if_ready` panics on it; a view that reports
+a latched failure once and then forgets it is refused as
+`CanonError::SourceInconsistent`. The engine also refuses with that error a
+datatype that is not an IRI, a predicate that is not an IRI when a related
+blank's predicate is hashed, a blank it did not present during collection and a
+composite literal that names a blank the search never issued, the last during
+output. A predicate outside related-blank hashing is not checked, so that the
+per-line path carries no extra test.
+
+When the return of the receipt charge is refused, the provider's refusal to return
+the receipt's charge replaces an otherwise successful result with that
+refusal; a run that has already failed keeps its own error, for example
+`CanonError::Stopped`, and records an incomplete receipt.
 Receipt storage of composite operations and of the nested-refinement and
 complete-state runs is fallible but not charged to the search account, and a
 non-RDFC run charges no receipt.

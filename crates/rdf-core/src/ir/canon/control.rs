@@ -567,11 +567,19 @@ impl<'a> CanonicalizationControl<'a> {
         memory: &mut Memory<'_, impl Admission>,
         charge_retained: bool,
     ) -> Result<(), StorageError> {
-        if self.receipts.len() == self.receipts.capacity() || charge_retained {
+        let full = self.receipts.len() == self.receipts.capacity();
+        if !full && charge_retained {
+            // Spare capacity: this run needs one slot, not the history's storage.
+            memory.add_bytes(size_of::<SearchReceipt>())?;
+        } else if full {
             let old = Layout::array::<SearchReceipt>(self.receipts.capacity())
                 .map_err(|_| StorageError::SizeOverflow)?;
             memory.add_bytes(old.size())?;
             memory.reserve_for_push(&mut self.receipts)?;
+            if charge_retained {
+                // Only the growth is this run's; the history was already held.
+                memory.release_bytes(old.size())?;
+            }
         }
         Ok(())
     }
