@@ -66,6 +66,11 @@ Project commitments:
   documentation and issue trackers instead of guessing. Send only the technical
   question, never private data. Write your own code and prose; record what you
   consulted where the repository keeps its sources (`PROVENANCE.md`).
+* **Optimization guides stay current.** A change that adds, removes or alters an
+  optimization, an opt-in, or a performance or memory trade-off of a crate
+  updates that crate's `OPTIMIZATIONS.md`, and `docs/HOW_TO_OPTIMIZE.md` where
+  the summary changes, in the same change. A new crate ships its
+  `OPTIMIZATIONS.md` and a row in that guide's crate table (`helper-census --crate-docs`).
 * **Look before you build.** Consult `helpers-ledger.toml`, the helper census
   and the crate map before writing something new. Prefer an existing home in
   this workspace to a second implementation.

@@ -1,0 +1,99 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# Optimizing `purrdf-sparql-eval`
+
+This crate evaluates the `purrdf-sparql-algebra` algebra over a `DatasetView` in interned
+`TermId` space. The entry type is `NativeSparqlEngine`. See the [README](README.md) for the
+contract; this file covers cost.
+
+## Automatic
+
+- **Interned evaluation.** Constants resolve to a dataset id once; solutions are compared as
+  integers; a computed `FILTER`/`BIND` value that already exists in the dataset is promoted
+  to its interned id.
+- **Plan and join-order caches.** `NativeSparqlEngine::prepare_query` and `query` memoize
+  parsed and admitted plans in a `PlanCache`, and BGP join orders in a separate bounded
+  order cache. Both default to 4096 entries and 64 MiB of charged payload with LRU eviction.
+- **Cost-based BGP ordering.** Basic graph patterns are ordered by estimated cost, not source
+  order (`benches/cost_based_bgp_planner.rs`).
+- **`EXISTS` decorrelation.** With `EvalOptions::exists_memo` (default `true`) the inner
+  pattern of `FILTER (NOT) EXISTS` is evaluated and indexed once per site, then probed per
+  outer row (`benches/exists_decorrelation.rs`).
+- **Ordered parallel fold.** Row loops fork over rayon with a chunk plan from
+  `chunk_len_for_threads`; results keep a deterministic order. `EvalOptions::force_sequential`
+  exists only as a measurement seam.
+- **Pre-binding fast path.** A query that only reads pre-bound variables from the seed row
+  skips the expression walk (`benches/prebind_seed_fast_path.rs`).
+- **Inline solution rows.** A solution row is a `SmallVec` with inline capacity 4, so the
+  common query binds without a per-row heap allocation (`benches/solution_row.rs`).
+- **Streaming joins.** Indexed BGP sources and `VALUES` yield rows directly; `FILTER`, `BIND`,
+  `UNION` and slices forward row units; joins retain their factors and stream the product.
+  `buffering_report()` on a cursor lists the retaining operators selected so far.
+
+## Opt-in
+
+- **Prepared plans.** `prepare_query` / `prepare_algebra` return `Arc<PreparedQuery>`;
+  execute with `query_prepared` (or `query_prepared_view` over any `DatasetView`), passing
+  per-call values as `substitutions: &[(String, TermValue)]`.
+- **Row cursor.** `open_select_cursor` returns a `PreparedSelectCursor` over a
+  `CursorDatasetView`; call `next_row()` until `None`, then `settle()`.
+  `open_select_cursor_fallible_view` is the variant for backends whose reads can fail.
+- **Governors.** `QueryGovernors` has no `Default`; name `UNBOUNDED` or `METERED`, then add
+  `with_fuel`, `with_max_answers`, `with_max_intermediate_cells`, `with_max_scratch_bytes`,
+  `with_max_remote_requests`, `with_max_udf_depth`, `with_stop_signal`. Run with
+  `query_prepared_governed_view`; a trip is a `GovernedOutcome`, not an error, whose
+  `PartialAnswers` is a certified lower bound (`Certain`), a certified upper bound (`AtMost`)
+  or no rows (`Unknown`).
+- **Cache sizing.** `with_plan_cache_limits(CacheLimits { entries, bytes })` and
+  `with_order_cache_limits(..)`, observed through `plan_cache_stats`, `order_cache_stats` and
+  `plan_memory_observer`.
+- **Fixed coordinates.** `QueryOptions::with_now` and `with_entropy_seed` make runs
+  reproducible.
+
+```rust,ignore
+use purrdf_sparql_eval::{NativeSparqlEngine, QueryOptions};
+
+let engine = NativeSparqlEngine::new();
+let plan = engine.prepare_query("SELECT ?s WHERE { ?s ?p ?o }", None)?;
+let result = engine.query_prepared(&dataset, &plan, &[], &QueryOptions::EMPTY)?;
+```
+
+## Maximum throughput
+
+- Prepare once and keep the `Arc<PreparedQuery>`; vary inputs through substitutions rather
+  than formatting new query text. `benches/prepared_reuse.rs` separates cold preparation,
+  cache hits and prepared execution.
+- Keep one engine per worker thread: the engine holds its plan cache in a `RefCell`, so it is
+  not `Sync`, while `Arc<PreparedQuery>` plans and a governor can be shared between
+  worker-local engines.
+- Leave `exists_memo` and `force_sequential` at their defaults.
+- Raise the cache limits when the query corpus exceeds 4096 plans or 64 MiB, and watch
+  `CacheStats` to confirm hits. A zero capacity or oversized plan recomputes.
+- Evaluate over a frozen `RdfDataset` through `query_prepared`; the dataset's indexes serve
+  BGP sources directly.
+- Use `UNBOUNDED` for trusted queries; the typed governed carrier under `UNBOUNDED` is
+  designed to take the same fast path, while `METERED` adds a receipt
+  (`benches/governed_eval.rs` compares them).
+
+## Minimum memory
+
+- Read answers through `open_select_cursor` and settle early or at the end; the cursor holds
+  a suspended execution instead of a materialized answer. `benches/select_cursor_memory.rs`
+  compares completed and cursor modes by allocation (one process per mode).
+- Bound the answer and scratch with `with_max_answers` and `with_max_scratch_bytes`.
+- Shrink `CacheLimits` to cap retained plans; a plan held by a caller stays alive after
+  eviction, so drop `Arc<PreparedQuery>` handles you do not need.
+- `PreparedQuery::retained_size_bytes` and `PlanMemoryObserver` report admitted plan payload;
+  neither is an RSS measurement.
+- `ORDER BY`, aggregation, paths and stateful expressions retain their working sets regardless
+  of the cursor.
+
+## Trade-offs
+
+- Larger caches buy repeat-query speed with retained memory; smaller caches recompute.
+- A cursor lowers peak memory but keeps the dataset view borrowed and a suspended execution
+  alive until dropped or settled; lazy execution charges only the work it performs, so cost
+  counters can differ from a completed run.
+- Governors add charging and checkpoints; finite governors can withdraw tentative rows at a
+  later barrier.
+- Parallel evaluation forks over rayon worker threads; a single-threaded pool gets no gain.

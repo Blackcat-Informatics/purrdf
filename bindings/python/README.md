@@ -959,8 +959,11 @@ must be bytes; an external blob must declare a valid digest. Corruption,
 authentication failures, invalid recognized metadata fields,
 storage failures, RDF errors and non-blob frame refusals remain hard errors.
 
-This export is eager: admitted blobs, codec intermediates, relational rows and
-Parquet files still occupy memory. Logical usage counters describe admission
+`gts_columnar_rows_from_bytes` and `gts_columnar_parquet_from_bytes` are eager:
+admitted blobs, codec intermediates, relational rows and Parquet files occupy
+memory. `gts_to_sqlite`, `gts_to_duckdb` and `gts_to_parquet` stage inline blobs
+in temporary files, and `gts_to_parquet` writes each Parquet chunk to its file as
+it goes. Logical usage counters describe admission
 charges, excluding dataset, frame, index and allocator ownership.
 `max_frame_decoded_bytes` bounds transformed frame decode buffers; raw/direct RDF
 rows and reader CBOR/frame working ownership are outside that charge. Bounded
