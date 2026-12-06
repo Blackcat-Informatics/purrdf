@@ -901,6 +901,65 @@ impl<'s> StepGovernor<'s> {
         self.refused() || self.stopped()
     }
 
+    /// Pay for a consumed base arrangement's lazy index, leaving borrowed layouts alone.
+    fn prepare_owned_object_order<I: TermIdentity, const N: usize>(
+        &mut self,
+        partition: PartitionRef<'_, I, N>,
+        storage: &mut JoinMemory<'_, '_>,
+        pending: &mut Option<(
+            crate::id::PartitionId,
+            Box<crate::store::ObjectReadPreparation>,
+        )>,
+    ) -> Result<bool, StorageError>
+    where
+        Arity<N>: StoreShape<N>,
+    {
+        let JoinMemory::Original(account) = storage else {
+            return Ok(true);
+        };
+        let grant = account.index_grant;
+        if grant == crate::store::ObjectGrant::Resident {
+            return Ok(true);
+        }
+        let relation = partition.arrangement();
+        if pending.is_none()
+            && grant == crate::store::ObjectGrant::Model
+            && self.stop.is_none()
+            && !account.admission().progress_enabled()
+        {
+            crate::store::ObjectReadPreparation::complete_uninterrupted(relation, &mut **account)?;
+            return Ok(true);
+        }
+        if pending.is_none()
+            && relation
+                .batches()
+                .iter()
+                .any(|batch| batch.cold_object_len() != 0)
+        {
+            *pending = Some((
+                partition.id(),
+                account.boxed(crate::store::ObjectReadPreparation::new(grant))?,
+            ));
+        }
+        if let Some((id, frame)) = pending {
+            debug_assert_eq!(*id, partition.id());
+            if !frame.resume_for_read(relation, &mut **account, |cost| {
+                if grant == crate::store::ObjectGrant::Proof && cost != 0 {
+                    debug_assert_eq!(cost, 1, "construction requests one proof credit at a time");
+                    self.charge()
+                } else {
+                    !self.stopped()
+                }
+            })? {
+                return Ok(false);
+            }
+            let (_, frame) = pending.take().expect("prepared object order");
+            drop(frame);
+            account.release_bytes(size_of::<crate::store::ObjectReadPreparation>())?;
+        }
+        Ok(true)
+    }
+
     /// Reserve a candidate; the single refusal sentinel is never expanded.
     #[inline]
     fn charge(&mut self) -> bool {

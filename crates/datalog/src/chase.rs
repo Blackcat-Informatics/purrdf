@@ -131,7 +131,7 @@ use std::num::NonZeroUsize;
 use crate::clause::{ClauseAtom, ClauseTerm, DlClause, HeadDisjunct, HeadForm};
 use crate::cursor::RowPosition;
 use crate::dictionary::try_map_row;
-use crate::id::TermId;
+use crate::id::{PartitionId, TermId};
 use crate::plan::{POSITION_OBJECT, POSITION_SUBJECT, RulePlan};
 use crate::seminaive::{
     BudgetReport, BudgetResource, ChaseJoinBody, ChaseJoinProgress, ChaseJoinRound,
@@ -864,19 +864,28 @@ where
 {
     partitions: PartitionPosition<TermId, N>,
     bound: Bound,
-    active: Option<(crate::id::PartitionId, RowPosition)>,
+    position: HeadScanPosition,
+}
+
+#[derive(Debug)]
+enum HeadScanPosition {
+    Selecting,
+    Preparing(PartitionId, crate::store::ObjectReadPreparation),
+    Rows(PartitionId, RowPosition),
 }
 
 #[derive(Clone, Copy)]
 struct ScanControl<'a> {
     stop: Option<&'a dyn StopSignal>,
     first: bool,
+    source_owns_indexes: bool,
 }
 
 impl ScanControl<'_> {
     const ALL: Self = Self {
         stop: None,
         first: false,
+        source_owns_indexes: false,
     };
 }
 
@@ -919,23 +928,62 @@ where
         Self {
             partitions: PartitionPosition::new(store, ids),
             bound,
-            active: None,
+            position: HeadScanPosition::Selecting,
         }
     }
 
-    fn next(&mut self, store: &RelationStore<TermInterner, N>) -> Option<[TermId; N]> {
+    fn next<A: Admission + ?Sized>(
+        &mut self,
+        store: &RelationStore<TermInterner, N>,
+        control: ScanControl<'_>,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<core::task::Poll<Option<[TermId; N]>>, StorageError> {
+        use core::task::Poll;
+
         loop {
-            if let Some((id, rows)) = self.active.as_mut() {
-                let partition = store.partition_with_id(*id);
-                if let Some((subject, object, _)) = rows.next(partition.arrangement()) {
-                    return Some(partition.row(subject, object));
+            let partition = match &mut self.position {
+                HeadScanPosition::Selecting => {
+                    let Some(partition) = self.partitions.next(store, None) else {
+                        return Ok(Poll::Ready(None));
+                    };
+                    if control.source_owns_indexes && matches!(self.bound, Bound::Object(_)) {
+                        if control.stop.is_none() && !memory.admission().progress_enabled() {
+                            crate::store::ObjectReadPreparation::complete_uninterrupted(
+                                partition.arrangement(),
+                                memory,
+                            )?;
+                        } else {
+                            self.position = HeadScanPosition::Preparing(
+                                partition.id(),
+                                crate::store::ObjectReadPreparation::default(),
+                            );
+                            continue;
+                        }
+                    }
+                    partition
                 }
-            }
-            let partition = self.partitions.next(store, None)?;
-            self.active = Some((
+                HeadScanPosition::Preparing(id, frame) => {
+                    let partition = store.partition_with_id(*id);
+                    if !frame.resume_for_read(partition.arrangement(), memory, |_| {
+                        !is_stopped(control.stop)
+                    })? {
+                        return Ok(Poll::Pending);
+                    }
+                    partition
+                }
+                HeadScanPosition::Rows(id, rows) => {
+                    let partition = store.partition_with_id(*id);
+                    if let Some((subject, object, _)) = rows.next(partition.arrangement()) {
+                        return Ok(Poll::Ready(Some(partition.row(subject, object))));
+                    }
+                    self.position = HeadScanPosition::Selecting;
+                    continue;
+                }
+            };
+            self.position = HeadScanPosition::Rows(
                 partition.id(),
                 RowPosition::new(partition.arrangement(), self.bound),
-            ));
+            );
         }
     }
 }
@@ -1141,7 +1189,11 @@ where
                         if meter.spent() || is_stopped(control.stop) {
                             return Ok(false);
                         }
-                        let Some(row) = scan.next(store) else { break };
+                        let row = match scan.next(store, scan_control, memory)? {
+                            core::task::Poll::Ready(Some(row)) => row,
+                            core::task::Poll::Ready(None) => break,
+                            core::task::Poll::Pending => return Ok(false),
+                        };
                         let output = if scan_control.first {
                             None
                         } else {
@@ -2217,6 +2269,7 @@ where
                 &session.state.store,
                 session.firings.len(),
                 session.passes.as_deref(),
+                session.state.model_terms.is_some(),
             ))
         });
         let stop_inside = session.passes.as_ref().and(stop);
@@ -2410,13 +2463,16 @@ where
         store: &RelationStore<TermInterner, N>,
         count: usize,
         passes: Option<&ChasePasses<'_, N>>,
+        source_owns_indexes: bool,
     ) -> Self {
         let snapshot_end = store.row_slots();
         let range = passes.map_or(0..count, |passes| passes.range(count));
         let start = passes.and_then(|passes| passes.start[passes.pass as usize]);
         let has_new_rows = start.is_none_or(|lo| lo < snapshot_end);
-        let input = (passes.is_some() && has_new_rows && !range.is_empty())
-            .then(|| ChaseJoinRound::new(store, start.unwrap_or(0)));
+        let input = (passes.is_some() && has_new_rows && !range.is_empty()).then(|| {
+            ChaseJoinRound::new(store, start.unwrap_or(0))
+                .with_source_index_ownership(source_owns_indexes)
+        });
         Self {
             firing: range.start,
             end: range.end,
@@ -2663,6 +2719,7 @@ where
                     let control = ScanControl {
                         stop: stop_inside,
                         first: true,
+                        source_owns_indexes: state.model_terms.is_some(),
                     };
                     if !probe
                         .as_mut()
@@ -2756,6 +2813,7 @@ where
                         ScanControl {
                             stop: stop_inside,
                             first: plans.is_some(),
+                            source_owns_indexes: false,
                         },
                         memory,
                     )? {

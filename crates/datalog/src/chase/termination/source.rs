@@ -11,7 +11,7 @@ use super::{
     AnalysisLimits, AnalysisReport, ChaseCertificate, ChaseError, ChaseSchedule, Evidence,
     JointEvidence, JointLaw, Meter, TerminationError, check_joint_fragment, checked_joint,
     copy_existentials, copy_positive_atom, copy_positive_rule, copy_term,
-    joint::source::{WriterProof, reachable_writers},
+    joint::source::{SeedObjectOrders, WriterProof, reachable_writers},
     same_name,
 };
 use crate::chase::{ChaseSession, ChaseTermination};
@@ -193,12 +193,18 @@ where
     check_joint_fragment(program, &mut meter)?;
     let authored = crate::cache::canonical_rule_hash_with_control(program, |n| meter.charge(n))?;
     let snapshot = snapshot_identity(&input, &mut meter)?;
-    let (proof, specialized, specialization, report, verification) = Memory::new(&mut account)
-        .try_scope(|memory| {
-            let writers = reachable_writers(program, &input, memory, &mut meter)?;
+    let (input, proof, specialized, specialization, report, verification) =
+        Memory::new(&mut account).try_scope(move |memory| {
+            let mut input = input;
+            let mut orders = SeedObjectOrders::default();
+            let writers = reachable_writers(program, &input, memory, &mut meter, &mut orders)?;
             let before_analysis = memory.admitted_bytes();
-            let analysis = specialize(program, &input, &writers, memory, &mut meter)?;
-            let analysis_bytes = memory.admitted_bytes() - before_analysis;
+            let before_orders = orders.bytes();
+            let analysis = specialize(program, &input, &writers, memory, &mut meter, &mut orders)?;
+            input.retire_proof_object_orders(memory)?;
+            let analysis_bytes =
+                (memory.admitted_bytes() - before_analysis) - (orders.bytes() - before_orders);
+            orders.release(memory)?;
             let specialized =
                 crate::cache::canonical_rule_hash_with_control(&analysis, |n| meter.charge(n))?;
             let mut receipt = Hasher::new_derive_key("PurRDF source-bound chase specialization v1");
@@ -222,6 +228,7 @@ where
             memory.release_bytes(analysis_bytes)?;
             let retained_bytes = memory.admitted_bytes();
             Ok::<_, TerminationError>((
+                input,
                 proof,
                 specialized,
                 *receipt.finalize().as_bytes(),
@@ -318,11 +325,12 @@ fn specialize<const N: usize, A: Admission + ?Sized>(
     writers: &WriterProof,
     memory: &mut Memory<'_, A>,
     meter: &mut Meter<'_>,
+    orders: &mut SeedObjectOrders,
 ) -> Result<Vec<DlClause<N>>, TerminationError>
 where
     Arity<N>: StoreShape<N>,
 {
-    let round = ChaseJoinRound::new(input, 0).with_analysis_work();
+    let round = ChaseJoinRound::new(input, 0).with_owned_proof();
     let mut analysis = Vec::new();
     for (rule, support) in program.iter().zip(&writers.rules) {
         meter.charge(1)?;
@@ -334,7 +342,7 @@ where
             let copied = copy_positive_rule(rule, memory, meter)?;
             memory.push(&mut analysis, copied)?;
         } else {
-            let factor = exchange::factor(rule, flags, input, memory, meter)?;
+            let factor = exchange::factor(rule, flags, input, memory, meter, orders)?;
             let mut residual = Vec::new();
             for (atom, &immutable) in rule.body().iter().zip(flags) {
                 meter.charge(1)?;
@@ -693,9 +701,20 @@ mod tests {
                 limits: AnalysisLimits::default(),
                 stop: None,
             };
-            let writers = reachable_writers(&program, &input, &mut memory, &mut meter).unwrap();
-            specialize(&program, &input, &writers, &mut memory, &mut meter)
-                .unwrap()
+            let mut orders = SeedObjectOrders::default();
+            let writers =
+                reachable_writers(&program, &input, &mut memory, &mut meter, &mut orders).unwrap();
+            let specialized = specialize(
+                &program,
+                &input,
+                &writers,
+                &mut memory,
+                &mut meter,
+                &mut orders,
+            )
+            .unwrap();
+            orders.release(&mut memory).unwrap();
+            specialized
                 .into_iter()
                 .map(|rule| {
                     let head = rule.head_atoms().next().unwrap();
@@ -752,8 +771,19 @@ mod tests {
             limits: AnalysisLimits::default(),
             stop: None,
         };
-        let writers = reachable_writers(&program, &input, &mut memory, &mut meter).unwrap();
-        let actual = specialize(&program, &input, &writers, &mut memory, &mut meter).unwrap();
+        let mut orders = SeedObjectOrders::default();
+        let writers =
+            reachable_writers(&program, &input, &mut memory, &mut meter, &mut orders).unwrap();
+        let actual = specialize(
+            &program,
+            &input,
+            &writers,
+            &mut memory,
+            &mut meter,
+            &mut orders,
+        )
+        .unwrap();
+        orders.release(&mut memory).unwrap();
         assert!(
             actual
                 .iter()
@@ -1090,16 +1120,116 @@ mod tests {
             sealed.facts().row_count(),
             input.row_count() + sealed.derived().len()
         );
+        // The authored object probe leaves one original position per sealed
+        // seed row under the model's account. A replay of inserts alone does
+        // not exercise that read or allocate its secondary order.
+        let facts = sealed.facts();
+        let seed = facts
+            .partition(
+                facts.term_id(&format!("<{P}>")).unwrap(),
+                facts.term_id("").unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            seed.indexed_count(crate::store::Bound::Object(
+                facts.term_id("<https://example.org/yes>").unwrap()
+            )),
+            Some(input.row_count()),
+        );
+        let seed_index_bytes = input.row_count() * size_of::<usize>();
         assert_eq!(
             live.get(),
             size_of::<SourceBinding>()
                 + size_of_val(sealed.derived())
                 + sealed.derivation_backing_bytes()
                 + 2 * surfaces
-                + model_bytes,
+                + model_bytes
+                + seed_index_bytes,
         );
         drop(sealed);
         assert_eq!(live.get(), 0);
+    }
+
+    #[test]
+    fn shared_immutable_selectors_leave_only_inherited_seed_orders() {
+        use crate::cursor::LendingIterator;
+        use crate::store::Bound;
+
+        const P: &str = "https://example.org/p";
+        const Q: &str = "https://example.org/q";
+        const R: &str = "https://example.org/r";
+        const TARGET: &str = "https://example.org/target";
+        let atom = |predicate| {
+            ClauseAtom::positive(ClauseTerm::var("s"), predicate, ClauseTerm::iri(TARGET))
+        };
+        // The shared subject prevents extraction of an independent selector factor.
+        let program = [DlClause::datalog(atom(R), vec![atom(P), atom(Q)])];
+        let mut input = RelationStore::new();
+        for n in 0..66 {
+            let subject = format!("<https://example.org/node/{n}>");
+            for (predicate, selected) in [(P, [2, 32]), (Q, [32, 45])] {
+                let value = if selected.contains(&n) {
+                    "<https://example.org/target>"
+                } else {
+                    "<https://example.org/other>"
+                };
+                input
+                    .insert(&subject, &format!("<{predicate}>"), value, "")
+                    .unwrap();
+            }
+        }
+        let counts = |source: &RelationStore| {
+            let graph = source.term_id("").unwrap();
+            let bound = Bound::Object(source.term_id("<https://example.org/target>").unwrap());
+            [P, Q].map(|predicate| {
+                source
+                    .partition(source.term_id(&format!("<{predicate}>")).unwrap(), graph)
+                    .unwrap()
+                    .indexed_count(bound)
+            })
+        };
+        let prepare = |seed| {
+            prepare_source_chase(
+                &program,
+                seed,
+                [7; 32],
+                Resident,
+                AnalysisLimits::default(),
+                None,
+            )
+            .unwrap()
+        };
+        assert_eq!(counts(&input), [None, None]);
+        let cold = prepare(input.clone());
+        assert_eq!(counts(&cold.input), [None, None]);
+        let p = input
+            .partition(
+                input.term_id("<https://example.org/p>").unwrap(),
+                input.term_id("").unwrap(),
+            )
+            .unwrap();
+        let mut cursor = p.select(Bound::Object(
+            input.term_id("<https://example.org/target>").unwrap(),
+        ));
+        assert!(cursor.next().is_some());
+        let warm = prepare(input);
+        assert_eq!(counts(&warm.input), [Some(2), None]);
+        assert_eq!(cold.binding(), warm.binding());
+
+        let options = EvalOptions::default();
+        let OwnedSourceChaseAdvance::Complete(owned) =
+            cold.start_owned(&options).unwrap().advance(None).unwrap()
+        else {
+            panic!("the unbounded owned chase completes");
+        };
+        let crate::chase::ChaseProgress::Complete(resident) =
+            warm.start(&options).unwrap().advance(None).unwrap()
+        else {
+            panic!("the unbounded resident chase completes");
+        };
+        assert_eq!(owned.derived().len(), 1);
+        assert_eq!(owned.derived(), resident.derived());
+        assert_eq!(owned.budget().join_steps(), resident.budget().join_steps());
     }
 
     #[test]

@@ -273,6 +273,7 @@ mod tests {
         let control = ScanControl {
             stop: None,
             first: true,
+            source_owns_indexes: false,
         };
         for (admit_growth, width) in [(false, 2), (true, 2), (true, INLINE_BINDING_SLOTS + 1)] {
             let mut account = Ceiling(usize::MAX);
@@ -310,5 +311,75 @@ mod tests {
             );
             assert_eq!(memory.admitted_bytes(), 0);
         }
+    }
+
+    #[test]
+    fn owned_general_head_admits_a_sealed_object_probe_before_witness_selection() {
+        use crate::store::Bound;
+
+        let mut store = RelationStore::new();
+        let predicate = "<https://example.org/p>";
+        let target = "<https://example.org/target>";
+        for index in 0..66 {
+            let object = if index == 31 {
+                target
+            } else {
+                "<https://example.org/other>"
+            };
+            store
+                .insert(
+                    &format!("<https://example.org/node/{index}>"),
+                    predicate,
+                    object,
+                    "",
+                )
+                .unwrap();
+        }
+        let partition = store
+            .partition(
+                store.term_id(predicate).unwrap(),
+                store.term_id("").unwrap(),
+            )
+            .unwrap();
+        let bound = Bound::Object(store.term_id(target).unwrap());
+        let constant = |value| Position::Constant(Cow::Borrowed(value));
+        let atoms = [HeadAtom([
+            Position::Slot { index: 0, first: 0 },
+            constant(predicate),
+            constant(target),
+            constant(""),
+        ])];
+        let control = ScanControl {
+            stop: None,
+            first: true,
+            source_owns_indexes: true,
+        };
+        let mut account = Ceiling(0);
+        let mut memory = Memory::new(&mut account);
+        let mut meter = StepMeter::new(1);
+        let mut join =
+            JoinFrame::from_seed(HeadRow::from_slots(1, [None].into_iter(), &mut memory).unwrap());
+        assert_eq!(
+            join.advance(&atoms, &store, &mut meter, control, &mut memory),
+            Err(StorageError::AdmissionFailed)
+        );
+        assert_eq!(partition.indexed_count(bound), None);
+        assert_eq!(meter.consumed, 0);
+
+        memory.admission_mut().0 = usize::MAX;
+        let mut join =
+            JoinFrame::from_seed(HeadRow::from_slots(1, [None].into_iter(), &mut memory).unwrap());
+        assert!(
+            join.advance(&atoms, &store, &mut meter, control, &mut memory)
+                .unwrap()
+        );
+        assert!(join.satisfied());
+        assert_eq!(meter.consumed, 1);
+        assert_eq!(partition.indexed_count(bound), Some(1));
+        join.release::<HeadAtom<'_, 4>, _>(&mut memory).unwrap();
+        let retained = memory.admitted_bytes();
+        assert!(retained > 0);
+        drop(store);
+        memory.release_bytes(retained).unwrap();
     }
 }

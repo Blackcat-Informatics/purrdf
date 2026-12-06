@@ -6,10 +6,133 @@
 use super::{ANY, Adjacency, Constant, FRESH, Horn, Network, Position, Reach, constants, locate};
 use crate::chase::termination::{Meter, TerminationError};
 use crate::clause::{ClauseAtom, DlClause};
-use crate::cursor::LendingIterator;
-use crate::id::TermId;
-use crate::store::{Arity, Bound, RelationStore, StoreShape, TermInterner};
+use crate::cursor::visit_source_rows;
+use crate::id::{PartitionId, TermId};
+use crate::store::{Arity, Bound, PartitionRef, RelationStore, StoreShape, TermInterner};
+use purrdf_core::FastMap;
+use purrdf_core::hash::reserve_map_with_retained_memory;
 use purrdf_lex::allocation::{Admission, Memory, StorageError};
+
+#[derive(Default)]
+struct ObjectDemand {
+    cold_cells: u64,
+    cold_visits: u64,
+    orders: Vec<Vec<usize>>,
+}
+
+/// Temporary object orders shared by the proof's selectors, not memoized in the
+/// resident seed. Keep the common one-partition demand counter inline.
+#[derive(Default)]
+pub(in crate::chase::termination) struct SeedObjectOrders {
+    first: Option<(PartitionId, ObjectDemand)>,
+    rest: FastMap<PartitionId, ObjectDemand>,
+    map_bytes: usize,
+    order_bytes: usize,
+}
+
+impl SeedObjectOrders {
+    fn for_partition<const N: usize, A: Admission + ?Sized>(
+        &mut self,
+        partition: PartitionRef<'_, TermId, N>,
+        memory: &mut Memory<'_, A>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Option<&mut ObjectDemand>, TerminationError>
+    where
+        Arity<N>: StoreShape<N>,
+    {
+        let batches = partition.arrangement().batches();
+        if batches.is_empty() {
+            return Ok(None);
+        }
+        let count_cold = |meter: &mut Meter<'_>| {
+            let mut cells = 0u64;
+            for batch in batches {
+                meter.charge(1)?;
+                cells = cells.saturating_add(batch.cold_object_len() as u64);
+            }
+            Ok::<_, TerminationError>(cells)
+        };
+        meter.charge(1)?;
+        let id = partition.id();
+        let pending = if self.first.as_ref().is_some_and(|(first, _)| *first == id)
+            || self.rest.contains_key(&id)
+        {
+            None
+        } else {
+            let cold_cells = count_cold(meter)?;
+            if cold_cells == 0 {
+                return Ok(None);
+            }
+            Some(ObjectDemand {
+                cold_cells,
+                ..ObjectDemand::default()
+            })
+        };
+        let mut pending = pending;
+        let (first, demand) = self
+            .first
+            .get_or_insert_with(|| (id, pending.take().expect("the first cold partition is new")));
+        let demand = if *first == id {
+            demand
+        } else {
+            if !self.rest.contains_key(&id) {
+                let required = self
+                    .rest
+                    .len()
+                    .checked_add(1)
+                    .ok_or(StorageError::SizeOverflow)?;
+                reserve_map_with_retained_memory(
+                    &mut self.rest,
+                    &mut self.map_bytes,
+                    required,
+                    memory,
+                )?;
+            }
+            self.rest
+                .entry(id)
+                .or_insert_with(|| pending.expect("a missing partition is cold"))
+        };
+        if demand.cold_cells == 0 {
+            return Ok(None);
+        }
+        // Wait until probes have examined the equivalent of two full cold scans.
+        // Cheap first hits do not justify constructing the full order.
+        if demand.orders.is_empty() && demand.cold_visits >= demand.cold_cells.saturating_mul(2) {
+            // A shared join may have built a resident order since the first probe.
+            demand.cold_cells = count_cold(meter)?;
+            if demand.cold_cells == 0 {
+                return Ok(None);
+            }
+            let before = memory.admitted_bytes();
+            demand.orders = meter.native(memory, |memory| {
+                memory.scope(|memory| {
+                    let mut orders = Vec::new();
+                    memory.reserve(&mut orders, batches.len())?;
+                    for batch in batches {
+                        memory.admission_mut().checkpoint(1)?;
+                        orders.push(batch.source_object_order(memory)?);
+                    }
+                    Ok(orders)
+                })
+            })?;
+            self.order_bytes += memory.admitted_bytes() - before;
+        }
+        Ok(Some(demand))
+    }
+
+    pub(in crate::chase::termination) const fn bytes(&self) -> usize {
+        self.map_bytes + self.order_bytes
+    }
+
+    pub(in crate::chase::termination) fn release<A: Admission + ?Sized>(
+        self,
+        memory: &mut Memory<'_, A>,
+    ) -> Result<(), StorageError> {
+        let bytes = self.bytes();
+        drop(self);
+        memory.release_bytes(bytes)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(in crate::chase::termination) struct RuleSupport {
@@ -33,6 +156,7 @@ pub(in crate::chase::termination) fn reachable_writers<const N: usize, A: Admiss
     source: &RelationStore<TermInterner, N>,
     memory: &mut Memory<'_, A>,
     meter: &mut Meter<'_>,
+    orders: &mut SeedObjectOrders,
 ) -> Result<WriterProof, TerminationError>
 where
     Arity<N>: StoreShape<N>,
@@ -53,7 +177,7 @@ where
         for atom in clause.body() {
             meter.charge(1)?;
             let node = network.node(1, memory)?;
-            if seed_support(source, atom, memory, meter)? {
+            if scan_seed(source, atom, memory, meter, orders, |_, _, _| Ok(true))? {
                 memory.push(&mut seeds, node)?;
             }
             memory.push(&mut network.arcs, (node, gate))?;
@@ -160,18 +284,6 @@ fn pattern<const N: usize>(
     })
 }
 
-fn seed_support<const N: usize, A: Admission + ?Sized>(
-    source: &RelationStore<TermInterner, N>,
-    atom: &ClauseAtom<N>,
-    memory: &mut Memory<'_, A>,
-    meter: &mut Meter<'_>,
-) -> Result<bool, TerminationError>
-where
-    Arity<N>: StoreShape<N>,
-{
-    scan_seed(source, atom, memory, meter, |_, _, _| Ok(true))
-}
-
 /// Visit exact native matches without allocating a binding per row. A true
 /// visitor result finishes the scan; a refused visit never proves anything.
 pub(in crate::chase::termination) fn scan_seed<const N: usize, A: Admission + ?Sized>(
@@ -179,6 +291,7 @@ pub(in crate::chase::termination) fn scan_seed<const N: usize, A: Admission + ?S
     atom: &ClauseAtom<N>,
     memory: &mut Memory<'_, A>,
     meter: &mut Meter<'_>,
+    orders: &mut SeedObjectOrders,
     mut visit: impl FnMut(
         [TermId; N],
         &mut Memory<'_, A>,
@@ -218,19 +331,165 @@ where
     meter.charge(1)?;
     let mut partitions = crate::store::PartitionPosition::new(source, ids);
     while let Some(partition) = partitions.next_with_charge(source, None, || meter.charge(1))? {
-        let mut rows = partition.select(bound);
-        while let Some((subject, object, _)) = rows.next() {
-            meter.charge(1)?;
-            let row = partition.row(subject, object);
-            if same
-                .iter()
-                .enumerate()
-                .all(|(slot, earlier)| earlier.is_none_or(|earlier| row[slot] == row[earlier]))
-                && visit(row, memory, meter)?
-            {
-                return Ok(true);
-            }
+        let demand = if matches!(bound, Bound::Object(_)) {
+            orders.for_partition(partition, memory, meter)?
+        } else {
+            None
+        };
+        let mut cold_visits = 0;
+        let matched =
+            visit_source_rows(
+                partition.arrangement(),
+                bound,
+                demand
+                    .as_ref()
+                    .map_or(&[], |demand| demand.orders.as_slice()),
+                meter,
+                &mut cold_visits,
+                |(subject, object, _), meter| {
+                    let row = partition.row(subject, object);
+                    if same.iter().enumerate().all(|(slot, earlier)| {
+                        earlier.is_none_or(|earlier| row[slot] == row[earlier])
+                    }) {
+                        visit(row, memory, meter)
+                    } else {
+                        Ok(false)
+                    }
+                },
+            )?;
+        if let Some(demand) = demand {
+            demand.cold_visits = demand.cold_visits.saturating_add(cold_visits);
+        }
+        if matched {
+            return Ok(true);
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chase::termination::AnalysisLimits;
+    use crate::clause::ClauseTerm;
+    use purrdf_lex::allocation::Ceiling;
+
+    #[test]
+    fn admission_probes_a_cold_object_without_materializing_an_index() {
+        const PREDICATE: &str = "https://example.org/p";
+        const TARGET: &str = "https://example.org/target";
+        const ABSENT: &str = "https://example.org/absent";
+        const OTHER: &str = "https://example.org/other";
+        const EMPTY: [[TermId; 4]; 0] = [];
+        let mut seed = RelationStore::<TermInterner>::new();
+        for i in 0..130 {
+            let object = if matches!(i, 63 | 127 | 129) {
+                "<https://example.org/target>"
+            } else {
+                "<https://example.org/other>"
+            };
+            seed.insert(
+                &format!("<https://example.org/s/{i}>"),
+                "<https://example.org/p>",
+                object,
+                RelationStore::DEFAULT_GRAPH,
+            )
+            .unwrap();
+        }
+        // The absent object is known to the dictionary, but not to this partition.
+        seed.insert(
+            "<https://example.org/warmup>",
+            "<https://example.org/unrelated>",
+            "<https://example.org/absent>",
+            RelationStore::DEFAULT_GRAPH,
+        )
+        .unwrap();
+        let partition = seed
+            .partition(
+                seed.term_id("<https://example.org/p>").unwrap(),
+                seed.term_id(RelationStore::DEFAULT_GRAPH).unwrap(),
+            )
+            .unwrap();
+        let bound = Bound::Object(seed.term_id("<https://example.org/target>").unwrap());
+        let run =
+            |object, work, memory: &mut Memory<'_, Ceiling>, orders: &mut SeedObjectOrders| {
+                let mut matches = Vec::new();
+                let atom =
+                    ClauseAtom::positive(ClauseTerm::var("s"), PREDICATE, ClauseTerm::iri(object));
+                let mut meter = Meter {
+                    work: 0,
+                    limits: AnalysisLimits { work },
+                    stop: None,
+                };
+                let result = scan_seed(&seed, &atom, memory, &mut meter, orders, |row, _, _| {
+                    matches.push(row);
+                    Ok(false)
+                });
+                (result, meter.work, matches)
+            };
+        let mut ceiling = Ceiling(usize::MAX);
+        let mut memory = Memory::new(&mut ceiling);
+        let mut orders = SeedObjectOrders::default();
+        let (result, cold_work, cold) = run(TARGET, u64::MAX, &mut memory, &mut orders);
+        assert!(!result.unwrap());
+        assert_eq!(cold.len(), 3);
+        assert_eq!(partition.indexed_count(bound), None);
+        let (result, _, prefix) = run(
+            TARGET,
+            cold_work - 1,
+            &mut memory,
+            &mut SeedObjectOrders::default(),
+        );
+        assert!(matches!(
+            result,
+            Err(TerminationError::WorkExhausted { .. })
+        ));
+        assert_eq!(prefix, cold[..2]);
+        let (result, absent_work, absent) = run(ABSENT, u64::MAX, &mut memory, &mut orders);
+        assert!(!result.unwrap());
+        assert_eq!(absent, EMPTY);
+        assert!(absent_work >= 130, "nonmatching positions must be metered");
+        assert_eq!(partition.indexed_count(bound), None);
+        memory.admission_mut().0 = 256;
+        let (result, _, prefix) = run(TARGET, u64::MAX, &mut memory, &mut orders);
+        assert!(matches!(
+            result,
+            Err(TerminationError::Storage(StorageError::AdmissionFailed))
+        ));
+        assert_eq!(prefix, EMPTY);
+        assert_eq!(memory.admitted_bytes(), 0);
+        assert_eq!(partition.indexed_count(bound), None);
+        memory.admission_mut().0 = usize::MAX;
+        let (result, _, indexed) = run(TARGET, u64::MAX, &mut memory, &mut orders);
+        assert!(!result.unwrap());
+        assert_eq!(indexed, cold);
+        assert!(orders.bytes() > 0);
+        assert_eq!(memory.admitted_bytes(), orders.bytes());
+        assert_eq!(partition.indexed_count(bound), None);
+        orders.release(&mut memory).unwrap();
+        assert_eq!(memory.admitted_bytes(), 0);
+        let mut late = SeedObjectOrders::default();
+        for _ in 0..2 {
+            let (result, _, matching) = run(TARGET, u64::MAX, &mut memory, &mut late);
+            assert!(!result.unwrap());
+            assert_eq!(matching, cold);
+        }
+        // Warm every original batch to compare the indexed and cold streams.
+        let mut rows = partition.select(bound);
+        while crate::cursor::LendingIterator::next(&mut rows).is_some() {}
+        let mut orders = SeedObjectOrders::default();
+        memory.admission_mut().0 = 256;
+        let (result, warm_work, matching) = run(TARGET, u64::MAX, &mut memory, &mut late);
+        assert!(!result.unwrap());
+        assert_eq!(matching, cold);
+        assert!(warm_work < cold_work);
+        assert_eq!(late.bytes(), 0);
+        for _ in 0..4 {
+            let (result, _, warm) = run(OTHER, u64::MAX, &mut memory, &mut orders);
+            assert!(!result.unwrap());
+            assert_eq!(warm.len(), 127);
+        }
+        assert_eq!(orders.bytes(), 0);
+        assert_eq!(memory.admitted_bytes(), 0);
+    }
 }

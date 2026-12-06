@@ -399,7 +399,7 @@ fn pending_fanout(fanout: usize) {
     prepared.close().unwrap();
 }
 
-fn owned_model(rows: usize) {
+fn owned_model(rows: usize, cold: bool) {
     struct Account<'a> {
         live: &'a Cell<usize>,
         peak: &'a Cell<usize>,
@@ -413,13 +413,24 @@ fn owned_model(rows: usize) {
         }
     }
 
-    let program = [DlClause::datalog(unary("x", REACH), vec![unary("x", NEED)])];
+    let mut program = vec![DlClause::datalog(unary("x", REACH), vec![unary("x", NEED)])];
+    if cold {
+        // A reachable writer keeps the runtime selector in the original rule.
+        program.push(DlClause::datalog(unary("x", NEED), vec![unary("x", NEED)]));
+    }
     let mut input = RelationStore::new();
     let body = format!("<{NEED}>");
     let value = format!("<{VALUE}>");
     for index in 0..rows {
         let subject = format!("<https://example.org/row/{index}>");
-        input.insert(&subject, &body, &value, "").unwrap();
+        let other = ["<https://example.org/b>", "<https://example.org/a>"];
+        let selected = index % 8 == 0;
+        let object = if cold && !selected {
+            other[index % 2]
+        } else {
+            &value
+        };
+        input.insert(&subject, &body, object, "").unwrap();
         if index % 8 == 0 {
             input
                 .insert(
@@ -457,10 +468,11 @@ fn owned_model(rows: usize) {
         panic!("the model has no caller stop");
     };
     let allocation = window.close();
-    assert_eq!(model.derived().len(), rows);
-    assert_eq!(model.facts().row_count(), seed_rows + rows);
+    let expected = if cold { rows.div_ceil(8) } else { rows };
+    assert_eq!(model.derived().len(), expected);
+    assert_eq!(model.facts().row_count(), seed_rows + expected);
     println!(
-        "owned-model rows={rows} join_work={} admitted_retained={} admitted_peak={} {allocation}",
+        "owned-model rows={rows} cold={cold} join_work={} admitted_retained={} admitted_peak={} {allocation}",
         model.budget().join_steps(),
         live.get(),
         peak.get(),
@@ -483,6 +495,7 @@ fn main() {
             | "source-exchange"
             | "pending-fanout"
             | "owned-model"
+            | "owned-cold-object"
             | "interleaved"
             | "datalog-first"),
         ) => {
@@ -502,7 +515,8 @@ fn main() {
                 "source-pairs" => source_pairs(size, false),
                 "source-exchange" => source_pairs(size, true),
                 "pending-fanout" => pending_fanout(size),
-                "owned-model" => owned_model(size),
+                "owned-model" => owned_model(size, false),
+                "owned-cold-object" => owned_model(size, true),
                 "interleaved" => schedule(size, Some(ChaseSchedule::Interleaved)),
                 _ => schedule(size, Some(ChaseSchedule::DatalogFirstV1)),
             }

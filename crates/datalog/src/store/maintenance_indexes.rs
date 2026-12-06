@@ -3,11 +3,12 @@
 
 //! Pausable original partition directory and object-index preparation.
 
+#[cfg(test)]
+use super::index;
 use super::{
-    Admission, Arity, DictionaryError, Infallible, Memory, ObjectIndex, RelationStore, StoreShape,
-    TermDictionary, directory, index,
+    Admission, Arity, DictionaryError, Memory, ObjectIndex, RelationStore, StoreShape,
+    TermDictionary, directory, object_order::ObjectOrderPreparation,
 };
-use purrdf_lex::walk::HeapSortFrame;
 
 #[derive(Default)]
 enum Phase {
@@ -23,8 +24,7 @@ pub(crate) struct Preparation {
     phase: Phase,
     slot: usize,
     batch: usize,
-    permutation: Vec<usize>,
-    sort: Option<HeapSortFrame>,
+    object_order: ObjectOrderPreparation,
     relation_admitted: bool,
     unit_admitted: bool,
     retired: usize,
@@ -153,50 +153,22 @@ impl Preparation {
                                 }
                                 self.unit_admitted = true;
                             }
-                            if batch.object_index.get().is_some_and(|index| index.admitted) {
+                            if batch
+                                .object_index
+                                .get()
+                                .is_some_and(|index| index.grant != super::ObjectGrant::Resident)
+                            {
                                 self.batch += 1;
                                 self.unit_admitted = false;
                                 continue;
                             }
-                            crate::allocation::reserve_array_in(
-                                &mut self.permutation,
+                            if !self.object_order.resume(
+                                batch,
                                 memory,
                                 &mut self.retired,
-                                |values, memory| memory.reserve(values, batch.len()),
-                            )?;
-                            while self.permutation.len() < batch.len() {
-                                if !allow(1) {
-                                    return Ok(false);
-                                }
-                                let index = self.permutation.len();
-                                self.permutation.push(
-                                    batch
-                                        .object_index
-                                        .get()
-                                        .map_or(index, |original| original.perm[index]),
-                                );
-                            }
-                            if batch.object_index.get().is_none() {
-                                let sort = self.sort.get_or_insert_with(|| {
-                                    HeapSortFrame::new(self.permutation.len())
-                                });
-                                let complete = sort
-                                    .resume(
-                                        &mut self.permutation,
-                                        |&left, &right| {
-                                            Ok::<_, Infallible>(index::compare_row_positions(
-                                                left,
-                                                right,
-                                                &[batch.data.column(0), batch.data.column(1)],
-                                                &[1, 0],
-                                            ))
-                                        },
-                                        || allow(1),
-                                    )
-                                    .unwrap_or_else(|never| match never {});
-                                if !complete {
-                                    return Ok(false);
-                                }
+                                &mut |_, cost| allow(cost),
+                            )? {
+                                return Ok(false);
                             }
                             if !allow(1) {
                                 return Ok(false);
@@ -209,12 +181,11 @@ impl Preparation {
                             batch
                                 .object_index
                                 .set(ObjectIndex {
-                                    perm: core::mem::take(&mut self.permutation),
-                                    admitted: true,
+                                    perm: self.object_order.finish(),
+                                    grant: super::ObjectGrant::Model,
                                 })
                                 .expect("original object permutation publication");
                             drop(previous);
-                            self.sort = None;
                             self.batch += 1;
                             self.unit_admitted = false;
                         }
@@ -366,7 +337,10 @@ mod tests {
                 for relation in &store.relations {
                     for batch in &relation.batches {
                         let permutation = &batch.object_index.get().unwrap().perm;
-                        assert!(batch.object_index.get().unwrap().admitted);
+                        assert_eq!(
+                            batch.object_index.get().unwrap().grant,
+                            super::super::ObjectGrant::Model
+                        );
                         assert!(permutation.windows(2).all(|pair| {
                             index::compare_row_positions(
                                 pair[0],
