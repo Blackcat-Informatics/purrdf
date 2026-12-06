@@ -19,7 +19,7 @@ def main() -> None:
         if name:
             manifest = ROOT / Path(name.decode()).parent / "Cargo.toml"
             subprocess.run(
-                ["cargo", "fetch", "--locked", "--manifest-path", str(manifest)],
+                ["env", "CARGO_NET_OFFLINE=false", "cargo", "fetch", "--locked", "--manifest-path", str(manifest)],
                 cwd=ROOT,
                 check=True,
             )

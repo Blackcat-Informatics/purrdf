@@ -272,7 +272,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-cdt"
-version = "5.1.0"
+version = "5.1.1"
 dependencies = [
  "purrdf-events",
  "purrdf-hash",
@@ -283,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-core"
-version = "5.1.0"
+version = "5.1.1"
 dependencies = [
  "purrdf-cdt",
  "purrdf-deflate",
@@ -299,28 +299,28 @@ dependencies = [
 
 [[package]]
 name = "purrdf-deflate"
-version = "5.1.0"
+version = "5.1.1"
 dependencies = [
  "purrdf-hash",
 ]
 
 [[package]]
 name = "purrdf-ed25519"
-version = "5.1.0"
+version = "5.1.1"
 dependencies = [
  "purrdf-hash",
 ]
 
 [[package]]
 name = "purrdf-events"
-version = "5.1.0"
+version = "5.1.1"
 dependencies = [
  "purrdf-hash",
 ]
 
 [[package]]
 name = "purrdf-gts"
-version = "5.1.0"
+version = "5.1.1"
 dependencies = [
  "aes-gcm",
  "aes-gcm-siv",
@@ -346,11 +346,11 @@ dependencies = [
 
 [[package]]
 name = "purrdf-hash"
-version = "5.1.0"
+version = "5.1.1"
 
 [[package]]
 name = "purrdf-iri"
-version = "5.1.0"
+version = "5.1.1"
 dependencies = [
  "purrdf-hash",
  "purrdf-lex",
@@ -358,14 +358,14 @@ dependencies = [
 
 [[package]]
 name = "purrdf-lex"
-version = "5.1.0"
+version = "5.1.1"
 dependencies = [
  "purrdf-hash",
 ]
 
 [[package]]
 name = "purrdf-stack"
-version = "5.1.0"
+version = "5.1.1"
 dependencies = [
  "libc",
  "purrdf-hash",
@@ -374,7 +374,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-xsd"
-version = "5.1.0"
+version = "5.1.1"
 dependencies = [
  "purrdf-hash",
  "purrdf-lex",
@@ -382,7 +382,7 @@ dependencies = [
 
 [[package]]
 name = "purrdf-zstd"
-version = "5.1.0"
+version = "5.1.1"
 dependencies = [
  "purrdf-hash",
  "purrdf-lex",

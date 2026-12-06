@@ -15,6 +15,10 @@ runs:
         VERIFIED_RUST_TARGET: ${{ inputs.target }}
       run: |
         set -euo pipefail
+        # A Windows runner temp path begins with a drive letter, which tar reads as a
+        # remote host name; the POSIX form of the directory has none.
+        archive_dir="$RUNNER_TEMP"
+        if command -v cygpath >/dev/null; then archive_dir="$(cygpath -u "$RUNNER_TEMP")"; fi
         target="$VERIFIED_RUST_TARGET"
         case "$target" in
           x86_64-unknown-linux-gnu) artifact=rust-1.100.1-x86_64-unknown-linux-gnu.tar.xz digest=cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea ;;
@@ -27,15 +31,15 @@ runs:
           aarch64-pc-windows-msvc) artifact=rust-1.100.1-aarch64-pc-windows-msvc.tar.xz digest=4d321c58c387ad06b3a142820172b34ce6693fc3905265cb70a1dcee79ecc6ee ;;
           *) echo "unsupported Rust standalone target: $target" >&2; exit 1 ;;
         esac
-        archive="$RUNNER_TEMP/$artifact"
-        source="$RUNNER_TEMP/${artifact%.tar.xz}"
-        runtime="$RUNNER_TEMP/rust-1.100.1"
+        archive="$archive_dir/$artifact"
+        source="$archive_dir/${artifact%.tar.xz}"
+        runtime="$archive_dir/rust-1.100.1"
         # release-download: rust-standalone-runtime
         curl --fail --location --proto '=https' --tlsv1.2 --max-time 180 \
           --output "$archive" "https://static.rust-lang.org/dist/2026-11-27/$artifact"
         test "$(openssl dgst -sha256 -r "$archive" | awk '{print $1}')" = "$digest"
-        tar -xJf "$archive" -C "$RUNNER_TEMP"
+        tar -xJf "$archive" -C "$archive_dir"
         "$source/install.sh" --prefix="$runtime" --disable-ldconfig
         "$runtime/bin/rustc" --version | grep -F 'rustc 1.100.1 '
         "$runtime/bin/cargo" --version | grep -F 'cargo 1.100.1 '
-        printf '%s\n' "$runtime/bin" >> "$GITHUB_PATH"
+        printf '%s\n' "$RUNNER_TEMP/rust-1.100.1/bin" >> "$GITHUB_PATH"

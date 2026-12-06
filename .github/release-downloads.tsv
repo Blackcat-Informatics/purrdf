@@ -10,7 +10,7 @@ npm package dependencies	npm-dependencies	.github/workflows/release-npm.yaml	npm
 Rust package dependencies	rust-dependencies	.github/workflows/release-npm.yaml	make wasm-pkg	lockfile	Cargo.lock
 Cargo release packaging	cargo-packaging	.github/workflows/release-cargo.yaml	cargo package --locked	lockfile	Cargo.lock
 Cargo native release dependencies	cargo-native-dependencies	.github/workflows/release-cargo.yaml	cargo fetch --locked	lockfile	Cargo.lock
-Cargo WebAssembly release dependencies	cargo-wasm-dependencies	.github/workflows/release-cargo.yaml	cargo fetch --locked --target wasm32-unknown-unknown	lockfile	Cargo.lock
+Cargo WebAssembly release dependencies	cargo-wasm-dependencies	.github/workflows/release-cargo.yaml	cargo fetch --locked	lockfile	Cargo.lock
 Cargo packaging dependencies	cargo-prepare-dependencies	.github/workflows/release-cargo.yaml	cargo fetch --locked	lockfile	Cargo.lock
 Cargo publish verification dependencies	cargo-publish-verification	.github/workflows/release-cargo.yaml	bash scripts/publish-release-crates.sh	lockfile	Cargo.lock
 cargo-c	cargo-c	.github/workflows/release-cargo.yaml	cargo-c/${cargo_c_version}/download	sha256	765f70795ad88866c93a6d2e0bed10131ff87596a228891337b9a2d9ceab8b10
@@ -19,8 +19,8 @@ Python publisher dependencies (qualification build)	python-publisher-qualificati
 Python build backends (qualification distributions)	python-build-backends	.github/workflows/qualify-python-release.yaml	uv pip sync --python	lockfile	scripts/python-build-requirements.txt
 Python build backends (Linux wheels)	python-linux-wheel-build-backends	.github/workflows/qualify-python-release.yaml	uv pip sync --python	lockfile	scripts/python-build-requirements.txt
 Python build backends (native wheels)	python-native-wheel-build-backends	.github/workflows/qualify-python-release.yaml	uv pip sync --python	lockfile	scripts/python-build-requirements.txt
-Python Linux wheel Cargo dependencies	python-linux-wheel-cargo-dependencies	.github/workflows/qualify-python-release.yaml	--manifest-path "$PURRDF_RELEASE_SOURCE/Cargo.toml"	source-lock	Cargo.lock|$PURRDF_RELEASE_SOURCE
-Python native wheel Cargo dependencies	python-native-wheel-cargo-dependencies	.github/workflows/qualify-python-release.yaml	--manifest-path "$PURRDF_RELEASE_SOURCE/Cargo.toml"	source-lock	Cargo.lock|$PURRDF_RELEASE_SOURCE
+Python Linux wheel Cargo dependencies	python-linux-wheel-cargo-dependencies	.github/workflows/qualify-python-release.yaml	scripts/fetch-locked-deps.py	source-lock	Cargo.lock|$PURRDF_RELEASE_SOURCE
+Python native wheel Cargo dependencies	python-native-wheel-cargo-dependencies	.github/workflows/qualify-python-release.yaml	scripts/fetch-locked-deps.py	source-lock	Cargo.lock|$PURRDF_RELEASE_SOURCE
 Python publisher dependencies (qualification assembly)	python-publisher-qualification-assemble	.github/workflows/qualify-python-release.yaml	uv pip sync --python	lockfile	scripts/python-publisher-requirements.txt
 Digest-pinned Python wheel policy image	python-policy-image	.github/workflows/qualify-python-release.yaml	$POLICY_IMAGE	digest-lock	.github/python-wheel-targets.json
 Python publisher dependencies (main release)	python-publisher-release-main	.github/workflows/release-pypi.yaml	uv pip sync --python	lockfile	scripts/python-publisher-requirements.txt

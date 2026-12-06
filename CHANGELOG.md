@@ -6,7 +6,21 @@ breaking change bumps the major version, a minor bump is additive, and a patch
 bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
 0.x.
 
-## [Unreleased]
+## [5.1.1] - 2026-12-05
+
+### Query fix
+
+- Fix a compile failure in downstream crates that use `purrdf-sparql-eval`
+  `5.1.0` with deeply nested dataset view types. Instantiating the ordered
+  chunk workers over such a view overflowed the trait solver in the
+  downstream crate's test targets. The workers now take their callbacks as
+  trait objects, so rayon's job types no longer name every layer of the
+  caller's closures. Chunk geometry, ordered merge and error selection are
+  unchanged, and the cost is three dynamic calls per chunk. A regression
+  target compiles and runs a view composed 96 layers deep through the
+  Cartesian drain, GROUP BY and same-term FILTER paths under the default
+  recursion limit. Upgrade to `5.1.1` rather than pinning around the
+  overflow.
 
 ### Security and native interfaces
 
@@ -14,6 +28,125 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   host surface. The additive C entry point moves the C ABI from 0.21 to 0.22;
   existing GTS import entry points retain their unauthenticated compatibility
   behavior.
+- Host-backed SPARQL effects offer a versioned secure network policy with a
+  deny-by-default service catalog. Fixed and variable service targets, load
+  sources and visible redirect hops are authorized before the host exchange.
+  Existing callers that omit both catalog and profile keep the unrestricted
+  compatibility behavior, and new callers can name that decision explicitly.
+  The Rust and WebAssembly documentation states the host's responsibility for
+  address filtering, rebinding, redirects, credentials, timeouts and response
+  bounds.
+- Release and workflow hardening binds tagged release source checkouts to the
+  triggering commit and the historical Python backfill to its reviewed commit.
+  Workflow action inputs reach shell steps as environment data, and the
+  workflow checks require standalone acquisitions with same-directory checksum
+  proof, and privileged workflows no longer select mutable code.
+
+### GTS version 2
+
+- Convert GTS version 1 files to canonical version 2. The conversion reads the
+  source twice, checks the mapped fold, verifies the resulting file, and
+  publishes its bytes and conversion proof together only when the visibility
+  claim is complete and the content digests match. Source mapping and
+  reservation failures keep their native cause.
+- Write and verify GTS version 2 proofs: deterministic inclusion, consistency
+  and range records, and whole-file extension proofs. A proof binds effective
+  identifiers, not stored payload bytes, the authenticity of a root or signer
+  trust. A malformed record is reported as a typed finding, and a read that
+  stopped before establishing an ordinal is not evidence that the ordinal is
+  absent.
+- Read, list and write GTS version 2 file trees and container archives.
+  Whole reads evaluate the Files and container profile checks over the visible
+  fold. Listings follow the profile's order, and writers produce canonical
+  archives, validate append transactions against both the prefix and the
+  candidate, and restore the caller's bytes when an append is refused. Bundle
+  checks evaluate verified nested files in breadth-first order under five
+  shared allowances, and nested read results expose their remaining capacity
+  and findings.
+- Append segments with verified resync placement. Checked and length-only
+  appends stage the shortest admitted filler, and a refused source or
+  generation writes nothing. A failed correction reports the last confirmed
+  displaced extent and the underlying failure.
+- Emit deterministic whole-read results and check declared profiles. Whole and
+  forward reads report distribution, evidence and live stream findings, and a
+  live writer adds periodic commits and parity. Frame size ceilings are
+  enforced: an oversized stored field is reported in payload, content and
+  signature order, and an oversized canonical distribution frame is refused
+  before it is appended.
+- Sign version 2 files with hedged composite signatures in ordinary writer
+  paths, and reject standalone Ed25519 records under the version 2 wire
+  contract. The released version 1 reader is unchanged. Archival certification
+  verification checks the certified prefix, detached signatures, trusted time,
+  revocation status and renewal continuity, and reports the retained verified
+  head separately from invalid, torn, missing, untrusted or refused evidence.
+- Complete recipient integration and strict checkpoint acceptance. Recipient
+  wrapping uses the registry 2 X-Wing (draft 11) recipient wrapping with labelled HPKE
+  and AES-256-GCM-SIV frame sealing; callers supply the per-file context,
+  encapsulation randomness and durable key-use reservations. Four recipients
+  reopen the shared private checkpoint, and authenticated public evidence
+  stays available without a recipient key.
+- Read GTS segments incrementally from consecutive byte chunks, and verify
+  streamed blobs through bounded input and output. Destination bytes stay
+  provisional until the segment and its closing commit verify. The streaming
+  blob writer emits each decided chunk before reading more source bytes and
+  stops reading when the remaining recipe cannot hold the declared remainder.
+  Chunk boundaries and blob identities are unchanged.
+- Correct result accounting. Whole reads keep the framing finding for a
+  terminal remainder that cannot be delimited and count only delimited items
+  in a skipped segment. A resync candidate is charged before its tail is read.
+  Index statistics count the quad rows the segment fold accepted, and a
+  recovery witness that outgrows the retained prefix keeps the last
+  established stream boundary.
+- Compose strict import with caller-owned replay scratch, and ingest
+  heterogeneous dataset unions into snapshots without a materialized copy.
+  Snapshot encoding writes each table once and releases consumed tables while
+  encoding; the canonical and signed wire identities are unchanged.
+
+### Snapshots and query storage
+
+- Publish and reopen native GTS snapshot catalogs over bounded byte ranges,
+  verify snapshot derivation and release checkpoints, and project named GTS
+  states into canonical RDF snapshots with strict admission and loss records.
+  Native snapshot manifests that declare an optional descriptor catalog open
+  in both native openers.
+- Read and write certified snapshot indexes and shard sets. Certified range
+  scans answer from the pages that decide the requested pattern, rows keep
+  global term identities across shards, and a withheld member leaves a named
+  interval in the result. SPARQL evaluates over certified public snapshot
+  shards, reading verified blocks on demand.
+- Index segmented statement probes so selective probes search certified
+  posting ranges instead of scanning unrelated rows. Earlier image formats
+  remain readable with exact statement matching applied.
+- A caller that uniquely owns a retained SELECT result can move its variable
+  names and rows out without cloning or allocating during the transfer.
+  Borrowing access is unchanged, and shared results are not drainable.
+
+### Canonicalization
+
+- RDFC canonicalization offers opt-in admission of its working storage on the
+  caller's search account: canonical and temporary issuer storage, position
+  paths and deferred quoted-term traversal, the related-hash table with its
+  occurrence lists, and the result vector for ambiguous first-degree groups.
+  Refusals are typed and storage is released on success, refusal or
+  cancellation. The default and existing policies keep their provider charges,
+  and canonical output is unchanged.
+
+### Validation and entailment
+
+- Complete SHACL reports record inactive profile roles as advisories at the
+  profile activation boundary, with authored RDF and validation verdicts
+  unchanged. Fresh and retained reports produce the same advisories.
+- Certify weak, joint and restricted joint acyclicity through the prepared
+  chase, and bind restricted chase admission to Datalog-first scheduling. The
+  chase proves reachable-writer absence before specializing immutable source
+  joins, shares exact correlated fibers and reuses closed producer
+  implications and exact residual premises. The native OWL Direct facade and
+  the packaged asynchronous WebAssembly path offer the bounded opt-in, and the
+  default route is unchanged. On the measured fixtures, retired instructions
+  fell from 2.523 billion to 27.27 million on a 512-link fixture and from 7.251
+  billion to 894.5 million on a 32-origin exact fallback; these are hardware
+  instruction counts, not elapsed times. General exchangeability of mutable
+  writer relations is not claimed.
 
 ## [5.1.0] - 2026-11-29
 
