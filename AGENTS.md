@@ -71,6 +71,10 @@ Project commitments:
   updates that crate's `OPTIMIZATIONS.md`, and `docs/HOW_TO_OPTIMIZE.md` where
   the summary changes, in the same change. A new crate ships its
   `OPTIMIZATIONS.md` and a row in that guide's crate table (`helper-census --crate-docs`).
+* **The crate guide stays true.** A change that adds, removes, renames or
+  repurposes a crate, or changes what a crate is for or can be used for, updates
+  `docs/USING_PURRDF_FOR_FUN_AND_PROFIT.md` in the same change, and the release
+  documentation update refreshes it before tagging.
 * **Look before you build.** Consult `helpers-ledger.toml`, the helper census
   and the crate map before writing something new. Prefer an existing home in
   this workspace to a second implementation.
