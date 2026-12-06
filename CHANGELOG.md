@@ -6,6 +6,27 @@ breaking change bumps the major version, a minor bump is additive, and a patch
 bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
 0.x.
 
+## [Unreleased]
+
+### Canonicalization
+
+- Add prepared canonical state for the RDFC-1.0 family under
+  `purrdf_core::rdfc12`. `prepare_canon_view` runs the label search and line
+  ordering once and returns a `PreparedCanon`; `try_canonicalize_prepared_view`,
+  `try_digest_prepared_view` and `try_blake3_prepared_view` then produce the
+  document and digests without repeating the search. A product presented with
+  a different snapshot identity, hash, presentation or graph scope is refused
+  with a typed `PreparedRefusal` inside `PreparedCanonError`. Bytes, labels and
+  digests equal a fresh run, and the entries without a prepared product are
+  unchanged. A second document run costs about 12% of a fresh run in
+  instructions on the blank-free fixtures and 13% on the reifier fixtures, with
+  4 to 6 allocations; a second SHA-256 digest run makes 3 allocations and holds
+  about 66 KiB. Preparing costs a little less than one fresh run once the
+  snapshot identity is known. The product's bytes are admitted to the caller's
+  owned account and held to the documented bound of 68 bytes per line for
+  4-byte ids (84 for 8-byte ids) on data without triple terms, measured at
+  42 to 43 bytes per line.
+
 ## [5.1.1] - 2026-12-05
 
 ### Query fix
