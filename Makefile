@@ -139,6 +139,7 @@ workspace-gate: ## Run the compiler and hygiene checks behind the hosted `worksp
 	cargo check --workspace --lib --tests --locked
 	cargo run -q --locked -p helper-census -- --no-features
 	cargo run -q --locked -p helper-census -- --workflow-security
+	cargo run -q --locked -p helper-census -- --crate-docs
 	$(MAKE) cargo-source-policy CARGO_POLICY_HELPER="$(CARGO_TARGET_DIR)/debug/helper-census"
 	python3 scripts/check-toolchain-pin.py
 	python3 scripts/check-toolchain-pin.py --self-test

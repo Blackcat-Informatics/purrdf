@@ -192,6 +192,18 @@ fn document<D: DatasetView>(
     builder.finish(run.stop())
 }
 
+/// The canonical document and the digest of its line sequence of `view` within
+/// `scope`, from one labelling.
+pub(super) fn document_and_digest<D: DatasetView>(
+    view: &D,
+    scope: Scope<'_>,
+    run: &SearchRun<'_>,
+) -> DocumentAndDigest<D::Id, D::ReadError> {
+    labelled(view, scope, run, |labelling| {
+        Ok((document(view, labelling, run)?, digest(labelling)))
+    })
+}
+
 /// Feed the shared text emitter directly into the ongoing SHA-256 fold.
 struct HashText<'a>(&'a mut Sha256);
 

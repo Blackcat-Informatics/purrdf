@@ -435,7 +435,7 @@ fn messages_list<'py>(
 /// `max_term_generating_rounds`, `max_generated_terms`, `max_stored_facts` and
 /// `max_join_steps` are the four rule-evaluation limits, exactly as `apply_rules` takes
 /// them and with the same defaults (16384 rounds, max(65536, 4 × N) generated terms for N
-/// distinct input terms, 4194304 stored facts, 1048576 join steps). A run past one raises
+/// distinct input terms; stored facts and join steps have no ceiling unless set). A run past one raises
 /// `ValueError` naming the limit, the numbers and the keyword argument that raises it
 /// (`entail(max_stored_facts=...)`, …).
 ///
@@ -539,9 +539,9 @@ fn entail(
 /// last, and the keyword argument that raises it. A rule set that needs more states it.
 ///
 /// `max_stored_facts` bounds the facts the evaluation store may hold — the data graph, a
-/// rule set's data and every inferred triple (default 4194304) — and `max_join_steps` the
-/// candidate solutions the rule bodies may enumerate (default 1048576). A run past
-/// either raises `ValueError` naming the limit, the numbers and the keyword argument that
+/// rule set's data and every inferred triple (no ceiling unless set) — and `max_join_steps`
+/// the candidate solutions the rule bodies may enumerate (no ceiling unless set). A run past
+/// a limit that is set raises `ValueError` naming the limit, the numbers and the keyword argument that
 /// raises it; a run inside them infers exactly what it would under any larger limits.
 ///
 /// `imports` is the rule source's import table of `(IRI, text)` pairs: for `shapes_ttl`

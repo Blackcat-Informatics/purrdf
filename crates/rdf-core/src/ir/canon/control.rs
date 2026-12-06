@@ -21,6 +21,43 @@ pub enum SearchPolicy {
     Unlimited,
 }
 
+/// Which RDFC search storage a run charges on its search account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Admit(u8);
+
+impl Admit {
+    pub(super) const NONE: Self = Self(0);
+    const ISSUERS: u8 = 1;
+    const PATHS: u8 = 2;
+    const INVENTORY: u8 = 4;
+    const STATE: u8 = 8;
+
+    const fn with(self, option: u8) -> Self {
+        Self(self.0 | option)
+    }
+
+    pub(super) const fn issuers(self) -> bool {
+        self.0 & Self::ISSUERS != 0
+    }
+
+    pub(super) const fn position_paths(self) -> bool {
+        self.0 & Self::PATHS != 0
+    }
+
+    pub(super) const fn related_inventory(self) -> bool {
+        self.0 & Self::INVENTORY != 0
+    }
+
+    pub(super) const fn search_state(self) -> bool {
+        self.0 & Self::STATE != 0
+    }
+
+    #[cfg(test)]
+    pub(super) const fn with_related_inventory(self) -> Self {
+        self.with(Self::INVENTORY)
+    }
+}
+
 /// The source selection whose canonical form a run computes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CanonSelection {
@@ -275,14 +312,16 @@ pub struct SearchPosition(usize);
 /// constituent receipts and have no aggregate search ceiling. Native callers own
 /// this evidence and may choose to discard it. Canonicalization obtains receipt
 /// storage before starting. Complete-state receipts grow after the scoped source
-/// workspace is released. This is not whole-operation memory admission.
+/// workspace is released. An RDFC run that selects
+/// [`CanonicalizationControl::with_rdfc_search_state_admission`] also reserves
+/// its receipt slot and exact graph name on the view's workspace before the run
+/// starts and returns them when it ends, so a refusal there records no receipt;
+/// receipts kept afterwards belong to the caller and are not charged.
 #[derive(Debug)]
 pub struct CanonicalizationControl<'a> {
     policy: SearchPolicy,
     stop: Option<&'a dyn crate::StopSignal>,
-    admit_issuer_storage: bool,
-    admit_position_paths: bool,
-    admit_related_inventory: bool,
+    admit: Admit,
     receipts: Vec<SearchReceipt>,
     last_rdfc_refusal: Option<RdfcRefusalObservation>,
 }
@@ -294,9 +333,7 @@ impl<'a> CanonicalizationControl<'a> {
         Self {
             policy,
             stop,
-            admit_issuer_storage: false,
-            admit_position_paths: false,
-            admit_related_inventory: false,
+            admit: Admit::NONE,
             receipts: Vec::new(),
             last_rdfc_refusal: None,
         }
@@ -310,7 +347,7 @@ impl<'a> CanonicalizationControl<'a> {
     /// charge. Other search and receipt allocations are not all admitted.
     #[must_use]
     pub const fn with_rdfc_issuer_admission(mut self) -> Self {
-        self.admit_issuer_storage = true;
+        self.admit = self.admit.with(Admit::ISSUERS);
         self
     }
 
@@ -319,7 +356,7 @@ impl<'a> CanonicalizationControl<'a> {
     /// limit than the default and is independent of issuer admission.
     #[must_use]
     pub const fn with_rdfc_position_path_admission(mut self) -> Self {
-        self.admit_position_paths = true;
+        self.admit = self.admit.with(Admit::PATHS);
         self
     }
 
@@ -328,8 +365,33 @@ impl<'a> CanonicalizationControl<'a> {
     /// than the default and does not admit permutation indices or paths.
     #[must_use]
     pub const fn with_rdfc_related_inventory_admission(mut self) -> Self {
-        self.admit_related_inventory = true;
+        self.admit = self.admit.with(Admit::INVENTORY);
         self
+    }
+
+    /// Admit the remaining RDFC n-degree search state on the source's search
+    /// account: each frame's digest input, each permutation group's index
+    /// vector, candidate and winning paths, recursion lists and winning suffix,
+    /// the stack of suspended frames, and the run's receipt slot while the run
+    /// executes. This can refuse at a tighter workspace limit than the default
+    /// and is independent of the other admission options.
+    #[must_use]
+    pub const fn with_rdfc_search_state_admission(mut self) -> Self {
+        self.admit = self.admit.with(Admit::STATE);
+        self
+    }
+
+    /// Select every RDFC admission option: issuers, position paths, related
+    /// inventory and search state. A run under a bounded search account then
+    /// either succeeds with all of its search storage charged or returns a
+    /// typed storage refusal, and the account returns to its starting level on
+    /// both outcomes.
+    #[must_use]
+    pub const fn with_rdfc_search_admission(self) -> Self {
+        self.with_rdfc_issuer_admission()
+            .with_rdfc_position_path_admission()
+            .with_rdfc_related_inventory_admission()
+            .with_rdfc_search_state_admission()
     }
 
     /// The caller-owned stop signal this control carries, for a sibling engine
@@ -371,9 +433,7 @@ impl<'a> CanonicalizationControl<'a> {
     #[must_use]
     pub fn fork(&self) -> Self {
         let mut child = Self::new(self.policy, self.stop);
-        child.admit_issuer_storage = self.admit_issuer_storage;
-        child.admit_position_paths = self.admit_position_paths;
-        child.admit_related_inventory = self.admit_related_inventory;
+        child.admit = self.admit;
         child
     }
 
@@ -419,23 +479,35 @@ impl<'a> CanonicalizationControl<'a> {
         operation: impl FnOnce(&SearchRun<'_>) -> Result<T, E>,
     ) -> Result<T, E> {
         let complete_state = matches!(request, SearchRequest::DatasetStateV1);
+        // Under the search-state option the run's receipt vector and exact graph
+        // name stay charged to the storage for the whole run, and are returned
+        // once the receipt is final: the finished list belongs to the caller.
+        let charged = self.admit.search_state() && !complete_state;
         let mut memory = Memory::new(storage);
         let configuration = request.prepare(&mut memory).map_err(&storage_error)?;
         if !complete_state {
             // A canonical run can only start once its exact coordinates and
             // final slot are owned. Failure preserves the previous run.
-            self.reserve_receipt_slot(&mut memory)
+            self.reserve_receipt_slot(&mut memory, charged)
                 .map_err(&storage_error)?;
         }
         let mut run = SearchRun::new(self.policy, self.stop);
-        run.admit_issuer_storage = self.admit_issuer_storage;
-        run.admit_position_paths = self.admit_position_paths;
-        run.admit_related_inventory = self.admit_related_inventory;
-        let result = operation(&run);
+        run.admit = self.admit;
+        let mut result = operation(&run);
+        if charged {
+            // The receipt's charge is returned before the receipt is final, so a
+            // refused return is part of the outcome the receipt records. An
+            // original failure keeps its cause; the grant's owner still returns
+            // the whole reservation when it drops.
+            let live = memory.admitted_bytes();
+            if let Err(error) = memory.release_bytes(live) {
+                result = result.and_then(|_| Err(storage_error(error)));
+            }
+        }
         // A complete-state run admits all of its source work under a single
         // scoped owner. Receipt growth must not add a detached allocation
         // to that working set. Preserve an original refusal if both fail.
-        if complete_state && let Err(error) = self.reserve_receipt_slot(&mut memory) {
+        if complete_state && let Err(error) = self.reserve_receipt_slot(&mut memory, false) {
             return result.and_then(|_| Err(storage_error(error)));
         }
         self.receipts.push(SearchReceipt {
@@ -456,15 +528,58 @@ impl<'a> CanonicalizationControl<'a> {
         result
     }
 
+    /// Run `operation`, admitting the receipt storage on `view`'s workspace
+    /// when the search-state option is selected and the request is an RDFC run,
+    /// and as before otherwise.
+    ///
+    /// A refusal of that admission is returned before the operation starts, and
+    /// a refusal of its return after an operation that succeeded is returned
+    /// the same way: as `read_error` of the provider's own cause. A failed
+    /// operation keeps its own error.
+    pub(super) fn run_in_view<D: crate::DatasetView, T, E>(
+        &mut self,
+        view: &D,
+        request: SearchRequest<'_>,
+        storage_error: impl Fn(StorageError) -> E,
+        read_error: impl FnOnce(D::ReadError) -> E,
+        operation: impl FnOnce(&SearchRun<'_>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        if !self.admit.search_state() || !matches!(request, SearchRequest::Rdfc { .. }) {
+            return self.run(request, storage_error, operation);
+        }
+        let started = Cell::new(false);
+        let succeeded = Cell::new(false);
+        let mut grant = super::rendering::ScratchGrant::deferred(|| view.reserve_workspace(0));
+        let result = self.run_with_receipt_storage(request, &mut grant, &storage_error, |run| {
+            started.set(true);
+            let outcome = operation(run);
+            succeeded.set(outcome.is_ok());
+            outcome
+        });
+        match grant.take_failure() {
+            Some(cause) if !started.get() || succeeded.get() => Err(read_error(cause)),
+            _ => result,
+        }
+    }
+
     fn reserve_receipt_slot(
         &mut self,
         memory: &mut Memory<'_, impl Admission>,
+        charge_retained: bool,
     ) -> Result<(), StorageError> {
-        if self.receipts.len() == self.receipts.capacity() {
+        let full = self.receipts.len() == self.receipts.capacity();
+        if !full && charge_retained {
+            // Spare capacity: this run needs one slot, not the history's storage.
+            memory.add_bytes(size_of::<SearchReceipt>())?;
+        } else if full {
             let old = Layout::array::<SearchReceipt>(self.receipts.capacity())
                 .map_err(|_| StorageError::SizeOverflow)?;
             memory.add_bytes(old.size())?;
             memory.reserve_for_push(&mut self.receipts)?;
+            if charge_retained {
+                // Only the growth is this run's; the history was already held.
+                memory.release_bytes(old.size())?;
+            }
         }
         Ok(())
     }
@@ -472,23 +587,22 @@ impl<'a> CanonicalizationControl<'a> {
 
 pub(super) struct SearchRun<'a> {
     policy: SearchPolicy,
-    pub(super) admit_issuer_storage: bool,
-    pub(super) admit_position_paths: bool,
-    pub(super) admit_related_inventory: bool,
+    pub(super) admit: Admit,
     stop: ObservedStop<'a>,
     work: Cell<SearchWork>,
     phase: Cell<CanonPhase>,
     refusal: Cell<Option<SearchRefusal>>,
     rdfc_refusal: Cell<Option<RdfcRefusalObservation>>,
+    /// The most frames suspended at once, for tests that need a deep search.
+    #[cfg(test)]
+    pub(super) deepest: Cell<usize>,
 }
 
 impl<'a> SearchRun<'a> {
     pub(super) const fn new(policy: SearchPolicy, stop: Option<&'a dyn crate::StopSignal>) -> Self {
         Self {
             policy,
-            admit_issuer_storage: false,
-            admit_position_paths: false,
-            admit_related_inventory: false,
+            admit: Admit::NONE,
             stop: ObservedStop {
                 signal: stop,
                 observed: AtomicBool::new(false),
@@ -500,6 +614,8 @@ impl<'a> SearchRun<'a> {
             phase: Cell::new(CanonPhase::Preparation),
             refusal: Cell::new(None),
             rdfc_refusal: Cell::new(None),
+            #[cfg(test)]
+            deepest: Cell::new(0),
         }
     }
 

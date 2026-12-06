@@ -23,6 +23,7 @@ mod capacity;
 mod cargo_fuzz_policy;
 mod cargo_source_policy;
 mod census;
+mod crate_docs;
 mod glossary;
 mod job_homes;
 mod layout;
@@ -83,6 +84,9 @@ Modes:
                      refuse Rust tests that the PyO3 extension never runs
   --workflow-security refuse mutable third-party actions and package selectors
                      in privileged jobs; verify the release-download inventory
+  --crate-docs       fail when a package under crates/ or bindings/ lacks an
+                     OPTIMIZATIONS.md, or a docs/HOW_TO_OPTIMIZE.md table row
+                     links a missing file
   --wasm-imports FILE
                      fail when the WebAssembly module FILE imports anything,
                      naming each import
@@ -120,6 +124,7 @@ enum Mode {
     NoFeatures,
     PythonBindingTests,
     WorkflowSecurity,
+    CrateDocs,
     NonRustRatchet,
     Help,
 }
@@ -202,6 +207,7 @@ fn parse_arguments(mut args: impl Iterator<Item = String>) -> Result<Arguments, 
             "--no-features" => set(Mode::NoFeatures, &mut mode)?,
             "--python-binding-tests" => set(Mode::PythonBindingTests, &mut mode)?,
             "--workflow-security" => set(Mode::WorkflowSecurity, &mut mode)?,
+            "--crate-docs" => set(Mode::CrateDocs, &mut mode)?,
             "--non-rust-ratchet" => set(Mode::NonRustRatchet, &mut mode)?,
             "--base" | "--merge-base-with" => {
                 let rev = args
@@ -316,6 +322,9 @@ fn run(arguments: &Arguments) -> Result<ExitCode, String> {
             return workflow_security::run(&arguments.workspace_root())
                 .map_err(|error| error.to_string());
         }
+        Mode::CrateDocs => {
+            return crate_docs::run(&arguments.workspace_root());
+        }
         Mode::NonRustRatchet => {
             let (Some(base), Some(target)) = (&arguments.base, &arguments.target) else {
                 unreachable!("parse_arguments requires both");
@@ -413,7 +422,8 @@ fn run(arguments: &Arguments) -> Result<ExitCode, String> {
         | Mode::Help
         | Mode::NoFeatures
         | Mode::PythonBindingTests
-        | Mode::WorkflowSecurity => {
+        | Mode::WorkflowSecurity
+        | Mode::CrateDocs => {
             unreachable!("handled above")
         }
     }

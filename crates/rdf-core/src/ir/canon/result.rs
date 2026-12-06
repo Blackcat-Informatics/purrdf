@@ -28,9 +28,18 @@ struct Fields<Id> {
 pub struct Canonicalized<Id = TermId> {
     payload: SharedOwned<Fields<Id>>,
     presentation: Option<CanonPresentation>,
+    /// Bytes admitted to the source's owned account for the payload, header
+    /// included.
+    retained: usize,
 }
 
 impl<Id: ViewTermId> Canonicalized<Id> {
+    /// Bytes admitted to the source's owned account for this result and
+    /// released with its last clone.
+    pub(super) const fn retained_bytes(&self) -> usize {
+        self.retained
+    }
+
     /// The canonical N-Quads document: every line `'\n'`-terminated.
     ///
     /// For the default family ([`Self::presentation`] is `None`) it is the
@@ -210,6 +219,15 @@ impl<Id: ViewTermId, E: Send + Sync + 'static> ResultBuilder<Id, E> {
         Ok(())
     }
 
+    /// Copy a label arena kept from an earlier run, at its exact length, for
+    /// [`issued_label`](Self::issued_label) ranges into it.
+    pub(super) fn copy_label_text(&mut self, text: &str) -> Result<(), CanonError<E>> {
+        self.grant.memory(|memory| {
+            memory.reserve_string(&mut self.label_text, text.len())?;
+            memory.push_str(&mut self.label_text, text)
+        })
+    }
+
     pub(super) fn sort_issued_labels(&mut self) {
         self.labels.sort_unstable_by_key(|(id, _)| *id);
     }
@@ -232,10 +250,12 @@ impl<Id: ViewTermId, E: Send + Sync + 'static> ResultBuilder<Id, E> {
         let bytes = SharedOwned::<Fields<Id>>::allocation_layout::<SourceGrant<E>>().size();
         self.grant.memory(|memory| memory.add_bytes(bytes))?;
         super::check_stop(stop).map_err(CanonError::with_read_error)?;
+        let retained = self.grant.live();
         SharedOwned::try_from_admitted(fields, self.grant)
             .map(|payload| Canonicalized {
                 payload,
                 presentation: self.presentation,
+                retained,
             })
             .map_err(|_| CanonError::Storage(StorageError::AllocationFailed))
     }

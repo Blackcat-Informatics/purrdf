@@ -384,6 +384,9 @@ pub mod term_fixture;
 pub mod view_fixture;
 
 pub use ir::canon::{
-    CanonOutput, CanonPhase, CanonSelection, CanonicalizationControl, SearchConfiguration,
-    SearchEvent, SearchPolicy, SearchPosition, SearchReceipt, SearchRefusal, SearchWork,
+    CanonFamily, CanonOutput, CanonPhase, CanonRequest, CanonSelection, CanonicalizationControl,
+    PreparedCanon, PreparedCanonError, PreparedRefusal, SearchConfiguration, SearchEvent,
+    SearchPolicy, SearchPosition, SearchReceipt, SearchRefusal, SearchWork, prepare_canon_view,
+    try_blake3_prepared_view, try_canonicalize_prepared_view, try_digest_prepared_view,
+    try_lines_digest_prepared_view,
 };

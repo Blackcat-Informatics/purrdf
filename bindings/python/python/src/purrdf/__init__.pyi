@@ -2335,9 +2335,9 @@ class shapes:
     # term last, and the keyword argument that raises it.
     #
     # `max_stored_facts` bounds the facts the evaluation store may hold (the data
-    # graph, a rule set's data and every inferred triple; default 4194304), and
-    # `max_join_steps` the candidate solutions the rule bodies may enumerate (default
-    # 1048576). A run past either raises ValueError naming the limit, the numbers
+    # graph, a rule set's data and every inferred triple; no ceiling unless set), and
+    # `max_join_steps` the candidate solutions the rule bodies may enumerate (no
+    # ceiling unless set). A run past a limit that is set raises ValueError naming the limit, the numbers
     # and the keyword argument that raises it.
     #
     # `imports` is the rule source's import table of (IRI, text) pairs: the shapes
@@ -2506,10 +2506,10 @@ class entail:
     # ValueError naming it, and so does an entry the closure never reaches.
     # `[]`, `[]` imports nothing; both are required.
     #
-    # `max_stored_facts` bounds the facts each evaluation store may hold (default
-    # 4194304) and `max_join_steps` the candidate solutions the rules may enumerate
-    # (default 1048576), for the RDF, RDFS, OWL_RL and D regimes. A run past
-    # either raises ValueError naming the limit, the numbers and the keyword
+    # `max_stored_facts` bounds the facts each evaluation store may hold and
+    # `max_join_steps` the candidate solutions the rules may enumerate (both unset by
+    # default, which imposes no ceiling), for the RDF, RDFS, OWL_RL and D regimes. A run past
+    # a limit that is set raises ValueError naming the limit, the numbers and the keyword
     # argument that raises it; the report's contract-hash names the calculus under
     # the limits in force.
     @staticmethod
