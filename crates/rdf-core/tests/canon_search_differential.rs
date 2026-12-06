@@ -18,7 +18,10 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use purrdf_core::rdfc12::{
-    CanonHash, RDFC_V2_CORPUS_POLICY, try_canonicalize_flat_view, try_canonicalize_view,
+    CanonHash, CanonPresentation, CanonRequest, RDFC_V2_CORPUS_POLICY, prepare_canon_view,
+    try_blake3_prepared_view, try_canonical_blake3_view, try_canonical_sha256_view,
+    try_canonicalize_flat_view, try_canonicalize_prepared_view, try_canonicalize_view,
+    try_digest_prepared_view, try_flat_blake3_view, try_flat_digest_view,
 };
 use purrdf_core::{
     BlankScope, CanonicalizationControl, ContentDigest, RdfDataset, RdfDatasetBuilder, RdfLiteral,
@@ -330,4 +333,83 @@ fn the_label_search_keeps_every_byte_and_label_of_its_earlier_behaviour() {
         mismatches == 0 && PINNED.len() == cases().len(),
         "search output moved; current table:\n{actual}"
     );
+}
+
+/// A prepared state serves the document (bytes, labels and presentation) and
+/// both digests of a run that takes no state, for every case of the set, both
+/// presentations and both label hashes, and keeps doing so on a second use.
+#[test]
+fn a_prepared_state_reproduces_every_byte_label_and_digest_of_a_fresh_run() {
+    let quiet = || CanonicalizationControl::new(RDFC_V2_CORPUS_POLICY, None);
+    for (name, ds) in cases() {
+        let ds: &RdfDataset = &ds;
+        for hash in [CanonHash::Sha256, CanonHash::Sha384] {
+            for presentation in [CanonPresentation::Overlay, CanonPresentation::FlatAssertion] {
+                let fresh = match presentation {
+                    CanonPresentation::Overlay => (
+                        try_canonicalize_view(ds, hash, &mut quiet()).unwrap(),
+                        try_canonical_sha256_view(ds, hash, &mut quiet()).unwrap(),
+                        try_canonical_blake3_view(ds, hash, &mut quiet()).unwrap(),
+                    ),
+                    CanonPresentation::FlatAssertion => (
+                        try_canonicalize_flat_view(ds, hash, &mut quiet()).unwrap(),
+                        try_flat_digest_view(ds, hash, &mut quiet()).unwrap(),
+                        try_flat_blake3_view(ds, hash, &mut quiet()).unwrap(),
+                    ),
+                };
+                let request = CanonRequest::new(hash, presentation);
+                let prepared = prepare_canon_view(ds, request, &mut quiet()).unwrap();
+                assert_eq!(prepared.line_count(), fresh.0.nquads().lines().count());
+                assert_eq!(prepared.blank_count(), fresh.0.label_count());
+                assert_eq!(prepared.document_len(), fresh.0.nquads().len());
+                for use_number in 0..2 {
+                    let reused = (
+                        try_canonicalize_prepared_view(ds, request, &prepared, &mut quiet())
+                            .unwrap(),
+                        try_digest_prepared_view(ds, request, &prepared, &mut quiet()).unwrap(),
+                        try_blake3_prepared_view(ds, request, &prepared, &mut quiet()).unwrap(),
+                    );
+                    assert_eq!(
+                        reused, fresh,
+                        "{name} {hash:?} {presentation:?} use {use_number}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A default-family state serves the document (bytes, labels), the digest of the
+/// line sequence and the hashes of the document of a run that takes no state, for
+/// every case of the set, and keeps doing so on a second use.
+#[test]
+fn a_prepared_default_state_reproduces_every_byte_label_and_digest_of_a_fresh_run() {
+    let quiet = || CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None);
+    for (name, ds) in cases() {
+        let ds: &RdfDataset = &ds;
+        let document = purrdf_core::try_canonicalize_view(ds, &mut quiet()).unwrap();
+        let digest = purrdf_core::try_canonical_digest_view(ds, &mut quiet()).unwrap();
+        let request = CanonRequest::labelling();
+        let prepared = prepare_canon_view(ds, request, &mut quiet()).unwrap();
+        assert_eq!(prepared.line_count(), document.nquads().lines().count());
+        assert_eq!(prepared.blank_count(), document.label_count());
+        for use_number in 0..2 {
+            assert_eq!(
+                try_canonicalize_prepared_view(ds, request, &prepared, &mut quiet()).unwrap(),
+                document,
+                "{name} use {use_number}"
+            );
+            assert_eq!(
+                purrdf_core::try_lines_digest_prepared_view(ds, request, &prepared, &mut quiet())
+                    .unwrap(),
+                digest,
+                "{name} use {use_number}"
+            );
+            assert_eq!(
+                try_digest_prepared_view(ds, request, &prepared, &mut quiet()).unwrap(),
+                ContentDigest::of(document.nquads().as_bytes()),
+                "{name} use {use_number}"
+            );
+        }
+    }
 }

@@ -344,18 +344,69 @@ pub(super) fn cmp_bracketed(x: &[u8], y: &[u8]) -> Ordering {
 
 /// The distinct symbols of a run and the data needed to spell each again.
 pub(super) struct Symbols<Id> {
-    /// The view term of each leaf symbol, from [`FIRST_LEAF`].
-    reps: Vec<Id>,
+    text: SymbolText<Id>,
     /// Packed [`Meta`] per symbol; replaced by the symbol's rank while ranking.
     meta: Vec<u32>,
+    table: HashTable<u32>,
+    max_len: usize,
+}
+
+/// What spelling a symbol again needs beyond its [`Meta`].
+pub(super) struct SymbolText<Id> {
+    /// The view term of each leaf symbol, from [`FIRST_LEAF`].
+    reps: Vec<Id>,
     /// Exact lengths of the symbols whose length field is [`LONG`].
     long_lens: Vec<(u32, u64)>,
     /// Rendered text of the symbols whose literal was rewritten.
     arena: String,
     /// `(symbol, end offset in the arena)`, in symbol order.
     arena_index: Vec<(u32, u64)>,
-    table: HashTable<u32>,
-    max_len: usize,
+}
+
+impl<Id: Copy> SymbolText<Id> {
+    const fn new() -> Self {
+        Self {
+            reps: Vec::new(),
+            long_lens: Vec::new(),
+            arena: String::new(),
+            arena_index: Vec::new(),
+        }
+    }
+
+    pub(super) fn spelling(&self) -> Spelling<'_, Id> {
+        Spelling {
+            reps: &self.reps,
+            long_lens: &self.long_lens,
+            arena: &self.arena,
+            arena_index: &self.arena_index,
+        }
+    }
+
+    /// A copy at exact lengths in `memory`'s account.
+    fn copy_exact<S: Admission + ?Sized>(
+        &self,
+        memory: &mut Memory<'_, S>,
+    ) -> Result<Self, StorageError> {
+        let mut arena = String::new();
+        memory.reserve_string(&mut arena, self.arena.len())?;
+        memory.push_str(&mut arena, &self.arena)?;
+        Ok(Self {
+            reps: memory.collect(self.reps.iter().copied())?,
+            long_lens: memory.collect(self.long_lens.iter().copied())?,
+            arena,
+            arena_index: memory.collect(self.arena_index.iter().copied())?,
+        })
+    }
+
+    fn release<S: Admission + ?Sized>(
+        self,
+        memory: &mut Memory<'_, S>,
+    ) -> Result<(), StorageError> {
+        memory.release_vec(self.reps)?;
+        memory.release_vec(self.long_lens)?;
+        memory.release_vec(self.arena_index)?;
+        memory.release_string(self.arena)
+    }
 }
 
 /// A borrow of what is needed to spell a symbol again.
@@ -440,11 +491,8 @@ pub(super) fn push_bounded<T, S: Admission + ?Sized>(
 impl<Id: Copy + Eq + std::hash::Hash> Symbols<Id> {
     pub(super) fn new() -> Self {
         Self {
-            reps: Vec::new(),
+            text: SymbolText::new(),
             meta: Vec::new(),
-            long_lens: Vec::new(),
-            arena: String::new(),
-            arena_index: Vec::new(),
             table: HashTable::new(),
             max_len: 0,
         }
@@ -470,19 +518,14 @@ impl<Id: Copy + Eq + std::hash::Hash> Symbols<Id> {
     }
 
     pub(super) fn spelling(&self) -> Spelling<'_, Id> {
-        Spelling {
-            reps: &self.reps,
-            long_lens: &self.long_lens,
-            arena: &self.arena,
-            arena_index: &self.arena_index,
-        }
+        self.text.spelling()
     }
 
     /// The symbol already standing for view term `id`.
     pub(super) fn find(&self, id: Id) -> Option<u32> {
         self.table
             .find(crate::hash::hash_of(&id), |&symbol| {
-                self.reps[(symbol - FIRST_LEAF) as usize] == id
+                self.text.reps[(symbol - FIRST_LEAF) as usize] == id
             })
             .copied()
     }
@@ -554,19 +597,20 @@ impl<Id: Copy + Eq + std::hash::Hash> Symbols<Id> {
         aligned: bool,
         memory: &mut Memory<'_, S>,
     ) -> Result<(u32, Meta), StorageError> {
-        let symbol = symbol_number(self.reps.len())?;
+        let symbol = symbol_number(self.text.reps.len())?;
         let meta = Meta::new(len, kind, clean, rewritten, aligned);
         self.max_len = self.max_len.max(len + 1);
         if meta.len_field() == LONG {
             let len = u64::try_from(len).map_err(|_| StorageError::SizeOverflow)?;
-            push_bounded(memory, &mut self.long_lens, (symbol, len))?;
+            push_bounded(memory, &mut self.text.long_lens, (symbol, len))?;
         }
         if rewritten {
-            memory.push_str(&mut self.arena, text)?;
-            let end = u64::try_from(self.arena.len()).map_err(|_| StorageError::SizeOverflow)?;
-            push_bounded(memory, &mut self.arena_index, (symbol, end))?;
+            memory.push_str(&mut self.text.arena, text)?;
+            let end =
+                u64::try_from(self.text.arena.len()).map_err(|_| StorageError::SizeOverflow)?;
+            push_bounded(memory, &mut self.text.arena_index, (symbol, end))?;
         }
-        push_bounded(memory, &mut self.reps, id)?;
+        push_bounded(memory, &mut self.text.reps, id)?;
         push_bounded(memory, &mut self.meta, meta.bits())?;
 
         let required = self
@@ -574,7 +618,7 @@ impl<Id: Copy + Eq + std::hash::Hash> Symbols<Id> {
             .len()
             .checked_add(1)
             .ok_or(StorageError::SizeOverflow)?;
-        let reps = &self.reps;
+        let reps = &self.text.reps;
         let hash = |&symbol: &u32| crate::hash::hash_of(&reps[(symbol - FIRST_LEAF) as usize]);
         crate::hash::reserve_table_with_memory(&mut self.table, required, hash, memory)?;
         self.table
@@ -609,11 +653,7 @@ impl<Id: Copy + Eq + std::hash::Hash> Symbols<Id> {
     ) -> Result<(), StorageError> {
         self.release_table(memory)?;
         self.release_meta(memory)?;
-        memory.release_vec(self.reps)?;
-        memory.release_vec(self.long_lens)?;
-        memory.release_vec(self.arena_index)?;
-
-        memory.release_string(self.arena)
+        self.text.release(memory)
     }
 }
 
@@ -631,6 +671,201 @@ impl Ranked {
     ) -> Result<(), StorageError> {
         memory.release_vec(self.symbols)?;
         memory.release_vec(self.meta)
+    }
+
+    /// The table a line is spelled from, with `term`, the rank of `.\n`.
+    pub(super) fn table(&self, term: u32) -> RankTable<'_> {
+        RankTable {
+            symbols: &self.symbols,
+            meta: &self.meta,
+            term,
+        }
+    }
+}
+
+/// The symbol and packed [`Meta`] standing for each rank, and the rank of
+/// `.\n`, which ends every line's rank sequence.
+#[derive(Clone, Copy)]
+pub(super) struct RankTable<'a> {
+    pub(super) symbols: &'a [u32],
+    pub(super) meta: &'a [u32],
+    pub(super) term: u32,
+}
+
+/// Give `render` each symbol of the line whose rank sequence starts at `start`
+/// of `seq`, through its terminator, and return the index after it.
+///
+/// # Errors
+/// The first failure of `render`.
+#[inline]
+pub(super) fn spell_line<E>(
+    table: RankTable<'_>,
+    seq: &[u32],
+    start: usize,
+    mut render: impl FnMut(u32, Meta) -> Result<(), E>,
+) -> Result<usize, E> {
+    let mut at = start;
+    loop {
+        let rank = seq[at];
+        render(
+            table.symbols[rank as usize],
+            Meta::from_bits(table.meta[rank as usize]),
+        )?;
+        at += 1;
+        if rank == table.term {
+            return Ok(at);
+        }
+    }
+}
+
+/// Every line of a run ranked, in final order and measured, before any line
+/// is spelled for output, with the two line buffers the ordering used.
+pub(super) struct Ordered<Id> {
+    pub(super) symbols: Symbols<Id>,
+    pub(super) ranked: Ranked,
+    pub(super) lines: Lines,
+    /// The rank of `.\n`.
+    pub(super) term: u32,
+    /// The document's length in bytes.
+    pub(super) total: usize,
+    /// The longest line in bytes.
+    pub(super) longest: usize,
+    pub(super) buffers: [String; 2],
+}
+
+impl<Id: Copy + Eq + std::hash::Hash> Ordered<Id> {
+    pub(super) fn release<S: Admission + ?Sized>(
+        self,
+        memory: &mut Memory<'_, S>,
+    ) -> Result<(), StorageError> {
+        for buffer in self.buffers {
+            memory.release_string(buffer)?;
+        }
+        self.lines.release(memory)?;
+        self.ranked.release(memory)?;
+        self.symbols.release(memory)
+    }
+}
+
+/// What spelling an ordered document again needs, kept after its run: the
+/// symbol data, the rank table and every line as its rank sequence, back to
+/// back in document order with irregular lines already placed. No text of the
+/// document is kept except the rewritten literals the symbol data holds.
+///
+/// Every vector is reserved at its exact length, so its bytes are
+/// `4W + (I + 8)S + 16(G + R) + A` for `W` rank words, `S` symbols, `I` the
+/// size of `Id`, `G` symbols of [`LONG`] bytes or more, `R` rewritten
+/// literals and `A` bytes of their text.
+pub(super) struct Retained<Id> {
+    text: SymbolText<Id>,
+    rank_symbols: Vec<u32>,
+    rank_meta: Vec<u32>,
+    ranks: Vec<u32>,
+    term: u32,
+    total: usize,
+    longest: usize,
+    lines: usize,
+}
+
+impl<Id: Copy> Retained<Id> {
+    /// No lines and no symbols: the canonical form of an empty selection.
+    pub(super) const fn empty() -> Self {
+        Self {
+            text: SymbolText::new(),
+            rank_symbols: Vec::new(),
+            rank_meta: Vec::new(),
+            ranks: Vec::new(),
+            term: 0,
+            total: 0,
+            longest: 0,
+            lines: 0,
+        }
+    }
+
+    /// Copy what spelling `ordered` again needs into `memory`'s account.
+    ///
+    /// # Errors
+    /// The first admission or allocation refusal; what was copied is dropped
+    /// and its admission is not returned, so the account is dropped with it.
+    pub(super) fn capture<S: Admission + ?Sized>(
+        ordered: &Ordered<Id>,
+        memory: &mut Memory<'_, S>,
+    ) -> Result<Self, StorageError> {
+        let Ordered {
+            symbols,
+            ranked,
+            lines: ordered_lines,
+            term,
+            total,
+            longest,
+            ..
+        } = ordered;
+        let seq = &ordered_lines.seq;
+        let line_end = |start: usize| {
+            let mut at = start;
+            while seq[at] != *term {
+                at += 1;
+            }
+            at + 1
+        };
+        let mut words = 0usize;
+        let mut lines = 0usize;
+        for start in ordered_lines.merged() {
+            words = words
+                .checked_add(line_end(start) - start)
+                .ok_or(StorageError::SizeOverflow)?;
+            lines += 1;
+        }
+        let mut ranks = Vec::new();
+        memory.reserve(&mut ranks, words)?;
+        for start in ordered_lines.merged() {
+            // Exactly `words` were reserved, so no push below grows the buffer.
+            ranks.extend_from_slice(&seq[start..line_end(start)]);
+        }
+        Ok(Self {
+            text: symbols.text.copy_exact(memory)?,
+            rank_symbols: memory.collect(ranked.symbols.iter().copied())?,
+            rank_meta: memory.collect(ranked.meta.iter().copied())?,
+            ranks,
+            term: *term,
+            total: *total,
+            longest: *longest,
+            lines,
+        })
+    }
+
+    /// The symbol data a line is spelled from.
+    pub(super) fn spelling(&self) -> Spelling<'_, Id> {
+        self.text.spelling()
+    }
+
+    pub(super) fn table(&self) -> RankTable<'_> {
+        RankTable {
+            symbols: &self.rank_symbols,
+            meta: &self.rank_meta,
+            term: self.term,
+        }
+    }
+
+    /// Every line's rank sequence in document order, each ending in the
+    /// terminator rank.
+    pub(super) fn ranks(&self) -> &[u32] {
+        &self.ranks
+    }
+
+    /// The canonical document's length in bytes.
+    pub(super) const fn total(&self) -> usize {
+        self.total
+    }
+
+    /// The longest canonical line in bytes.
+    pub(super) const fn longest(&self) -> usize {
+        self.longest
+    }
+
+    /// The number of canonical lines.
+    pub(super) const fn lines(&self) -> usize {
+        self.lines
     }
 }
 
