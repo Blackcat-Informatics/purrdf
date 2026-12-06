@@ -131,3 +131,154 @@ impl RunningHash {
         }
     }
 }
+
+pub(super) struct NDegreeCandidate<Id> {
+    pub(super) path: String,
+    /// The related blanks this permutation issues first, searched in order.
+    pub(super) recursion: Vec<Id>,
+    /// How many of `recursion` have been started.
+    pub(super) started: usize,
+    pub(super) pending: Option<Id>,
+    /// All completed children depend only on this prefix of the current permutation.
+    pub(super) dependency_prefix: usize,
+}
+
+impl<Id: Copy> NDegreeCandidate<Id> {
+    /// Children not yet started.
+    pub(super) fn remaining(&self) -> usize {
+        self.recursion.len() - self.started
+    }
+
+    pub(super) fn start_next(&mut self) -> Option<Id> {
+        let next = self.recursion.get(self.started).copied()?;
+        self.started += 1;
+        Some(next)
+    }
+}
+
+/// Reusable permutation buffers, empty while a candidate holds them.
+pub(super) struct Spare<Id> {
+    pub(super) path: String,
+    pub(super) recursion: Vec<Id>,
+}
+
+impl<Id> Spare<Id> {
+    pub(super) const fn new() -> Self {
+        Self {
+            path: String::new(),
+            recursion: Vec::new(),
+        }
+    }
+
+    /// Take the buffers for the next permutation.
+    pub(super) fn take(&mut self) -> (String, Vec<Id>) {
+        (
+            std::mem::take(&mut self.path),
+            std::mem::take(&mut self.recursion),
+        )
+    }
+
+    /// Return a finished permutation's buffers, emptied, for the next one.
+    pub(super) fn recycle(&mut self, mut path: String, mut recursion: Vec<Id>) {
+        path.clear();
+        recursion.clear();
+        self.path = path;
+        self.recursion = recursion;
+    }
+}
+
+/// A **lazy** permutation generator, exhaustive by default (identity first, then
+/// lexicographic position order). The solver can seed the minimum fixed-label
+/// ordering and select that single candidate after proving it sufficient.
+/// Retain the group and one position vector, borrowing the current order
+/// without copying the items on each attempt.
+pub(super) struct Permutations<T> {
+    pub(super) items: Vec<T>,
+    pub(super) idx: Vec<usize>,
+    pub(super) first: bool,
+    pub(super) done: bool,
+    /// The solver proved the first ordering sufficient for a fixed-label group.
+    pub(super) single: bool,
+}
+
+impl<T: Copy + PartialEq> Permutations<T> {
+    /// Build the generator, reserving its position vector through `charge`.
+    ///
+    /// # Errors
+    /// Returns the storage refusal for the position vector; `items` is dropped
+    /// with the generator it would have joined.
+    pub(super) fn new<S: Admission + ?Sized>(
+        items: Vec<T>,
+        single: bool,
+        charge: Charge,
+        memory: &mut Memory<'_, S>,
+    ) -> Result<Self, StorageError> {
+        let mut idx = Vec::new();
+        charge.reserve(memory, &mut idx, items.len())?;
+        idx.extend(0..items.len());
+        Ok(Self {
+            idx,
+            items,
+            first: true,
+            // An empty group still has exactly one (empty) permutation.
+            done: false,
+            single,
+        })
+    }
+
+    /// Advance to the next candidate without borrowing its items.
+    pub(super) fn advance(&mut self) -> bool {
+        if self.done {
+            return false;
+        }
+        if self.first {
+            self.first = false;
+            self.done = self.single || self.items.len() <= 1;
+        } else if !next_permutation(&mut self.idx) {
+            self.done = true;
+            return false;
+        }
+        true
+    }
+
+    /// Read the order after a successful advance.
+    pub(super) fn current(&self) -> impl Iterator<Item = T> + '_ {
+        self.idx.iter().map(|&index| self.items[index])
+    }
+
+    /// The current occurrence prefix needed to preserve an issued dependency.
+    pub(super) fn required_prefix(&self, id: T) -> usize {
+        self.idx
+            .iter()
+            .position(|&index| self.items[index] == id)
+            .map_or(0, |position| position + 1)
+    }
+
+    /// Leave the current prefix at its final suffix ordering. The next obtained
+    /// candidate is then the first of the next prefix block, charged by the caller.
+    pub(super) fn skip_remaining_prefix(&mut self, prefix: usize) {
+        self.idx[prefix..].sort_unstable_by(|left, right| right.cmp(left));
+    }
+}
+
+/// In-place next lexicographic permutation of `a`; `false` if `a` was the last.
+pub(super) fn next_permutation(a: &mut [usize]) -> bool {
+    let n = a.len();
+    if n < 2 {
+        return false;
+    }
+    let mut i = n - 1;
+    while i > 0 && a[i - 1] >= a[i] {
+        i -= 1;
+    }
+    if i == 0 {
+        return false;
+    }
+    let mut j = n - 1;
+    while a[j] <= a[i - 1] {
+        j -= 1;
+    }
+    a.swap(i - 1, j);
+    a[i..].reverse();
+    true
+}

@@ -191,7 +191,7 @@ use purrdf_lex::term_syntax::{
     TRIPLE_TERM_CLOSE, TRIPLE_TERM_OPEN, write_blank, write_iri_rdfc12_v3, write_literal_rdfc12_v3,
 };
 use related::{RelatedGroups, RelationScratch};
-use search_state::{Charge, RunningHash};
+use search_state::{Charge, NDegreeCandidate, Permutations, RunningHash, Spare};
 
 /// The IRI namespace the RDF 1.2 overlay lowers into, reserved by this profile.
 ///
@@ -2608,61 +2608,6 @@ struct NDegreeGroup<Id> {
     spare: Spare<Id>,
 }
 
-struct NDegreeCandidate<Id> {
-    path: String,
-    /// The related blanks this permutation issues first, searched in order.
-    recursion: Vec<Id>,
-    /// How many of `recursion` have been started.
-    started: usize,
-    pending: Option<Id>,
-    /// All completed children depend only on this prefix of the current permutation.
-    dependency_prefix: usize,
-}
-
-impl<Id: Copy> NDegreeCandidate<Id> {
-    /// Children not yet started.
-    fn remaining(&self) -> usize {
-        self.recursion.len() - self.started
-    }
-
-    fn start_next(&mut self) -> Option<Id> {
-        let next = self.recursion.get(self.started).copied()?;
-        self.started += 1;
-        Some(next)
-    }
-}
-
-/// Reusable permutation buffers, empty while a candidate holds them.
-struct Spare<Id> {
-    path: String,
-    recursion: Vec<Id>,
-}
-
-impl<Id> Spare<Id> {
-    const fn new() -> Self {
-        Self {
-            path: String::new(),
-            recursion: Vec::new(),
-        }
-    }
-
-    /// Take the buffers for the next permutation.
-    fn take(&mut self) -> (String, Vec<Id>) {
-        (
-            std::mem::take(&mut self.path),
-            std::mem::take(&mut self.recursion),
-        )
-    }
-
-    /// Return a finished permutation's buffers, emptied, for the next one.
-    fn recycle(&mut self, mut path: String, mut recursion: Vec<Id>) {
-        path.clear();
-        recursion.clear();
-        self.path = path;
-        self.recursion = recursion;
-    }
-}
-
 impl<Id> NDegreeGroup<Id> {
     /// Return the buffers of a permutation that lost, or was pruned.
     fn recycle(&mut self, candidate: NDegreeCandidate<Id>) {
@@ -3972,6 +3917,10 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                                     purrdf_lex::allocation::StorageError::AllocationFailed
                                 })?;
                             }
+                            #[cfg(test)]
+                            self.run
+                                .deepest
+                                .set(self.run.deepest.get().max(parents.len()));
                             frame = child;
                             continue;
                         }
@@ -5646,102 +5595,6 @@ fn refuse_inconsistent_datatype<E, S: Admission + ?Sized>(
     CanonError::SourceInconsistent
 }
 
-/// A **lazy** permutation generator, exhaustive by default (identity first, then
-/// lexicographic position order). The solver can seed the minimum fixed-label
-/// ordering and select that single candidate after proving it sufficient.
-/// Retain the group and one position vector, borrowing the current order
-/// without copying the items on each attempt.
-struct Permutations<T> {
-    items: Vec<T>,
-    idx: Vec<usize>,
-    first: bool,
-    done: bool,
-    /// The solver proved the first ordering sufficient for a fixed-label group.
-    single: bool,
-}
-
-impl<T: Copy + PartialEq> Permutations<T> {
-    /// Build the generator, reserving its position vector through `charge`.
-    ///
-    /// # Errors
-    /// Returns the storage refusal for the position vector; `items` is dropped
-    /// with the generator it would have joined.
-    fn new<S: Admission + ?Sized>(
-        items: Vec<T>,
-        single: bool,
-        charge: Charge,
-        memory: &mut Memory<'_, S>,
-    ) -> Result<Self, purrdf_lex::allocation::StorageError> {
-        let mut idx = Vec::new();
-        charge.reserve(memory, &mut idx, items.len())?;
-        idx.extend(0..items.len());
-        Ok(Self {
-            idx,
-            items,
-            first: true,
-            // An empty group still has exactly one (empty) permutation.
-            done: false,
-            single,
-        })
-    }
-
-    /// Advance to the next candidate without borrowing its items.
-    fn advance(&mut self) -> bool {
-        if self.done {
-            return false;
-        }
-        if self.first {
-            self.first = false;
-            self.done = self.single || self.items.len() <= 1;
-        } else if !next_permutation(&mut self.idx) {
-            self.done = true;
-            return false;
-        }
-        true
-    }
-
-    /// Read the order after a successful advance.
-    fn current(&self) -> impl Iterator<Item = T> + '_ {
-        self.idx.iter().map(|&index| self.items[index])
-    }
-
-    /// The current occurrence prefix needed to preserve an issued dependency.
-    fn required_prefix(&self, id: T) -> usize {
-        self.idx
-            .iter()
-            .position(|&index| self.items[index] == id)
-            .map_or(0, |position| position + 1)
-    }
-
-    /// Leave the current prefix at its final suffix ordering. The next obtained
-    /// candidate is then the first of the next prefix block, charged by the caller.
-    fn skip_remaining_prefix(&mut self, prefix: usize) {
-        self.idx[prefix..].sort_unstable_by(|left, right| right.cmp(left));
-    }
-}
-
-/// In-place next lexicographic permutation of `a`; `false` if `a` was the last.
-fn next_permutation(a: &mut [usize]) -> bool {
-    let n = a.len();
-    if n < 2 {
-        return false;
-    }
-    let mut i = n - 1;
-    while i > 0 && a[i - 1] >= a[i] {
-        i -= 1;
-    }
-    if i == 0 {
-        return false;
-    }
-    let mut j = n - 1;
-    while a[j] <= a[i - 1] {
-        j -= 1;
-    }
-    a.swap(i - 1, j);
-    a[i..].reverse();
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6869,6 +6722,53 @@ mod tests {
             format!("_:{}_:{}_:{}", labels[0], labels[1], labels[2]),
             "_:b10_:b1_:b2"
         );
+    }
+
+    /// A symmetric ring of twelve blanks suspends more frames than the frame
+    /// stack holds inline, so the admitted heap spill is exercised by the
+    /// account tests that use that ring; a ring of three does not.
+    #[test]
+    fn a_twelve_blank_ring_spills_the_frame_stack() {
+        let deepest = |n: usize| {
+            let mut b = RdfDatasetBuilder::new();
+            let p = iri(&mut b, "p");
+            let nodes: Vec<_> = (0..n)
+                .map(|k| {
+                    b.intern_blank(&format!("r{k}"), BlankScope::DEFAULT)
+                        .unwrap()
+                })
+                .collect();
+            for (k, &node) in nodes.iter().enumerate() {
+                b.push_quad(node, p, nodes[(k + 1) % n], None).unwrap();
+            }
+            let dataset = b.freeze().unwrap();
+            let run = SearchRun::new(RDFC_V2_CORPUS_POLICY, None);
+            let mut state = CanonState::new(
+                dataset.as_ref(),
+                CanonScope::Dataset,
+                CanonPresentation::Overlay,
+                CanonHash::Sha256,
+                &run,
+            );
+            let mut storage = rendering::ScratchGrant::new(crate::NoopReservation::default());
+            let mut memory = Memory::new(&mut storage);
+            let footprints = state.collect_incidence(&mut memory).unwrap();
+            for &id in &state.blanks {
+                let hash = first_degree_of(&state, id, &footprints).unwrap();
+                state.first_degree.push(hash);
+            }
+            let root = state.blanks[0];
+            let mut entry = IdIssuer::new(TEMP_PREFIX, true);
+            entry.issue(root, &mut memory).unwrap();
+            let (_, issuer) = state
+                .hash_n_degree(root, entry, &footprints, &mut memory)
+                .expect("a symmetric ring completes");
+            issuer.release(&mut memory).unwrap();
+            state.release_incidence(footprints, &mut memory).unwrap();
+            run.deepest.get()
+        };
+        assert!(deepest(12) > 8, "twelve blanks leave the inline slots");
+        assert!(deepest(3) <= 8, "three blanks stay inside them");
     }
 
     #[test]

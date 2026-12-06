@@ -504,13 +504,13 @@ impl<'a, Id: ViewTermId> Memo<'a, Id> {
                 retain(memory, &mut self.live, self.limit, |memory| {
                     release_entry(key, value, memory)
                 })?
-                .ok_or(StorageError::SizeOverflow)?;
+                .ok_or(StorageError::AdmissionFailed)?;
             } else if self.table.storage_bytes()? != 0 {
                 let table = std::mem::take(&mut self.table);
                 retain(memory, &mut self.live, self.limit, |memory| {
                     table.release(memory)
                 })?
-                .ok_or(StorageError::SizeOverflow)?;
+                .ok_or(StorageError::AdmissionFailed)?;
             } else {
                 // This complete result does not fit the input-derived retention
                 // ceiling. Its mandatory solver result remains unchanged.
@@ -519,6 +519,9 @@ impl<'a, Id: ViewTermId> Memo<'a, Id> {
         }
     }
 
+    /// Return every retained entry. A release never grows the quota, so it cannot
+    /// miss it; were it to, the refusal reported is the quota's own admission
+    /// refusal, not an arithmetic overflow.
     pub(super) fn release<S: Admission + ?Sized>(
         mut self,
         memory: &mut Memory<'_, S>,
@@ -527,12 +530,12 @@ impl<'a, Id: ViewTermId> Memo<'a, Id> {
             retain(memory, &mut self.live, self.limit, |memory| {
                 release_entry(key, value, memory)
             })?
-            .ok_or(StorageError::SizeOverflow)?;
+            .ok_or(StorageError::AdmissionFailed)?;
         }
         retain(memory, &mut self.live, self.limit, |memory| {
             self.table.release(memory)
         })?
-        .ok_or(StorageError::SizeOverflow)?;
+        .ok_or(StorageError::AdmissionFailed)?;
         if let Some(workspace) = self.workspace {
             workspace.release(memory)?;
         }

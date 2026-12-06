@@ -297,8 +297,10 @@ struct Recording {
 enum Hostile {
     /// The term reads as a blank node.
     Blank,
-    /// The term is refused with no latched failure on the view.
+    /// The term is refused and the failure is latched on the view.
     Unresolvable,
+    /// A literal reads with this lexical form in place of its own.
+    Lexical(&'static str),
 }
 
 /// A term whose reads from the `after`th on are hostile.
@@ -310,6 +312,8 @@ struct Flicker {
     reads: AtomicUsize,
     /// Set by the first refused read, as the view contract requires.
     latched: AtomicBool,
+    /// Whether the view reports its latched failure only once.
+    forgets: bool,
 }
 
 impl Recording {
@@ -383,6 +387,20 @@ impl DatasetView for Recording {
                     flicker.latched.store(true, Ordering::Relaxed);
                     Err(Refused(0))
                 }
+                Hostile::Lexical(text) => match self.inner.as_ref().resolve(id) {
+                    TermRef::Literal {
+                        datatype,
+                        language,
+                        direction,
+                        ..
+                    } => Ok(TermRef::Literal {
+                        lexical: text,
+                        datatype,
+                        language,
+                        direction,
+                    }),
+                    other => Ok(other),
+                },
             };
         }
         Ok(self.inner.as_ref().resolve(id))
@@ -391,10 +409,15 @@ impl DatasetView for Recording {
         Ok(self.inner.as_ref().term_id_by_value(value))
     }
     fn read_error(&self) -> Option<Refused> {
-        self.flicker
-            .as_ref()
-            .is_some_and(|flicker| flicker.latched.load(Ordering::Relaxed))
-            .then_some(Refused(0))
+        let flicker = self.flicker.as_ref()?;
+        // A view that forgets reports its failure once, which breaks the contract
+        // that a latched failure is sticky.
+        let latched = if flicker.forgets {
+            flicker.latched.swap(false, Ordering::Relaxed)
+        } else {
+            flicker.latched.load(Ordering::Relaxed)
+        };
+        latched.then_some(Refused(0))
     }
     fn capabilities(&self) -> RdfStoreCapabilities {
         self.inner.capabilities()
@@ -2341,6 +2364,7 @@ fn flickering(data: &Arc<RdfDataset>, value: &TermValue, mode: Hostile, after: u
         after,
         reads: AtomicUsize::new(0),
         latched: AtomicBool::new(false),
+        forgets: false,
     });
     view
 }
@@ -2437,7 +2461,8 @@ fn a_term_that_turns_hostile_mid_run_never_panics_the_search() {
 // The state option's own charge, and the receipt's.
 // -----------------------------------------------------------------------------
 
-/// A ring long enough that the frame stack outgrows its inline slots.
+/// A ring long enough that the frame stack outgrows its inline slots; the
+/// canonicalization unit tests assert that this depth is reached.
 fn long_ring() -> Arc<RdfDataset> {
     let mut b = RdfDatasetBuilder::new();
     let p = b.intern_iri("https://example.org/p").unwrap();
@@ -2453,17 +2478,20 @@ fn long_ring() -> Arc<RdfDataset> {
     b.freeze().unwrap()
 }
 
-/// The peak scratch reservation of a run, or its typed refusal at a limit.
+/// The largest single scratch reservation a run asks for. Under `Recording::new`
+/// the provider's maximum is per reservation, so the receipt's own small
+/// reservation never adds to the search's.
 fn peak(data: &Arc<RdfDataset>, control: &CanonicalizationControl<'_>) -> u64 {
-    let view = Recording::with_shared_limit(data, u64::MAX);
+    let view = Recording::new(data, u64::MAX, u64::MAX);
     rdfc_search(&view, false, &mut control.fork()).unwrap();
     view.scratch.max()
 }
 
 /// Selecting the search state charges the permutation, frame and path storage
-/// the three older options leave to the provider: the peak rises, the run
-/// succeeds at that peak and is refused one byte under it, and the older
-/// options alone still succeed under it.
+/// the three older options leave to the provider: the largest search
+/// reservation rises, the run succeeds at that size and is refused one byte
+/// under it, and the older options alone still succeed under it. The receipt's
+/// reservation is separate and far smaller, so none of this can come from it.
 #[test]
 fn the_search_state_option_charges_what_the_older_options_do_not() {
     let older = quiet()
@@ -2489,13 +2517,13 @@ fn the_search_state_option_charges_what_the_older_options_do_not() {
             "{name}: the state is charged ({before} < {after})"
         );
 
-        let exact = Recording::with_shared_limit(&data, after);
+        let exact = Recording::new(&data, after, u64::MAX);
         assert_eq!(
             rdfc_search(&exact, false, &mut all.fork()).unwrap(),
             expected,
             "{name} at its peak"
         );
-        let tight = Recording::with_shared_limit(&data, after - 1);
+        let tight = Recording::new(&data, after - 1, u64::MAX);
         assert!(
             matches!(
                 rdfc_search(&tight, false, &mut all.fork()),
@@ -2504,7 +2532,7 @@ fn the_search_state_option_charges_what_the_older_options_do_not() {
             "{name} one byte under its peak"
         );
         assert_eq!(tight.scratch.live(), 0, "{name} returns its account");
-        let relaxed = Recording::with_shared_limit(&data, after - 1);
+        let relaxed = Recording::new(&data, after - 1, u64::MAX);
         assert_eq!(
             rdfc_search(&relaxed, false, &mut older.fork()).unwrap(),
             expected,
@@ -2551,4 +2579,155 @@ fn a_refused_receipt_slot_starts_no_run_and_keeps_earlier_receipts() {
         0,
         "the slot is returned with the run"
     );
+}
+
+// -----------------------------------------------------------------------------
+// The two refusals no ordinary source reaches.
+// -----------------------------------------------------------------------------
+
+/// Two symmetric blanks that each hold a composite literal naming the other, and
+/// a third blank of the same label length that appears in no statement.
+fn composite_with_orphan() -> Arc<RdfDataset> {
+    let mut b = RdfDatasetBuilder::new();
+    let q = b.intern_iri("https://example.org/q").unwrap();
+    let a = b.intern_blank("a", BlankScope::DEFAULT).unwrap();
+    let bb = b.intern_blank("b", BlankScope::DEFAULT).unwrap();
+    b.intern_blank("c", BlankScope::DEFAULT).unwrap();
+    for (holder, named) in [(a, "b"), (bb, "a")] {
+        let list = b
+            .intern_literal(RdfLiteral::typed(format!("[_:{named}]"), LIST))
+            .unwrap();
+        b.push_quad(holder, q, list, None).unwrap();
+    }
+    b.freeze().unwrap()
+}
+
+/// A composite literal that, when read again, names a blank of the same length
+/// that the search never issued is refused as `SourceInconsistent`, never
+/// written. A literal that keeps naming the blank it named returns the document.
+#[test]
+fn a_composite_literal_naming_an_unissued_blank_is_refused() {
+    let data = composite_with_orphan();
+    let selected = quiet().with_rdfc_search_admission();
+    let expected = rdfc_search(
+        &Recording::new(&data, u64::MAX, u64::MAX),
+        false,
+        &mut selected.fork(),
+    )
+    .unwrap();
+    let literal = TermValue::Literal {
+        lexical_form: "[_:b]".into(),
+        datatype: LIST.into(),
+        language: None,
+        direction: None,
+    };
+    let mut inconsistent = 0;
+    for after in 0..64 {
+        let view = flickering(&data, &literal, Hostile::Lexical("[_:c]"), after);
+        match rdfc_search(&view, false, &mut selected.fork()) {
+            Ok(document) if after == 63 => assert_eq!(document, expected, "past the last read"),
+            Ok(_) | Err(CanonError::Read(Refused(_))) => {}
+            Err(CanonError::SourceInconsistent) => inconsistent += 1,
+            Err(other) => panic!("after {after}: {other:?}"),
+        }
+        assert_eq!(view.scratch.live(), 0, "after {after}");
+    }
+    assert!(inconsistent > 0, "an unissued blank is refused as such");
+}
+
+/// A view that reports a failed read once and then forgets it breaks the
+/// contract that the failure is sticky; the run refuses as `SourceInconsistent`
+/// rather than panic. The neighbouring valid view keeps the failure and the run
+/// returns it as the provider's own refusal.
+#[test]
+fn a_not_ready_term_with_no_latched_failure_is_refused_not_a_panic() {
+    let data = hostile_ring();
+    let selected = quiet().with_rdfc_search_admission();
+    let target = TermValue::Blank {
+        label: "r1".into(),
+        scope: BlankScope::DEFAULT,
+    };
+    let (mut forgotten, mut kept) = (0, 0);
+    for after in 0..64 {
+        let mut view = flickering(&data, &target, Hostile::Unresolvable, after);
+        view.flicker.as_mut().unwrap().forgets = true;
+        if matches!(
+            rdfc_search(&view, false, &mut selected.fork()),
+            Err(CanonError::SourceInconsistent)
+        ) {
+            forgotten += 1;
+        }
+        let sticky = flickering(&data, &target, Hostile::Unresolvable, after);
+        match rdfc_search(&sticky, false, &mut selected.fork()) {
+            Err(CanonError::SourceInconsistent) => panic!("a sticky failure is the provider's"),
+            Err(CanonError::Read(Refused(0))) => kept += 1,
+            _ => {}
+        }
+    }
+    assert!(
+        forgotten > 0,
+        "a forgotten failure is refused as inconsistent"
+    );
+    assert!(kept > 0, "a kept failure is returned as the provider's own");
+}
+
+// -----------------------------------------------------------------------------
+// Preparation admits its receipt slot like the direct entries.
+// -----------------------------------------------------------------------------
+
+/// Preparing a state and serving from it are RDFC runs, so under the state
+/// option each reserves its receipt slot on the view first: a refusal there
+/// starts no run and records no receipt, and a willing provider records one.
+#[test]
+fn a_refused_receipt_slot_refuses_preparation_and_reuse_without_a_receipt() {
+    let data = hostile_ring();
+    let request = CanonRequest::new(CanonHash::Sha256, CanonPresentation::Overlay);
+    let selected = quiet().with_rdfc_search_admission();
+
+    let mut control = selected.fork();
+    let view = identified(&data);
+    view.scratch.refuse_growth.store(1, Ordering::Relaxed);
+    let refused = prepare_canon_view(&view, request, &mut control);
+    assert!(
+        matches!(
+            refused,
+            Err(PreparedCanonError::View(ViewCanonError::Refused(
+                CanonError::Read(Refused(_))
+            )))
+        ),
+        "{:?}",
+        refused.map(|_| ())
+    );
+    assert!(control.receipts().is_empty(), "no receipt without a run");
+    assert_eq!(view.scratch.live(), 0);
+
+    let willing = identified(&data);
+    let prepared = prepare_canon_view(&willing, request, &mut control).unwrap();
+    assert_eq!(control.receipts().len(), 1);
+    assert_eq!(
+        willing.scratch.live(),
+        0,
+        "the slot is returned with the run"
+    );
+
+    let reuse = identified(&data);
+    reuse.scratch.refuse_growth.store(1, Ordering::Relaxed);
+    let refused = try_canonicalize_prepared_view(&reuse, request, &prepared, &mut control);
+    assert!(
+        matches!(
+            refused,
+            Err(PreparedCanonError::View(ViewCanonError::Refused(
+                CanonError::Read(Refused(_))
+            )))
+        ),
+        "{:?}",
+        refused.map(|_| ())
+    );
+    assert_eq!(
+        control.receipts().len(),
+        1,
+        "the refused reuse records none"
+    );
+    try_canonicalize_prepared_view(&identified(&data), request, &prepared, &mut control).unwrap();
+    assert_eq!(control.receipts().len(), 2);
 }

@@ -525,7 +525,8 @@ impl<'a> CanonicalizationControl<'a> {
     }
 
     /// Run `operation`, admitting the receipt storage on `view`'s workspace
-    /// when the search-state option is selected, and as before otherwise.
+    /// when the search-state option is selected and the request is an RDFC run,
+    /// and as before otherwise.
     ///
     /// A refusal of that admission is returned before the operation starts,
     /// as `read_error` of the provider's own cause.
@@ -537,7 +538,7 @@ impl<'a> CanonicalizationControl<'a> {
         read_error: impl FnOnce(D::ReadError) -> E,
         operation: impl FnOnce(&SearchRun<'_>) -> Result<T, E>,
     ) -> Result<T, E> {
-        if !self.admit.search_state() {
+        if !self.admit.search_state() || !matches!(request, SearchRequest::Rdfc { .. }) {
             return self.run(request, storage_error, operation);
         }
         let started = Cell::new(false);
@@ -575,6 +576,9 @@ pub(super) struct SearchRun<'a> {
     phase: Cell<CanonPhase>,
     refusal: Cell<Option<SearchRefusal>>,
     rdfc_refusal: Cell<Option<RdfcRefusalObservation>>,
+    /// The most frames suspended at once, for tests that need a deep search.
+    #[cfg(test)]
+    pub(super) deepest: Cell<usize>,
 }
 
 impl<'a> SearchRun<'a> {
@@ -593,6 +597,8 @@ impl<'a> SearchRun<'a> {
             phase: Cell::new(CanonPhase::Preparation),
             refusal: Cell::new(None),
             rdfc_refusal: Cell::new(None),
+            #[cfg(test)]
+            deepest: Cell::new(0),
         }
     }
 

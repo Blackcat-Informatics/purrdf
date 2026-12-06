@@ -493,8 +493,8 @@ default, which keeps the original limit and lifetimes.
 - `CanonicalizationControl::with_rdfc_search_state_admission` admits each
   frame's digest input, each permutation group's position vector, candidate and
   winning paths, recursion lists and winning suffix, the stack of suspended
-  frames, and, for an RDFC run through a view, the receipt slot and exact graph
-  name. The receipt storage is reserved on the view's workspace before the run
+  frames, and, for an RDFC run through a view (including preparing a state
+  and reusing one), the receipt slot and exact graph name. The receipt storage is reserved on the view's workspace before the run
   starts and returned when it ends; a refusal there starts no run and records no
   receipt. Receipts the caller keeps afterwards are not charged. A
   group keeps one path and one recursion buffer for its permutations, so an
