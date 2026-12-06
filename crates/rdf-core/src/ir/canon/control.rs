@@ -21,6 +21,59 @@ pub enum SearchPolicy {
     Unlimited,
 }
 
+impl SearchConfiguration {
+    /// The bytes this configuration and the receipt that carries it retain.
+    fn retained_bytes(&self) -> Result<usize, StorageError> {
+        let graph = match self {
+            Self::Rdfc { selection, .. } | Self::Labelling { selection, .. } => match selection {
+                CanonSelection::NamedGraph(iri) => iri.capacity(),
+                CanonSelection::Dataset => 0,
+            },
+            Self::DatasetStateV1 | Self::ComparisonPreparation => 0,
+        };
+        size_of::<SearchReceipt>()
+            .checked_add(graph)
+            .ok_or(StorageError::SizeOverflow)
+    }
+}
+
+/// Which RDFC search storage a run charges on its search account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Admit(u8);
+
+impl Admit {
+    pub(super) const NONE: Self = Self(0);
+    const ISSUERS: u8 = 1;
+    const PATHS: u8 = 2;
+    const INVENTORY: u8 = 4;
+    const STATE: u8 = 8;
+
+    const fn with(self, option: u8) -> Self {
+        Self(self.0 | option)
+    }
+
+    pub(super) const fn issuers(self) -> bool {
+        self.0 & Self::ISSUERS != 0
+    }
+
+    pub(super) const fn position_paths(self) -> bool {
+        self.0 & Self::PATHS != 0
+    }
+
+    pub(super) const fn related_inventory(self) -> bool {
+        self.0 & Self::INVENTORY != 0
+    }
+
+    pub(super) const fn search_state(self) -> bool {
+        self.0 & Self::STATE != 0
+    }
+
+    #[cfg(test)]
+    pub(super) const fn with_related_inventory(self) -> Self {
+        self.with(Self::INVENTORY)
+    }
+}
+
 /// The source selection whose canonical form a run computes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CanonSelection {
@@ -275,14 +328,15 @@ pub struct SearchPosition(usize);
 /// constituent receipts and have no aggregate search ceiling. Native callers own
 /// this evidence and may choose to discard it. Canonicalization obtains receipt
 /// storage before starting. Complete-state receipts grow after the scoped source
-/// workspace is released. This is not whole-operation memory admission.
+/// workspace is released. An RDFC run that selects
+/// [`CanonicalizationControl::with_rdfc_search_admission`] also charges its own
+/// receipt to the source's search account while it executes; receipts kept
+/// afterwards belong to the caller and are not charged.
 #[derive(Debug)]
 pub struct CanonicalizationControl<'a> {
     policy: SearchPolicy,
     stop: Option<&'a dyn crate::StopSignal>,
-    admit_issuer_storage: bool,
-    admit_position_paths: bool,
-    admit_related_inventory: bool,
+    admit: Admit,
     receipts: Vec<SearchReceipt>,
     last_rdfc_refusal: Option<RdfcRefusalObservation>,
 }
@@ -294,9 +348,7 @@ impl<'a> CanonicalizationControl<'a> {
         Self {
             policy,
             stop,
-            admit_issuer_storage: false,
-            admit_position_paths: false,
-            admit_related_inventory: false,
+            admit: Admit::NONE,
             receipts: Vec::new(),
             last_rdfc_refusal: None,
         }
@@ -310,7 +362,7 @@ impl<'a> CanonicalizationControl<'a> {
     /// charge. Other search and receipt allocations are not all admitted.
     #[must_use]
     pub const fn with_rdfc_issuer_admission(mut self) -> Self {
-        self.admit_issuer_storage = true;
+        self.admit = self.admit.with(Admit::ISSUERS);
         self
     }
 
@@ -319,7 +371,7 @@ impl<'a> CanonicalizationControl<'a> {
     /// limit than the default and is independent of issuer admission.
     #[must_use]
     pub const fn with_rdfc_position_path_admission(mut self) -> Self {
-        self.admit_position_paths = true;
+        self.admit = self.admit.with(Admit::PATHS);
         self
     }
 
@@ -328,8 +380,33 @@ impl<'a> CanonicalizationControl<'a> {
     /// than the default and does not admit permutation indices or paths.
     #[must_use]
     pub const fn with_rdfc_related_inventory_admission(mut self) -> Self {
-        self.admit_related_inventory = true;
+        self.admit = self.admit.with(Admit::INVENTORY);
         self
+    }
+
+    /// Admit the remaining RDFC n-degree search state on the source's search
+    /// account: each frame's digest input, each permutation group's index
+    /// vector, candidate and winning paths, recursion lists and winning suffix,
+    /// the stack of suspended frames, and the run's receipt slot while the run
+    /// executes. This can refuse at a tighter workspace limit than the default
+    /// and is independent of the other admission options.
+    #[must_use]
+    pub const fn with_rdfc_search_state_admission(mut self) -> Self {
+        self.admit = self.admit.with(Admit::STATE);
+        self
+    }
+
+    /// Select every RDFC admission option: issuers, position paths, related
+    /// inventory and search state. A run under a bounded search account then
+    /// either succeeds with all of its search storage charged or returns a
+    /// typed storage refusal, and the account returns to its starting level on
+    /// both outcomes.
+    #[must_use]
+    pub const fn with_rdfc_search_admission(self) -> Self {
+        self.with_rdfc_issuer_admission()
+            .with_rdfc_position_path_admission()
+            .with_rdfc_related_inventory_admission()
+            .with_rdfc_search_state_admission()
     }
 
     /// The caller-owned stop signal this control carries, for a sibling engine
@@ -371,9 +448,7 @@ impl<'a> CanonicalizationControl<'a> {
     #[must_use]
     pub fn fork(&self) -> Self {
         let mut child = Self::new(self.policy, self.stop);
-        child.admit_issuer_storage = self.admit_issuer_storage;
-        child.admit_position_paths = self.admit_position_paths;
-        child.admit_related_inventory = self.admit_related_inventory;
+        child.admit = self.admit;
         child
     }
 
@@ -428,9 +503,12 @@ impl<'a> CanonicalizationControl<'a> {
                 .map_err(&storage_error)?;
         }
         let mut run = SearchRun::new(self.policy, self.stop);
-        run.admit_issuer_storage = self.admit_issuer_storage;
-        run.admit_position_paths = self.admit_position_paths;
-        run.admit_related_inventory = self.admit_related_inventory;
+        run.admit = self.admit;
+        if self.admit.search_state() && !complete_state {
+            // The run's receipt and its exact graph name stay charged to the
+            // run's search account for as long as the run executes.
+            run.receipt_bytes = configuration.retained_bytes().map_err(&storage_error)?;
+        }
         let result = operation(&run);
         // A complete-state run admits all of its source work under a single
         // scoped owner. Receipt growth must not add a detached allocation
@@ -472,9 +550,9 @@ impl<'a> CanonicalizationControl<'a> {
 
 pub(super) struct SearchRun<'a> {
     policy: SearchPolicy,
-    pub(super) admit_issuer_storage: bool,
-    pub(super) admit_position_paths: bool,
-    pub(super) admit_related_inventory: bool,
+    pub(super) admit: Admit,
+    /// Bytes of this run's own receipt, charged to its search account.
+    pub(super) receipt_bytes: usize,
     stop: ObservedStop<'a>,
     work: Cell<SearchWork>,
     phase: Cell<CanonPhase>,
@@ -486,9 +564,8 @@ impl<'a> SearchRun<'a> {
     pub(super) const fn new(policy: SearchPolicy, stop: Option<&'a dyn crate::StopSignal>) -> Self {
         Self {
             policy,
-            admit_issuer_storage: false,
-            admit_position_paths: false,
-            admit_related_inventory: false,
+            admit: Admit::NONE,
+            receipt_bytes: 0,
             stop: ObservedStop {
                 signal: stop,
                 observed: AtomicBool::new(false),

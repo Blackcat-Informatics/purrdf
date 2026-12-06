@@ -169,6 +169,7 @@ mod control;
 pub mod labelled;
 mod memo;
 mod related;
+mod search_state;
 pub use control::{
     CanonOutput, CanonPhase, CanonSelection, CanonicalizationControl, SearchConfiguration,
     SearchEvent, SearchPolicy, SearchPosition, SearchReceipt, SearchRefusal, SearchWork,
@@ -190,6 +191,7 @@ use purrdf_lex::term_syntax::{
     TRIPLE_TERM_CLOSE, TRIPLE_TERM_OPEN, write_blank, write_iri_rdfc12_v3, write_literal_rdfc12_v3,
 };
 use related::{RelatedGroups, RelationScratch};
+use search_state::{Charge, RunningHash};
 
 /// The IRI namespace the RDF 1.2 overlay lowers into, reserved by this profile.
 ///
@@ -394,6 +396,8 @@ impl Ord for HashHex {
 /// Lowercase-hex a raw digest (32 bytes for SHA-256, 48 for SHA-384) into a [`HashHex`].
 fn hex_of(digest: &[u8]) -> HashHex {
     let mut buf = [0u8; 96];
+    // INVARIANT: callers pass a SHA-256 or SHA-384 digest of 32 or 48 bytes, whose
+    // 64 or 96 digits fit `buf`; the digest types fix those lengths.
     let len = purrdf_hash::hex::encode_to_slice(digest, &mut buf)
         .expect("a SHA-256 or SHA-384 digest renders in 96 digits")
         .len();
@@ -447,6 +451,8 @@ fn record_first_degree_batch<Id: Copy>(
 ) {
     let (digests, count) = batch.finish_reset();
     for (id, digest) in ids[..count].iter().copied().zip(digests) {
+        // INVARIANT: `ids[pending] = Some(b)` precedes each accepted `batch.push`,
+        // so the first `count` slots of `ids` are all `Some`.
         record(
             id.expect("every accepted digest has a blank"),
             hex_of(&digest),
@@ -1307,6 +1313,8 @@ impl<'a> RelabelMapping<'a> {
             RelabelSource::IndirectIri(iri) => self.source.term_id_by_iri(iri),
         };
         if let Some(source) = source {
+            // A rewrite is one pure function of the frozen source dataset, so every
+            // occurrence of a term yields the same target; this is not view-reachable.
             let slot = &mut self.terms[source.index()];
             assert!(
                 slot.is_none_or(|previous| previous == target),
@@ -1437,6 +1445,7 @@ where
             // The rebuild visits only blanks in statements or named graph
             // declarations. A blank with no issued label is a declaration
             // collected from this same frozen dataset.
+            // INVARIANT: `unseen` holds every such blank of this same frozen dataset.
             let rank = self
                 .unseen
                 .binary_search(&(label, scope, id))
@@ -1858,6 +1867,7 @@ fn composite_blanks<D: DatasetView, S: Admission + ?Sized>(
         };
         let id = ds.term_id_if_ready(&lookup);
         let TermValue::Blank { label, .. } = lookup else {
+            // `lookup` is the `Blank` built above and was only borrowed since.
             unreachable!("the blank lookup was constructed above")
         };
         memory.release_string(label)?;
@@ -2127,7 +2137,8 @@ fn lower_folded_row<D: DatasetView>(
             (!dup).then_some(Component::Quad { s: r, p, o, g })
         }
         // `fold_sentinel_row` never constructs either of these; only `Reifier` and
-        // `Annotation` are foldable shapes.
+        // `Annotation` are foldable shapes. Its constructors are the two arms
+        // above, in this module, so no view can supply another shape.
         Component::Quad { .. } | Component::FlatReifier { .. } => {
             unreachable!("fold_sentinel_row never produces this shape")
         }
@@ -2350,18 +2361,14 @@ impl<'a, Id: ViewTermId> BlankRender<'a, Id> {
     /// The `_:`-less label a blank renders to under this strategy. Borrowed: the
     /// first-degree labels are static and the canonical ones live in the issuer,
     /// so no `String` is minted per blank occurrence written.
-    fn label(self, id: Id) -> &'a str {
+    ///
+    /// `None` only under canonical rendering of a blank the search never issued,
+    /// which a source that presents the same dataset for the whole run cannot
+    /// produce; callers refuse it as [`CanonError::SourceInconsistent`].
+    fn label(self, id: Id) -> Option<&'a str> {
         match self {
-            BlankRender::FirstDegree { focus } => {
-                if id == focus {
-                    "a"
-                } else {
-                    "z"
-                }
-            }
-            BlankRender::Canonical { issuer } => issuer
-                .issued_for(id)
-                .expect("every blank has a canonical id at output time"),
+            BlankRender::FirstDegree { focus } => Some(if id == focus { "a" } else { "z" }),
+            BlankRender::Canonical { issuer } => issuer.issued_for(id),
         }
     }
 }
@@ -2569,14 +2576,72 @@ struct NDegreeGroup<Id> {
     chosen_path: Option<String>,
     chosen_suffix: Vec<Id>,
     candidate: Option<NDegreeCandidate<Id>>,
+    /// The path and recursion buffers of the permutation not being tried. A
+    /// group grows each to its largest permutation once and reuses it, so a
+    /// permutation attempt allocates nothing after the first.
+    spare: Spare<Id>,
 }
 
 struct NDegreeCandidate<Id> {
     path: String,
-    recursion: std::vec::IntoIter<Id>,
+    /// The related blanks this permutation issues first, searched in order.
+    recursion: Vec<Id>,
+    /// How many of `recursion` have been started.
+    started: usize,
     pending: Option<Id>,
     /// All completed children depend only on this prefix of the current permutation.
     dependency_prefix: usize,
+}
+
+impl<Id: Copy> NDegreeCandidate<Id> {
+    /// Children not yet started.
+    fn remaining(&self) -> usize {
+        self.recursion.len() - self.started
+    }
+
+    fn start_next(&mut self) -> Option<Id> {
+        let next = self.recursion.get(self.started).copied()?;
+        self.started += 1;
+        Some(next)
+    }
+}
+
+/// Reusable permutation buffers, empty while a candidate holds them.
+struct Spare<Id> {
+    path: String,
+    recursion: Vec<Id>,
+}
+
+impl<Id> Spare<Id> {
+    const fn new() -> Self {
+        Self {
+            path: String::new(),
+            recursion: Vec::new(),
+        }
+    }
+
+    /// Take the buffers for the next permutation.
+    fn take(&mut self) -> (String, Vec<Id>) {
+        (
+            std::mem::take(&mut self.path),
+            std::mem::take(&mut self.recursion),
+        )
+    }
+
+    /// Return a finished permutation's buffers, emptied, for the next one.
+    fn recycle(&mut self, mut path: String, mut recursion: Vec<Id>) {
+        path.clear();
+        recursion.clear();
+        self.path = path;
+        self.recursion = recursion;
+    }
+}
+
+impl<Id> NDegreeGroup<Id> {
+    /// Return the buffers of a permutation that lost, or was pruned.
+    fn recycle(&mut self, candidate: NDegreeCandidate<Id>) {
+        self.spare.recycle(candidate.path, candidate.recursion);
+    }
 }
 
 /// Per-run canonicalization state over ONE view.
@@ -3336,7 +3401,7 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
             presentation,
             blanks: Vec::new(),
             first_degree: Vec::new(),
-            canonical: IdIssuer::new(CANON_PREFIX, run.admit_issuer_storage),
+            canonical: IdIssuer::new(CANON_PREFIX, run.admit.issuers()),
             hash,
             run,
             stop: run.stop(),
@@ -3395,7 +3460,10 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
     }
 
     fn blank_ordinal(&self, identifier: D::Id) -> usize {
-        // Every frame identifier came from the collected component table's blanks.
+        // INVARIANT: a caller passes a root taken from `blanks`, a blank issued by an
+        // issuer, or a related blank that `hash_related_blank_node` found issued or
+        // looked up in `blanks`; it refuses any other, so no view can reach this
+        // `expect` with an uncollected blank.
         self.blanks
             .binary_search(&identifier)
             .expect("a search frame identifies a collected blank")
@@ -3415,6 +3483,8 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
             SearchRefusal::CounterCapacity => CanonError::CounterCapacity,
             SearchRefusal::Limit => {
                 let SearchPolicy::Finite(limit) = self.run.policy() else {
+                    // `SearchRun::charge` returns `Limit` only inside the arm that
+                    // matched `SearchPolicy::Finite`, and the policy never changes.
                     unreachable!("only a finite policy can refuse its logical ceiling")
                 };
                 let (context, path, groups) = context();
@@ -3495,7 +3565,7 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                 .reserve_workspace(0)
                 .map_err(CanonError::Read)?;
             let mut sink = output::Streamed::new(hasher, canonical.run)?;
-            rendering::ScratchGrant::new(reservation).run(|memory| {
+            let digest = rendering::ScratchGrant::new(reservation).run(|memory| {
                 canonical.emit_canonical_lines(memory, &mut sink)?;
                 // One poll per issued label, as the document run makes, over nothing.
                 for _ in 0..canonical.canonical.issued.len() {
@@ -3505,7 +3575,12 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                         .map_err(|_| CanonError::Stopped)?;
                 }
                 sink.finish()
-            })
+            })?;
+            // No label leaves a digest run, so its issuer storage is returned whole.
+            drop(std::mem::take(&mut canonical.canonical.issued));
+            issuer_memory.release_bytes(std::mem::take(&mut canonical.canonical.map_bytes))?;
+            issuer_memory.release_string(std::mem::take(&mut canonical.canonical.text))?;
+            Ok(digest)
         })
     }
 
@@ -3525,23 +3600,31 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
         }
         let source = self.ds;
         let scratch = rendering::ScratchGrant::deferred(|| source.reserve_workspace(0));
-        if !self.run.admit_issuer_storage {
+        let receipt = self.run.receipt_bytes;
+        if !self.run.admit.issuers() {
             // The default drops the source workspace before output as before.
-            scratch.run(|memory| self.search(memory))?;
+            scratch.run(|memory| {
+                memory.add_bytes(receipt)?;
+                self.search(memory)?;
+                memory.release_bytes(receipt).map_err(CanonError::Storage)
+            })?;
             let mut resident = purrdf_lex::allocation::Resident;
             let bytes = self.canonical.retained_bytes()?;
             let mut local = Memory::resume(&mut resident as &mut dyn Admission, bytes);
             return consume(&mut self, &mut local);
         }
         scratch.run(move |memory| {
+            memory.add_bytes(receipt)?;
             self.search(memory)?;
             // Only output needs an erased borrow. Search retains its native
             // concrete account, and issued labels cannot leave its scope.
-            memory.with_account(|account, live| {
+            let value = memory.with_account(|account, live| {
                 let mut retained = Memory::resume(account as &mut dyn Admission, live);
                 let value = consume(&mut self, &mut retained);
                 (value, retained.admitted_bytes())
-            })
+            })?;
+            memory.release_bytes(receipt).map_err(CanonError::Storage)?;
+            Ok(value)
         })
     }
 
@@ -3661,7 +3744,7 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
     ) -> Result<(), CanonError<D::ReadError>> {
         let mut paths = Vec::new();
         let mut issuers = Vec::new();
-        let source_admitted = self.run.admit_issuer_storage;
+        let source_admitted = self.run.admit.issuers();
         let mut resident = purrdf_lex::allocation::Resident;
         let mut local = Memory::new(&mut resident);
         let result = (|| {
@@ -3699,6 +3782,8 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
             // Each issuer slot also records its original search order.
             paths.sort_unstable();
             for &(_, slot) in &paths {
+                // INVARIANT: each `(hash, slot)` was pushed with a distinct `issuers.len()`
+                // and sorting only permutes the pairs, so every slot is taken once.
                 let issuer = issuers[slot]
                     .take()
                     .expect("each path owns one issuer slot");
@@ -3815,17 +3900,18 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
         let mut memo = memo::Memo::new(footprints).map_err(CanonError::Storage)?;
         let mut reused = None;
         let mut parents: WorkList<NDegreeFrame<D::Id>, 8> = WorkList::default();
+        let charge = Charge::new(self.run.admit.search_state());
         loop {
             let frame_identifier = frame.identifier;
             if reused.is_none() {
                 if let Some(group) = frame.group.as_mut() {
                     if let Some(mut candidate) = group.candidate.take() {
-                        if let Some(related) = candidate.recursion.next() {
+                        if let Some(related) = candidate.start_next() {
                             // §4.8 step 5.4.5: suspend this path while its child runs.
                             self.check_stop().map_err(CanonError::with_read_error)?;
                             candidate.dependency_prefix = candidate
                                 .dependency_prefix
-                                .max(group.permutations.items.len() - candidate.recursion.len());
+                                .max(group.permutations.items.len() - candidate.remaining());
                             candidate.pending = Some(related);
                             group.candidate = Some(candidate);
                             let child =
@@ -3849,6 +3935,7 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                                     (context, path, Some(groups))
                                 })?;
                             let permutations = &group.permutations;
+                            // INVARIANT: the parent stored its candidate a few lines above.
                             let candidate = group
                                 .candidate
                                 .as_mut()
@@ -3860,7 +3947,13 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                                         .max(permutations.required_prefix(id));
                                 }
                             })?;
-                            parents.push(frame);
+                            if charge.admit() {
+                                parents.try_push_admitted(frame, memory)?;
+                            } else {
+                                parents.try_push(frame).map_err(|_| {
+                                    purrdf_lex::allocation::StorageError::AllocationFailed
+                                })?;
+                            }
                             frame = child;
                             continue;
                         }
@@ -3870,15 +3963,24 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                             .as_ref()
                             .is_none_or(|best| candidate.path.as_str() < best.as_str())
                         {
-                            group.chosen_path = Some(candidate.path);
                             if !group.permutations.done {
                                 let suffix = &issuer.order()[group.prefix.count..];
                                 group.chosen_suffix.clear();
-                                group.chosen_suffix.try_reserve(suffix.len()).map_err(|_| {
-                                    purrdf_lex::allocation::StorageError::AllocationFailed
-                                })?;
+                                charge.reserve(memory, &mut group.chosen_suffix, suffix.len())?;
                                 group.chosen_suffix.extend_from_slice(suffix);
                             }
+                            // The loser's buffers, or the first winner's empty
+                            // ones, serve the next permutation.
+                            let mut candidate = candidate;
+                            match group.chosen_path.as_mut() {
+                                Some(best) => std::mem::swap(best, &mut candidate.path),
+                                None => {
+                                    group.chosen_path = Some(std::mem::take(&mut candidate.path));
+                                }
+                            }
+                            group.recycle(candidate);
+                        } else {
+                            group.recycle(candidate);
                         }
                         // A sole candidate already owns the winning extension.
                         // Only reset the live state if another candidate can run.
@@ -3907,20 +4009,20 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                             (context, path, Some(groups))
                         })
                         .map_err(CanonError::with_read_error)?;
-                        let mut path = String::new();
-                        let mut recursion = Vec::new();
+                        let (mut path, mut recursion) = group.spare.take();
                         let mut pruned = false;
                         for related in group.permutations.current() {
                             self.check_stop().map_err(CanonError::with_read_error)?;
                             if let Some(id) = self.canonical.issued_for(related) {
-                                path.push_str("_:");
-                                path.push_str(id);
+                                charge.push_str(memory, &mut path, "_:")?;
+                                charge.push_str(memory, &mut path, id)?;
                             } else {
                                 if !issuer.has(related) {
-                                    recursion.push(related);
+                                    charge.push(memory, &mut recursion, related)?;
                                 }
-                                path.push_str("_:");
-                                path.push_str(issuer.issue(related, memory)?);
+                                charge.push_str(memory, &mut path, "_:")?;
+                                let id = issuer.issue(related, memory)?;
+                                charge.push_str(memory, &mut path, id)?;
                             }
                             // 5.4.4.3: appending cannot repair a strictly greater
                             // lexicographic prefix, even when it is shorter than best.
@@ -3936,7 +4038,8 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                         if !pruned {
                             group.candidate = Some(NDegreeCandidate {
                                 path,
-                                recursion: recursion.into_iter(),
+                                recursion,
+                                started: 0,
                                 pending: None,
                                 dependency_prefix: if group.fresh_distinct {
                                     0
@@ -3945,29 +4048,43 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                                 },
                             });
                         } else {
+                            group.spare.recycle(path, recursion);
                             issuer.rewind(group.prefix);
                         }
                         continue;
                     }
 
                     // 5.5–5.6: finish this related-hash group and adopt its winner.
+                    // INVARIANT: this branch is inside `if let Some(group) = frame.group.as_mut()`.
                     let group = frame.group.take().expect("the active group is present");
-                    frame
-                        .data
-                        .push_str(group.chosen_path.as_deref().unwrap_or(""));
-                    if self.run.admit_related_inventory {
+                    charge.push_str(
+                        memory,
+                        &mut frame.data,
+                        group.chosen_path.as_deref().unwrap_or(""),
+                    )?;
+                    if self.run.admit.related_inventory() {
                         // The bucket stayed charged while this group suspended for its children.
                         memory.release_vec(group.permutations.items)?;
                     }
-                    for id in group.chosen_suffix {
+                    charge.release_vec(memory, group.permutations.idx)?;
+                    if let Some(path) = group.chosen_path {
+                        charge.release_string(memory, path)?;
+                    }
+                    charge.release_string(memory, group.spare.path)?;
+                    charge.release_vec(memory, group.spare.recursion)?;
+                    for &id in &group.chosen_suffix {
                         issuer.issue(id, memory)?;
                     }
+                    charge.release_vec(memory, group.chosen_suffix)?;
                     continue;
                 }
 
                 if let Some((hash, mut related)) = frame.related.next() {
                     self.check_stop().map_err(CanonError::with_read_error)?;
-                    frame.data.push_str(hash.as_str());
+                    charge.push_str(memory, &mut frame.data, hash.as_str())?;
+                    // INVARIANT (the two `fixed_label` expects below): `single` holds only
+                    // when every `related` id returned `Some` from this closure, and
+                    // neither issuer changes while the sort runs.
                     let fixed_label = |id| {
                         self.canonical
                             .issued_for(id)
@@ -3996,12 +4113,13 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                         });
                     }
                     frame.group = Some(NDegreeGroup {
-                        permutations: Permutations::new(related, single),
+                        permutations: Permutations::new(related, single, charge, memory)?,
                         fresh_distinct,
                         prefix: issuer.prefix(),
                         chosen_path: None,
                         chosen_suffix: Vec::new(),
                         candidate: None,
+                        spare: Spare::new(),
                     });
                     continue;
                 }
@@ -4009,10 +4127,16 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
             frame.related.release(memory)?;
             let cached = reused.take();
             let hash = cached.unwrap_or_else(|| digest_hex(self.hash, frame.data.as_bytes()));
+            charge.release_string(memory, std::mem::take(&mut frame.data))?;
             let Some(mut parent) = parents.pop() else {
                 memo.release(memory).map_err(CanonError::Storage)?;
+                if charge.admit() {
+                    parents.release_admitted(memory)?;
+                }
                 return Ok((hash, issuer));
             };
+            // INVARIANT: a frame is pushed onto `parents` only while its `group` and
+            // that group's `candidate` are set, and neither is cleared while a child runs.
             let group = parent.group.as_mut().expect("a child has a parent group");
             let candidate = group
                 .candidate
@@ -4039,15 +4163,17 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                 .pending
                 .take()
                 .expect("a child has its related ID");
-            candidate.path.push_str("_:");
-            candidate.path.push_str(
-                issuer
-                    .issued_for(related)
-                    .expect("a child preserves the temporary label issued by its parent"),
-            );
-            candidate.path.push('<');
-            candidate.path.push_str(hash.as_str());
-            candidate.path.push('>');
+            // INVARIANT: `related` entered `recursion` only when `issuer` lacked it, and the
+            // same step issued it; a child only appends to `issuer`, and a rewind goes no
+            // further back than this group's entry prefix, which precedes that issuance.
+            let label = issuer
+                .issued_for(related)
+                .expect("a child preserves the temporary label issued by its parent");
+            charge.push_str(memory, &mut candidate.path, "_:")?;
+            charge.push_str(memory, &mut candidate.path, label)?;
+            charge.push_str(memory, &mut candidate.path, "<")?;
+            charge.push_str(memory, &mut candidate.path, hash.as_str())?;
+            charge.push_str(memory, &mut candidate.path, ">")?;
             // 5.4.5.5: after appending the complete child result, a strictly
             // greater prefix cannot win regardless of the remaining children.
             if group
@@ -4064,7 +4190,9 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                     .permutations
                     .skip_remaining_prefix(candidate.dependency_prefix);
                 self.check_stop().map_err(CanonError::with_read_error)?;
-                group.candidate = None;
+                if let Some(candidate) = group.candidate.take() {
+                    group.recycle(candidate);
+                }
                 issuer.rewind(group.prefix);
             }
             frame = parent;
@@ -4115,7 +4243,7 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                 .as_ref()
                 .map(|candidate| RdfcCandidateProgress {
                     pending_child: candidate.pending.is_some(),
-                    remaining_children: candidate.recursion.len(),
+                    remaining_children: candidate.remaining(),
                 }),
             has_chosen_path: group.chosen_path.is_some(),
         }
@@ -4200,8 +4328,8 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
     ) -> Result<RelatedGroups<D::Id>, CanonError<D::ReadError>> {
         let mut paths = RelationScratch::new(
             memory,
-            self.run.admit_position_paths,
-            self.run.admit_related_inventory,
+            self.run.admit.position_paths(),
+            self.run.admit.related_inventory(),
         );
         for &(_, index) in footprints.incident(identifier) {
             let comp = footprints.component(index);
@@ -4268,7 +4396,7 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                             &paths.text[start..end],
                             predicate,
                             issuer,
-                        );
+                        )?;
                         paths.record(h, id)?;
                     }
                 }
@@ -4309,7 +4437,7 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                                         &cdt_position,
                                         predicate,
                                         issuer,
-                                    );
+                                    )?;
                                     if let Err(error) = paths.record(h, related) {
                                         // Leave this marker for the outer search grant.
                                         return Ok(Err(error));
@@ -4336,51 +4464,71 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
     }
 
     /// Hash Related Blank Node (RDFC-1.0 §4.7).
+    ///
+    /// The input is hashed piece by piece as it is spelled, so an arbitrarily long
+    /// predicate or position path costs no storage.
+    ///
+    /// # Errors
+    /// [`CanonError::SourceInconsistent`] when the view presents a predicate that
+    /// is not an IRI, or a related blank it did not present during collection.
     fn hash_related_blank_node(
         &self,
         related: D::Id,
         position: &str,
         predicate: &Slot<D::Id>,
         issuer: &IdIssuer<D::Id>,
-    ) -> HashHex {
-        let mut input = String::new();
-        input.push_str(position);
+    ) -> Result<HashHex, CanonError<D::ReadError>> {
+        let mut input = RunningHash::new(self.hash);
+        input.update(position.as_bytes());
         if position != "g" && !position.starts_with("g.") {
-            input.push('<');
-            self.write_predicate_iri(predicate, &mut input);
-            input.push('>');
+            input.update(b"<");
+            self.hash_predicate_iri(predicate, &mut input)?;
+            input.update(b">");
         }
         if let Some(id) = self.canonical.issued_for(related) {
-            input.push_str("_:");
-            input.push_str(id);
+            input.update(b"_:");
+            input.update(id.as_bytes());
         } else if let Some(id) = issuer.issued_for(related) {
-            input.push_str("_:");
-            input.push_str(id);
+            input.update(b"_:");
+            input.update(id.as_bytes());
         } else {
-            input.push_str(self.first_degree[self.blank_ordinal(related)].as_str());
+            // A blank that is neither issued nor collected is a view that changed
+            // its dataset mid-run. Every blank this returns for later ordinal
+            // lookups is issued (so was collected) or has just been found here.
+            let ordinal = self
+                .blanks
+                .binary_search(&related)
+                .map_err(|_| CanonError::SourceInconsistent)?;
+            input.update(self.first_degree[ordinal].as_str().as_bytes());
         }
-        digest_hex(self.hash, input.as_bytes())
+        Ok(input.finish())
     }
 
-    /// The IRI value of a predicate slot (a real IRI term or a sentinel). Borrowed
-    /// from the sentinel table or the dataset arena: this sits inside Hash Related
-    /// Blank Node, the innermost loop of the n-degree search, so it mints nothing.
-    fn write_predicate_iri(&self, predicate: &Slot<D::Id>, out: &mut String) {
+    /// Feed the IRI value of a predicate slot (a real IRI term or a sentinel) to
+    /// `input`, borrowed from the sentinel table or the dataset arena: this sits
+    /// inside Hash Related Blank Node, the innermost loop of the n-degree search,
+    /// so it mints nothing.
+    fn hash_predicate_iri(
+        &self,
+        predicate: &Slot<D::Id>,
+        input: &mut RunningHash,
+    ) -> Result<(), CanonError<D::ReadError>> {
         match predicate {
-            Slot::Sentinel(iri) => out.push_str(iri),
+            Slot::Sentinel(iri) => input.update(iri.as_bytes()),
             Slot::Term(id) => {
                 let Some(guard) = self.ds.resolve_if_ready(*id) else {
-                    return;
+                    return Ok(());
                 };
                 let TermRef::Iri(iri) = guard.term() else {
-                    unreachable!("validated predicates are IRIs")
+                    return Err(CanonError::SourceInconsistent);
                 };
-                out.push_str(iri);
+                input.update(iri.as_bytes());
             }
-            Slot::AnnotationGraph(_) => {
-                unreachable!("the annotation-graph marker is never a predicate slot")
-            }
+            // `Component::slots` places only `Term` and `Sentinel` in the predicate
+            // position; the annotation marker occupies the graph position.
+            Slot::AnnotationGraph(_) => return Err(CanonError::SourceInconsistent),
         }
+        Ok(())
     }
 
     /// §4.4 step 7: serialize every component with canonical labels, sorted and
@@ -4588,13 +4736,12 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
         Ok(())
     }
 
-    /// The failure a view latched when it could not resolve a term.
+    /// The failure a view latched when it could not resolve a term. A view that
+    /// could not resolve a term and latched nothing is refused as inconsistent.
     fn latched_read_error(&self) -> CanonError<D::ReadError> {
-        CanonError::Read(
-            self.ds
-                .read_error()
-                .expect("INVARIANT: a term the view could not resolve latched the view's failure"),
-        )
+        self.ds
+            .read_error()
+            .map_or(CanonError::SourceInconsistent, CanonError::Read)
     }
 
     /// Walk every component once, numbering each distinct leaf and recording
@@ -5006,7 +5153,10 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                 Ok(Leaf::Written(LeafKind::Iri { clean }))
             }
             TermRef::Blank { .. } => {
-                memory.append_text(out, |out| write_blank(render.label(id), out))?;
+                let Some(label) = render.label(id) else {
+                    return Err(CanonError::SourceInconsistent);
+                };
+                memory.append_text(out, |out| write_blank(label, out))?;
                 Ok(Leaf::Written(LeafKind::Blank))
             }
             TermRef::Literal {
@@ -5030,7 +5180,11 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                     return Ok(Leaf::NotReady);
                 };
                 let TermRef::Iri(dt) = datatype_guard.term() else {
-                    unreachable!("literal datatype must be an IRI")
+                    // A caller-implemented view can name a non-IRI datatype.
+                    if let Cow::Owned(rendered) = rendered {
+                        memory.release_string(rendered)?;
+                    }
+                    return Err(CanonError::SourceInconsistent);
                 };
                 memory.append_text(out, |out| {
                     write_literal_rdfc12_v3(
@@ -5067,7 +5221,8 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
         let TermRef::Iri(iri) = guard.term() else {
             return Ok(Cow::Borrowed(lexical));
         };
-        Ok(crate::cdt_blank::rewrite_cdt_blank_terms_with_memory(
+        let unissued = std::cell::Cell::new(false);
+        let rewritten = crate::cdt_blank::rewrite_cdt_blank_terms_with_memory(
             lexical,
             iri,
             &mut |label, memory| {
@@ -5083,19 +5238,32 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
                 let lookup = TermValue::Blank { label, scope };
                 let id = self.ds.term_id_if_ready(&lookup);
                 let TermValue::Blank { label, .. } = lookup else {
+                    // `lookup` is the `Blank` built above and was only borrowed since.
                     unreachable!("the blank lookup was constructed above")
                 };
                 memory.release_string(label)?;
                 let Some(id) = id else {
                     return Ok(None);
                 };
+                let Some(label) = render.label(id) else {
+                    // Left unchanged here; the caller refuses the whole literal.
+                    unissued.set(true);
+                    return Ok(None);
+                };
                 let mut replacement = String::new();
                 memory.push_str(&mut replacement, "_:")?;
-                memory.push_str(&mut replacement, render.label(id))?;
+                memory.push_str(&mut replacement, label)?;
                 Ok(Some(replacement))
             },
             memory,
-        )?)
+        )?;
+        if unissued.get() {
+            if let Cow::Owned(text) = rewritten {
+                memory.release_string(text)?;
+            }
+            return Err(CanonError::SourceInconsistent);
+        }
+        Ok(rewritten)
     }
 }
 
@@ -5449,15 +5617,28 @@ struct Permutations<T> {
 }
 
 impl<T: Copy + PartialEq> Permutations<T> {
-    fn new(items: Vec<T>, single: bool) -> Self {
-        Self {
-            idx: (0..items.len()).collect(),
+    /// Build the generator, reserving its position vector through `charge`.
+    ///
+    /// # Errors
+    /// Returns the storage refusal for the position vector; `items` is dropped
+    /// with the generator it would have joined.
+    fn new<S: Admission + ?Sized>(
+        items: Vec<T>,
+        single: bool,
+        charge: Charge,
+        memory: &mut Memory<'_, S>,
+    ) -> Result<Self, purrdf_lex::allocation::StorageError> {
+        let mut idx = Vec::new();
+        charge.reserve(memory, &mut idx, items.len())?;
+        idx.extend(0..items.len());
+        Ok(Self {
+            idx,
             items,
             first: true,
             // An empty group still has exactly one (empty) permutation.
             done: false,
             single,
-        }
+        })
     }
 
     /// Advance to the next candidate without borrowing its items.
@@ -6648,7 +6829,11 @@ mod tests {
 
     #[test]
     fn permutations_are_lexicographic_identity_first() {
-        let mut cursor = Permutations::new(vec![10u32, 20, 30], false);
+        let mut resident = purrdf_lex::allocation::Resident;
+        let mut memory = Memory::new(&mut resident);
+        let charge = Charge::new(true);
+        let mut cursor =
+            Permutations::new(vec![10u32, 20, 30], false, charge, &mut memory).unwrap();
         let mut perms = Vec::new();
         while cursor.advance() {
             perms.push(cursor.current().collect::<Vec<_>>());
@@ -6656,7 +6841,7 @@ mod tests {
         assert_eq!(perms.len(), 6);
         assert_eq!(perms[0], vec![10, 20, 30], "identity first");
         assert_eq!(perms[5], vec![30, 20, 10], "reverse last");
-        let mut singleton = Permutations::new(vec![7u32], false);
+        let mut singleton = Permutations::new(vec![7u32], false, charge, &mut memory).unwrap();
         assert!(singleton.advance());
         assert!(singleton.current().eq([7]));
         assert!(!singleton.advance());
@@ -9728,7 +9913,7 @@ mod tests {
         builder.push_quad(focus, predicate, object, None).unwrap();
         let view = FlatProbeView::observed(builder.freeze().unwrap());
         let mut run = SearchRun::new(SearchPolicy::Unlimited, None);
-        run.admit_related_inventory = true;
+        run.admit = run.admit.with_related_inventory();
         let mut state = CanonState::new(
             &view,
             CanonScope::Dataset,

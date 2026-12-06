@@ -169,6 +169,12 @@ struct Account {
     live: AtomicU64,
     limit: u64,
     shared: bool,
+    /// The number of growth requests received, counted from one.
+    growths: AtomicU64,
+    /// Refuse the growth request with this number; zero refuses none.
+    refuse_growth: AtomicU64,
+    /// The largest size a reservation still held when it was dropped.
+    residual: AtomicU64,
 }
 
 impl Account {
@@ -178,6 +184,9 @@ impl Account {
             live: AtomicU64::new(0),
             limit,
             shared: false,
+            growths: AtomicU64::new(0),
+            refuse_growth: AtomicU64::new(0),
+            residual: AtomicU64::new(0),
         })
     }
     fn max(&self) -> u64 {
@@ -222,6 +231,9 @@ impl Reservation {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
+        self.account
+            .residual
+            .fetch_max(self.bytes, Ordering::Relaxed);
         self.account.live.fetch_sub(self.bytes, Ordering::Relaxed);
     }
 }
@@ -236,6 +248,12 @@ impl WorkspaceReservation for Reservation {
         };
         if requested > self.account.limit {
             return Err(Refused(requested));
+        }
+        if bytes > self.bytes {
+            let growth = self.account.growths.fetch_add(1, Ordering::Relaxed) + 1;
+            if growth == self.account.refuse_growth.load(Ordering::Relaxed) {
+                return Err(Refused(requested));
+            }
         }
         if bytes > self.bytes
             && let Some(trace) = &self.observe
@@ -2059,4 +2077,174 @@ fn the_prepared_default_state_is_charged_to_the_owned_account_and_released_with_
         ),
         "{refused:?}"
     );
+}
+
+// -----------------------------------------------------------------------------
+// Every admission point of the RDFC-1.0 search refuses, typed and balanced.
+// -----------------------------------------------------------------------------
+
+/// Datasets that carry the RDFC search through each kind of storage: unique
+/// first-degree hashes, equal hashes that need frames and permutations, nested
+/// triple terms, composite literals, and many related hashes.
+fn search_fixtures() -> Vec<(&'static str, Arc<RdfDataset>)> {
+    let blank = |b: &mut RdfDatasetBuilder, label: &str| {
+        b.intern_blank(label, BlankScope::DEFAULT).unwrap()
+    };
+    let mut ring = RdfDatasetBuilder::new();
+    let p = ring.intern_iri("https://example.org/p").unwrap();
+    let nodes: Vec<_> = (0..4).map(|k| blank(&mut ring, &format!("r{k}"))).collect();
+    for (k, &node) in nodes.iter().enumerate() {
+        ring.push_quad(node, p, nodes[(k + 1) % 4], None).unwrap();
+    }
+
+    let mut chains = RdfDatasetBuilder::new();
+    let p = chains.intern_iri("https://example.org/p").unwrap();
+    for k in 0..3 {
+        let x = blank(&mut chains, &format!("x{k}"));
+        let y = blank(&mut chains, &format!("y{k}"));
+        let z = blank(&mut chains, &format!("z{k}"));
+        chains.push_quad(x, p, y, None).unwrap();
+        chains.push_quad(y, p, z, None).unwrap();
+    }
+
+    let mut nested = RdfDatasetBuilder::new();
+    let s = nested.intern_iri("https://example.org/s").unwrap();
+    let p = nested.intern_iri("https://example.org/p").unwrap();
+    let a = blank(&mut nested, "a");
+    let b = blank(&mut nested, "b");
+    for (left, right) in [(a, b), (b, a)] {
+        let mut term = nested.intern_triple(left, p, right).unwrap();
+        for _ in 0..3 {
+            term = nested.intern_triple(s, p, term).unwrap();
+        }
+        nested.push_quad(s, p, term, None).unwrap();
+    }
+
+    let mut composite = RdfDatasetBuilder::new();
+    let q = composite.intern_iri("https://example.org/q").unwrap();
+    let a = blank(&mut composite, "a");
+    let b = blank(&mut composite, "b");
+    for (holder, named) in [(a, "b"), (b, "a")] {
+        let list = composite
+            .intern_literal(RdfLiteral::typed(format!("[_:{named}]"), LIST))
+            .unwrap();
+        composite.push_quad(holder, q, list, None).unwrap();
+    }
+
+    let mut related = RdfDatasetBuilder::new();
+    let a = blank(&mut related, "a");
+    let b = blank(&mut related, "b");
+    for k in 0..12 {
+        let p = related
+            .intern_iri(&format!("https://example.org/p/{k}"))
+            .unwrap();
+        related.push_quad(a, p, b, None).unwrap();
+        related.push_quad(b, p, a, None).unwrap();
+    }
+
+    vec![
+        ("ring", ring.freeze().unwrap()),
+        ("twin chains", chains.freeze().unwrap()),
+        ("nested triple terms", nested.freeze().unwrap()),
+        ("composite literals", composite.freeze().unwrap()),
+        ("related hashes", related.freeze().unwrap()),
+        ("reifier", reifier()),
+        ("mixed", mixed()),
+    ]
+}
+
+/// The RDFC document or its SHA-256 digest, as comparable text.
+fn rdfc_search(
+    view: &Recording,
+    digest: bool,
+    control: &mut CanonicalizationControl<'_>,
+) -> Result<String, CanonError<Refused>> {
+    if digest {
+        rdfc12::try_canonical_sha256_view(view, CanonHash::Sha256, control)
+            .map(|digest| digest.to_hex())
+    } else {
+        rdfc12::try_canonicalize_view(view, CanonHash::Sha256, control)
+            .map(|document| document.nquads().to_owned())
+    }
+}
+
+/// With every admission option selected, refusing the scratch account's growth
+/// number one, two, and so on up to its last refuses that run with the typed
+/// provider refusal, finalizes one incomplete receipt, and leaves the account
+/// at the level it started at. The neighbouring valid cases are the run that no
+/// request refuses and the run under the exact limit: both return the bytes the
+/// unconstrained run returns, and one byte less refuses.
+#[test]
+fn rdfc_search_admission_refuses_at_every_growth_and_returns_the_account() {
+    let selected = quiet().with_rdfc_search_admission();
+    for (name, data) in search_fixtures() {
+        for digest in [false, true] {
+            let at = format!("{name} digest={digest}");
+            let measured = Recording::new(&data, u64::MAX, u64::MAX);
+            let expected = rdfc_search(&measured, digest, &mut selected.fork())
+                .unwrap_or_else(|error| panic!("{at}: {error}"));
+            let growths = measured.scratch.growths.load(Ordering::Relaxed);
+            assert!(growths > 0, "{at} charges its search");
+            assert_eq!(
+                measured.scratch.residual.load(Ordering::Relaxed),
+                0,
+                "{at} releases every charge on success"
+            );
+
+            for refused in 1..=growths {
+                let view = Recording::new(&data, u64::MAX, u64::MAX);
+                view.scratch.refuse_growth.store(refused, Ordering::Relaxed);
+                let mut control = selected.fork();
+                let outcome = rdfc_search(&view, digest, &mut control);
+                assert!(
+                    matches!(outcome, Err(CanonError::Read(Refused(_)))),
+                    "{at} growth {refused} of {growths}: {outcome:?}"
+                );
+                assert_eq!(view.scratch.live(), 0, "{at} growth {refused}");
+                // A refused reservation keeps refusing, including its own shrink,
+                // so its last size is returned when the provider drops it: the
+                // account itself is level, which `live` shows.
+                assert_eq!(view.owned.live(), 0, "{at} growth {refused} owned");
+                let [receipt] = control.receipts() else {
+                    panic!("{at} growth {refused}: one receipt per refused run");
+                };
+                assert!(!receipt.completed, "{at} growth {refused}");
+            }
+
+            let past = Recording::new(&data, u64::MAX, u64::MAX);
+            past.scratch
+                .refuse_growth
+                .store(growths + 1, Ordering::Relaxed);
+            assert_eq!(
+                rdfc_search(&past, digest, &mut selected.fork()).unwrap(),
+                expected,
+                "{at} past its last growth"
+            );
+
+            let limit = measured.scratch.max();
+            let exact = Recording::new(&data, limit, u64::MAX);
+            assert_eq!(
+                rdfc_search(&exact, digest, &mut selected.fork()).unwrap(),
+                expected,
+                "{at} at its exact limit"
+            );
+            let tight = Recording::new(&data, limit - 1, u64::MAX);
+            assert!(
+                matches!(
+                    rdfc_search(&tight, digest, &mut selected.fork()),
+                    Err(CanonError::Read(Refused(_)))
+                ),
+                "{at} one byte under its limit"
+            );
+            assert_eq!(tight.scratch.live(), 0, "{at} tight");
+
+            // The default policy computes the same bytes with the options off.
+            let plain = Recording::new(&data, u64::MAX, u64::MAX);
+            assert_eq!(
+                rdfc_search(&plain, digest, &mut quiet()).unwrap(),
+                expected,
+                "{at} bytes do not depend on the admission options"
+            );
+        }
+    }
 }

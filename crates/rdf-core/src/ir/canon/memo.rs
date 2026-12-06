@@ -254,6 +254,9 @@ impl<Id: ViewTermId> Workspace<Id> {
         state.check_stop().map_err(CanonError::with_read_error)?;
         self.prefix.sort_unstable_by_key(|&(id, _)| id);
         state.check_stop().map_err(CanonError::with_read_error)?;
+        // INVARIANT: `hash_n_degree` issues a root into its temporary issuer before
+        // its first frame and a child's focus before that child's frame is entered,
+        // and `prefix` replays exactly that issuer's entries, so `focus` has a label.
         let prefix = Prefix {
             focus,
             focus_label: self
@@ -412,15 +415,16 @@ impl<'a, Id: ViewTermId> Memo<'a, Id> {
         })
     }
 
-    fn workspace<D: DatasetView<Id = Id>, S: Admission + ?Sized>(
-        &mut self,
+    /// The resident workspace, initialized on first use.
+    fn workspace<'w, D: DatasetView<Id = Id>, S: Admission + ?Sized>(
+        workspace: &'w mut Option<Workspace<Id>>,
         state: &CanonState<'_, D>,
         memory: &mut Memory<'_, S>,
-    ) -> Result<(), CanonError<D::ReadError>> {
-        if self.workspace.is_none() {
-            self.workspace = Some(Workspace::new(state, memory)?);
+    ) -> Result<&'w mut Workspace<Id>, CanonError<D::ReadError>> {
+        match workspace {
+            Some(workspace) => Ok(workspace),
+            empty @ None => Ok(empty.insert(Workspace::new(state, memory)?)),
         }
-        Ok(())
     }
 
     /// Called only after the original frame stop/charge/source initialization.
@@ -435,11 +439,7 @@ impl<'a, Id: ViewTermId> Memo<'a, Id> {
         if self.table.is_empty() {
             return Ok(None);
         }
-        self.workspace(state, memory)?;
-        let workspace = self
-            .workspace
-            .as_mut()
-            .expect("a memo lookup initialized its resident workspace");
+        let workspace = Self::workspace(&mut self.workspace, state, memory)?;
         let prefix = workspace.prepare(
             state,
             self.footprints,
@@ -456,6 +456,9 @@ impl<'a, Id: ViewTermId> Memo<'a, Id> {
         // can encounter. Equal keys make each suffix ID fresh in this caller.
         for &id in &value.suffix {
             state.check_stop().map_err(CanonError::with_read_error)?;
+            // INVARIANT: equal keys fix every label the issuer holds that the
+            // suffix could name, so a suffix id is fresh in this caller. Keys are
+            // built from the collected footprints alone, never from a view read.
             assert!(
                 !issuer.has(id),
                 "a cached suffix extends its original caller"
@@ -476,11 +479,7 @@ impl<'a, Id: ViewTermId> Memo<'a, Id> {
         memory: &mut Memory<'_, S>,
         observe: impl FnMut(Id),
     ) -> Result<(), CanonError<D::ReadError>> {
-        self.workspace(state, memory)?;
-        let workspace = self
-            .workspace
-            .as_mut()
-            .expect("a completed child initialized its resident workspace");
+        let workspace = Self::workspace(&mut self.workspace, state, memory)?;
         let prefix =
             workspace.prepare(state, self.footprints, focus, issuer, entry_count, memory)?;
         workspace.observe_dependencies(state, focus, observe)?;
@@ -505,13 +504,13 @@ impl<'a, Id: ViewTermId> Memo<'a, Id> {
                 retain(memory, &mut self.live, self.limit, |memory| {
                     release_entry(key, value, memory)
                 })?
-                .expect("destroying a retained entry cannot exceed its quota");
+                .ok_or(StorageError::SizeOverflow)?;
             } else if self.table.storage_bytes()? != 0 {
                 let table = std::mem::take(&mut self.table);
                 retain(memory, &mut self.live, self.limit, |memory| {
                     table.release(memory)
                 })?
-                .expect("destroying an empty arena cannot exceed its quota");
+                .ok_or(StorageError::SizeOverflow)?;
             } else {
                 // This complete result does not fit the input-derived retention
                 // ceiling. Its mandatory solver result remains unchanged.
@@ -528,12 +527,12 @@ impl<'a, Id: ViewTermId> Memo<'a, Id> {
             retain(memory, &mut self.live, self.limit, |memory| {
                 release_entry(key, value, memory)
             })?
-            .expect("destroying retained entries cannot exceed their quota");
+            .ok_or(StorageError::SizeOverflow)?;
         }
         retain(memory, &mut self.live, self.limit, |memory| {
             self.table.release(memory)
         })?
-        .expect("destroying the retained arena cannot exceed its quota");
+        .ok_or(StorageError::SizeOverflow)?;
         if let Some(workspace) = self.workspace {
             workspace.release(memory)?;
         }
@@ -593,6 +592,8 @@ fn publish<Id: ViewTermId, S: Admission + ?Sized>(
     let entry = table.prepare_insert(Key { prefix, frontier }, memory, |a, b| {
         Ok::<_, StorageError>(a.cmp(b))
     })?;
+    // INVARIANT: `Key`'s derived order equals `Workspace::compare`, which found
+    // this key absent under the same exclusive borrow of the table.
     assert!(
         !entry.is_occupied(),
         "memo publication follows its exclusive vacant borrowed lookup"

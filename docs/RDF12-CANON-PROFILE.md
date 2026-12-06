@@ -467,25 +467,49 @@ canonicalize. A refused or stopped run publishes no partial identity.
 
 Successful canonical bytes and their content digests do not incorporate policy
 or observed work. Execution configuration is separate evidence. Unlimited search
-makes no whole-operation physical-memory containment claim. The control's
-receipt storage is fallible but does not retain a caller budget. Composite
-receipt storage and remaining preparation and search allocations are outside
-that guarantee. A document run charges its ordered line structures to scratch
-and the document, labels and result header to the owned account. Select
-`CanonicalizationControl::with_rdfc_issuer_admission` to also admit canonical
-and temporary issuers, including memo replay, on search scratch. On that path,
-the owned account admits retained label text before scratch releases its charge.
-Providers that share a ceiling between these accounts need headroom for both
-charges during the handoff, even though the label text is not copied. The
-default preserves the original search workspace limit and lifetimes. Select
-`CanonicalizationControl::with_rdfc_position_path_admission` to admit position
-path text and deferred nested-term traversal entries on the search account.
-This independently selected scratch is released when each frame's related
-blanks have been collected. Select
-`CanonicalizationControl::with_rdfc_related_inventory_admission` independently
-to admit related-hash keys and their occurrence lists. A list remains charged
-through its permutation group's last use, including while a child frame runs.
-This option does not admit permutation indices or candidate paths.
+makes no whole-operation physical-memory containment claim.
+
+An RDFC run always admits its component footprints, collected blank list,
+first-degree line structures and digests, hash-group ordering, root-sort
+records and memo storage on the search scratch account. A document run charges
+its ordered line structures to scratch and the document, labels and result
+header to the owned account. Four independent options extend admission to the
+remaining search storage; each can refuse at a tighter workspace limit than the
+default, which keeps the original limit and lifetimes.
+
+- `CanonicalizationControl::with_rdfc_issuer_admission` admits canonical and
+  temporary issuers, including memo replay, on search scratch. On that path,
+  the owned account admits retained label text before scratch releases its
+  charge. Providers that share a ceiling between these accounts need headroom
+  for both charges during the handoff, even though the label text is not
+  copied.
+- `CanonicalizationControl::with_rdfc_position_path_admission` admits position
+  path text and deferred nested-term traversal entries. This scratch is
+  released when each frame's related blanks have been collected.
+- `CanonicalizationControl::with_rdfc_related_inventory_admission` admits
+  related-hash keys and their occurrence lists. A list remains charged through
+  its permutation group's last use, including while a child frame runs.
+- `CanonicalizationControl::with_rdfc_search_state_admission` admits each
+  frame's digest input, each permutation group's position vector, candidate and
+  winning paths, recursion lists and winning suffix, the stack of suspended
+  frames, and the run's receipt and exact graph name while the run executes. A
+  group keeps one path and one recursion buffer for its permutations, so an
+  attempt allocates nothing once the longest has been seen.
+- `CanonicalizationControl::with_rdfc_search_admission` selects all four.
+  A run under a bounded search account then either succeeds with all of its
+  search storage charged or returns a typed storage refusal, and the account is
+  back at its starting level after either outcome. The one search allocation
+  outside the account is the boxed budget-refusal evidence, a fixed-size value
+  that leaves with the error after the account is released.
+
+Hashing a related blank, a predicate or a position path of any length builds no
+joined text: the digest input is fed to the hash as it is spelled.
+
+A view that presents a non-IRI predicate or datatype, a blank it did not
+present during collection, or an unresolvable term with no latched failure is
+refused as `CanonError::SourceInconsistent`; the engine does not panic for it.
+Receipt storage of composite operations and of the nested-refinement and
+complete-state runs is fallible but not charged to the search account.
 A digest-only run (the SHA-256 and
 BLAKE3 digest entries) hashes each line in final order and builds no document: it
 charges the same scratch account and charges the owned account nothing beyond its
