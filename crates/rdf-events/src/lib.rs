@@ -154,6 +154,8 @@
 //! assert!(sink.finished);
 //! # Ok::<(), purrdf_events::EventError>(())
 //! ```
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/rdf-events.html>
 #![doc(
     html_logo_url = "https://raw.githubusercontent.com/Blackcat-Informatics/purrdf/main/docs/purrdf-logo.svg"
 )]

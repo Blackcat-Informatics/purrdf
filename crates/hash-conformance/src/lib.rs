@@ -21,6 +21,8 @@
 //!
 //! The vector files are in `tests/vectors/`. Every test target runs natively
 //! under `cargo test`. `make wasm-test` selects actual WASM dispatch and SIMD kernels.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/hash-conformance.html>
 
 use purrdf_testkit::vectors::{VectorFile, decode_str};
 

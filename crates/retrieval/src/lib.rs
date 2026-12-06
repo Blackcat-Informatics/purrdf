@@ -390,6 +390,8 @@
 //! is why two plans that are equal compile to one query and two that are not
 //! never do. Storing a float and doing arithmetic on one are different acts, and
 //! only the second is refused.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/retrieval.html>
 #![doc(
     html_logo_url = "https://raw.githubusercontent.com/Blackcat-Informatics/purrdf/main/docs/purrdf-logo.svg"
 )]

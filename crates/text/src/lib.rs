@@ -92,6 +92,8 @@
 //! also advertises the dictionary physical capability to the one SPARQL planner.
 //! Dictionary caches retain their original compilation owners; matches bind to
 //! the current immutable index rather than cached occurrence IDs.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/text.html>
 #![doc(
     html_logo_url = "https://raw.githubusercontent.com/Blackcat-Informatics/purrdf/main/docs/purrdf-logo.svg"
 )]

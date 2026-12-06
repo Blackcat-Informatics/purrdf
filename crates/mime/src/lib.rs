@@ -8,6 +8,8 @@
 //! as typed [`Problem`] occurrences; repairs and charset guesses are never
 //! substituted for source bytes. Flat parts and iterative parsing impose no
 //! compiled depth/count/size ceiling. Every resource maximum is caller policy.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/mime.html>
 
 mod decode;
 mod error;

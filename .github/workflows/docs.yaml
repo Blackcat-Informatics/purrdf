@@ -6,6 +6,10 @@ on:
   pull_request:
     paths:
       - "docs/book/**"
+      - "docs/USING_PURRDF_FOR_FUN_AND_PROFIT.md"
+      - "docs/HOW_TO_OPTIMIZE.md"
+      - "crates/*/OPTIMIZATIONS.md"
+      - "bindings/*/OPTIMIZATIONS.md"
       - "docs/playground/**"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -109,6 +113,9 @@ jobs:
           grep -Fqx "mdbook-i18n-helpers v${ver} ($source):" <<< "$installed" \
             || { echo "mdbook-i18n-helpers ${ver} is not what cargo reports installed"; printf '%s\n' "$installed"; exit 1; }
           echo "mdbook-i18n-helpers ${ver} installed"
+
+      - name: Generate the guide pages
+        run: make book-guides
 
       - name: Build book
         run: mdbook build docs/book

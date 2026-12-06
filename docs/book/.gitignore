@@ -3,3 +3,6 @@
 book/
 # Regenerated from src/ by `make book-pot`; the committed catalogue is po/zh-Hans.po.
 po/messages.pot
+# Generated from the usage guide, the optimization guide and every package's
+# OPTIMIZATIONS.md by `make book-guides`; never edited by hand.
+src/guides/

@@ -4,6 +4,8 @@
 //! Deterministic geometry, topology, metrics and indexes shared by every PurRDF host.
 //! Coordinates retain their exact rational value; evaluator adapters live in
 //! `purrdf-sparql-eval`.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/geo-kernel.html>
 
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]

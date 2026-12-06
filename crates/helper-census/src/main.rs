@@ -19,6 +19,7 @@
 //! pre-commit hook, `make check` and CI.
 
 mod asm_reports;
+mod book_guides;
 mod capacity;
 mod cargo_fuzz_policy;
 mod cargo_source_policy;
@@ -85,8 +86,15 @@ Modes:
   --workflow-security refuse mutable third-party actions and package selectors
                      in privileged jobs; verify the release-download inventory
   --crate-docs       fail when a package under crates/ or bindings/ lacks an
-                     OPTIMIZATIONS.md, or a docs/HOW_TO_OPTIMIZE.md table row
-                     links a missing file
+                     OPTIMIZATIONS.md, a docs/HOW_TO_OPTIMIZE.md table row
+                     links a missing file, the book's SUMMARY.md does not list
+                     exactly the guide pages, or a crate root does not link
+                     its book page
+  --write-book-guides
+                     generate the guide pages of the book under
+                     docs/book/src/guides/ from the usage guide, the
+                     optimization guide and every package's OPTIMIZATIONS.md,
+                     failing on a link that cannot be rewritten
   --wasm-imports FILE
                      fail when the WebAssembly module FILE imports anything,
                      naming each import
@@ -125,6 +133,7 @@ enum Mode {
     PythonBindingTests,
     WorkflowSecurity,
     CrateDocs,
+    BookGuides,
     NonRustRatchet,
     Help,
 }
@@ -208,6 +217,7 @@ fn parse_arguments(mut args: impl Iterator<Item = String>) -> Result<Arguments, 
             "--python-binding-tests" => set(Mode::PythonBindingTests, &mut mode)?,
             "--workflow-security" => set(Mode::WorkflowSecurity, &mut mode)?,
             "--crate-docs" => set(Mode::CrateDocs, &mut mode)?,
+            "--write-book-guides" => set(Mode::BookGuides, &mut mode)?,
             "--non-rust-ratchet" => set(Mode::NonRustRatchet, &mut mode)?,
             "--base" | "--merge-base-with" => {
                 let rev = args
@@ -325,6 +335,9 @@ fn run(arguments: &Arguments) -> Result<ExitCode, String> {
         Mode::CrateDocs => {
             return crate_docs::run(&arguments.workspace_root());
         }
+        Mode::BookGuides => {
+            return book_guides::run(&arguments.workspace_root());
+        }
         Mode::NonRustRatchet => {
             let (Some(base), Some(target)) = (&arguments.base, &arguments.target) else {
                 unreachable!("parse_arguments requires both");
@@ -423,7 +436,8 @@ fn run(arguments: &Arguments) -> Result<ExitCode, String> {
         | Mode::NoFeatures
         | Mode::PythonBindingTests
         | Mode::WorkflowSecurity
-        | Mode::CrateDocs => {
+        | Mode::CrateDocs
+        | Mode::BookGuides => {
             unreachable!("handled above")
         }
     }

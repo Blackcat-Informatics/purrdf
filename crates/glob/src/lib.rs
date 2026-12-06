@@ -3,6 +3,8 @@
 
 //! One compiled, anchored Unicode glob, with fallible compilation and metered,
 //! allocation-free execution. See the shipped [language](../SPEC.md).
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/glob.html>
 #![forbid(unsafe_code)]
 #![doc = include_str!("../SPEC.md")]
 

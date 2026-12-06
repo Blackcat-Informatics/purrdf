@@ -3,6 +3,8 @@
 
 //! `purrdf-slice` — native slice catalog: manifest-based discovery, typed
 //! artifact inventory, and content-addressed IDs for the PurRDF ontology slices.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/slice.html>
 #![doc(
     html_logo_url = "https://raw.githubusercontent.com/Blackcat-Informatics/purrdf/main/docs/purrdf-logo.svg"
 )]

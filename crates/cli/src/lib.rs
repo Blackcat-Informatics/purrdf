@@ -86,6 +86,8 @@
 //! code would put it in the same bucket as a corrupt pack. `validate` and `shex` also
 //! write their one-line verdict to **stderr**, unconditionally, so a shell can branch on
 //! it without parsing the RDF or JSON artifact stdout must stay.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/cli.html>
 
 mod argv_documents;
 mod canonical;

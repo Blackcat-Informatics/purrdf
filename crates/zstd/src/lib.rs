@@ -4,6 +4,8 @@
 //! PurRDF's fixed-product pure Rust Zstandard codec.
 //! Decoder errors expose their original native fields through borrowed inspection.
 //!
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/zstd.html>
 #![doc = include_str!("../README.md")]
 #![no_std]
 #![deny(trivial_casts, trivial_numeric_casts, rust_2018_idioms)]

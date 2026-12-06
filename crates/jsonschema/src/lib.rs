@@ -132,6 +132,8 @@
 //!   keywords of other dialects.
 //! * **Schemas are checked against their meta-schema** when compiled; a
 //!   schema that fails is [`SchemaError::InvalidSchema`].
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/jsonschema.html>
 #![doc(
     html_logo_url = "https://raw.githubusercontent.com/Blackcat-Informatics/purrdf/main/docs/purrdf-logo.svg"
 )]

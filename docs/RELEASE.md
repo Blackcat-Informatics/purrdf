@@ -74,7 +74,11 @@ two guides link, before the tag. Check that:
 - each entry's purpose, public items, dependents and pairings match the release's public
   API and `Cargo.toml` files, and every "Outside PurRDF" use names items that still exist;
 - the optimization guide and each linked `OPTIMIZATIONS.md` describe the release's
-  measured behavior, hot paths and benches, and every link between the pages resolves.
+  measured behavior, hot paths and benches, and every link between the pages resolves;
+- `make book` renders them: it generates the guide pages of The PurRDF Book from those
+  sources and fails on a link that cannot be rewritten, and `helper-census --crate-docs`
+  fails when the book's table of contents or a crate-root documentation link does not
+  match the packages. The book build is the check that the guides publish.
 
 `make release-tags` refuses to run unless the working tree is clean, the branch
 is `main` and synchronized with `origin/main`, `scripts/check-versions.py`

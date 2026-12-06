@@ -65,6 +65,8 @@
 //! assert_eq!(variables[0].as_str(), "name");
 //! assert!(matches!(*inner, GraphPattern::Bgp { .. }));
 //! ```
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/sparql-algebra.html>
 #![doc(
     html_logo_url = "https://raw.githubusercontent.com/Blackcat-Informatics/purrdf/main/docs/purrdf-logo.svg"
 )]

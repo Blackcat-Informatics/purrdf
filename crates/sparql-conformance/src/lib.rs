@@ -35,6 +35,8 @@
 //! exclusion tallies next to their scoreboards. They live here because this is
 //! the workspace's `publish = false` conformance crate, so their corpora never
 //! enter a published `.crate`.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/sparql-conformance.html>
 
 pub mod community;
 pub mod compare;

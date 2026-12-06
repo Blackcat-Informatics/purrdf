@@ -92,6 +92,8 @@
 //! [`frame`]) and the [`Backend`] trait every family of named execution paths implements. MD5 and SHA-1 are provided because protocols
 //! name them (SPARQL's `MD5()`/`SHA1()`, OpenPGP v4 fingerprints), not as
 //! security primitives: both are broken for collision resistance.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/hash.html>
 
 #![deny(unsafe_code)]
 

@@ -7,6 +7,8 @@
 //! crate owns structural manifest reading and grading; graph equality delegates
 //! to the kernel's fallible canonicalizer. An unavailable or malformed input is
 //! an observed non-pass, never an expected semantic rejection.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/conformance-kit.html>
 
 #![forbid(unsafe_code)]
 
