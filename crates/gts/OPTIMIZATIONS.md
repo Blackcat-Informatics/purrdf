@@ -115,3 +115,4 @@ transport decoding, gzip encoding, snapshot emission, reader allocation counts),
 allocation across source read sizes), `benches/v2_native_snapshot.rs` and
 `benches/rfc3339.rs` (RFC 3339 `modified` stamps). All are report-only, and the
 repository holds no recorded figures for them in `docs/BENCHMARKS.md`.
+- The parallel phases run on the calling rayon pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).

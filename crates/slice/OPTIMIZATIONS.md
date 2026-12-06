@@ -78,3 +78,4 @@ let key = source_unit_key(Phase::Reason, &catalog, &edges, slice_iri, &toolchain
 - Finer-grained keys (`source_unit_key`) rebuild less but store more keys; SCC and product
   keys fold whole closures and change whenever any member's input does.
 - A subset catalog lowers memory but cannot detect cross-slice ownership conflicts outside it.
+- The parallel phases run on the calling rayon pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).

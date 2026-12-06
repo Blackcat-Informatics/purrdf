@@ -87,3 +87,4 @@ let answers = index.search_batch(&query_rows, 10)?;
 - Results are an offer of candidates, not a proof of absence; the exact kNN path stays the
   oracle.
 - On `wasm32` rayon runs inline-sequentially, so the build is slower but not different.
+- The parallel phases run on the calling rayon pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).

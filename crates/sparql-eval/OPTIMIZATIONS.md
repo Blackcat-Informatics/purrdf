@@ -97,3 +97,4 @@ let result = engine.query_prepared(&dataset, &plan, &[], &QueryOptions::EMPTY)?;
 - Governors add charging and checkpoints; finite governors can withdraw tentative rows at a
   later barrier.
 - Parallel evaluation forks over rayon worker threads; a single-threaded pool gets no gain.
+- The parallel phases run on the calling rayon pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).

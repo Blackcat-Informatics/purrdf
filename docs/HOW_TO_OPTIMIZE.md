@@ -98,6 +98,41 @@ per-package pages name the exact entry points.
   known count, `RdfEventSink::quads` batches, `assign_batch` in the geometry
   kernel, and `search_batch` in `purrdf-hnsw`.
 
+## Choosing the thread count and pool
+
+Several phases run in parallel on rayon, and each keeps its result identical to
+a sequential run:
+
+- `purrdf-sparql-eval` forks row loops with an ordered fold;
+  `EvalOptions::force_sequential` is a measurement seam.
+- `purrdf-shapes` runs validation phases on rayon with an ordered fold.
+- `purrdf-rdf` parses N-Triples and N-Quads input of at least 1 MiB with a
+  chunk-parallel tokenizer; smaller input stays sequential.
+- `purrdf-hnsw` builds in rounds proposed on rayon, and `search_batch` maps
+  queries on rayon with order preserved.
+- `purrdf-slice` loads slice directories in parallel in `SliceCatalog::discover`.
+- `purrdf-gts` recomputes frame content ids in parallel across frames.
+
+No PurRDF crate builds its own pool. These phases run on the rayon pool of the
+calling thread: the global pool unless the caller is inside another. The chunk
+plans follow `rayon::current_num_threads()`. To choose a count for a scoped run,
+build a pool with `rayon::ThreadPoolBuilder::new().num_threads(n).build()` and
+run the call inside `pool.install(|| ...)`; the `purrdf-datalog` tests do this.
+A caller that installs the global pool with `build_global` before first use sets
+it for the process.
+
+On `wasm32`, rayon runs the work inline, so these phases are sequential there
+and the output is the same.
+
+Cost on each frontier:
+
+- **Throughput.** More workers help only above the thresholds above; a
+  single-threaded pool gets no gain from parallel evaluation.
+- **Memory.** For `purrdf-hnsw`, fewer workers lower concurrent working memory
+  and the built index is the same at any worker count. For `purrdf-gts` `read_to_sink` uses one thread and less memory.
+- **Hashing.** `purrdf-hash` creates no threads; BLAKE3 parallelism comes from
+  the caller's `hash_with_join`.
+
 ## Crate table
 
 | Package | Guide | Main opt-in |
@@ -134,7 +169,7 @@ per-package pages name the exact entry points.
 | `purrdf-xsd` | [crates/xsd/OPTIMIZATIONS.md](../crates/xsd/OPTIMIZATIONS.md) | `XsdDatatype::from_iri` once, memory-admitted parsing, prepared coefficients, explicit XSD 1.0 parsing |
 | `purrdf-events` | [crates/rdf-events/OPTIMIZATIONS.md](../crates/rdf-events/OPTIMIZATIONS.md) | Batch `quads` rows, skip forward-reference buffering, cancel early |
 | `purrdf-cdt` | [crates/cdt/OPTIMIZATIONS.md](../crates/cdt/OPTIMIZATIONS.md) | Fallible-storage parsing, datatype dispatch once, total value order |
-| `purrdf-deflate` | [crates/deflate/OPTIMIZATIONS.md](../crates/deflate/OPTIMIZATIONS.md) | `Level`, decompression limits, caller-owned output buffers, kernel `Backend` pinning |
+| `purrdf-deflate` | [crates/deflate/OPTIMIZATIONS.md](../crates/deflate/OPTIMIZATIONS.md) | `Level`, decompression limits, caller-owned output buffers (`Backend` pinning is for measurement and testing) |
 | `purrdf-zstd` | [crates/zstd/OPTIMIZATIONS.md](../crates/zstd/OPTIMIZATIONS.md) | `CompressionLevel`, `CompressionParameters`, `FrameCompressor` reuse, dictionaries |
 | `purrdf-ed25519` | [crates/ed25519/OPTIMIZATIONS.md](../crates/ed25519/OPTIMIZATIONS.md) | No options; keep one `SigningKey` or `VerifyingKey` across calls |
 | `purrdf-stack` | [crates/stack/OPTIMIZATIONS.md](../crates/stack/OPTIMIZATIONS.md) | `on_stack`, `reserve`, `walk` and floor replacement for stack-bounded work |
@@ -172,13 +207,15 @@ points below are its essentials.
   requested bytes, retained-byte delta and peak working bytes. Requested bytes
   are traffic; retained bytes and peak live bytes are the memory a change leaves
   and needs, and the two must not be confused.
-- **Instruction counts versus timings.** On Linux with a native instruction
-  counter, fixed-work benches record `instructions:u` counts, which are not
-  timings and do not establish latency. Use them to resolve differences that
-  timing noise hides, and report matching work counts and fixtures when
-  comparing.
+- **Instruction counts versus timings.** A bare bench run, `--test` and the
+  `make bench` sweep check answers only. Instruction counts come from the
+  explicit commands in [Benchmarks](BENCHMARKS.md), which need Linux `perf` and
+  permission to count `instructions:u`. The counts are not timings and do not
+  establish latency. Use them to resolve differences that timing noise hides,
+  and report matching work counts and fixtures when comparing.
 - **Build profile.** `[profile.dev]` builds at `opt-level = 3`, so a test run is
-  optimized code, but only `make bench` carries the full release profile. Quote a
+  optimized code. Every `cargo bench` uses the bench profile, which inherits the
+  release profile and adds fat LTO and one codegen unit, so quote a
   bench-harness number, not a test's wall clock.
 - **Scale and comparison lanes.** `make scale-corpus`, `make lubm` and
   `make watdiv` are report-only lanes for corpus-scale and published-workload
@@ -188,4 +225,5 @@ A change that adds, removes or alters an optimization, an opt-in or a
 performance or memory trade-off updates the affected package's
 `OPTIMIZATIONS.md`, and this page where the summary changes, in the same
 change. `helper-census --crate-docs` checks that every package ships its guide
-and that every link in the table above resolves.
+and that the table has exactly one row per package, linking that package's own
+guide.

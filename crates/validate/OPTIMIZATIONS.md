@@ -31,7 +31,7 @@ The contract is in the [README](README.md).
 | Hold the prepared shapes in process | `admit_shapes_product(&product)` returns `PreparedShapes` |
 | Bind a product to its expected identity | `validate_with_shapes_product_expecting`, `admit_shapes_product_expecting` |
 | Validate an edit instead of the whole graph | `validate_changes_to_sarif_string` |
-| Bound rule runs | `RuleLimits { max_term_generating_rounds, max_generated_terms, max_stored_facts, max_join_steps }` (each `None` for the engine default) |
+| Bound rule runs | `RuleLimits { max_term_generating_rounds, max_generated_terms, max_stored_facts, max_join_steps }` (`None` selects the finite engine default for rounds and generated terms, and no ceiling for stored facts and join steps) |
 | Bound materialization | `MaterializeLimits { max_stored_facts, max_join_steps, max_term_arena_bytes, host }` |
 | Governed query calls | `governors::from_parts` |
 
@@ -74,7 +74,9 @@ for data_nt in graphs {
 ## Minimum memory
 
 - **Bound rule and entailment runs** with `RuleLimits` and `MaterializeLimits`;
-  `None` imposes no logical ceiling, so set them for untrusted input. A run past
+  `None` imposes no logical ceiling on `MaterializeLimits` or on the stored-fact and
+  join-step fields of `RuleLimits` (rounds and generated terms keep finite defaults), so
+  set them for untrusted input. A run past
   a limit fails naming the limit and the knob.
 - **Use change-scoped validation** to avoid re-validating a full graph.
 - **Free the product bytes or `PreparedShapes`** when finished.

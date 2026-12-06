@@ -93,3 +93,4 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   superset; `Everything` pays for a full validation anyway.
 - Complete reports (`validate_complete_dataset`) retain the exact data and shapes
   acquisitions beside each report, which costs more than the closed report.
+- The parallel phases run on the calling rayon pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).

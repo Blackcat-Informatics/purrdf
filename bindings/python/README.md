@@ -248,9 +248,9 @@ out["inferred"], out["proof"]
 # that needs more states it; a run past either raises ValueError naming the limit.
 shapes.apply_rules(my_data, srl=counting_rules, max_term_generating_rounds=50_000)
 
-# Two more bound what a run holds and enumerates: 4194304 stored facts (the data
-# graph, a rule set's data and every inferred triple) and 1048576 join steps. A
-# run past either raises ValueError naming the limit and the keyword argument.
+# Two more, unset by default, bound what a run holds and enumerates: stored facts
+# (the data graph, a rule set's data and every inferred triple) and join steps. A
+# run past either, once set, raises ValueError naming the limit and the keyword argument.
 shapes.apply_rules(my_data, my_shapes, max_stored_facts=8_000_000)
 
 # Check a SPARQL 1.2 RL rule set WITHOUT running it: the grammar, the IMPORTS
@@ -400,8 +400,8 @@ not itself a refusal: both materialize.
 
 `materialize` and `materialize_nt` take two keyword-only evaluation limits for the
 `"rdf"`, `"rdfs"`, `"owl-rl"` and `"d"` regimes: `max_stored_facts` (the facts each
-graph's store may hold, default 4194304) and `max_join_steps` (the candidate
-solutions the rules may enumerate, default 1048576). A run past either raises
+graph's store may hold) and `max_join_steps` (the candidate solutions the rules
+may enumerate); both are unset by default, which imposes no ceiling. A run past a limit that is set raises
 `ValueError` naming the limit, the numbers and the keyword argument; a run inside them
 returns the closure any larger limits would, and the report's `contract-hash` names the
 calculus under the limits in force.

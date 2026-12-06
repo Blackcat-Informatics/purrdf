@@ -17,6 +17,8 @@ const MANIFESTS: &[&str] = &["Cargo.toml", "pyproject.toml"];
 const GUIDE: &str = "OPTIMIZATIONS.md";
 /// The summary guide whose crate table is checked.
 const SUMMARY: &str = "docs/HOW_TO_OPTIMIZE.md";
+/// What a table link starts with to leave `docs/` for the repository root.
+const LINK_PREFIX: &str = "../";
 
 /// Check the checkout at `root`; print the verdict and return the exit code.
 pub(crate) fn run(root: &Path) -> Result<std::process::ExitCode, String> {
@@ -37,6 +39,7 @@ pub(crate) fn run(root: &Path) -> Result<std::process::ExitCode, String> {
 /// Every violation found in `tree`, in a stable order.
 pub(crate) fn check(tree: &dyn Tree) -> Vec<String> {
     let mut problems = Vec::new();
+    let mut packages = Vec::new();
     for root in ROOTS {
         for (name, is_directory) in tree.list(root) {
             if !is_directory {
@@ -47,54 +50,64 @@ pub(crate) fn check(tree: &dyn Tree) -> Vec<String> {
                 .list(&directory)
                 .iter()
                 .any(|(entry, dir)| !dir && MANIFESTS.contains(&entry.as_str()));
-            if is_package && tree.read(&format!("{directory}/{GUIDE}")).is_none() {
+            if !is_package {
+                continue;
+            }
+            if tree.read(&format!("{directory}/{GUIDE}")).is_none() {
                 problems.push(format!("{directory} has no {GUIDE}"));
             }
+            packages.push(directory);
         }
     }
-    match tree.read(SUMMARY) {
-        None => problems.push(format!("{SUMMARY} is missing")),
-        Some(text) => {
-            for target in table_links(&text) {
-                let path = resolve(&target);
-                if tree.read(&path).is_none() {
-                    problems.push(format!("{SUMMARY} links {target}, which does not exist"));
-                }
-            }
+    let Some(text) = tree.read(SUMMARY) else {
+        problems.push(format!("{SUMMARY} is missing"));
+        return problems;
+    };
+    let rows = table_links(&text, &mut problems);
+    for package in &packages {
+        let wanted = format!("{package}/{GUIDE}");
+        let count = rows.iter().filter(|row| **row == wanted).count();
+        if count != 1 {
+            problems.push(format!(
+                "{SUMMARY} has {count} rows linking {wanted}; it needs exactly one"
+            ));
+        }
+    }
+    for row in rows {
+        let own = row
+            .strip_suffix(&format!("/{GUIDE}"))
+            .is_some_and(|directory| packages.iter().any(|package| package == directory));
+        if !own {
+            problems.push(format!(
+                "{SUMMARY} links {row}, which is not a package's own {GUIDE}"
+            ));
         }
     }
     problems
 }
 
-/// The link targets naming an `OPTIMIZATIONS.md` in table rows of `text`.
-fn table_links(text: &str) -> Vec<String> {
+/// The repository-relative link target of each data row of the crate table in
+/// `text`; a row without a link is recorded in `problems`.
+fn table_links<'a>(text: &'a str, problems: &mut Vec<String>) -> Vec<&'a str> {
     let mut targets = Vec::new();
-    for line in text
+    let rows = text
         .lines()
         .filter(|line| line.trim_start().starts_with('|'))
-    {
-        let mut rest = line;
-        while let Some(start) = rest.find("](") {
-            rest = &rest[start + 2..];
-            let Some(end) = rest.find(')') else { break };
-            let target = rest[..end].split('#').next().unwrap_or_default();
-            if target.ends_with(GUIDE) {
-                targets.push(target.to_owned());
-            }
-            rest = &rest[end..];
+        .skip(1);
+    for line in rows {
+        if line.chars().all(|c| matches!(c, '|' | '-' | ':' | ' ')) {
+            continue;
+        }
+        let target = line
+            .split_once("](")
+            .and_then(|(_, rest)| rest.split_once(')'))
+            .map(|(target, _)| target.split('#').next().unwrap_or_default());
+        match target.map(|target| target.strip_prefix(LINK_PREFIX).unwrap_or(target)) {
+            Some(path) => targets.push(path),
+            None => problems.push(format!("{SUMMARY} has a table row with no link: {line}")),
         }
     }
     targets
-}
-
-/// The repository-relative path of a table link. The table sits in `docs/`, so a
-/// guide link is `../<directory>/OPTIMIZATIONS.md`; any other spelling is not a
-/// path this check can vouch for and is reported as missing.
-fn resolve(target: &str) -> String {
-    target
-        .strip_prefix("../")
-        .filter(|rest| !rest.contains("../") && !rest.starts_with('/'))
-        .map_or_else(|| format!("(not a ../ link) {target}"), str::to_owned)
 }
 
 #[cfg(test)]
@@ -111,41 +124,93 @@ mod tests {
         }
     }
 
-    const TABLE: &str = "| Crate | Guide |\n|---|---|\n| a | [a](../crates/a/OPTIMIZATIONS.md) |\n";
+    const HEAD: &str = "| Package | Guide | Opt-in |\n|---|---|---|\n";
 
-    /// A package without a guide, and a table row linking a missing file, are
-    /// each named; the documented neighbour is not.
-    #[test]
-    fn missing_guides_and_dead_table_links_are_named_and_neighbours_pass() {
-        let passing = tree(&[
+    fn table(rows: &[&str]) -> String {
+        let mut text = HEAD.to_owned();
+        for row in rows {
+            text.push_str("| `p` | [g](");
+            text.push_str(row);
+            text.push_str(") | x |\n");
+        }
+        text
+    }
+
+    fn packages() -> Vec<(&'static str, &'static str)> {
+        vec![
             ("crates/a/Cargo.toml", ""),
             ("crates/a/OPTIMIZATIONS.md", ""),
             ("bindings/py/pyproject.toml", ""),
             ("bindings/py/OPTIMIZATIONS.md", ""),
             ("crates/notes/readme.txt", ""),
-            ("docs/HOW_TO_OPTIMIZE.md", TABLE),
-        ]);
-        assert_eq!(check(&passing), Vec::<String>::new());
+        ]
+    }
 
-        let failing = tree(&[
+    fn with_summary(summary: &str) -> Vec<String> {
+        let mut files = packages();
+        files.push(("docs/HOW_TO_OPTIMIZE.md", summary));
+        check(&tree(&files))
+    }
+
+    const GOOD: [&str; 2] = [
+        "../crates/a/OPTIMIZATIONS.md",
+        "../bindings/py/OPTIMIZATIONS.md",
+    ];
+
+    /// Every package ships its guide: a package without one is named, its
+    /// documented neighbour and a manifest-free directory are not.
+    #[test]
+    fn a_package_without_a_guide_is_named() {
+        assert_eq!(with_summary(&table(&GOOD)), Vec::<String>::new());
+        let files = [
             ("crates/a/Cargo.toml", ""),
             ("crates/a/OPTIMIZATIONS.md", ""),
             ("crates/b/Cargo.toml", ""),
             ("bindings/py/pyproject.toml", ""),
             (
                 "docs/HOW_TO_OPTIMIZE.md",
-                "| a | [a](../crates/a/OPTIMIZATIONS.md) |\n| c | [c](../crates/c/OPTIMIZATIONS.md#x) |\n",
+                &table(&["../crates/a/OPTIMIZATIONS.md"]),
             ),
-        ]);
-        let problems = check(&failing);
-        assert_eq!(problems.len(), 3, "{problems:?}");
-        assert!(problems.iter().any(|p| p.starts_with("crates/b ")));
-        assert!(problems.iter().any(|p| p.starts_with("bindings/py ")));
+        ];
+        let problems = check(&tree(&files));
+        assert!(problems.iter().any(|p| p.starts_with("crates/b has no")));
+        assert!(problems.iter().any(|p| p.starts_with("bindings/py has no")));
+        assert!(!problems.iter().any(|p| p.starts_with("crates/a ")));
+    }
+
+    /// The table has exactly one row per package: a package with a guide and
+    /// no row, and a package listed twice, each fail; the single-row neighbour
+    /// passes.
+    #[test]
+    fn a_package_needs_exactly_one_table_row() {
+        let missing = with_summary(&table(&GOOD[..1]));
+        assert_eq!(missing.len(), 1, "{missing:?}");
         assert!(
-            problems
-                .iter()
-                .any(|p| p.contains("../crates/c/OPTIMIZATIONS.md"))
+            missing[0].contains("bindings/py/OPTIMIZATIONS.md") && missing[0].contains("0 rows")
         );
+        let twice = with_summary(&table(&[GOOD[0], GOOD[1], GOOD[0]]));
+        assert_eq!(twice.len(), 1, "{twice:?}");
+        assert!(twice[0].contains("crates/a/OPTIMIZATIONS.md") && twice[0].contains("2 rows"));
+    }
+
+    /// A row must link its package's own guide: a dead link, a misspelled file
+    /// name, another file and a row without a link each fail, with the valid
+    /// rows beside them still accepted.
+    #[test]
+    fn a_row_must_link_a_packages_own_guide() {
+        for bad in [
+            "../crates/c/OPTIMIZATIONS.md#x",
+            "../crates/a/OPTIMIZATION.md",
+            "../crates/a/README.md",
+        ] {
+            let problems = with_summary(&table(&[GOOD[0], GOOD[1], bad]));
+            assert_eq!(problems.len(), 1, "{bad}: {problems:?}");
+            assert!(problems[0].contains("not a package's own"), "{problems:?}");
+        }
+        let unlinked = format!("{}| `q` | none | x |\n", table(&GOOD));
+        let problems = with_summary(&unlinked);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("no link"));
     }
 
     /// The summary must exist: a tree without it fails.

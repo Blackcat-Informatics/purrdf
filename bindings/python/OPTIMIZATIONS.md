@@ -44,9 +44,10 @@ and how to shape use for speed or for memory.
 - **Limits for hostile input.** `purrdf.GtsBlobLimits(...)` is required, with all five
   fields or the string `"unbounded"`, on `gts_columnar_rows_from_bytes`,
   `gts_columnar_parquet_from_bytes` and the `gts_to_*` exports.
-- **Rule limits.** Rules runs stop at 16384 term-generating rounds, 4194304 stored facts
-  and 1048576 join steps by default; each is selectable by keyword argument as the
-  README describes.
+- **Rule limits.** Rules runs stop at 16384 term-generating rounds and at a generated-term
+  budget of max(65536, 4 x distinct input terms) by default. Stored facts and join steps
+  have no ceiling unless `max_stored_facts` or `max_join_steps` is set; each limit is a
+  keyword argument, as the README describes.
 
 ```python
 import purrdf

@@ -91,3 +91,4 @@ serialize_dataset_to_writer(&*ds, NativeRdfFormat::NQuads, None, &mut out)?;
 - Parallel parse trades CPU cores and chunk staging for wall time.
 - A write failure to a writer may leave a prefix of the document written; the
   sink is not transactional.
+- The parallel phases run on the calling rayon pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).

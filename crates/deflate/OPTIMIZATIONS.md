@@ -32,7 +32,7 @@ codec. The contract is in the [README](README.md); this file covers tuning.
 | Refuse a decompression bomb | `gzip::decompress_with_limit`, `inflate::decompress_with_limit`, `GzipDecoder::set_limit`, `Inflater::set_limit`, `GzipReader::with_limit` |
 | Decode into a buffer you own | `inflate::decompress_into`, `Inflater::feed_to_vec`, `GzipDecoder::feed_to_vec` |
 | Decode into a fixed slice | `Inflater::feed`, `GzipDecoder::feed` (reports consumed, written and whether more input or output room is needed) |
-| Pin a kernel path | `Deflater::with_backend`, `Inflater::with_backend`, `GzipDecoder::with_backend`, `GzipWriter::with_backend`; each returns `None` when the processor cannot run that `Backend` |
+| Pin a kernel path (measurement and testing only) | `Deflater::with_backend`, `Inflater::with_backend`, `GzipDecoder::with_backend`, `GzipWriter::with_backend`; each returns `None` when the processor cannot run that `Backend` |
 | Stream encode | `Deflater::write` / `finish` / `sync_flush`, or `GzipWriter` |
 
 ```rust,ignore
