@@ -4684,6 +4684,9 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
             let TermRef::Iri(iri) = guard.term() else {
                 return Err(CanonError::SourceInconsistent);
             };
+            if iri.len() + 2 != spelling.len(head.1, symbols.meta_of(head.1)) {
+                return Err(CanonError::SourceInconsistent);
+            }
             head.0 = order::bracketed_key_at(iri.as_bytes(), offset);
         }
         Ok(true)
@@ -4942,7 +4945,22 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
         let Some(guard) = self.ds.resolve_if_ready(id) else {
             return Ok(Leaf::NotReady);
         };
-        match guard.term() {
+        self.write_term(id, guard.term(), render, out, memory, between)
+    }
+
+    /// Write the term `id` resolves to, already read as `term`, at `out`'s end:
+    /// the body of [`write_leaf`](Self::write_leaf) for a caller that has the
+    /// term in hand.
+    fn write_term<S: Admission + ?Sized>(
+        &self,
+        id: D::Id,
+        term: TermRef<'_, D::Id>,
+        render: BlankRender<'_, D::Id>,
+        out: &mut String,
+        memory: &mut Memory<'_, S>,
+        between: Option<&mut dyn FnMut() -> Result<(), CanonError<D::ReadError>>>,
+    ) -> Result<Leaf<D::Id>, CanonError<D::ReadError>> {
+        match term {
             TermRef::Iri(iri) => {
                 let before = out.len();
                 memory.append_text(out, |out| write_iri_rdfc12_v3(iri, out))?;
@@ -5299,8 +5317,12 @@ impl<D: DatasetView> Atoms<D> for Flatten<'_, D> {
             self.push_symbol(symbol, memory)?;
             return Ok(Leaf::Written(kind));
         }
-        if let Some(guard) = state.ds.resolve_if_ready(id)
-            && let TermRef::Iri(iri) = guard.term()
+        let Some(guard) = state.ds.resolve_if_ready(id) else {
+            self.not_ready = true;
+            return Ok(Leaf::NotReady);
+        };
+        let term = guard.term();
+        if let TermRef::Iri(iri) = term
             && purrdf_lex::iri_escape::find_first_candidate(iri.as_bytes()).is_none()
         {
             // No byte of the IRI is a candidate for escaping, so its spelling is
@@ -5310,8 +5332,9 @@ impl<D: DatasetView> Atoms<D> for Flatten<'_, D> {
             return Ok(Leaf::Written(LeafKind::Iri { clean: true }));
         }
         self.leaf.clear();
-        let written = state.write_leaf(
+        let written = state.write_term(
             id,
+            term,
             self.render,
             &mut self.leaf,
             memory,
