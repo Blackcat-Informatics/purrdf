@@ -128,6 +128,38 @@ pub(crate) fn blank_free(lines: usize, scale: usize, order: Order) -> Loaded {
     }
 }
 
+/// Length of the prefix every IRI of the shared-prefix fixture begins with.
+pub(crate) const SHARED_PREFIX_LEN: usize = 77;
+
+/// Blank-free fixture whose every IRI begins with the same
+/// [`SHARED_PREFIX_LEN`]-byte prefix, so a 32-byte head key decides nothing.
+pub(crate) fn shared_prefix(lines: usize, order: Order) -> Loaded {
+    let prefix = pad("https://example.org/shared/", SHARED_PREFIX_LEN);
+    let mut b = RdfDatasetBuilder::new();
+    let preds: Vec<_> = (0..8)
+        .map(|k| {
+            b.intern_iri(&format!("{prefix}p/{k}"))
+                .expect("predicate interns")
+        })
+        .collect();
+    let mut leaves = 0;
+    for i in 0..lines {
+        let id = spelled(i, order);
+        let s = b
+            .intern_iri(&format!("{prefix}e/{id:09}/s"))
+            .expect("subject interns");
+        let o = b
+            .intern_iri(&format!("{prefix}e/{id:09}/o"))
+            .expect("object interns");
+        leaves += 2;
+        b.push_quad(s, preds[i % 8], o, None).expect("quad pushes");
+    }
+    Loaded {
+        dataset: b.freeze().expect("shared-prefix fixture freezes"),
+        leaves,
+    }
+}
+
 /// Reifier fixture: `lines / 4` statements, each a reifier binding plus three
 /// annotations, every reifier blank distinct at first degree through its values.
 pub(crate) fn reifier(lines: usize, scale: usize, order: Order) -> Loaded {

@@ -4398,9 +4398,15 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
         let heads = order::head_keys(&symbols, memory, |symbols, memory, symbol| {
             self.head_key_of(symbols, memory, symbol, &mut first)
         })?;
-        let ranked = order::rank(&mut symbols, memory, heads, |symbols, memory, a, b| {
-            self.compare_symbols(symbols, memory, a, b, &mut first, &mut second)
-        })?;
+        let ranked = order::rank(
+            &mut symbols,
+            memory,
+            heads,
+            |symbols, memory, a, b| {
+                self.compare_symbols(symbols, memory, a, b, &mut first, &mut second)
+            },
+            |symbols, memory, run| self.refine_clean_iri_run(symbols, memory, run),
+        )?;
         let term = symbols.rank_of(order::TERM);
         lines.remap(&symbols);
         symbols.release_meta(memory)?;
@@ -4485,6 +4491,19 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
         let before = out.len();
         if meta.arena() {
             memory.push_str(out, spelling.arena_text(symbol))?;
+        } else if meta.kind() == order::Kind::Iri && meta.clean() {
+            // Discovery established that nothing in this IRI is escaped, so its
+            // spelling is the IRI between brackets; the length check below is the
+            // same guard `head_key_of` relies on.
+            let Some(guard) = self.ds.resolve_if_ready(spelling.rep(symbol)) else {
+                return Err(self.latched_read_error());
+            };
+            let TermRef::Iri(iri) = guard.term() else {
+                return Err(CanonError::SourceInconsistent);
+            };
+            memory.push_char(out, '<')?;
+            memory.push_str(out, iri)?;
+            memory.push_char(out, '>')?;
         } else {
             let render = BlankRender::Canonical {
                 issuer: &self.canonical,
@@ -4602,6 +4621,75 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
         buffer.clear();
         self.render_symbol(&spelling, symbol, meta, buffer, memory)?;
         Ok(order::head_key(buffer.as_bytes()))
+    }
+
+    /// Re-key a run of symbols whose head keys tie, so that the keys order the
+    /// run and the comparator is left only the symbols whose keys still tie.
+    ///
+    /// Applies only when every symbol of the run is a clean IRI, whose spelling
+    /// is borrowed from the source without being written. Each symbol's key
+    /// becomes the [`order::HEAD`] bytes that follow the longest prefix the whole
+    /// run shares, so a run whose members differ only after a long common
+    /// prefix is ordered by one read of each member instead of by two reads per
+    /// comparison. Returns whether the run was re-keyed; when it was not, no key
+    /// has changed.
+    ///
+    /// # Errors
+    /// The view's own failure when a member cannot be read, and
+    /// [`CanonError::SourceInconsistent`] for a member whose length differs from
+    /// the one recorded when it was found.
+    fn refine_clean_iri_run<S: Admission + ?Sized>(
+        &self,
+        symbols: &order::Symbols<D::Id>,
+        _memory: &mut Memory<'_, S>,
+        run: &mut [order::Head],
+    ) -> Result<bool, CanonError<D::ReadError>> {
+        let clean_iri = |symbol: u32| {
+            let meta = symbols.meta_of(symbol);
+            meta.kind() == order::Kind::Iri && meta.clean()
+        };
+        if run.is_empty() || !run.iter().all(|head| clean_iri(head.1)) {
+            return Ok(false);
+        }
+        let spelling = symbols.spelling();
+        let read = |symbol: u32| -> Result<_, CanonError<D::ReadError>> {
+            let Some(guard) = self.ds.resolve_if_ready(spelling.rep(symbol)) else {
+                return Err(self.latched_read_error());
+            };
+            Ok(guard)
+        };
+        let anchor = read(run[0].1)?;
+        let TermRef::Iri(anchor_iri) = anchor.term() else {
+            return Err(CanonError::SourceInconsistent);
+        };
+        let mut shared = anchor_iri.len();
+        for head in &*run {
+            let guard = read(head.1)?;
+            let TermRef::Iri(iri) = guard.term() else {
+                return Err(CanonError::SourceInconsistent);
+            };
+            if iri.len() + 2 != spelling.len(head.1, symbols.meta_of(head.1)) {
+                return Err(CanonError::SourceInconsistent);
+            }
+            shared = shared.min(purrdf_deflate::common_prefix_len(
+                anchor_iri.as_bytes(),
+                iri.as_bytes(),
+            ));
+        }
+        // The spelling is `<` and then the IRI, so the first byte that can differ
+        // is one past the shared IRI bytes.
+        let offset = shared + 1;
+        for head in run {
+            let guard = read(head.1)?;
+            let TermRef::Iri(iri) = guard.term() else {
+                return Err(CanonError::SourceInconsistent);
+            };
+            if iri.len() + 2 != spelling.len(head.1, symbols.meta_of(head.1)) {
+                return Err(CanonError::SourceInconsistent);
+            }
+            head.0 = order::bracketed_key_at(iri.as_bytes(), offset);
+        }
+        Ok(true)
     }
 
     /// Order two symbols by their full spellings: by first-byte class when the
@@ -4857,7 +4945,22 @@ impl<'a, D: DatasetView> CanonState<'a, D> {
         let Some(guard) = self.ds.resolve_if_ready(id) else {
             return Ok(Leaf::NotReady);
         };
-        match guard.term() {
+        self.write_term(id, guard.term(), render, out, memory, between)
+    }
+
+    /// Write the term `id` resolves to, already read as `term`, at `out`'s end:
+    /// the body of [`write_leaf`](Self::write_leaf) for a caller that has the
+    /// term in hand.
+    fn write_term<S: Admission + ?Sized>(
+        &self,
+        id: D::Id,
+        term: TermRef<'_, D::Id>,
+        render: BlankRender<'_, D::Id>,
+        out: &mut String,
+        memory: &mut Memory<'_, S>,
+        between: Option<&mut dyn FnMut() -> Result<(), CanonError<D::ReadError>>>,
+    ) -> Result<Leaf<D::Id>, CanonError<D::ReadError>> {
+        match term {
             TermRef::Iri(iri) => {
                 let before = out.len();
                 memory.append_text(out, |out| write_iri_rdfc12_v3(iri, out))?;
@@ -5214,9 +5317,24 @@ impl<D: DatasetView> Atoms<D> for Flatten<'_, D> {
             self.push_symbol(symbol, memory)?;
             return Ok(Leaf::Written(kind));
         }
+        let Some(guard) = state.ds.resolve_if_ready(id) else {
+            self.not_ready = true;
+            return Ok(Leaf::NotReady);
+        };
+        let term = guard.term();
+        if let TermRef::Iri(iri) = term
+            && purrdf_lex::iri_escape::find_first_candidate(iri.as_bytes()).is_none()
+        {
+            // No byte of the IRI is a candidate for escaping, so its spelling is
+            // the IRI between brackets: number it without writing it.
+            let (symbol, _) = self.symbols.push_clean_iri(id, iri.len(), memory)?;
+            self.push_symbol(symbol, memory)?;
+            return Ok(Leaf::Written(LeafKind::Iri { clean: true }));
+        }
         self.leaf.clear();
-        let written = state.write_leaf(
+        let written = state.write_term(
             id,
+            term,
             self.render,
             &mut self.leaf,
             memory,

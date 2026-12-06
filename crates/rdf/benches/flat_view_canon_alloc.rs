@@ -16,9 +16,17 @@
 //!   needs `PURRDF_CANON_ALLOC_ALLOW_LARGE=1`.
 //! * `PURRDF_CANON_ALLOC_PRE_OUTPUT_LARGE=1` also measures the pre-output peak
 //!   at that added size (routine sizes always measure it).
-//! * `PURRDF_CANON_ALLOC_CALLS=<shape>:<n>` skips the rows and runs only `n`
-//!   flat document calls over the `reifier` (32,768 lines, sorted) or `collision`
-//!   fixture, so an external instruction counter can compare `n` calls with none.
+//! * `PURRDF_CANON_ALLOC_CALLS=<shape>:<n>[:digest]` skips the rows and runs
+//!   only `n` flat calls of the `rdfc12` algorithm under the v2 corpus policy
+//!   with SHA-256, so that an external instruction counter can compare `n`
+//!   calls with none. The calls build the document, or with `digest` take
+//!   the digest-only entry. The shapes are `reifier` (32,768 lines, sorted),
+//!   `collision`, and, at 131,072 lines, `blank_free_sorted`,
+//!   `blank_free_unsorted`, `reifier_large_sorted`, `reifier_large_unsorted`,
+//!   `shared_prefix_sorted` and `shared_prefix_unsorted`. The shared-prefix
+//!   shapes, whose IRIs all begin with the same 77 bytes, are held to at most
+//!   1.35 times the instructions per call that revision `ed759cca3` spends on
+//!   the same shape.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -444,16 +452,37 @@ fn probe_collision() {
 
 /// `n` flat document calls and nothing else, for an external instruction counter.
 fn calls(spec: &str) {
-    let (shape, n) = spec.split_once(':').expect("<shape>:<n>");
-    let n: usize = n.parse().expect("n is an integer");
+    let mut fields = spec.split(':');
+    let shape = fields.next().expect("<shape>:<n>[:digest]");
+    let n: usize = fields
+        .next()
+        .expect("<shape>:<n>[:digest]")
+        .parse()
+        .expect("n is an integer");
+    let digest = match fields.next() {
+        None => false,
+        Some("digest") => true,
+        Some(other) => panic!("unknown entry {other}; the entries are the document and `digest`"),
+    };
     let ds: Arc<RdfDataset> = match shape {
         "reifier" => load::reifier(32_768, 1, load::Order::Sorted).dataset,
+        "reifier_large_sorted" => load::reifier(131_072, 1, load::Order::Sorted).dataset,
+        "reifier_large_unsorted" => load::reifier(131_072, 1, load::Order::Unsorted).dataset,
+        "blank_free_sorted" => load::blank_free(131_072, 1, load::Order::Sorted).dataset,
+        "blank_free_unsorted" => load::blank_free(131_072, 1, load::Order::Unsorted).dataset,
+        "shared_prefix_sorted" => load::shared_prefix(131_072, load::Order::Sorted).dataset,
+        "shared_prefix_unsorted" => load::shared_prefix(131_072, load::Order::Unsorted).dataset,
         "collision" => Arc::new(collision()),
         other => panic!("unknown shape {other}"),
     };
     for _ in 0..n {
-        let doc = try_canonicalize_flat_view(&*ds, HASH, &mut control(None)).expect("document");
-        std::hint::black_box(doc);
+        if digest {
+            let digest = try_flat_digest_view(&*ds, HASH, &mut control(None)).expect("digest");
+            std::hint::black_box(digest);
+        } else {
+            let doc = try_canonicalize_flat_view(&*ds, HASH, &mut control(None)).expect("document");
+            std::hint::black_box(doc);
+        }
     }
 }
 
