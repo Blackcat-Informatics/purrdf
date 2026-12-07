@@ -4341,36 +4341,6 @@ reason = "The x86-64 and Armv8 kernels mirror each other's structure on differen
 
 [[distinct]]
 members = [
-    "purrdf_aes::aarch64::Cpu::ctr",
-    "purrdf_aes::x86::Cpu::ctr",
-]
-kind = "body"
-criterion = "b"
-anchor = "purrdf_aes::x86::Cpu"
-reason = "The x86-64 and Armv8 kernels mirror each other's structure on different instruction sets; each is compiled for one target and guards its own detected-feature token."
-
-[[distinct]]
-members = [
-    "purrdf_aes::aarch64::Cpu::gcm",
-    "purrdf_aes::x86::Cpu::gcm",
-]
-kind = "body"
-criterion = "b"
-anchor = "purrdf_aes::x86::Cpu"
-reason = "The x86-64 and Armv8 kernels mirror each other's structure on different instruction sets; each is compiled for one target and guards its own detected-feature token."
-
-[[distinct]]
-members = [
-    "purrdf_aes::aarch64::Cpu::absorb",
-    "purrdf_aes::x86::Cpu::absorb",
-]
-kind = "body"
-criterion = "b"
-anchor = "purrdf_aes::x86::Cpu"
-reason = "The x86-64 and Armv8 kernels mirror each other's structure on different instruction sets; each is compiled for one target and guards its own detected-feature token."
-
-[[distinct]]
-members = [
     "purrdf_aes::aarch64::dot",
     "purrdf_aes::x86::dot",
 ]
