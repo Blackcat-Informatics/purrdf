@@ -245,3 +245,17 @@ fn gcm_associated_data_bound_is_the_longest_whose_bit_length_fits() {
     assert!(gcm::check_lengths(Aes256Gcm::A_MAX, 0).is_ok());
     assert!(gcm::check_lengths(Aes256Gcm::A_MAX + 1, 0).is_err());
 }
+
+/// `Error::Length` is the refusal of an oversized message, so each mode's
+/// check accepts the bound itself and refuses one byte past it, for the text
+/// and for the associated data, without allocating either.
+#[test]
+fn length_check_accepts_each_bound_and_refuses_one_past_it() {
+    use crate::{Aes256Gcm, Aes256GcmSiv, gcm, siv};
+    assert!(gcm::check_lengths(0, Aes256Gcm::P_MAX).is_ok());
+    assert!(gcm::check_lengths(0, Aes256Gcm::P_MAX + 1).is_err());
+    assert!(siv::check_lengths(0, Aes256GcmSiv::P_MAX).is_ok());
+    assert!(siv::check_lengths(0, Aes256GcmSiv::P_MAX + 1).is_err());
+    assert!(siv::check_lengths(Aes256GcmSiv::A_MAX, 0).is_ok());
+    assert!(siv::check_lengths(Aes256GcmSiv::A_MAX + 1, 0).is_err());
+}
