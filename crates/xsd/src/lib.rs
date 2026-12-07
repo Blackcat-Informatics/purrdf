@@ -195,6 +195,8 @@
 //! assert!(parse("300", XsdDatatype::Byte).is_err());
 //! # Ok::<(), purrdf_xsd::XsdError>(())
 //! ```
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/xsd.html>
 #![doc(
     html_logo_url = "https://raw.githubusercontent.com/Blackcat-Informatics/purrdf/main/docs/purrdf-logo.svg"
 )]

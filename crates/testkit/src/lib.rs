@@ -61,6 +61,8 @@
 //! tooling crates: `purrdf-hash-conformance`,
 //! the home of the root's suites; `purrdf-sparql-conformance`, whose manifest
 //! reader resolves the workspace root; and `helper-census`, which scans it.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/testkit.html>
 
 // The wasm32 host's imports are `#[wasm_bindgen]` declarations, whose
 // expansion is `unsafe`; `host` is the one module allowed it, and only there.

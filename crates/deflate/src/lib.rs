@@ -38,6 +38,8 @@
 //! workspace's one first-mismatch index: `#[inline]` and dispatch-free, it
 //! serves short keys (the pack dictionary's front coding) directly, while the
 //! encoder's windows of up to 258 bytes take the dispatched vector compare.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/deflate.html>
 
 #![deny(unsafe_code)]
 

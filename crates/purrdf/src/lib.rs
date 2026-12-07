@@ -125,6 +125,8 @@
 //! assert_eq!(error.code, "iri-relative-no-base");
 //! # Ok::<(), purrdf::RdfDiagnostic>(())
 //! ```
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/purrdf.html>
 #![doc(
     html_logo_url = "https://raw.githubusercontent.com/Blackcat-Informatics/purrdf/main/docs/purrdf-logo.svg"
 )]

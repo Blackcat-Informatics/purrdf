@@ -7,6 +7,11 @@ authors = ["Blackcat Informatics® Inc."]
 language = "en"
 src = "src"
 
+[build]
+# The guide pages are generated (`make book-guides`); a bare `mdbook build` without
+# them must fail, not write stub pages.
+create-missing = false
+
 # Translations are gettext catalogues under po/ (mdbook-i18n-helpers, pinned by
 # MDBOOK_I18N_HELPERS_VERSION in the Makefile and .github/workflows/docs.yaml).
 # A build with MDBOOK_BOOK__LANGUAGE=zh-Hans applies po/zh-Hans.po; a msgid with

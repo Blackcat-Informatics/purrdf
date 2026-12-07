@@ -129,6 +129,8 @@
 //! function must set the exported stack-pointer global, every import must be reached
 //! from exactly one function whose body is its trampoline (or `$suspend`), and no table
 //! may reference an import. The module must also validate.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/wasm-link.html>
 
 #![forbid(unsafe_code)]
 

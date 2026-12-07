@@ -92,6 +92,8 @@
 //! that never refused — and two jobs closing their scopes in the order they happen to be
 //! resumed, rather than the reverse of the order they opened them, would leave each
 //! other's scope state behind.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/stack.html>
 
 #![deny(unsafe_code)]
 

@@ -3,7 +3,8 @@
 
 //! The optimization-guide gate: every package directory under `crates/` and
 //! `bindings/` ships an `OPTIMIZATIONS.md`, and every row of the crate table in
-//! `docs/HOW_TO_OPTIMIZE.md` links a file that exists.
+//! `docs/HOW_TO_OPTIMIZE.md` links a file that exists. The book half of the gate
+//! (`crate::book_guides::check`) runs with it.
 
 use std::path::Path;
 
@@ -22,23 +23,28 @@ const LINK_PREFIX: &str = "../";
 
 /// Check the checkout at `root`; print the verdict and return the exit code.
 pub(crate) fn run(root: &Path) -> Result<std::process::ExitCode, String> {
-    let problems = check(&Disk {
+    let disk = Disk {
         root: root.to_path_buf(),
-    });
+    };
+    let mut problems = check(&disk);
+    problems.extend(crate::book_guides::check(&disk));
     if problems.is_empty() {
-        println!("crate docs: every package ships {GUIDE} and every {SUMMARY} row resolves");
+        println!(
+            "crate docs: every package ships {GUIDE}, every {SUMMARY} row resolves, and the book \
+             lists and every crate root links exactly those pages"
+        );
         return Ok(std::process::ExitCode::SUCCESS);
     }
     Err(format!(
-        "{} problem(s):\n  {}\nAdd the missing {GUIDE} (see {SUMMARY}) or fix the table link.",
+        "{} problem(s):\n  {}\nAdd the missing {GUIDE} (see {SUMMARY}), fix the table link, or make the book listing and the crate-root link match the packages.",
         problems.len(),
         problems.join("\n  ")
     ))
 }
 
-/// Every violation found in `tree`, in a stable order.
-pub(crate) fn check(tree: &dyn Tree) -> Vec<String> {
-    let mut problems = Vec::new();
+/// The package directories (`crates/<name>`, `bindings/<name>`) of `tree`: a
+/// directory holding a manifest, in a stable order.
+pub(crate) fn packages(tree: &dyn Tree) -> Vec<String> {
     let mut packages = Vec::new();
     for root in ROOTS {
         for (name, is_directory) in tree.list(root) {
@@ -46,17 +52,25 @@ pub(crate) fn check(tree: &dyn Tree) -> Vec<String> {
                 continue;
             }
             let directory = format!("{root}/{name}");
-            let is_package = tree
+            if tree
                 .list(&directory)
                 .iter()
-                .any(|(entry, dir)| !dir && MANIFESTS.contains(&entry.as_str()));
-            if !is_package {
-                continue;
+                .any(|(entry, dir)| !dir && MANIFESTS.contains(&entry.as_str()))
+            {
+                packages.push(directory);
             }
-            if tree.read(&format!("{directory}/{GUIDE}")).is_none() {
-                problems.push(format!("{directory} has no {GUIDE}"));
-            }
-            packages.push(directory);
+        }
+    }
+    packages
+}
+
+/// Every violation found in `tree`, in a stable order.
+pub(crate) fn check(tree: &dyn Tree) -> Vec<String> {
+    let mut problems = Vec::new();
+    let packages = packages(tree);
+    for directory in &packages {
+        if tree.read(&format!("{directory}/{GUIDE}")).is_none() {
+            problems.push(format!("{directory} has no {GUIDE}"));
         }
     }
     let Some(text) = tree.read(SUMMARY) else {

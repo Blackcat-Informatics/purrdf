@@ -62,6 +62,8 @@
 //!     [vec![Some(TermValue::Iri("http://example.org/alice".to_string()))]],
 //! );
 //! ```
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/sparql-results.html>
 
 mod csv;
 mod error;

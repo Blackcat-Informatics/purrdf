@@ -57,6 +57,8 @@
 //! substitutes for the other: a capacity claim measured over the keystone
 //! fixture would be measured over a corpus designed to be small, and an
 //! envelope measured over this profile would not be an envelope.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/bench.html>
 
 use core::fmt::Write as _;
 

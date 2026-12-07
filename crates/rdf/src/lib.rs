@@ -20,6 +20,8 @@
 //! [`native_quads`], [`statements`], [`turtle_normalize`]), the [`gts_compose`]
 //! author, and the `flattened_dataset_from_bytes` GTS helper in [`gts`]. The
 //! Python bindings live in `bindings/python`.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/rdf.html>
 #![doc(
     html_logo_url = "https://raw.githubusercontent.com/Blackcat-Informatics/purrdf/main/docs/purrdf-logo.svg"
 )]

@@ -3,6 +3,8 @@
 
 //! Source-preserving YAML streams under an explicit profile and vocabulary.
 //! Presentation metadata does not execute tags, merge keys or YAML-LD semantics.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/yaml.html>
 
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
