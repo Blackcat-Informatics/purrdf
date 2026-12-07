@@ -17,7 +17,8 @@ catalog all fan out through it.
   starts, on a chosen pool. `PoolBuilder::build_default` configures the default
   pool, which starts on first use with the host's thread count.
 * `current_num_threads` and `current_thread_index` — the pool the caller is on.
-* `map`, `map_init`, `map_mut`, `map_chunks`, `map_chunks_init`, `for_each`,
+* `map`, `map_init`, `map_mut`, `map_chunks`, `try_map_chunks` (the same with a typed
+  allocation refusal), `map_chunks_init`, `for_each`,
   `for_each_index` and `for_each_until` — a fixed chunk plan, a pure function of
   the input length and a chunk length (`chunk_len_for_threads` is the usual
   plan). The threads working on a plan claim chunk indexes from one atomic

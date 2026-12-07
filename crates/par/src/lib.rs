@@ -3,6 +3,8 @@
 
 //! Structured parallelism for PurRDF.
 //!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/par.html>
+//!
 //! This crate is the one place the workspace runs work on more than one thread. It offers a
 //! small, fixed set of operations, each of which returns the value a single thread computes
 //! in a loop, whatever the thread count and whatever order the threads finish in.
@@ -28,10 +30,10 @@
 //!
 //! # Operations
 //!
-//! [`map`], [`map_init`], [`map_mut`], [`map_chunks`], [`map_chunks_init`], [`for_each`],
-//! [`for_each_index`], [`for_each_until`], [`join`], [`sort_unstable_by`] and [`broadcast`],
-//! with [`current_num_threads`] and [`current_thread_index`] to read the pool the caller is
-//! on.
+//! [`map`], [`map_init`], [`map_mut`], [`map_chunks`], [`try_map_chunks`],
+//! [`map_chunks_init`], [`for_each`], [`for_each_index`], [`for_each_until`], [`join`],
+//! [`sort_unstable_by`] and [`broadcast`], with [`current_num_threads`] and
+//! [`current_thread_index`] to read the pool the caller is on.
 //!
 //! # Targets
 //!
@@ -68,6 +70,7 @@ use inline as scheduler;
 pub use error::PoolError;
 pub use ops::{
     for_each, for_each_index, for_each_until, map, map_chunks, map_chunks_init, map_init, map_mut,
+    try_map_chunks,
 };
 pub use plan::chunk_len_for_threads;
 pub use scheduler::{

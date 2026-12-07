@@ -10,6 +10,7 @@
 //! whatever the thread count or the order threads happen to finish in.
 
 use core::ops::ControlFlow;
+use std::collections::TryReserveError;
 use std::sync::Mutex;
 
 use crate::claim::Claimer;
@@ -92,6 +93,32 @@ pub fn map_chunks<T: Sync, R: Send>(
         slots.put(index, f(index, chunk_of(items, chunk_len, index)));
     });
     slots.into_vec()
+}
+
+/// [`map_chunks`] that refuses with the allocator's error instead of aborting when the
+/// per-chunk slots or the result cannot be allocated. The values and their order are those of
+/// [`map_chunks`].
+///
+/// # Errors
+///
+/// [`TryReserveError`] when the slots or the result vector cannot be reserved; no chunk has
+/// run then.
+///
+/// # Panics
+///
+/// As [`map_chunks`].
+pub fn try_map_chunks<T: Sync, R: Send>(
+    items: &[T],
+    chunk_len: usize,
+    f: impl Fn(usize, &[T]) -> R + Sync,
+) -> Result<Vec<R>, TryReserveError> {
+    let chunk_len = chunk_len.max(1);
+    let count = chunk_count(items.len(), chunk_len);
+    let slots = Slots::try_new(count)?;
+    for_each_index(count, |index| {
+        slots.put(index, f(index, chunk_of(items, chunk_len, index)));
+    });
+    slots.try_into_vec()
 }
 
 /// [`map_chunks`] with a state built by `init` on each participating thread, the first time

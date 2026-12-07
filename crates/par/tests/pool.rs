@@ -537,23 +537,19 @@ fn many_joins_on_workers_return_the_sequential_values() {
 /// hang. Callers outside the pool and closures `install` runs on it race, released together,
 /// with an `f` slow enough that every owner is still running its own share when the others
 /// post theirs.
-#[test]
-fn concurrent_broadcasts_on_one_pool_all_complete() {
-    const WORKERS: usize = 4;
-    const CALLERS: usize = 6;
-    const ROUNDS: usize = 20;
-    let pool = Pool::new(WORKERS).expect("the pool starts");
-    let start = Barrier::new(CALLERS);
-    let expected: Vec<usize> = (0..WORKERS).collect();
+fn concurrent_broadcasts(workers: usize, callers: usize, rounds: usize) {
+    let pool = Pool::new(workers).expect("the pool starts");
+    let start = Barrier::new(callers);
+    let expected: Vec<usize> = (0..workers).collect();
     let slow = |index: usize| {
         std::thread::sleep(std::time::Duration::from_micros(300));
         index
     };
     std::thread::scope(|scope| {
-        for caller in 0..CALLERS {
+        for caller in 0..callers {
             let (pool, start, expected) = (&pool, &start, &expected);
             scope.spawn(move || {
-                for _ in 0..ROUNDS {
+                for _ in 0..rounds {
                     start.wait();
                     let seen = if caller % 2 == 0 {
                         pool.broadcast(slow).expect("outside every plan")
@@ -567,4 +563,85 @@ fn concurrent_broadcasts_on_one_pool_all_complete() {
             });
         }
     });
+}
+
+#[test]
+fn concurrent_broadcasts_on_one_pool_all_complete() {
+    concurrent_broadcasts(4, 6, 20);
+}
+
+/// Two workers and two callers, the smallest pool where each broadcast's owner is the other's
+/// only helper: both owners wait for each other's worker unless a waiting owner takes the
+/// copy directed at it.
+#[test]
+fn two_broadcasts_on_a_two_worker_pool_complete() {
+    concurrent_broadcasts(2, 2, 200);
+}
+
+/// When both closures of a `join` panic, the first closure's panic reaches the caller even
+/// if dropping the second's payload panics: that drop runs under `catch_unwind`, not during
+/// the first panic's unwind, where a second panic aborts the process.
+#[test]
+fn join_resumes_the_first_panic_when_the_second_payload_panics_on_drop() {
+    struct PanicsOnDrop;
+    impl Drop for PanicsOnDrop {
+        fn drop(&mut self) {
+            std::panic::resume_unwind(Box::new("drop"));
+        }
+    }
+    let outcome = catch_unwind(|| {
+        purrdf_par::join(
+            || std::panic::resume_unwind(Box::new("first")),
+            || std::panic::resume_unwind(Box::new(PanicsOnDrop)),
+        )
+        .0
+    });
+    let payload: Box<dyn std::any::Any + Send> = outcome.expect_err("both closures panicked");
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"first"));
+    let pool = Pool::new(3).expect("the pool starts");
+    let on_worker = pool
+        .install(|| {
+            catch_unwind(|| {
+                purrdf_par::join(
+                    || std::panic::resume_unwind(Box::new("first")),
+                    || std::panic::resume_unwind(Box::new(PanicsOnDrop)),
+                )
+                .0
+            })
+        })
+        .expect("install");
+    let payload = on_worker.expect_err("both closures panicked");
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"first"));
+}
+
+/// `try_map_chunks` returns what `map_chunks` does when it can allocate and refuses with the
+/// allocator's error, before any chunk runs, when the slots cannot be reserved: a slice of
+/// `usize::MAX` zero-sized items at one item per chunk plans more chunks than any allocator
+/// can hold slots for.
+#[test]
+fn try_map_chunks_matches_map_chunks_and_refuses_an_unallocatable_plan() {
+    let items: Vec<u32> = (0..1000).collect();
+    for pool in pools() {
+        let (tried, mapped) = pool
+            .install(|| {
+                let f = |index: usize, chunk: &[u32]| (index, chunk.iter().sum::<u32>());
+                (
+                    purrdf_par::try_map_chunks(&items, 7, f).expect("a small plan allocates"),
+                    purrdf_par::map_chunks(&items, 7, f),
+                )
+            })
+            .expect("install");
+        assert_eq!(tried, mapped);
+    }
+    let ran = AtomicUsize::new(0);
+    // SAFETY: a slice of zero-sized items occupies no memory, so a dangling, aligned
+    // pointer is valid for any length up to `usize::MAX`.
+    let huge: &[()] = unsafe {
+        std::slice::from_raw_parts(std::ptr::NonNull::<()>::dangling().as_ptr(), usize::MAX)
+    };
+    let refused = purrdf_par::try_map_chunks(huge, 1, |_, _| {
+        ran.fetch_add(1, Ordering::Relaxed);
+    });
+    assert!(refused.is_err());
+    assert_eq!(ran.load(Ordering::Relaxed), 0);
 }

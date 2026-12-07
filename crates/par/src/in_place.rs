@@ -15,8 +15,27 @@ where
 {
     let left = catch_unwind(AssertUnwindSafe(a));
     let right = catch_unwind(AssertUnwindSafe(b));
+    settle_pair(left, right)
+}
+
+/// The pair of results of a `join`, or the panic it resumes: the first closure's when both
+/// panicked.
+///
+/// The second closure's payload is dropped under `catch_unwind` before the first resumes, so
+/// a payload whose destructor panics cannot start a second unwind on top of the first; the
+/// payload of that destructor's panic is leaked.
+pub(crate) fn settle_pair<RA, RB>(
+    left: std::thread::Result<RA>,
+    right: std::thread::Result<RB>,
+) -> (RA, RB) {
     match (left, right) {
         (Ok(left), Ok(right)) => (left, right),
-        (Err(payload), _) | (Ok(_), Err(payload)) => resume_unwind(payload),
+        (Err(first), Err(second)) => {
+            if let Err(again) = catch_unwind(AssertUnwindSafe(|| drop(second))) {
+                core::mem::forget(again);
+            }
+            resume_unwind(first)
+        }
+        (Err(payload), Ok(_)) | (Ok(_), Err(payload)) => resume_unwind(payload),
     }
 }

@@ -56,7 +56,8 @@ operation returns what a single thread computes in a loop; see the
 ## Minimum memory
 
 - A plan holds one result slot per chunk; a larger minimum chunk means fewer
-  slots.
+  slots. `try_map_chunks` reserves the slots and the result fallibly, so a caller
+  that must return a typed allocation failure uses it in place of `map_chunks`.
 - Fewer workers lower concurrent working memory in phases whose per-chunk state
   is large (for example the HNSW build); results do not change.
 - On `wasm32` no threads exist and plans run in chunk order on the caller, so

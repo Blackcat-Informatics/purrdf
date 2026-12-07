@@ -3,6 +3,7 @@
 
 //! The per-chunk result slots a plan writes and its caller reads in chunk order.
 
+use std::collections::TryReserveError;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Lock without treating a poisoned lock as failure: every critical section is a store or a
@@ -29,6 +30,14 @@ impl<R> Slots<R> {
         Self((0..chunks).map(|_| Mutex::new(None)).collect())
     }
 
+    /// As [`new`](Self::new), refusing with the allocator's error instead of aborting.
+    pub(crate) fn try_new(chunks: usize) -> Result<Self, TryReserveError> {
+        let mut slots = Vec::new();
+        slots.try_reserve_exact(chunks)?;
+        slots.extend((0..chunks).map(|_| Mutex::new(None)));
+        Ok(Self(slots))
+    }
+
     /// Store chunk `index`'s result.
     pub(crate) fn put(&self, index: usize, value: R) {
         *lock(&self.0[index]) = Some(value);
@@ -37,5 +46,14 @@ impl<R> Slots<R> {
     /// The results in chunk order.
     pub(crate) fn into_vec(self) -> Vec<R> {
         self.0.into_iter().map(finished).collect()
+    }
+
+    /// As [`into_vec`](Self::into_vec), refusing with the allocator's error instead of
+    /// aborting.
+    pub(crate) fn try_into_vec(self) -> Result<Vec<R>, TryReserveError> {
+        let mut out = Vec::new();
+        out.try_reserve_exact(self.0.len())?;
+        out.extend(self.0.into_iter().map(finished));
+        Ok(out)
     }
 }

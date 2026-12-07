@@ -1518,8 +1518,9 @@ where
 }
 
 /// The same indexed fold with execution-owned native chunk collection.
-/// The preallocated array is admitted before the pool writes it and remains owned
-/// through ordered reduction, including the first chunk-index error.
+/// The chunk results' array is admitted before the pool writes it, is allocated fallibly
+/// with the pool's slots, and remains owned through ordered reduction, including the first
+/// chunk-index error.
 pub(crate) fn par_chunk_reduce_init_admitted<T, S>(
     sequential: bool,
     items: &[T],
@@ -1550,15 +1551,17 @@ where
     // Declared before the array/iterator so their complete payload dies first.
     let _collection = workspace
         .charge(u64::try_from(layout.size()).map_err(|_| EvalError::WorkspaceBoundOverflow)?)?;
-    let mut per_chunk: Vec<Result<S, EvalError>> =
-        crate::workspace::vector(count, "aggregate chunk collection")?;
-    per_chunk.extend(purrdf_par::map_chunks(items, size, |_, chunk| {
-        let mut state = init()?;
-        for item in chunk {
-            step(&mut state, item)?;
-        }
-        Ok(state)
-    }));
+    let per_chunk: Vec<Result<S, EvalError>> =
+        purrdf_par::try_map_chunks(items, size, |_, chunk| {
+            let mut state = init()?;
+            for item in chunk {
+                step(&mut state, item)?;
+            }
+            Ok(state)
+        })
+        .map_err(|_| EvalError::AllocationFailed {
+            construct: "aggregate chunk collection",
+        })?;
 
     // Reduce strictly in chunk-index order: the first `Err` **by chunk index**
     // wins (via `?` on the sequential `for` below), regardless of which worker

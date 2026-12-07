@@ -761,10 +761,7 @@ where
         // Stolen: run other workers' queued jobs while it finishes.
         job.wait_helping(|| shared.run_stolen(index));
     }
-    match (left, job.into_outcome()) {
-        (Ok(left), Ok(right)) => (left, right),
-        (Err(own), _) | (Ok(_), Err(own)) => resume_unwind(own),
-    }
+    crate::in_place::settle_pair(left, job.into_outcome())
 }
 
 /// Run `f` once on every worker of the current pool, with the worker's index, and return
