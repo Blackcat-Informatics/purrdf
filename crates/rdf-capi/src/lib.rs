@@ -38,6 +38,8 @@
 //! - `PurrdfGraph` (COW delta), `PurrdfCursor`, `PurrdfRowCursor` are
 //!   single-threaded mutable; do not touch one from two threads without external
 //!   locking.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/rdf-capi.html>
 
 #![deny(improper_ctypes_definitions)]
 

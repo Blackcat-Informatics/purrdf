@@ -21,6 +21,8 @@
 //! lowering through the same deterministic schema-import engine. Every reader
 //! requires caller-owned namespace and datatype configuration and returns an
 //! always-computed reverse loss ledger.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/shapes.html>
 #![doc(
     html_logo_url = "https://raw.githubusercontent.com/Blackcat-Informatics/purrdf/main/docs/purrdf-logo.svg"
 )]

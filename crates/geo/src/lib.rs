@@ -5,6 +5,8 @@
 //!
 //! Geometry values and computational modules retain their established paths.
 //! Scalar and property-function registrations use the native SPARQL evaluator.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/geo.html>
 
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]

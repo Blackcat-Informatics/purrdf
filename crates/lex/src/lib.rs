@@ -128,6 +128,8 @@
 //! push_string(&mut out, "say \"hi\"\n", JsonEscapes::Minimal);
 //! assert_eq!(out, r#""say \"hi\"\n""#);
 //! ```
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/lex.html>
 #![doc(
     html_logo_url = "https://raw.githubusercontent.com/Blackcat-Informatics/purrdf/main/docs/purrdf-logo.svg"
 )]

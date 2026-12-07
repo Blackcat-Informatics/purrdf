@@ -113,6 +113,8 @@
 //! crate's own chase rather than a description-logic-specific canonical-model construction.
 //! Outside that fragment [`materialize_combined`] reports "not applicable" and the caller
 //! keeps using the whole-vocabulary augmentation, disclosing [`Construct::NonHornTBox`].
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/entail.html>
 
 use std::sync::Arc;
 

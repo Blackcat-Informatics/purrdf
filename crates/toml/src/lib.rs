@@ -7,6 +7,8 @@
 //! implicit tables and individual array-of-table elements. Parsing, projection,
 //! reconstruction and destruction do not recurse through nested containers.
 //! A profile, vocabulary and source selection are explicit.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/toml.html>
 
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]

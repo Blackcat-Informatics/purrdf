@@ -275,6 +275,8 @@
 //! whose answers have a CLOSED FORM — transitive closure of a chain, the complete
 //! reachability of a cycle, the same-generation pairs of a two-level tree — asserted by
 //! exact set equality against a golden built by construction rather than by an engine.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/datalog.html>
 
 // The arity-generic binding-pattern adornment lattice now lives in the shared
 // kernel (`purrdf-core`), which has a second, non-Datalog consumer for it; this

@@ -9,6 +9,8 @@
 //! reparses them to verify every asserted occurrence, path, kind and identity.
 //! Object order, duplicate keys, whitespace, escapes and number spellings survive.
 //! A profile and vocabulary are always explicit.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/json.html>
 
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]

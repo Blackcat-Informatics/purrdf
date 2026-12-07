@@ -38,6 +38,8 @@
 //! local buffers) is absent because it has nothing to measure yet: it exercises
 //! the fallible read-session seams, and it is meaningful only once those seams
 //! carry the bounded local buffers it is built to stress.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/envelope-probe.html>
 
 use std::sync::Arc;
 

@@ -63,6 +63,8 @@
 //!   [`governor`] and `docs/SPARQL-GOVERNOR-PROFILE.md`.
 //!
 //! The crate builds for `wasm32-unknown-unknown` (the wasm query path).
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/sparql-eval.html>
 
 // The typed query continuation owns nested expression and evidence frames.
 // Checking their derived Send bounds needs more compiler traversal depth;

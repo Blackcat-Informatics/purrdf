@@ -65,6 +65,8 @@
 //!
 //! [`RdfDiagnostic`]: purrdf_core::RdfDiagnostic
 //! [`ValidationReport`]: purrdf_shapes::report::ValidationReport
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/validate.html>
 #![doc(
     html_logo_url = "https://raw.githubusercontent.com/Blackcat-Informatics/purrdf/main/docs/purrdf-logo.svg"
 )]

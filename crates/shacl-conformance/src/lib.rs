@@ -49,6 +49,8 @@
 //!   asserts none, so both W3C harnesses grade a validation case identically.
 //! * [`node_expr_grading`] is the one `sht:EvalNodeExpr` grader, shared by the
 //!   library harness and the command-line harness.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/shacl-conformance.html>
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

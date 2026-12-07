@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 //! Shared Rust source-scope inspection for host-side structural gates.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/helper-census.html>
 
 /// Whether one parsed `cfg` predicate is exactly `test`. Compound predicates
 /// remain the responsibility of the caller's explicitly selected cfg policy.
