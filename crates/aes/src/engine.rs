@@ -21,6 +21,19 @@ pub(crate) enum Engine {
     Aarch64(crate::aarch64::Cpu),
 }
 
+/// Storage on a vector boundary, so the kernels' whole-vector loads of the round
+/// keys and hash-key powers never straddle a cache line.
+#[repr(align(16))]
+struct Aligned<T>(T);
+
+impl<T> core::ops::Deref for Aligned<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
 enum Schedule {
     Planes(soft::PlaneKeys),
     #[cfg_attr(
@@ -30,7 +43,7 @@ enum Schedule {
         )),
         expect(dead_code, reason = "only the hardware paths hold a byte schedule")
     )]
-    Bytes(SecretArray<u8, ROUND_KEY_BYTES>),
+    Bytes(Aligned<SecretArray<u8, ROUND_KEY_BYTES>>),
 }
 
 /// An expanded AES-256 key. The round keys are overwritten on drop.
@@ -45,10 +58,10 @@ impl Keys {
             Engine::Portable => Schedule::Planes(soft::schedule(key)),
             #[cfg(target_arch = "x86_64")]
             Engine::X86(cpu) | Engine::X86Vaes(crate::x86::Vaes(cpu)) => {
-                Schedule::Bytes(cpu.expand(key))
+                Schedule::Bytes(Aligned(cpu.expand(key)))
             }
             #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
-            Engine::Aarch64(cpu) => Schedule::Bytes(cpu.expand(key)),
+            Engine::Aarch64(cpu) => Schedule::Bytes(Aligned(cpu.expand(key))),
         };
         Self { engine, schedule }
     }
@@ -298,7 +311,7 @@ fn counter_block(nonce: &[u8; NONCE_LEN], counter: u32) -> Block {
 /// Overwritten on drop.
 pub(crate) struct PolyKey {
     engine: Engine,
-    powers: SecretArray<u8, 128>,
+    powers: Aligned<SecretArray<u8, 128>>,
 }
 
 impl PolyKey {
@@ -317,7 +330,7 @@ impl PolyKey {
         };
         Self {
             engine,
-            powers: SecretArray::new(powers),
+            powers: Aligned(SecretArray::new(powers)),
         }
     }
 

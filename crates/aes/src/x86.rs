@@ -182,6 +182,19 @@ fn aes_n<const N: usize>(rk: &Round, mut blocks: [__m128i; N]) -> [__m128i; N] {
     blocks
 }
 
+/// One block through the cipher, reading each round key at its use so the load
+/// folds into the instruction and a short message holds no key in a register.
+#[inline]
+#[target_feature(enable = "aes,sse2")]
+fn aes_one(bytes: &[u8; ROUND_KEY_BYTES], block: __m128i) -> __m128i {
+    let keys = bytes.as_chunks::<16>().0;
+    let mut block = _mm_xor_si128(block, load(&keys[0]));
+    for key in &keys[1..14] {
+        block = _mm_aesenc_si128(block, load(key));
+    }
+    _mm_aesenclast_si128(block, load(&keys[14]))
+}
+
 // ---- the universal hash --------------------------------------------------
 
 /// The unreduced sum of products: low, high and middle carry-less terms.
@@ -565,50 +578,77 @@ macro_rules! message_kernel {
             let wide = aad.len().max(buffer.len()) / 16 > 4;
             let [a, b, c] = nonce_words(nonce);
             let with_counter = |n: u32| _mm_set_epi32(n.to_be() as i32, c, b, a);
-            let keys = load_keys(rk);
-            let mask = aes_n::<1>(&keys, [with_counter(1)])[0];
+            // Keys and powers are loaded where they are used, not held across the
+            // calls below, so a short message spills nothing.
             let mut counter = _mm_shuffle_epi8(with_counter(2), reverse_mask());
             let mut hash = _mm_setzero_si128();
             let lengths = lengths_vector::<true>(aad.len(), buffer.len());
             let stored = powers.as_chunks::<16>().0;
             let z = _mm_setzero_si128();
-            let (h1, h2) = (load(&stored[7]), load(&stored[6]));
             let (aad_blocks, aad_rest) = aad.as_chunks::<16>();
+            let (blocks, tail) = buffer.as_chunks_mut::<16>();
             if !aad_blocks.is_empty() {
                 $name_absorb(powers, wide, &mut hash, aad_blocks);
             }
+            // Without a whole text block, the associated data's last block, the
+            // text's last block and the length block share one reduction.
+            let held = blocks.is_empty();
+            let mut pending = [z; 3];
+            let mut count = 0;
             if !aad_rest.is_empty() {
                 let last = load(&crate::soft::partial_block(aad_rest));
-                absorb_n::<1, true>(&[z, z, z, z, z, z, z, h1], &mut hash, [last]);
+                if held {
+                    pending[count] = last;
+                    count += 1;
+                } else {
+                    let h1 = load(&stored[7]);
+                    absorb_n::<1, true>(&[z, z, z, z, z, z, z, h1], &mut hash, [last]);
+                }
             }
-            let (blocks, tail) = buffer.as_chunks_mut::<16>();
-            if !blocks.is_empty() {
+            if !held {
                 $name_run::<ENC>(rk, powers, wide, &mut counter, &mut hash, blocks);
             }
-            if tail.is_empty() {
-                absorb_n::<1, true>(&[z, z, z, z, z, z, z, h1], &mut hash, [lengths]);
-            } else {
-                // The padded last block and the length block share one reduction.
+            if !tail.is_empty() {
                 let opened = load(&crate::soft::partial_block(tail));
-                let key_stream = aes_n::<1>(&keys, [_mm_shuffle_epi8(counter, reverse_mask())])[0];
+                let key_stream = aes_one(rk, _mm_shuffle_epi8(counter, reverse_mask()));
                 let mut last = [0u8; 16];
                 store(&mut last, _mm_xor_si128(opened, key_stream));
                 crate::soft::put_partial(tail, &last);
-                let sealed = if ENC {
+                pending[count] = if ENC {
                     load(&crate::soft::partial_block(tail))
                 } else {
                     opened
                 };
-                absorb_n::<2, true>(&[z, z, z, z, z, z, h2, h1], &mut hash, [sealed, lengths]);
+                count += 1;
             }
-            let mut tag = [0u8; 16];
-            store(
-                &mut tag,
-                _mm_xor_si128(_mm_shuffle_epi8(hash, reverse_mask()), mask),
-            );
-            tag
+            pending[count] = lengths;
+            count += 1;
+            let h = |slot: usize| load(&stored[slot]);
+            match count {
+                1 => absorb_n::<1, true>(&[z, z, z, z, z, z, z, h(7)], &mut hash, [pending[0]]),
+                2 => absorb_n::<2, true>(
+                    &[z, z, z, z, z, z, h(6), h(7)],
+                    &mut hash,
+                    [pending[0], pending[1]],
+                ),
+                _ => absorb_n::<3, true>(&[z, z, z, z, z, h(5), h(6), h(7)], &mut hash, pending),
+            }
+            seal_tag(rk, hash, with_counter(1))
         }
     };
+}
+
+/// The GCM tag: the byte-reversed hash masked with `E(J0)`.
+#[inline]
+#[target_feature(enable = "aes,ssse3,sse2")]
+fn seal_tag(rk: &[u8; ROUND_KEY_BYTES], hash: __m128i, j0: __m128i) -> Block {
+    let mask = aes_one(rk, j0);
+    let mut tag = [0u8; 16];
+    store(
+        &mut tag,
+        _mm_xor_si128(_mm_shuffle_epi8(hash, reverse_mask()), mask),
+    );
+    tag
 }
 
 /// The length block: the bit lengths of the associated data and the text as two

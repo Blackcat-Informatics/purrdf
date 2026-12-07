@@ -29,6 +29,11 @@ Guidance for AES-256-GCM and AES-256-GCM-SIV throughput and latency. The
 - **Lazy powers.** A key stores `h` to `h^4`. A hash over more than four blocks
   derives `h^5` to `h^8` in registers, so a key used for one short frame does
   not pay for them. The portable path stores only `h`.
+- **Aligned keys.** The round keys and hash-key powers sit on 16-byte
+  boundaries, so whole-vector loads never straddle a cache line. A short
+  message loads keys where it uses them and holds none across the kernel's
+  calls, and folds the length block, the last partial blocks and the text tail
+  into one reduction when the text has no whole block.
 - **Key expansion** uses `aesenclast` on a broadcast word instead of
   `aeskeygenassist`, which is microcoded and slow on current processors.
 - **Compact portable schedule.** The bit-sliced round keys are sixteen bits per
@@ -74,7 +79,7 @@ cipher.decrypt_in_place_detached(&nonce, aad, &mut frame, &tag)?;
 ## Minimum memory
 
 A key value holds the expanded round keys (240 bytes) and the hash-key powers
-(128 bytes), about 380 bytes with the discriminant, overwritten on drop. A seal
+(128 bytes), about 400 bytes with the discriminant and vector alignment, overwritten on drop. A seal
 or open needs no heap and a small fixed stack frame (the round keys and powers
 as registers or spills). GCM-SIV derives a second 380-byte pair per call on the
 stack. Buffers are processed in place.
