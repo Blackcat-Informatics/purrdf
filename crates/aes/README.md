@@ -98,10 +98,12 @@ intermediate value:
   load and no secret branch.
 - **Lengths are public.** The tag is compared by reading every byte.
 
-Round keys, GCM-SIV derived keys and hash-key powers are overwritten when their
-owner is dropped. Registers and stack copies the compiler makes are outside that
-guarantee, and the crate does not claim protection against fault injection or
-power analysis.
+The round keys and hash-key powers a cipher value holds are overwritten when it
+is dropped, and so are the per-nonce GCM-SIV keys of the portable and Arm paths.
+The x86 GCM-SIV kernels derive those per-nonce keys in registers and on the
+stack, and every path leaves register and stack copies the crate does not
+overwrite. The crate does not claim protection against fault injection or power
+analysis.
 
 ## Verification
 

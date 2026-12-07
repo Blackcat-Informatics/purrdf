@@ -35,9 +35,12 @@
 //! intermediate value. The portable path evaluates the S-box as a Boolean
 //! circuit on bit planes and multiplies polynomials with masked integer
 //! multiplications; the hardware paths use instructions with data-independent
-//! timing. Lengths are public. The tag comparison reads every byte. Round keys,
-//! derived keys and hash-key powers are overwritten when their owner is
-//! dropped. The routines are written to run in time independent of secrets;
+//! timing. Lengths are public. The tag comparison reads every byte. The round
+//! keys and hash-key powers a cipher value holds are overwritten when it is
+//! dropped, and so are the per-nonce GCM-SIV keys of the portable and Arm paths.
+//! The x86 GCM-SIV kernels derive those per-nonce keys in registers and on the
+//! stack, and every path leaves register and stack copies the crate does not
+//! overwrite. The routines are written to run in time independent of secrets;
 //! the crate does not claim protection against fault injection or
 //! power analysis.
 
