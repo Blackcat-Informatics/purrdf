@@ -19,20 +19,20 @@ fn racing_default_configurations_start_exactly_one_pool() {
     let started = Arc::new(AtomicUsize::new(0));
     let barrier = Arc::new(Barrier::new(RACERS));
     let outcomes: Vec<Result<(), PoolError>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..RACERS)
-            .map(|_| {
-                let (started, barrier) = (Arc::clone(&started), Arc::clone(&barrier));
-                scope.spawn(move || {
-                    barrier.wait();
-                    Pool::builder()
-                        .threads(WORKERS)
-                        .start_handler(move |_| {
-                            started.fetch_add(1, Ordering::SeqCst);
-                        })
-                        .build_default()
-                })
-            })
-            .collect();
+        // Every racer must be spawned before any is joined: they all wait on one barrier.
+        let mut handles = Vec::with_capacity(RACERS);
+        for _ in 0..RACERS {
+            let (started, barrier) = (Arc::clone(&started), Arc::clone(&barrier));
+            handles.push(scope.spawn(move || {
+                barrier.wait();
+                Pool::builder()
+                    .threads(WORKERS)
+                    .start_handler(move |_| {
+                        started.fetch_add(1, Ordering::SeqCst);
+                    })
+                    .build_default()
+            }));
+        }
         handles
             .into_iter()
             .map(|handle| handle.join().expect("a racer does not panic"))

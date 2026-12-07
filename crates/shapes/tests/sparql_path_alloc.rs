@@ -386,7 +386,7 @@ fn focus_nodes(multiple: u64) -> usize {
 ///
 /// Eight: the six allocations of the change path's entry cost, which
 /// `tests/change_path_alloc.rs` pins across its constraint and path cases, and the
-/// two the SPARQL surface's focus-node fan-out adds once per plan (the plan's
+/// two the SPARQL surface's focus-node fan-out adds once per plan (its
 /// shared region and its result slots). The cost is the same whether the
 /// population is one focus node or four thousand. It appears here as the
 /// intercept of the closed form, so what this file's per-case constants measure

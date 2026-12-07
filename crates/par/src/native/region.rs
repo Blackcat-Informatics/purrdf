@@ -140,7 +140,7 @@ impl Region {
                 }
             };
             claimer.cancel();
-            // A later panic's payload is dropped outside the lock and outside the plan's
+            // A later panic's payload is dropped outside the lock and outside the region's
             // bookkeeping; if dropping it panics, the payload of that panic is leaked.
             if let Some(surplus) = surplus
                 && let Err(again) = catch_unwind(AssertUnwindSafe(|| drop(surplus)))
