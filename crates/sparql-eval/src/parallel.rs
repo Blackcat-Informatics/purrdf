@@ -1545,12 +1545,13 @@ where
     }
 
     let size = aggregate_chunk_size_for(items.len());
-    let count = items.chunks(size).len();
-    let layout = std::alloc::Layout::array::<Result<S, EvalError>>(count)
-        .map_err(|_| EvalError::WorkspaceBoundOverflow)?;
+    // The pool's peak allocation for the collection: its per-chunk slots and the result
+    // vector, live together while the chunks run.
+    let footprint = purrdf_par::try_map_chunks_footprint::<Result<S, EvalError>>(items.len(), size)
+        .ok_or(EvalError::WorkspaceBoundOverflow)?;
     // Declared before the array/iterator so their complete payload dies first.
     let _collection = workspace
-        .charge(u64::try_from(layout.size()).map_err(|_| EvalError::WorkspaceBoundOverflow)?)?;
+        .charge(u64::try_from(footprint).map_err(|_| EvalError::WorkspaceBoundOverflow)?)?;
     let per_chunk: Vec<Result<S, EvalError>> =
         purrdf_par::try_map_chunks(items, size, |_, chunk| {
             let mut state = init()?;

@@ -67,7 +67,7 @@ def main() -> None:
     text = text.replace('ahash = "=0.8.12"', 'ahash = { version = "=0.8.12", default-features = false }')
     for name, version in [("md-5", "0.10.6"), ("sha1", "0.10.6"), ("sha3", "0.10.9")]:
         text = text.replace(f'{name} = "={version}"', f'{name} = {{ version = "={version}", default-features = false }}')
-    text += '\npurrdf-hash = { path = ' + json.dumps(str(ROOT / "crates/hash")) + ' }\n'
+    text += ''.join(f'\n{name} = {{ path = ' + json.dumps(str(ROOT / path)) + ' }\n' for name, path in (("purrdf-hash", "crates/hash"), ("purrdf-par", "crates/par")))
     text += '\n[profile.release]\nopt-level = 3\nlto = "fat"\ncodegen-units = 1\n'
     manifest.write_text(text)
     flags = f"-D warnings -C target-cpu={args.cpu}"

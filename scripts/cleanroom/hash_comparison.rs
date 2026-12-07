@@ -204,6 +204,18 @@ fn digest_word(bytes: impl AsRef<[u8]>) -> u64 {
 }
 fn main() {
     let filter = std::env::args().nth(1).unwrap_or_default();
+    // The runner states the thread count through `RAYON_NUM_THREADS`, which the rayon
+    // reference reads; the same count sizes the `purrdf-par` default pool, so both sides run
+    // on equal threads.
+    if let Ok(value) = std::env::var("RAYON_NUM_THREADS") {
+        let threads: usize = value
+            .parse()
+            .expect("RAYON_NUM_THREADS is a positive thread count");
+        purrdf_par::Pool::builder()
+            .threads(threads)
+            .build_default()
+            .expect("the default pool starts with the stated thread count");
+    }
     eprintln!(
         "target AES: {}; SHA1: {}; CRC32: {}",
         cfg!(target_feature = "aes"),
@@ -543,7 +555,7 @@ fn main() {
             }
             if len >= 65536 {
                 pair(
-                    "blake3/par",
+                    "blake3/rayon",
                     len,
                     1,
                     || digest_word(*blake3::hash(black_box(&bytes)).as_bytes()),
