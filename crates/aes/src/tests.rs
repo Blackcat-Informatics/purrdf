@@ -232,3 +232,16 @@ fn partial_blocks_round_trip_for_every_length() {
         assert!(sink[n..].iter().all(|&b| b == 0xEE), "write of {n} overran");
     }
 }
+
+/// SP 800-38D carries the associated-data length in a 64-bit count of bits, so
+/// the longest permitted associated data is the one whose bit length is still
+/// representable: one byte more is refused, and the bound itself converts to
+/// bits without overflow.
+#[test]
+fn gcm_associated_data_bound_is_the_longest_whose_bit_length_fits() {
+    use crate::{Aes256Gcm, gcm};
+    assert!(Aes256Gcm::A_MAX.checked_mul(8).is_some());
+    assert!((Aes256Gcm::A_MAX + 1).checked_mul(8).is_none());
+    assert!(gcm::check_lengths(Aes256Gcm::A_MAX, 0).is_ok());
+    assert!(gcm::check_lengths(Aes256Gcm::A_MAX + 1, 0).is_err());
+}

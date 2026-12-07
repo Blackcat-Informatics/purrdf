@@ -30,9 +30,10 @@ impl fmt::Debug for Aes256Gcm {
 impl Aes256Gcm {
     /// The longest plaintext in bytes: `2^36 - 32` (SP 800-38D section 5.2.1.1).
     pub const P_MAX: u64 = (1 << 36) - 32;
-    /// The longest associated data in bytes: `2^61` (SP 800-38D section 5.2.1.1
-    /// bounds it by `2^64` bits).
-    pub const A_MAX: u64 = 1 << 61;
+    /// The longest associated data in bytes: `2^61 - 1`. SP 800-38D section
+    /// 5.2.1.1 bounds it by `2^64 - 1` bits, the most the 64-bit length field of
+    /// the final block holds.
+    pub const A_MAX: u64 = (1 << 61) - 1;
 
     /// A cipher on the path [`Backend::selected`] names.
     #[must_use]
