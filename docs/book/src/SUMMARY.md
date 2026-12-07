@@ -92,6 +92,7 @@ SPDX-License-Identifier: CC-BY-4.0
   - [purrdf-lex](guides/crates/lex.md)
   - [purrdf-markdown](guides/crates/markdown.md)
   - [purrdf-mime](guides/crates/mime.md)
+  - [purrdf-par](guides/crates/par.md)
   - [`purrdf`](guides/crates/purrdf.md)
   - [purrdf-rdf](guides/crates/rdf.md)
   - [purrdf-capi](guides/crates/rdf-capi.md)

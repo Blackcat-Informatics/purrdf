@@ -15,12 +15,12 @@
 //! standalone decryption with encrypted frame streaming. Allocation counters
 //! report cumulative traffic on the calling thread, not peak memory, unless
 //! noted otherwise at the probe: `read`'s full fold always reaches
-//! `reader::parallel_content_ids`'s `rayon::par_iter` (every segment's frame
+//! `reader::parallel_content_ids`'s `purrdf_par::map` (every segment's frame
 //! ids are hashed in parallel, unconditionally, not just above a segment-count
 //! threshold), so that one probe uses a [`purrdf_alloc_probe::WholeProcessWindow`]
 //! instead — a per-thread window there would miss every worker's traffic and
 //! report the parallel fold as nearly free. The streaming-sink reader
-//! (`read_to_sink_with_options`) never reaches rayon: it walks frames one at a
+//! (`read_to_sink_with_options`) never reaches the pool: it walks frames one at a
 //! time on the calling thread, so its probes stay per-thread.
 
 use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow, WholeProcessWindow};
@@ -590,7 +590,7 @@ fn bench_reader_scaling(c: &mut Bench) {
                 },
             );
             // `read` always folds through `reader::parallel_content_ids`, which
-            // hashes every frame's content id via `rayon::par_iter`
+            // hashes every frame's content id via `purrdf_par::map`
             // unconditionally (not gated on segment count or a content-key
             // resolver) — so this probe MUST be a `WholeProcessWindow`. A
             // `CurrentThreadWindow` here would miss every worker thread's

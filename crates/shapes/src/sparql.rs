@@ -281,7 +281,7 @@ pub(crate) fn eval_sparql_constraint_view<
     // across every focus node, and the query text is constant too, so a `&str` run
     // would re-hash the whole query to probe the plan cache and re-intern the same
     // names on every focus node. The handle is this worker's, checked out and put
-    // back around the run, because focus nodes are fanned across `rayon` workers and
+    // back around the run, because focus nodes are fanned across the pool workers and
     // no single handle can span the focus set.
     let parameters = this_and_shape_context_names(shapes_graph_iri, current_shape);
     let bind = |execution: &mut ShaclExecution| {
@@ -571,7 +571,7 @@ fn project_scalar<D: DatasetView<ReadError = std::convert::Infallible> + Sync>(
 
 /// [`eval_scalar_query_view`] on this worker's cached prepared handle.
 ///
-/// The door for a scalar probe reached once per focus node from a loop `rayon` fans
+/// The door for a scalar probe reached once per focus node from a loop the pool fans
 /// across workers, where no single handle can span the focus set.
 ///
 /// # Errors
@@ -793,7 +793,7 @@ thread_local! {
     /// validation, set by [`enter_function_scope`]. `run_select_generic` reads it to decide
     /// whether a call-position IRI can resolve to a user function. Kept alongside the
     /// engine (this module's established thread-local pattern). Whole-bundle
-    /// validation installs one guard per focus chunk, so every rayon worker sees
+    /// validation installs one guard per focus chunk, so every pool worker sees
     /// the same registry without shared mutation. Parallel FILTER workers inside
     /// the SPARQL engine do NOT read this — they receive the registry through
     /// `EvalCtx` (propagated in `fork_for_worker`).
@@ -818,7 +818,7 @@ thread_local! {
     /// query options so a `sh:select`/`sh:ask` body whose predicate IRI sits under a
     /// configured property-function namespace resolves to a registered relation.
     /// The exact twin of [`CURRENT_FUNCTIONS`], for the exact same reasons: one guard
-    /// per focus chunk, so every rayon worker sees the same registry without shared
+    /// per focus chunk, so every pool worker sees the same registry without shared
     /// mutation, and the evaluator's own parallel workers receive it through `EvalCtx`
     /// rather than by reading this thread-local.
     static CURRENT_PROPERTY_FUNCTIONS: RefCell<Option<Arc<PropertyFunctionRegistry<'static>>>> = const { RefCell::new(None) };
@@ -828,7 +828,7 @@ thread_local! {
     /// options so a `sh:select`/`sh:ask` body whose `GROUP BY` uses `AGG(<iri>, …)`
     /// resolves to a registered aggregate. The exact twin of
     /// [`CURRENT_PROPERTY_FUNCTIONS`], for the exact same reasons: one guard per
-    /// focus chunk, so every rayon worker sees the same registry without shared
+    /// focus chunk, so every pool worker sees the same registry without shared
     /// mutation, and the evaluator's own parallel per-group workers receive it
     /// through `EvalCtx` (propagated in `fork_for_worker`) rather than by reading
     /// this thread-local.
@@ -1872,7 +1872,7 @@ thread_local! {
     /// parameter list.
     ///
     /// Per-worker for the same reason [`SPARQL_ENGINE`] is: SHACL fans focus nodes
-    /// over `rayon`, a handle is `!Sync` by construction, and the engine a handle's
+    /// over the pool, a handle is `!Sync` by construction, and the engine a handle's
     /// plan belongs to is itself held per worker.
     ///
     /// Two levels rather than one composite key, because the key is a query text AND
@@ -1975,7 +1975,7 @@ fn own_parameters(parameters: &[&str]) -> Box<[Box<str>]> {
 /// put it back.
 ///
 /// The entry for a call site that CANNOT hold a handle across its focus set — one
-/// reached per focus node from a loop `rayon` fans across workers. `body` may run the
+/// reached per focus node from a loop the pool fans across workers. `body` may run the
 /// handle any number of times, which is what lets a validator that loops over a focus
 /// node's value nodes bind its invariant slots ONCE and rewrite only the varying one
 /// per run.
@@ -2093,7 +2093,7 @@ fn project_graph<D: DatasetView<ReadError = std::convert::Infallible> + Sync>(
 
 /// Run a SELECT under SHACL-SPARQL pre-binding on this worker's cached handle.
 ///
-/// For a call site reached per focus node from a loop `rayon` fans across workers,
+/// For a call site reached per focus node from a loop the pool fans across workers,
 /// where no single handle can span the focus set.
 ///
 /// # Errors

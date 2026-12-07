@@ -46,9 +46,9 @@ purrdf-lex = { workspace = true }
 purrdf-xsd = { workspace = true }
 # Data-parallel BLAKE3 verification: per-frame content ids across a segment,
 # whole segments across a file, and native BLAKE3 subtrees for large payloads.
-# On targets without threads (wasm32) rayon degrades to inline-sequential
-# execution, so results are identical everywhere.
-rayon = { workspace = true }
+# On targets without threads (wasm32) the pool runs inline-sequentially, so
+# results are identical everywhere.
+purrdf-par = { workspace = true }
 # gzip (RFC 1952) for the `gzip` transform, the transport decoder and gzip tar
 # streams: the workspace's native DEFLATE leaf, deterministic and wasm-clean.
 purrdf-deflate = { workspace = true }
@@ -88,6 +88,11 @@ getrandom = { workspace = true }
 # GTS writer/codec authoring hot paths: rsyncable zstd block compression and
 # deterministic graph snapshot emission. Report-only; excluded from check.
 name = "authoring"
+harness = false
+
+[[bench]]
+# The parallel BLAKE3 split of `blake3_256`. Report-only; excluded from check.
+name = "blake3_split"
 harness = false
 
 [[bench]]

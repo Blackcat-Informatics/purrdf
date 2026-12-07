@@ -971,7 +971,7 @@ struct MemoKey {
 ///   `tests/foreign_value_nodes.rs`). Foreign value nodes therefore skip the
 ///   memo entirely and are recomputed every time — correct, and costing nothing
 ///   that the un-memoized evaluator did not already pay.
-/// * **Scoped to one call.** [`crate::parallel`] shares one `&Shape` across rayon
+/// * **Scoped to one call.** [`crate::parallel`] shares one `&Shape` across the pool
 ///   workers, so a memo owned by a `PreparedValidator` would be contended
 ///   mutable state on the one path this crate parallelizes. This one is created
 ///   per top-level validation and dropped with it, which makes it worker-local

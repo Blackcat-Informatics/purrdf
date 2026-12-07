@@ -277,34 +277,6 @@ distinct = "internal to clap's terminal output; PurRDF has no command-line parse
 holder = "clap"
 metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
 
-[packages.crossbeam-deque]
-category = "transitive:rayon"
-reason = "work-stealing deques for rayon"
-distinct = "internal to rayon's work-stealing pool; PurRDF has no thread pool of its own"
-holder = "rayon"
-metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = true, proc_macro = false }
-
-[packages.crossbeam-epoch]
-category = "transitive:rayon"
-reason = "epoch-based reclamation for rayon"
-distinct = "internal to rayon's work-stealing pool; PurRDF has no thread pool of its own"
-holder = "rayon"
-metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = true, proc_macro = false }
-
-[packages.crossbeam-utils]
-category = "transitive:rayon"
-reason = "concurrency primitives for rayon"
-distinct = "internal to rayon's work-stealing pool; PurRDF has no thread pool of its own"
-holder = "rayon"
-metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = true, proc_macro = false }
-
-[packages.either]
-category = "transitive:rayon"
-reason = "Either type for rayon iterators"
-distinct = "internal to rayon's work-stealing pool; PurRDF has no thread pool of its own"
-holder = "rayon"
-metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
-
 [packages.find-msvc-tools]
 category = "transitive:libfuzzer-sys"
 reason = "locates the Windows toolchain for the isolated fuzz build"
@@ -439,19 +411,6 @@ reason = "UEFI bindings for getrandom"
 distinct = "internal to getrandom's operating-system entropy bindings; PurRDF has no entropy source of its own"
 holder = "getrandom"
 metrics = { direct = false, exclusive_closure = 0, release = true, wasm = false, build_script = false, proc_macro = false }
-
-[packages.rayon]
-category = "runtime"
-reason = "data-parallel parsing, reasoning and scans; inline-sequential on wasm32"
-distinct = "data-parallel parsing, reasoning and scans, inline-sequential on wasm32; PurRDF has no thread pool of its own"
-metrics = { direct = true, exclusive_closure = 6, release = true, wasm = true, build_script = false, proc_macro = false }
-
-[packages.rayon-core]
-category = "transitive:rayon"
-reason = "rayon thread pool"
-distinct = "internal to rayon's work-stealing pool; PurRDF has no thread pool of its own"
-holder = "rayon"
-metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = true, proc_macro = false }
 
 [packages.regex]
 category = "runtime"

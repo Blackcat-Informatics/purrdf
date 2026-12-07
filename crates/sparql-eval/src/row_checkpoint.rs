@@ -1738,8 +1738,8 @@ mod tests {
                 if gated && ceiling != row_bytes * 5 {
                     continue;
                 }
-                let pool = rayon::ThreadPoolBuilder::new()
-                    .num_threads(threads)
+                let pool = purrdf_par::Pool::builder()
+                    .threads(threads)
                     .build()
                     .expect("pool");
                 let visits: Vec<_> = (0..ROWS).map(|_| AtomicU8::new(0)).collect();
@@ -1770,7 +1770,7 @@ mod tests {
                                 fork_visits.fetch_add(1, Ordering::Relaxed);
                                 visits[index].fetch_add(1, Ordering::Relaxed);
                                 if gated {
-                                    let worker = rayon::current_thread_index().expect("pool worker");
+                                    let worker = purrdf_par::current_thread_index().expect("pool worker");
                                     if !arrived[worker].swap(true, Ordering::Relaxed) {
                                         arrivals.fetch_add(1, Ordering::Relaxed);
                                         await_fixture(
@@ -1846,7 +1846,7 @@ mod tests {
                             charged,
                             pending,
                         )
-                    });
+                    }).expect("the pool is installed from outside every pool");
                 let fork_bound = ceiling / row_bytes + threads as u64;
                 let resume_bound = ceiling.saturating_sub(retained) / row_bytes + 1;
                 assert!(
@@ -1903,8 +1903,8 @@ mod tests {
         let ds = RdfDatasetBuilder::new().freeze().expect("empty dataset");
         let items: Vec<_> = (0..ROWS).collect();
         for threads in [1, 4, 32] {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
+            let pool = purrdf_par::Pool::builder()
+                .threads(threads)
                 .build()
                 .expect("pool");
             for base in [
@@ -1915,39 +1915,41 @@ mod tests {
                 let signal = Arc::new(Reported::default());
                 let governors = base.with_stop_signal(Arc::clone(&signal) as Arc<dyn StopSignal>);
                 let state = Arc::new(GovernorState::new(&governors));
-                let (rows, resume) = pool.install(|| {
-                    let mut ctx = EvalCtx::new(&ds).with_governors(Arc::clone(&state));
-                    let checkpoint = RowCheckpoint::for_rows(&ctx, point, true, ROWS);
-                    let (rows, chunks) = crate::parallel::par_loop_try_map_init(
-                        ctx.needs_bounded_loop_blocks(),
-                        false,
-                        &items,
-                        || {
-                            let mut child = ctx
-                                .fork_for_worker()
-                                .expect("resident worker owner admission");
-                            let mut local = checkpoint.clone();
-                            local.defer(&mut child);
-                            (child, local)
-                        },
-                        |(child, local), rows, &index| {
-                            assert!(local.reaches(index));
-                            local.pass(child).expect("admitted row");
-                            child
-                                .charge_amount(ResourceDimension::Fuel, EXPRESSION_WORK)
-                                .expect("admitted work");
-                            local.keep();
-                            rows.push(index);
-                            local.settle(child);
-                            Ok(())
-                        },
-                        |(child, local)| local.finish(child, &checkpoint),
-                    )
-                    .expect("forked row loop");
-                    checkpoint
-                        .commit_rows(&mut ctx, rows, chunks)
-                        .expect("ordered commit")
-                });
+                let (rows, resume) = pool
+                    .install(|| {
+                        let mut ctx = EvalCtx::new(&ds).with_governors(Arc::clone(&state));
+                        let checkpoint = RowCheckpoint::for_rows(&ctx, point, true, ROWS);
+                        let (rows, chunks) = crate::parallel::par_loop_try_map_init(
+                            ctx.needs_bounded_loop_blocks(),
+                            false,
+                            &items,
+                            || {
+                                let mut child = ctx
+                                    .fork_for_worker()
+                                    .expect("resident worker owner admission");
+                                let mut local = checkpoint.clone();
+                                local.defer(&mut child);
+                                (child, local)
+                            },
+                            |(child, local), rows, &index| {
+                                assert!(local.reaches(index));
+                                local.pass(child).expect("admitted row");
+                                child
+                                    .charge_amount(ResourceDimension::Fuel, EXPRESSION_WORK)
+                                    .expect("admitted work");
+                                local.keep();
+                                rows.push(index);
+                                local.settle(child);
+                                Ok(())
+                            },
+                            |(child, local)| local.finish(child, &checkpoint),
+                        )
+                        .expect("forked row loop");
+                        checkpoint
+                            .commit_rows(&mut ctx, rows, chunks)
+                            .expect("ordered commit")
+                    })
+                    .expect("the pool is installed from outside every pool");
                 assert_eq!(rows, items);
                 assert_eq!(resume, None);
                 assert_eq!(state.poll_stop_after(1), None);

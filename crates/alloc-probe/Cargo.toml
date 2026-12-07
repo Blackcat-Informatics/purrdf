@@ -3,7 +3,7 @@
 
 [package]
 name = "purrdf-alloc-probe"
-description = "The workspace's shared counting allocator and its two measurement windows: per-thread for concurrent test binaries, whole-process for rayon-parallel phases, reporting allocation count, requested bytes, retained bytes and peak live bytes separately"
+description = "The workspace's shared counting allocator and its two measurement windows: per-thread for concurrent test binaries, whole-process for the pool-parallel phases, reporting allocation count, requested bytes, retained bytes and peak live bytes separately"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

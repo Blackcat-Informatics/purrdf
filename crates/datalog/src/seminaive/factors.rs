@@ -2424,8 +2424,8 @@ mod tests {
         .expect("sequential exact credits complete");
         let mut refused = Vec::new();
         for workers in [1, 4, 32] {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(workers)
+            let pool = purrdf_par::Pool::builder()
+                .threads(workers)
                 .build()
                 .expect("test worker pool");
             pool.install(|| {
@@ -2472,7 +2472,8 @@ mod tests {
                 } else {
                     assert_eq!(reports, refused, "workers={workers}");
                 }
-            });
+            })
+            .expect("the pool is installed from outside every pool");
         }
     }
 

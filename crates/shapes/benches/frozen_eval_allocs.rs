@@ -41,8 +41,8 @@ fn main() {
             if row.spec.repeatable() {
                 let _ = op.run(Detail::Count);
             }
-            // The global pool's workers exist before the window opens.
-            rayon::broadcast(|_| ());
+            // The default pool's workers exist before the window opens.
+            purrdf_par::broadcast(|_| ()).expect("broadcast runs from outside every plan");
             let window = WholeProcessWindow::open();
             let witness = op.run(Detail::Count);
             let measured = window.close();

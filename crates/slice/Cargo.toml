@@ -59,7 +59,7 @@ purrdf-hash = { workspace = true }
 # published crate (already in the workspace lockfile, used by purrdf-validate/purrdf-shapes),
 # so the S0.9 layering gate is unaffected.
 regex = { workspace = true }
-rayon = { workspace = true }
+purrdf-par = { workspace = true }
 
 [dev-dependencies]
 # Temporary slice trees under the target directory, for the tests and the bench.

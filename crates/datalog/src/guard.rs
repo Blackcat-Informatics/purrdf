@@ -53,7 +53,7 @@
 //! # Determinism
 //!
 //! A guard is called on the evaluating thread, in program order, once per solution
-//! reaching it — never from a rayon worker — so a caller's thread-scoped evaluation
+//! reaching it — never from a pool worker — so a caller's thread-scoped evaluation
 //! context (a function table, a prefix map) reaches it, and a caller that is itself
 //! deterministic keeps the evaluation byte-deterministic. A stratum or group holding
 //! a guarded rule is therefore evaluated sequentially; a guard-free one keeps the

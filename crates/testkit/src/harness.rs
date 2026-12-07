@@ -530,7 +530,7 @@ pub fn main(trials: impl IntoIterator<Item = Trial>) -> ExitCode {
 /// Whole-process allocation measurements require the runner to stay outside
 /// each case's measurement window. Requests for multiple test threads, through
 /// either the command line or `RUST_TEST_THREADS`, are refused. Threads spawned
-/// by the case itself, including Rayon workers, remain available.
+/// by the case itself, including pool workers, remain available.
 pub fn serial_main(trials: impl IntoIterator<Item = Trial>) -> ExitCode {
     finish_main(trials, true)
 }

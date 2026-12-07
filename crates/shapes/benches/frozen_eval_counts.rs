@@ -40,8 +40,8 @@ fn child(quads: usize, id: &str) {
     if row.spec.repeatable() {
         let _ = op.run(Detail::Count);
     }
-    // The global pool's workers exist before the counter is enabled.
-    rayon::broadcast(|_| ());
+    // The default pool's workers exist before the counter is enabled.
+    purrdf_par::broadcast(|_| ()).expect("broadcast runs from outside every plan");
     let mut control = CounterControl::required().expect("admitted instruction counter");
     control.command(CounterCommand::Enable).expect("enable");
     let witness = op.run(Detail::Count);

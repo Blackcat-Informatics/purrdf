@@ -5228,8 +5228,7 @@ def change_path_pin_claims(pins: dict[str, int]) -> list[Claim]:
 
     Every number in §11.2 that the suite actually asserts: the measured case count and
     its one exclusion, the two focus-node sizes the ``delta(2N) == delta(N)``
-    comparisons run at, the bind cost over the seam dataset, and the repetition count
-    the `rayon` residual is removed by. The "before" figures beside them are a dated
+    comparisons run at, and the bind cost over the seam dataset. The "before" figures beside them are a dated
     measurement of a revision that no longer exists and are deliberately not registered:
     there is nothing committed left to derive them from, and a figure derived from a
     second copy of itself is the drift this file exists to stop.
@@ -5263,13 +5262,6 @@ def change_path_pin_claims(pins: dict[str, int]) -> list[Claim]:
                 "seam": 2 * pins["FOCUS_NODES"],
                 "bind": pins["BIND_ALLOC_CONST"],
             },
-            src,
-        ),
-        Claim(
-            "the repetition count the rayon injector residual is removed by",
-            _PRODUCTS_DESIGN,
-            _flow(r"\*\*minimum over (?P<repetitions>[a-z]+) repetitions\*\*"),
-            {"repetitions": pins["REPETITIONS"]},
             src,
         ),
     ]

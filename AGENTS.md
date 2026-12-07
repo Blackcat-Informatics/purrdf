@@ -177,6 +177,7 @@ holds the detail):
 | `purrdf-iri`, `purrdf-xsd`, `purrdf-events`, `purrdf-cdt` | IRIs and W3C vocabulary terms; XSD values and exact arithmetic; the event protocol; composite datatypes |
 | `purrdf-deflate`, `purrdf-zstd`, `purrdf-ed25519`, `purrdf-aes` | Native DEFLATE and gzip; Zstandard; Ed25519; AES-256-GCM and AES-256-GCM-SIV |
 | `purrdf-stack` | Remaining stack and running a computation on a stack of a stated size |
+| `purrdf-par` | Structured parallelism: the worker pool, fixed chunk plans, join and the ordered sort, with an inline path on wasm |
 | `purrdf-wasm` (`crates/rdf-wasm`), `purrdf-capi` (`crates/rdf-capi`), `bindings/python` | WebAssembly, C and Python bindings |
 | `purrdf-cli` | The `purrdf` command |
 | `purrdf-testkit`, `purrdf-alloc-probe`, `purrdf-conformance-kit` | Published development libraries: goldens, properties, benches; allocation measurement; conformance grading |

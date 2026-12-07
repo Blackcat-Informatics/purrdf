@@ -12,8 +12,8 @@
 //!    `Send` child context with its own scratch/constructed state, so workers
 //!    never contend on a lock or share mutable evaluation state.
 //! 2. **Join.** [`par_chunk_try_map_init`]/[`par_retain`] run
-//!    the workers via rayon's *indexed* `par_chunks`/`par_iter` (never
-//!    `par_sort`/`par_bridge`, which are not order-stable) and then reduce
+//!    the workers over a fixed chunk plan of `purrdf-par` (never an unordered
+//!    adaptor) and then reduce
 //!    strictly in source-index order: successes retain chunk (hence source)
 //!    order and the first `Err` **by chunk index** wins, regardless of
 //!    which worker finished first.
@@ -100,7 +100,7 @@ pub(crate) struct SafetyRegistries<'a> {
 pub(crate) const PARALLEL_MIN_ROWS: usize = 1024;
 
 /// Floor on a chunk's item count: below this, splitting further would hand
-/// rayon workers slivers dominated by per-chunk overhead (the fork, the `Vec`
+/// pool workers slivers dominated by per-chunk overhead (the fork, the `Vec`
 /// staging) rather than real work. Mirrors the byte-based floor
 /// `purrdf_rdf::native_codecs::text_parse::PARALLEL_MIN_CHUNK_BYTES` applies to
 /// the parser's chunk geometry, just in item-count terms.
@@ -108,8 +108,8 @@ const PARALLEL_MIN_CHUNK_ITEMS: usize = 16;
 
 /// The chunk size for a [`par_chunk_map_metered`]/
 /// [`par_chunk_try_map_init`]/[`par_retain`] run over `len` items: aim for
-/// roughly four chunks per rayon worker thread, so work-stealing has enough
-/// slices to balance ragged per-item costs (a BGP pattern whose candidate
+/// roughly four chunks per pool worker thread, so the threads that finish early claim
+/// more slices and balance ragged per-item costs (a BGP pattern whose candidate
 /// count varies row to row, a GROUP BY group whose size varies group to
 /// group) without handing every thread only one coarse-grained slice. Clamped
 /// below by [`PARALLEL_MIN_CHUNK_ITEMS`] so a small-but-still-parallel input
@@ -120,7 +120,7 @@ const PARALLEL_MIN_CHUNK_ITEMS: usize = 16;
 /// **Not** used by [`par_chunk_reduce_init`] — see [`aggregate_chunk_size_for`]
 /// for why the within-group aggregate fold needs a chunk plan that does NOT
 /// track the live thread count. Every caller this function DOES serve is safe
-/// to scale with `rayon::current_num_threads()` because none of them folds
+/// to scale with `purrdf_par::current_num_threads()` because none of them folds
 /// chunk-local state back together: [`par_chunk_try_map_init`]/
 /// [`par_retain`] each emit one independent output row per input item (a chunk
 /// boundary changes scheduling, never the result), and [`par_chunk_map_metered`]
@@ -131,24 +131,18 @@ fn chunk_size_for(len: usize) -> usize {
     if let Some(forced) = FORCE_CHUNK_SIZE.with(std::cell::Cell::get) {
         return forced.max(1);
     }
-    chunk_len_for_threads(len, rayon::current_num_threads(), PARALLEL_MIN_CHUNK_ITEMS)
+    chunk_len_for_threads(
+        len,
+        purrdf_par::current_num_threads(),
+        PARALLEL_MIN_CHUNK_ITEMS,
+    )
 }
 
-/// The fork-join chunk geometry every parallel engine shares: about four chunks per
-/// worker of `threads`, so work-stealing can balance ragged per-item costs, and never
-/// fewer than `min_chunk` items per chunk, so a worker is not handed a sliver
-/// dominated by per-chunk overhead. `threads == 0` is read as one.
-///
-/// A pure function of its arguments: a caller that needs a host-independent plan
-/// passes a fixed `threads`, one that should track the pool passes
-/// `rayon::current_num_threads()`.
-#[must_use]
-pub fn chunk_len_for_threads(len: usize, threads: usize, min_chunk: usize) -> usize {
-    (len / (threads.max(1) * 4)).max(min_chunk)
-}
+/// The fork-join chunk geometry every parallel engine shares, from its one home in `purrdf-par`.
+pub use purrdf_par::chunk_len_for_threads;
 
 /// The fixed reference parallelism [`aggregate_chunk_size_for`] assumes in place of
-/// `rayon::current_num_threads()`. Chosen, not measured — any constant makes the plan a
+/// `purrdf_par::current_num_threads()`. Chosen, not measured — any constant makes the plan a
 /// pure function of `len`, and this one keeps the chunk COUNT in the same rough range
 /// [`chunk_size_for`]'s live-thread-count formula already produced on a modestly
 /// parallel host, so admission behaviour for an existing deployment does not jump.
@@ -159,7 +153,7 @@ const AGGREGATE_CHUNK_REFERENCE_THREADS: usize = 8;
 ///
 /// # Why this is a separate function from [`chunk_size_for`]
 ///
-/// [`chunk_size_for`] deliberately tracks the live host's `rayon::current_num_threads()`.
+/// [`chunk_size_for`] deliberately tracks the live host's `purrdf_par::current_num_threads()`.
 /// That is harmless for its own callers (see its doc comment) because none of them folds
 /// chunk-local state back together. [`par_chunk_reduce_init`] is exactly that: it reduces
 /// every chunk's partial accumulator into one final accumulator through
@@ -180,7 +174,7 @@ const AGGREGATE_CHUNK_REFERENCE_THREADS: usize = 8;
 ///   not exactly reassociation-proof) sees a different sequence of intermediate values
 ///   depending on exactly where the chunk boundaries fall.
 ///
-/// A chunk count that tracked `rayon::current_num_threads()` therefore made both the
+/// A chunk count that tracked `purrdf_par::current_num_threads()` therefore made both the
 /// governor's CHARGE and, for some accumulators, the query's ANSWER depend on the machine
 /// the query happened to run on — the same (query, data, ceiling) triple could be admitted
 /// on a small box and refused on a big one. That is a portability break `.goals`' MAXIMAL
@@ -193,10 +187,10 @@ const AGGREGATE_CHUNK_REFERENCE_THREADS: usize = 8;
 /// wasm32's plan instead of the other way around).
 ///
 /// Real parallelism is unaffected: [`par_chunk_reduce_init`] still hands the resulting
-/// chunks to `rayon::par_chunks`, which work-steals them across however many threads the
+/// chunks to the pool, whose threads claim them across however many threads the
 /// host actually has. A fixed PLAN is a fixed grouping of rows into the partials that
 /// execution folds — it says nothing about how many of those partials run concurrently,
-/// which is exactly what a work-stealing scheduler is for.
+/// which is exactly what claiming chunks from one counter is for.
 fn aggregate_chunk_size_for(len: usize) -> usize {
     #[cfg(test)]
     if let Some(forced) = FORCE_CHUNK_SIZE.with(std::cell::Cell::get) {
@@ -292,7 +286,7 @@ impl Drop for ForceParallelGuard {
 std::thread_local! {
     /// Test-only override for [`chunk_size_for`]'s AND [`aggregate_chunk_size_for`]'s
     /// result, so a test can pin an exact chunk size (hence an exact chunk count)
-    /// regardless of `rayon::current_num_threads()` (which varies by machine/CI runner)
+    /// regardless of `purrdf_par::current_num_threads()` (which varies by machine/CI runner)
     /// or of [`AGGREGATE_CHUNK_REFERENCE_THREADS`]. Shared between the two functions
     /// rather than given a second cell, because a test that wants an exact chunk count
     /// never cares which of the two chunked primitives it is pinning. Never consulted
@@ -349,7 +343,7 @@ pub(crate) fn planned_aggregate_chunk_count(sequential: bool, len: usize) -> usi
 
 /// Whether a batch of `work_items` (rows, groups, branches) should run in
 /// parallel rather than sequentially. Small inputs stay sequential because
-/// rayon thread hand-off cost would dominate the actual work.
+/// the cost of handing work to pool threads would dominate the actual work.
 ///
 /// `sequential` is the running evaluation's own decision
 /// (`EvalCtx::sequential_operation_required`: the evaluation was opened sequential), and
@@ -449,7 +443,7 @@ pub(crate) fn is_parallel_safe_with(
 /// calls back into `eval_evaluated` and charges the full per-node schedule for its inner
 /// pattern. And because each *chunk* forks its own child — whose `exists_inner_cache` is a
 /// snapshot taken at fork time — the inner pattern is evaluated once per chunk, and the
-/// chunk count is derived from `rayon::current_num_threads()`. The reported fuel would
+/// chunk count is derived from `purrdf_par::current_num_threads()`. The reported fuel would
 /// then be a function of the machine's thread count, which is exactly the dependence the
 /// ordered fold exists to remove; measured on a 1500-row `FILTER EXISTS`, one worker
 /// reported 13507 fuel and eight reported 57036 for the identical query and data.
@@ -1110,15 +1104,12 @@ where
             .map(|(rows, ledger, _)| (rows, ledger));
     }
 
-    use rayon::prelude::*;
-
     let size = chunk_size_for(items.len());
-    let per_chunk: Vec<MeteredRows<R>> = items
-        .par_chunks(size)
-        .map(|chunk| {
-            sequential_chunk_map_metered(chunk, metered, usize::MAX, true, workspace, &push)
-        })
-        .collect::<Result<_, _>>()?;
+    let per_chunk: Vec<MeteredRows<R>> = purrdf_par::map_chunks(items, size, |_, chunk| {
+        sequential_chunk_map_metered(chunk, metered, usize::MAX, true, workspace, &push)
+    })
+    .into_iter()
+    .collect::<Result<_, _>>()?;
 
     let mut rows = crate::workspace::AdmittedVec::new(workspace);
     let mut ledger = crate::workspace::AdmittedVec::new(workspace);
@@ -1143,7 +1134,7 @@ pub(crate) fn index_in<T>(items: &[T], item: &T) -> usize {
     offset / size_of::<T>().max(1)
 }
 
-/// Fallible, fork-per-worker chunk collection: each rayon
+/// Fallible, fork-per-worker chunk collection: each pool
 /// *chunk* worker first runs `init` **once** to build its own `S` (e.g. an
 /// `EvalCtx::fork_for_worker` child), then folds `push` over every item of its
 /// chunk into one `Vec<R>` accumulator, short-circuiting the chunk on the
@@ -1155,8 +1146,8 @@ pub(crate) fn index_in<T>(items: &[T], item: &T) -> usize {
 /// Internally gated on [`should_parallelize`]: at or below [`PARALLEL_MIN_ROWS`],
 /// `init` runs exactly once and every item folds sequentially over that single
 /// state into one `Vec` (bit-identical to a hand-written sequential loop, no
-/// rayon hand-off, no extra `init` calls); above it, `items.par_chunks(..)`
-/// (an *indexed*, order-preserving split) runs each chunk to completion,
+/// hand-off to the pool, no extra `init` calls); above it, a fixed chunk plan over
+/// `items` (an order-preserving split) runs each chunk to completion,
 /// collecting `Vec<Result<Vec<R>, EvalError>>` in chunk order, then reduces
 /// strictly in that order: successes concatenate in chunk (hence source)
 /// order and the first `Err` **by chunk index** wins regardless of which
@@ -1497,8 +1488,8 @@ const ORDERED_MIN_BLOCK_LEN: usize = 64;
 /// Internally gated on [`should_parallelize`], mirroring [`par_chunk_try_map_init`]
 /// exactly: at or below [`PARALLEL_MIN_ROWS`], `init` runs once and every item
 /// folds directly into that one state (`combine` is never called) — bit-
-/// identical to a hand-written sequential loop; above it, `items.par_chunks(..)`
-/// folds each chunk independently and the results are reduced in chunk order.
+/// identical to a hand-written sequential loop; above it, a fixed chunk plan over
+/// `items` folds each chunk independently and the results are reduced in chunk order.
 /// `items.is_empty()` is `init()`'s state with no `step` at all, exactly the
 /// same empty-group answer either branch gives.
 ///
@@ -1527,8 +1518,9 @@ where
 }
 
 /// The same indexed fold with execution-owned native chunk collection.
-/// The preallocated array is admitted before rayon writes it and remains owned
-/// through ordered reduction, including the first chunk-index error.
+/// The chunk results' array is admitted before the pool writes it, is allocated fallibly
+/// with the pool's slots, and remains owned through ordered reduction, including the first
+/// chunk-index error.
 pub(crate) fn par_chunk_reduce_init_admitted<T, S>(
     sequential: bool,
     items: &[T],
@@ -1552,27 +1544,25 @@ where
         return run_sequentially();
     }
 
-    use rayon::prelude::*;
-
     let size = aggregate_chunk_size_for(items.len());
-    let count = items.chunks(size).len();
-    let layout = std::alloc::Layout::array::<Result<S, EvalError>>(count)
-        .map_err(|_| EvalError::WorkspaceBoundOverflow)?;
+    // The pool's peak allocation for the collection: its per-chunk slots and the result
+    // vector, live together while the chunks run.
+    let footprint = purrdf_par::try_map_chunks_footprint::<Result<S, EvalError>>(items.len(), size)
+        .ok_or(EvalError::WorkspaceBoundOverflow)?;
     // Declared before the array/iterator so their complete payload dies first.
     let _collection = workspace
-        .charge(u64::try_from(layout.size()).map_err(|_| EvalError::WorkspaceBoundOverflow)?)?;
-    let mut per_chunk: Vec<Result<S, EvalError>> =
-        crate::workspace::vector(count, "aggregate chunk collection")?;
-    items
-        .par_chunks(size)
-        .map(|chunk| {
+        .charge(u64::try_from(footprint).map_err(|_| EvalError::WorkspaceBoundOverflow)?)?;
+    let per_chunk: Vec<Result<S, EvalError>> =
+        purrdf_par::try_map_chunks(items, size, |_, chunk| {
             let mut state = init()?;
             for item in chunk {
                 step(&mut state, item)?;
             }
             Ok(state)
         })
-        .collect_into_vec(&mut per_chunk);
+        .map_err(|_| EvalError::AllocationFailed {
+            construct: "aggregate chunk collection",
+        })?;
 
     // Reduce strictly in chunk-index order: the first `Err` **by chunk index**
     // wins (via `?` on the sequential `for` below), regardless of which worker
@@ -1591,9 +1581,8 @@ where
 /// An order-stable, internally-gated parallel filter-clone: keep every item of
 /// `items` for which `keep` returns `true`, cloning it into the output in
 /// source order. Sequential at/below [`PARALLEL_MIN_ROWS`] (a plain retain);
-/// above it, rayon's indexed `par_iter().filter().cloned()`, which preserves
-/// source order exactly like the sequential path (never `par_sort`/
-/// `par_bridge`). Used by `MINUS`, whose predicate is a pure read-only
+/// above it, a fixed chunk plan whose per-chunk results are concatenated in chunk order,
+/// which preserves source order exactly like the sequential path. Used by `MINUS`, whose predicate is a pure read-only
 /// compatibility check.
 pub(crate) fn par_retain<T, F>(sequential: bool, items: &[T], keep: F) -> Vec<T>
 where
@@ -1604,13 +1593,16 @@ where
         return items.iter().filter(|item| keep(item)).cloned().collect();
     }
 
-    use rayon::prelude::*;
-
-    items
-        .par_iter()
-        .filter(|item| keep(item))
-        .cloned()
-        .collect()
+    purrdf_par::map_chunks(items, chunk_size_for(items.len()), |_, chunk| {
+        chunk
+            .iter()
+            .filter(|item| keep(item))
+            .cloned()
+            .collect::<Vec<T>>()
+    })
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// One cell of a minting node's output row, materialized to a form that
@@ -2511,8 +2503,8 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     fn bounded_blocks_amortize_contexts_without_reordering_items_or_harvests() {
         for threads in [1, 4, 32] {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
+            let pool = purrdf_par::Pool::builder()
+                .threads(threads)
                 .build()
                 .expect("pool");
             for len in [127_usize, 128, 129, 1_025, 16_384] {
@@ -2549,7 +2541,8 @@ mod tests {
                         calls.load(std::sync::atomic::Ordering::Relaxed)
                     );
                     assert!(harvests.len() <= len.div_ceil(ORDERED_MIN_BLOCK_LEN));
-                });
+                })
+                .expect("the pool is installed from outside every pool");
             }
         }
     }
@@ -2557,8 +2550,8 @@ mod tests {
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn bounded_blocks_return_the_first_input_error_under_later_worker_failure() {
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(32)
+        let pool = purrdf_par::Pool::builder()
+            .threads(32)
             .build()
             .expect("pool");
         pool.install(|| {
@@ -2579,7 +2572,8 @@ mod tests {
                 |()| (),
             );
             assert_eq!(result.unwrap_err(), EvalError::internal("error at 129"));
-        });
+        })
+        .expect("the pool is installed from outside every pool");
     }
 
     #[test]
@@ -3457,11 +3451,11 @@ type ChunkPush<'f, T, S, R> =
 
 /// The one body of the ordered chunk workers.
 ///
-/// The callbacks arrive as trait objects so the rayon closures below name only the
+/// The callbacks arrive as trait objects so the closures below name only the
 /// row, state and harvest types, never the caller's closure types. A caller's closure
 /// names the dataset view it evaluates, and a view that nests many layers deep makes
-/// every closure type wrapped around it another full copy of that nesting in rayon's
-/// `StackJob: Job` requirement chain; stacking the adapters in `par_chunk_try_map_*`
+/// every closure type wrapped around it another full copy of that nesting in the
+/// requirement chain of the parallel call; stacking the adapters in `par_chunk_try_map_*`
 /// over it overflows the trait solver's recursion limit in the caller's crate.
 /// Three dynamic calls per chunk (`init`, `push`, `harvest`) are the whole cost.
 fn chunk_workers<T, S, R, H, O: WorkerRows<R>>(
@@ -3487,19 +3481,15 @@ where
         return run_sequentially();
     }
 
-    use rayon::prelude::*;
-
     let size = chunk_size_for(items.len());
-    let per_chunk: Vec<Result<(Vec<R>, H), EvalError>> = items
-        .par_chunks(size)
-        .map(|chunk| {
+    let per_chunk: Vec<Result<(Vec<R>, H), EvalError>> =
+        purrdf_par::map_chunks(items, size, |_, chunk| {
             let mut state = init()?;
             let mut acc = Vec::new();
             push(&mut state, &mut acc, chunk)?;
             let harvested = harvest(&mut state);
             Ok((acc, harvested))
-        })
-        .collect();
+        });
 
     O::from_chunks(per_chunk)
 }
@@ -3574,39 +3564,36 @@ where
     if !should_parallelize(sequential, items.len()) {
         return par_chunk_try_map_owned(true, items, init, push, harvest);
     }
-    use rayon::prelude::*;
-    let threads = rayon::current_num_threads().max(1);
+    let threads = purrdf_par::current_num_threads().max(1);
     let block = (items.len() / (threads * ORDERED_BLOCKS_PER_THREAD)).max(ORDERED_MIN_BLOCK_LEN);
     let blocks: Vec<&[T]> = items.chunks(block).collect();
     let slots: Vec<BlockSlot<R, H>> = blocks.iter().map(|_| std::sync::Mutex::new(None)).collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
-    (0..threads.min(blocks.len()))
-        .into_par_iter()
-        .for_each(|_| {
-            loop {
-                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some(block) = blocks.get(index) else {
-                    return;
-                };
-                // Fresh per block, as a chunk's is: a block's state (a worker's arena,
-                // the ids its program cached) is its own, and goes with its harvest.
-                let outcome = (|| {
-                    let mut state = init()?;
-                    let mut acc = Vec::new();
-                    block
-                        .iter()
-                        .try_for_each(|item| push(&mut state, &mut acc, item))
-                        .map(|()| (acc, harvest(&mut state)))
-                })();
-                let failed = outcome.is_err();
-                *slots[index]
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(outcome);
-                if failed {
-                    return;
-                }
+    purrdf_par::for_each_index(threads.min(blocks.len()), |_| {
+        loop {
+            let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(block) = blocks.get(index) else {
+                return;
+            };
+            // Fresh per block, as a chunk's is: a block's state (a worker's arena,
+            // the ids its program cached) is its own, and goes with its harvest.
+            let outcome = (|| {
+                let mut state = init()?;
+                let mut acc = Vec::new();
+                block
+                    .iter()
+                    .try_for_each(|item| push(&mut state, &mut acc, item))
+                    .map(|()| (acc, harvest(&mut state)))
+            })();
+            let failed = outcome.is_err();
+            *slots[index]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(outcome);
+            if failed {
+                return;
             }
-        });
+        }
+    });
     // A block no worker reached lies after a block that failed. Retain indexed order
     // while selecting the first operational error before allocating the joined bag.
     let outcomes = slots

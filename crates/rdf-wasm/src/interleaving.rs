@@ -73,6 +73,18 @@ const TEST_ONLY: &str = "Declared under `#[cfg(test)]`, so it is not compiled in
 /// Every `thread_local!` static under `crates/`, with its reason.
 pub const LEDGER: &[ThreadLocal] = &[
     ThreadLocal {
+        file: "crates/par/src/native/pool.rs",
+        name: "WORKER",
+        safety: Safety::NotCompiledIn,
+        reason: "The pool a worker thread belongs to, set once as the thread starts; the threaded scheduler is compiled only for targets with threads, so it is absent from the shipped WASM package.",
+    },
+    ThreadLocal {
+        file: "crates/par/src/busy.rs",
+        name: "BUSY",
+        safety: Safety::PerCall,
+        reason: "How many chunks of a plan or second closures of a join are running on the current thread; it is raised and lowered by one guard around a synchronous closure that cannot suspend, so no job's count is ever live across a suspension.",
+    },
+    ThreadLocal {
         file: "crates/shex/src/validate/matcher.rs",
         name: "SEARCH_WORK",
         safety: Safety::NotCompiledIn,

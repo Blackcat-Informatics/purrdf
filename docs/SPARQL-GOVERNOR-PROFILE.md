@@ -52,7 +52,7 @@ profile. Parallel evaluation preserves it because charges are accumulated
 chunk-locally — one record per input row, no atomics, nothing shared — and folded
 in **source-item order**, so the reported trip point is a pure function of
 `(query, data, ceilings)`. A chunk-granular fold would have made it a function of
-`rayon::current_num_threads()` instead, which is the failure that fold exists to
+`purrdf_par::current_num_threads()` instead, which is the failure that fold exists to
 prevent.
 
 A **wall deadline is excluded by name**. Where elapsed time runs out is a property
@@ -706,7 +706,7 @@ increment it. That restraint is what makes the number worth pinning.
 | Version | What moved |
 |---|---|
 | 1 | the initial schedule |
-| 2 | schedule byte-identical; an expression-embedded `EXISTS` stopped being re-evaluated once per rayon chunk, so its fuel stopped depending on the machine's thread count |
+| 2 | schedule byte-identical; an expression-embedded `EXISTS` stopped being re-evaluated once per pool chunk, so its fuel stopped depending on the machine's thread count |
 | 3 | schedule byte-identical; the answer cap and `LIMIT` are pushed down the certified prefix-monotone spine, so a leaf under a row ceiling stops scanning at the ceiling instead of materialising its whole output. Also adds `Refused` and applies the answer cap to `CONSTRUCT`/`DESCRIBE` output statements |
 | 4 | the first version whose schedule is **not** byte-identical: `update-mutated-quad` is appended, because SPARQL `UPDATE` became governable and a mutation is work a budget must be able to bound. No *query* charges it |
 | 5 | `property-function-invocation` and `property-function-row` are appended, because the evaluator gained a second producer whose bag size an outside party picks: a host-supplied relation invoked from predicate position. Admission control also learns to price a call from the relation's declared row bound. No query without a registered property function charges either point |

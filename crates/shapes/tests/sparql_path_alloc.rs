@@ -40,8 +40,8 @@
 //! allocations(N) == CHANGE_PATH_CONSTANT + per_focus_node * N
 //! ```
 //!
-//! [`CHANGE_PATH_CONSTANT`] is the six allocations `change_path_alloc.rs` already
-//! pins, and [`SparqlCase::per_focus_node`] is the SPARQL surface's marginal cost.
+//! [`CHANGE_PATH_CONSTANT`] is the eight allocations of the change path's entry and
+//! the focus-node plan, and [`SparqlCase::per_focus_node`] is the SPARQL surface's marginal cost.
 //! Both are asserted EXACTLY, at `N` and at `2N`: an allocation count is a fact
 //! about the code, not about the host, so a tolerance here would be a place for a
 //! regression to hide. The form held to the single allocation at both sizes for
@@ -207,11 +207,11 @@
 //! memo's — indistinguishable from the memo saving nothing at all. So this file
 //! brackets its measured window with
 //! `purrdf_sparql_eval::set_memo_verification_enabled(false)`, broadcast to every
-//! `rayon` worker (see [`without_memo_verification`]) and restored immediately
+//! pool worker (see [`without_memo_verification`]) and restored immediately
 //! after; every OTHER debug test in the workspace, and every call these figures
 //! don't bracket, still runs the oracle. An instrumented run of this same fixture
 //! confirmed the shape the numbers imply: inside the measured window every one of
-//! `sh:sparql`'s 11,520 calls into `substituted` (`REPETITIONS` × (`N` + `2N`)) was
+//! `sh:sparql`'s 3,840 calls into `substituted` (`N` + `2N`) was
 //! a memo HIT — building happens once per case, entirely inside
 //! [`warm_every_worker`]'s second broadcast, ahead of the window — so the whole
 //! marginal drop is the avoided oracle recompute, at 10–14 allocations per hit
@@ -292,22 +292,21 @@
 //! Identical to `tests/change_path_alloc.rs` and `tests/box_role_alloc.rs`, and
 //! for the same reasons:
 //!
-//! * SHACL validation fans focus nodes over `rayon` above its parallel threshold,
+//! * SHACL validation fans focus nodes over the pool above its parallel threshold,
 //!   so a per-thread window would miss every worker. Every measurement here uses a
 //!   [`WholeProcessWindow`].
 //! * The shared serial runner executes cases and reporting synchronously on
 //!   the same thread, keeping runner allocation traffic outside each window.
-//!   Concurrent test requests are refused; Rayon workers remain parallel.
+//!   Concurrent test requests are refused; the pool workers remain parallel.
 //! * [`FOCUS_NODES`] and its double both sit above [`PARALLEL_MIN_FOCUS_NODES`],
 //!   checked when the file compiles, and [`assert_parallel_path_is_reachable`]
 //!   refuses to report a figure from a host whose pool cannot take that path.
 //! * Every measured region is executed once, with the same arguments, BEFORE its
-//!   window opens: `rayon`'s global pool, the thread-local SPARQL engine's plan
+//!   window opens: the default pool, the thread-local SPARQL engine's plan
 //!   cache and the allocator's arenas are all first-touch lazies.
-//! * [`measure_min`] keeps the smallest of [`REPETITIONS`] executions, because
-//!   `rayon`'s work-stealing deque allocates a block every 63 pushes and a single
-//!   sample can read one extra. A minimum is not a tolerance: a real per-focus
-//!   term is charged to every execution and so to the minimum too.
+//! * [`measure_min`] runs each region [`REPETITIONS`] times and keeps the smallest
+//!   count; a minimum is not a tolerance, because a real per-focus term is charged
+//!   to every execution and so to the minimum too.
 //! * Both the `N` and the `2N` warm-up run TWICE, because an `N`-sized fan-out
 //!   reaches a different set of workers than a `2N`-sized one and the engine's
 //!   plan cache is a thread-local. See the warm-up block in the headline test.
@@ -385,16 +384,17 @@ fn focus_nodes(multiple: u64) -> usize {
 
 /// What validating a conforming focus set costs BEFORE the first focus node.
 ///
-/// Six, which is not a number this file discovered: it is the constant
-/// `tests/change_path_alloc.rs` pins across all thirty-nine of its constraint and
-/// path cases, and it is the entry cost of the change path itself — the same six
-/// whether the population is one focus node or four thousand. It appears here as
-/// the intercept of the closed form, so what this file's per-case constants
-/// measure is the SPARQL surface's marginal cost and nothing else.
+/// Eight: the six allocations of the change path's entry cost, which
+/// `tests/change_path_alloc.rs` pins across its constraint and path cases, and the
+/// two the SPARQL surface's focus-node fan-out adds once per plan (the plan's
+/// shared region and its result slots). The cost is the same whether the
+/// population is one focus node or four thousand. It appears here as the
+/// intercept of the closed form, so what this file's per-case constants measure
+/// is the SPARQL surface's marginal cost and nothing else.
 ///
-/// If it ever moves, it moves in that file first, and a failure here that quotes
-/// this constant is pointing at the change path rather than at SPARQL.
-const CHANGE_PATH_CONSTANT: u64 = 6;
+/// If it ever moves, a failure here that quotes this constant is pointing at the
+/// entry cost of the change path or of the plan rather than at SPARQL.
+const CHANGE_PATH_CONSTANT: u64 = 8;
 
 /// What DOUBLING the governed focus population costs in reallocation, on top of the
 /// per-focus-node term.
@@ -812,12 +812,10 @@ impl Fixture {
 ///
 /// Warming by running the workload is therefore a RACE against which workers a
 /// chunking happens to reach, and it is one this file kept losing: a worker still
-/// cold when the window opened added its 56 to that sample, and [`measure_min`]'s
-/// minimum only removes it if at least one of the [`REPETITIONS`] samples found
-/// every worker warm. Left to chance it failed about half of a twelve-run stress
-/// on a 32-thread pool.
+/// cold when the window opened added its 56 to the measured count. Left to chance it
+/// failed about half of a twelve-run stress on a 32-thread pool.
 ///
-/// [`rayon::broadcast`] does not leave it to chance: it runs the closure ONCE ON
+/// [`purrdf_par::broadcast`] does not leave it to chance: it runs the closure ONCE ON
 /// EVERY THREAD in the pool, so no worker can still be cold afterwards. Each
 /// invocation validates a single focus node, which is below
 /// [`PARALLEL_MIN_FOCUS_NODES`] and so stays serial on the worker that runs it —
@@ -834,17 +832,18 @@ impl Fixture {
 /// build (several extra rewrites, charged once) still ahead of it. Left there, that
 /// build is the SAME kind of race this function already exists to close: it lands
 /// on whichever worker a later chunked pass happens to schedule its SECOND focus
-/// node onto, and `rayon`'s work-stealing does not guarantee that is every worker
+/// node onto, and the pool's scheduling does not guarantee that is every worker
 /// before the window opens — an unlucky schedule at the smaller `N` size left a
 /// straggler's build inside the MEASURED region often enough to redden this file's
-/// headline assertion nondeterministically. Calling [`rayon::broadcast`] a second
+/// headline assertion nondeterministically. Calling [`purrdf_par::broadcast`] a second
 /// time gives every worker its second, consecutive, UNMEASURED sighting, so the
 /// build happens here or not at all.
 fn warm_every_worker(fixture: &Fixture, case: usize) {
     for _ in 0..2 {
-        rayon::broadcast(|_| {
+        purrdf_par::broadcast(|_| {
             drop(fixture.validate_conforming(case, 1));
-        });
+        })
+        .expect("broadcast runs from outside every plan");
     }
 }
 
@@ -862,13 +861,13 @@ fn warm_every_worker(fixture: &Fixture, case: usize) {
 /// saving would never show up in the one instrument built to see it. See that
 /// function's rustdoc in `crates/sparql-eval/src/execution.rs` for the full case.
 ///
-/// # Why a second `rayon::broadcast`, not the flag alone
+/// # Why a second `purrdf_par::broadcast`, not the flag alone
 ///
 /// The flag is a thread-local. Governed validation runs on the calling thread;
 /// ordinary parallel validation runs on the pool workers. The window brackets
 /// both. Setting the caller's flag alone does nothing for the workers. This reuses
 /// exactly the mechanism [`warm_every_worker`] already uses to reach every worker
-/// deterministically before a window opens — a `rayon::broadcast` call runs its
+/// deterministically before a window opens — a `purrdf_par::broadcast` call runs its
 /// closure once on every thread in the pool, so no worker is left with the oracle
 /// on (or, afterwards, left with it off) by chance of which workers a chunked pass
 /// happened to schedule onto.
@@ -885,7 +884,8 @@ fn without_memo_verification<T>(operation: impl FnOnce() -> T) -> T {
     #[cfg(debug_assertions)]
     {
         purrdf_sparql_eval::set_memo_verification_enabled(false);
-        rayon::broadcast(|_| purrdf_sparql_eval::set_memo_verification_enabled(false));
+        purrdf_par::broadcast(|_| purrdf_sparql_eval::set_memo_verification_enabled(false))
+            .expect("broadcast runs from outside every plan");
     }
     // `AssertUnwindSafe`, not a real `UnwindSafe` bound: `operation` only reads the
     // fixture (validation takes `&self`) and this function never inspects any state
@@ -895,7 +895,8 @@ fn without_memo_verification<T>(operation: impl FnOnce() -> T) -> T {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation));
     #[cfg(debug_assertions)]
     {
-        rayon::broadcast(|_| purrdf_sparql_eval::set_memo_verification_enabled(true));
+        purrdf_par::broadcast(|_| purrdf_sparql_eval::set_memo_verification_enabled(true))
+            .expect("broadcast runs from outside every plan");
         purrdf_sparql_eval::set_memo_verification_enabled(true);
     }
     match result {
@@ -940,7 +941,7 @@ fn every_sparql_surface_costs_a_constant_per_conforming_focus_node() {
     let mut failures = String::new();
     for (case, spec) in CASES.iter().enumerate() {
         // Warm-up, OUTSIDE the window and with the exact arguments measured: the
-        // thread-local engine's plan cache, rayon's global pool and the
+        // thread-local engine's plan cache, the default pool and the
         // allocator's arenas are first-touch lazies, and charging them to whichever
         // measurement ran first would make this a statement about start-up.
         //
@@ -952,7 +953,7 @@ fn every_sparql_surface_costs_a_constant_per_conforming_focus_node() {
         //
         // Then one pass at each size, on the exact arguments measured, to take the
         // process-wide first-touch costs the broadcast's single-focus-node runs do
-        // not exercise: rayon's global pool at THIS fan-out width, and the
+        // not exercise: the default pool at THIS fan-out width, and the
         // allocator's arenas at this working-set size.
         warm_every_worker(&fixture, case);
         drop(fixture.validate_conforming(case, focus_nodes(1)));
@@ -1201,9 +1202,10 @@ impl GovernedFixture {
 fn warm_every_worker_governed(case: usize) {
     let one = governed_fixture(case, 1, 0);
     for _ in 0..2 {
-        rayon::broadcast(|_| {
+        purrdf_par::broadcast(|_| {
             drop(one.validate(case));
-        });
+        })
+        .expect("broadcast runs from outside every plan");
     }
 }
 
@@ -1259,7 +1261,7 @@ fn every_sparql_surface_costs_a_constant_per_governed_change_focus_node() {
         for population in GOVERNED_FOCUS_SIZES {
             let fixture = governed_fixture(case, population_of(population), 0);
             // The second stage, per SIZE and on the exact arguments measured:
-            // rayon's global pool at THIS fan-out width and the allocator's arenas
+            // the default pool at THIS fan-out width and the allocator's arenas
             // at this working-set size are process-wide first-touch costs that the
             // broadcast's single-focus-node runs do not exercise.
             drop(fixture.validate(case));
@@ -1529,9 +1531,10 @@ impl FallbackFixture {
 /// `&str` door still probes it by query text on every run.
 fn warm_every_worker_fallback(fixture: &FallbackFixture) {
     for _ in 0..2 {
-        rayon::broadcast(|_| {
+        purrdf_par::broadcast(|_| {
             drop(fixture.validate_conforming(1));
-        });
+        })
+        .expect("broadcast runs from outside every plan");
     }
 }
 

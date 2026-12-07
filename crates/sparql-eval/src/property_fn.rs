@@ -2720,7 +2720,7 @@ impl PfRowOwner {
 /// 1. **Fail-fast arity.** A call whose argument vectors do not match the declared
 ///    [`PfArity`] never reaches the relation.
 /// 2. **Panic containment.** A panicking relation becomes a clean
-///    [`EvalError::FunctionOperational`] rather than aborting a rayon worker. The message is
+///    [`EvalError::FunctionOperational`] rather than aborting a pool worker. The message is
 ///    fixed and payload-free, so it is identical no matter which worker panicked —
 ///    the same treatment [`crate::user_fn`]'s native-function entry gives a native
 ///    closure, for the same determinism reason.

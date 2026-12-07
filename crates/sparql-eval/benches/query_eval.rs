@@ -49,7 +49,7 @@
 //!   `GROUP_CONCAT`'s string-building work scales with total output size regardless
 //!   of chunking, and `MAX`'s comparison work is cheap per item either way, so the
 //!   wall-clock win this case shows (if any, on a given machine) comes entirely from
-//!   spreading that fold's `step`/`combine` calls across rayon workers rather than
+//!   spreading that fold's `step`/`combine` calls across pool workers rather than
 //!   from doing less work.
 //! - `m_arithmetic_dense_filter` — a `FILTER` with several `+`/`-`/`*`/`/` operators
 //!   chained over the DATASET-bound `?age` variable (never a literal constant — see

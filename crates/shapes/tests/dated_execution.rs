@@ -1138,10 +1138,7 @@ fn canonical_focus_errors_keep_the_actual_typed_cause_across_input_orders() {
     ";
     // The larger fixture crosses the production scheduler's 1,024-focus floor;
     // this local pool makes its actual indexed worker path independent of the host.
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(2)
-        .build()
-        .unwrap();
+    let pool = purrdf_par::Pool::builder().threads(2).build().unwrap();
     for size in [2, 1_025] {
         pool.install(|| {
             let mut rows = String::new();
@@ -1196,7 +1193,8 @@ fn canonical_focus_errors_keep_the_actual_typed_cause_across_input_orders() {
                     }
                 }
             }
-        });
+        })
+        .expect("the pool is installed from outside every pool");
     }
 }
 

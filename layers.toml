@@ -63,6 +63,10 @@ name = "purrdf-stack"
 deps = ["purrdf-hash"]
 
 [[crate]]
+name = "purrdf-par"
+deps = ["purrdf-hash"]
+
+[[crate]]
 name = "wasm-link"
 deps = []
 
@@ -148,6 +152,7 @@ deps = [
     "purrdf-iri",
     "purrdf-xsd",
     "purrdf-lex",
+    "purrdf-par",
     "purrdf-zstd",
 ]
 
@@ -193,7 +198,7 @@ deps = ["purrdf-core", "purrdf-deflate", "purrdf-hash", "purrdf-lex", "purrdf-zs
 
 [[crate]]
 name = "purrdf-datalog"
-deps = ["purrdf-core", "purrdf-hash", "purrdf-lex"]
+deps = ["purrdf-core", "purrdf-hash", "purrdf-lex", "purrdf-par"]
 
 [[crate]]
 name = "purrdf-json"
@@ -254,6 +259,7 @@ deps = [
     "purrdf-hash",
     "purrdf-iri",
     "purrdf-lex",
+    "purrdf-par",
     "purrdf-sparql-algebra",
     "purrdf-sparql-results",
     "purrdf-stack",
@@ -280,6 +286,7 @@ deps = [
     "purrdf-core",
     "purrdf-hash",
     "purrdf-lex",
+    "purrdf-par",
     "purrdf-sparql-eval",
     "purrdf-xsd",
 ]
@@ -294,6 +301,7 @@ deps = [
     "purrdf-hash",
     "purrdf-iri",
     "purrdf-lex",
+    "purrdf-par",
     "purrdf-sparql-algebra",
     "purrdf-sparql-eval",
     "purrdf-xsd",
@@ -329,6 +337,7 @@ deps = [
     "purrdf-hash",
     "purrdf-iri",
     "purrdf-lex",
+    "purrdf-par",
     "purrdf-rdf",
     "purrdf-sparql-algebra",
 ]
@@ -342,6 +351,7 @@ deps = [
     "purrdf-hash",
     "purrdf-iri",
     "purrdf-lex",
+    "purrdf-par",
     "purrdf-rdf",
     "purrdf-slice",
     "purrdf-sparql-algebra",

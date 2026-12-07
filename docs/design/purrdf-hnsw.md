@@ -15,7 +15,7 @@ crate does and does not make.
 It is a **sibling crate**, not a kernel change. `purrdf-core` and
 `purrdf-sparql-eval` do not name this crate; the dependency arrow is
 one-directional, `purrdf-hnsw → {purrdf-core, purrdf-sparql-eval, purrdf-xsd,
-rayon}`. The exact kNN path remains the oracle and is not modified.
+purrdf-par}`. The exact kNN path remains the oracle and is not modified.
 
 All example IRIs use `example.org`. PurRDF mints no vocabulary; every predicate
 a query calls this crate by is caller-supplied configuration.
@@ -107,12 +107,12 @@ The within-round isolation is load-bearing and is asserted rather than claimed:
 `batch = 1` is a plain serial insertion and produces a **different** canonical
 digest.
 
-### 1.3 Why rayon does not break it
+### 1.3 Why the parallel build does not break it
 
-The round's proposals run through rayon, but each reads only the frozen
+The round's proposals run through `purrdf-par`'s fixed chunk plans, but each reads only the frozen
 snapshot and the shared memo, and the merge is order-free. Worker count can
 therefore change how long the build takes and cannot change its output. On
-`wasm32-unknown-unknown` rayon runs inline-sequentially; the graph is
+`wasm32-unknown-unknown` the plans run inline-sequentially; the graph is
 byte-identical, only slower.
 
 ---
@@ -266,7 +266,7 @@ index is shared across threads, so it never stores one. It stores the thread-fre
 `Selected<A>` path its image records (`HnswIndex::arithmetic`), and every search,
 membership lookup (`row_distance`) and rebuild verification resolves that path on the
 thread that computes. `search_batch` checks the calling thread and then resolves once
-inside each rayon worker, per worker's share of the batch rather than per query or pair,
+inside each pool worker, per worker's share of the batch rather than per query or pair,
 so a worker thread that flushes subnormals refuses its queries by name while a clean one
 answers with the single-thread bits.
 
@@ -432,7 +432,7 @@ would make the digest move for reasons unrelated to the graph, which is exactly
 the false signal the harness exists to remove. A golden that moves under a
 toolchain bump is therefore a serialization defect, never a hasher change.
 
-`crates/hnsw/tests/determinism.rs` pins the golden at 1, 2, 4 and 8 rayon
+`crates/hnsw/tests/determinism.rs` pins the golden at 1, 2, 4 and 8 pool
 workers natively and asserts that a serial-insert build produces a different
 digest. `make check` runs the complete native target. `make wasm` builds the
 release crate, while `make wasm-test` selects the actual WASM arithmetic-path,
@@ -562,7 +562,7 @@ These are decisions, not omissions:
 * **No domain-salted level hashing.** The row index pins the level; level
   collisions across distinct vector spaces are harmless because each graph is a
   per-artifact build.
-* **No feature-flagged parallelism.** `rayon` is unconditional; the round
+* **No feature-flagged parallelism.** `purrdf-par` is unconditional; the round
   structure is what makes the output independent of workers.
 * **No silent fallback to an exact scan.** A requested-but-invalid index is a
   construction-time data-integrity failure naming the coordinate; the exact kNN

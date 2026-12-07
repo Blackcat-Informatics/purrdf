@@ -632,7 +632,7 @@ the exact kernels, the norm, and the SPARQL operators and aggregates on double-r
 witnesses equal it bit for bit on every target, and the CI runs the `purrdf-xsd` unit
 tests, the SPARQL arithmetic tests and the distance, kNN and HNSW suites on `i586`. A
 thread that loaded a directed rounding control into its x87 control word is refused by
-name at every distance entry point, on the thread that computes, rayon workers included.
+name at every distance entry point, on the thread that computes, pool workers included.
 
 The law is behavioural, and it holds on every target. Resolving an arithmetic runs a
 probe of thirteen binary64 operations whose correctly rounded results under the
@@ -708,14 +708,14 @@ path (`HnswIndex::arithmetic`), and the kNN relation and its cursor the path a
 reassociated relation selected at construction (`EmbeddingKnnRelation::selected`).
 Every compute entry resolves on the thread that computes: HNSW search, `search_batch`,
 `row_distance`, `verify_rebuild` and the kNN scan and membership lookup once per call,
-and `search_batch` and the build's parallel proposals once inside each rayon worker,
+and `search_batch` and the build's parallel proposals once inside each pool worker,
 per worker's share rather than per query or pair.
 `crates/purrdf/tests/hnsw_float_environment.rs` builds every index and relation on the test
 thread and executes the refusal from a worker thread that set flush-to-zero on itself
 (`search_batch` and `row_distance` on both indexes, the scan and the membership lookup
 on both kNN relations), with the same calls from a clean worker answering the test
-thread's bits as the valid neighbour; `crates/purrdf/tests/hnsw_float_environment_rayon.rs`
-makes rayon's global pool flush-to-zero and shows a batch called from a clean thread
+thread's bits as the valid neighbour; `crates/purrdf/tests/hnsw_float_environment_pool.rs`
+makes the default pool flush-to-zero and shows a batch called from a clean thread
 refused by its workers, while the same batch on a clean pool answers the single-thread
 bits.
 
@@ -739,7 +739,7 @@ verifier and the normalized row, with a raw artifact written and verified under 
 flushed register as the neighbour.
 
 The probe runs on every resolve, which is once per scan, search, lookup, rebuild, pair
-call site or rayon worker's share of a batch, never once per pair: the handle is `Copy`,
+call site or pool worker's share of a batch, never once per pair: the handle is `Copy`,
 and a loop on one thread passes the one it holds.
 A resolve is a handful of operations and no allocation. The `cross-arch` check
 requires both architecture jobs to pass. `cross-arch-i686` type-checks the kernels
@@ -898,6 +898,7 @@ floor of 0 and says so. A crate-level row names no function and has no cells.
 | `glob.crate` | `purrdf-glob` | — | — | — | — | — | — | leave | the scalar compiled matcher uses two retry checkpoints and deterministic work accounting; `crates/glob/benches/` does not exist, so no glob benchmark site is registered | — | — | — | — | — | — | — | — |
 | `toml.crate` | `purrdf-toml` | — | — | — | — | — | — | leave | lossless TOML parsing and RDF projection use explicit structural frames and the shared escape, temporal and digest homes; `crates/toml/benches/` does not exist, so no TOML benchmark site is registered | — | — | — | — | — | — | — | — |
 | `yaml.crate` | `purrdf-yaml` | — | — | — | — | — | — | leave | source-preserving YAML analysis, RDF projection and strict reconstruction use the shared lexical, byte-cover and digest homes; `crates/yaml/benches/` does not exist, so no YAML carrier benchmark site is registered | — | — | — | — | — | — | — | — |
+| `par.chunk-geometry` | `purrdf-par` | `auto_chunk_len` | `crates/par/src/ops.rs:237` | `pool` | par-plan | I | one integer length per call, not a slice of lanes | leave | the chunk length of an automatic plan is one thread-count read and the integer arithmetic of `chunk_len_for_threads` per plan, so no loop exists to vectorize; the benchmark times the scheduling around it | — | — | — | — | — | — | — | — |
 | `stack.crate` | `purrdf-stack` | — | — | — | — | — | — | leave | a stack-pointer read and one comparison against a thread-local floor, with no loop to vectorize; `crates/stack/benches/` does not exist | — | — | — | — | — | — | — | — |
 | `wasm-link.crate` | `wasm-link` | — | — | — | — | — | — | leave | an unpublished host tool that post-links the wasm package once per build, with no runtime hot path; `crates/wasm-link/benches/` does not exist | — | — | — | — | — | — | — | — |
 | `hash-conformance.crate` | `purrdf-hash-conformance` | — | — | — | — | — | — | leave | the unpublished frozen-vector conformance suites of `purrdf-hash`, with no hot path of its own; `crates/hash-conformance/benches/` times `purrdf-hash`'s digests, base16 encoding, BLAKE3 backends, table hasher and `XXH64`, whose sites are `purrdf-hash`'s | — | — | — | — | — | — | — | — |
@@ -993,6 +994,7 @@ and an identical warm-up remain outside each process-local allocation window.
 | `crates/deflate/benches/gzip.rs` | deflate.match-copy, deflate.match-length, deflate.hash-windows |
 | `crates/gts/benches/authoring.rs` | gts.cbor-writer, blake3.hash-many-dispatch, hash.sha256-compress, deflate.match-copy, deflate.match-length |
 | `crates/gts/benches/v2_native_snapshot.rs` | `blake3.hash-many-dispatch`, `blake3.single-block` |
+| `crates/gts/benches/blake3_split.rs` | blake3.hash-many-dispatch |
 | `crates/gts/benches/rfc3339.rs` | xsd.rfc3339-lexical |
 | `crates/gts/benches/v2_streaming.rs` | blake3.hash-many-dispatch, blake3.single-block |
 | `crates/hash-conformance/benches/digests.rs` | blake3.hash-many-dispatch, blake3.single-block, hash.sha1-block, hash.sha256-compress, hash.sha512-compress, hash.crc32-update, hash.hex-encode, hash.hex-lower, hash.hex-decode, hash.digest-portable |
@@ -1108,6 +1110,7 @@ and an identical warm-up remain outside each process-local allocation window.
 | `crates/text/benches/phonetic.rs` | text.phonetic-spelling, text.phonetic-distance |
 | `crates/text/benches/surface.rs` | text.surface-build, text.surface-substring |
 | `crates/text/benches/source_identity_counts.rs` | text.unicode-ascii-lower, text.surface-build, blake3.single-block |
+| `crates/par/benches/pool.rs` | par.chunk-geometry |
 | `crates/xsd/benches/exact.rs` | xsd.exact-arith |
 | `crates/xsd/benches/lexical.rs` | xsd.whitespace, xsd.canonical-double |
 <!-- simd-asm:benches:end -->
@@ -1163,6 +1166,7 @@ when a member has no row.
 | `purrdf-sparql-eval` | `crates/sparql-eval` | present | `eval.regex-row-alloc`, `eval.solution-compatible`, `eval.bgp-cost-planner`, `eval.bgp-join-probe`, `eval.aggregate-fold` |
 | `purrdf-sparql-results` | `crates/sparql-results` | present | `results.xml-escape`, `results.json-escape` |
 | `purrdf-stack` | `crates/stack` | absent | `stack.crate` |
+| `purrdf-par` | `crates/par` | present | `par.chunk-geometry` |
 | `purrdf-testkit` | `crates/testkit` | absent | `testkit.crate` |
 | `purrdf-text` | `crates/text` | present | `text.bm25f`, `text.unicode-ascii-lower`, `text.dictionary-storage`, `text.dictionary-lattice`, `text.emoji-recognition`, `text.phonetic-spelling`, `text.phonetic-distance`, `text.surface-build`, `text.surface-substring` |
 | `purrdf-validate` | `crates/validate` | absent | `validate.crate` |

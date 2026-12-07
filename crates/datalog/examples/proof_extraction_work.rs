@@ -9,7 +9,7 @@
 //! retains all requested output arenas. Peaks and retention describe each phase
 //! separately, not whole-query ownership. Verification and destruction are excluded.
 //! Raw perf coverage and worker allocation/work records remain in the directory.
-//! Fixture evaluation uses the sequential policy so no background Rayon worker
+//! Fixture evaluation uses the sequential policy so no background pool worker
 //! contributes unrelated instructions to the inherited counter window.
 
 #[cfg(target_os = "linux")]

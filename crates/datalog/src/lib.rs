@@ -17,10 +17,10 @@
 //!
 //! Identical input yields byte-identical output, on every target. Per-key rows
 //! keep insertion order, the arrangement is sorted, and **no map iteration order
-//! reaches an output path**. Where evaluation is parallelised it uses indexed
-//! `par_chunks`/`par_iter` reduced in source order — never `par_sort` or
-//! `par_bridge`, which are not order-stable — and degrades to inline-sequential
-//! on `wasm32-unknown-unknown`.
+//! reaches an output path**. Where evaluation is parallelised it uses
+//! `purrdf-par`'s fixed chunk plans, reduced in source order so no result depends
+//! on which thread finished first, and degrades to inline-sequential on
+//! `wasm32-unknown-unknown`.
 //!
 //! # Limits refuse; they never truncate
 //!
@@ -187,8 +187,8 @@
 //!   least fixpoint over a seeded store. The positive body of every rule goes through one
 //!   of two kernels — the indexed binary join, or a leapfrog triejoin over a
 //!   planner-certified cyclic component — and the two are held to producing identical
-//!   relations by a differential test. Rounds are rule-parallel through rayon's indexed
-//!   `par_iter`, merged strictly in program order.
+//!   relations by a differential test. Rounds are rule-parallel through a fixed chunk plan over
+//!   the rules, merged strictly in program order.
 //! - [`chase`] — the restricted existential chase, the consumer the existential head form
 //!   was represented for. [`certify`](chase::certify) is a pure function of the clause set
 //!   that either proves it terminating by constant-refined weak acyclicity or names the

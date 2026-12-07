@@ -671,18 +671,10 @@ excluded by construction rather than by tolerance: it projects the graph into an
 owned snapshot before binding, so it is linear in the graph and always will be,
 and asserting otherwise over it would be asserting that a copy is free.
 
-Two residuals remain. Both are inside third-party crates, both were located by
-tracing the backtrace of every allocation inside the measurement window rather
-than by inference, and neither is a per-focus-node term:
+One residual remains. It is inside a third-party crate, it was located by tracing the
+backtrace of every allocation inside the measurement window rather than by
+inference, and it is not a per-focus-node term:
 
-* **`rayon`'s job injector.** Submitting work from a non-worker thread pushes onto
-  a `crossbeam_deque::Injector`, a linked list of fixed blocks whose `BLOCK_CAP`
-  is 63: every 63rd push allocates the next block and the other 62 allocate
-  nothing. It is removed by taking a **minimum over three repetitions**, and the
-  repetition count is derived rather than tuned — two executions make well under
-  63 pushes between them, so at least one cannot straddle a block boundary. A
-  minimum is not a tolerance: a real per-focus-node term is charged to every
-  execution and therefore to the minimum too.
 * **The `regex` crate's cache pool**, reachable under `sh:pattern` above the
   parallel threshold, where a worker that finds its thread shard empty builds a
   fresh scratch cache. `sh:pattern` is held out of the two exact-equality

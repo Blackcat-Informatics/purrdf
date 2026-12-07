@@ -8,12 +8,12 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
 ## Automatic
 
 - **Chunk-parallel N-Triples and N-Quads.** `parse_dataset` routes those two
-  formats through a chunk-parallel tokenizer (rayon) when the input is at least
+  formats through a chunk-parallel tokenizer (`purrdf-par`) when the input is at least
   1 MiB; below that it stays sequential with no added overhead. Chunks are
   line-aligned, between 256 KiB and 4 MiB, and are rejoined in document order, so
   the dataset is byte-for-byte what the sequential path produces. Chunk size
-  follows `rayon::current_num_threads()`, so the parse runs on the calling rayon
-  pool; on `wasm32` rayon runs it inline.
+  follows `purrdf_par::current_num_threads()`, so the parse runs on the calling
+  pool; on `wasm32` the chunks run in order on the calling thread.
 - **One lowering path.** Streaming, sequential and parallel parsing all call the
   same per-line grammar and the same lowering.
 - **Deterministic output.** Serializers sort canonically, so the bytes do not
@@ -91,4 +91,4 @@ serialize_dataset_to_writer(&*ds, NativeRdfFormat::NQuads, None, &mut out)?;
 - Parallel parse trades CPU cores and chunk staging for wall time.
 - A write failure to a writer may leave a prefix of the document written; the
   sink is not transactional.
-- The parallel phases run on the calling rayon pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).
+- The parallel phases run on the calling `purrdf-par` pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).

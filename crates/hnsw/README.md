@@ -10,7 +10,7 @@ toolkit. It is a hierarchical navigable small-world graph — the Malkov &
 Yashunin algorithm — with the random number generator **removed**: node levels
 and the build schedule are pure functions of the input, so the index is a
 function of the data rather than of an RNG state, an insertion order, or a
-rayon worker count.
+pool worker count.
 
 The crate fills the ANN slot PURREMB declares and external crates could not fill:
 two mature Rust HNSW implementations were evaluated and rejected because their
@@ -64,7 +64,7 @@ replaced with a fixed rule:
   `Sync` and cannot be carried to another thread. An index stores only the
   thread-free `Selected<A>` path (`HnswIndex::arithmetic`), and every search,
   membership lookup and rebuild verification resolves it on the thread that
-  runs it; `search_batch` resolves once inside each rayon worker. An index built
+  runs it; `search_batch` resolves once inside each pool worker. An index built
   on a clean thread and searched from one that flushes subnormals is refused
   there by name.
 * **The digest** committed by a guard is a hand-rolled FNV-1a fold of the
@@ -72,8 +72,8 @@ replaced with a fixed rule:
   `DefaultHasher` (SipHash, unspecified) or a randomly seeded map.
 
 The result is a **canonical byte image** that is identical at 1, 2, 4 and 8
-rayon workers and identical across `wasm32-unknown-unknown`, with or without
-`+simd128`. `rayon` runs
+pool workers and identical across `wasm32-unknown-unknown`, with or without
+`+simd128`. The pool runs
 inline-sequentially on wasm, so that build is slower but not different.
 
 ## The reassociated index
@@ -220,7 +220,7 @@ let nearest = index.search_rows(0, 2)?; // row 0's two nearest neighbours
 ```
 
 The crate depends on `purrdf-core`, `purrdf-sparql-eval`, `purrdf-xsd`,
-`purrdf-lex`, `purrdf-hash` and `rayon`.
+`purrdf-lex`, `purrdf-hash` and `purrdf-par`.
 
 ## PURREMB integration
 

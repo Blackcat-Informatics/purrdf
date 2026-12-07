@@ -794,31 +794,33 @@ fn plain_bind_reuse_preserves_bound_unbound_rows_and_projected_multiplicity() {
         .collect();
     let mut baseline = None;
     for workers in [1, 4, 32] {
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(workers)
+        let pool = purrdf_par::Pool::builder()
+            .threads(workers)
             .build()
             .expect("BIND pool");
-        let (plain, governed, consumed, errors) = pool.install(|| {
-            let engine = NativeSparqlEngine::new();
-            let (_, plain) =
-                support::solutions(engine.query(&dataset, request(query)).expect("plain BIND"));
-            let outcome = engine
-                .query_governed(
-                    &dataset,
-                    request(query),
-                    &QueryOptions::EMPTY,
-                    &QueryGovernors::METERED,
-                )
-                .expect("metered BIND");
-            let evidence = outcome.evidence();
-            let consumed = evidence.consumed();
-            let errors = evidence.expression_errors().to_vec();
-            let GovernedOutcome::Complete { result, .. } = outcome else {
-                panic!("the BIND fixture must complete");
-            };
-            let (_, governed) = support::solutions(result);
-            (plain, governed, consumed, errors)
-        });
+        let (plain, governed, consumed, errors) = pool
+            .install(|| {
+                let engine = NativeSparqlEngine::new();
+                let (_, plain) =
+                    support::solutions(engine.query(&dataset, request(query)).expect("plain BIND"));
+                let outcome = engine
+                    .query_governed(
+                        &dataset,
+                        request(query),
+                        &QueryOptions::EMPTY,
+                        &QueryGovernors::METERED,
+                    )
+                    .expect("metered BIND");
+                let evidence = outcome.evidence();
+                let consumed = evidence.consumed();
+                let errors = evidence.expression_errors().to_vec();
+                let GovernedOutcome::Complete { result, .. } = outcome else {
+                    panic!("the BIND fixture must complete");
+                };
+                let (_, governed) = support::solutions(result);
+                (plain, governed, consumed, errors)
+            })
+            .expect("the pool is installed from outside every pool");
         assert_eq!(
             plain, expected,
             "every projected bound/unbound row, including duplicates"

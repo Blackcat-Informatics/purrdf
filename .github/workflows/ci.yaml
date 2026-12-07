@@ -614,7 +614,7 @@ jobs:
         with:
           toolchain: "nightly" # keep in sync with rust-toolchain.toml
 
-      # Document exactly the 40 publishable crates with rustdoc lints promoted
+      # Document exactly the 41 publishable crates with rustdoc lints promoted
       # to errors. The four publish=false crates are excluded
       # because purrdf-capi's `[lib] name = "purrdf"` collides with the umbrella
       # crate's output filename in a single --workspace doc run.
@@ -1341,7 +1341,7 @@ jobs:
           cargo test --locked --target i686-unknown-linux-gnu -p purrdf-hnsw \
             --lib --test determinism --test wasm_reassociated
           cargo test --locked --target i686-unknown-linux-gnu -p purrdf \
-            --test hnsw_conformance --test hnsw_float_environment --test hnsw_float_environment_rayon
+            --test hnsw_conformance --test hnsw_float_environment --test hnsw_float_environment_pool
           cargo test --locked --target i686-unknown-linux-gnu -p purrdf-sparql-eval \
             --test binary_arithmetic
 
@@ -1381,7 +1381,7 @@ jobs:
       # products and quotients scaled; these suites prove the operations, the SPARQL
       # `xsd:double`/`xsd:float` arithmetic and aggregates, and the distance kernels
       # equal the integer software reference bit for bit, that the probe refuses a
-      # thread where the guard did not take hold, and that a thread (or rayon worker)
+      # thread where the guard did not take hold, and that a thread (or pool worker)
       # with a directed rounding control is refused by name. The i586 target links
       # against the same 32-bit C library as i686.
       - name: Run BLAKE3, arithmetic, distance, kNN and HNSW suites on i586 (x87)
@@ -1398,7 +1398,7 @@ jobs:
             --test binary_arithmetic
           cargo test --locked --target i586-unknown-linux-gnu -p purrdf-hnsw --lib
           cargo test --locked --target i586-unknown-linux-gnu -p purrdf \
-            --test hnsw_float_environment_x87 --test hnsw_float_environment_x87_rayon
+            --test hnsw_float_environment_x87 --test hnsw_float_environment_x87_pool
 
       - name: Replay certified geographic and cell laws on i586 x87
         env:

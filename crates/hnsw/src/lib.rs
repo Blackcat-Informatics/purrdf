@@ -12,7 +12,7 @@
 //!   function of the row, with no seed and no entropy ([`level`]).
 //! * **The build** runs in finite batches; each batch proposes against a frozen snapshot
 //!   of the graph and the proposals are merged canonically, so the graph does not depend
-//!   on insertion order or on how many rayon workers ran.
+//!   on insertion order or on how many pool workers ran.
 //! * **The entry point** is the minimum row index at the maximum level — computed from the
 //!   levels before any link exists, so it too is a pure function of the data.
 //! * **Neighbour selection** keeps a diverse set rather than the nearest `M`, so the graph
@@ -30,7 +30,7 @@
 //!
 //! The exact index's **canonical byte image** is byte-identical across thread counts,
 //! across dispatch paths and across `wasm32-unknown-unknown` with or without `+simd128`.
-//! `rayon` runs inline-sequentially on wasm, so the wasm build is slower but not
+//! the pool runs inline-sequentially on wasm, so the wasm build is slower but not
 //! different. The image header records the arithmetic its distances were folded under
 //! ([`INDEX_VERSION`] 2); a version-1 image, folded sequentially, is refused with
 //! [`HnswError::VersionMismatch`].
@@ -124,7 +124,6 @@ use purrdf_core::distance::{
     Arithmetic, BuildShape, Exact, Reassociated, RecordedPathError, Resolved, Selected,
 };
 use purrdf_sparql_eval::{AdmittedVec, EvalError, WorkspaceCapability};
-use rayon::prelude::*;
 
 use crate::graph::{Graph, Recorded, decode_image};
 use crate::sealed::Compiled;
@@ -426,7 +425,7 @@ pub struct HnswIndex<A: Arithmetic = Exact> {
     /// header records.
     ///
     /// A thread-free [`Selected`] path, never a [`Resolved`] handle: the index is shared
-    /// across threads (a batch search fans out over rayon's workers), and the float
+    /// across threads (a batch search fans out over the pool's workers), and the float
     /// environment a handle proves is one thread's control state. Every compute entry
     /// resolves this path on the thread that computes, through [`Self::resolve_here`].
     arithmetic: Selected<A>,
@@ -783,7 +782,7 @@ impl<A: Arithmetic> HnswIndex<A> {
 
     /// The `k` nearest rows to each of `query_rows`, one result per query in input order.
     ///
-    /// The order is the input order, not completion order: the batch is mapped by rayon's
+    /// The order is the input order, not completion order: the batch is mapped by the pool's
     /// indexed adaptor, so the answers line up with the questions even when workers
     /// finish out of order. Each worker reuses its visited scratch across the batch and
     /// resolves the arithmetic on its own thread; every query gets its own distance memo,
@@ -797,18 +796,18 @@ impl<A: Arithmetic> HnswIndex<A> {
     pub fn search_batch(&self, query_rows: &[usize], k: usize) -> Result<Vec<Vec<Ranked>>> {
         self.resolve_here()?;
         let rows = self.matrix.rows();
-        query_rows
-            .par_iter()
-            .map_init(
-                || (Visited::new(rows), self.resolve_here()),
-                |(visited, arithmetic), &query_row| {
-                    let arithmetic = arithmetic.clone()?;
-                    let cache = DistanceCache::default();
-                    self.search_with(arithmetic, query_row, k, &cache, visited)
-                        .and_then(resident_ranked)
-                },
-            )
-            .collect()
+        purrdf_par::map_init(
+            query_rows,
+            || (Visited::new(rows), self.resolve_here()),
+            |(visited, arithmetic), &query_row| {
+                let arithmetic = arithmetic.clone()?;
+                let cache = DistanceCache::default();
+                self.search_with(arithmetic, query_row, k, &cache, visited)
+                    .and_then(resident_ranked)
+            },
+        )
+        .into_iter()
+        .collect()
     }
 
     /// One search against caller-supplied scratch, from a stored row.
@@ -1112,19 +1111,20 @@ mod tests {
 
     #[test]
     fn a_batch_answers_every_query_exactly_as_a_single_search_does() {
-        // On one worker a rayon batch runs many queries through one `map_init` state. The
+        // On one worker a pool batch runs many queries through one `map_init` state. The
         // distance memo is keyed by candidate row alone, so a memo carried across queries
         // would hand each later query the earlier queries' distances. Every answer must
         // equal its own single search, row for row and bit for bit.
         let index = HnswIndex::build(fixture(64, 20), &DistanceMetric::SquaredEuclidean, params())
             .expect("builds");
         let queries: Vec<usize> = (0..64).collect();
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(1)
+        let pool = purrdf_par::Pool::builder()
+            .threads(1)
             .build()
             .expect("a one-worker pool");
         let batch = pool
             .install(|| index.search_batch(&queries, 5))
+            .expect("the pool is installed from outside every pool")
             .expect("searches");
         for (answer, &query) in batch.iter().zip(&queries) {
             let single = index.search_rows(query, 5).expect("searches");

@@ -600,6 +600,7 @@ surfaces install no federation resolver, and the core ships no HTTP client.
 | [`purrdf-ed25519`](./crates/ed25519/) | Ed25519 signing and strict verification. |
 | [`purrdf-aes`](./crates/aes/) | AES-256-GCM and AES-256-GCM-SIV authenticated encryption. |
 | [`purrdf-stack`](./crates/stack/) | Native/WASM stack admission. |
+| [`purrdf-par`](./crates/par/) | Structured parallelism: pool, chunk plans, join and ordered sort. |
 | [`purrdf-wasm`](./crates/rdf-wasm/) | Engine and ESM bindings for JavaScript. |
 | [`purrdf-testkit`](./crates/testkit/) | Published development library: goldens, properties and benchmark harness. |
 | [`purrdf-alloc-probe`](./crates/alloc-probe/) | Published development library: allocation measurement. |

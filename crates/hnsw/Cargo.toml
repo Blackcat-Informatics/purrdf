@@ -20,7 +20,7 @@ purrdf-sparql-eval = { workspace = true }
 # same value space the exact kNN relation formats through — so the approximate and exact
 # surfaces emit byte-identical distance literals.
 purrdf-xsd = { workspace = true }
-rayon = { workspace = true }
+purrdf-par = { workspace = true }
 # The workspace root: the relation's space-generation hash domain is a registered
 # `purrdf_hash::Domain` (the tests also read `purrdf_hash::dispatch::REQUIRE_SIMD_PATHS`,
 # the name of the variable the path-requirement test reports under).

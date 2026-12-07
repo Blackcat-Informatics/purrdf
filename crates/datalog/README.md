@@ -241,9 +241,9 @@ and are explicitly refused by that checker.
   arrives already reduced to a yes/no question, which is what keeps the
   nondeterministic input outside the crate.
 * **wasm-clean.** No threads-only constructs, no filesystem, no clock, no RNG.
-  Where work is parallelised it uses indexed `par_chunks`/`par_iter` reduced in
-  source order — never `par_sort` or `par_bridge`, which are not order-stable —
-  and degrades to inline-sequential on `wasm32-unknown-unknown`.
+  Where work is parallelised it uses `purrdf-par`'s fixed chunk plans, reduced in
+  source order, so no result depends on which thread finished first, and it
+  degrades to inline-sequential on `wasm32-unknown-unknown`.
 * **No optionality.** No Cargo features; no conditional compilation selecting
   between semantics.
 

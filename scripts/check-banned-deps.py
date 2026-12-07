@@ -6,8 +6,7 @@
 
 ``BANNED_ANY_EDGE`` records the complete removed dependency inventory,
 including the ox-family and ``hex``. Every one is forbidden on runtime,
-build, dev/test and transitive edges. It reads **every git-tracked Cargo.lock**, including the lock of
-an excluded test fixture, and names the violating lockfile in its error. A
+build, dev/test and transitive edges. It reads **every git-tracked Cargo.lock**, including the lock of an excluded test fixture, and names the violating lockfile in its error. A
 root-only scan would miss a stale resolution in an excluded workspace.
 
 The independent manifest scan reads every git-tracked Cargo.toml and every
@@ -294,6 +293,7 @@ BANNED_ANY_EDGE: dict[str, str] = {
     "unsafe-libyaml": "purrdf_lex::yaml (the YAML 1.2 core-schema reader and writer)",
     "indexmap": "purrdf_lex::json::Object (members in document order)",
     "equivalent": "purrdf_lex::json::Object (members in document order)",
+    **dict.fromkeys(("rayon", "rayon-core", "crossbeam-deque", "crossbeam-epoch", "crossbeam-utils", "either"), "purrdf_par (the pool, chunk plans, join and the ordered sort)"),
 }
 
 # Removed as a direct dependency of every workspace member, while a direct

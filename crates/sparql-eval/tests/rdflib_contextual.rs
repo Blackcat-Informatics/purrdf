@@ -560,12 +560,16 @@ fn contextual_nested_numeric_groups_keep_ordered_worker_refusals() {
     for ceiling in governors {
         let expected = format!("{:?}", run(&ceiling));
         for threads in [1, 2, 4] {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
+            let pool = purrdf_par::Pool::builder()
+                .threads(threads)
                 .build()
                 .unwrap();
             for _ in 0..2 {
-                assert_eq!(pool.install(|| format!("{:?}", run(&ceiling))), expected);
+                assert_eq!(
+                    pool.install(|| format!("{:?}", run(&ceiling)))
+                        .expect("the pool is installed from outside every pool"),
+                    expected
+                );
             }
         }
     }
