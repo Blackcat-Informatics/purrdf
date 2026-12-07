@@ -39,7 +39,7 @@ packages = [
   "purrdf-sparql-eval", "purrdf-sparql-results", "purrdf-datalog", "purrdf-entail", "purrdf-shapes",
   "purrdf-shex", "purrdf-markdown", "purrdf-hnsw", "purrdf-text", "purrdf-retrieval",
   "purrdf-columnar", "purrdf-geo", "purrdf-geo-kernel", "purrdf-gts", "purrdf-slice", "purrdf-deflate",
-  "purrdf-hash", "purrdf-jsonschema", "purrdf-lex", "purrdf-ed25519", "purrdf-zstd",
+  "purrdf-hash", "purrdf-jsonschema", "purrdf-lex", "purrdf-ed25519", "purrdf-zstd", "purrdf-par",
 ]
 # purrdf-wasm is also a cdylib, and linking one needs a linker for the target, which the
 # cross configurations do not have and the asm does not need: it is built as an rlib.
@@ -220,6 +220,31 @@ summary = "`scan::find_byte2`, the two-needle search behind the line-oriented co
   configs = ["x86_64", "x86_64-v3", "x86_64-v4", "aarch64", "aarch64-neoverse-v1", "wasm32", "wasm32-simd128"]
   crate = "purrdf_rdf"
   symbol = "<purrdf_rdf::native_codecs::text_parse::PhysicalLines as core::iter::traits::iterator::Iterator>::next"
+  min_vector_ops = 0
+  max_fma = 0
+  forbid_relaxed = true
+
+[[site]]
+id = "par.chunk-geometry"
+summary = "`ops::auto_chunk_len`, the chunk length of an automatic plan (one thread-count read and the integer arithmetic of `chunk_len_for_threads`, once per plan); the single-threaded build measures its `inline::run_region`, the one-chunk plan runner"
+
+  # Scalar by nature: one length in, one length out.
+  [[site.measure]]
+  label = "scalar"
+  configs = ["x86_64", "x86_64-v3", "x86_64-v4", "aarch64", "aarch64-neoverse-v1"]
+  crate = "purrdf_par"
+  symbol = "purrdf_par::ops::auto_chunk_len"
+  min_vector_ops = 0
+  max_fma = 0
+  forbid_relaxed = true
+
+  # WebAssembly has no threads, so the chunk length is inlined away and the plan runs in
+  # `inline::run_region` on the calling thread.
+  [[site.measure]]
+  label = "scalar (single-threaded build)"
+  configs = ["wasm32", "wasm32-simd128"]
+  crate = "purrdf_par"
+  symbol = "purrdf_par::inline::run_region"
   min_vector_ops = 0
   max_fma = 0
   forbid_relaxed = true

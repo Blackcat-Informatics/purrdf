@@ -898,6 +898,7 @@ floor of 0 and says so. A crate-level row names no function and has no cells.
 | `glob.crate` | `purrdf-glob` | — | — | — | — | — | — | leave | the scalar compiled matcher uses two retry checkpoints and deterministic work accounting; `crates/glob/benches/` does not exist, so no glob benchmark site is registered | — | — | — | — | — | — | — | — |
 | `toml.crate` | `purrdf-toml` | — | — | — | — | — | — | leave | lossless TOML parsing and RDF projection use explicit structural frames and the shared escape, temporal and digest homes; `crates/toml/benches/` does not exist, so no TOML benchmark site is registered | — | — | — | — | — | — | — | — |
 | `yaml.crate` | `purrdf-yaml` | — | — | — | — | — | — | leave | source-preserving YAML analysis, RDF projection and strict reconstruction use the shared lexical, byte-cover and digest homes; `crates/yaml/benches/` does not exist, so no YAML carrier benchmark site is registered | — | — | — | — | — | — | — | — |
+| `par.chunk-geometry` | `purrdf-par` | `auto_chunk_len` | `crates/par/src/ops.rs:210` | `pool` | par-plan | I | one integer length per call, not a slice of lanes | leave | the chunk length of an automatic plan is one thread-count read and the integer arithmetic of `chunk_len_for_threads` per plan, so no loop exists to vectorize; the benchmark times the scheduling around it | — | — | — | — | — | — | — | — |
 | `stack.crate` | `purrdf-stack` | — | — | — | — | — | — | leave | a stack-pointer read and one comparison against a thread-local floor, with no loop to vectorize; `crates/stack/benches/` does not exist | — | — | — | — | — | — | — | — |
 | `wasm-link.crate` | `wasm-link` | — | — | — | — | — | — | leave | an unpublished host tool that post-links the wasm package once per build, with no runtime hot path; `crates/wasm-link/benches/` does not exist | — | — | — | — | — | — | — | — |
 | `hash-conformance.crate` | `purrdf-hash-conformance` | — | — | — | — | — | — | leave | the unpublished frozen-vector conformance suites of `purrdf-hash`, with no hot path of its own; `crates/hash-conformance/benches/` times `purrdf-hash`'s digests, base16 encoding, BLAKE3 backends, table hasher and `XXH64`, whose sites are `purrdf-hash`'s | — | — | — | — | — | — | — | — |
@@ -990,6 +991,7 @@ and an identical warm-up remain outside each process-local allocation window.
 | `crates/deflate/benches/gzip.rs` | deflate.match-copy, deflate.match-length, deflate.hash-windows |
 | `crates/gts/benches/authoring.rs` | gts.cbor-writer, blake3.hash-many-dispatch, hash.sha256-compress, deflate.match-copy, deflate.match-length |
 | `crates/gts/benches/v2_native_snapshot.rs` | `blake3.hash-many-dispatch`, `blake3.single-block` |
+| `crates/gts/benches/blake3_split.rs` | blake3.hash-many-dispatch |
 | `crates/gts/benches/rfc3339.rs` | xsd.rfc3339-lexical |
 | `crates/gts/benches/v2_streaming.rs` | blake3.hash-many-dispatch, blake3.single-block |
 | `crates/hash-conformance/benches/digests.rs` | blake3.hash-many-dispatch, blake3.single-block, hash.sha1-block, hash.sha256-compress, hash.sha512-compress, hash.crc32-update, hash.hex-encode, hash.hex-lower, hash.hex-decode, hash.digest-portable |
@@ -1105,6 +1107,7 @@ and an identical warm-up remain outside each process-local allocation window.
 | `crates/text/benches/phonetic.rs` | text.phonetic-spelling, text.phonetic-distance |
 | `crates/text/benches/surface.rs` | text.surface-build, text.surface-substring |
 | `crates/text/benches/source_identity_counts.rs` | text.unicode-ascii-lower, text.surface-build, blake3.single-block |
+| `crates/par/benches/pool.rs` | par.chunk-geometry |
 | `crates/xsd/benches/exact.rs` | xsd.exact-arith |
 | `crates/xsd/benches/lexical.rs` | xsd.whitespace, xsd.canonical-double |
 <!-- simd-asm:benches:end -->
@@ -1159,6 +1162,7 @@ when a member has no row.
 | `purrdf-sparql-eval` | `crates/sparql-eval` | present | `eval.regex-row-alloc`, `eval.solution-compatible`, `eval.bgp-cost-planner`, `eval.bgp-join-probe`, `eval.aggregate-fold` |
 | `purrdf-sparql-results` | `crates/sparql-results` | present | `results.xml-escape`, `results.json-escape` |
 | `purrdf-stack` | `crates/stack` | absent | `stack.crate` |
+| `purrdf-par` | `crates/par` | present | `par.chunk-geometry` |
 | `purrdf-testkit` | `crates/testkit` | absent | `testkit.crate` |
 | `purrdf-text` | `crates/text` | present | `text.bm25f`, `text.unicode-ascii-lower`, `text.dictionary-storage`, `text.dictionary-lattice`, `text.emoji-recognition`, `text.phonetic-spelling`, `text.phonetic-distance`, `text.surface-build`, `text.surface-substring` |
 | `purrdf-validate` | `crates/validate` | absent | `validate.crate` |
