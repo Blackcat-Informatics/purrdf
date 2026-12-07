@@ -128,8 +128,10 @@ Workers are long-lived, so per-thread caches and a start handler's
 floating-point environment carry from one plan to the next.
 
 A plan's chunk boundaries are a pure function of the input length and the chunk
-length, so chunk results and their order do not depend on the thread count or
-on which thread ran a chunk. A plan of one chunk on the default pool, with no
+length, so for a fixed chunk length the chunks and their order do not depend on the
+thread count or on which thread ran a chunk. The `map` family sizes its chunks from
+the thread count, so its per-chunk values follow the pool while the concatenated
+result is the same when the callbacks do not observe the pool. A plan of one chunk on the default pool, with no
 start handler, runs on the caller and costs no handoff.
 
 On `wasm32` there are no threads: every plan runs in chunk order on the calling

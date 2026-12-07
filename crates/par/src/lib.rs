@@ -6,8 +6,11 @@
 //! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/par.html>
 //!
 //! This crate is the one place the workspace runs work on more than one thread. It offers a
-//! small, fixed set of operations, each of which returns the value a single thread computes
-//! in a loop, whatever the thread count and whatever order the threads finish in.
+//! small, fixed set of operations. Each plan operation, [`join`] and the sort returns the
+//! value a single thread computes in a loop, in chunk order, whatever order the threads
+//! finish in, and whatever the thread count when the callbacks do not observe the worker, the
+//! pool size or per-thread state. [`broadcast`] returns one value per worker, so its result
+//! follows the pool size.
 //!
 //! # The model
 //!
@@ -27,10 +30,11 @@
 //!   parallelism cannot deadlock.
 //! * A panic in a chunk cancels the chunks not yet claimed and is resumed, with its original
 //!   payload, on the thread that started the plan once the running chunks have finished.
+//!   Only unwinding panics are resumed: under `panic = "abort"` a panic ends the process.
 //!
 //! # Operations
 //!
-//! [`map`], [`map_init`], [`map_mut`], [`map_chunks`], [`try_map_chunks`],
+//! [`map`], [`map_init`], [`map_mut`], [`map_chunks`], [`try_map_chunks`] (with [`try_map_chunks_footprint`]),
 //! [`map_chunks_init`], [`for_each`], [`for_each_index`], [`for_each_until`], [`join`],
 //! [`sort_unstable_by`] and [`broadcast`], with [`current_num_threads`] and
 //! [`current_thread_index`] to read the pool the caller is on.
@@ -39,7 +43,7 @@
 //!
 //! On `wasm32-unknown-unknown` there are no threads. Every plan runs in chunk order on the
 //! calling thread, [`current_num_threads`] is one, and the results are those of the threaded
-//! build at any thread count. The crate has no Cargo features and no optional dependency.
+//! build for callbacks that do not observe the pool. The crate has no Cargo features and no optional dependency.
 //!
 //! # Per-thread state
 //!
@@ -49,6 +53,7 @@
 
 #![deny(unsafe_code)]
 
+mod busy;
 mod claim;
 mod error;
 mod in_place;
@@ -70,7 +75,7 @@ use inline as scheduler;
 pub use error::PoolError;
 pub use ops::{
     for_each, for_each_index, for_each_until, map, map_chunks, map_chunks_init, map_init, map_mut,
-    try_map_chunks,
+    try_map_chunks, try_map_chunks_footprint,
 };
 pub use plan::chunk_len_for_threads;
 pub use scheduler::{

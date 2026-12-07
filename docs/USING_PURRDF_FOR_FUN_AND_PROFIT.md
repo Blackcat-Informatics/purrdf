@@ -147,7 +147,7 @@ under `crates/` differs for a few, and the performance link names the directory.
 
 **What it is.** The workspace's one worker pool: fixed chunk plans (`map`, `map_chunks`, `for_each`, `for_each_until` and their stateful forms), `join`, an in-place ordered sort and `broadcast`, with an inline path on `wasm32-unknown-unknown`.
 
-**Why use it.** Every operation returns what a single thread computes in a loop, at every thread count and whichever thread finishes first, so parallel output is reproducible byte for byte. Chunk boundaries are a pure function of the input length and chunk length, results land in per-chunk slots read back in order, and `join` and the sort allocate nothing. Workers are long-lived, so per-thread caches and a start handler's floating-point environment survive between plans. Its only dependency is `purrdf-hash`.
+**Why use it.** Plan operations, `join` and the sort return what a single thread computes in a loop, whichever thread finishes first, and at every thread count when the callbacks do not observe the pool, so parallel output is reproducible byte for byte. Chunk boundaries are a pure function of the input length and chunk length, results land in per-chunk slots read back in order, and `join` and the sort allocate nothing once the pool has started. Workers are long-lived, so per-thread caches and a start handler's floating-point environment survive between plans. Its only dependency is `purrdf-hash`.
 
 **Its job inside PurRDF.** The N-Triples and N-Quads parser, the GTS reader and BLAKE3 split, the SPARQL evaluator, SHACL validation, semi-naive Datalog, the HNSW build and search, and slice discovery all fan out through it.
 

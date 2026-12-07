@@ -38,7 +38,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::thread::Thread;
 
-use super::busy;
 use crate::slot::lock;
 
 /// What a job's closure returned, or the panic it raised.
@@ -119,11 +118,7 @@ impl<F: FnOnce() -> R + Send, R: Send> StackJob<F, R> {
         let job = unsafe { &*data.cast::<Self>() };
         // Cloned before the closure runs; after the store the job may be gone.
         let waiter = job.waiter.clone();
-        {
-            // The owner waits for this closure, so it takes no work meanwhile.
-            let _busy = busy::enter();
-            job.run_here();
-        }
+        job.run_here();
         job.done.store(true, Ordering::Release);
         // Last access to the job was the store; the wake uses the cloned handle only.
         waiter.unpark();

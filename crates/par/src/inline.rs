@@ -99,7 +99,7 @@ impl Pool {
     ///
     /// # Errors
     ///
-    /// Never on this target; the signature is the threaded one's.
+    /// [`PoolError::BroadcastInsidePlan`] as for the free function [`broadcast`].
     pub fn broadcast<R: Send>(&self, f: impl Fn(usize) -> R + Sync) -> Result<Vec<R>, PoolError> {
         broadcast(f)
     }
@@ -129,7 +129,9 @@ pub const fn current_thread_index() -> Option<usize> {
 /// Run a chunk plan in place, in chunk order.
 pub(crate) fn run_region(total: usize, body: &Body<'_>) {
     let next = AtomicUsize::new(0);
-    body(&Claimer::new(&next, total));
+    // Marked busy, as on the threaded scheduler, so a `broadcast` inside a chunk is refused
+    // on every target.
+    crate::busy::run_busy(|| body(&Claimer::new(&next, total)));
 }
 
 /// Run `a`, then `b`, and return both results.
@@ -151,7 +153,11 @@ where
 ///
 /// # Errors
 ///
-/// Never on this target; the signature is the threaded one's.
+/// [`PoolError::BroadcastInsidePlan`] from inside a chunk of a plan or the second closure of
+/// a `join`, as on the threaded scheduler.
 pub fn broadcast<R: Send>(f: impl Fn(usize) -> R + Sync) -> Result<Vec<R>, PoolError> {
-    Ok(vec![f(0)])
+    if crate::busy::is_busy() {
+        return Err(PoolError::BroadcastInsidePlan);
+    }
+    Ok(vec![crate::busy::run_busy(|| f(0))])
 }

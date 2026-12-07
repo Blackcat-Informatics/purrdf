@@ -23,9 +23,16 @@ impl<'r> Claimer<'r> {
 
     /// The next unclaimed chunk index, or `None` once every chunk is claimed or the plan is
     /// cancelled.
+    ///
+    /// The counter never moves past `total`: a failed claim leaves it where it is. A plain
+    /// increment would carry it past `usize::MAX` to zero for a plan of that many chunks,
+    /// and the next claimant would be handed an index that already ran.
     pub(crate) fn claim(&self) -> Option<usize> {
-        let index = self.next.fetch_add(1, Ordering::Relaxed);
-        (index < self.total).then_some(index)
+        self.next
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |index| {
+                (index < self.total).then(|| index + 1)
+            })
+            .ok()
     }
 
     /// Stop handing out indexes: every chunk not yet claimed is dropped from the plan.
@@ -38,3 +45,31 @@ impl<'r> Claimer<'r> {
 /// A plan body: run once on each thread that takes part, claiming chunk indexes until none
 /// is left.
 pub(crate) type Body<'a> = dyn Fn(&Claimer<'_>) + Sync + 'a;
+
+#[cfg(test)]
+mod tests {
+    use super::Claimer;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A plan of `usize::MAX` chunks, cancelled or exhausted, hands out nothing more however
+    /// many claimants come after: the counter stops at the total instead of wrapping to an
+    /// index that already ran. A plan one chunk shorter, still open, hands out its indexes.
+    #[test]
+    fn a_plan_at_the_top_of_the_index_range_never_hands_an_index_twice() {
+        let next = AtomicUsize::new(0);
+        let claimer = Claimer::new(&next, usize::MAX);
+        assert_eq!(claimer.claim(), Some(0));
+        claimer.cancel();
+        for _ in 0..8 {
+            assert_eq!(claimer.claim(), None);
+        }
+        assert_eq!(next.load(Ordering::Relaxed), usize::MAX);
+
+        let next = AtomicUsize::new(usize::MAX - 2);
+        let claimer = Claimer::new(&next, usize::MAX);
+        assert_eq!(claimer.claim(), Some(usize::MAX - 2));
+        assert_eq!(claimer.claim(), Some(usize::MAX - 1));
+        assert_eq!(claimer.claim(), None);
+        assert_eq!(claimer.claim(), None);
+    }
+}

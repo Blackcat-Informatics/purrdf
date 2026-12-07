@@ -6,8 +6,12 @@
 Structured parallelism for PurRDF: the one place the workspace runs work on more
 than one thread.
 
-Every operation returns the value a single thread computes in a loop, at every
-thread count and whatever order the threads finish in. The parsers, the GTS
+Every plan operation, `join` and the sort return the value a single thread
+computes in a loop, in chunk order, whatever order the threads finish in. That
+value does not depend on the thread count when the callbacks do not observe the
+worker, the pool size or per-thread state (`current_thread_index`, a state shared
+by `map_chunks_init` or `map_init`, a thread-local); `broadcast` returns one value
+per worker, so its result follows the pool size. The parsers, the GTS
 reader, the SPARQL evaluator, the SHACL, Datalog and HNSW engines and the slice
 catalog all fan out through it.
 
@@ -25,8 +29,10 @@ catalog all fan out through it.
   counter and write each result into that chunk's own slot, so results are read
   back in chunk order.
 * `join` — runs the second closure on an idle worker when one exists and in
-  place otherwise, and cannot deadlock from a worker. Both closures always run;
-  a panic is resumed on the caller afterwards.
+  place otherwise, and cannot deadlock from a worker. Both closures run, and an
+  unwinding panic is resumed on the caller afterwards; under `panic = "abort"` (the
+  default on `wasm32-unknown-unknown`) a panic ends the process at once, so the
+  second closure does not run.
 * `sort_unstable_by` — an in-place ordered sort that splits across the pool,
   allocates nothing and places equal items identically at every thread count.
 * `broadcast` — runs a closure once on every worker, to set per-thread state or
@@ -41,8 +47,11 @@ the thread that started the plan.
 Workers are long-lived, so per-thread state (a plan cache, a floating-point
 environment installed by a start handler) survives from one plan to the next.
 Work started on a thread that belongs to no pool runs on the pool's workers, not
-on that thread. The one exception is a plan of a single chunk on the default pool
-when no start handler is set: it has nothing to share and runs on the caller. On a
+on that thread. The exceptions are a plan of a single chunk on the default pool
+when no start handler is set, which has nothing to share and runs on the caller,
+and `sort_unstable_by`, whose scans and top-level partition (and so its first
+calls to the comparison) run on the caller before the halves split across the
+pool. On a
 host with one thread no default pool starts, so work started outside every pool
 runs on the caller and `current_thread_index()` is `None` there.
 
@@ -50,10 +59,12 @@ Broadcasts on one pool run one at a time. A worker waiting its turn takes part i
 the broadcast that is running, so concurrent callers, from outside the pool or
 from inside `install`, all complete. A broadcast from inside a chunk of a plan or
 the second closure of a `join` is refused with `PoolError::BroadcastInsidePlan`,
-because the thread waiting for that work cannot take part.
+because the thread waiting for that work cannot take part. The refusal is the same
+on every thread, at every pool size and on `wasm32`.
 
 On `wasm32-unknown-unknown` there are no threads: every plan runs in chunk order
-on the calling thread and the results are those of the threaded build. The crate
+on the calling thread and the results are those of the threaded build for
+callbacks that do not observe the pool. The crate
 has no Cargo features and no optional dependency; its only dependency is
 `purrdf-hash`.
 

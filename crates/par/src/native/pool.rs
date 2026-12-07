@@ -18,12 +18,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
-use super::busy;
 use super::job::{JobRef, StackJob};
 use super::region::{Region, scoped};
+use crate::busy;
 use crate::claim::{Body, Claimer};
 use crate::error::PoolError;
-use crate::slot::{finished, lock};
+use crate::slot::{Slots, finished, lock};
 
 /// Jobs the queue holds before it grows: the nesting of `join` the sort and the BLAKE3 split
 /// reach stays well below it, so a steady-state `join` allocates nothing.
@@ -191,6 +191,13 @@ impl Shared {
     }
 
     /// Wake a sleeper for a queued job unless a polling worker will take it.
+    ///
+    /// The `spinners` read is relaxed, so on a weakly ordered target it may miss a worker
+    /// that has just stopped polling and is about to look at the queues. The cost is only a
+    /// missed wake: the job stays queued, its owner takes it back and runs it in place
+    /// (`take_local`), and the next push or the sleeper's final look at the queues finds it.
+    /// No result changes and nothing waits on the missed wake, so a full fence on the push
+    /// path, paid on every `join`, buys nothing.
     fn wake_for_job(&self) {
         if self.spinners.load(Ordering::Relaxed) == 0 && self.idle.load(Ordering::Relaxed) > 0 {
             self.wake_one();
@@ -477,33 +484,48 @@ impl PoolBuilder {
     ///
     /// # Errors
     ///
-    /// [`PoolError::ZeroThreads`] for a count of zero; [`PoolError::Spawn`] when the
-    /// operating system refuses a thread, in which case the workers already started are
-    /// stopped.
+    /// [`PoolError::ZeroThreads`] for a count of zero; [`PoolError::Allocation`] when the
+    /// tables for that many workers cannot be allocated, before any thread starts;
+    /// [`PoolError::Spawn`] when the operating system refuses a thread, in which case the
+    /// workers already started are stopped.
     pub fn build(self) -> Result<Pool, PoolError> {
         let threads = match self.threads {
             Some(0) => return Err(PoolError::ZeroThreads),
             Some(threads) => threads,
             None => default_threads(),
         };
+        // Every table sized by the thread count is reserved first, so a count no allocator can
+        // hold is a typed refusal before any thread starts.
+        let mut directed = Vec::new();
+        directed
+            .try_reserve_exact(threads)
+            .map_err(PoolError::Allocation)?;
+        directed.extend((0..threads).map(|_| VecDeque::with_capacity(1)));
+        let mut locals = Vec::new();
+        locals
+            .try_reserve_exact(threads)
+            .map_err(PoolError::Allocation)?;
+        locals.extend((0..threads).map(|_| Local {
+            jobs: Mutex::new(VecDeque::with_capacity(LOCAL_CAPACITY)),
+            len: AtomicUsize::new(0),
+        }));
+        let mut handles = Vec::new();
+        handles
+            .try_reserve_exact(threads)
+            .map_err(PoolError::Allocation)?;
         let shared = Arc::new(Shared {
             threads,
             queue: Mutex::new(Queue {
                 shared: VecDeque::with_capacity(SHARED_CAPACITY),
                 jobs: VecDeque::with_capacity(JOB_QUEUE_CAPACITY),
-                directed: (0..threads).map(|_| VecDeque::with_capacity(1)).collect(),
+                directed,
                 broadcasting: false,
                 shutdown: false,
             }),
             wake: Condvar::new(),
             gate: Condvar::new(),
             idle: AtomicUsize::new(0),
-            locals: (0..threads)
-                .map(|_| Local {
-                    jobs: Mutex::new(VecDeque::with_capacity(LOCAL_CAPACITY)),
-                    len: AtomicUsize::new(0),
-                })
-                .collect(),
+            locals,
             pending: AtomicUsize::new(0),
             spinners: AtomicUsize::new(0),
             start: self.start,
@@ -512,7 +534,7 @@ impl PoolBuilder {
         // already started.
         let mut pool = Pool {
             shared: Arc::clone(&shared),
-            handles: Vec::with_capacity(threads),
+            handles,
         };
         for index in 0..threads {
             let worker_shared = Arc::clone(&shared);
@@ -533,8 +555,9 @@ impl PoolBuilder {
     /// As [`build`](Self::build), and [`PoolError::DefaultAlreadyStarted`] when the default
     /// pool already exists.
     pub fn build_default(self) -> Result<(), PoolError> {
-        // Refused before any thread starts; `set` below stays the authoritative refusal for
-        // a race with another configuration.
+        // Checked under the startup lock, so a configuration that loses a race is refused
+        // before it starts any thread or runs its start handler.
+        let _startup = lock(&DEFAULT_STARTUP);
         if DEFAULT.get().is_some() {
             return Err(PoolError::DefaultAlreadyStarted);
         }
@@ -617,7 +640,14 @@ impl Drop for Pool {
     fn drop(&mut self) {
         lock(&self.shared.queue).shutdown = true;
         self.shared.wake.notify_all();
+        let current = std::thread::current().id();
         for handle in self.handles.drain(..) {
+            // The last owner of a pool can be one of its own workers; a thread cannot join
+            // itself, so that worker is left to exit once it returns to its loop and sees the
+            // shutdown flag.
+            if handle.thread().id() == current {
+                continue;
+            }
             // A worker catches every panic a plan raises and aborts the process on a start
             // handler's, so a join failure has no payload worth reporting from a destructor.
             let _ = handle.join();
@@ -626,6 +656,10 @@ impl Drop for Pool {
 }
 
 static DEFAULT: OnceLock<Pool> = OnceLock::new();
+
+/// Serializes the one build of the default pool: the first parallel work and an explicit
+/// configuration race to start it, and only the winner starts threads.
+static DEFAULT_STARTUP: Mutex<()> = Mutex::new(());
 
 /// The host's thread count, read once: the lookup can read cgroup files.
 fn default_threads() -> usize {
@@ -652,6 +686,11 @@ fn start_default() -> Result<&'static Pool, PoolError> {
     if let Some(pool) = DEFAULT.get() {
         return Ok(pool);
     }
+    let _startup = lock(&DEFAULT_STARTUP);
+    if let Some(pool) = DEFAULT.get() {
+        return Ok(pool);
+    }
+    // A failed build leaves the default unset, so a later call tries again.
     let pool = Pool::builder().build()?;
     Ok(DEFAULT.get_or_init(|| pool))
 }
@@ -698,6 +737,10 @@ pub(crate) fn run_region(total: usize, body: &Body<'_>) {
     if total == 0 {
         return;
     }
+    // Every route below runs the body marked busy, the owner's share included, so whether a
+    // `broadcast` inside a chunk is refused does not depend on which thread ran the chunk.
+    let marked = |claimer: &Claimer<'_>| busy::run_busy(|| body(claimer));
+    let body: &Body<'_> = &marked;
     if let Some((shared, _)) = current_worker() {
         shared.run_on_worker(total, body);
     } else if let Some(pool) = default_pool()
@@ -717,7 +760,8 @@ pub(crate) fn run_region(total: usize, body: &Body<'_>) {
 ///
 /// It cannot deadlock from a worker: the caller never waits for `b` unless `b` is already
 /// running on another thread, and a thread that runs `b` waits for nothing the caller holds.
-/// A panic in either is resumed on the caller after both have finished, `a`'s first.
+/// An unwinding panic in either is resumed on the caller after both have finished, `a`'s
+/// first; under `panic = "abort"` a panic ends the process at once.
 ///
 /// # Panics
 ///
@@ -750,7 +794,8 @@ where
     if shared.threads == 1 || shared.idle.load(Ordering::Relaxed) == 0 {
         return crate::in_place::join(a, b);
     }
-    let job = StackJob::new(b);
+    // `b` runs marked busy whichever thread takes it.
+    let job = StackJob::new(move || busy::run_busy(b));
     let queued = job.job_ref();
     shared.push_local(index, queued);
     let left = catch_unwind(AssertUnwindSafe(a));
@@ -789,30 +834,34 @@ pub fn broadcast<R: Send>(f: impl Fn(usize) -> R + Sync) -> Result<Vec<R>, PoolE
 }
 
 fn broadcast_dyn<R: Send>(f: &(dyn Fn(usize) -> R + Sync)) -> Result<Vec<R>, PoolError> {
-    let Some((shared, me)) = current_worker() else {
-        return match default_pool() {
-            Some(pool) => pool.shared.ship(|| broadcast_dyn(f)),
-            None => Ok(vec![f(0)]),
-        };
-    };
+    // Checked before anything else, so the refusal does not depend on whether this thread
+    // is a worker or on how many workers there are.
     if busy::is_busy() {
         return Err(PoolError::BroadcastInsidePlan);
     }
+    let Some((shared, me)) = current_worker() else {
+        return match default_pool() {
+            Some(pool) => pool.shared.ship(|| broadcast_dyn(f)),
+            None => Ok(vec![busy::run_busy(|| f(0))]),
+        };
+    };
     // Liveness: the gate holder waits only for every other worker to take its directed copy
     // and finish `f`. A worker idle in `next_work` or waiting for the gate takes the copy.
     // A worker running other work returns to one of those: that work is a chunk, a joined
     // closure or a plan this worker owns, none of which may broadcast (they are busy), and
-    // each completes by running its own chunks and jobs. `f` runs busy too, so a helper
-    // inside it never waits for the gate. Only an `install` closure that blocks outside the
-    // pool can hold a worker away, as with any closure that never returns.
+    // each completes by running its own chunks and jobs. `f` runs busy too, on any number of
+    // workers, so a broadcast inside it is refused instead of waiting for the gate its own
+    // thread holds. Only an `install` closure that blocks outside the pool can hold a worker
+    // away, as with any closure that never returns.
     let _gate = shared.enter_broadcast(me);
-    let slots: Vec<Mutex<Option<R>>> = (0..shared.threads).map(|_| Mutex::new(None)).collect();
+    // Dropped with its values under `catch_unwind` if `f` panics, so a result whose
+    // destructor panics cannot start a second unwind.
+    let slots = Slots::new(shared.threads);
     let body = |claimer: &Claimer<'_>| {
         if claimer.claim().is_some()
             && let Some(index) = current_thread_index()
         {
-            let value = f(index);
-            *lock(&slots[index]) = Some(value);
+            slots.put(index, busy::run_busy(|| f(index)));
         }
     };
     let payload = scoped(shared.threads, &body, |region| {
@@ -822,5 +871,5 @@ fn broadcast_dyn<R: Send>(f: &(dyn Fn(usize) -> R + Sync)) -> Result<Vec<R>, Poo
     if let Some(payload) = payload {
         resume_unwind(payload);
     }
-    Ok(slots.into_iter().map(finished).collect())
+    Ok(slots.into_vec())
 }

@@ -14,5 +14,5 @@
 /// [`current_num_threads`]: crate::current_num_threads
 #[must_use]
 pub fn chunk_len_for_threads(len: usize, threads: usize, min_chunk: usize) -> usize {
-    (len / (threads.max(1) * 4)).max(min_chunk)
+    (len / threads.max(1) / 4).max(min_chunk)
 }

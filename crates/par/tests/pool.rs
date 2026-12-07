@@ -545,24 +545,43 @@ fn concurrent_broadcasts(workers: usize, callers: usize, rounds: usize) {
         std::thread::sleep(std::time::Duration::from_micros(300));
         index
     };
-    std::thread::scope(|scope| {
-        for caller in 0..callers {
-            let (pool, start, expected) = (&pool, &start, &expected);
-            scope.spawn(move || {
-                for _ in 0..rounds {
-                    start.wait();
-                    let seen = if caller % 2 == 0 {
-                        pool.broadcast(slow).expect("outside every plan")
-                    } else {
-                        pool.install(|| purrdf_par::broadcast(slow))
-                            .expect("install")
-                            .expect("inside install, outside every plan")
-                    };
-                    assert_eq!(&seen, expected);
-                }
-            });
-        }
+    // A caller that sees a wrong result still takes part in every round's barrier and
+    // reports its first failure after the scope joins, so a failure is reported, not a hang.
+    let failures: Vec<Option<String>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..callers)
+            .map(|caller| {
+                let (pool, start, expected) = (&pool, &start, &expected);
+                scope.spawn(move || {
+                    let mut first_failure = None;
+                    for round in 0..rounds {
+                        start.wait();
+                        let seen = if caller % 2 == 0 {
+                            pool.broadcast(slow).map_err(|error| error.to_string())
+                        } else {
+                            pool.install(|| purrdf_par::broadcast(slow))
+                                .map_err(|error| error.to_string())
+                                .and_then(|inner| inner.map_err(|error| error.to_string()))
+                        };
+                        let outcome = match seen {
+                            Ok(seen) if &seen == expected => None,
+                            Ok(seen) => Some(format!("round {round}: got {seen:?}")),
+                            Err(error) => Some(format!("round {round}: {error}")),
+                        };
+                        first_failure = first_failure.or(outcome);
+                    }
+                    first_failure
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("a caller does not panic"))
+            .collect()
     });
+    assert!(
+        failures.iter().all(Option::is_none),
+        "broadcast failures: {failures:?}"
+    );
 }
 
 #[test]
@@ -644,4 +663,224 @@ fn try_map_chunks_matches_map_chunks_and_refuses_an_unallocatable_plan() {
     });
     assert!(refused.is_err());
     assert_eq!(ran.load(Ordering::Relaxed), 0);
+}
+
+/// A value whose destructor panics: dropping it during an unwind would abort the process
+/// unless the crate disposes of it under `catch_unwind`.
+struct PanicsOnDrop;
+
+impl Drop for PanicsOnDrop {
+    fn drop(&mut self) {
+        std::panic::resume_unwind(Box::new("drop"));
+    }
+}
+
+/// When one closure of a `join` panics and the other returns a value whose destructor
+/// panics, the closure's panic still reaches the caller: the returned value is dropped under
+/// `catch_unwind`, not during the unwind. Both orders, in place and on a worker.
+#[test]
+fn join_resumes_the_panic_when_the_other_result_panics_on_drop() {
+    let first_panics = || {
+        purrdf_par::join(
+            || -> PanicsOnDrop { std::panic::resume_unwind(Box::new("first")) },
+            || PanicsOnDrop,
+        )
+        .0
+    };
+    let second_panics = || {
+        purrdf_par::join(
+            || PanicsOnDrop,
+            || -> PanicsOnDrop { std::panic::resume_unwind(Box::new("second")) },
+        )
+        .0
+    };
+    let pool = Pool::new(3).expect("the pool starts");
+    for (run, expected) in [
+        (&first_panics as &(dyn Fn() -> PanicsOnDrop + Sync), "first"),
+        (&second_panics, "second"),
+    ] {
+        let payload = catch_unwind(AssertUnwindSafe(run))
+            .err()
+            .expect("a closure panicked");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&expected));
+        let payload = pool
+            .install(|| catch_unwind(AssertUnwindSafe(run)).err())
+            .expect("install")
+            .expect("a closure panicked");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&expected));
+    }
+}
+
+/// Results already produced when a chunk panics are dropped without aborting even if their
+/// destructor panics, and the chunk's panic is the one the caller sees; a plan whose chunks
+/// all succeed returns its results untouched. The same holds for the per-worker results of a
+/// broadcast.
+#[test]
+fn a_panic_in_a_chunk_or_broadcast_disposes_finished_results_safely() {
+    let items: Vec<usize> = (0..64).collect();
+    let pool = Pool::new(4).expect("the pool starts");
+    let outcome = pool
+        .install(|| {
+            catch_unwind(AssertUnwindSafe(|| {
+                purrdf_par::map_chunks(&items, 1, |index, _| {
+                    assert!(index != 63, "last chunk failed");
+                    std::thread::sleep(std::time::Duration::from_micros(50));
+                    PanicsOnDrop
+                })
+                .len()
+            }))
+        })
+        .expect("install");
+    let payload = outcome.expect_err("a chunk panicked");
+    assert!(
+        payload
+            .downcast_ref::<&str>()
+            .is_some_and(|message| message.contains("last chunk failed")),
+        "the chunk's own panic reaches the caller"
+    );
+
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        pool.broadcast(|index| {
+            assert!(index != 2, "worker two failed");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            PanicsOnDrop
+        })
+    }));
+    let payload = outcome.err().expect("a broadcast closure panicked");
+    assert!(
+        payload
+            .downcast_ref::<&str>()
+            .is_some_and(|message| message.contains("worker two failed")),
+        "the broadcast closure's own panic reaches the caller"
+    );
+
+    let fine = pool.broadcast(|index| index * 2).expect("outside a plan");
+    assert_eq!(fine, vec![0, 2, 4, 6]);
+}
+
+/// A broadcast from inside a chunk or the second closure of a `join` is refused on every
+/// route: a pool of one worker (where the broadcast would wait for a gate its own thread
+/// holds), a `join` whose second closure runs in place or on another worker, and a plan
+/// that runs on the caller outside every pool. The neighbouring valid calls, a broadcast
+/// from outside a plan and from the first closure of a `join`, run.
+#[test]
+fn a_broadcast_inside_a_plan_is_refused_on_every_route() {
+    let refused = |result: Result<Vec<usize>, PoolError>| {
+        matches!(result, Err(PoolError::BroadcastInsidePlan))
+    };
+
+    let single = Pool::new(1).expect("the pool starts");
+    let nested = single
+        .broadcast(|_| purrdf_par::broadcast(|index| index))
+        .expect("the outer broadcast runs");
+    assert!(nested.into_iter().all(refused), "refused, not deadlocked");
+    assert_eq!(
+        single.broadcast(|index| index).expect("outside a plan"),
+        vec![0]
+    );
+
+    let pool = Pool::new(4).expect("the pool starts");
+    for _ in 0..200 {
+        let (first, second) = pool
+            .install(|| {
+                purrdf_par::join(
+                    || purrdf_par::broadcast(|index| index),
+                    || purrdf_par::broadcast(|index| index),
+                )
+            })
+            .expect("install");
+        assert_eq!(
+            first.expect("the first closure may broadcast"),
+            vec![0, 1, 2, 3]
+        );
+        assert!(refused(second), "the second closure never may");
+    }
+
+    let (first, second) = purrdf_par::join(
+        || purrdf_par::broadcast(|index| index),
+        || purrdf_par::broadcast(|index| index),
+    );
+    assert!(first.is_ok(), "the first closure may broadcast");
+    assert!(refused(second), "the second closure never may");
+
+    let chunk_refused = AtomicUsize::new(0);
+    purrdf_par::for_each_index(1, |_| {
+        if refused(purrdf_par::broadcast(|index| index)) {
+            chunk_refused.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    assert_eq!(chunk_refused.load(Ordering::Relaxed), 1);
+    assert!(purrdf_par::broadcast(|index| index).is_ok());
+}
+
+/// A pool size no allocator can hold is a typed refusal before any thread starts, and a
+/// neighbouring small pool still builds.
+#[test]
+fn an_unrepresentable_pool_size_is_a_typed_refusal() {
+    assert!(matches!(
+        Pool::new(usize::MAX),
+        Err(PoolError::Allocation(_))
+    ));
+    assert_eq!(Pool::new(2).expect("a small pool builds").threads(), 2);
+}
+
+/// The footprint of `try_map_chunks` covers the slots and the result and is `None` exactly
+/// when the plan is one `try_map_chunks` refuses.
+#[test]
+fn the_try_map_chunks_footprint_covers_slots_and_result() {
+    let small = purrdf_par::try_map_chunks_footprint::<u64>(1000, 7).expect("a small plan fits");
+    let chunks = 1000_usize.div_ceil(7);
+    assert!(small >= chunks * 2 * size_of::<u64>());
+    assert_eq!(
+        purrdf_par::try_map_chunks_footprint::<u64>(1000, 0),
+        purrdf_par::try_map_chunks_footprint::<u64>(1000, 1),
+        "a zero chunk length is read as one"
+    );
+    assert_eq!(purrdf_par::try_map_chunks_footprint::<()>(0, 1), Some(0));
+    assert_eq!(
+        purrdf_par::try_map_chunks_footprint::<()>(usize::MAX, 1),
+        None
+    );
+}
+
+/// Chunk geometry stays exact at the top of the index range: a thread count no host has does
+/// not overflow the plan, and a chunk that ends past the end of a slice of `usize::MAX`
+/// zero-sized items is clamped instead of overflowing; ordinary sizes are unchanged.
+#[test]
+fn chunk_geometry_does_not_overflow_at_the_top_of_the_range() {
+    assert_eq!(purrdf_par::chunk_len_for_threads(1000, usize::MAX, 1), 1);
+    assert_eq!(purrdf_par::chunk_len_for_threads(1000, 4, 1), 62);
+    assert_eq!(purrdf_par::chunk_len_for_threads(1000, 0, 1), 250);
+    // SAFETY: a slice of zero-sized items occupies no memory, so a dangling, aligned
+    // pointer is valid for any length up to `usize::MAX`.
+    let huge: &[()] = unsafe {
+        std::slice::from_raw_parts(std::ptr::NonNull::<()>::dangling().as_ptr(), usize::MAX)
+    };
+    let half = 1_usize << (usize::BITS - 1);
+    let lengths = purrdf_par::map_chunks(huge, half, |index, chunk| (index, chunk.len()));
+    assert_eq!(lengths, vec![(0, half), (1, usize::MAX - half)]);
+}
+
+/// A plan of `usize::MAX` chunks whose first chunk stops it hands each index out at most
+/// once: with several helpers claiming after the stop, a wrapped counter would run index
+/// zero again.
+#[test]
+fn a_plan_of_usize_max_chunks_runs_each_index_at_most_once() {
+    // SAFETY: as above, a slice of zero-sized items needs no memory.
+    let huge: &[()] = unsafe {
+        std::slice::from_raw_parts(std::ptr::NonNull::<()>::dangling().as_ptr(), usize::MAX)
+    };
+    let runs_of_zero = AtomicUsize::new(0);
+    for pool in pools() {
+        pool.install(|| {
+            purrdf_par::for_each_until(huge, |index, ()| {
+                if index == 0 {
+                    runs_of_zero.fetch_add(1, Ordering::SeqCst);
+                }
+                ControlFlow::Break(())
+            });
+        })
+        .expect("install");
+        assert_eq!(runs_of_zero.swap(0, Ordering::SeqCst), 1);
+    }
 }

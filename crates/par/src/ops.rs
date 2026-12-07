@@ -7,7 +7,9 @@
 //! the input length and a chunk length, lets the participating threads claim chunk indexes
 //! from one counter, and writes each chunk's result into that chunk's own slot. The result
 //! is read back in chunk order, so it is the value a single thread computes in a loop
-//! whatever the thread count or the order threads happen to finish in.
+//! whatever the order threads happen to finish in. It does not depend on the thread count
+//! when each chunk's value depends only on the chunk, which holds for every operation here
+//! except where [`map_chunks_init`] says otherwise.
 
 use core::ops::ControlFlow;
 use std::collections::TryReserveError;
@@ -27,7 +29,9 @@ fn chunk_count(len: usize, chunk_len: usize) -> usize {
 /// The `index`th chunk of `items`.
 fn chunk_of<T>(items: &[T], chunk_len: usize, index: usize) -> &[T] {
     let start = index * chunk_len;
-    &items[start..(start + chunk_len).min(items.len())]
+    // Clamped before the addition: a plan over a slice of zero-sized items can be long enough
+    // for `start + chunk_len` to overflow.
+    &items[start..start + chunk_len.min(items.len() - start)]
 }
 
 /// Run `f` on each index in `0..count`, each exactly once, on any of the pool's threads.
@@ -99,6 +103,9 @@ pub fn map_chunks<T: Sync, R: Send>(
 /// per-chunk slots or the result cannot be allocated. The values and their order are those of
 /// [`map_chunks`].
 ///
+/// Both allocations are made before any chunk runs, and both are live together while the
+/// chunks run; [`try_map_chunks_footprint`] is their combined size.
+///
 /// # Errors
 ///
 /// [`TryReserveError`] when the slots or the result vector cannot be reserved; no chunk has
@@ -114,11 +121,28 @@ pub fn try_map_chunks<T: Sync, R: Send>(
 ) -> Result<Vec<R>, TryReserveError> {
     let chunk_len = chunk_len.max(1);
     let count = chunk_count(items.len(), chunk_len);
+    let mut out = Vec::new();
+    out.try_reserve_exact(count)?;
     let slots = Slots::try_new(count)?;
     for_each_index(count, |index| {
         slots.put(index, f(index, chunk_of(items, chunk_len, index)));
     });
-    slots.try_into_vec()
+    out.extend(slots.finished());
+    Ok(out)
+}
+
+/// The bytes [`try_map_chunks`] allocates, at its peak, to map `len` items in chunks of
+/// `chunk_len` into values of type `R`: the per-chunk slots plus the result vector, which are
+/// live together while the chunks run. A caller that admits memory charges this before the
+/// call. A chunk length of zero is read as one.
+///
+/// `None` when the total does not fit in `usize`, which is a plan [`try_map_chunks`] refuses.
+#[must_use]
+pub fn try_map_chunks_footprint<R>(len: usize, chunk_len: usize) -> Option<usize> {
+    let count = chunk_count(len, chunk_len);
+    let slots = count.checked_mul(Slots::<R>::SLOT_BYTES)?;
+    let result = count.checked_mul(size_of::<R>())?;
+    slots.checked_add(result)
 }
 
 /// [`map_chunks`] with a state built by `init` on each participating thread, the first time
@@ -224,13 +248,10 @@ pub fn map_mut<T: Send, R: Send>(items: &mut [T], f: impl Fn(&mut T) -> R + Sync
 /// operating system refuses a worker thread; call [`init`](crate::init) at startup to get
 /// that failure as an error instead.
 pub fn for_each<T: Sync>(items: &[T], f: impl Fn(&T) + Sync) {
-    drop(map_chunks(
-        items,
-        auto_chunk_len(items.len()),
-        |_, chunk| {
-            chunk.iter().for_each(&f);
-        },
-    ));
+    let chunk_len = auto_chunk_len(items.len()).max(1);
+    for_each_index(chunk_count(items.len(), chunk_len), |index| {
+        chunk_of(items, chunk_len, index).iter().for_each(&f);
+    });
 }
 
 /// The chunk length [`map`] and its relatives use: about four chunks per thread.

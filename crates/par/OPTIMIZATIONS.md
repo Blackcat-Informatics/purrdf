@@ -2,9 +2,10 @@
 # Optimizing with `purrdf-par`
 
 The crate is the one worker pool in the workspace: fixed chunk plans, `join`,
-an ordered parallel sort and `broadcast`, with an inline path on `wasm32`. Every
-operation returns what a single thread computes in a loop; see the
-[crate README](README.md) for the full contract.
+an ordered parallel sort and `broadcast`, with an inline path on `wasm32`. Plan
+operations, `join` and the sort return what a single thread computes in a loop,
+independently of the thread count when the callbacks do not observe the pool; see
+the [crate README](README.md) for the full contract.
 
 ## Automatic
 
@@ -18,7 +19,8 @@ operation returns what a single thread computes in a loop; see the
 - **One-chunk plans run in place.** A plan of a single chunk on the default
   pool with no start handler runs on the calling thread, with no handoff.
 - **Allocation-free `join` and sort.** `join` queues a reference to a job in the
-  caller's frame, and `sort_unstable_by` sorts in place; neither allocates.
+  caller's frame, and `sort_unstable_by` sorts in place; in steady state, after the
+  pool has started, neither allocates.
 - **Spin before park.** A thread waiting for a `join` job, a plan's last chunks
   or new work polls briefly before it parks, because the wait is usually shorter
   than a park and wake.

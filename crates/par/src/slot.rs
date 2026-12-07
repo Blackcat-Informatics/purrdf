@@ -23,9 +23,28 @@ pub(crate) fn finished<T>(slot: Mutex<Option<T>>) -> T {
 }
 
 /// One slot per chunk, each written by exactly the thread that ran that chunk.
+///
+/// Dropping the slots drops the values stored so far under `catch_unwind`: the usual way
+/// slots are dropped with values in them is a plan whose chunk panicked, where a value whose
+/// destructor panics would otherwise start a second unwind and abort. The payload of such a
+/// destructor's panic is leaked.
 pub(crate) struct Slots<R>(Vec<Mutex<Option<R>>>);
 
+impl<R> Drop for Slots<R> {
+    fn drop(&mut self) {
+        // One value at a time: a container that drops its elements in one go would keep
+        // dropping the rest while the first destructor's panic unwinds, and a second
+        // destructor panic there aborts even inside `catch_unwind`.
+        for slot in core::mem::take(&mut self.0) {
+            crate::in_place::dispose(slot);
+        }
+    }
+}
+
 impl<R> Slots<R> {
+    /// The bytes one slot occupies.
+    pub(crate) const SLOT_BYTES: usize = size_of::<Mutex<Option<R>>>();
+
     pub(crate) fn new(chunks: usize) -> Self {
         Self((0..chunks).map(|_| Mutex::new(None)).collect())
     }
@@ -45,15 +64,11 @@ impl<R> Slots<R> {
 
     /// The results in chunk order.
     pub(crate) fn into_vec(self) -> Vec<R> {
-        self.0.into_iter().map(finished).collect()
+        self.finished().collect()
     }
 
-    /// As [`into_vec`](Self::into_vec), refusing with the allocator's error instead of
-    /// aborting.
-    pub(crate) fn try_into_vec(self) -> Result<Vec<R>, TryReserveError> {
-        let mut out = Vec::new();
-        out.try_reserve_exact(self.0.len())?;
-        out.extend(self.0.into_iter().map(finished));
-        Ok(out)
+    /// The results in chunk order, as an iterator over the emptied slots.
+    pub(crate) fn finished(mut self) -> impl Iterator<Item = R> {
+        core::mem::take(&mut self.0).into_iter().map(finished)
     }
 }

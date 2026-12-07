@@ -30,7 +30,6 @@ use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
-use super::busy;
 use crate::claim::{Body, Claimer};
 use crate::slot::lock;
 
@@ -126,8 +125,6 @@ impl Region {
     /// Run the body once, recording a panic and cancelling the remaining chunks.
     fn run(&self) {
         let claimer = Claimer::new(&self.next, self.total);
-        // A one-chunk plan is a handoff (`install`), and nothing waits on this thread for it.
-        let _busy = (self.total > 1).then(busy::enter);
         // SAFETY: the owner calls this inside `scoped`, which has not returned; a helper
         // calls it between registering and deregistering in `participate`, and `scoped`
         // does not return while a helper is registered. Either way the body is live.

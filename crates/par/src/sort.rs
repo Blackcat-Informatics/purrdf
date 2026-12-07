@@ -23,6 +23,10 @@ const SPLIT_FLOOR: usize = 2 * 1024;
 /// standard library's `sort_unstable_by`. Input already in order, or strictly reversed, is
 /// settled in one pass.
 ///
+/// Called from a thread outside every pool, the sort's scans and its first partition, and so
+/// the first calls to `compare`, run on the calling thread; only the halves it splits off run
+/// on the pool's workers.
+///
 /// # Panics
 ///
 /// Resumes a panic raised by a closure, after the running chunks finish. Called from a
