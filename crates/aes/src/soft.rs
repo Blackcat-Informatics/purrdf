@@ -536,11 +536,17 @@ pub(crate) fn partial_block(rest: &[u8]) -> Block {
 /// Writes the first `rest.len()` bytes of `block` into `rest` (fewer than
 /// sixteen), by the same overlapping fixed-width stores.
 #[cfg_attr(
-    not(any(
-        target_arch = "x86_64",
-        all(target_arch = "aarch64", target_endian = "little")
-    )),
-    expect(dead_code, reason = "only the hardware kernels write a partial block")
+    all(
+        not(any(
+            target_arch = "x86_64",
+            all(target_arch = "aarch64", target_endian = "little")
+        )),
+        not(test)
+    ),
+    expect(
+        dead_code,
+        reason = "only the hardware kernels write a partial block; the unit tests also call it"
+    )
 )]
 pub(crate) fn put_partial(rest: &mut [u8], block: &Block) {
     let n = rest.len();
