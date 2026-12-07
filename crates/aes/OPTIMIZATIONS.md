@@ -38,8 +38,8 @@ Guidance for AES-256-GCM and AES-256-GCM-SIV throughput and latency. The
 - **Key expansion** uses `aesenclast` on a broadcast word instead of
   `aeskeygenassist`, which is microcoded and slow on current processors.
 - **Compact portable schedule.** The bit-sliced round keys are sixteen bits per
-  plane, replicated when applied, so a key value is about 250 bytes on every
-  path.
+  plane, replicated when applied, so the portable round-key schedule is about
+  250 bytes; the hardware schedules hold the 240 round-key bytes.
 - **No allocation, no threads.** Encryption is in place. The crate allocates
   nothing, reads no clock or randomness, and builds for
   `wasm32-unknown-unknown`, where only the portable path exists.
@@ -79,8 +79,10 @@ cipher.decrypt_in_place_detached(&nonce, aad, &mut frame, &tag)?;
 
 ## Minimum memory
 
-A key value holds the expanded round keys (240 bytes) and the hash-key powers
-(128 bytes), about 400 bytes with the discriminant and vector alignment, overwritten on drop. A seal
+An `Aes256Gcm` value holds the round-key schedule (about 250 bytes) and the
+hash-key powers (128 bytes), about 400 bytes with the discriminant and vector
+alignment. An `Aes256GcmSiv` value holds only the key-generating key's
+schedule, about 250 bytes. Both overwrite what they hold on drop. A seal
 or open needs no heap and a small fixed stack frame (the round keys and powers
 as registers or spills). GCM-SIV derives a second 380-byte pair per call on the
 stack. Buffers are processed in place.
