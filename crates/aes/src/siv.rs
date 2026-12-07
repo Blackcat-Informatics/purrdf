@@ -16,7 +16,10 @@ use crate::{KEY_LEN, NONCE_LEN, TAG_LEN};
 ///
 /// Each nonce derives its own message-authentication and message-encryption
 /// keys (RFC 8452 section 4), so a repeated nonce discloses only whether the
-/// same message was sealed twice.
+/// same plaintext and associated data were sealed twice. Misuse resistance
+/// covers accidental nonce reuse; it is not a license to reuse nonces on
+/// purpose (RFC 8452 section 9), so callers still choose each nonce to be
+/// unique.
 pub struct Aes256GcmSiv {
     master: Keys,
 }
