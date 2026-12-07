@@ -19,22 +19,22 @@ Guidance for AES-256-GCM and AES-256-GCM-SIV throughput and latency. The
   its blocks in registers. Building a block from bytes and loading it as a
   vector defeats store forwarding, so these kernels build counter and nonce
   blocks from words.
-- **Interleaving.** Eight counter blocks are in flight on the 128-bit path and
-  sixteen on the VAES path, so the AES latency is hidden. GHASH and POLYVAL sum
+- **Interleaving.** On x86-64, eight counter blocks are in flight on the 128-bit
+  path and sixteen on the VAES path, so the AES latency is hidden. GHASH and POLYVAL sum
   the products of eight blocks against precomputed powers of the hash key and
   reduce once per group.
-- **Short messages hash as one group.** GCM-SIV messages of up to eight blocks
-  (associated data, plaintext and the length block together) take one
-  reduction.
+- **Short messages hash as one group.** On x86-64, GCM-SIV messages of up to
+  eight blocks (associated data, plaintext and the length block together) take
+  one reduction.
 - **Lazy powers on x86.** An x86 key stores `h` to `h^4`. A hash over more than
   four blocks derives `h^5` to `h^8` in registers, so a key used for one short
   frame does not pay for them. An Arm key stores all eight powers, and the
   portable path stores only `h`.
 - **Aligned keys.** The round keys and hash-key powers sit on 16-byte
-  boundaries, so whole-vector loads never straddle a cache line. A short
-  message loads keys where it uses them and holds none across the kernel's
-  calls, and folds the length block, the last partial blocks and the text tail
-  into one reduction when the text has no whole block.
+  boundaries, so whole-vector loads never straddle a cache line. On x86-64, a
+  short message loads keys where it uses them and holds none across the
+  kernel's calls, and folds the length block, the last partial blocks and the
+  text tail into one reduction when the text has no whole block.
 - **Key expansion** uses `aesenclast` on a broadcast word instead of
   `aeskeygenassist`, which is microcoded and slow on current processors.
 - **Compact portable schedule.** The bit-sliced round keys are sixteen bits per

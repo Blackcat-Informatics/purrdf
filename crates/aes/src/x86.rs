@@ -806,7 +806,8 @@ impl Cpu {
         }
     }
 
-    /// The eight descending powers `h^8 .. h^1` in the `dot` sense.
+    /// The eight power slots in the `dot` sense: `h^4 .. h^1` in the four high
+    /// slots, and the four low slots zero until a long hash derives `h^8 .. h^5`.
     pub(crate) fn powers(self, h: &Block) -> [u8; 128] {
         // SAFETY: a `Cpu` exists only after `detect` found every feature the
         // kernels enable.

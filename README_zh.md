@@ -483,6 +483,7 @@ RDF/JS 形态的 API 还暴露 SPARQL、SHACL、推理、投影与静态的 RDF 
 | [`purrdf-ed25519`](./crates/ed25519/) | Ed25519 签名与严格验证。 |
 | [`purrdf-aes`](./crates/aes/) | AES-256-GCM 与 AES-256-GCM-SIV 认证加密。 |
 | [`purrdf-stack`](./crates/stack/) | 原生/WASM 栈准入。 |
+| [`purrdf-par`](./crates/par/) | 结构化并行：线程池、分块计划、join 与有序排序。 |
 | [`purrdf-wasm`](./crates/rdf-wasm/) | 面向 JavaScript 的引擎与 ESM 绑定。 |
 | [`purrdf-testkit`](./crates/testkit/) | 已发布的开发库：黄金文件、性质与基准测试框架。 |
 | [`purrdf-alloc-probe`](./crates/alloc-probe/) | 已发布的开发库：分配度量。 |
