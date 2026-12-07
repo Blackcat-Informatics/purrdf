@@ -34,7 +34,6 @@ use core::arch::x86_64::{
 
 use purrdf_hash::SecretArray;
 
-use crate::soft::Counter;
 use crate::{Block, NONCE_LEN, ROUND_KEY_BYTES};
 
 /// Proof that the processor runs AES-NI, `pclmulqdq`, SSSE3 and SSE4.1.
@@ -405,56 +404,6 @@ fn absorb_run<const REVERSED: bool>(powers: &[__m128i; 8], state: &mut __m128i, 
     }
 }
 
-/// The starting counter vector: for GCM the byte-reversed block, so that the
-/// big-endian counter becomes the little-endian low word an integer add steps.
-#[inline]
-#[target_feature(enable = "ssse3")]
-fn counter_vector<const GCM: bool>(start: &Block) -> __m128i {
-    let block = load(start);
-    if GCM {
-        _mm_shuffle_epi8(block, reverse_mask())
-    } else {
-        block
-    }
-}
-
-#[target_feature(enable = "aes,pclmulqdq,ssse3,sse4.1")]
-fn ctr_impl<const GCM: bool>(rk: &[u8; ROUND_KEY_BYTES], start: &Block, data: &mut [u8]) {
-    let rk = load_keys(rk);
-    let mut counter = counter_vector::<GCM>(start);
-    let mut state = _mm_setzero_si128();
-    let powers = [state; 8];
-    let (blocks, tail) = data.as_chunks_mut::<16>();
-    run::<false, false, GCM>(&rk, &powers, &mut counter, &mut state, blocks);
-    if !tail.is_empty() {
-        let mut last = crate::soft::partial_block(tail);
-        run::<false, false, GCM>(
-            &rk,
-            &powers,
-            &mut counter,
-            &mut state,
-            core::slice::from_mut(&mut last),
-        );
-        crate::soft::put_partial(tail, &last);
-    }
-}
-
-#[target_feature(enable = "aes,pclmulqdq,ssse3,sse4.1")]
-fn gcm_impl<const ENC: bool>(
-    rk: &[u8; ROUND_KEY_BYTES],
-    powers: &[u8; 128],
-    start: &Block,
-    state: &mut Block,
-    blocks: &mut [Block],
-) {
-    let rk = load_keys(rk);
-    let powers = load_powers(powers, blocks.len());
-    let mut counter = counter_vector::<true>(start);
-    let mut hash = load(state);
-    run::<ENC, true, true>(&rk, &powers, &mut counter, &mut hash, blocks);
-    store(state, hash);
-}
-
 /// One whole GCM message in a single kernel, so the round keys and powers load
 /// once and the mask `E(J0)` runs beside the data instead of after it: the
 /// associated data, the blocks, the padded tail and the length block, then the
@@ -799,14 +748,6 @@ fn store_powers(h: __m128i, out: &mut [u8; 128]) {
     }
 }
 
-#[target_feature(enable = "pclmulqdq,ssse3,sse2")]
-fn absorb_impl<const REVERSED: bool>(powers: &[u8; 128], state: &mut Block, blocks: &[Block]) {
-    let powers = load_powers(powers, blocks.len());
-    let mut hash = load(state);
-    absorb_run::<REVERSED>(&powers, &mut hash, blocks);
-    store(state, hash);
-}
-
 impl Cpu {
     /// The FIPS 197 key expansion.
     pub(crate) fn expand(self, key: &[u8; 32]) -> SecretArray<u8, ROUND_KEY_BYTES> {
@@ -821,43 +762,6 @@ impl Cpu {
         unsafe { encrypt_impl(rk, blocks) }
     }
 
-    pub(crate) fn ctr(
-        self,
-        layout: Counter,
-        rk: &[u8; ROUND_KEY_BYTES],
-        start: &Block,
-        data: &mut [u8],
-    ) {
-        // SAFETY: a `Cpu` exists only after `detect` found every feature the
-        // kernels enable.
-        unsafe {
-            match layout {
-                Counter::Gcm => ctr_impl::<true>(rk, start, data),
-                Counter::Siv => ctr_impl::<false>(rk, start, data),
-            }
-        }
-    }
-
-    /// Counter mode fused with GHASH over the ciphertext of whole blocks.
-    pub(crate) fn gcm(
-        self,
-        encrypt: bool,
-        rk: &[u8; ROUND_KEY_BYTES],
-        powers: &[u8; 128],
-        start: &Block,
-        state: &mut Block,
-        blocks: &mut [Block],
-    ) {
-        // SAFETY: as for `ctr`.
-        unsafe {
-            if encrypt {
-                gcm_impl::<true>(rk, powers, start, state, blocks);
-            } else {
-                gcm_impl::<false>(rk, powers, start, state, blocks);
-            }
-        }
-    }
-
     /// A whole GCM-SIV message under the key-generating key whose round keys
     /// are `master`. `tag` is the tag to open when decrypting and is overwritten
     /// with the tag the message computes; `frame` is the nonce and the associated
@@ -870,7 +774,8 @@ impl Cpu {
         buffer: &mut [u8],
         tag: &mut Block,
     ) {
-        // SAFETY: as for `ctr`.
+        // SAFETY: a `Cpu` exists only after `detect` found every feature the
+        // kernels enable.
         *tag = unsafe {
             if encrypt {
                 siv_impl::<true>(master, nonce, aad, buffer, tag)
@@ -890,7 +795,8 @@ impl Cpu {
         aad: &[u8],
         buffer: &mut [u8],
     ) -> Block {
-        // SAFETY: as for `ctr`.
+        // SAFETY: a `Cpu` exists only after `detect` found every feature the
+        // kernels enable.
         unsafe {
             if encrypt {
                 message_impl::<true>(rk, powers, nonce, aad, buffer)
@@ -902,31 +808,15 @@ impl Cpu {
 
     /// The eight descending powers `h^8 .. h^1` in the `dot` sense.
     pub(crate) fn powers(self, h: &Block) -> [u8; 128] {
-        // SAFETY: as for `ctr`.
+        // SAFETY: a `Cpu` exists only after `detect` found every feature the
+        // kernels enable.
         unsafe { powers_impl(h) }
-    }
-
-    pub(crate) fn absorb(
-        self,
-        reversed: bool,
-        powers: &[u8; 128],
-        state: &mut Block,
-        blocks: &[Block],
-    ) {
-        // SAFETY: as for `ctr`.
-        unsafe {
-            if reversed {
-                absorb_impl::<true>(powers, state, blocks);
-            } else {
-                absorb_impl::<false>(powers, state, blocks);
-            }
-        }
     }
 }
 
 /// Proof that the processor also runs VAES, `vpclmulqdq` and AVX2.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Vaes(pub(crate) Cpu);
+pub(crate) struct Vaes(Cpu);
 
 impl Vaes {
     pub(crate) fn detect() -> Option<Self> {
@@ -936,22 +826,28 @@ impl Vaes {
             && std::is_x86_feature_detected!("avx2"))
         .then_some(Self(cpu))
     }
+
+    /// The 128-bit path's proof, which VAES hardware also carries.
+    pub(crate) const fn cpu(self) -> Cpu {
+        self.0
+    }
 }
 
 // ---- the wide kernels: two blocks per 256-bit register --------------------
 
 #[inline]
+#[target_feature(enable = "avx")]
 fn load32(bytes: &[u8; 32]) -> __m256i {
-    // SAFETY: `bytes` refers to thirty-two readable bytes and the load has no
-    // alignment requirement; the caller's `avx` target feature is enabled by
-    // every function that reaches here.
+    // SAFETY: `bytes` refers to thirty-two readable bytes, the load has no
+    // alignment requirement, and this function enables `avx`.
     unsafe { _mm256_loadu_si256(bytes.as_ptr().cast()) }
 }
 
 #[inline]
+#[target_feature(enable = "avx")]
 fn store32(bytes: &mut [u8; 32], value: __m256i) {
-    // SAFETY: `bytes` refers to thirty-two writable bytes and the store has no
-    // alignment requirement; see `load32` for the feature.
+    // SAFETY: `bytes` refers to thirty-two writable bytes, the store has no
+    // alignment requirement, and this function enables `avx`.
     unsafe { _mm256_storeu_si256(bytes.as_mut_ptr().cast(), value) }
 }
 
@@ -1111,43 +1007,6 @@ fn run_wide<const ENC: bool, const HASH: bool, const GCM: bool>(
     run::<ENC, HASH, GCM>(rk, powers, counter, state, rest);
 }
 
-#[target_feature(enable = "avx2,vaes,vpclmulqdq,pclmulqdq,aes,ssse3,sse4.1")]
-fn ctr_wide_impl<const GCM: bool>(rk: &[u8; ROUND_KEY_BYTES], start: &Block, data: &mut [u8]) {
-    let rk = load_keys(rk);
-    let mut counter = counter_vector::<GCM>(start);
-    let mut state = _mm_setzero_si128();
-    let powers = [state; 8];
-    let (blocks, tail) = data.as_chunks_mut::<16>();
-    run_wide::<false, false, GCM>(&rk, &powers, &mut counter, &mut state, blocks);
-    if !tail.is_empty() {
-        let mut last = crate::soft::partial_block(tail);
-        run::<false, false, GCM>(
-            &rk,
-            &powers,
-            &mut counter,
-            &mut state,
-            core::slice::from_mut(&mut last),
-        );
-        crate::soft::put_partial(tail, &last);
-    }
-}
-
-#[target_feature(enable = "avx2,vaes,vpclmulqdq,pclmulqdq,aes,ssse3,sse4.1")]
-fn gcm_wide_impl<const ENC: bool>(
-    rk: &[u8; ROUND_KEY_BYTES],
-    powers: &[u8; 128],
-    start: &Block,
-    state: &mut Block,
-    blocks: &mut [Block],
-) {
-    let rk = load_keys(rk);
-    let powers = load_powers(powers, blocks.len());
-    let mut counter = counter_vector::<true>(start);
-    let mut hash = load(state);
-    run_wide::<ENC, true, true>(&rk, &powers, &mut counter, &mut hash, blocks);
-    store(state, hash);
-}
-
 message_kernel!(
     message_wide_impl,
     message_wide_run,
@@ -1157,23 +1016,6 @@ message_kernel!(
     "avx2,vaes,vpclmulqdq,pclmulqdq,aes,ssse3,sse4.1",
     run_wide
 );
-
-#[target_feature(enable = "avx2,vaes,vpclmulqdq,pclmulqdq,aes,ssse3,sse4.1")]
-fn absorb_wide_impl<const REVERSED: bool>(powers: &[u8; 128], state: &mut Block, blocks: &[Block]) {
-    let powers = load_powers(powers, blocks.len());
-    let mut hash = load(state);
-    let (groups, rest) = blocks.as_chunks::<16>();
-    if !groups.is_empty() {
-        let powers_wide = load_powers_wide(&powers);
-        for group in groups {
-            let pairs = group.as_flattened().as_chunks::<32>().0;
-            let data: [__m256i; 8] = core::array::from_fn(|i| load32(&pairs[i]));
-            absorb_sixteen::<REVERSED>(&powers_wide, &mut hash, data);
-        }
-    }
-    absorb_run::<REVERSED>(&powers, &mut hash, rest);
-    store(state, hash);
-}
 
 impl Vaes {
     /// A whole GCM-SIV message under the key-generating key whose round keys
@@ -1186,7 +1028,8 @@ impl Vaes {
         buffer: &mut [u8],
         tag: &mut Block,
     ) {
-        // SAFETY: as for `ctr`.
+        // SAFETY: a `Vaes` exists only after `detect` found every feature the
+        // wide kernels enable.
         *tag = unsafe {
             if encrypt {
                 siv_wide_impl::<true>(master, nonce, aad, buffer, tag)
@@ -1206,65 +1049,13 @@ impl Vaes {
         aad: &[u8],
         buffer: &mut [u8],
     ) -> Block {
-        // SAFETY: as for `ctr`.
+        // SAFETY: a `Vaes` exists only after `detect` found every feature the
+        // wide kernels enable.
         unsafe {
             if encrypt {
                 message_wide_impl::<true>(rk, powers, nonce, aad, buffer)
             } else {
                 message_wide_impl::<false>(rk, powers, nonce, aad, buffer)
-            }
-        }
-    }
-
-    pub(crate) fn ctr(
-        self,
-        layout: Counter,
-        rk: &[u8; ROUND_KEY_BYTES],
-        start: &Block,
-        data: &mut [u8],
-    ) {
-        // SAFETY: a `Vaes` exists only after `detect` found every feature the
-        // wide kernels enable.
-        unsafe {
-            match layout {
-                Counter::Gcm => ctr_wide_impl::<true>(rk, start, data),
-                Counter::Siv => ctr_wide_impl::<false>(rk, start, data),
-            }
-        }
-    }
-
-    pub(crate) fn gcm(
-        self,
-        encrypt: bool,
-        rk: &[u8; ROUND_KEY_BYTES],
-        powers: &[u8; 128],
-        start: &Block,
-        state: &mut Block,
-        blocks: &mut [Block],
-    ) {
-        // SAFETY: as for `ctr`.
-        unsafe {
-            if encrypt {
-                gcm_wide_impl::<true>(rk, powers, start, state, blocks);
-            } else {
-                gcm_wide_impl::<false>(rk, powers, start, state, blocks);
-            }
-        }
-    }
-
-    pub(crate) fn absorb(
-        self,
-        reversed: bool,
-        powers: &[u8; 128],
-        state: &mut Block,
-        blocks: &[Block],
-    ) {
-        // SAFETY: as for `ctr`.
-        unsafe {
-            if reversed {
-                absorb_wide_impl::<true>(powers, state, blocks);
-            } else {
-                absorb_wide_impl::<false>(powers, state, blocks);
             }
         }
     }

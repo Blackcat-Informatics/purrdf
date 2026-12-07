@@ -57,9 +57,9 @@ impl Keys {
         let schedule = match engine {
             Engine::Portable => Schedule::Planes(soft::schedule(key)),
             #[cfg(target_arch = "x86_64")]
-            Engine::X86(cpu) | Engine::X86Vaes(crate::x86::Vaes(cpu)) => {
-                Schedule::Bytes(Aligned(cpu.expand(key)))
-            }
+            Engine::X86(cpu) => Schedule::Bytes(Aligned(cpu.expand(key))),
+            #[cfg(target_arch = "x86_64")]
+            Engine::X86Vaes(vaes) => Schedule::Bytes(Aligned(vaes.cpu().expand(key))),
             #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
             Engine::Aarch64(cpu) => Schedule::Bytes(Aligned(cpu.expand(key))),
         };
@@ -71,9 +71,9 @@ impl Keys {
         match (&self.schedule, self.engine) {
             (Schedule::Planes(keys), _) => soft::encrypt_blocks(keys, blocks),
             #[cfg(target_arch = "x86_64")]
-            (Schedule::Bytes(rk), Engine::X86(cpu) | Engine::X86Vaes(crate::x86::Vaes(cpu))) => {
-                cpu.encrypt_blocks(rk, blocks);
-            }
+            (Schedule::Bytes(rk), Engine::X86(cpu)) => cpu.encrypt_blocks(rk, blocks),
+            #[cfg(target_arch = "x86_64")]
+            (Schedule::Bytes(rk), Engine::X86Vaes(vaes)) => vaes.cpu().encrypt_blocks(rk, blocks),
             #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
             (Schedule::Bytes(rk), Engine::Aarch64(cpu)) => cpu.encrypt_blocks(rk, blocks),
             _ => unreachable!("a schedule is built by the engine that reads it"),
@@ -92,9 +92,7 @@ impl Keys {
         match (&self.schedule, self.engine) {
             (Schedule::Planes(keys), _) => soft::ctr(keys, layout, start, data),
             #[cfg(target_arch = "x86_64")]
-            (Schedule::Bytes(rk), Engine::X86(cpu)) => cpu.ctr(layout, rk, start, data),
-            #[cfg(target_arch = "x86_64")]
-            (Schedule::Bytes(rk), Engine::X86Vaes(vaes)) => vaes.ctr(layout, rk, start, data),
+            (Schedule::Bytes(_), Engine::X86(_) | Engine::X86Vaes(_)) => x86_runs_whole_messages(),
             #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
             (Schedule::Bytes(rk), Engine::Aarch64(cpu)) => cpu.ctr(layout, rk, start, data),
             _ => unreachable!("a schedule is built by the engine that reads it"),
@@ -123,13 +121,7 @@ impl Keys {
                 }
             }
             #[cfg(target_arch = "x86_64")]
-            (Schedule::Bytes(rk), Engine::X86(cpu)) => {
-                cpu.gcm(ENC, rk, &hash.powers, start, state, blocks);
-            }
-            #[cfg(target_arch = "x86_64")]
-            (Schedule::Bytes(rk), Engine::X86Vaes(vaes)) => {
-                vaes.gcm(ENC, rk, &hash.powers, start, state, blocks);
-            }
+            (Schedule::Bytes(_), Engine::X86(_) | Engine::X86Vaes(_)) => x86_runs_whole_messages(),
             #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
             (Schedule::Bytes(rk), Engine::Aarch64(cpu)) => {
                 cpu.gcm(ENC, rk, &hash.powers, start, state, blocks);
@@ -274,6 +266,15 @@ impl Keys {
     }
 }
 
+/// The x86 engines seal and open every message through `gcm_message` and
+/// `siv_message`, which run it as one fused kernel, so the composed primitives
+/// below are never called with an x86 engine.
+#[cfg(target_arch = "x86_64")]
+#[cold]
+fn x86_runs_whole_messages() -> ! {
+    unreachable!("an x86 engine runs every message as one fused kernel")
+}
+
 fn siv_absorb_padded(key: &PolyKey, state: &mut Block, data: &[u8]) {
     let (blocks, rest) = data.as_chunks::<16>();
     key.absorb::<false>(state, blocks);
@@ -324,7 +325,9 @@ impl PolyKey {
                 out
             }
             #[cfg(target_arch = "x86_64")]
-            Engine::X86(cpu) | Engine::X86Vaes(crate::x86::Vaes(cpu)) => cpu.powers(h),
+            Engine::X86(cpu) => cpu.powers(h),
+            #[cfg(target_arch = "x86_64")]
+            Engine::X86Vaes(vaes) => vaes.cpu().powers(h),
             #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
             Engine::Aarch64(cpu) => cpu.powers(h),
         };
@@ -349,9 +352,7 @@ impl PolyKey {
                 soft::absorb::<REVERSED>(&slots[7], state, blocks);
             }
             #[cfg(target_arch = "x86_64")]
-            Engine::X86(cpu) => cpu.absorb(REVERSED, &self.powers, state, blocks),
-            #[cfg(target_arch = "x86_64")]
-            Engine::X86Vaes(vaes) => vaes.absorb(REVERSED, &self.powers, state, blocks),
+            Engine::X86(_) | Engine::X86Vaes(_) => x86_runs_whole_messages(),
             #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
             Engine::Aarch64(cpu) => cpu.absorb(REVERSED, &self.powers, state, blocks),
         }
