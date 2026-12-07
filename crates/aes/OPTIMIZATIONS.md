@@ -99,6 +99,29 @@ stack. Buffers are processed in place.
   five or more blocks derives them on each call (four carry-less products,
   nanoseconds).
 
+## Measured and not adopted
+
+- **A four-block hash group.** Reducing once per four blocks instead of eight
+  on the 128-bit path costs 19 to 26 percent more cycles per call at 1 KiB in
+  all three alternating runs, is mixed within noise at 256 bytes (two runs
+  slower, one faster), and is 3 to 13 percent slower at 64 bytes (cycles per
+  call from `perf stat` with the AES-NI path forced, load average about 40 to
+  50). Groups stay at eight blocks, sixteen on the wide path.
+- **The bit-reversed GHASH form with premultiplied key tables.** Its final
+  reduction is one carry-less product where the Montgomery reduction used here
+  takes two, a saving of about two instructions per group of eight or sixteen
+  blocks, and each block still needs the same four carry-less products. The
+  published factor over Karatsuba compares against a three-product multiply,
+  which this kernel does not use. The saving is below the noise of the
+  recorded measurements, so the layout is unchanged; it was not benched.
+- **A shallower portable S-box.** A depth-3 circuit with 42 AND and 101 XOR
+  gates replaces the 32 AND and 81 XOR gates, depth 16, used here. Bitsliced
+  software pays per gate, not per level, so the shallower circuit has more gates
+  to run; the portable path is unchanged.
+- **One reduction for a whole short GCM frame.** Hashing the associated data,
+  the text and the length block as one group serialises the hash behind the key
+  stream and measured slower at every size tried.
+
 ## Recorded measurements
 
 Host: AMD RYZEN AI MAX+ 395, 32 threads, with `aes`, `pclmulqdq`, `vaes`,

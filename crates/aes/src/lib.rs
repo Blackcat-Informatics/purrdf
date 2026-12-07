@@ -12,6 +12,8 @@
 //! failed opening returns [`Error::Authentication`] and leaves the buffer
 //! zeroed: unauthenticated plaintext is never handed back.
 //!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/aes.html>
+//!
 //! # Paths
 //!
 //! The kernel is chosen once per process, from the processor, and every path
