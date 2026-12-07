@@ -243,7 +243,7 @@ fn an_exhausted_validation_never_reports_a_verdict() {
 fn governed_focus_fanout_has_schedule_independent_evidence() {
     // Cross the production parallel threshold. The ungoverned path may distribute these
     // focus nodes, but one governed validation owns one ordered ledger and must therefore
-    // report the same trip and spend on every run regardless of rayon scheduling.
+    // report the same trip and spend on every run regardless of the pool scheduling.
     let data = people(1_025);
     let cost = validate(&data, &QueryGovernors::METERED)
         .evidence()

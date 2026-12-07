@@ -37,7 +37,7 @@
 //! readings; the process-wide figure was simply counting other threads.
 //!
 //! The per-thread ledger has a hazard of its own, and it is the mirror image: it
-//! cannot see a `rayon` worker, so a region that fanned out would be reported as
+//! cannot see a pool worker, so a region that fanned out would be reported as
 //! nearly free. That hazard is ruled out by the FIXTURES rather than by prose —
 //! `purrdf_sparql_eval` takes its parallel path strictly above
 //! [`PARALLEL_MIN_ROWS`], and [`assert_stays_on_the_calling_thread`] refuses to
@@ -106,7 +106,7 @@ const PARALLEL_MIN_ROWS: usize = 1_024;
 /// could fan out over.
 ///
 /// [`CurrentThreadWindow`] counts the calling thread and nothing else, so a measured
-/// region that reached `rayon` would report the worker's share as free — a smaller
+/// region that reached the pool would report the worker's share as free — a smaller
 /// number that reads as an improvement rather than as an error. Every pinned figure
 /// in this file therefore states, and checks, the precondition that makes the
 /// per-thread ledger the whole story: the fixture is small enough that no operator
@@ -121,7 +121,7 @@ fn assert_stays_on_the_calling_thread(ds: &RdfDataset) {
     assert!(
         ds.quad_count() < PARALLEL_MIN_ROWS,
         "this fixture holds {} quads, at or above the {PARALLEL_MIN_ROWS} the evaluator \
-         parallelizes over; a per-thread allocation window cannot see a rayon worker, so a \
+         parallelizes over; a per-thread allocation window cannot see a pool worker, so a \
          figure measured here would silently omit whatever ran off this thread",
         ds.quad_count(),
     );
@@ -143,9 +143,9 @@ fn assert_stays_on_the_calling_thread(ds: &RdfDataset) {
 ///
 /// Unlike `crates/shapes/tests/sparql_path_alloc.rs`'s version of this helper,
 /// every test in this file runs on the calling thread alone — nothing here fans
-/// work out over `rayon` — so a plain `set_memo_verification_enabled` call
+/// work out over the pool — so a plain `set_memo_verification_enabled` call
 /// reaches every thread this file's measurements ever run on, and no
-/// `rayon::broadcast` is needed to make the flag visible to a worker pool.
+/// `purrdf_par::broadcast` is needed to make the flag visible to a worker pool.
 fn without_memo_verification<T>(operation: impl FnOnce() -> T) -> T {
     #[cfg(debug_assertions)]
     purrdf_sparql_eval::set_memo_verification_enabled(false);

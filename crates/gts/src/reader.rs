@@ -4416,22 +4416,18 @@ fn read_file_segments_unbounded(data: &[u8]) -> FileSegments {
 ///
 /// Segments have independent integrity (§3.1): each carries its own genesis,
 /// id/prev chain, signatures, and index, so cross-segment verification is
-/// embarrassingly parallel. Folds run on rayon when no content-key resolver is
+/// embarrassingly parallel. Folds run on the pool when no content-key resolver is
 /// supplied (the resolver closure is not required to be thread-safe); results
 /// are collected by segment position, so the folded graphs — and every
 /// diagnostic they carry — are identical to a sequential fold regardless of
-/// scheduling. On targets without threads rayon executes inline.
+/// scheduling. On targets without threads the pool executes inline.
 fn fold_segments(
     items: &[(usize, Value)],
     ranges: &[(usize, usize)],
     content_key: Option<&ContentKeyResolver<'_>>,
 ) -> Vec<Graph> {
     if content_key.is_none() && ranges.len() > 1 {
-        use rayon::prelude::*;
-        ranges
-            .par_iter()
-            .map(|&(a, b)| read_segment(&items[a..b], a as u64, None))
-            .collect()
+        purrdf_par::map(ranges, |&(a, b)| read_segment(&items[a..b], a as u64, None))
     } else {
         ranges
             .iter()
@@ -4450,14 +4446,10 @@ fn fold_segments(
 /// exact frame order. Non-map items yield `None`; the fold reports their
 /// diagnostics itself.
 fn parallel_content_ids(items: &[(usize, Value)]) -> Vec<Option<Vec<u8>>> {
-    use rayon::prelude::*;
-    items
-        .par_iter()
-        .map(|(_, raw)| match raw {
-            Value::Map(frame) => Some(content_id(frame)),
-            _ => None,
-        })
-        .collect()
+    purrdf_par::map(items, |(_, raw)| match raw {
+        Value::Map(frame) => Some(content_id(frame)),
+        _ => None,
+    })
 }
 
 fn read_segment(

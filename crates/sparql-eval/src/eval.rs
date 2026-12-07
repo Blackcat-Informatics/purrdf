@@ -2358,7 +2358,7 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
     /// Whether two **sibling patterns** may be evaluated concurrently.
     ///
     /// `UNION` is the one operator that starts both of its arms at once
-    /// (`rayon::join`), and it is therefore the one place where two whole-pattern
+    /// (`purrdf_par::join`), and it is therefore the one place where two whole-pattern
     /// evaluations charge the same `Arc<GovernorState>` from two threads. Unlike a forked
     /// row loop, there is no expression to inspect: a sub-pattern always charges, so a
     /// governed `UNION` always races.
@@ -2366,7 +2366,7 @@ impl<'d, D: DatasetView + Sync> EvalCtx<'d, D> {
     /// It raced in fact, not in theory. `{ ?s ex:p ?o } UNION { ?s ex:q ?o }` under nine
     /// fuel produced **seven distinct outcomes** across sixty runs of one process — the
     /// certified answer was either five rows or none, and the reported consumption was
-    /// 10, 12, 13 or 14 — because whichever arm rayon happened to schedule first drained
+    /// 10, 12, 13 or 14 — because whichever arm the pool happened to schedule first drained
     /// the shared counter. That is the exact opposite of what a governor is for, and no
     /// certificate can repair it: the two arms disagree about how much budget there was.
     ///

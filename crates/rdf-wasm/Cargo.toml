@@ -33,7 +33,7 @@ path = "src/lib.rs"
 # The wasm-clean engine: the GTS-feature build of purrdf excludes PyO3 and
 # parses/serializes RDF text + RDF/XML through the first-party native codecs
 # (crates/rdf/src/native_codecs/, reading XML through purrdf_lex::xml) — no purrdf-gts codec, no
-# Store, no RocksDB, no rayon.
+# Store, no RocksDB, no thread pool.
 purrdf = { workspace = true }
 # The permissive zero-dep RDF 1.2 ingestion protocol: the seam
 # the RDF/JS Sink maps onto.

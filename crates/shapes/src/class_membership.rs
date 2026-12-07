@@ -1278,10 +1278,8 @@ mod tests {
 
     #[test]
     fn parallel_probes_initialize_the_shared_index_once() {
-        use rayon::prelude::*;
-
         let (view, [_, _, _, mid, _, _, alice, _]) = fixture();
-        (0..256usize).into_par_iter().for_each(|_| {
+        purrdf_par::for_each_index(256, |_| {
             assert!(view.is_instance(alice, mid));
         });
         assert_eq!(view.build_count(), 1);

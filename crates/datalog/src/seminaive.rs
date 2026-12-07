@@ -65,9 +65,8 @@
 //! — `(proof height, summed source heights, sorted source facts, rule index, source
 //! facts)` — never by arrival order, so neither the row enumeration order nor the rule
 //! scheduling can reach an output. Rule-parallel rounds
-//! use rayon's indexed `par_iter` over a rule-index slice and merge the per-rule buffers
-//! strictly in program order; `par_sort`/`par_bridge` are never used, because they are not
-//! order-stable.
+//! run a fixed chunk plan over a rule-index slice and merge the per-rule buffers strictly in
+//! program order, so no result depends on which thread finished first.
 //!
 //! # Limits and exported evidence are caller parameters
 //!
@@ -123,9 +122,6 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
-
-#[cfg(test)]
-use rayon::prelude::*;
 
 use crate::clause::{ClauseAtom, ClauseTerm, DlClause, HeadForm};
 use crate::cursor::LendingIterator;
@@ -278,7 +274,7 @@ impl EvalOptions {
         self.derivation_mode
     }
 
-    /// Select rule scheduling for this call without changing the global Rayon pool.
+    /// Select rule scheduling for this call without changing the default pool.
     #[must_use]
     pub fn with_round_execution(mut self, execution: RoundExecution) -> Self {
         self.execution = execution;
@@ -4214,7 +4210,7 @@ pub enum RoundExecution {
     /// build.
     #[default]
     Parallel,
-    /// Force the direct in-order path even where rayon would be used.
+    /// Force the direct in-order path even where the pool would be used.
     ///
     /// Selectable per call through [`EvalOptions::with_round_execution`]. The
     /// same kernels and merge order run without activating a global worker pool.
@@ -4222,12 +4218,12 @@ pub enum RoundExecution {
 }
 
 impl RoundExecution {
-    /// Whether this round has enough independent work and workers to use rayon.
+    /// Whether this round has enough independent work and workers to use the pool.
     ///
     /// A single-rule round and a one-worker pool (which is every `wasm32` build) stay on
     /// the allocation-minimal direct path: there is no parallelism to recover in either.
     fn should_parallelize(self, rule_count: usize) -> bool {
-        matches!(self, Self::Parallel) && rule_count > 1 && rayon::current_num_threads() > 1
+        matches!(self, Self::Parallel) && rule_count > 1 && purrdf_par::current_num_threads() > 1
     }
 }
 
@@ -4824,25 +4820,21 @@ where
             return Ok(round);
         }
 
-        // `par_iter` over a slice is INDEXED, so `collect::<Vec<_>>()` restores program order
-        // regardless of completion order; the merge below then folds strictly in that order.
-        // This indexed form is the ONLY parallelism this crate uses — see the module docs for
-        // the unordered rayon adaptors it must never reach for. No rule here is guarded, so the
+        // One chunk per rule, in an indexed plan, restores program order regardless of
+        // completion order; the merge below then folds strictly in that order. This indexed
+        // form is the ONLY parallelism this crate uses — see the module docs for the
+        // unordered adaptors it must never reach for. No rule here is guarded, so the
         // evaluator every task receives is the one that refuses every call.
-        let buffers: Vec<_> = entries
-            .par_iter()
-            .enumerate()
-            .map(|(position, &entry)| {
-                evaluate_rule(
-                    entry,
-                    snapshot,
-                    strategy,
-                    pool.task(),
-                    &NoGuards,
-                    Some(&full_counts[position]),
-                )
-            })
-            .collect();
+        let buffers: Vec<_> = purrdf_par::map_chunks(entries, 1, |position, chunk| {
+            evaluate_rule(
+                chunk[0],
+                snapshot,
+                strategy,
+                pool.task(),
+                &NoGuards,
+                Some(&full_counts[position]),
+            )
+        });
 
         for buffer in buffers {
             round.merge_from(buffer?, snapshot.rel, &mut JoinMemory::Resident)?;
@@ -8714,8 +8706,8 @@ mod tests {
         let expected = 32 * 33 / 2;
         let mut reference = None;
         for workers in [1, 4, 32] {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(workers)
+            let pool = purrdf_par::Pool::builder()
+                .threads(workers)
                 .build()
                 .expect("test pool");
             pool.install(|| {
@@ -8766,7 +8758,8 @@ mod tests {
                         "no refused round commits"
                     );
                 }
-            });
+            })
+            .expect("the pool is installed from outside every pool");
         }
     }
 

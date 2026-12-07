@@ -256,7 +256,7 @@ pub(crate) struct Bucket<T> {
     ptr: NonNull<T>,
 }
 
-// This Send impl is needed for rayon support. This is safe since Bucket is
+// This Send impl lets a table move between threads. This is safe since Bucket is
 // never exposed in a public API.
 unsafe impl<T> Send for Bucket<T> {}
 

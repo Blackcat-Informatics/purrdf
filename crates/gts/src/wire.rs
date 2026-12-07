@@ -32,17 +32,17 @@ pub fn deterministic(v: &Value) -> Value {
     ordered
 }
 
-/// Input size at which native BLAKE3 subtrees use the shared Rayon pool.
+/// Input size at which native BLAKE3 subtrees use the pool.
 const PARALLEL_HASH_MIN: usize = 128 * 1024;
 
-struct RayonJoin;
-impl purrdf_hash::blake3::Join for RayonJoin {
+struct PoolJoin;
+impl purrdf_hash::blake3::Join for PoolJoin {
     fn join<A: Send, B: Send>(
         &self,
         left: impl FnOnce() -> A + Send,
         right: impl FnOnce() -> B + Send,
     ) -> (A, B) {
-        rayon::join(left, right)
+        purrdf_par::join(left, right)
     }
 }
 
@@ -51,7 +51,7 @@ pub fn blake3_256(data: &[u8]) -> [u8; 32] {
     if data.len() < PARALLEL_HASH_MIN {
         return *purrdf_hash::blake3::hash(data).as_bytes();
     }
-    let workers = rayon::current_num_threads();
+    let workers = purrdf_par::current_num_threads();
     if workers == 1 {
         return *purrdf_hash::blake3::hash(data).as_bytes();
     }
@@ -66,7 +66,7 @@ pub fn blake3_256(data: &[u8]) -> [u8; 32] {
         .next_power_of_two()
         .saturating_mul(2)
         .clamp(32 * 1024, 1024 * 1024);
-    *purrdf_hash::blake3::hash_with_join(data, grain, &RayonJoin).as_bytes()
+    *purrdf_hash::blake3::hash_with_join(data, grain, &PoolJoin).as_bytes()
 }
 
 /// A `blake3:<hex>` content digest for inline blob addressing (§12): the
@@ -294,11 +294,12 @@ mod tests {
         verify();
         #[cfg(not(target_arch = "wasm32"))]
         for workers in [1, 2, 8] {
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(workers)
+            purrdf_par::Pool::builder()
+                .threads(workers)
                 .build()
                 .expect("test pool")
-                .install(verify);
+                .install(verify)
+                .expect("the pool is installed from outside every pool");
         }
     }
 

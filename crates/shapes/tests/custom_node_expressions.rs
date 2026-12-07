@@ -2080,10 +2080,7 @@ fn callback_request_policy_reaches_serial_and_parallel_focus_chunks() {
         None,
     )
     .unwrap();
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(2)
-        .build()
-        .unwrap();
+    let pool = purrdf_par::Pool::builder().threads(2).build().unwrap();
     for population in [1, 1025] {
         let mut triples = String::new();
         for index in 0..population {
@@ -2098,7 +2095,10 @@ fn callback_request_policy_reaches_serial_and_parallel_focus_chunks() {
             } else {
                 ValidationOptions::default()
             });
-            let report = pool.install(|| validate_with(&data, &shapes)).unwrap();
+            let report = pool
+                .install(|| validate_with(&data, &shapes))
+                .expect("the pool is installed from outside every pool")
+                .unwrap();
             assert_eq!(report.conforms, ignore_warning);
             assert_eq!(
                 report.results.len(),

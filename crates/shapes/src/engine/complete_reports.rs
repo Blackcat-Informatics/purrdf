@@ -369,10 +369,7 @@ fn typed_parallel_failure_names_the_first_canonical_root_focus() {
         "ex:S a sh:NodeShape; sh:targetNode {foci}; sh:sparql ex:C . \
          ex:C sh:select 'SELECT $this ?failure WHERE {{ BIND(true AS ?failure) }}' ."
     ));
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(4)
-        .build()
-        .unwrap();
+    let pool = purrdf_par::Pool::builder().threads(4).build().unwrap();
     pool.install(|| {
         for (parallel, chunk) in [(false, 64), (true, 1), (true, 7), (true, 64)] {
             let _scheduler = crate::parallel::force_scheduler_for_test(parallel, chunk);
@@ -386,7 +383,8 @@ fn typed_parallel_failure_names_the_first_canonical_root_focus() {
                 assert_eq!(failure.focus().to_string(), "<http://example.org/n0>");
             }
         }
-    });
+    })
+    .expect("the pool is installed from outside every pool");
 }
 
 #[test]

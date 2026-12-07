@@ -31,8 +31,8 @@ fn child(subjects: usize) {
     use purrdf_testkit::bench::counter::{CounterCommand, CounterControl};
     let fx = fixture::fixture(subjects, CLASSES);
     let _ = fixture::validate(&fx);
-    // The global pool's workers exist before the counter is enabled.
-    rayon::broadcast(|_| ());
+    // The default pool's workers exist before the counter is enabled.
+    purrdf_par::broadcast(|_| ()).expect("broadcast runs from outside every plan");
     let mut control = CounterControl::required().expect("admitted instruction counter");
     control.command(CounterCommand::Enable).expect("enable");
     let results = fixture::validate(&fx);

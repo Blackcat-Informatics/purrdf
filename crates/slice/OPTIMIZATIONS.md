@@ -60,7 +60,7 @@ let key = source_unit_key(Phase::Reason, &catalog, &edges, slice_iri, &toolchain
   and artifacts.
 - Use `SliceCatalog::from_slice_dir` to load one slice's `SliceRecord` instead of
   rediscovering the tree. `SliceCatalog::discover` loads slice directories in parallel on
-  rayon and canonicalizes each RDF artifact under the caller's `CanonicalizationControl`;
+  the `purrdf-par` pool and canonicalizes each RDF artifact under the caller's `CanonicalizationControl`;
   `SliceInventory::discover` selects the same physical inputs without canonicalizing them.
 
 ## Minimum memory
@@ -78,4 +78,4 @@ let key = source_unit_key(Phase::Reason, &catalog, &edges, slice_iri, &toolchain
 - Finer-grained keys (`source_unit_key`) rebuild less but store more keys; SCC and product
   keys fold whole closures and change whenever any member's input does.
 - A subset catalog lowers memory but cannot detect cross-slice ownership conflicts outside it.
-- The parallel phases run on the calling rayon pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).
+- The parallel phases run on the calling `purrdf-par` pool; see [choosing the thread count and pool](../../docs/HOW_TO_OPTIMIZE.md#choosing-the-thread-count-and-pool).

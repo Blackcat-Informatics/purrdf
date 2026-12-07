@@ -24,9 +24,9 @@ use purrdf_core::DistanceMetric;
 use purrdf_core::distance::{Arithmetic, Exact, Reassociated};
 use purrdf_hnsw::determinism::{CORPUS_ROWS, corpus_len, digest, digest_serial};
 use purrdf_hnsw::{HnswIndex, Params, VectorMatrix};
-use purrdf_testkit::harness::report_digest;
 #[cfg(not(target_arch = "wasm32"))]
-use rayon::ThreadPoolBuilder;
+use purrdf_par::Pool;
+use purrdf_testkit::harness::report_digest;
 
 /// The pinned digest of the profile-rule build.
 ///
@@ -57,7 +57,7 @@ fn the_digest_is_the_pinned_golden() {
 }
 
 /// The digest is a property of the input alone, not of a schedule: one, two, four and
-/// eight rayon workers all fold the same bytes.
+/// eight pool workers all fold the same bytes.
 ///
 /// Each worker count is its own test below, so a slow target (riscv64 under user-mode
 /// emulation, where one digest takes minutes) can run them on separate CI runners. Every
@@ -65,11 +65,13 @@ fn the_digest_is_the_pinned_golden() {
 /// the four counts would.
 #[cfg(not(target_arch = "wasm32"))]
 fn assert_golden_digest_under(workers: usize) {
-    let pool = ThreadPoolBuilder::new()
-        .num_threads(workers)
+    let pool = Pool::builder()
+        .threads(workers)
         .build()
         .expect("a worker pool is available");
-    let value = pool.install(digest);
+    let value = pool
+        .install(digest)
+        .expect("the pool is installed from outside every pool");
     assert_eq!(
         value, GOLDEN_DIGEST,
         "the digest under {workers} worker(s) is {value:016x}, golden \

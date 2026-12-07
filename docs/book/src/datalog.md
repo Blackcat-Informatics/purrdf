@@ -151,9 +151,8 @@ checked premises.
   caller's contract hash, and a canonical digest of the clause program. The cache
   is owned by the caller, never a process global — a global would make an answer
   depend on evaluation history.
-- Where work is parallelised it uses indexed `par_iter`/`par_chunks` reduced in
-  source order, never `par_sort` or `par_bridge`, and degrades to
-  inline-sequential on `wasm32-unknown-unknown`.
+- Where work is parallelised it uses `purrdf-par`'s fixed chunk plans, reduced in
+  source order, and degrades to inline-sequential on `wasm32-unknown-unknown`.
 
 Identical input yields byte-identical output, on every target.
 

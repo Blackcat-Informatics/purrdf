@@ -58,7 +58,7 @@ per-package pages name the exact entry points.
   and basic-graph-pattern join orders in bounded caches, orders patterns by
   estimated cost, and streams joins.
 - **Deterministic parallel phases.** `purrdf-sparql-eval` and `purrdf-shapes`
-  fork row and validation phases over rayon with an ordered fold, so results
+  fork row and validation phases over the `purrdf-par` pool with an ordered fold, so results
   keep a deterministic order. `purrdf-hash` creates no threads; BLAKE3
   parallelism is scheduled by the caller (see below).
 - **Digest without a document.** Canonical digests hash lines in final order
@@ -100,29 +100,42 @@ per-package pages name the exact entry points.
 
 ## Choosing the thread count and pool
 
-Several phases run in parallel on rayon, and each keeps its result identical to
-a sequential run:
+Several phases run in parallel on the `purrdf-par` pool, and each keeps its
+result identical to a sequential run:
 
 - `purrdf-sparql-eval` forks row loops with an ordered fold;
   `EvalOptions::force_sequential` is a measurement seam.
-- `purrdf-shapes` runs validation phases on rayon with an ordered fold.
+- `purrdf-shapes` runs validation phases with an ordered fold.
+- `purrdf-datalog` evaluates the rules of a semi-naive round in parallel when
+  the round has more than one rule and the pool more than one thread.
 - `purrdf-rdf` parses N-Triples and N-Quads input of at least 1 MiB with a
   chunk-parallel tokenizer; smaller input stays sequential.
-- `purrdf-hnsw` builds in rounds proposed on rayon, and `search_batch` maps
-  queries on rayon with order preserved.
+- `purrdf-hnsw` builds in rounds proposed in parallel, and `search_batch` maps
+  queries with order preserved.
 - `purrdf-slice` loads slice directories in parallel in `SliceCatalog::discover`.
-- `purrdf-gts` recomputes frame content ids in parallel across frames.
+- `purrdf-gts` recomputes frame content ids in parallel across frames and splits
+  large BLAKE3 inputs through `purrdf_par::join`.
 
-No PurRDF crate builds its own pool. These phases run on the rayon pool of the
-calling thread: the global pool unless the caller is inside another. The chunk
-plans follow `rayon::current_num_threads()`. To choose a count for a scoped run,
-build a pool with `rayon::ThreadPoolBuilder::new().num_threads(n).build()` and
-run the call inside `pool.install(|| ...)`; the `purrdf-datalog` tests do this.
-A caller that installs the global pool with `build_global` before first use sets
-it for the process.
+`purrdf-par` is the one pool in the workspace. Each phase runs on the pool of
+the calling thread: the default pool unless the caller is inside another, and
+its chunk plans follow `purrdf_par::current_num_threads()`. The default pool
+starts on first use with the host's thread count, read once per process. To set
+it for the process, call `Pool::builder().threads(n).build_default()`
+before first use; a second configuration is refused with
+`PoolError::DefaultAlreadyStarted`. To choose a count for one scoped run, build a
+pool with `Pool::new(n)` and run the call inside `pool.install(|| ...)`.
+Workers are long-lived, so per-thread caches and a start handler's
+floating-point environment carry from one plan to the next.
 
-On `wasm32`, rayon runs the work inline, so these phases are sequential there
-and the output is the same.
+A plan's chunk boundaries are a pure function of the input length and the chunk
+length, so for a fixed chunk length the chunks and their order do not depend on the
+thread count or on which thread ran a chunk. The `map` family sizes its chunks from
+the thread count, so its per-chunk values follow the pool while the concatenated
+result is the same when the callbacks do not observe the pool. A plan of one chunk on the default pool, with no
+start handler, runs on the caller and costs no handoff.
+
+On `wasm32` there are no threads: every plan runs in chunk order on the calling
+thread, and the output is the same.
 
 Cost on each frontier:
 
@@ -173,6 +186,7 @@ Cost on each frontier:
 | `purrdf-zstd` | [crates/zstd/OPTIMIZATIONS.md](../crates/zstd/OPTIMIZATIONS.md) | `CompressionLevel`, `CompressionParameters`, `FrameCompressor` reuse, dictionaries |
 | `purrdf-ed25519` | [crates/ed25519/OPTIMIZATIONS.md](../crates/ed25519/OPTIMIZATIONS.md) | No options; keep one `SigningKey` or `VerifyingKey` across calls |
 | `purrdf-stack` | [crates/stack/OPTIMIZATIONS.md](../crates/stack/OPTIMIZATIONS.md) | `on_stack`, `reserve`, `walk` and floor replacement for stack-bounded work |
+| `purrdf-par` | [crates/par/OPTIMIZATIONS.md](../crates/par/OPTIMIZATIONS.md) | `build_default` thread count, scoped `Pool::install`, `start_handler`, `broadcast` warm-up, chunk geometry |
 | `purrdf-wasm` | [crates/rdf-wasm/OPTIMIZATIONS.md](../crates/rdf-wasm/OPTIMIZATIONS.md) | Reuse a `QueryEngine`, governed and asynchronous evaluation, receipt binding, empty-graph policy |
 | `purrdf-capi` | [crates/rdf-capi/OPTIMIZATIONS.md](../crates/rdf-capi/OPTIMIZATIONS.md) | Compiled JSON-LD context, callback serialization, governed queries, GTS read limits, `PurrdfTermView` |
 | Python package | [bindings/python/OPTIMIZATIONS.md](../bindings/python/OPTIMIZATIONS.md) | `CompiledJsonLdContext`, reusable `Shapes`, `Store.checkpoint()`, `query_governed`, `GtsBlobLimits` |

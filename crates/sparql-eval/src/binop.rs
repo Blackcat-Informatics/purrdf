@@ -1241,10 +1241,7 @@ pub(crate) fn eval_positive_union_parallel<D: DatasetView + Sync>(
         })
     };
 
-    let results: Vec<_> = {
-        use rayon::prelude::*;
-        arms.par_iter().map(eval_branch).collect()
-    };
+    let results: Vec<_> = purrdf_par::map(arms, eval_branch);
     // Scoped workers have returned; their materialized rows no longer borrow
     // the producer, which need not stay live during output assembly.
     drop(input);
@@ -4403,8 +4400,8 @@ mod tests {
         let ds = wide_graph();
         let plan = union_over_lateral();
 
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(1)
+        let pool = purrdf_par::Pool::builder()
+            .threads(1)
             .build()
             .expect("one-worker pool");
 
@@ -4430,11 +4427,13 @@ mod tests {
                 let evaluated = run_under_budget(&ds, &plan, budget);
                 observe(&ds, &evaluated)
             };
-            let parallel = pool.install(|| {
-                let _parallel = crate::parallel::force_parallel_for_test(true);
-                let evaluated = run_under_budget(&ds, &plan, budget);
-                observe(&ds, &evaluated)
-            });
+            let parallel = pool
+                .install(|| {
+                    let _parallel = crate::parallel::force_parallel_for_test(true);
+                    let evaluated = run_under_budget(&ds, &plan, budget);
+                    observe(&ds, &evaluated)
+                })
+                .expect("the pool is installed from outside every pool");
 
             assert_eq!(
                 sequential, parallel,
@@ -4495,7 +4494,7 @@ mod tests {
         assert_eq!(left_branch.rows, vec!["left-1", "left-2"]);
         assert!(
             right_branch.rows.is_empty(),
-            "a right branch computed only because rayon started it must not enlarge a \
+            "a right branch computed only because the pool started it must not enlarge a \
              governed result"
         );
         assert!(right_branch.schema.is_empty());

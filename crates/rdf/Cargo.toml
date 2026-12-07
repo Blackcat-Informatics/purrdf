@@ -87,9 +87,9 @@ purrdf-lex = { workspace = true }
 # Chunk-parallel N-Triples / N-Quads line parsing (phase 1 of the two-phase parse in
 # `native_codecs::text_parse`): tokenize+parse per line-aligned chunk in parallel,
 # then intern sequentially in document order (byte-identical output). Unconditional —
-# rayon compiles cleanly on wasm32-unknown-unknown and degrades to inline-sequential
-# execution there (same pattern as purrdf-slice's catalog scan).
-rayon = { workspace = true }
+# purrdf-par compiles cleanly on wasm32-unknown-unknown and runs inline-sequentially
+# there (same pattern as purrdf-slice's catalog scan).
+purrdf-par = { workspace = true }
 # Lowercase hex rendering of those SHA-256 digests.
 purrdf-hash = { workspace = true }
 

@@ -532,7 +532,7 @@ until the query window opens. Both the raw CSV record and exact enabled/running
 tuple are retained. Enabled and running must be equal, the displayed coverage
 must be 100.00%, and the count must be positive. Missing control, unsupported
 events, partial coverage, multiplexing, or inconsistent records fail the run.
-Before query collection, `--coverage` verifies each already-created Rayon
+Before query collection, `--coverage` verifies each already-created pool
 worker with a fixed one-million-step kernel and checked result. Its completion
 record binds every worker to the exact executable and worker count.
 
@@ -866,8 +866,8 @@ as the realtime path. Publishing an overlay or replacement snapshot requires a
 new prepared validator.
 
 The production scheduler preserves serial semantics. At 1,024 or fewer focus
-nodes it stays serial. Above that boundary, a multi-threaded build uses indexed
-Rayon chunks with a 64-node minimum and approximately four chunks per worker.
+nodes it stays serial. Above that boundary, a multi-threaded build uses
+fixed pool chunks with a 64-node minimum and approximately four chunks per worker.
 Each chunk evaluates in canonical source order; chunk outputs are reduced in
 that same order, so report bytes and the selected earliest hard error do not
 depend on worker timing. Canonical focus sorting also stays serial below 4,096

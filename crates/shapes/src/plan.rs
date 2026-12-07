@@ -4747,7 +4747,7 @@ ex:Inner a sh:NodeShape ;
         );
     }
 
-    /// A lowering is shareable across rayon workers: it is immutable behind `&`.
+    /// A lowering is shareable across pool workers: it is immutable behind `&`.
     #[test]
     fn a_lowering_is_send_and_sync() {
         fn assert_send_sync<T: Send + Sync>() {}

@@ -42,7 +42,7 @@ use crate::term::{
 /// would pass an all-interned test and an all-foreign test alike, since both
 /// would merely be self-consistent. See [`canonical_cmp_ids`].
 ///
-/// Large target sets use Rayon's deterministic parallel sort; small bounded
+/// Large target sets use the pool's deterministic parallel sort; small bounded
 /// requests avoid scheduler overhead.
 ///
 /// # Why an UNSTABLE sort, and why that changes nothing
@@ -63,9 +63,8 @@ fn sort_focus_nodes(dataset: &impl ShaclRead, nodes: &mut [FocusNode]) {
     const PARALLEL_SORT_MIN_NODES: usize = 4_096;
 
     let order = |left: &FocusNode, right: &FocusNode| focus_cmp(dataset, left, right);
-    if nodes.len() >= PARALLEL_SORT_MIN_NODES && rayon::current_num_threads() > 1 {
-        use rayon::prelude::*;
-        nodes.par_sort_unstable_by(order);
+    if nodes.len() >= PARALLEL_SORT_MIN_NODES && purrdf_par::current_num_threads() > 1 {
+        purrdf_par::sort_unstable_by(nodes, order);
     } else {
         nodes.sort_unstable_by(order);
     }
@@ -764,7 +763,7 @@ fn source_sparql_target(
 /// executed, over every [`Target`] variant.
 ///
 /// Immutable behind `&` once built, and every field is `Send + Sync`, because the
-/// claims derived from it are read from rayon focus-chunk workers.
+/// claims derived from it are read from the pool's focus-chunk workers.
 #[derive(Debug, Default)]
 pub(crate) struct TargetDispatch {
     /// `sh:targetNode` identity → the shapes declaring it.
@@ -1019,7 +1018,7 @@ fn instances_of_class(
 /// node never produces. [`Self::to_term`] is where the cost is paid, at the one
 /// boundary that needs it.
 ///
-/// `Send + Sync` and free of a lifetime parameter: rayon focus-chunk workers
+/// `Send + Sync` and free of a lifetime parameter: the pool's focus-chunk workers
 /// share the focus set, and this is deferred MATERIALIZATION rather than a borrow
 /// of the dataset.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -1388,7 +1387,7 @@ fn evaluate_shape_focus_nodes_using<R: ShapeReporting>(
 
     // One validation owns one ordered governor ledger. Letting focus workers charge that
     // shared state directly would make the first trip and its consumed vector depend on
-    // rayon scheduling rather than focus order. Governed validation is therefore serial;
+    // the pool scheduling rather than focus order. Governed validation is therefore serial;
     // the ordinary path keeps the established deterministic chunk parallelism.
     if let Some(governors) = crate::sparql::current_governors() {
         let _function_scope = crate::sparql::enter_function_scope(Arc::clone(&bound_functions));
@@ -2947,11 +2946,10 @@ impl PreparedValidator {
     /// conforming population fixed while the violations double, so "bounded" cannot
     /// be satisfied by a validator that stopped validating.
     ///
-    /// Two THIRD-PARTY residuals are documented there, neither of them a
-    /// per-focus-node term: `rayon`'s global injector queue allocates one block
-    /// every 63 submissions, and the `regex` crate's thread-sharded cache pool
-    /// allocates when a worker finds its shard empty, which is reachable under
-    /// `sh:pattern` above the parallel threshold.
+    /// One THIRD-PARTY residual is documented there, not a per-focus-node term: the
+    /// `regex` crate's thread-sharded cache pool allocates when a worker finds its
+    /// shard empty, which is reachable under `sh:pattern` above the parallel
+    /// threshold.
     ///
     /// ## The SPARQL-bearing surfaces DO carry a per-focus-node term
     ///
@@ -2967,7 +2965,7 @@ impl PreparedValidator {
     /// allocations(N) == CHANGE_PATH_CONSTANT + per_focus_node * N
     /// ```
     ///
-    /// `CHANGE_PATH_CONSTANT` is the entry cost the zero-growth cases already pin.
+    /// `CHANGE_PATH_CONSTANT` is the entry cost of the change path plus the focus-node plan.
     /// `per_focus_node` is measured and asserted EXACTLY, at `N` and at `2N`, by
     /// `crates/shapes/tests/sparql_path_alloc.rs`: **41** for a `sh:sparql` SELECT
     /// constraint, **95** for a custom `sh:ask` component over a two-valued path,
@@ -5522,8 +5520,6 @@ mod tests {
 
     #[test]
     fn shared_shape_analysis_rebinds_class_ids_and_sparql_targets_per_dataset() {
-        use rayon::prelude::*;
-
         let shapes = Arc::new(load_shapes_ttl(&format!(
             r#"{PREFIXES}
             ex:ClassShape a sh:NodeShape ; sh:targetClass ex:Person ;
@@ -5547,7 +5543,7 @@ mod tests {
             ),
             ("ex:dave a ex:Person ; ex:active false .", 1),
         ];
-        cases.par_iter().for_each(|(source, expected)| {
+        purrdf_par::for_each(&cases, |(source, expected)| {
             let data =
                 crate::text_ingest::parse_turtle_to_dataset(&format!("{PREFIXES} {source}"), None)
                     .unwrap();
@@ -6778,8 +6774,8 @@ mod tests {
         let data = load_data_nt(&data_nt);
         let shapes = load_shapes_ttl(&shapes_ttl);
         let render = |threads, parallel, chunk_size| {
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
+            purrdf_par::Pool::builder()
+                .threads(threads)
                 .build()
                 .expect("test pool must build")
                 .install(|| {
@@ -6788,6 +6784,7 @@ mod tests {
                         .to_ntriples()
                         .expect("authored report emits")
                 })
+                .expect("the pool is installed from outside every pool")
         };
 
         let expected = render(1, false, 1);
@@ -6804,8 +6801,8 @@ mod tests {
     /// ambient declared parser options were in force there.
     ///
     /// This is the only deterministic way to observe the chunk fork's environment. An
-    /// outcome-level oracle cannot do it: rayon runs the orchestrating closure on a
-    /// pool thread that DOES carry the scope, so that thread steals chunks too, and a
+    /// outcome-level oracle cannot do it: the pool runs the orchestrating closure on a
+    /// pool thread that DOES carry the scope, so that thread takes chunks too, and a
     /// single correctly-parsed chunk is enough to mask every wrongly-parsed one behind
     /// an identical verdict. Asking the relation itself moves the question to the
     /// thread that actually did the work.
@@ -6871,12 +6868,12 @@ mod tests {
     /// beside them: they decide which predicate IRIs are calls for a whole NAMESPACE.
     /// A worker that rebuilt its environment without them would read a
     /// declared-but-unregistered IRI as an ordinary triple where the dispatching thread
-    /// hard-errors on it — a verdict decided by how rayon happened to chunk the focus
+    /// hard-errors on it — a verdict decided by how the pool happened to chunk the focus
     /// nodes.
     ///
     /// The assertion is on the WORKER's view rather than on the report, because the
     /// report cannot see it: the orchestrating closure runs on a pool thread that
-    /// carries the scope, so it steals chunks that parse correctly and one such chunk
+    /// carries the scope, so it takes chunks that parse correctly and one such chunk
     /// masks every incorrect one. A probe relation answers from the thread that did
     /// the work.
     ///
@@ -6926,8 +6923,8 @@ mod tests {
         );
         let registry = Arc::new(registry);
 
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(4)
+        purrdf_par::Pool::builder()
+            .threads(4)
             .build()
             .expect("test pool must build")
             .install(|| {
@@ -6941,7 +6938,8 @@ mod tests {
                 ));
                 let _guard = crate::parallel::force_scheduler_for_test(true, 1);
                 validate_dataset(&data, &shapes).expect("the registered relation resolves");
-            });
+            })
+            .expect("the pool is installed from outside every pool");
 
         assert!(
             saw.load(Ordering::Relaxed) > 0,
@@ -7159,7 +7157,7 @@ mod tests {
     /// `Err("no custom aggregate is registered …")` because the focus-chunk workers
     /// never saw the registry the orchestrating thread had installed.
     ///
-    /// Both runs go through a real, multi-threaded rayon pool (not the crate-internal
+    /// Both runs go through a real, multi-threaded pool (not the crate-internal
     /// `force_scheduler_for_test` hook) so the large run genuinely forks across
     /// workers via the production `PARALLEL_MIN_FOCUS_NODES` threshold — driven
     /// entirely from the public `validate_dataset`/`Shapes::aggregates` surface.
@@ -7173,16 +7171,18 @@ mod tests {
         let above = load_data_nt(&aggregate_data_nt(above_n));
         assert!(above_n > crate::parallel::PARALLEL_MIN_FOCUS_NODES);
 
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(4)
+        let pool = purrdf_par::Pool::builder()
+            .threads(4)
             .build()
             .expect("test pool must build");
 
         let below_report = pool
             .install(|| validate_dataset(below.as_ref(), &shapes))
+            .expect("the pool is installed from outside every pool")
             .expect("below-threshold validation must resolve the registered aggregate");
         let above_report = pool
             .install(|| validate_dataset(above.as_ref(), &shapes))
+            .expect("the pool is installed from outside every pool")
             .expect(
                 "above-threshold (forked) validation must resolve the SAME registered \
                  aggregate as the sequential path — a scheduling-dependent verdict is the bug",
@@ -7220,13 +7220,14 @@ mod tests {
         let above_n = crate::parallel::PARALLEL_MIN_FOCUS_NODES + 200;
         let above = load_data_nt(&aggregate_data_nt(above_n));
 
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(4)
+        let pool = purrdf_par::Pool::builder()
+            .threads(4)
             .build()
             .expect("test pool must build");
 
         let below_err = pool
             .install(|| validate_dataset(below.as_ref(), &shapes))
+            .expect("the pool is installed from outside every pool")
             .expect_err("an unregistered aggregate IRI must be a hard error, not a silent skip")
             .to_string();
         assert!(
@@ -7237,6 +7238,7 @@ mod tests {
 
         let above_err = pool
             .install(|| validate_dataset(above.as_ref(), &shapes))
+            .expect("the pool is installed from outside every pool")
             .expect_err("the forked path must refuse identically, not silently pass")
             .to_string();
         assert!(
@@ -7273,8 +7275,8 @@ mod tests {
         });
 
         let above_n = crate::parallel::PARALLEL_MIN_FOCUS_NODES + 200;
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(4)
+        let pool = purrdf_par::Pool::builder()
+            .threads(4)
             .build()
             .expect("test pool must build");
         let v0 = NamedNode::new_unchecked("http://example.org/ns#v0").into_term();
@@ -7340,7 +7342,8 @@ mod tests {
                     bounded_ids.results
                 );
                 assert!(!bounded_ids.conforms, "{label}: validate_focus_node_ids");
-            });
+            })
+            .expect("the pool is installed from outside every pool");
         }
     }
 
@@ -7601,8 +7604,8 @@ mod tests {
      {
         let shapes = Arc::new(load_shapes_ttl(&pf_shapes_ttl()));
         let above_n = crate::parallel::PARALLEL_MIN_FOCUS_NODES + 200;
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(4)
+        let pool = purrdf_par::Pool::builder()
+            .threads(4)
             .build()
             .expect("test pool must build");
         let v0 = NamedNode::new_unchecked("http://example.org/ns#v0").into_term();
@@ -7618,15 +7621,18 @@ mod tests {
                  PARALLEL_MIN_FOCUS_NODES exactly when the label claims it does"
             );
             let data = load_data_nt(&pf_data_nt(n));
-            let projected =
-                pool.install(|| project_dataset(data.as_ref()).expect("projection must succeed"));
-            let prepared = pool.install(|| {
-                PreparedValidator::from_projected_dataset(
-                    Arc::clone(&projected),
-                    Arc::clone(&shapes),
-                )
-                .unwrap_or_else(|error| panic!("{label}: preparation must succeed: {error}"))
-            });
+            let projected = pool
+                .install(|| project_dataset(data.as_ref()).expect("projection must succeed"))
+                .expect("the pool is installed from outside every pool");
+            let prepared = pool
+                .install(|| {
+                    PreparedValidator::from_projected_dataset(
+                        Arc::clone(&projected),
+                        Arc::clone(&shapes),
+                    )
+                    .unwrap_or_else(|error| panic!("{label}: preparation must succeed: {error}"))
+                })
+                .expect("the pool is installed from outside every pool");
 
             let whole = pool
                 .install(|| {
@@ -7635,6 +7641,7 @@ mod tests {
                     ));
                     prepared.validate()
                 })
+                .expect("the pool is installed from outside every pool")
                 .unwrap_or_else(|error| panic!("{label}: validate: {error}"));
             assert_eq!(
                 whole.results.len(),
@@ -7651,6 +7658,7 @@ mod tests {
                     ));
                     prepared.validate_focus_nodes(&bounded_focus_terms)
                 })
+                .expect("the pool is installed from outside every pool")
                 .unwrap_or_else(|error| panic!("{label}: validate_focus_nodes: {error}"));
             assert_eq!(
                 bounded.results.len(),
@@ -7669,6 +7677,7 @@ mod tests {
                     ));
                     prepared.validate_focus_node_ids(&bounded_ids_input)
                 })
+                .expect("the pool is installed from outside every pool")
                 .unwrap_or_else(|error| panic!("{label}: validate_focus_node_ids: {error}"));
             assert_eq!(
                 bounded_ids.results.len(),
@@ -7701,8 +7710,8 @@ mod tests {
     fn property_function_resolves_from_a_function_body_across_every_route_and_geometry() {
         let shapes = Arc::new(load_shapes_ttl(&pf_function_shapes_ttl()));
         let above_n = crate::parallel::PARALLEL_MIN_FOCUS_NODES + 200;
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(4)
+        let pool = purrdf_par::Pool::builder()
+            .threads(4)
             .build()
             .expect("test pool must build");
         let v0 = NamedNode::new_unchecked("http://example.org/ns#v0").into_term();
@@ -7718,15 +7727,18 @@ mod tests {
                  PARALLEL_MIN_FOCUS_NODES exactly when the label claims it does"
             );
             let data = load_data_nt(&pf_data_nt(n));
-            let projected =
-                pool.install(|| project_dataset(data.as_ref()).expect("projection must succeed"));
-            let prepared = pool.install(|| {
-                PreparedValidator::from_projected_dataset(
-                    Arc::clone(&projected),
-                    Arc::clone(&shapes),
-                )
-                .unwrap_or_else(|error| panic!("{label}: preparation must succeed: {error}"))
-            });
+            let projected = pool
+                .install(|| project_dataset(data.as_ref()).expect("projection must succeed"))
+                .expect("the pool is installed from outside every pool");
+            let prepared = pool
+                .install(|| {
+                    PreparedValidator::from_projected_dataset(
+                        Arc::clone(&projected),
+                        Arc::clone(&shapes),
+                    )
+                    .unwrap_or_else(|error| panic!("{label}: preparation must succeed: {error}"))
+                })
+                .expect("the pool is installed from outside every pool");
 
             let whole = pool
                 .install(|| {
@@ -7735,6 +7747,7 @@ mod tests {
                     ));
                     prepared.validate()
                 })
+                .expect("the pool is installed from outside every pool")
                 .unwrap_or_else(|error| panic!("{label}: validate: {error}"));
             assert_eq!(
                 whole.results.len(),
@@ -7752,6 +7765,7 @@ mod tests {
                     ));
                     prepared.validate_focus_nodes(&bounded_focus_terms)
                 })
+                .expect("the pool is installed from outside every pool")
                 .unwrap_or_else(|error| panic!("{label}: validate_focus_nodes: {error}"));
             assert_eq!(
                 bounded.results.len(),
@@ -7770,6 +7784,7 @@ mod tests {
                     ));
                     prepared.validate_focus_node_ids(&bounded_ids_input)
                 })
+                .expect("the pool is installed from outside every pool")
                 .unwrap_or_else(|error| panic!("{label}: validate_focus_node_ids: {error}"));
             assert_eq!(
                 bounded_ids.results.len(),
@@ -7787,6 +7802,7 @@ mod tests {
             // attributable to the relation rather than to the fixture.
             let unwired = pool
                 .install(|| prepared.validate())
+                .expect("the pool is installed from outside every pool")
                 .unwrap_or_else(|error| panic!("{label}: unwired validate: {error}"));
             assert!(
                 unwired.conforms,
@@ -7809,23 +7825,26 @@ mod tests {
     fn a_function_body_s_admission_failure_is_identical_across_geometries() {
         let shapes = Arc::new(load_shapes_ttl(&pf_unregistered_shapes_ttl()));
         let above_n = crate::parallel::PARALLEL_MIN_FOCUS_NODES + 200;
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(4)
+        let pool = purrdf_par::Pool::builder()
+            .threads(4)
             .build()
             .expect("test pool must build");
 
         let mut messages = Vec::new();
         for (label, n) in [("below-threshold", 10usize), ("above-threshold", above_n)] {
             let data = load_data_nt(&pf_data_nt(n));
-            let projected =
-                pool.install(|| project_dataset(data.as_ref()).expect("projection must succeed"));
-            let prepared = pool.install(|| {
-                PreparedValidator::from_projected_dataset(
-                    Arc::clone(&projected),
-                    Arc::clone(&shapes),
-                )
-                .unwrap_or_else(|error| panic!("{label}: preparation must succeed: {error}"))
-            });
+            let projected = pool
+                .install(|| project_dataset(data.as_ref()).expect("projection must succeed"))
+                .expect("the pool is installed from outside every pool");
+            let prepared = pool
+                .install(|| {
+                    PreparedValidator::from_projected_dataset(
+                        Arc::clone(&projected),
+                        Arc::clone(&shapes),
+                    )
+                    .unwrap_or_else(|error| panic!("{label}: preparation must succeed: {error}"))
+                })
+                .expect("the pool is installed from outside every pool");
 
             let error = pool
                 .install(|| {
@@ -7841,6 +7860,7 @@ mod tests {
                     ));
                     prepared.validate()
                 })
+                .expect("the pool is installed from outside every pool")
                 .expect_err("an unregistered IRI under a declared namespace is refused");
             assert!(
                 error.to_string().contains("neverRegistered"),
@@ -7874,8 +7894,8 @@ mod tests {
         let geometries: Vec<_> = [(2, 1), (4, 7), (4, 64)]
             .into_iter()
             .map(|(threads, chunk_size)| {
-                let pool = rayon::ThreadPoolBuilder::new()
-                    .num_threads(threads)
+                let pool = purrdf_par::Pool::builder()
+                    .threads(threads)
                     .build()
                     .expect("test pool must build");
                 (threads, chunk_size, pool)
@@ -7911,10 +7931,12 @@ mod tests {
                 render()
             };
             for (threads, chunk_size, pool) in &geometries {
-                let actual = pool.install(|| {
-                    let _guard = crate::parallel::force_scheduler_for_test(true, *chunk_size);
-                    render()
-                });
+                let actual = pool
+                    .install(|| {
+                        let _guard = crate::parallel::force_scheduler_for_test(true, *chunk_size);
+                        render()
+                    })
+                    .expect("the pool is installed from outside every pool");
                 assert_eq!(
                     actual, expected,
                     "{case_name}: report drifted with {threads} workers and chunk size {chunk_size}"

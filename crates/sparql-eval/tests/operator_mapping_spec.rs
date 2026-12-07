@@ -251,8 +251,8 @@ fn same_term_constant_keeps_order_and_duplicates_across_batches() {
         };
         write!(values, "({id} {term}) ").unwrap();
     }
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(2)
+    purrdf_par::Pool::builder()
+        .threads(2)
         .build()
         .unwrap()
         .install(|| {
@@ -263,7 +263,8 @@ fn same_term_constant_keeps_order_and_duplicates_across_batches() {
                 assert_eq!(rows(&query), expected, "{comparison}");
                 check_same_term_governed(&query, &expected);
             }
-        });
+        })
+        .expect("the pool is installed from outside every pool");
 }
 
 fn check_same_term_governed(query: &str, expected: &[Vec<Option<TermValue>>]) {

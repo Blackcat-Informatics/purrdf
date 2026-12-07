@@ -445,7 +445,7 @@ result `719400` costs another 78 bytes (six lexical bytes, 40 datatype bytes and
 owned result even though the survivor buffer and accumulator state already spent
 more scratch bytes than the arena retained. The chunk count and these charges
 are pure functions of the row count and values: they do not depend on
-`rayon::current_num_threads()`, so the SAME query/data/ceiling triple this
+`purrdf_par::current_num_threads()`, so the SAME query/data/ceiling triple this
 pair pins is admitted or refused identically on every host, which is exactly
 the property `purrdf_sparql_eval::parallel::aggregate_chunk_size_for`'s own
 doc comment claims and this frozen pair now checks on every run.

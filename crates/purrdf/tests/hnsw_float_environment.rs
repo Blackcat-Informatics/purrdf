@@ -20,7 +20,7 @@
 //! Only where MXCSR governs double precision: `x86_64`, and 32-bit `x86` with SSE2. Without SSE2
 //! double precision runs on the x87, which has no flush-to-zero mode for FTZ to stand in for; its
 //! own departure, a directed rounding control, is refused by name at the same entry
-//! points in `float_environment_x87` and `float_environment_x87_rayon`.
+//! points in `float_environment_x87` and `float_environment_x87_pool`.
 
 #![cfg(any(
     target_arch = "x86_64",

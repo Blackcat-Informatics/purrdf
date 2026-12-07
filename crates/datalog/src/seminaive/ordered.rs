@@ -1192,10 +1192,7 @@ mod tests {
             .zip(&plans)
             .map(|(rule, plan)| RuleRuntime::new(rule, plan))
             .collect();
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(4)
-            .build()
-            .unwrap();
+        let pool = purrdf_par::Pool::builder().threads(4).build().unwrap();
         pool.install(|| {
             check_round_callback_failure(rules, &plans, &runtimes, store);
             for selection in [&[0, 1, 2, 3, 4, 5][..], &[4, 5, 4][..]] {
@@ -1231,7 +1228,8 @@ mod tests {
                     }
                 }
             }
-        });
+        })
+        .expect("the pool is installed from outside every pool");
     }
 
     fn check_round_callback_failure<const N: usize>(

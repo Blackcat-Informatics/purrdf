@@ -77,19 +77,19 @@
 //!
 //! Identical to `tests/change_path_alloc.rs`, and for the same reasons:
 //!
-//! * SHACL validation fans focus nodes over `rayon` above its parallel
+//! * SHACL validation fans focus nodes over the pool above its parallel
 //!   threshold, so a [`purrdf_alloc_probe::CurrentThreadWindow`] would miss every
 //!   worker and report a stable figure that measured almost nothing. Every
 //!   measurement here uses a [`WholeProcessWindow`].
 //! * The shared serial runner executes cases and reporting synchronously on
 //!   the same thread, keeping runner allocation traffic outside each window.
-//!   Concurrent test requests are refused; Rayon workers remain parallel.
+//!   Concurrent test requests are refused; the pool workers remain parallel.
 //! * [`FOCUS_NODES`] and its double both sit above
 //!   [`PARALLEL_MIN_FOCUS_NODES`], checked when the file compiles, and
 //!   [`assert_parallel_path_is_reachable`] refuses to report a figure from a host
 //!   whose pool cannot take that path.
 //! * Every measured region is executed once, with the same arguments, BEFORE its
-//!   window opens. `rayon`'s global pool, the class-membership index and the
+//!   window opens. The default pool, the class-membership index and the
 //!   allocator's own arenas are all first-touch lazies, and charging them to
 //!   whichever measurement ran first would make these figures about start-up.
 //!
@@ -428,7 +428,7 @@ fn a_box_role_vocabulary_adds_no_allocation_to_the_conforming_path() {
     for configured in [true, false] {
         for focus_nodes in [FOCUS_NODES, 2 * FOCUS_NODES] {
             // Warm-up, OUTSIDE the window and with the exact arguments measured:
-            // rayon's global pool, the class-membership index and the allocator's
+            // the default pool, the class-membership index and the allocator's
             // arenas are first-touch lazies, and charging them to whichever
             // measurement ran first would make this a statement about start-up.
             drop(fixture.validate_conforming(configured, focus_nodes));

@@ -805,7 +805,7 @@ pub(crate) fn eval_select_validator<
         Ok(results)
     };
 
-    // One run per FOCUS NODE, from a loop `rayon` fans across workers, so no single
+    // One run per FOCUS NODE, from a loop the pool fans across workers, so no single
     // handle can span the focus set: this uses the per-worker cached one. A repeated
     // parameter name falls back to the `&str` door unchanged — see
     // `eval_ask_validator`.

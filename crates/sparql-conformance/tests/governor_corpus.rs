@@ -110,7 +110,7 @@
 //! # The parallel drive
 //!
 //! One relation pair drives more rows than `parallel::PARALLEL_MIN_ROWS`, so the BGP
-//! feeding the call folds its rows through the rayon chunk driver. Its band is the parity
+//! feeding the call folds its rows through the pool chunk driver. Its band is the parity
 //! statement, and it needs no test-only seam to make it: `QueryGovernors::METERED` engages
 //! the intermediate-cell counter, which routes the measuring run through the **sequential**
 //! cell-bounded driver, while the band run sets fuel alone and takes the **parallel** one.
@@ -2816,7 +2816,7 @@ fn a_custom_aggregate_costs_the_same_fuel_as_a_built_in_over_the_same_group_shap
 /// ([`PARALLEL_FORK_MIN_ROWS`]), through [`CorpusSumAggregate`]'s declared nonzero
 /// [`CustomAggregate::state_bound`](purrdf_sparql_eval::CustomAggregate::state_bound). Before
 /// the within-group chunk planner was made a pure function of row count, this exact charge
-/// scaled with `rayon::current_num_threads()`, so the SAME query/data/ceiling triple this
+/// scaled with `purrdf_par::current_num_threads()`, so the SAME query/data/ceiling triple this
 /// pair pins would admit on one host and refuse on another — see
 /// `purrdf_sparql_eval::parallel::aggregate_chunk_size_for`'s doc comment. Freezing this
 /// pair's boundary and over-bound `ScratchBytes` ceilings turns that host-invariance claim

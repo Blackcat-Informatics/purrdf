@@ -35,7 +35,7 @@
 //!   counter there is contaminated by whatever a sibling test happened to be
 //!   doing between the two snapshots, so the same assertion passes or fails
 //!   depending on scheduling. Its hazard is the mirror image — if the measured
-//!   code fans out over `rayon`, the worker threads' allocations happen
+//!   code fans out over the pool, the worker threads' allocations happen
 //!   somewhere this window cannot see, and a parallel phase is reported as
 //!   nearly free.
 //! * [`WholeProcessWindow`] counts every thread. Use it when the measured code
@@ -101,7 +101,7 @@ pub struct Measurement {
     /// calls made ON THAT THREAD, nothing else. It does not track which
     /// thread logically *owns* a buffer, only which thread's ledger recorded
     /// the call. A buffer allocated on the window's thread and later freed by
-    /// a different thread (a `rayon` worker, a spawned thread the caller
+    /// a different thread (a pool worker, a spawned thread the caller
     /// handed it to) never records a `dealloc` on the opening thread's
     /// ledger, so it reads here as still retained even though it has, in
     /// fact, been freed. The mirror case under-reports: a buffer allocated on
@@ -381,7 +381,7 @@ fn process_record_deallocation(size: usize) {
 /// One type serves both windows on purpose. A binary has exactly one global
 /// allocator, and `crates/shapes/benches/validate.rs` needs both measurements
 /// in one process — per-thread figures for its single-threaded import and
-/// emission probes, whole-process figures for the `rayon`-parallel validation
+/// emission probes, whole-process figures for the pool-parallel validation
 /// phases. Two mutually exclusive allocator types could not serve it, and a
 /// third combined type would be the optional-component sprawl this workspace
 /// refuses. The choice a caller makes is which **window** to open, and the
@@ -439,7 +439,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
 ///
 /// # Hazard: it cannot see other threads
 ///
-/// If the measured region fans out — `rayon`, a scoped thread pool, a spawned
+/// If the measured region fans out — the pool, a scoped thread pool, a spawned
 /// worker — the allocations those threads make are recorded against *their*
 /// ledgers, not this one, and this window will report a parallel phase as
 /// almost free. That is a silently wrong number, not an error. When the region
@@ -552,7 +552,7 @@ impl Drop for CurrentThreadWindow {
 /// is open.
 ///
 /// This is the window for parallel code. SHACL validation, for one, fans focus
-/// nodes out over `rayon` above a threshold, so the allocations worth measuring
+/// nodes out over the pool above a threshold, so the allocations worth measuring
 /// happen on worker threads; a [`CurrentThreadWindow`] would miss them entirely
 /// and report the parallel path as the cheapest one in the run.
 ///
@@ -651,7 +651,7 @@ impl WholeProcessWindow {
     /// # What a leg charges
     ///
     /// Every thread, exactly as the enclosing window does — so a leg that fans
-    /// out over `rayon` is charged for its workers. The corollary is that
+    /// out over the pool is charged for its workers. The corollary is that
     /// unrelated traffic on another thread during the leg lands in the leg; a
     /// leg is a time slice of a process-wide ledger, not a thread of it.
     pub fn metered<T>(&self, leg: impl FnOnce() -> T) -> (T, Measurement) {
@@ -870,7 +870,7 @@ mod tests {
     #[test]
     fn a_current_thread_window_does_not_see_another_thread() {
         // The documented hazard, executed: this is why a window over a
-        // `rayon`-parallel region has to be the whole-process one.
+        // the pool-parallel region has to be the whole-process one.
         let _exclusive = exclusive();
         let window = CurrentThreadWindow::open();
         thread::spawn(|| drop(probe_buffer()))

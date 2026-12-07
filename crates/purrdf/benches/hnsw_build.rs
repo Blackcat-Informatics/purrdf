@@ -89,7 +89,7 @@ fn main() {
     println!(
         "metric=squared-euclidean M={M} M0={M0} ef_construction={EF_CONSTRUCTION} \
          ef_search={EF_SEARCH} threads={}",
-        rayon::current_num_threads()
+        purrdf_par::current_num_threads()
     );
     println!();
     println!(

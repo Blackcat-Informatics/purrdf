@@ -330,7 +330,7 @@ The leaf crate creates no threads. `hash_with_join` accepts the caller's
 `Join` implementation and minimum input size for scheduling; below that
 threshold it runs the ordinary SIMD path. The crate still owns the canonical
 split, chunk counters and ROOT flag. GTS implements this seam with its shared
-Rayon pool, while a threadless caller can run both closures sequentially.
+`purrdf-par` pool, while a threadless caller can run both closures sequentially.
 The scheduler and threshold affect performance only.
 
 ### Streaming is a first-class path
