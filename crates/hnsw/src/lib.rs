@@ -89,6 +89,8 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/hnsw.html>
 
 #![forbid(unsafe_code)]
 

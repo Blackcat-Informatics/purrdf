@@ -59,7 +59,7 @@ override CARGO_POLICY_FUZZ := crates/gts/fuzz
 # merge-base of this ref with HEAD. The pre-commit hook reads the same variable.
 PURRDF_RATCHET_BASE ?= origin/main
 
-.PHONY: help doctor metadata fmt hooks check workspace-gate test-shard simd-asm book book-samples book-pot book-po-update book-zh check-i18n check-issue-refs check-brand-casing check-spec-attribution changelog bump release-tags w3c-earl test doc bench bench-prepared-reuse bench-python scale-corpus columnar-oracle csvw-conformance csvw-oracle obographs-oracle projection-oracles pydantic-oracle linkml-oracle typescript-oracle graphql-oracle jsonschema-pattern-oracle pytest pytest-load conformance iri-resolver-hygiene layer-hygiene helpers-hygiene serializer-rewind-hygiene terminal-hygiene thread-local-hygiene build-profile-hygiene rdf-core-hygiene python-binding-hygiene wasm wasm-imports wasm-test wasm-pkg wasm-pkg-test wasm-pkg-bench playground playground-smoke \
+.PHONY: help doctor metadata fmt hooks check workspace-gate test-shard simd-asm book book-samples book-guides book-pot book-po-update book-zh check-i18n check-issue-refs check-brand-casing check-spec-attribution changelog bump release-tags w3c-earl test doc bench bench-prepared-reuse bench-python scale-corpus columnar-oracle csvw-conformance csvw-oracle obographs-oracle projection-oracles pydantic-oracle linkml-oracle typescript-oracle graphql-oracle jsonschema-pattern-oracle pytest pytest-load conformance iri-resolver-hygiene layer-hygiene helpers-hygiene serializer-rewind-hygiene terminal-hygiene thread-local-hygiene build-profile-hygiene rdf-core-hygiene python-binding-hygiene wasm wasm-imports wasm-test wasm-pkg wasm-pkg-test wasm-pkg-bench playground playground-smoke \
 	capi-build capi-header capi-check capi-install test-gts-selected-blobs lint-gts-selected-blobs doc-gts-selected-blobs node-prerequisite binaryen-prerequisite cnschema-probe benchmark-acquire lubm watdiv miri geo-determinism geodtest
 
 # The changelog generator is pinned so the detailed CHANGELOG.md history stays
@@ -227,7 +227,7 @@ check-brand-casing: ## Reject bare lowercase 'purrdf' in prose (project is PurRD
 check-spec-attribution: ## Reject attributing a first-party extension (the quad template) to a SPARQL spec.
 	python3 scripts/check-spec-attribution.py --self-test
 
-check-i18n: ## Gate the zh-Hans translation: the glossary, then render it and run the prose gates + the SPARQL fence parser over the rendering (needs mdbook + the pinned mdbook-i18n-helpers).
+check-i18n: book-guides ## Gate the zh-Hans translation: the glossary, then render it and run the prose gates + the SPARQL fence parser over the rendering (needs mdbook + the pinned mdbook-i18n-helpers).
 	cargo run -q --locked -p helper-census -- --glossary-gate
 	python3 scripts/check-i18n-render.py --self-test
 
@@ -387,7 +387,10 @@ book-samples: ## Regenerate deterministic SVG visualization samples embedded in 
 		rm -rf "$$previous"; \
 		trap - EXIT
 
-book: book-samples ## Build The PurRDF Book (mdBook user guide) into docs/book/book/.
+book-guides: ## Generate the guide pages of The PurRDF Book (docs/book/src/guides/, ignored) from the usage guide, the optimization guide and every package's OPTIMIZATIONS.md; fails on a link it cannot rewrite.
+	cargo run -q --locked -p helper-census -- --write-book-guides
+
+book: book-samples book-guides ## Build The PurRDF Book (mdBook user guide) into docs/book/book/.
 	mdbook build docs/book
 
 # Where `book-zh` writes and the URL path it is served under. The defaults are the
@@ -399,13 +402,13 @@ book: book-samples ## Build The PurRDF Book (mdBook user guide) into docs/book/b
 BOOK_ZH_DIR ?= docs/book/book/zh-Hans
 BOOK_ZH_SITE_URL ?= /purrdf/zh-Hans/
 
-book-zh: ## Build the zh-Hans book into $(BOOK_ZH_DIR), served at $(BOOK_ZH_SITE_URL) (after `book`; search off — see book.toml).
+book-zh: book-guides ## Build the zh-Hans book into $(BOOK_ZH_DIR), served at $(BOOK_ZH_SITE_URL) (after `book`; search off — see book.toml).
 	@case "$(BOOK_ZH_SITE_URL)" in /|/*/) ;; *) echo "book-zh: BOOK_ZH_SITE_URL must start and end with '/' (got '$(BOOK_ZH_SITE_URL)')" >&2; exit 2;; esac
 	MDBOOK_BOOK__LANGUAGE=zh-Hans MDBOOK_OUTPUT__HTML__SEARCH__ENABLE=false \
 		MDBOOK_OUTPUT__HTML__SITE_URL='$(BOOK_ZH_SITE_URL)' \
 		mdbook build -d "$(abspath $(BOOK_ZH_DIR))" docs/book
 
-book-pot: ## Extract the translation template docs/book/po/messages.pot (ignored) from the English book.
+book-pot: book-guides ## Extract the translation template docs/book/po/messages.pot (ignored) from the English book.
 	MDBOOK_OUTPUT='{"xgettext": {"pot-file": "messages.pot"}}' mdbook build -d docs/book/po docs/book
 
 book-po-update: book-pot ## Refresh docs/book/po/zh-Hans.po against the current English source (msgmerge; fuzzy/obsolete entries render as English until retranslated).

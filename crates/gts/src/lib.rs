@@ -57,6 +57,8 @@
 //! assert_eq!(graph.quads, [(0, 1, 2, None)]);
 //! assert!(graph.diagnostics.is_empty());
 //! ```
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/gts.html>
 #![doc(
     html_logo_url = "https://raw.githubusercontent.com/Blackcat-Informatics/purrdf/main/docs/purrdf-logo.svg"
 )]

@@ -12,6 +12,8 @@
 //!
 //! No vocabulary is built into this crate. Every IRI is carried from the caller's
 //! dataset verbatim.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/columnar.html>
 #![doc(
     html_logo_url = "https://raw.githubusercontent.com/Blackcat-Informatics/purrdf/main/docs/purrdf-logo.svg"
 )]

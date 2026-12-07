@@ -261,7 +261,7 @@ under `crates/` differs for a few, and the performance link names the directory.
 
 **Outside PurRDF.**
 
-- Shrink any byte buffer with `encoding::compress_slice_to_vec(bytes, CompressionLevel::Fastest)` and restore it with a `decoding::FrameDecoder`. You supply the bytes.
+- Shrink any byte buffer with `encoding::compress_slice_to_vec(bytes, level)`, choosing the `CompressionLevel`, and restore it with a `decoding::FrameDecoder`. You supply the bytes.
 - Train a shared dictionary for many small, similar records (log lines, JSON messages) with `dictionary::create_fastcover_dict_from_source`, then compress with an `encoding::EncoderDictionary`. You supply a representative sample stream.
 - Size a frame before allocating with `decoding::frame_decompressed_bound(src)`, so an untrusted frame cannot request unbounded memory. You supply the frame bytes and your ceiling.
 
@@ -704,7 +704,7 @@ under `crates/` differs for a few, and the performance link names the directory.
 
 - A search service can call `fuse` with a `FusionProfile` to merge ranked lists from separate engines into one answer; you supply the streams and weights.
 - An explainability tool can use `plan` and `Plan::explain_depth` to show why a producer was selected or rejected; you supply the registry and `Statistics`.
-- A cache layer can key results on the plan's canonical identity; you supply the cache.
+- A cache layer can key results on the canonical identity of the plan; you supply the cache.
 
 **Pairs with.** [purrdf-text](#purrdf-text) is the lexical producer; [purrdf-hnsw](#purrdf-hnsw) the vector one; [purrdf-geo-kernel](#purrdf-geo-kernel) the spatial one; [purrdf-sparql-eval](#purrdf-sparql-eval) executes its compiled units.
 
@@ -1035,7 +1035,7 @@ under `crates/` differs for a few, and the performance link names the directory.
 
 **Performance page.** [OPTIMIZATIONS](../crates/sparql-conformance/OPTIMIZATIONS.md)
 
-## Making a crate faster
+## Making a crate quicker or smaller
 
 [HOW_TO_OPTIMIZE](./HOW_TO_OPTIMIZE.md) is the guide to measuring and improving
 performance across the workspace, and each entry above links the crate's own

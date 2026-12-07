@@ -67,6 +67,8 @@
 //! is dropped, and each nonce is overwritten once its signature is formed.
 //! The SHA-512 states that absorb the seed and prefix belong to `sha2` and
 //! are not wiped by this crate.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/ed25519.html>
 
 #![forbid(unsafe_code)]
 

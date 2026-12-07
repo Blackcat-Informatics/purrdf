@@ -60,7 +60,7 @@ for name in names {
 
 - **Matching needs only the caller's index slice** (one slot per pattern).
 - **Compile under an `Admission`** (`compile_with_storage`) to bound and account
-  the plan's physical storage; the default `Resident` has no logical cap.
+  the physical storage of the plan; the default `Resident` has no logical cap.
 - **Plans are uniquely owned** with no deep clone, so share by reference rather
   than copying.
 - **File expansion** charges one budget for opens, directory reads and pattern

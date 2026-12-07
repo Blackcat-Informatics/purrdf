@@ -246,6 +246,8 @@
 //! which byte, and what about it — because this crate does not own that
 //! law and has no business rewording it. `https://example.org/%` is a
 //! truncated percent-encoding, not an id "with no scheme".
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/markdown.html>
 
 #![forbid(unsafe_code)]
 #![doc(

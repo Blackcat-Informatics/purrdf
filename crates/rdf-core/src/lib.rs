@@ -26,6 +26,8 @@
 //! `alloc::sync::Arc`) so the eventual `#![no_std]` flip stays mechanical. Per the
 //! purrdf plan, `no_std` is for embedded/C-ABI targets and is **not** a WASM
 //! prerequisite. Common types are re-exported from [`prelude`].
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/rdf-core.html>
 #![doc(
     html_logo_url = "https://raw.githubusercontent.com/Blackcat-Informatics/purrdf/main/docs/purrdf-logo.svg"
 )]

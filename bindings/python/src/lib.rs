@@ -25,6 +25,8 @@
 //! rendering detached, and only then builds the returned pair. A rule-inventory
 //! lookup (`entail.rules`) is a `&'static` table read, not a compute path, and
 //! deliberately does not release the GIL.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/bindings/python.html>
 
 pub use purrdf::*;
 

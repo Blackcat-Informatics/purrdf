@@ -46,6 +46,8 @@
 //! `purrdf-events` protocol (the `Stream`/`Sink`). Mapping logic lives in plain
 //! Rust so it unit-tests on the native workspace gate; the wasm-bindgen wrappers are
 //! exercised as real wasm under `wasm-pack test --node`.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/rdf-wasm.html>
 #![doc(
     html_logo_url = "https://raw.githubusercontent.com/Blackcat-Informatics/purrdf/main/docs/purrdf-logo.svg"
 )]

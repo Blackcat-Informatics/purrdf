@@ -67,6 +67,8 @@
 //! * Live bytes are layout sizes, not what the system allocator actually mapped.
 //!   The figures are the program's demand, which is the quantity a code change
 //!   moves; they are not an RSS measurement.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/alloc-probe.html>
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
