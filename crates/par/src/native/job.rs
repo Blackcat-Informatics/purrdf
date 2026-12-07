@@ -169,3 +169,56 @@ impl<F: FnOnce() -> R + Send, R: Send> StackJob<F, R> {
             .expect("INVARIANT: the job ran, either here or on the thread `wait` waited for")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::StackJob;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A wake that arrives before the waiter parks is not lost: the runner finishes the job
+    /// and unparks the owner while the owner is still away from `wait`, and `wait` then
+    /// returns at once because it reads `done` before it parks. A lost wake would park the
+    /// owner forever, and the test would hang.
+    #[test]
+    fn a_wake_before_the_waiter_parks_is_not_lost() {
+        let job = StackJob::new(|| 7_u32);
+        let queued = job.job_ref();
+        std::thread::scope(|scope| {
+            scope
+                .spawn(move || {
+                    // SAFETY: this thread is the job's one runner, and the owner waits below.
+                    unsafe { queued.run() }
+                })
+                .join()
+                .expect("the runner finishes");
+        });
+        job.wait();
+        assert_eq!(job.into_outcome().expect("the closure returned"), 7);
+    }
+
+    /// A wake that arrives after the waiter parked ends the wait: the runner starts only
+    /// when the owner has spun through its polling rounds and parked, so the owner is woken
+    /// from `park`, not caught by the flag check.
+    #[test]
+    fn a_wake_after_the_waiter_parks_ends_the_wait() {
+        let parked = AtomicBool::new(false);
+        let job = StackJob::new(|| 9_u32);
+        let queued = job.job_ref();
+        std::thread::scope(|scope| {
+            let parked = &parked;
+            scope.spawn(move || {
+                while !parked.load(Ordering::Acquire) {
+                    std::thread::yield_now();
+                }
+                // The owner publishes `parked` just before `wait`; give it time to exhaust its
+                // spin rounds and park, then run the job.
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                // SAFETY: this thread is the job's one runner, and the owner waits below.
+                unsafe { queued.run() }
+            });
+            parked.store(true, Ordering::Release);
+            job.wait();
+        });
+        assert_eq!(job.into_outcome().expect("the closure returned"), 9);
+    }
+}
