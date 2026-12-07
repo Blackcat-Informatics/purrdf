@@ -125,16 +125,22 @@ one process. The prior implementation was the RustCrypto `aes-gcm` 0.11.1 and
 | fresh key, GCM-SIV | 1 KiB | 273 ns | 266 ns |
 
 The loop above runs independent iterations, which lets a processor overlap
-them. A dependent chain (each nonce is the previous tag, minimum of many
-batches) isolates latency:
+them. A dependent chain (each nonce is the previous tag) isolates latency. The
+table is the best of 4000 interleaved rounds of 100 calls, old and new in one
+process, on the same loaded host (load average 36 at the time):
 
 | Size | GCM prior | GCM `purrdf-aes` | GCM-SIV prior | GCM-SIV `purrdf-aes` |
 |---|---|---|---|---|
-| 0 B | 19.6 ns | 23.0 ns | 74 ns | 84 ns |
-| 64 B | 36.7 ns | 42.1 ns | 92 ns | 92 ns |
-| 256 B | 72.9 ns | 54.6 ns | 126 ns | 115 ns |
-| 1 KiB | 194 ns | 124 ns | 233 ns | 230 ns |
+| 0 B | 29.9 ns | 31.7 ns | 88.3 ns | 89.1 ns |
+| 16 B | 67.6 ns | 49.7 ns | 104.3 ns | 103.9 ns |
+| 64 B | 59.2 ns | 54.0 ns | 104.1 ns | 112.7 ns |
+| 256 B | 93.9 ns | 87.6 ns | 143.4 ns | 143.5 ns |
 
-Very short GCM frames (up to about 64 bytes) are 10 to 25 percent slower than
-the prior crate and every frame of 100 bytes or more is faster. The portable
-path measures about 1.2 µs for 64 bytes and 700 µs for 64 KiB on this host.
+The same rounds with a fresh key per call (the constructor included) give GCM
+78.8 ns against 63.1 ns at 0 B and 101.3 ns against 92.7 ns at 64 B; from 256 B
+the new crate is ahead. Without a dependency chain, an empty GCM frame costs
+about 29 ns against 17 ns for the prior crate, because the fixed work of
+loading the keys and powers and finishing the tag is not hidden behind a
+previous call. A GCM frame of one block or more is within the noise of the prior
+crate, and every frame of 256 bytes or more is faster. The portable path
+measures about 1.2 µs for 64 bytes and 700 µs for 64 KiB on this host.

@@ -63,3 +63,50 @@ prop_test! {
         }
     }
 }
+
+/// The short-frame kernel takes up to four blocks of associated data and four
+/// of text, and its group sizes change at every block boundary and at the
+/// hand-over to the general kernel; every length pair from empty to past that
+/// hand-over is compared against the portable path, for both ciphers.
+#[test]
+fn every_short_frame_length_pair_agrees_with_portable() {
+    let key = [0x61u8; 32];
+    let nonce = [0x17u8; 12];
+    let bytes: Vec<u8> = (0..=255u8).cycle().take(96).collect();
+    let gcm_reference = Aes256Gcm::with_backend(&key, Backend::Portable).unwrap();
+    let siv_reference = Aes256GcmSiv::with_backend(&key, Backend::Portable).unwrap();
+    for backend in Backend::all_available() {
+        let gcm = Aes256Gcm::with_backend(&key, backend).unwrap();
+        let siv = Aes256GcmSiv::with_backend(&key, backend).unwrap();
+        for aad_len in 0..=80 {
+            for len in 0..=80 {
+                let (aad, message) = (&bytes[..aad_len], &bytes[16..16 + len]);
+                let mut want = message.to_vec();
+                let want_tag = gcm_reference
+                    .encrypt_in_place_detached(&nonce, aad, &mut want)
+                    .unwrap();
+                let mut got = message.to_vec();
+                let tag = gcm
+                    .encrypt_in_place_detached(&nonce, aad, &mut got)
+                    .unwrap();
+                assert_eq!((&got, tag), (&want, want_tag), "gcm {aad_len}/{len}");
+                gcm.decrypt_in_place_detached(&nonce, aad, &mut got, &tag)
+                    .unwrap();
+                assert_eq!(got, message, "gcm open {aad_len}/{len}");
+
+                let mut want = message.to_vec();
+                let want_tag = siv_reference
+                    .encrypt_in_place_detached(&nonce, aad, &mut want)
+                    .unwrap();
+                let mut got = message.to_vec();
+                let tag = siv
+                    .encrypt_in_place_detached(&nonce, aad, &mut got)
+                    .unwrap();
+                assert_eq!((&got, tag), (&want, want_tag), "siv {aad_len}/{len}");
+                siv.decrypt_in_place_detached(&nonce, aad, &mut got, &tag)
+                    .unwrap();
+                assert_eq!(got, message, "siv open {aad_len}/{len}");
+            }
+        }
+    }
+}

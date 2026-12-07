@@ -148,52 +148,12 @@ impl Keys {
         }
     }
 
-    /// The per-nonce GCM-SIV keys (RFC 8452 section 4) of this key-generating
-    /// key: the POLYVAL key and the AES-256 message-encryption key.
-    pub(crate) fn derive_siv(&self, nonce: &[u8; NONCE_LEN]) -> (PolyKey, Self) {
-        let engine = self.engine;
-        match (&self.schedule, engine) {
-            #[cfg(target_arch = "x86_64")]
-            (Schedule::Bytes(rk), Engine::X86(cpu) | Engine::X86Vaes(crate::x86::Vaes(cpu))) => {
-                let mut powers = SecretArray::new([0u8; 128]);
-                let mut round_keys = SecretArray::new([0u8; ROUND_KEY_BYTES]);
-                cpu.derive(rk, nonce, &mut powers, &mut round_keys);
-                (
-                    PolyKey { engine, powers },
-                    Self {
-                        engine,
-                        schedule: Schedule::Bytes(round_keys),
-                    },
-                )
-            }
-            _ => {
-                let mut blocks = SecretArray::new([[0u8; 16]; 6]);
-                for (i, block) in (0u32..).zip(blocks.iter_mut()) {
-                    let index = i.to_le_bytes();
-                    *block = core::array::from_fn(|k| if k < 4 { index[k] } else { nonce[k - 4] });
-                }
-                self.encrypt_blocks(&mut blocks[..]);
-                let mut auth = SecretArray::new([0u8; 16]);
-                let mut encryption = SecretArray::new([0u8; 32]);
-                for (i, block) in blocks.iter().enumerate() {
-                    let half = &block[..8];
-                    match i {
-                        0 => auth[..8].copy_from_slice(half),
-                        1 => auth[8..].copy_from_slice(half),
-                        _ => encryption[8 * (i - 2)..8 * (i - 1)].copy_from_slice(half),
-                    }
-                }
-                (PolyKey::new(engine, &auth), Self::new(engine, &encryption))
-            }
-        }
-    }
-
-    /// One whole GCM-SIV message under derived keys (`self` encrypts, `auth`
-    /// hashes). `tag` is the tag to open when decrypting; on return it holds the
-    /// tag the message computes. The x86 paths run it as one kernel.
+    /// One whole GCM-SIV message (RFC 8452) under this key-generating key.
+    /// `tag` is the tag to open when decrypting; on return it holds the tag the
+    /// message computes. The x86 paths derive the per-nonce keys and run the
+    /// message as one kernel.
     pub(crate) fn siv_message<const ENC: bool>(
         &self,
-        auth: &PolyKey,
         frame: (&[u8; NONCE_LEN], &[u8]),
         buffer: &mut [u8],
         tag: &mut Block,
@@ -201,22 +161,46 @@ impl Keys {
         match (&self.schedule, self.engine) {
             #[cfg(target_arch = "x86_64")]
             (Schedule::Bytes(rk), Engine::X86(cpu)) => {
-                cpu.siv_message(ENC, rk, &auth.powers, frame, buffer, tag);
+                cpu.siv_message(ENC, rk, frame, buffer, tag);
             }
             #[cfg(target_arch = "x86_64")]
             (Schedule::Bytes(rk), Engine::X86Vaes(vaes)) => {
-                vaes.siv_message(ENC, rk, &auth.powers, frame, buffer, tag);
+                vaes.siv_message(ENC, rk, frame, buffer, tag);
             }
             _ => {
+                let (auth, encryption) = self.derive_siv(frame.0);
                 if !ENC {
-                    self.ctr(Counter::Siv, &siv_counter(tag), buffer);
+                    encryption.ctr(Counter::Siv, &siv_counter(tag), buffer);
                 }
-                *tag = self.siv_tag(auth, frame, buffer);
+                *tag = encryption.siv_tag(&auth, frame, buffer);
                 if ENC {
-                    self.ctr(Counter::Siv, &siv_counter(tag), buffer);
+                    encryption.ctr(Counter::Siv, &siv_counter(tag), buffer);
                 }
             }
         }
+    }
+
+    /// The per-nonce GCM-SIV keys (RFC 8452 section 4): the POLYVAL key and the
+    /// AES-256 message-encryption key.
+    fn derive_siv(&self, nonce: &[u8; NONCE_LEN]) -> (PolyKey, Self) {
+        let engine = self.engine;
+        let mut blocks = SecretArray::new([[0u8; 16]; 6]);
+        for (i, block) in (0u32..).zip(blocks.iter_mut()) {
+            let index = i.to_le_bytes();
+            *block = core::array::from_fn(|k| if k < 4 { index[k] } else { nonce[k - 4] });
+        }
+        self.encrypt_blocks(&mut blocks[..]);
+        let mut auth = SecretArray::new([0u8; 16]);
+        let mut encryption = SecretArray::new([0u8; 32]);
+        for (i, block) in blocks.iter().enumerate() {
+            let half = &block[..8];
+            match i {
+                0 => auth[..8].copy_from_slice(half),
+                1 => auth[8..].copy_from_slice(half),
+                _ => encryption[8 * (i - 2)..8 * (i - 1)].copy_from_slice(half),
+            }
+        }
+        (PolyKey::new(engine, &auth), Self::new(engine, &encryption))
     }
 
     /// The GCM-SIV tag: POLYVAL over the padded associated data, the padded

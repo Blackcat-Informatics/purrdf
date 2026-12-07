@@ -69,9 +69,9 @@ impl Aes256GcmSiv {
         buffer: &mut [u8],
     ) -> Result<[u8; TAG_LEN], Error> {
         check_lengths(aad.len() as u64, buffer.len() as u64)?;
-        let (auth, encryption) = self.master.derive_siv(nonce);
         let mut tag = [0u8; TAG_LEN];
-        encryption.siv_message::<true>(&auth, (nonce, aad), buffer, &mut tag);
+        self.master
+            .siv_message::<true>((nonce, aad), buffer, &mut tag);
         Ok(tag)
     }
 
@@ -89,9 +89,9 @@ impl Aes256GcmSiv {
         tag: &[u8; TAG_LEN],
     ) -> Result<(), Error> {
         check_lengths(aad.len() as u64, buffer.len() as u64)?;
-        let (auth, encryption) = self.master.derive_siv(nonce);
         let mut expected = *tag;
-        encryption.siv_message::<false>(&auth, (nonce, aad), buffer, &mut expected);
+        self.master
+            .siv_message::<false>((nonce, aad), buffer, &mut expected);
         if constant_time_eq(&expected, tag) {
             Ok(())
         } else {

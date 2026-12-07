@@ -1248,6 +1248,16 @@ jobs:
           RUSTFLAGS: "-C target-feature=+aes"
         run: make fixed-hasher-aes-qualification
 
+      - name: Run the AES-256-GCM and GCM-SIV Armv8 kernels against the portable ones on aarch64
+        # purrdf-aes selects its Armv8 AES and PMULL path only on a processor that
+        # reports them; this is the one job that executes it. The known-answer
+        # vectors and the equivalence properties run on the Armv8 path beside the
+        # portable one, and the path requirement makes a runner without the
+        # features a failure instead of a skip.
+        env:
+          PURRDF_REQUIRE_SIMD_PATHS: aes:portable,aes:aarch64-aes
+        run: cargo test --locked -p purrdf-aes
+
       - name: Run the DEFLATE NEON kernels against the portable ones on aarch64
         # purrdf-deflate's match copy, match-length compare and window hashing
         # have NEON kernels that only an aarch64 runner executes: the kernel

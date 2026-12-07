@@ -101,6 +101,20 @@ fn expand_key(key: &[u8; 32], out: &mut [u8; ROUND_KEY_BYTES]) {
 #[inline]
 #[target_feature(enable = "aes,ssse3,sse2")]
 fn expand_halves(low: __m128i, high: __m128i, out: &mut [u8; ROUND_KEY_BYTES]) {
+    for (slot, key) in out
+        .as_chunks_mut::<16>()
+        .0
+        .iter_mut()
+        .zip(round_keys(low, high))
+    {
+        store(slot, key);
+    }
+}
+
+/// The round keys of a key held as two vectors.
+#[inline]
+#[target_feature(enable = "aes,ssse3,sse2")]
+fn round_keys(low: __m128i, high: __m128i) -> Round {
     let mut rk = [_mm_setzero_si128(); 15];
     rk[0] = low;
     rk[1] = high;
@@ -146,9 +160,7 @@ fn expand_halves(low: __m128i, high: __m128i, out: &mut [u8; ROUND_KEY_BYTES]) {
     even!(6, 0x20);
     odd!(6);
     even!(7, 0x40);
-    for (slot, key) in out.as_chunks_mut::<16>().0.iter_mut().zip(rk) {
-        store(slot, key);
-    }
+    rk
 }
 
 // ---- the block cipher ----------------------------------------------------
@@ -267,13 +279,20 @@ fn load_powers(bytes: &[u8; 128], blocks: usize) -> [__m128i; 8] {
     let stored = bytes.as_chunks::<16>().0;
     let mut powers: [__m128i; 8] = core::array::from_fn(|i| load(&stored[i]));
     if blocks > 4 {
-        let h4 = powers[4];
-        powers[0] = dot(h4, h4);
-        powers[1] = dot(h4, powers[5]);
-        powers[2] = dot(h4, powers[6]);
-        powers[3] = dot(h4, powers[7]);
+        widen(&mut powers);
     }
     powers
+}
+
+/// Derives `h^5 .. h^8` from the stored `h^1 .. h^4`.
+#[inline]
+#[target_feature(enable = "pclmulqdq,sse2")]
+fn widen(powers: &mut [__m128i; 8]) {
+    let h4 = powers[4];
+    powers[0] = dot(h4, h4);
+    powers[1] = dot(h4, powers[5]);
+    powers[2] = dot(h4, powers[6]);
+    powers[3] = dot(h4, powers[7]);
 }
 
 // ---- the fused loops -----------------------------------------------------
@@ -428,7 +447,7 @@ fn gcm_impl<const ENC: bool>(
 /// associated data, the blocks, the padded tail and the length block, then the
 /// tag. `$run` is the block loop (128-bit or wide) the kernel enables.
 macro_rules! message_kernel {
-    ($name:ident, $siv:ident, $ctr:ident, $features:literal, $run:ident) => {
+    ($name:ident, $name_run:ident, $name_absorb:ident, $siv:ident, $ctr:ident, $features:literal, $run:ident) => {
         #[target_feature(enable = $features)]
         fn $ctr<const GCM: bool>(rk: &Round, start: __m128i, data: &mut [u8]) {
             let mut counter = start;
@@ -449,41 +468,49 @@ macro_rules! message_kernel {
             }
         }
 
-        /// One whole GCM-SIV message with the keys already derived: returns the
-        /// tag, which is `tag_in` when decrypting and is computed when sealing.
+        /// One whole GCM-SIV message: the per-nonce keys (RFC 8452 section 4),
+        /// derived from the master round keys without leaving registers, then the
+        /// hash, the tag and the counter-mode pass. Returns the tag, which is
+        /// `tag_in` when decrypting and is computed when sealing.
         #[target_feature(enable = $features)]
         fn $siv<const ENC: bool>(
-            rk: &[u8; ROUND_KEY_BYTES],
-            powers: &[u8; 128],
+            master: &[u8; ROUND_KEY_BYTES],
             nonce: &[u8; NONCE_LEN],
             aad: &[u8],
             buffer: &mut [u8],
             tag_in: &Block,
         ) -> Block {
-            let rk = load_keys(rk);
+            let master = load_keys(master);
+            let [a, b, c] = nonce_words(nonce);
+            let blocks: [__m128i; 6] = core::array::from_fn(|i| _mm_set_epi32(c, b, a, i as i32));
+            let out = aes_n::<6>(&master, blocks);
+            let mut powers = low_powers(_mm_unpacklo_epi64(out[0], out[1]));
+            let rk = round_keys(
+                _mm_unpacklo_epi64(out[2], out[3]),
+                _mm_unpacklo_epi64(out[4], out[5]),
+            );
             let total = aad.len().div_ceil(16) + buffer.len().div_ceil(16) + 1;
-            let powers = load_powers(powers, total);
+            if total > 4 {
+                widen(&mut powers);
+            }
             let mut hash = _mm_setzero_si128();
             let top = _mm_set_epi8(-128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
             if !ENC {
                 $ctr::<false>(&rk, _mm_or_si128(load(tag_in), top), buffer);
             }
-            let lengths = crate::soft::join(
-                ((aad.len() as u64) * 8).to_le_bytes(),
-                ((buffer.len() as u64) * 8).to_le_bytes(),
-            );
+            let lengths = lengths_vector::<false>(aad.len(), buffer.len());
             if total <= 8 {
                 // The whole hash input is one group: one reduction, not four.
                 let mut group = [_mm_setzero_si128(); 8];
                 let mut count = 0;
                 push_padded(&mut group, &mut count, aad);
                 push_padded(&mut group, &mut count, buffer);
-                group[count] = load(&lengths);
+                group[count] = lengths;
                 absorb_group::<false>(&powers, &mut hash, &group, count + 1);
             } else {
                 absorb_padded::<false>(&powers, &mut hash, aad);
                 absorb_padded::<false>(&powers, &mut hash, buffer);
-                absorb_n::<1, false>(&powers, &mut hash, [load(&lengths)]);
+                absorb_n::<1, false>(&powers, &mut hash, [lengths]);
             }
             let [a, b, c] = nonce_words(nonce);
             let masked = _mm_xor_si128(hash, _mm_set_epi32(0, c, b, a));
@@ -499,6 +526,32 @@ macro_rules! message_kernel {
             tag
         }
 
+        /// The block loop of [`$name`] behind a call that loads the keys and
+        /// powers itself, so the kernel keeps no key array whose address would
+        /// force every register to the stack before a short message.
+        #[inline(never)]
+        #[target_feature(enable = $features)]
+        fn $name_run<const ENC: bool>(
+            rk: &[u8; ROUND_KEY_BYTES],
+            powers: &[u8; 128],
+            wide: bool,
+            counter: &mut __m128i,
+            hash: &mut __m128i,
+            blocks: &mut [Block],
+        ) {
+            let rk = load_keys(rk);
+            let powers = load_powers(powers, if wide { 5 } else { 0 });
+            $run::<ENC, true, true>(&rk, &powers, counter, hash, blocks);
+        }
+
+        /// Whole blocks of associated data, as for [`$name_run`].
+        #[inline(never)]
+        #[target_feature(enable = $features)]
+        fn $name_absorb(powers: &[u8; 128], wide: bool, hash: &mut __m128i, blocks: &[Block]) {
+            let powers = load_powers(powers, if wide { 5 } else { 0 });
+            absorb_run::<true>(&powers, hash, blocks);
+        }
+
         #[target_feature(enable = $features)]
         fn $name<const ENC: bool>(
             rk: &[u8; ROUND_KEY_BYTES],
@@ -507,42 +560,46 @@ macro_rules! message_kernel {
             aad: &[u8],
             buffer: &mut [u8],
         ) -> Block {
-            let rk = load_keys(rk);
             // Each hashed run (the associated data, the ciphertext) aggregates
             // as many blocks as it has, so the longer one sets the powers needed.
-            let powers = load_powers(powers, aad.len().max(buffer.len()) / 16);
+            let wide = aad.len().max(buffer.len()) / 16 > 4;
             let [a, b, c] = nonce_words(nonce);
             let with_counter = |n: u32| _mm_set_epi32(n.to_be() as i32, c, b, a);
-            let mask = aes_n::<1>(&rk, [with_counter(1)])[0];
+            let keys = load_keys(rk);
+            let mask = aes_n::<1>(&keys, [with_counter(1)])[0];
             let mut counter = _mm_shuffle_epi8(with_counter(2), reverse_mask());
             let mut hash = _mm_setzero_si128();
-            let lengths = crate::soft::join(
-                ((aad.len() as u64) * 8).to_be_bytes(),
-                ((buffer.len() as u64) * 8).to_be_bytes(),
-            );
-            absorb_padded::<true>(&powers, &mut hash, aad);
+            let lengths = lengths_vector::<true>(aad.len(), buffer.len());
+            let stored = powers.as_chunks::<16>().0;
+            let z = _mm_setzero_si128();
+            let (h1, h2) = (load(&stored[7]), load(&stored[6]));
+            let (aad_blocks, aad_rest) = aad.as_chunks::<16>();
+            if !aad_blocks.is_empty() {
+                $name_absorb(powers, wide, &mut hash, aad_blocks);
+            }
+            if !aad_rest.is_empty() {
+                let last = load(&crate::soft::partial_block(aad_rest));
+                absorb_n::<1, true>(&[z, z, z, z, z, z, z, h1], &mut hash, [last]);
+            }
             let (blocks, tail) = buffer.as_chunks_mut::<16>();
-            $run::<ENC, true, true>(&rk, &powers, &mut counter, &mut hash, blocks);
+            if !blocks.is_empty() {
+                $name_run::<ENC>(rk, powers, wide, &mut counter, &mut hash, blocks);
+            }
             if tail.is_empty() {
-                absorb_n::<1, true>(&powers, &mut hash, [load(&lengths)]);
+                absorb_n::<1, true>(&[z, z, z, z, z, z, z, h1], &mut hash, [lengths]);
             } else {
                 // The padded last block and the length block share one reduction.
-                let mut last = crate::soft::partial_block(tail);
-                let opened = load(&last);
-                run::<false, false, true>(
-                    &rk,
-                    &powers,
-                    &mut counter,
-                    &mut hash,
-                    core::slice::from_mut(&mut last),
-                );
+                let opened = load(&crate::soft::partial_block(tail));
+                let key_stream = aes_n::<1>(&keys, [_mm_shuffle_epi8(counter, reverse_mask())])[0];
+                let mut last = [0u8; 16];
+                store(&mut last, _mm_xor_si128(opened, key_stream));
                 crate::soft::put_partial(tail, &last);
                 let sealed = if ENC {
                     load(&crate::soft::partial_block(tail))
                 } else {
                     opened
                 };
-                absorb_n::<2, true>(&powers, &mut hash, [sealed, load(&lengths)]);
+                absorb_n::<2, true>(&[z, z, z, z, z, z, h2, h1], &mut hash, [sealed, lengths]);
             }
             let mut tag = [0u8; 16];
             store(
@@ -552,6 +609,20 @@ macro_rules! message_kernel {
             tag
         }
     };
+}
+
+/// The length block: the bit lengths of the associated data and the text as two
+/// eight-byte words, big-endian for GCM and little-endian for GCM-SIV, built in
+/// a register so no byte stores precede the vector load.
+#[inline]
+#[target_feature(enable = "sse2")]
+fn lengths_vector<const BIG_ENDIAN: bool>(aad: usize, text: usize) -> __m128i {
+    let (aad, text) = ((aad as u64) * 8, (text as u64) * 8);
+    if BIG_ENDIAN {
+        _mm_set_epi64x(text.swap_bytes() as i64, aad.swap_bytes() as i64)
+    } else {
+        _mm_set_epi64x(text as i64, aad as i64)
+    }
 }
 
 /// The nonce as three little-endian words, so a block is built in registers
@@ -622,6 +693,8 @@ fn absorb_padded<const REVERSED: bool>(powers: &[__m128i; 8], hash: &mut __m128i
 
 message_kernel!(
     message_impl,
+    message_run,
+    message_absorb,
     siv_impl,
     siv_ctr,
     "aes,pclmulqdq,ssse3,sse4.1",
@@ -662,6 +735,17 @@ fn powers_impl(h: &Block) -> [u8; 128] {
     out
 }
 
+/// `h^1 .. h^4` in the four high slots, the others zero.
+#[inline]
+#[target_feature(enable = "pclmulqdq,sse2")]
+fn low_powers(h: __m128i) -> [__m128i; 8] {
+    let z = _mm_setzero_si128();
+    let h2 = dot(h, h);
+    let h3 = dot(h2, h);
+    let h4 = dot(h2, h2);
+    [z, z, z, z, h4, h3, h2, h]
+}
+
 /// Stores `h^1 .. h^4` in the four high slots.
 #[inline]
 #[target_feature(enable = "pclmulqdq,sse2")]
@@ -673,28 +757,6 @@ fn store_powers(h: __m128i, out: &mut [u8; 128]) {
     for (slot, power) in slots[4..].iter_mut().zip([h4, h3, h2, h]) {
         store(slot, power);
     }
-}
-
-/// The GCM-SIV per-nonce keys (RFC 8452 section 4), from the master round keys,
-/// without the blocks leaving registers: the hash key's powers and the expanded
-/// message-encryption key.
-#[target_feature(enable = "aes,pclmulqdq,ssse3,sse2")]
-fn derive_impl(
-    master: &[u8; ROUND_KEY_BYTES],
-    nonce: &[u8; NONCE_LEN],
-    powers: &mut [u8; 128],
-    round_keys: &mut [u8; ROUND_KEY_BYTES],
-) {
-    let rk = load_keys(master);
-    let [a, b, c] = nonce_words(nonce);
-    let blocks: [__m128i; 6] = core::array::from_fn(|i| _mm_set_epi32(c, b, a, i as i32));
-    let out = aes_n::<6>(&rk, blocks);
-    store_powers(_mm_unpacklo_epi64(out[0], out[1]), powers);
-    expand_halves(
-        _mm_unpacklo_epi64(out[2], out[3]),
-        _mm_unpacklo_epi64(out[4], out[5]),
-        round_keys,
-    );
 }
 
 #[target_feature(enable = "pclmulqdq,ssse3,sse2")]
@@ -756,14 +818,14 @@ impl Cpu {
         }
     }
 
-    /// A whole GCM-SIV message under derived keys. `tag` is the tag to open
-    /// when decrypting and is overwritten with the tag the message computes;
-    /// `frame` is the nonce and the associated data.
+    /// A whole GCM-SIV message under the key-generating key whose round keys
+    /// are `master`. `tag` is the tag to open when decrypting and is overwritten
+    /// with the tag the message computes; `frame` is the nonce and the associated
+    /// data.
     pub(crate) fn siv_message(
         self,
         encrypt: bool,
-        rk: &[u8; ROUND_KEY_BYTES],
-        powers: &[u8; 128],
+        master: &[u8; ROUND_KEY_BYTES],
         (nonce, aad): (&[u8; NONCE_LEN], &[u8]),
         buffer: &mut [u8],
         tag: &mut Block,
@@ -771,23 +833,11 @@ impl Cpu {
         // SAFETY: as for `ctr`.
         *tag = unsafe {
             if encrypt {
-                siv_impl::<true>(rk, powers, nonce, aad, buffer, tag)
+                siv_impl::<true>(master, nonce, aad, buffer, tag)
             } else {
-                siv_impl::<false>(rk, powers, nonce, aad, buffer, tag)
+                siv_impl::<false>(master, nonce, aad, buffer, tag)
             }
         };
-    }
-
-    /// The per-nonce GCM-SIV keys, written into `powers` and `round_keys`.
-    pub(crate) fn derive(
-        self,
-        master: &[u8; ROUND_KEY_BYTES],
-        nonce: &[u8; NONCE_LEN],
-        powers: &mut [u8; 128],
-        round_keys: &mut [u8; ROUND_KEY_BYTES],
-    ) {
-        // SAFETY: as for `ctr`.
-        unsafe { derive_impl(master, nonce, powers, round_keys) }
     }
 
     /// A whole GCM message in one kernel; returns the tag.
@@ -1060,6 +1110,8 @@ fn gcm_wide_impl<const ENC: bool>(
 
 message_kernel!(
     message_wide_impl,
+    message_wide_run,
+    message_wide_absorb,
     siv_wide_impl,
     siv_wide_ctr,
     "avx2,vaes,vpclmulqdq,pclmulqdq,aes,ssse3,sse4.1",
@@ -1084,14 +1136,12 @@ fn absorb_wide_impl<const REVERSED: bool>(powers: &[u8; 128], state: &mut Block,
 }
 
 impl Vaes {
-    /// A whole GCM-SIV message under derived keys. `tag` is the tag to open
-    /// when decrypting and is overwritten with the tag the message computes;
-    /// `frame` is the nonce and the associated data.
+    /// A whole GCM-SIV message under the key-generating key whose round keys
+    /// are `master`; see [`Cpu::siv_message`].
     pub(crate) fn siv_message(
         self,
         encrypt: bool,
-        rk: &[u8; ROUND_KEY_BYTES],
-        powers: &[u8; 128],
+        master: &[u8; ROUND_KEY_BYTES],
         (nonce, aad): (&[u8; NONCE_LEN], &[u8]),
         buffer: &mut [u8],
         tag: &mut Block,
@@ -1099,9 +1149,9 @@ impl Vaes {
         // SAFETY: as for `ctr`.
         *tag = unsafe {
             if encrypt {
-                siv_wide_impl::<true>(rk, powers, nonce, aad, buffer, tag)
+                siv_wide_impl::<true>(master, nonce, aad, buffer, tag)
             } else {
-                siv_wide_impl::<false>(rk, powers, nonce, aad, buffer, tag)
+                siv_wide_impl::<false>(master, nonce, aad, buffer, tag)
             }
         };
     }

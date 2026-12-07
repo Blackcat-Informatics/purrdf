@@ -333,6 +333,7 @@ fn absorb_run<const REVERSED: bool>(
     }
 }
 
+#[inline(never)]
 #[target_feature(enable = "neon,aes")]
 fn ctr_impl<const GCM: bool>(rk: &[u8; ROUND_KEY_BYTES], start: &Block, data: &mut [u8]) {
     let rk = load_keys(rk);
@@ -357,6 +358,7 @@ fn ctr_impl<const GCM: bool>(rk: &[u8; ROUND_KEY_BYTES], start: &Block, data: &m
     }
 }
 
+#[inline(never)]
 #[target_feature(enable = "neon,aes")]
 fn gcm_impl<const ENC: bool>(
     rk: &[u8; ROUND_KEY_BYTES],
