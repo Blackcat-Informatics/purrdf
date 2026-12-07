@@ -26,9 +26,10 @@ Guidance for AES-256-GCM and AES-256-GCM-SIV throughput and latency. The
 - **Short messages hash as one group.** GCM-SIV messages of up to eight blocks
   (associated data, plaintext and the length block together) take one
   reduction.
-- **Lazy powers.** A key stores `h` to `h^4`. A hash over more than four blocks
-  derives `h^5` to `h^8` in registers, so a key used for one short frame does
-  not pay for them. The portable path stores only `h`.
+- **Lazy powers on x86.** An x86 key stores `h` to `h^4`. A hash over more than
+  four blocks derives `h^5` to `h^8` in registers, so a key used for one short
+  frame does not pay for them. An Arm key stores all eight powers, and the
+  portable path stores only `h`.
 - **Aligned keys.** The round keys and hash-key powers sit on 16-byte
   boundaries, so whole-vector loads never straddle a cache line. A short
   message loads keys where it uses them and holds none across the kernel's
@@ -92,12 +93,12 @@ stack. Buffers are processed in place.
   indexing or branching, and is about two orders of magnitude slower than the
   hardware paths; it exists for targets without the instructions and for
   WebAssembly.
-- The 64-bit Arm path is compiled and lint-checked but has not been executed
-  where the repository can run it; it is selected only when the processor
-  reports the AES and PMULL features.
-- Lengths of at most 4 blocks do not derive the upper powers; a hash input of
-  five or more blocks derives them on each call (four carry-less products,
-  nanoseconds).
+- The 64-bit Arm path is selected only when the processor reports the AES and
+  PMULL features. The `aarch64` CI job runs this crate's tests on Arm hardware
+  with that path required; its speed is not recorded here.
+- On x86, lengths of at most 4 blocks do not derive the upper powers; a hash
+  input of five or more blocks derives them on each call (four carry-less
+  products, nanoseconds).
 
 ## Measured and not adopted
 
@@ -118,57 +119,64 @@ stack. Buffers are processed in place.
   gates replaces the 32 AND and 81 XOR gates, depth 16, used here. Bitsliced
   software pays per gate, not per level, so the shallower circuit has more gates
   to run; the portable path is unchanged.
-- **One reduction for a whole short GCM frame.** Hashing the associated data,
-  the text and the length block as one group serialises the hash behind the key
-  stream and measured slower at every size tried.
+- **One reduction for every GCM frame.** A frame with at least one whole text
+  block, hashed as one group of associated data, text and length block after
+  the key stream, serialises the hash behind the key stream and measured slower
+  at every size tried. The adopted form folds the last partial blocks and the
+  length block into one reduction only when the text has no whole block.
 
 ## Recorded measurements
 
 Host: AMD RYZEN AI MAX+ 395, 32 threads, with `aes`, `pclmulqdq`, `vaes`,
 `vpclmulqdq`, `avx2` and `avx512f`; the VAES path was selected. Toolchain:
 nightly (`cargo 1.102.0-nightly`), release profile with fat LTO and one codegen
-unit. The host was shared and loaded (load average 15 to 50), so the figures
+unit. The host was shared (load average about 9 to 10), so the figures
 are the median of 100 samples from the repository's bench harness
 (`benches/aes.rs` runs the same four groups); old and new were interleaved in
 one process. The prior implementation was the RustCrypto `aes-gcm` 0.11.1 and
-`aes-gcm-siv` 0.12.1 crates. Frames carry 41 bytes of associated data.
+`aes-gcm-siv` 0.12.1 crates. Frames carry 41 bytes of associated data. The figures come from the final
+kernels, after the fused GCM-SIV key derivation and the one-reduction short GCM
+frame.
 
 | Group | Size | Prior | `purrdf-aes` |
 |---|---|---|---|
-| GCM seal | 64 B | 27.8 ns | 35.9 ns |
-| GCM seal | 1 KiB | 208 ns | 132 ns |
-| GCM seal | 64 KiB | 11.9 µs | 6.5 µs |
-| GCM seal | 1 MiB | 192 µs | 108 µs |
-| GCM open | 64 B | 29.0 ns | 35.5 ns |
-| GCM open | 1 KiB | 198 ns | 152 ns |
-| GCM open | 64 KiB | 12.4 µs | 6.7 µs |
-| GCM open | 1 MiB | 203 µs | 122 µs |
-| GCM-SIV seal | 64 B | 105 ns | 94 ns |
-| GCM-SIV seal | 1 KiB | 256 ns | 249 ns |
-| GCM-SIV seal | 64 KiB | 11.7 µs | 10.7 µs |
-| GCM-SIV seal | 1 MiB | 187 µs | 170 µs |
-| fresh key, GCM | 64 B | 67 ns | 70 ns |
-| fresh key, GCM | 1 KiB | 265 ns | 170 ns |
-| fresh key, GCM-SIV | 64 B | 102 ns | 101 ns |
-| fresh key, GCM-SIV | 1 KiB | 273 ns | 266 ns |
+| GCM seal | 64 B | 25.4 ns | 36.5 ns |
+| GCM seal | 1 KiB | 192 ns | 148 ns |
+| GCM seal | 64 KiB | 10.9 µs | 6.5 µs |
+| GCM seal | 1 MiB | 192 µs | 102 µs |
+| GCM open | 64 B | 28.2 ns | 36.9 ns |
+| GCM open | 1 KiB | 211 ns | 142 ns |
+| GCM open | 64 KiB | 13.3 µs | 6.6 µs |
+| GCM open | 1 MiB | 231 µs | 118 µs |
+| GCM-SIV seal | 64 B | 103 ns | 112 ns |
+| GCM-SIV seal | 1 KiB | 362 ns | 271 ns |
+| GCM-SIV seal | 64 KiB | 12.1 µs | 10.9 µs |
+| GCM-SIV seal | 1 MiB | 181 µs | 174 µs |
+| fresh key, GCM | 64 B | 94 ns | 74 ns |
+| fresh key, GCM | 1 KiB | 285 ns | 224 ns |
+| fresh key, GCM-SIV | 64 B | 111 ns | 92 ns |
+| fresh key, GCM-SIV | 1 KiB | 247 ns | 243 ns |
 
 The loop above runs independent iterations, which lets a processor overlap
 them. A dependent chain (each nonce is the previous tag) isolates latency. The
 table is the best of 4000 interleaved rounds of 100 calls, old and new in one
-process, on the same loaded host (load average 36 at the time):
+process, on the same host (load average about 9 at the time):
 
 | Size | GCM prior | GCM `purrdf-aes` | GCM-SIV prior | GCM-SIV `purrdf-aes` |
 |---|---|---|---|---|
-| 0 B | 29.9 ns | 31.7 ns | 88.3 ns | 89.1 ns |
-| 16 B | 67.6 ns | 49.7 ns | 104.3 ns | 103.9 ns |
-| 64 B | 59.2 ns | 54.0 ns | 104.1 ns | 112.7 ns |
-| 256 B | 93.9 ns | 87.6 ns | 143.4 ns | 143.5 ns |
+| 0 B | 25.1 ns | 23.4 ns | 75.9 ns | 76.0 ns |
+| 16 B | 40.7 ns | 39.3 ns | 81.0 ns | 87.4 ns |
+| 64 B | 41.3 ns | 42.4 ns | 91.9 ns | 92.8 ns |
+| 256 B | 80.4 ns | 66.0 ns | 124.0 ns | 106.4 ns |
 
-The same rounds with a fresh key per call (the constructor included) give GCM
-78.8 ns against 63.1 ns at 0 B and 101.3 ns against 92.7 ns at 64 B; from 256 B
-the new crate is ahead. Without a dependency chain, an empty GCM frame costs
-about 29 ns against 17 ns for the prior crate, because the fixed work of
-loading the keys and powers and finishing the tag is not hidden behind a
-previous call. A GCM frame of one block or more is within the noise of the prior
-crate, and every frame of 256 bytes or more is faster. The portable path
-measures about 1.2 µs for 64 bytes and 700 µs for 64 KiB on this host.
+With a fresh key per call (the constructor included) GCM measures 47.3 ns
+prior against 44.8 ns new at 0 B and 66.6 ns against 63.2 ns at 64 B.
+
+Small GCM frames are slower than the prior crates when iterations are
+independent, which lets the processor overlap one call with the next: an empty
+frame costs 18.9 ns against 11.9 ns, a 16-byte frame 26.9 ns against 24.9 ns,
+and a 64-byte frame 32.1 ns against 26.6 ns. The likely cause is the fixed
+per-call work of loading the keys and powers and finishing the tag; no counter
+isolates it. From 256 bytes up, the new crate is ahead in both views. The
+portable path measures about 1.2 µs for 64 bytes and 600 µs for 64 KiB on
+this host.
