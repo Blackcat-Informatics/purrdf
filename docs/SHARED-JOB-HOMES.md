@@ -171,6 +171,11 @@ Regenerate this reference with `make write-shared-job-homes`.
 - `yaml-document` — `purrdf_lex::yaml::read`
   Additional entry points are `purrdf_lex::yaml::write`, `purrdf_lex::yaml::read_with`.
 
+## `purrdf-par`
+
+- `structured-parallelism` — `purrdf_par::Pool`
+  Additional entry points are `purrdf_par::map`, `purrdf_par::map_init`, `purrdf_par::map_mut`, `purrdf_par::map_chunks`, `purrdf_par::map_chunks_init`, `purrdf_par::for_each`, `purrdf_par::for_each_index`, `purrdf_par::for_each_until`, `purrdf_par::join`, `purrdf_par::sort_unstable_by`, `purrdf_par::broadcast`, `purrdf_par::current_num_threads`, `purrdf_par::current_thread_index`, `purrdf_par::chunk_len_for_threads`, `purrdf_sparql_eval::chunk_len_for_threads`.
+
 ## `purrdf-rdf`
 
 - `reifier-rows` — `purrdf_rdf::flat_rdf_quads`
