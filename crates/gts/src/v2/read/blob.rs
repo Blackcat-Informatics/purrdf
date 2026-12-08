@@ -76,6 +76,12 @@ pub struct ExternalBlob<'a> {
     pub media_type: Option<Cow<'a, str>>,
 }
 
+/// The canonical order of media type labels: CBOR text headers compare by
+/// byte length before text, so a shorter label sorts first.
+pub(crate) fn media_type_order(a: &str, b: &str) -> std::cmp::Ordering {
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+}
+
 /// The union of declarations of one blob in the file fold.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -507,10 +513,9 @@ impl<'a> GraphReader<'a, '_> {
             }
         }
         for entry in &mut self.graph.blob_set {
-            // Canonical CBOR text headers compare by byte length before text.
             entry
                 .media_types
-                .sort_unstable_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+                .sort_unstable_by(|a, b| media_type_order(a, b));
             entry.media_types.dedup();
         }
         self.graph.blob_length_conflicts.sort_unstable();

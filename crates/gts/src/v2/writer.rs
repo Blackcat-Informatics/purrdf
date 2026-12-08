@@ -46,7 +46,10 @@ pub use append::{
 };
 pub(crate) use compact::ConstructedCanonical;
 pub(super) use compact::write_structure;
-pub use compact::{Compaction, CompactionOutcome, CompactionStop, compact, compact_segment};
+pub use compact::{
+    CanonicalBlob, Compaction, CompactionOutcome, CompactionStop, compact, compact_segment,
+    compact_with, write_canonical_segment,
+};
 use compression::FrameEncoder;
 pub use compression::{CompressionLevelError, FrameCompression};
 pub use container::{
@@ -139,6 +142,8 @@ pub enum SegmentWriteError {
     },
     /// The segment was closed with its index; nothing more can be appended.
     Closed,
+    /// Two blob declarations share a digest.
+    DuplicateBlob(ValueName),
     /// The writer was not opened to track a closing index.
     ClosingIndexAbsent,
     /// The closing index of a closable writer cannot cover this frame type.
@@ -187,6 +192,11 @@ impl fmt::Display for SegmentWriteError {
                 write!(f, "GTS v2 typed timestamp {seconds} precedes year 0001")
             }
             Self::Closed => f.write_str("the GTS v2 segment is closed and takes no more frames"),
+            Self::DuplicateBlob(name) => write!(
+                f,
+                "GTS v2 blob digest of a {}-byte value is declared more than once",
+                name.length
+            ),
             Self::ClosingIndexAbsent => {
                 f.write_str("the GTS v2 segment writer does not track a closing index")
             }
@@ -226,6 +236,7 @@ impl std::error::Error for SegmentWriteError {
             | Self::TermPosition { .. }
             | Self::TermTimeRange { .. }
             | Self::Closed
+            | Self::DuplicateBlob(_)
             | Self::ClosingIndexAbsent
             | Self::UncoveredContent { .. }
             | Self::IncompleteFold
@@ -264,6 +275,10 @@ impl purrdf_hash::error::StructuredError for SegmentWriteError {
         TermTime(cause) => "gts-v2-term-time" { "cause" => Cause(cause) },
         TermTimeRange { seconds } => "gts-v2-term-time-range" { "seconds" => Signed(i128::from(*seconds)) },
         Closed => "gts-v2-segment-closed" {},
+        DuplicateBlob(name) => "gts-v2-duplicate-blob" {
+            "digest" => Bytes(&name.digest),
+            "length" => ByteCount(u128::from(name.length))
+        },
         ClosingIndexAbsent => "gts-v2-closing-index-absent" {},
         UncoveredContent { frame_type } => "gts-v2-closing-index-uncovered" {
             "frame_type" => Unsigned(*frame_type as u128)
@@ -282,6 +297,9 @@ impl From<io::Error> for SegmentWriteError {
         Self::Io(error)
     }
 }
+
+/// The zstd level of canonical segments written without an explicit choice.
+pub(crate) const CANONICAL_LEVEL: i32 = 12;
 
 /// Stream a registry version 1 GTS v2 segment to a caller-owned sink.
 #[derive(Debug)]
@@ -457,17 +475,41 @@ impl<W: Write> SegmentWriter<W> {
     }
 
     fn open_registry(
+        sink: W,
+        registry: u64,
+        parity: Option<Box<Recorder>>,
+        index: Option<Box<index::IndexObservations>>,
+        profile: Option<Profile>,
+        canonical: Option<CanonicalForm>,
+    ) -> io::Result<Self> {
+        let compression = canonical
+            .map(|_| FrameCompression::level(CANONICAL_LEVEL))
+            .transpose()
+            .map_err(io::Error::other)?;
+        Self::open_with(
+            sink,
+            registry,
+            parity,
+            index,
+            profile,
+            canonical,
+            compression,
+        )
+    }
+
+    /// Open a segment whose payloads use the given compression. `canonical`
+    /// declares the canonical form; `compression` is the per-frame encoder
+    /// selection, independent of it.
+    fn open_with(
         mut sink: W,
         registry: u64,
         mut parity: Option<Box<Recorder>>,
         mut index: Option<Box<index::IndexObservations>>,
         profile: Option<Profile>,
         canonical: Option<CanonicalForm>,
+        compression: Option<FrameCompression>,
     ) -> io::Result<Self> {
-        let compression = canonical
-            .map(|_| FrameCompression::level(12).map(FrameCompression::encoder))
-            .transpose()
-            .map_err(io::Error::other)?;
+        let compression = compression.map(FrameCompression::encoder);
         let mut hasher = Hasher::new_derive_key(HEADER_CONTEXT);
         let mut length = 0;
         super::header::write_header_registry(

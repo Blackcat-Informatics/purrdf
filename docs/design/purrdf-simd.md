@@ -997,6 +997,7 @@ and an identical warm-up remain outside each process-local allocation window.
 | `crates/gts/benches/blake3_split.rs` | blake3.hash-many-dispatch |
 | `crates/gts/benches/rfc3339.rs` | xsd.rfc3339-lexical |
 | `crates/gts/benches/v2_streaming.rs` | blake3.hash-many-dispatch, blake3.single-block |
+| `crates/gts/benches/v2_canonical_direct.rs` | blake3.hash-many-dispatch, blake3.single-block |
 | `crates/hash-conformance/benches/digests.rs` | blake3.hash-many-dispatch, blake3.single-block, hash.sha1-block, hash.sha256-compress, hash.sha512-compress, hash.crc32-update, hash.hex-encode, hash.hex-lower, hash.hex-decode, hash.digest-portable |
 | `crates/hash-conformance/benches/hasher.rs` | hash.fixed-compress, hash.fixed-terminal |
 | `crates/hash-conformance/benches/xxh64.rs` | hash.xxh64 |
