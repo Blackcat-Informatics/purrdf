@@ -35,6 +35,7 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 | Write a log | `writer::Writer` (`add_quads`, `add_blob_owned`, `add_blob_transformed`, `into_bytes`) |
 | Write a stream to a sink | `v2::SegmentWriter::new(sink)` (also `new_with_parity`, `new_live`) |
 | Compress live generation 2 frames | `v2::SegmentWriter::new_live(sink)?.compressed(v2::FrameCompression::level(3)?)` (also on `new`, `new_with_parity`) |
+| Append rows over a repeating vocabulary | `v2::SegmentWriter::new_live(sink)?.with_term_table(v2::TermTableBound::new(terms, bytes))`, then `intern_term` and `add_lines` |
 | Compress frames | `FrameOptions { transform, zstd_level, dict, .. }`; `WriterOptions { dicts, zstd_level, .. }` |
 | Reorder for delivery | `compact::compact_streamable(&data, CompactionParams { .. })` with a `DictPlan` / `DictStrategy` |
 | Index for random access | `Writer::add_index`, `add_index_with_mmr` |
@@ -84,6 +85,36 @@ explicit trusted-input choice.
   68 ms. The bench reports allocations for the one-shot compressor and for the
   writer, but those rows measure different work, so this guide makes no claim
   that compressor reuse lowers allocations.
+
+- **Define each term once on a live generation 2 writer.**
+  `SegmentWriter::with_term_table(TermTableBound)` holds a table of the terms the
+  writer has defined. `intern_term` returns the identifier of a known term
+  without writing it and gathers a new term into one `terms` frame of up to
+  4,096 definitions; `add_lines` appends quads, reifier bindings, annotations and
+  empty graphs by identifier, with no fold argument. Memory follows the distinct
+  terms in the table, not the rows appended. `add_rdf` on the same writer
+  re-defines every term of its fold, so a log-shaped workload uses `add_lines`.
+  The table is emptied before it would exceed `TermTableBound::terms` entries
+  or `bytes` retained bytes (the text or label of each entry plus a fixed
+  allowance for bookkeeping, an estimate and not an allocator measurement), and
+  a term that arrives afterwards is defined again. Every frame the table writes
+  declares arrival order, which admits that second definition. Identifiers are
+  never reused, so earlier handles stay valid. A bound below the working
+  vocabulary makes every emptying re-define terms the rows still need, so set it
+  above the vocabulary. On the `gts_v2_live_term_table` bench (a vocabulary of
+  160 IRIs; rows are quads with a graph; the host had 32 CPUs and a load average
+  near 32, release-optimized bench profile, counting allocator) the segment
+  stores 10.57, 10.38, 10.92 and 11.03 bytes per row at 20,000, 200,000,
+  2,000,000 and 8,000,000 rows. Peak working bytes are 482,557 at 20,000 and
+  200,000 rows and 763,496 at 2,000,000 and 8,000,000 rows; the step appears
+  once the segment passes one 4 MiB parity span, which is the only change we
+  observed (an inference from the sizes, not a separate measurement), and the
+  peak does not grow between 2,000,000 and 8,000,000 rows. Appending the same
+  rows with one `add_rdf` fold per 1,000 rows stores 16.37 and 16.49 bytes per
+  row at 20,000 and 200,000 rows, about 1.55 times as much. Time is report-only
+  on a loaded host: 3.5 ms for 20,000 rows through the table (which hashes four
+  terms per row) against 3.1 ms through folds, so the table trades a small
+  per-row cost for stored size and for not holding a fold.
 
 ## Minimum memory
 

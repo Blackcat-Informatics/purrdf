@@ -31,6 +31,7 @@ mod cosign;
 mod dictionary;
 mod files;
 mod index;
+mod live_terms;
 mod packs;
 mod rdf;
 mod references;
@@ -53,6 +54,7 @@ pub use cosign::{CoSignError, append_cosigned_commit, append_cosigned_commit_wit
 pub(super) use dictionary::Dictionary;
 pub use files::{FilesAppendError, FilesBlob, FilesWriteProblem, append_files_segment};
 pub use index::{write_indexed_rdf_segment, write_live_indexed_rdf_segment};
+pub use live_terms::{LiveLine, LiveTerm, TermHandle, TermTableBound};
 pub use rdf::{rdf_segment_bytes, write_rdf_segment};
 pub(super) use references::ReferenceRecords;
 pub use resync::DisplacedAppend;
@@ -103,6 +105,25 @@ pub enum SegmentWriteError {
         /// Observed byte length.
         length: u64,
     },
+    /// A term operation needs a term table and the writer holds none.
+    TermTableAbsent,
+    /// A term handle names an identifier this writer has not reserved.
+    TermHandle {
+        /// The identifier the handle names.
+        id: u64,
+    },
+    /// A term handle names a term the position does not admit.
+    TermPosition {
+        /// The identifier the handle names.
+        id: u64,
+    },
+    /// A typed time value cannot be written as a timestamp.
+    TermTime(purrdf_xsd::rfc3339::FormatError),
+    /// A typed time value precedes year 0001.
+    TermTimeRange {
+        /// Seconds since the Unix epoch.
+        seconds: i64,
+    },
 }
 
 impl fmt::Display for SegmentWriteError {
@@ -124,6 +145,17 @@ impl fmt::Display for SegmentWriteError {
             Self::Signature(error) => error.fmt(f),
             Self::Labelling(error) => error.fmt(f),
             Self::SourceLabelling(error) => error.fmt(f),
+            Self::TermTableAbsent => f.write_str("the GTS v2 segment writer holds no term table"),
+            Self::TermHandle { id } => {
+                write!(f, "GTS v2 term handle {id} was not issued by this writer")
+            }
+            Self::TermPosition { id } => {
+                write!(f, "GTS v2 term {id} is not admitted in this position")
+            }
+            Self::TermTime(error) => write!(f, "could not format GTS v2 typed timestamp ({error})"),
+            Self::TermTimeRange { seconds } => {
+                write!(f, "GTS v2 typed timestamp {seconds} precedes year 0001")
+            }
             Self::DistributionSize {
                 frame_type,
                 field,
@@ -142,6 +174,7 @@ impl std::error::Error for SegmentWriteError {
             Self::Io(error) | Self::BlobSource(error) => Some(error),
             Self::RangeFull(error) => Some(error),
             Self::Signature(error) => Some(error),
+            Self::TermTime(error) => Some(error),
             Self::Files(error) => Some(error),
             Self::Bundle(error) => Some(error),
             Self::ReferenceTerm(error) => Some(error),
@@ -150,6 +183,10 @@ impl std::error::Error for SegmentWriteError {
             Self::IncompleteFrame
             | Self::BlobChunkLimit(_)
             | Self::DictionaryFull
+            | Self::TermTableAbsent
+            | Self::TermHandle { .. }
+            | Self::TermPosition { .. }
+            | Self::TermTimeRange { .. }
             | Self::IncompleteFold
             | Self::EmptyValue
             | Self::DistributionSize { .. } => None,
@@ -173,6 +210,11 @@ impl purrdf_hash::error::StructuredError for SegmentWriteError {
         Signature(cause) => "gts-v2-signature-write" { "cause" => Cause(cause) },
         Labelling(cause) => "gts-v2-index-labelling" { "cause" => Cause(cause) },
         SourceLabelling(cause) => "gts-v2-source-labelling" { "cause" => Cause(cause.as_ref()) },
+        TermTableAbsent => "gts-v2-term-table-absent" {},
+        TermHandle { id } => "gts-v2-term-handle" { "id" => Unsigned(u128::from(*id)) },
+        TermPosition { id } => "gts-v2-term-position" { "id" => Unsigned(u128::from(*id)) },
+        TermTime(cause) => "gts-v2-term-time" { "cause" => Cause(cause) },
+        TermTimeRange { seconds } => "gts-v2-term-time-range" { "seconds" => Signed(i128::from(*seconds)) },
         DistributionSize { frame_type, field, length } => "gts-v2-distribution-size" {
             "frame_type" => Unsigned(*frame_type as u128),
             "field" => Unsigned(*field as u128),
@@ -196,6 +238,7 @@ pub struct SegmentWriter<W> {
     opener: Digest,
     range: Range,
     term_base: u128,
+    live: Option<Box<live_terms::TermTable>>,
     parity: Option<Box<Recorder>>,
     index: Option<Box<index::IndexObservations>>,
     compression: Option<FrameEncoder>,
@@ -298,6 +341,7 @@ impl<W: Write> SegmentWriter<W> {
             opener: head,
             range: Range::new(&head),
             term_base: 0,
+            live: None,
             parity,
             index,
             compression,
@@ -336,6 +380,7 @@ impl<W: Write> SegmentWriter<W> {
             opener,
             range: Range::new(&opener),
             term_base: 0,
+            live: None,
             parity: None,
             index: None,
             compression: None,
@@ -352,6 +397,7 @@ impl<W: Write> SegmentWriter<W> {
             opener,
             range,
             term_base,
+            live,
             parity,
             index,
             compression,
@@ -367,6 +413,7 @@ impl<W: Write> SegmentWriter<W> {
                 opener,
                 range,
                 term_base,
+                live,
                 parity,
                 index,
                 compression,
@@ -446,6 +493,7 @@ impl<W: Write> SegmentWriter<W> {
     /// # Errors
     /// Returns a range or sink error. A sink error prevents further appends.
     pub fn add_commit(&mut self) -> Result<Digest, SegmentWriteError> {
+        self.flush_pending_terms()?;
         let count = self.range.count().get() - 1;
         let root = self.range.root();
         self.append(FrameType::Commit, &[], |output| {
