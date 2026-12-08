@@ -158,7 +158,7 @@ fn a_term_table_writer_reports_the_frames_a_whole_read_assigns() {
             .filter(|frame| frame.frame_type == FrameType::Terms)
             .count()
             > 1,
-        "the bound resets the table, so the terms frames repeat"
+        "every batch defines a new term, so each batch writes its own terms frame"
     );
 }
 
