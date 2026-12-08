@@ -45,7 +45,10 @@ pub use append::{
 };
 pub(crate) use compact::ConstructedCanonical;
 pub(super) use compact::write_structure;
-pub use compact::{Compaction, CompactionOutcome, CompactionStop, compact, compact_segment};
+pub use compact::{
+    Compaction, CompactionOutcome, CompactionStop, compact, compact_segment, compact_with,
+    write_canonical_segment,
+};
 use compression::FrameEncoder;
 pub use compression::{CompressionLevelError, FrameCompression};
 pub use container::{
@@ -257,6 +260,9 @@ impl From<io::Error> for SegmentWriteError {
     }
 }
 
+/// The zstd level of canonical segments written without an explicit choice.
+pub(crate) const CANONICAL_LEVEL: i32 = 12;
+
 /// Stream a registry version 1 GTS v2 segment to a caller-owned sink.
 #[derive(Debug)]
 pub struct SegmentWriter<W> {
@@ -329,17 +335,41 @@ impl<W: Write> SegmentWriter<W> {
     }
 
     fn open_registry(
+        sink: W,
+        registry: u64,
+        parity: Option<Box<Recorder>>,
+        index: Option<Box<index::IndexObservations>>,
+        profile: Option<Profile>,
+        canonical: Option<CanonicalForm>,
+    ) -> io::Result<Self> {
+        let compression = canonical
+            .map(|_| FrameCompression::level(CANONICAL_LEVEL))
+            .transpose()
+            .map_err(io::Error::other)?;
+        Self::open_with(
+            sink,
+            registry,
+            parity,
+            index,
+            profile,
+            canonical,
+            compression,
+        )
+    }
+
+    /// Open a segment whose payloads use the given compression. `canonical`
+    /// declares the canonical form; `compression` is the per-frame encoder
+    /// selection, independent of it.
+    fn open_with(
         mut sink: W,
         registry: u64,
         mut parity: Option<Box<Recorder>>,
         mut index: Option<Box<index::IndexObservations>>,
         profile: Option<Profile>,
         canonical: Option<CanonicalForm>,
+        compression: Option<FrameCompression>,
     ) -> io::Result<Self> {
-        let compression = canonical
-            .map(|_| FrameCompression::level(12).map(FrameCompression::encoder))
-            .transpose()
-            .map_err(io::Error::other)?;
+        let compression = compression.map(FrameCompression::encoder);
         let mut hasher = Hasher::new_derive_key(HEADER_CONTEXT);
         let mut length = 0;
         super::header::write_header_registry(

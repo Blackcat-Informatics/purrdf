@@ -35,8 +35,8 @@ pub mod snapshot;
 mod sparse;
 mod terms;
 mod writer;
-pub(crate) use writer::ConstructedCanonical;
 pub use writer::{Audience, PrivatePack, RecipientWriter, SealedWriteError, WrapRecipient};
+pub(crate) use writer::{CANONICAL_LEVEL, ConstructedCanonical};
 
 pub use canonical::{
     CanonicalDifference, CanonicalDifferenceReason, CanonicalLabellingCheck,
@@ -109,9 +109,9 @@ pub use writer::{
     FrameCompression, FramePosition, LiveLine, LiveTerm, PackMember, PackWritten,
     SegmentWriteError, SegmentWriter, SignatureWriteError, TermHandle, TermTableBound,
     append_checked, append_checked_with, append_container_export, append_cosigned_commit,
-    append_cosigned_commit_with_mode, append_files_segment, compact, compact_segment,
-    rdf_segment_bytes, write_indexed_rdf_segment, write_live_indexed_rdf_segment,
-    write_rdf_segment,
+    append_cosigned_commit_with_mode, append_files_segment, compact, compact_segment, compact_with,
+    rdf_segment_bytes, write_canonical_segment, write_indexed_rdf_segment,
+    write_live_indexed_rdf_segment, write_rdf_segment,
 };
 
 /// The reason a wire value violates the GTS v2 grammar.

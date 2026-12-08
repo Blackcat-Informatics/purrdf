@@ -14,8 +14,8 @@ use crate::{
     FastMap,
     reader::{Codec, PayloadCause, PayloadError, payload::FixedTransformAdmission},
     v2::{
-        self, ContentError, ConversionRead, DetectionCapacity, ReadFailure, ReadGraph,
-        ReadLabellingLimits, ReadLimits, SegmentWriteError,
+        self, CANONICAL_LEVEL, ContentError, ConversionRead, DetectionCapacity, FrameCompression,
+        ReadFailure, ReadGraph, ReadLabellingLimits, ReadLimits, SegmentWriteError,
     },
 };
 
@@ -289,8 +289,10 @@ pub fn convert(
         let compact_labels = constructed
             .label(Limit::new(u64::MAX), &mut compact_capacity)
             .map_err(map_write_error)?;
+        let compression = FrameCompression::level(CANONICAL_LEVEL)
+            .map_err(|error| map_write_error(SegmentWriteError::Io(io::Error::other(error))))?;
         let result = constructed
-            .write(&compact_labels, Vec::new())
+            .write(&compact_labels, compression, Vec::new())
             .map_err(map_write_error)?;
         Ok((result, source_content))
     })?;

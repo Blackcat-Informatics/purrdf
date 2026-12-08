@@ -40,6 +40,8 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 | Compress frames | `FrameOptions { transform, zstd_level, dict, .. }`; `WriterOptions { dicts, zstd_level, .. }` |
 | Reorder for delivery | `compact::compact_streamable(&data, CompactionParams { .. })` with a `DictPlan` / `DictStrategy` |
 | Index for random access | `Writer::add_index`, `add_index_with_mmr` |
+| Write a canonical segment from a fold | `v2::write_canonical_segment(&fold, &references, &blobs, v2::FrameCompression::level(12)?, limit, &mut capacity, sink)` (one labelling pass; no read) |
+| Compact a read at a chosen zstd level | `v2::compact_with(&graph, profile, v2::FrameCompression::level(n)?, limit, &mut capacity, sink)`; `v2::compact` is the level-12 form |
 
 ```rust,ignore
 use purrdf_gts::reader::{GtsReadLimits, ReadOptions, read_with_limits};
@@ -176,6 +178,14 @@ explicit trusted-input choice.
   work). `v2::ReadLimits` adds generation 2 capacity and nesting depth.
 - **Write to a sink.** `v2::SegmentWriter<W>` writes to a caller-owned `Write`
   rather than building a `Vec`.
+- **Write canonical output from the fold.** `v2::write_canonical_segment` labels
+  and writes one fold with no intermediate segment and no read. At 1,000,000
+  rows it peaks at 0.83 GB on a log-shaped fold and 1.26 GB on a quad-heavy fold,
+  against 1.54 GB and 2.31 GB for write, read and compact on the same folds. Its
+  allocations are 15.0M and 18.0M, against 32.0M and 40.1M. Output bytes are
+  identical to the old path. The figures come from `purrdf_alloc_probe` on a warm
+  build, with host load between 15 and 70, so they are exact for memory and
+  allocations and are not timings. The peak remains about 0.8 to 1.3 KB per row.
 - **Process blobs through the reader.** `BlobContent::reader` reads a payload
   without concatenating its chunks.
 - **Snapshot page sizes.** `benches/v2_native_snapshot.rs` records writer
