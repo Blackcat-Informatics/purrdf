@@ -8,8 +8,9 @@ use std::borrow::Cow;
 
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_gts::v2::{
-    CompactionOutcome, FrameCompression, Line, RdfFold, ReadCapacity, ReadGraph, ReferenceFold,
-    Term, compact, read, write_canonical_segment, write_rdf_segment,
+    CanonicalBlob, CompactionOutcome, FrameCompression, Line, RdfFold, ReadCapacity, ReadGraph,
+    ReferenceFold, SegmentWriteError, Term, ValueName, compact, read, write_canonical_segment,
+    write_rdf_segment,
 };
 
 fn fold(rows: u32) -> RdfFold {
@@ -38,13 +39,6 @@ fn fold(rows: u32) -> RdfFold {
     fold
 }
 
-fn second(bytes: &[u8]) -> purrdf_gts::v2::RdfGraph<'_> {
-    let ReadGraph::Second(graph) = read(bytes, ReadCapacity::default()).unwrap() else {
-        panic!("the segment reads as GTS v2 generation 2");
-    };
-    graph
-}
-
 fn direct(fold: &RdfFold, level: i32) -> Vec<u8> {
     let compression = FrameCompression::level(level).unwrap();
     write_canonical_segment(
@@ -63,7 +57,9 @@ fn direct(fold: &RdfFold, level: i32) -> Vec<u8> {
 fn direct_canonical_output_equals_write_read_compact_at_the_reference_level() {
     let fold = fold(64);
     let segment = write_rdf_segment(&fold, Vec::new()).unwrap();
-    let source = second(&segment);
+    let ReadGraph::Second(source) = read(&segment, ReadCapacity::default()).unwrap() else {
+        panic!("the plain segment reads as GTS v2 generation 2");
+    };
     let compacted = compact(
         &source,
         None,
@@ -85,7 +81,10 @@ fn compression_level_changes_storage_and_not_content() {
     let reference = direct(&fold, 12);
     assert_ne!(fast, reference, "the level selects the stored payloads");
     let digest = |bytes: &[u8]| {
-        second(bytes)
+        let ReadGraph::Second(graph) = read(bytes, ReadCapacity::default()).unwrap() else {
+            panic!("the canonical segment reads as GTS v2 generation 2");
+        };
+        graph
             .label_read(
                 Limit::new(u64::MAX),
                 &mut LabellingCapacity::new(u64::MAX, u64::MAX),
@@ -98,4 +97,68 @@ fn compression_level_changes_storage_and_not_content() {
             .expect("the canonical segment has a content digest")
     };
     assert_eq!(digest(&fast), digest(&reference));
+}
+
+fn with_blobs(fold: &RdfFold, blobs: &[CanonicalBlob<'_>]) -> Result<Vec<u8>, SegmentWriteError> {
+    write_canonical_segment(
+        fold,
+        &ReferenceFold::default(),
+        blobs,
+        FrameCompression::level(12).unwrap(),
+        Limit::new(u64::MAX),
+        &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+        Vec::new(),
+    )
+}
+
+#[test]
+fn declaration_order_does_not_change_the_bytes() {
+    let fold = fold(8);
+    let first: &[u8] = b"first blob";
+    let second: &[u8] = b"second blob";
+    let forward = with_blobs(
+        &fold,
+        &[
+            CanonicalBlob::stored(first, vec![Cow::Borrowed("text/plain")]),
+            CanonicalBlob::stored(second, vec![Cow::Borrowed("text/plain")]),
+        ],
+    )
+    .unwrap();
+    let reverse = with_blobs(
+        &fold,
+        &[
+            CanonicalBlob::stored(second, vec![Cow::Borrowed("text/plain")]),
+            CanonicalBlob::stored(first, vec![Cow::Borrowed("text/plain")]),
+        ],
+    )
+    .unwrap();
+    assert_eq!(forward, reverse);
+}
+
+#[test]
+fn a_declared_blob_is_written_without_bytes_and_a_repeated_value_is_refused() {
+    let fold = fold(8);
+    let bytes: &[u8] = b"repeated";
+    let named = ValueName::of(b"absent elsewhere");
+    let accepted = with_blobs(&fold, &[CanonicalBlob::declared(named, vec![])]);
+    assert!(
+        accepted.is_ok(),
+        "a blob the segment names without carrying it is valid"
+    );
+    let repeated = with_blobs(
+        &fold,
+        &[
+            CanonicalBlob::stored(bytes, vec![]),
+            CanonicalBlob::stored(bytes, vec![Cow::Borrowed("text/plain")]),
+        ],
+    );
+    assert!(matches!(repeated, Err(SegmentWriteError::DuplicateBlob(_))));
+    let distinct = with_blobs(
+        &fold,
+        &[
+            CanonicalBlob::stored(bytes, vec![]),
+            CanonicalBlob::stored(b"other", vec![]),
+        ],
+    );
+    assert!(distinct.is_ok(), "distinct values are written");
 }

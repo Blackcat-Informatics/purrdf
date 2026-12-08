@@ -669,7 +669,9 @@ mod tests {
                     Limit::new(u64::MAX),
                     &mut LabellingCapacity::new(u64::MAX, u64::MAX),
                 )?;
-                fold.write(&labels, Vec::new())
+                let compression = crate::v2::FrameCompression::level(crate::v2::CANONICAL_LEVEL)
+                    .map_err(|error| SegmentWriteError::Io(std::io::Error::other(error)))?;
+                fold.write(&labels, compression, Vec::new())
             })
             .unwrap();
         let ReadGraph::Second(reread) = read(&canonical, ReadCapacity::default()).unwrap() else {

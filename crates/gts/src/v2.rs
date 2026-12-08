@@ -103,11 +103,11 @@ pub use terms::{
     TermReservation, TermText, TermsHeader, TypedValue, ValueReference,
 };
 pub use writer::{
-    AppendOutcome, CheckedAppend, CheckedAppendError, CoSignError, Compaction, CompactionOutcome,
-    CompactionStop, CompositeSigning, CompressionLevelError, ContainerBlob, ContainerExportCommits,
-    ContainerWriteError, DisplacedAppend, FilesAppendError, FilesBlob, FilesWriteProblem,
-    FrameCompression, FramePosition, LiveLine, LiveTerm, PackMember, PackWritten,
-    SegmentWriteError, SegmentWriter, SignatureWriteError, TermHandle, TermTableBound,
+    AppendOutcome, CanonicalBlob, CheckedAppend, CheckedAppendError, CoSignError, Compaction,
+    CompactionOutcome, CompactionStop, CompositeSigning, CompressionLevelError, ContainerBlob,
+    ContainerExportCommits, ContainerWriteError, DisplacedAppend, FilesAppendError, FilesBlob,
+    FilesWriteProblem, FrameCompression, FramePosition, LiveLine, LiveTerm, PackMember,
+    PackWritten, SegmentWriteError, SegmentWriter, SignatureWriteError, TermHandle, TermTableBound,
     append_checked, append_checked_with, append_container_export, append_cosigned_commit,
     append_cosigned_commit_with_mode, append_files_segment, compact, compact_segment, compact_with,
     rdf_segment_bytes, write_canonical_segment, write_indexed_rdf_segment,

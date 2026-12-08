@@ -100,6 +100,12 @@ name = "v2_streaming"
 harness = false
 
 [[bench]]
+# Peak memory and allocations of the direct canonical writer against write,
+# read and compact. Report-only; excluded from check.
+name = "v2_canonical_direct"
+harness = false
+
+[[bench]]
 name = "v2_native_snapshot"
 harness = false
 

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
+use std::borrow::Cow;
 use std::io::{self, Write};
 
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
@@ -12,6 +13,7 @@ use crate::v2::parity::Recorder;
 use crate::v2::{
     BlobEntry, CanonicalForm, ContentError, ContentLabelling, ContentLabellingRefusal, FileEnd,
     Profile, RdfFold, RdfGraph, ReadFailure, ReadLabellingError, RebuildState, ReferenceFold,
+    ValueName,
 };
 
 use super::dictionary::{Dictionary, constructed_term_size};
@@ -109,38 +111,109 @@ pub fn compact_with<W: Write>(
     })
 }
 
+/// A blob declaration for [`write_canonical_segment`].
+///
+/// A stored blob is named by its own bytes, so a declaration cannot pair a
+/// name with bytes it does not match. A declared blob names bytes the segment
+/// does not carry.
+#[derive(Clone, Debug)]
+pub struct CanonicalBlob<'a> {
+    name: ValueName,
+    bytes: Option<&'a [u8]>,
+    media_types: Vec<Cow<'a, str>>,
+}
+
+impl<'a> CanonicalBlob<'a> {
+    /// Declare a blob stored in full, named by its bytes.
+    ///
+    /// The media types are sorted and deduplicated when the segment is written.
+    #[must_use]
+    pub fn stored(bytes: &'a [u8], media_types: Vec<Cow<'a, str>>) -> Self {
+        Self {
+            name: ValueName::of(bytes),
+            bytes: Some(bytes),
+            media_types,
+        }
+    }
+
+    /// Declare a blob the segment names without carrying its bytes.
+    #[must_use]
+    pub fn declared(name: ValueName, media_types: Vec<Cow<'a, str>>) -> Self {
+        Self {
+            name,
+            bytes: None,
+            media_types,
+        }
+    }
+}
+
 /// Write a canonical segment directly from a fold, its reference entries and
-/// its blob declarations, with no intermediate segment.
+/// its blob declarations, with no intermediate segment and no read.
 ///
 /// The fold is labelled once under `limit` and `capacity` and written with
-/// `compression`. Every blob declaration carries its verified bytes. The
-/// output reads to the fold's content and its content identities.
+/// `compression`. Blob declarations are written in digest order, so their
+/// order in `blobs` does not change the bytes. A declared blob is written
+/// without its bytes, as a read of a segment that names it without carrying it
+/// would present it.
 ///
 /// # Errors
-/// Returns [`SegmentWriteError::IncompleteFold`] when the fold holds a row
+/// Returns [`SegmentWriteError::DuplicateBlob`] when two declarations name the
+/// same value, [`SegmentWriteError::IncompleteFold`] when the fold holds a row
 /// awaiting its terms, and a labelling, allocation, range, or sink failure
 /// otherwise. A sink can contain a partial segment when writing fails.
 pub fn write_canonical_segment<W: Write>(
     fold: &RdfFold,
     references: &ReferenceFold,
-    blobs: &[(&BlobEntry<'_>, &[u8])],
+    blobs: &[CanonicalBlob<'_>],
     compression: FrameCompression,
     limit: Limit,
     capacity: &mut LabellingCapacity,
     sink: W,
 ) -> Result<W, SegmentWriteError> {
-    let mut declarations = Vec::new();
-    declarations
+    let mut entries = Vec::new();
+    entries
         .try_reserve_exact(blobs.len())
         .map_err(io::Error::other)?;
-    declarations.extend(blobs.iter().map(|(entry, bytes)| (*entry, Some(*bytes))));
+    for blob in blobs {
+        let mut media_types = blob.media_types.clone();
+        media_types.sort_unstable();
+        media_types.dedup();
+        entries.push((
+            BlobEntry {
+                name: blob.name,
+                present: blob.bytes.is_some(),
+                media_types,
+            },
+            blob.bytes,
+        ));
+    }
+    entries.sort_unstable_by_key(|(entry, _)| (entry.name.digest, entry.name.length));
+    if let Some(pair) = entries
+        .windows(2)
+        .find(|pair| pair[0].0.name == pair[1].0.name)
+    {
+        return Err(SegmentWriteError::DuplicateBlob(pair[0].0.name));
+    }
+    let declarations: Vec<(&BlobEntry<'_>, Option<&[u8]>)> = entries
+        .iter()
+        .map(|(entry, bytes)| (entry, *bytes))
+        .collect();
     let constructed = ConstructedCanonical {
         rdf: fold,
         references,
         blobs: &declarations,
     };
     let labelled = constructed.label(limit, capacity)?;
-    constructed.write(&labelled, compression, sink)
+    write_canonical_parts(
+        fold,
+        references,
+        &declarations,
+        None,
+        None,
+        compression,
+        sink,
+        &labelled,
+    )
 }
 
 /// Compact one segment's own fold from a whole-file read.

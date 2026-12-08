@@ -41,7 +41,7 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 | Compress frames | `FrameOptions { transform, zstd_level, dict, .. }`; `WriterOptions { dicts, zstd_level, .. }` |
 | Reorder for delivery | `compact::compact_streamable(&data, CompactionParams { .. })` with a `DictPlan` / `DictStrategy` |
 | Index for random access | `Writer::add_index`, `add_index_with_mmr` |
-| Write a canonical segment from a fold | `v2::write_canonical_segment(&fold, &references, &blobs, v2::FrameCompression::level(12)?, limit, &mut capacity, sink)` (one labelling pass; no read) |
+| Write a canonical segment from a fold | `v2::write_canonical_segment(&fold, &references, &[v2::CanonicalBlob::stored(bytes, media)], v2::FrameCompression::level(12)?, limit, &mut capacity, sink)` (one labelling pass; no read) |
 | Compact a read at a chosen zstd level | `v2::compact_with(&graph, profile, v2::FrameCompression::level(n)?, limit, &mut capacity, sink)`; `v2::compact` is the level-12 form |
 
 ```rust,ignore
@@ -187,6 +187,7 @@ explicit trusted-input choice.
   identical to the old path. The figures come from `purrdf_alloc_probe` on a warm
   build, with host load between 15 and 70, so they are exact for memory and
   allocations and are not timings. The peak remains about 0.8 to 1.3 KB per row.
+  `benches/v2_canonical_direct.rs` reproduces these figures at any row count.
 - **Closing an incremental segment holds its fold.** A writer opened by
   `new_indexed`, `new_indexed_with_parity` or `new_indexed_live` mirrors each
   term definition, row and blob declaration it writes, because the closing

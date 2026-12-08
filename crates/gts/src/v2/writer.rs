@@ -47,8 +47,8 @@ pub use append::{
 pub(crate) use compact::ConstructedCanonical;
 pub(super) use compact::write_structure;
 pub use compact::{
-    Compaction, CompactionOutcome, CompactionStop, compact, compact_segment, compact_with,
-    write_canonical_segment,
+    CanonicalBlob, Compaction, CompactionOutcome, CompactionStop, compact, compact_segment,
+    compact_with, write_canonical_segment,
 };
 use compression::FrameEncoder;
 pub use compression::{CompressionLevelError, FrameCompression};
@@ -142,6 +142,8 @@ pub enum SegmentWriteError {
     },
     /// The segment was closed with its index; nothing more can be appended.
     Closed,
+    /// Two blob declarations name the same value.
+    DuplicateBlob(ValueName),
     /// The writer was not opened to track a closing index.
     ClosingIndexAbsent,
     /// The closing index of a closable writer cannot cover this frame type.
@@ -190,6 +192,11 @@ impl fmt::Display for SegmentWriteError {
                 write!(f, "GTS v2 typed timestamp {seconds} precedes year 0001")
             }
             Self::Closed => f.write_str("the GTS v2 segment is closed and takes no more frames"),
+            Self::DuplicateBlob(name) => write!(
+                f,
+                "GTS v2 blob of {} bytes is declared more than once",
+                name.length
+            ),
             Self::ClosingIndexAbsent => {
                 f.write_str("the GTS v2 segment writer does not track a closing index")
             }
@@ -229,6 +236,7 @@ impl std::error::Error for SegmentWriteError {
             | Self::TermPosition { .. }
             | Self::TermTimeRange { .. }
             | Self::Closed
+            | Self::DuplicateBlob(_)
             | Self::ClosingIndexAbsent
             | Self::UncoveredContent { .. }
             | Self::IncompleteFold
@@ -267,6 +275,9 @@ impl purrdf_hash::error::StructuredError for SegmentWriteError {
         TermTime(cause) => "gts-v2-term-time" { "cause" => Cause(cause) },
         TermTimeRange { seconds } => "gts-v2-term-time-range" { "seconds" => Signed(i128::from(*seconds)) },
         Closed => "gts-v2-segment-closed" {},
+        DuplicateBlob(name) => "gts-v2-duplicate-blob" {
+            "length" => Unsigned(u128::from(name.length))
+        },
         ClosingIndexAbsent => "gts-v2-closing-index-absent" {},
         UncoveredContent { frame_type } => "gts-v2-closing-index-uncovered" {
             "frame_type" => Unsigned(*frame_type as u128)
