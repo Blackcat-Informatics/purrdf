@@ -18,7 +18,8 @@ pub(crate) use stream::decode_chain_reader_with_work_limit;
 
 use purrdf_zstd::decoding::{ContentChecksum, FrameDecoder, errors::FrameDecoderError};
 use purrdf_zstd::encoding::{
-    CompressionLevel, FrameCompressor, MatchGeneratorDriver, compress_slice_to_vec,
+    CompressionLevel, CompressionParameters, FrameCompressor, MatchGeneratorDriver,
+    compress_slice_to_vec,
 };
 
 /// The one-shot, dictionary-primed encoder context type. `FrameCompressor`'s
@@ -144,7 +145,109 @@ fn decode_one<'a>(
     }
 }
 
+/// The unit size of a `zstd-rsyncable` payload when no layout is chosen.
 const RSYNCABLE_BLOCK_SIZE: usize = 65_536;
+
+/// The largest window log a reader accepts: the decoder refuses a frame whose
+/// window exceeds 2^27 bytes and that limit is not configurable.
+const MAX_RSYNCABLE_WINDOW_LOG: u32 = 27;
+
+/// The smallest window log zstd accepts.
+const MIN_WINDOW_LOG: u32 = 10;
+
+fn window_log_refusal(window_log: u32) -> CodecError {
+    CodecError::Failed(CodecFailure::RsyncableWindowLog {
+        window_log,
+        min: MIN_WINDOW_LOG,
+        max: MAX_RSYNCABLE_WINDOW_LOG,
+    })
+}
+
+/// How a writer cuts and windows a `zstd-rsyncable` payload.
+///
+/// A payload is a concatenation of independent zstd frames. The unit size is
+/// the number of uncompressed bytes each frame covers (the last frame may be
+/// shorter), and the window log bounds how far back a match may reach inside
+/// one frame. Both are writer-side choices: a reader decodes concatenated frames
+/// without knowing either, so every layout decodes through the same reader.
+///
+/// The default is 65,536-byte units at the encoder's own window, and its output
+/// is byte-identical to the encoder that has no layout. A larger unit trades
+/// delta-transfer granularity for density; a larger window lets matches in a
+/// large unit reach across it.
+///
+/// These settings are NOT declared in the codec catalog entry: the catalog
+/// carries no `block_size` or `window` key, so a reader cannot recover them
+/// from the container, only observe them with [`zstd_block_layout`].
+/// The window log is capped at 27 because a reader refuses a frame with a
+/// larger window.
+///
+/// ```
+/// use purrdf_gts::codec::RsyncableLayout;
+///
+/// let layout = RsyncableLayout::default()
+///     .with_unit(1 << 20)
+///     .and_then(|layout| layout.with_window_log(27))
+///     .expect("valid layout");
+/// assert_eq!(layout.unit(), 1 << 20);
+/// assert!(RsyncableLayout::default().with_window_log(28).is_err());
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RsyncableLayout {
+    unit: usize,
+    window_log: Option<u32>,
+}
+
+impl Default for RsyncableLayout {
+    fn default() -> Self {
+        Self {
+            unit: RSYNCABLE_BLOCK_SIZE,
+            window_log: None,
+        }
+    }
+}
+
+impl RsyncableLayout {
+    /// This layout with `unit` uncompressed bytes per frame.
+    ///
+    /// # Errors
+    /// Returns [`CodecFailure::RsyncableUnit`] when `unit` is zero: a frame
+    /// that covers no bytes cuts nothing.
+    pub fn with_unit(self, unit: usize) -> Result<Self, CodecError> {
+        if unit == 0 {
+            return Err(CodecError::Failed(CodecFailure::RsyncableUnit { unit }));
+        }
+        Ok(Self { unit, ..self })
+    }
+
+    /// This layout with every frame's window set to `2^window_log` bytes.
+    ///
+    /// # Errors
+    /// Returns [`CodecFailure::RsyncableWindowLog`] when `window_log` is below
+    /// the zstd minimum (10) or above 27, the largest window a reader accepts.
+    pub fn with_window_log(self, window_log: u32) -> Result<Self, CodecError> {
+        if !(MIN_WINDOW_LOG..=MAX_RSYNCABLE_WINDOW_LOG).contains(&window_log) {
+            return Err(window_log_refusal(window_log));
+        }
+        Ok(Self {
+            window_log: Some(window_log),
+            ..self
+        })
+    }
+
+    /// Uncompressed bytes covered by each frame.
+    #[must_use]
+    pub const fn unit(&self) -> usize {
+        self.unit
+    }
+
+    /// The chosen window log, or `None` for the encoder's own window.
+    #[must_use]
+    pub const fn window_log(&self) -> Option<u32> {
+        self.window_log
+    }
+}
 
 fn encode_zstd(data: &[u8], level: Option<i32>) -> Vec<u8> {
     compress_slice_to_vec(data, zstd_level(level))
@@ -167,7 +270,7 @@ fn encode_zstd_with_dict(
     Ok(dict_compressor(level, dict)?.compress_independent_frame(data))
 }
 
-/// Encode `data` as independent `RSYNCABLE_BLOCK_SIZE` zstd frames (§8.4).
+/// Encode `data` as independent zstd frames of `layout.unit()` bytes (§8.4).
 ///
 /// When `dict` is present EVERY block is primed with the SAME dictionary —
 /// priming is history the encoder sees *before* the block, never state carried
@@ -179,29 +282,37 @@ fn encode_zstd_rsyncable(
     data: &[u8],
     level: Option<i32>,
     dict: Option<&[u8]>,
+    layout: RsyncableLayout,
 ) -> Result<Vec<u8>, CodecError> {
     // Hold compressed frames, not a second raw payload.
     let mut out = Vec::new();
-    match dict {
-        None => {
-            for block in data.chunks(RSYNCABLE_BLOCK_SIZE) {
-                out.extend(encode_zstd(block, level));
-            }
+    if dict.is_none() && layout.window_log.is_none() {
+        for block in data.chunks(layout.unit) {
+            out.extend(encode_zstd(block, level));
         }
-        Some(dict) => {
-            // One encoder context primes the dictionary once and emits an
-            // INDEPENDENT frame per block; nothing carries across blocks.
-            let mut cctx = dict_compressor(level, dict)?;
-            let mut block_out = Vec::new();
-            for block in data.chunks(RSYNCABLE_BLOCK_SIZE) {
-                // `compress_independent_frame_into` replaces the buffer today,
-                // but make the frame-isolation requirement explicit at this
-                // call site instead of depending on that reuse contract.
-                block_out.clear();
-                cctx.compress_independent_frame_into(block, &mut block_out);
-                out.extend_from_slice(&block_out);
-            }
-        }
+        return Ok(out);
+    }
+    // One encoder context primes the dictionary once and emits an
+    // INDEPENDENT frame per block; nothing carries across blocks.
+    let mut cctx: DictCompressor = match dict {
+        Some(dict) => dict_compressor(level, dict)?,
+        None => FrameCompressor::new(zstd_level(level)),
+    };
+    if let Some(window_log) = layout.window_log {
+        let params = CompressionParameters::builder(zstd_level(level))
+            .window_log(window_log)
+            .build()
+            .map_err(|_| window_log_refusal(window_log))?;
+        cctx.set_parameters(&params);
+    }
+    let mut block_out = Vec::new();
+    for block in data.chunks(layout.unit) {
+        // `compress_independent_frame_into` replaces the buffer today,
+        // but make the frame-isolation requirement explicit at this
+        // call site instead of depending on that reuse contract.
+        block_out.clear();
+        cctx.compress_independent_frame_into(block, &mut block_out);
+        out.extend_from_slice(&block_out);
     }
     Ok(out)
 }
@@ -212,6 +323,7 @@ fn encode_one<'a>(
     name: &str,
     data: &'a [u8],
     options: EncodeOptions<'_>,
+    layout: RsyncableLayout,
 ) -> Result<Cow<'a, [u8]>, CodecError> {
     match name {
         "identity" => Ok(Cow::Borrowed(data)),
@@ -226,7 +338,7 @@ fn encode_one<'a>(
             None => Ok(Cow::Owned(encode_zstd(data, options.zstd_level))),
         },
         "zstd-rsyncable" => {
-            encode_zstd_rsyncable(data, options.zstd_level, options.dict).map(Cow::Owned)
+            encode_zstd_rsyncable(data, options.zstd_level, options.dict, layout).map(Cow::Owned)
         }
         other => Err(CodecError::Unavailable {
             reason: "unknown-codec",
@@ -241,13 +353,36 @@ pub fn encode_chain_with_options(
     data: &[u8],
     options: EncodeOptions<'_>,
 ) -> Result<Vec<u8>, CodecError> {
-    encode_chain_source(chain, Cow::Borrowed(data), options)
+    encode_chain_source(
+        chain,
+        Cow::Borrowed(data),
+        options,
+        RsyncableLayout::default(),
+    )
+}
+
+/// Encode `data` through codec names in array order with explicit options and
+/// a chosen [`RsyncableLayout`] for every `zstd-rsyncable` transform (§8.2).
+///
+/// With [`RsyncableLayout::default`] the output is byte-identical to
+/// [`encode_chain_with_options`]. The layout is not declared in the catalog.
+///
+/// # Errors
+/// As [`encode_chain_with_options`].
+pub fn encode_chain_with_layout(
+    chain: &[String],
+    data: &[u8],
+    options: EncodeOptions<'_>,
+    layout: RsyncableLayout,
+) -> Result<Vec<u8>, CodecError> {
+    encode_chain_source(chain, Cow::Borrowed(data), options, layout)
 }
 
 pub(crate) fn encode_chain_source(
     chain: &[String],
     mut current: Cow<'_, [u8]>,
     options: EncodeOptions<'_>,
+    layout: RsyncableLayout,
 ) -> Result<Vec<u8>, CodecError> {
     if let Some(level) = options.zstd_level
         && !chain
@@ -268,7 +403,7 @@ pub(crate) fn encode_chain_source(
     for name in chain {
         // An `identity` step hands back a borrow of `current`: keep `current`
         // as it is rather than copying the payload once per identity step.
-        if let Cow::Owned(encoded) = encode_one(name, current.as_ref(), options)? {
+        if let Cow::Owned(encoded) = encode_one(name, current.as_ref(), options, layout)? {
             current = Cow::Owned(encoded);
         }
     }
@@ -695,6 +830,166 @@ mod tests {
         let mut expected = block1.to_vec();
         expected.extend_from_slice(block2);
         assert_eq!(decoded, expected);
+    }
+
+    /// A deterministic payload whose rows recur at long distances.
+    fn layout_payload(len: usize) -> Vec<u8> {
+        use std::fmt::Write as _;
+
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut text = String::new();
+        while text.len() < len {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            writeln!(
+                text,
+                "<https://e/s{}> <https://e/p> \"o{}\" .",
+                state % 9_973,
+                state % 40_009
+            )
+            .unwrap();
+        }
+        text.truncate(len);
+        text.into_bytes()
+    }
+
+    /// The default layout is byte-identical to the unit-65,536 encoder, with and
+    /// without a dictionary, and every chosen layout cuts on its own grid and
+    /// decodes through the unchanged reader.
+    #[test]
+    fn rsyncable_layouts_cut_on_their_grid_and_decode_unchanged() {
+        let payload = layout_payload(5 * 1024 * 1024 + 13);
+        let chain = vec!["zstd-rsyncable".to_string()];
+        let codecs = [Codec::new("zstd-rsyncable", "compress")];
+
+        let reference: Vec<u8> = payload
+            .chunks(65_536)
+            .flat_map(|block| compress_slice_to_vec(block, CompressionLevel::Fastest))
+            .collect();
+        let default = encode_chain_with_layout(
+            &chain,
+            &payload,
+            EncodeOptions::default(),
+            RsyncableLayout::default(),
+        )
+        .unwrap();
+        assert_eq!(default, reference);
+        assert_eq!(
+            default,
+            encode_chain_with_options(&chain, &payload, EncodeOptions::default()).unwrap()
+        );
+
+        let corpus = dict_corpus();
+        let samples: Vec<&[u8]> = corpus.iter().map(Vec::as_slice).collect();
+        let dictionary = crate::dict::raw_content_dict(&samples, 4096).unwrap();
+        let with_dict = EncodeOptions {
+            dict: Some(&dictionary),
+            ..EncodeOptions::default()
+        };
+        // Reference: the default layout's 64 KiB primed frames, built directly
+        // from one primed compressor with no window setting.
+        let mut primed = dict_compressor(None, &dictionary).unwrap();
+        let mut reference_dict = Vec::new();
+        let mut frame = Vec::new();
+        for block in payload.chunks(65_536) {
+            frame.clear();
+            primed.compress_independent_frame_into(block, &mut frame);
+            reference_dict.extend_from_slice(&frame);
+        }
+        assert_eq!(
+            encode_chain_with_layout(&chain, &payload, with_dict, RsyncableLayout::default())
+                .unwrap(),
+            reference_dict
+        );
+
+        for (unit, window_log) in [
+            (1 << 20, None),
+            (4 << 20, None),
+            (65_536, Some(27)),
+            (4 << 20, Some(27)),
+        ] {
+            let mut layout = RsyncableLayout::default().with_unit(unit).unwrap();
+            if let Some(window_log) = window_log {
+                layout = layout.with_window_log(window_log).unwrap();
+            }
+            let encoded =
+                encode_chain_with_layout(&chain, &payload, EncodeOptions::default(), layout)
+                    .unwrap();
+            assert_eq!(decode_chain(&codecs, &encoded).unwrap(), payload);
+            let blocks = zstd_block_layout(&encoded).unwrap();
+            assert_eq!(blocks.len(), payload.len().div_ceil(unit));
+            let (last, full) = blocks.split_last().unwrap();
+            assert!(full.iter().all(|block| block.content_len == unit as u64));
+            assert_eq!(last.content_len, (payload.len() - full.len() * unit) as u64);
+        }
+    }
+
+    /// A window below the unit size still yields frames the reader accepts.
+    ///
+    /// A frame's block size may not exceed its window (RFC 8878, section
+    /// 3.1.1.2), and a run of one byte compresses to a single block as long as
+    /// the unit. Window log 15 with 64 KiB units therefore needs blocks cut to
+    /// 32 KiB; window log 16, equal to the unit, must keep working.
+    #[test]
+    fn rsyncable_window_below_the_unit_decodes() {
+        let payload = vec![b'x'; 65_536];
+        let chain = vec!["zstd-rsyncable".to_string()];
+        let codecs = [Codec::new("zstd-rsyncable", "compress")];
+        for window_log in [15, 16] {
+            let layout = RsyncableLayout::default()
+                .with_window_log(window_log)
+                .unwrap();
+            let encoded =
+                encode_chain_with_layout(&chain, &payload, EncodeOptions::default(), layout)
+                    .unwrap();
+            assert_eq!(
+                decode_chain(&codecs, &encoded).unwrap(),
+                payload,
+                "window log {window_log}"
+            );
+        }
+    }
+
+    /// The window log reaches the encoder: the same 4 MiB units encode to
+    /// different bytes with window log 27 than with the encoder's own window.
+    #[test]
+    fn rsyncable_window_log_changes_the_encoded_frames() {
+        let payload = layout_payload(5 * 1024 * 1024);
+        let chain = vec!["zstd-rsyncable".to_string()];
+        let units = RsyncableLayout::default().with_unit(4 << 20).unwrap();
+        let encode = |layout| {
+            encode_chain_with_layout(&chain, &payload, EncodeOptions::default(), layout).unwrap()
+        };
+        assert_ne!(encode(units), encode(units.with_window_log(27).unwrap()));
+    }
+
+    /// A zero unit and a window above the reader's 2^27 limit (or below zstd's
+    /// minimum) are refused; their valid neighbours are accepted.
+    #[test]
+    fn rsyncable_layout_refuses_a_zero_unit_and_an_unreadable_window() {
+        let base = RsyncableLayout::default();
+        assert!(matches!(
+            base.with_unit(0),
+            Err(CodecError::Failed(CodecFailure::RsyncableUnit { unit: 0 }))
+        ));
+        assert_eq!(base.with_unit(1).unwrap().unit(), 1);
+        for window_log in [9, 28] {
+            assert!(matches!(
+                base.with_window_log(window_log),
+                Err(CodecError::Failed(CodecFailure::RsyncableWindowLog {
+                    min: 10,
+                    max: 27,
+                    ..
+                }))
+            ));
+        }
+        for window_log in [10, 27] {
+            assert_eq!(
+                base.with_window_log(window_log).unwrap().window_log(),
+                Some(window_log)
+            );
+        }
     }
 
     #[test]

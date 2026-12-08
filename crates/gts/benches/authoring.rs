@@ -30,7 +30,9 @@ use purrdf_testkit::bench::{
     BatchSize, Bench, BenchmarkId, Throughput, bench_group, bench_main, black_box,
 };
 
-use purrdf_gts::codec::encode_chain;
+use purrdf_gts::codec::{
+    Codec, EncodeOptions, RsyncableLayout, decode_chain, encode_chain, encode_chain_with_layout,
+};
 use purrdf_gts::compact::{CompactionParams, DictPlan, DictStrategy, compact_streamable};
 use purrdf_gts::mmr;
 use purrdf_gts::model::{Graph, ReifierRow, Suppression, Term, TermKind};
@@ -362,6 +364,90 @@ fn bench_rsyncable_zstd(c: &mut Bench) {
             black_box(encoded);
         });
     });
+    group.finish();
+}
+
+/// A compressible multi-MiB N-Quads-like payload whose subjects and objects
+/// recur at distances far beyond one 64 KiB unit, so unit size and window both
+/// have something to find. Report-only: stored sizes are exact and
+/// deterministic; the timings are orientation, never a gate.
+fn long_range_payload(len: usize) -> Vec<u8> {
+    use std::fmt::Write as _;
+
+    let mut state = 0_u64;
+    let mut next = move || purrdf_hash::mix::splitmix64_next(&mut state);
+    let mut text = String::with_capacity(len + 256);
+    while text.len() < len {
+        let (s, p, o) = (next() % 30_011, next() % 23, next() % 60_013);
+        writeln!(
+            text,
+            "<http://example.org/subject/{s}> <http://example.org/predicate/{p}> \"object number {o} of the corpus\" ."
+        )
+        .expect("writing to a String cannot fail");
+    }
+    text.truncate(len);
+    text.into_bytes()
+}
+
+fn bench_rsyncable_layout(c: &mut Bench) {
+    const LEN: usize = 8 << 20;
+    let payload = long_range_payload(LEN);
+    let chain = vec!["zstd-rsyncable".to_string()];
+    let codecs = [Codec::new("zstd-rsyncable", "compress")];
+    let layouts: [(&str, RsyncableLayout); 5] = [
+        ("unit_64k_default", RsyncableLayout::default()),
+        (
+            "unit_1m",
+            RsyncableLayout::default().with_unit(1 << 20).expect("unit"),
+        ),
+        (
+            "unit_4m",
+            RsyncableLayout::default().with_unit(4 << 20).expect("unit"),
+        ),
+        (
+            "unit_64k_window_27",
+            RsyncableLayout::default()
+                .with_window_log(27)
+                .expect("window"),
+        ),
+        (
+            "unit_4m_window_27",
+            RsyncableLayout::default()
+                .with_unit(4 << 20)
+                .and_then(|layout| layout.with_window_log(27))
+                .expect("layout"),
+        ),
+    ];
+
+    let mut group = c.benchmark_group("gts_rsyncable_layout");
+    group.throughput(Throughput::Bytes(payload.len() as u64));
+    for (name, layout) in layouts {
+        let stored = encode_chain_with_layout(&chain, &payload, EncodeOptions::default(), layout)
+            .expect("encode");
+        println!(
+            "[gts_rsyncable_layout] {name}: input {} B stored {} B",
+            payload.len(),
+            stored.len()
+        );
+        group.bench_function(BenchmarkId::new("encode", name), |bencher| {
+            bencher.iter(|| {
+                black_box(
+                    encode_chain_with_layout(
+                        black_box(&chain),
+                        black_box(&payload),
+                        EncodeOptions::default(),
+                        layout,
+                    )
+                    .expect("encode"),
+                )
+            });
+        });
+        group.bench_function(BenchmarkId::new("decode", name), |bencher| {
+            bencher.iter(|| {
+                black_box(decode_chain(black_box(&codecs), black_box(&stored)).expect("decode"))
+            });
+        });
+    }
     group.finish();
 }
 
@@ -863,6 +949,7 @@ fn bench_dict_compaction(c: &mut Bench) {
 bench_group!(
     benches,
     bench_rsyncable_zstd,
+    bench_rsyncable_layout,
     bench_transport_nq_gz,
     bench_snapshot_authoring,
     bench_canonical_authoring,
