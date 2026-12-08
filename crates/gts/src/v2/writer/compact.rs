@@ -331,6 +331,10 @@ fn compact_fold<W: Write>(
     .map(|sink| report(Written(sink)))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each caller supplies the fold, its declarations and every storage choice explicitly"
+)]
 fn write_canonical_parts<W: Write>(
     rdf: &RdfFold,
     references: &ReferenceFold,
