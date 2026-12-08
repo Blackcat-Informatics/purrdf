@@ -158,9 +158,10 @@ use crate::data::{GraphFilter, native_quads};
 use crate::model::{rdf, rdfs};
 use crate::report::{ConformanceDisallows, Severity};
 use crate::schema_surface::{
-    DatatypeScope, DefinedBase, ExpressionTerm, Fragment, OntologyExpression, OntologyPropertyKind,
-    Restriction, SchemaSurface, SurfaceClass, SurfaceProperty, counts_exactly, expand_defined_base,
-    facet_supported, non_negative_integer, xsd_pattern_as_xpath,
+    CoverageForm, DatatypeScope, DefinedBase, ExpressionTerm, Fragment, OntologyExpression,
+    OntologyPropertyKind, Restriction, SchemaSurface, SurfaceClass, SurfaceProperty,
+    counts_exactly, expand_defined_base, facet_supported, non_negative_integer,
+    xsd_pattern_as_xpath,
 };
 use crate::shapes::{
     AnnotatedConstraint, ClosedMode, Constraint, ConstraintAnnotation, ModelOwner, NodeKindValue,
@@ -634,6 +635,196 @@ impl SchemaCoverageReport {
     }
 }
 
+/// The index of one distinct provenance record in a
+/// [`SchemaSparseCoverageReport`].
+///
+/// An id is only valid in the report that issued it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SchemaProvenanceId(u32);
+
+impl SchemaProvenanceId {
+    pub(crate) fn new(index: usize) -> Option<Self> {
+        u32::try_from(index).ok().map(Self)
+    }
+
+    /// The position of the record in
+    /// [`SchemaSparseCoverageReport::provenance_records`].
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// One coverage decision with its provenance by reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SchemaCoverageDecision {
+    /// Inclusion or exclusion reason.
+    pub status: SchemaCoverageStatus,
+    /// Semantic precision of the emitted representation or exclusion proof.
+    pub precision: SchemaCoveragePrecision,
+    /// The canonically sorted source axioms supporting the decision.
+    pub provenance: SchemaProvenanceId,
+}
+
+/// One eligible class of a sparse coverage report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchemaCoverageClass {
+    /// Existing caller-owned class IRI.
+    pub class_iri: String,
+    /// Whether ontology-complete compilation created an open carrier `$def`
+    /// because no active SHACL target shape existed for this class.
+    pub synthesized_open_class: bool,
+}
+
+/// A class whose decision for a property is stated explicitly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchemaSparseClassCoverage {
+    /// Class IRI.
+    pub class_iri: String,
+    /// Whether the class is an open carrier `$def` synthesized by
+    /// ontology-complete compilation.
+    pub synthesized_open_class: bool,
+    /// The decision for this class.
+    pub decision: SchemaCoverageDecision,
+}
+
+/// Aggregate sparse coverage for one ontology-declared property.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchemaSparsePropertyCoverage {
+    /// Full property IRI.
+    pub property_iri: String,
+    /// Canonically sorted RDF/OWL declaration or relationship kinds that made
+    /// the property a catalog entry.
+    pub declarations: Vec<String>,
+    /// Distinct inclusion/exclusion outcomes represented by the class rows.
+    pub outcomes: Vec<SchemaCoverageStatus>,
+    /// The decision shared by most of the report's eligible classes, which
+    /// covers every eligible class that has no row in `classes`. `None` only
+    /// where the report has no eligible class.
+    pub default: Option<SchemaCoverageDecision>,
+    /// Sorted rows for the classes that differ from `default`, and for every
+    /// class outside the eligible set that a direct shape covers.
+    pub classes: Vec<SchemaSparseClassCoverage>,
+}
+
+/// The coverage manifest in sparse form: one default decision per property and
+/// a row only where a class differs from it, with each distinct provenance
+/// record stored once.
+///
+/// [`Self::expand`] yields exactly the [`SchemaCoverageReport`] the dense
+/// derivation produces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchemaSparseCoverageReport {
+    mode: SchemaSurfaceMode,
+    provenance: Vec<Vec<SchemaCoverageProvenance>>,
+    classes: Vec<SchemaCoverageClass>,
+    properties: Vec<SchemaSparsePropertyCoverage>,
+}
+
+impl SchemaSparseCoverageReport {
+    pub(crate) const fn new(
+        mode: SchemaSurfaceMode,
+        provenance: Vec<Vec<SchemaCoverageProvenance>>,
+        classes: Vec<SchemaCoverageClass>,
+        properties: Vec<SchemaSparsePropertyCoverage>,
+    ) -> Self {
+        Self {
+            mode,
+            provenance,
+            classes,
+            properties,
+        }
+    }
+
+    /// Surface mode used by the compilation.
+    #[must_use]
+    pub const fn mode(&self) -> SchemaSurfaceMode {
+        self.mode
+    }
+
+    /// Every distinct provenance record, in first-use order.
+    #[must_use]
+    pub fn provenance_records(&self) -> &[Vec<SchemaCoverageProvenance>] {
+        &self.provenance
+    }
+
+    /// The axioms of one record.
+    #[must_use]
+    pub fn provenance(&self, id: SchemaProvenanceId) -> &[SchemaCoverageProvenance] {
+        // INVARIANT: an id is only issued by the build that filled this
+        // report's records, and the records are never removed.
+        &self.provenance[id.index()]
+    }
+
+    /// The eligible classes every default decision covers, sorted by IRI.
+    #[must_use]
+    pub fn classes(&self) -> &[SchemaCoverageClass] {
+        &self.classes
+    }
+
+    /// Every catalogued property exactly once, sorted by full IRI.
+    #[must_use]
+    pub fn properties(&self) -> &[SchemaSparsePropertyCoverage] {
+        &self.properties
+    }
+
+    /// The dense report this sparse form stands for: one row per eligible
+    /// class and per direct-shape class for every property, each with its own
+    /// copy of its provenance, in the dense report's order.
+    #[must_use]
+    pub fn expand(&self) -> SchemaCoverageReport {
+        let row = |class_iri: &str, open: bool, decision: SchemaCoverageDecision| {
+            SchemaClassPropertyCoverage {
+                class_iri: class_iri.to_owned(),
+                synthesized_open_class: open,
+                status: decision.status,
+                precision: decision.precision,
+                provenance: self.provenance(decision.provenance).to_vec(),
+            }
+        };
+        let properties = self
+            .properties
+            .iter()
+            .map(|property| {
+                let mut classes = Vec::new();
+                if let Some(default) = property.default {
+                    for class in &self.classes {
+                        let stated = property
+                            .classes
+                            .binary_search_by(|row| row.class_iri.as_str().cmp(&class.class_iri))
+                            .is_ok();
+                        if !stated {
+                            classes.push(row(
+                                &class.class_iri,
+                                class.synthesized_open_class,
+                                default,
+                            ));
+                        }
+                    }
+                }
+                classes.extend(property.classes.iter().map(|stated| {
+                    row(
+                        &stated.class_iri,
+                        stated.synthesized_open_class,
+                        stated.decision,
+                    )
+                }));
+                classes.sort_by(|left, right| left.class_iri.cmp(&right.class_iri));
+                SchemaPropertyCoverage {
+                    property_iri: property.property_iri.clone(),
+                    declarations: property.declarations.clone(),
+                    outcomes: property.outcomes.clone(),
+                    classes,
+                }
+            })
+            .collect();
+        SchemaCoverageReport {
+            mode: self.mode,
+            properties,
+        }
+    }
+}
+
 impl ToJson for SchemaSurfaceMode {
     fn to_json(&self) -> Value {
         Value::from(match self {
@@ -895,6 +1086,18 @@ pub enum SchemaCompileError {
         /// Observed input size.
         observed: usize,
     },
+    /// The coverage relation the request describes needs more memory than the
+    /// caller allowed. Nothing of it was allocated.
+    CoverageMemoryLimit {
+        /// The memory limit the request stated, in bytes.
+        limit: usize,
+        /// The bytes the coverage relation needs in the requested form.
+        required: usize,
+        /// The class/property cells the relation holds.
+        cells: usize,
+        /// The part of `required` that is provenance.
+        provenance_bytes: usize,
+    },
     /// An input-derived output or storage dimension is not representable on this target.
     SizeOverflow {
         /// Resource whose exact input-derived count overflowed.
@@ -943,6 +1146,12 @@ impl purrdf_hash::error::StructuredError for SchemaCompileError {
         LimitExceeded { resource, limit, observed } => "schema-compile-limit" {
             "resource" => Code(resource), "limit" => Unsigned(*limit as u128), "observed" => Unsigned(*observed as u128)
         },
+        CoverageMemoryLimit { limit, required, cells, provenance_bytes } => "schema-compile-coverage-memory" {
+            "limit" => Unsigned(*limit as u128),
+            "required" => Unsigned(*required as u128),
+            "cells" => Unsigned(*cells as u128),
+            "provenance_bytes" => Unsigned(*provenance_bytes as u128)
+        },
         SizeOverflow { resource } => "schema-compile-size-overflow" { "resource" => Code(resource) },
         InvalidOntology { subject, reason } => "schema-compile-ontology" {
             "subject" => Text(subject), "reason" => Text(reason)
@@ -978,6 +1187,16 @@ impl std::fmt::Display for SchemaCompileError {
             } => write!(
                 f,
                 "schema surface {resource} limit exceeded: observed {observed}, limit {limit}"
+            ),
+            Self::CoverageMemoryLimit {
+                limit,
+                required,
+                cells,
+                provenance_bytes,
+            } => write!(
+                f,
+                "schema coverage relation needs {required} bytes ({cells} cells, \
+                 {provenance_bytes} bytes of provenance) but the memory limit is {limit}"
             ),
             Self::SizeOverflow { resource } => write!(
                 f,
@@ -1026,6 +1245,7 @@ pub struct SchemaCompileRequest<'a> {
     ontology: &'a RdfDataset,
     mode: SchemaSurfaceMode,
     value_vocab: Option<&'a ValueVocab>,
+    coverage_memory_limit: Option<usize>,
 }
 
 impl<'a> SchemaCompileRequest<'a> {
@@ -1043,6 +1263,7 @@ impl<'a> SchemaCompileRequest<'a> {
             ontology,
             mode,
             value_vocab: None,
+            coverage_memory_limit: None,
         }
     }
 
@@ -1061,7 +1282,31 @@ impl<'a> SchemaCompileRequest<'a> {
             ontology: projection.ontology,
             mode,
             value_vocab: Some(projection.vocab),
+            coverage_memory_limit: None,
         }
+    }
+
+    /// Bound the memory of the coverage relation to `bytes`.
+    ///
+    /// Before any cell or row is allocated, the builder computes the number of
+    /// class/property cells and the provenance they hold, and refuses with
+    /// [`SchemaCompileError::CoverageMemoryLimit`], naming this limit and the
+    /// bytes needed, when the relation in the form the entry point produces
+    /// would exceed it. The bytes counted are the cell rows and their
+    /// provenance: a dense report row holds its class IRI and its own copy of
+    /// its provenance, and a sparse or relation-only cell holds one
+    /// [`SchemaCoverageDecision`] beside the distinct provenance records
+    /// stored once. A request without a limit is never refused for size.
+    #[must_use]
+    pub const fn with_coverage_memory_limit(mut self, bytes: usize) -> Self {
+        self.coverage_memory_limit = Some(bytes);
+        self
+    }
+
+    /// The coverage memory limit in bytes, when the request states one.
+    #[must_use]
+    pub const fn coverage_memory_limit(&self) -> Option<usize> {
+        self.coverage_memory_limit
     }
 
     /// Parsed SHACL shapes.
@@ -1121,6 +1366,27 @@ impl<'a> SchemaCompileRequest<'a> {
         Ok(crate::schema_surface::build(self)?.report)
     }
 
+    /// Derive the coverage manifest in sparse form: a default decision per
+    /// property and a row only where a class differs from it, with each
+    /// distinct provenance record stored once.
+    ///
+    /// [`SchemaSparseCoverageReport::expand`] yields exactly
+    /// [`Self::coverage_report`]'s report. Memory is bounded by the request's
+    /// [`Self::coverage_memory_limit`] before anything is allocated.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::coverage_report`], and
+    /// [`SchemaCompileError::CoverageMemoryLimit`] when the relation exceeds
+    /// the stated memory limit.
+    pub fn sparse_coverage_report(&self) -> Result<SchemaSparseCoverageReport, SchemaCompileError> {
+        let surface = crate::schema_surface::build_form(self, CoverageForm::Sparse)?;
+        // INVARIANT: a build in the sparse form always fills the sparse report.
+        Ok(surface
+            .sparse
+            .expect("a sparse build carries its sparse report"))
+    }
+
     /// Derive the deterministic anonymous class-expression manifest without
     /// serializing any developer-schema artifact.
     ///
@@ -1135,7 +1401,7 @@ impl<'a> SchemaCompileRequest<'a> {
     pub fn class_expression_report(
         &self,
     ) -> Result<SchemaClassExpressionReport, SchemaCompileError> {
-        Ok(crate::schema_surface::build(self)?.class_expressions)
+        Ok(crate::schema_surface::build_form(self, CoverageForm::Relation)?.class_expressions)
     }
 }
 
@@ -1556,21 +1822,7 @@ pub fn compile_schema_with_class_expressions(
 ) -> Result<(SchemaCompilation, SchemaClassExpressionReport), SchemaCompileError> {
     let key = request.compilation_key(control)?;
     let surface = crate::schema_surface::build(request)?;
-    let projection = request.value_vocab().map(|vocab| ValueVocabProjection {
-        vocab,
-        ontology: request.ontology(),
-    });
-    let compiled = match request.mode() {
-        SchemaSurfaceMode::ShapedOnly => {
-            compile_with_value_vocab(request.shapes(), request.namespaces(), projection.as_ref())?
-        }
-        SchemaSurfaceMode::OntologyComplete => compile_with_surface(
-            request.shapes(),
-            request.namespaces(),
-            projection.as_ref(),
-            &surface,
-        )?,
-    };
+    let compiled = compile_from_surface(request, &surface)?;
     Ok((
         SchemaCompilation {
             compiled,
@@ -1579,6 +1831,62 @@ pub fn compile_schema_with_class_expressions(
         },
         surface.class_expressions,
     ))
+}
+
+/// The output of [`compile_schema_relation`]: the compiled schemas and the
+/// exact identity of their inputs, without a coverage manifest.
+#[derive(Debug, Clone)]
+pub struct SchemaRelationCompilation {
+    /// Existing schema/OpenAPI/loss artifacts.
+    pub compiled: CompiledSchema,
+    /// Exact identity of every compilation input and policy constant.
+    pub key: SchemaCompilationKey,
+}
+
+/// Compile an explicit ontology-aware schema request from the surface
+/// relation alone, building no per-cell coverage rows.
+///
+/// The compiled artifacts are exactly [`compile_schema`]'s. The coverage
+/// manifest is not built, so the memory of a request is the relation and its
+/// shared provenance records, bounded by the request's
+/// [`SchemaCompileRequest::coverage_memory_limit`] before anything is
+/// allocated. A consumer that needs the manifest derives it with
+/// [`SchemaCompileRequest::coverage_report`] or
+/// [`SchemaCompileRequest::sparse_coverage_report`].
+///
+/// # Errors
+///
+/// As [`compile_schema`], and [`SchemaCompileError::CoverageMemoryLimit`] when
+/// the relation exceeds the stated memory limit.
+pub fn compile_schema_relation(
+    request: &SchemaCompileRequest<'_>,
+    control: &mut purrdf_core::CanonicalizationControl<'_>,
+) -> Result<SchemaRelationCompilation, SchemaCompileError> {
+    let key = request.compilation_key(control)?;
+    let surface = crate::schema_surface::build_form(request, CoverageForm::Relation)?;
+    let compiled = compile_from_surface(request, &surface)?;
+    Ok(SchemaRelationCompilation { compiled, key })
+}
+
+fn compile_from_surface(
+    request: &SchemaCompileRequest<'_>,
+    surface: &SchemaSurface,
+) -> Result<CompiledSchema, SchemaCompileError> {
+    let projection = request.value_vocab().map(|vocab| ValueVocabProjection {
+        vocab,
+        ontology: request.ontology(),
+    });
+    match request.mode() {
+        SchemaSurfaceMode::ShapedOnly => {
+            compile_with_value_vocab(request.shapes(), request.namespaces(), projection.as_ref())
+        }
+        SchemaSurfaceMode::OntologyComplete => compile_with_surface(
+            request.shapes(),
+            request.namespaces(),
+            projection.as_ref(),
+            surface,
+        ),
+    }
 }
 
 /// Compile a parsed [`Shapes`] graph, optionally projecting *value vocabularies*

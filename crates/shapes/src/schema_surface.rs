@@ -38,9 +38,11 @@ use crate::data::{GraphFilter, native_quads, objects_of};
 use crate::json_schema::{
     MAX_OWL_EXPRESSION_DEPTH, MAX_OWL_EXPRESSION_NODES, SchemaClassExpressionAxiom,
     SchemaClassExpressionCoverage, SchemaClassExpressionReport, SchemaClassPropertyCoverage,
-    SchemaCompileError, SchemaCompileRequest, SchemaCoveragePrecision, SchemaCoverageProvenance,
-    SchemaCoverageReport, SchemaCoverageStatus, SchemaExpressionComponent, SchemaExpressionOutcome,
-    SchemaPropertyCoverage, SchemaSurfaceMode,
+    SchemaCompileError, SchemaCompileRequest, SchemaCoverageClass, SchemaCoverageDecision,
+    SchemaCoveragePrecision, SchemaCoverageProvenance, SchemaCoverageReport, SchemaCoverageStatus,
+    SchemaExpressionComponent, SchemaExpressionOutcome, SchemaPropertyCoverage, SchemaProvenanceId,
+    SchemaSparseClassCoverage, SchemaSparseCoverageReport, SchemaSparsePropertyCoverage,
+    SchemaSurfaceMode,
 };
 use crate::model::{rdf, rdfs};
 use crate::shapes::{ClosedMode, Constraint, Path, Shape, Target};
@@ -1077,7 +1079,8 @@ pub(crate) struct SurfaceProperty {
     pub(crate) ranges: Vec<OntologyExpression>,
     pub(crate) datatype_iris: BTreeSet<String>,
     pub(crate) functional: bool,
-    pub(crate) provenance: Vec<SchemaCoverageProvenance>,
+    /// The interned source axioms supporting this property on this class.
+    pub(crate) provenance: SchemaProvenanceId,
     /// The OWL restrictions on this property that the class inherits from its
     /// anonymous superclass expressions, canonically ordered. `owl:hasSelf` is
     /// never here: no schema keyword at the value location states it.
@@ -1124,11 +1127,100 @@ pub(crate) struct Fragment {
     pub(crate) parents: Vec<String>,
 }
 
+/// How much of the per-cell coverage report one build materializes.
+///
+/// The relation the schemas are emitted from is the same in every form; the
+/// forms differ in the report rows kept beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CoverageForm {
+    /// One row per class/property cell, as the dense report states them.
+    Dense,
+    /// One default decision per property and a row only where a class differs.
+    Sparse,
+    /// No per-cell rows: the relation alone.
+    Relation,
+}
+
+/// The distinct provenance records of one build, in first-use order, so that a
+/// cell carries a four-byte index instead of its own copy of the axioms.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ProvenanceTable {
+    records: Vec<Vec<SchemaCoverageProvenance>>,
+    /// The heap and inline bytes of each record, parallel to `records`.
+    sizes: Vec<usize>,
+    index: BTreeMap<Vec<SchemaCoverageProvenance>, SchemaProvenanceId>,
+    /// The bytes of every distinct record.
+    bytes: usize,
+}
+
+impl ProvenanceTable {
+    /// The id of `record`, adding it on first sight.
+    fn intern(
+        &mut self,
+        record: Vec<SchemaCoverageProvenance>,
+    ) -> Result<SchemaProvenanceId, SchemaCompileError> {
+        if let Some(id) = self.index.get(&record) {
+            return Ok(*id);
+        }
+        let id = SchemaProvenanceId::new(self.records.len()).ok_or(
+            SchemaCompileError::SizeOverflow {
+                resource: "distinct coverage provenance records",
+            },
+        )?;
+        let size = provenance_record_bytes(&record)?;
+        self.bytes = input_count("coverage provenance bytes", self.bytes.checked_add(size))?;
+        self.sizes.push(size);
+        self.index.insert(record.clone(), id);
+        self.records.push(record);
+        Ok(id)
+    }
+
+    /// The axioms of one record.
+    pub(crate) fn get(&self, id: SchemaProvenanceId) -> &[SchemaCoverageProvenance] {
+        // INVARIANT: an id is only minted by `intern`, which pushes the record
+        // it names, and the table it indexes is never shrunk.
+        &self.records[id.index()]
+    }
+
+    fn record_bytes(&self, id: SchemaProvenanceId) -> usize {
+        // INVARIANT: as `get`; `sizes` is pushed beside `records`.
+        self.sizes[id.index()]
+    }
+}
+
+/// The bytes one provenance record holds: its elements and their strings.
+fn provenance_record_bytes(
+    record: &[SchemaCoverageProvenance],
+) -> Result<usize, SchemaCompileError> {
+    let inline = input_count(
+        "coverage provenance bytes",
+        record
+            .len()
+            .checked_mul(size_of::<SchemaCoverageProvenance>()),
+    )?;
+    record.iter().try_fold(inline, |sum, provenance| {
+        input_count(
+            "coverage provenance bytes",
+            sum.checked_add(provenance.subject.len())
+                .and_then(|sum| sum.checked_add(provenance.predicate.len()))
+                .and_then(|sum| sum.checked_add(provenance.object.len())),
+        )
+    })
+}
+
 /// Single source of truth for ontology-aware schema definitions and coverage.
 #[derive(Debug, Clone)]
 pub(crate) struct SchemaSurface {
     pub(crate) classes: BTreeMap<String, SurfaceClass>,
+    /// The dense report under [`CoverageForm::Dense`]; under the other forms
+    /// every property is present with no class rows.
     pub(crate) report: SchemaCoverageReport,
+    /// The form the coverage was built in.
+    pub(crate) form: CoverageForm,
+    /// The sparse report, under [`CoverageForm::Sparse`] only.
+    pub(crate) sparse: Option<SchemaSparseCoverageReport>,
+    /// Every distinct provenance record the relation references.
+    pub(crate) provenance: ProvenanceTable,
     pub(crate) class_expressions: SchemaClassExpressionReport,
     /// Every IRI declared `rdfs:Datatype` or `owl:DataRange`, or defined as a
     /// datatype by an equivalence with a data range.
@@ -1154,11 +1246,12 @@ impl SchemaSurface {
             .map(|property| property.property_iri.as_str())
             .collect();
         debug_assert_eq!(report_properties.len(), self.report.properties.len());
+        let dense = self.form == CoverageForm::Dense;
         let mut emitted = 0_usize;
         for class in self.classes.values() {
             for (property_iri, property) in &class.properties {
                 debug_assert_eq!(property_iri, &property.iri);
-                debug_assert!(report_properties.contains(property_iri.as_str()));
+                debug_assert!(!dense || report_properties.contains(property_iri.as_str()));
                 match property.kind {
                     OntologyPropertyKind::Generic
                     | OntologyPropertyKind::Object
@@ -1166,7 +1259,10 @@ impl SchemaSurface {
                     | OntologyPropertyKind::Annotation => {}
                 }
                 if property.functional {
-                    debug_assert_ne!(property.provenance, [] as [_; 0]);
+                    debug_assert_ne!(
+                        self.provenance.get(property.provenance),
+                        [] as [SchemaCoverageProvenance; 0]
+                    );
                 }
                 debug_assert!(
                     !property
@@ -1184,7 +1280,7 @@ impl SchemaSurface {
             .iter()
             .map(|property| property.classes.len())
             .sum::<usize>();
-        debug_assert!(emitted <= covered);
+        debug_assert!(!dense || emitted <= covered);
         // Never silently dropped: every anonymous class axiom carries at least
         // one component, on a class or on the axiom itself.
         for axiom in &self.class_expressions.axioms {
@@ -2213,12 +2309,20 @@ fn catalog_restrictions(
 // ── Surface derivation ──────────────────────────────────────────────────────
 
 /// Build the deterministic class/property relation for one request.
+pub(crate) fn build(
+    request: &SchemaCompileRequest<'_>,
+) -> Result<SchemaSurface, SchemaCompileError> {
+    build_form(request, CoverageForm::Dense)
+}
+
+/// Build the relation and the coverage report in the stated form.
 #[allow(
     clippy::too_many_lines,
     reason = "one pass over the sorted schema rows, dispatching each axiom kind"
 )]
-pub(crate) fn build(
+pub(crate) fn build_form(
     request: &SchemaCompileRequest<'_>,
+    form: CoverageForm,
 ) -> Result<SchemaSurface, SchemaCompileError> {
     let union = RdfDataset::union(&[request.ontology(), request.shapes().shapes_dataset.as_ref()])?;
     let mut rows = dataset_rows(&union);
@@ -2742,6 +2846,7 @@ pub(crate) fn build(
         },
         &supertypes,
         &class_axioms,
+        form,
     )
 }
 
@@ -3194,20 +3299,225 @@ fn enforce_limit(
     }
 }
 
-fn coverage_cell_count(
-    property_count: usize,
-    eligible_class_count: usize,
-    external_shaped_cells: usize,
-    limit: usize,
-) -> Result<usize, SchemaCompileError> {
-    let observed = input_count(
+/// The distinct provenance records one property's cells reference.
+struct PropertyProvenance<'a> {
+    /// The property's own record: every cell no restriction owner adds to.
+    base: SchemaProvenanceId,
+    /// The record of each distinct list of restriction owners.
+    owned: BTreeMap<&'a [&'a str], SchemaProvenanceId>,
+}
+
+impl PropertyProvenance<'_> {
+    /// The record a cell whose class references `owners` carries.
+    fn record_for(&self, owners: &[&str]) -> SchemaProvenanceId {
+        if owners.is_empty() {
+            return self.base;
+        }
+        // INVARIANT: `plan_coverage` interned a record for the owners of every
+        // eligible class before any cell was built, and a cell's owners are
+        // read from the same facts.
+        *self
+            .owned
+            .get(owners)
+            .expect("every distinct owner list has an interned record")
+    }
+}
+
+/// The property's own provenance: its declarations, domains, ranges and
+/// functionality axioms, canonically sorted and distinct.
+fn base_provenance(facts: &PropertyFacts) -> Vec<SchemaCoverageProvenance> {
+    facts
+        .provenance
+        .iter()
+        .chain(facts.domains.iter().map(|domain| &domain.provenance))
+        .chain(facts.ranges.iter().map(|range| &range.provenance))
+        .chain(facts.functional.iter())
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// The provenance of a cell whose class references restriction `owners`: the
+/// property's own, then each owner's restriction axioms, sorted and distinct.
+/// Provenance grows with the restrictions, not with the depth.
+fn owned_provenance(
+    base: &[SchemaCoverageProvenance],
+    owners: &[&str],
+    property_iri: &str,
+    class_facts: &BTreeMap<&str, ClassExpressionFacts<'_>>,
+    class_axioms: &[ClassAxiom],
+) -> Vec<SchemaCoverageProvenance> {
+    let mut provenance = base.to_vec();
+    for &owner in owners {
+        if let Some(owned) = class_facts
+            .get(owner)
+            .and_then(|facts| facts.owned_restrictions.get(property_iri))
+        {
+            provenance.extend(
+                owned
+                    .iter()
+                    .map(|&(axiom, _)| class_axioms[axiom].provenance.clone()),
+            );
+        }
+    }
+    provenance.sort();
+    provenance.dedup();
+    provenance
+}
+
+/// The most frequent decision, the smallest among equals, or `None` for no
+/// cell at all.
+fn most_common_decision(decisions: &[SchemaCoverageDecision]) -> Option<SchemaCoverageDecision> {
+    let mut counts: BTreeMap<SchemaCoverageDecision, usize> = BTreeMap::new();
+    for decision in decisions {
+        *counts.entry(*decision).or_default() += 1;
+    }
+    let mut best: Option<(SchemaCoverageDecision, usize)> = None;
+    for (decision, count) in counts {
+        if best.is_none_or(|(_, most)| count > most) {
+            best = Some((decision, count));
+        }
+    }
+    best.map(|(decision, _)| decision)
+}
+
+/// Intern every provenance record the cells reference, count the cells, and
+/// refuse a build whose coverage relation exceeds the caller's memory limit,
+/// all before any cell, row or per-property vector is allocated.
+///
+/// The size is the fixed bytes of the cells of the requested form plus the
+/// provenance bytes they hold: under [`CoverageForm::Dense`] each row is a
+/// [`SchemaClassPropertyCoverage`] with its own class IRI and its own copy of
+/// its provenance, and under the other forms each cell is one
+/// [`SchemaCoverageDecision`] referencing the shared records.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the facts the size of one relation is read from, passed as borrowed views"
+)]
+fn plan_coverage<'a>(
+    request: &SchemaCompileRequest<'_>,
+    form: CoverageForm,
+    properties: &BTreeMap<String, PropertyFacts>,
+    eligible_classes: &[String],
+    class_facts_by_index: &[Option<&'a ClassExpressionFacts<'a>>],
+    external_shaped_classes: &[&str],
+    shape_classes: &BTreeMap<String, ShapeClassInfo>,
+    class_facts: &'a BTreeMap<&str, ClassExpressionFacts<'a>>,
+    class_axioms: &[ClassAxiom],
+) -> Result<(ProvenanceTable, Vec<PropertyProvenance<'a>>), SchemaCompileError> {
+    let mut table = ProvenanceTable::default();
+    let mut plans = Vec::new();
+    plans
+        .try_reserve_exact(properties.len())
+        .map_err(|_| SchemaCompileError::SizeOverflow {
+            resource: "coverage provenance plans",
+        })?;
+    let mut external_cells = 0_usize;
+    let mut external_iri_bytes = 0_usize;
+    let mut cell_provenance_bytes = 0_usize;
+    for (property_iri, facts) in properties {
+        let base_record = base_provenance(facts);
+        let base = table.intern(base_record.clone())?;
+        let mut owned: BTreeMap<&[&str], SchemaProvenanceId> = BTreeMap::new();
+        for expressions in class_facts_by_index {
+            let owners: &[&str] = expressions
+                .and_then(|expressions| expressions.restriction_owners.get(property_iri.as_str()))
+                .map_or(&[], Vec::as_slice);
+            let id = if owners.is_empty() {
+                base
+            } else if let Some(&id) = owned.get(owners) {
+                id
+            } else {
+                let id = table.intern(owned_provenance(
+                    &base_record,
+                    owners,
+                    property_iri,
+                    class_facts,
+                    class_axioms,
+                ))?;
+                owned.insert(owners, id);
+                id
+            };
+            cell_provenance_bytes = input_count(
+                "coverage provenance bytes",
+                cell_provenance_bytes.checked_add(table.record_bytes(id)),
+            )?;
+        }
+        for &class_iri in external_shaped_classes {
+            if shape_classes[class_iri]
+                .direct_properties
+                .contains(property_iri)
+            {
+                external_cells =
+                    input_count("external shaped cells", external_cells.checked_add(1))?;
+                external_iri_bytes = input_count(
+                    "coverage class IRI bytes",
+                    external_iri_bytes.checked_add(class_iri.len()),
+                )?;
+                cell_provenance_bytes = input_count(
+                    "coverage provenance bytes",
+                    cell_provenance_bytes.checked_add(table.record_bytes(base)),
+                )?;
+            }
+        }
+        plans.push(PropertyProvenance { base, owned });
+    }
+
+    let cells = input_count(
         "class/property coverage cells",
-        property_count
-            .checked_mul(eligible_class_count)
-            .and_then(|cells| cells.checked_add(external_shaped_cells)),
+        properties
+            .len()
+            .checked_mul(eligible_classes.len())
+            .and_then(|cells| cells.checked_add(external_cells)),
     )?;
-    enforce_limit("class/property coverage cells", observed, limit)?;
-    Ok(observed)
+    let eligible_iri_bytes = eligible_classes.iter().try_fold(0_usize, |sum, class| {
+        input_count("coverage class IRI bytes", sum.checked_add(class.len()))
+    })?;
+    let (fixed, provenance_bytes) = match form {
+        CoverageForm::Dense => {
+            let rows = input_count(
+                "coverage report row bytes",
+                cells.checked_mul(size_of::<SchemaClassPropertyCoverage>()),
+            )?;
+            let iris = input_count(
+                "coverage class IRI bytes",
+                properties
+                    .len()
+                    .checked_mul(eligible_iri_bytes)
+                    .and_then(|bytes| bytes.checked_add(external_iri_bytes)),
+            )?;
+            (
+                input_count("coverage report row bytes", rows.checked_add(iris))?,
+                input_count(
+                    "coverage provenance bytes",
+                    cell_provenance_bytes.checked_add(table.bytes),
+                )?,
+            )
+        }
+        CoverageForm::Sparse | CoverageForm::Relation => (
+            input_count(
+                "coverage relation cell bytes",
+                cells.checked_mul(size_of::<SchemaCoverageDecision>()),
+            )?,
+            table.bytes,
+        ),
+    };
+    let required = input_count(
+        "coverage relation bytes",
+        fixed.checked_add(provenance_bytes),
+    )?;
+    if let Some(limit) = request.coverage_memory_limit()
+        && required > limit
+    {
+        return Err(SchemaCompileError::CoverageMemoryLimit {
+            limit,
+            required,
+            cells,
+            provenance_bytes,
+        });
+    }
+    Ok((table, plans))
 }
 
 fn shape_class_info(
@@ -3769,7 +4079,9 @@ fn nearest<'a>(
 
 #[allow(
     clippy::too_many_lines,
-    reason = "one pass over the property × class cells, each decision kept beside its row"
+    clippy::too_many_arguments,
+    reason = "one pass over the property × class cells, each decision kept beside its row, \
+              over the borrowed facts the pass reads"
 )]
 fn assemble_surface(
     request: &SchemaCompileRequest<'_>,
@@ -3779,6 +4091,7 @@ fn assemble_surface(
     datatype_facts: DatatypeFacts,
     supertypes: &BTreeMap<String, BTreeSet<String>>,
     class_axioms: &[ClassAxiom],
+    form: CoverageForm,
 ) -> Result<SchemaSurface, SchemaCompileError> {
     let DatatypeFacts {
         declared: datatypes,
@@ -3826,25 +4139,11 @@ fn assemble_surface(
             )
         })
         .collect();
-    let mut report_properties = Vec::with_capacity(properties.len());
-    let external_shaped_cells = external_shaped_classes
-        .iter()
-        .map(|class| shape_classes[*class].direct_properties.len())
-        .try_fold(0_usize, |sum, count| {
-            input_count("external shaped cells", sum.checked_add(count))
-        })?;
-    let coverage_bound = input_count(
+    let mut report_properties = Vec::new();
+    let mut sparse_properties = Vec::new();
+    input_count(
         "class/property coverage cells",
-        properties
-            .len()
-            .checked_mul(eligible_classes.len())
-            .and_then(|cells| cells.checked_add(external_shaped_cells)),
-    )?;
-    coverage_cell_count(
-        properties.len(),
-        eligible_classes.len(),
-        external_shaped_cells,
-        coverage_bound,
+        properties.len().checked_mul(eligible_classes.len()),
     )?;
 
     let infos = conjunct_infos(class_axioms);
@@ -3862,6 +4161,31 @@ fn assemble_surface(
             class.unsatisfiable = true;
         }
     }
+    let class_facts_by_index: Vec<Option<&ClassExpressionFacts<'_>>> = eligible_classes
+        .iter()
+        .map(|class| class_facts.get(class.as_str()))
+        .collect();
+    let open_flags: Vec<bool> = eligible_classes
+        .iter()
+        .map(|class| {
+            classes
+                .get(class)
+                .is_some_and(|class| class.synthesized_open)
+        })
+        .collect();
+    // The size of the coverage relation is known from the facts alone, before
+    // any cell, row or per-property vector is allocated.
+    let (provenance, plans) = plan_coverage(
+        request,
+        form,
+        &properties,
+        &eligible_classes,
+        &class_facts_by_index,
+        &external_shaped_classes,
+        shape_classes,
+        &class_facts,
+        class_axioms,
+    )?;
     let mut property_templates: BTreeMap<String, SurfaceProperty> = BTreeMap::new();
     let needs_templates = !class_facts.is_empty();
     let no_anonymous = AnonymousSupers::default();
@@ -3877,7 +4201,7 @@ fn assemble_surface(
         .map(|(iri, _)| iri.clone())
         .collect();
 
-    for (property_iri, facts) in properties {
+    for ((property_iri, facts), plan) in properties.into_iter().zip(&plans) {
         let mut template_taken = false;
         // Decided once per property rather than once per class.
         let caller_owned = request.namespaces().is_caller_owned(&property_iri);
@@ -3891,18 +4215,14 @@ fn assemble_surface(
         } else {
             datatype_iris.retain(|iri| datatypes.contains(iri));
         }
-        let mut class_rows = Vec::new();
+        let mut decisions: Vec<SchemaCoverageDecision> = Vec::new();
+        decisions
+            .try_reserve_exact(eligible_classes.len())
+            .map_err(|_| SchemaCompileError::SizeOverflow {
+                resource: "class/property coverage cells",
+            })?;
+        let mut external_rows: Vec<SchemaSparseClassCoverage> = Vec::new();
         let mut outcomes = BTreeSet::new();
-        let base_provenance: Vec<SchemaCoverageProvenance> = facts
-            .provenance
-            .iter()
-            .chain(facts.domains.iter().map(|domain| &domain.provenance))
-            .chain(facts.ranges.iter().map(|range| &range.provenance))
-            .chain(facts.functional.iter())
-            .cloned()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
         // A range a value schema cannot state exactly (a restriction, a
         // complement, an enumeration of individuals) is projected as an open
         // node reference, like a named class range, but weaker than stated.
@@ -3951,14 +4271,10 @@ fn assemble_surface(
             .iter()
             .any(|domain| !domain.expression.is_named_skeleton());
 
-        for class_iri in &eligible_classes {
+        for (class_index, class_iri) in eligible_classes.iter().enumerate() {
             let shape_info = shape_classes.get(class_iri);
-            // An ontology without anonymous class expressions skips the lookup.
-            let class_expressions = if class_facts.is_empty() {
-                None
-            } else {
-                class_facts.get(class_iri.as_str())
-            };
+            // An ontology without anonymous class expressions has no facts.
+            let class_expressions = class_facts_by_index[class_index];
             let has_shape = shape_info
                 .is_some_and(|info| info.direct_properties.contains(property_iri.as_str()));
             // A class that a restriction on the property is asserted of carries
@@ -3976,27 +4292,9 @@ fn assemble_surface(
                 .and_then(|expressions| expressions.restriction_owners.get(property_iri.as_str()))
                 .map_or(&[], Vec::as_slice);
             // A class referencing restriction owners adds their axioms; any
-            // other cell's provenance is the property's own, copied where each
-            // copy is stored (the property entry's, then the row's), so an
-            // ontology without restrictions allocates as before.
-            let owned_provenance = (!owners.is_empty()).then(|| {
-                let mut provenance = base_provenance.clone();
-                for &owner in owners {
-                    if let Some(owned) = class_facts
-                        .get(owner)
-                        .and_then(|facts| facts.owned_restrictions.get(property_iri.as_str()))
-                    {
-                        provenance.extend(
-                            owned
-                                .iter()
-                                .map(|&(axiom, _)| class_axioms[axiom].provenance.clone()),
-                        );
-                    }
-                }
-                provenance.sort();
-                provenance.dedup();
-                provenance
-            });
+            // other cell's provenance is the property's own. Each distinct
+            // record is stored once, and the cell holds its index.
+            let provenance_id = plan.record_for(owners);
 
             let (status, precision) = if has_shape {
                 (
@@ -4086,10 +4384,7 @@ fn assemble_surface(
                             .collect(),
                         datatype_iris: datatype_iris.clone(),
                         functional: !facts.functional.is_empty(),
-                        provenance: owned_provenance
-                            .as_ref()
-                            .unwrap_or(&base_provenance)
-                            .clone(),
+                        provenance: provenance_id,
                         restrictions,
                         restriction_owners: owners.iter().map(|&owner| owner.to_owned()).collect(),
                     },
@@ -4111,14 +4406,10 @@ fn assemble_surface(
                 statuses.insert((property_iri.clone(), class_iri.clone()), status);
             }
             outcomes.insert(status);
-            class_rows.push(SchemaClassPropertyCoverage {
-                class_iri: class_iri.clone(),
-                synthesized_open_class: classes
-                    .get(class_iri)
-                    .is_some_and(|class| class.synthesized_open),
+            decisions.push(SchemaCoverageDecision {
                 status,
                 precision,
-                provenance: owned_provenance.unwrap_or_else(|| base_provenance.clone()),
+                provenance: provenance_id,
             });
         }
 
@@ -4131,19 +4422,21 @@ fn assemble_surface(
                 .contains(&property_iri)
             {
                 outcomes.insert(SchemaCoverageStatus::HasShape);
-                class_rows.push(SchemaClassPropertyCoverage {
+                external_rows.push(SchemaSparseClassCoverage {
                     class_iri: class_iri.to_owned(),
                     synthesized_open_class: false,
-                    status: SchemaCoverageStatus::HasShape,
-                    precision: if shape_classes[class_iri]
-                        .xml_excluded
-                        .contains(&property_iri)
-                    {
-                        SchemaCoveragePrecision::Exact
-                    } else {
-                        SchemaCoveragePrecision::RepresentationApproximation
+                    decision: SchemaCoverageDecision {
+                        status: SchemaCoverageStatus::HasShape,
+                        precision: if shape_classes[class_iri]
+                            .xml_excluded
+                            .contains(&property_iri)
+                        {
+                            SchemaCoveragePrecision::Exact
+                        } else {
+                            SchemaCoveragePrecision::RepresentationApproximation
+                        },
+                        provenance: plan.base,
                     },
-                    provenance: base_provenance.clone(),
                 });
             }
         }
@@ -4156,13 +4449,69 @@ fn assemble_surface(
                 SchemaCoverageStatus::ExcludedDomain
             });
         }
-        class_rows.sort_by(|left, right| left.class_iri.cmp(&right.class_iri));
-        report_properties.push(SchemaPropertyCoverage {
-            property_iri,
-            declarations: facts.declarations.into_iter().collect(),
-            outcomes: outcomes.into_iter().collect(),
-            classes: class_rows,
-        });
+        let declarations: Vec<String> = facts.declarations.into_iter().collect();
+        let outcomes: Vec<SchemaCoverageStatus> = outcomes.into_iter().collect();
+        match form {
+            CoverageForm::Dense => {
+                let mut class_rows: Vec<SchemaClassPropertyCoverage> = Vec::new();
+                class_rows
+                    .try_reserve_exact(decisions.len() + external_rows.len())
+                    .map_err(|_| SchemaCompileError::SizeOverflow {
+                        resource: "class/property coverage rows",
+                    })?;
+                for ((class_iri, &synthesized_open_class), decision) in
+                    eligible_classes.iter().zip(&open_flags).zip(&decisions)
+                {
+                    class_rows.push(SchemaClassPropertyCoverage {
+                        class_iri: class_iri.clone(),
+                        synthesized_open_class,
+                        status: decision.status,
+                        precision: decision.precision,
+                        provenance: provenance.get(decision.provenance).to_vec(),
+                    });
+                }
+                for row in external_rows {
+                    class_rows.push(SchemaClassPropertyCoverage {
+                        class_iri: row.class_iri,
+                        synthesized_open_class: row.synthesized_open_class,
+                        status: row.decision.status,
+                        precision: row.decision.precision,
+                        provenance: provenance.get(row.decision.provenance).to_vec(),
+                    });
+                }
+                class_rows.sort_by(|left, right| left.class_iri.cmp(&right.class_iri));
+                report_properties.push(SchemaPropertyCoverage {
+                    property_iri,
+                    declarations,
+                    outcomes,
+                    classes: class_rows,
+                });
+            }
+            CoverageForm::Sparse => {
+                let default = most_common_decision(&decisions);
+                let mut exceptions: Vec<SchemaSparseClassCoverage> = external_rows;
+                for ((class_iri, &synthesized_open_class), &decision) in
+                    eligible_classes.iter().zip(&open_flags).zip(&decisions)
+                {
+                    if Some(decision) != default {
+                        exceptions.push(SchemaSparseClassCoverage {
+                            class_iri: class_iri.clone(),
+                            synthesized_open_class,
+                            decision,
+                        });
+                    }
+                }
+                exceptions.sort_by(|left, right| left.class_iri.cmp(&right.class_iri));
+                sparse_properties.push(SchemaSparsePropertyCoverage {
+                    property_iri,
+                    declarations,
+                    outcomes,
+                    default,
+                    classes: exceptions,
+                });
+            }
+            CoverageForm::Relation => {}
+        }
     }
 
     let (class_expressions, fragments) = class_expression_report(
@@ -4180,12 +4529,30 @@ fn assemble_surface(
     )?;
     let class_expressions = with_axiom_level_components(class_expressions, &datatype_axioms);
 
+    let sparse = (form == CoverageForm::Sparse).then(|| {
+        SchemaSparseCoverageReport::new(
+            request.mode(),
+            provenance.records.clone(),
+            eligible_classes
+                .iter()
+                .zip(&open_flags)
+                .map(|(class_iri, &synthesized_open_class)| SchemaCoverageClass {
+                    class_iri: class_iri.clone(),
+                    synthesized_open_class,
+                })
+                .collect(),
+            sparse_properties,
+        )
+    });
     let surface = SchemaSurface {
         classes,
         report: SchemaCoverageReport {
             mode: request.mode(),
             properties: report_properties,
         },
+        form,
+        sparse,
+        provenance,
         class_expressions,
         datatypes,
         datatype_definitions,
@@ -5550,17 +5917,6 @@ mod tests {
                 resource: "test facts",
                 limit: 8,
                 observed: 9
-            }
-        ));
-
-        let coverage = coverage_cell_count(2, 3, 1, 6)
-            .expect_err("external shaped rows count toward coverage");
-        assert!(matches!(
-            coverage,
-            SchemaCompileError::LimitExceeded {
-                resource: "class/property coverage cells",
-                limit: 6,
-                observed: 7
             }
         ));
     }
