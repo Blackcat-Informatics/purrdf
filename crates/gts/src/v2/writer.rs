@@ -57,6 +57,7 @@ pub(super) use dictionary::Dictionary;
 pub use files::{FilesAppendError, FilesBlob, FilesWriteProblem, append_files_segment};
 pub use index::{write_indexed_rdf_segment, write_live_indexed_rdf_segment};
 pub use live_terms::{LiveLine, LiveTerm, TermHandle, TermTableBound};
+pub use packs::{PackMember, PackWritten};
 pub use positions::FramePosition;
 pub use rdf::{rdf_segment_bytes, write_rdf_segment};
 pub(super) use references::ReferenceRecords;
@@ -93,6 +94,15 @@ pub enum SegmentWriteError {
     ReferenceTerm(FoldError),
     /// A value declaration needs at least one nonempty unit.
     EmptyValue,
+    /// A pack needs at least one member.
+    EmptyPack,
+    /// The members' bytes exceed the pack's target size.
+    PackTooLarge {
+        /// Total member bytes the call supplied, saturated on overflow.
+        required: u64,
+        /// The target size the caller stated.
+        target: u64,
+    },
     /// The signature list could not be prepared.
     Signature(SignatureWriteError),
     /// The segment's fold could not be labelled for its closing index.
@@ -154,6 +164,11 @@ impl fmt::Display for SegmentWriteError {
             Self::Bundle(error) => error.fmt(f),
             Self::ReferenceTerm(error) => error.fmt(f),
             Self::EmptyValue => f.write_str("GTS v2 value declarations require a nonempty value"),
+            Self::EmptyPack => f.write_str("GTS v2 packs require at least one member"),
+            Self::PackTooLarge { required, target } => write!(
+                f,
+                "GTS v2 pack members total {required} bytes, above the {target}-byte target"
+            ),
             Self::Signature(error) => error.fmt(f),
             Self::Labelling(error) => error.fmt(f),
             Self::SourceLabelling(error) => error.fmt(f),
@@ -215,6 +230,8 @@ impl std::error::Error for SegmentWriteError {
             | Self::UncoveredContent { .. }
             | Self::IncompleteFold
             | Self::EmptyValue
+            | Self::EmptyPack
+            | Self::PackTooLarge { .. }
             | Self::DistributionSize { .. } => None,
         }
     }
@@ -233,6 +250,11 @@ impl purrdf_hash::error::StructuredError for SegmentWriteError {
         Bundle(cause) => "gts-v2-bundle-write" { "cause" => Cause(cause) },
         ReferenceTerm(cause) => "gts-v2-reference-write-term" { "cause" => Cause(cause) },
         EmptyValue => "gts-v2-empty-value-declaration" {},
+        EmptyPack => "gts-v2-empty-pack" {},
+        PackTooLarge { required, target } => "gts-v2-pack-too-large" {
+            "required" => ByteCount(u128::from(*required)),
+            "target" => ByteCount(u128::from(*target))
+        },
         Signature(cause) => "gts-v2-signature-write" { "cause" => Cause(cause) },
         Labelling(cause) => "gts-v2-index-labelling" { "cause" => Cause(cause) },
         SourceLabelling(cause) => "gts-v2-source-labelling" { "cause" => Cause(cause.as_ref()) },

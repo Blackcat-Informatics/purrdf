@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
 use std::io::{self, Write};
+use std::num::NonZeroUsize;
 
 use purrdf_lex::cbor::head;
 
 use crate::v2::fields::push;
+use crate::v2::rdf::unit_digest;
 use crate::v2::{BlobEntry, FrameType, ValueName};
 use crate::{FastMap, FastSet};
 
@@ -30,9 +32,27 @@ struct Pack {
     count: usize,
     unit_bytes: u64,
     units: Vec<(Digest, usize)>,
+    /// The body bytes a pack may hold before `add` cuts it.
+    limit: usize,
 }
 
 impl Pack {
+    /// A pack cut at the canonical bound.
+    fn canonical() -> Self {
+        Self {
+            limit: PACK_BYTES,
+            ..Self::default()
+        }
+    }
+
+    /// A pack that is never cut by `add`; its caller bounds its size.
+    fn unbounded() -> Self {
+        Self {
+            limit: usize::MAX,
+            ..Self::default()
+        }
+    }
+
     fn add<W: Write>(
         &mut self,
         writer: &mut SegmentWriter<W>,
@@ -40,7 +60,7 @@ impl Pack {
         media: Option<&str>,
         bytes: &[u8],
     ) -> Result<(), SegmentWriteError> {
-        if self.bodies.0.len().saturating_add(bytes.len()) > PACK_BYTES {
+        if self.bodies.0.len().saturating_add(bytes.len()) > self.limit {
             self.flush(writer)?;
         }
         let directory = &mut self.directory;
@@ -149,7 +169,7 @@ pub(super) fn write_values<W: Write>(
     values: &mut [(ValueName, &[u8])],
 ) -> Result<(), SegmentWriteError> {
     values.sort_unstable_by_key(|(name, _)| name.digest);
-    let mut pack = Pack::default();
+    let mut pack = Pack::canonical();
     let mut emitted = FastSet::default();
     let single_units = FastMap::default();
     for group in values.chunk_by(|a, b| a.0.digest == b.0.digest) {
@@ -166,7 +186,7 @@ pub(super) fn write_blobs<W: Write>(
     writer: &mut SegmentWriter<W>,
     blobs: &[(&BlobEntry<'_>, Option<&[u8]>)],
 ) -> Result<(), SegmentWriteError> {
-    let mut pack = Pack::default();
+    let mut pack = Pack::canonical();
     let mut emitted = FastSet::default();
     let mut single_units = FastMap::default();
     for &(entry, bytes) in blobs {
@@ -216,4 +236,104 @@ pub(super) fn write_blobs<W: Write>(
 
 fn least_media<'a>(entry: &'a BlobEntry<'_>) -> Option<&'a str> {
     entry.media_types.first().map(AsRef::as_ref)
+}
+
+/// One unit of a pack written by [`SegmentWriter::add_pack`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackMember<'a> {
+    /// A content unit. The pack holds its bytes and no declaration names it,
+    /// so a reader reaches it only by its unit digest: a whole read reports it
+    /// as an unreferenced unit at information level, and a forward or
+    /// positioned read emits it with its digest.
+    Chunk(&'a [u8]),
+    /// A blob unit. The pack's directory declares it with its media type, so
+    /// a whole read adds it to the graph's verified blobs with that label.
+    Blob {
+        /// The unit's bytes.
+        bytes: &'a [u8],
+        /// An opaque media type label, stored as supplied.
+        media_type: Option<&'a str>,
+    },
+}
+
+/// The frame a [`SegmentWriter::add_pack`] call appended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PackWritten {
+    /// The unit digest of each member, in the order supplied. The writer keeps
+    /// no map from digest to frame; a caller that reads members back by
+    /// digest keeps this list with [`Self::offset`].
+    pub members: Vec<Digest>,
+    /// Byte offset of the pack frame, with the origin of [`SegmentWriter::position`].
+    pub offset: u64,
+    /// Encoded length of the pack frame in bytes, excluding any parity frame
+    /// or cadence commit the same call wrote after it.
+    pub length: u64,
+}
+
+impl<W: Write> SegmentWriter<W> {
+    /// Append one pack holding `members` in the order given.
+    ///
+    /// The members' bytes may total at most `target_size`; the frame adds its
+    /// directory around them. The pack is assembled in memory, so `target_size`
+    /// also bounds that buffer. A canonical writer cuts packs at a fixed bound
+    /// instead, and a segment written this way is not canonical.
+    ///
+    /// # Errors
+    /// Returns [`SegmentWriteError::EmptyPack`] for no members,
+    /// [`SegmentWriteError::PackTooLarge`] when the member bytes exceed
+    /// `target_size`, and [`SegmentWriteError::IncompleteFrame`] after a failed
+    /// write. A refused call writes nothing. A range or sink error may leave a
+    /// partial frame.
+    pub fn add_pack(
+        &mut self,
+        members: &[PackMember<'_>],
+        target_size: NonZeroUsize,
+    ) -> Result<PackWritten, SegmentWriteError> {
+        if members.is_empty() {
+            return Err(SegmentWriteError::EmptyPack);
+        }
+        if self.head.is_none() {
+            return Err(SegmentWriteError::IncompleteFrame);
+        }
+        // A saturated total still exceeds every target, so the refusal holds.
+        let required = members.iter().fold(0_u64, |sum, member| {
+            sum.saturating_add(member_bytes(member).len() as u64)
+        });
+        // INVARIANT: a usize target fits in u64 on every supported target.
+        let target = target_size.get() as u64;
+        if required > target {
+            return Err(SegmentWriteError::PackTooLarge { required, target });
+        }
+        let offset = self.position();
+        let mut pack = Pack::unbounded();
+        let mut digests = Vec::new();
+        digests
+            .try_reserve_exact(members.len())
+            .map_err(io::Error::other)?;
+        for member in members {
+            let bytes = member_bytes(member);
+            let digest = unit_digest(bytes);
+            let (kind, media) = match *member {
+                PackMember::Chunk(_) => (Member::Chunk(digest), None),
+                PackMember::Blob { media_type, .. } => (Member::Blob(digest), media_type),
+            };
+            pack.add(self, kind, media, bytes)?;
+            digests.push(digest);
+        }
+        // The pack is the first frame this call writes, so it starts at
+        // `offset`; parity frames and a cadence commit may follow it.
+        pack.flush(self)?;
+        Ok(PackWritten {
+            members: digests,
+            offset,
+            length: self.positions.last_pack_length(),
+        })
+    }
+}
+
+fn member_bytes<'a>(member: &PackMember<'a>) -> &'a [u8] {
+    match *member {
+        PackMember::Chunk(bytes) | PackMember::Blob { bytes, .. } => bytes,
+    }
 }

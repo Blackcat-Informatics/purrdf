@@ -88,6 +88,27 @@ explicit trusted-input choice.
   writer, but those rows measure different work, so this guide makes no claim
   that compressor reuse lowers allocations.
 
+- **Write packs of a chosen size from a live writer.** `SegmentWriter::add_pack`
+  writes one pack frame from caller members (`PackMember::Chunk` or
+  `PackMember::Blob` with an opaque media label) and returns each member's
+  unit digest with the pack frame's own offset and length, which exclude any
+  parity frame or cadence commit written after it. The writer keeps no map from
+  digest to frame; the caller keeps the returned digests with the offset. A
+  chunk member has no declaration, so a whole read reports it as an
+  unreferenced unit at information level and a forward or positioned read
+  emits it by digest; a blob member is declared with its label and joins the
+  graph's verified blobs. The member bytes may total at
+  most the caller's `target_size`, which also bounds the pack's in-memory buffer;
+  a larger total is refused with `PackTooLarge` and nothing is written. The
+  canonical writer keeps its fixed 16 MiB cut. On the `gts_v2_live_packs` bench
+  (4,000 log lines, 591,926 payload bytes) one blob frame per record stores
+  1,106,373 bytes, and packs of 16, 256 and 4,096 records store 823,168, 801,586
+  and 800,156 bytes. Packing removes about 77 bytes per record of frame
+  envelope; about 52 bytes per record of directory entry and digest remain.
+  Gains flatten once a pack holds a few hundred records. Writer time is
+  report-only on a loaded host. A pack is non-canonical, and the canonical
+  region and ordering rules do not apply to it.
+
 - **Define each term once on a live generation 2 writer.**
   `SegmentWriter::with_term_table(TermTableBound)` holds a table of the terms the
   writer has defined. `intern_term` returns the identifier of a known term
