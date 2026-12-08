@@ -216,8 +216,8 @@ explicit trusted-input choice.
   unit. The default stays 65,536 bytes, and its output is byte-identical to the
   encoder with no layout. Window logs up to 27 are accepted because a reader
   refuses a larger window; a window above the unit has no effect, and a window
-  below it cuts the blocks inside each frame to the window, leaving the frames and
-  their cut points where they are. Neither setting
+  below both the unit and 128 KiB cuts the blocks inside each frame to the window,
+  leaving the frames and their cut points where they are. Neither setting
   is declared in the codec catalog, so a reader recovers them only by observing
   `codec::zstd_block_layout`. On `long_range_payload`, 8 MiB (8,388,608 bytes) of
   N-Quads-like rows whose subjects and objects recur far beyond 64 KiB, the stored
