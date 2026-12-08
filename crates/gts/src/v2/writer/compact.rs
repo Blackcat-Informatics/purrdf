@@ -195,10 +195,11 @@ pub fn write_canonical_segment<W: Write>(
     {
         return Err(SegmentWriteError::DuplicateBlob(pair[0].0.name));
     }
-    let declarations: Vec<(&BlobEntry<'_>, Option<&[u8]>)> = entries
-        .iter()
-        .map(|(entry, bytes)| (entry, *bytes))
-        .collect();
+    let mut declarations: Vec<(&BlobEntry<'_>, Option<&[u8]>)> = Vec::new();
+    declarations
+        .try_reserve_exact(entries.len())
+        .map_err(io::Error::other)?;
+    declarations.extend(entries.iter().map(|(entry, bytes)| (entry, *bytes)));
     let constructed = ConstructedCanonical {
         rdf: fold,
         references,

@@ -90,10 +90,13 @@ fn quad_fold(rows: usize) -> RdfFold {
 }
 
 fn rows() -> usize {
-    std::env::var("PURRDF_BENCH_ROWS")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(DEFAULT_ROWS)
+    match std::env::var("PURRDF_BENCH_ROWS") {
+        Ok(value) => value
+            .parse()
+            .unwrap_or_else(|e| panic!("PURRDF_BENCH_ROWS must be a row count: {e}")),
+        Err(std::env::VarError::NotPresent) => DEFAULT_ROWS,
+        Err(e) => panic!("PURRDF_BENCH_ROWS is not readable: {e}"),
+    }
 }
 
 fn report(

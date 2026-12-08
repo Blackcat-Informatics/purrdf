@@ -187,7 +187,8 @@ explicit trusted-input choice.
   identical to the old path. The figures come from `purrdf_alloc_probe` on a warm
   build, with host load between 15 and 70, so they are exact for memory and
   allocations and are not timings. The peak remains about 0.8 to 1.3 KB per row.
-  `benches/v2_canonical_direct.rs` reproduces these figures at any row count.
+  The figures above are for 1,000,000 rows. `benches/v2_canonical_direct.rs`
+  reports the same quantities for the row count `PURRDF_BENCH_ROWS` sets.
 - **Closing an incremental segment holds its fold.** A writer opened by
   `new_indexed`, `new_indexed_with_parity` or `new_indexed_live` mirrors each
   term definition, row and blob declaration it writes, because the closing

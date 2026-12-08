@@ -142,7 +142,7 @@ pub enum SegmentWriteError {
     },
     /// The segment was closed with its index; nothing more can be appended.
     Closed,
-    /// Two blob declarations name the same value.
+    /// Two blob declarations share a digest.
     DuplicateBlob(ValueName),
     /// The writer was not opened to track a closing index.
     ClosingIndexAbsent,
@@ -194,7 +194,7 @@ impl fmt::Display for SegmentWriteError {
             Self::Closed => f.write_str("the GTS v2 segment is closed and takes no more frames"),
             Self::DuplicateBlob(name) => write!(
                 f,
-                "GTS v2 blob of {} bytes is declared more than once",
+                "GTS v2 blob digest of a {}-byte value is declared more than once",
                 name.length
             ),
             Self::ClosingIndexAbsent => {
