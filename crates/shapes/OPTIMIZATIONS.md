@@ -103,15 +103,26 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   referenced by a four-byte index per cell). The limit counts the cell rows and provenance
   of the form requested (a dense row is a `SchemaClassPropertyCoverage` plus its class IRI
   and its own provenance; a sparse or relation-only cell is one `SchemaCoverageDecision`
-  beside the shared records). `compile_schema` and `compile_schema_relation` add the bytes of
-  the schema they emit: before any schema is emitted, one cell of each distinct kind (a
-  property with its restriction owners) is emitted into a scratch context and measured, each
-  cell is charged its kind's measure, and the class bodies, the node discriminator and every
-  restriction fragment are measured the same way. The emission term is twice the
-  definitions' tree bytes plus twice both documents' pretty text (a growing string reaches
-  twice its length) plus the loss ledger, and it is reported in `emission_bytes`. The work
-  and memory of the count grow with the distinct kinds, not with the cells. A request with no
-  limit skips the count.
+  beside the shared records). `compile_schema` and `compile_schema_relation` check the limit twice. The relation check
+  runs first, before any cell is allocated, and counts the cell rows, the provenance and an
+  upper bound on each cell's property definition (its cloned IRI, ranges, datatypes, owners
+  and restrictions). The emission check runs after the relation is built and adds an
+  estimate of the schema to emit: one cell of each distinct kind (a property with its
+  restriction owners) is emitted into a scratch context and measured, each cell is charged
+  its kind's measure, and the class bodies, the node discriminator and every restriction
+  fragment are measured the same way. The emission term is twice the definitions' tree bytes
+  plus twice both documents' pretty text (a growing string reaches twice its length) plus
+  the loss ledger, and it is reported in `emission_bytes`. The count's work and memory grow
+  with the distinct kinds, not with the cells. A request with no limit skips both checks.
+
+  The emission term is an estimate, not a guarantee. It samples one cell per kind and does
+  not count the class bodies a shapes-derived class carries beyond the sampled kinds,
+  properties skipped by augmentation, vocabulary enumerations, annotations, catalog
+  definitions, or allocator and map overhead. On the generated ontology the required bytes
+  exceed the measured peak by about 1.13 times (table below); a different ontology can sit
+  closer to or below its estimate. Per-class property definitions and the emitted schema are
+  therefore not fully bounded: a limit protects against an oversized relation with certainty
+  and against an oversized emission with that margin.
   `benches/schema_surface_alloc.rs` measures it on a generated ontology of 2,132 classes,
   814 properties and 3,258 existential restrictions fanned out over a class tree (1,735,448
   cells; release profile, whole-process counting allocator, one host; bytes and counts, not
@@ -130,18 +141,21 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
 
   The compile path on the same generator at an eighth, a quarter and a half of that scale
   (26,866, 108,199 and 433,862 cells; the full scale is the relation row above plus an
-  emission that grows with the cells). Unbounded `compile_schema`, the same request refused
-  by a one MiB limit, and the same request admitted by a limit of exactly the bytes the
-  refusal named:
+  emission that grows with the cells). Unbounded `compile_schema`; the same request
+  refused by a one MiB limit (the relation check, before any cell is built); the request
+  admitted by the relation bytes alone, which builds the relation and refuses the emitted
+  schema; and the request admitted by the total the second refusal named:
 
-  | Scale | `compile_schema` retained | `compile_schema` peak | Refused peak | Required bytes | Admitted peak |
-  |---|---|---|---|---|---|
-  | one eighth | 143,295,642 | 330,276,417 | 25,656,427 | 368,368,669 | 330,276,417 |
-  | one quarter | 572,194,557 | 1,310,858,245 | 90,400,390 | 1,453,184,025 | 1,310,858,245 |
-  | one half | 2,285,730,528 | 5,214,950,348 | 329,534,521 | 5,757,262,217 | 5,214,950,348 |
+  | Scale | `compile_schema` peak | Refused peak (relation) | Relation bytes | Refused at emission peak | Required bytes | Admitted peak |
+  |---|---|---|---|---|---|---|
+  | one eighth | 330,276,417 | 4,384,163 | 16,577,245 | 25,655,707 | 375,686,237 | 330,276,417 |
+  | one quarter | 1,310,858,245 | 9,748,899 | 63,920,125 | 90,393,430 | 1,481,416,883 | 1,310,858,245 |
+  | one half | 5,214,950,348 | 20,369,799 | 248,630,725 | 329,527,465 | 5,866,918,253 | 5,214,950,348 |
 
-  The required bytes stay above the unbounded peak at each scale (about 1.1 times), and a
-  refusal peaks at under a tenth of the build it prevents.
+  Before the relation check ran ahead of the build, the refused peak was 25,656,427,
+  90,400,390 and 329,534,521 bytes, the peak of building the relation. It now equals the
+  `coverage_report/dense_refused` order of magnitude: a refusal on the relation allocates no
+  cell. The required bytes are 1.14, 1.13 and 1.13 times the unbounded peak.
 
 
 ## Trade-offs
@@ -153,7 +167,8 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
 - Complete reports (`validate_complete_dataset`) retain the exact data and shapes
   acquisitions beside each report, which costs more than the closed report.
 - Counting the emitted schema emits one cell of each distinct kind first, so a bounded
-  compilation pays that sample before its emission; an unbounded one does not.
+  compilation pays that sample before its emission; an unbounded one does not. The count is
+  an estimate with a measured margin, not a proof.
 - A sparse or relation-only coverage build keeps no per-cell rows, so a consumer that needs
   every row calls `SchemaSparseCoverageReport::expand` and pays the dense size then; the
   dense report also pays the up-front count of cells and provenance, a pass over the cells

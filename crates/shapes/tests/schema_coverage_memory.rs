@@ -8,6 +8,7 @@
 //! alone, and the sparse and relation-only forms state the same decisions
 //! without a copy of the provenance per cell.
 
+use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_shapes::json_schema::{
     SchemaCompileError, SchemaCompileRequest, compile_schema, compile_schema_relation,
 };
@@ -17,6 +18,9 @@ use purrdf_testkit::prop::prelude::*;
 mod coverage_corpus;
 
 use coverage_corpus::Corpus;
+
+#[global_allocator]
+static GLOBAL: CountingAllocator = CountingAllocator;
 
 fn control() -> purrdf_core::CanonicalizationControl<'static> {
     purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None)
@@ -131,7 +135,6 @@ fn coverage_memory_limit_refuses_below_the_required_bytes_and_admits_at_them() {
     let sparse = unbounded
         .sparse_coverage_report()
         .expect("unbounded sparse report");
-    let relation = compile_schema_relation(&unbounded, &mut control()).expect("unbounded relation");
 
     let required_by = |request: SchemaCompileRequest<'_>| match request
         .with_coverage_memory_limit(0)
@@ -194,40 +197,14 @@ fn coverage_memory_limit_refuses_below_the_required_bytes_and_admits_at_them() {
             .expect("a limit at the required bytes admits the sparse build"),
         sparse
     );
-
-    // The relation-only compilation states its own required bytes: one byte
-    // less refuses it, and the stated bytes admit it with the same output.
-    let relation_required = match compile_schema_relation(
-        &fixture.request().with_coverage_memory_limit(0),
-        &mut control(),
-    ) {
-        Err(SchemaCompileError::CoverageMemoryLimit { required, .. }) => required,
-        other => panic!("a zero limit must refuse the relation-only build: {other:?}"),
-    };
-    assert!(matches!(
-        compile_schema_relation(
-            &fixture.request().with_coverage_memory_limit(relation_required - 1),
-            &mut control()
-        ),
-        Err(SchemaCompileError::CoverageMemoryLimit { required, .. }) if required == relation_required
-    ));
-    let admitted = compile_schema_relation(
-        &fixture
-            .request()
-            .with_coverage_memory_limit(relation_required),
-        &mut control(),
-    )
-    .expect("a limit at the required bytes admits the relation-only build");
-    assert_eq!(admitted.compiled.schema_json, relation.compiled.schema_json);
-    assert_eq!(admitted.key, relation.key);
 }
 
-/// The compile path counts the schema it emits as well as the relation: a
-/// limit one byte below the bytes needed refuses `compile_schema` and
-/// `compile_schema_relation` before any schema is emitted, naming the limit and
-/// the bytes needed, and the stated bytes admit them with output byte-identical
-/// to the unbounded request. The bytes include at least the two documents the
-/// compilation returns.
+/// The compile path counts the relation before building it and the schema it
+/// emits before emitting it. A limit below the relation is refused with the
+/// relation's bytes and no emitted schema; a limit one byte below the total is
+/// refused naming the limit and the total; the total admits both entry points
+/// with output, losses, key and coverage identical to the unbounded request.
+/// The total includes at least the two documents the compilation returns.
 #[test]
 fn compile_path_limit_refuses_below_the_required_bytes_and_admits_at_them() {
     let fixture = restricted_corpus().fixture();
@@ -236,7 +213,7 @@ fn compile_path_limit_refuses_below_the_required_bytes_and_admits_at_them() {
         compile_schema_relation(&fixture.request(), &mut control()).expect("unbounded relation");
     let documents = unbounded.compiled.schema_json.len() + unbounded.compiled.openapi_json.len();
 
-    let refused = |limit: usize, relation_only: bool| {
+    let attempt = |limit: usize, relation_only: bool| {
         let request = fixture.request().with_coverage_memory_limit(limit);
         if relation_only {
             compile_schema_relation(&request, &mut control()).err()
@@ -245,43 +222,93 @@ fn compile_path_limit_refuses_below_the_required_bytes_and_admits_at_them() {
         }
     };
     for relation_only in [false, true] {
+        // Below the relation: refused before the relation is built, with no
+        // schema counted.
+        let Some(SchemaCompileError::CoverageMemoryLimit {
+            required: relation_required,
+            emission_bytes: 0,
+            ..
+        }) = attempt(0, relation_only)
+        else {
+            panic!("a zero limit must refuse the relation of the compile path");
+        };
+        // At the relation: the relation fits and the emitted schema does not.
         let Some(SchemaCompileError::CoverageMemoryLimit {
             required,
             emission_bytes,
             ..
-        }) = refused(0, relation_only)
+        }) = attempt(relation_required, relation_only)
         else {
-            panic!("a zero limit must refuse the compile path");
+            panic!("the relation alone must not admit the emitted schema");
         };
         assert!(
             emission_bytes >= documents,
             "the emitted schema counts at least the documents returned: {emission_bytes} < {documents}"
         );
-        assert!(required > emission_bytes);
+        assert_eq!(required, relation_required + emission_bytes);
 
         assert!(matches!(
-            refused(required - 1, relation_only),
+            attempt(required - 1, relation_only),
             Some(SchemaCompileError::CoverageMemoryLimit { limit, required: again, .. })
                 if limit == required - 1 && again == required
         ));
         let at = fixture.request().with_coverage_memory_limit(required);
-        let (schema, openapi, key) = if relation_only {
+        if relation_only {
             let admitted = compile_schema_relation(&at, &mut control()).expect("admitted");
-            (
+            assert_eq!(
                 admitted.compiled.schema_json,
+                unbounded.compiled.schema_json
+            );
+            assert_eq!(
                 admitted.compiled.openapi_json,
-                admitted.key,
-            )
+                unbounded.compiled.openapi_json
+            );
+            assert_eq!(admitted.compiled.losses, unbounded.compiled.losses);
+            assert_eq!(admitted.key, unbounded_relation.key);
         } else {
             let admitted = compile_schema(&at, &mut control()).expect("admitted");
-            (
+            assert_eq!(
                 admitted.compiled.schema_json,
+                unbounded.compiled.schema_json
+            );
+            assert_eq!(
                 admitted.compiled.openapi_json,
-                admitted.key,
-            )
-        };
-        assert_eq!(schema, unbounded.compiled.schema_json);
-        assert_eq!(openapi, unbounded.compiled.openapi_json);
-        assert_eq!(key, unbounded_relation.key);
+                unbounded.compiled.openapi_json
+            );
+            assert_eq!(admitted.compiled.losses, unbounded.compiled.losses);
+            assert_eq!(admitted.coverage, unbounded.coverage);
+            assert_eq!(admitted.key, unbounded.key);
+        }
     }
+}
+
+/// A compile refused at the relation bound never builds the relation: its peak
+/// working bytes are a small fraction of the unbounded compile's, on the shape
+/// the allocation bench measures at an eighth of its scale.
+#[test]
+fn compile_refused_at_the_relation_bound_allocates_no_cells() {
+    let fixture = Corpus::scaled(8).fixture();
+    let window = CurrentThreadWindow::open();
+    let refused = compile_schema(
+        &fixture.request().with_coverage_memory_limit(1 << 20),
+        &mut control(),
+    )
+    .expect_err("a one MiB limit refuses the compile path");
+    let refused_peak = window.close().peak_working_bytes;
+    assert!(matches!(
+        refused,
+        SchemaCompileError::CoverageMemoryLimit {
+            emission_bytes: 0,
+            ..
+        }
+    ));
+
+    let window = CurrentThreadWindow::open();
+    let built = compile_schema(&fixture.request(), &mut control()).expect("unbounded compile");
+    let built_peak = window.close().peak_working_bytes;
+    drop(built);
+    assert!(
+        refused_peak.saturating_mul(20) < built_peak,
+        "the refusal builds no cells: peak {refused_peak} against {built_peak}"
+    );
 }

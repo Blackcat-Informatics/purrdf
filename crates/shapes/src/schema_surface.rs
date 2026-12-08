@@ -261,6 +261,13 @@ pub(crate) enum Restriction {
 }
 
 impl Restriction {
+    /// The bytes a clone of the restriction holds, counting every node and
+    /// string.
+    pub(crate) fn clone_bytes(&self) -> usize {
+        let mut pending = vec![ExpressionNode::Restriction(self)];
+        expression_bytes(&mut pending)
+    }
+
     /// Whether every instance of a class carrying the restriction has at least
     /// one value of the property.
     pub(crate) const fn is_existential(&self) -> bool {
@@ -333,7 +340,92 @@ pub(crate) enum OntologyExpression {
     DatatypeComplement(Box<Self>),
 }
 
+/// A node of an expression tree not yet counted by [`expression_bytes`].
+enum ExpressionNode<'a> {
+    Expression(&'a OntologyExpression),
+    Restriction(&'a Restriction),
+}
+
+/// The bytes the nodes pending, and every node below them, hold: each node,
+/// its strings and its terms. A walk over a work list, so no depth of
+/// expression spends a stack frame.
+fn expression_bytes(pending: &mut Vec<ExpressionNode<'_>>) -> usize {
+    let term_bytes = |term: &ExpressionTerm| {
+        size_of::<ExpressionTerm>().saturating_add(term.key.len().saturating_mul(2))
+    };
+    let mut total = 0_usize;
+    while let Some(node) = pending.pop() {
+        match node {
+            ExpressionNode::Expression(expression) => {
+                total = total.saturating_add(size_of::<OntologyExpression>());
+                match expression {
+                    OntologyExpression::Named(iri) => total = total.saturating_add(iri.len()),
+                    OntologyExpression::Union(members)
+                    | OntologyExpression::Intersection(members) => {
+                        pending.extend(members.iter().map(ExpressionNode::Expression));
+                    }
+                    OntologyExpression::Complement(inner)
+                    | OntologyExpression::DatatypeComplement(inner) => {
+                        pending.push(ExpressionNode::Expression(inner));
+                    }
+                    OntologyExpression::OneOf(members) => {
+                        total = members
+                            .iter()
+                            .fold(total, |sum, term| sum.saturating_add(term_bytes(term)));
+                    }
+                    OntologyExpression::Restriction(on, restriction) => {
+                        total = total.saturating_add(match on {
+                            RestrictedProperty::One(
+                                PropertyExpression::Named(iri) | PropertyExpression::Inverse(iri),
+                            ) => iri.len(),
+                            RestrictedProperty::Many(iris) => {
+                                iris.iter().fold(0_usize, |sum, iri| {
+                                    sum.saturating_add(size_of::<String>() + iri.len())
+                                })
+                            }
+                        });
+                        pending.push(ExpressionNode::Restriction(restriction));
+                    }
+                    OntologyExpression::DatatypeRestriction(base, facets) => {
+                        total = facets.iter().fold(
+                            total.saturating_add(base.len()),
+                            |sum, (facet, term)| {
+                                sum.saturating_add(
+                                    size_of::<String>() + facet.len() + term_bytes(term),
+                                )
+                            },
+                        );
+                    }
+                }
+            }
+            ExpressionNode::Restriction(restriction) => {
+                total = total.saturating_add(size_of::<Restriction>());
+                match restriction {
+                    Restriction::SomeValues(filler) | Restriction::AllValues(filler) => {
+                        pending.push(ExpressionNode::Expression(filler));
+                    }
+                    Restriction::HasValue(term) => total = total.saturating_add(term_bytes(term)),
+                    Restriction::HasSelf => {}
+                    Restriction::Min(_, qualifier)
+                    | Restriction::Max(_, qualifier)
+                    | Restriction::Exact(_, qualifier) => {
+                        pending.extend(qualifier.iter().map(ExpressionNode::Expression));
+                    }
+                }
+            }
+        }
+    }
+    total
+}
+
 impl OntologyExpression {
+    /// The bytes a clone of the expression holds, counting every node and
+    /// string.
+    pub(crate) fn clone_bytes(&self) -> usize {
+        let mut pending = vec![ExpressionNode::Expression(self)];
+        expression_bytes(&mut pending)
+    }
+
     /// Whether the expression's extension is empty by its form: `owl:Nothing`,
     /// the empty enumeration, the complement of `owl:Thing`, a union of empty
     /// members, or an intersection with one.
@@ -2369,24 +2461,6 @@ pub(crate) fn build_form(
     request: &SchemaCompileRequest<'_>,
     form: CoverageForm,
 ) -> Result<SchemaSurface, SchemaCompileError> {
-    build_bounded(request, form, true)
-}
-
-/// Build the relation for a compilation, leaving the memory limit to the
-/// caller, which adds the bytes of the schema emitted from the relation to the
-/// bytes of the relation (`SchemaSurface::relation`) before comparing.
-pub(crate) fn build_for_compile(
-    request: &SchemaCompileRequest<'_>,
-    form: CoverageForm,
-) -> Result<SchemaSurface, SchemaCompileError> {
-    build_bounded(request, form, false)
-}
-
-fn build_bounded(
-    request: &SchemaCompileRequest<'_>,
-    form: CoverageForm,
-    enforce_limit: bool,
-) -> Result<SchemaSurface, SchemaCompileError> {
     let union = RdfDataset::union(&[request.ontology(), request.shapes().shapes_dataset.as_ref()])?;
     let mut rows = dataset_rows(&union);
     rows.sort_by(|left, right| {
@@ -2909,7 +2983,7 @@ fn build_bounded(
         },
         &supertypes,
         &class_axioms,
-        (form, enforce_limit),
+        form,
     )
 }
 
@@ -3460,7 +3534,7 @@ fn most_common_decision(decisions: &[SchemaCoverageDecision]) -> Option<SchemaCo
 )]
 fn plan_coverage<'a>(
     request: &SchemaCompileRequest<'_>,
-    (form, enforce_limit): (CoverageForm, bool),
+    form: CoverageForm,
     properties: &BTreeMap<String, PropertyFacts>,
     eligible_classes: &[String],
     class_facts_by_index: &[Option<&'a ClassExpressionFacts<'a>>],
@@ -3486,7 +3560,28 @@ fn plan_coverage<'a>(
     let mut external_cells = 0_usize;
     let mut external_iri_bytes = 0_usize;
     let mut cell_provenance_bytes = 0_usize;
+    let mut definition_bytes = 0_usize;
     for (property_iri, facts) in properties {
+        // What each cell's property definition holds, for every cell as if it
+        // were included: its own entry and IRI, its ranges (and the datatypes
+        // named in them), and below, its restrictions and owner names.
+        let ranges_bytes = facts.ranges.iter().try_fold(0_usize, |sum, range| {
+            input_count(
+                "coverage definition bytes",
+                sum.checked_add(range.expression.clone_bytes()),
+            )
+        })?;
+        let property_definition_bytes = input_count(
+            "coverage definition bytes",
+            size_of::<(String, SurfaceProperty)>()
+                .checked_add(property_iri.len().saturating_mul(2))
+                .and_then(|bytes| bytes.checked_add(ranges_bytes.saturating_mul(2))),
+        )?;
+        // One property template per property clones the definition once more.
+        definition_bytes = input_count(
+            "coverage definition bytes",
+            definition_bytes.checked_add(property_definition_bytes),
+        )?;
         let base_record = base_provenance(facts);
         let base = table.intern(base_record.clone())?;
         let mut owned: BTreeMap<&[&str], SchemaProvenanceId> = BTreeMap::new();
@@ -3512,6 +3607,23 @@ fn plan_coverage<'a>(
             cell_provenance_bytes = input_count(
                 "coverage provenance bytes",
                 cell_provenance_bytes.checked_add(table.record_bytes(id)),
+            )?;
+            let owners_bytes = owners.iter().fold(0_usize, |sum, owner| {
+                sum.saturating_add(size_of::<String>() + owner.len())
+            });
+            let restrictions_bytes = expressions
+                .and_then(|expressions| expressions.restrictions.get(property_iri.as_str()))
+                .map_or(0_usize, |set| {
+                    set.iter().fold(0_usize, |sum, restriction| {
+                        sum.saturating_add(restriction.clone_bytes())
+                    })
+                });
+            definition_bytes = input_count(
+                "coverage definition bytes",
+                definition_bytes
+                    .checked_add(property_definition_bytes)
+                    .and_then(|bytes| bytes.checked_add(owners_bytes))
+                    .and_then(|bytes| bytes.checked_add(restrictions_bytes)),
             )?;
         }
         for &class_iri in external_shaped_classes {
@@ -3544,7 +3656,7 @@ fn plan_coverage<'a>(
     let eligible_iri_bytes = eligible_classes.iter().try_fold(0_usize, |sum, class| {
         input_count("coverage class IRI bytes", sum.checked_add(class.len()))
     })?;
-    let (fixed, provenance_bytes) = match form {
+    let (cell_bytes, provenance_bytes) = match form {
         CoverageForm::Dense => {
             let rows = input_count(
                 "coverage report row bytes",
@@ -3573,6 +3685,10 @@ fn plan_coverage<'a>(
             table.bytes,
         ),
     };
+    let fixed = input_count(
+        "coverage relation bytes",
+        cell_bytes.checked_add(definition_bytes),
+    )?;
     let required = input_count(
         "coverage relation bytes",
         fixed.checked_add(provenance_bytes),
@@ -3582,7 +3698,7 @@ fn plan_coverage<'a>(
         cells,
         provenance_bytes,
     };
-    if enforce_limit && let Some(limit) = request.coverage_memory_limit() {
+    if let Some(limit) = request.coverage_memory_limit() {
         relation.enforce(limit, 0)?;
     }
     Ok((table, plans, relation))
@@ -4159,7 +4275,7 @@ fn assemble_surface(
     datatype_facts: DatatypeFacts,
     supertypes: &BTreeMap<String, BTreeSet<String>>,
     class_axioms: &[ClassAxiom],
-    (form, enforce_limit): (CoverageForm, bool),
+    form: CoverageForm,
 ) -> Result<SchemaSurface, SchemaCompileError> {
     let DatatypeFacts {
         declared: datatypes,
@@ -4245,7 +4361,7 @@ fn assemble_surface(
     // any cell, row or per-property vector is allocated.
     let (provenance, plans, relation) = plan_coverage(
         request,
-        (form, enforce_limit),
+        form,
         &properties,
         &eligible_classes,
         &class_facts_by_index,

@@ -1094,10 +1094,17 @@ pub enum SchemaCompileError {
         observed: usize,
     },
     /// The coverage relation, and the schema emitted from it where the entry
-    /// point emits one, need more memory than the caller allowed. Refused
-    /// before any cell or report row is allocated, or before any schema is
-    /// emitted; only the shared provenance records, their plans and a sample
-    /// of emitted definitions were built to size it.
+    /// point emits one, need more memory than the caller allowed.
+    ///
+    /// The relation is counted from the facts alone, and a relation over the
+    /// limit is refused before any cell or report row is allocated. When the
+    /// relation fits, an entry point that emits a schema builds the relation
+    /// and then estimates the emitted schema from one sampled cell of each
+    /// distinct kind, and refuses before anything is emitted. `emission_bytes`
+    /// is that estimate, not a guarantee: it omits the class bodies derived
+    /// from shapes, the value-vocabulary enumerations and the catalog
+    /// definitions, and the measured margin over the real peak is reported
+    /// with the compile-path numbers of the crate's optimization guide.
     CoverageMemoryLimit {
         /// The memory limit the request stated, in bytes.
         limit: usize,
@@ -1310,10 +1317,14 @@ impl<'a> SchemaCompileRequest<'a> {
     /// [`SchemaCompileError::CoverageMemoryLimit`], naming this limit and the
     /// bytes needed, when the relation in the form the entry point produces
     /// would exceed it. The bytes counted are the cell rows and their
-    /// provenance: a dense report row holds its class IRI and its own copy of
+    /// provenance (a dense report row holds its class IRI and its own copy of
     /// its provenance, and a sparse or relation-only cell holds one
     /// [`SchemaCoverageDecision`] beside the distinct provenance records
-    /// stored once. A request without a limit is never refused for size.
+    /// stored once) and an upper bound of each cell's property definition.
+    /// [`compile_schema`] and [`compile_schema_relation`] add an estimate of
+    /// the schema they emit, taken after the relation is built; see
+    /// [`SchemaCompileError::CoverageMemoryLimit`]. A request without a limit
+    /// is never refused for size.
     #[must_use]
     pub const fn with_coverage_memory_limit(mut self, bytes: usize) -> Self {
         self.coverage_memory_limit = Some(bytes);
@@ -1838,7 +1849,7 @@ pub fn compile_schema_with_class_expressions(
     control: &mut purrdf_core::CanonicalizationControl<'_>,
 ) -> Result<(SchemaCompilation, SchemaClassExpressionReport), SchemaCompileError> {
     let key = request.compilation_key(control)?;
-    let surface = crate::schema_surface::build_for_compile(request, CoverageForm::Dense)?;
+    let surface = crate::schema_surface::build_form(request, CoverageForm::Dense)?;
     let compiled = compile_from_surface(request, &surface)?;
     Ok((
         SchemaCompilation {
@@ -1865,22 +1876,25 @@ pub struct SchemaRelationCompilation {
 ///
 /// The compiled artifacts are exactly [`compile_schema`]'s. The coverage
 /// manifest is not built, so the memory of a request is the relation and its
-/// shared provenance records, bounded by the request's
-/// [`SchemaCompileRequest::coverage_memory_limit`] before anything is
-/// allocated. A consumer that needs the manifest derives it with
+/// shared provenance records, which the request's
+/// [`SchemaCompileRequest::coverage_memory_limit`] bounds before any cell is
+/// allocated, and the schema emitted from it, which the limit bounds by an
+/// estimate before anything is emitted. A consumer that needs the manifest
+/// derives it with
 /// [`SchemaCompileRequest::coverage_report`] or
 /// [`SchemaCompileRequest::sparse_coverage_report`].
 ///
 /// # Errors
 ///
 /// As [`compile_schema`], and [`SchemaCompileError::CoverageMemoryLimit`] when
-/// the relation exceeds the stated memory limit.
+/// the relation, or the estimate of the schema emitted from it, exceeds the
+/// stated memory limit.
 pub fn compile_schema_relation(
     request: &SchemaCompileRequest<'_>,
     control: &mut purrdf_core::CanonicalizationControl<'_>,
 ) -> Result<SchemaRelationCompilation, SchemaCompileError> {
     let key = request.compilation_key(control)?;
-    let surface = crate::schema_surface::build_for_compile(request, CoverageForm::Relation)?;
+    let surface = crate::schema_surface::build_form(request, CoverageForm::Relation)?;
     let compiled = compile_from_surface(request, &surface)?;
     Ok(SchemaRelationCompilation { compiled, key })
 }
@@ -2072,9 +2086,9 @@ fn compile_from_surface(
         ontology: request.ontology(),
     });
     if let Some(limit) = request.coverage_memory_limit() {
-        // The relation's own bytes, and for an ontology-complete compilation
-        // the bytes of the schema emitted from it, are counted before the
-        // schema is emitted.
+        // The relation fit the limit before it was built; its bytes and, for
+        // an ontology-complete compilation, an estimate of the schema emitted
+        // from it are compared with the limit before the schema is emitted.
         let emission_bytes = match request.mode() {
             SchemaSurfaceMode::ShapedOnly => 0,
             SchemaSurfaceMode::OntologyComplete => {

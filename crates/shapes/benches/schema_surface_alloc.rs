@@ -138,23 +138,41 @@ fn main() {
         );
     }
 
-    // The compile path under a limit: refused before any schema is emitted,
-    // then admitted at exactly the bytes the refusal named.
+    // The compile path under a limit: refused on the relation before any cell
+    // is built; then the relation's bytes admit the build and the emitted
+    // schema is refused; then the total admits the compilation.
     let window = WholeProcessWindow::open();
     let refused = compile_schema(&request.with_coverage_memory_limit(1 << 20), &mut control())
         .expect_err("a one MiB limit refuses the compile path");
     let measured = window.close();
     report("compile_schema/refused", measured);
     let SchemaCompileError::CoverageMemoryLimit {
+        required: relation_required,
+        emission_bytes: 0,
+        ..
+    } = refused
+    else {
+        panic!("the compile path refuses the relation first: {refused:?}");
+    };
+    let window = WholeProcessWindow::open();
+    let refused = compile_schema(
+        &request.with_coverage_memory_limit(relation_required),
+        &mut control(),
+    )
+    .expect_err("the relation bytes alone refuse the emitted schema");
+    let measured = window.close();
+    report("compile_schema/refused_at_emission", measured);
+    let SchemaCompileError::CoverageMemoryLimit {
         required,
         emission_bytes,
         ..
     } = refused
     else {
-        panic!("the compile path refuses with the memory limit: {refused:?}");
+        panic!("the compile path refuses the emission: {refused:?}");
     };
     println!(
-        "[schema_surface_alloc] compile_schema required={required} emission_bytes={emission_bytes}"
+        "[schema_surface_alloc] compile_schema relation_required={relation_required} \
+         required={required} emission_bytes={emission_bytes}"
     );
     let window = WholeProcessWindow::open();
     let admitted = compile_schema(
