@@ -107,7 +107,7 @@ pub enum SegmentWriteError {
     },
     /// A term operation needs a term table and the writer holds none.
     TermTableAbsent,
-    /// A term handle names an identifier this writer has not reserved.
+    /// A term handle names an id this writer's table has not reserved.
     TermHandle {
         /// The identifier the handle names.
         id: u64,
@@ -147,7 +147,10 @@ impl fmt::Display for SegmentWriteError {
             Self::SourceLabelling(error) => error.fmt(f),
             Self::TermTableAbsent => f.write_str("the GTS v2 segment writer holds no term table"),
             Self::TermHandle { id } => {
-                write!(f, "GTS v2 term handle {id} was not issued by this writer")
+                write!(
+                    f,
+                    "GTS v2 term id {id} is not reserved by this writer's table"
+                )
             }
             Self::TermPosition { id } => {
                 write!(f, "GTS v2 term {id} is not admitted in this position")

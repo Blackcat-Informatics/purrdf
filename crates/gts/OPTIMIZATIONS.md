@@ -35,7 +35,7 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 | Write a log | `writer::Writer` (`add_quads`, `add_blob_owned`, `add_blob_transformed`, `into_bytes`) |
 | Write a stream to a sink | `v2::SegmentWriter::new(sink)` (also `new_with_parity`, `new_live`) |
 | Compress live generation 2 frames | `v2::SegmentWriter::new_live(sink)?.compressed(v2::FrameCompression::level(3)?)` (also on `new`, `new_with_parity`) |
-| Append rows over a repeating vocabulary | `v2::SegmentWriter::new_live(sink)?.with_term_table(v2::TermTableBound::new(terms, bytes))`, then `intern_term` and `add_lines` |
+| Append rows over a repeating vocabulary | `v2::SegmentWriter::new_live(sink)?.with_term_table(v2::TermTableBound::new(terms, bytes))?`, then `intern_term` and `add_lines` |
 | Compress frames | `FrameOptions { transform, zstd_level, dict, .. }`; `WriterOptions { dicts, zstd_level, .. }` |
 | Reorder for delivery | `compact::compact_streamable(&data, CompactionParams { .. })` with a `DictPlan` / `DictStrategy` |
 | Index for random access | `Writer::add_index`, `add_index_with_mmr` |
@@ -106,12 +106,11 @@ explicit trusted-input choice.
   near 32, release-optimized bench profile, counting allocator) the segment
   stores 10.57, 10.38, 10.92 and 11.03 bytes per row at 20,000, 200,000,
   2,000,000 and 8,000,000 rows. Peak working bytes are 482,557 at 20,000 and
-  200,000 rows and 763,496 at 2,000,000 and 8,000,000 rows; the step appears
-  once the segment passes one 4 MiB parity span, which is the only change we
-  observed (an inference from the sizes, not a separate measurement), and the
-  peak does not grow between 2,000,000 and 8,000,000 rows. Appending the same
+  200,000 rows and 763,496 at 2,000,000 and 8,000,000 rows; the step
+  coincides with the segment first exceeding one 4 MiB parity span; that parity
+  causes it is an inference, not a measurement. The peak does not grow between 2,000,000 and 8,000,000 rows. Appending the same
   rows with one `add_rdf` fold per 1,000 rows stores 16.37 and 16.49 bytes per
-  row at 20,000 and 200,000 rows, about 1.55 times as much. Time is report-only
+  row at 20,000 and 200,000 rows, 1.55 to 1.59 times as much. Time is report-only
   on a loaded host: 3.5 ms for 20,000 rows through the table (which hashes four
   terms per row) against 3.1 ms through folds, so the table trades a small
   per-row cost for stored size and for not holding a fold.

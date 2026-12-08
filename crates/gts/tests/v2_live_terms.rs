@@ -27,6 +27,7 @@ fn live(terms: usize) -> SegmentWriter<Vec<u8>> {
     SegmentWriter::new_live(Vec::new())
         .unwrap()
         .with_term_table(bound(terms))
+        .unwrap()
 }
 
 /// The `terms` frames of a segment as (first id, end id, declared order).
@@ -253,7 +254,15 @@ fn shared_terms_are_defined_once_and_the_fold_equals_the_single_call_fold() {
         .iter()
         .map(|handle| handle.id())
         .collect::<std::collections::BTreeSet<_>>();
-    assert!(handles.len() > distinct.len() * 2, "the vocabulary repeats");
+    // Per batch: the subject, its triple term, the reifier and the empty graph.
+    // Shared: p, o, g, the datatype, the typed and language literals, the
+    // value and the blank node.
+    assert_eq!(distinct.len(), 5 * 4 + 8);
+    assert_eq!(
+        handles.len(),
+        5 * 12,
+        "every batch interns its whole vocabulary"
+    );
     let defined: u128 = term_frames(&bytes)
         .iter()
         .map(|(start, end, order)| {
@@ -276,8 +285,7 @@ fn a_bounded_table_redefines_terms_under_arrival_order_and_keeps_its_size() {
     let batches = 40;
     let mut peak = 0;
     for batch in 0..batches {
-        append_batches_one(&mut writer, batch);
-        peak = peak.max(writer.term_table_len());
+        append_batch_watching(&mut writer, batch, &mut peak);
     }
     writer.add_commit().unwrap();
     assert!(
@@ -309,34 +317,45 @@ fn a_bounded_table_redefines_terms_under_arrival_order_and_keeps_its_size() {
     );
 }
 
-fn append_batches_one(writer: &mut SegmentWriter<Vec<u8>>, batch: usize) {
-    // The shared vocabulary comes first, so a reset lands inside a batch's
-    // dependencies as well as between batches.
-    let s = iri(writer, &subject(batch));
-    let p = iri(writer, "https://example.org/p");
-    let o = iri(writer, "https://example.org/o");
-    let g = iri(writer, "https://example.org/g");
-    let datatype = iri(writer, XSD_INTEGER);
-    let typed = writer
-        .intern_term(&LiveTerm::Typed {
+/// One batch over the shared vocabulary, sampling the table size after every
+/// intern so that an overshoot inside a batch is seen.
+fn append_batch_watching(writer: &mut SegmentWriter<Vec<u8>>, batch: usize, peak: &mut usize) {
+    let mut intern = |writer: &mut SegmentWriter<Vec<u8>>, term: &LiveTerm<'_>| {
+        let handle = writer.intern_term(term).unwrap();
+        *peak = (*peak).max(writer.term_table_len());
+        handle
+    };
+    let s = intern(writer, &LiveTerm::Iri(&subject(batch)));
+    let p = intern(writer, &LiveTerm::Iri("https://example.org/p"));
+    let o = intern(writer, &LiveTerm::Iri("https://example.org/o"));
+    let g = intern(writer, &LiveTerm::Iri("https://example.org/g"));
+    let datatype = intern(writer, &LiveTerm::Iri(XSD_INTEGER));
+    let typed = intern(
+        writer,
+        &LiveTerm::Typed {
             lexical: "5",
             datatype,
-        })
-        .unwrap();
-    let text = writer
-        .intern_term(&LiveTerm::Language {
+        },
+    );
+    let text = intern(
+        writer,
+        &LiveTerm::Language {
             lexical: "chat",
             language: "fr",
             direction: None,
-        })
-        .unwrap();
-    let value = writer
-        .intern_term(&LiveTerm::Value(TypedValue::Unsigned(7)))
-        .unwrap();
-    let triple = writer.intern_term(&LiveTerm::Triple([s, p, o])).unwrap();
-    let reifier = iri(writer, &format!("https://example.org/r{batch}"));
-    let empty = iri(writer, &format!("https://example.org/empty{batch}"));
-    let blank = writer.intern_term(&LiveTerm::Blank(b"node")).unwrap();
+        },
+    );
+    let value = intern(writer, &LiveTerm::Value(TypedValue::Unsigned(7)));
+    let triple = intern(writer, &LiveTerm::Triple([s, p, o]));
+    let reifier = intern(
+        writer,
+        &LiveTerm::Iri(&format!("https://example.org/r{batch}")),
+    );
+    let empty = intern(
+        writer,
+        &LiveTerm::Iri(&format!("https://example.org/empty{batch}")),
+    );
+    let blank = intern(writer, &LiveTerm::Blank(b"node"));
     writer
         .add_lines(&[
             LiveLine::Quad([s, p, o], None),
@@ -352,7 +371,7 @@ fn append_batches_one(writer: &mut SegmentWriter<Vec<u8>>, batch: usize) {
 }
 
 #[test]
-fn memory_follows_the_vocabulary_not_the_row_count() {
+fn a_fixed_vocabulary_is_defined_exactly_once_however_many_rows_follow() {
     let mut writer = live(64);
     let vocabulary: Vec<_> = (0..16)
         .map(|index| iri(&mut writer, &format!("https://example.org/v{index}")))
@@ -365,6 +384,12 @@ fn memory_follows_the_vocabulary_not_the_row_count() {
         assert_eq!(writer.term_table_len(), 16);
     }
     assert_eq!(writer.term_table_resets(), 0);
+    writer.add_commit().unwrap();
+    let defined: u128 = term_frames(&writer.into_inner())
+        .iter()
+        .map(|(start, end, _)| end - start)
+        .sum();
+    assert_eq!(defined, 16);
 }
 
 #[test]
@@ -399,8 +424,8 @@ fn handles_and_positions_are_checked_before_any_line_is_written() {
     let p = iri(&mut writer, "https://example.org/p");
     let blank = writer.intern_term(&LiveTerm::Blank(b"b")).unwrap();
     writer.flush_terms().unwrap();
-    let length = |writer: &SegmentWriter<Vec<u8>>| writer.head().copied();
-    let before = length(&writer);
+    let head_digest = |writer: &SegmentWriter<Vec<u8>>| writer.head().copied();
+    let before = head_digest(&writer);
 
     // The invalid cases, each beside a valid neighbour in the same call.
     let foreign_id = foreign.id();
@@ -416,7 +441,11 @@ fn handles_and_positions_are_checked_before_any_line_is_written() {
         writer.add_lines(&[LiveLine::ReifierBinding([s, p], None)]),
         Err(SegmentWriteError::TermPosition { id }) if id == p.id()
     ));
-    assert_eq!(length(&writer), before, "a refused call writes nothing");
+    assert_eq!(
+        head_digest(&writer),
+        before,
+        "a refused call writes nothing"
+    );
     let datatype_error = writer.intern_term(&LiveTerm::Typed {
         lexical: "1",
         datatype: blank,
@@ -432,7 +461,7 @@ fn handles_and_positions_are_checked_before_any_line_is_written() {
             LiveLine::EmptyGraph(s),
         ])
         .unwrap();
-    assert_ne!(length(&writer), before);
+    assert_ne!(head_digest(&writer), before);
 }
 
 #[test]
@@ -456,4 +485,71 @@ fn a_time_value_before_year_one_is_refused_and_the_first_instant_is_admitted() {
             nanoseconds: 0,
         }))
         .unwrap();
+}
+
+#[test]
+fn references_name_the_fold_terms_when_definitions_are_held_back() {
+    use purrdf_gts::v2::{Binding, ReferenceFold, Referent, ResolvedLeaf, ValueName};
+
+    let known = ValueName::of(b"known");
+    let resolved = |held_back: bool| {
+        let mut fold = RdfFold::default();
+        let term = fold
+            .intern_term(Term::Iri(Cow::Borrowed("urn:bound")))
+            .unwrap();
+        let mut references = ReferenceFold::default();
+        references.bindings.push(Binding {
+            term: ResolvedLeaf::Named(term),
+            referent: Referent::Blob(known.digest),
+        });
+        let mut writer = live(8);
+        writer.add_external_blob(known, None).unwrap();
+        if held_back {
+            writer
+                .intern_term(&LiveTerm::Iri("https://example.org/x"))
+                .unwrap();
+        }
+        writer.add_rdf_with_references(&fold, &references).unwrap();
+        writer.add_commit().unwrap();
+        let bytes = writer.into_inner();
+        let ReadGraph::Second(graph) = read_with_limits(&bytes, ReadLimits::default()).unwrap()
+        else {
+            panic!("the segment uses generation 2");
+        };
+        let ResolvedLeaf::Named(id) = &graph.references.bindings[0].term else {
+            panic!("the binding names a term");
+        };
+        render(&graph.rdf, *id)
+    };
+    // Invalid before the fix: the binding named the held-back term.
+    assert_eq!(resolved(true), "<urn:bound>");
+    // The neighbouring case with nothing held back.
+    assert_eq!(resolved(false), "<urn:bound>");
+}
+
+#[test]
+fn a_second_term_table_call_keeps_the_identifiers_already_issued() {
+    let mut writer = live(8);
+    let first = iri(&mut writer, "https://example.org/a");
+    // A different bound on a writer that already holds a table and a
+    // pending definition.
+    let mut writer = writer.with_term_table(bound(16)).unwrap();
+    let second = iri(&mut writer, "https://example.org/b");
+    assert_ne!(first.id(), second.id());
+    let p = iri(&mut writer, "https://example.org/p");
+    writer
+        .add_lines(&[LiveLine::Quad([first, p, second], None)])
+        .unwrap();
+    writer.add_commit().unwrap();
+    assert_eq!(
+        lines_of(&fold_of(&writer.into_inner())),
+        ["Q <https://example.org/a> <https://example.org/p> <https://example.org/b> "]
+    );
+
+    // The neighbouring valid case: a first call on a writer without a table.
+    let mut fresh = SegmentWriter::new_live(Vec::new())
+        .unwrap()
+        .with_term_table(bound(16))
+        .unwrap();
+    assert_eq!(iri(&mut fresh, "https://example.org/a").id(), 0);
 }

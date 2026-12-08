@@ -16,6 +16,7 @@ use core::num::{NonZeroU64, NonZeroUsize};
 use std::io::{self, Write};
 
 use purrdf_hash::fixed::hash_one;
+use purrdf_lex::allocation::try_boxed;
 
 use super::rdf::{BlankLabel, Definition, FRAME_ROWS, Form, RdfFrameSink};
 use super::{SegmentWriteError, SegmentWriter};
@@ -76,7 +77,9 @@ impl Position {
 /// A term identifier issued by one segment writer's term table.
 ///
 /// A handle names the definition it was issued for. It stays valid after the
-/// table is emptied, and it is meaningful only to the writer that issued it.
+/// table is emptied. A writer checks that the id is one its table has
+/// reserved; it cannot tell a handle of another writer whose id falls in that
+/// range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TermHandle {
     id: u64,
@@ -98,6 +101,10 @@ pub enum LiveTerm<'a> {
     /// IRI text.
     Iri(&'a str),
     /// A blank node label, scoped to the segment. Equal labels name one node.
+    ///
+    /// Labels are the caller's, so a label equal to an eight-byte arrival
+    /// label that `add_rdf` assigns on the same writer names the same node as
+    /// that term and merges the two.
     Blank(&'a [u8]),
     /// A typed literal whose datatype is an IRI handle.
     Typed {
@@ -330,10 +337,21 @@ impl<W: Write> SegmentWriter<W> {
     /// the rows appended. When the table reaches its bound it is emptied, and a
     /// term that arrives afterwards is defined again. Every frame the table
     /// writes declares arrival order, which admits a second definition.
-    #[must_use]
-    pub fn with_term_table(mut self, bound: TermTableBound) -> Self {
-        self.live = Some(Box::new(TermTable::new(bound)));
-        self
+    ///
+    /// A writer that already holds a table keeps its entries, its pending
+    /// definitions and its identifiers, and takes `bound` as the new bound; a
+    /// table above a lowered bound is emptied at the next new term.
+    ///
+    /// # Errors
+    /// Returns an error when the table cannot be allocated.
+    pub fn with_term_table(mut self, bound: TermTableBound) -> Result<Self, SegmentWriteError> {
+        match &mut self.live {
+            Some(table) => table.bound = bound,
+            None => {
+                self.live = Some(try_boxed(TermTable::new(bound)).map_err(io::Error::other)?);
+            }
+        }
+        Ok(self)
     }
 
     /// The entries the term table currently holds, or zero without a table.

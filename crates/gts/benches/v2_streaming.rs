@@ -438,7 +438,8 @@ fn write_rows_with_table(vocabulary: &LogVocabulary, rows: usize) -> u64 {
     );
     let mut writer = SegmentWriter::new_live(CountingSink(0))
         .unwrap()
-        .with_term_table(bound);
+        .with_term_table(bound)
+        .unwrap();
     let mut lines = Vec::with_capacity(LIVE_BATCH);
     for row in 0..rows {
         let [s, p, o, g] = LogVocabulary::row(row).map(|index| {

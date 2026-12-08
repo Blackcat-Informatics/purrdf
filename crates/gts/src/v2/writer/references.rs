@@ -31,6 +31,8 @@ impl<W: Write> SegmentWriter<W> {
         fold: &RdfFold,
         references: &ReferenceFold,
     ) -> Result<(), SegmentWriteError> {
+        // Held-back definitions take identifiers first, so the base is read after them.
+        self.flush_pending_terms()?;
         let base = self.term_base;
         let ids = |term: TermId| {
             if term.index() >= fold.terms().len() {
