@@ -222,7 +222,7 @@ explicit trusted-input choice.
   size is 717,988 bytes at the default unit (and at 64 KiB with window log 27),
   713,890 at 1 MiB, 714,233 at 4 MiB and 718,201 at 4 MiB with window log 27, a
   gain of at most 0.57 percent on this corpus; the 4 MiB unit with window log 27
-  stores slightly more than the default. Encode time was 19 to 28 ms and decode
+  stores slightly more than the default. Encode time was 21 to 27 ms and decode
   14 to 17 ms across the layouts, measured at a load average of about 56, so the
   timings orient and do not rank; `benches/authoring.rs` reports them.
 - Compression and deterministic dictionary training cost CPU at write time and
