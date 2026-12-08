@@ -21,8 +21,11 @@ use purrdf_gts::v2::{
 use purrdf_lex::cbor::{DecodeErrorKind, StructuralError, head};
 
 use purrdf_gts::v2 as fixture_v2;
+#[path = "support/log_records.rs"]
+mod log_records;
 #[path = "support/registry.rs"]
 mod registry;
+use log_records::log_records;
 
 fn second(bytes: &[u8]) -> RdfGraph<'_> {
     second_at_capacity(bytes, ReadCapacity::default())
@@ -6835,5 +6838,231 @@ fn assert_walked_resync_finding(mut bytes: Vec<u8>, reason: MalformedReason, off
         }
         assert_eq!(finding, Some(wire), "width={width}");
         assert!(resumed);
+    }
+}
+
+/// Stored form of every frame in a segment, as `(frame type, compressed)`.
+fn storage_forms(bytes: &[u8]) -> Vec<(u64, bool)> {
+    second(bytes)
+        .frame_wire
+        .iter()
+        .map(|wire| {
+            let item = Item::first(&bytes[wire.offset..wire.offset + wire.length])
+                .unwrap()
+                .unwrap();
+            let storage = item.frame().unwrap().unwrap().field(FrameField::Storage);
+            // A plain payload is the array `[1, bytes]`; a compressed one
+            // names a codec and the stored check: `[2, codec, check, bytes]`.
+            let compressed = storage.first() == Some(&0x83);
+            assert!(compressed || storage.first() == Some(&0x81));
+            (wire.frame_type.unwrap(), compressed)
+        })
+        .collect()
+}
+
+/// Pseudo-random bytes that no compressor can shrink.
+fn incompressible(length: usize, mut state: u64) -> Vec<u8> {
+    (0..length)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[3]
+        })
+        .collect()
+}
+
+fn live_log(compression: Option<purrdf_gts::v2::FrameCompression>) -> Vec<u8> {
+    let mut writer = SegmentWriter::new_live(Vec::new()).unwrap();
+    if let Some(compression) = compression {
+        writer = writer.compressed(compression);
+    }
+    // Enough frames to cross the commit cadence twice, and incompressible
+    // blobs that complete a parity span, interleaved with compressible ones.
+    for (index, record) in log_records(450).iter().enumerate() {
+        writer.add_blob(record, None).unwrap();
+        if index % 150 == 0 {
+            writer
+                .add_blob(&incompressible(1_500_000, index as u64 + 1), None)
+                .unwrap();
+        }
+    }
+    writer.add_commit().unwrap();
+    writer.into_inner()
+}
+
+#[test]
+fn compressed_live_segment_folds_like_its_plain_equivalent_and_passes_the_stream_profile() {
+    use purrdf_gts::v2::FrameCompression;
+    use purrdf_gts::v2::FrameType;
+    use purrdf_gts::v2::forward::{Event, PointChange, ResultCursor, Stream};
+
+    let plain = live_log(None);
+    let compressed = live_log(Some(FrameCompression::level(3).unwrap()));
+    assert_eq!(
+        compressed,
+        live_log(Some(FrameCompression::level(3).unwrap()))
+    );
+    assert!(plain.len() - compressed.len() > 20_000);
+
+    let forms = storage_forms(&compressed);
+    assert!(forms.iter().all(|&(kind, packed)| {
+        // Parity frames and commits (empty payloads) are never compressed.
+        !packed || kind == FrameType::Blob as u64
+    }));
+    assert!(
+        forms
+            .iter()
+            .any(|&(kind, _)| kind == FrameType::Parity as u64)
+    );
+    assert!(forms.iter().any(|&(_, packed)| packed));
+    assert!(storage_forms(&plain).iter().all(|&(_, packed)| !packed));
+
+    let identifiers = |bytes: &[u8]| {
+        let mut stream = Stream::new(ReadCapacity::default());
+        let mut identifiers = Vec::new();
+        let mut profile_events = 0;
+        let mut item_findings = 0;
+        let mut frames = 0;
+        let mut unverified_payloads = 0;
+        for chunk in bytes.chunks(65_521) {
+            stream
+                .feed(chunk, |event| match event {
+                    Event::Identifier(_, digest) => identifiers.push(digest),
+                    Event::Profile(_) => profile_events += 1,
+                    Event::ItemFinding(_) => item_findings += 1,
+                    Event::Frame { payload, .. } => {
+                        frames += 1;
+                        if payload != PayloadOutcome::Verified {
+                            unverified_payloads += 1;
+                        }
+                    }
+                    _ => {}
+                })
+                .unwrap();
+        }
+        assert!(frames > 0, "the stream must report frames");
+        assert_eq!(unverified_payloads, 0, "every stream payload must verify");
+        let delta = stream
+            .result_delta(true, &mut ResultCursor::default(), |_| {})
+            .unwrap();
+        let present = delta
+            .iter()
+            .filter(|change| matches!(change, PointChange::Profile { present: true, .. }))
+            .count();
+        assert_eq!((profile_events, present, item_findings), (0, 0, 0));
+        identifiers
+    };
+    // A frame identifier covers the decoded payload, so the stored form must
+    // not change the chain.
+    assert_eq!(identifiers(&compressed), identifiers(&plain));
+
+    let (plain_graph, graph) = (second(&plain), second(&compressed));
+    for graph in [&plain_graph, &graph] {
+        assert_eq!(graph.invalid_commits, []);
+        assert_eq!(graph.unchecked_profiles, []);
+        assert_eq!(graph.profile_violations, []);
+        assert_eq!(graph.stored_digest_mismatches, Vec::<usize>::new());
+        assert!(graph.frame_failures.is_empty() && graph.opaque_items.is_empty());
+        assert!(
+            graph
+                .parity_findings
+                .iter()
+                .all(|finding| { finding.kind != ParityFindingKind::Damaged })
+        );
+    }
+    assert_eq!(
+        format!("{:?}", plain_graph.segment_durability),
+        format!("{:?}", graph.segment_durability)
+    );
+    let bytes_of = |graph: &RdfGraph<'_>| {
+        graph
+            .blobs
+            .iter()
+            .map(|blob| (blob.name, blob.bytes.to_vec()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(bytes_of(&plain_graph), bytes_of(&graph));
+    assert!(graph.blobs.len() > 450);
+}
+
+#[test]
+fn compression_stores_a_payload_only_from_64_bytes_and_when_it_saves_more_than_16() {
+    use purrdf_gts::v2::FrameCompression;
+    use purrdf_zstd::encoding::{
+        CompressionLevel, CompressionParameters, compress_with_parameters,
+    };
+
+    let parameters = CompressionParameters::builder(CompressionLevel::Level(3))
+        .window_log(26)
+        .build()
+        .unwrap();
+    let saving = |payload: &[u8]| {
+        payload.len() as i64 - compress_with_parameters(payload, &parameters).len() as i64
+    };
+    // Random head plus a run: the run costs a fixed few bytes, so the head
+    // length walks the saving across the threshold.
+    let shaped = |head: usize, run: usize| {
+        let mut payload = incompressible(head, 7);
+        payload.resize(head + run, b'a');
+        payload
+    };
+    let find = |target: i64| {
+        (1..=60)
+            .flat_map(|head| (4..=120).map(move |run| (head, run)))
+            .map(|(head, run)| shaped(head, run))
+            .find(|payload| payload.len() >= 64 && saving(payload) == target)
+            .unwrap_or_else(|| panic!("no payload saves exactly {target} bytes"))
+    };
+    let exactly_sixteen = find(16);
+    let seventeen = find(17);
+
+    let stored = |payload: &[u8]| {
+        let mut writer = SegmentWriter::new_live(Vec::new())
+            .unwrap()
+            .compressed(FrameCompression::level(3).unwrap());
+        writer.add_blob(payload, None).unwrap();
+        let forms = storage_forms(&writer.into_inner());
+        forms[0].1
+    };
+    // A reused compressor emits the bytes a fresh one would: each stored
+    // payload is an independent frame, whatever preceded it.
+    let mut writer = SegmentWriter::new_live(Vec::new())
+        .unwrap()
+        .compressed(FrameCompression::level(3).unwrap());
+    writer.add_blob(&seventeen, None).unwrap();
+    writer.add_blob(&[b'a'; 300], None).unwrap();
+    let bytes = writer.into_inner();
+    let wire = second(&bytes).frame_wire[1];
+    let item = Item::first(&bytes[wire.offset..wire.offset + wire.length])
+        .unwrap()
+        .unwrap();
+    let payload = item.frame().unwrap().unwrap().field(FrameField::Payload);
+    assert!(payload.ends_with(&compress_with_parameters(&[b'a'; 300], &parameters)));
+    // Boundary pairs: one byte either side of each threshold.
+    assert!(
+        !stored(&[b'a'; 63]),
+        "63 bytes stay plain though compressible"
+    );
+    assert!(stored(&[b'a'; 64]), "64 compressible bytes compress");
+    assert!(
+        !stored(&exactly_sixteen),
+        "a saving of exactly 16 stays plain"
+    );
+    assert!(stored(&seventeen), "a saving of 17 compresses");
+    assert!(!stored(&incompressible(4096, 3)), "no saving stays plain");
+    assert!(!stored(&[]), "an empty payload stays plain");
+}
+
+#[test]
+fn compression_level_outside_the_zstd_range_is_refused_beside_the_valid_extremes() {
+    use purrdf_gts::v2::FrameCompression;
+
+    for level in [-131_072, 0, 1, 22] {
+        assert!(FrameCompression::level(level).is_ok(), "level {level}");
+    }
+    for level in [-131_073, 23, i32::MAX] {
+        let error = FrameCompression::level(level).unwrap_err();
+        assert_eq!(error.requested(), level);
     }
 }

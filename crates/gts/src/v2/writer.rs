@@ -9,7 +9,6 @@ use purrdf_core::canonical_labelling::ViewError;
 use purrdf_hash::blake3::Hasher;
 use purrdf_lex::allocation::try_boxed;
 use purrdf_lex::cbor::head;
-use purrdf_zstd::encoding::{CompressionLevel, CompressionParameters, compress_with_parameters};
 
 use super::fields::write_option;
 use super::header::HEADER_CONTEXT;
@@ -26,6 +25,7 @@ use super::{
 mod append;
 mod blob;
 mod compact;
+mod compression;
 mod container;
 mod cosign;
 mod dictionary;
@@ -44,6 +44,8 @@ pub use append::{
 pub(crate) use compact::ConstructedCanonical;
 pub(super) use compact::write_structure;
 pub use compact::{Compaction, CompactionOutcome, CompactionStop, compact, compact_segment};
+use compression::FrameEncoder;
+pub use compression::{CompressionLevelError, FrameCompression};
 pub use container::{
     ContainerBlob, ContainerExportCommits, ContainerWriteError, append_container_export,
 };
@@ -196,7 +198,7 @@ pub struct SegmentWriter<W> {
     term_base: u128,
     parity: Option<Box<Recorder>>,
     index: Option<Box<index::IndexObservations>>,
-    compression: Option<CompressionParameters>,
+    compression: Option<FrameEncoder>,
     distribution: bool,
     flush_frames: bool,
     live_interval: Option<u64>,
@@ -264,11 +266,7 @@ impl<W: Write> SegmentWriter<W> {
         canonical: Option<CanonicalForm>,
     ) -> io::Result<Self> {
         let compression = canonical
-            .map(|_| {
-                CompressionParameters::builder(CompressionLevel::Level(12))
-                    .window_log(26)
-                    .build()
-            })
+            .map(|_| FrameCompression::level(12).map(FrameCompression::encoder))
             .transpose()
             .map_err(io::Error::other)?;
         let mut hasher = Hasher::new_derive_key(HEADER_CONTEXT);
@@ -307,6 +305,21 @@ impl<W: Write> SegmentWriter<W> {
             flush_frames: false,
             live_interval: None,
         })
+    }
+
+    /// Store each eligible frame payload as one zstd frame at the level
+    /// `compression` selects.
+    ///
+    /// Applies to every frame appended afterwards. A payload of at least 64
+    /// bytes that saves more than 16 bytes is stored compressed; every other
+    /// payload, every parity frame and every empty payload is stored plain.
+    /// The compressor and its buffers are held for the writer's lifetime, so
+    /// the per-frame cost is the compression work. The segment reads to the
+    /// same fold as its uncompressed equivalent.
+    #[must_use]
+    pub fn compressed(mut self, compression: FrameCompression) -> Self {
+        self.compression = Some(compression.encoder());
+        self
     }
 
     fn from_opener(sink: W, opener: Digest, index: Box<index::IndexObservations>) -> Self {
@@ -454,19 +467,43 @@ impl<W: Write> SegmentWriter<W> {
         content: impl FnOnce(&mut HashingWriter<'_, RecordingWriter<'_, W>>) -> io::Result<()>,
     ) -> Result<Digest, SegmentWriteError> {
         self.check_distribution_size(frame_type, FrameField::DecodedLength, payload.len() as u64)?;
-        let compressed = self
-            .compression
-            .filter(|_| payload.len() >= 64)
-            .map(|parameters| compress_with_parameters(payload, &parameters))
-            .filter(|stored| stored.len().saturating_add(16) < payload.len());
-        if let Some(stored) = &compressed
+        let compressed = match &mut self.compression {
+            Some(encoder) if payload.len() >= 64 => {
+                let stored = encoder.compress(payload);
+                if stored.len().saturating_add(16) < payload.len() {
+                    Some(stored)
+                } else {
+                    encoder.recycle(stored);
+                    None
+                }
+            }
+            _ => None,
+        };
+        let result = self.append_stored(frame_type, payload, compressed.as_deref(), content);
+        if let (Some(encoder), Some(stored)) = (&mut self.compression, compressed) {
+            encoder.recycle(stored);
+        }
+        result
+    }
+
+    /// Checks and appends one frame whose stored form is `compressed`, or
+    /// `payload` itself when `compressed` is `None`. The caller keeps
+    /// ownership of the compressed buffer so it is recycled on every path.
+    fn append_stored(
+        &mut self,
+        frame_type: FrameType,
+        payload: &[u8],
+        compressed: Option<&[u8]>,
+        content: impl FnOnce(&mut HashingWriter<'_, RecordingWriter<'_, W>>) -> io::Result<()>,
+    ) -> Result<Digest, SegmentWriteError> {
+        if let Some(stored) = compressed
             && !matches_zstd_header(payload.len() as u64, stored)
         {
             return Err(
                 io::Error::other("GTS compression produced an incompatible zstd header").into(),
             );
         }
-        let stored_length = compressed.as_deref().unwrap_or(payload).len() as u64;
+        let stored_length = compressed.unwrap_or(payload).len() as u64;
         self.check_distribution_size(frame_type, FrameField::Payload, stored_length)?;
         // This ordinary path has a one-byte empty signatures array. Parity is
         // independently bounded by the fixed geometry and bypasses this path.
@@ -476,7 +513,7 @@ impl<W: Write> SegmentWriter<W> {
                 predecessor,
                 frame_type,
                 payload,
-                compressed.as_deref(),
+                compressed,
                 content,
             )?;
             head::write_head(sink, head::ARRAY, 0)?;
@@ -1056,6 +1093,9 @@ mod tests {
         use crate::v2::forward::{Event, Stream};
         use crate::v2::snapshot::{SnapshotWriter, transport::REGISTRY};
         use crate::v2::{FrameField, Header, Item, PayloadBudget};
+        use purrdf_zstd::encoding::{
+            CompressionLevel, CompressionParameters, compress_with_parameters,
+        };
         let opener = SnapshotWriter::new(Vec::new(), 0, 4096)
             .unwrap()
             .into_inner();
@@ -1066,11 +1106,11 @@ mod tests {
         for (compressed, role) in [(false, 4), (true, 4), (false, 2), (true, 2)] {
             let mut data = vec![0x82, role, 0x58, 96];
             data.resize(100, 0);
-            let params = super::CompressionParameters::builder(super::CompressionLevel::Level(3))
+            let params = CompressionParameters::builder(CompressionLevel::Level(3))
                 .window_log(26)
                 .build()
                 .unwrap();
-            let stored = compressed.then(|| super::compress_with_parameters(&data, &params));
+            let stored = compressed.then(|| compress_with_parameters(&data, &params));
             let mut raw = Vec::new();
             super::write_stored_frame_body(
                 &mut raw,
