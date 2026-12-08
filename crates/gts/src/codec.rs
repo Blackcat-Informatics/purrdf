@@ -925,6 +925,32 @@ mod tests {
         }
     }
 
+    /// A window below the unit size still yields frames the reader accepts.
+    ///
+    /// A frame's block size may not exceed its window (RFC 8878, section
+    /// 3.1.1.2), and a run of one byte compresses to a single block as long as
+    /// the unit. Window log 15 with 64 KiB units therefore needs blocks cut to
+    /// 32 KiB; window log 16, equal to the unit, must keep working.
+    #[test]
+    fn rsyncable_window_below_the_unit_decodes() {
+        let payload = vec![b'x'; 65_536];
+        let chain = vec!["zstd-rsyncable".to_string()];
+        let codecs = [Codec::new("zstd-rsyncable", "compress")];
+        for window_log in [15, 16] {
+            let layout = RsyncableLayout::default()
+                .with_window_log(window_log)
+                .unwrap();
+            let encoded =
+                encode_chain_with_layout(&chain, &payload, EncodeOptions::default(), layout)
+                    .unwrap();
+            assert_eq!(
+                decode_chain(&codecs, &encoded).unwrap(),
+                payload,
+                "window log {window_log}"
+            );
+        }
+    }
+
     /// The window log reaches the encoder: the same 4 MiB units encode to
     /// different bytes with window log 27 than with the encoder's own window.
     #[test]

@@ -98,6 +98,10 @@ for block in blocks {
   corruption at a CPU cost.
 - `from_level` and `CompressionLevel::Level` clamp out-of-range values with the
   default matcher.
+- A block never exceeds the frame's window, which the format requires and every
+  reader enforces. A `window_log` below 17 therefore cuts blocks to the window,
+  so each block carries less to match against and its header repeats more often;
+  larger windows and sources shorter than the window are unaffected.
 
 The repository holds no recorded zstd throughput figures in
 `docs/BENCHMARKS.md`; this crate has no bench target of its own.

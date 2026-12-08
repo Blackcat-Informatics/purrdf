@@ -1388,10 +1388,18 @@ impl<R: Read, W: Write, M: Matcher> FrameCompressor<R, W, M> {
     }
 
     /// The active block-size cap: the configured target, or the format's
-    /// 128 KiB block ceiling.
+    /// 128 KiB block ceiling, and never more than the frame's window.
+    ///
+    /// RFC 8878 section 3.1.1.2 bounds `Block_Size` by
+    /// `min(Window_Size, 128 KiB)`, and a reader rejects a larger block, so a
+    /// window chosen below 128 KiB (a small window log, or a small source)
+    /// shortens the blocks. The window is the matcher's, fixed for the frame
+    /// by `prepare_frame`, which every caller runs first.
     fn block_capacity(&self) -> usize {
+        let window = usize::try_from(self.state.matcher.window_size()).unwrap_or(usize::MAX);
         self.target_block_size
             .map_or(MAX_BLOCK_SIZE as usize, |t| t as usize)
+            .min(window)
     }
 
     /// Before calling [FrameCompressor::compress] you need to set the source.
