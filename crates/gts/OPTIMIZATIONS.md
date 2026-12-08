@@ -81,9 +81,9 @@ explicit trusted-input choice.
   and 852,883 at level 19, so short records leave a level choice little to gain;
   larger records gain more. Writer time on a loaded host (report-only): plain
   11 ms, level 1 32 ms, level 3 34 ms, level 6 36 ms, level 12 42 ms, level 19
-  68 ms. Allocations per frame at level 12 fall from 25.2 (a compressor built
-  per frame) to 9.4, and requested bytes per frame from 339,579 to 9,935. Level
-  19 still requests about 369 KB per frame inside the encoder.
+  68 ms. The bench reports allocations for the one-shot compressor and for the
+  writer, but those rows measure different work, so this guide makes no claim
+  that compressor reuse lowers allocations.
 
 ## Minimum memory
 
