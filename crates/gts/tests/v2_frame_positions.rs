@@ -14,8 +14,9 @@ use purrdf_gts::v2::forward::{
     Event, FrameAtError, FrameDictionary, Stream, read_frame_at, read_frame_at_with,
 };
 use purrdf_gts::v2::{
-    CheckedAppend, FrameCompression, FramePosition, FrameType, RdfGraph, ReadCapacity, ReadGraph,
-    ReadLimits, SegmentWriteError, SegmentWriter, SignatureInputs, append_checked, read,
+    CheckedAppend, FrameCompression, FrameField, FramePosition, FrameType, Item, RdfGraph,
+    ReadCapacity, ReadGraph, ReadLimits, SegmentWriteError, SegmentWriter, SignatureInputs,
+    append_checked, read,
 };
 
 #[path = "support/log_records.rs"]
@@ -233,7 +234,7 @@ fn a_wrong_offset_or_missing_dictionary_is_refused_and_the_right_one_succeeds() 
             ReadCapacity::default(),
             |_, _| {},
         ),
-        Err(FrameAtError::Payload(_) | FrameAtError::StoredCheck)
+        Err(FrameAtError::Payload(_))
     ));
 }
 
@@ -357,6 +358,99 @@ fn payload_capacity_bounds_the_body_as_a_whole_read_does() {
         with_limit(BODY as u64 - 1),
         Err(FrameAtError::Capacity(_))
     ));
+
+    // The same frame with one field rewritten, as a standalone source.
+    let original = &bytes[usize::try_from(frame.offset).unwrap()..];
+    let item = Item::first(original).unwrap().unwrap();
+    let envelope = item.frame().unwrap().unwrap();
+    let crafted = |count: u8, replace: Option<(FrameField, Vec<u8>)>, extra: &[u8]| {
+        let mut out = vec![0x80 | count, 0x02];
+        for field in [
+            FrameField::FrameType,
+            FrameField::Critical,
+            FrameField::Transparent,
+            FrameField::Content,
+            FrameField::DecodedLength,
+            FrameField::PayloadDigest,
+            FrameField::Storage,
+            FrameField::Payload,
+            FrameField::Identifier,
+            FrameField::Signatures,
+        ] {
+            match &replace {
+                Some((target, bytes)) if *target == field => out.extend_from_slice(bytes),
+                _ => out.extend_from_slice(envelope.field(field)),
+            }
+        }
+        out.extend_from_slice(extra);
+        out
+    };
+    let string = |encoded: usize| {
+        // A byte string with a three byte head and `encoded` bytes in all.
+        let body = encoded - 3;
+        let mut out = vec![0x59, (body >> 8) as u8, body as u8];
+        out.resize(encoded, 0);
+        out
+    };
+    let limit = 2 * BODY as u64;
+    let mut capacity = ReadCapacity::default();
+    capacity.payload.stored_bytes_per_frame = limit;
+    let read_crafted =
+        |bytes: Vec<u8>| read_frame_at(&mut Cursor::new(bytes), 0, REGISTRY, capacity, |_, _| {});
+    assert_eq!(
+        read_crafted(crafted(11, None, &[])).unwrap().frame_type,
+        FrameType::Blob
+    );
+    // Content and signature list: at the limit is valid, one byte over is not.
+    for field in [FrameField::Content, FrameField::Signatures] {
+        let at_limit = read_crafted(crafted(11, Some((field, string(limit as usize))), &[]));
+        assert!(
+            !matches!(at_limit, Err(FrameAtError::Capacity(_))),
+            "{field:?}"
+        );
+        let over = read_crafted(crafted(11, Some((field, string(limit as usize + 1))), &[]));
+        assert!(matches!(over, Err(FrameAtError::Capacity(_))), "{field:?}");
+    }
+    // Every other field is bounded by a few thousand bytes.
+    let small = read_crafted(crafted(
+        11,
+        Some((FrameField::Identifier, string(4096))),
+        &[],
+    ));
+    assert!(!matches!(small, Err(FrameAtError::Capacity(_))));
+    let large = read_crafted(crafted(
+        11,
+        Some((FrameField::Identifier, string(4097))),
+        &[],
+    ));
+    assert!(matches!(large, Err(FrameAtError::Capacity(_))));
+    // An envelope has exactly eleven items.
+    let ten = {
+        let mut out = crafted(10, None, &[]);
+        out.truncate(out.len() - envelope.field(FrameField::Signatures).len());
+        out
+    };
+    assert!(matches!(read_crafted(ten), Err(FrameAtError::NotAFrame)));
+    let twelve = crafted(12, None, &[0]);
+    assert!(matches!(read_crafted(twelve), Err(FrameAtError::NotAFrame)));
+}
+
+#[test]
+fn a_huge_declared_item_count_is_walked_only_as_far_as_a_frame_could_reach() {
+    let mut file = vec![0x9b, 0, 0, 0, 1, 0, 0, 0, 0];
+    file.resize(2 << 20, 0);
+    let mut capacity = ReadCapacity::default();
+    capacity.payload.stored_bytes_per_frame = 1000;
+    let mut source = Counting {
+        inner: Cursor::new(&file),
+        read: 0,
+    };
+    let refused = read_frame_at(&mut source, 0, REGISTRY, capacity, |_, _| {});
+    assert!(
+        matches!(refused, Err(FrameAtError::Structure(_))),
+        "{refused:?}"
+    );
+    assert!(source.read < 64 << 10, "read {} bytes", source.read);
 }
 
 #[test]
@@ -380,11 +474,14 @@ fn an_offset_inside_a_large_payload_is_refused_without_reserving_the_declared_si
     };
     let refused = read_frame_at(&mut source, at as u64, REGISTRY, capacity, |_, _| {});
     assert!(
-        matches!(refused, Err(FrameAtError::NotAFrame)),
+        matches!(
+            refused,
+            Err(FrameAtError::NotAFrame | FrameAtError::Structure(_))
+        ),
         "{refused:?}"
     );
     assert!(source.read < 64, "read {} bytes", source.read);
-
+    // The real frame is beyond the small limit's reach, and reads under the default.
     // The real frame is over the small limit, and reads under the default.
     assert!(matches!(
         read_frame_at(
@@ -394,7 +491,7 @@ fn an_offset_inside_a_large_payload_is_refused_without_reserving_the_declared_si
             capacity,
             |_, _| {}
         ),
-        Err(FrameAtError::Capacity(_))
+        Err(FrameAtError::Structure(_))
     ));
     assert!(
         read_frame_at(

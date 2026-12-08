@@ -387,8 +387,9 @@ impl<W: Write> SegmentWriter<W> {
     /// Record the position of every frame this writer appends, parity frames
     /// included.
     ///
-    /// Positions accumulate until [`Self::take_frame_positions`] drains them.
-    /// A writer that does not record keeps no positions.
+    /// Each position's offset has the origin of [`Self::position`]. Positions
+    /// accumulate until [`Self::take_frame_positions`] drains them. A writer
+    /// that does not record keeps no positions.
     #[must_use]
     pub fn recording_positions(mut self) -> Self {
         self.record_positions();
@@ -399,8 +400,8 @@ impl<W: Write> SegmentWriter<W> {
     ///
     /// Call this on the writer a staged append hands to its frame callback
     /// before appending, to record the frames written inside the callback;
-    /// those positions become absolute file offsets when the staged write
-    /// lands, and the returned writer holds them until drained.
+    /// those positions take the origin of [`Self::position`] when the staged
+    /// write lands, and the returned writer holds them until drained.
     pub fn record_positions(&mut self) {
         self.positions.enable();
     }
@@ -422,8 +423,9 @@ impl<W: Write> SegmentWriter<W> {
     ///
     /// One append call can emit several frames: the frame itself, parity for a
     /// completed span, and a cadence commit. Returns `None` unless
-    /// [`Self::recording_positions`] was called. Each position equals the
-    /// offset and length a whole read of the finished segment assigns to the
+    /// [`Self::recording_positions`] or [`Self::record_positions`] was called.
+    /// Each position's offset has the origin of [`Self::position`] and equals
+    /// the offset and length a whole read of the finished file assigns to the
     /// same frame.
     pub fn take_frame_positions(&mut self) -> Option<Vec<FramePosition>> {
         self.positions.take()

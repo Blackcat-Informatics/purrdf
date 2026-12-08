@@ -232,7 +232,8 @@ impl purrdf_hash::error::StructuredError for FrameAtError {
 /// envelope's field count, with the payload body, content and signature list
 /// within `capacity.payload.stored_bytes_per_frame` as for a whole read and
 /// every other field within a few thousand bytes; the buffer is therefore at
-/// most three stored limits and a small constant. Anything else is refused
+/// most three stored limits and a small constant, and the walk itself stops
+/// that far past the offset. Anything else is refused
 /// with [`FrameAtError::NotAFrame`] or [`FrameAtError::Capacity`] without
 /// reserving the declared size. Wrap a slow source in a buffered reader.
 ///
@@ -393,10 +394,17 @@ fn frame_bytes<R: Read + Seek>(
         return Err(FrameAtError::OutOfRange { offset, length });
     }
     let limits = Limits { max_depth: NESTING };
-    let range = StructuralRange::scan(source, offset, length, limits)
+    let stored_limit = capacity.payload.stored_bytes_per_frame;
+    // A frame holds a payload body, a content record and a signature list of
+    // at most the stored limit each, and eight small fields. Walking further
+    // than that cannot find a frame.
+    let reach = stored_limit
+        .saturating_mul(3)
+        .saturating_add(8 * RESYNC_MAX_BYTES as u64 + 32);
+    let scanned = length.min(offset.saturating_add(reach));
+    let range = StructuralRange::scan(source, offset, scanned, limits)
         .map_err(FrameAtError::Structure)?
         .ok_or(FrameAtError::OutOfRange { offset, length })?;
-    let stored_limit = capacity.payload.stored_bytes_per_frame;
     let Some(mut children) = range.array(source).map_err(FrameAtError::Structure)? else {
         return Err(FrameAtError::NotAFrame);
     };
