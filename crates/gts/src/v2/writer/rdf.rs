@@ -13,7 +13,7 @@ use crate::v2::{
     ValueName,
 };
 
-const FRAME_ROWS: usize = 4096;
+pub(super) const FRAME_ROWS: usize = 4096;
 
 /// Write one committed RDF segment and flush the sink.
 ///
@@ -49,6 +49,7 @@ impl<W: Write> SegmentWriter<W> {
     /// Returns an allocation, wire-range, or sink error. If any item of the
     /// fold has reached the sink, a failed call prevents further appends.
     pub fn add_rdf(&mut self, fold: &RdfFold) -> Result<(), SegmentWriteError> {
+        self.flush_pending_terms()?;
         self.emit_rdf(fold)
     }
 }

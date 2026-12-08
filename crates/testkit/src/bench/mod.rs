@@ -80,6 +80,7 @@
 mod args;
 pub mod counter;
 pub mod estimates;
+pub mod sink;
 pub mod stats;
 pub mod store;
 
