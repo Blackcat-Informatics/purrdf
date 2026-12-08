@@ -219,11 +219,12 @@ explicit trusted-input choice.
   is declared in the codec catalog, so a reader recovers them only by observing
   `codec::zstd_block_layout`. On `long_range_payload`, 8 MiB (8,388,608 bytes) of
   N-Quads-like rows whose subjects and objects recur far beyond 64 KiB, the stored
-  size is 718,140 bytes at the default unit (and at 64 KiB with window log 27),
-  713,504 at 1 MiB, 713,647 at 4 MiB and 717,526 at 4 MiB with window log 27, a
-  gain of at most 0.65 percent on this corpus. Encode time was 13 to 26 ms and
-  decode 9 to 18 ms across the layouts, measured at a load average of about 50,
-  so the timings orient and do not rank; `benches/authoring.rs` reports them.
+  size is 717,988 bytes at the default unit (and at 64 KiB with window log 27),
+  713,890 at 1 MiB, 714,233 at 4 MiB and 718,201 at 4 MiB with window log 27, a
+  gain of at most 0.57 percent on this corpus; the 4 MiB unit with window log 27
+  stores slightly more than the default. Encode time was 19 to 28 ms and decode
+  14 to 17 ms across the layouts, measured at a load average of about 56, so the
+  timings orient and do not rank; `benches/authoring.rs` reports them.
 - Compression and deterministic dictionary training cost CPU at write time and
   save space and bandwidth; dictionaries help most with many small, similar
   frames.

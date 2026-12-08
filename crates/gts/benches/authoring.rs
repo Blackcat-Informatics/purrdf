@@ -374,13 +374,8 @@ fn bench_rsyncable_zstd(c: &mut Bench) {
 fn long_range_payload(len: usize) -> Vec<u8> {
     use std::fmt::Write as _;
 
-    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
-    let mut next = move || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state
-    };
+    let mut state = 0_u64;
+    let mut next = move || purrdf_hash::mix::splitmix64_next(&mut state);
     let mut text = String::with_capacity(len + 256);
     while text.len() < len {
         let (s, p, o) = (next() % 30_011, next() % 23, next() % 60_013);
