@@ -276,6 +276,7 @@ impl purrdf_hash::error::StructuredError for SegmentWriteError {
         TermTimeRange { seconds } => "gts-v2-term-time-range" { "seconds" => Signed(i128::from(*seconds)) },
         Closed => "gts-v2-segment-closed" {},
         DuplicateBlob(name) => "gts-v2-duplicate-blob" {
+            "digest" => Bytes(&name.digest),
             "length" => Unsigned(u128::from(name.length))
         },
         ClosingIndexAbsent => "gts-v2-closing-index-absent" {},

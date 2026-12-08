@@ -180,7 +180,11 @@ pub fn write_canonical_segment<W: Write>(
         media_types
             .try_reserve_exact(blob.media_types.len())
             .map_err(io::Error::other)?;
-        media_types.extend(blob.media_types.iter().cloned());
+        media_types.extend(
+            blob.media_types
+                .iter()
+                .map(|media| Cow::Borrowed(media.as_ref())),
+        );
         media_types.sort_unstable_by(|a, b| media_type_order(a, b));
         media_types.dedup();
         entries.push((
