@@ -115,7 +115,7 @@ fn term_table_segment() -> (Vec<u8>, Vec<FramePosition>) {
         .with_term_table(bound)
         .unwrap();
     let mut positions = Vec::new();
-    for batch in 0..40 {
+    for batch in 0..100 {
         let subject = format!("https://example.org/s{batch}");
         let s = writer.intern_term(&LiveTerm::Iri(&subject)).unwrap();
         let p = writer
@@ -131,6 +131,10 @@ fn term_table_segment() -> (Vec<u8>, Vec<FramePosition>) {
     }
     writer.add_commit().unwrap();
     positions.extend(writer.take_frame_positions().unwrap());
+    assert!(
+        writer.term_table_resets() > 0,
+        "the vocabulary exceeds the bound, so the table resets"
+    );
     (writer.into_inner(), positions)
 }
 

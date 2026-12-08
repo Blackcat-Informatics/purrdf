@@ -473,7 +473,7 @@ impl<W: Write> SegmentWriter<W> {
     ///
     /// One call can emit several frames: the frame itself, parity for a
     /// completed span, a cadence commit, and, on a writer with a term table, a
-    /// held-back terms frame written ahead of the rows or commit that uses it.
+    /// held-back terms frame written ahead of the next frame the call writes.
     /// Returns `None` unless
     /// [`Self::recording_positions`] or [`Self::record_positions`] was called.
     /// Each position's offset has the origin of [`Self::position`] and equals
