@@ -62,10 +62,33 @@ fn a_live_pack_round_trips_through_the_whole_and_forward_readers() {
     writer.add_commit().unwrap();
     let bytes = writer.into_inner();
 
-    assert!(matches!(
-        read(&bytes, ReadCapacity::default()).unwrap(),
-        ReadGraph::Second(_)
-    ));
+    let ReadGraph::Second(graph) = read(&bytes, ReadCapacity::default()).unwrap() else {
+        panic!("a live segment reads as GTS v2");
+    };
+    // A blob member joins the verified blobs with its label; a chunk member has
+    // no declaration and is reported as an unreferenced unit.
+    for (digest, member) in written.members.iter().zip(&batch) {
+        match *member {
+            PackMember::Blob { bytes, media_type } => {
+                let blob = graph
+                    .blobs
+                    .iter()
+                    .find(|blob| &blob.name.digest == digest)
+                    .expect("each blob member is a verified blob");
+                assert_eq!(blob.bytes.as_ref(), bytes);
+                assert_eq!(blob.media_type.as_deref(), media_type);
+            }
+            PackMember::Chunk(_) => {
+                assert!(graph.blobs.iter().all(|blob| &blob.name.digest != digest));
+                assert!(
+                    graph
+                        .unreferenced_units
+                        .iter()
+                        .any(|unit| &unit.digest == digest)
+                );
+            }
+        }
+    }
     let units = forward_units(&bytes);
     assert_eq!(written.members.len(), batch.len());
     for (digest, member) in written.members.iter().zip(&batch) {
@@ -140,4 +163,48 @@ fn members_above_the_target_are_refused_and_members_at_it_are_accepted() {
     writer
         .add_pack(&batch, target(usize::try_from(required).unwrap()))
         .unwrap();
+}
+
+/// The returned extent is the pack frame alone, also when the same call
+/// completes a parity span or reaches the live commit cadence and so writes
+/// further frames after the pack.
+#[test]
+fn the_returned_extent_excludes_parity_and_cadence_frames_after_the_pack() {
+    let mut writer = SegmentWriter::new_live(Vec::new()).unwrap();
+    let large = vec![0x5a_u8; 5 << 20];
+    let mut packs = Vec::new();
+    let mut trailed = 0;
+    for index in 0_u32..201 {
+        let small = index.to_le_bytes();
+        let member = if index == 7 {
+            PackMember::Chunk(&large)
+        } else {
+            PackMember::Chunk(&small)
+        };
+        let written = writer.add_pack(&[member], target(large.len())).unwrap();
+        if writer.position() - written.offset > written.length {
+            trailed += 1;
+        }
+        packs.push(written);
+    }
+    writer.add_commit().unwrap();
+    let bytes = writer.into_inner();
+    assert!(
+        trailed >= 2,
+        "the parity span and the commit cadence must each trail a pack"
+    );
+
+    let mut source = Cursor::new(&bytes);
+    for written in &packs {
+        let read = read_frame_at(
+            &mut source,
+            written.offset,
+            REGISTRY,
+            ReadCapacity::default(),
+            |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(read.frame_type, FrameType::Pack);
+        assert_eq!(read.length, written.length);
+    }
 }

@@ -29,6 +29,9 @@ pub struct FramePosition {
 pub(super) struct Positions {
     offset: u64,
     recorded: Option<Vec<FramePosition>>,
+    /// Encoded length of the most recent pack frame, which parity frames and
+    /// cadence commits written after it in the same append do not change.
+    last_pack_length: u64,
 }
 
 impl Positions {
@@ -36,11 +39,17 @@ impl Positions {
         Self {
             offset,
             recorded: None,
+            last_pack_length: 0,
         }
     }
 
     pub(super) const fn offset(&self) -> u64 {
         self.offset
+    }
+
+    /// Encoded length of the most recent pack frame noted, or zero before one.
+    pub(super) const fn last_pack_length(&self) -> u64 {
+        self.last_pack_length
     }
 
     pub(super) fn enable(&mut self) {
@@ -62,6 +71,9 @@ impl Positions {
     /// Returns an error if the position would exceed the wire length.
     pub(super) fn note(&mut self, frame_type: FrameType, length: u64) -> io::Result<()> {
         let end = self.offset.checked_add(length).ok_or_else(overflow)?;
+        if frame_type == FrameType::Pack {
+            self.last_pack_length = length;
+        }
         if let Some(recorded) = &mut self.recorded {
             // `reserve` ran before the frame was written.
             recorded.push(FramePosition {

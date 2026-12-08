@@ -241,9 +241,13 @@ fn least_media<'a>(entry: &'a BlobEntry<'_>) -> Option<&'a str> {
 /// One unit of a pack written by [`SegmentWriter::add_pack`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PackMember<'a> {
-    /// A content unit. The pack holds its bytes and no declaration names it.
+    /// A content unit. The pack holds its bytes and no declaration names it,
+    /// so a reader reaches it only by its unit digest: a whole read reports it
+    /// as an unreferenced unit at information level, and a forward or
+    /// positioned read emits it with its digest.
     Chunk(&'a [u8]),
-    /// A blob unit. The pack's directory declares it with its media type.
+    /// A blob unit. The pack's directory declares it with its media type, so
+    /// a whole read adds it to the graph's verified blobs with that label.
     Blob {
         /// The unit's bytes.
         bytes: &'a [u8],
@@ -256,11 +260,14 @@ pub enum PackMember<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PackWritten {
-    /// The unit digest of each member, in the order supplied.
+    /// The unit digest of each member, in the order supplied. The writer keeps
+    /// no map from digest to frame; a caller that reads members back by
+    /// digest keeps this list with [`Self::offset`].
     pub members: Vec<Digest>,
     /// Byte offset of the pack frame, with the origin of [`SegmentWriter::position`].
     pub offset: u64,
-    /// Encoded length of the pack frame in bytes.
+    /// Encoded length of the pack frame in bytes, excluding any parity frame
+    /// or cadence commit the same call wrote after it.
     pub length: u64,
 }
 
@@ -314,11 +321,13 @@ impl<W: Write> SegmentWriter<W> {
             pack.add(self, kind, media, bytes)?;
             digests.push(digest);
         }
+        // The pack is the first frame this call writes, so it starts at
+        // `offset`; parity frames and a cadence commit may follow it.
         pack.flush(self)?;
         Ok(PackWritten {
             members: digests,
             offset,
-            length: self.position() - offset,
+            length: self.positions.last_pack_length(),
         })
     }
 }
