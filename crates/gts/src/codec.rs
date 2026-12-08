@@ -887,10 +887,20 @@ mod tests {
             dict: Some(&dictionary),
             ..EncodeOptions::default()
         };
+        // Independent reference: one primed compressor, one independent frame
+        // per 64 KiB block.
+        let mut primed = dict_compressor(None, &dictionary).unwrap();
+        let mut reference_dict = Vec::new();
+        let mut frame = Vec::new();
+        for block in payload.chunks(65_536) {
+            frame.clear();
+            primed.compress_independent_frame_into(block, &mut frame);
+            reference_dict.extend_from_slice(&frame);
+        }
         assert_eq!(
             encode_chain_with_layout(&chain, &payload, with_dict, RsyncableLayout::default())
                 .unwrap(),
-            encode_chain_with_options(&chain, &payload, with_dict).unwrap()
+            reference_dict
         );
 
         for (unit, window_log) in [
@@ -913,6 +923,19 @@ mod tests {
             assert!(full.iter().all(|block| block.content_len == unit as u64));
             assert_eq!(last.content_len, (payload.len() - full.len() * unit) as u64);
         }
+    }
+
+    /// The window log reaches the encoder: the same 4 MiB units encode to
+    /// different bytes with window log 27 than with the encoder's own window.
+    #[test]
+    fn rsyncable_window_log_changes_the_encoded_frames() {
+        let payload = layout_payload(5 * 1024 * 1024);
+        let chain = vec!["zstd-rsyncable".to_string()];
+        let units = RsyncableLayout::default().with_unit(4 << 20).unwrap();
+        let encode = |layout| {
+            encode_chain_with_layout(&chain, &payload, EncodeOptions::default(), layout).unwrap()
+        };
+        assert_ne!(encode(units), encode(units.with_window_log(27).unwrap()));
     }
 
     /// A zero unit and a window above the reader's 2^27 limit (or below zstd's

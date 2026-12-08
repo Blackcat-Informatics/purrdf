@@ -1663,8 +1663,9 @@ pub struct MediumPlan {
     /// The default is 65,536-byte units at the encoder's own window and
     /// reproduces the output of a plan that has no layout. The layout is not
     /// declared in the codec catalog, so a reader recovers neither the unit nor
-    /// the window from the bundle. A non-default layout on a chain with no
-    /// zstd-family codec is refused with
+    /// the window from the bundle. A non-default layout on a transform
+    /// chain the layout does not reach (one naming `zstd-rsyncable`, or exactly
+    /// `["zstd"]`, which large payloads promote to it) is refused with
     /// [`GtsEmitError::RsyncableLayoutTransform`].
     pub rsyncable_layout: purrdf_gts::codec::RsyncableLayout,
 }
@@ -1854,7 +1855,14 @@ fn emit_held(
             transform: base_chain,
         });
     }
-    if plan.rsyncable_layout != purrdf_gts::codec::RsyncableLayout::default() && !chain_is_zstd {
+    // The layout reaches a payload only through `zstd-rsyncable`: a chain that
+    // names it, or exactly `["zstd"]`, which `choose_transform` promotes to it
+    // above the threshold. Any other chain would silently ignore the layout.
+    let layout_reaches_chain =
+        base_chain.iter().any(|t| t == "zstd-rsyncable") || base_chain.as_slice() == ["zstd"];
+    if plan.rsyncable_layout != purrdf_gts::codec::RsyncableLayout::default()
+        && !layout_reaches_chain
+    {
         return Err(GtsEmitError::RsyncableLayoutTransform {
             transform: base_chain,
         });
@@ -2771,11 +2779,11 @@ mod tests {
         for i in 0..400 {
             writeln!(nq, "<https://e/s{i}> <https://e/p> \"object {i}\" .").unwrap();
         }
-        let emit = |plan: &MediumPlan, chain: &str| {
+        let emit = |plan: &MediumPlan, chain: &[&str]| {
             emit_gts_owned(
                 ingest_nq(&nq),
                 "urn:purrdf:profile:layout",
-                Some(vec![chain.to_string()]),
+                Some(chain.iter().map(ToString::to_string).collect()),
                 Vec::new(),
                 Vec::new(),
                 None,
@@ -2790,8 +2798,8 @@ mod tests {
             .with_unit(UNIT)
             .and_then(|layout| layout.with_window_log(27))
             .expect("a valid layout");
-        let laid_out = emit(&plan, "zstd-rsyncable").expect("emit with a layout");
-        let default = emit(&MediumPlan::undicted(None), "zstd-rsyncable").expect("emit default");
+        let laid_out = emit(&plan, &["zstd-rsyncable"]).expect("emit with a layout");
+        let default = emit(&MediumPlan::undicted(None), &["zstd-rsyncable"]).expect("emit default");
 
         let (items, _torn) = purrdf_gts::wire::iter_items(&laid_out);
         let mut payloads = 0;
@@ -2813,12 +2821,23 @@ mod tests {
         assert_eq!(quads(&laid_out), 400);
         assert_eq!(quads(&laid_out), quads(&default));
 
-        let err = emit(&plan, "identity").expect_err("a layout needs a zstd-family chain");
-        assert!(matches!(
-            err,
-            GtsEmitError::RsyncableLayoutTransform { transform } if transform == ["identity"]
-        ));
-        emit(&MediumPlan::undicted(None), "identity").expect("the default plan on identity emits");
+        // A chain the layout does not reach is refused, whether it has no zstd
+        // codec or has one the layout would never touch; the neighbours that
+        // the layout does reach still emit.
+        for chain in [&["identity"][..], &["zstd", "gzip"][..]] {
+            let err = emit(&plan, chain).expect_err("a layout needs a chain it reaches");
+            assert!(matches!(
+                err,
+                GtsEmitError::RsyncableLayoutTransform { transform } if transform == chain
+            ));
+        }
+        for chain in [&["zstd"][..], &["zstd-rsyncable", "gzip"][..]] {
+            emit(&plan, chain).expect("a chain the layout reaches emits");
+        }
+        emit(&MediumPlan::undicted(None), &["identity"])
+            .expect("the default plan on identity emits");
+        emit(&MediumPlan::undicted(None), &["zstd", "gzip"])
+            .expect("the default plan on zstd then gzip emits");
     }
 
     /// [`MediumPlan::dist_default`] is likewise gated on the CHAIN it is handed.
