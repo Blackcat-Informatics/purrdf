@@ -372,8 +372,8 @@ impl<W: Write> SegmentWriter<W> {
     /// or `add_rdf` writes it, or until 4,096 definitions have gathered.
     ///
     /// # Errors
-    /// Returns an error when no term table was configured, a handle was not
-    /// issued by this writer or is not admitted by its position, a time value
+    /// Returns an error when no term table was configured, a handle names an
+    /// id this writer has not reserved or is not admitted by its position, a time value
     /// lies outside years 0001 through 9999, the identifiers are exhausted, or
     /// allocation or the sink fails. A sink failure prevents further appends.
     pub fn intern_term(&mut self, term: &LiveTerm<'_>) -> Result<TermHandle, SegmentWriteError> {
@@ -396,8 +396,8 @@ impl<W: Write> SegmentWriter<W> {
     /// frames make no ordering claim. No line is written if any is refused.
     ///
     /// # Errors
-    /// Returns an error when no term table was configured, a handle was not
-    /// issued by this writer or is not admitted by its position, or the sink
+    /// Returns an error when no term table was configured, a handle names an
+    /// id this writer has not reserved or is not admitted by its position, or the sink
     /// fails. A sink failure prevents further appends.
     pub fn add_lines(&mut self, lines: &[LiveLine]) -> Result<(), SegmentWriteError> {
         self.with_table(|writer, table| {

@@ -521,7 +521,7 @@ fn references_name_the_fold_terms_when_definitions_are_held_back() {
         };
         render(&graph.rdf, *id)
     };
-    // Invalid before the fix: the binding named the held-back term.
+    // A held-back definition must not shift the fold's identifiers.
     assert_eq!(resolved(true), "<urn:bound>");
     // The neighbouring case with nothing held back.
     assert_eq!(resolved(false), "<urn:bound>");
