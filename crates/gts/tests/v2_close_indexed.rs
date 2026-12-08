@@ -42,14 +42,14 @@ fn open(kind: Kind) -> SegmentWriter<Vec<u8>> {
     writer.with_term_table(bound).unwrap()
 }
 
-fn iri(writer: &mut SegmentWriter<Vec<u8>>, text: &str) -> purrdf_gts::v2::TermHandle {
-    writer.intern_term(&LiveTerm::Iri(text)).unwrap()
-}
-
 fn append(writer: &mut SegmentWriter<Vec<u8>>) {
     for index in 0..8 {
-        let s = iri(writer, &format!("https://example.org/s{index}"));
-        let p = iri(writer, "https://example.org/p");
+        let s = writer
+            .intern_term(&LiveTerm::Iri(&format!("https://example.org/s{index}")))
+            .unwrap();
+        let p = writer
+            .intern_term(&LiveTerm::Iri("https://example.org/p"))
+            .unwrap();
         let o = writer
             .intern_term(&LiveTerm::Language {
                 lexical: "object",
@@ -58,7 +58,7 @@ fn append(writer: &mut SegmentWriter<Vec<u8>>) {
             })
             .unwrap();
         let b = writer.intern_term(&LiveTerm::Blank(b"node")).unwrap();
-        let g = iri(writer, GRAPH);
+        let g = writer.intern_term(&LiveTerm::Iri(GRAPH)).unwrap();
         writer
             .add_lines(&[
                 LiveLine::Quad([s, p, o], None),
@@ -337,9 +337,15 @@ fn close_commits_unwritten_rows_exactly_as_an_explicit_commit_does() {
             .unwrap();
     };
     let rows_only = |writer: &mut SegmentWriter<Vec<u8>>| {
-        let s = iri(writer, "https://example.org/s");
-        let p = iri(writer, "https://example.org/p");
-        let o = iri(writer, "https://example.org/o");
+        let s = writer
+            .intern_term(&LiveTerm::Iri("https://example.org/s"))
+            .unwrap();
+        let p = writer
+            .intern_term(&LiveTerm::Iri("https://example.org/p"))
+            .unwrap();
+        let o = writer
+            .intern_term(&LiveTerm::Iri("https://example.org/o"))
+            .unwrap();
         writer
             .add_lines(&[LiveLine::Quad([s, p, o], None)])
             .unwrap();
