@@ -887,8 +887,8 @@ mod tests {
             dict: Some(&dictionary),
             ..EncodeOptions::default()
         };
-        // Independent reference: one primed compressor, one independent frame
-        // per 64 KiB block.
+        // Reference: the default layout's 64 KiB primed frames, built directly
+        // from one primed compressor with no window setting.
         let mut primed = dict_compressor(None, &dictionary).unwrap();
         let mut reference_dict = Vec::new();
         let mut frame = Vec::new();

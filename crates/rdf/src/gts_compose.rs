@@ -1663,10 +1663,10 @@ pub struct MediumPlan {
     /// The default is 65,536-byte units at the encoder's own window and
     /// reproduces the output of a plan that has no layout. The layout is not
     /// declared in the codec catalog, so a reader recovers neither the unit nor
-    /// the window from the bundle. A non-default layout on a transform
-    /// chain the layout does not reach (one naming `zstd-rsyncable`, or exactly
-    /// `["zstd"]`, which large payloads promote to it) is refused with
-    /// [`GtsEmitError::RsyncableLayoutTransform`].
+    /// the window from the bundle. A non-default layout is refused with
+    /// [`GtsEmitError::RsyncableLayoutTransform`] unless the transform chain
+    /// names `zstd-rsyncable` or is exactly `["zstd"]` (which payloads above
+    /// the rsyncable threshold promote to `zstd-rsyncable`).
     pub rsyncable_layout: purrdf_gts::codec::RsyncableLayout,
 }
 
@@ -2821,9 +2821,10 @@ mod tests {
         assert_eq!(quads(&laid_out), 400);
         assert_eq!(quads(&laid_out), quads(&default));
 
-        // A chain the layout does not reach is refused, whether it has no zstd
-        // codec or has one the layout would never touch; the neighbours that
-        // the layout does reach still emit.
+        // A chain the layout can never reach is refused, whether it has no zstd
+        // codec or has one the layout would never touch. The accepted chains
+        // still emit; a lone `["zstd"]` is accepted, but this payload is under
+        // the rsyncable threshold, so the layout is unused there.
         for chain in [&["identity"][..], &["zstd", "gzip"][..]] {
             let err = emit(&plan, chain).expect_err("a layout needs a chain it reaches");
             assert!(matches!(
@@ -2832,7 +2833,7 @@ mod tests {
             ));
         }
         for chain in [&["zstd"][..], &["zstd-rsyncable", "gzip"][..]] {
-            emit(&plan, chain).expect("a chain the layout reaches emits");
+            emit(&plan, chain).expect("an accepted chain emits");
         }
         emit(&MediumPlan::undicted(None), &["identity"])
             .expect("the default plan on identity emits");
