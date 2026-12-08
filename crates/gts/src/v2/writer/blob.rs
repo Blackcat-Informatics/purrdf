@@ -65,7 +65,11 @@ impl<W: Write> SegmentWriter<W> {
     /// # Errors
     /// Returns a source error for a short, long or failed input, or a chunk
     /// capacity, allocation, range or sink error. Once a chunk has been
-    /// appended, any failure prevents further appends to this segment.
+    /// appended, any failure prevents further appends to this segment. A
+    /// closable writer refuses a blob longer than 256 KiB with
+    /// [`SegmentWriteError::UncoveredContent`] before reading the source; a
+    /// shorter blob that cuts into several chunks is refused after the first
+    /// chunk is read, before any frame is written.
     pub fn add_chunked_blob_from_reader(
         &mut self,
         mut reader: impl Read,
@@ -73,6 +77,13 @@ impl<W: Write> SegmentWriter<W> {
         max_chunks: NonZeroUsize,
         media_type: Option<&str>,
     ) -> Result<ValueName, SegmentWriteError> {
+        self.ensure_open()?;
+        if length > MAX_CHUNK as u64
+            && let Some(retained) = self.retained()
+        {
+            // Such a blob always needs chunk frames, so refuse before reading.
+            retained.admit(FrameType::Chunk)?;
+        }
         if self.head.is_none() {
             return Err(SegmentWriteError::IncompleteFrame);
         }

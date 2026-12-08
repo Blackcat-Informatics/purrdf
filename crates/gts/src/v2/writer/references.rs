@@ -23,6 +23,10 @@ impl<W: Write> SegmentWriter<W> {
     /// bytes. Frame, state, and blob names retain their original identifiers.
     /// Write any referenced declarations separately in the same file.
     ///
+    /// A closable writer refuses non-empty bindings or suppressions with
+    /// [`SegmentWriteError::UncoveredContent`] before anything is written, and
+    /// stays open; empty references are accepted.
+    ///
     /// # Errors
     /// Returns a fold, allocation, wire-range, or sink failure. If any item
     /// from this call has reached the sink, failure prevents further appends.
@@ -31,6 +35,17 @@ impl<W: Write> SegmentWriter<W> {
         fold: &RdfFold,
         references: &ReferenceFold,
     ) -> Result<(), SegmentWriteError> {
+        // A closable writer cannot cover bindings or suppressions, so refuse
+        // before the RDF frames reach the sink.
+        if let Some(retained) = self.retained() {
+            retained.ensure_open()?;
+            if !references.bindings.is_empty() {
+                retained.admit(FrameType::Bindings)?;
+            }
+            if !references.suppressions.is_empty() {
+                retained.admit(FrameType::Suppress)?;
+            }
+        }
         // Held-back definitions take identifiers first, so the base is read after them.
         self.flush_pending_terms()?;
         let base = self.term_base;

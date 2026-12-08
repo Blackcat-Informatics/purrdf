@@ -5,7 +5,7 @@ use core::fmt;
 use core::num::NonZeroU64;
 use std::io::{self, Write};
 
-use purrdf_core::canonical_labelling::ViewError;
+use purrdf_core::canonical_labelling::{LabellingCapacity, Limit, ViewError};
 use purrdf_hash::blake3::Hasher;
 use purrdf_lex::allocation::try_boxed;
 use purrdf_lex::cbor::head;
@@ -37,6 +37,7 @@ mod positions;
 mod rdf;
 mod references;
 mod resync;
+mod retained;
 mod sealing;
 mod signature;
 
@@ -139,6 +140,15 @@ pub enum SegmentWriteError {
         /// Seconds since the Unix epoch.
         seconds: i64,
     },
+    /// The segment was closed with its index; nothing more can be appended.
+    Closed,
+    /// The writer was not opened to track a closing index.
+    ClosingIndexAbsent,
+    /// The closing index of a closable writer cannot cover this frame type.
+    UncoveredContent {
+        /// The frame type the writer refused.
+        frame_type: FrameType,
+    },
 }
 
 impl fmt::Display for SegmentWriteError {
@@ -179,6 +189,14 @@ impl fmt::Display for SegmentWriteError {
             Self::TermTimeRange { seconds } => {
                 write!(f, "GTS v2 typed timestamp {seconds} precedes year 0001")
             }
+            Self::Closed => f.write_str("the GTS v2 segment is closed and takes no more frames"),
+            Self::ClosingIndexAbsent => {
+                f.write_str("the GTS v2 segment writer does not track a closing index")
+            }
+            Self::UncoveredContent { frame_type } => write!(
+                f,
+                "a GTS v2 closable segment cannot cover a {frame_type:?} frame in its closing index"
+            ),
             Self::DistributionSize {
                 frame_type,
                 field,
@@ -210,6 +228,9 @@ impl std::error::Error for SegmentWriteError {
             | Self::TermHandle { .. }
             | Self::TermPosition { .. }
             | Self::TermTimeRange { .. }
+            | Self::Closed
+            | Self::ClosingIndexAbsent
+            | Self::UncoveredContent { .. }
             | Self::IncompleteFold
             | Self::EmptyValue
             | Self::EmptyPack
@@ -245,6 +266,11 @@ impl purrdf_hash::error::StructuredError for SegmentWriteError {
         TermPosition { id } => "gts-v2-term-position" { "id" => Unsigned(u128::from(*id)) },
         TermTime(cause) => "gts-v2-term-time" { "cause" => Cause(cause) },
         TermTimeRange { seconds } => "gts-v2-term-time-range" { "seconds" => Signed(i128::from(*seconds)) },
+        Closed => "gts-v2-segment-closed" {},
+        ClosingIndexAbsent => "gts-v2-closing-index-absent" {},
+        UncoveredContent { frame_type } => "gts-v2-closing-index-uncovered" {
+            "frame_type" => Unsigned(*frame_type as u128)
+        },
         DistributionSize { frame_type, field, length } => "gts-v2-distribution-size" {
             "frame_type" => Unsigned(*frame_type as u128),
             "field" => Unsigned(*field as u128),
@@ -312,6 +338,108 @@ impl<W: Write> SegmentWriter<W> {
     pub fn new_live(sink: W) -> io::Result<Self> {
         let parity = try_boxed(Recorder::new()?).map_err(io::Error::other)?;
         Self::open_live(sink, parity, None)
+    }
+
+    /// Start a segment that [`Self::close_indexed`] can close with its index.
+    ///
+    /// The writer mirrors the terms, rows and blob declarations it writes, so
+    /// that the closing index can state the statistics and content digest of
+    /// the segment's fold. Resident memory grows for the writer's lifetime, not
+    /// with a term table's bound:
+    ///
+    /// - one fold term per distinct term, one identifier-map entry per term
+    ///   definition (a definition after a table reset adds an entry), each
+    ///   `usize` wide, and one line per distinct row;
+    /// - one entry per distinct blob with its media types, and no blob bytes;
+    /// - one length per written frame, parity frames included;
+    /// - one graph-directory range at each change of graph between rows of a
+    ///   kind, one predicate count per distinct predicate identifier, and one
+    ///   type run at each change of frame type.
+    ///
+    /// Only RDF frames, whole-blob frames, external blob declarations and
+    /// commits can be appended. Any other frame type, including chunked blobs,
+    /// values, bindings and suppressions, is refused with
+    /// [`SegmentWriteError::UncoveredContent`] before anything is written.
+    ///
+    /// # Errors
+    /// Returns an error if allocation or the header write fails.
+    pub fn new_indexed(sink: W) -> io::Result<Self> {
+        Self::open(sink, None, Some(Self::observations()?), None, None)
+    }
+
+    /// Start a closable segment that carries recovery parity.
+    ///
+    /// As [`Self::new_indexed`], with parity for each completed four MiB span.
+    /// The writer holds the open span, up to four MiB, until close, which
+    /// writes the parity frame of the final span.
+    ///
+    /// # Errors
+    /// Returns an error if allocation or the header write fails.
+    pub fn new_indexed_with_parity(sink: W) -> io::Result<Self> {
+        let parity = try_boxed(Recorder::new_closing()?).map_err(io::Error::other)?;
+        Self::open(sink, Some(parity), Some(Self::observations()?), None, None)
+    }
+
+    /// Start a closable live stream with the stream profile and parity.
+    ///
+    /// As [`Self::new_live`] and [`Self::new_indexed_with_parity`].
+    ///
+    /// # Errors
+    /// Returns an error if allocation or the header write fails.
+    pub fn new_indexed_live(sink: W) -> io::Result<Self> {
+        let parity = try_boxed(Recorder::new_closing()?).map_err(io::Error::other)?;
+        Self::open_live(sink, parity, Some(Self::observations()?))
+    }
+
+    fn observations() -> io::Result<Box<index::IndexObservations>> {
+        try_boxed(index::IndexObservations::retaining()).map_err(io::Error::other)
+    }
+
+    /// Close the segment in place: write the closing index, the parity frame
+    /// of the final span when the segment carries parity, the `offsets` item
+    /// and the locator, then flush the sink.
+    ///
+    /// Held-back term definitions are written first, and a commit is written
+    /// unless the last frame is one, so the index covers a committed prefix.
+    /// The index states the statistics and content digest of the fold the
+    /// writer mirrored, labelled here under `limit` and `capacity`. The closed
+    /// segment is servable by sparse access and its claims verify under a
+    /// whole read. Take the sink with [`Self::into_inner`].
+    ///
+    /// Takes `&mut self` so that an append after the close is refused with a
+    /// typed error rather than made impossible by ownership.
+    ///
+    /// # Errors
+    /// Returns [`SegmentWriteError::ClosingIndexAbsent`] for a writer not
+    /// opened by a `new_indexed` constructor, [`SegmentWriteError::Closed`]
+    /// when already closed, a labelling refusal, or a range, allocation or
+    /// sink error. A refusal before the index is written leaves the segment
+    /// open; a sink error prevents further appends.
+    pub fn close_indexed(
+        &mut self,
+        limit: Limit,
+        capacity: &mut LabellingCapacity,
+    ) -> Result<(), SegmentWriteError> {
+        self.close_retained(limit, capacity)
+    }
+
+    /// Whether [`Self::close_indexed`] has closed the segment.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.retained().is_some_and(retained::Retained::is_closed)
+    }
+
+    fn retained(&self) -> Option<&retained::Retained> {
+        self.index.as_ref()?.retained.as_ref()
+    }
+
+    fn retained_mut(&mut self) -> Option<&mut retained::Retained> {
+        self.index.as_mut()?.retained.as_mut()
+    }
+
+    pub(super) fn ensure_open(&self) -> Result<(), SegmentWriteError> {
+        self.retained()
+            .map_or(Ok(()), retained::Retained::ensure_open)
     }
 
     fn open_live(
@@ -565,6 +693,7 @@ impl<W: Write> SegmentWriter<W> {
             head::write_bytes(output, &digest)?;
             write_option(output, media_type, head::write_text)
         })?;
+        self.retain_blob(ValueName::of(bytes), true, media_type)?;
         Ok(digest)
     }
 
@@ -595,9 +724,11 @@ impl<W: Write> SegmentWriter<W> {
             )?;
             self.check_distribution_size(FrameType::External, FrameField::Content, length)?;
         }
-        self.append(FrameType::External, &[], |output| {
+        let identifier = self.append(FrameType::External, &[], |output| {
             write_external_content(output, name, media_type)
-        })
+        })?;
+        self.retain_blob(name, false, media_type)?;
+        Ok(identifier)
     }
 
     /// Commit the prefix through the current head and return the new frame identifier.
@@ -611,6 +742,23 @@ impl<W: Write> SegmentWriter<W> {
         self.append(FrameType::Commit, &[], |output| {
             write_commit_content(output, count, &root)
         })
+    }
+
+    /// Mirror a written blob declaration. The frame is written, so a failure
+    /// to mirror it prevents further appends.
+    fn retain_blob(
+        &mut self,
+        name: ValueName,
+        present: bool,
+        media_type: Option<&str>,
+    ) -> Result<(), SegmentWriteError> {
+        if let Some(retained) = self.retained_mut()
+            && let Err(error) = retained.blob(name, present, media_type)
+        {
+            self.head = None;
+            return Err(error.into());
+        }
+        Ok(())
     }
 
     fn append_chunk(&mut self, bytes: &[u8], digest: &Digest) -> Result<Digest, SegmentWriteError> {
@@ -710,6 +858,9 @@ impl<W: Write> SegmentWriter<W> {
         write: impl FnOnce(&mut RecordingWriter<'_, W>, &Digest) -> io::Result<Digest>,
     ) -> Result<Digest, SegmentWriteError> {
         let predecessor = self.append_head()?;
+        if let Some(retained) = self.retained() {
+            retained.admit(frame_type)?;
+        }
         let code = Some(u64::from(frame_type as u8));
         if let Some(index) = &mut self.index {
             index.runs.reserve_next(code).map_err(io::Error::other)?;

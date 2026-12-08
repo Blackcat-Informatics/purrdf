@@ -5,6 +5,7 @@ use std::io::{self, Write};
 
 use purrdf_lex::cbor::head::{self, write_bytes, write_text};
 
+use super::retained::Retained;
 use super::{Buffer, FrameType, SegmentWriteError, SegmentWriter};
 use crate::FastMap;
 use crate::v2::fields::write_uint as uint;
@@ -49,6 +50,7 @@ impl<W: Write> SegmentWriter<W> {
     /// Returns an allocation, wire-range, or sink error. If any item of the
     /// fold has reached the sink, a failed call prevents further appends.
     pub fn add_rdf(&mut self, fold: &RdfFold) -> Result<(), SegmentWriteError> {
+        self.ensure_open()?;
         self.flush_pending_terms()?;
         self.emit_rdf(fold)
     }
@@ -138,6 +140,9 @@ pub(super) trait RdfFrameSink {
         order: TermOrder,
         restart: usize,
     ) -> Result<(), Self::Error> {
+        if self.segment().retained().is_some() {
+            Retained::check_definitions(terms)?;
+        }
         let blocks = || terms.chunk_by(|a, b| a.kind() == b.kind());
         let block_count = blocks().count() as u64;
         let mut payload = Buffer::default();
@@ -162,6 +167,9 @@ pub(super) trait RdfFrameSink {
             uint(output, order as u64)?;
             uint(output, restart as u64)
         })?;
+        if let Some(retained) = self.segment().retained_mut() {
+            retained.define(terms, first)?;
+        }
         Ok(())
     }
 
@@ -259,6 +267,9 @@ pub(super) trait RdfFrameSink {
             uint(output, rows.len() as u64)
         })?;
         let writer = self.segment();
+        if let Some(retained) = writer.retained_mut() {
+            retained.rows(rows)?;
+        }
         if let Some(index) = &mut writer.index {
             index
                 .content
