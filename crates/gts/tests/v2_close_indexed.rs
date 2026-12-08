@@ -10,8 +10,8 @@ use std::num::NonZeroUsize;
 
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_gts::v2::{
-    Binding, FrameType, LiveLine, LiveTerm, RangeContent, RangeQuery, RangeTarget, RdfFold,
-    ReadCapacity, ReadGraph, ReferenceFold, Referent, ResolvedLeaf, SegmentWriteError,
+    Binding, FrameType, LiveLine, LiveTerm, PackMember, RangeContent, RangeQuery, RangeTarget,
+    RdfFold, ReadCapacity, ReadGraph, ReferenceFold, Referent, ResolvedLeaf, SegmentWriteError,
     SegmentWriter, Term, TermTableBound, ValueName, read, read_range,
 };
 
@@ -241,6 +241,31 @@ fn closable_writer_refuses_uncovered_content_and_stays_open() {
         ),
         Err(SegmentWriteError::ClosingIndexAbsent)
     ));
+}
+
+/// A closable writer refuses a pack before writing anything, and the writer
+/// still closes afterwards.
+#[test]
+fn closable_writer_refuses_a_pack_before_writing_and_closes() {
+    let mut writer = SegmentWriter::new_indexed(Vec::new()).unwrap();
+    let before = writer.position();
+    assert!(matches!(
+        writer.add_pack(
+            &[PackMember::Chunk(b"a unit the index does not state")],
+            NonZeroUsize::new(64).unwrap()
+        ),
+        Err(SegmentWriteError::UncoveredContent {
+            frame_type: FrameType::Pack
+        })
+    ));
+    assert_eq!(writer.position(), before, "a refused pack writes nothing");
+    writer.add_blob(b"covered", None).unwrap();
+    writer
+        .close_indexed(
+            Limit::new(0),
+            &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+        )
+        .unwrap();
 }
 
 /// A closable writer refuses bindings and suppressions before the RDF frames
