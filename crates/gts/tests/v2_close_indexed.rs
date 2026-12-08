@@ -4,13 +4,15 @@
 //! A segment written incrementally is closed in place with its index,
 //! `offsets` item and locator.
 
+use std::borrow::Cow;
 use std::io;
 use std::num::NonZeroUsize;
 
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_gts::v2::{
-    FrameType, LiveLine, LiveTerm, RangeContent, RangeQuery, RangeTarget, ReadCapacity, ReadGraph,
-    SegmentWriteError, SegmentWriter, TermTableBound, ValueName, read, read_range,
+    Binding, FrameType, LiveLine, LiveTerm, RangeContent, RangeQuery, RangeTarget, RdfFold,
+    ReadCapacity, ReadGraph, ReferenceFold, Referent, ResolvedLeaf, SegmentWriteError,
+    SegmentWriter, Term, TermTableBound, ValueName, read, read_range,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -189,7 +191,7 @@ fn append_after_close_is_refused_and_writes_nothing() {
             Err(SegmentWriteError::Closed)
         ));
         assert!(matches!(
-            writer.add_rdf(&purrdf_gts::v2::RdfFold::default()),
+            writer.add_rdf(&RdfFold::default()),
             Err(SegmentWriteError::Closed)
         ));
         assert!(matches!(
@@ -239,6 +241,98 @@ fn closable_writer_refuses_uncovered_content_and_stays_open() {
         ),
         Err(SegmentWriteError::ClosingIndexAbsent)
     ));
+}
+
+/// A closable writer refuses bindings and suppressions before the RDF frames
+/// reach the sink, so it stays closable; the same call with empty references
+/// succeeds.
+#[test]
+fn closable_writer_refuses_references_before_writing_and_stays_closable() {
+    let mut fold = RdfFold::default();
+    let term = fold
+        .intern_term(Term::Iri(Cow::Borrowed("https://example.org/bound")))
+        .unwrap();
+    let mut references = ReferenceFold::default();
+    references.bindings.push(Binding {
+        term: ResolvedLeaf::Named(term),
+        referent: Referent::Frame([7; 32]),
+    });
+    let mut writer = SegmentWriter::new_indexed(Vec::new()).unwrap();
+    let before = writer.position();
+    assert!(matches!(
+        writer.add_rdf_with_references(&fold, &references),
+        Err(SegmentWriteError::UncoveredContent {
+            frame_type: FrameType::Bindings
+        })
+    ));
+    assert_eq!(writer.position(), before, "nothing reached the sink");
+    writer
+        .add_rdf_with_references(&fold, &ReferenceFold::default())
+        .unwrap();
+    writer
+        .close_indexed(
+            Limit::new(0),
+            &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+        )
+        .unwrap();
+    assert!(writer.is_closed());
+}
+
+/// A blob longer than one chunk can never be a whole-blob frame, so a closable
+/// writer refuses it before reading its source.
+#[test]
+fn closable_writer_refuses_a_chunked_blob_before_reading_the_source() {
+    struct Unread;
+    impl io::Read for Unread {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("the source must not be read"))
+        }
+    }
+    let mut writer = SegmentWriter::new_indexed(Vec::new()).unwrap();
+    assert!(matches!(
+        writer.add_chunked_blob_from_reader(Unread, 1 << 20, NonZeroUsize::new(64).unwrap(), None),
+        Err(SegmentWriteError::UncoveredContent { .. })
+    ));
+    let small = vec![9_u8; 1000];
+    writer
+        .add_chunked_blob_from_reader(small.as_slice(), 1000, NonZeroUsize::new(64).unwrap(), None)
+        .unwrap();
+}
+
+/// Closing without an explicit commit writes the commit itself: the bytes
+/// equal those of a segment that committed explicitly before closing.
+#[test]
+fn close_commits_unwritten_rows_exactly_as_an_explicit_commit_does() {
+    let close = |writer: &mut SegmentWriter<Vec<u8>>| {
+        writer
+            .close_indexed(
+                Limit::new(0),
+                &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+            )
+            .unwrap();
+    };
+    let rows_only = |writer: &mut SegmentWriter<Vec<u8>>| {
+        let s = iri(writer, "https://example.org/s");
+        let p = iri(writer, "https://example.org/p");
+        let o = iri(writer, "https://example.org/o");
+        writer
+            .add_lines(&[LiveLine::Quad([s, p, o], None)])
+            .unwrap();
+    };
+    let mut implicit = open(Kind::Plain);
+    rows_only(&mut implicit);
+    close(&mut implicit);
+    let mut explicit = open(Kind::Plain);
+    rows_only(&mut explicit);
+    explicit.add_commit().unwrap();
+    close(&mut explicit);
+    let bytes = implicit.into_inner();
+    assert_eq!(bytes, explicit.into_inner());
+    let ReadGraph::Second(graph) = read(&bytes, ReadCapacity::default()).unwrap() else {
+        panic!("generation 2");
+    };
+    assert_eq!(graph.rdf.lines().count(), 1);
+    assert_eq!(graph.index_storage_findings, []);
 }
 
 /// The closing items follow the last frame in the specified order: the index,

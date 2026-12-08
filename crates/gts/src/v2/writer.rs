@@ -316,12 +316,22 @@ impl<W: Write> SegmentWriter<W> {
     ///
     /// The writer mirrors the terms, rows and blob declarations it writes, so
     /// that the closing index can state the statistics and content digest of
-    /// the segment's fold. The mirror holds every distinct term and line the
-    /// segment contains for the writer's lifetime, so memory grows with the
-    /// segment's content rather than with a term table's bound. Only RDF
-    /// frames, blobs, external blob declarations and commits can be appended;
-    /// any other frame type is refused with
-    /// [`SegmentWriteError::UncoveredContent`] before it is written.
+    /// the segment's fold. Resident memory grows for the writer's lifetime, not
+    /// with a term table's bound:
+    ///
+    /// - one fold term per distinct term, one identifier-map entry per term
+    ///   definition (a definition after a table reset adds an entry), each
+    ///   `usize` wide, and one line per distinct row;
+    /// - one entry per distinct blob with its media types, and no blob bytes;
+    /// - one length per written frame, parity frames included;
+    /// - one graph-directory range at each change of graph between rows of a
+    ///   kind, one predicate count per distinct predicate identifier, and one
+    ///   type run at each change of frame type.
+    ///
+    /// Only RDF frames, whole-blob frames, external blob declarations and
+    /// commits can be appended. Any other frame type, including chunked blobs,
+    /// values, bindings and suppressions, is refused with
+    /// [`SegmentWriteError::UncoveredContent`] before anything is written.
     ///
     /// # Errors
     /// Returns an error if allocation or the header write fails.

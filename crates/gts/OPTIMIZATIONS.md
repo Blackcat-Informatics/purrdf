@@ -160,17 +160,20 @@ explicit trusted-input choice.
   `new_indexed`, `new_indexed_with_parity` or `new_indexed_live` mirrors each
   term definition, row and blob declaration it writes, because the closing
   index states the statistics and content digest of the segment's fold and the
-  sink cannot be read back. Resident memory grows with the distinct terms and
-  lines of the whole segment (one fold term and one eight-byte identifier map
-  entry per defined term, one line per distinct row, one entry per distinct
-  blob with its media types; no blob bytes), not with a term table's bound, and
-  `close_indexed` labels that fold with working memory proportional to it. A
+  sink cannot be read back. Resident memory grows for the writer's life with: one fold term per
+  distinct term, one `usize`-wide identifier-map entry per term definition
+  (a definition after a table reset adds an entry), one line per distinct row,
+  one entry per distinct blob with its media types (no blob bytes), one length
+  per written frame (parity frames included), one graph-directory range at each
+  change of graph between rows of a kind, one predicate count per distinct
+  predicate identifier, and one type run at each change of frame type. None of
+  it is bounded by a term table's bound, and `close_indexed` labels that fold with working memory proportional to it. A
   term a bounded table defines again folds to the one term. With parity the
   writer also holds the open span, up to four MiB, until close. `close_indexed`
   writes held-back definitions, a commit unless the last frame is one, then the
   index, the final span's parity frame, `offsets` and the locator, in that
-  order. Only RDF frames, blobs, external blob declarations and commits are
-  accepted; other frame types are refused before they are written. A writer
+  order. Only RDF frames, whole-blob frames, external blob declarations and commits
+  are accepted; other frame types are refused before they are written. A writer
   that does not need a closing index uses `new`, `new_with_parity` or `new_live`
   and keeps no mirror.
 - **Process blobs through the reader.** `BlobContent::reader` reads a payload
