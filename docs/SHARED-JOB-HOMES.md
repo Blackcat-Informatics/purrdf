@@ -8,6 +8,11 @@ Use a listed public entry point rather than implementing the same job. An implem
 
 Regenerate this reference with `make write-shared-job-homes`.
 
+## `purrdf-aes`
+
+- `aes-256-gcm` — `purrdf_aes::Aes256Gcm`
+- `aes-256-gcm-siv` — `purrdf_aes::Aes256GcmSiv`
+
 ## `purrdf-alloc-probe`
 
 - `counting-allocator` — `purrdf_alloc_probe::CountingAllocator`

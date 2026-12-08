@@ -39,7 +39,7 @@ packages = [
   "purrdf-sparql-eval", "purrdf-sparql-results", "purrdf-datalog", "purrdf-entail", "purrdf-shapes",
   "purrdf-shex", "purrdf-markdown", "purrdf-hnsw", "purrdf-text", "purrdf-retrieval",
   "purrdf-columnar", "purrdf-geo", "purrdf-geo-kernel", "purrdf-gts", "purrdf-slice", "purrdf-deflate",
-  "purrdf-hash", "purrdf-jsonschema", "purrdf-lex", "purrdf-ed25519", "purrdf-zstd", "purrdf-par",
+  "purrdf-hash", "purrdf-jsonschema", "purrdf-lex", "purrdf-ed25519", "purrdf-zstd", "purrdf-aes", "purrdf-par",
 ]
 # purrdf-wasm is also a cdylib, and linking one needs a linker for the target, which the
 # cross configurations do not have and the asm does not need: it is built as an rlib.
@@ -7649,5 +7649,113 @@ summary = "Zstandard encoder match extension through the architecture-specific c
   symbol = "purrdf_zstd::encoding::fastpath::neon::common_prefix_len_ptr"
   min_vector_ops = 1
   require_mnemonics = ["cmeq .16b"]
+  max_fma = 0
+  forbid_relaxed = true
+
+[[site]]
+id = "aes.gcm-seal"
+summary = "AES-256-GCM sealing: the fused AES-CTR and GHASH message kernel with VAES, AES-NI, and Arm AES dispatch"
+
+  [[site.measure]]
+  label = "vaes"
+  configs = ["x86_64", "x86_64-v3", "x86_64-v4"]
+  crate = "purrdf_aes"
+  symbol = "purrdf_aes::x86::message_wide_impl"
+  min_vector_ops = 53
+  require_mnemonics = ["vaesenc", "vpclmulqdq"]
+  max_fma = 0
+  forbid_relaxed = true
+
+  [[site.measure]]
+  label = "aes-ni"
+  configs = ["x86_64"]
+  crate = "purrdf_aes"
+  symbol = "purrdf_aes::x86::message_impl"
+  min_vector_ops = 53
+  require_mnemonics = ["aesenc", "pclmulqdq"]
+  max_fma = 0
+  forbid_relaxed = true
+
+  # Global AVX enables VEX encoding of the same kernel.
+  [[site.measure]]
+  label = "aes-ni vex"
+  configs = ["x86_64-v3", "x86_64-v4"]
+  crate = "purrdf_aes"
+  symbol = "purrdf_aes::x86::message_impl"
+  min_vector_ops = 53
+  require_mnemonics = ["vaesenc", "vpclmulqdq"]
+  max_fma = 0
+  forbid_relaxed = true
+
+  [[site.measure]]
+  label = "arm-aes"
+  configs = ["aarch64", "aarch64-neoverse-v1"]
+  crate = "purrdf_aes"
+  symbol = "purrdf_aes::aarch64::gcm_impl"
+  min_vector_ops = 680
+  require_mnemonics = ["aese", "pmull"]
+  max_fma = 0
+  forbid_relaxed = true
+
+  [[site.measure]]
+  label = "portable"
+  configs = ["wasm32", "wasm32-simd128"]
+  crate = "purrdf_aes"
+  symbol = "purrdf_aes::soft::ctr"
+  min_vector_ops = 0
+  max_fma = 0
+  forbid_relaxed = true
+
+[[site]]
+id = "aes.gcm-siv-seal"
+summary = "AES-256-GCM-SIV sealing: the fused key derivation, POLYVAL and counter-mode kernel"
+
+  [[site.measure]]
+  label = "vaes"
+  configs = ["x86_64", "x86_64-v3", "x86_64-v4"]
+  crate = "purrdf_aes"
+  symbol = "purrdf_aes::x86::siv_wide_impl"
+  min_vector_ops = 188
+  require_mnemonics = ["vaesenc", "vpclmulqdq"]
+  max_fma = 0
+  forbid_relaxed = true
+
+  [[site.measure]]
+  label = "aes-ni"
+  configs = ["x86_64"]
+  crate = "purrdf_aes"
+  symbol = "purrdf_aes::x86::siv_impl"
+  min_vector_ops = 188
+  require_mnemonics = ["aesenc", "pclmulqdq"]
+  max_fma = 0
+  forbid_relaxed = true
+
+  # Global AVX enables VEX encoding of the same kernel.
+  [[site.measure]]
+  label = "aes-ni vex"
+  configs = ["x86_64-v3", "x86_64-v4"]
+  crate = "purrdf_aes"
+  symbol = "purrdf_aes::x86::siv_impl"
+  min_vector_ops = 188
+  require_mnemonics = ["vaesenc", "vpclmulqdq"]
+  max_fma = 0
+  forbid_relaxed = true
+
+  [[site.measure]]
+  label = "arm-aes"
+  configs = ["aarch64", "aarch64-neoverse-v1"]
+  crate = "purrdf_aes"
+  symbol = "purrdf_aes::aarch64::ctr_impl"
+  min_vector_ops = 14
+  require_mnemonics = ["aese"]
+  max_fma = 0
+  forbid_relaxed = true
+
+  [[site.measure]]
+  label = "portable"
+  configs = ["wasm32", "wasm32-simd128"]
+  crate = "purrdf_aes"
+  symbol = "purrdf_aes::soft::ctr"
+  min_vector_ops = 0
   max_fma = 0
   forbid_relaxed = true

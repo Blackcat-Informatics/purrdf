@@ -1579,6 +1579,40 @@ fingerprints = []
 names = []
 
 [[job]]
+id = "aes-256-gcm"
+summary = "AES-256-GCM sealing and opening in place, with hardware and portable constant-time kernels"
+home = "purrdf_aes::Aes256Gcm"
+entry_points = []
+spec = "NIST SP 800-38D (GCM) over FIPS 197 (AES-256), 96-bit nonce and 128-bit tag; GHASH computed as POLYVAL on byte-reversed blocks per RFC 8452 appendix A"
+vectors = ["crates/aes/tests/vectors/gcm256.txt"]
+bench = ["purrdf-aes:aes"]
+sites = []
+replaces_external = ["aes", "aes-gcm", "ghash", "aead", "cipher", "ctr", "universal-hash", "inout", "crypto-common", "hybrid-array", "typenum", "block-buffer", "cmov", "ctutils", "cpubits", "cpufeatures"]
+enforced = true
+
+[job.forbidden]
+constants = []
+fingerprints = []
+names = []
+
+[[job]]
+id = "aes-256-gcm-siv"
+summary = "AES-256-GCM-SIV sealing and opening in place with per-nonce derived keys"
+home = "purrdf_aes::Aes256GcmSiv"
+entry_points = []
+spec = "RFC 8452 (AES-GCM-SIV): POLYVAL, per-nonce key derivation, tag-as-counter encryption"
+vectors = ["crates/aes/tests/vectors/gcm_siv256.txt"]
+bench = ["purrdf-aes:aes"]
+sites = []
+replaces_external = ["aes-gcm-siv", "polyval"]
+enforced = true
+
+[job.forbidden]
+constants = []
+fingerprints = []
+names = []
+
+[[job]]
 id = "constant-time-byte-comparison"
 summary = "Full-scan equality of equal-length bytes, refusing different public lengths"
 home = "purrdf_ed25519::constant_time_eq"
@@ -4273,6 +4307,107 @@ kind = "body"
 criterion = "b"
 anchor = "purrdf_testkit::vectors::is_header_key"
 reason = "Release acquisition markers and test-vector metadata are independent wire grammars that currently admit the same ASCII spelling. Keeping their private validators separate prevents a future extension of either protocol from silently widening the other security boundary."
+
+[[distinct]]
+members = [
+    "purrdf_aes::aarch64::load_keys",
+    "purrdf_aes::aarch64::load_powers",
+    "purrdf_aes::x86::load_keys",
+]
+kind = "body"
+criterion = "b"
+anchor = "purrdf_aes::x86::Cpu"
+reason = "The x86-64 and Armv8 kernels mirror each other's structure on different instruction sets; each is compiled for one target and guards its own detected-feature token."
+
+[[distinct]]
+members = [
+    "purrdf_aes::aarch64::absorb_run",
+    "purrdf_aes::x86::absorb_run",
+]
+kind = "body"
+criterion = "b"
+anchor = "purrdf_aes::x86::Cpu"
+reason = "The x86-64 and Armv8 kernels mirror each other's structure on different instruction sets; each is compiled for one target and guards its own detected-feature token."
+
+[[distinct]]
+members = [
+    "purrdf_aes::aarch64::encrypt_impl",
+    "purrdf_aes::x86::encrypt_impl",
+]
+kind = "body"
+criterion = "b"
+anchor = "purrdf_aes::x86::Cpu"
+reason = "The x86-64 and Armv8 kernels mirror each other's structure on different instruction sets; each is compiled for one target and guards its own detected-feature token."
+
+[[distinct]]
+members = [
+    "purrdf_aes::aarch64::dot",
+    "purrdf_aes::x86::dot",
+]
+kind = "body"
+criterion = "b"
+anchor = "purrdf_aes::x86::Cpu"
+reason = "The x86-64 and Armv8 kernels mirror each other's structure on different instruction sets; each is compiled for one target and guards its own detected-feature token."
+
+[[distinct]]
+members = [
+    "purrdf_aes::aarch64::Cpu::encrypt_blocks",
+    "purrdf_aes::x86::Cpu::encrypt_blocks",
+]
+kind = "shim"
+criterion = "b"
+anchor = "purrdf_aes::x86::Cpu"
+reason = "The x86-64 and Armv8 kernels mirror each other's structure on different instruction sets; each is compiled for one target and guards its own detected-feature token."
+
+[[distinct]]
+members = [
+    "purrdf_aes::aarch64::load",
+    "purrdf_hash::arch::aarch64::load",
+]
+kind = "shim"
+criterion = "b"
+anchor = "purrdf_aes::aarch64::Cpu"
+reason = "A one-instruction vector load or store whose safety argument names this crate's detected-feature token; the other copy is private to the hash kernels and carries their own proof."
+
+[[distinct]]
+members = [
+    "purrdf_aes::aarch64::store",
+    "purrdf_hash::arch::aarch64::store",
+]
+kind = "shim"
+criterion = "b"
+anchor = "purrdf_aes::aarch64::Cpu"
+reason = "A one-instruction vector load or store whose safety argument names this crate's detected-feature token; the other copy is private to the hash kernels and carries their own proof."
+
+[[distinct]]
+members = [
+    "purrdf_aes::x86::store",
+    "purrdf_hash::arch::x86_64::store",
+]
+kind = "shim"
+criterion = "b"
+anchor = "purrdf_aes::x86::Cpu"
+reason = "A one-instruction vector load or store whose safety argument names this crate's detected-feature token; the other copy is private to the hash kernels and carries their own proof."
+
+[[distinct]]
+members = [
+    "purrdf_aes::x86::load",
+    "purrdf_hash::arch::x86_64::load",
+]
+kind = "shim"
+criterion = "b"
+anchor = "purrdf_aes::x86::Cpu"
+reason = "A one-instruction vector load or store whose safety argument names this crate's detected-feature token; the other copy is private to the hash kernels and carries their own proof."
+
+[[distinct]]
+members = [
+    "purrdf_aes::aarch64::Cpu::powers",
+    "purrdf_aes::x86::Cpu::powers",
+]
+kind = "shim"
+criterion = "b"
+anchor = "purrdf_aes::x86::Cpu"
+reason = "The x86-64 and Armv8 kernels mirror each other's structure on different instruction sets; each is compiled for one target and guards its own detected-feature token."
 
 [[job]]
 id = "structured-parallelism"

@@ -8,8 +8,7 @@
 //! carries the `kid` (label 4). Ed25519 is deterministic (RFC 8032), so the same
 //! key + id always yields the same signature — gated by `vectors/cose/*.json`.
 
-use aes_gcm::aead::{Aead, AeadInOut, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Nonce, Tag};
+use purrdf_aes::Aes256Gcm;
 #[cfg(test)]
 use purrdf_ed25519::{SigningKey, VerifyingKey};
 use purrdf_lex::cbor::{self, Integer, Value, head};
@@ -155,23 +154,23 @@ fn seal_with_protected(
     iv: &[u8; 12],
     protected: Vec<u8>,
 ) -> Result<Vec<u8>, Encrypt0Error> {
-    if u64::try_from(plaintext.len()).map_err(|_| Encrypt0Error::Malformed)? > aes_gcm::P_MAX {
+    if u64::try_from(plaintext.len()).map_err(|_| Encrypt0Error::Malformed)? > Aes256Gcm::P_MAX {
         return Err(Encrypt0Error::Malformed);
     }
     let aad = enc_structure(&protected);
-    if u64::try_from(aad.len()).map_err(|_| Encrypt0Error::Malformed)? > aes_gcm::A_MAX {
+    if u64::try_from(aad.len()).map_err(|_| Encrypt0Error::Malformed)? > Aes256Gcm::A_MAX {
         return Err(Encrypt0Error::Malformed);
     }
-    let cipher = Aes256Gcm::new(key.into());
-    let ciphertext = cipher
-        .encrypt(
-            &Nonce::from(*iv),
-            Payload {
-                msg: plaintext,
-                aad: &aad,
-            },
-        )
+    let cipher = Aes256Gcm::new(key);
+    let mut ciphertext = Vec::new();
+    ciphertext
+        .try_reserve_exact(plaintext.len() + 16)
         .map_err(|_| Encrypt0Error::Malformed)?;
+    ciphertext.extend_from_slice(plaintext);
+    let tag = cipher
+        .encrypt_in_place_detached(iv, &aad, &mut ciphertext)
+        .map_err(|_| Encrypt0Error::Malformed)?;
+    ciphertext.extend_from_slice(&tag);
     // Unprotected header keys in canonical order: kid (4) before iv (5).
     let cose = Value::Tag(
         TAG_ENCRYPT0,
@@ -368,9 +367,10 @@ fn decrypt_parts(
     if plaintext_len > limit {
         return Err(Limit);
     }
-    let tag = Tag::try_from(&parts.ciphertext[plaintext_len..])
+    let tag = <[u8; 16]>::try_from(&parts.ciphertext[plaintext_len..])
         .map_err(|_| Crypto(Encrypt0Error::AuthFailed))?;
-    let nonce = Nonce::try_from(&parts.iv[..]).map_err(|_| Crypto(Encrypt0Error::Malformed))?;
+    let nonce =
+        <[u8; 12]>::try_from(&parts.iv[..]).map_err(|_| Crypto(Encrypt0Error::Malformed))?;
     let mut plaintext = match parts.ciphertext {
         Cow::Borrowed(bytes) => bytes[..plaintext_len].to_vec(),
         Cow::Owned(mut bytes) => {
@@ -379,9 +379,9 @@ fn decrypt_parts(
         }
     };
     let aad = enc_structure(&parts.protected);
-    let cipher = Aes256Gcm::new((&key).into());
+    let cipher = Aes256Gcm::new(&key);
     cipher
-        .decrypt_inout_detached(&nonce, &aad, plaintext.as_mut_slice().into(), &tag)
+        .decrypt_in_place_detached(&nonce, &aad, &mut plaintext, &tag)
         .map_err(|_| Crypto(Encrypt0Error::AuthFailed))?;
     Ok(plaintext)
 }

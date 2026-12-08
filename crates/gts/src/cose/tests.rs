@@ -312,7 +312,7 @@ fn decryption_failure_order_is_parse_key_nonce_tag_limit_then_authentication() {
 fn protected_header_bytes_are_opaque_even_when_they_are_not_cbor() {
     let mut key = [0; 32];
     getrandom::fill(&mut key).expect("test encryption randomness");
-    let cipher = Aes256Gcm::new((&key).into());
+    let cipher = Aes256Gcm::new(&key);
     for (index, protected) in [
         Vec::new(),
         vec![0xff],
@@ -323,15 +323,11 @@ fn protected_header_bytes_are_opaque_even_when_they_are_not_cbor() {
     .enumerate()
     {
         let iv = [u8::try_from(index).unwrap(); 12];
-        let ciphertext = cipher
-            .encrypt(
-                &Nonce::from(iv),
-                Payload {
-                    msg: b"opaque protected bytes",
-                    aad: &enc_structure(&protected),
-                },
-            )
+        let mut ciphertext = b"opaque protected bytes".to_vec();
+        let tag = cipher
+            .encrypt_in_place_detached(&iv, &enc_structure(&protected), &mut ciphertext)
             .unwrap();
+        ciphertext.extend_from_slice(&tag);
         let encoded = envelope([
             Value::Bytes(protected),
             Value::Map(vec![

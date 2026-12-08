@@ -3,10 +3,7 @@
 
 //! RFC 9180 single-shot HPKE base mode for P8's registered suite.
 
-use aes_gcm::{
-    Aes256Gcm, Nonce,
-    aead::{AeadInOut, KeyInit},
-};
+use purrdf_aes::Aes256Gcm;
 use purrdf_hash::SecretArray;
 
 use super::cipher::{SegmentKey, hmac};
@@ -44,7 +41,7 @@ fn key_and_nonce(
     opener: &[u8; 32],
     recipient: &[u8; 32],
     target: &[u8; 32],
-) -> (SecretArray<u8, 32>, aes_gcm::aead::Nonce<Aes256Gcm>) {
+) -> (SecretArray<u8, 32>, [u8; 12]) {
     let info = hmac(
         &[],
         &[
@@ -78,7 +75,7 @@ fn key_and_nonce(
     };
     let key = expand(32, b"key");
     let full = expand(12, b"base_nonce");
-    let mut nonce = Nonce::default();
+    let mut nonce = [0u8; 12];
     nonce.copy_from_slice(&full[..12]);
     (key, nonce)
 }
@@ -99,8 +96,8 @@ impl RecipientPublicKey {
         let (key, nonce) = key_and_nonce(&shared, opener, &self.identifier(), target);
         let mut wrapped = [0; 48];
         wrapped[..32].copy_from_slice(segment.raw.bytes());
-        let tag = Aes256Gcm::new((&*key).into())
-            .encrypt_inout_detached(&nonce, &[], (&mut wrapped[..32]).into())
+        let tag = Aes256Gcm::new(&key)
+            .encrypt_in_place_detached(&nonce, &[], &mut wrapped[..32])
             .map_err(|_| WrapError)?;
         wrapped[32..].copy_from_slice(&tag);
         Ok(WrappedKey {
@@ -123,12 +120,12 @@ impl RecipientSecretKey {
         let (key, nonce) = key_and_nonce(&shared, opener, &self.public_key().identifier(), target);
         let mut material = SecretArray::new([0; 32]);
         material.copy_from_slice(&packet.wrapped[..32]);
-        Aes256Gcm::new((&*key).into())
-            .decrypt_inout_detached(
+        Aes256Gcm::new(&key)
+            .decrypt_in_place_detached(
                 &nonce,
                 &[],
-                material.as_mut_slice().into(),
-                (&packet.wrapped[32..].as_chunks::<16>().0[0]).into(),
+                material.as_mut_slice(),
+                &packet.wrapped[32..].as_chunks::<16>().0[0],
             )
             .map_err(|_| WrapError)?;
         Ok(SegmentKey::from_material(material))

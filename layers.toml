@@ -90,6 +90,13 @@ deps = ["purrdf-hash"]
 external = []
 
 [[crate]]
+name = "purrdf-aes"
+deps = ["purrdf-ed25519", "purrdf-hash"]
+# The authentication tag is compared by the one constant-time comparison, which
+# lives with the signature code.
+external = []
+
+[[crate]]
 name = "purrdf-ed25519"
 deps = ["purrdf-hash"]
 # SHA-512 is Ed25519's hash (RFC 8032), from the single SHA-2 implementation.
@@ -136,6 +143,7 @@ deps = [
 [[crate]]
 name = "purrdf-gts"
 deps = [
+    "purrdf-aes",
     "purrdf-core",
     "purrdf-deflate",
     "purrdf-ed25519",

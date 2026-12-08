@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+[package]
+name = "purrdf-aes"
+description = "Native AES-256-GCM (NIST SP 800-38D) and AES-256-GCM-SIV (RFC 8452) for PurRDF: AES-NI, VAES and PCLMULQDQ on x86-64, the Armv8 crypto extensions on aarch64, and a constant-time bit-sliced portable path everywhere else"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/purrdf-aes"
+rust-version.workspace = true
+keywords = ["aes", "aes-gcm", "aes-gcm-siv", "aead", "cryptography"]
+categories = ["cryptography", "algorithms"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints]
+workspace = true
+
+[lib]
+# rlib-only. The processor kernels are the only `unsafe` and sit behind
+# run-time feature detection; the portable path is safe Rust and builds for
+# `wasm32-unknown-unknown`: no threads, no filesystem, no clock, no entropy
+# (keys and nonces are caller-supplied).
+crate-type = ["rlib"]
+path = "src/lib.rs"
+name = "purrdf_aes"
+
+[dependencies]
+# The `Backend` family trait and the secret-array wiping home.
+purrdf-hash = { workspace = true }
+# The one constant-time byte comparison, which checks the authentication tag.
+purrdf-ed25519 = { workspace = true }
+
+[dev-dependencies]
+# Property tests, the seeded generator and the shared bench harness.
+purrdf-testkit = { workspace = true }
+
+[[bench]]
+name = "aes"
+harness = false

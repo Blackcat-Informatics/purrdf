@@ -173,32 +173,6 @@ csv = [
 #                       the graph; required when no workspace member depends on
 #                       it directly, refused when one does.
 
-[packages.aead]
-category = "transitive:aes-gcm"
-reason = "AEAD trait for AES-GCM"
-distinct = "internal to aes-gcm's AES-256-GCM; PurRDF has no block cipher or AEAD of its own (purrdf_hash::fixed uses single AES rounds only as a hash mixer)"
-holder = "aes-gcm"
-metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
-
-[packages.aes]
-category = "transitive:aes-gcm"
-reason = "AES block cipher"
-distinct = "internal to aes-gcm's AES-256-GCM; PurRDF has no block cipher or AEAD of its own (purrdf_hash::fixed uses single AES rounds only as a hash mixer)"
-holder = "aes-gcm"
-metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
-
-[packages.aes-gcm]
-category = "crypto"
-reason = "AES-256-GCM for GTS COSE_Encrypt0 envelopes and recipient HPKE wraps"
-distinct = "AES-256-GCM authenticated encryption for GTS COSE_Encrypt0; PurRDF has no native block cipher or AEAD"
-metrics = { direct = true, exclusive_closure = 2, release = true, wasm = true, build_script = false, proc_macro = false }
-
-[packages.aes-gcm-siv]
-category = "crypto"
-reason = "RFC 8452 AES-256-GCM-SIV for recipient-sealed GTS payloads"
-distinct = "Nonce-misuse-resistant authenticated encryption for GTS P8, using the same RustCrypto AES and POLYVAL implementations as the HPKE and COSE ciphers"
-metrics = { direct = true, exclusive_closure = 1, release = true, wasm = true, build_script = false, proc_macro = false }
-
 [packages.aho-corasick]
 category = "transitive:regex"
 reason = "locked, never built: regex is built without perf-literal, and Cargo keeps the optional dependencies its weak `?` feature references in Cargo.lock (no build resolves or compiles it; `cargo tree --workspace -i aho-corasick` prints nothing)"
@@ -248,13 +222,6 @@ distinct = "fuzz input conversion is part of the external instrumented harness"
 holder = "libfuzzer-sys"
 metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
 
-[packages.block-buffer]
-category = "transitive:aes-gcm"
-reason = "block buffering inside the cipher traits used by AES-GCM"
-distinct = "internal dependency; no first-party code calls it"
-holder = "aes-gcm"
-metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
-
 [packages.bumpalo]
 category = "transitive:wasm-bindgen"
 reason = "bump allocator for the wasm-bindgen macro backend"
@@ -274,13 +241,6 @@ category = "transitive:wasm-bindgen"
 reason = "conditional compilation inside wasm-bindgen and getrandom"
 distinct = "internal dependency; no first-party code calls it"
 holder = "wasm-bindgen"
-metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
-
-[packages.cipher]
-category = "transitive:aes-gcm"
-reason = "block/stream cipher traits for AES-GCM"
-distinct = "internal to aes-gcm's AES-256-GCM; PurRDF has no block cipher or AEAD of its own (purrdf_hash::fixed uses single AES rounds only as a hash mixer)"
-holder = "aes-gcm"
 metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
 
 [packages.clap]
@@ -310,54 +270,12 @@ distinct = "clap's argument lexer; PurRDF has no command-line parser of its own"
 holder = "clap"
 metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
 
-[packages.cmov]
-category = "transitive:aes-gcm"
-reason = "constant-time conditional moves for RustCrypto"
-distinct = "internal to aes-gcm's AES-256-GCM; PurRDF has no block cipher or AEAD of its own (purrdf_hash::fixed uses single AES rounds only as a hash mixer)"
-holder = "aes-gcm"
-metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
-
 [packages.colorchoice]
 category = "transitive:clap"
 reason = "colour choice for anstream"
 distinct = "internal to clap's terminal output; PurRDF has no command-line parser of its own"
 holder = "clap"
 metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
-
-[packages.cpubits]
-category = "transitive:aes-gcm"
-reason = "target word-size detection for RustCrypto"
-distinct = "internal to aes-gcm's AES-256-GCM; PurRDF has no block cipher or AEAD of its own (purrdf_hash::fixed uses single AES rounds only as a hash mixer)"
-holder = "aes-gcm"
-metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
-
-[packages.cpufeatures]
-category = "transitive:aes-gcm"
-reason = "runtime CPU feature detection inside AES and POLYVAL"
-distinct = "internal dependency; no first-party code calls it"
-holder = "aes-gcm"
-metrics = { direct = false, exclusive_closure = 0, release = true, wasm = false, build_script = false, proc_macro = false }
-
-[packages.crypto-common]
-category = "transitive:aes-gcm"
-reason = "common RustCrypto traits used by AES-GCM"
-distinct = "internal dependency; no first-party code calls it"
-holder = "aes-gcm"
-metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
-
-[packages.ctr]
-category = "transitive:aes-gcm"
-reason = "CTR mode for AES-GCM"
-distinct = "internal to aes-gcm's AES-256-GCM; PurRDF has no block cipher or AEAD of its own (purrdf_hash::fixed uses single AES rounds only as a hash mixer)"
-holder = "aes-gcm"
-metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
-
-[packages.ctutils]
-category = "transitive:aes-gcm"
-reason = "constant-time utilities for RustCrypto"
-distinct = "internal to aes-gcm's AES-256-GCM; PurRDF has no block cipher or AEAD of its own (purrdf_hash::fixed uses single AES rounds only as a hash mixer)"
-holder = "aes-gcm"
-metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
 
 [packages.find-msvc-tools]
 category = "transitive:libfuzzer-sys"
@@ -372,33 +290,12 @@ reason = "native OS entropy for SPARQL RAND()/UUID() seeds and GTS test keys"
 distinct = "operating-system entropy for SPARQL RAND()/UUID() seeds and GTS test keys; PurRDF has no entropy source of its own"
 metrics = { direct = true, exclusive_closure = 2, release = true, wasm = false, build_script = true, proc_macro = false }
 
-[packages.ghash]
-category = "transitive:aes-gcm"
-reason = "GHASH universal hash for AES-GCM"
-distinct = "internal to aes-gcm's AES-256-GCM; PurRDF has no block cipher or AEAD of its own (purrdf_hash::fixed uses single AES rounds only as a hash mixer)"
-holder = "aes-gcm"
-metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
-
 [packages.heck]
 category = "transitive:pyo3"
 reason = "identifier case conversion for pyo3 and clap derive macros"
 distinct = "identifier case conversion inside the pyo3 and clap derive macros; no first-party code calls it"
 holder = "pyo3"
 metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
-
-[packages.hybrid-array]
-category = "transitive:aes-gcm"
-reason = "const-generic arrays for the RustCrypto cipher traits"
-distinct = "internal dependency; no first-party code calls it"
-holder = "aes-gcm"
-metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
-
-[packages.inout]
-category = "transitive:aes-gcm"
-reason = "in/out buffers for cipher"
-distinct = "internal to aes-gcm's AES-256-GCM; PurRDF has no block cipher or AEAD of its own (purrdf_hash::fixed uses single AES rounds only as a hash mixer)"
-holder = "aes-gcm"
-metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
 
 [packages.is_terminal_polyfill]
 category = "transitive:clap"
@@ -453,13 +350,6 @@ reason = "OnceLock polyfill for anstream"
 distinct = "internal to clap's terminal output; PurRDF has no command-line parser of its own"
 holder = "clap"
 metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
-
-[packages.polyval]
-category = "transitive:aes-gcm"
-reason = "POLYVAL universal hash for GHASH"
-distinct = "internal to aes-gcm's AES-256-GCM; PurRDF has no block cipher or AEAD of its own (purrdf_hash::fixed uses single AES rounds only as a hash mixer)"
-holder = "aes-gcm"
-metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
 
 [packages.portable-atomic]
 category = "transitive:pyo3"
@@ -575,25 +465,11 @@ distinct = "internal to pyo3's CPython binding; PurRDF has no Python FFI of its 
 holder = "pyo3"
 metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = true, proc_macro = false }
 
-[packages.typenum]
-category = "transitive:aes-gcm"
-reason = "type-level lengths for the RustCrypto cipher arrays"
-distinct = "internal dependency; no first-party code calls it"
-holder = "aes-gcm"
-metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
-
 [packages.unicode-ident]
 category = "transitive:proc-macro2"
 reason = "Unicode identifier tables for proc-macro2"
 distinct = "UAX 31 identifier tables inside proc-macro2; purrdf-jsonschema carries XID ranges for ECMA-262 property escapes, but only proc-macro2 calls this crate, from its own internals"
 holder = "proc-macro2"
-metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
-
-[packages.universal-hash]
-category = "transitive:aes-gcm"
-reason = "universal hash traits for GHASH/POLYVAL"
-distinct = "internal to aes-gcm's AES-256-GCM; PurRDF has no block cipher or AEAD of its own (purrdf_hash::fixed uses single AES rounds only as a hash mixer)"
-holder = "aes-gcm"
 metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
 
 [packages.utf8parse]

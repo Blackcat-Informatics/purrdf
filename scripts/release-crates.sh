@@ -56,6 +56,7 @@ PURRDF_RELEASE_CRATES=(
   purrdf-deflate
   purrdf-zstd
   purrdf-ed25519
+  purrdf-aes
   purrdf-core
   purrdf-gts
   purrdf-geo-kernel
@@ -106,4 +107,4 @@ PURRDF_RELEASE_CRATES=(
 # refuses any entry that has a record, by name.
 
 # shellcheck disable=SC2034  # consumed by the sourcing script.
-PURRDF_UNBOOTSTRAPPED_CRATES=(purrdf-par)
+PURRDF_UNBOOTSTRAPPED_CRATES=(purrdf-par purrdf-aes)

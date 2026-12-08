@@ -481,13 +481,15 @@ RDF/JS 形态的 API 还暴露 SPARQL、SHACL、推理、投影与静态的 RDF 
 | [`purrdf-zstd`](./crates/zstd/) | 原生 Zstandard 帧与确定性的 FastCOVER 字典训练。 |
 | [`purrdf-yaml`](./crates/yaml/) | 无损的 YAML 文档模型与 RDF 覆盖。 |
 | [`purrdf-ed25519`](./crates/ed25519/) | Ed25519 签名与严格验证。 |
+| [`purrdf-aes`](./crates/aes/) | AES-256-GCM 与 AES-256-GCM-SIV 认证加密。 |
 | [`purrdf-stack`](./crates/stack/) | 原生/WASM 栈准入。 |
+| [`purrdf-par`](./crates/par/) | 结构化并行：线程池、分块计划、join 与有序排序。 |
 | [`purrdf-wasm`](./crates/rdf-wasm/) | 面向 JavaScript 的引擎与 ESM 绑定。 |
 | [`purrdf-testkit`](./crates/testkit/) | 已发布的开发库：黄金文件、性质与基准测试框架。 |
 | [`purrdf-alloc-probe`](./crates/alloc-probe/) | 已发布的开发库：分配度量。 |
 | [`purrdf-conformance-kit`](./crates/conformance-kit/) | 已发布的开发库：一致性评分。 |
 
-这 40 个 crate 发布到 crates.io。C ABI、CLI、Python 扩展、一致性测试框架与基准工具位于
+这 42 个 crate 发布到 crates.io。C ABI、CLI、Python 扩展、一致性测试框架与基准工具位于
 同一个工作区，但不作为 Cargo 包发布。共享的第一方词法、编解码、哈希与签名基础层缩小了
 外部依赖面；每项共享工作都有唯一一个强制执行的归属。没有任何语义性的 Cargo feature，
 因此安装时的 feature 选择无法改变载体的行为。
