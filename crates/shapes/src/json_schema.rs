@@ -749,6 +749,13 @@ impl SchemaSparseCoverageReport {
     }
 
     /// The axioms of one record.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `id` was issued by a different report. An id taken from this
+    /// report's decisions is always valid; use
+    /// [`Self::provenance_records`] with [`SchemaProvenanceId::index`] and
+    /// `get` to probe an id of unknown origin.
     #[must_use]
     pub fn provenance(&self, id: SchemaProvenanceId) -> &[SchemaCoverageProvenance] {
         // INVARIANT: an id is only issued by the build that filled this
@@ -1087,7 +1094,8 @@ pub enum SchemaCompileError {
         observed: usize,
     },
     /// The coverage relation the request describes needs more memory than the
-    /// caller allowed. Nothing of it was allocated.
+    /// caller allowed. Refused before any cell or report row is allocated; only
+    /// the shared provenance records and their plans were built to size it.
     CoverageMemoryLimit {
         /// The memory limit the request stated, in bytes.
         limit: usize,

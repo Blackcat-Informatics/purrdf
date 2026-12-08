@@ -113,10 +113,10 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   | Row | Retained bytes | Peak bytes | Allocations |
   |---|---|---|---|
   | `coverage_report` before | 640,047,461 | 1,799,004,452 | 21,203,546 |
-  | `coverage_report` (dense, interned) | 544,902,325 | 1,257,506,897 | 14,151,354 |
-  | `sparse_coverage_report` | 5,852,150 | 716,517,500 | 5,421,638 |
-  | `class_expression_report` (relation only) | 2,352,276 | 712,604,284 | 5,354,935 |
-  | `coverage_report` refused at a one MiB limit | 0 | 44,212,813 | 1,071,624 |
+  | `coverage_report` (dense, interned) | 544,902,325 | 1,255,633,491 | 14,124,726 |
+  | `sparse_coverage_report` | 5,852,150 | 714,642,846 | 5,395,008 |
+  | `class_expression_report` (relation only) | 2,352,276 | 710,729,534 | 5,328,305 |
+  | `coverage_report` refused at a one MiB limit | 0 | 42,323,471 | 1,044,974 |
 
   The sparse form holds 34,802 rows and 4,072 distinct provenance records for those
   cells. The remaining peak of the sparse and relation-only forms is the relation's

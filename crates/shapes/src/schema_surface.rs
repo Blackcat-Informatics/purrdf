@@ -1148,7 +1148,9 @@ pub(crate) struct ProvenanceTable {
     records: Vec<Vec<SchemaCoverageProvenance>>,
     /// The heap and inline bytes of each record, parallel to `records`.
     sizes: Vec<usize>,
-    index: BTreeMap<Vec<SchemaCoverageProvenance>, SchemaProvenanceId>,
+    /// The ids ordered by their records' content, so a record is found by
+    /// binary search without a second copy of it.
+    order: Vec<SchemaProvenanceId>,
     /// The bytes of every distinct record.
     bytes: usize,
 }
@@ -1159,9 +1161,13 @@ impl ProvenanceTable {
         &mut self,
         record: Vec<SchemaCoverageProvenance>,
     ) -> Result<SchemaProvenanceId, SchemaCompileError> {
-        if let Some(id) = self.index.get(&record) {
-            return Ok(*id);
-        }
+        let position = match self
+            .order
+            .binary_search_by(|id| self.records[id.index()].as_slice().cmp(record.as_slice()))
+        {
+            Ok(found) => return Ok(self.order[found]),
+            Err(position) => position,
+        };
         let id = SchemaProvenanceId::new(self.records.len()).ok_or(
             SchemaCompileError::SizeOverflow {
                 resource: "distinct coverage provenance records",
@@ -1170,7 +1176,7 @@ impl ProvenanceTable {
         let size = provenance_record_bytes(&record)?;
         self.bytes = input_count("coverage provenance bytes", self.bytes.checked_add(size))?;
         self.sizes.push(size);
-        self.index.insert(record.clone(), id);
+        self.order.insert(position, id);
         self.records.push(record);
         Ok(id)
     }
@@ -1213,7 +1219,7 @@ fn provenance_record_bytes(
 pub(crate) struct SchemaSurface {
     pub(crate) classes: BTreeMap<String, SurfaceClass>,
     /// The dense report under [`CoverageForm::Dense`]; under the other forms
-    /// every property is present with no class rows.
+    /// it holds no properties.
     pub(crate) report: SchemaCoverageReport,
     /// The form the coverage was built in.
     pub(crate) form: CoverageForm,

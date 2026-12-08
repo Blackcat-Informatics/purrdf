@@ -8,116 +8,15 @@
 //! alone, and the sparse and relation-only forms state the same decisions
 //! without a copy of the provenance per cell.
 
-use std::fmt::Write as _;
-
 use purrdf_shapes::json_schema::{
-    Namespaces, SchemaCompileError, SchemaCompileRequest, SchemaSurfaceMode, compile_schema,
-    compile_schema_relation,
+    SchemaCompileError, SchemaCompileRequest, compile_schema, compile_schema_relation,
 };
-use purrdf_shapes::shapes::{Shapes, from_dataset};
 use purrdf_testkit::prop::prelude::*;
 
-const PREFIXES: &str = r"
-@prefix ex: <https://example.org/schema/> .
-@prefix sh: <http://www.w3.org/ns/shacl#> .
-@prefix owl: <http://www.w3.org/2002/07/owl#> .
-@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
-@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
-";
+#[path = "support/coverage_corpus.rs"]
+mod coverage_corpus;
 
-/// A generated ontology: a class forest, properties that are domainless or
-/// have a domain, existential restrictions that fan out to subclasses, direct
-/// shapes on some classes, and a shaped class outside the caller namespace.
-#[derive(Debug, Clone)]
-struct Corpus {
-    classes: usize,
-    properties: usize,
-    parents: Vec<usize>,
-    domains: Vec<Option<usize>>,
-    restrictions: Vec<(usize, usize)>,
-    shaped: Vec<bool>,
-    external: bool,
-}
-
-struct Fixture {
-    shapes: Shapes,
-    ontology: std::sync::Arc<purrdf_rdf::RdfDataset>,
-    namespaces: Namespaces,
-}
-
-impl Corpus {
-    fn fixture(&self) -> Fixture {
-        let mut shapes = String::from(PREFIXES);
-        for class in 0..self.classes {
-            if self.shaped.get(class).copied().unwrap_or(false) {
-                let _ = writeln!(
-                    shapes,
-                    "ex:Shape{class} a sh:NodeShape ; sh:targetClass ex:Class{class} ; \
-                     sh:property [ sh:path ex:property{} ; sh:minCount 1 ] .",
-                    class % self.properties
-                );
-            }
-        }
-        if self.external {
-            let _ = writeln!(
-                shapes,
-                "ex:ShapeOutside a sh:NodeShape ; \
-                 sh:targetClass <https://other.example.org/Outside> ; \
-                 sh:property [ sh:path ex:property0 ; sh:minCount 1 ] ."
-            );
-        }
-        let mut ontology = String::from(PREFIXES);
-        for class in 0..self.classes {
-            let _ = writeln!(ontology, "ex:Class{class} a owl:Class .");
-            if class > 0 {
-                let parent = self.parents.get(class).copied().unwrap_or(0) % class;
-                let _ = writeln!(
-                    ontology,
-                    "ex:Class{class} rdfs:subClassOf ex:Class{parent} ."
-                );
-            }
-        }
-        for property in 0..self.properties {
-            let _ = write!(ontology, "ex:property{property} a owl:ObjectProperty");
-            if let Some(Some(domain)) = self.domains.get(property) {
-                let _ = write!(ontology, " ; rdfs:domain ex:Class{}", domain % self.classes);
-            }
-            let _ = writeln!(ontology, " .");
-        }
-        for &(class, property) in &self.restrictions {
-            let _ = writeln!(
-                ontology,
-                "ex:Class{} rdfs:subClassOf [ a owl:Restriction ; \
-                 owl:onProperty ex:property{} ; owl:someValuesFrom ex:Class0 ] .",
-                class % self.classes,
-                property % self.properties
-            );
-        }
-        let shapes_dataset =
-            purrdf_shapes::text_ingest::parse_turtle_to_dataset(&shapes, None).expect("shapes");
-        Fixture {
-            shapes: from_dataset(&shapes_dataset).expect("shapes graph"),
-            ontology: purrdf_shapes::text_ingest::parse_turtle_to_dataset(&ontology, None)
-                .expect("ontology"),
-            namespaces: Namespaces::new(
-                "ex",
-                &[("ex".to_owned(), "https://example.org/schema/".to_owned())],
-            )
-            .expect("namespaces"),
-        }
-    }
-}
-
-impl Fixture {
-    fn request(&self) -> SchemaCompileRequest<'_> {
-        SchemaCompileRequest::new(
-            &self.shapes,
-            &self.namespaces,
-            self.ontology.as_ref(),
-            SchemaSurfaceMode::OntologyComplete,
-        )
-    }
-}
+use coverage_corpus::Corpus;
 
 fn control() -> purrdf_core::CanonicalizationControl<'static> {
     purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None)
@@ -177,6 +76,33 @@ prop_test! {
         prop_assert_eq!(&relation.compiled.openapi_json, &full.compiled.openapi_json);
         prop_assert_eq!(relation.key, full.key);
     }
+}
+
+/// The sparse form expands to the dense rows on the shape the allocation bench
+/// measures, at an eighth of its scale: a class tree whose scattered
+/// restrictions fan out to every subclass, over domainless properties.
+#[test]
+fn sparse_coverage_expands_to_the_dense_rows_on_the_bench_corpus() {
+    let corpus = Corpus::scaled(8);
+    assert_eq!(corpus.cells(), 266 * 101);
+    let fixture = corpus.fixture();
+    let request = fixture.request();
+    let dense = request.coverage_report().expect("dense report");
+    let sparse = request.sparse_coverage_report().expect("sparse report");
+    assert!(
+        sparse
+            .properties()
+            .iter()
+            .map(|property| property.classes.len())
+            .sum::<usize>()
+            < dense
+                .properties
+                .iter()
+                .map(|property| property.classes.len())
+                .sum::<usize>(),
+        "restrictions that fan out leave most cells at their property's default"
+    );
+    assert_eq!(sparse.expand(), dense);
 }
 
 /// A forest where every restriction fans out to subclasses and every class has
@@ -268,19 +194,26 @@ fn coverage_memory_limit_refuses_below_the_required_bytes_and_admits_at_them() {
         sparse
     );
 
-    // The relation-only compilation holds the sparse form's bytes, so the
-    // sparse limit admits it, and one byte less refuses it.
+    // The relation-only compilation states its own required bytes: one byte
+    // less refuses it, and the stated bytes admit it with the same output.
+    let relation_required = match compile_schema_relation(
+        &fixture.request().with_coverage_memory_limit(0),
+        &mut control(),
+    ) {
+        Err(SchemaCompileError::CoverageMemoryLimit { required, .. }) => required,
+        other => panic!("a zero limit must refuse the relation-only build: {other:?}"),
+    };
     assert!(matches!(
         compile_schema_relation(
-            &fixture.request().with_coverage_memory_limit(sparse_required - 1),
+            &fixture.request().with_coverage_memory_limit(relation_required - 1),
             &mut control()
         ),
-        Err(SchemaCompileError::CoverageMemoryLimit { required, .. }) if required == sparse_required
+        Err(SchemaCompileError::CoverageMemoryLimit { required, .. }) if required == relation_required
     ));
     let admitted = compile_schema_relation(
         &fixture
             .request()
-            .with_coverage_memory_limit(sparse_required),
+            .with_coverage_memory_limit(relation_required),
         &mut control(),
     )
     .expect("a limit at the required bytes admits the relation-only build");

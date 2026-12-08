@@ -8,7 +8,7 @@
 //! Retained and peak bytes of the schema-surface coverage relation on a
 //! generated ontology of the scale of a large OWL 2 DL projection.
 //!
-//! The fixture is a tree of classes (each a subclass of `(c - 1) / 2`), a set of
+//! The fixture is the shared generator of `tests/support/coverage_corpus.rs`: a tree of classes (each a subclass of `(c - 1) / 2`), a set of
 //! domainless object properties, and existential restrictions scattered over the
 //! classes, so every restriction fans out to every subclass of its class. With
 //! `2_132` classes and `814` properties the coverage relation holds about 1.7
@@ -23,79 +23,18 @@
 //! **Report-only. No figure here is asserted or gated on.** Excluded from
 //! `make check`; run in the `make bench` lane.
 
-use std::fmt::Write as _;
 use std::hint::black_box;
 
 use purrdf_alloc_probe::{CountingAllocator, Measurement, WholeProcessWindow};
-use purrdf_shapes::json_schema::{
-    Namespaces, SchemaCompileError, SchemaCompileRequest, SchemaSurfaceMode,
-};
-use purrdf_shapes::shapes::{Shapes, from_dataset};
+use purrdf_shapes::json_schema::SchemaCompileError;
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
 
-const CLASSES: usize = 2_132;
-const PROPERTIES: usize = 814;
-const RESTRICTIONS: usize = 3_258;
+#[path = "../tests/support/coverage_corpus.rs"]
+mod coverage_corpus;
 
-const PREFIXES: &str = r"
-@prefix ex: <https://example.org/schema-bench/> .
-@prefix owl: <http://www.w3.org/2002/07/owl#> .
-@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
-";
-
-struct Fixture {
-    shapes: Shapes,
-    ontology: std::sync::Arc<purrdf_rdf::RdfDataset>,
-    namespaces: Namespaces,
-}
-
-fn fixture(classes: usize, properties: usize, restrictions: usize) -> Fixture {
-    let shapes_dataset = purrdf_shapes::text_ingest::parse_turtle_to_dataset(PREFIXES, None)
-        .expect("benchmark shapes Turtle");
-    let shapes = from_dataset(&shapes_dataset).expect("benchmark shapes graph");
-
-    let mut turtle = String::from(PREFIXES);
-    for class in 0..classes {
-        let _ = writeln!(turtle, "ex:Class{class:04} a owl:Class .");
-        if class > 0 {
-            let _ = writeln!(
-                turtle,
-                "ex:Class{class:04} rdfs:subClassOf ex:Class{:04} .",
-                (class - 1) / 2
-            );
-        }
-    }
-    for property in 0..properties {
-        let _ = writeln!(turtle, "ex:property{property:04} a owl:ObjectProperty .");
-    }
-    for restriction in 0..restrictions {
-        let class = restriction * 7_919 % classes;
-        let property = restriction * 104_729 % properties;
-        let filler = (restriction * 31 + 1) % classes;
-        let _ = writeln!(
-            turtle,
-            "ex:Class{class:04} rdfs:subClassOf [ a owl:Restriction ; \
-             owl:onProperty ex:property{property:04} ; owl:someValuesFrom ex:Class{filler:04} ] ."
-        );
-    }
-    let ontology = purrdf_shapes::text_ingest::parse_turtle_to_dataset(&turtle, None)
-        .expect("benchmark ontology Turtle");
-    let namespaces = Namespaces::new(
-        "ex",
-        &[(
-            "ex".to_owned(),
-            "https://example.org/schema-bench/".to_owned(),
-        )],
-    )
-    .expect("benchmark namespaces");
-    Fixture {
-        shapes,
-        ontology,
-        namespaces,
-    }
-}
+use coverage_corpus::Corpus;
 
 fn report(label: &str, measured: Measurement) {
     println!(
@@ -114,23 +53,16 @@ fn main() {
         .find_map(|argument| argument.parse::<usize>().ok())
         .filter(|divisor| *divisor > 0)
         .unwrap_or(1);
-    let (classes, properties, restrictions) = (
-        CLASSES / divisor,
-        PROPERTIES / divisor,
-        RESTRICTIONS / divisor,
-    );
-    let source = fixture(classes, properties, restrictions);
+    let corpus = Corpus::scaled(divisor);
+    let source = corpus.fixture();
     println!(
-        "[schema_surface_alloc] classes={classes} properties={properties} \
-         restrictions={restrictions} cells={}",
-        classes * properties
+        "[schema_surface_alloc] classes={} properties={} restrictions={} cells={}",
+        corpus.classes,
+        corpus.properties,
+        corpus.restrictions.len(),
+        corpus.cells()
     );
-    let request = SchemaCompileRequest::new(
-        &source.shapes,
-        &source.namespaces,
-        source.ontology.as_ref(),
-        SchemaSurfaceMode::OntologyComplete,
-    );
+    let request = source.request();
 
     let window = WholeProcessWindow::open();
     let dense = request.coverage_report().expect("dense coverage report");
