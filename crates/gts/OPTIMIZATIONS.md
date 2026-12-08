@@ -34,6 +34,8 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 | Read from a stream | `reader::read_to_sink_from_reader(reader, options, &mut sink)` and `read_to_sink_from_reader_with_limits` |
 | Write a log | `writer::Writer` (`add_quads`, `add_blob_owned`, `add_blob_transformed`, `into_bytes`) |
 | Write a stream to a sink | `v2::SegmentWriter::new(sink)` (also `new_with_parity`, `new_live`) |
+| Compress live generation 2 frames | `v2::SegmentWriter::new_live(sink)?.compressed(v2::FrameCompression::level(3)?)` (also on `new`, `new_with_parity`) |
+| Read a few frames of a large generation 2 segment | `v2::SegmentWriter::new_live(sink)?.recording_positions()` then `take_frame_positions()`; later `v2::forward::read_frame_at(&mut source, offset, registry, capacity, emit)` (`read_frame_at_with` and a `FrameDictionary` for terms and row frames) |
 | Compress frames | `FrameOptions { transform, zstd_level, dict, .. }`; `WriterOptions { dicts, zstd_level, .. }` |
 | Reorder for delivery | `compact::compact_streamable(&data, CompactionParams { .. })` with a `DictPlan` / `DictStrategy` |
 | Index for random access | `Writer::add_index`, `add_index_with_mmr` |
@@ -66,6 +68,39 @@ explicit trusted-input choice.
   training; `Trained` derives one from the pack's blobs.
 - **Reuse a dictionary across frames** with `WriterOptions::dicts` and
   `FrameOptions::dict` for many small similar frames.
+
+- **Compress live generation 2 frames when storage or transfer outweighs
+  writer CPU.** `SegmentWriter::compressed(FrameCompression::level(n)?)` stores
+  each payload of at least 64 bytes that saves more than 16 bytes as one
+  independent zstd frame; parity frames and empty payloads stay plain, and the
+  segment reads to the same fold and the same frame identifiers as its plain
+  equivalent. One compressor and its output buffer live as long as the writer,
+  so a frame costs its compression work, not a rebuilt match finder. On the
+  `gts_v2_live_compression` bench (4,000 log lines of about 150 bytes, 592 KB of
+  payload, about 117 bytes of envelope and parity per frame) the whole segment
+  is 1,062,373 bytes plain, 858,192 at level 1 and 3, 858,065 at level 6 and 12,
+  and 852,883 at level 19, so short records leave a level choice little to gain;
+  larger records gain more. Writer time on a loaded host (report-only): plain
+  11 ms, level 1 32 ms, level 3 34 ms, level 6 36 ms, level 12 42 ms, level 19
+  68 ms. The bench reports allocations for the one-shot compressor and for the
+  writer, but those rows measure different work, so this guide makes no claim
+  that compressor reuse lowers allocations.
+
+- **Read selected frames by recorded offset.** A holder that records frame
+  positions as it writes (`SegmentWriter::recording_positions`, drained with
+  `take_frame_positions`) can keep its own look-aside index and read a frame
+  back with `v2::forward::read_frame_at` instead of reading the segment around
+  it. The call walks the CBOR heads of the one item to find its extent (string
+  bodies are skipped by seek) and then reads exactly those bytes, so I/O and
+  memory follow the frame; on the `v2_frame_positions` test a blob frame in a
+  5 MiB segment costs at most three times its own length in bytes read; a
+  pack of 4,269,762 bytes that follows sixteen MiB of a 22,410,666 byte
+  compacted segment cost 4,269,826 bytes read, the pack's length plus 64 bytes,
+  and the test bounds it at twice the pack's length.
+  Recording keeps one 24-byte entry per frame until drained and nothing when
+  not enabled; the writer always counts bytes, which costs one checked
+  addition per sink write plus one per frame. The read verifies the frame's own digests only; chain position, commit
+  coverage and segment findings still need a read of the segment.
 
 ## Minimum memory
 

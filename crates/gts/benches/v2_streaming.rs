@@ -8,10 +8,14 @@ use std::num::NonZeroUsize;
 
 use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_gts::v2::{
-    Item, LinkState, ReadCapacity, SegmentWriter, ValueName,
+    FrameCompression, Item, LinkState, ReadCapacity, SegmentWriter, ValueName,
     forward::{Event, ResultCursor, Stream},
 };
 use purrdf_testkit::bench::{Bench, BenchmarkId, Throughput, bench_group, bench_main, black_box};
+
+#[path = "../tests/support/log_records.rs"]
+mod log_records;
+use log_records::log_records;
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -302,11 +306,76 @@ fn forward_sealed_rows(bench: &mut Bench) {
     group.finish();
 }
 
+fn write_live(records: &[Vec<u8>], level: Option<i32>) -> Vec<u8> {
+    let mut writer = SegmentWriter::new_live(Vec::new()).unwrap();
+    if let Some(level) = level {
+        writer = writer.compressed(FrameCompression::level(level).unwrap());
+    }
+    for record in records {
+        writer.add_blob(record, None).unwrap();
+    }
+    writer.add_commit().unwrap();
+    writer.into_inner()
+}
+
+/// The per-frame cost of the one-shot compressor, which builds a fresh
+/// match-finder for every payload: what a writer without reuse pays.
+fn one_shot_frames(records: &[Vec<u8>], level: i32) -> usize {
+    use purrdf_zstd::encoding::{
+        CompressionLevel, CompressionParameters, compress_with_parameters,
+    };
+    let parameters = CompressionParameters::builder(CompressionLevel::Level(level))
+        .window_log(26)
+        .build()
+        .unwrap();
+    records
+        .iter()
+        .map(|record| compress_with_parameters(record, &parameters).len())
+        .sum()
+}
+
+// Timing is report-only and is affected by host load. Stored size and
+// allocation counts are deterministic.
+fn live_compression(bench: &mut Bench) {
+    let records = log_records(4000);
+    let payload: u64 = records.iter().map(|record| record.len() as u64).sum();
+    let mut group = bench.benchmark_group("gts_v2_live_compression");
+    group.throughput(Throughput::Bytes(payload));
+    for level in [None, Some(1), Some(3), Some(6), Some(12), Some(19)] {
+        let window = CurrentThreadWindow::open();
+        let bytes = write_live(&records, level);
+        let cost = window.close();
+        println!(
+            "level={level:?} frames={} payload_bytes={payload} stored_bytes={} allocations_per_frame={:.2} requested_bytes_per_frame={:.0}",
+            records.len(),
+            bytes.len(),
+            cost.allocations as f64 / records.len() as f64,
+            cost.requested_bytes as f64 / records.len() as f64,
+        );
+        let name = level.map_or_else(|| "plain".to_owned(), |level| format!("zstd{level}"));
+        group.bench_function(BenchmarkId::from_parameter(name), |b| {
+            b.iter(|| black_box(write_live(black_box(&records), level)));
+        });
+    }
+    for level in [3, 12] {
+        let window = CurrentThreadWindow::open();
+        black_box(one_shot_frames(&records, level));
+        let cost = window.close();
+        println!(
+            "one_shot_per_frame_compressor level={level} allocations_per_frame={:.2} requested_bytes_per_frame={:.0}",
+            cost.allocations as f64 / records.len() as f64,
+            cost.requested_bytes as f64 / records.len() as f64,
+        );
+    }
+    group.finish();
+}
+
 bench_group!(
     benches,
     streaming_blob,
     forward_reader,
     recipient_table,
-    forward_sealed_rows
+    forward_sealed_rows,
+    live_compression
 );
 bench_main!(benches);

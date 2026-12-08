@@ -198,6 +198,18 @@ The answer verifies the fetched frames locally. Use a whole read to
 establish whether the index omitted matching content, or when you need the
 file's chain, committed content, or authentication.
 
+A holder that keeps its own index beside a segment records frame positions as
+it writes. Call `SegmentWriter::recording_positions` and drain
+`take_frame_positions` after each append: each `FramePosition` carries the
+frame's byte offset, length and type, equal to what a whole read assigns.
+Later, `v2::forward::read_frame_at` reads the one frame at an offset from a
+seekable source and verifies its own digests, at a cost that follows the frame
+and not the segment. Pack, chunk and blob frames need no dictionary state;
+terms and row frames go through `read_frame_at_with` and a
+`v2::forward::FrameDictionary` that the caller fills by reading the segment's
+terms frames in order. The read does not establish the frame's chain position,
+commit coverage or any segment-level finding; use a whole read for those.
+
 Use `v2::snapshot::SnapshotWriter` to append native layout blocks and publish a
 catalog to a non-seekable sink. The caller supplies the immutable source's
 current length and certified offers with their first eligible source positions.
