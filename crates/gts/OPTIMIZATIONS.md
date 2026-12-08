@@ -93,7 +93,8 @@ explicit trusted-input choice.
   it. The call walks the CBOR heads of the one item to find its extent (string
   bodies are skipped by seek) and then reads exactly those bytes, so I/O and
   memory follow the frame; on the `v2_frame_positions` test a blob frame in a
-  5 MiB segment costs at most three times its own length in bytes read.
+  5 MiB segment costs at most three times its own length in bytes read (the
+  cost of reading a pack is not measured).
   Recording keeps one 24-byte entry per frame until drained and nothing when
   not enabled; the writer always counts bytes, which costs one addition per
   frame. The read verifies the frame's own digests only; chain position, commit

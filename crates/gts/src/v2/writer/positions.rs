@@ -55,7 +55,11 @@ impl Positions {
     }
 
     /// Account for a frame of `length` bytes that has just been written.
-    pub(super) fn note(&mut self, frame_type: FrameType, length: u64) {
+    ///
+    /// # Errors
+    /// Returns an error if the position would exceed the wire length.
+    pub(super) fn note(&mut self, frame_type: FrameType, length: u64) -> io::Result<()> {
+        let end = self.offset.checked_add(length).ok_or_else(overflow)?;
         if let Some(recorded) = &mut self.recorded {
             // `reserve` ran before the frame was written.
             recorded.push(FramePosition {
@@ -64,10 +68,25 @@ impl Positions {
                 frame_type,
             });
         }
-        self.offset = self.offset.saturating_add(length);
+        self.offset = end;
+        Ok(())
+    }
+
+    /// Move every position by `shift` bytes, for frames staged in a scratch
+    /// buffer that was then written at an absolute file position.
+    pub(super) fn rebase(&mut self, shift: u64) -> io::Result<()> {
+        self.offset = self.offset.checked_add(shift).ok_or_else(overflow)?;
+        for frame in self.recorded.iter_mut().flatten() {
+            frame.offset = frame.offset.checked_add(shift).ok_or_else(overflow)?;
+        }
+        Ok(())
     }
 
     pub(super) fn take(&mut self) -> Option<Vec<FramePosition>> {
         self.recorded.as_mut().map(core::mem::take)
     }
+}
+
+fn overflow() -> io::Error {
+    io::Error::other("GTS frame position exceeds the wire length")
 }

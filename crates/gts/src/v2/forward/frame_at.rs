@@ -12,26 +12,20 @@ use core::num::NonZeroU64;
 use std::collections::TryReserveError;
 use std::io::{self, Read, Seek, SeekFrom};
 
-use purrdf_lex::cbor::{Limits, StructuralError, StructuralRange};
+use purrdf_lex::cbor::{Limits, StructuralError, StructuralRange, head};
 
 use super::arrival::Arrival;
 use super::content::{Content, ContentChecks, Input, Value};
 use super::dictionary::Values;
+use crate::v2::RESYNC_MAX_BYTES;
 use crate::v2::{
-    DIGEST_LENGTH, FormedBudget, FrameField, FrameType, Item, PayloadBudget, PayloadDamage,
-    PayloadRefusal, PayloadResourceError, PayloadState, ReadCapacity, ReadFailure, StoredState,
-    WireError,
+    DIGEST_LENGTH, FRAME_FIELDS, FormedBudget, FrameField, FrameType, Item, PayloadBudget,
+    PayloadDamage, PayloadRefusal, PayloadResourceError, PayloadState, ReadCapacity, ReadFailure,
+    StoredState, WireError,
 };
 
 /// Structural nesting admitted inside one frame.
 const NESTING: usize = 256;
-
-/// The envelope fields whose stored length a read bounds before allocating.
-const BOUNDED: [usize; 3] = [
-    FrameField::Content as usize,
-    FrameField::Payload as usize,
-    FrameField::Signatures as usize,
-];
 
 /// The term and row state that dictionary-dependent frames are read against.
 ///
@@ -231,10 +225,16 @@ impl purrdf_hash::error::StructuredError for FrameAtError {
 /// [`FrameAtError::DictionaryRequired`]; read them with
 /// [`read_frame_at_with`].
 ///
-/// Reading costs one pass over the source's CBOR heads to find the frame's
-/// extent, then one read of the frame's bytes: I/O and memory are
-/// proportional to the frame, not the segment. `capacity` bounds each field
-/// of the frame as for a whole read. Wrap a slow source in a buffered reader.
+/// Reading walks the CBOR heads of the one item twice to find its extent and
+/// check its fields, skipping string bodies by seek, then reads the frame's
+/// bytes once. I/O and memory are proportional to the frame, not the segment.
+/// Before anything is allocated the item must be an array of exactly the
+/// envelope's field count, with the payload body, content and signature list
+/// within `capacity.payload.stored_bytes_per_frame` as for a whole read and
+/// every other field within a few thousand bytes; the buffer is therefore at
+/// most three stored limits and a small constant. Anything else is refused
+/// with [`FrameAtError::NotAFrame`] or [`FrameAtError::Capacity`] without
+/// reserving the declared size. Wrap a slow source in a buffered reader.
 ///
 /// What a successful read does and does not establish is stated on
 /// [`FrameRead`].
@@ -379,8 +379,8 @@ fn read<R: Read + Seek>(
     })
 }
 
-/// Locate the frame's extent by its CBOR structure, refuse an oversized field
-/// before allocating, then read exactly the frame's bytes.
+/// Locate the frame's extent by its CBOR structure, refuse any other shape or
+/// an oversized field before allocating, then read exactly the frame's bytes.
 fn frame_bytes<R: Read + Seek>(
     source: &mut R,
     offset: u64,
@@ -397,16 +397,33 @@ fn frame_bytes<R: Read + Seek>(
         .map_err(FrameAtError::Structure)?
         .ok_or(FrameAtError::OutOfRange { offset, length })?;
     let stored_limit = capacity.payload.stored_bytes_per_frame;
-    if let Some(mut children) = range.array(source).map_err(FrameAtError::Structure)? {
-        let mut index = 0;
-        while let Some(child) = children.next(source).map_err(FrameAtError::Structure)? {
-            if BOUNDED.contains(&index) && child.encoded_len() > stored_limit {
-                return Err(FrameAtError::Capacity(PayloadRefusal::StoredSize(
-                    child.encoded_len(),
-                )));
-            }
-            index += 1;
+    let Some(mut children) = range.array(source).map_err(FrameAtError::Structure)? else {
+        return Err(FrameAtError::NotAFrame);
+    };
+    let mut count = 0;
+    while let Some(child) = children.next(source).map_err(FrameAtError::Structure)? {
+        if count == FRAME_FIELDS {
+            return Err(FrameAtError::NotAFrame);
         }
+        let size = child.encoded_len();
+        // The whole read bounds the payload body and the encoded content and
+        // signature list by the stored limit. Every other field of a frame is
+        // a small integer, flag, storage form or digest.
+        let (measured, limit) = if count == FrameField::Payload as usize {
+            (payload_body(size), stored_limit)
+        } else if count == FrameField::Content as usize || count == FrameField::Signatures as usize
+        {
+            (size, stored_limit)
+        } else {
+            (size, RESYNC_MAX_BYTES as u64)
+        };
+        if measured > limit {
+            return Err(FrameAtError::Capacity(PayloadRefusal::StoredSize(measured)));
+        }
+        count += 1;
+    }
+    if count != FRAME_FIELDS {
+        return Err(FrameAtError::NotAFrame);
     }
     let extent = usize::try_from(range.encoded_len())
         .map_err(|_| FrameAtError::Capacity(PayloadRefusal::StoredSize(range.encoded_len())))?;
@@ -422,4 +439,14 @@ fn frame_bytes<R: Read + Seek>(
         .read_exact(&mut bytes)
         .map_err(FrameAtError::Source)?;
     Ok(bytes)
+}
+
+/// The body length of a byte string whose whole encoding is `encoded` bytes,
+/// or `encoded` itself when no definite head fits.
+fn payload_body(encoded: u64) -> u64 {
+    [1, 2, 3, 5, 9]
+        .into_iter()
+        .filter_map(|width| encoded.checked_sub(width))
+        .find(|&body| head::head_len(body) as u64 + body == encoded)
+        .unwrap_or(encoded)
 }

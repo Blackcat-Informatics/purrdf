@@ -327,13 +327,13 @@ impl<W: Write> SegmentWriter<W> {
     }
 
     fn from_opener(sink: W, opener: Digest, index: Box<index::IndexObservations>) -> Self {
-        let mut writer = Self::after_opener(sink, opener);
+        let mut writer = Self::after_opener(sink, opener, 0);
         writer.index = Some(index);
         writer.flush_frames = true;
         writer
     }
 
-    fn after_opener(sink: W, opener: Digest) -> Self {
+    fn after_opener(sink: W, opener: Digest, at: u64) -> Self {
         Self {
             sink,
             head: Some(opener),
@@ -346,7 +346,7 @@ impl<W: Write> SegmentWriter<W> {
             distribution: false,
             flush_frames: false,
             live_interval: None,
-            positions: positions::Positions::new(0),
+            positions: positions::Positions::new(at),
         }
     }
 
@@ -388,19 +388,30 @@ impl<W: Write> SegmentWriter<W> {
     /// included.
     ///
     /// Positions accumulate until [`Self::take_frame_positions`] drains them.
-    /// A writer that does not call this keeps no positions.
+    /// A writer that does not record keeps no positions.
     #[must_use]
     pub fn recording_positions(mut self) -> Self {
-        self.positions.enable();
+        self.record_positions();
         self
     }
 
-    /// The number of bytes this writer has written to its sink, counted from
-    /// the first byte its constructor wrote.
+    /// Start recording frame positions, as [`Self::recording_positions`].
+    ///
+    /// Call this on the writer a staged append hands to its frame callback
+    /// before appending, to record the frames written inside the callback;
+    /// those positions become absolute file offsets when the staged write
+    /// lands, and the returned writer holds them until drained.
+    pub fn record_positions(&mut self) {
+        self.positions.enable();
+    }
+
+    /// The file offset at which the next frame starts.
     ///
     /// For [`Self::new`], [`Self::new_with_parity`] and [`Self::new_live`]
-    /// that is the segment's first byte, so the value is the segment-relative
-    /// offset at which the next frame starts.
+    /// the offset counts from the first byte the constructor wrote, which is
+    /// the segment's first byte. For a writer from an append constructor it
+    /// is the absolute offset in the file, after the filler, the opener and
+    /// any initial frames, as the append's reported end places them.
     #[must_use]
     pub const fn position(&self) -> u64 {
         self.positions.offset()
@@ -606,7 +617,7 @@ impl<W: Write> SegmentWriter<W> {
             },
             &predecessor,
         )?;
-        self.positions.note(frame_type, length);
+        self.positions.note(frame_type, length)?;
         if self.flush_frames {
             self.sink.flush()?;
         }
@@ -623,7 +634,7 @@ impl<W: Write> SegmentWriter<W> {
                     &identifier,
                     &span,
                 )?;
-                self.positions.note(FrameType::Parity, written);
+                self.positions.note(FrameType::Parity, written)?;
             }
         }
         self.range

@@ -145,7 +145,7 @@ impl OpeningAppend<'_> {
         self,
         corrections: NonZeroUsize,
         mut append_once: impl FnMut(&[u8]) -> io::Result<u64>,
-    ) -> io::Result<Digest> {
+    ) -> io::Result<(Digest, u64)> {
         let mut bytes = [0; RESYNC_MAX_BYTES + OPENER_BUFFER];
         self.place(corrections, |filler, opener| {
             let length = filler + opener.bytes().len();
@@ -162,7 +162,7 @@ impl OpeningAppend<'_> {
         self,
         corrections: NonZeroUsize,
         mut publish: impl FnMut(usize, &ResyncOpener) -> Result<AppendReceipt<T>, E>,
-    ) -> Result<T, E>
+    ) -> Result<(T, u64), E>
     where
         E: From<io::Error> + std::error::Error + Send + Sync + 'static,
     {
@@ -182,7 +182,7 @@ impl OpeningAppend<'_> {
         let original = encode(placement, profile, lineage, past, marks, observed)?;
         let receipt = publish(filler, &original)?;
         if append_start(receipt.end, receipt.length, read_end)? == read_end {
-            return Ok(receipt.value);
+            return Ok((receipt.value, receipt.end));
         }
         // Once the prefix has moved we have no evidence for its actual
         // lineage, bytes or marks. Keep the displaced bytes and correct
@@ -202,7 +202,7 @@ impl OpeningAppend<'_> {
             let start = append_start(receipt.end, receipt.length, end)
                 .map_err(|error| displaced(end, E::from(error)))?;
             if start == end {
-                return Ok(receipt.value);
+                return Ok((receipt.value, receipt.end));
             }
             end = receipt.end;
         }
@@ -452,7 +452,7 @@ mod tests {
         let mut file = SegmentWriter::new(Vec::new()).unwrap().into_inner();
         file.truncate(10);
         let past = purrdf_hash::blake3::derive_key("gts2 unit", &file);
-        let head = OpeningAppend {
+        let (head, _) = OpeningAppend {
             read_end: 10,
             filler: 0,
             profile: None,
@@ -485,7 +485,7 @@ mod tests {
             let read_end = file.len();
             let mut writes = 0;
             let mut final_place = 0;
-            let head = OpeningAppend {
+            let (head, _) = OpeningAppend {
                 read_end: read_end as u64,
                 filler: 1,
                 profile: None,

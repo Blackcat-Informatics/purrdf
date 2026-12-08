@@ -7,14 +7,15 @@
 //! the cost of a read follows the frame rather than the segment.
 
 use core::num::NonZeroU64;
-use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
+use std::num::NonZeroUsize;
 
 use purrdf_gts::v2::forward::{
     Event, FrameAtError, FrameDictionary, Stream, read_frame_at, read_frame_at_with,
 };
 use purrdf_gts::v2::{
-    FrameCompression, FramePosition, FrameType, RdfGraph, ReadCapacity, ReadGraph, SegmentWriter,
-    read,
+    CheckedAppend, FrameCompression, FramePosition, FrameType, RdfGraph, ReadCapacity, ReadGraph,
+    ReadLimits, SegmentWriteError, SegmentWriter, SignatureInputs, append_checked, read,
 };
 
 #[path = "support/log_records.rs"]
@@ -224,16 +225,16 @@ fn a_wrong_offset_or_missing_dictionary_is_refused_and_the_right_one_succeeds() 
     // A damaged payload is refused where the intact frame reads.
     let mut damaged = bytes.clone();
     damaged[usize::try_from(blob.offset + blob.length).unwrap() - 40] ^= 1;
-    assert!(
+    assert!(matches!(
         read_frame_at(
             &mut Cursor::new(&damaged),
             blob.offset,
             REGISTRY,
             ReadCapacity::default(),
             |_, _| {},
-        )
-        .is_err()
-    );
+        ),
+        Err(FrameAtError::Payload(_) | FrameAtError::StoredCheck)
+    ));
 }
 
 #[test]
@@ -316,4 +317,203 @@ fn reading_one_frame_costs_the_frame_not_the_segment() {
         small.length,
         bytes.len()
     );
+}
+
+fn random_bytes(length: usize) -> Vec<u8> {
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    (0..length)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 24) as u8
+        })
+        .collect()
+}
+
+#[test]
+fn payload_capacity_bounds_the_body_as_a_whole_read_does() {
+    const BODY: usize = 1000;
+    let mut writer = SegmentWriter::new(Vec::new())
+        .unwrap()
+        .recording_positions();
+    writer.add_blob(&random_bytes(BODY), None).unwrap();
+    let frame = writer.take_frame_positions().unwrap()[0];
+    let bytes = writer.into_inner();
+    let with_limit = |stored_bytes_per_frame| {
+        let mut capacity = ReadCapacity::default();
+        capacity.payload.stored_bytes_per_frame = stored_bytes_per_frame;
+        read_frame_at(
+            &mut Cursor::new(&bytes),
+            frame.offset,
+            REGISTRY,
+            capacity,
+            |_, _| {},
+        )
+    };
+    // A payload of exactly the limit reads; one byte over is refused.
+    assert_eq!(with_limit(BODY as u64).unwrap().decoded_length, BODY as u64);
+    assert!(matches!(
+        with_limit(BODY as u64 - 1),
+        Err(FrameAtError::Capacity(_))
+    ));
+}
+
+#[test]
+fn an_offset_inside_a_large_payload_is_refused_without_reserving_the_declared_size() {
+    let mut writer = SegmentWriter::new(Vec::new())
+        .unwrap()
+        .recording_positions();
+    writer.add_blob(&random_bytes(2 << 20), None).unwrap();
+    let frame = writer.take_frame_positions().unwrap()[0];
+    let bytes = writer.into_inner();
+    let mut capacity = ReadCapacity::default();
+    capacity.payload.stored_bytes_per_frame = 64 << 10;
+
+    // A byte-string head declaring one MiB lands inside the payload.
+    let mut planted = bytes.clone();
+    let at = usize::try_from(frame.offset).unwrap() + 4096;
+    planted[at..at + 5].copy_from_slice(&[0x5a, 0x00, 0x10, 0x00, 0x00]);
+    let mut source = Counting {
+        inner: Cursor::new(&planted),
+        read: 0,
+    };
+    let refused = read_frame_at(&mut source, at as u64, REGISTRY, capacity, |_, _| {});
+    assert!(
+        matches!(refused, Err(FrameAtError::NotAFrame)),
+        "{refused:?}"
+    );
+    assert!(source.read < 64, "read {} bytes", source.read);
+
+    // The real frame is over the small limit, and reads under the default.
+    assert!(matches!(
+        read_frame_at(
+            &mut Cursor::new(&bytes),
+            frame.offset,
+            REGISTRY,
+            capacity,
+            |_, _| {}
+        ),
+        Err(FrameAtError::Capacity(_))
+    ));
+    assert!(
+        read_frame_at(
+            &mut Cursor::new(&bytes),
+            frame.offset,
+            REGISTRY,
+            ReadCapacity::default(),
+            |_, _| {},
+        )
+        .is_ok()
+    );
+}
+
+/// The recorded positions equal those of the last frames a whole read of the
+/// finished file assigns, and the writer ends at the file's end.
+fn assert_appended_positions(file: &[u8], positions: &[FramePosition], prior: usize) {
+    assert!(
+        positions[0].offset >= prior as u64,
+        "offsets are file-absolute"
+    );
+    let graph = second(file);
+    let whole: Vec<_> = graph
+        .frame_wire
+        .iter()
+        .rev()
+        .take(positions.len())
+        .map(|frame| (frame.offset as u64, frame.length as u64, frame.frame_type))
+        .rev()
+        .collect();
+    let written: Vec<_> = positions
+        .iter()
+        .map(|frame| (frame.offset, frame.length, Some(frame.frame_type as u64)))
+        .collect();
+    assert_eq!(written, whole);
+}
+
+fn earlier_segment() -> Vec<u8> {
+    let mut first = SegmentWriter::new(Vec::new()).unwrap();
+    first.add_blob(b"an earlier segment", None).unwrap();
+    first.add_commit().unwrap();
+    first.into_inner()
+}
+
+fn finish(mut writer: SegmentWriter<Vec<u8>>, prior: usize) {
+    writer.add_blob(b"appended content", None).unwrap();
+    writer.add_commit().unwrap();
+    let positions = writer.take_frame_positions().unwrap();
+    let end = writer.position();
+    let file = writer.into_inner();
+    assert_eq!(end, file.len() as u64);
+    assert_appended_positions(&file, &positions, prior);
+}
+
+#[test]
+fn an_opener_only_append_reports_file_absolute_positions() {
+    let prior = earlier_segment();
+    let writer = SegmentWriter::append_resync(
+        prior.clone(),
+        prior.len() as u64,
+        NonZeroUsize::MIN,
+        |file, bytes| {
+            file.write_all(bytes)?;
+            Ok(file.len() as u64)
+        },
+    )
+    .unwrap()
+    .recording_positions();
+    finish(writer, prior.len());
+}
+
+#[test]
+fn a_checked_append_reports_file_absolute_positions() {
+    let prior = earlier_segment();
+    let CheckedAppend::Opened { writer, .. } = append_checked(
+        prior.clone(),
+        prior.clone(),
+        None,
+        ReadLimits::default(),
+        &SignatureInputs::default(),
+        None,
+        NonZeroUsize::MIN,
+        |file, bytes| {
+            file.write_all(bytes)?;
+            Ok(file.len() as u64)
+        },
+    )
+    .unwrap() else {
+        panic!("a complete segment can be appended to");
+    };
+    finish(writer.recording_positions(), prior.len());
+}
+
+#[test]
+fn staged_initial_frames_are_recorded_at_the_offset_the_write_lands() {
+    let prior = earlier_segment();
+    let mut scratch = [0; 4096];
+    let mut writes = 0;
+    let writer = SegmentWriter::append_resync_with(
+        prior.clone(),
+        prior.len() as u64,
+        NonZeroUsize::MIN,
+        &mut scratch,
+        |writer| -> Result<(), SegmentWriteError> {
+            writer.record_positions();
+            writer.add_blob(b"staged content", None)?;
+            writer.add_commit()?;
+            Ok(())
+        },
+        |file, bytes| {
+            writes += 1;
+            if writes == 1 {
+                // Another writer advances the file, displacing the first try.
+                file.push(0);
+            }
+            file.write_all(bytes)?;
+            Ok(file.len() as u64)
+        },
+    )
+    .unwrap();
+    assert_eq!(writes, 2);
+    finish(writer, prior.len());
 }

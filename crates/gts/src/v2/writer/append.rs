@@ -42,9 +42,9 @@ impl<W: Write> SegmentWriter<W> {
         corrections: NonZeroUsize,
         mut append_once: impl FnMut(&mut W, &[u8]) -> io::Result<u64>,
     ) -> io::Result<Self> {
-        let opener =
+        let (opener, end) =
             length_only(length).append(corrections, |bytes| append_once(&mut sink, bytes))?;
-        Ok(Self::after_opener(sink, opener))
+        Ok(Self::after_opener(sink, opener, end))
     }
 
     /// Append an unprofiled resync opener and its initial frames in one write.
@@ -100,13 +100,14 @@ fn append_with_initial<W: Write>(
     mut initial: impl FnMut(&mut SegmentWriter<Cursor<&mut [u8]>>) -> Result<(), SegmentWriteError>,
     mut append_once: impl FnMut(&mut W, &[u8]) -> io::Result<u64>,
 ) -> Result<SegmentWriter<W>, SegmentWriteError> {
-    let staged = opening.place(corrections, |filler, opener| {
+    let ((staged, length), end) = opening.place(corrections, |filler, opener| {
         let short = || io::Error::from(io::ErrorKind::WriteZero);
         scratch.get_mut(..filler).ok_or_else(short)?.fill(0);
         let mut cursor = Cursor::new(&mut *scratch);
         cursor.set_position(filler as u64);
         cursor.write_all(opener.bytes())?;
-        let mut writer = SegmentWriter::after_opener(cursor, opener.identifier);
+        let at = cursor.position();
+        let mut writer = SegmentWriter::after_opener(cursor, opener.identifier, at);
         initial(&mut writer)?;
         if writer.head().is_none() {
             return Err(SegmentWriteError::IncompleteFrame);
@@ -117,10 +118,18 @@ fn append_with_initial<W: Write>(
         Ok(AppendReceipt {
             end: append_once(&mut sink, bytes)?,
             length,
-            value,
+            value: (value, length),
         })
     })?;
-    Ok(staged.replace_sink(sink).1)
+    let (_, mut writer) = staged.replace_sink(sink);
+    // The staged frames were positioned within the scratch buffer, which the
+    // sink received ending at `end`. `place` has checked that the write
+    // started at or after the file's end.
+    let start = end
+        .checked_sub(length as u64)
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+    writer.positions.rebase(start)?;
+    Ok(writer)
 }
 
 /// The result of the no-recovery structural walk, independent of the write.
@@ -262,10 +271,10 @@ pub fn append_checked<W: Write>(
         signatures,
         sealing,
         |mut sink, opening| {
-            let opener = opening
+            let (opener, end) = opening
                 .append(corrections, |bytes| append_once(&mut sink, bytes))
                 .map_err(CheckedAppendError::Write)?;
-            Ok(SegmentWriter::after_opener(sink, opener))
+            Ok(SegmentWriter::after_opener(sink, opener, end))
         },
     )
 }
