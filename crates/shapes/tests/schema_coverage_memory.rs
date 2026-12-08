@@ -23,10 +23,6 @@ use coverage_corpus::Corpus;
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
 
-fn control() -> purrdf_core::CanonicalizationControl<'static> {
-    purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None)
-}
-
 fn arb_corpus() -> impl Strategy<Value = Corpus> {
     (1_usize..7, 1_usize..5).prop_flat_map(|(classes, properties)| {
         (
@@ -85,9 +81,9 @@ prop_test! {
         if corpus.external {
             return Ok(());
         }
-        let full = compile_schema(&request, &mut control()).expect("full compilation");
+        let full = compile_schema(&request, &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None)).expect("full compilation");
         let relation =
-            compile_schema_relation(&request, &mut control()).expect("relation compilation");
+            compile_schema_relation(&request, &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None)).expect("relation compilation");
         prop_assert_eq!(&relation.compiled.schema_json, &full.compiled.schema_json);
         prop_assert_eq!(&relation.compiled.openapi_json, &full.compiled.openapi_json);
         prop_assert_eq!(relation.key, full.key);
@@ -221,17 +217,38 @@ fn coverage_memory_limit_refuses_below_the_required_bytes_and_admits_at_them() {
 #[test]
 fn compile_path_limit_refuses_below_the_required_bytes_and_admits_at_them() {
     let fixture = restricted_corpus().fixture();
-    let unbounded = compile_schema(&fixture.request(), &mut control()).expect("unbounded compile");
-    let unbounded_relation =
-        compile_schema_relation(&fixture.request(), &mut control()).expect("unbounded relation");
+    let unbounded = compile_schema(
+        &fixture.request(),
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+    )
+    .expect("unbounded compile");
+    let unbounded_relation = compile_schema_relation(
+        &fixture.request(),
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+    )
+    .expect("unbounded relation");
     let documents = unbounded.compiled.schema_json.len() + unbounded.compiled.openapi_json.len();
 
     let attempt = |limit: usize, relation_only: bool| {
         let request = fixture.request().with_coverage_memory_limit(limit);
         if relation_only {
-            compile_schema_relation(&request, &mut control()).err()
+            compile_schema_relation(
+                &request,
+                &mut purrdf_core::CanonicalizationControl::new(
+                    purrdf_core::CANON_CORPUS_POLICY,
+                    None,
+                ),
+            )
+            .err()
         } else {
-            compile_schema(&request, &mut control()).err()
+            compile_schema(
+                &request,
+                &mut purrdf_core::CanonicalizationControl::new(
+                    purrdf_core::CANON_CORPUS_POLICY,
+                    None,
+                ),
+            )
+            .err()
         }
     };
     for relation_only in [false, true] {
@@ -267,7 +284,14 @@ fn compile_path_limit_refuses_below_the_required_bytes_and_admits_at_them() {
         ));
         let at = fixture.request().with_coverage_memory_limit(required);
         if relation_only {
-            let admitted = compile_schema_relation(&at, &mut control()).expect("admitted");
+            let admitted = compile_schema_relation(
+                &at,
+                &mut purrdf_core::CanonicalizationControl::new(
+                    purrdf_core::CANON_CORPUS_POLICY,
+                    None,
+                ),
+            )
+            .expect("admitted");
             assert_eq!(
                 admitted.compiled.schema_json,
                 unbounded.compiled.schema_json
@@ -279,7 +303,14 @@ fn compile_path_limit_refuses_below_the_required_bytes_and_admits_at_them() {
             assert_eq!(admitted.compiled.losses, unbounded.compiled.losses);
             assert_eq!(admitted.key, unbounded_relation.key);
         } else {
-            let admitted = compile_schema(&at, &mut control()).expect("admitted");
+            let admitted = compile_schema(
+                &at,
+                &mut purrdf_core::CanonicalizationControl::new(
+                    purrdf_core::CANON_CORPUS_POLICY,
+                    None,
+                ),
+            )
+            .expect("admitted");
             assert_eq!(
                 admitted.compiled.schema_json,
                 unbounded.compiled.schema_json
@@ -304,7 +335,7 @@ fn compile_refused_at_the_relation_bound_allocates_no_cells() {
     let window = CurrentThreadWindow::open();
     let refused = compile_schema(
         &fixture.request().with_coverage_memory_limit(1 << 20),
-        &mut control(),
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
     )
     .expect_err("a one MiB limit refuses the compile path");
     let refused_peak = window.close().peak_working_bytes;
@@ -317,7 +348,11 @@ fn compile_refused_at_the_relation_bound_allocates_no_cells() {
     ));
 
     let window = CurrentThreadWindow::open();
-    let built = compile_schema(&fixture.request(), &mut control()).expect("unbounded compile");
+    let built = compile_schema(
+        &fixture.request(),
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+    )
+    .expect("unbounded compile");
     let built_peak = window.close().peak_working_bytes;
     drop(built);
     assert!(
@@ -343,7 +378,7 @@ fn shaped_only_limit_counts_only_what_that_mode_allocates() {
     };
     let required_of = |request: SchemaCompileRequest<'_>| match compile_schema_relation(
         &request.with_coverage_memory_limit(0),
-        &mut control(),
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
     ) {
         Err(SchemaCompileError::CoverageMemoryLimit {
             required,
@@ -358,10 +393,14 @@ fn shaped_only_limit_counts_only_what_that_mode_allocates() {
         "a shaped-only build holds no property definitions"
     );
 
-    let unbounded = compile_schema_relation(&shaped(), &mut control()).expect("unbounded");
+    let unbounded = compile_schema_relation(
+        &shaped(),
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+    )
+    .expect("unbounded");
     let admitted = compile_schema_relation(
         &shaped().with_coverage_memory_limit(required),
-        &mut control(),
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
     )
     .expect("a limit at the required bytes admits the shaped-only build");
     assert_eq!(
@@ -372,27 +411,29 @@ fn shaped_only_limit_counts_only_what_that_mode_allocates() {
     assert!(matches!(
         compile_schema_relation(
             &shaped().with_coverage_memory_limit(required - 1),
-            &mut control()
+            &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None)
         ),
         Err(SchemaCompileError::CoverageMemoryLimit { limit, required: again, .. })
             if limit == required - 1 && again == required
     ));
 
     // The dense entry point states its own bytes, and they admit it the same way.
-    let dense_required =
-        match compile_schema(&shaped().with_coverage_memory_limit(0), &mut control()) {
-            Err(SchemaCompileError::CoverageMemoryLimit { required, .. }) => required,
-            other => panic!("a zero limit must refuse the dense build: {other:?}"),
-        };
+    let dense_required = match compile_schema(
+        &shaped().with_coverage_memory_limit(0),
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+    ) {
+        Err(SchemaCompileError::CoverageMemoryLimit { required, .. }) => required,
+        other => panic!("a zero limit must refuse the dense build: {other:?}"),
+    };
     compile_schema(
         &shaped().with_coverage_memory_limit(dense_required),
-        &mut control(),
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
     )
     .expect("a limit at the required bytes admits the dense shaped-only build");
     assert!(matches!(
         compile_schema(
             &shaped().with_coverage_memory_limit(dense_required - 1),
-            &mut control()
+            &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None)
         ),
         Err(SchemaCompileError::CoverageMemoryLimit { .. })
     ));
