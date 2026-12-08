@@ -53,7 +53,7 @@ fn live_segment() -> (Vec<u8>, Vec<FramePosition>) {
         writer.add_blob(&record, Some("text/plain")).unwrap();
         positions.extend(writer.take_frame_positions().unwrap());
     }
-    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut state = purrdf_hash::mix::GOLDEN_GAMMA;
     let large: Vec<u8> = (0..5 << 20)
         .map(|_| {
             state ^= state << 13;
