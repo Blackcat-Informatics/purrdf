@@ -12,7 +12,7 @@ use core::num::NonZeroU64;
 use std::collections::TryReserveError;
 use std::io::{self, Read, Seek, SeekFrom};
 
-use purrdf_lex::cbor::{Limits, StructuralError, StructuralRange, head};
+use purrdf_lex::cbor::{DecodeErrorKind, Limits, StructuralError, StructuralRange, head};
 
 use super::arrival::Arrival;
 use super::content::{Content, ContentChecks, Input, Value};
@@ -104,7 +104,8 @@ pub enum FrameAtError {
     },
     /// The source could not be positioned or read.
     Source(io::Error),
-    /// No complete CBOR item starts at the offset.
+    /// No complete CBOR item of admissible size starts at the offset: the
+    /// bytes are not well-formed CBOR, or the source ends inside the item.
     Structure(StructuralError),
     /// A complete item starts at the offset but it is not a frame envelope.
     NotAFrame,
@@ -230,12 +231,15 @@ impl purrdf_hash::error::StructuredError for FrameAtError {
 /// bytes once. I/O and memory are proportional to the frame, not the segment.
 /// Before anything is allocated the item must be an array of exactly the
 /// envelope's field count, with the payload body, content and signature list
-/// within `capacity.payload.stored_bytes_per_frame` as for a whole read and
-/// every other field within a few thousand bytes; the buffer is therefore at
-/// most three stored limits and a small constant, and the walk itself stops
-/// that far past the offset. Anything else is refused
-/// with [`FrameAtError::NotAFrame`] or [`FrameAtError::Capacity`] without
-/// reserving the declared size. Wrap a slow source in a buffered reader.
+/// within `capacity.payload.stored_bytes_per_frame` and every other field
+/// within a few thousand bytes; the buffer is therefore at most three stored
+/// limits and a small constant, and the walk itself stops that far past the
+/// offset. A whole read elides and shape-checks a content or signature list
+/// longer than the limit, so this call is stricter than a whole read there.
+/// Structural nesting inside the frame is bounded by a fixed 256. Anything
+/// else is refused with [`FrameAtError::NotAFrame`] or
+/// [`FrameAtError::Capacity`] (including an item longer than the walk's
+/// reach) without reserving the declared size. Wrap a slow source in a buffered reader.
 ///
 /// What a successful read does and does not establish is stated on
 /// [`FrameRead`].
@@ -403,7 +407,15 @@ fn frame_bytes<R: Read + Seek>(
         .saturating_add(8 * RESYNC_MAX_BYTES as u64 + 32);
     let scanned = length.min(offset.saturating_add(reach));
     let range = StructuralRange::scan(source, offset, scanned, limits)
-        .map_err(FrameAtError::Structure)?
+        .map_err(|error| {
+            // Truncation at the reach, short of the source's end, means the
+            // item is longer than any frame the capacity admits.
+            if scanned < length && error.kind() == DecodeErrorKind::Truncated {
+                FrameAtError::Capacity(PayloadRefusal::StoredSize(reach))
+            } else {
+                FrameAtError::Structure(error)
+            }
+        })?
         .ok_or(FrameAtError::OutOfRange { offset, length })?;
     let Some(mut children) = range.array(source).map_err(FrameAtError::Structure)? else {
         return Err(FrameAtError::NotAFrame);
@@ -414,9 +426,10 @@ fn frame_bytes<R: Read + Seek>(
             return Err(FrameAtError::NotAFrame);
         }
         let size = child.encoded_len();
-        // The whole read bounds the payload body and the encoded content and
-        // signature list by the stored limit. Every other field of a frame is
-        // a small integer, flag, storage form or digest.
+        // The payload body, the encoded content and the signature list are
+        // bounded by the stored limit; a whole read bounds only the payload
+        // body that strictly. Every other field of a frame is a small
+        // integer, flag, storage form or digest.
         let (measured, limit) = if count == FrameField::Payload as usize {
             (payload_body(size), stored_limit)
         } else if count == FrameField::Content as usize || count == FrameField::Signatures as usize

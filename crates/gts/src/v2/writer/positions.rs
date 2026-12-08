@@ -14,8 +14,10 @@ use crate::v2::FrameType;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FramePosition {
-    /// Byte offset of the frame's first byte in the file the writer writes,
-    /// with the same origin as [`SegmentWriter::position`](crate::v2::SegmentWriter::position).
+    /// Byte offset of the frame's first byte, with the same origin as
+    /// [`SegmentWriter::position`](crate::v2::SegmentWriter::position): the
+    /// segment's first byte for a new writer, even on a sink that already
+    /// holds data, and the start of the file for an appended writer.
     pub offset: u64,
     /// Encoded length of the frame in bytes.
     pub length: u64,

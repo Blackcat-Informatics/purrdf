@@ -447,7 +447,7 @@ fn a_huge_declared_item_count_is_walked_only_as_far_as_a_frame_could_reach() {
     };
     let refused = read_frame_at(&mut source, 0, REGISTRY, capacity, |_, _| {});
     assert!(
-        matches!(refused, Err(FrameAtError::Structure(_))),
+        matches!(refused, Err(FrameAtError::Capacity(_))),
         "{refused:?}"
     );
     assert!(source.read < 64 << 10, "read {} bytes", source.read);
@@ -473,16 +473,15 @@ fn an_offset_inside_a_large_payload_is_refused_without_reserving_the_declared_si
         read: 0,
     };
     let refused = read_frame_at(&mut source, at as u64, REGISTRY, capacity, |_, _| {});
+    // The head declares a string longer than the reach, so the walk stops.
     assert!(
-        matches!(
-            refused,
-            Err(FrameAtError::NotAFrame | FrameAtError::Structure(_))
-        ),
+        matches!(refused, Err(FrameAtError::Capacity(_))),
         "{refused:?}"
     );
     assert!(source.read < 64, "read {} bytes", source.read);
-    // The real frame is beyond the small limit's reach, and reads under the default.
-    // The real frame is over the small limit, and reads under the default.
+
+    // The real 2 MiB frame is longer than the small limit's reach and is a
+    // capacity refusal, not a missing item; it reads once the limit covers it.
     assert!(matches!(
         read_frame_at(
             &mut Cursor::new(&bytes),
@@ -491,14 +490,15 @@ fn an_offset_inside_a_large_payload_is_refused_without_reserving_the_declared_si
             capacity,
             |_, _| {}
         ),
-        Err(FrameAtError::Structure(_))
+        Err(FrameAtError::Capacity(_))
     ));
+    capacity.payload.stored_bytes_per_frame = 2 << 20;
     assert!(
         read_frame_at(
             &mut Cursor::new(&bytes),
             frame.offset,
             REGISTRY,
-            ReadCapacity::default(),
+            capacity,
             |_, _| {},
         )
         .is_ok()
@@ -613,4 +613,59 @@ fn staged_initial_frames_are_recorded_at_the_offset_the_write_lands() {
     .unwrap();
     assert_eq!(writes, 2);
     finish(writer, prior.len());
+}
+
+#[test]
+fn reading_one_pack_costs_the_pack_not_the_segment() {
+    use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
+    use purrdf_gts::v2::{CompactionOutcome, compact};
+
+    // A blob larger than one pack's sixteen MiB bound compacts to several
+    // packs, so the last pack follows more than sixteen MiB of the segment.
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer
+        .add_chunked_blob(&random_bytes(20 << 20), Some("application/octet-stream"))
+        .unwrap();
+    writer.add_commit().unwrap();
+    let source = writer.into_inner();
+    let graph = second(&source);
+    let mut compacted = Vec::new();
+    let outcome = compact(
+        &graph,
+        None,
+        Limit::new(u64::MAX),
+        &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+        &mut compacted,
+    )
+    .unwrap()
+    .outcome;
+    assert!(matches!(outcome, CompactionOutcome::Written(_)));
+
+    let packs: Vec<_> = second(&compacted)
+        .frame_wire
+        .iter()
+        .filter(|frame| frame.frame_type == Some(FrameType::Pack as u64))
+        .map(|frame| (frame.offset as u64, frame.length as u64))
+        .collect();
+    let &(offset, length) = packs.last().unwrap();
+    assert!(packs.len() >= 2 && offset > 16 << 20, "{packs:?}");
+    let mut source = Counting {
+        inner: Cursor::new(&compacted),
+        read: 0,
+    };
+    let read = read_frame_at(
+        &mut source,
+        offset,
+        REGISTRY,
+        ReadCapacity::default(),
+        |_, _| {},
+    )
+    .unwrap();
+    assert_eq!(read.frame_type, FrameType::Pack);
+    assert!(
+        source.read <= 2 * length,
+        "read {} bytes for a {length}-byte pack in a {}-byte segment",
+        source.read,
+        compacted.len()
+    );
 }
