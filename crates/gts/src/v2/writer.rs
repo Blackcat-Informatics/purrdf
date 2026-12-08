@@ -471,8 +471,10 @@ impl<W: Write> SegmentWriter<W> {
     /// Drain the positions of the frames appended since the last call, in
     /// append order.
     ///
-    /// One append call can emit several frames: the frame itself, parity for a
-    /// completed span, and a cadence commit. Returns `None` unless
+    /// One call can emit several frames: the frame itself, parity for a
+    /// completed span, a cadence commit, and, on a writer with a term table, a
+    /// held-back terms frame written ahead of the rows or commit that uses it.
+    /// Returns `None` unless
     /// [`Self::recording_positions`] or [`Self::record_positions`] was called.
     /// Each position's offset has the origin of [`Self::position`] and equals
     /// the offset and length a whole read of the finished file assigns to the
