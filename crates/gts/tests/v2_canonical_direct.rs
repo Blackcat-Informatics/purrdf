@@ -179,6 +179,33 @@ fn a_declared_blob_is_written_without_bytes_and_a_repeated_value_is_refused() {
 }
 
 #[test]
+fn a_declared_blob_is_written_as_a_read_of_the_segment_presents_it() {
+    let name = ValueName::of(b"declared elsewhere");
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_external_blob(name, Some("text/plain")).unwrap();
+    writer.add_commit().unwrap();
+    let segment = writer.into_inner();
+    let ReadGraph::Second(graph) = read(&segment, ReadCapacity::default()).unwrap() else {
+        panic!("the plain segment reads as GTS v2 generation 2");
+    };
+    let CompactionOutcome::Written(pipeline) = compact(
+        &graph,
+        None,
+        Limit::new(u64::MAX),
+        &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+        Vec::new(),
+    )
+    .unwrap()
+    .outcome
+    else {
+        panic!("the declared-blob segment compacts");
+    };
+    let declared = CanonicalBlob::declared(name, vec![Cow::Borrowed("text/plain")]);
+    let direct = with_blobs(&RdfFold::default(), &[declared]).unwrap();
+    assert_eq!(direct, pipeline);
+}
+
+#[test]
 fn blob_media_types_are_written_in_the_order_a_read_gives_them() {
     let bytes: &[u8] = b"media order";
     let mut writer = SegmentWriter::new(Vec::new()).unwrap();

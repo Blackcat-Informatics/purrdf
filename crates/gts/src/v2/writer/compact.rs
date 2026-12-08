@@ -158,8 +158,8 @@ impl<'a> CanonicalBlob<'a> {
 /// would present it.
 ///
 /// # Errors
-/// Returns [`SegmentWriteError::DuplicateBlob`] when two declarations name the
-/// same value, [`SegmentWriteError::IncompleteFold`] when the fold holds a row
+/// Returns [`SegmentWriteError::DuplicateBlob`] when two declarations share a
+/// digest, [`SegmentWriteError::IncompleteFold`] when the fold holds a row
 /// awaiting its terms, and a labelling, allocation, range, or sink failure
 /// otherwise. A sink can contain a partial segment when writing fails.
 pub fn write_canonical_segment<W: Write>(
@@ -176,7 +176,11 @@ pub fn write_canonical_segment<W: Write>(
         .try_reserve_exact(blobs.len())
         .map_err(io::Error::other)?;
     for blob in blobs {
-        let mut media_types = blob.media_types.clone();
+        let mut media_types = Vec::new();
+        media_types
+            .try_reserve_exact(blob.media_types.len())
+            .map_err(io::Error::other)?;
+        media_types.extend(blob.media_types.iter().cloned());
         media_types.sort_unstable_by(|a, b| media_type_order(a, b));
         media_types.dedup();
         entries.push((
