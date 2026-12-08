@@ -1658,6 +1658,15 @@ pub struct MediumPlan {
     /// The zstd level for every zstd-family frame, declared in the catalog
     /// (§8.5 `level?`). Explicit — never derived from the profile name.
     pub zstd_level: Option<i32>,
+    /// How `zstd-rsyncable` payloads are cut into frames and windowed.
+    ///
+    /// The default is 65,536-byte units at the encoder's own window and
+    /// reproduces the output of a plan that has no layout. The layout is not
+    /// declared in the codec catalog, so a reader recovers neither the unit nor
+    /// the window from the bundle. A non-default layout on a chain with no
+    /// zstd-family codec is refused with
+    /// [`GtsEmitError::RsyncableLayoutTransform`].
+    pub rsyncable_layout: purrdf_gts::codec::RsyncableLayout,
 }
 
 impl MediumPlan {
@@ -1667,6 +1676,7 @@ impl MediumPlan {
             dicts: Vec::new(),
             assignment: BTreeMap::new(),
             zstd_level,
+            rsyncable_layout: purrdf_gts::codec::RsyncableLayout::default(),
         }
     }
 
@@ -1844,6 +1854,11 @@ fn emit_held(
             transform: base_chain,
         });
     }
+    if plan.rsyncable_layout != purrdf_gts::codec::RsyncableLayout::default() && !chain_is_zstd {
+        return Err(GtsEmitError::RsyncableLayoutTransform {
+            transform: base_chain,
+        });
+    }
     if !plan.dicts.is_empty() && !chain_is_zstd {
         return Err(GtsEmitError::DictionariesTransform {
             dictionaries: plan.dicts.len(),
@@ -1859,6 +1874,7 @@ fn emit_held(
             ..purrdf_gts::writer::WriterOptions::default()
         },
     )?;
+    writer.set_rsyncable_layout(plan.rsyncable_layout);
     if signing {
         // The exhaustive presence match above sets signing only when all three
         // owned fields are Some; none has been consumed or changed since then.
@@ -2739,6 +2755,70 @@ mod tests {
         assert!(
             matches!(err, GtsEmitError::ZstdLevelTransform { level: 12, transform } if transform == ["identity"])
         );
+    }
+
+    /// A plan's rsyncable layout reaches the written container: each payload
+    /// frame covers the chosen unit, the container reads back to the same graph
+    /// as the default layout, and a layout on a chain with no zstd-family codec
+    /// is refused while the default plan on that chain still emits.
+    #[test]
+    fn a_medium_plan_rsyncable_layout_cuts_the_written_payload_on_its_grid() {
+        use purrdf_gts::codec::{RsyncableLayout, zstd_block_layout};
+        use std::fmt::Write as _;
+
+        const UNIT: usize = 4096;
+        let mut nq = String::new();
+        for i in 0..400 {
+            writeln!(nq, "<https://e/s{i}> <https://e/p> \"object {i}\" .").unwrap();
+        }
+        let emit = |plan: &MediumPlan, chain: &str| {
+            emit_gts_owned(
+                ingest_nq(&nq),
+                "urn:purrdf:profile:layout",
+                Some(vec![chain.to_string()]),
+                Vec::new(),
+                Vec::new(),
+                None,
+                None,
+                None,
+                DEFAULT_RSYNCABLE_THRESHOLD,
+                plan,
+            )
+        };
+        let mut plan = MediumPlan::undicted(None);
+        plan.rsyncable_layout = RsyncableLayout::default()
+            .with_unit(UNIT)
+            .and_then(|layout| layout.with_window_log(27))
+            .expect("a valid layout");
+        let laid_out = emit(&plan, "zstd-rsyncable").expect("emit with a layout");
+        let default = emit(&MediumPlan::undicted(None), "zstd-rsyncable").expect("emit default");
+
+        let (items, _torn) = purrdf_gts::wire::iter_items(&laid_out);
+        let mut payloads = 0;
+        for (_, item) in items.iter().skip(1) {
+            let Value::Map(frame) = item else { continue };
+            let Some(Value::Bytes(data)) = purrdf_gts::wire::map_get(frame, "d") else {
+                continue;
+            };
+            let blocks = zstd_block_layout(data).expect("exact sequence of zstd frames");
+            let (last, full) = blocks.split_last().expect("a payload has a frame");
+            assert!(!full.is_empty(), "the snapshot must span several units");
+            assert!(full.iter().all(|block| block.content_len == UNIT as u64));
+            assert!((1..=UNIT as u64).contains(&last.content_len));
+            payloads += 1;
+        }
+        assert_eq!(payloads, 1, "one snapshot payload frame");
+        assert_ne!(laid_out, default, "the layout changes the payload bytes");
+        let quads = |bytes: &[u8]| purrdf_gts::reader::read(bytes, false, None).quads.len();
+        assert_eq!(quads(&laid_out), 400);
+        assert_eq!(quads(&laid_out), quads(&default));
+
+        let err = emit(&plan, "identity").expect_err("a layout needs a zstd-family chain");
+        assert!(matches!(
+            err,
+            GtsEmitError::RsyncableLayoutTransform { transform } if transform == ["identity"]
+        ));
+        emit(&MediumPlan::undicted(None), "identity").expect("the default plan on identity emits");
     }
 
     /// [`MediumPlan::dist_default`] is likewise gated on the CHAIN it is handed.

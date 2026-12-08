@@ -39,6 +39,7 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 | Close an incrementally written segment with an index | `v2::SegmentWriter::new_indexed(sink)?` (also `new_indexed_with_parity`, `new_indexed_live`), append, then `close_indexed(limit, &mut capacity)`; sparse `read_range` then serves it |
 | Read a few frames of a large generation 2 segment | `v2::SegmentWriter::new_live(sink)?.recording_positions()` then `take_frame_positions()`; later `v2::forward::read_frame_at(&mut source, offset, registry, capacity, emit)` (`read_frame_at_with` and a `FrameDictionary` for terms and row frames) |
 | Compress frames | `FrameOptions { transform, zstd_level, dict, .. }`; `WriterOptions { dicts, zstd_level, .. }` |
+| Larger `zstd-rsyncable` units or window | `Writer::set_rsyncable_layout(RsyncableLayout::default().with_unit(n)?.with_window_log(w)?)` (also on `StreamWriter`; `codec::encode_chain_with_layout`; `MediumPlan::rsyncable_layout` in `purrdf-rdf`) |
 | Reorder for delivery | `compact::compact_streamable(&data, CompactionParams { .. })` with a `DictPlan` / `DictStrategy` |
 | Index for random access | `Writer::add_index`, `add_index_with_mmr` |
 
@@ -210,13 +211,27 @@ explicit trusted-input choice.
   pass over the input. Use `read` only for input you trust.
 - Parallel verification uses more cores and transient memory to cut wall time;
   `read_to_sink` uses one thread and less memory.
+- A larger `zstd-rsyncable` unit gives each frame more history to match against,
+  at the price of coarser delta-transfer granularity: a change re-sends its whole
+  unit. The default stays 65,536 bytes, and its output is byte-identical to the
+  encoder with no layout. Window logs up to 27 are accepted because a reader
+  refuses a larger window; a window above the unit has no effect. Neither setting
+  is declared in the codec catalog, so a reader recovers them only by observing
+  `codec::zstd_block_layout`. On `long_range_payload`, 8 MiB (8,388,608 bytes) of
+  N-Quads-like rows whose subjects and objects recur far beyond 64 KiB, the stored
+  size is 718,140 bytes at the default unit (and at 64 KiB with window log 27),
+  713,504 at 1 MiB, 713,647 at 4 MiB and 717,526 at 4 MiB with window log 27, a
+  gain of at most 0.65 percent on this corpus. Encode time was 13 to 26 ms and
+  decode 9 to 18 ms across the layouts, measured at a load average of about 50,
+  so the timings orient and do not rank; `benches/authoring.rs` reports them.
 - Compression and deterministic dictionary training cost CPU at write time and
   save space and bandwidth; dictionaries help most with many small, similar
   frames.
 - The resource ceilings protect the host and refuse large valid archives; raise
   the specific field, not the whole contract.
 
-The benchmark suites are `benches/authoring.rs` (zstd-rsyncable blocks, `.nq.gz`
+The benchmark suites are `benches/authoring.rs` (zstd-rsyncable blocks and
+layouts, `.nq.gz`
 transport decoding, gzip encoding, snapshot emission, reader allocation counts),
 `benches/v2_streaming.rs` (generation 2 streaming throughput and scratch
 allocation across source read sizes), `benches/v2_native_snapshot.rs` and

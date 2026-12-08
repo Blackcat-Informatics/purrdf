@@ -288,6 +288,12 @@ pub struct StreamWriter<S: FrameSink> {
 }
 
 impl<S: FrameSink> StreamWriter<S> {
+    /// Cut and window every subsequently appended `zstd-rsyncable` payload by
+    /// `layout`; see [`super::Writer::set_rsyncable_layout`].
+    pub fn set_rsyncable_layout(&mut self, layout: crate::codec::RsyncableLayout) {
+        self.enc.rsyncable = layout;
+    }
+
     /// Write the header and start a chain at its id.
     ///
     /// The header reaches the sink in one call. Pass `&mut sink` to keep hold

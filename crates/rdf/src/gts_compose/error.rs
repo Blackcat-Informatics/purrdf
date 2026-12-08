@@ -347,6 +347,12 @@ pub enum GtsEmitError {
         /// The original effective transform chain.
         transform: Vec<String>,
     },
+    /// A non-default `zstd-rsyncable` layout was supplied without a zstd-family
+    /// transform.
+    RsyncableLayoutTransform {
+        /// Effective transform chain.
+        transform: Vec<String>,
+    },
     /// A dictionary-bearing plan omitted an authored frame slot.
     MissingAssignment {
         /// Number of dictionaries pinned by the plan.
@@ -369,6 +375,7 @@ impl StructuredError for GtsEmitError {
         SigningFields { secret_present, kid_present, armor_present } => "gts-emit-signing-fields" { "secret_present" => Boolean(*secret_present), "kid_present" => Boolean(*kid_present), "armor_present" => Boolean(*armor_present) },
         ZstdLevelTransform { level, transform } => "gts-emit-zstd-level-transform" { "level" => Signed(i128::from(*level)), "transform" => List(transform.iter().map(|name| ErrorValue::Text(name))) },
         DictionariesTransform { dictionaries, transform } => "gts-emit-dictionaries-transform" { "dictionaries" => Unsigned(*dictionaries as u128), "transform" => List(transform.iter().map(|name| ErrorValue::Text(name))) },
+        RsyncableLayoutTransform { transform } => "gts-emit-rsyncable-layout-transform" { "transform" => List(transform.iter().map(|name| ErrorValue::Text(name))) },
         MissingAssignment { dictionaries, slot } => "gts-emit-missing-assignment" { "dictionaries" => Unsigned(*dictionaries as u128), "slot" => Record(slot) },
     }
 }
@@ -381,6 +388,7 @@ impl std::fmt::Display for GtsEmitError {
             Self::SigningFields { .. } => f.write_str("signing requires signer_secret, signer_kid, and public_key_armor together (all three or none)"),
             Self::ZstdLevelTransform { level, transform } => write!(f, "the medium plan declares zstd level {:?} but the transform chain {transform:?} carries no zstd-family codec", Some(*level)),
             Self::DictionariesTransform { transform, .. } => write!(f, "the medium plan pins in-band dictionaries but the transform chain {transform:?} carries no zstd-family codec to prime"),
+            Self::RsyncableLayoutTransform { transform } => write!(f, "the medium plan chooses a zstd-rsyncable layout but the transform chain {transform:?} carries no zstd-family codec"),
             Self::MissingAssignment { dictionaries, slot } => write!(f, "the medium plan pins {dictionaries} dictionar(y/ies) but assigns none to {slot:?}; every frame slot needs an explicit DictSelection"),
         }
     }

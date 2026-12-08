@@ -160,6 +160,20 @@ pub enum CodecFailure {
         /// Original dictionary byte count.
         bytes: usize,
     },
+    /// A `zstd-rsyncable` unit size of zero bytes cuts nothing.
+    RsyncableUnit {
+        /// The rejected unit size.
+        unit: usize,
+    },
+    /// A `zstd-rsyncable` window log outside the range a reader accepts.
+    RsyncableWindowLog {
+        /// The rejected window log.
+        window_log: u32,
+        /// Smallest accepted window log.
+        min: u32,
+        /// Largest accepted window log.
+        max: u32,
+    },
 }
 
 impl fmt::Display for CodecFailure {
@@ -190,6 +204,17 @@ impl fmt::Display for CodecFailure {
             Self::UnusedDictionary { .. } => {
                 f.write_str("dict requires a zstd or zstd-rsyncable transform")
             }
+            Self::RsyncableUnit { .. } => {
+                f.write_str("a zstd-rsyncable unit must cover at least one byte")
+            }
+            Self::RsyncableWindowLog {
+                window_log,
+                min,
+                max,
+            } => write!(
+                f,
+                "zstd-rsyncable window log {window_log} is outside {min}..={max}; a reader refuses windows above 2^{max}"
+            ),
         }
     }
 }
@@ -221,5 +246,11 @@ impl purrdf_hash::error::StructuredError for CodecFailure {
         MissingContentSize => "gts-codec-missing-content-size" {},
         UnusedLevel { level } => "gts-codec-unused-level" { "level" => Signed(i128::from(*level)) },
         UnusedDictionary { bytes } => "gts-codec-unused-dictionary" { "bytes" => ByteCount(*bytes as u128) },
+        RsyncableUnit { unit } => "gts-codec-rsyncable-unit" { "unit" => ByteCount(*unit as u128) },
+        RsyncableWindowLog { window_log, min, max } => "gts-codec-rsyncable-window-log" {
+            "window_log" => Unsigned(u128::from(*window_log)),
+            "min" => Unsigned(u128::from(*min)),
+            "max" => Unsigned(u128::from(*max)),
+        },
     }
 }

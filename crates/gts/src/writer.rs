@@ -30,7 +30,7 @@ use purrdf_lex::allocation::{StorageError, string_with_reserve};
 use purrdf_lex::cbor::Value;
 
 use crate::FastMap;
-use crate::codec::{Codec, CodecError, EncodeOptions, encode_chain_source};
+use crate::codec::{Codec, CodecError, EncodeOptions, RsyncableLayout, encode_chain_source};
 use crate::model::{
     AnnotationRow, Graph, Quad, ReifierRow, Suppression, Term, TermKind, Triple3,
     is_literal_direction,
@@ -670,6 +670,8 @@ struct FrameEncoder<M> {
     dicts: BTreeMap<String, Vec<u8>>,
     // The level declared in the zstd-family catalog entries (§8.5 `level?`).
     declared_zstd_level: Option<i32>,
+    // How `zstd-rsyncable` payloads are cut and windowed. Not a header fact.
+    rsyncable: RsyncableLayout,
 }
 
 /// A catalog lookup key: the canonical codec name plus the in-band dictionary
@@ -843,6 +845,7 @@ impl CatalogPlan {
             mode: Infallible,
             dicts: self.dicts,
             declared_zstd_level: self.zstd_level,
+            rsyncable: RsyncableLayout::default(),
         }
     }
 }
@@ -1125,6 +1128,7 @@ impl<M: FrameMode> FrameEncoder<M> {
                         }),
                         dict: dict_bytes,
                     },
+                    self.rsyncable,
                 )?;
             }
             if let Some(encrypt) = encrypt {
@@ -1435,6 +1439,7 @@ impl Writer {
                 mode: Infallible,
                 dicts,
                 declared_zstd_level,
+                rsyncable: RsyncableLayout::default(),
             },
             prev: head,
             buf: Vec::new(),
@@ -1469,6 +1474,7 @@ impl<M: FrameMode> Writer<M> {
                 mode: Hedged { provider },
                 dicts: self.enc.dicts,
                 declared_zstd_level: self.enc.declared_zstd_level,
+                rsyncable: self.enc.rsyncable,
             },
             prev: self.prev,
             buf: self.buf,
@@ -1476,6 +1482,18 @@ impl<M: FrameMode> Writer<M> {
             types: self.types,
             frame_ids: self.frame_ids,
         }
+    }
+
+    /// Cut and window every subsequently appended `zstd-rsyncable` payload by
+    /// `layout`.
+    ///
+    /// The default layout reproduces the writer's output with no layout set.
+    /// The layout is not written to the header or the codec catalog, so it does
+    /// not change the segment's genesis or any earlier frame; a reader decodes
+    /// any layout unchanged and can observe the cut points with
+    /// [`crate::codec::zstd_block_layout`].
+    pub fn set_rsyncable_layout(&mut self, layout: RsyncableLayout) {
+        self.enc.rsyncable = layout;
     }
 
     /// Sign every subsequently appended frame's id with this Ed25519 key (§9.2).
