@@ -82,6 +82,10 @@ impl TypeRuns {
         Ok(())
     }
 
+    pub(super) fn last_code(&self) -> Option<u64> {
+        self.0.last().and_then(|(code, _)| *code)
+    }
+
     pub(super) fn reserve_next(&mut self, frame_type: Option<u64>) -> Result<(), TryReserveError> {
         if self.0.last().is_none_or(|(code, _)| *code != frame_type) {
             self.0.try_reserve(1)?;
