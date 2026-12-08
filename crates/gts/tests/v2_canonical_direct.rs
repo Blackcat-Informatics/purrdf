@@ -9,8 +9,8 @@ use std::borrow::Cow;
 use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_gts::v2::{
     CanonicalBlob, CompactionOutcome, FrameCompression, Line, RdfFold, ReadCapacity, ReadGraph,
-    ReferenceFold, SegmentWriteError, Term, ValueName, compact, read, write_canonical_segment,
-    write_rdf_segment,
+    ReferenceFold, SegmentWriteError, SegmentWriter, Term, ValueName, compact, read,
+    write_canonical_segment, write_rdf_segment,
 };
 
 fn fold(rows: u32) -> RdfFold {
@@ -153,6 +153,21 @@ fn a_declared_blob_is_written_without_bytes_and_a_repeated_value_is_refused() {
         ],
     );
     assert!(matches!(repeated, Err(SegmentWriteError::DuplicateBlob(_))));
+    let same_digest_other_length = ValueName {
+        digest: ValueName::of(bytes).digest,
+        length: bytes.len() as u64 + 1,
+    };
+    let conflicting = with_blobs(
+        &fold,
+        &[
+            CanonicalBlob::stored(bytes, vec![]),
+            CanonicalBlob::declared(same_digest_other_length, vec![]),
+        ],
+    );
+    assert!(matches!(
+        conflicting,
+        Err(SegmentWriteError::DuplicateBlob(_))
+    ));
     let distinct = with_blobs(
         &fold,
         &[
@@ -161,4 +176,38 @@ fn a_declared_blob_is_written_without_bytes_and_a_repeated_value_is_refused() {
         ],
     );
     assert!(distinct.is_ok(), "distinct values are written");
+}
+
+#[test]
+fn blob_media_types_are_written_in_the_order_a_read_gives_them() {
+    let bytes: &[u8] = b"media order";
+    let mut writer = SegmentWriter::new(Vec::new()).unwrap();
+    writer.add_blob(bytes, Some("text/plain")).unwrap();
+    writer.add_blob(bytes, Some("application/json")).unwrap();
+    writer.add_commit().unwrap();
+    let segment = writer.into_inner();
+    let ReadGraph::Second(graph) = read(&segment, ReadCapacity::default()).unwrap() else {
+        panic!("the plain segment reads as GTS v2 generation 2");
+    };
+    let CompactionOutcome::Written(pipeline) = compact(
+        &graph,
+        None,
+        Limit::new(u64::MAX),
+        &mut LabellingCapacity::new(u64::MAX, u64::MAX),
+        Vec::new(),
+    )
+    .unwrap()
+    .outcome
+    else {
+        panic!("the blob segment compacts");
+    };
+    let direct_blob = CanonicalBlob::stored(
+        bytes,
+        vec![
+            Cow::Borrowed("application/json"),
+            Cow::Borrowed("text/plain"),
+        ],
+    );
+    let direct = with_blobs(&RdfFold::default(), &[direct_blob]).unwrap();
+    assert_eq!(direct, pipeline);
 }

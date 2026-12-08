@@ -10,6 +10,7 @@ use purrdf_lex::allocation::try_boxed;
 use crate::FastMap;
 use crate::v2::canonical::{PackRegion, label_constructed_content};
 use crate::v2::parity::Recorder;
+use crate::v2::read::blob::media_type_order;
 use crate::v2::{
     BlobEntry, CanonicalForm, ContentError, ContentLabelling, ContentLabellingRefusal, FileEnd,
     Profile, RdfFold, RdfGraph, ReadFailure, ReadLabellingError, RebuildState, ReferenceFold,
@@ -176,7 +177,7 @@ pub fn write_canonical_segment<W: Write>(
         .map_err(io::Error::other)?;
     for blob in blobs {
         let mut media_types = blob.media_types.clone();
-        media_types.sort_unstable();
+        media_types.sort_unstable_by(|a, b| media_type_order(a, b));
         media_types.dedup();
         entries.push((
             BlobEntry {
@@ -190,7 +191,7 @@ pub fn write_canonical_segment<W: Write>(
     entries.sort_unstable_by_key(|(entry, _)| (entry.name.digest, entry.name.length));
     if let Some(pair) = entries
         .windows(2)
-        .find(|pair| pair[0].0.name == pair[1].0.name)
+        .find(|pair| pair[0].0.name.digest == pair[1].0.name.digest)
     {
         return Err(SegmentWriteError::DuplicateBlob(pair[0].0.name));
     }
