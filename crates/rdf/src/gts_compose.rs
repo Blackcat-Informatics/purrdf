@@ -2767,8 +2767,9 @@ mod tests {
 
     /// A plan's rsyncable layout reaches the written container: each payload
     /// frame covers the chosen unit, the container reads back to the same graph
-    /// as the default layout, and a layout on a chain with no zstd-family codec
-    /// is refused while the default plan on that chain still emits.
+    /// as the default layout, and a layout on a chain the layout does not reach
+    /// (no `zstd-rsyncable`, and not exactly `["zstd"]`, such as `["zstd", "gzip"]`
+    /// or `["identity"]`) is refused while the default plan on that chain still emits.
     #[test]
     fn a_medium_plan_rsyncable_layout_cuts_the_written_payload_on_its_grid() {
         use purrdf_gts::codec::{RsyncableLayout, zstd_block_layout};
