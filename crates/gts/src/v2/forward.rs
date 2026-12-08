@@ -45,6 +45,7 @@ pub use arrival::{Arrival, ArrivalFinality, ArrivalKind, ArrivalStatus, OpenKind
 pub use blob_archive::{BlobArchiveError, read_committed_blob};
 pub use content::{ContentChecks, Value};
 pub use dictionary::{ResolvedTerm, TermValue};
+pub use frame_at::{FrameAtError, FrameDictionary, FrameRead, read_frame_at, read_frame_at_with};
 pub use index::{Claim, PrefixClaim};
 pub use opener::{OpenerState, SegmentOpener};
 pub use result::{
@@ -67,6 +68,7 @@ mod blob_archive;
 mod chain;
 mod content;
 mod dictionary;
+mod frame_at;
 mod index;
 mod offsets;
 mod opener;

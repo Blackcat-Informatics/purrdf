@@ -35,6 +35,7 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 | Write a log | `writer::Writer` (`add_quads`, `add_blob_owned`, `add_blob_transformed`, `into_bytes`) |
 | Write a stream to a sink | `v2::SegmentWriter::new(sink)` (also `new_with_parity`, `new_live`) |
 | Compress live generation 2 frames | `v2::SegmentWriter::new_live(sink)?.compressed(v2::FrameCompression::level(3)?)` (also on `new`, `new_with_parity`) |
+| Read a few frames of a large generation 2 segment | `v2::SegmentWriter::new_live(sink)?.recording_positions()` then `take_frame_positions()`; later `v2::forward::read_frame_at(&mut source, offset, registry, capacity, emit)` (`read_frame_at_with` and a `FrameDictionary` for terms and row frames) |
 | Compress frames | `FrameOptions { transform, zstd_level, dict, .. }`; `WriterOptions { dicts, zstd_level, .. }` |
 | Reorder for delivery | `compact::compact_streamable(&data, CompactionParams { .. })` with a `DictPlan` / `DictStrategy` |
 | Index for random access | `Writer::add_index`, `add_index_with_mmr` |
@@ -84,6 +85,19 @@ explicit trusted-input choice.
   68 ms. The bench reports allocations for the one-shot compressor and for the
   writer, but those rows measure different work, so this guide makes no claim
   that compressor reuse lowers allocations.
+
+- **Read selected frames by recorded offset.** A holder that records frame
+  positions as it writes (`SegmentWriter::recording_positions`, drained with
+  `take_frame_positions`) can keep its own look-aside index and read a frame
+  back with `v2::forward::read_frame_at` instead of reading the segment around
+  it. The call walks the CBOR heads of the one item to find its extent (string
+  bodies are skipped by seek) and then reads exactly those bytes, so I/O and
+  memory follow the frame; on the `v2_frame_positions` test a blob frame in a
+  5 MiB segment costs at most three times its own length in bytes read.
+  Recording keeps one 24-byte entry per frame until drained and nothing when
+  not enabled; the writer always counts bytes, which costs one addition per
+  frame. The read verifies the frame's own digests only; chain position, commit
+  coverage and segment findings still need a read of the segment.
 
 ## Minimum memory
 
