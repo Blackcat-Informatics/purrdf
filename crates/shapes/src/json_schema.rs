@@ -1320,7 +1320,12 @@ impl<'a> SchemaCompileRequest<'a> {
     /// provenance (a dense report row holds its class IRI and its own copy of
     /// its provenance, and a sparse or relation-only cell holds one
     /// [`SchemaCoverageDecision`] beside the distinct provenance records
-    /// stored once) and an upper bound of each cell's property definition.
+    /// stored once), a conservative count of each cell's property definition
+    /// (its names, ranges, datatype set, owners and restrictions, in the node
+    /// capacity of the maps that hold them), the status map, and in the sparse
+    /// form its exception rows and second provenance table. The count does
+    /// not cover the class bodies, restriction fragments and facts the build
+    /// derives beside the cells.
     /// [`compile_schema`] and [`compile_schema_relation`] add an estimate of
     /// the schema they emit, taken after the relation is built; see
     /// [`SchemaCompileError::CoverageMemoryLimit`]. A request without a limit
@@ -1389,7 +1394,9 @@ impl<'a> SchemaCompileRequest<'a> {
     /// # Errors
     ///
     /// Returns a typed error for malformed OWL/RDFS expressions, contradictory
-    /// property kinds/ranges, or a fixed resource ceiling breach.
+    /// property kinds/ranges, or a fixed resource ceiling breach, and
+    /// [`SchemaCompileError::CoverageMemoryLimit`] when the request states a
+    /// memory limit the relation exceeds.
     pub fn coverage_report(&self) -> Result<SchemaCoverageReport, SchemaCompileError> {
         Ok(crate::schema_surface::build(self)?.report)
     }
@@ -1399,8 +1406,11 @@ impl<'a> SchemaCompileRequest<'a> {
     /// distinct provenance record stored once.
     ///
     /// [`SchemaSparseCoverageReport::expand`] yields exactly
-    /// [`Self::coverage_report`]'s report. Memory is bounded by the request's
-    /// [`Self::coverage_memory_limit`] before anything is allocated.
+    /// [`Self::coverage_report`]'s report. The relation is counted against the
+    /// request's [`Self::coverage_memory_limit`] before any cell or report row
+    /// is allocated. The count reads the property facts, the provenance
+    /// table, the per-property plans and the class facts, which are allocated
+    /// before it and which the limit does not bound.
     ///
     /// # Errors
     ///
@@ -1425,7 +1435,9 @@ impl<'a> SchemaCompileRequest<'a> {
     /// # Errors
     ///
     /// Returns a typed error for malformed OWL/RDFS expressions, contradictory
-    /// property kinds/ranges, or a fixed resource ceiling breach.
+    /// property kinds/ranges, or a fixed resource ceiling breach, and
+    /// [`SchemaCompileError::CoverageMemoryLimit`] when the request states a
+    /// memory limit the relation exceeds.
     pub fn class_expression_report(
         &self,
     ) -> Result<SchemaClassExpressionReport, SchemaCompileError> {
@@ -1827,7 +1839,10 @@ pub fn compile(shapes: &Shapes, ns: &Namespaces) -> Result<CompiledSchema, Schem
 ///
 /// Returns a typed error for unsafe canonicalization, malformed/contradictory
 /// ontology axioms, fixed resource ceiling breaches, schema key collisions, or
-/// a pattern that cannot be emitted faithfully.
+/// a pattern that cannot be emitted faithfully, and
+/// [`SchemaCompileError::CoverageMemoryLimit`] when the request states a memory
+/// limit that the relation, or the estimate of the schema emitted from it,
+/// exceeds.
 pub fn compile_schema(
     request: &SchemaCompileRequest<'_>,
     control: &mut purrdf_core::CanonicalizationControl<'_>,
@@ -1843,7 +1858,10 @@ pub fn compile_schema(
 ///
 /// # Errors
 ///
-/// As [`compile_schema`].
+/// As [`compile_schema`], including
+/// [`SchemaCompileError::CoverageMemoryLimit`] when the request states a
+/// memory limit that the relation, or the estimate of the schema emitted from
+/// it, exceeds.
 pub fn compile_schema_with_class_expressions(
     request: &SchemaCompileRequest<'_>,
     control: &mut purrdf_core::CanonicalizationControl<'_>,

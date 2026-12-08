@@ -10,7 +10,8 @@
 
 use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_shapes::json_schema::{
-    SchemaCompileError, SchemaCompileRequest, compile_schema, compile_schema_relation,
+    SchemaCompileError, SchemaCompileRequest, SchemaSurfaceMode, compile_schema,
+    compile_schema_relation,
 };
 use purrdf_testkit::prop::prelude::*;
 
@@ -36,9 +37,10 @@ fn arb_corpus() -> impl Strategy<Value = Corpus> {
             prop::collection::vec((0_usize..16, 0_usize..16), 0..9),
             prop::collection::vec(any::<bool>(), classes),
             any::<bool>(),
+            any::<bool>(),
         )
             .prop_map(
-                |(classes, properties, parents, domains, restrictions, shaped, external)| Corpus {
+                |(
                     classes,
                     properties,
                     parents,
@@ -46,6 +48,16 @@ fn arb_corpus() -> impl Strategy<Value = Corpus> {
                     restrictions,
                     shaped,
                     external,
+                    datatype_range,
+                )| Corpus {
+                    classes,
+                    properties,
+                    parents,
+                    domains,
+                    restrictions,
+                    shaped,
+                    external,
+                    datatype_range,
                 },
             )
     })
@@ -120,6 +132,7 @@ fn restricted_corpus() -> Corpus {
         restrictions: vec![(0, 0), (1, 1), (2, 0), (3, 3), (5, 1)],
         shaped: vec![true, false, false, true, false, false],
         external: false,
+        datatype_range: false,
     }
 }
 
@@ -311,4 +324,76 @@ fn compile_refused_at_the_relation_bound_allocates_no_cells() {
         refused_peak.saturating_mul(20) < built_peak,
         "the refusal builds no cells: peak {refused_peak} against {built_peak}"
     );
+}
+
+/// A shaped-only build never admits an unshaped property into a class, so its
+/// count holds no property definitions: the limit at its own required size is
+/// admitted and one byte under is refused, and the same request in the
+/// ontology-complete mode, which does build the definitions, needs more.
+#[test]
+fn shaped_only_limit_counts_only_what_that_mode_allocates() {
+    let fixture = restricted_corpus().fixture();
+    let shaped = || {
+        SchemaCompileRequest::new(
+            &fixture.shapes,
+            &fixture.namespaces,
+            fixture.ontology.as_ref(),
+            SchemaSurfaceMode::ShapedOnly,
+        )
+    };
+    let required_of = |request: SchemaCompileRequest<'_>| match compile_schema_relation(
+        &request.with_coverage_memory_limit(0),
+        &mut control(),
+    ) {
+        Err(SchemaCompileError::CoverageMemoryLimit {
+            required,
+            emission_bytes: 0,
+            ..
+        }) => required,
+        other => panic!("a zero limit must refuse the relation: {other:?}"),
+    };
+    let required = required_of(shaped());
+    assert!(
+        required < required_of(fixture.request()),
+        "a shaped-only build holds no property definitions"
+    );
+
+    let unbounded = compile_schema_relation(&shaped(), &mut control()).expect("unbounded");
+    let admitted = compile_schema_relation(
+        &shaped().with_coverage_memory_limit(required),
+        &mut control(),
+    )
+    .expect("a limit at the required bytes admits the shaped-only build");
+    assert_eq!(
+        admitted.compiled.schema_json,
+        unbounded.compiled.schema_json
+    );
+    assert_eq!(admitted.key, unbounded.key);
+    assert!(matches!(
+        compile_schema_relation(
+            &shaped().with_coverage_memory_limit(required - 1),
+            &mut control()
+        ),
+        Err(SchemaCompileError::CoverageMemoryLimit { limit, required: again, .. })
+            if limit == required - 1 && again == required
+    ));
+
+    // The dense entry point states its own bytes, and they admit it the same way.
+    let dense_required =
+        match compile_schema(&shaped().with_coverage_memory_limit(0), &mut control()) {
+            Err(SchemaCompileError::CoverageMemoryLimit { required, .. }) => required,
+            other => panic!("a zero limit must refuse the dense build: {other:?}"),
+        };
+    compile_schema(
+        &shaped().with_coverage_memory_limit(dense_required),
+        &mut control(),
+    )
+    .expect("a limit at the required bytes admits the dense shaped-only build");
+    assert!(matches!(
+        compile_schema(
+            &shaped().with_coverage_memory_limit(dense_required - 1),
+            &mut control()
+        ),
+        Err(SchemaCompileError::CoverageMemoryLimit { .. })
+    ));
 }

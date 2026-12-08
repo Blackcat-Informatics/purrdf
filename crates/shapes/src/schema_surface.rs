@@ -3519,15 +3519,37 @@ fn most_common_decision(decisions: &[SchemaCoverageDecision]) -> Option<SchemaCo
     best.map(|(decision, _)| decision)
 }
 
+/// The most bytes the nodes of a `BTreeMap` or `BTreeSet` of `entries` entries,
+/// each `entry_size` bytes inline, can hold. A node holds at most eleven
+/// entries and every node but the root holds at least five, so there are at
+/// most `entries / 5 + 1` leaves; the internal nodes above them number at most
+/// a fifth of the leaves plus one per level, and an internal node also holds
+/// twelve child pointers. An empty collection allocates nothing.
+fn btree_node_bytes(entries: usize, entry_size: usize) -> usize {
+    if entries == 0 {
+        return 0;
+    }
+    let leaf = entry_size.saturating_mul(11).saturating_add(16);
+    let internal = leaf.saturating_add(12 * size_of::<usize>());
+    let leaves = entries / 5 + 1;
+    let internals = if leaves > 1 { leaves / 5 + 12 } else { 0 };
+    leaves
+        .saturating_mul(leaf)
+        .saturating_add(internals.saturating_mul(internal))
+}
+
 /// Intern every provenance record the cells reference, count the cells, and
 /// refuse a build whose coverage relation exceeds the caller's memory limit,
 /// all before any cell, row or per-property vector is allocated.
 ///
-/// The size is the fixed bytes of the cells of the requested form plus the
-/// provenance bytes they hold: under [`CoverageForm::Dense`] each row is a
-/// [`SchemaClassPropertyCoverage`] with its own class IRI and its own copy of
-/// its provenance, and under the other forms each cell is one
-/// [`SchemaCoverageDecision`] referencing the shared records.
+/// The size is a conservative count of what the relation's build allocates for
+/// the requested form: the cells, the provenance they hold, the property
+/// definitions an ontology-complete build admits (with the node capacity of
+/// the maps that hold them), the status map and the report rows. Under
+/// [`CoverageForm::Dense`] each row is a [`SchemaClassPropertyCoverage`] with
+/// its own class IRI and its own copy of its provenance, and under the other
+/// forms each cell is one [`SchemaCoverageDecision`] referencing the shared
+/// records.
 #[allow(
     clippy::too_many_arguments,
     reason = "the facts the size of one relation is read from, passed as borrowed views"
@@ -3536,6 +3558,8 @@ fn plan_coverage<'a>(
     request: &SchemaCompileRequest<'_>,
     form: CoverageForm,
     properties: &BTreeMap<String, PropertyFacts>,
+    datatypes: &BTreeSet<String>,
+    prior_datatypes: &BTreeSet<String>,
     eligible_classes: &[String],
     class_facts_by_index: &[Option<&'a ClassExpressionFacts<'a>>],
     external_shaped_classes: &[&str],
@@ -3561,21 +3585,71 @@ fn plan_coverage<'a>(
     let mut external_iri_bytes = 0_usize;
     let mut cell_provenance_bytes = 0_usize;
     let mut definition_bytes = 0_usize;
+    let mut status_entries = 0_usize;
+    let mut status_bytes = 0_usize;
+    let mut report_property_bytes = 0_usize;
+    // Only an ontology-complete build admits an unshaped property into a class
+    // definition; a shaped-only build allocates no property definition.
+    let defines = request.mode() == SchemaSurfaceMode::OntologyComplete;
     for (property_iri, facts) in properties {
         // What each cell's property definition holds, for every cell as if it
-        // were included: its own entry and IRI, its ranges (and the datatypes
-        // named in them), and below, its restrictions and owner names.
-        let ranges_bytes = facts.ranges.iter().try_fold(0_usize, |sum, range| {
-            input_count(
-                "coverage definition bytes",
-                sum.checked_add(range.expression.clone_bytes()),
-            )
-        })?;
-        let property_definition_bytes = input_count(
-            "coverage definition bytes",
-            size_of::<(String, SurfaceProperty)>()
-                .checked_add(property_iri.len().saturating_mul(2))
-                .and_then(|bytes| bytes.checked_add(ranges_bytes.saturating_mul(2))),
+        // were included: its key and IRI, its ranges, the datatypes named in
+        // them, and below, its restrictions and owner names. The entry slots
+        // of a class's property map are counted as map nodes after the loop.
+        let (property_definition_bytes, property_report_bytes) = {
+            let ranges_bytes = facts.ranges.iter().try_fold(0_usize, |sum, range| {
+                input_count(
+                    "coverage definition bytes",
+                    sum.checked_add(range.expression.clone_bytes()),
+                )
+            })?;
+            let mut named = BTreeSet::new();
+            for range in &facts.ranges {
+                range.expression.named_members(&mut named);
+            }
+            if facts.kind() == OntologyPropertyKind::Object {
+                named.retain(|iri| prior_datatypes.contains(iri));
+            } else {
+                named.retain(|iri| datatypes.contains(iri));
+            }
+            // A non-empty set allocates at least one node, whatever its size.
+            let datatype_bytes = if named.is_empty() {
+                0
+            } else {
+                named.iter().fold(
+                    btree_node_bytes(named.len(), size_of::<String>()),
+                    |sum, iri| sum.saturating_add(iri.len()),
+                )
+            };
+            let definition = if defines {
+                input_count(
+                    "coverage definition bytes",
+                    property_iri
+                        .len()
+                        .saturating_mul(2)
+                        .checked_add(ranges_bytes)
+                        .and_then(|bytes| bytes.checked_add(datatype_bytes)),
+                )?
+            } else {
+                0
+            };
+            let declarations = facts.declarations.iter().fold(0_usize, |sum, declaration| {
+                sum.saturating_add(size_of::<String>() + declaration.len())
+            });
+            let report = if form == CoverageForm::Relation {
+                0
+            } else {
+                size_of::<SchemaPropertyCoverage>()
+                    .max(size_of::<SchemaSparsePropertyCoverage>())
+                    .saturating_add(property_iri.len())
+                    .saturating_add(declarations)
+                    .saturating_add(size_of::<SchemaCoverageStatus>() * 8)
+            };
+            (definition, report)
+        };
+        report_property_bytes = input_count(
+            "coverage report row bytes",
+            report_property_bytes.checked_add(property_report_bytes),
         )?;
         // One property template per property clones the definition once more.
         definition_bytes = input_count(
@@ -3585,7 +3659,7 @@ fn plan_coverage<'a>(
         let base_record = base_provenance(facts);
         let base = table.intern(base_record.clone())?;
         let mut owned: BTreeMap<&[&str], SchemaProvenanceId> = BTreeMap::new();
-        for expressions in class_facts_by_index {
+        for (class_index, expressions) in class_facts_by_index.iter().enumerate() {
             let owners: &[&str] = expressions
                 .and_then(|expressions| expressions.restriction_owners.get(property_iri.as_str()))
                 .map_or(&[], Vec::as_slice);
@@ -3608,23 +3682,40 @@ fn plan_coverage<'a>(
                 "coverage provenance bytes",
                 cell_provenance_bytes.checked_add(table.record_bytes(id)),
             )?;
-            let owners_bytes = owners.iter().fold(0_usize, |sum, owner| {
-                sum.saturating_add(size_of::<String>() + owner.len())
-            });
-            let restrictions_bytes = expressions
-                .and_then(|expressions| expressions.restrictions.get(property_iri.as_str()))
-                .map_or(0_usize, |set| {
-                    set.iter().fold(0_usize, |sum, restriction| {
-                        sum.saturating_add(restriction.clone_bytes())
-                    })
+            if defines {
+                let owners_bytes = owners.iter().fold(0_usize, |sum, owner| {
+                    sum.saturating_add(size_of::<String>() + owner.len())
                 });
-            definition_bytes = input_count(
-                "coverage definition bytes",
-                definition_bytes
-                    .checked_add(property_definition_bytes)
-                    .and_then(|bytes| bytes.checked_add(owners_bytes))
-                    .and_then(|bytes| bytes.checked_add(restrictions_bytes)),
-            )?;
+                let restrictions_bytes = expressions
+                    .and_then(|expressions| expressions.restrictions.get(property_iri.as_str()))
+                    .map_or(0_usize, |set| {
+                        set.iter().fold(0_usize, |sum, restriction| {
+                            sum.saturating_add(size_of::<Restriction>())
+                                .saturating_add(restriction.clone_bytes())
+                        })
+                    });
+                definition_bytes = input_count(
+                    "coverage definition bytes",
+                    definition_bytes
+                        .checked_add(property_definition_bytes)
+                        .and_then(|bytes| bytes.checked_add(owners_bytes))
+                        .and_then(|bytes| bytes.checked_add(restrictions_bytes)),
+                )?;
+            }
+            // A class that mentions the property in an anonymous expression
+            // keeps its status under the pair of names.
+            if expressions
+                .is_some_and(|expressions| expressions.mentioned.contains(property_iri.as_str()))
+            {
+                status_entries =
+                    input_count("coverage status entries", status_entries.checked_add(1))?;
+                status_bytes = input_count(
+                    "coverage status bytes",
+                    status_bytes
+                        .checked_add(property_iri.len())
+                        .and_then(|bytes| bytes.checked_add(eligible_classes[class_index].len())),
+                )?;
+            }
         }
         for &class_iri in external_shaped_classes {
             if shape_classes[class_iri]
@@ -3685,9 +3776,67 @@ fn plan_coverage<'a>(
             table.bytes,
         ),
     };
+    // The property map of each class and the template map are B-trees of
+    // `(String, SurfaceProperty)`; the status map is a B-tree of name pairs.
+    let definition_nodes = if defines {
+        let entry = size_of::<(String, SurfaceProperty)>();
+        btree_node_bytes(properties.len(), entry)
+            .saturating_mul(eligible_classes.len())
+            .saturating_add(btree_node_bytes(properties.len(), entry))
+    } else {
+        0
+    };
+    let status_nodes = if status_entries == 0 {
+        0
+    } else {
+        btree_node_bytes(
+            status_entries,
+            size_of::<((String, String), SchemaCoverageStatus)>(),
+        )
+    };
+    // The sparse form keeps an exception row for every cell in the worst case
+    // (a row vector grows to twice its length) and a second copy of the
+    // provenance table and class list beside the relation's own.
+    let sparse_bytes = if form == CoverageForm::Sparse {
+        let rows = cells
+            .saturating_mul(size_of::<SchemaSparseClassCoverage>())
+            .saturating_mul(2);
+        let iris = properties
+            .len()
+            .saturating_mul(eligible_iri_bytes)
+            .saturating_add(external_iri_bytes);
+        let classes = eligible_classes
+            .len()
+            .saturating_mul(size_of::<SchemaCoverageClass>())
+            .saturating_add(eligible_iri_bytes);
+        rows.saturating_add(iris)
+            .saturating_add(classes)
+            .saturating_add(table.bytes)
+            .saturating_add(
+                table
+                    .records
+                    .len()
+                    .saturating_mul(size_of::<Vec<SchemaCoverageProvenance>>()),
+            )
+    } else {
+        0
+    };
+    // Each distinct record also holds its vector header, size and order slot.
+    let table_overhead = table.records.len().saturating_mul(
+        2 * (size_of::<Vec<SchemaCoverageProvenance>>()
+            + size_of::<usize>()
+            + size_of::<SchemaProvenanceId>()),
+    );
     let fixed = input_count(
         "coverage relation bytes",
-        cell_bytes.checked_add(definition_bytes),
+        cell_bytes
+            .checked_add(definition_bytes)
+            .and_then(|bytes| bytes.checked_add(definition_nodes))
+            .and_then(|bytes| bytes.checked_add(status_bytes))
+            .and_then(|bytes| bytes.checked_add(status_nodes))
+            .and_then(|bytes| bytes.checked_add(report_property_bytes))
+            .and_then(|bytes| bytes.checked_add(sparse_bytes))
+            .and_then(|bytes| bytes.checked_add(table_overhead)),
     )?;
     let required = input_count(
         "coverage relation bytes",
@@ -4363,6 +4512,8 @@ fn assemble_surface(
         request,
         form,
         &properties,
+        &datatypes,
+        &prior_datatypes,
         &eligible_classes,
         &class_facts_by_index,
         &external_shaped_classes,

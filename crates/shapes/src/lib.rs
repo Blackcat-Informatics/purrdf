@@ -71,6 +71,10 @@ pub mod rules;
 mod schema_catalog;
 pub mod schema_import;
 mod schema_surface;
+#[cfg(test)]
+extern crate self as purrdf_shapes;
+#[cfg(test)]
+mod schema_surface_bound;
 pub mod scope_binding;
 pub mod shape_union;
 pub mod shapes;

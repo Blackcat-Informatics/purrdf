@@ -52,6 +52,10 @@ pub struct Corpus {
     pub shaped: Vec<bool>,
     /// Whether a shape targets a class outside the caller namespace.
     pub external: bool,
+    /// Whether every property is a datatype property whose range is one
+    /// declared datatype, so each cell's property definition holds a datatype
+    /// set.
+    pub datatype_range: bool,
 }
 
 /// The parsed inputs of one [`Corpus`].
@@ -80,6 +84,7 @@ impl Corpus {
                 .collect(),
             shaped: vec![false; classes],
             external: false,
+            datatype_range: false,
         }
     }
 
@@ -121,7 +126,17 @@ impl Corpus {
                 );
             }
         }
+        if self.datatype_range {
+            let _ = writeln!(ontology, "ex:Code a rdfs:Datatype .");
+        }
         for property in 0..self.properties {
+            if self.datatype_range {
+                let _ = writeln!(
+                    ontology,
+                    "ex:property{property:04} a owl:DatatypeProperty ; rdfs:range ex:Code ."
+                );
+                continue;
+            }
             let _ = write!(ontology, "ex:property{property:04} a owl:ObjectProperty");
             if let Some(Some(domain)) = self.domains.get(property) {
                 let _ = write!(
