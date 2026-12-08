@@ -1059,6 +1059,7 @@ and an identical warm-up remain outside each process-local allocation window.
 | `crates/shapes/benches/pydantic_package.rs` | shapes.pydantic-emit |
 | `crates/shapes/benches/rules_divergence.rs` | datalog.relation-contains, datalog.gallop-leapfrog |
 | `crates/shapes/benches/schema_surface.rs` | shapes.schema-compile |
+| `crates/shapes/benches/schema_surface_alloc.rs` | shapes.schema-compile |
 | `crates/shapes/benches/shacl_class_target_counts.rs` | shapes.path-eval, shapes.finish-report |
 | `crates/shapes/benches/shacl_product_alloc.rs` | shapes.path-eval, shapes.finish-report |
 | `crates/shapes/benches/shacl_product_reuse.rs` | shapes.path-eval, shapes.finish-report |

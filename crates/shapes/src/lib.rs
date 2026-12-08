@@ -71,6 +71,10 @@ pub mod rules;
 mod schema_catalog;
 pub mod schema_import;
 mod schema_surface;
+#[cfg(test)]
+extern crate self as purrdf_shapes;
+#[cfg(test)]
+mod schema_surface_bound;
 pub mod scope_binding;
 pub mod shape_union;
 pub mod shapes;
@@ -105,10 +109,13 @@ pub use json_schema::{
     NamespaceContext, NamespaceError, Namespaces, SchemaClassExpressionAxiom,
     SchemaClassExpressionCoverage, SchemaClassExpressionReport, SchemaClassPropertyCoverage,
     SchemaCompilation, SchemaCompilationInput, SchemaCompilationKey, SchemaCompileError,
-    SchemaCompileRequest, SchemaCoveragePrecision, SchemaCoverageProvenance, SchemaCoverageReport,
-    SchemaCoverageStatus, SchemaExpressionComponent, SchemaExpressionOutcome,
-    SchemaPropertyCoverage, SchemaSurfaceMode, ValueVocab, ValueVocabProjection, compile_schema,
-    compile_schema_with_class_expressions, compile_with_value_vocab,
+    SchemaCompileRequest, SchemaCoverageClass, SchemaCoverageDecision, SchemaCoveragePrecision,
+    SchemaCoverageProvenance, SchemaCoverageReport, SchemaCoverageStatus,
+    SchemaExpressionComponent, SchemaExpressionOutcome, SchemaPropertyCoverage, SchemaProvenanceId,
+    SchemaRelationCompilation, SchemaSparseClassCoverage, SchemaSparseCoverageReport,
+    SchemaSparsePropertyCoverage, SchemaSurfaceMode, ValueVocab, ValueVocabProjection,
+    compile_schema, compile_schema_relation, compile_schema_with_class_expressions,
+    compile_with_value_vocab,
 };
 pub use linkml::{
     LinkmlConfig, LinkmlDocument, LinkmlError, LinkmlPackage, LinkmlSlotDiagnostic,
