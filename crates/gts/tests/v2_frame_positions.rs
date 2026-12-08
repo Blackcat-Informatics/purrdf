@@ -14,9 +14,9 @@ use purrdf_gts::v2::forward::{
     Event, FrameAtError, FrameDictionary, Stream, read_frame_at, read_frame_at_with,
 };
 use purrdf_gts::v2::{
-    CheckedAppend, FrameCompression, FrameField, FramePosition, FrameType, Item, RdfGraph,
-    ReadCapacity, ReadGraph, ReadLimits, SegmentWriteError, SegmentWriter, SignatureInputs,
-    append_checked, read,
+    CheckedAppend, FrameCompression, FrameField, FramePosition, FrameType, Item, LiveLine,
+    LiveTerm, RdfGraph, ReadCapacity, ReadGraph, ReadLimits, SegmentWriteError, SegmentWriter,
+    SignatureInputs, TermTableBound, append_checked, read,
 };
 
 #[path = "support/log_records.rs"]
@@ -98,6 +98,67 @@ fn writer_positions_equal_the_positions_a_whole_read_assigns() {
             .unwrap()
             .take_frame_positions()
             .is_none()
+    );
+}
+
+/// A live segment written through a bounded term table with recorded
+/// positions: a 64-term bound resets the table as the vocabulary grows, so
+/// terms are defined again, and every batch writes its own terms frame.
+fn term_table_segment() -> (Vec<u8>, Vec<FramePosition>) {
+    let bound = TermTableBound::new(
+        NonZeroUsize::new(64).unwrap(),
+        NonZeroUsize::new(1 << 20).unwrap(),
+    );
+    let mut writer = SegmentWriter::new_live(Vec::new())
+        .unwrap()
+        .recording_positions()
+        .with_term_table(bound)
+        .unwrap();
+    let mut positions = Vec::new();
+    for batch in 0..100 {
+        let subject = format!("https://example.org/s{batch}");
+        let s = writer.intern_term(&LiveTerm::Iri(&subject)).unwrap();
+        let p = writer
+            .intern_term(&LiveTerm::Iri("https://example.org/p"))
+            .unwrap();
+        let o = writer
+            .intern_term(&LiveTerm::Iri("https://example.org/o"))
+            .unwrap();
+        writer
+            .add_lines(&[LiveLine::Quad([s, p, o], None)])
+            .unwrap();
+        positions.extend(writer.take_frame_positions().unwrap());
+    }
+    writer.add_commit().unwrap();
+    positions.extend(writer.take_frame_positions().unwrap());
+    assert!(
+        writer.term_table_resets() > 0,
+        "the vocabulary exceeds the bound, so the table resets"
+    );
+    (writer.into_inner(), positions)
+}
+
+#[test]
+fn a_term_table_writer_reports_the_frames_a_whole_read_assigns() {
+    let (bytes, positions) = term_table_segment();
+    let graph = second(&bytes);
+    let whole: Vec<_> = graph
+        .frame_wire
+        .iter()
+        .map(|frame| (frame.offset as u64, frame.length as u64, frame.frame_type))
+        .collect();
+    let written: Vec<_> = positions
+        .iter()
+        .map(|frame| (frame.offset, frame.length, Some(frame.frame_type as u64)))
+        .collect();
+    assert_eq!(written, whole);
+    assert!(
+        positions
+            .iter()
+            .filter(|frame| frame.frame_type == FrameType::Terms)
+            .count()
+            > 1,
+        "every batch defines a new term, so each batch writes its own terms frame"
     );
 }
 

@@ -35,6 +35,7 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 | Write a log | `writer::Writer` (`add_quads`, `add_blob_owned`, `add_blob_transformed`, `into_bytes`) |
 | Write a stream to a sink | `v2::SegmentWriter::new(sink)` (also `new_with_parity`, `new_live`) |
 | Compress live generation 2 frames | `v2::SegmentWriter::new_live(sink)?.compressed(v2::FrameCompression::level(3)?)` (also on `new`, `new_with_parity`) |
+| Append rows over a repeating vocabulary | `v2::SegmentWriter::new_live(sink)?.with_term_table(v2::TermTableBound::new(terms, bytes))?`, then `intern_term` and `add_lines` |
 | Read a few frames of a large generation 2 segment | `v2::SegmentWriter::new_live(sink)?.recording_positions()` then `take_frame_positions()`; later `v2::forward::read_frame_at(&mut source, offset, registry, capacity, emit)` (`read_frame_at_with` and a `FrameDictionary` for terms and row frames) |
 | Compress frames | `FrameOptions { transform, zstd_level, dict, .. }`; `WriterOptions { dicts, zstd_level, .. }` |
 | Reorder for delivery | `compact::compact_streamable(&data, CompactionParams { .. })` with a `DictPlan` / `DictStrategy` |
@@ -106,6 +107,35 @@ explicit trusted-input choice.
   Gains flatten once a pack holds a few hundred records. Writer time is
   report-only on a loaded host. A pack is non-canonical, and the canonical
   region and ordering rules do not apply to it.
+
+- **Define each term once on a live generation 2 writer.**
+  `SegmentWriter::with_term_table(TermTableBound)` holds a table of the terms the
+  writer has defined. `intern_term` returns the identifier of a known term
+  without writing it and gathers a new term into one `terms` frame of up to
+  4,096 definitions; `add_lines` appends quads, reifier bindings, annotations and
+  empty graphs by identifier, with no fold argument. Memory follows the distinct
+  terms in the table, not the rows appended. `add_rdf` on the same writer
+  re-defines every term of its fold, so a log-shaped workload uses `add_lines`.
+  The table is emptied before it would exceed `TermTableBound::terms` entries
+  or `bytes` retained bytes (the text or label of each entry plus a fixed
+  allowance for bookkeeping, an estimate and not an allocator measurement), and
+  a term that arrives afterwards is defined again. Every frame the table writes
+  declares arrival order, which admits that second definition. Identifiers are
+  never reused, so earlier handles stay valid. A bound below the working
+  vocabulary makes every emptying re-define terms the rows still need, so set it
+  above the vocabulary. On the `gts_v2_live_term_table` bench (a vocabulary of
+  160 IRIs; rows are quads with a graph; the host had 32 CPUs and a load average
+  near 32, release-optimized bench profile, counting allocator) the segment
+  stores 10.57, 10.38, 10.92 and 11.03 bytes per row at 20,000, 200,000,
+  2,000,000 and 8,000,000 rows. Peak working bytes are 482,557 at 20,000 and
+  200,000 rows and 763,496 at 2,000,000 and 8,000,000 rows; the step
+  coincides with the segment first exceeding one 4 MiB parity span; that parity
+  causes it is an inference, not a measurement. The peak does not grow between 2,000,000 and 8,000,000 rows. Appending the same
+  rows with one `add_rdf` fold per 1,000 rows stores 16.37 and 16.49 bytes per
+  row at 20,000 and 200,000 rows, 1.55 to 1.59 times as much. Time is report-only
+  on a loaded host: 3.5 ms for 20,000 rows through the table (which hashes four
+  terms per row) against 3.1 ms through folds, so the table trades a small
+  per-row cost for stored size and for not holding a fold.
 
 - **Read selected frames by recorded offset.** A holder that records frame
   positions as it writes (`SegmentWriter::recording_positions`, drained with

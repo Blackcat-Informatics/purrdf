@@ -3,14 +3,17 @@
 
 //! Generation 2 streaming throughput and scratch allocation at different source read sizes.
 
+use std::borrow::Cow;
 use std::io::{self, Read};
 use std::num::NonZeroUsize;
 
 use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_gts::v2::{
-    FrameCompression, Item, LinkState, PackMember, ReadCapacity, SegmentWriter, ValueName,
+    FrameCompression, Item, Line, LinkState, LiveLine, LiveTerm, PackMember, RdfFold, ReadCapacity,
+    SegmentWriter, Term, TermTableBound, ValueName,
     forward::{Event, ResultCursor, Stream},
 };
+use purrdf_testkit::bench::sink::CountingSink;
 use purrdf_testkit::bench::{Bench, BenchmarkId, Throughput, bench_group, bench_main, black_box};
 
 #[path = "../tests/support/log_records.rs"]
@@ -429,6 +432,141 @@ fn write_packs(records: &[Vec<u8>], per_pack: usize) -> Vec<u8> {
     writer.into_inner()
 }
 
+const LIVE_BATCH: usize = 1000;
+
+/// A fixed vocabulary of subjects, predicates, objects and graphs, and the
+/// deterministic choice of one of each for a row.
+struct LogVocabulary {
+    iris: Vec<String>,
+}
+
+impl LogVocabulary {
+    const SUBJECTS: usize = 64;
+    const PREDICATES: usize = 24;
+    const OBJECTS: usize = 64;
+    const GRAPHS: usize = 8;
+
+    fn new() -> Self {
+        let kinds = [
+            ("s", Self::SUBJECTS),
+            ("p", Self::PREDICATES),
+            ("o", Self::OBJECTS),
+            ("g", Self::GRAPHS),
+        ];
+        let iris = kinds
+            .iter()
+            .flat_map(|&(kind, count)| {
+                (0..count).map(move |index| format!("https://example.org/{kind}/{index}"))
+            })
+            .collect();
+        Self { iris }
+    }
+
+    /// Indexes into `iris` of the subject, predicate, object and graph of a row.
+    fn row(row: usize) -> [usize; 4] {
+        let mix = row.wrapping_mul(purrdf_hash::mix::GOLDEN_GAMMA as usize) >> 7;
+        [
+            mix % Self::SUBJECTS,
+            Self::SUBJECTS + (mix / 7) % Self::PREDICATES,
+            Self::SUBJECTS + Self::PREDICATES + (mix / 131) % Self::OBJECTS,
+            Self::SUBJECTS + Self::PREDICATES + Self::OBJECTS + (mix / 4099) % Self::GRAPHS,
+        ]
+    }
+
+    fn count(&self) -> usize {
+        self.iris.len()
+    }
+}
+
+fn write_rows_with_table(vocabulary: &LogVocabulary, rows: usize) -> u64 {
+    let bound = TermTableBound::new(
+        NonZeroUsize::new(1 << 16).unwrap(),
+        NonZeroUsize::new(1 << 26).unwrap(),
+    );
+    let mut writer = SegmentWriter::new_live(CountingSink::default())
+        .unwrap()
+        .with_term_table(bound)
+        .unwrap();
+    let mut lines = Vec::with_capacity(LIVE_BATCH);
+    for row in 0..rows {
+        let [s, p, o, g] = LogVocabulary::row(row).map(|index| {
+            writer
+                .intern_term(&LiveTerm::Iri(&vocabulary.iris[index]))
+                .unwrap()
+        });
+        lines.push(LiveLine::Quad([s, p, o], Some(g)));
+        if lines.len() == LIVE_BATCH {
+            writer.add_lines(&lines).unwrap();
+            lines.clear();
+        }
+    }
+    writer.add_lines(&lines).unwrap();
+    black_box(writer.add_commit().unwrap());
+    writer.into_inner().bytes()
+}
+
+/// The same rows appended one fold per batch, so each call defines the terms
+/// its fold holds.
+fn write_rows_by_fold(vocabulary: &LogVocabulary, rows: usize) -> u64 {
+    let mut writer = SegmentWriter::new_live(CountingSink::default()).unwrap();
+    let mut row = 0;
+    while row < rows {
+        let mut fold = RdfFold::default();
+        let ids: Vec<_> = vocabulary
+            .iris
+            .iter()
+            .map(|iri| fold.intern_term(Term::Iri(Cow::Borrowed(iri))).unwrap())
+            .collect();
+        for _ in 0..LIVE_BATCH.min(rows - row) {
+            let [s, p, o, g] = LogVocabulary::row(row).map(|index| ids[index]);
+            fold.add_line(Line::Quad([s, p, o], Some(g))).unwrap();
+            row += 1;
+        }
+        writer.add_rdf(&fold).unwrap();
+    }
+    black_box(writer.add_commit().unwrap());
+    writer.into_inner().bytes()
+}
+
+// Stored bytes and allocation counts are deterministic. Timing is report-only
+// and is affected by host load.
+fn live_term_table(bench: &mut Bench) {
+    let vocabulary = LogVocabulary::new();
+    let mut group = bench.benchmark_group("gts_v2_live_term_table");
+    for rows in [20_000_usize, 200_000, 2_000_000, 8_000_000] {
+        let window = CurrentThreadWindow::open();
+        let stored = write_rows_with_table(&vocabulary, rows);
+        let cost = window.close();
+        println!(
+            "table rows={rows} vocabulary_terms={} stored_bytes={stored} stored_bytes_per_row={:.2} peak_working_bytes={} allocations={} requested_bytes={}",
+            vocabulary.count(),
+            stored as f64 / rows as f64,
+            cost.peak_working_bytes,
+            cost.allocations,
+            cost.requested_bytes
+        );
+        if rows <= 200_000 {
+            let window = CurrentThreadWindow::open();
+            let stored = write_rows_by_fold(&vocabulary, rows);
+            let cost = window.close();
+            println!(
+                "fold_per_batch rows={rows} batch={LIVE_BATCH} stored_bytes={stored} stored_bytes_per_row={:.2} peak_working_bytes={} allocations={}",
+                stored as f64 / rows as f64,
+                cost.peak_working_bytes,
+                cost.allocations
+            );
+        }
+    }
+    group.throughput(Throughput::Elements(20_000));
+    group.bench_function("table_20000_rows", |b| {
+        b.iter(|| black_box(write_rows_with_table(black_box(&vocabulary), 20_000)));
+    });
+    group.bench_function("fold_per_batch_20000_rows", |b| {
+        b.iter(|| black_box(write_rows_by_fold(black_box(&vocabulary), 20_000)));
+    });
+    group.finish();
+}
+
 bench_group!(
     benches,
     streaming_blob,
@@ -436,6 +574,7 @@ bench_group!(
     recipient_table,
     forward_sealed_rows,
     live_compression,
-    live_packs
+    live_packs,
+    live_term_table
 );
 bench_main!(benches);
