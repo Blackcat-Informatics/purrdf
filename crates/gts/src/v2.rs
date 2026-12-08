@@ -106,10 +106,10 @@ pub use writer::{
     AppendOutcome, CheckedAppend, CheckedAppendError, CoSignError, Compaction, CompactionOutcome,
     CompactionStop, CompositeSigning, CompressionLevelError, ContainerBlob, ContainerExportCommits,
     ContainerWriteError, DisplacedAppend, FilesAppendError, FilesBlob, FilesWriteProblem,
-    FrameCompression, FramePosition, SegmentWriteError, SegmentWriter, SignatureWriteError,
-    append_checked, append_checked_with, append_container_export, append_cosigned_commit,
-    append_cosigned_commit_with_mode, append_files_segment, compact, compact_segment,
-    rdf_segment_bytes, write_indexed_rdf_segment, write_live_indexed_rdf_segment,
+    FrameCompression, FramePosition, PackMember, PackWritten, SegmentWriteError, SegmentWriter,
+    SignatureWriteError, append_checked, append_checked_with, append_container_export,
+    append_cosigned_commit, append_cosigned_commit_with_mode, append_files_segment, compact,
+    compact_segment, rdf_segment_bytes, write_indexed_rdf_segment, write_live_indexed_rdf_segment,
     write_rdf_segment,
 };
 

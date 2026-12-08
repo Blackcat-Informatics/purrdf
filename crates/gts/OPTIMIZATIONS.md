@@ -86,6 +86,20 @@ explicit trusted-input choice.
   writer, but those rows measure different work, so this guide makes no claim
   that compressor reuse lowers allocations.
 
+- **Write packs of a chosen size from a live writer.** `SegmentWriter::add_pack`
+  writes one pack frame from caller members (`PackMember::Chunk` or
+  `PackMember::Blob` with an opaque media label) and returns each member's
+  unit digest with the frame's offset and length. The member bytes may total at
+  most the caller's `target_size`, which also bounds the pack's in-memory buffer;
+  a larger total is refused with `PackTooLarge` and nothing is written. The
+  canonical writer keeps its fixed 16 MiB cut. On the `gts_v2_live_packs` bench
+  (4,000 log lines, 591,926 payload bytes) one blob frame per record stores
+  1,106,373 bytes, and packs of 16, 256 and 4,096 records store 823,168, 801,586
+  and 800,156 bytes: the per-frame envelope of about 115 bytes is what packs
+  remove. Gains flatten once a pack holds a few hundred records. Writer time is
+  report-only on a loaded host. A pack is non-canonical, and the canonical
+  region and ordering rules do not apply to it.
+
 - **Read selected frames by recorded offset.** A holder that records frame
   positions as it writes (`SegmentWriter::recording_positions`, drained with
   `take_frame_positions`) can keep its own look-aside index and read a frame

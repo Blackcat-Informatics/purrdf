@@ -8,7 +8,7 @@ use std::num::NonZeroUsize;
 
 use purrdf_alloc_probe::{CountingAllocator, CurrentThreadWindow};
 use purrdf_gts::v2::{
-    FrameCompression, Item, LinkState, ReadCapacity, SegmentWriter, ValueName,
+    FrameCompression, Item, LinkState, PackMember, ReadCapacity, SegmentWriter, ValueName,
     forward::{Event, ResultCursor, Stream},
 };
 use purrdf_testkit::bench::{Bench, BenchmarkId, Throughput, bench_group, bench_main, black_box};
@@ -370,12 +370,72 @@ fn live_compression(bench: &mut Bench) {
     group.finish();
 }
 
+/// Stored size of short text records written as one blob frame each, against
+/// packs holding a fixed number of records. Stored sizes are deterministic;
+/// timing is report-only and affected by host load.
+fn live_packs(bench: &mut Bench) {
+    let records = log_records(4000);
+    let payload: u64 = records.iter().map(|record| record.len() as u64).sum();
+    let mut group = bench.benchmark_group("gts_v2_live_packs");
+    group.throughput(Throughput::Bytes(payload));
+    let blobs = write_blob_per_record(&records);
+    println!(
+        "blob_per_record payload_bytes={payload} stored_bytes={}",
+        blobs.len()
+    );
+    group.bench_function(BenchmarkId::from_parameter("blob_per_record"), |b| {
+        b.iter(|| black_box(write_blob_per_record(black_box(&records))));
+    });
+    for per_pack in [16_usize, 256, 4096] {
+        let bytes = write_packs(&records, per_pack);
+        println!(
+            "records_per_pack={per_pack} payload_bytes={payload} stored_bytes={}",
+            bytes.len()
+        );
+        group.bench_function(BenchmarkId::from_parameter(per_pack), |b| {
+            b.iter(|| black_box(write_packs(black_box(&records), per_pack)));
+        });
+    }
+    group.finish();
+}
+
+fn write_blob_per_record(records: &[Vec<u8>]) -> Vec<u8> {
+    let mut writer = SegmentWriter::new_live(Vec::new()).unwrap();
+    for record in records {
+        writer.add_blob(record, Some("text/plain")).unwrap();
+    }
+    writer.add_commit().unwrap();
+    writer.into_inner()
+}
+
+/// Writes `records` in packs of `per_pack` members, each pack's target being
+/// exactly its members' byte total.
+fn write_packs(records: &[Vec<u8>], per_pack: usize) -> Vec<u8> {
+    let mut writer = SegmentWriter::new_live(Vec::new()).unwrap();
+    for batch in records.chunks(per_pack) {
+        let members: Vec<PackMember<'_>> = batch
+            .iter()
+            .map(|record| PackMember::Blob {
+                bytes: record,
+                media_type: Some("text/plain"),
+            })
+            .collect();
+        let target = batch.iter().map(Vec::len).sum::<usize>();
+        writer
+            .add_pack(&members, NonZeroUsize::new(target).unwrap())
+            .unwrap();
+    }
+    writer.add_commit().unwrap();
+    writer.into_inner()
+}
+
 bench_group!(
     benches,
     streaming_blob,
     forward_reader,
     recipient_table,
     forward_sealed_rows,
-    live_compression
+    live_compression,
+    live_packs
 );
 bench_main!(benches);
