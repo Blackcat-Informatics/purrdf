@@ -1093,18 +1093,24 @@ pub enum SchemaCompileError {
         /// Observed input size.
         observed: usize,
     },
-    /// The coverage relation the request describes needs more memory than the
-    /// caller allowed. Refused before any cell or report row is allocated; only
-    /// the shared provenance records and their plans were built to size it.
+    /// The coverage relation, and the schema emitted from it where the entry
+    /// point emits one, need more memory than the caller allowed. Refused
+    /// before any cell or report row is allocated, or before any schema is
+    /// emitted; only the shared provenance records, their plans and a sample
+    /// of emitted definitions were built to size it.
     CoverageMemoryLimit {
         /// The memory limit the request stated, in bytes.
         limit: usize,
-        /// The bytes the coverage relation needs in the requested form.
+        /// The bytes the coverage relation and the emitted schema need in the
+        /// requested form.
         required: usize,
         /// The class/property cells the relation holds.
         cells: usize,
         /// The part of `required` that is provenance.
         provenance_bytes: usize,
+        /// The part of `required` that is the emitted schema: zero for an
+        /// entry point that emits none.
+        emission_bytes: usize,
     },
     /// An input-derived output or storage dimension is not representable on this target.
     SizeOverflow {
@@ -1154,11 +1160,12 @@ impl purrdf_hash::error::StructuredError for SchemaCompileError {
         LimitExceeded { resource, limit, observed } => "schema-compile-limit" {
             "resource" => Code(resource), "limit" => Unsigned(*limit as u128), "observed" => Unsigned(*observed as u128)
         },
-        CoverageMemoryLimit { limit, required, cells, provenance_bytes } => "schema-compile-coverage-memory" {
+        CoverageMemoryLimit { limit, required, cells, provenance_bytes, emission_bytes } => "schema-compile-coverage-memory" {
             "limit" => Unsigned(*limit as u128),
             "required" => Unsigned(*required as u128),
             "cells" => Unsigned(*cells as u128),
-            "provenance_bytes" => Unsigned(*provenance_bytes as u128)
+            "provenance_bytes" => Unsigned(*provenance_bytes as u128),
+            "emission_bytes" => Unsigned(*emission_bytes as u128)
         },
         SizeOverflow { resource } => "schema-compile-size-overflow" { "resource" => Code(resource) },
         InvalidOntology { subject, reason } => "schema-compile-ontology" {
@@ -1201,10 +1208,12 @@ impl std::fmt::Display for SchemaCompileError {
                 required,
                 cells,
                 provenance_bytes,
+                emission_bytes,
             } => write!(
                 f,
                 "schema coverage relation needs {required} bytes ({cells} cells, \
-                 {provenance_bytes} bytes of provenance) but the memory limit is {limit}"
+                 {provenance_bytes} bytes of provenance, {emission_bytes} bytes of \
+                 emitted schema) but the memory limit is {limit}"
             ),
             Self::SizeOverflow { resource } => write!(
                 f,
@@ -1829,7 +1838,7 @@ pub fn compile_schema_with_class_expressions(
     control: &mut purrdf_core::CanonicalizationControl<'_>,
 ) -> Result<(SchemaCompilation, SchemaClassExpressionReport), SchemaCompileError> {
     let key = request.compilation_key(control)?;
-    let surface = crate::schema_surface::build(request)?;
+    let surface = crate::schema_surface::build_for_compile(request, CoverageForm::Dense)?;
     let compiled = compile_from_surface(request, &surface)?;
     Ok((
         SchemaCompilation {
@@ -1871,9 +1880,187 @@ pub fn compile_schema_relation(
     control: &mut purrdf_core::CanonicalizationControl<'_>,
 ) -> Result<SchemaRelationCompilation, SchemaCompileError> {
     let key = request.compilation_key(control)?;
-    let surface = crate::schema_surface::build_form(request, CoverageForm::Relation)?;
+    let surface = crate::schema_surface::build_for_compile(request, CoverageForm::Relation)?;
     let compiled = compile_from_surface(request, &surface)?;
     Ok(SchemaRelationCompilation { compiled, key })
+}
+
+/// The bytes of a JSON value held as a tree: one [`Value`] per node, each key
+/// and each string.
+fn value_tree_bytes(value: &Value) -> usize {
+    let mut total = 0_usize;
+    let mut pending = vec![value];
+    while let Some(node) = pending.pop() {
+        total = total.saturating_add(size_of::<Value>());
+        match node {
+            Value::String(text) => total = total.saturating_add(text.len()),
+            Value::Array(items) => pending.extend(items),
+            Value::Object(object) => {
+                for (name, member) in object.iter() {
+                    total = total
+                        .saturating_add(size_of::<String>())
+                        .saturating_add(name.len());
+                    pending.push(member);
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
+    total
+}
+
+/// What one emitted definition holds while the schema is emitted: its tree
+/// (live in the definitions and again in the root document built from them),
+/// the pretty text it adds to each of the two documents, and the loss entries
+/// it records.
+#[derive(Debug, Clone, Copy, Default)]
+struct EmittedBytes {
+    tree: usize,
+    text: usize,
+    ledger: usize,
+}
+
+impl EmittedBytes {
+    /// `value` placed `depths` levels deep in each of two pretty documents.
+    fn of(value: &Value, depths: [usize; 2]) -> Self {
+        let text = crate::json_model::write_pretty(value);
+        let lines = text.bytes().filter(|byte| *byte == b'\n').count();
+        let shifted = depths.iter().fold(0_usize, |sum, depth| {
+            sum.saturating_add(text.len())
+                .saturating_add(lines.saturating_mul(2 * depth))
+        });
+        Self {
+            tree: value_tree_bytes(value),
+            text: shifted,
+            ledger: 0,
+        }
+    }
+
+    fn add(&mut self, other: Self, times: usize) {
+        self.tree = self.tree.saturating_add(other.tree.saturating_mul(times));
+        self.text = self.text.saturating_add(other.text.saturating_mul(times));
+        self.ledger = self
+            .ledger
+            .saturating_add(other.ledger.saturating_mul(times));
+    }
+
+    /// The bytes held at the high-water mark of emission: the definitions and
+    /// their copy in the root document as trees, both documents' text at the
+    /// capacity a growing string reaches (up to twice its length), and the loss
+    /// ledger.
+    fn required(self) -> usize {
+        self.tree
+            .saturating_add(self.text)
+            .saturating_mul(2)
+            .saturating_add(self.ledger)
+    }
+}
+
+/// The loss entries of a ledger, as the bytes of their rendering.
+fn ledger_bytes(ledger: &LossLedger) -> usize {
+    ledger
+        .entries()
+        .iter()
+        .map(|entry| size_of::<LossEntry>() + format!("{entry:?}").len())
+        .sum()
+}
+
+/// The bytes the schema emitted from `surface` holds, counted before any of it
+/// is emitted into the output.
+///
+/// Every included class/property cell emits a schema that depends only on its
+/// property and the owners of its restrictions, so one cell of each distinct
+/// kind is emitted into a scratch context and measured, and each cell is
+/// charged the measure of its kind: the work and memory of this count grow with
+/// the distinct kinds, not with the cells. Each class's own body, the node
+/// discriminator and every restriction fragment are measured the same way.
+fn surface_emission_bytes(
+    shapes: &Shapes,
+    ns: &Namespaces,
+    surface: &SchemaSurface,
+) -> Result<usize, SchemaCompileError> {
+    // A cell's schema sits in `$defs.Class.properties.key` of the root
+    // document and in `components.schemas.Class.properties.key` of the other.
+    const CELL_DEPTHS: [usize; 2] = [4, 5];
+    const DEFINITION_DEPTHS: [usize; 2] = [2, 3];
+    let emitted_defs: BTreeSet<String> = surface
+        .classes
+        .keys()
+        .map(|class_iri| ns.def_key(class_iri))
+        .collect();
+    let mut ctx = Ctx::new(emitted_defs, BTreeMap::new(), BTreeMap::new(), ns);
+    ctx.model = Some(Arc::clone(&shapes.owner));
+    ctx.reserved_defs.extend(
+        surface
+            .fragments
+            .keys()
+            .map(|(owner, property)| fragment_key(ns, owner, property.as_deref())),
+    );
+    ctx.surface_datatypes.clone_from(&surface.datatypes);
+    ctx.literal_disjoint.clone_from(&surface.literal_disjoint);
+    ctx.datatype_definitions
+        .clone_from(&surface.datatype_definitions);
+
+    let mut total = EmittedBytes::default();
+    let mut kinds: BTreeMap<(&str, &[String]), EmittedBytes> = BTreeMap::new();
+    let mut class_names: Vec<String> = Vec::with_capacity(surface.classes.len());
+    for (class_iri, class) in &surface.classes {
+        class_names.push(ns.def_key(class_iri));
+        let stripped = SurfaceClass {
+            synthesized_open: class.synthesized_open,
+            unsatisfiable: class.unsatisfiable,
+            properties: BTreeMap::new(),
+            focus: class.focus.clone(),
+            unrepresented: class.unrepresented.clone(),
+            disjunction_owners: class.disjunction_owners.clone(),
+        };
+        let body = open_surface_class_schema(&stripped, class_iri, &mut ctx);
+        total.add(EmittedBytes::of(&body, DEFINITION_DEPTHS), 1);
+        for property in class.properties.values() {
+            let kind = (
+                property.iri.as_str(),
+                property.restriction_owners.as_slice(),
+            );
+            let measured = if let Some(measured) = kinds.get(&kind) {
+                *measured
+            } else {
+                let ledger_before = ledger_bytes(&ctx.ledger);
+                let (schema, required) = ontology_property_schema(property, class_iri, &mut ctx);
+                let mut measured = EmittedBytes::of(&schema, CELL_DEPTHS);
+                let key = ctx.ns.compact_iri(&property.iri);
+                // The member's name, and its entry in `required`.
+                let name = key.len() + size_of::<String>();
+                measured.tree = measured.tree.saturating_add(name);
+                measured.text = measured.text.saturating_add(2 * (key.len() + 12));
+                if required {
+                    measured.text = measured.text.saturating_add(2 * (key.len() + 8));
+                }
+                measured.ledger = ledger_bytes(&ctx.ledger).saturating_sub(ledger_before);
+                kinds.insert(kind, measured);
+                measured
+            };
+            total.add(measured, 1);
+        }
+    }
+    total.add(
+        EmittedBytes::of(&node_def(&class_names, ns), DEFINITION_DEPTHS),
+        1,
+    );
+    for ((owner, property), fragment) in &surface.fragments {
+        if !surface.classes.contains_key(owner) {
+            continue;
+        }
+        if let Some(schema) = fragment_schema(
+            owner,
+            property.as_deref(),
+            fragment,
+            &surface.property_templates,
+            &mut ctx,
+        ) {
+            total.add(EmittedBytes::of(&schema, DEFINITION_DEPTHS), 1);
+        }
+    }
+    Ok(total.required())
 }
 
 fn compile_from_surface(
@@ -1884,6 +2071,18 @@ fn compile_from_surface(
         vocab,
         ontology: request.ontology(),
     });
+    if let Some(limit) = request.coverage_memory_limit() {
+        // The relation's own bytes, and for an ontology-complete compilation
+        // the bytes of the schema emitted from it, are counted before the
+        // schema is emitted.
+        let emission_bytes = match request.mode() {
+            SchemaSurfaceMode::ShapedOnly => 0,
+            SchemaSurfaceMode::OntologyComplete => {
+                surface_emission_bytes(request.shapes(), request.namespaces(), surface)?
+            }
+        };
+        surface.relation.enforce(limit, emission_bytes)?;
+    }
     match request.mode() {
         SchemaSurfaceMode::ShapedOnly => {
             compile_with_value_vocab(request.shapes(), request.namespaces(), projection.as_ref())

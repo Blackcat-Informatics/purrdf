@@ -44,7 +44,8 @@ types are `engine::PreparedShapes`, `engine::PreparedValidator` and the `srl` mo
   bounds the class/property coverage relation. The builder counts the cells and the
   provenance they hold from the facts alone, before it allocates any cell or row, and
   refuses with `SchemaCompileError::CoverageMemoryLimit { limit, required, cells,
-  provenance_bytes }`. A request without a limit is never refused for size.
+  provenance_bytes, emission_bytes }`. `compile_schema` and `compile_schema_relation` count the
+  schema they emit too. A request without a limit is never refused for size.
   `SchemaCompileRequest::sparse_coverage_report` returns the report as one default decision
   per property plus rows only for classes that differ, with each distinct provenance record
   stored once; `SchemaSparseCoverageReport::expand` yields exactly the rows
@@ -102,9 +103,15 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   referenced by a four-byte index per cell). The limit counts the cell rows and provenance
   of the form requested (a dense row is a `SchemaClassPropertyCoverage` plus its class IRI
   and its own provenance; a sparse or relation-only cell is one `SchemaCoverageDecision`
-  beside the shared records). It does not count the per-class property definitions the
-  relation keeps for schema emission, nor the emitted schema, which grow with the included
-  cells.
+  beside the shared records). `compile_schema` and `compile_schema_relation` add the bytes of
+  the schema they emit: before any schema is emitted, one cell of each distinct kind (a
+  property with its restriction owners) is emitted into a scratch context and measured, each
+  cell is charged its kind's measure, and the class bodies, the node discriminator and every
+  restriction fragment are measured the same way. The emission term is twice the
+  definitions' tree bytes plus twice both documents' pretty text (a growing string reaches
+  twice its length) plus the loss ledger, and it is reported in `emission_bytes`. The work
+  and memory of the count grow with the distinct kinds, not with the cells. A request with no
+  limit skips the count.
   `benches/schema_surface_alloc.rs` measures it on a generated ontology of 2,132 classes,
   814 properties and 3,258 existential restrictions fanned out over a class tree (1,735,448
   cells; release profile, whole-process counting allocator, one host; bytes and counts, not
@@ -119,9 +126,23 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   | `coverage_report` refused at a one MiB limit | 0 | 42,323,471 | 1,044,974 |
 
   The sparse form holds 34,802 rows and 4,072 distinct provenance records for those
-  cells. The remaining peak of the sparse and relation-only forms is the relation's
-  per-class property definitions, which the limit does not bound; a refusal needs only the
-  facts, so it peaks at a few percent of a build.
+  cells. A refusal needs only the facts, so it peaks at a few percent of a build.
+
+  The compile path on the same generator at an eighth, a quarter and a half of that scale
+  (26,866, 108,199 and 433,862 cells; the full scale is the relation row above plus an
+  emission that grows with the cells). Unbounded `compile_schema`, the same request refused
+  by a one MiB limit, and the same request admitted by a limit of exactly the bytes the
+  refusal named:
+
+  | Scale | `compile_schema` retained | `compile_schema` peak | Refused peak | Required bytes | Admitted peak |
+  |---|---|---|---|---|---|
+  | one eighth | 143,295,642 | 330,276,417 | 25,656,427 | 368,368,669 | 330,276,417 |
+  | one quarter | 572,194,557 | 1,310,858,245 | 90,400,390 | 1,453,184,025 | 1,310,858,245 |
+  | one half | 2,285,730,528 | 5,214,950,348 | 329,534,521 | 5,757,262,217 | 5,214,950,348 |
+
+  The required bytes stay above the unbounded peak at each scale (about 1.1 times), and a
+  refusal peaks at under a tenth of the build it prevents.
+
 
 ## Trade-offs
 
@@ -131,6 +152,8 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   superset; `Everything` pays for a full validation anyway.
 - Complete reports (`validate_complete_dataset`) retain the exact data and shapes
   acquisitions beside each report, which costs more than the closed report.
+- Counting the emitted schema emits one cell of each distinct kind first, so a bounded
+  compilation pays that sample before its emission; an unbounded one does not.
 - A sparse or relation-only coverage build keeps no per-cell rows, so a consumer that needs
   every row calls `SchemaSparseCoverageReport::expand` and pays the dense size then; the
   dense report also pays the up-front count of cells and provenance, a pass over the cells

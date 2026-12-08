@@ -142,6 +142,7 @@ fn coverage_memory_limit_refuses_below_the_required_bytes_and_admits_at_them() {
             required,
             cells,
             provenance_bytes,
+            emission_bytes: 0,
         }) => (required, cells, provenance_bytes),
         other => panic!("a zero limit must refuse with the required size: {other:?}"),
     };
@@ -219,4 +220,68 @@ fn coverage_memory_limit_refuses_below_the_required_bytes_and_admits_at_them() {
     .expect("a limit at the required bytes admits the relation-only build");
     assert_eq!(admitted.compiled.schema_json, relation.compiled.schema_json);
     assert_eq!(admitted.key, relation.key);
+}
+
+/// The compile path counts the schema it emits as well as the relation: a
+/// limit one byte below the bytes needed refuses `compile_schema` and
+/// `compile_schema_relation` before any schema is emitted, naming the limit and
+/// the bytes needed, and the stated bytes admit them with output byte-identical
+/// to the unbounded request. The bytes include at least the two documents the
+/// compilation returns.
+#[test]
+fn compile_path_limit_refuses_below_the_required_bytes_and_admits_at_them() {
+    let fixture = restricted_corpus().fixture();
+    let unbounded = compile_schema(&fixture.request(), &mut control()).expect("unbounded compile");
+    let unbounded_relation =
+        compile_schema_relation(&fixture.request(), &mut control()).expect("unbounded relation");
+    let documents = unbounded.compiled.schema_json.len() + unbounded.compiled.openapi_json.len();
+
+    let refused = |limit: usize, relation_only: bool| {
+        let request = fixture.request().with_coverage_memory_limit(limit);
+        if relation_only {
+            compile_schema_relation(&request, &mut control()).err()
+        } else {
+            compile_schema(&request, &mut control()).err()
+        }
+    };
+    for relation_only in [false, true] {
+        let Some(SchemaCompileError::CoverageMemoryLimit {
+            required,
+            emission_bytes,
+            ..
+        }) = refused(0, relation_only)
+        else {
+            panic!("a zero limit must refuse the compile path");
+        };
+        assert!(
+            emission_bytes >= documents,
+            "the emitted schema counts at least the documents returned: {emission_bytes} < {documents}"
+        );
+        assert!(required > emission_bytes);
+
+        assert!(matches!(
+            refused(required - 1, relation_only),
+            Some(SchemaCompileError::CoverageMemoryLimit { limit, required: again, .. })
+                if limit == required - 1 && again == required
+        ));
+        let at = fixture.request().with_coverage_memory_limit(required);
+        let (schema, openapi, key) = if relation_only {
+            let admitted = compile_schema_relation(&at, &mut control()).expect("admitted");
+            (
+                admitted.compiled.schema_json,
+                admitted.compiled.openapi_json,
+                admitted.key,
+            )
+        } else {
+            let admitted = compile_schema(&at, &mut control()).expect("admitted");
+            (
+                admitted.compiled.schema_json,
+                admitted.compiled.openapi_json,
+                admitted.key,
+            )
+        };
+        assert_eq!(schema, unbounded.compiled.schema_json);
+        assert_eq!(openapi, unbounded.compiled.openapi_json);
+        assert_eq!(key, unbounded_relation.key);
+    }
 }

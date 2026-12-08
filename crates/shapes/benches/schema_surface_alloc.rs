@@ -26,7 +26,7 @@
 use std::hint::black_box;
 
 use purrdf_alloc_probe::{CountingAllocator, Measurement, WholeProcessWindow};
-use purrdf_shapes::json_schema::SchemaCompileError;
+use purrdf_shapes::json_schema::{SchemaCompileError, compile_schema, compile_schema_relation};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
@@ -99,6 +99,23 @@ fn main() {
     black_box(&manifest);
     drop(manifest);
 
+    // The compile path: the relation and the schema emitted from it.
+    let control =
+        || purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None);
+    let window = WholeProcessWindow::open();
+    let compiled = compile_schema(&request, &mut control()).expect("compile_schema");
+    let measured = window.close();
+    report("compile_schema", measured);
+    black_box(&compiled);
+    drop(compiled);
+
+    let window = WholeProcessWindow::open();
+    let relation = compile_schema_relation(&request, &mut control()).expect("relation compile");
+    let measured = window.close();
+    report("compile_schema_relation", measured);
+    black_box(&relation);
+    drop(relation);
+
     // A limit below the bytes needed refuses before the relation is built.
     let window = WholeProcessWindow::open();
     let refused = request
@@ -112,6 +129,7 @@ fn main() {
         required,
         cells,
         provenance_bytes,
+        ..
     } = refused
     {
         println!(
@@ -119,4 +137,32 @@ fn main() {
              provenance_bytes={provenance_bytes}"
         );
     }
+
+    // The compile path under a limit: refused before any schema is emitted,
+    // then admitted at exactly the bytes the refusal named.
+    let window = WholeProcessWindow::open();
+    let refused = compile_schema(&request.with_coverage_memory_limit(1 << 20), &mut control())
+        .expect_err("a one MiB limit refuses the compile path");
+    let measured = window.close();
+    report("compile_schema/refused", measured);
+    let SchemaCompileError::CoverageMemoryLimit {
+        required,
+        emission_bytes,
+        ..
+    } = refused
+    else {
+        panic!("the compile path refuses with the memory limit: {refused:?}");
+    };
+    println!(
+        "[schema_surface_alloc] compile_schema required={required} emission_bytes={emission_bytes}"
+    );
+    let window = WholeProcessWindow::open();
+    let admitted = compile_schema(
+        &request.with_coverage_memory_limit(required),
+        &mut control(),
+    )
+    .expect("the stated bytes admit the compile path");
+    let measured = window.close();
+    report("compile_schema/admitted_at_required", measured);
+    black_box(&admitted);
 }

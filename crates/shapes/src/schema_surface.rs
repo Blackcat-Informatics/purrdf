@@ -1141,6 +1141,43 @@ pub(crate) enum CoverageForm {
     Relation,
 }
 
+/// The bytes the coverage relation of one build needs, counted before any cell
+/// or row was allocated.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RelationFootprint {
+    /// The cell rows and provenance bytes of the relation in its form.
+    pub(crate) required: usize,
+    /// The class/property cells the relation holds.
+    pub(crate) cells: usize,
+    /// The part of `required` that is provenance.
+    pub(crate) provenance_bytes: usize,
+}
+
+impl RelationFootprint {
+    /// Refuse when the relation and `emission_bytes` of schema emitted from it
+    /// together exceed `limit`.
+    pub(crate) fn enforce(
+        self,
+        limit: usize,
+        emission_bytes: usize,
+    ) -> Result<(), SchemaCompileError> {
+        let required = input_count(
+            "coverage relation and schema bytes",
+            self.required.checked_add(emission_bytes),
+        )?;
+        if required > limit {
+            return Err(SchemaCompileError::CoverageMemoryLimit {
+                limit,
+                required,
+                cells: self.cells,
+                provenance_bytes: self.provenance_bytes,
+                emission_bytes,
+            });
+        }
+        Ok(())
+    }
+}
+
 /// The distinct provenance records of one build, in first-use order, so that a
 /// cell carries a four-byte index instead of its own copy of the axioms.
 #[derive(Debug, Clone, Default)]
@@ -1223,6 +1260,8 @@ pub(crate) struct SchemaSurface {
     pub(crate) report: SchemaCoverageReport,
     /// The form the coverage was built in.
     pub(crate) form: CoverageForm,
+    /// The bytes the coverage relation of that form needs.
+    pub(crate) relation: RelationFootprint,
     /// The sparse report, under [`CoverageForm::Sparse`] only.
     pub(crate) sparse: Option<SchemaSparseCoverageReport>,
     /// Every distinct provenance record the relation references.
@@ -2330,6 +2369,24 @@ pub(crate) fn build_form(
     request: &SchemaCompileRequest<'_>,
     form: CoverageForm,
 ) -> Result<SchemaSurface, SchemaCompileError> {
+    build_bounded(request, form, true)
+}
+
+/// Build the relation for a compilation, leaving the memory limit to the
+/// caller, which adds the bytes of the schema emitted from the relation to the
+/// bytes of the relation (`SchemaSurface::relation`) before comparing.
+pub(crate) fn build_for_compile(
+    request: &SchemaCompileRequest<'_>,
+    form: CoverageForm,
+) -> Result<SchemaSurface, SchemaCompileError> {
+    build_bounded(request, form, false)
+}
+
+fn build_bounded(
+    request: &SchemaCompileRequest<'_>,
+    form: CoverageForm,
+    enforce_limit: bool,
+) -> Result<SchemaSurface, SchemaCompileError> {
     let union = RdfDataset::union(&[request.ontology(), request.shapes().shapes_dataset.as_ref()])?;
     let mut rows = dataset_rows(&union);
     rows.sort_by(|left, right| {
@@ -2852,7 +2909,7 @@ pub(crate) fn build_form(
         },
         &supertypes,
         &class_axioms,
-        form,
+        (form, enforce_limit),
     )
 }
 
@@ -3403,7 +3460,7 @@ fn most_common_decision(decisions: &[SchemaCoverageDecision]) -> Option<SchemaCo
 )]
 fn plan_coverage<'a>(
     request: &SchemaCompileRequest<'_>,
-    form: CoverageForm,
+    (form, enforce_limit): (CoverageForm, bool),
     properties: &BTreeMap<String, PropertyFacts>,
     eligible_classes: &[String],
     class_facts_by_index: &[Option<&'a ClassExpressionFacts<'a>>],
@@ -3411,7 +3468,14 @@ fn plan_coverage<'a>(
     shape_classes: &BTreeMap<String, ShapeClassInfo>,
     class_facts: &'a BTreeMap<&str, ClassExpressionFacts<'a>>,
     class_axioms: &[ClassAxiom],
-) -> Result<(ProvenanceTable, Vec<PropertyProvenance<'a>>), SchemaCompileError> {
+) -> Result<
+    (
+        ProvenanceTable,
+        Vec<PropertyProvenance<'a>>,
+        RelationFootprint,
+    ),
+    SchemaCompileError,
+> {
     let mut table = ProvenanceTable::default();
     let mut plans = Vec::new();
     plans
@@ -3513,17 +3577,15 @@ fn plan_coverage<'a>(
         "coverage relation bytes",
         fixed.checked_add(provenance_bytes),
     )?;
-    if let Some(limit) = request.coverage_memory_limit()
-        && required > limit
-    {
-        return Err(SchemaCompileError::CoverageMemoryLimit {
-            limit,
-            required,
-            cells,
-            provenance_bytes,
-        });
+    let relation = RelationFootprint {
+        required,
+        cells,
+        provenance_bytes,
+    };
+    if enforce_limit && let Some(limit) = request.coverage_memory_limit() {
+        relation.enforce(limit, 0)?;
     }
-    Ok((table, plans))
+    Ok((table, plans, relation))
 }
 
 fn shape_class_info(
@@ -4097,7 +4159,7 @@ fn assemble_surface(
     datatype_facts: DatatypeFacts,
     supertypes: &BTreeMap<String, BTreeSet<String>>,
     class_axioms: &[ClassAxiom],
-    form: CoverageForm,
+    (form, enforce_limit): (CoverageForm, bool),
 ) -> Result<SchemaSurface, SchemaCompileError> {
     let DatatypeFacts {
         declared: datatypes,
@@ -4181,9 +4243,9 @@ fn assemble_surface(
         .collect();
     // The size of the coverage relation is known from the facts alone, before
     // any cell, row or per-property vector is allocated.
-    let (provenance, plans) = plan_coverage(
+    let (provenance, plans, relation) = plan_coverage(
         request,
-        form,
+        (form, enforce_limit),
         &properties,
         &eligible_classes,
         &class_facts_by_index,
@@ -4557,6 +4619,7 @@ fn assemble_surface(
             properties: report_properties,
         },
         form,
+        relation,
         sparse,
         provenance,
         class_expressions,
