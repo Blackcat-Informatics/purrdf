@@ -33,6 +33,7 @@ mod files;
 mod index;
 mod live_terms;
 mod packs;
+mod positions;
 mod rdf;
 mod references;
 mod resync;
@@ -55,6 +56,7 @@ pub(super) use dictionary::Dictionary;
 pub use files::{FilesAppendError, FilesBlob, FilesWriteProblem, append_files_segment};
 pub use index::{write_indexed_rdf_segment, write_live_indexed_rdf_segment};
 pub use live_terms::{LiveLine, LiveTerm, TermHandle, TermTableBound};
+pub use positions::FramePosition;
 pub use rdf::{rdf_segment_bytes, write_rdf_segment};
 pub(super) use references::ReferenceRecords;
 pub use resync::DisplacedAppend;
@@ -248,6 +250,7 @@ pub struct SegmentWriter<W> {
     distribution: bool,
     flush_frames: bool,
     live_interval: Option<u64>,
+    positions: positions::Positions,
 }
 
 impl<W: Write> SegmentWriter<W> {
@@ -322,7 +325,7 @@ impl<W: Write> SegmentWriter<W> {
                 sink: &mut RecordingWriter {
                     sink: &mut sink,
                     recorder: parity.as_deref_mut(),
-                    length: index.as_ref().map(|_| &mut length),
+                    length: Some(&mut length),
                 },
                 hasher: &mut hasher,
             },
@@ -351,6 +354,7 @@ impl<W: Write> SegmentWriter<W> {
             distribution: profile == Some(Profile::Dist),
             flush_frames: false,
             live_interval: None,
+            positions: positions::Positions::new(length),
         })
     }
 
@@ -370,13 +374,13 @@ impl<W: Write> SegmentWriter<W> {
     }
 
     fn from_opener(sink: W, opener: Digest, index: Box<index::IndexObservations>) -> Self {
-        let mut writer = Self::after_opener(sink, opener);
+        let mut writer = Self::after_opener(sink, opener, 0);
         writer.index = Some(index);
         writer.flush_frames = true;
         writer
     }
 
-    fn after_opener(sink: W, opener: Digest) -> Self {
+    fn after_opener(sink: W, opener: Digest, at: u64) -> Self {
         Self {
             sink,
             head: Some(opener),
@@ -390,6 +394,7 @@ impl<W: Write> SegmentWriter<W> {
             distribution: false,
             flush_frames: false,
             live_interval: None,
+            positions: positions::Positions::new(at),
         }
     }
 
@@ -407,6 +412,7 @@ impl<W: Write> SegmentWriter<W> {
             distribution,
             flush_frames,
             live_interval,
+            positions,
         } = self;
         (
             previous,
@@ -423,8 +429,56 @@ impl<W: Write> SegmentWriter<W> {
                 distribution,
                 flush_frames,
                 live_interval,
+                positions,
             },
         )
+    }
+
+    /// Record the position of every frame this writer appends, parity frames
+    /// included.
+    ///
+    /// Each position's offset has the origin of [`Self::position`]. Positions
+    /// accumulate until [`Self::take_frame_positions`] drains them. A writer
+    /// that does not record keeps no positions.
+    #[must_use]
+    pub fn recording_positions(mut self) -> Self {
+        self.record_positions();
+        self
+    }
+
+    /// Start recording frame positions, as [`Self::recording_positions`].
+    ///
+    /// Call this on the writer a staged append hands to its frame callback
+    /// before appending, to record the frames written inside the callback;
+    /// those positions take the origin of [`Self::position`] when the staged
+    /// write lands, and the returned writer holds them until drained.
+    pub fn record_positions(&mut self) {
+        self.positions.enable();
+    }
+
+    /// The file offset at which the next frame starts.
+    ///
+    /// For [`Self::new`], [`Self::new_with_parity`] and [`Self::new_live`]
+    /// the offset counts from the first byte the constructor wrote, which is
+    /// the segment's first byte. For a writer from an append constructor it
+    /// is the absolute offset in the file, after the filler, the opener and
+    /// any initial frames, as the append's reported end places them.
+    #[must_use]
+    pub const fn position(&self) -> u64 {
+        self.positions.offset()
+    }
+
+    /// Drain the positions of the frames appended since the last call, in
+    /// append order.
+    ///
+    /// One append call can emit several frames: the frame itself, parity for a
+    /// completed span, and a cadence commit. Returns `None` unless
+    /// [`Self::recording_positions`] or [`Self::record_positions`] was called.
+    /// Each position's offset has the origin of [`Self::position`] and equals
+    /// the offset and length a whole read of the finished file assigns to the
+    /// same frame.
+    pub fn take_frame_positions(&mut self) -> Option<Vec<FramePosition>> {
+        self.positions.take()
     }
 
     /// The head of the complete segment while the writer can still append.
@@ -605,16 +659,18 @@ impl<W: Write> SegmentWriter<W> {
         if let Some(index) = &mut self.index {
             index.runs.reserve_next(code).map_err(io::Error::other)?;
         }
+        self.positions.reserve()?;
         self.head = None;
         let mut length = 0;
         let identifier = write(
             &mut RecordingWriter {
                 sink: &mut self.sink,
                 recorder: self.parity.as_deref_mut(),
-                length: self.index.as_ref().map(|_| &mut length),
+                length: Some(&mut length),
             },
             &predecessor,
         )?;
+        self.positions.note(frame_type, length)?;
         if self.flush_frames {
             self.sink.flush()?;
         }
@@ -624,12 +680,14 @@ impl<W: Write> SegmentWriter<W> {
         }
         if let Some(parity) = &mut self.parity {
             for span in parity.drain() {
-                write_parity(
+                self.positions.reserve()?;
+                let written = write_parity(
                     &mut self.sink,
                     self.index.as_deref_mut(),
                     &identifier,
                     &span,
                 )?;
+                self.positions.note(FrameType::Parity, written)?;
             }
         }
         self.range
@@ -655,13 +713,13 @@ fn write_parity(
     index: Option<&mut index::IndexObservations>,
     anchor: &Digest,
     span: &EncodedParity,
-) -> io::Result<()> {
+) -> io::Result<u64> {
     let mut length = 0;
     write_frame(
         &mut RecordingWriter {
             sink,
             recorder: None,
-            length: index.as_ref().map(|_| &mut length),
+            length: Some(&mut length),
         },
         anchor,
         FrameType::Parity,
@@ -678,7 +736,7 @@ fn write_parity(
     if let Some(index) = index {
         index.record_length(length)?;
     }
-    Ok(())
+    Ok(length)
 }
 
 fn write_external_content(
