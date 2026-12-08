@@ -474,6 +474,41 @@ pub(super) enum BlankSource {
     SourceRun,
 }
 
+/// The labelling size of a constructed fold: its lines, typed values and
+/// triple terms that nest another triple term as their object.
+fn constructed_size(fold: &RdfFold) -> u128 {
+    let nested = fold
+        .terms()
+        .filter(|term| {
+            matches!(term, Term::Triple([_, _, object])
+                if matches!(fold.term(*object), Some(Term::Triple(_))))
+        })
+        .count();
+    fold.lines().count() as u128 + fold.values().len() as u128 + nested as u128
+}
+
+/// Label the fold of a segment written term by term, with the blob
+/// declarations it carries. Blank nodes keep the labels the segment wrote.
+pub(super) fn label_written_segment(
+    fold: &RdfFold,
+    blobs: &[BlobEntry<'_>],
+    limit: Limit,
+    capacity: &mut LabellingCapacity,
+) -> Result<ContentLabelling, ViewError<io::Error>> {
+    let declarations: u128 = blobs
+        .iter()
+        .map(|blob| blob.media_types.len().max(1) as u128)
+        .sum();
+    label_constructed_content(
+        fold,
+        &ReferenceFold::default(),
+        blobs.iter(),
+        constructed_size(fold) + declarations,
+        limit,
+        capacity,
+    )
+}
+
 pub(super) fn label_constructed_rdf(
     fold: &RdfFold,
     sources: BlankSource,
@@ -481,20 +516,14 @@ pub(super) fn label_constructed_rdf(
     capacity: &mut LabellingCapacity,
 ) -> Result<ContentLabelling, ViewError<io::Error>> {
     let mut labels = Vec::new();
-    let mut size = fold.lines().count() as u128 + fold.values().len() as u128;
+    let size = constructed_size(fold);
     for (index, term) in fold.terms().enumerate() {
-        match term {
-            Term::Blank { .. } if matches!(sources, BlankSource::Writer) => {
-                labels
-                    .try_reserve(1)
-                    .map_err(io::Error::other)
-                    .map_err(ViewError::Read)?;
-                labels.push((index, (index as u64).to_be_bytes()));
-            }
-            Term::Triple([_, _, object]) if matches!(fold.term(*object), Some(Term::Triple(_))) => {
-                size += 1;
-            }
-            _ => {}
+        if matches!(term, Term::Blank { .. }) && matches!(sources, BlankSource::Writer) {
+            labels
+                .try_reserve(1)
+                .map_err(io::Error::other)
+                .map_err(ViewError::Read)?;
+            labels.push((index, (index as u64).to_be_bytes()));
         }
     }
     label_rdf(

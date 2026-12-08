@@ -36,6 +36,7 @@ Tuning guidance for reading and writing GTS containers. The contract is in the
 | Write a stream to a sink | `v2::SegmentWriter::new(sink)` (also `new_with_parity`, `new_live`) |
 | Compress live generation 2 frames | `v2::SegmentWriter::new_live(sink)?.compressed(v2::FrameCompression::level(3)?)` (also on `new`, `new_with_parity`) |
 | Append rows over a repeating vocabulary | `v2::SegmentWriter::new_live(sink)?.with_term_table(v2::TermTableBound::new(terms, bytes))?`, then `intern_term` and `add_lines` |
+| Close an incrementally written segment with an index | `v2::SegmentWriter::new_indexed(sink)?` (also `new_indexed_with_parity`, `new_indexed_live`), append, then `close_indexed(limit, &mut capacity)`; sparse `read_range` then serves it |
 | Read a few frames of a large generation 2 segment | `v2::SegmentWriter::new_live(sink)?.recording_positions()` then `take_frame_positions()`; later `v2::forward::read_frame_at(&mut source, offset, registry, capacity, emit)` (`read_frame_at_with` and a `FrameDictionary` for terms and row frames) |
 | Compress frames | `FrameOptions { transform, zstd_level, dict, .. }`; `WriterOptions { dicts, zstd_level, .. }` |
 | Reorder for delivery | `compact::compact_streamable(&data, CompactionParams { .. })` with a `DictPlan` / `DictStrategy` |
@@ -155,6 +156,23 @@ explicit trusted-input choice.
   work). `v2::ReadLimits` adds generation 2 capacity and nesting depth.
 - **Write to a sink.** `v2::SegmentWriter<W>` writes to a caller-owned `Write`
   rather than building a `Vec`.
+- **Closing an incremental segment holds its fold.** A writer opened by
+  `new_indexed`, `new_indexed_with_parity` or `new_indexed_live` mirrors each
+  term definition, row and blob declaration it writes, because the closing
+  index states the statistics and content digest of the segment's fold and the
+  sink cannot be read back. Resident memory grows with the distinct terms and
+  lines of the whole segment (one fold term and one eight-byte identifier map
+  entry per defined term, one line per distinct row, one entry per distinct
+  blob with its media types; no blob bytes), not with a term table's bound, and
+  `close_indexed` labels that fold with working memory proportional to it. A
+  term a bounded table defines again folds to the one term. With parity the
+  writer also holds the open span, up to four MiB, until close. `close_indexed`
+  writes held-back definitions, a commit unless the last frame is one, then the
+  index, the final span's parity frame, `offsets` and the locator, in that
+  order. Only RDF frames, blobs, external blob declarations and commits are
+  accepted; other frame types are refused before they are written. A writer
+  that does not need a closing index uses `new`, `new_with_parity` or `new_live`
+  and keeps no mirror.
 - **Process blobs through the reader.** `BlobContent::reader` reads a payload
   without concatenating its chunks.
 - **Snapshot page sizes.** `benches/v2_native_snapshot.rs` records writer

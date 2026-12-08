@@ -377,6 +377,7 @@ impl<W: Write> SegmentWriter<W> {
     /// lies outside years 0001 through 9999, the identifiers are exhausted, or
     /// allocation or the sink fails. A sink failure prevents further appends.
     pub fn intern_term(&mut self, term: &LiveTerm<'_>) -> Result<TermHandle, SegmentWriteError> {
+        self.ensure_open()?;
         self.with_table(|writer, table| writer.intern_in(table, term))
     }
 
@@ -386,6 +387,7 @@ impl<W: Write> SegmentWriter<W> {
     /// Returns an error when no term table was configured, or when the sink
     /// fails. A sink failure prevents further appends.
     pub fn flush_terms(&mut self) -> Result<(), SegmentWriteError> {
+        self.ensure_open()?;
         self.with_table(Self::flush_in)
     }
 
@@ -400,6 +402,7 @@ impl<W: Write> SegmentWriter<W> {
     /// id this writer has not reserved or is not admitted by its position, or the sink
     /// fails. A sink failure prevents further appends.
     pub fn add_lines(&mut self, lines: &[LiveLine]) -> Result<(), SegmentWriteError> {
+        self.ensure_open()?;
         self.with_table(|writer, table| {
             let reserved = writer.term_base + table.pending.len() as u128;
             for line in lines {

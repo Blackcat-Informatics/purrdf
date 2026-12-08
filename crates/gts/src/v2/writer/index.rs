@@ -7,13 +7,14 @@ use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_lex::allocation::try_boxed;
 use purrdf_lex::cbor::head;
 
-use crate::v2::canonical::{BlankSource, label_constructed_rdf};
+use crate::v2::canonical::{BlankSource, label_constructed_rdf, label_written_segment};
 use crate::v2::fields::{push, write_option};
 use crate::v2::index::{IndexContent, TypeRuns};
 use crate::v2::item::{LOCATOR_KIND, OFFSETS_KIND};
 use crate::v2::parity::{Recorder, RecordingWriter};
 use crate::v2::{ContentLabelling, FrameType, RdfFold};
 
+use super::retained::Retained;
 use super::{Buffer, Digest, SegmentWriteError, SegmentWriter, write_parity};
 
 #[derive(Debug, Default)]
@@ -22,9 +23,18 @@ pub(super) struct IndexObservations {
     pub(super) content: IndexContent,
     lengths: Vec<u64>,
     written: u64,
+    pub(super) retained: Option<Retained>,
 }
 
 impl IndexObservations {
+    /// Observations that also mirror the written fold, for a closable writer.
+    pub(super) fn retaining() -> Self {
+        Self {
+            retained: Some(Retained::default()),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn record_length(&mut self, length: u64) -> io::Result<()> {
         self.written = self
             .written
@@ -121,6 +131,16 @@ impl<W: Write> SegmentWriter<W> {
         mut self,
         labelled: &ContentLabelling,
     ) -> Result<W, SegmentWriteError> {
+        self.write_closing(labelled)?;
+        Ok(self.sink)
+    }
+
+    /// Write the closing items in order: the index, the parity frame of the
+    /// final span when the segment carries parity, `offsets`, the locator.
+    pub(super) fn write_closing(
+        &mut self,
+        labelled: &ContentLabelling,
+    ) -> Result<(), SegmentWriteError> {
         let index_offset = self
             .index
             .as_ref()
@@ -128,12 +148,19 @@ impl<W: Write> SegmentWriter<W> {
             .written;
         let anchor =
             self.append_index(labelled.index_counts(), labelled.content_digest.as_ref())?;
-        let parity = self
-            .parity
+        if let Some(retained) = self
+            .index
             .as_mut()
-            .expect("an indexed writer records spans");
-        if let Some(span) = parity.finish_closing()? {
-            write_parity(&mut self.sink, self.index.as_deref_mut(), &anchor, &span)?;
+            .and_then(|index| index.retained.as_mut())
+        {
+            retained.close();
+        }
+        if let Some(parity) = self.parity.as_mut()
+            && let Some(span) = parity.finish_closing()?
+        {
+            self.positions.reserve()?;
+            let written = write_parity(&mut self.sink, self.index.as_deref_mut(), &anchor, &span)?;
+            self.positions.note(FrameType::Parity, written)?;
         }
         let index = self
             .index
@@ -141,7 +168,47 @@ impl<W: Write> SegmentWriter<W> {
             .expect("an indexed writer measures item lengths");
         index.write_accelerators(&mut self.sink, index_offset)?;
         self.sink.flush()?;
-        Ok(self.sink)
+        Ok(())
+    }
+
+    /// Close a segment written term by term.
+    ///
+    /// See [`SegmentWriter::close_indexed`].
+    pub(super) fn close_retained(
+        &mut self,
+        limit: Limit,
+        capacity: &mut LabellingCapacity,
+    ) -> Result<(), SegmentWriteError> {
+        let Some(retained) = self
+            .index
+            .as_ref()
+            .and_then(|index| index.retained.as_ref())
+        else {
+            return Err(SegmentWriteError::ClosingIndexAbsent);
+        };
+        retained.ensure_open()?;
+        if self.head.is_none() {
+            return Err(SegmentWriteError::IncompleteFrame);
+        }
+        self.flush_pending_terms()?;
+        let last = self.index.as_ref().and_then(|index| index.runs.last_code());
+        if last.is_some_and(|code| code != u64::from(FrameType::Commit as u8)) {
+            self.add_commit()?;
+        }
+        let retained = self
+            .index
+            .as_ref()
+            .and_then(|index| index.retained.as_ref())
+            .expect("the retained mirror was present above");
+        let fold = retained.fold();
+        if fold.has_held_rows() || fold.annotation_width_exceeded() {
+            return Err(SegmentWriteError::IncompleteFold);
+        }
+        let blobs = retained.blob_entries()?;
+        let labelled = label_written_segment(fold, &blobs, limit, capacity)
+            .map_err(SegmentWriteError::Labelling)?;
+        drop(blobs);
+        self.write_closing(&labelled)
     }
 
     pub(super) fn append_index(
