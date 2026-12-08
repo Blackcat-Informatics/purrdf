@@ -13,6 +13,10 @@ use purrdf_gts::v2::{
 };
 use purrdf_testkit::bench::{Bench, BenchmarkId, Throughput, bench_group, bench_main, black_box};
 
+#[path = "../tests/support/log_records.rs"]
+mod log_records;
+use log_records::log_records;
+
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
 
@@ -300,22 +304,6 @@ fn forward_sealed_rows(bench: &mut Bench) {
         });
     }
     group.finish();
-}
-
-/// Short repetitive text records with a small envelope: one log line, repeated
-/// one to three times, per frame.
-fn log_records(count: usize) -> Vec<Vec<u8>> {
-    (0..count)
-        .map(|index| {
-            let line = format!(
-                "2026-01-01T00:00:{:02}Z INFO service=ingest shard={} status=ok duration_ms={}\n",
-                index % 60,
-                index % 7,
-                10 + index % 13
-            );
-            line.repeat(1 + index % 3).into_bytes()
-        })
-        .collect()
 }
 
 fn write_live(records: &[Vec<u8>], level: Option<i32>) -> Vec<u8> {

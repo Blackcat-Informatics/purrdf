@@ -21,8 +21,11 @@ use purrdf_gts::v2::{
 use purrdf_lex::cbor::{DecodeErrorKind, StructuralError, head};
 
 use purrdf_gts::v2 as fixture_v2;
+#[path = "support/log_records.rs"]
+mod log_records;
 #[path = "support/registry.rs"]
 mod registry;
+use log_records::log_records;
 
 fn second(bytes: &[u8]) -> RdfGraph<'_> {
     second_at_capacity(bytes, ReadCapacity::default())
@@ -6853,21 +6856,6 @@ fn storage_forms(bytes: &[u8]) -> Vec<(u64, bool)> {
             let compressed = storage.first() == Some(&0x83);
             assert!(compressed || storage.first() == Some(&0x81));
             (wire.frame_type.unwrap(), compressed)
-        })
-        .collect()
-}
-
-/// Log-shaped payloads of varying length: short repetitive text records.
-fn log_records(count: usize) -> Vec<Vec<u8>> {
-    (0..count)
-        .map(|index| {
-            let line = format!(
-                "2026-01-01T00:00:{:02}Z INFO service=ingest shard={} status=ok duration_ms={}\n",
-                index % 60,
-                index % 7,
-                10 + index % 13
-            );
-            line.repeat(1 + index % 3).into_bytes()
         })
         .collect()
 }
