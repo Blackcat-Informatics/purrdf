@@ -6935,16 +6935,26 @@ fn compressed_live_segment_folds_like_its_plain_equivalent_and_passes_the_stream
         let mut identifiers = Vec::new();
         let mut profile_events = 0;
         let mut item_findings = 0;
+        let mut frames = 0;
+        let mut unverified_payloads = 0;
         for chunk in bytes.chunks(65_521) {
             stream
                 .feed(chunk, |event| match event {
                     Event::Identifier(_, digest) => identifiers.push(digest),
                     Event::Profile(_) => profile_events += 1,
                     Event::ItemFinding(_) => item_findings += 1,
+                    Event::Frame { payload, .. } => {
+                        frames += 1;
+                        if payload != PayloadOutcome::Verified {
+                            unverified_payloads += 1;
+                        }
+                    }
                     _ => {}
                 })
                 .unwrap();
         }
+        assert!(frames > 0, "the stream must report frames");
+        assert_eq!(unverified_payloads, 0, "every stream payload must verify");
         let delta = stream
             .result_delta(true, &mut ResultCursor::default(), |_| {})
             .unwrap();

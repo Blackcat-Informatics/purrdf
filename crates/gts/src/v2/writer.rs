@@ -479,33 +479,46 @@ impl<W: Write> SegmentWriter<W> {
             }
             _ => None,
         };
-        if let Some(stored) = &compressed
+        let result = self.append_stored(frame_type, payload, compressed.as_deref(), content);
+        if let (Some(encoder), Some(stored)) = (&mut self.compression, compressed) {
+            encoder.recycle(stored);
+        }
+        result
+    }
+
+    /// Checks and appends one frame whose stored form is `compressed`, or
+    /// `payload` itself when `compressed` is `None`. The caller keeps
+    /// ownership of the compressed buffer so it is recycled on every path.
+    fn append_stored(
+        &mut self,
+        frame_type: FrameType,
+        payload: &[u8],
+        compressed: Option<&[u8]>,
+        content: impl FnOnce(&mut HashingWriter<'_, RecordingWriter<'_, W>>) -> io::Result<()>,
+    ) -> Result<Digest, SegmentWriteError> {
+        if let Some(stored) = compressed
             && !matches_zstd_header(payload.len() as u64, stored)
         {
             return Err(
                 io::Error::other("GTS compression produced an incompatible zstd header").into(),
             );
         }
-        let stored_length = compressed.as_deref().unwrap_or(payload).len() as u64;
+        let stored_length = compressed.unwrap_or(payload).len() as u64;
         self.check_distribution_size(frame_type, FrameField::Payload, stored_length)?;
         // This ordinary path has a one-byte empty signatures array. Parity is
         // independently bounded by the fixed geometry and bypasses this path.
-        let result = self.append_with(frame_type, |sink, predecessor| {
+        self.append_with(frame_type, |sink, predecessor| {
             let identifier = write_stored_frame_body(
                 sink,
                 predecessor,
                 frame_type,
                 payload,
-                compressed.as_deref(),
+                compressed,
                 content,
             )?;
             head::write_head(sink, head::ARRAY, 0)?;
             Ok(identifier)
-        });
-        if let (Some(encoder), Some(stored)) = (&mut self.compression, compressed) {
-            encoder.recycle(stored);
-        }
-        result
+        })
     }
 
     fn check_distribution_size(
