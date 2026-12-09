@@ -109,7 +109,7 @@ impl Write for Recording {
     fn flush(&mut self) -> std::io::Result<()> {
         self.inner
             .flush()
-            .map_err(|error| record(&self.failure, error))
+            .map_err(|error| record_failure(&self.failure, error))
     }
 }
 
@@ -117,7 +117,7 @@ impl Seek for Recording {
     fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
         self.inner
             .seek(position)
-            .map_err(|error| record(&self.failure, error))
+            .map_err(|error| record_failure(&self.failure, error))
     }
 }
 
@@ -125,7 +125,7 @@ impl cbor::ReplayStorage for Recording {
     fn finish(&mut self) -> std::io::Result<()> {
         self.inner
             .finish()
-            .map_err(|error| record(&self.failure, error))
+            .map_err(|error| record_failure(&self.failure, error))
     }
 }
 
