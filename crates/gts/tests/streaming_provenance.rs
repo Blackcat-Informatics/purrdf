@@ -144,6 +144,7 @@ struct OrderingSink {
     refuse_scratch: bool,
     replay_scratch: bool,
     scratch_opened: usize,
+    fail_first_scratch: bool,
     refuse_in_frame: Option<(&'static str, Arc<std::sync::atomic::AtomicBool>)>,
 }
 
@@ -185,6 +186,9 @@ impl StreamingSink for OrderingSink {
     ) -> Option<std::io::Result<Box<dyn purrdf_lex::cbor::ReplayStorage>>> {
         if self.replay_scratch {
             self.scratch_opened += 1;
+            if self.fail_first_scratch && self.scratch_opened == 1 {
+                return Some(Err(std::io::Error::other("transient scratch failure")));
+            }
             return Some(Ok(Box::new(LocalReplay::default())));
         }
         self.refuse_scratch.then(|| {
@@ -1393,4 +1397,103 @@ fn malformed_transformed_cbor_keeps_its_diagnostic_code_through_scratch() {
         "the malformed frame is reported"
     );
     assert_eq!(keys(&spooled), keys(&resident));
+}
+
+fn two_term_snapshot() -> Vec<u8> {
+    use purrdf_gts::writer::FrameOptions;
+    use purrdf_lex::cbor::Value;
+
+    let term = |iri: &str| Value::Map(vec![("k".into(), 0.into()), ("v".into(), iri.into())]);
+    let mut writer = Writer::new("rdf12");
+    writer
+        .add_frame_with_options(
+            "snapshot",
+            FrameOptions {
+                payload: Some(Value::Map(vec![(
+                    "terms".into(),
+                    Value::Array(vec![
+                        term("https://example.org/a"),
+                        term("https://example.org/b"),
+                    ]),
+                )])),
+                transform: vec!["zstd".into()],
+                ..FrameOptions::default()
+            },
+        )
+        .expect("snapshot");
+    writer.into_bytes()
+}
+
+/// A scratch that fails to open during admission stops the read before any
+/// callback, even though the same scratch would open for the real drive.
+///
+/// With terms limited to one, a read that skipped the failed frame in admission
+/// would deliver the first term and then refuse the second. The neighbour with
+/// a working scratch imports both terms under an adequate limit.
+#[test]
+fn a_transient_scratch_failure_in_admission_publishes_no_callbacks() {
+    let bytes = two_term_snapshot();
+    let mut limits = GtsReadLimits::UNBOUNDED;
+    limits.terms = 1;
+
+    let mut sink = OrderingSink {
+        replay_scratch: true,
+        fail_first_scratch: true,
+        ..OrderingSink::default()
+    };
+    let (result, _) = purrdf_gts::reader::read_to_sink_with_limits(
+        &bytes,
+        ReadOptions::default(),
+        limits,
+        &mut sink,
+    )
+    .expect("a scratch failure is a diagnostic, not a limit refusal");
+    assert!(
+        !sink.log.iter().any(|event| event.starts_with("term:")),
+        "no term callback precedes the refusal: {:?}",
+        sink.log
+    );
+    assert_eq!(sink.scratch_opened, 1, "the real drive never ran");
+    assert!(
+        !result.diagnostics.is_empty(),
+        "the scratch failure is reported"
+    );
+
+    let mut storage = StoredTerms::default();
+    let mut sink = OrderingSink {
+        replay_scratch: true,
+        fail_first_scratch: true,
+        ..OrderingSink::default()
+    };
+    let error = read_to_sink_with_dictionary_and_limits(
+        &bytes,
+        ReadOptions::default(),
+        limits,
+        &mut storage,
+        &mut sink,
+    )
+    .expect_err("the admission scratch failure is returned");
+    assert_eq!(
+        purrdf_testkit::error_capture::Capture::read(&error).code,
+        "gts-dictionary-io"
+    );
+    assert!(sink.log.is_empty(), "no callback fired: {:?}", sink.log);
+    assert_eq!(storage.commits, 0);
+
+    // Neighbour: a working scratch, and a limit that admits both terms.
+    let mut limits = GtsReadLimits::UNBOUNDED;
+    limits.terms = 2;
+    let mut sink = OrderingSink {
+        replay_scratch: true,
+        ..OrderingSink::default()
+    };
+    purrdf_gts::reader::read_to_sink_with_limits(&bytes, ReadOptions::default(), limits, &mut sink)
+        .expect("a working scratch imports");
+    assert_eq!(
+        sink.log
+            .iter()
+            .filter(|event| event.starts_with("term:"))
+            .count(),
+        2
+    );
 }

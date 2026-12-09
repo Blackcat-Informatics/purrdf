@@ -232,7 +232,9 @@ explicit trusted-input choice.
   caller scratch, and one scratch open and finish per transformed frame per pass,
   so a log of many small transformed frames pays that fixed cost per frame; write
   such a log untransformed or in larger frames. The small map frames (`meta`,
-  `suppress`, `index`, `opaque`) materialize the value they retain. Without
+  `suppress`, `index`, `opaque`) materialize the value they retain. A scratch
+  failure during admission, at open or while spooling, stops the read before the
+  real drive with the failure as its native cause, so no callback precedes it. Without
   scratch, or with a content key, frames decode resident. Malformed CBOR inside a
   spooled frame is reported from the replay decoder, so its detail text can differ
   from the resident decoder's; the diagnostic code and frame index are the same.

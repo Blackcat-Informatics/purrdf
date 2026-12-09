@@ -38,6 +38,7 @@ mod reifier_index;
 use reifier_index::ReifierIndex;
 
 use purrdf_lex::cbor::{self, BorrowedItem, Value, ValueRef};
+mod admission;
 mod encoded_frame;
 pub mod indexed;
 mod replay;
@@ -452,9 +453,9 @@ pub trait StreamingSink {
     /// Supply provisional replay storage for bounded transformed-frame decoding.
     /// The reader calls this once per transformed non-blob frame in each pass,
     /// and the whole-read limit entry points make an admission pass before the
-    /// fold. A supplied failure is reported by the fold; it never selects
-    /// resident fallback storage. The admission pass leaves the frame undecoded
-    /// on such a failure and does not report it.
+    /// fold. A supplied failure, at open or while the frame is spooled, is
+    /// reported with its native cause and never selects resident fallback
+    /// storage; the admission pass stops on it before the real drive runs.
     fn frame_scratch(&mut self) -> Option<std::io::Result<Box<dyn cbor::ReplayStorage>>> {
         None
     }
@@ -2507,8 +2508,21 @@ pub fn read_to_sink_with_limits(
 ) -> Result<(StreamingReadResult, GtsReadUsage), GtsReadLimitError> {
     let limits = limits_for_sink(limits, sink);
     with_stable_content_keys(options, |options| {
-        let (_, envelope) =
-            check_read_limits_with_envelope(data, options, limits, Some(&mut *sink))?;
+        let admitted =
+            admission::check_read_limits_with_envelope(data, options, limits, Some(&mut *sink))?;
+        if let Some(failure) = admitted.scratch_failure {
+            for diagnostic in &failure.diagnostics {
+                sink.diagnostic(diagnostic);
+            }
+            return Ok((
+                StreamingReadResult {
+                    diagnostics: failure.diagnostics,
+                    ..StreamingReadResult::default()
+                },
+                admitted.usage,
+            ));
+        }
+        let envelope = admitted.envelope;
         let (result, mut usage, mut error) =
             read_to_sink_limited_with_envelope(data, options, limits, sink, envelope.work);
         merge_envelope_shape(&mut usage, envelope);
@@ -2570,47 +2584,8 @@ pub fn check_read_limits(
     options: ReadOptions<'_>,
     limits: GtsReadLimits,
 ) -> Result<GtsReadUsage, GtsReadLimitError> {
-    check_read_limits_with_envelope(data, options, limits, None).map(|(usage, _)| usage)
-}
-
-/// Admit a complete input before the real drive.
-///
-/// `scratch` is the sink the real drive will feed. Admission opens its frame
-/// scratch for each transformed non-blob frame and spools the frame exactly as
-/// the fold does, so admission never decodes a frame into one allocation sized
-/// to the frame. With no scratch, or with a content key, the frame decodes
-/// resident, as the legacy readers do.
-///
-/// Admission judges resource limits only. A scratch that fails to open leaves
-/// that frame undecoded here, which neither admits nor refuses it. A persistent
-/// failure recurs in the fold, which reports it and never replaces it with a
-/// resident decode. A transient failure that clears before the fold leaves that
-/// frame unadmitted: the fold decodes it under the same limits and may publish
-/// earlier callbacks before refusing it, as any read without admission does.
-fn check_read_limits_with_envelope(
-    data: &[u8],
-    options: ReadOptions<'_>,
-    limits: GtsReadLimits,
-    scratch: Option<&mut dyn StreamingSink>,
-) -> Result<(GtsReadUsage, GtsReadUsage), GtsReadLimitError> {
-    let envelope = check_sequence_envelope(data, limits)?;
-    struct Preflight<'a>(Option<&'a mut dyn StreamingSink>);
-    impl StreamingSink for Preflight<'_> {
-        fn frame_scratch(&mut self) -> Option<std::io::Result<Box<dyn cbor::ReplayStorage>>> {
-            self.0.as_deref_mut().and_then(StreamingSink::frame_scratch)
-        }
-    }
-    let mut sink = Preflight(scratch);
-    let (_, mut usage, mut error) =
-        read_to_sink_limited_with_envelope(data, options, limits, &mut sink, envelope.work);
-    merge_envelope_shape(&mut usage, envelope);
-    if let Some(error) = error.as_mut() {
-        merge_envelope_shape(&mut error.usage, envelope);
-    }
-    match error {
-        Some(error) => Err(error),
-        None => Ok((usage, envelope)),
-    }
+    admission::check_read_limits_with_envelope(data, options, limits, None)
+        .map(|admitted| admitted.usage)
 }
 
 fn merge_envelope_shape(usage: &mut GtsReadUsage, envelope: GtsReadUsage) {
@@ -2791,9 +2766,17 @@ pub fn read_to_sink_with_dictionary_and_limits(
 ) -> Result<StreamingReadResult, DictionaryError> {
     let read_limits = limits_for_sink(read_limits, sink);
     with_stable_content_keys(options, |options| {
-        let (_, envelope) =
-            check_read_limits_with_envelope(data, options, read_limits, Some(&mut *sink))
-                .map_err(|error| dictionary_read_limit(&error))?;
+        let admitted = admission::check_read_limits_with_envelope(
+            data,
+            options,
+            read_limits,
+            Some(&mut *sink),
+        )
+        .map_err(|error| dictionary_read_limit(&error))?;
+        if let Some(failure) = &admitted.scratch_failure {
+            return Err(DictionaryError::from(failure.io_error()));
+        }
+        let envelope = admitted.envelope;
         let mut limiter = read_limits::ReadLimiter::with_admitted_envelope(
             sink,
             read_limits,
