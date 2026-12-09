@@ -12,6 +12,7 @@ mod fixture;
 
 use purrdf_core::{
     CANON_CORPUS_POLICY, CanonicalizationControl, canonical_relabel, canonical_relabel_view,
+    try_canonical_digest_view,
 };
 use purrdf_testkit::bench::{Bench, bench_group, bench_main, black_box};
 
@@ -51,6 +52,17 @@ fn bench_relabel(c: &mut Bench) {
         bencher.iter(|| {
             black_box(
                 canonical_relabel_view(
+                    black_box(&view),
+                    &mut CanonicalizationControl::new(CANON_CORPUS_POLICY, None),
+                )
+                .unwrap(),
+            )
+        });
+    });
+    group.bench_function("delta_view_label_only", |bencher| {
+        bencher.iter(|| {
+            black_box(
+                try_canonical_digest_view(
                     black_box(&view),
                     &mut CanonicalizationControl::new(CANON_CORPUS_POLICY, None),
                 )

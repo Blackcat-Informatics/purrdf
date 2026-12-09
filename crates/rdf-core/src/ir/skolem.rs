@@ -391,6 +391,30 @@ fn mapper_error<T, E: From<T>, R>(error: T) -> ViewRebuildError<E, R> {
     ViewRebuildError::Mapper(error.into())
 }
 
+/// The targets of the view terms already re-interned in one rebuild, keyed by
+/// the term and by whether its position admits only an IRI. A mapper is a pure
+/// function of the term and its position within one rebuild, so a repeat
+/// occurrence takes the target of the first and neither resolves nor interns.
+type Rewritten<I> = crate::FastMap<(I, bool), TermId>;
+
+/// [`reintern_uncached`] through the rebuild's memo: each distinct term and
+/// position is resolved, mapped and recorded once.
+fn reintern<D: DatasetView, M: TermMapper<D::Id>>(
+    view: &D,
+    builder: &mut RdfDatasetBuilder,
+    rewritten: &mut Rewritten<D::Id>,
+    id: D::Id,
+    mapper: &mut M,
+    iri_only: bool,
+) -> Result<TermId, ViewRebuildError<M::Error, D::ReadError>> {
+    if let Some(&target) = rewritten.get(&(id, iri_only)) {
+        return Ok(target);
+    }
+    let target = reintern_uncached(view, builder, id, mapper, iri_only)?;
+    rewritten.insert((id, iri_only), target);
+    Ok(target)
+}
+
 /// Re-intern the term at `id` of `view` into `builder`, routing blanks and IRIs
 /// through `mapper`, through quoted-triple components and literal datatypes.
 ///
@@ -398,7 +422,7 @@ fn mapper_error<T, E: From<T>, R>(error: T) -> ViewRebuildError<E, R> {
 /// predicate (an IRI-only position) and object, each fully before the next, then the
 /// triple itself. Every term is reported to [`TermMapper::record_term`] as soon as its
 /// own id exists, and the first refusal ends the walk.
-fn reintern<D: DatasetView, M: TermMapper<D::Id>>(
+fn reintern_uncached<D: DatasetView, M: TermMapper<D::Id>>(
     view: &D,
     builder: &mut RdfDatasetBuilder,
     id: D::Id,
@@ -648,12 +672,20 @@ pub(crate) fn rebuild_view<D: DatasetView, M: TermMapper<D::Id>>(
     location: impl Fn(QuadHandle) -> Option<crate::RdfLocation>,
     mapper: &mut M,
 ) -> Result<RdfDataset, ViewRebuildError<M::Error, D::ReadError>> {
+    let mut rewritten = Rewritten::default();
     for (index, q) in view.quads().enumerate() {
-        let s = reintern(view, &mut builder, q.s, mapper, false)?;
-        let p = reintern(view, &mut builder, q.p, mapper, true)?;
-        let o = reintern(view, &mut builder, q.o, mapper, false)?;
+        let s = reintern(view, &mut builder, &mut rewritten, q.s, mapper, false)?;
+        let p = reintern(view, &mut builder, &mut rewritten, q.p, mapper, true)?;
+        let o = reintern(view, &mut builder, &mut rewritten, q.o, mapper, false)?;
         let g = match q.g {
-            Some(g) => Some(reintern(view, &mut builder, g, mapper, false)?),
+            Some(g) => Some(reintern(
+                view,
+                &mut builder,
+                &mut rewritten,
+                g,
+                mapper,
+                false,
+            )?),
             None => None,
         };
         let handle = builder
@@ -664,10 +696,17 @@ pub(crate) fn rebuild_view<D: DatasetView, M: TermMapper<D::Id>>(
         }
     }
     for q in view.reifier_quads() {
-        let r = reintern(view, &mut builder, q.s, mapper, false)?;
-        let t = reintern(view, &mut builder, q.o, mapper, false)?;
+        let r = reintern(view, &mut builder, &mut rewritten, q.s, mapper, false)?;
+        let t = reintern(view, &mut builder, &mut rewritten, q.o, mapper, false)?;
         let g = match q.g {
-            Some(g) => Some(reintern(view, &mut builder, g, mapper, false)?),
+            Some(g) => Some(reintern(
+                view,
+                &mut builder,
+                &mut rewritten,
+                g,
+                mapper,
+                false,
+            )?),
             None => None,
         };
         builder
@@ -676,11 +715,18 @@ pub(crate) fn rebuild_view<D: DatasetView, M: TermMapper<D::Id>>(
     }
     mapper.record_reifier_predicate(&builder);
     for q in view.annotation_quads() {
-        let r = reintern(view, &mut builder, q.s, mapper, false)?;
-        let p = reintern(view, &mut builder, q.p, mapper, true)?;
-        let o = reintern(view, &mut builder, q.o, mapper, false)?;
+        let r = reintern(view, &mut builder, &mut rewritten, q.s, mapper, false)?;
+        let p = reintern(view, &mut builder, &mut rewritten, q.p, mapper, true)?;
+        let o = reintern(view, &mut builder, &mut rewritten, q.o, mapper, false)?;
         let g = match q.g {
-            Some(g) => Some(reintern(view, &mut builder, g, mapper, false)?),
+            Some(g) => Some(reintern(
+                view,
+                &mut builder,
+                &mut rewritten,
+                g,
+                mapper,
+                false,
+            )?),
             None => None,
         };
         builder
@@ -689,7 +735,7 @@ pub(crate) fn rebuild_view<D: DatasetView, M: TermMapper<D::Id>>(
     }
     if view.supports_named_graphs() {
         for g in view.named_graphs() {
-            let g = reintern(view, &mut builder, g, mapper, false)?;
+            let g = reintern(view, &mut builder, &mut rewritten, g, mapper, false)?;
             builder.declare_named_graph(g).map_err(mapper_error)?;
         }
     }
@@ -1488,7 +1534,7 @@ mod term_walk_tests {
 
     use super::{
         BlankScope, RdfDataset, RdfDatasetBuilder, RdfLiteral, SkolemError, TermId, TermMapper,
-        TermRef, existing_blanks, reintern, remap_composite_lexical,
+        TermRef, existing_blanks, reintern_uncached, remap_composite_lexical,
     };
     use crate::backend::TermFactory as _;
     use crate::term_fixture::TermShape;
@@ -1610,7 +1656,7 @@ mod term_walk_tests {
             let (mut found, mut expected) = (Logging::default(), Logging::default());
             let (mut into, mut expected_into) =
                 (RdfDatasetBuilder::new(), RdfDatasetBuilder::new());
-            let id = reintern(&ds, &mut into, object, &mut found, false).unwrap();
+            let id = reintern_uncached(&ds, &mut into, object, &mut found, false).unwrap();
             let reference =
                 reference_reintern(&ds, &mut expected_into, object, &mut expected, false).unwrap();
             assert_eq!(id, reference, "seed {seed}");

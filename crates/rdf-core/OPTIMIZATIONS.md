@@ -28,14 +28,19 @@ segmented snapshots and the shared fixed-key tables. Overview in the
 - **Relabel and flatten a view in place.** `canonical_relabel_view` labels and
   rewrites any `DatasetView`, and `flat_default_graph_quads_view` streams its flat
   value quads, with no frozen copy of the view first. `canonical_relabel` and
-  `RdfDataset::flat_default_graph_quads` delegate to them. Over a delta of 32 rows
-  on a 4,608-row base, relabelling the view requested 9.96 MB in 110,433
-  allocations against 11.14 MB in 111,115 for freezing the delta and relabelling
-  the copy (`view_relabel_alloc`; timing in `view_relabel`: medians 5.93 ms
-  against 5.63 ms). Measured on an AMD Ryzen AI Max+ 395 (32 threads), Linux
-  7.3, rustc nightly 2026-11-16, the release bench profile, one process, report
-  only. The output dataset is still built, so the saving is the intermediate
-  frozen copy alone.
+  `RdfDataset::flat_default_graph_quads` delegate to them. The rewrite resolves
+  and re-interns each distinct view term once per position (`Rewritten` in
+  `ir/skolem.rs`); a repeat occurrence takes the recorded target. Over a delta of
+  32 rows on a 4,608-row base, relabelling the view requested 10.24 MB in 110,445
+  allocations against 11.35 MB in 111,127 for freezing the delta and relabelling
+  the copy (`view_relabel_alloc`). In user instructions per 200 runs
+  (`perf stat -e instructions:u`, host load too high for stable wall time), the
+  view relabel took 15.01 G against 17.52 G for the freeze (3.35 G) plus the
+  relabel of the copy (14.17 G); the term memo took the rewrite from 3.85 G to
+  3.20 G. The labelling is 11.8 G of that and the output freeze most of the rest.
+  Measured on an AMD Ryzen AI Max+ 395 (32 threads), Linux 7.3, rustc nightly
+  2026-11-16, the release bench profile, report only. The memo trades about
+  3 percent more requested bytes for the instruction saving.
 
 ## Opt-in
 
