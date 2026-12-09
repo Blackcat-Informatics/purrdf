@@ -23,6 +23,8 @@
 
 mod bounded_workspace;
 mod evidence_answer;
+mod result_stream;
+pub use result_stream::SelectStreamError;
 mod select_cursor;
 pub use select_cursor::{FallibleSelectCursor, FallibleSelectSettlement, PreparedSelectCursor};
 pub(crate) mod coordinates;

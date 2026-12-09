@@ -28,8 +28,8 @@ use crate::SerializeOutcome;
 use crate::error::Error;
 use crate::model::ResultProvenance;
 use crate::term::ntriples_token;
-use purrdf_core::SparqlResult;
 use purrdf_core::sink::TextOut;
+use purrdf_core::{SparqlResult, TermValue};
 
 /// Serialize a [`SparqlResult`] to W3C SPARQL Results TSV.
 ///
@@ -103,7 +103,17 @@ pub(crate) fn write_tsv<W: TextOut + ?Sized>(
         check_row_width(row.len(), variables.len())?;
     }
 
-    // Header: `?`-prefixed variable names, tab-separated, LF-terminated.
+    write_header(variables, out);
+    for row in rows {
+        write_solution(variables.len(), row, out)?;
+    }
+
+    Ok(())
+}
+
+/// Write the header line: `?`-prefixed variable names, tab-separated, LF-terminated.
+/// Validity is decided by [`check_var_header`], which the caller runs first.
+pub(crate) fn write_header<W: TextOut + ?Sized>(variables: &[String], out: &mut W) {
     for (i, var) in variables.iter().enumerate() {
         if i > 0 {
             out.push('\t');
@@ -111,20 +121,31 @@ pub(crate) fn write_tsv<W: TextOut + ?Sized>(
         push_var_header(var, out);
     }
     out.push('\n');
+}
 
-    for row in rows {
-        for column in 0..variables.len() {
-            if column > 0 {
-                out.push('\t');
-            }
-            if let Some(Some(value)) = row.get(column) {
-                out.push_str(&ntriples_token(value)?);
-            }
-            // None or missing column → empty field.
+/// Write one solution line. `variable_count` is the projection width; a row may be
+/// narrower (the missing cells are unbound) and never wider.
+///
+/// # Errors
+///
+/// [`Error::MalformedTerm`] for an over-wide row or a triple term whose predicate is
+/// not an IRI.
+pub(crate) fn write_solution<W: TextOut + ?Sized>(
+    variable_count: usize,
+    row: &[Option<TermValue>],
+    out: &mut W,
+) -> Result<(), Error> {
+    check_row_width(row.len(), variable_count)?;
+    for column in 0..variable_count {
+        if column > 0 {
+            out.push('\t');
         }
-        out.push('\n');
+        if let Some(Some(value)) = row.get(column) {
+            out.push_str(&ntriples_token(value)?);
+        }
+        // None or missing column → empty field.
     }
-
+    out.push('\n');
     Ok(())
 }
 
@@ -139,7 +160,7 @@ pub(crate) fn write_tsv<W: TextOut + ?Sized>(
 /// distinguish from the caller's intended column/row boundary. This mirrors
 /// the XML/JSON writers, which reject/escape the same class of caller-
 /// controlled structural character rather than splicing it in unescaped.
-fn check_var_header(var: &str) -> Result<(), Error> {
+pub(crate) fn check_var_header(var: &str) -> Result<(), Error> {
     if var.contains(['\t', '\n', '\r']) {
         return Err(Error::TsvHeader {
             variable: var.to_owned(),
@@ -152,7 +173,7 @@ fn check_var_header(var: &str) -> Result<(), Error> {
 ///
 /// Split out of the emission loop for the same reason as [`check_var_header`]: the
 /// refusal has to precede byte one.
-fn check_row_width(row_len: usize, variable_count: usize) -> Result<(), Error> {
+pub(crate) fn check_row_width(row_len: usize, variable_count: usize) -> Result<(), Error> {
     if row_len > variable_count {
         return Err(Error::MalformedTerm(crate::MalformedResult::RowWidth {
             bindings: row_len,

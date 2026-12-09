@@ -3,7 +3,9 @@
 
 //! Allocation-only comparison over thirteen original indexed source datasets.
 //! Run each mode in its own process: `completed`, `cursor`, `completed-finite`
-//! or `cursor-finite`, then optional rows per source. The finite pair includes
+//! `cursor-finite`, `resident-json` or `stream-json`, then optional rows per source.
+//! The last two write the whole answer as SPARQL Results JSON into a discarding sink: the
+//! resident writer from the completed result, the row writer from the open cursor. The finite pair includes
 //! original coupled governor staging under a non-tripping fuel ceiling. Corpus construction and one identical warm-up precede the window.
 //! Append `-join` to measure the same answer through two ordinary subqueries and
 //! their keyed join, including retained factors and the streamed answer product.
@@ -13,6 +15,9 @@ use purrdf_alloc_probe::{CountingAllocator, WholeProcessWindow};
 use purrdf_core::{CompositeDatasetView, RdfDatasetBuilder, SparqlResult, TermValue, ViewLimits};
 use purrdf_sparql_eval::engine::{PreparedQuery, PreparedSelectCursor};
 use purrdf_sparql_eval::{GovernedOutcome, NativeSparqlEngine, QueryGovernors, QueryOptions};
+use purrdf_sparql_results::{
+    ItsDeclaration, ResultProvenance, SparqlResultsFormat, serialize_into,
+};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -48,6 +53,20 @@ fn consume(checksum: &mut u64, cell: Option<&TermValue>) {
     };
     *checksum = purrdf_hash::fnv::fold(*checksum, value.as_bytes());
     *checksum = purrdf_hash::fnv::fold(*checksum, &[0xff]);
+}
+
+/// A sink that keeps nothing of the document but a checksum of its bytes.
+struct Checksum(u64);
+
+impl std::io::Write for Checksum {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = purrdf_hash::fnv::fold(self.0, buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 fn execute(
@@ -96,6 +115,42 @@ fn execute(
             }
             (rows.len(), checksum, None)
         }
+        "resident-json" => {
+            let result = engine
+                .query_prepared_view(dataset, prepared, &[], &QueryOptions::EMPTY)
+                .unwrap();
+            let SparqlResult::Solutions { rows, .. } = &result else {
+                panic!("the prepared query is SELECT");
+            };
+            let mut sink = Checksum(checksum);
+            let outcome = serialize_into(
+                &result,
+                SparqlResultsFormat::Json,
+                &ResultProvenance::default(),
+                None,
+                &mut sink,
+            )
+            .unwrap();
+            assert!(!outcome.provenance_dropped);
+            (rows.len(), sink.0, None)
+        }
+        "stream-json" => {
+            let mut cursor = engine
+                .open_select_cursor(dataset, prepared, &[], &QueryOptions::EMPTY)
+                .unwrap();
+            let mut sink = Checksum(checksum);
+            let outcome = cursor
+                .write_results(
+                    SparqlResultsFormat::Json,
+                    &ResultProvenance::default(),
+                    None,
+                    ItsDeclaration::Omit,
+                    &mut sink,
+                )
+                .unwrap();
+            assert!(!outcome.provenance_dropped);
+            (cursor.settle().unwrap().delivered, sink.0, None)
+        }
         "cursor" => consume_cursor(
             engine
                 .open_select_cursor(dataset, prepared, &[], &QueryOptions::EMPTY)
@@ -112,7 +167,9 @@ fn execute(
                 )
                 .unwrap(),
         ),
-        _ => panic!("choose completed, cursor, completed-finite or cursor-finite"),
+        _ => panic!(
+            "choose completed, cursor, completed-finite, cursor-finite, resident-json or stream-json"
+        ),
     }
 }
 
@@ -147,9 +204,9 @@ fn consume_cursor<R>(
 
 fn main() {
     let mut arguments = std::env::args().skip(1);
-    let mode = arguments
-        .next()
-        .expect("choose completed, cursor, completed-finite or cursor-finite");
+    let mode = arguments.next().expect(
+        "choose completed, cursor, completed-finite, cursor-finite, resident-json or stream-json",
+    );
     let execution = mode
         .strip_suffix("-join")
         .or_else(|| mode.strip_suffix("-path"))
@@ -157,9 +214,14 @@ fn main() {
     assert!(
         matches!(
             execution,
-            "completed" | "cursor" | "completed-finite" | "cursor-finite"
+            "completed"
+                | "cursor"
+                | "completed-finite"
+                | "cursor-finite"
+                | "resident-json"
+                | "stream-json"
         ),
-        "choose completed, cursor, completed-finite or cursor-finite"
+        "choose completed, cursor, completed-finite, cursor-finite, resident-json or stream-json"
     );
     let rows: usize = arguments.next().map_or(4096, |value| {
         value.parse().expect("rows per source must be an integer")

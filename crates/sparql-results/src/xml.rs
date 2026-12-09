@@ -108,7 +108,7 @@ fn result_has_directional_literal(result: &SparqlResult) -> bool {
 
 /// Whether `value` is, or contains at any depth (as a triple-term component), a
 /// directional literal, found over [`TermValue::visit_terms`]'s work list.
-fn term_has_directional_literal(value: &TermValue) -> bool {
+pub(crate) fn term_has_directional_literal(value: &TermValue) -> bool {
     value
         .visit_terms(|term| match term {
             TermValue::Literal {
@@ -174,17 +174,7 @@ pub(crate) fn write_srx<W: TextOut + ?Sized>(
         });
     }
 
-    out.push_str("<?xml version=\"1.0\"?>\n");
-    if result_has_directional_literal(result) {
-        // The spec's DEFAULT (root-declared) style — see the module docs.
-        out.push_str("<sparql xmlns=\"http://www.w3.org/2005/sparql-results#\" xmlns:its=\"");
-        out.push_str(ITS_NS);
-        out.push_str("\" its:version=\"2.0\">\n");
-    } else {
-        // The spec's own "simplified" root form when no directional literal
-        // appears anywhere in the result.
-        out.push_str("<sparql xmlns=\"http://www.w3.org/2005/sparql-results#\">\n");
-    }
+    write_root_open(result_has_directional_literal(result), out);
 
     match result {
         SparqlResult::Solutions {
@@ -210,10 +200,37 @@ pub(crate) fn write_srx<W: TextOut + ?Sized>(
         }
     }
 
+    finish_srx(result.query_form(), provenance, namespace, out)
+}
+
+/// Write the XML declaration and the `<sparql>` root start tag. `its` declares the ITS
+/// namespace the directional-literal `its:dir` attribute is bound to.
+pub(crate) fn write_root_open<W: TextOut + ?Sized>(its: bool, out: &mut W) {
+    out.push_str("<?xml version=\"1.0\"?>\n");
+    if its {
+        // The spec's DEFAULT (root-declared) style — see the module docs.
+        out.push_str("<sparql xmlns=\"http://www.w3.org/2005/sparql-results#\" xmlns:its=\"");
+        out.push_str(ITS_NS);
+        out.push_str("\" its:version=\"2.0\">\n");
+    } else {
+        // The spec's own "simplified" root form when no directional literal
+        // appears anywhere in the result.
+        out.push_str("<sparql xmlns=\"http://www.w3.org/2005/sparql-results#\">\n");
+    }
+}
+
+/// Write the optional provenance element and close the root: the tail of every SRX
+/// document, shared by the resident writer and the row-at-a-time writer.
+pub(crate) fn finish_srx<W: TextOut + ?Sized>(
+    query_form: &str,
+    provenance: &ResultProvenance,
+    namespace: Option<&ProvenanceNamespace>,
+    out: &mut W,
+) -> Result<(), Error> {
     if !provenance.is_empty()
         && let Some(namespace) = namespace
     {
-        write_provenance(result, provenance, namespace, out)?;
+        write_provenance(query_form, provenance, namespace, out)?;
     }
 
     out.push_str("</sparql>\n");
@@ -221,7 +238,10 @@ pub(crate) fn write_srx<W: TextOut + ?Sized>(
 }
 
 /// Write the `<head>` of `<variable>` declarations.
-fn write_head<W: TextOut + ?Sized>(variables: &[String], out: &mut W) -> Result<(), Error> {
+pub(crate) fn write_head<W: TextOut + ?Sized>(
+    variables: &[String],
+    out: &mut W,
+) -> Result<(), Error> {
     if variables.is_empty() {
         out.push_str("  <head></head>\n");
         return Ok(());
@@ -242,27 +262,53 @@ fn write_results<W: TextOut + ?Sized>(
     rows: &[Vec<Option<TermValue>>],
     out: &mut W,
 ) -> Result<(), Error> {
-    out.push_str("  <results>\n");
+    open_results(out);
     for row in rows {
-        out.push_str("    <result>\n");
-        for (column, cell) in row.iter().enumerate() {
-            if let Some(value) = cell {
-                let var = variables.get(column).ok_or_else(|| {
-                    Error::MalformedTerm(crate::MalformedResult::MissingHeader {
-                        column,
-                        variables: variables.len(),
-                    })
-                })?;
-                out.push_str("      <binding name=\"");
-                xml_escape_attr(var, out)?;
-                out.push_str("\">");
-                write_term(value, out)?;
-                out.push_str("</binding>\n");
-            }
-        }
-        out.push_str("    </result>\n");
+        write_solution(variables, row, out)?;
     }
+    close_results(out);
+    Ok(())
+}
+
+/// Open the `<results>` block.
+pub(crate) fn open_results<W: TextOut + ?Sized>(out: &mut W) {
+    out.push_str("  <results>\n");
+}
+
+/// Close the `<results>` block.
+pub(crate) fn close_results<W: TextOut + ?Sized>(out: &mut W) {
     out.push_str("  </results>\n");
+}
+
+/// Write one `<result>`: a `<binding>` per bound cell.
+///
+/// # Errors
+///
+/// [`Error::MalformedTerm`] for a bound cell with no variable header or a triple term
+/// whose predicate is not an IRI; [`Error::XmlCharacter`] for a scalar XML 1.0 cannot
+/// carry.
+pub(crate) fn write_solution<W: TextOut + ?Sized>(
+    variables: &[String],
+    row: &[Option<TermValue>],
+    out: &mut W,
+) -> Result<(), Error> {
+    out.push_str("    <result>\n");
+    for (column, cell) in row.iter().enumerate() {
+        if let Some(value) = cell {
+            let var = variables.get(column).ok_or_else(|| {
+                Error::MalformedTerm(crate::MalformedResult::MissingHeader {
+                    column,
+                    variables: variables.len(),
+                })
+            })?;
+            out.push_str("      <binding name=\"");
+            xml_escape_attr(var, out)?;
+            out.push_str("\">");
+            write_term(value, out)?;
+            out.push_str("</binding>\n");
+        }
+    }
+    out.push_str("    </result>\n");
     Ok(())
 }
 
@@ -364,7 +410,7 @@ fn write_term<W: TextOut + ?Sized>(value: &TermValue, out: &mut W) -> Result<(),
 /// Write the additive `<{prefix}:provenance>` element (only present fields),
 /// under the caller-supplied [`ProvenanceNamespace`].
 fn write_provenance<W: TextOut + ?Sized>(
-    result: &SparqlResult,
+    query_form: &str,
     provenance: &ResultProvenance,
     namespace: &ProvenanceNamespace,
     out: &mut W,
@@ -381,7 +427,7 @@ fn write_provenance<W: TextOut + ?Sized>(
     out.push_str("    <");
     out.push_str(prefix);
     out.push_str(":queryForm>");
-    out.push_str(result.query_form());
+    out.push_str(query_form);
     out.push_str("</");
     out.push_str(prefix);
     out.push_str(":queryForm>\n");

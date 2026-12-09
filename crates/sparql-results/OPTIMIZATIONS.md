@@ -24,6 +24,11 @@ XML back. See the [README](README.md) for the format matrix.
   as `serialize` into any `std::io::Write` and returns a `StreamOutcome` (`bytes_written`,
   `provenance_dropped`). Residency on the output side is the sink's fixed staging window, not
   the document.
+- `SolutionsWriter` writes a SELECT document one row at a time into any `TextOut`: `begin`
+  writes the head, `write_row` one solution, `finish` the tail. The resident writers call the
+  same head, row and tail functions, so the bytes are equal by construction. A driver that
+  holds an open cursor, such as `PreparedSelectCursor::write_results` in `purrdf-sparql-eval`,
+  never holds more than one row.
 - There are no tuning options: the per-format writers `to_json`, `to_xml`, `to_csv`, `to_tsv`
   are plain functions.
 
@@ -60,7 +65,12 @@ assert!(!outcome.provenance_dropped);
 - The result itself is not shrunk: a `SparqlResult::Solutions` holds all its rows, and the
   writer only drains them. For a large answer, read it from `purrdf-sparql-eval`'s select
   cursor (see its [optimization notes](../sparql-eval/OPTIMIZATIONS.md)) rather than
-  materializing a `SparqlResult` first. This crate has no row-at-a-time writer.
+  materializing a `SparqlResult` first, and write it with `SolutionsWriter` (or
+  `PreparedSelectCursor::write_results`): resident memory is one row plus the writer's fixed
+  state and the sink's staging window, independent of the row count. On the 13-source corpus
+  of `select_cursor_memory`, the peak working bytes of the whole SRJ answer were 65.2 MB
+  resident against 78 KB streamed at 212,992 rows, and 16.2 MB against 78 KB at 53,248 rows,
+  with equal document checksums.
 - The readers (`from_json`, `from_xml`) build the full result.
 
 ## Trade-offs
@@ -70,3 +80,14 @@ assert!(!outcome.provenance_dropped);
   output.
 - Streaming trades the in-memory `Vec<u8>` for that partial-output hazard and an `io::Error`
   path (`Error::Write`).
+- Row-at-a-time output buys the bounded memory above with more allocation calls and requested
+  bytes (each row is converted to owned terms and dropped; 2.3x the allocation calls and 1.5x
+  the requested bytes of the resident path at 212,992 rows), so it is not a throughput
+  optimization. Take the resident writers when the result is already in memory.
+- SPARQL Results XML declares the ITS namespace on the root element, before any row, exactly
+  when a row holds a directional literal. A row writer cannot read that off rows it has not
+  seen, so the caller passes `ItsDeclaration`: `Declare` for a result that may hold one
+  (the document then differs from the resident bytes when none appears), `Omit` when it knows
+  none does (a directional literal then fails with `Error::UndeclaredDirection`).
+- A streamed document has its tail written only by `finish`; a refusal or a cursor that did
+  not complete leaves an unterminated document, which the caller discards.
