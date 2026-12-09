@@ -2504,7 +2504,8 @@ pub fn read_to_sink_with_limits(
 ) -> Result<(StreamingReadResult, GtsReadUsage), GtsReadLimitError> {
     let limits = limits_for_sink(limits, sink);
     with_stable_content_keys(options, |options| {
-        let (_, envelope) = check_read_limits_with_envelope(data, options, limits)?;
+        let (_, envelope) =
+            check_read_limits_with_envelope(data, options, limits, Some(&mut *sink))?;
         let (result, mut usage, mut error) =
             read_to_sink_limited_with_envelope(data, options, limits, sink, envelope.work);
         merge_envelope_shape(&mut usage, envelope);
@@ -2566,18 +2567,29 @@ pub fn check_read_limits(
     options: ReadOptions<'_>,
     limits: GtsReadLimits,
 ) -> Result<GtsReadUsage, GtsReadLimitError> {
-    check_read_limits_with_envelope(data, options, limits).map(|(usage, _)| usage)
+    check_read_limits_with_envelope(data, options, limits, None).map(|(usage, _)| usage)
 }
 
+/// Admit a complete input before the real drive.
+///
+/// `scratch` is the sink the real drive will feed. Its frame scratch spools a
+/// transformed snapshot during admission exactly as it does during the fold, so
+/// admission never decodes a frame into one allocation sized to the frame. With
+/// no scratch the frame decodes resident, as the legacy readers do.
 fn check_read_limits_with_envelope(
     data: &[u8],
     options: ReadOptions<'_>,
     limits: GtsReadLimits,
+    scratch: Option<&mut dyn StreamingSink>,
 ) -> Result<(GtsReadUsage, GtsReadUsage), GtsReadLimitError> {
     let envelope = check_sequence_envelope(data, limits)?;
-    struct Preflight;
-    impl StreamingSink for Preflight {}
-    let mut sink = Preflight;
+    struct Preflight<'a>(Option<&'a mut dyn StreamingSink>);
+    impl StreamingSink for Preflight<'_> {
+        fn frame_scratch(&mut self) -> Option<std::io::Result<Box<dyn cbor::ReplayStorage>>> {
+            self.0.as_deref_mut().and_then(StreamingSink::frame_scratch)
+        }
+    }
+    let mut sink = Preflight(scratch);
     let (_, mut usage, mut error) =
         read_to_sink_limited_with_envelope(data, options, limits, &mut sink, envelope.work);
     merge_envelope_shape(&mut usage, envelope);
@@ -2768,8 +2780,9 @@ pub fn read_to_sink_with_dictionary_and_limits(
 ) -> Result<StreamingReadResult, DictionaryError> {
     let read_limits = limits_for_sink(read_limits, sink);
     with_stable_content_keys(options, |options| {
-        let (_, envelope) = check_read_limits_with_envelope(data, options, read_limits)
-            .map_err(|error| dictionary_read_limit(&error))?;
+        let (_, envelope) =
+            check_read_limits_with_envelope(data, options, read_limits, Some(&mut *sink))
+                .map_err(|error| dictionary_read_limit(&error))?;
         let mut limiter = read_limits::ReadLimiter::with_admitted_envelope(
             sink,
             read_limits,

@@ -63,7 +63,25 @@ pub struct GtsBlobLimits {
     /// frame, so it must be large enough for the caller's legitimate RDF frames;
     /// the default matches the 1 GiB retained-payload ceiling this workspace
     /// already uses for immutable views.
+    ///
+    /// The entry points that take whole-read limits do not consult this field:
+    /// their `decoded_frame_bytes` is the enclosing-frame ceiling instead.
     pub max_frame_decoded_bytes: usize,
+}
+
+/// Blob limits as the enclosing-frame ceiling sees them.
+///
+/// With whole-read limits, the caller's `decoded_frame_bytes` alone bounds each
+/// enclosing frame, so the blob field's default does not cap a frame the caller
+/// admitted. Without whole-read limits the blob field remains the only bound.
+pub(crate) const fn limits_under_read_limits(
+    mut limits: GtsBlobLimits,
+    read_limits: Option<purrdf_gts::reader::GtsReadLimits>,
+) -> GtsBlobLimits {
+    if read_limits.is_some() {
+        limits.max_frame_decoded_bytes = usize::MAX;
+    }
+    limits
 }
 
 /// Default per-blob public-metadata ceiling: 64 KiB.
@@ -471,7 +489,7 @@ fn import_gts_events_with_blobs_impl(
     limits: GtsBlobLimits,
     read_limits: Option<purrdf_gts::reader::GtsReadLimits>,
 ) -> Result<GtsImportWithBlobs, RdfDiagnostic> {
-    let collector = BlobCollector::new(selectors, limits)?;
+    let collector = BlobCollector::new(selectors, limits_under_read_limits(limits, read_limits))?;
     let (bundle, collector) = match read_limits {
         Some(read_limits) => crate::gts_import_sink::import_with_collector_limits(
             bytes,

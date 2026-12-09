@@ -221,6 +221,11 @@ explicit trusted-input choice.
 - `read_with_limits` first drives the input through the streaming fold and then,
   if every ceiling holds, materializes the graph, so admission costs an extra
   pass over the input. Use `read` only for input you trust.
+- A sink that supplies `StreamingSink::frame_scratch` has a transformed snapshot
+  spooled to that scratch during the whole-read admission pass as well as the
+  fold, so no allocation is sized to the decoded frame. The cost is one extra
+  decode of that frame into caller scratch; without scratch the admission pass
+  decodes the frame resident.
 - Parallel verification uses more cores and transient memory to cut wall time;
   `read_to_sink` uses one thread and less memory.
 - A larger `zstd-rsyncable` unit gives each frame more history to match against,
