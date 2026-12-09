@@ -262,7 +262,7 @@ fn project_is_byte_deterministic_and_lift_round_trips_with_ledgers() {
 
 /// `--base` resolves relative IRIs on parse; the native pack container stores
 /// fully-resolved terms and has no relative-IRI syntax, so `--base` combined with
-/// `--from pack` would otherwise be accepted by clap and silently do nothing
+/// `--from pack` would otherwise be accepted by the argument parser and silently do nothing
 /// (`source::run_over_input`'s pack arm never reads the base it is handed) — refused
 /// by name instead.
 #[test]

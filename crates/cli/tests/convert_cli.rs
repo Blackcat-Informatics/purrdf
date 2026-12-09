@@ -1834,7 +1834,7 @@ fn base_with_a_base_less_target_succeeds_and_emits_absolute_iris() {
 }
 
 /// `--rules FILE` names the rule document an entailment regime runs under; without
-/// `--entailment` at all it would otherwise be accepted by clap and silently do
+/// `--entailment` at all it would otherwise be accepted by the argument parser and silently do
 /// nothing (`options.rules` is read only inside the `--entailment`/`--canonical`
 /// transform lane) — refused by name instead, naming `--rules` in the message.
 #[test]
@@ -2722,12 +2722,7 @@ fn a_path_shaped_base_is_refused_at_the_argument_boundary() {
         "turtle",
         &input,
     ]);
-    assert_eq!(
-        out.status.code(),
-        Some(2),
-        "clap usage error: {}",
-        stderr(&out)
-    );
+    assert_eq!(out.status.code(), Some(2), "usage error: {}", stderr(&out));
     let err = stderr(&out);
     assert!(err.contains("must be absolute"), "{err}");
     assert!(

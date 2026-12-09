@@ -1656,7 +1656,7 @@ fn jsonld_options_with_explain_is_refused() {
 }
 
 /// `--rules FILE` names the rule document `--entailment rif` runs; without
-/// `--entailment` at all it would otherwise be accepted by clap and silently do
+/// `--entailment` at all it would otherwise be accepted by the argument parser and silently do
 /// nothing (`options.rules` is read only inside the `--entailment` lane) — refused by
 /// name instead.
 #[test]

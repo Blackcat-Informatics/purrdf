@@ -239,7 +239,7 @@ pub(crate) fn run_rules(
             path,
             base: srl_base(path, options.srl_base)?,
         },
-        // clap makes exactly one of the two required; reported rather than unwrapped,
+        // the argument parser makes exactly one of the two required; reported rather than unwrapped,
         // because an unreachable panic in a CLI is a crash report.
         _ => {
             return Err(CliError::Usage(
@@ -438,7 +438,7 @@ fn run_srl_check(
     ledger_target: &LedgerTarget,
 ) -> Result<(), CliError> {
     refuse_text_report_flags("rules --check", ledger_target, options.jsonld_options)?;
-    // clap makes `--check` require `--srl`; reported rather than unwrapped, because an
+    // the argument parser makes `--check` require `--srl`; reported rather than unwrapped, because an
     // unreachable panic in a CLI is a crash report.
     let Some(path) = options.srl else {
         return Err(CliError::Usage(
@@ -553,7 +553,7 @@ pub(crate) struct NodeExprOptions<'a> {
     pub(crate) output: &'a str,
 }
 
-/// The `node-expr` expression-selector flags, of which clap admits exactly one form.
+/// The `node-expr` expression-selector flags, of which the argument parser admits exactly one form.
 pub(crate) struct ExprFlags<'a> {
     /// `--expr`.
     pub(crate) expr: Option<&'a str>,

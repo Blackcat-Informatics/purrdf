@@ -19,6 +19,11 @@
 - Output is byte-deterministic, and the same engine hashing and interning apply as in
   the library.
 
+- **The command line is read by one table-driven parser** with no procedural macro and no
+  dependency beyond the standard library. Reading the largest accepted invocation (a
+  `query` naming about forty options) costs microseconds, and a clean build of the command
+  compiles no macro crate for argument parsing.
+
 ## Opt-in
 
 - **Use the pack container for repeated reads.** Convert once, then query the pack:
@@ -73,6 +78,15 @@ A pack costs a conversion and, when canonicalizing, a canonical search with rece
 and pays back on repeated reads. Governors add metering to evaluation and a trip returns
 a partial answer; `--no-ceiling` trades that protection for speed. A mapped pack keeps
 its pages resident rather than allocated.
+
+`benches/command_line.rs` times the parser alone over the largest invocation, the smallest
+and a refusal, on `purrdf_testkit::bench`. Measured on an AMD Ryzen AI Max+ 395 (32 threads), Linux x86_64, nightly rustc 1.102
+(2026-11-16), the `bench` profile: the largest invocation parses in about 10.5 µs, the smallest in
+about 5.0 µs and a refused value in about 5.3 µs (medians of one run on a shared host). For comparison, `clap` 4.6.7 with its
+`derive` feature reads the same three invocations in about 442 µs, 271 µs and 288 µs on the
+same harness, host and profile, because it rebuilds its command tree on every call. Compiling
+the `purrdf-cli` unit takes 2 min 2 s with the `clap` derive macros and 1 min 11 s without
+them, with dependency caches seeded in both cases.
 
 The benches `benches/pack_input.rs` (timed phases: acquisition, verification,
 reasoning over the mapped view versus an owned rebuild) and

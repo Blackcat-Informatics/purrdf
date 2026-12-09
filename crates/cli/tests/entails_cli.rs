@@ -1649,7 +1649,7 @@ fn every_input_syntax_reaches_the_boundary() {
 /// `--base` resolves relative IRIs on parse; the native pack container stores
 /// fully-resolved terms and has no relative-IRI syntax, so `--base` combined with a
 /// pack `--premise`/`--conclusion`/`--import` document would otherwise be accepted by
-/// clap and silently do nothing (`source::load_dataset`'s pack arm never reads the
+/// the argument parser and silently do nothing (`source::load_dataset`'s pack arm never reads the
 /// base it is handed) — refused by name instead, naming the specific document.
 #[test]
 fn base_with_a_pack_document_is_refused_by_name() {
@@ -2045,7 +2045,7 @@ fn entails_and_query_take_the_evaluation_limits() {
     );
     let answered = query(&["--max-stored-facts", "4194304"]);
     assert!(answered.status.success(), "{}", stderr(&answered));
-    // Without `--entailment` the flags have nothing to bound, and clap refuses them.
+    // Without `--entailment` the flags have nothing to bound, and the argument parser refuses them.
     let bare = run(&[
         "query",
         "--data",

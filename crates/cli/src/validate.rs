@@ -212,7 +212,7 @@ pub(crate) struct ValidateOptions<'a> {
     /// The report path `OUT`, or `-` for stdout.
     pub(crate) output: &'a str,
     /// `--shapes`: the SHACL shapes graph, or `-`. `None` exactly when
-    /// [`Self::shapes_product`] is `Some` — clap makes the two mutually required.
+    /// [`Self::shapes_product`] is `Some` — the argument parser makes the two mutually required.
     pub(crate) shapes: Option<&'a str>,
     /// `--shapes-product`: a prepared product to RESTORE instead of parsing a shapes
     /// document. See `load_prepared`.
@@ -1190,7 +1190,7 @@ impl<'a> ShapesPlan<'a> {
                 rebuild: options.rebuild,
             });
         }
-        // clap makes exactly one of the two required, so the `else` is unreachable from a
+        // the argument parser makes exactly one of the two required, so the `else` is unreachable from a
         // command line; it is reported rather than unwrapped because an unreachable panic
         // in a CLI is a crash report.
         let Some(path) = options.shapes else {

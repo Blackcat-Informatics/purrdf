@@ -197,7 +197,7 @@ fn split_fields(text: &str) -> Result<Vec<String>, String> {
     Ok(fields)
 }
 
-/// Parse one `--path-relation` value, as clap's `value_parser`.
+/// Parse one `--path-relation` value, as the parser's `value_parser`.
 ///
 /// # Errors
 ///

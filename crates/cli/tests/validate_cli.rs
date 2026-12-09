@@ -1251,7 +1251,7 @@ fn the_report_is_a_graph_the_binary_can_query() {
     );
 }
 
-/// An unknown `--format` token is a clap usage error (exit 2), not a silently defaulted run.
+/// An unknown `--format` token is a usage error (exit 2), not a silently defaulted run.
 #[test]
 fn an_unknown_format_token_is_a_usage_error() {
     let dir = purrdf_testkit::temp_dir!().expect("tempdir");
@@ -1259,7 +1259,11 @@ fn an_unknown_format_token_is_a_usage_error() {
     let data = write_file(dir.path(), "data.ttl", DATA);
 
     let out = run(&["validate", "--shapes", &shapes, "--format", "yaml", &data]);
-    assert_eq!(code(&out), 2, "clap rejects an unknown value with exit 2");
+    assert_eq!(
+        code(&out),
+        2,
+        "the argument parser rejects an unknown value with exit 2"
+    );
     assert_ne!(stderr(&out), "");
 }
 

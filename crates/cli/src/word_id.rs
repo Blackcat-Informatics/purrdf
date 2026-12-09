@@ -3,30 +3,56 @@
 
 //! Explicit full-ID conversion and bounded buffered record framing.
 
+use crate::args::{Arg, ArgError, Kind, Node, Parsed, Spec, Subcommands, ValueChoice, Variant};
 use std::fmt;
 use std::io::{self, Read as _, Write as _};
 use std::path::PathBuf;
 
 use crate::{error::CliError, sink::OutTarget};
-use clap::{Subcommand, ValueEnum};
 use purrdf_hash::{
     hex::{self, Digest32},
     word_id::{self, Reference},
 };
 mod scoped;
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum Format {
     Hex,
     Raw,
     Words,
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+impl ValueChoice for Format {
+    const NAMES: &'static [&'static str] = &["hex", "raw", "words"];
+
+    fn from_choice(raw: &str) -> Option<Self> {
+        match raw {
+            "hex" => Some(Self::Hex),
+            "raw" => Some(Self::Raw),
+            "words" => Some(Self::Words),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum DigestFormat {
     Hex,
     Raw,
 }
+
+impl ValueChoice for DigestFormat {
+    const NAMES: &'static [&'static str] = &["hex", "raw"];
+
+    fn from_choice(raw: &str) -> Option<Self> {
+        match raw {
+            "hex" => Some(Self::Hex),
+            "raw" => Some(Self::Raw),
+            _ => None,
+        }
+    }
+}
+
 impl From<DigestFormat> for Format {
     fn from(format: DigestFormat) -> Self {
         match format {
@@ -36,112 +62,386 @@ impl From<DigestFormat> for Format {
     }
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum Lines {
     HexLines,
     WordLines,
 }
 
-#[derive(Debug, Subcommand)]
+impl ValueChoice for Lines {
+    const NAMES: &'static [&'static str] = &["hex-lines", "word-lines"];
+
+    fn from_choice(raw: &str) -> Option<Self> {
+        match raw {
+            "hex-lines" => Some(Self::HexLines),
+            "word-lines" => Some(Self::WordLines),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(crate) enum Command {
-    /// Build a `PURRAL01` snapshot from canonical hex lines; report exact lengths
-    /// and the retained revision on stderr. The scope belongs to the caller.
     Plan {
-        #[arg(long)]
         scope: String,
-        #[arg(long, default_value = "-")]
         input: String,
-        #[arg(long)]
         output: String,
     },
-    /// Shorten a member of the exact retained snapshot.
     Shorten {
-        #[command(flatten)]
         snapshot: scoped::Snapshot,
-        #[arg(long, value_enum)]
         from: Format,
-        #[arg(long, value_enum)]
         length: scoped::LengthChoice,
-        #[arg(long, default_value = "-")]
         input: String,
-        #[arg(long, default_value = "-")]
         output: String,
     },
-    /// Expand a checked reference in the required original snapshot revision.
     Expand {
-        #[command(flatten)]
         snapshot: scoped::Snapshot,
-        #[arg(long, value_enum)]
         to: DigestFormat,
-        #[arg(long, default_value = "-")]
         input: String,
-        #[arg(long, default_value = "-")]
         output: String,
     },
-    /// Inspect a checked reference and its uniquely resolved complete identity.
     InspectScoped {
-        #[command(flatten)]
         snapshot: scoped::Snapshot,
-        #[arg(long, default_value = "-")]
         input: String,
-        #[arg(long, default_value = "-")]
         output: String,
     },
-    /// Convert explicit LF-framed formats using one retained snapshot index.
     BatchScoped {
-        #[command(flatten)]
         snapshot: scoped::Snapshot,
-        #[arg(long, value_enum)]
         from: Lines,
-        #[arg(long, value_enum)]
         to: Lines,
-        #[arg(long, value_enum)]
         length: scoped::LengthChoice,
-        #[arg(long, default_value = "-")]
         input: String,
-        #[arg(long, default_value = "-")]
         output: String,
     },
-    /// Encode one 64-digit canonical hex or exact 32-byte input record.
     Encode {
-        #[arg(long, value_enum)]
         from: DigestFormat,
-        #[arg(long, default_value = "-")]
         input: String,
-        #[arg(long, default_value = "-")]
         output: String,
     },
-    /// Validate a full word ID and emit canonical hex or exact digest bytes.
     Decode {
-        #[arg(long, value_enum)]
         to: DigestFormat,
-        #[arg(long, default_value = "-")]
         input: String,
-        #[arg(long, default_value = "-")]
         output: String,
     },
-    /// Show the full identity, payload/check separation and canonical spelling.
     Inspect {
-        #[arg(long, value_enum)]
         from: Format,
-        #[arg(long, default_value = "-")]
         input: String,
-        #[arg(long, default_value = "-")]
         output: String,
     },
-    /// Convert LF-framed records, reusing buffers. Invalid records produce no
-    /// output record, report their original input record/byte on stderr, and
-    /// make the final exit code one. Successful records keep input order.
     Batch {
-        #[arg(long, value_enum)]
         from: Lines,
-        #[arg(long, value_enum)]
         to: Lines,
-        #[arg(long, default_value = "-")]
         input: String,
-        #[arg(long, default_value = "-")]
         output: String,
     },
+}
+
+impl Subcommands for Command {
+    fn variants() -> Vec<Variant> {
+        vec![
+            Variant {
+                name: "plan",
+                summary: "Build a `PURRAL01` snapshot from canonical hex lines; report exact lengths and the retained revision on stderr. The scope belongs to the caller.",
+                details: "Build a `PURRAL01` snapshot from canonical hex lines; report exact lengths\nand the retained revision on stderr. The scope belongs to the caller.",
+                spec: Spec {
+                    args: Vec::from([
+                        Arg::new("scope", Kind::Value, "SCOPE", "")
+                            .long("scope")
+                            .required(),
+                        Arg::new("input", Kind::Value, "INPUT", "")
+                            .long("input")
+                            .default_value("-"),
+                        Arg::new("output", Kind::Value, "OUTPUT", "")
+                            .long("output")
+                            .required(),
+                    ]),
+                    groups: Vec::new(),
+                    subcommands: None,
+                },
+            },
+            Variant {
+                name: "shorten",
+                summary: "Shorten a member of the exact retained snapshot.",
+                details: "Shorten a member of the exact retained snapshot.",
+                spec: Spec {
+                    args: {
+                        let mut args = <scoped::Snapshot as Node>::spec().args;
+                        args.extend([
+                            Arg::new("from", Kind::Value, "FROM", "")
+                                .long("from")
+                                .required()
+                                .choice::<Format>(),
+                            Arg::new("length", Kind::Value, "LENGTH", "")
+                                .long("length")
+                                .required()
+                                .choice::<scoped::LengthChoice>(),
+                            Arg::new("input", Kind::Value, "INPUT", "")
+                                .long("input")
+                                .default_value("-"),
+                            Arg::new("output", Kind::Value, "OUTPUT", "")
+                                .long("output")
+                                .default_value("-"),
+                        ]);
+                        args
+                    },
+                    groups: Vec::new(),
+                    subcommands: None,
+                },
+            },
+            Variant {
+                name: "expand",
+                summary: "Expand a checked reference in the required original snapshot revision.",
+                details: "Expand a checked reference in the required original snapshot revision.",
+                spec: Spec {
+                    args: {
+                        let mut args = <scoped::Snapshot as Node>::spec().args;
+                        args.extend([
+                            Arg::new("to", Kind::Value, "TO", "")
+                                .long("to")
+                                .required()
+                                .choice::<DigestFormat>(),
+                            Arg::new("input", Kind::Value, "INPUT", "")
+                                .long("input")
+                                .default_value("-"),
+                            Arg::new("output", Kind::Value, "OUTPUT", "")
+                                .long("output")
+                                .default_value("-"),
+                        ]);
+                        args
+                    },
+                    groups: Vec::new(),
+                    subcommands: None,
+                },
+            },
+            Variant {
+                name: "inspect-scoped",
+                summary: "Inspect a checked reference and its uniquely resolved complete identity.",
+                details: "Inspect a checked reference and its uniquely resolved complete identity.",
+                spec: Spec {
+                    args: {
+                        let mut args = <scoped::Snapshot as Node>::spec().args;
+                        args.extend([
+                            Arg::new("input", Kind::Value, "INPUT", "")
+                                .long("input")
+                                .default_value("-"),
+                            Arg::new("output", Kind::Value, "OUTPUT", "")
+                                .long("output")
+                                .default_value("-"),
+                        ]);
+                        args
+                    },
+                    groups: Vec::new(),
+                    subcommands: None,
+                },
+            },
+            Variant {
+                name: "batch-scoped",
+                summary: "Convert explicit LF-framed formats using one retained snapshot index.",
+                details: "Convert explicit LF-framed formats using one retained snapshot index.",
+                spec: Spec {
+                    args: {
+                        let mut args = <scoped::Snapshot as Node>::spec().args;
+                        args.extend([
+                            Arg::new("from", Kind::Value, "FROM", "")
+                                .long("from")
+                                .required()
+                                .choice::<Lines>(),
+                            Arg::new("to", Kind::Value, "TO", "")
+                                .long("to")
+                                .required()
+                                .choice::<Lines>(),
+                            Arg::new("length", Kind::Value, "LENGTH", "")
+                                .long("length")
+                                .required()
+                                .choice::<scoped::LengthChoice>(),
+                            Arg::new("input", Kind::Value, "INPUT", "")
+                                .long("input")
+                                .default_value("-"),
+                            Arg::new("output", Kind::Value, "OUTPUT", "")
+                                .long("output")
+                                .default_value("-"),
+                        ]);
+                        args
+                    },
+                    groups: Vec::new(),
+                    subcommands: None,
+                },
+            },
+            Variant {
+                name: "encode",
+                summary: "Encode one 64-digit canonical hex or exact 32-byte input record.",
+                details: "Encode one 64-digit canonical hex or exact 32-byte input record.",
+                spec: Spec {
+                    args: Vec::from([
+                        Arg::new("from", Kind::Value, "FROM", "")
+                            .long("from")
+                            .required()
+                            .choice::<DigestFormat>(),
+                        Arg::new("input", Kind::Value, "INPUT", "")
+                            .long("input")
+                            .default_value("-"),
+                        Arg::new("output", Kind::Value, "OUTPUT", "")
+                            .long("output")
+                            .default_value("-"),
+                    ]),
+                    groups: Vec::new(),
+                    subcommands: None,
+                },
+            },
+            Variant {
+                name: "decode",
+                summary: "Validate a full word ID and emit canonical hex or exact digest bytes.",
+                details: "Validate a full word ID and emit canonical hex or exact digest bytes.",
+                spec: Spec {
+                    args: Vec::from([
+                        Arg::new("to", Kind::Value, "TO", "")
+                            .long("to")
+                            .required()
+                            .choice::<DigestFormat>(),
+                        Arg::new("input", Kind::Value, "INPUT", "")
+                            .long("input")
+                            .default_value("-"),
+                        Arg::new("output", Kind::Value, "OUTPUT", "")
+                            .long("output")
+                            .default_value("-"),
+                    ]),
+                    groups: Vec::new(),
+                    subcommands: None,
+                },
+            },
+            Variant {
+                name: "inspect",
+                summary: "Show the full identity, payload/check separation and canonical spelling.",
+                details: "Show the full identity, payload/check separation and canonical spelling.",
+                spec: Spec {
+                    args: Vec::from([
+                        Arg::new("from", Kind::Value, "FROM", "")
+                            .long("from")
+                            .required()
+                            .choice::<Format>(),
+                        Arg::new("input", Kind::Value, "INPUT", "")
+                            .long("input")
+                            .default_value("-"),
+                        Arg::new("output", Kind::Value, "OUTPUT", "")
+                            .long("output")
+                            .default_value("-"),
+                    ]),
+                    groups: Vec::new(),
+                    subcommands: None,
+                },
+            },
+            Variant {
+                name: "batch",
+                summary: "Convert LF-framed records, reusing buffers. Invalid records produce no output record, report their original input record/byte on stderr, and make the final exit code one. Successful records keep input order.",
+                details: "Convert LF-framed records, reusing buffers. Invalid records produce no\noutput record, report their original input record/byte on stderr, and\nmake the final exit code one. Successful records keep input order.",
+                spec: Spec {
+                    args: Vec::from([
+                        Arg::new("from", Kind::Value, "FROM", "")
+                            .long("from")
+                            .required()
+                            .choice::<Lines>(),
+                        Arg::new("to", Kind::Value, "TO", "")
+                            .long("to")
+                            .required()
+                            .choice::<Lines>(),
+                        Arg::new("input", Kind::Value, "INPUT", "")
+                            .long("input")
+                            .default_value("-"),
+                        Arg::new("output", Kind::Value, "OUTPUT", "")
+                            .long("output")
+                            .default_value("-"),
+                    ]),
+                    groups: Vec::new(),
+                    subcommands: None,
+                },
+            },
+        ]
+    }
+
+    fn build(p: &Parsed) -> Result<Self, ArgError> {
+        match p.name {
+            "plan" => {
+                let m = &p.matches;
+                Ok(Self::Plan {
+                    scope: m.string("scope")?,
+                    input: m.string("input")?,
+                    output: m.string("output")?,
+                })
+            }
+            "shorten" => {
+                let m = &p.matches;
+                Ok(Self::Shorten {
+                    snapshot: <scoped::Snapshot as Node>::build(p)?,
+                    from: m.choice_req::<Format>("from")?,
+                    length: m.choice_req::<scoped::LengthChoice>("length")?,
+                    input: m.string("input")?,
+                    output: m.string("output")?,
+                })
+            }
+            "expand" => {
+                let m = &p.matches;
+                Ok(Self::Expand {
+                    snapshot: <scoped::Snapshot as Node>::build(p)?,
+                    to: m.choice_req::<DigestFormat>("to")?,
+                    input: m.string("input")?,
+                    output: m.string("output")?,
+                })
+            }
+            "inspect-scoped" => {
+                let m = &p.matches;
+                Ok(Self::InspectScoped {
+                    snapshot: <scoped::Snapshot as Node>::build(p)?,
+                    input: m.string("input")?,
+                    output: m.string("output")?,
+                })
+            }
+            "batch-scoped" => {
+                let m = &p.matches;
+                Ok(Self::BatchScoped {
+                    snapshot: <scoped::Snapshot as Node>::build(p)?,
+                    from: m.choice_req::<Lines>("from")?,
+                    to: m.choice_req::<Lines>("to")?,
+                    length: m.choice_req::<scoped::LengthChoice>("length")?,
+                    input: m.string("input")?,
+                    output: m.string("output")?,
+                })
+            }
+            "encode" => {
+                let m = &p.matches;
+                Ok(Self::Encode {
+                    from: m.choice_req::<DigestFormat>("from")?,
+                    input: m.string("input")?,
+                    output: m.string("output")?,
+                })
+            }
+            "decode" => {
+                let m = &p.matches;
+                Ok(Self::Decode {
+                    to: m.choice_req::<DigestFormat>("to")?,
+                    input: m.string("input")?,
+                    output: m.string("output")?,
+                })
+            }
+            "inspect" => {
+                let m = &p.matches;
+                Ok(Self::Inspect {
+                    from: m.choice_req::<Format>("from")?,
+                    input: m.string("input")?,
+                    output: m.string("output")?,
+                })
+            }
+            "batch" => {
+                let m = &p.matches;
+                Ok(Self::Batch {
+                    from: m.choice_req::<Lines>("from")?,
+                    to: m.choice_req::<Lines>("to")?,
+                    input: m.string("input")?,
+                    output: m.string("output")?,
+                })
+            }
+            other => Err(ArgError(format!("unknown subcommand '{other}'"))),
+        }
+    }
 }
 
 impl Command {

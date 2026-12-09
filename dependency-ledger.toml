@@ -180,41 +180,6 @@ distinct = "internal to regex's literal prefilter, which the workspace does not 
 holder = "regex"
 metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
 
-[packages.anstream]
-category = "transitive:clap"
-reason = "terminal colour stream for clap output"
-distinct = "internal to clap's terminal output; PurRDF has no command-line parser of its own"
-holder = "clap"
-metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
-
-[packages.anstyle]
-category = "transitive:clap"
-reason = "terminal styling for clap output"
-distinct = "internal to clap's terminal output; PurRDF has no command-line parser of its own"
-holder = "clap"
-metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
-
-[packages.anstyle-parse]
-category = "transitive:clap"
-reason = "ANSI parser for anstream"
-distinct = "internal to clap's terminal output; PurRDF has no command-line parser of its own"
-holder = "clap"
-metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
-
-[packages.anstyle-query]
-category = "transitive:clap"
-reason = "terminal capability query for anstream"
-distinct = "internal to clap's terminal output; PurRDF has no command-line parser of its own"
-holder = "clap"
-metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
-
-[packages.anstyle-wincon]
-category = "transitive:clap"
-reason = "Windows console styling for anstream"
-distinct = "internal to clap's terminal output; PurRDF has no command-line parser of its own"
-holder = "clap"
-metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
-
 [packages.arbitrary]
 category = "transitive:libfuzzer-sys"
 reason = "typed fuzz input generation in libfuzzer-sys"
@@ -243,40 +208,6 @@ distinct = "internal dependency; no first-party code calls it"
 holder = "wasm-bindgen"
 metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
 
-[packages.clap]
-category = "runtime"
-reason = "command-line argument parsing for the purrdf CLI"
-distinct = "command-line argument parsing for the purrdf CLI; PurRDF has no command-line parser of its own"
-metrics = { direct = true, exclusive_closure = 14, release = false, wasm = false, build_script = false, proc_macro = false }
-
-[packages.clap_builder]
-category = "transitive:clap"
-reason = "clap argument builder"
-distinct = "clap's argument builder; PurRDF has no command-line parser of its own"
-holder = "clap"
-metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
-
-[packages.clap_derive]
-category = "transitive:clap"
-reason = "clap derive macros"
-distinct = "clap's derive macros; PurRDF has no command-line parser of its own"
-holder = "clap"
-metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = true }
-
-[packages.clap_lex]
-category = "transitive:clap"
-reason = "clap lexer"
-distinct = "clap's argument lexer; PurRDF has no command-line parser of its own"
-holder = "clap"
-metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
-
-[packages.colorchoice]
-category = "transitive:clap"
-reason = "colour choice for anstream"
-distinct = "internal to clap's terminal output; PurRDF has no command-line parser of its own"
-holder = "clap"
-metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
-
 [packages.find-msvc-tools]
 category = "transitive:libfuzzer-sys"
 reason = "locates the Windows toolchain for the isolated fuzz build"
@@ -292,16 +223,9 @@ metrics = { direct = true, exclusive_closure = 2, release = true, wasm = false, 
 
 [packages.heck]
 category = "transitive:pyo3"
-reason = "identifier case conversion for pyo3 and clap derive macros"
-distinct = "identifier case conversion inside the pyo3 and clap derive macros; no first-party code calls it"
+reason = "identifier case conversion for the pyo3 derive macros"
+distinct = "identifier case conversion inside the pyo3 derive macros; no first-party code calls it"
 holder = "pyo3"
-metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
-
-[packages.is_terminal_polyfill]
-category = "transitive:clap"
-reason = "terminal detection for anstream"
-distinct = "internal to clap's terminal output; PurRDF has no command-line parser of its own"
-holder = "clap"
 metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
 
 [packages.jobserver]
@@ -344,13 +268,6 @@ distinct = "lazy statics inside pyo3; no first-party code calls it"
 holder = "pyo3"
 metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
 
-[packages.once_cell_polyfill]
-category = "transitive:clap"
-reason = "OnceLock polyfill for anstream"
-distinct = "internal to clap's terminal output; PurRDF has no command-line parser of its own"
-holder = "clap"
-metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
-
 [packages.portable-atomic]
 category = "transitive:pyo3"
 reason = "portable atomics for pyo3"
@@ -368,7 +285,7 @@ metrics = { direct = true, exclusive_closure = 0, release = true, wasm = true, b
 category = "binding"
 reason = "Python extension-module bindings (purrdf-python)"
 distinct = "the CPython extension-module boundary for purrdf-python; PurRDF has no Python FFI of its own"
-metrics = { direct = true, exclusive_closure = 8, release = false, wasm = false, build_script = true, proc_macro = false }
+metrics = { direct = true, exclusive_closure = 9, release = false, wasm = false, build_script = true, proc_macro = false }
 
 [packages.pyo3-build-config]
 category = "transitive:pyo3"
@@ -445,13 +362,6 @@ distinct = "host compiler command parsing is internal to the fuzz build helper"
 holder = "libfuzzer-sys"
 metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
 
-[packages.strsim]
-category = "transitive:clap"
-reason = "string similarity for clap suggestions"
-distinct = "internal to clap's argument suggestions; no first-party code calls it"
-holder = "clap"
-metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
-
 [packages.syn]
 category = "oracle"
 reason = "Rust source parser for the source-census tests in rdf and shapes and the unpublished helper-census tool"
@@ -471,13 +381,6 @@ reason = "Unicode identifier tables for proc-macro2"
 distinct = "UAX 31 identifier tables inside proc-macro2; purrdf-jsonschema carries XID ranges for ECMA-262 property escapes, but only proc-macro2 calls this crate, from its own internals"
 holder = "proc-macro2"
 metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
-
-[packages.utf8parse]
-category = "transitive:clap"
-reason = "UTF-8 parser for anstyle-parse"
-distinct = "internal to clap's terminal output; PurRDF has no command-line parser of its own"
-holder = "clap"
-metrics = { direct = false, exclusive_closure = 0, release = false, wasm = false, build_script = false, proc_macro = false }
 
 [packages.wasm-bindgen]
 category = "binding"
@@ -513,7 +416,7 @@ distinct = "WebAssembly section and instruction emission for the private host li
 metrics = { direct = true, exclusive_closure = 2, release = false, wasm = false, build_script = false, proc_macro = false }
 
 [packages.windows-link]
-category = "transitive:clap"
+category = "transitive:windows-sys"
 reason = "Windows import linking for windows-sys"
 distinct = "import-library linking for windows-sys; platform bindings, not a job PurRDF implements"
 holder = "windows-sys"
@@ -523,4 +426,4 @@ metrics = { direct = false, exclusive_closure = 0, release = true, wasm = false,
 category = "runtime"
 reason = "GetCurrentThreadStackLimits declarations for purrdf-stack on Windows; also terminal detection through anstream"
 distinct = "platform declarations for thread stack limits on Windows; bindings to the operating system, not a job PurRDF implements"
-metrics = { direct = true, exclusive_closure = 0, release = true, wasm = false, build_script = false, proc_macro = false }
+metrics = { direct = true, exclusive_closure = 2, release = true, wasm = false, build_script = false, proc_macro = false }

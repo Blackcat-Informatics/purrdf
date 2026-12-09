@@ -794,7 +794,7 @@ under `crates/` differs for a few, and the performance link names the directory.
 
 **Why use it.** It is a thin shell over the same engines the libraries expose, so a shell script gets byte-for-byte the behavior of the Rust, Python, WebAssembly and C surfaces. It reads and writes nine native syntaxes plus the pack container, infers formats from extensions, uses `-` for stdin and stdout, and offers a global `--loss-ledger` flag that records what a conversion, projection or lift could not carry.
 
-**Its job inside PurRDF.** It is the end-user binary of the workspace. No other workspace crate depends on it; it depends on `purrdf-rdf`, `purrdf-sparql-eval`, `purrdf-sparql-results`, `purrdf-entail`, `purrdf-validate` and the umbrella `purrdf` crate, and it is native-only because it memory-maps pack files.
+**Its job inside PurRDF.** It is the end-user binary of the workspace. No other workspace crate depends on it; it depends on `purrdf-rdf`, `purrdf-sparql-eval`, `purrdf-sparql-results`, `purrdf-entail`, `purrdf-validate` and the umbrella `purrdf` crate, it reads its own command line with a table-driven parser that drives parsing, `--help`, `--version` and the legal values of a usage error from one declaration, so no argument-parsing package is linked, and it is native-only because it memory-maps pack files.
 
 **Outside PurRDF.** The tool needs files, not a store.
 

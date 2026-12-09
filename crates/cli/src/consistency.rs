@@ -89,7 +89,7 @@ pub(crate) struct ConsistencyOptions<'a> {
     /// `--base`: the base IRI relative IRIs in the input resolve against.
     pub(crate) base: Option<&'a str>,
     /// `--step-cap`: narrows the per-decision round cap the ontology's own size already
-    /// derives. `0` (clap's default) applies no narrowing, mirroring the `step_cap`
+    /// derives. `0` (the parser's default) applies no narrowing, mirroring the `step_cap`
     /// parameter [`purrdf_validate::regime::consistency_to_string`] takes.
     pub(crate) step_cap: u32,
     /// `--work-cap`: narrows the per-decision WORK cap the ontology's own size already
@@ -121,7 +121,7 @@ pub(crate) fn run(
     // question and writes a verdict plus a certificate, neither of which is RDF, and its own
     // crossing into the boundary's N-Quads is lossless by construction or the run is refused
     // (see [`read_as_nquads`]), so there is no ledger. `--jsonld-options` configures a JSON-LD/
-    // YAML-LD serializer, and no serializer runs here. Both flags are GLOBAL — clap accepts
+    // YAML-LD serializer, and no serializer runs here. Both flags are GLOBAL — the argument parser accepts
     // them on every subcommand — so an unrefused one would be silently ignored, which is the
     // no-op this repository refuses everywhere else.
     refuse_document_flags(
