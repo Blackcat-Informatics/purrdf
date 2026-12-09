@@ -145,11 +145,56 @@ struct OrderingSink {
     replay_scratch: bool,
     scratch_opened: usize,
     fail_first_scratch: bool,
+    scratch_fault: Option<&'static str>,
+    diagnostics: Vec<purrdf_gts::model::Diagnostic>,
     refuse_in_frame: Option<(&'static str, Arc<std::sync::atomic::AtomicBool>)>,
 }
 
 #[derive(Default)]
 struct LocalReplay(std::io::Cursor<Vec<u8>>);
+
+/// Replay storage whose one named operation fails.
+struct FaultyReplay {
+    inner: LocalReplay,
+    fault: &'static str,
+}
+impl FaultyReplay {
+    fn check(&self, operation: &str) -> std::io::Result<()> {
+        if self.fault == operation {
+            Err(std::io::Error::other(format!("{operation} fault")))
+        } else {
+            Ok(())
+        }
+    }
+}
+impl std::io::Read for FaultyReplay {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        self.check("read")?;
+        self.inner.read(bytes)
+    }
+}
+impl std::io::Write for FaultyReplay {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.check("write")?;
+        self.inner.write(bytes)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.check("flush")?;
+        self.inner.flush()
+    }
+}
+impl std::io::Seek for FaultyReplay {
+    fn seek(&mut self, position: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.check("seek")?;
+        self.inner.seek(position)
+    }
+}
+impl purrdf_lex::cbor::ReplayStorage for FaultyReplay {
+    fn finish(&mut self) -> std::io::Result<()> {
+        self.check("finish")?;
+        Ok(())
+    }
+}
 impl std::io::Read for LocalReplay {
     fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
         std::io::Read::read(&mut self.0, bytes)
@@ -186,6 +231,12 @@ impl StreamingSink for OrderingSink {
     ) -> Option<std::io::Result<Box<dyn purrdf_lex::cbor::ReplayStorage>>> {
         if self.replay_scratch {
             self.scratch_opened += 1;
+            if let Some(fault) = self.scratch_fault {
+                return Some(Ok(Box::new(FaultyReplay {
+                    inner: LocalReplay::default(),
+                    fault,
+                })));
+            }
             if self.fail_first_scratch && self.scratch_opened == 1 {
                 return Some(Err(std::io::Error::other("transient scratch failure")));
             }
@@ -234,6 +285,9 @@ impl StreamingSink for OrderingSink {
     }
     fn opaque(&mut self, segment_index: u64, _opaque: &OpaqueNode) {
         self.log.push(format!("opaque:{segment_index}"));
+    }
+    fn diagnostic(&mut self, diagnostic: &purrdf_gts::model::Diagnostic) {
+        self.diagnostics.push(diagnostic.clone());
     }
     fn suppression(&mut self, segment_index: u64, suppression: &purrdf_gts::model::Suppression) {
         self.log.push(format!(
@@ -1454,9 +1508,38 @@ fn a_transient_scratch_failure_in_admission_publishes_no_callbacks() {
         sink.log
     );
     assert_eq!(sink.scratch_opened, 1, "the real drive never ran");
+    let [diagnostic] = result.diagnostics.as_slice() else {
+        panic!(
+            "only the scratch diagnostic is returned: {:?}",
+            result.diagnostics
+        );
+    };
+    assert_eq!(
+        diagnostic.code,
+        purrdf_gts::reader::SCRATCH_FAILURE_DIAGNOSTIC
+    );
+    assert_eq!(diagnostic.frame_index, None);
+    assert_eq!(
+        sink.diagnostics.len(),
+        1,
+        "the sink received the diagnostic"
+    );
+    assert_eq!(sink.diagnostics[0].code, diagnostic.code);
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(
+        sink.diagnostics[0]
+            .native_cause()
+            .expect("the diagnostic keeps its native cause"),
+    );
+    let mut original = false;
+    while let Some(error) = cause {
+        original |= error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.to_string() == "transient scratch failure");
+        cause = error.source();
+    }
     assert!(
-        !result.diagnostics.is_empty(),
-        "the scratch failure is reported"
+        original,
+        "the original storage failure is in the cause chain"
     );
 
     let mut storage = StoredTerms::default();
@@ -1496,4 +1579,38 @@ fn a_transient_scratch_failure_in_admission_publishes_no_callbacks() {
             .count(),
         2
     );
+}
+
+/// Each operation of the scratch, not only its open, stops admission with the
+/// dedicated diagnostic and no other callback.
+#[test]
+fn a_scratch_operation_failure_in_admission_publishes_no_callbacks() {
+    let bytes = two_term_snapshot();
+    for fault in ["write", "seek", "read", "finish"] {
+        let mut sink = OrderingSink {
+            replay_scratch: true,
+            scratch_fault: Some(fault),
+            ..OrderingSink::default()
+        };
+        let (result, _) = purrdf_gts::reader::read_to_sink_with_limits(
+            &bytes,
+            ReadOptions::default(),
+            GtsReadLimits::UNBOUNDED,
+            &mut sink,
+        )
+        .expect("a scratch failure is a diagnostic, not a limit refusal");
+        assert!(
+            sink.log.is_empty(),
+            "{fault}: callbacks fired: {:?}",
+            sink.log
+        );
+        assert_eq!(sink.scratch_opened, 1, "{fault}: the real drive never ran");
+        let [diagnostic] = result.diagnostics.as_slice() else {
+            panic!("{fault}: {:?}", result.diagnostics);
+        };
+        assert_eq!(
+            diagnostic.code,
+            purrdf_gts::reader::SCRATCH_FAILURE_DIAGNOSTIC
+        );
+    }
 }

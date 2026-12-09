@@ -10,8 +10,9 @@
 //! reaches the real sink.
 
 use super::{
-    Diagnostic, GtsReadLimitError, GtsReadLimits, GtsReadUsage, ReadOptions, StreamingSink, cbor,
-    check_sequence_envelope, merge_envelope_shape, read_to_sink_limited_with_envelope,
+    Diagnostic, DictionaryError, GtsReadLimitError, GtsReadLimits, GtsReadUsage, ReadOptions,
+    SCRATCH_FAILURE_DIAGNOSTIC, StreamingSink, cbor, check_sequence_envelope, merge_envelope_shape,
+    read_to_sink_limited_with_envelope,
 };
 use std::cell::RefCell;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -23,14 +24,27 @@ use std::sync::Arc;
 pub(super) struct ScratchFailure {
     /// The original failure, kept as the source of every error built from it.
     pub(super) cause: Arc<std::io::Error>,
-    /// Diagnostics admission reported up to the failure.
-    pub(super) diagnostics: Vec<Diagnostic>,
 }
 
 impl ScratchFailure {
     /// The failure as an I/O error whose source chain holds the original.
     pub(super) fn io_error(&self) -> std::io::Error {
         std::io::Error::new(self.cause.kind(), Arc::clone(&self.cause))
+    }
+
+    /// The dedicated diagnostic for this failure.
+    ///
+    /// Its native cause is the dictionary I/O error wrapping the original
+    /// failure. The detail names the stage and never renders the cause, which
+    /// belongs to the caller's storage.
+    pub(super) fn diagnostic(&self) -> Diagnostic {
+        Diagnostic {
+            code: SCRATCH_FAILURE_DIAGNOSTIC.into(),
+            detail: "frame scratch storage failed during whole-read admission".into(),
+            frame_index: None,
+            cause: None,
+        }
+        .with_native_cause(DictionaryError::from(self.io_error()))
     }
 }
 
@@ -140,7 +154,7 @@ pub(super) fn check_read_limits_with_envelope(
         real: scratch,
         failure: Rc::clone(&failure),
     };
-    let (result, mut usage, mut error) =
+    let (_, mut usage, mut error) =
         read_to_sink_limited_with_envelope(data, options, limits, &mut sink, envelope.work);
     merge_envelope_shape(&mut usage, envelope);
     if let Some(error) = error.as_mut() {
@@ -149,10 +163,10 @@ pub(super) fn check_read_limits_with_envelope(
     if let Some(error) = error {
         return Err(error);
     }
-    let scratch_failure = failure.borrow_mut().take().map(|cause| ScratchFailure {
-        cause,
-        diagnostics: result.diagnostics,
-    });
+    let scratch_failure = failure
+        .borrow_mut()
+        .take()
+        .map(|cause| ScratchFailure { cause });
     Ok(Admitted {
         usage,
         envelope,
