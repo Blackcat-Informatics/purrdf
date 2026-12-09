@@ -234,16 +234,9 @@ first tagged run can publish the complete workspace in dependency order.
    records; deleting a crate would undo the setup. Yank can be reversed with
    `cargo yank --undo --version 0.0.0 "$new_crate"`.
 
-### Outstanding bootstrap: `purrdf-par` and `purrdf-aes`
+### Bootstrap: complete (ledger empty)
 
-Two crates are in the release set above and require new records before tagging.
-`purrdf-par` is the **fifth** crate in publish order and `purrdf-aes` is the
-**fifteenth**. Their implementations are part of the workspace; the registry's
-public index has no record for either. Create each isolated empty bootstrap
-package, configure its Trusted Publisher entry and lock, then reconcile the
-ledger after the public preflight verifies the records.
-
-The other 40 release crates have crates.io records, and each carries a Trusted
+All 42 release crates have crates.io records, and each carries a Trusted
 Publisher entry and the *Require trusted publishing* lock. The strict public
 preflight verifies **Require trusted publishing** on every release record
 (`trustpub_only=true`). Publisher entries have no public read API; maintainer
@@ -371,7 +364,7 @@ git push origin rust-v0.1.5
 
 The workflow refuses before publication if any release crate lacks its record
 or publishing lock, or the bootstrap ledger has not been reconciled with the
-registry; see [bootstrap status](#outstanding-bootstrap-purrdf-par-and-purrdf-aes). It publishes
+registry; see [bootstrap status](#bootstrap-complete-ledger-empty). It publishes
 functional crates in the declared dependency order and skips a version already
 present. Retry failed jobs with `gh run rerun <run-id> --failed`. The publish job
 uses the artifact from the successful preparation job in the same run. Its own

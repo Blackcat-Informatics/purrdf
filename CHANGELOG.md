@@ -6,7 +6,7 @@ breaking change bumps the major version, a minor bump is additive, and a patch
 bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
 0.x.
 
-## [Unreleased]
+## [5.1.2] - 2026-12-08
 
 ### Canonicalization
 
@@ -30,6 +30,64 @@ bump is bugfix-only. The C ABI (`purrdf.h`) is versioned separately and remains
   bound its documentation states: 42 to 43 bytes per line for the RDFC-1.0 family
   on the measured fixtures, and the document, the labels and a fixed header for
   the default family, which is 314 to 317 bytes per line on the first bench scale and 593 to 617 on the second.
+
+### GTS version 2 live writers
+
+- Add a live GTS version 2 writer that appends terms and rows incrementally
+  against a persistent term table. Terms are held across frames, and a term
+  table's frame positions are reported to the caller.
+- `add_pack` writes packs of a chosen size from a live writer and reports the
+  pack frame's own extent.
+- `read_frame_at` reads one frame at a byte offset that a writer reported, and
+  an over-long frame is refused as a capacity error rather than read in full.
+- Live writers compress frame payloads. A pack verifier and a single-frame read
+  bound their allocation before reading.
+- `close_indexed` closes an incrementally written segment in place, writing its
+  index, offsets and locator. A closable writer refuses an uncovered reference
+  before it writes anything.
+- Canonical segments are written directly from a fold, with a chosen compression
+  level. A repeated blob digest is refused by digest, and declared blobs are
+  checked against the writer's declarations.
+
+### GTS writer
+
+- `RsyncableLayout` chooses the `zstd-rsyncable` unit size and window log for a
+  writer through `set_rsyncable_layout`. The default layout reproduces the
+  output of earlier releases byte for byte. A medium plan whose layout the
+  transform chain never reaches is refused with
+  `GtsEmitError::RsyncableLayoutTransform`.
+- Fix: a zstd block is capped at the frame window, below 128 KiB. A writer
+  configured with a window below the unit previously encoded successfully and
+  then failed to decode the same payload. Windows above 2^27 are not declared by
+  the container and remain unavailable until the GTS specification names them.
+
+### Schema coverage
+
+- Schema coverage memory is bounded by a caller limit. Provenance is interned,
+  and the coverage report is sparse.
+- The compile path bounds the schema it emits by the caller's memory limit.
+
+### Cryptography and parallelism
+
+- Replace the external AES crates with an in-house AES-256-GCM implementation in
+  `purrdf-aes`, which also provides AES-256-GCM-SIV.
+- Replace rayon with the in-house `purrdf-par` worker pool. Chunk plans, join and
+  the ordered sort are unchanged for callers.
+
+### Datalog and entailment
+
+- The chase admits its facts and recorded premises at their source, and the
+  source-bound work is accounted under the original allocation grant.
+- Exact frozen proof search and the native chase join buffers are admitted under
+  the same grant.
+- Multi-column chase support streams through a shared row arena.
+- The OWL Direct chase is bounded and qualified through the packaged host.
+- Joint acyclicity is certified and Datalog-first chase passes are scheduled.
+
+### Documentation
+
+- The optimization guide and the usage guide are published in The PurRDF Book,
+  generated from the crates' `OPTIMIZATIONS.md` sources.
 
 ## [5.1.1] - 2026-12-05
 
