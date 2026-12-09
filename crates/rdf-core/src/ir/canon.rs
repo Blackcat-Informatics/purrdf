@@ -1409,7 +1409,13 @@ fn rebuild_with_labels<'a, D: DatasetView>(
     let mut resident = purrdf_lex::allocation::Resident;
     let mut memory = Memory::new(&mut resident);
     let mut unseen = Vec::new();
-    for graph in view.named_graphs().filter(|&graph| labels(graph).is_none()) {
+    // A graph-free session latches a refusal when asked for graphs.
+    let graphs = view
+        .supports_named_graphs()
+        .then(|| view.named_graphs().filter(|&graph| labels(graph).is_none()))
+        .into_iter()
+        .flatten();
+    for graph in graphs {
         let guard = view.resolve(graph).map_err(CanonError::Read)?;
         if let TermRef::Blank { label, scope } = guard.term() {
             let mut owned = String::new();

@@ -941,7 +941,13 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
         for ((s, p, o, g), count) in annotations {
             self.row(Kind::Annotation, Some(count), &[s, p, o], GraphTerm::Iri, g)?;
         }
-        for g in view.named_graphs() {
+        // A graph-free session latches a refusal when asked for graphs; it has none.
+        let graphs = view
+            .supports_named_graphs()
+            .then(|| view.named_graphs())
+            .into_iter()
+            .flatten();
+        for g in graphs {
             if matches!(self.selection, Selection::Graph(_)) || self.carried.contains(&g) {
                 continue;
             }

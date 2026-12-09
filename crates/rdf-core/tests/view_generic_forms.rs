@@ -610,3 +610,38 @@ fn a_foreign_datatype_is_refused_and_a_neighbour_is_not() {
     )
     .unwrap();
 }
+
+/// A view that holds no named graphs and cannot be asked about them relabels, and
+/// the same contents in a dataset that does support named graphs relabel to the
+/// same records.
+#[test]
+fn a_graph_free_view_relabels_like_its_neighbour() {
+    let mut triples = purrdf_core::TripleDatasetBuilder::default();
+    let p = triples.intern_iri("http://example.org/p").unwrap();
+    let mut quads = RdfDatasetBuilder::new();
+    let q = quads.intern_iri("http://example.org/p").unwrap();
+    for label in ["a", "b", "c"] {
+        let s = triples.intern_blank(label, BlankScope::DEFAULT).unwrap();
+        let o = triples.intern_iri("http://example.org/o").unwrap();
+        triples.push_triple(s, p, o).unwrap();
+        let s = quads.intern_blank(label, BlankScope::DEFAULT).unwrap();
+        let o = quads.intern_iri("http://example.org/o").unwrap();
+        quads.push_quad(s, q, o, None).unwrap();
+    }
+    let triples = triples.freeze().unwrap();
+    let read = triples.read().unwrap();
+    assert!(!read.supports_named_graphs());
+    let neighbour = quads.freeze().unwrap();
+    assert!(neighbour.supports_named_graphs());
+    let graph_free = canonical_relabel_view(
+        &read,
+        &mut CanonicalizationControl::new(CANON_CORPUS_POLICY, None),
+    )
+    .expect("a graph-free view relabels");
+    let with_graphs = canonical_relabel(
+        &neighbour,
+        &mut CanonicalizationControl::new(CANON_CORPUS_POLICY, None),
+    )
+    .unwrap();
+    assert_eq!(surface(&graph_free), surface(&with_graphs));
+}

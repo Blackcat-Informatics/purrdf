@@ -687,9 +687,11 @@ pub(crate) fn rebuild_view<D: DatasetView, M: TermMapper<D::Id>>(
             .push_annotation_in_graph(r, p, o, g)
             .map_err(mapper_error)?;
     }
-    for g in view.named_graphs() {
-        let g = reintern(view, &mut builder, g, mapper, false)?;
-        builder.declare_named_graph(g).map_err(mapper_error)?;
+    if view.supports_named_graphs() {
+        for g in view.named_graphs() {
+            let g = reintern(view, &mut builder, g, mapper, false)?;
+            builder.declare_named_graph(g).map_err(mapper_error)?;
+        }
     }
     if let Some(error) = view.read_error() {
         return Err(ViewRebuildError::Read(error));
