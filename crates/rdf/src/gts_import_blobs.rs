@@ -473,7 +473,10 @@ pub fn import_gts_events_with_blobs_and_replay<'a>(
     read_limits: purrdf_gts::reader::GtsReadLimits,
     replay: GtsSelectedImportReplay<'a>,
 ) -> Result<GtsImportWithBlobs, RdfDiagnostic> {
-    let collector = BlobCollector::new(selectors, limits)?;
+    let collector = BlobCollector::new(
+        selectors,
+        limits_under_read_limits(limits, Some(read_limits)),
+    )?;
     let (bundle, collector) = crate::gts_import_sink::import_with_collector_replay(
         bytes,
         collector,

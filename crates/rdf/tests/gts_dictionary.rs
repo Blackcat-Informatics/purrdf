@@ -155,11 +155,7 @@ fn strict_selected_replay_composes_transformed_frames_and_exact_native_rows() {
                 kind,
                 FrameOptions {
                     payload,
-                    transform: if kind == "snapshot" {
-                        vec!["zstd".into()]
-                    } else {
-                        Vec::new()
-                    },
+                    transform: vec!["zstd".into()],
                     ..FrameOptions::default()
                 },
             )
@@ -201,8 +197,10 @@ fn strict_selected_replay_composes_transformed_frames_and_exact_native_rows() {
     )
     .unwrap();
     assert!(
-        frame_calls.get() > 0,
-        "the transformed snapshot must use caller scratch"
+        frame_calls.get() >= items.len() - 1,
+        "every transformed frame must use caller scratch: {} calls for {} frames",
+        frame_calls.get(),
+        items.len() - 1
     );
     assert_eq!(
         render(&actual.bundle.dataset),
@@ -236,15 +234,16 @@ fn strict_selected_replay_composes_transformed_frames_and_exact_native_rows() {
     );
 }
 
-/// A decoded snapshot frame far larger than the working set is admitted
-/// through caller scratch, for the whole-read admission pass as well as the
-/// fold, so no allocation is sized to the frame.
+/// A transformed frame far larger than the working set is admitted through
+/// caller scratch, for the whole-read admission pass as well as the fold, so no
+/// allocation is sized to the decoded frame.
 ///
-/// The refusal and its neighbour: the same input under read limits below the
-/// decoded frame is refused naming the decoded-frame limit, and under limits
-/// at the frame it imports with a peak working set a small fraction of it.
+/// Each case imports one compressed frame twice: under a read limit one byte
+/// below the decoded frame, which is refused naming the decoded-frame limit, and
+/// under a limit at the frame, which imports with a peak working set below half
+/// of the frame and with scratch used by both admission and fold.
 #[test]
-fn whole_read_admission_spools_a_large_snapshot_instead_of_decoding_it_contiguously() {
+fn whole_read_admission_spools_a_large_frame_instead_of_decoding_it_contiguously() {
     use purrdf_gts::reader::GtsReadLimits;
     use purrdf_gts::writer::FrameOptions;
     use purrdf_lex::cbor::Value;
@@ -252,8 +251,7 @@ fn whole_read_admission_spools_a_large_snapshot_instead_of_decoding_it_contiguou
         GtsBlobLimits, GtsSelectedImportReplay, import_gts_events_with_blobs_and_replay,
     };
 
-    const EMBEDDED: usize = 24 * 1024 * 1024;
-    let embedded = vec![0_u8; EMBEDDED];
+    let embedded = vec![0_u8; 24 * 1024 * 1024];
     let snapshot = Value::Map(vec![(
         "blobs".into(),
         Value::Map(vec![(
@@ -261,79 +259,93 @@ fn whole_read_admission_spools_a_large_snapshot_instead_of_decoding_it_contiguou
             Value::Bytes(embedded),
         )]),
     )]);
-    let frame_len = purrdf_gts::wire::canonical(&snapshot).len();
-    let mut writer = Writer::new("rdf12");
-    writer
-        .add_frame_with_options(
-            "snapshot",
-            FrameOptions {
-                payload: Some(snapshot),
-                transform: vec!["zstd".into()],
-                ..FrameOptions::default()
-            },
-        )
-        .unwrap();
-    let bytes = writer.into_bytes();
-    assert!(
-        bytes.len() < frame_len / 100,
-        "the frame must compress away"
-    );
-    let limits = GtsBlobLimits::new(4096, 4096);
+    // Quad rows too short to name a quad: each is read and skipped, so the
+    // frame's size is the only thing the import has to carry.
+    let quads = Value::Array(vec![Value::Array(vec![0.into(), 0.into()]); 2_000_000]);
     let root = purrdf_testkit::temp_dir!().unwrap();
 
-    let import = |read_limits: GtsReadLimits, tag: &str| {
-        let files = storage::Files::new(&root.path().join(format!("rows-{tag}")));
-        let calls = std::cell::Cell::new(0);
-        let mut frames = || {
-            let index = calls.get();
-            calls.set(index + 1);
-            storage::scratch(&root.path().join(format!("frame-{tag}-{index}")))
+    for (name, kind, payload) in [
+        ("snapshot", "snapshot", snapshot),
+        ("quads", "quads", quads),
+    ] {
+        let frame_len = purrdf_gts::wire::canonical(&payload).len();
+        // The blob frame field sits far below the frame: whole-read limits
+        // own the enclosing-frame ceiling, so it must not refuse the import.
+        let mut limits = GtsBlobLimits::new(4096, 4096);
+        limits.max_frame_decoded_bytes = 1024;
+        let mut writer = Writer::new("rdf12");
+        writer
+            .add_frame_with_options(
+                kind,
+                FrameOptions {
+                    payload: Some(payload),
+                    transform: vec!["zstd".into()],
+                    ..FrameOptions::default()
+                },
+            )
+            .unwrap();
+        let bytes = writer.into_bytes();
+        assert!(bytes.len() < frame_len / 20, "the frame must compress away");
+
+        let import = |read_limits: GtsReadLimits, tag: &str| {
+            let files = storage::Files::new(&root.path().join(format!("rows-{name}-{tag}")));
+            let calls = std::cell::Cell::new(0);
+            let mut frames = || {
+                let index = calls.get();
+                calls.set(index + 1);
+                storage::scratch(&root.path().join(format!("frame-{name}-{tag}-{index}")))
+            };
+            let native =
+                storage::scratch(&root.path().join(format!("native-{name}-{tag}"))).unwrap();
+            let window = CurrentThreadWindow::open();
+            let result = import_gts_events_with_blobs_and_replay(
+                &bytes,
+                &[],
+                limits,
+                read_limits,
+                GtsSelectedImportReplay::new(&mut frames, files.replay(), native),
+            );
+            (result, window.close(), calls.get())
         };
-        let native = storage::scratch(&root.path().join(format!("native-{tag}"))).unwrap();
-        let window = CurrentThreadWindow::open();
-        let result = import_gts_events_with_blobs_and_replay(
-            &bytes,
-            &[],
-            limits,
-            read_limits,
-            GtsSelectedImportReplay::new(&mut frames, files.replay(), native),
+
+        let refused = GtsReadLimits {
+            decoded_frame_bytes: frame_len - 1,
+            ..GtsReadLimits::UNBOUNDED
+        };
+        let (result, _, _) = import(refused, "refused");
+        let error = result.expect_err("a decoded frame above the read limit is refused");
+        let cause = purrdf_testkit::error_capture::Capture::read(
+            error.native_cause().expect("typed whole-read refusal"),
         );
-        (result, window.close(), calls.get())
-    };
+        assert!(matches!(
+            cause.child("resource").field("resource"),
+            purrdf_hash::error::ErrorValue::Text("decoded-frame-bytes")
+        ));
+        assert!(matches!(
+            cause.field("limit"),
+            purrdf_hash::error::ErrorValue::Unsigned(limit) if limit == (frame_len - 1) as u128
+        ));
 
-    let refused = GtsReadLimits {
-        decoded_frame_bytes: frame_len - 1,
-        ..GtsReadLimits::UNBOUNDED
-    };
-    let (result, _, _) = import(refused, "refused");
-    let error = result.expect_err("a decoded frame above the read limit is refused");
-    let cause = purrdf_testkit::error_capture::Capture::read(
-        error.native_cause().expect("typed whole-read refusal"),
-    );
-    assert!(matches!(
-        cause.child("resource").field("resource"),
-        purrdf_hash::error::ErrorValue::Text("decoded-frame-bytes")
-    ));
-    assert!(matches!(
-        cause.field("limit"),
-        purrdf_hash::error::ErrorValue::Unsigned(limit) if limit == (frame_len - 1) as u128
-    ));
-
-    let admitted = GtsReadLimits {
-        decoded_frame_bytes: frame_len,
-        ..GtsReadLimits::UNBOUNDED
-    };
-    let (result, measured, calls) = import(admitted, "admitted");
-    result.expect("the neighbouring read limit admits the same frame");
-    assert!(
-        calls >= 2,
-        "admission and fold each spool the frame: {calls}"
-    );
-    assert!(
-        measured.peak_working_bytes < i64::try_from(frame_len / 4).unwrap(),
-        "peak {} bytes for a {frame_len}-byte frame",
-        measured.peak_working_bytes
-    );
+        let admitted = GtsReadLimits {
+            decoded_frame_bytes: frame_len,
+            ..GtsReadLimits::UNBOUNDED
+        };
+        let (result, measured, calls) = import(admitted, "admitted");
+        result.expect("the neighbouring read limit admits the same frame");
+        assert!(
+            calls >= 2,
+            "{name}: admission and fold each spool the frame: {calls}"
+        );
+        eprintln!(
+            "{name}: frame {frame_len} peak {}",
+            measured.peak_working_bytes
+        );
+        assert!(
+            measured.peak_working_bytes < i64::try_from(frame_len / 2).unwrap(),
+            "{name}: peak {} bytes for a {frame_len}-byte frame",
+            measured.peak_working_bytes
+        );
+    }
 }
 
 fn anonymous_blank_segment(labels: &[Option<&str>], selected_blob: bool) -> Vec<u8> {

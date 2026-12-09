@@ -990,8 +990,7 @@ impl Folder<'_, '_, '_> {
             self.h_blob_frame(frame, index, data);
             return;
         }
-        if ftype == "snapshot"
-            && self.content_key.is_none()
+        if self.content_key.is_none()
             && let Some(Value::Array(ids)) = map_get(frame, "x")
             && !ids.is_empty()
             && let Some(scratch) = self
@@ -999,7 +998,7 @@ impl Folder<'_, '_, '_> {
                 .as_deref_mut()
                 .and_then(StreamingSink::frame_scratch)
         {
-            if let Err(error) = self.spool_snapshot(frame, index, data, ids, scratch) {
+            if let Err(error) = self.spool_frame(frame, ftype, index, data, ids, scratch) {
                 self.failed_payload(frame, ftype, index, error);
             }
             return;

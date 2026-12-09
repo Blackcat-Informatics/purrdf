@@ -51,9 +51,17 @@ impl cbor::ReplayStorage for DictionaryReplay {
 }
 
 impl Folder<'_, '_, '_> {
-    pub(super) fn spool_snapshot(
+    /// Fold one transformed non-blob frame through caller scratch.
+    ///
+    /// The transform chain decodes straight into `scratch`, so no allocation is
+    /// sized to the decoded frame; the frame's rows or entries are then read
+    /// back one at a time. Row frames hold one row at a time, a snapshot holds
+    /// one row or one blob chunk, and the small map frames (`meta`, `suppress`,
+    /// `index`, `opaque`) materialize only the value they retain.
+    pub(super) fn spool_frame(
         &mut self,
-        _frame: &[(Value, Value)],
+        frame: &[(Value, Value)],
+        ftype: &str,
         index: u64,
         data: Option<ValueRef<'_>>,
         ids: &[Value],
@@ -128,7 +136,7 @@ impl Folder<'_, '_, '_> {
             }
         }
         let mut replay = cbor::ReplayBuffer::new(scratch)?;
-        self.h_snapshot_range(spooled.item(), &mut replay, index)
+        self.fold_spooled(frame, ftype, spooled.item(), &mut replay, index)
             .map_err(|error| match error {
                 PayloadError::Damaged(PayloadCause::Cbor(cause)) if stored => {
                     PayloadError::Dictionary(crate::dictionary::DictionaryError::Replay(cause))
@@ -149,6 +157,90 @@ impl Folder<'_, '_, '_> {
             return Ok(());
         }
         replay.into_inner().finish()?;
+        Ok(())
+    }
+
+    fn fold_spooled<R: Read + std::io::Seek + ?Sized>(
+        &mut self,
+        frame: &[(Value, Value)],
+        ftype: &str,
+        payload: cbor::ItemRange,
+        replay: &mut R,
+        index: u64,
+    ) -> Result<(), PayloadError> {
+        match ftype {
+            "snapshot" => self.h_snapshot_range(payload, replay, index),
+            "terms" | "quads" | "reifies" | "annot" => {
+                let kind = match ftype {
+                    "terms" => 0,
+                    "quads" => 1,
+                    "reifies" => 2,
+                    _ => 3,
+                };
+                let Some(mut rows) = payload.array(replay)? else {
+                    if kind == 2 {
+                        self.diag(FoldError::ReifiesArray { snapshot: false }, index);
+                    }
+                    return Ok(());
+                };
+                self.fold_rows(kind, &mut rows, replay, index, TermIdBase(0))
+            }
+            "meta" => {
+                self.h_meta(&payload.decode(replay)?);
+                Ok(())
+            }
+            "suppress" => {
+                self.h_suppress(&payload.decode(replay)?);
+                Ok(())
+            }
+            "index" => {
+                self.h_index(&payload.decode(replay)?, index);
+                Ok(())
+            }
+            "opaque" => {
+                self.h_opaque(&payload.decode(replay)?);
+                Ok(())
+            }
+            _ => {
+                self.opaque(frame, ftype, "unknown-frame-type");
+                if self.sink_accepting() {
+                    self.diag(
+                        FoldError::UnknownFrameType {
+                            frame_type: ftype.to_string(),
+                        },
+                        index,
+                    );
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Fold the rows of one array a row at a time: `kind` 0 terms, 1 quads,
+    /// 2 reifiers, 3 annotations.
+    fn fold_rows<R: Read + std::io::Seek + ?Sized>(
+        &mut self,
+        kind: u8,
+        rows: &mut cbor::RangeCursor,
+        replay: &mut R,
+        index: u64,
+        base: TermIdBase,
+    ) -> Result<(), PayloadError> {
+        while let Some(row) = rows.next(replay)? {
+            if !self.sink_accepting() {
+                return Ok(());
+            }
+            let value = row.decode(replay)?;
+            match kind {
+                0 => self.h_term_row(&value, index, base)?,
+                1 => self.h_quad_row(ValueRef::Owned(&value), index, base)?,
+                2 => self.h_reifier_row(ValueRef::Owned(&value), index, base)?,
+                _ => self.h_annotation_row(ValueRef::Owned(&value), index, base)?,
+            }
+            if !self.sink_accepting() {
+                return Ok(());
+            }
+        }
         Ok(())
     }
 
@@ -180,22 +272,7 @@ impl Folder<'_, '_, '_> {
             let Some(mut rows) = field.array(replay)? else {
                 continue;
             };
-            while let Some(row) = rows.next(replay)? {
-                if !self.sink_accepting() {
-                    return Ok(());
-                }
-                let value = row.decode(replay)?;
-                match kind {
-                    0 => self.h_term_row(&value, index, base)?,
-                    1 => self.h_quad_row(ValueRef::Owned(&value), index, base)?,
-                    2 => self.h_reifier_row(ValueRef::Owned(&value), index, base)?,
-                    3 => self.h_annotation_row(ValueRef::Owned(&value), index, base)?,
-                    _ => unreachable!("the snapshot row phases are a fixed native list"),
-                }
-                if !self.sink_accepting() {
-                    return Ok(());
-                }
-            }
+            self.fold_rows(kind, &mut rows, replay, index, base)?;
         }
         if let Some(blobs) = blobs
             && let Some(mut entries) = blobs.map(replay)?
