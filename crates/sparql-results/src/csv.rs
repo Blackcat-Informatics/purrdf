@@ -103,30 +103,56 @@ pub(crate) fn write_csv<W: TextOut + ?Sized>(
     // the same first offending row the interleaved check did — iteration order is
     // unchanged — so the reported error is identical.
     for row in rows {
-        if row.len() > variables.len() {
-            return Err(Error::MalformedTerm(crate::MalformedResult::RowWidth {
-                bindings: row.len(),
-                variables: variables.len(),
-            }));
-        }
+        check_row_width(row.len(), variables.len())?;
     }
 
-    // Header: bare variable names, comma-separated, CRLF-terminated.
-    FIELDS.write_record(variables, out);
-
+    write_header(variables, out);
     for row in rows {
-        for column in 0..variables.len() {
-            if column > 0 {
-                FIELDS.write_delimiter(out);
-            }
-            if let Some(Some(value)) = row.get(column) {
-                FIELDS.write_field(cell_value(value)?.as_ref(), out);
-            }
-            // None or missing column → empty field (nothing emitted between separators).
-        }
-        FIELDS.end_record(out);
+        write_solution(variables.len(), row, out)?;
     }
 
+    Ok(())
+}
+
+/// Write the header record: bare variable names, comma-separated, CRLF-terminated.
+pub(crate) fn write_header<W: TextOut + ?Sized>(variables: &[String], out: &mut W) {
+    FIELDS.write_record(variables, out);
+}
+
+/// Write one solution record. `variable_count` is the projection width; a row may be
+/// narrower (the missing cells are unbound) and never wider.
+///
+/// # Errors
+///
+/// [`Error::MalformedTerm`] for an over-wide row or a triple term whose predicate is
+/// not an IRI.
+pub(crate) fn write_solution<W: TextOut + ?Sized>(
+    variable_count: usize,
+    row: &[Option<TermValue>],
+    out: &mut W,
+) -> Result<(), Error> {
+    check_row_width(row.len(), variable_count)?;
+    for column in 0..variable_count {
+        if column > 0 {
+            FIELDS.write_delimiter(out);
+        }
+        if let Some(Some(value)) = row.get(column) {
+            FIELDS.write_field(cell_value(value)?.as_ref(), out);
+        }
+        // None or missing column → empty field (nothing emitted between separators).
+    }
+    FIELDS.end_record(out);
+    Ok(())
+}
+
+/// Refuse a row carrying more bindings than the projection has variables.
+pub(crate) fn check_row_width(row_len: usize, variable_count: usize) -> Result<(), Error> {
+    if row_len > variable_count {
+        return Err(Error::MalformedTerm(crate::MalformedResult::RowWidth {
+            bindings: row_len,
+            variables: variable_count,
+        }));
+    }
     Ok(())
 }
 

@@ -27,7 +27,8 @@
 //! Scope: the shared infrastructure (error type, provenance carrier, term
 //! lexicalization bridge, CONSTRUCT-graph N-Triples writer), the four per-format
 //! document writers (JSON/XML/CSV/TSV), and the [`serialize`] dispatcher that
-//! selects among them.
+//! selects among them, and [`SolutionsWriter`], which writes a SELECT document one row
+//! at a time.
 //!
 //! # Examples
 //!
@@ -71,6 +72,7 @@ mod graph;
 mod json;
 mod json_read;
 mod model;
+mod stream;
 mod term;
 mod tsv;
 mod xml;
@@ -87,6 +89,7 @@ pub use json_read::{
     from_json_bounded, from_json_with_memory, provenance_from_json,
 };
 pub use model::{ProvenanceNamespace, ResultProvenance, SolutionProvenance};
+pub use stream::SolutionsWriter;
 pub use tsv::to_tsv;
 pub use xml::to_xml;
 pub use xml_read::{from_xml, from_xml_boolean, provenance_from_xml};

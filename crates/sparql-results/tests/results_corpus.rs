@@ -24,8 +24,8 @@ use purrdf_core::{
     RdfTextDirection, RdfTriple, TermValue,
 };
 use purrdf_sparql_results::{
-    ProvenanceNamespace, ResultProvenance, SolutionProvenance, SparqlResult, SparqlResultsFormat,
-    serialize, to_csv, to_tsv,
+    ProvenanceNamespace, ResultProvenance, SolutionProvenance, SolutionsWriter, SparqlResult,
+    SparqlResultsFormat, serialize, to_csv, to_tsv,
 };
 
 const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
@@ -539,4 +539,81 @@ fn edge_cases_tsv() {
         "TSV must carry direction suffix from the serializer kernel: {raw:?}"
     );
     purrdf_testkit::assert_golden!("results_corpus/edge_cases_tsv.tsv", &raw);
+}
+
+// ---------------------------------------------------------------------------
+// 4. The row-at-a-time writer reproduces every SELECT golden byte for byte.
+// ---------------------------------------------------------------------------
+
+/// The result's rows written one at a time through [`SolutionsWriter`].
+fn streamed_text(
+    result: &SparqlResult,
+    format: SparqlResultsFormat,
+    prov: &ResultProvenance,
+    namespace: Option<&ProvenanceNamespace>,
+) -> String {
+    let SparqlResult::Solutions {
+        variables, rows, ..
+    } = result
+    else {
+        panic!("the row writer takes SELECT results");
+    };
+    let mut out = String::new();
+    let mut writer = SolutionsWriter::begin(format, variables, prov, namespace, &mut out)
+        .expect("the head is writable");
+    for row in rows {
+        writer.write_row(row).expect("the row is writable");
+    }
+    let dropped = writer.finish().expect("the tail is writable");
+    assert_eq!(
+        dropped,
+        serialize(result, format, prov, namespace)
+            .expect("serialization succeeds")
+            .provenance_dropped,
+        "the streamed and resident writers report the same drop"
+    );
+    out
+}
+
+#[test]
+fn streamed_rows_reproduce_the_select_goldens() {
+    let none = ResultProvenance::default();
+    let populated = populated_provenance();
+    let namespace = provenance_namespace();
+    for (name, result) in [("select_books", books()), ("edge_cases", edge_cases())] {
+        for (format, extension) in [
+            (SparqlResultsFormat::Json, "json"),
+            (SparqlResultsFormat::Xml, "xml"),
+            (SparqlResultsFormat::Csv, "csv"),
+            (SparqlResultsFormat::Tsv, "tsv"),
+        ] {
+            let golden = std::fs::read_to_string(format!(
+                "{}/tests/golden/results_corpus/{name}_{}.{extension}",
+                env!("CARGO_MANIFEST_DIR"),
+                format.token()
+            ))
+            .expect("the golden exists");
+            assert_eq!(
+                streamed_text(&result, format, &none, None),
+                golden,
+                "{name} {format:?}"
+            );
+        }
+    }
+    for (format, extension) in [
+        (SparqlResultsFormat::Json, "json"),
+        (SparqlResultsFormat::Xml, "xml"),
+    ] {
+        let golden = std::fs::read_to_string(format!(
+            "{}/tests/golden/results_corpus/select_books_{}_with_provenance.{extension}",
+            env!("CARGO_MANIFEST_DIR"),
+            format.token()
+        ))
+        .expect("the golden exists");
+        assert_eq!(
+            streamed_text(&books(), format, &populated, Some(&namespace)),
+            golden,
+            "provenance {format:?}"
+        );
+    }
 }

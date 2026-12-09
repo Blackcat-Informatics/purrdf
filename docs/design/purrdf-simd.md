@@ -965,7 +965,8 @@ and output destruction remain outside timing; first-use identity and statistics
 work stay inside the cold query. Its source distribution differs from `freeze`.
 
 `select_cursor_memory` compares allocation calls and peak tracked working bytes
-for completed and cursor answers. Its base and join modes exercise the existing
+for completed and cursor answers, and for a whole SRJ document written from the resident
+result against the open cursor (`resident-json`, `stream-json`). Its base and join modes exercise the existing
 BGP expansion and solution-row compatibility sites; its path mode reports the
 retained reachability state. It makes no SIMD throughput claim. Input construction
 and an identical warm-up remain outside each process-local allocation window.

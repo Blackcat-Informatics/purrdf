@@ -28,6 +28,25 @@ pub enum SelectCompletion {
     ConsumerStopped,
 }
 
+impl purrdf_hash::error::StructuredError for CursorPrefix {
+    purrdf_hash::error_visit! {
+        @record self { rows, positional } => "sparql-cursor-prefix" {
+            "rows" => Unsigned(self.rows as u128),
+            "positional" => Boolean(self.positional),
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for SelectCompletion {
+    purrdf_hash::error_visit! {
+        Complete => "sparql-select-complete" {},
+        Truncated { tripped, answers } => "sparql-select-truncated" {
+            "tripped" => Record(tripped), "answers" => Record(answers),
+        },
+        ConsumerStopped => "sparql-select-consumer-stopped" {},
+    }
+}
+
 /// A settled read receipt; it owns no second copy of the answer rows.
 #[derive(Debug, Clone)]
 pub struct SelectSettlement {

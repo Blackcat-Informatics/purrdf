@@ -129,18 +129,87 @@ pub(crate) fn write_srj<W: TextOut + ?Sized>(
     out: &mut W,
 ) -> Result<(), Error> {
     write_base_body(result, out)?;
+    finish_srj(result.query_form(), provenance, namespace, out);
+    Ok(())
+}
 
+/// Write the optional provenance extension and the root object's closing brace: the
+/// tail of every SRJ document, shared by the resident writer and the row-at-a-time
+/// writer so the two cannot end differently.
+pub(crate) fn finish_srj<W: TextOut + ?Sized>(
+    query_form: &str,
+    provenance: &ResultProvenance,
+    namespace: Option<&ProvenanceNamespace>,
+    out: &mut W,
+) {
     if !provenance.is_empty()
         && let Some(namespace) = namespace
     {
         out.push(',');
         json_string(namespace.prefix(), out);
         out.push(':');
-        write_provenance_body(result, provenance, namespace, out);
+        write_provenance_body(query_form, provenance, namespace, out);
     }
 
     out.push('}');
+}
+
+/// Write the SRJ document up to the first binding: the head and the opening of
+/// `results.bindings`.
+pub(crate) fn open_solutions<W: TextOut + ?Sized>(variables: &[String], out: &mut W) {
+    out.push_str("{\"head\":{\"vars\":[");
+    for (i, var) in variables.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        json_string(var, out);
+    }
+    out.push_str("]},\"results\":{\"bindings\":[");
+}
+
+/// Write one solution as a binding object, preceded by `,` unless it is the first.
+///
+/// # Errors
+///
+/// [`Error::MalformedTerm`] for a bound cell with no variable header or a triple
+/// term whose predicate is not an IRI.
+pub(crate) fn write_solution<W: TextOut + ?Sized>(
+    variables: &[String],
+    first_row: bool,
+    row: &[Option<TermValue>],
+    out: &mut W,
+) -> Result<(), Error> {
+    if !first_row {
+        out.push(',');
+    }
+    out.push('{');
+    let mut first = true;
+    for (column, cell) in row.iter().enumerate() {
+        if let Some(value) = cell {
+            // Rows are dense over `vars`; a cell with no matching variable header
+            // is a structural violation rather than a panic site.
+            let var = variables.get(column).ok_or_else(|| {
+                Error::MalformedTerm(crate::MalformedResult::MissingHeader {
+                    column,
+                    variables: variables.len(),
+                })
+            })?;
+            if !first {
+                out.push(',');
+            }
+            first = false;
+            json_string(var, out);
+            out.push(':');
+            json_binding(value, out)?;
+        }
+    }
+    out.push('}');
     Ok(())
+}
+
+/// Close `bindings` and `results`; the root `}` is [`finish_srj`]'s.
+pub(crate) fn close_solutions<W: TextOut + ?Sized>(out: &mut W) {
+    out.push_str("]}");
 }
 
 /// Write the pure-W3C SRJ object (no provenance extension at the top level). This
@@ -155,44 +224,11 @@ fn write_base_body<W: TextOut + ?Sized>(result: &SparqlResult, out: &mut W) -> R
         SparqlResult::Solutions {
             variables, rows, ..
         } => {
-            out.push_str("{\"head\":{\"vars\":[");
-            for (i, var) in variables.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                json_string(var, out);
-            }
-            out.push_str("]},\"results\":{\"bindings\":[");
+            open_solutions(variables, out);
             for (row_index, row) in rows.iter().enumerate() {
-                if row_index > 0 {
-                    out.push(',');
-                }
-                out.push('{');
-                let mut first = true;
-                for (column, cell) in row.iter().enumerate() {
-                    if let Some(value) = cell {
-                        // Rows are dense over `vars`; a cell with no matching
-                        // variable header is a structural violation rather than a
-                        // panic site.
-                        let var = variables.get(column).ok_or_else(|| {
-                            Error::MalformedTerm(crate::MalformedResult::MissingHeader {
-                                column,
-                                variables: variables.len(),
-                            })
-                        })?;
-                        if !first {
-                            out.push(',');
-                        }
-                        first = false;
-                        json_string(var, out);
-                        out.push(':');
-                        json_binding(value, out)?;
-                    }
-                }
-                out.push('}');
+                write_solution(variables, row_index == 0, row, out)?;
             }
-            // `]}` closes `bindings` and `results`; the root `}` is `write_srj`'s.
-            out.push_str("]}");
+            close_solutions(out);
         }
         SparqlResult::Graph(graph) => {
             // Wasm-clean deviation from rdf-capi: render N-Quads directly from
@@ -228,7 +264,7 @@ fn write_base_body<W: TextOut + ?Sized>(result: &SparqlResult, out: &mut W) -> R
 /// top-level key it happens to be spelled under (`namespace.prefix()`, a bare
 /// string with no uniqueness guarantee) was never reused by an unrelated caller.
 fn write_provenance_body<W: TextOut + ?Sized>(
-    result: &SparqlResult,
+    query_form: &str,
     provenance: &ResultProvenance,
     namespace: &ProvenanceNamespace,
     out: &mut W,
@@ -236,7 +272,7 @@ fn write_provenance_body<W: TextOut + ?Sized>(
     out.push_str("{\"namespace\":");
     json_string(namespace.iri(), out);
     out.push_str(",\"queryForm\":");
-    json_string(result.query_form(), out);
+    json_string(query_form, out);
     if let Some(query_hash) = &provenance.query_hash {
         out.push_str(",\"queryHash\":");
         json_string(query_hash, out);
