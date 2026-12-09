@@ -954,6 +954,17 @@ impl<
     RB: WorkspaceReservation<Error = B::ReadError>,
 > DatasetView for UnionDatasetView<'_, A, B, LA, RB>
 {
+    fn rewrite_builder(&self) -> crate::RdfDatasetBuilder {
+        // Each source's own configuration, merged by the rule `RdfDataset::union` uses.
+        crate::RdfDataset::agreed_builder_of(self.data.entries.iter().map(|entry| {
+            let builder = match entry {
+                Entry::Left(view, ..) => view.rewrite_builder(),
+                Entry::Right(view, ..) => view.rewrite_builder(),
+            };
+            let (scheme, predicate) = builder.content_config();
+            (scheme.cloned(), predicate.map(str::to_owned))
+        }))
+    }
     type Id = UnionTermId;
     type ReadError = UnionError<A::ReadError, B::ReadError>;
     type TermGuard<'a>

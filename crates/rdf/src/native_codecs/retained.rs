@@ -345,6 +345,9 @@ impl purrdf_core::ContentIdentified for BorrowedDataset<'_> {
 }
 
 impl DatasetView for BorrowedDataset<'_> {
+    fn rewrite_builder(&self) -> purrdf_core::RdfDatasetBuilder {
+        DatasetView::rewrite_builder(self.dataset)
+    }
     type Id = TermId;
     type ReadError = BorrowedReadError;
     type TermGuard<'a>

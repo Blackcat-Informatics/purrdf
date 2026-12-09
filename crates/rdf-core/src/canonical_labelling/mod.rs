@@ -49,6 +49,8 @@ pub mod reference;
 mod tests;
 mod view;
 #[cfg(test)]
+mod view_generic_tests;
+#[cfg(test)]
 mod view_tests;
 mod walk;
 #[cfg(test)]

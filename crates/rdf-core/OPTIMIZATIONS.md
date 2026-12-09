@@ -25,6 +25,17 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   are frozen.
 - **Digest without a document.** `try_canonical_digest_view` hashes the canonical
   line sequence with the document never built.
+- **Relabel and flatten a view in place.** `canonical_relabel_view` labels and
+  rewrites any `DatasetView`, and `flat_default_graph_quads_view` streams its flat
+  value quads, with no frozen copy of the view first. `canonical_relabel` and
+  `RdfDataset::flat_default_graph_quads` delegate to them. Over a delta of 32 rows
+  on a 4,608-row base, relabelling the view requested 9.96 MB in 110,433
+  allocations against 11.14 MB in 111,115 for freezing the delta and relabelling
+  the copy (`view_relabel_alloc`; timing in `view_relabel`: medians 5.93 ms
+  against 5.63 ms). Measured on an AMD Ryzen AI Max+ 395 (32 threads), Linux
+  7.3, rustc nightly 2026-11-16, the release bench profile, one process, report
+  only. The output dataset is still built, so the saving is the intermediate
+  frozen copy alone.
 
 ## Opt-in
 
@@ -89,7 +100,8 @@ let ds = b.freeze()?;
   from a document run is an upper bound for the digest run over the same input
   (the canonical profile, section 6).
 - Operate on views (`DeltaDatasetView`, `CompositeDatasetView`) and avoid
-  `materialize()`.
+  `materialize()`: canonical identity, `canonical_relabel_view`,
+  `flat_default_graph_quads_view` and `UnionDatasetView` all read a view directly.
 - Set finite `ViewLimits` and a finite `SearchPolicy`; admit through the
   `*_with_memory` APIs where you must stay under a ceiling. Unlimited search
   makes no physical-memory containment claim.
@@ -110,4 +122,12 @@ let ds = b.freeze()?;
 - Delta and composite views avoid copying but add an indirection per read and
   retain their sources until dropped; `freeze` or `materialize` pays once for
   faster reads afterwards.
+- `canonical_relabel_view` carries no source locations, which a view does not
+  expose, as `materialize` carries none; it builds under the content addressing
+  the view reports through `DatasetView::rewrite_builder`. `canonical_relabel`
+  over a frozen dataset keeps its locations. The shared rewrite resolves each
+  term through the view's guard rather than the dataset's inherent accessor, and
+  copies the label of each declaration-only blank graph once to order the
+  continuation numbering; the concrete path's cost change against the previous
+  direct accessors was not benchmarked.
 - Hash-table order is unspecified: determinism costs an explicit sort at egress.

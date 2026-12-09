@@ -2317,25 +2317,14 @@ impl RdfDataset {
     /// verify) folds over these `QuadValues` directly. Deterministic: base quads in
     /// frozen order, then reifier rows, then annotation rows.
     pub fn flat_default_graph_quads(&self) -> impl Iterator<Item = crate::QuadValues> + '_ {
-        let base = self.quads().map(move |q| crate::QuadValues {
-            s: self.term_value(q.s),
-            p: self.term_value(q.p),
-            o: self.term_value(q.o),
-            g: None,
-        });
-        let reifiers = self.reifier_quads().map(move |q| crate::QuadValues {
-            s: self.term_value(q.s),
-            p: self.term_value(q.p),
-            o: self.term_value(q.o),
-            g: None,
-        });
-        let annotations = self.annotation_quads().map(move |q| crate::QuadValues {
-            s: self.term_value(q.s),
-            p: self.term_value(q.p),
-            o: self.term_value(q.o),
-            g: None,
-        });
-        base.chain(reifiers).chain(annotations)
+        super::flat_quads::flat_default_graph_quads_view(self).map(|row| match row {
+            Ok(quad) => quad,
+            Err(crate::TermLookupError::Read(never)) => match never {},
+            // INVARIANT: every id of a frozen dataset names a term of that dataset.
+            Err(crate::TermLookupError::ForeignId) => {
+                unreachable!("a frozen dataset's own id resolves to a well-formed term")
+            }
+        })
     }
 
     source_location_method! {
@@ -2348,7 +2337,21 @@ impl RdfDataset {
     /// [`union`](Self::union) builds under), for any rebuild that merges several
     /// sources; a plain builder when they agree on no scheme.
     pub(crate) fn agreed_builder(datasets: &[&Self]) -> super::builder::RdfDatasetBuilder {
-        match Self::agreed_content_addressing(datasets) {
+        Self::agreed_builder_of(datasets.iter().map(|ds| {
+            (
+                ds.content_id_scheme().cloned(),
+                ds.derivation_predicate_iri(),
+            )
+        }))
+    }
+
+    /// [`agreed_builder`](Self::agreed_builder) over bare configurations, one
+    /// `(scheme, derivation predicate)` pair per source, for sources that are not
+    /// frozen datasets.
+    pub(crate) fn agreed_builder_of(
+        configs: impl IntoIterator<Item = (Option<ContentIdScheme>, Option<String>)>,
+    ) -> super::builder::RdfDatasetBuilder {
+        match Self::agreed_content_addressing(&configs.into_iter().collect::<Vec<_>>()) {
             Some((scheme, derivation_predicate)) => {
                 super::builder::RdfDatasetBuilder::with_content_addressing(
                     scheme,
@@ -2378,10 +2381,12 @@ impl RdfDataset {
     /// single-distinct-value rule, evaluated only over the inputs that carry the
     /// WINNING scheme (a predicate configured under a different, losing scheme
     /// is not this merge's predicate to carry).
-    fn agreed_content_addressing(datasets: &[&Self]) -> Option<(ContentIdScheme, Option<String>)> {
+    fn agreed_content_addressing(
+        configs: &[(Option<ContentIdScheme>, Option<String>)],
+    ) -> Option<(ContentIdScheme, Option<String>)> {
         let mut schemes: Vec<&ContentIdScheme> = Vec::new();
-        for ds in datasets {
-            if let Some(scheme) = ds.content_id_scheme()
+        for (scheme, _) in configs {
+            if let Some(scheme) = scheme
                 && !schemes.contains(&scheme)
             {
                 schemes.push(scheme);
@@ -2392,19 +2397,19 @@ impl RdfDataset {
         };
         let winner = (*winner).clone();
 
-        let mut predicates: Vec<String> = Vec::new();
-        for ds in datasets {
-            if ds.content_id_scheme() != Some(&winner) {
+        let mut predicates: Vec<&String> = Vec::new();
+        for (scheme, predicate) in configs {
+            if scheme.as_ref() != Some(&winner) {
                 continue;
             }
-            if let Some(iri) = ds.derivation_predicate_iri()
+            if let Some(iri) = predicate
                 && !predicates.contains(&iri)
             {
                 predicates.push(iri);
             }
         }
         let derivation_predicate = match predicates.as_slice() {
-            [one] => Some(one.clone()),
+            [one] => Some((*one).clone()),
             _ => None,
         };
         Some((winner, derivation_predicate))
