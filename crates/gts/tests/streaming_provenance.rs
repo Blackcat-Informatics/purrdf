@@ -176,6 +176,9 @@ impl std::io::Read for FaultyReplay {
 impl std::io::Write for FaultyReplay {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.check("write")?;
+        if self.fault == "zero-write" {
+            return Ok(0);
+        }
         self.inner.write(bytes)
     }
     fn flush(&mut self) -> std::io::Result<()> {
@@ -1586,7 +1589,7 @@ fn a_transient_scratch_failure_in_admission_publishes_no_callbacks() {
 #[test]
 fn a_scratch_operation_failure_in_admission_publishes_no_callbacks() {
     let bytes = two_term_snapshot();
-    for fault in ["write", "seek", "read", "finish"] {
+    for fault in ["write", "zero-write", "seek", "read", "finish"] {
         let mut sink = OrderingSink {
             replay_scratch: true,
             scratch_fault: Some(fault),

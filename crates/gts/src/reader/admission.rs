@@ -94,9 +94,17 @@ impl Read for Recording {
 
 impl Write for Recording {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.inner
-            .write(bytes)
-            .map_err(|error| record(&self.failure, error))
+        match self.inner.write(bytes) {
+            // A zero-byte write of a nonempty buffer makes the caller's
+            // `write_all` fail with `WriteZero` above this layer; record it here
+            // so admission still stops before the real drive.
+            Ok(0) if !bytes.is_empty() => Err(record_failure(
+                &self.failure,
+                std::io::Error::from(std::io::ErrorKind::WriteZero),
+            )),
+            Ok(written) => Ok(written),
+            Err(error) => Err(record(&self.failure, error)),
+        }
     }
     fn flush(&mut self) -> std::io::Result<()> {
         self.inner
