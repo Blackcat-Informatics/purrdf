@@ -25,6 +25,7 @@
 //! [`SerializeOutcome::provenance_dropped`].
 
 use crate::SerializeOutcome;
+use crate::csv::check_row_width;
 use crate::error::Error;
 use crate::model::ResultProvenance;
 use crate::term::ntriples_token;
@@ -165,20 +166,6 @@ pub(crate) fn check_var_header(var: &str) -> Result<(), Error> {
         return Err(Error::TsvHeader {
             variable: var.to_owned(),
         });
-    }
-    Ok(())
-}
-
-/// Refuse a row carrying more bindings than the projection has variables.
-///
-/// Split out of the emission loop for the same reason as [`check_var_header`]: the
-/// refusal has to precede byte one.
-pub(crate) fn check_row_width(row_len: usize, variable_count: usize) -> Result<(), Error> {
-    if row_len > variable_count {
-        return Err(Error::MalformedTerm(crate::MalformedResult::RowWidth {
-            bindings: row_len,
-            variables: variable_count,
-        }));
     }
     Ok(())
 }
