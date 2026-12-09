@@ -542,6 +542,73 @@ impl<'d, D: purrdf_core::FallibleDatasetView + Sync, R> FallibleSelectCursor<'_,
     }
 }
 
+/// Convert one row's cells to owned terms into `cells`, replacing its contents. The
+/// buffer is reused across rows, so a stream holds one row.
+fn row_values<D: DatasetView + Sync>(
+    row: &SelectRow<'_, '_, D>,
+    cells: &mut Vec<Option<TermValue>>,
+) -> Result<(), crate::EvalError> {
+    cells.clear();
+    for cell in row.cells() {
+        cells.push(match cell {
+            Some(term) => Some(
+                row.context()
+                    .scratch
+                    .try_value_of(row.context().dataset, *term)
+                    .map_err(crate::EvalError::source_read)?,
+            ),
+            None => None,
+        });
+    }
+    Ok(())
+}
+
+impl<D: DatasetView<ReadError = std::convert::Infallible> + Sync, R>
+    PreparedSelectCursor<'_, '_, D, R>
+{
+    /// Read the next row's cells into `cells`; `false` means the cursor has no more rows.
+    pub(crate) fn next_row_values(
+        &mut self,
+        cells: &mut Vec<Option<TermValue>>,
+    ) -> Result<bool, crate::EvalError> {
+        let Some(row) = self.next_row()? else {
+            return Ok(false);
+        };
+        row_values(&row, cells)?;
+        Ok(true)
+    }
+}
+
+impl<D: purrdf_core::FallibleDatasetView + Sync, R> FallibleSelectCursor<'_, '_, D, R> {
+    /// Read the next row's cells into `cells`; `false` means the cursor has no more rows.
+    /// A failure converting a cell is checked against the source's operational status
+    /// like any other read, so a source fault is reported as that fault.
+    pub(crate) fn next_row_values(
+        &mut self,
+        cells: &mut Vec<Option<TermValue>>,
+    ) -> super::FallibleControlResult<D, bool> {
+        let converted = match self.next_row()? {
+            None => return Ok(false),
+            Some(row) => row_values(&row, cells),
+        };
+        let Err(error) = converted else {
+            return Ok(true);
+        };
+        let checked = super::finish_fallible_read::<D, ()>(
+            self.dataset,
+            Err(EvaluationFailure::from(error)),
+            Some(&self.inner.workspace),
+        );
+        // An evaluation failure passed in always comes back as an error.
+        let Err(error) = checked else {
+            unreachable!("a failed conversion never finishes a fallible read successfully");
+        };
+        self.inner.abort_read();
+        self.failure = Some(error.clone());
+        Err(error)
+    }
+}
+
 impl NativeSparqlEngine {
     /// Open an ordinary prepared SELECT over an operationally fallible source.
     /// Both original reporting and execution permits remain held through the

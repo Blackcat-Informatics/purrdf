@@ -89,7 +89,7 @@ pub use json_read::{
     from_json_bounded, from_json_with_memory, provenance_from_json,
 };
 pub use model::{ProvenanceNamespace, ResultProvenance, SolutionProvenance};
-pub use stream::{ItsDeclaration, SolutionsWriter};
+pub use stream::SolutionsWriter;
 pub use tsv::to_tsv;
 pub use xml::to_xml;
 pub use xml_read::{from_xml, from_xml_boolean, provenance_from_xml};

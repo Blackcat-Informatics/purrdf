@@ -43,7 +43,9 @@
 //! worked examples in that document. The spec's §2.1 also gives the inverse
 //! rule explicitly: "If no literals with base direction appear in the
 //! results, the `sparql` document element may be simplified" to drop the
-//! `xmlns:its`/`its:version` attributes entirely. Only ONE example in §2.3.1 —
+//! `xmlns:its`/`its:version` attributes. That is permission, not a requirement,
+//! and a writer that emits rows as they are produced cannot know it applies
+//! before the first row. Only ONE example in §2.3.1 —
 //! introduced by the spec's own words "As an alternative to including the
 //! `xml:its` declaration in every result set, the namespace can be declared on
 //! specific elements as needed" — shows the namespace declared inline on
@@ -57,12 +59,11 @@
 //! its root `<sparql>` element (that particular fixture happens to carry no
 //! directional literal at all, so the upstream W3C test generator clearly
 //! treats the root declaration as the unconditional default style, not
-//! something added only when needed). Concretely: `write_srx` scans the whole
-//! result for any directional literal up front and, only when at least one is
-//! present, emits `xmlns:its="…" its:version="2.0"` on `<sparql>` — the spec's
-//! own "simplified" root form applies whenever none is present, so a document
-//! with no directional literals never carries an unused namespace
-//! declaration. `its:version="2.0"` is emitted alongside `xmlns:its` because
+//! something added only when needed). Concretely: the root ALWAYS carries
+//! `xmlns:its="…" its:version="2.0"`, whatever the rows hold. The declaration is
+//! therefore decided before the first row, which is what lets the resident writer
+//! and the row-at-a-time writer produce the same bytes for any result.
+//! `its:version="2.0"` is emitted alongside `xmlns:its` because
 //! every one of the spec's worked examples pairs the two (ITS 2.0's own
 //! `its:version` convention for host formats, like SRX, that are not
 //! themselves ITS-aware).
@@ -81,7 +82,6 @@ use crate::model::{ProvenanceNamespace, ResultProvenance};
 use purrdf_core::blank_label::{LabelAlphabet, encode_blank_label};
 use purrdf_core::sink::TextOut;
 use purrdf_core::{SparqlResult, TermValue};
-use std::ops::ControlFlow;
 
 /// The `xsd:string` IRI; a literal carrying it (with no language) serializes
 /// bare (no `datatype` attribute), matching the JSON/Turtle abbreviation.
@@ -90,34 +90,6 @@ use purrdf_core::datatype::XSD_STRING;
 /// The ITS (Internationalization Tag Set) namespace IRI the SPARQL 1.2 Query
 /// Results specification uses for the `dir` attribute — see the module docs.
 use purrdf_core::vocab::its::NS as ITS_NS;
-
-/// Whether `result` carries at least one directional literal anywhere in its
-/// bound terms (recursing into triple-term components). Determines whether
-/// the SRX root `<sparql>` element needs the ITS namespace declaration — see
-/// the module docs' "Where the `xmlns:its` declaration lives" section.
-fn result_has_directional_literal(result: &SparqlResult) -> bool {
-    match result {
-        SparqlResult::Solutions { rows, .. } => rows
-            .iter()
-            .flatten()
-            .flatten()
-            .any(term_has_directional_literal),
-        SparqlResult::Boolean(_) | SparqlResult::Graph(_) => false,
-    }
-}
-
-/// Whether `value` is, or contains at any depth (as a triple-term component), a
-/// directional literal, found over [`TermValue::visit_terms`]'s work list.
-pub(crate) fn term_has_directional_literal(value: &TermValue) -> bool {
-    value
-        .visit_terms(|term| match term {
-            TermValue::Literal {
-                direction: Some(_), ..
-            } => ControlFlow::Break(()),
-            _ => ControlFlow::Continue(()),
-        })
-        .is_break()
-}
 
 /// Serialize a [`SparqlResult`] to SPARQL Results XML, appending the additive
 /// provenance extension — under `namespace`'s prefix/IRI — when `provenance` is
@@ -174,7 +146,7 @@ pub(crate) fn write_srx<W: TextOut + ?Sized>(
         });
     }
 
-    write_root_open(result_has_directional_literal(result), out);
+    write_root_open(out);
 
     match result {
         SparqlResult::Solutions {
@@ -203,20 +175,13 @@ pub(crate) fn write_srx<W: TextOut + ?Sized>(
     finish_srx(result.query_form(), provenance, namespace, out)
 }
 
-/// Write the XML declaration and the `<sparql>` root start tag. `its` declares the ITS
-/// namespace the directional-literal `its:dir` attribute is bound to.
-pub(crate) fn write_root_open<W: TextOut + ?Sized>(its: bool, out: &mut W) {
+/// Write the XML declaration and the `<sparql>` root start tag, which declares the ITS
+/// namespace the directional-literal `its:dir` attribute is bound to (see the module docs).
+pub(crate) fn write_root_open<W: TextOut + ?Sized>(out: &mut W) {
     out.push_str("<?xml version=\"1.0\"?>\n");
-    if its {
-        // The spec's DEFAULT (root-declared) style — see the module docs.
-        out.push_str("<sparql xmlns=\"http://www.w3.org/2005/sparql-results#\" xmlns:its=\"");
-        out.push_str(ITS_NS);
-        out.push_str("\" its:version=\"2.0\">\n");
-    } else {
-        // The spec's own "simplified" root form when no directional literal
-        // appears anywhere in the result.
-        out.push_str("<sparql xmlns=\"http://www.w3.org/2005/sparql-results#\">\n");
-    }
+    out.push_str("<sparql xmlns=\"http://www.w3.org/2005/sparql-results#\" xmlns:its=\"");
+    out.push_str(ITS_NS);
+    out.push_str("\" its:version=\"2.0\">\n");
 }
 
 /// Write the optional provenance element and close the root: the tail of every SRX
@@ -587,7 +552,7 @@ mod tests {
         };
         let expected = concat!(
             "<?xml version=\"1.0\"?>\n",
-            "<sparql xmlns=\"http://www.w3.org/2005/sparql-results#\">\n",
+            "<sparql xmlns=\"http://www.w3.org/2005/sparql-results#\" xmlns:its=\"http://www.w3.org/2005/11/its\" its:version=\"2.0\">\n",
             "  <head>\n",
             "    <variable name=\"s\"/>\n",
             "    <variable name=\"b\"/>\n",
@@ -619,7 +584,7 @@ mod tests {
         let result = SparqlResult::Boolean(true);
         let expected = concat!(
             "<?xml version=\"1.0\"?>\n",
-            "<sparql xmlns=\"http://www.w3.org/2005/sparql-results#\">\n",
+            "<sparql xmlns=\"http://www.w3.org/2005/sparql-results#\" xmlns:its=\"http://www.w3.org/2005/11/its\" its:version=\"2.0\">\n",
             "  <head></head>\n",
             "  <boolean>true</boolean>\n",
             "</sparql>\n",
@@ -632,7 +597,7 @@ mod tests {
         let result = SparqlResult::Boolean(false);
         let expected = concat!(
             "<?xml version=\"1.0\"?>\n",
-            "<sparql xmlns=\"http://www.w3.org/2005/sparql-results#\">\n",
+            "<sparql xmlns=\"http://www.w3.org/2005/sparql-results#\" xmlns:its=\"http://www.w3.org/2005/11/its\" its:version=\"2.0\">\n",
             "  <head></head>\n",
             "  <boolean>false</boolean>\n",
             "</sparql>\n",
@@ -682,7 +647,7 @@ mod tests {
         let text = xml_text(&result, &ResultProvenance::default());
         let expected = concat!(
             "<?xml version=\"1.0\"?>\n",
-            "<sparql xmlns=\"http://www.w3.org/2005/sparql-results#\">\n",
+            "<sparql xmlns=\"http://www.w3.org/2005/sparql-results#\" xmlns:its=\"http://www.w3.org/2005/11/its\" its:version=\"2.0\">\n",
             "  <head>\n",
             "    <variable name=\"t\"/>\n",
             "  </head>\n",
@@ -789,7 +754,10 @@ mod tests {
         };
         let text = xml_text(&result, &ResultProvenance::default());
         assert!(!text.contains("its:dir"), "must stay clean: {text}");
-        assert!(!text.contains("xmlns:its"), "must stay clean: {text}");
+        assert!(
+            text.contains("xmlns:its=\"http://www.w3.org/2005/11/its\" its:version=\"2.0\">"),
+            "the root declares ITS whether or not a row needs it: {text}"
+        );
     }
 
     #[test]
@@ -987,7 +955,7 @@ mod tests {
         );
         let expected = concat!(
             "<?xml version=\"1.0\"?>\n",
-            "<sparql xmlns=\"http://www.w3.org/2005/sparql-results#\">\n",
+            "<sparql xmlns=\"http://www.w3.org/2005/sparql-results#\" xmlns:its=\"http://www.w3.org/2005/11/its\" its:version=\"2.0\">\n",
             "  <head></head>\n",
             "  <boolean>true</boolean>\n",
             "</sparql>\n",
@@ -1124,12 +1092,12 @@ mod tests {
 
 #[cfg(test)]
 mod term_walk_tests {
-    //! The term writer and the direction scan against their recursive references, and at
+    //! The term writer against its recursive reference, and at
     //! a hundred thousand levels on a 128 KiB thread.
 
     use purrdf_core::TermValue;
 
-    use super::{term_has_directional_literal, write_term};
+    use super::write_term;
     use crate::error::Error;
 
     fn reference_write(value: &TermValue, out: &mut String) -> Result<(), Error> {
@@ -1152,22 +1120,11 @@ mod term_walk_tests {
         Ok(())
     }
 
-    fn reference_directional(value: &TermValue) -> bool {
-        match value {
-            TermValue::Literal { direction, .. } => direction.is_some(),
-            TermValue::Triple { s, p, o } => {
-                reference_directional(s) || reference_directional(p) || reference_directional(o)
-            }
-            TermValue::Iri(_) | TermValue::Blank { .. } => false,
-        }
-    }
-
     /// Every generated term writes exactly what the recursive reference writes — the
-    /// partial text and the refusal of a non-IRI predicate included — and is scanned for
-    /// a directional literal as the reference scans it.
+    /// partial text and the refusal of a non-IRI predicate included.
     #[test]
     fn the_walks_agree_with_their_recursive_references_on_generated_terms() {
-        let (mut refused, mut directional) = (0, 0);
+        let mut refused = 0;
         for seed in 0..400_u64 {
             let mut state = seed;
             let mut budget = 8;
@@ -1186,25 +1143,17 @@ mod term_walk_tests {
             );
             assert_eq!(written, expected, "seed {seed}");
             refused += usize::from(result.is_err());
-            let found = term_has_directional_literal(&value);
-            assert_eq!(found, reference_directional(&value), "seed {seed}");
-            directional += usize::from(found);
         }
         assert!(refused > 0, "some generated term has a non-IRI predicate");
-        assert!(
-            directional > 0,
-            "some generated term holds a directional literal"
-        );
     }
 
-    /// A triple term a hundred thousand levels deep is written and scanned on a thread
+    /// A triple term a hundred thousand levels deep is written on a thread
     /// whose whole stack is 128 KiB.
     #[test]
     fn a_hundred_thousand_level_term_is_written_on_a_128_kib_thread() {
         const LEVELS: usize = 100_000;
         purrdf_stack::on_stack(128 * 1024, || {
             let value = purrdf_core::term_fixture::triple_chain(LEVELS);
-            assert!(!term_has_directional_literal(&value));
             let mut written = String::new();
             write_term(&value, &mut written).expect("every predicate is an IRI");
             assert_eq!(written.matches("<triple>").count(), LEVELS);

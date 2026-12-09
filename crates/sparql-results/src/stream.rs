@@ -19,23 +19,6 @@ use crate::{csv, json, tsv, xml};
 use purrdf_core::TermValue;
 use purrdf_core::sink::TextOut;
 
-/// Whether an XML document's root declares the ITS namespace.
-///
-/// SPARQL Results XML declares `xmlns:its` on the root element, which is written before
-/// the first row, if and only if some row carries a directional literal. A writer that
-/// does not hold the result cannot read that off the rows, so the caller states it. The
-/// resident writer decides it by scanning the rows and so always agrees with itself.
-/// Other formats ignore it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ItsDeclaration {
-    /// The root omits the declaration; a row with a directional literal is refused with
-    /// [`Error::UndeclaredDirection`].
-    Omit,
-    /// The root carries the declaration, as it does for any result that holds a
-    /// directional literal.
-    Declare,
-}
-
 /// A SELECT document written one solution at a time into a [`TextOut`].
 ///
 /// # Examples
@@ -43,7 +26,7 @@ pub enum ItsDeclaration {
 /// ```
 /// use purrdf_core::TermValue;
 /// use purrdf_sparql_results::{
-///     ItsDeclaration, ResultProvenance, SolutionsWriter, SparqlResultsFormat,
+///     ResultProvenance, SolutionsWriter, SparqlResultsFormat,
 /// };
 ///
 /// let variables = vec!["s".to_string()];
@@ -54,7 +37,6 @@ pub enum ItsDeclaration {
 ///     &variables,
 ///     &provenance,
 ///     None,
-///     ItsDeclaration::Omit,
 ///     &mut out,
 /// )
 /// .expect("TSV header is valid");
@@ -71,7 +53,6 @@ pub struct SolutionsWriter<'a, W: TextOut + ?Sized> {
     variables: &'a [String],
     provenance: &'a ResultProvenance,
     namespace: Option<&'a ProvenanceNamespace>,
-    its: ItsDeclaration,
     wrote_row: bool,
     out: &'a mut W,
 }
@@ -89,13 +70,12 @@ impl<'a, W: TextOut + ?Sized> SolutionsWriter<'a, W> {
         variables: &'a [String],
         provenance: &'a ResultProvenance,
         namespace: Option<&'a ProvenanceNamespace>,
-        its: ItsDeclaration,
         out: &'a mut W,
     ) -> Result<Self, Error> {
         match format {
             SparqlResultsFormat::Json => json::open_solutions(variables, out),
             SparqlResultsFormat::Xml => {
-                xml::write_root_open(its == ItsDeclaration::Declare, out);
+                xml::write_root_open(out);
                 xml::write_head(variables, out)?;
                 xml::open_results(out);
             }
@@ -112,7 +92,6 @@ impl<'a, W: TextOut + ?Sized> SolutionsWriter<'a, W> {
             variables,
             provenance,
             namespace,
-            its,
             wrote_row: false,
             out,
         })
@@ -124,9 +103,7 @@ impl<'a, W: TextOut + ?Sized> SolutionsWriter<'a, W> {
     ///
     /// The error the resident writer reports for the same row: [`Error::MalformedTerm`]
     /// for an over-wide row, a binding with no variable or a triple term whose predicate
-    /// is not an IRI, and [`Error::XmlCharacter`] for XML. XML also returns
-    /// [`Error::UndeclaredDirection`] for a directional literal under
-    /// [`ItsDeclaration::Omit`]. After an error the document is unfinished; abandon the
+    /// is not an IRI, and [`Error::XmlCharacter`] for XML. After an error the document is unfinished; abandon the
     /// writer and discard the output.
     pub fn write_row(&mut self, row: &[Option<TermValue>]) -> Result<(), Error> {
         match self.format {
@@ -134,14 +111,6 @@ impl<'a, W: TextOut + ?Sized> SolutionsWriter<'a, W> {
                 json::write_solution(self.variables, !self.wrote_row, row, self.out)?;
             }
             SparqlResultsFormat::Xml => {
-                if self.its == ItsDeclaration::Omit {
-                    let direction = row.iter().enumerate().find(|(_, cell)| {
-                        cell.as_ref().is_some_and(xml::term_has_directional_literal)
-                    });
-                    if let Some((column, _)) = direction {
-                        return Err(Error::UndeclaredDirection { column });
-                    }
-                }
                 xml::write_solution(self.variables, row, self.out)?;
             }
             SparqlResultsFormat::Csv => csv::write_solution(self.variables.len(), row, self.out)?,

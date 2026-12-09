@@ -81,13 +81,13 @@ let result = engine.query_prepared(&dataset, &plan, &[], &QueryOptions::EMPTY)?;
   a suspended execution instead of a materialized answer. `benches/select_cursor_memory.rs`
   compares completed and cursor modes by allocation (one process per mode).
 - Write a SELECT answer as SPARQL Results JSON, XML, CSV or TSV with
-  `PreparedSelectCursor::write_results`: each row is converted, encoded and dropped, so peak
+  `PreparedSelectCursor::write_results` (and `FallibleSelectCursor::write_results` for
+  segmented and out-of-core sources, which returns a source failure unchanged): each row is converted, encoded and dropped, so peak
   working bytes stay at one row plus the sink window (78 KB against 65.2 MB resident for
   212,992 rows, `benches/select_cursor_memory.rs` modes `resident-json` and `stream-json`).
   It is not faster: it makes more allocation calls than the resident writer. A governor that
   ends the cursor returns `SelectStreamError::Incomplete` and the document is left
-  unterminated. For XML the caller states whether the root declares the ITS namespace
-  (`ItsDeclaration`), see the [`purrdf-sparql-results` notes](../sparql-results/OPTIMIZATIONS.md).
+  unterminated. See the [`purrdf-sparql-results` notes](../sparql-results/OPTIMIZATIONS.md) for the writer.
 - Bound the answer and scratch with `with_max_answers` and `with_max_scratch_bytes`.
 - Shrink `CacheLimits` to cap retained plans; a plan held by a caller stays alive after
   eviction, so drop `Arc<PreparedQuery>` handles you do not need.

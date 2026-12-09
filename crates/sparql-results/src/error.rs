@@ -62,12 +62,6 @@ pub enum Error {
     },
     /// The original JSON grammar refusal and byte offset.
     Json(purrdf_lex::json::Error),
-    /// A row-at-a-time XML writer was opened without the ITS namespace declaration, and
-    /// a row carries a directional literal whose `its:dir` attribute needs it.
-    UndeclaredDirection {
-        /// Original zero-based column of the first directional literal.
-        column: usize,
-    },
     /// An original scalar that XML cannot represent.
     XmlCharacter(purrdf_core::xml_escape::InvalidXmlChar),
     /// The original results-document language tag and grammar refusal.
@@ -177,7 +171,6 @@ native_primary! {
         TsvHeader { variable: String },
         XmlSyntax { cause: purrdf_lex::xml::XmlError, line: usize, column: usize },
         Utf8 { length: usize, cause: core::str::Utf8Error },
-        UndeclaredDirection { column: usize },
         LanguageTag { format: &'static str, language: String, cause: purrdf_iri::langtag::LanguageTagError },
         TermRelease { term: Option<purrdf_core::TermValue>, cause: purrdf_lex::allocation::StorageError },
         Write { kind: purrdf_core::sink::DrainErrorKind, cause: purrdf_core::sink::DrainError },
@@ -240,7 +233,6 @@ impl NativePrimary {
             | Self::TsvHeader { .. }
             | Self::XmlSyntax { .. }
             | Self::Utf8 { .. }
-            | Self::UndeclaredDirection { .. }
             | Self::Json(_)
             | Self::XmlCharacter(_)
             | Self::MalformedTerm(_)
@@ -267,7 +259,6 @@ macro_rules! native_error_presentation {
                 TsvHeader { variable } => "sparql-results-tsv-header" { "variable" => Text(variable) },
                 XmlSyntax { cause, line, column } => "sparql-results-xml-syntax" { "cause" => Cause(cause), "line" => Unsigned(*line as u128), "column" => Unsigned(*column as u128) },
                 Utf8 { length, cause } => "sparql-results-utf8" { "length" => ByteCount(*length as u128), "cause" => Cause(cause) },
-                UndeclaredDirection { column } => "sparql-results-undeclared-direction" { "column" => Unsigned(*column as u128) },
                 Json(cause) => "sparql-results-json" { "cause" => Cause(cause) },
                 XmlCharacter(cause) => "sparql-results-xml-character" { "cause" => Cause(cause) },
                 LanguageTag { format, language, cause } => "sparql-results-language-tag" {
@@ -315,10 +306,6 @@ macro_rules! native_error_presentation {
                         "result format error: SPARQL-XML: {cause} (line {line}, column {column})"
                     ),
                     Self::Utf8 { .. } => $formatter.write_str("result format error: SPARQL-XML: non-UTF-8 document"),
-                    Self::UndeclaredDirection { column } => write!(
-                        $formatter,
-                        "result format error: SPARQL-XML: column {column} binds a directional literal, but the document root was written without the ITS namespace declaration"
-                    ),
                     Self::Json(cause) => write!($formatter, "result format error: SPARQL-JSON: {cause}"),
                     Self::XmlCharacter(cause) => write!($formatter, "result format error: {cause}"),
                     Self::LanguageTag {

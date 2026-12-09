@@ -15,9 +15,7 @@ use purrdf_alloc_probe::{CountingAllocator, WholeProcessWindow};
 use purrdf_core::{CompositeDatasetView, RdfDatasetBuilder, SparqlResult, TermValue, ViewLimits};
 use purrdf_sparql_eval::engine::{PreparedQuery, PreparedSelectCursor};
 use purrdf_sparql_eval::{GovernedOutcome, NativeSparqlEngine, QueryGovernors, QueryOptions};
-use purrdf_sparql_results::{
-    ItsDeclaration, ResultProvenance, SparqlResultsFormat, serialize_into,
-};
+use purrdf_sparql_results::{ResultProvenance, SparqlResultsFormat, serialize_into};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -144,7 +142,6 @@ fn execute(
                     SparqlResultsFormat::Json,
                     &ResultProvenance::default(),
                     None,
-                    ItsDeclaration::Omit,
                     &mut sink,
                 )
                 .unwrap();

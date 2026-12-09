@@ -84,10 +84,9 @@ assert!(!outcome.provenance_dropped);
   bytes (each row is converted to owned terms and dropped; 2.3x the allocation calls and 1.5x
   the requested bytes of the resident path at 212,992 rows), so it is not a throughput
   optimization. Take the resident writers when the result is already in memory.
-- SPARQL Results XML declares the ITS namespace on the root element, before any row, exactly
-  when a row holds a directional literal. A row writer cannot read that off rows it has not
-  seen, so the caller passes `ItsDeclaration`: `Declare` for a result that may hold one
-  (the document then differs from the resident bytes when none appears), `Omit` when it knows
-  none does (a directional literal then fails with `Error::UndeclaredDirection`).
+- The XML root always declares the ITS namespace, the specification's default form, so the
+  declaration is known before the first row and the row writer and the resident writer agree
+  for every result. A document with no directional literal carries one unused namespace
+  declaration.
 - A streamed document has its tail written only by `finish`; a refusal or a cursor that did
   not complete leaves an unterminated document, which the caller discards.
