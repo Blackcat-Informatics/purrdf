@@ -9,8 +9,11 @@
 //! per-format head, row and tail functions, so a document written row by row and the
 //! resident document of the same rows are the same bytes by construction.
 //!
-//! Resident memory is the writer's fixed state (the format, a borrowed header and a
-//! borrowed provenance) plus whatever the sink stages; the writer holds no row.
+//! The writer's own memory is its fixed state (the format, a borrowed header and a
+//! borrowed provenance) plus whatever the sink stages; it holds no row. That bounds the
+//! serialization overhead, not the producer of the rows. A failed document is
+//! unfinished: JSON and XML get their tail only from `finish`, CSV and TSV have none, so
+//! the caller treats an error as discarding the output.
 
 use crate::SparqlResultsFormat;
 use crate::error::Error;

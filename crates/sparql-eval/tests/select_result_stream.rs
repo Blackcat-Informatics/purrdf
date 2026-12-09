@@ -329,3 +329,88 @@ fn a_source_failing_mid_stream_returns_the_original_error_and_no_tail() {
         );
     }
 }
+
+/// Each variant of the streaming error is inspectable through the visitor, with a stable
+/// code, its wrapped cause or record, and the completion as semantic fields.
+#[test]
+fn the_stream_error_exposes_every_variant_to_structured_inspection() {
+    use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
+
+    #[derive(Default)]
+    struct Fields {
+        codes: Vec<&'static str>,
+        names: Vec<&'static str>,
+    }
+    impl<'e> ErrorVisitor<'e> for Fields {
+        fn variant(&mut self, code: &'static str) {
+            self.codes.push(code);
+        }
+        fn begin_list(&mut self, _: Option<&'static str>, _: usize) {}
+        fn end_list(&mut self) {}
+        fn begin_record(&mut self, _: Option<&'static str>, code: &'static str) {
+            self.codes.push(code);
+        }
+        fn end_record(&mut self) {}
+        fn value(&mut self, name: Option<&'static str>, value: ErrorValue<'e>) {
+            self.names.extend(name);
+            if let ErrorValue::Cause(inner) | ErrorValue::Record(inner) = value {
+                inner.visit(self);
+            }
+        }
+    }
+    let inspect = |error: &SelectStreamError| {
+        let mut fields = Fields::default();
+        error.visit(&mut fields);
+        fields
+    };
+
+    let evaluation = inspect(&SelectStreamError::Evaluation(
+        purrdf_sparql_eval::EvalError::config("refused"),
+    ));
+    assert_eq!(evaluation.codes[0], "sparql-select-stream-evaluation");
+    assert_eq!(evaluation.names[0], "cause");
+
+    let serialize = inspect(&SelectStreamError::Serialize(Error::TsvHeader {
+        variable: "a\tb".into(),
+    }));
+    assert_eq!(serialize.codes[0], "sparql-select-stream-serialize");
+    assert!(serialize.codes.contains(&"sparql-results-tsv-header"));
+
+    let stopped = inspect(&SelectStreamError::Incomplete(
+        SelectCompletion::ConsumerStopped,
+    ));
+    assert_eq!(
+        stopped.codes,
+        [
+            "sparql-select-stream-incomplete",
+            "sparql-select-consumer-stopped"
+        ]
+    );
+    assert_eq!(stopped.names[0], "completion");
+
+    // A real governor trip reaches the visitor with its trip and answer bound.
+    let engine = NativeSparqlEngine::new();
+    let dataset = corpus(false);
+    let prepared = engine.prepare_query(QUERIES[1], None).unwrap();
+    let mut cursor = engine
+        .open_select_cursor_governed_view(
+            dataset.as_ref(),
+            &prepared,
+            &[],
+            &QueryOptions::EMPTY,
+            &QueryGovernors::UNBOUNDED.with_max_answers(2),
+        )
+        .unwrap();
+    let truncated = cursor
+        .write_results(
+            SparqlResultsFormat::Csv,
+            &ResultProvenance::default(),
+            None,
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+    let fields = inspect(&truncated);
+    assert_eq!(fields.codes[0], "sparql-select-stream-incomplete");
+    assert!(fields.codes.contains(&"sparql-select-truncated"));
+    assert!(fields.names.contains(&"tripped") && fields.names.contains(&"answers"));
+}

@@ -18,9 +18,12 @@ use purrdf_sparql_results::{
 ///
 /// `E` is the failure the cursor reports while producing rows: [`crate::EvalError`] for a
 /// [`PreparedSelectCursor`] and the typed [`crate::FallibleSparqlError`] for a
-/// [`FallibleSelectCursor`]. Whatever the variant, the bytes already written are a prefix:
-/// the document tail is written only after the cursor settles as complete, so an
-/// unfinished document is never well formed and the caller discards the target.
+/// [`FallibleSelectCursor`]. Whatever the variant, the document is unfinished: the writer
+/// returns this error instead of an outcome, and the caller discards the target, because
+/// part of the document may already have reached it. JSON and XML tails are written only
+/// after the cursor settles as complete, so a failed JSON or XML document is cut short;
+/// CSV and TSV have no tail, so a failed one is a valid-looking prefix of rows and only
+/// the returned error says it is incomplete.
 #[derive(Debug)]
 #[non_exhaustive]
 #[expect(
@@ -49,6 +52,16 @@ impl<E: core::fmt::Display> core::fmt::Display for SelectStreamError<E> {
                 "SELECT cursor ended before its last row ({completion:?}); the results document is incomplete"
             ),
         }
+    }
+}
+
+impl<E: purrdf_hash::error::StructuredError> purrdf_hash::error::StructuredError
+    for SelectStreamError<E>
+{
+    purrdf_hash::error_visit! {
+        Evaluation(error) => "sparql-select-stream-evaluation" { "cause" => Cause(error) },
+        Serialize(error) => "sparql-select-stream-serialize" { "cause" => Cause(error) },
+        Incomplete(completion) => "sparql-select-stream-incomplete" { "completion" => Record(completion) },
     }
 }
 
@@ -210,8 +223,10 @@ impl<D: DatasetView<ReadError = std::convert::Infallible> + Sync, R>
     ///
     /// The bytes equal those of [`purrdf_sparql_results::serialize_into`] over the
     /// resident result of the same query and data. Each row is converted, encoded and
-    /// dropped before the next is read, so resident memory is one row plus the
-    /// writer's fixed state and the sink's staging window, whatever the result size.
+    /// dropped before the next is read, so the serialization overhead is one row plus the
+    /// writer's fixed state and the sink's staging window, whatever the result size. The
+    /// cursor's own evaluation working set is not bounded by this: an `ORDER BY`, an
+    /// aggregate or a path retains its rows and keys as usual.
     /// The cursor is consumed to its end: call this on a cursor that has not yet been
     /// read, or the document omits the rows already taken. CSV and TSV carry no
     /// provenance, so a non-empty `provenance` is reported dropped there.
@@ -221,8 +236,11 @@ impl<D: DatasetView<ReadError = std::convert::Infallible> + Sync, R>
     /// [`SelectStreamError::Evaluation`] for a failure while producing a row or
     /// settling, [`SelectStreamError::Serialize`] for an encoding refusal or a failing
     /// `writer`, and [`SelectStreamError::Incomplete`] when a governor ended the
-    /// cursor early. In each case the document is unfinished and no closing bytes are
-    /// written; a refusal during row production is never reported as complete output.
+    /// cursor early. In each case the document is unfinished and the caller must check
+    /// the result and discard the target, since rows may already have been written. JSON
+    /// and XML closing bytes are written only after a complete settlement; CSV and TSV
+    /// have none, so for them the returned error is the only sign of an incomplete
+    /// document. A refusal during row production is never reported as success.
     pub fn write_results(
         &mut self,
         format: SparqlResultsFormat,
@@ -246,7 +264,8 @@ impl<D: purrdf_core::FallibleDatasetView + Sync, R> FallibleSelectCursor<'_, '_,
     /// [`PreparedSelectCursor::write_results`]. A source failure while producing a row, in
     /// the middle of the stream included, is returned unchanged as
     /// [`SelectStreamError::Evaluation`] holding the typed [`crate::FallibleSparqlError`]
-    /// the cursor itself reports, and no closing bytes are written.
+    /// the cursor itself reports. As for the ordinary cursor, the caller discards the
+    /// target on error.
     ///
     /// # Errors
     ///

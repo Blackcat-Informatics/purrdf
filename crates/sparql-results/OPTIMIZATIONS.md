@@ -66,11 +66,14 @@ assert!(!outcome.provenance_dropped);
   writer only drains them. For a large answer, read it from `purrdf-sparql-eval`'s select
   cursor (see its [optimization notes](../sparql-eval/OPTIMIZATIONS.md)) rather than
   materializing a `SparqlResult` first, and write it with `SolutionsWriter` (or
-  `PreparedSelectCursor::write_results`): resident memory is one row plus the writer's fixed
-  state and the sink's staging window, independent of the row count. On the 13-source corpus
-  of `select_cursor_memory`, the peak working bytes of the whole SRJ answer were 65.2 MB
-  resident against 78 KB streamed at 212,992 rows, and 16.2 MB against 78 KB at 53,248 rows,
-  with equal document checksums.
+  `PreparedSelectCursor::write_results`): the serialization overhead is one row plus the
+  writer's fixed state and the sink's staging window, independent of the row count. It does
+  not bound the cursor's evaluation: an `ORDER BY` retains its rows and sort keys, and
+  aggregates and paths retain their working sets, before the first row is written. On the
+  single-pattern `SELECT ?subject ?object` over the 13-source corpus of
+  `select_cursor_memory`, the peak working bytes of the whole SRJ answer were 65.2 MB resident
+  against 78 KB streamed at 212,992 rows, and 16.2 MB against 78 KB at 53,248 rows, with
+  equal document checksums; other queries are not measured.
 - The readers (`from_json`, `from_xml`) build the full result.
 
 ## Trade-offs
@@ -88,5 +91,7 @@ assert!(!outcome.provenance_dropped);
   declaration is known before the first row and the row writer and the resident writer agree
   for every result. A document with no directional literal carries one unused namespace
   declaration.
-- A streamed document has its tail written only by `finish`; a refusal or a cursor that did
-  not complete leaves an unterminated document, which the caller discards.
+- A streamed document has its JSON or XML tail written only by `finish`; CSV and TSV have no
+  tail. After any error, including a cursor that did not complete, the caller discards the
+  target: a failed JSON or XML document is cut short, but a failed CSV or TSV one is a
+  well-formed prefix of rows, and only the returned error marks it incomplete.

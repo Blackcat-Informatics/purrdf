@@ -578,7 +578,7 @@ under `crates/` differs for a few, and the performance link names the directory.
 **Outside PurRDF.** It needs a `DatasetView`, so each use below supplies one built in memory.
 
 - A configuration or inventory tool can load its own records into an in-memory dataset and use `prepare_query` once and run the `PreparedQuery` per request to get a typed query language over them; you supply the dataset and query text.
-- A service can open a SELECT cursor with `open_select_cursor` (or `open_select_cursor_fallible_view` over a paged source) and call `write_results` to stream the answer as SPARQL Results JSON, XML, CSV or TSV in memory bounded by one row; you supply the sink.
+- A service can open a SELECT cursor with `open_select_cursor` (or `open_select_cursor_fallible_view` over a paged source) and call `write_results` to stream the answer as SPARQL Results JSON, XML, CSV or TSV with serialization overhead of one row (the cursor's own evaluation working set is separate); you supply the sink.
 - A test harness can pin `QueryOptions::with_now` and `with_entropy_seed` to make queries that use `NOW()` and `RAND()` repeat byte for byte; you supply the fixed values.
 - A service that runs many untrusted queries can use `query_prepared_governed_in_operation` to charge one governor across them; you supply the limits.
 
@@ -597,7 +597,7 @@ under `crates/` differs for a few, and the performance link names the directory.
 **Outside PurRDF.**
 
 - A web service can call `serialize` with `SparqlResultsFormat::Json` to answer SPARQL clients with the W3C wire format; you supply the `SparqlResult`.
-- A service answering from a very large store can open a `purrdf-sparql-eval` SELECT cursor and call `write_results` on it, or drive `SolutionsWriter` row by row itself, to stream JSON, XML, CSV or TSV into a socket or file in memory bounded by one row; you supply the cursor or the rows.
+- A service answering from a very large store can open a `purrdf-sparql-eval` SELECT cursor and call `write_results` on it, or drive `SolutionsWriter` row by row itself, to stream JSON, XML, CSV or TSV into a socket or file with serialization overhead of one row; you supply the cursor or the rows.
 - A reporting tool can call `to_csv` or `to_tsv` to export query answers to spreadsheets with a defined, deterministic byte layout; you supply the result.
 - A client can call `from_json` or `from_xml` to parse results returned by any other SPARQL endpoint into solutions; you supply the response bytes.
 
