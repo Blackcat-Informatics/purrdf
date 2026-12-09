@@ -794,6 +794,9 @@ impl<D: crate::ContentIdentified> crate::ContentIdentified for ResidueView<'_, D
 }
 
 impl<D: DatasetView> DatasetView for ResidueView<'_, D> {
+    fn rewrite_builder(&self) -> crate::RdfDatasetBuilder {
+        self.0.rewrite_builder()
+    }
     type Id = D::Id;
     type ReadError = D::ReadError;
     type TermGuard<'a>

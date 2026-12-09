@@ -173,6 +173,17 @@ name = "mutable"
 harness = false
 
 [[bench]]
+# Canonical relabelling over a delta view: freeze-then-relabel against the view
+# relabelled in place. Report-only; `make bench` lane only.
+name = "view_relabel"
+harness = false
+
+[[bench]]
+# Allocation counts of the same two paths in a counting-allocator process.
+name = "view_relabel_alloc"
+harness = false
+
+[[bench]]
 # Succinct `pack` primitives: `IntVector::get` and `RankSelect`'s
 # `rank1`/`select1`, each at a few sizes.
 # Report-only — no timing/speedup assertions. `make bench` lane only — excluded

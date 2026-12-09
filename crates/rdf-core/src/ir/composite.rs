@@ -1347,12 +1347,8 @@ impl CompositeDatasetView {
     /// Returns admission errors without publishing a partial dataset.
     pub fn materialize(&self) -> Result<Arc<RdfDataset>, crate::DatasetMaterializationError> {
         // Rebuilt under the configuration the sources agree on, by `union`'s rule.
-        let mut configured = Vec::new();
-        self.configured_datasets(&mut configured);
-        let result = crate::ir::pack::certify::dataset_from_view_into(
-            self,
-            RdfDataset::agreed_builder(&configured),
-        )?;
+        let result =
+            crate::ir::pack::certify::dataset_from_view_into(self, self.rewrite_builder())?;
         self.work.add(ViewWork {
             copied_terms: result.as_ref().term_count(),
             copied_rows: result.rdf_row_count(),
@@ -1894,6 +1890,11 @@ impl crate::ContentIdentified for CompositeDatasetView {
 }
 
 impl DatasetView for CompositeDatasetView {
+    fn rewrite_builder(&self) -> RdfDatasetBuilder {
+        let mut configured = Vec::new();
+        self.configured_datasets(&mut configured);
+        RdfDataset::agreed_builder(&configured)
+    }
     fn retained_view_stats(&self) -> Option<ViewStats> {
         Some(self.stats())
     }

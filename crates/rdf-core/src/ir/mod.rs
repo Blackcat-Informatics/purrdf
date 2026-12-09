@@ -39,6 +39,7 @@ mod cursor;
 pub mod dataset;
 /// Deterministic, mmap-native embedding companions bound to exact pack bytes.
 pub mod embedding;
+mod flat_quads;
 mod frozen_terms;
 mod source_directory;
 pub(crate) mod statistics;
@@ -84,11 +85,11 @@ pub use bundle::{GtsBundle, RdfEnvelope};
 pub use canon::labelled::{
     CANON_CORPUS_POLICY, CANON_LABELLING_NAME, CANON_LABELLING_VERSION,
     CANON_PRESENTATION_LINES_ID, CANON_PRESENTATION_LINES_VERSION, canonical_relabel,
-    canonical_relabel_with_mapping, check_admissible, check_admissible_checked_view,
-    check_admissible_view, try_canonical_digest_checked_view, try_canonical_digest_view,
-    try_canonicalize, try_canonicalize_checked_graph_view, try_canonicalize_checked_view,
-    try_canonicalize_digest_view, try_canonicalize_graph_view, try_canonicalize_view,
-    try_graph_digest_view,
+    canonical_relabel_view, canonical_relabel_with_mapping, check_admissible,
+    check_admissible_checked_view, check_admissible_view, try_canonical_digest_checked_view,
+    try_canonical_digest_view, try_canonicalize, try_canonicalize_checked_graph_view,
+    try_canonicalize_checked_view, try_canonicalize_digest_view, try_canonicalize_graph_view,
+    try_canonicalize_view, try_graph_digest_view,
 };
 pub use canon::{
     BudgetExceeded, CanonError, CanonOutput, CanonPhase, CanonSelection, CanonicalRelabeling,
@@ -103,6 +104,7 @@ pub use dataset::{
 };
 pub use embedding::*;
 pub use event_sink::RdfDatasetVisitor;
+pub use flat_quads::flat_default_graph_quads_view;
 pub use global::{GlobalDictionary, GlobalTermId};
 pub use ingest::{DatasetSink, FrozenDatasetSource};
 pub use mutable::{

@@ -688,6 +688,9 @@ impl crate::ContentIdentified for DeltaDatasetView {
 }
 
 impl DatasetView for DeltaDatasetView {
+    fn rewrite_builder(&self) -> crate::RdfDatasetBuilder {
+        self.base.rebuild_builder()
+    }
     fn retained_view_stats(&self) -> Option<crate::ViewStats> {
         Some(self.stats())
     }

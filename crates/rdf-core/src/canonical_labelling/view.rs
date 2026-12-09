@@ -941,7 +941,13 @@ impl<D: DatasetView> Lowering<'_, '_, '_, D> {
         for ((s, p, o, g), count) in annotations {
             self.row(Kind::Annotation, Some(count), &[s, p, o], GraphTerm::Iri, g)?;
         }
-        for g in view.named_graphs() {
+        // A graph-free session latches a refusal when asked for graphs; it has none.
+        let graphs = view
+            .supports_named_graphs()
+            .then(|| view.named_graphs())
+            .into_iter()
+            .flatten();
+        for g in graphs {
             if matches!(self.selection, Selection::Graph(_)) || self.carried.contains(&g) {
                 continue;
             }
@@ -1060,10 +1066,14 @@ pub(super) fn lowered<D: DatasetView>(
     } = run;
     let selection = match scope {
         Scope::Dataset => Selection::Dataset,
-        Scope::Graph(iri) => Selection::Graph(
-            view.term_id_by_value(&TermValue::Iri(iri.to_owned()))
-                .map_err(ViewError::Read)?,
-        ),
+        Scope::Graph(iri) => {
+            // A graph-scoped request names a graph, which a graph-free session refuses.
+            view.require_named_graphs().map_err(ViewError::Read)?;
+            Selection::Graph(
+                view.term_id_by_value(&TermValue::Iri(iri.to_owned()))
+                    .map_err(ViewError::Read)?,
+            )
+        }
     };
     let mut lowering = Lowering {
         view,
