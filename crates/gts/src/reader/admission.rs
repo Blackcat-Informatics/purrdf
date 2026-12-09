@@ -14,22 +14,22 @@ use super::{
     SCRATCH_FAILURE_DIAGNOSTIC, StreamingSink, cbor, check_sequence_envelope, merge_envelope_shape,
     read_to_sink_limited_with_envelope,
 };
+use purrdf_hash::error::IoFailure;
 use std::cell::RefCell;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::rc::Rc;
-use std::sync::Arc;
 
 /// A scratch failure that stopped admission.
 #[derive(Debug)]
 pub(super) struct ScratchFailure {
-    /// The original failure, kept as the source of every error built from it.
-    pub(super) cause: Arc<std::io::Error>,
+    /// The original failure, native kind, OS code and structured cause intact.
+    pub(super) cause: IoFailure,
 }
 
 impl ScratchFailure {
-    /// The failure as an I/O error whose source chain holds the original.
-    pub(super) fn io_error(&self) -> std::io::Error {
-        std::io::Error::new(self.cause.kind(), Arc::clone(&self.cause))
+    /// The failure as the dictionary error that owns the original.
+    pub(super) fn dictionary_error(&self) -> DictionaryError {
+        DictionaryError::Io(self.cause.clone())
     }
 
     /// The dedicated diagnostic for this failure.
@@ -44,7 +44,7 @@ impl ScratchFailure {
             frame_index: None,
             cause: None,
         }
-        .with_native_cause(DictionaryError::from(self.io_error()))
+        .with_native_cause(self.dictionary_error())
     }
 }
 
@@ -57,17 +57,25 @@ pub(super) struct Admitted {
     pub(super) scratch_failure: Option<ScratchFailure>,
 }
 
-type Failure = Rc<RefCell<Option<Arc<std::io::Error>>>>;
+type Failure = Rc<RefCell<Option<IoFailure>>>;
 
+/// Record a failure of the retried read, write, seek and finish operations.
+/// A sourceless `Interrupted` is the retry signal and is not a failure.
 fn record(failure: &Failure, error: std::io::Error) -> std::io::Error {
     if error.kind() == std::io::ErrorKind::Interrupted && error.get_ref().is_none() {
         return error;
     }
-    let shared = Arc::new(error);
-    failure
+    record_failure(failure, error)
+}
+
+/// Record a failure unconditionally: opening scratch is never retried.
+fn record_failure(failure: &Failure, error: std::io::Error) -> std::io::Error {
+    let kind = error.kind();
+    let shared = failure
         .borrow_mut()
-        .get_or_insert_with(|| Arc::clone(&shared));
-    std::io::Error::new(shared.kind(), shared)
+        .get_or_insert_with(|| IoFailure::from(error))
+        .clone();
+    purrdf_hash::error::io_error(kind, shared)
 }
 
 /// Scratch that records the first failure of any operation.
@@ -126,7 +134,7 @@ impl StreamingSink for Preflight<'_> {
                 inner,
                 failure: Rc::clone(&self.failure),
             })),
-            Err(error) => Err(record(&self.failure, error)),
+            Err(error) => Err(record_failure(&self.failure, error)),
         })
     }
 }

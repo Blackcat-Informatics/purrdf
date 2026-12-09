@@ -194,7 +194,16 @@ impl Folder<'_, '_, '_> {
                 Ok(())
             }
             "index" => {
-                self.h_index(&payload.decode(replay)?, index);
+                // Only `count`, `head` and `mmr` are read; every other field is
+                // skipped in place, so an oversized ignored value never decodes.
+                let fields = payload.first_fields(replay, ["count", "head", "mmr"])?;
+                let mut entries = Vec::with_capacity(3);
+                for (name, field) in ["count", "head", "mmr"].into_iter().zip(fields) {
+                    if let Some(field) = field {
+                        entries.push((Value::Text(name.into()), field.decode(replay)?));
+                    }
+                }
+                self.h_index(&Value::Map(entries), index);
                 Ok(())
             }
             "opaque" => {

@@ -2793,7 +2793,7 @@ pub fn read_to_sink_with_dictionary_and_limits(
         )
         .map_err(|error| dictionary_read_limit(&error))?;
         if let Some(failure) = &admitted.scratch_failure {
-            return Err(DictionaryError::from(failure.io_error()));
+            return Err(failure.dictionary_error());
         }
         let envelope = admitted.envelope;
         let mut limiter = read_limits::ReadLimiter::with_admitted_envelope(
