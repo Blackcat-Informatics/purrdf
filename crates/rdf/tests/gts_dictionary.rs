@@ -332,13 +332,9 @@ fn whole_read_admission_spools_a_large_frame_instead_of_decoding_it_contiguously
         };
         let (result, measured, calls) = import(admitted, "admitted");
         result.expect("the neighbouring read limit admits the same frame");
-        assert!(
-            calls >= 2,
-            "{name}: admission and fold each spool the frame: {calls}"
-        );
-        eprintln!(
-            "{name}: frame {frame_len} peak {}",
-            measured.peak_working_bytes
+        assert_eq!(
+            calls, 2,
+            "{name}: admission and the fold each spool the one transformed frame"
         );
         assert!(
             measured.peak_working_bytes < i64::try_from(frame_len / 2).unwrap(),

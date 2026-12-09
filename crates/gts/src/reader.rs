@@ -450,7 +450,11 @@ pub trait StreamingSink {
         None
     }
     /// Supply provisional replay storage for bounded transformed-frame decoding.
-    /// A supplied failure is fatal; it never selects resident fallback storage.
+    /// The reader calls this once per transformed non-blob frame in each pass,
+    /// and the whole-read limit entry points make an admission pass before the
+    /// fold. A supplied failure is reported by the fold; it never selects
+    /// resident fallback storage. The admission pass leaves the frame undecoded
+    /// on such a failure, because only the fold reports it.
     fn frame_scratch(&mut self) -> Option<std::io::Result<Box<dyn cbor::ReplayStorage>>> {
         None
     }
@@ -2571,10 +2575,16 @@ pub fn check_read_limits(
 
 /// Admit a complete input before the real drive.
 ///
-/// `scratch` is the sink the real drive will feed. Its frame scratch spools a
-/// transformed snapshot during admission exactly as it does during the fold, so
-/// admission never decodes a frame into one allocation sized to the frame. With
-/// no scratch the frame decodes resident, as the legacy readers do.
+/// `scratch` is the sink the real drive will feed. Admission opens its frame
+/// scratch for each transformed non-blob frame and spools the frame exactly as
+/// the fold does, so admission never decodes a frame into one allocation sized
+/// to the frame. With no scratch, or with a content key, the frame decodes
+/// resident, as the legacy readers do.
+///
+/// Admission judges resource limits only. A scratch that fails to open leaves
+/// that frame undecoded here, which neither admits nor refuses it; the fold
+/// opens the scratch again, meets the same failure and reports it, so the
+/// failure is never replaced by a resident decode.
 fn check_read_limits_with_envelope(
     data: &[u8],
     options: ReadOptions<'_>,

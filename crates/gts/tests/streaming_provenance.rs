@@ -143,6 +143,7 @@ struct OrderingSink {
     leases: Vec<TermLease>,
     refuse_scratch: bool,
     replay_scratch: bool,
+    scratch_opened: usize,
     refuse_in_frame: Option<(&'static str, Arc<std::sync::atomic::AtomicBool>)>,
 }
 
@@ -183,6 +184,7 @@ impl StreamingSink for OrderingSink {
         &mut self,
     ) -> Option<std::io::Result<Box<dyn purrdf_lex::cbor::ReplayStorage>>> {
         if self.replay_scratch {
+            self.scratch_opened += 1;
             return Some(Ok(Box::new(LocalReplay::default())));
         }
         self.refuse_scratch.then(|| {
@@ -228,6 +230,14 @@ impl StreamingSink for OrderingSink {
     }
     fn opaque(&mut self, segment_index: u64, _opaque: &OpaqueNode) {
         self.log.push(format!("opaque:{segment_index}"));
+    }
+    fn suppression(&mut self, segment_index: u64, suppression: &purrdf_gts::model::Suppression) {
+        self.log.push(format!(
+            "suppression:{segment_index}:{}:{:?}:{:?}",
+            suppression.targets.len(),
+            suppression.reason,
+            suppression.by
+        ));
     }
 }
 
@@ -1190,4 +1200,147 @@ fn frame_event_precedes_its_own_row_events_for_every_frame() {
         "unexpected trailing events after the last frame's rows: {:?}",
         sink.log
     );
+}
+
+/// Every transformed frame kind folds identically through caller scratch and
+/// resident decoding: the same event log, diagnostics and segment metadata.
+///
+/// Terms, quads, reifies and annot spool row by row; meta, suppress, index,
+/// opaque and an unknown kind spool and then materialize the value they keep.
+/// A suppression changes the dataset, so the comparison also requires the
+/// event to arrive and the suppression to be recorded.
+#[test]
+fn every_transformed_frame_kind_folds_the_same_through_scratch_and_resident() {
+    use purrdf_gts::writer::FrameOptions;
+    use purrdf_lex::cbor::Value;
+
+    let mut plain = Writer::new("rdf12");
+    plain.add_terms(&[
+        Term::iri("https://example.org/s"),
+        Term::iri("https://example.org/p"),
+        Term::iri("https://example.org/o"),
+    ]);
+    plain.add_quads(&[(0, 1, 2, None)]);
+    plain.add_reifies(&[(0, (0, 1, 2), None)]);
+    plain.add_annot(&[(0, 1, 2, None)]);
+    plain.add_meta(Value::Map(vec![("title".into(), "chunked".into())]));
+    plain.add_suppress(
+        vec![Value::Map(vec![("quad".into(), 0.into())])],
+        Some("withdrawn"),
+        None,
+    );
+    plain.add_frame(
+        "index",
+        Some(Value::Map(vec![
+            ("count".into(), 1.into()),
+            ("head".into(), Value::Bytes(vec![7; 32])),
+        ])),
+        None,
+        None,
+        None,
+    );
+    plain.add_frame(
+        "opaque",
+        Some(Value::Map(vec![
+            ("id".into(), Value::Bytes(vec![1, 2, 3])),
+            ("type".into(), "sealed".into()),
+            ("reason".into(), "no-key".into()),
+        ])),
+        None,
+        None,
+        None,
+    );
+    plain.add_frame(
+        "zz-unknown",
+        Some(Value::Map(vec![("any".into(), 1.into())])),
+        None,
+        None,
+        None,
+    );
+    let (items, torn) = purrdf_gts::wire::iter_items(&plain.into_bytes());
+    assert!(torn.is_none());
+    let rebuild = |transform: bool| {
+        let mut writer = Writer::new("rdf12");
+        for (_, frame) in items.iter().skip(1) {
+            let Value::Map(entries) = frame else {
+                panic!("frame map");
+            };
+            let kind = purrdf_gts::wire::map_get(entries, "t")
+                .and_then(Value::as_text)
+                .expect("frame type");
+            writer
+                .add_frame_with_options(
+                    kind,
+                    FrameOptions {
+                        payload: purrdf_gts::wire::map_get(entries, "d").cloned(),
+                        transform: if transform {
+                            vec!["zstd".into()]
+                        } else {
+                            Vec::new()
+                        },
+                        ..FrameOptions::default()
+                    },
+                )
+                .expect("frame");
+        }
+        writer.into_bytes()
+    };
+    let frames = items.len() - 1;
+    let transformed = rebuild(true);
+
+    let mut resident_sink = OrderingSink::default();
+    let resident = read_to_sink(&transformed, false, None, &mut resident_sink);
+    let mut spooled_sink = OrderingSink {
+        replay_scratch: true,
+        ..OrderingSink::default()
+    };
+    let spooled = read_to_sink(&transformed, false, None, &mut spooled_sink);
+
+    assert_eq!(resident_sink.scratch_opened, 0);
+    assert_eq!(
+        spooled_sink.scratch_opened, frames,
+        "each transformed frame opens exactly one scratch"
+    );
+    assert_eq!(spooled_sink.log, resident_sink.log);
+    assert!(
+        spooled_sink
+            .log
+            .iter()
+            .any(|event| event.starts_with("suppression:0:1:Some(\"withdrawn\")")),
+        "the suppression reaches the sink: {:?}",
+        spooled_sink.log
+    );
+    assert_eq!(
+        spooled
+            .diagnostics
+            .iter()
+            .map(|d| (&d.code, &d.detail, d.frame_index))
+            .collect::<Vec<_>>(),
+        resident
+            .diagnostics
+            .iter()
+            .map(|d| (&d.code, &d.detail, d.frame_index))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        spooled
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "UnknownFrameType"),
+        "the unknown kind is reported: {:?}",
+        spooled.diagnostics
+    );
+    assert_eq!(spooled.segment_meta, resident.segment_meta);
+    assert!(
+        spooled.segment_meta[0]
+            .iter()
+            .any(|(key, value)| key == "title" && value.as_text() == Some("chunked")),
+        "meta frame content is folded"
+    );
+    // The same read of the untransformed source is the oracle for both.
+    let mut plain_sink = OrderingSink::default();
+    let oracle = read_to_sink(&rebuild(false), false, None, &mut plain_sink);
+    assert_eq!(spooled.segment_meta, oracle.segment_meta);
+    let graph = purrdf_gts::reader::read(&transformed, false, None);
+    assert_eq!(graph.suppressions.len(), 1);
 }
