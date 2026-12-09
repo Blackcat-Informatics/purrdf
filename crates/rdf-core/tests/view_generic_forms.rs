@@ -50,7 +50,8 @@ fn spec() -> impl Strategy<Value = Spec> {
         })
 }
 
-fn build(spec: &Spec, salt: &str) -> Arc<RdfDataset> {
+/// The label prefix `source` keeps the blank nodes of different sources distinct.
+fn build(spec: &Spec, source: &str) -> Arc<RdfDataset> {
     let mut b = RdfDatasetBuilder::new();
     let predicates: Vec<TermId> = (0..3)
         .map(|n| b.intern_iri(&format!("http://example.org/p{n}")).unwrap())
@@ -61,7 +62,7 @@ fn build(spec: &Spec, salt: &str) -> Arc<RdfDataset> {
     }
     for n in 0..3 {
         nodes.push(
-            b.intern_blank(&format!("{salt}b{n}"), BlankScope::DEFAULT)
+            b.intern_blank(&format!("{source}b{n}"), BlankScope::DEFAULT)
                 .unwrap(),
         );
     }
@@ -70,9 +71,9 @@ fn build(spec: &Spec, salt: &str) -> Arc<RdfDataset> {
     let graphs = [
         b.intern_iri("http://example.org/g0").unwrap(),
         b.intern_iri("http://example.org/g1").unwrap(),
-        b.intern_blank(&format!("{salt}gb"), BlankScope::DEFAULT)
+        b.intern_blank(&format!("{source}gb"), BlankScope::DEFAULT)
             .unwrap(),
-        b.intern_blank(&format!("{salt}gc"), BlankScope::DEFAULT)
+        b.intern_blank(&format!("{source}gc"), BlankScope::DEFAULT)
             .unwrap(),
     ];
     for &(s, p, o, g) in &spec.rows {
