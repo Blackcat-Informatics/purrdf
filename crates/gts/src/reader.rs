@@ -454,7 +454,7 @@ pub trait StreamingSink {
     /// and the whole-read limit entry points make an admission pass before the
     /// fold. A supplied failure is reported by the fold; it never selects
     /// resident fallback storage. The admission pass leaves the frame undecoded
-    /// on such a failure, because only the fold reports it.
+    /// on such a failure and does not report it.
     fn frame_scratch(&mut self) -> Option<std::io::Result<Box<dyn cbor::ReplayStorage>>> {
         None
     }
@@ -2582,9 +2582,11 @@ pub fn check_read_limits(
 /// resident, as the legacy readers do.
 ///
 /// Admission judges resource limits only. A scratch that fails to open leaves
-/// that frame undecoded here, which neither admits nor refuses it; the fold
-/// opens the scratch again, meets the same failure and reports it, so the
-/// failure is never replaced by a resident decode.
+/// that frame undecoded here, which neither admits nor refuses it. A persistent
+/// failure recurs in the fold, which reports it and never replaces it with a
+/// resident decode. A transient failure that clears before the fold leaves that
+/// frame unadmitted: the fold decodes it under the same limits and may publish
+/// earlier callbacks before refusing it, as any read without admission does.
 fn check_read_limits_with_envelope(
     data: &[u8],
     options: ReadOptions<'_>,

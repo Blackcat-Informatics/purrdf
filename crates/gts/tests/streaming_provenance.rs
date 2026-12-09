@@ -1234,6 +1234,7 @@ fn every_transformed_frame_kind_folds_the_same_through_scratch_and_resident() {
         Some(Value::Map(vec![
             ("count".into(), 1.into()),
             ("head".into(), Value::Bytes(vec![7; 32])),
+            ("mmr".into(), Value::Bytes(vec![0; 32])),
         ])),
         None,
         None,
@@ -1330,6 +1331,14 @@ fn every_transformed_frame_kind_folds_the_same_through_scratch_and_resident() {
         "the unknown kind is reported: {:?}",
         spooled.diagnostics
     );
+    assert!(
+        spooled
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "IndexMmrError"),
+        "the index frame's mmr is checked: {:?}",
+        spooled.diagnostics
+    );
     assert_eq!(spooled.segment_meta, resident.segment_meta);
     assert!(
         spooled.segment_meta[0]
@@ -1343,4 +1352,45 @@ fn every_transformed_frame_kind_folds_the_same_through_scratch_and_resident() {
     assert_eq!(spooled.segment_meta, oracle.segment_meta);
     let graph = purrdf_gts::reader::read(&transformed, false, None);
     assert_eq!(graph.suppressions.len(), 1);
+}
+
+/// A transformed frame whose decoded bytes are not one CBOR item is reported
+/// with the same diagnostic code and frame index through scratch as resident.
+/// The detail text comes from the decoder that met the bytes and may differ.
+#[test]
+fn malformed_transformed_cbor_keeps_its_diagnostic_code_through_scratch() {
+    use purrdf_gts::writer::FrameOptions;
+
+    let mut writer = Writer::new("rdf12");
+    writer
+        .add_frame_with_options(
+            "terms",
+            FrameOptions {
+                // A map header promising one pair, then nothing.
+                raw: Some(vec![0xa1]),
+                transform: vec!["zstd".into()],
+                ..FrameOptions::default()
+            },
+        )
+        .expect("malformed transformed frame");
+    let bytes = writer.into_bytes();
+    let resident = read_to_sink(&bytes, false, None, &mut OrderingSink::default());
+    let mut sink = OrderingSink {
+        replay_scratch: true,
+        ..OrderingSink::default()
+    };
+    let spooled = read_to_sink(&bytes, false, None, &mut sink);
+    assert_eq!(sink.scratch_opened, 1);
+    let keys = |result: &purrdf_gts::reader::StreamingReadResult| {
+        result
+            .diagnostics
+            .iter()
+            .map(|d| (d.code.clone(), d.frame_index))
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        !keys(&resident).is_empty(),
+        "the malformed frame is reported"
+    );
+    assert_eq!(keys(&spooled), keys(&resident));
 }

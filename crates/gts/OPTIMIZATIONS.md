@@ -235,8 +235,10 @@ explicit trusted-input choice.
   `suppress`, `index`, `opaque`) materialize the value they retain. Without
   scratch, or with a content key, frames decode resident. Malformed CBOR inside a
   spooled frame is reported from the replay decoder, so its detail text can differ
-  from the resident decoder's for the same bytes; the diagnostic code and frame
-  index are the same.
+  from the resident decoder's; the diagnostic code and frame index are the same.
+  Spool mode also does not charge the malformed item's bytes to
+  `total_decoded_bytes` or `largest_decoded_frame_bytes`, which the resident
+  decoder does.
 - Parallel verification uses more cores and transient memory to cut wall time;
   `read_to_sink` uses one thread and less memory.
 - A larger `zstd-rsyncable` unit gives each frame more history to match against,
