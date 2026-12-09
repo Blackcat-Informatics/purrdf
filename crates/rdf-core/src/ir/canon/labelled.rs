@@ -28,6 +28,7 @@ use purrdf_hash::hex::Digest32;
 use purrdf_hash::sha2::Sha256;
 use purrdf_lex::text_out::TextOut;
 
+use super::super::dataset::QuadHandle;
 use super::control::{SearchRequest, SearchRun};
 use super::result::ResultBuilder;
 use super::{
@@ -39,7 +40,8 @@ use crate::canonical_labelling::{
     label_view_with_memory, lines_of_view, write_line_with,
 };
 use crate::{
-    DatasetView, FallibleDatasetView, RdfDataset, TermId, ViewCanonError, checkpointed_drain,
+    DatasetView, FallibleDatasetView, RdfDataset, RdfDatasetBuilder, RdfLocation, ViewCanonError,
+    ViewTermId, checkpointed_drain,
 };
 
 /// The name of the labelling that produces the default canonical form.
@@ -522,7 +524,7 @@ pub fn check_admissible_checked_view<D: FallibleDatasetView>(view: &D) -> Checke
 }
 
 /// The decimal label of each blank node of `ds`, keyed by its id.
-fn labels_of(labelling: &Labelling<TermId>) -> BTreeMap<TermId, Box<str>> {
+fn labels_of<I: ViewTermId>(labelling: &Labelling<I>) -> BTreeMap<I, Box<str>> {
     labelling
         .view_positions()
         .map(|(id, position)| (id, position.to_string().into_boxed_str()))
@@ -547,20 +549,64 @@ pub fn canonical_relabel(
     ds: &RdfDataset,
     control: &mut CanonicalizationControl<'_>,
 ) -> Result<RdfDataset, CanonError> {
+    relabel_with(
+        ds,
+        super::super::skolem::builder_like(ds),
+        |handle| ds.location_of(handle).cloned(),
+        control,
+    )
+}
+
+/// [`canonical_relabel`] over any [`DatasetView`], with no materialized copy.
+///
+/// The output has the same quads, reifier bindings, annotations, named-graph
+/// declarations and blank labels as [`canonical_relabel`] over a dataset of the
+/// same contents, and the same refusals. A composite or delta view is relabelled
+/// in place: the labelling and the rewrite read the view directly, so the
+/// intermediate dataset a caller would otherwise freeze to call the concrete
+/// entry is never built.
+///
+/// A view exposes no source locations and no content-addressing configuration,
+/// so the output carries neither; [`canonical_relabel`] preserves both from its
+/// concrete dataset.
+///
+/// # Errors
+/// As [`canonical_relabel`], with [`CanonError::Read`] for the view's own read
+/// failure and [`CanonError::SourceInconsistent`] for an id of another view.
+pub fn canonical_relabel_view<D: DatasetView>(
+    view: &D,
+    control: &mut CanonicalizationControl<'_>,
+) -> Result<RdfDataset, CanonError<D::ReadError>> {
+    relabel_with(view, RdfDatasetBuilder::new(), |_| None, control)
+}
+
+/// The one relabelling both entries share: label `view`, then rewrite it into
+/// `builder`, attaching each quad's source location from `location`.
+fn relabel_with<D: DatasetView>(
+    view: &D,
+    builder: RdfDatasetBuilder,
+    location: impl Fn(QuadHandle) -> Option<RdfLocation>,
+    control: &mut CanonicalizationControl<'_>,
+) -> Result<RdfDataset, CanonError<D::ReadError>> {
     control.run(
         SearchRequest::labelling(None, CanonOutput::RelabeledDataset),
         CanonError::Storage,
         |run| {
-            labelled(ds, Scope::Dataset, run, |labelling| {
-                let labels = labels_of(labelling);
-                rebuild_with_labels(
-                    ds,
-                    labels.len(),
-                    |id| labels.get(&id).map(Box::as_ref),
-                    |_, _| {},
-                    run,
-                )
+            view.checked_read(|view| {
+                labelled(view, Scope::Dataset, run, |labelling| {
+                    let labels = labels_of(labelling);
+                    rebuild_with_labels(
+                        view,
+                        builder,
+                        location,
+                        labels.len(),
+                        |id| labels.get(&id).map(Box::as_ref),
+                        |_, _| {},
+                        run,
+                    )
+                })
             })
+            .map_err(CanonError::Read)?
         },
     )
 }
@@ -584,6 +630,8 @@ pub fn canonical_relabel_with_mapping(
                 let labels = labels_of(labelling);
                 let dataset = rebuild_with_labels(
                     ds,
+                    super::super::skolem::builder_like(ds),
+                    |handle| ds.location_of(handle).cloned(),
                     labels.len(),
                     |id| labels.get(&id).map(Box::as_ref),
                     |source, target| mapping.record(&source, target),

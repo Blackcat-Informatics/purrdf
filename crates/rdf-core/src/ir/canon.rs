@@ -177,8 +177,9 @@ pub use control::{
 use control::{SearchRequest, SearchRun};
 use purrdf_hash::sha2::{Sha256, Sha384};
 
+use super::dataset::QuadHandle;
 use super::dataset::{QuadIds, RdfDataset, TermRef};
-use super::skolem::{TermMapper, rebuild_dataset};
+use super::skolem::TermMapper;
 use super::term::{BlankScope, TermId, TermValue};
 use super::term_walk::try_fold_term_with_memory;
 use crate::content_store::ContentDigest;
@@ -1306,9 +1307,9 @@ pub fn canonical_relabel_with_mapping(
 }
 
 /// A source term reached either directly or inside a composite literal.
-enum RelabelSource<'a> {
+enum RelabelSource<'a, I = TermId> {
     /// A source dictionary ID encountered by the native rebuild.
-    Term(TermId),
+    Term(I),
     /// A lexical or implicit reifier IRI; only the mapping consumer looks it up.
     IndirectIri(&'a str),
 }
@@ -1379,6 +1380,8 @@ fn relabel_recording(
         let labels = &state.canonical;
         rebuild_with_labels(
             ds,
+            super::skolem::builder_like(ds),
+            |handle| ds.location_of(handle).cloned(),
             labels.order().len(),
             |id| labels.issued_for(id),
             record,
@@ -1391,22 +1394,28 @@ fn relabel_recording(
 /// term unchanged, reaching inside composite literals so an embedded blank
 /// node takes the same label as the node elsewhere. The one rewrite both
 /// canonical families share.
-fn rebuild_with_labels<'a>(
-    ds: &'a RdfDataset,
+fn rebuild_with_labels<'a, D: DatasetView>(
+    view: &D,
+    builder: super::builder::RdfDatasetBuilder,
+    location: impl Fn(QuadHandle) -> Option<crate::RdfLocation>,
     label_count: usize,
-    labels: impl Fn(TermId) -> Option<&'a str>,
-    record: impl FnMut(RelabelSource<'_>, TermId),
+    labels: impl Fn(D::Id) -> Option<&'a str>,
+    record: impl FnMut(RelabelSource<'_, D::Id>, TermId),
     run: &'a SearchRun<'a>,
-) -> Result<RdfDataset, CanonError> {
+) -> Result<RdfDataset, CanonError<D::ReadError>> {
     // Declaration-only blank graphs are invisible to canonicalization (they own
     // no statement), so continue the canonical numbering over them in a
     // value-deterministic order.
     let mut resident = purrdf_lex::allocation::Resident;
     let mut memory = Memory::new(&mut resident);
     let mut unseen = Vec::new();
-    for graph in ds.named_graphs().filter(|&graph| labels(graph).is_none()) {
-        if let TermRef::Blank { label, scope } = ds.resolve(graph) {
-            memory.push(&mut unseen, (label, scope, graph))?;
+    for graph in view.named_graphs().filter(|&graph| labels(graph).is_none()) {
+        let guard = view.resolve(graph).map_err(CanonError::Read)?;
+        if let TermRef::Blank { label, scope } = guard.term() {
+            let mut owned = String::new();
+            memory.reserve_string(&mut owned, label.len())?;
+            owned.push_str(label);
+            memory.push(&mut unseen, (owned, scope, graph))?;
         }
     }
     unseen.sort_unstable();
@@ -1419,8 +1428,10 @@ fn rebuild_with_labels<'a>(
         memory.reserve_string(&mut continuation_label, CANON_PREFIX.len() + width)?;
     }
     run.phase(CanonPhase::Output);
-    let result = rebuild_dataset(
-        ds,
+    let result = super::skolem::rebuild_view(
+        view,
+        builder,
+        location,
         &mut CanonicalRelabeler {
             labels,
             unseen,
@@ -1429,19 +1440,24 @@ fn rebuild_with_labels<'a>(
             record,
             stop: run.stop(),
         },
-    )?;
+    )
+    .map_err(|error| match error {
+        super::skolem::ViewRebuildError::Mapper(error) => error.with_read_error(),
+        super::skolem::ViewRebuildError::Read(error) => CanonError::Read(error),
+        super::skolem::ViewRebuildError::ForeignId => CanonError::SourceInconsistent,
+    })?;
     run.check_stop().map_err(|_| CanonError::Stopped)?;
     Ok(result)
 }
 
 /// The [`canonical_relabel`] mapper: blanks take their issued `c14n{n}` label
 /// at [`BlankScope::DEFAULT`]; every other term passes through unchanged.
-struct CanonicalRelabeler<'a, R, L> {
+struct CanonicalRelabeler<'a, I, R, L> {
     stop: Option<&'a dyn crate::StopSignal>,
     /// The canonicalization's issued labels ([`Canonicalized::labels`]).
     labels: L,
     /// The source order determining each declaration-only graph's continuation rank.
-    unseen: Vec<(&'a str, BlankScope, TermId)>,
+    unseen: Vec<(String, BlankScope, I)>,
     /// The first continuation ordinal, after all issued labels.
     label_count: usize,
     /// One admitted spelling buffer reused across all continuation labels.
@@ -1450,17 +1466,17 @@ struct CanonicalRelabeler<'a, R, L> {
     record: R,
 }
 
-impl<'a, R, L> TermMapper for CanonicalRelabeler<'a, R, L>
+impl<'a, I: ViewTermId, R, L> TermMapper<I> for CanonicalRelabeler<'a, I, R, L>
 where
-    R: FnMut(RelabelSource<'_>, TermId),
-    L: Fn(TermId) -> Option<&'a str>,
+    R: FnMut(RelabelSource<'_, I>, TermId),
+    L: Fn(I) -> Option<&'a str>,
 {
     type Error = CanonError;
 
     fn map_blank(
         &mut self,
         builder: &mut super::builder::RdfDatasetBuilder,
-        id: TermId,
+        id: I,
         label: &str,
         scope: BlankScope,
     ) -> Result<TermId, CanonError> {
@@ -1474,7 +1490,9 @@ where
             // INVARIANT: `unseen` holds every such blank of this same frozen dataset.
             let rank = self
                 .unseen
-                .binary_search(&(label, scope, id))
+                .binary_search_by(|(spelling, at, source)| {
+                    (spelling.as_str(), *at, *source).cmp(&(label, scope, id))
+                })
                 .expect("every declaration-only blank graph has a continuation rank");
             // The largest rank and its spelling were admitted before the rebuild.
             let ordinal = self.label_count + rank;
@@ -1503,7 +1521,7 @@ where
         Ok(builder.intern_iri(iri)?)
     }
 
-    fn record_term(&mut self, source: TermId, target: TermId) {
+    fn record_term(&mut self, source: I, target: TermId) {
         (self.record)(RelabelSource::Term(source), target);
     }
 

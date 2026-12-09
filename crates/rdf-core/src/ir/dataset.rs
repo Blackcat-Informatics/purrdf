@@ -2317,25 +2317,14 @@ impl RdfDataset {
     /// verify) folds over these `QuadValues` directly. Deterministic: base quads in
     /// frozen order, then reifier rows, then annotation rows.
     pub fn flat_default_graph_quads(&self) -> impl Iterator<Item = crate::QuadValues> + '_ {
-        let base = self.quads().map(move |q| crate::QuadValues {
-            s: self.term_value(q.s),
-            p: self.term_value(q.p),
-            o: self.term_value(q.o),
-            g: None,
-        });
-        let reifiers = self.reifier_quads().map(move |q| crate::QuadValues {
-            s: self.term_value(q.s),
-            p: self.term_value(q.p),
-            o: self.term_value(q.o),
-            g: None,
-        });
-        let annotations = self.annotation_quads().map(move |q| crate::QuadValues {
-            s: self.term_value(q.s),
-            p: self.term_value(q.p),
-            o: self.term_value(q.o),
-            g: None,
-        });
-        base.chain(reifiers).chain(annotations)
+        super::flat_quads::flat_default_graph_quads_view(self).map(|row| match row {
+            Ok(quad) => quad,
+            Err(crate::TermLookupError::Read(never)) => match never {},
+            // INVARIANT: every id of a frozen dataset names a term of that dataset.
+            Err(crate::TermLookupError::ForeignId) => {
+                unreachable!("a frozen dataset's own id resolves to a well-formed term")
+            }
+        })
     }
 
     source_location_method! {

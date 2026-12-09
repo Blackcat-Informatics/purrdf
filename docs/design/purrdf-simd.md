@@ -1046,6 +1046,8 @@ and an identical warm-up remain outside each process-local allocation window.
 | `crates/rdf-core/benches/segmented_seal_alloc.rs` | core.intern, blake3.single-block |
 | `crates/rdf-core/benches/source_change_counts.rs` | blake3.single-block |
 | `crates/rdf-core/benches/sssom.rs` | core.sssom-tsv |
+| `crates/rdf-core/benches/view_relabel.rs` | blake3.hash-many-dispatch, blake3.single-block |
+| `crates/rdf-core/benches/view_relabel_alloc.rs` | blake3.hash-many-dispatch, blake3.single-block |
 | `crates/rdf-core/benches/xsd_regex.rs` | core.xsd-regex-scan |
 | `crates/rdf-wasm/benches/query_engine_reuse.rs` | wasm.term-marshal, eval.bgp-join-probe |
 | `crates/retrieval/benches/fusion_frontier_alloc.rs` | retrieval.fusion-frontier, retrieval.rrf |

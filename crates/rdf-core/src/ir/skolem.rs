@@ -70,7 +70,7 @@ use std::sync::Arc;
 
 use purrdf_hash::hex::nibble_canonical;
 
-use crate::RdfLiteral;
+use crate::{DatasetView, RdfLiteral, TermGuard};
 
 use super::builder::RdfDatasetBuilder;
 use super::dataset::{QuadHandle, RdfDataset, TermRef};
@@ -335,7 +335,7 @@ fn decode_blank(encoded: &str) -> Result<(String, BlankScope), &'static str> {
 /// touch. [`rebuild_dataset`] drives an implementation over every term surface
 /// the dataset model exposes (quads, quoted-triple components, reifier
 /// bindings, annotations, named-graph declarations, literal datatypes).
-pub(crate) trait TermMapper {
+pub(crate) trait TermMapper<I = TermId> {
     /// The rewrite's refusal type.
     type Error: From<purrdf_lex::allocation::StorageError> + From<crate::RdfDiagnostic>;
 
@@ -344,7 +344,7 @@ pub(crate) trait TermMapper {
     fn map_blank(
         &mut self,
         builder: &mut RdfDatasetBuilder,
-        id: TermId,
+        id: I,
         label: &str,
         scope: BlankScope,
     ) -> Result<TermId, Self::Error>;
@@ -362,7 +362,7 @@ pub(crate) trait TermMapper {
 
     /// Observe a completed term rewrite without bypassing any positional check.
     /// Most callers need no mapping, so the default does no work.
-    fn record_term(&mut self, _source: TermId, _target: TermId) {}
+    fn record_term(&mut self, _source: I, _target: TermId) {}
 
     /// Observe an IRI reached inside a composite literal. It may have no term
     /// ID in the source dictionary; only an interested recorder looks it up.
@@ -373,49 +373,78 @@ pub(crate) trait TermMapper {
     fn record_reifier_predicate(&mut self, _builder: &RdfDatasetBuilder) {}
 }
 
-/// Re-intern the term at `id` into `builder`, routing blanks and IRIs through
-/// `mapper`, through quoted-triple components and literal datatypes.
+/// Why a view-generic rewrite stopped: the mapper's refusal, the view's own read
+/// failure, or an id that does not belong to the view.
+#[derive(Debug)]
+pub(crate) enum ViewRebuildError<E, R> {
+    /// The mapper, builder or storage refusal.
+    Mapper(E),
+    /// The view could not read a term, a record or a graph declaration.
+    Read(R),
+    /// A literal's datatype id did not resolve to an IRI: the id was minted by
+    /// another view.
+    ForeignId,
+}
+
+/// Lift a builder or storage refusal into the mapper's refusal type.
+fn mapper_error<T, E: From<T>, R>(error: T) -> ViewRebuildError<E, R> {
+    ViewRebuildError::Mapper(error.into())
+}
+
+/// Re-intern the term at `id` of `view` into `builder`, routing blanks and IRIs
+/// through `mapper`, through quoted-triple components and literal datatypes.
 ///
 /// A triple term is re-interned over [`try_fold_nested`]'s work list: its subject,
 /// predicate (an IRI-only position) and object, each fully before the next, then the
 /// triple itself. Every term is reported to [`TermMapper::record_term`] as soon as its
 /// own id exists, and the first refusal ends the walk.
-fn reintern<M: TermMapper>(
-    ds: &RdfDataset,
+fn reintern<D: DatasetView, M: TermMapper<D::Id>>(
+    view: &D,
     builder: &mut RdfDatasetBuilder,
-    id: TermId,
+    id: D::Id,
     mapper: &mut M,
     iri_only: bool,
-) -> Result<TermId, M::Error> {
+) -> Result<TermId, ViewRebuildError<M::Error, D::ReadError>> {
     try_fold_nested(
         (id, iri_only),
         &mut (builder, mapper),
         |(builder, mapper), (id, iri_only)| {
-            let mapped = match ds.resolve(id) {
-                TermRef::Iri(iri) => mapper.map_iri(builder, iri, iri_only),
-                TermRef::Blank { label, scope } => mapper.map_blank(builder, id, label, scope),
+            let guard = view.resolve(id).map_err(ViewRebuildError::Read)?;
+            let mapped = match guard.term() {
+                TermRef::Iri(iri) => mapper
+                    .map_iri(builder, iri, iri_only)
+                    .map_err(ViewRebuildError::Mapper),
+                TermRef::Blank { label, scope } => mapper
+                    .map_blank(builder, id, label, scope)
+                    .map_err(ViewRebuildError::Mapper),
                 TermRef::Literal {
                     lexical,
                     datatype,
                     language,
                     direction,
                 } => {
-                    let dt = match ds.resolve(datatype) {
-                        TermRef::Iri(iri) => iri,
-                        other => unreachable!("a literal datatype must be an IRI, got {other:?}"),
+                    let datatype_id = datatype;
+                    let datatype_guard = view.resolve(datatype).map_err(ViewRebuildError::Read)?;
+                    let TermRef::Iri(dt) = datatype_guard.term() else {
+                        return Err(ViewRebuildError::ForeignId);
                     };
                     // Route the datatype through the mapper so an IRI-rewriting mapper
                     // gets to refuse it (`iri_only`); the returned id is the same one
                     // `intern_literal` re-derives from the string below.
-                    let mapped_datatype = mapper.map_iri(builder, dt, true)?;
-                    mapper.record_term(datatype, mapped_datatype);
-                    let lexical_form = remap_composite_lexical(ds, builder, lexical, dt, *mapper)?;
-                    Ok(builder.intern_literal(RdfLiteral {
-                        lexical_form,
-                        datatype: Some(dt.to_owned()),
-                        language: language.map(str::to_owned),
-                        direction,
-                    })?)
+                    let mapped_datatype = mapper
+                        .map_iri(builder, dt, true)
+                        .map_err(ViewRebuildError::Mapper)?;
+                    mapper.record_term(datatype_id, mapped_datatype);
+                    let lexical_form =
+                        remap_composite_lexical(view, builder, lexical, dt, *mapper)?;
+                    builder
+                        .intern_literal(RdfLiteral {
+                            lexical_form,
+                            datatype: Some(dt.to_owned()),
+                            language: language.map(str::to_owned),
+                            direction,
+                        })
+                        .map_err(mapper_error)
                 }
                 TermRef::Triple { s, p, o } => {
                     return Ok(Nested::Triple((s, false), (p, true), (o, false)));
@@ -425,7 +454,7 @@ fn reintern<M: TermMapper>(
             Ok(Nested::Leaf(mapped))
         },
         |(builder, mapper), (id, _), s, p, o| {
-            let mapped = builder.intern_triple(s, p, o)?;
+            let mapped = builder.intern_triple(s, p, o).map_err(mapper_error)?;
             mapper.record_term(id, mapped);
             Ok(mapped)
         },
@@ -446,13 +475,13 @@ fn reintern<M: TermMapper>(
 /// not be invertible.
 ///
 /// Any other datatype returns its lexical form unchanged and untouched.
-fn remap_composite_lexical<M: TermMapper>(
-    ds: &RdfDataset,
+fn remap_composite_lexical<D: DatasetView, M: TermMapper<D::Id>>(
+    view: &D,
     builder: &mut RdfDatasetBuilder,
     lexical: &str,
     datatype: &str,
     mapper: &mut M,
-) -> Result<String, M::Error> {
+) -> Result<String, ViewRebuildError<M::Error, D::ReadError>> {
     use std::collections::BTreeMap;
 
     use crate::blank_label::{LabelAlphabet, decode_blank_label};
@@ -470,10 +499,19 @@ fn remap_composite_lexical<M: TermMapper>(
         }
         // `intern_literal` interned every embedded pair, so this resolves; a pair
         // the source dataset does not hold names no node of it and is left alone.
-        let Some(id) = ds.term_id_by_blank(&label, scope) else {
+        let value = crate::TermValue::Blank {
+            label: label.clone(),
+            scope,
+        };
+        let Some(id) = view
+            .term_id_by_value(&value)
+            .map_err(ViewRebuildError::Read)?
+        else {
             continue;
         };
-        let mapped = mapper.map_blank(builder, id, &label, scope)?;
+        let mapped = mapper
+            .map_blank(builder, id, &label, scope)
+            .map_err(ViewRebuildError::Mapper)?;
         mapper.record_term(id, mapped);
         blanks.insert((label, scope), element_text(builder, mapped));
     }
@@ -509,7 +547,7 @@ fn remap_composite_lexical<M: TermMapper>(
         },
     );
     if let Some(err) = failure {
-        return Err(err);
+        return Err(ViewRebuildError::Mapper(err));
     }
     let changed = matches!(out, std::borrow::Cow::Owned(_));
     let out = out.into_owned();
@@ -546,6 +584,24 @@ fn element_text(builder: &RdfDatasetBuilder, id: TermId) -> String {
     out
 }
 
+/// A fresh builder carrying `ds`'s content-addressing configuration, so a
+/// rewrite of `ds` re-derives content identities over the rewritten IRI bytes;
+/// a plain builder when `ds` configured none.
+pub(crate) fn builder_like(ds: &RdfDataset) -> RdfDatasetBuilder {
+    match ds.content_id_scheme() {
+        Some(scheme) => {
+            let derivation_predicate = ds.derivation_predicate().map(|id| match ds.resolve(id) {
+                TermRef::Iri(iri) => iri.to_owned(),
+                other => unreachable!(
+                    "the frozen derivation-predicate TermId must resolve to an IRI, got {other:?}"
+                ),
+            });
+            RdfDatasetBuilder::with_content_addressing(scheme.clone(), derivation_predicate)
+        }
+        None => RdfDatasetBuilder::new(),
+    }
+}
+
 /// Rebuild `ds` as a NEW frozen dataset with every term routed through
 /// `mapper`, preserving all statement surfaces: quads (with their source
 /// locations), reifier bindings, annotations, and named-graph declarations.
@@ -575,58 +631,90 @@ pub(crate) fn rebuild_dataset<M: TermMapper>(
     ds: &RdfDataset,
     mapper: &mut M,
 ) -> Result<RdfDataset, M::Error> {
-    let mut builder = match ds.content_id_scheme() {
-        Some(scheme) => {
-            let derivation_predicate = ds.derivation_predicate().map(|id| match ds.resolve(id) {
-                TermRef::Iri(iri) => iri.to_owned(),
-                other => unreachable!(
-                    "the frozen derivation-predicate TermId must resolve to an IRI, got {other:?}"
-                ),
-            });
-            RdfDatasetBuilder::with_content_addressing(scheme.clone(), derivation_predicate)
+    let builder = builder_like(ds);
+    rebuild_view(
+        ds,
+        builder,
+        |handle| ds.location_of(handle).cloned(),
+        mapper,
+    )
+    .map_err(|error| match error {
+        ViewRebuildError::Mapper(error) => error,
+        ViewRebuildError::Read(never) => match never {},
+        // INVARIANT: a frozen dataset interns every datatype as an IRI.
+        ViewRebuildError::ForeignId => {
+            unreachable!("a literal datatype of a frozen dataset must be an IRI")
         }
-        None => RdfDatasetBuilder::new(),
-    };
-    for (index, q) in ds.quads().enumerate() {
-        let s = reintern(ds, &mut builder, q.s, mapper, false)?;
-        let p = reintern(ds, &mut builder, q.p, mapper, true)?;
-        let o = reintern(ds, &mut builder, q.o, mapper, false)?;
+    })
+}
+
+/// [`rebuild_dataset`] over any [`DatasetView`], into the caller-configured `builder`.
+///
+/// Quads, reifier bindings, annotations and named-graph declarations are read
+/// through the view's own surfaces, so a composite or delta view is rewritten in
+/// place with no materialized copy. `location` supplies the source location of the
+/// quad at a frozen ordinal; a view that carries none passes `|_| None`. Content
+/// addressing is whatever `builder` was configured with.
+///
+/// # Errors
+/// The mapper's or builder's refusal, the view's first read failure (including a
+/// latched failure of an iterator that stopped early), or
+/// [`ViewRebuildError::ForeignId`].
+pub(crate) fn rebuild_view<D: DatasetView, M: TermMapper<D::Id>>(
+    view: &D,
+    mut builder: RdfDatasetBuilder,
+    location: impl Fn(QuadHandle) -> Option<crate::RdfLocation>,
+    mapper: &mut M,
+) -> Result<RdfDataset, ViewRebuildError<M::Error, D::ReadError>> {
+    for (index, q) in view.quads().enumerate() {
+        let s = reintern(view, &mut builder, q.s, mapper, false)?;
+        let p = reintern(view, &mut builder, q.p, mapper, true)?;
+        let o = reintern(view, &mut builder, q.o, mapper, false)?;
         let g = match q.g {
-            Some(g) => Some(reintern(ds, &mut builder, g, mapper, false)?),
+            Some(g) => Some(reintern(view, &mut builder, g, mapper, false)?),
             None => None,
         };
-        let handle = builder.push_quad_with_handle(s, p, o, g)?;
-        if let Some(loc) = ds.location_of(QuadHandle::from_index(index as u32)) {
-            builder.attach_location(handle, loc.clone());
+        let handle = builder
+            .push_quad_with_handle(s, p, o, g)
+            .map_err(mapper_error)?;
+        if let Some(loc) = location(QuadHandle::from_index(index as u32)) {
+            builder.attach_location(handle, loc);
         }
     }
-    for (r, t, g) in ds.reifiers_with_graph() {
-        let r = reintern(ds, &mut builder, r, mapper, false)?;
-        let t = reintern(ds, &mut builder, t, mapper, false)?;
-        let g = match g {
-            Some(g) => Some(reintern(ds, &mut builder, g, mapper, false)?),
+    for q in view.reifier_quads() {
+        let r = reintern(view, &mut builder, q.s, mapper, false)?;
+        let t = reintern(view, &mut builder, q.o, mapper, false)?;
+        let g = match q.g {
+            Some(g) => Some(reintern(view, &mut builder, g, mapper, false)?),
             None => None,
         };
-        builder.push_reifier_in_graph(r, t, g)?;
+        builder
+            .push_reifier_in_graph(r, t, g)
+            .map_err(mapper_error)?;
     }
     mapper.record_reifier_predicate(&builder);
-    for (r, p, o, g) in ds.annotations_with_graph() {
-        let r = reintern(ds, &mut builder, r, mapper, false)?;
-        let p = reintern(ds, &mut builder, p, mapper, true)?;
-        let o = reintern(ds, &mut builder, o, mapper, false)?;
-        let g = match g {
-            Some(g) => Some(reintern(ds, &mut builder, g, mapper, false)?),
+    for q in view.annotation_quads() {
+        let r = reintern(view, &mut builder, q.s, mapper, false)?;
+        let p = reintern(view, &mut builder, q.p, mapper, true)?;
+        let o = reintern(view, &mut builder, q.o, mapper, false)?;
+        let g = match q.g {
+            Some(g) => Some(reintern(view, &mut builder, g, mapper, false)?),
             None => None,
         };
-        builder.push_annotation_in_graph(r, p, o, g)?;
+        builder
+            .push_annotation_in_graph(r, p, o, g)
+            .map_err(mapper_error)?;
     }
-    for g in ds.named_graphs() {
-        let g = reintern(ds, &mut builder, g, mapper, false)?;
-        builder.declare_named_graph(g)?;
+    for g in view.named_graphs() {
+        let g = reintern(view, &mut builder, g, mapper, false)?;
+        builder.declare_named_graph(g).map_err(mapper_error)?;
     }
-    match Arc::try_unwrap(builder.freeze()?) {
+    if let Some(error) = view.read_error() {
+        return Err(ViewRebuildError::Read(error));
+    }
+    match Arc::try_unwrap(builder.freeze().map_err(mapper_error)?) {
         Ok(dataset) => Ok(dataset),
-        Err(arc) => Ok(arc.owned_snapshot()?),
+        Err(arc) => arc.owned_snapshot().map_err(mapper_error),
     }
 }
 
@@ -1475,7 +1563,11 @@ mod term_walk_tests {
                 };
                 let mapped_datatype = mapper.map_iri(builder, dt, true)?;
                 mapper.record_term(datatype, mapped_datatype);
-                let lexical_form = remap_composite_lexical(ds, builder, lexical, dt, mapper)?;
+                let lexical_form = match remap_composite_lexical(ds, builder, lexical, dt, mapper) {
+                    Ok(text) => text,
+                    Err(super::ViewRebuildError::Mapper(error)) => return Err(error),
+                    Err(_) => unreachable!("a frozen dataset reads without failure"),
+                };
                 Ok(builder
                     .intern_literal(RdfLiteral {
                         lexical_form,

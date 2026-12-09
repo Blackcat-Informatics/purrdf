@@ -251,12 +251,13 @@ pub use ir::{
     TripleDataset, TripleDatasetBuilder, TripleIds, TripleOrder, TripleRead, TripleReadError,
     TripleReifierRow, TripleReservation, TripleRows, TripleStorageLayout,
     ValidatedRdfDatasetBuilder, ViewCanonError, blank_count_view, canonical_paged_seal,
-    canonical_relabel, canonical_relabel_with_mapping, check_admissible,
+    canonical_relabel, canonical_relabel_view, canonical_relabel_with_mapping, check_admissible,
     check_admissible_checked_view, check_admissible_view, dataset_diff, datasets_isomorphic,
-    deskolemize, fold_term, skolemize, try_blank_count_view, try_canonical_digest_checked_view,
-    try_canonical_digest_view, try_canonicalize, try_canonicalize_checked_graph_view,
-    try_canonicalize_checked_view, try_canonicalize_digest_view, try_canonicalize_graph_view,
-    try_canonicalize_view, try_fold_nested, try_graph_digest_view, visit_nested,
+    deskolemize, flat_default_graph_quads_view, fold_term, skolemize, try_blank_count_view,
+    try_canonical_digest_checked_view, try_canonical_digest_view, try_canonicalize,
+    try_canonicalize_checked_graph_view, try_canonicalize_checked_view,
+    try_canonicalize_digest_view, try_canonicalize_graph_view, try_canonicalize_view,
+    try_fold_nested, try_graph_digest_view, visit_nested,
 };
 pub use ir::{
     DatasetMaterializationError, PackBuilder, PackCheckpoint, PackDigest, PackError, PackId,
