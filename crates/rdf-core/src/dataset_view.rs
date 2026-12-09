@@ -2256,10 +2256,10 @@ impl DatasetView for RdfDataset {
         Ok(self.native_subject_upper_bound(predicate, object, graph))
     }
 
-    #[inline]
     fn rewrite_builder(&self) -> crate::RdfDatasetBuilder {
         Self::rebuild_builder(self)
     }
+    #[inline]
     fn statement_layer_is_empty(&self) -> bool {
         self.reifiers_with_graph().next().is_none()
             && self.annotations_with_graph().next().is_none()
@@ -2765,10 +2765,10 @@ impl<T: DatasetView> DatasetView for Arc<T> {
         (**self).visit_source_changes(previous, visit)
     }
 
-    #[inline]
     fn rewrite_builder(&self) -> crate::RdfDatasetBuilder {
         (**self).rewrite_builder()
     }
+    #[inline]
     fn statement_layer_is_empty(&self) -> bool {
         (**self).statement_layer_is_empty()
     }

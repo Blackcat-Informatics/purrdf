@@ -1006,6 +1006,9 @@ impl<D: DatasetView> Revision<'_, D> {
     }
 }
 impl<D: DatasetView> DatasetView for Revision<'_, D> {
+    fn rewrite_builder(&self) -> purrdf_core::RdfDatasetBuilder {
+        self.source.rewrite_builder()
+    }
     type Id = D::Id;
     type ReadError = D::ReadError;
     type TermGuard<'a>

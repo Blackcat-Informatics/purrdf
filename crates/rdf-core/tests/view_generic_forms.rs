@@ -174,10 +174,22 @@ fn delta_of(base: &Arc<RdfDataset>, added: &Spec) -> MutableDataset {
     delta
 }
 
+/// The dataset a flat value-quad stream holds, every row an ordinary quad.
+fn frozen_flat(rows: &[QuadValues]) -> Arc<RdfDataset> {
+    let mut b = RdfDatasetBuilder::new();
+    for row in rows {
+        let s = intern_value(&mut b, &row.s).unwrap();
+        let p = intern_value(&mut b, &row.p).unwrap();
+        let o = intern_value(&mut b, &row.o).unwrap();
+        b.push_quad(s, p, o, None).unwrap();
+    }
+    b.freeze().unwrap()
+}
+
 /// Assert that the generic forms over `view` equal the concrete forms over the
 /// dataset `materialized` holding the same contents. A union re-scopes the blank
 /// nodes of its sources when materialized, so for it (`same_names` false) the flat
-/// rows agree in number and the relabelled output, whose labels are canonical,
+/// rows agree up to blank renaming and the relabelled output, whose labels are canonical,
 /// agrees exactly.
 fn assert_generic_equals_concrete<D: DatasetView>(
     view: &D,
@@ -190,7 +202,19 @@ fn assert_generic_equals_concrete<D: DatasetView>(
     if same_names {
         assert_eq!(actual, expected);
     } else {
-        assert_eq!(actual.len(), expected.len());
+        // Equal up to the renaming of blank nodes the re-scoping performs.
+        assert_eq!(
+            try_canonical_digest_view(
+                &frozen_flat(&actual),
+                &mut CanonicalizationControl::new(CANON_CORPUS_POLICY, None)
+            )
+            .unwrap(),
+            try_canonical_digest_view(
+                &frozen_flat(&expected),
+                &mut CanonicalizationControl::new(CANON_CORPUS_POLICY, None)
+            )
+            .unwrap()
+        );
     }
     let generic = canonical_relabel_view(
         view,
