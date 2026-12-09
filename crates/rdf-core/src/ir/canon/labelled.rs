@@ -551,7 +551,7 @@ pub fn canonical_relabel(
 ) -> Result<RdfDataset, CanonError> {
     relabel_with(
         ds,
-        super::super::skolem::builder_like(ds),
+        ds.rebuild_builder(),
         |handle| ds.location_of(handle).cloned(),
         control,
     )
@@ -566,9 +566,11 @@ pub fn canonical_relabel(
 /// intermediate dataset a caller would otherwise freeze to call the concrete
 /// entry is never built.
 ///
-/// A view exposes no source locations and no content-addressing configuration,
-/// so the output carries neither; [`canonical_relabel`] preserves both from its
-/// concrete dataset.
+/// The output is built under the content addressing the view reports through
+/// [`DatasetView::rewrite_builder`], as `materialize` does, so `content_id` and
+/// the predecessor index re-derive as they do for the concrete form. A view has
+/// no source locations, so the output carries none; [`canonical_relabel`]
+/// preserves them from its concrete dataset.
 ///
 /// # Errors
 /// As [`canonical_relabel`], with [`CanonError::Read`] for the view's own read
@@ -577,7 +579,7 @@ pub fn canonical_relabel_view<D: DatasetView>(
     view: &D,
     control: &mut CanonicalizationControl<'_>,
 ) -> Result<RdfDataset, CanonError<D::ReadError>> {
-    relabel_with(view, RdfDatasetBuilder::new(), |_| None, control)
+    relabel_with(view, view.rewrite_builder(), |_| None, control)
 }
 
 /// The one relabelling both entries share: label `view`, then rewrite it into
@@ -630,7 +632,7 @@ pub fn canonical_relabel_with_mapping(
                 let labels = labels_of(labelling);
                 let dataset = rebuild_with_labels(
                     ds,
-                    super::super::skolem::builder_like(ds),
+                    ds.rebuild_builder(),
                     |handle| ds.location_of(handle).cloned(),
                     labels.len(),
                     |id| labels.get(&id).map(Box::as_ref),

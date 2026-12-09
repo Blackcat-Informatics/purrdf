@@ -8,12 +8,15 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use purrdf_core::term_fixture::iri;
+use purrdf_core::term_fixture::{
+    BudgetedView, ForeignDatatypeView, TermShape, intern_value, iri, term_value,
+};
 use purrdf_core::{
     BlankScope, CANON_CORPUS_POLICY, CanonError, CanonicalizationControl, CompositeDatasetView,
-    DatasetMut, DatasetView, MutableDataset, QuadIds, QuadValues, RdfDataset, RdfDatasetBuilder,
-    ScopeBinding, SearchPolicy, TermId, TermValue, UnionDatasetView, ViewLimits, canonical_relabel,
-    canonical_relabel_view, flat_default_graph_quads_view, try_canonical_digest_view,
+    ContentIdScheme, DatasetMut, DatasetView, MutableDataset, QuadIds, QuadValues, RdfDataset,
+    RdfDatasetBuilder, RdfLiteral, ScopeBinding, SearchPolicy, TermId, TermLookupError, TermValue,
+    UnionDatasetView, ViewLimits, canonical_relabel, canonical_relabel_view,
+    flat_default_graph_quads_view, try_canonical_digest_view,
 };
 use purrdf_testkit::prop::prelude::*;
 
@@ -172,16 +175,23 @@ fn delta_of(base: &Arc<RdfDataset>, added: &Spec) -> MutableDataset {
 }
 
 /// Assert that the generic forms over `view` equal the concrete forms over the
-/// dataset `materialized` holding the same contents.
-fn assert_generic_equals_concrete<D: DatasetView<ReadError = std::convert::Infallible>>(
+/// dataset `materialized` holding the same contents. A union re-scopes the blank
+/// nodes of its sources when materialized, so for it (`same_names` false) the flat
+/// rows agree in number and the relabelled output, whose labels are canonical,
+/// agrees exactly.
+fn assert_generic_equals_concrete<D: DatasetView>(
     view: &D,
     materialized: &RdfDataset,
+    same_names: bool,
 ) {
-    assert_eq!(flat(view), {
-        let mut rows: Vec<_> = materialized.flat_default_graph_quads().collect();
-        rows.sort();
-        rows
-    });
+    let mut expected: Vec<_> = materialized.flat_default_graph_quads().collect();
+    expected.sort();
+    let actual = flat(view);
+    if same_names {
+        assert_eq!(actual, expected);
+    } else {
+        assert_eq!(actual.len(), expected.len());
+    }
     let generic = canonical_relabel_view(
         view,
         &mut CanonicalizationControl::new(CANON_CORPUS_POLICY, None),
@@ -200,7 +210,7 @@ prop_test! {
     #![prop_config(Config::with_cases(96))]
 
     /// A plain dataset relabels and flattens identically through the generic and the
-    /// concrete entries (the concrete entries delegate), in order and in term ids.
+    /// concrete entries (which delegate): the same flat rows in the same order and the same relabelled records.
     #[test]
     fn a_dataset_equals_itself_through_both_entries(spec in spec()) {
         let dataset = build(&spec, "x");
@@ -221,7 +231,7 @@ prop_test! {
         let mutable = delta_of(&base, &added);
         let view = mutable.snapshot_view().unwrap();
         let frozen = mutable.freeze().unwrap();
-        assert_generic_equals_concrete(&view, &frozen);
+        assert_generic_equals_concrete(&view, &frozen, true);
     }
 
     /// A composite view, relabelled and flattened in place, equals its materialization.
@@ -233,7 +243,7 @@ prop_test! {
         )
         .unwrap();
         let frozen = view.materialize().unwrap();
-        assert_generic_equals_concrete(&view, &frozen);
+        assert_generic_equals_concrete(&view, &frozen, true);
     }
 
     /// A union of a delta view and a composite view, read in place, has the canonical
@@ -313,4 +323,266 @@ fn the_generic_form_refuses_what_the_concrete_form_refuses() {
     )
     .unwrap();
     assert_eq!(surface(&generic), surface(&concrete));
+}
+
+const LIST: &str = "http://w3id.org/awslabs/neptune/SPARQL-CDTs/List";
+
+/// A dataset whose objects are generated terms of any shape and depth (literals of
+/// every kind, blank nodes over three scopes, nested triple terms) and whose
+/// subjects are drawn from a pool of IRIs and blank nodes.
+fn generated(seed: u64) -> Arc<RdfDataset> {
+    let mut state = seed;
+    let mut b = RdfDatasetBuilder::new();
+    let p = b.intern_iri("http://example.org/p").unwrap();
+    for row in 0..12 {
+        let subject = if row % 3 == 0 {
+            b.intern_blank(&format!("b{}", row % 2), BlankScope::DEFAULT)
+                .unwrap()
+        } else {
+            b.intern_iri(&format!("http://example.org/i{}", row % 3))
+                .unwrap()
+        };
+        let mut budget = 3;
+        let object = term_value(
+            &mut state,
+            purrdf_hash::mix::splitmix64_next,
+            &mut budget,
+            TermShape::WellFormed,
+        );
+        let object = intern_value(&mut b, &object).unwrap();
+        b.push_quad(subject, p, object, None).unwrap();
+    }
+    b.freeze().unwrap()
+}
+
+/// The three views of the same contents the properties compare: a delta over an
+/// empty base holding every row, a composite of the dataset with a second dataset
+/// sharing its blank labels, and the union of the two.
+fn views_of(left: &Arc<RdfDataset>, right: &Arc<RdfDataset>) {
+    let mut delta = MutableDataset::new(purrdf_core::term_fixture::empty_dataset());
+    for quad in QuadValues::surface_of(left) {
+        delta.insert(quad).unwrap();
+    }
+    let delta_view = delta.snapshot_view().unwrap();
+    let delta_frozen = delta.freeze().unwrap();
+    assert_generic_equals_concrete(&delta_view, &delta_frozen, true);
+
+    let composite =
+        CompositeDatasetView::new(vec![left.clone(), right.clone()], ViewLimits::default())
+            .unwrap();
+    let composite_frozen = composite.materialize().unwrap();
+    assert_generic_equals_concrete(&composite, &composite_frozen, true);
+
+    let union = UnionDatasetView::new(
+        &delta_view,
+        &composite,
+        (ScopeBinding::Independent, ScopeBinding::Independent),
+        ViewLimits::default(),
+    )
+    .unwrap();
+    let union_frozen = RdfDataset::union(&[&delta_frozen, &composite_frozen]).unwrap();
+    assert_eq!(
+        try_canonical_digest_view(
+            &union,
+            &mut CanonicalizationControl::new(CANON_CORPUS_POLICY, None)
+        )
+        .unwrap(),
+        try_canonical_digest_view(
+            &union_frozen,
+            &mut CanonicalizationControl::new(CANON_CORPUS_POLICY, None)
+        )
+        .unwrap()
+    );
+    assert_generic_equals_concrete(&union, &union_frozen, false);
+}
+
+prop_test! {
+    #![prop_config(Config::with_cases(48))]
+
+    /// Terms of any shape and depth, with blank labels that collide across the
+    /// composite and union sources, relabel and flatten identically in place.
+    #[test]
+    fn generated_terms_agree_over_every_view(left in any::<u64>(), right in any::<u64>()) {
+        views_of(&generated(left), &generated(right));
+    }
+}
+
+/// One source whose blank node and the blank node embedded in its composite
+/// literal share `label`.
+fn embedded(label: &str) -> Arc<RdfDataset> {
+    let mut b = RdfDatasetBuilder::new();
+    let s = b.intern_iri("http://example.org/s").unwrap();
+    let p = b.intern_iri("http://example.org/p").unwrap();
+    let q = b.intern_iri("http://example.org/q").unwrap();
+    let o = b.intern_iri("http://example.org/o").unwrap();
+    let blank = b.intern_blank(label, BlankScope::DEFAULT).unwrap();
+    let lit = b
+        .intern_literal(RdfLiteral::typed(format!("[_:{label}, 42]"), LIST))
+        .unwrap();
+    b.push_quad(s, p, lit, None).unwrap();
+    b.push_quad(blank, q, o, None).unwrap();
+    b.freeze().unwrap()
+}
+
+prop_test! {
+    #![prop_config(Config::with_cases(16))]
+
+    /// A blank node embedded in a composite literal is rewritten with the node of
+    /// the same label: across colliding composite and union sources, and when a
+    /// delta reuses the embedded base blank.
+    #[test]
+    fn embedded_blanks_agree_over_every_view(label in 0u8..3, other in 0u8..3) {
+        let (label, other) = (format!("b{label}"), format!("b{other}"));
+        let base = embedded(&label);
+        views_of(&base, &embedded(&other));
+
+        let mut mutable = MutableDataset::new(base);
+        mutable
+            .insert(QuadValues {
+                s: TermValue::Blank { label, scope: BlankScope::DEFAULT },
+                p: iri("r"),
+                o: iri("o2"),
+                g: None,
+            })
+            .unwrap();
+        let view = mutable.snapshot_view().unwrap();
+        assert_generic_equals_concrete(&view, &mutable.freeze().unwrap(), true);
+    }
+}
+
+/// A base configured with content addressing: a recognized content identifier, a
+/// derivation link to its predecessor and a blank node.
+fn content_addressed(hex: char) -> Arc<RdfDataset> {
+    let scheme = ContentIdScheme::new("blake3:").unwrap();
+    let mut b = RdfDatasetBuilder::with_content_addressing(
+        scheme,
+        Some("http://example.org/derivedFrom".into()),
+    );
+    let id = |c: char| format!("blake3:{}", c.to_string().repeat(64));
+    let successor = b.intern_iri(&id(hex)).unwrap();
+    let predecessor = b.intern_iri(&id('b')).unwrap();
+    let p = b.intern_iri("http://example.org/p").unwrap();
+    let derived = b.intern_iri("http://example.org/derivedFrom").unwrap();
+    let blank = b.intern_blank("x", BlankScope::DEFAULT).unwrap();
+    b.push_quad(successor, p, blank, None).unwrap();
+    b.push_annotation(successor, derived, predecessor).unwrap();
+    b.freeze().unwrap()
+}
+
+/// What content addressing the relabelled dataset resolves: every recognized
+/// content identifier with the identifiers of its derivation predecessors.
+fn addressing(ds: &RdfDataset) -> BTreeSet<(TermValue, Vec<u8>, Vec<TermValue>)> {
+    ds.content_ids()
+        .map(|(id, content)| {
+            (
+                ds.term_value(id),
+                content.as_bytes().to_vec(),
+                ds.predecessors(id)
+                    .iter()
+                    .map(|&p| ds.term_value(p))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+/// The generic relabelling of a delta, composite or union over content-addressed
+/// sources carries the configuration the materialized form carries.
+#[test]
+fn content_addressing_survives_relabelling_a_view() {
+    let base = content_addressed('a');
+    let other = content_addressed('c');
+    let mut mutable = MutableDataset::new(base.clone());
+    mutable
+        .insert(QuadValues::triple(iri("x"), iri("p"), iri("y")))
+        .unwrap();
+    let delta = mutable.snapshot_view().unwrap();
+    let delta_frozen = mutable.freeze().unwrap();
+    let composite = CompositeDatasetView::new(vec![base, other], ViewLimits::default()).unwrap();
+    let composite_frozen = composite.materialize().unwrap();
+    let union = UnionDatasetView::new(
+        &delta,
+        &composite,
+        (ScopeBinding::Independent, ScopeBinding::Independent),
+        ViewLimits::default(),
+    )
+    .unwrap();
+    let union_frozen = RdfDataset::union(&[&delta_frozen, &composite_frozen]).unwrap();
+
+    fn same<D: DatasetView>(view: &D, frozen: &RdfDataset) {
+        let generic = canonical_relabel_view(
+            view,
+            &mut CanonicalizationControl::new(CANON_CORPUS_POLICY, None),
+        )
+        .unwrap();
+        let concrete = canonical_relabel(
+            frozen,
+            &mut CanonicalizationControl::new(CANON_CORPUS_POLICY, None),
+        )
+        .unwrap();
+        assert!(
+            concrete.content_ids().count() > 0,
+            "the fixture must be content addressed for the comparison to mean anything"
+        );
+        assert_eq!(generic.content_id_scheme(), concrete.content_id_scheme());
+        assert_eq!(addressing(&generic), addressing(&concrete));
+        assert_eq!(surface(&generic), surface(&concrete));
+    }
+    same(&delta, &delta_frozen);
+    same(&composite, &composite_frozen);
+    same(&union, &union_frozen);
+}
+
+/// A view whose reads stop early reports the failure as the final item, and the
+/// neighbouring view that reads fully reports none.
+#[test]
+fn flat_quads_report_a_failed_view_as_the_final_error() {
+    let dataset = generated(7);
+    let total = dataset.quad_count();
+    assert!(total > 2);
+    let failing = BudgetedView::new(dataset.clone(), 1);
+    let rows: Vec<_> = flat_default_graph_quads_view(&failing).collect();
+    assert!(matches!(rows.last(), Some(Err(TermLookupError::Read(_)))));
+    assert_eq!(rows.iter().filter(|row| row.is_ok()).count(), 1);
+    let whole = BudgetedView::new(dataset, total * 4);
+    assert!(flat_default_graph_quads_view(&whole).all(|row| row.is_ok()));
+}
+
+/// An id that names a literal's datatype but is no IRI is refused as foreign by
+/// both forms; the same view with its own datatypes succeeds.
+#[test]
+fn a_foreign_datatype_is_refused_and_a_neighbour_is_not() {
+    let mut b = RdfDatasetBuilder::new();
+    let s = b.intern_iri("http://example.org/s").unwrap();
+    let p = b.intern_iri("http://example.org/p").unwrap();
+    let o = b.intern_literal(RdfLiteral::simple("v")).unwrap();
+    let blank = b.intern_blank("x", BlankScope::DEFAULT).unwrap();
+    b.push_quad(s, p, o, None).unwrap();
+    let inner = b.freeze().unwrap();
+    let view = ForeignDatatypeView {
+        inner,
+        datatype: blank,
+        foreign: true,
+    };
+    assert!(
+        flat_default_graph_quads_view(&view)
+            .any(|row| matches!(row, Err(TermLookupError::ForeignId)))
+    );
+    assert!(matches!(
+        canonical_relabel_view(
+            &view,
+            &mut CanonicalizationControl::new(CANON_CORPUS_POLICY, None)
+        ),
+        Err(CanonError::SourceInconsistent)
+    ));
+    let own = ForeignDatatypeView {
+        foreign: false,
+        ..view
+    };
+    assert!(flat_default_graph_quads_view(&own).all(|row| row.is_ok()));
+    canonical_relabel_view(
+        &own,
+        &mut CanonicalizationControl::new(CANON_CORPUS_POLICY, None),
+    )
+    .unwrap();
 }

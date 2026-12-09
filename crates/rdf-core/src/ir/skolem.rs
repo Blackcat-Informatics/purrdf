@@ -584,24 +584,6 @@ fn element_text(builder: &RdfDatasetBuilder, id: TermId) -> String {
     out
 }
 
-/// A fresh builder carrying `ds`'s content-addressing configuration, so a
-/// rewrite of `ds` re-derives content identities over the rewritten IRI bytes;
-/// a plain builder when `ds` configured none.
-pub(crate) fn builder_like(ds: &RdfDataset) -> RdfDatasetBuilder {
-    match ds.content_id_scheme() {
-        Some(scheme) => {
-            let derivation_predicate = ds.derivation_predicate().map(|id| match ds.resolve(id) {
-                TermRef::Iri(iri) => iri.to_owned(),
-                other => unreachable!(
-                    "the frozen derivation-predicate TermId must resolve to an IRI, got {other:?}"
-                ),
-            });
-            RdfDatasetBuilder::with_content_addressing(scheme.clone(), derivation_predicate)
-        }
-        None => RdfDatasetBuilder::new(),
-    }
-}
-
 /// Rebuild `ds` as a NEW frozen dataset with every term routed through
 /// `mapper`, preserving all statement surfaces: quads (with their source
 /// locations), reifier bindings, annotations, and named-graph declarations.
@@ -631,7 +613,7 @@ pub(crate) fn rebuild_dataset<M: TermMapper>(
     ds: &RdfDataset,
     mapper: &mut M,
 ) -> Result<RdfDataset, M::Error> {
-    let builder = builder_like(ds);
+    let builder = ds.rebuild_builder();
     rebuild_view(
         ds,
         builder,

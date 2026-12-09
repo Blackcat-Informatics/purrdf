@@ -814,6 +814,19 @@ pub trait DatasetView {
         false
     }
 
+    /// The fresh builder a rewrite of this view into a new dataset starts from:
+    /// configured with the content addressing (scheme and derivation predicate) the
+    /// view's contents were built under, so a rewrite re-derives `content_id` and
+    /// the predecessor index over its own IRI bytes. Source locations are not part
+    /// of a view and are not carried.
+    ///
+    /// The default is a plain builder, for a view that has no such configuration.
+    /// A view over several sources returns the configuration they agree on, by the
+    /// rule [`RdfDataset::union`](crate::RdfDataset::union) builds under.
+    fn rewrite_builder(&self) -> crate::RdfDatasetBuilder {
+        crate::RdfDatasetBuilder::new()
+    }
+
     /// The operational session's total inclusive live ceiling, if it has one.
     fn storage_live_budget(&self) -> Option<u64> {
         None
@@ -2244,6 +2257,9 @@ impl DatasetView for RdfDataset {
     }
 
     #[inline]
+    fn rewrite_builder(&self) -> crate::RdfDatasetBuilder {
+        Self::rebuild_builder(self)
+    }
     fn statement_layer_is_empty(&self) -> bool {
         self.reifiers_with_graph().next().is_none()
             && self.annotations_with_graph().next().is_none()
@@ -2750,6 +2766,9 @@ impl<T: DatasetView> DatasetView for Arc<T> {
     }
 
     #[inline]
+    fn rewrite_builder(&self) -> crate::RdfDatasetBuilder {
+        (**self).rewrite_builder()
+    }
     fn statement_layer_is_empty(&self) -> bool {
         (**self).statement_layer_is_empty()
     }

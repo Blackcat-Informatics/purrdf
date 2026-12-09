@@ -1380,7 +1380,7 @@ fn relabel_recording(
         let labels = &state.canonical;
         rebuild_with_labels(
             ds,
-            super::skolem::builder_like(ds),
+            ds.rebuild_builder(),
             |handle| ds.location_of(handle).cloned(),
             labels.order().len(),
             |id| labels.issued_for(id),

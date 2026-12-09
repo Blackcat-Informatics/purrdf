@@ -1894,6 +1894,11 @@ impl crate::ContentIdentified for CompositeDatasetView {
 }
 
 impl DatasetView for CompositeDatasetView {
+    fn rewrite_builder(&self) -> RdfDatasetBuilder {
+        let mut configured = Vec::new();
+        self.configured_datasets(&mut configured);
+        RdfDataset::agreed_builder(&configured)
+    }
     fn retained_view_stats(&self) -> Option<ViewStats> {
         Some(self.stats())
     }

@@ -1430,6 +1430,15 @@ impl RdfDatasetBuilder {
         builder
     }
 
+    /// The content-addressing configuration this builder was created with: the
+    /// scheme and the derivation predicate IRI, either absent.
+    pub(crate) fn content_config(&self) -> (Option<&ContentIdScheme>, Option<&str>) {
+        (
+            self.interner.content_scheme.as_ref(),
+            self.derivation_predicate.as_deref(),
+        )
+    }
+
     /// Intern an IRI term. Idempotent: the same IRI string yields the same id.
     pub fn intern_iri(&mut self, iri: &str) -> Result<TermId, StorageError> {
         self.interner.intern(TermLookup::Iri(iri))
