@@ -1367,7 +1367,13 @@ fn differing_paths(left: &Value, right: &Value, path: &str, out: &mut Vec<String
 
 #[test]
 fn iri_only_output_matches_its_golden() {
-    let out = iri_only_output();
+    // The OpenAPI `info.version` is the crate version, which every release
+    // changes; the golden records the placeholder so a version bump leaves it
+    // byte-identical.
+    let out = iri_only_output().replace(
+        concat!("\"version\": \"", env!("CARGO_PKG_VERSION"), "\""),
+        "\"version\": \"{version}\"",
+    );
     if std::env::var_os("PURRDF_WRITE_GOLDEN").is_some() {
         std::fs::write(
             concat!(
