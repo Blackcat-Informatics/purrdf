@@ -47,6 +47,9 @@ Project commitments:
   perfect one, and do not iterate on a branch when one push would do. With more
   than three open pull requests or worktrees, start nothing new: land what is
   open, oldest first. Anything held more than twelve hours is reported.
+* **Merged work is deleted.** When a branch's work is in main, its worktree and
+  local and remote branches are removed. An archive copy is kept only for work
+  that is not verified in main.
 * **No deferrals.** No follow-up, "left for later" or stub. The work is now.
 * **You see a bug, you own it.** Fix it; do not spend the effort on who
   introduced it. A gate already failing on untouched `main` is reported, not
@@ -309,6 +312,9 @@ ritual after each change or before each report. Commit hooks run fully and are
 never bypassed; do not run by hand what the hook is about to run. `make check`,
 conformance, rustdoc, the WASM build and host execution establish different
 facts, and one does not stand in for another.
+
+**Markdown gate.** Changed Markdown passes `text-check`, and changed prose
+passes `prose-check`, before it is committed. The commit hook runs both checks.
 
 **Toolchain.** `rust-toolchain.toml` names a floating nightly for development
 and ordinary CI, for its sharper lints. The source stays free of nightly
