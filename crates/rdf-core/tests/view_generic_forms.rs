@@ -644,4 +644,31 @@ fn a_graph_free_view_relabels_like_its_neighbour() {
     )
     .unwrap();
     assert_eq!(surface(&graph_free), surface(&with_graphs));
+
+    // The whole-dataset canonical identity of the graph-free view is the identity
+    // of the same contents materialized.
+    let materialized = purrdf_core::dataset_from_view(&read).unwrap();
+    assert_eq!(
+        try_canonical_digest_view(
+            &read,
+            &mut CanonicalizationControl::new(CANON_CORPUS_POLICY, None)
+        )
+        .unwrap(),
+        try_canonical_digest_view(
+            &*materialized,
+            &mut CanonicalizationControl::new(CANON_CORPUS_POLICY, None)
+        )
+        .unwrap()
+    );
+    // A graph-scoped request names a graph, which the graph-free view refuses.
+    assert!(matches!(
+        purrdf_core::try_graph_digest_view(
+            &read,
+            "http://example.org/g",
+            &mut CanonicalizationControl::new(CANON_CORPUS_POLICY, None)
+        ),
+        Err(CanonError::Read(
+            purrdf_core::TripleReadError::NamedGraphsUnsupported
+        ))
+    ));
 }

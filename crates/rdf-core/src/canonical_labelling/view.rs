@@ -1066,10 +1066,14 @@ pub(super) fn lowered<D: DatasetView>(
     } = run;
     let selection = match scope {
         Scope::Dataset => Selection::Dataset,
-        Scope::Graph(iri) => Selection::Graph(
-            view.term_id_by_value(&TermValue::Iri(iri.to_owned()))
-                .map_err(ViewError::Read)?,
-        ),
+        Scope::Graph(iri) => {
+            // A graph-scoped request names a graph, which a graph-free session refuses.
+            view.require_named_graphs().map_err(ViewError::Read)?;
+            Selection::Graph(
+                view.term_id_by_value(&TermValue::Iri(iri.to_owned()))
+                    .map_err(ViewError::Read)?,
+            )
+        }
     };
     let mut lowering = Lowering {
         view,
