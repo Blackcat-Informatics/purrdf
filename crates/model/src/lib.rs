@@ -23,6 +23,7 @@ mod codec;
 mod describe;
 mod primitive;
 mod value;
+pub mod yaml;
 
 pub use codec::{Codec, InputLimits, decode, encode};
 pub use describe::{
