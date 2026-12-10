@@ -436,6 +436,45 @@ fn persisted_open_reads_only_the_directory_and_checks_payload_before_pruning() {
     }
 }
 
+fn increase_directory_field(index: &mut [u8], ordinal: usize, offset: usize) {
+    let start = 57 + ordinal * 88 + offset;
+    let stored = &mut index[start..start + 8];
+    let value = u64::from_le_bytes(stored.try_into().unwrap());
+    stored.copy_from_slice(&(value + 1).to_le_bytes());
+    let checksum = 57 + SEGMENTS * 88;
+    let digest = purrdf_hash::blake3::hash(&index[..checksum]);
+    index[checksum..checksum + 32].copy_from_slice(digest.as_bytes());
+}
+
+#[test]
+fn a_charge_mismatch_is_refused_before_fetching_any_segment() {
+    let segments: Vec<Vec<u8>> = (0..SEGMENTS).map(segment).collect();
+    let mut index = persist(&segments);
+    let source = Arc::new(Recording {
+        segments,
+        fetched: Mutex::new(Vec::new()),
+    });
+    assert!(SegmentSetIndex::decode(&index).is_ok());
+    increase_directory_field(&mut index, 0, 32);
+    let message = "segment length differs from the sealed page byte charge";
+    assert!(matches!(
+        SegmentSetIndex::decode(&index),
+        Err(SegmentSetError::Format(reason)) if reason == message
+    ));
+
+    let set = SegmentSetIndex::open_persisted(
+        Cursor::new(index),
+        source.clone(),
+        ReadCapacity::default(),
+    )
+    .unwrap();
+    assert!(matches!(
+        set.query_view(PagedQueryLimits::UNBOUNDED),
+        Err(cause) if matches!(&*cause, SegmentSetError::Format(reason) if *reason == message)
+    ));
+    assert!(source.fetched.lock().unwrap().is_empty());
+}
+
 #[test]
 fn cold_verification_checks_the_segment_blank_scope_count() {
     let segments: Vec<Vec<u8>> = (0..SEGMENTS).map(segment).collect();
@@ -448,13 +487,7 @@ fn cold_verification_checks_the_segment_blank_scope_count() {
         .unwrap();
 
     // Change only the last directory record, so no subsequent scope base moves.
-    let last = 57 + (SEGMENTS - 1) * 88;
-    let stored_scopes = &mut index[last + 40..last + 48];
-    let scopes = u64::from_le_bytes(stored_scopes.try_into().unwrap());
-    stored_scopes.copy_from_slice(&(scopes + 1).to_le_bytes());
-    let checksum = last + 88;
-    let digest = purrdf_hash::blake3::hash(&index[..checksum]);
-    index[checksum..checksum + 32].copy_from_slice(digest.as_bytes());
+    increase_directory_field(&mut index, SEGMENTS - 1, 40);
 
     let set = SegmentSetIndex::open_persisted(Cursor::new(index), source, capacity).unwrap();
     assert!(matches!(

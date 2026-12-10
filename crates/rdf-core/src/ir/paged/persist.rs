@@ -22,7 +22,7 @@ use purrdf_lex::allocation::{CapacitySpace, StorageError};
 
 use crate::RdfTextDirection;
 use crate::blank_label::{UNBOUND_TRIPLE_BLANK_SCOPE, allocatable_scope};
-use crate::ir::pack::bits::{PackBitsError, read_varint, write_varint};
+use crate::ir::pack::bits::{PackBitsError, bits_for, read_varint, write_varint};
 use crate::ir::{BlankScope, GlobalDictionary, GlobalTermId, TermRef};
 
 /// Why persisted seal metadata could not be decoded.
@@ -161,22 +161,40 @@ impl<'a> Reader<'a> {
     }
 }
 
-pub(crate) fn put_varint(out: &mut Vec<u8>, value: u64) {
+pub(crate) fn put_byte(out: &mut Vec<u8>, byte: u8) -> Result<(), PartsCodecError> {
+    out.try_reserve(1)
+        .map_err(|_| StorageError::AllocationFailed)?;
+    out.push(byte);
+    Ok(())
+}
+
+pub(crate) fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), PartsCodecError> {
+    out.try_reserve(bytes.len())
+        .map_err(|_| StorageError::AllocationFailed)?;
+    out.extend_from_slice(bytes);
+    Ok(())
+}
+
+pub(crate) fn put_varint(out: &mut Vec<u8>, value: u64) -> Result<(), PartsCodecError> {
+    // Each byte carries seven payload bits, with one byte even for zero.
+    out.try_reserve(bits_for(value | 1).div_ceil(7) as usize)
+        .map_err(|_| StorageError::AllocationFailed)?;
     write_varint(out, value);
+    Ok(())
 }
 
-pub(crate) fn put_usize(out: &mut Vec<u8>, value: usize) {
-    put_varint(out, value as u64);
+pub(crate) fn put_usize(out: &mut Vec<u8>, value: usize) -> Result<(), PartsCodecError> {
+    put_varint(out, value as u64)
 }
 
-pub(crate) fn put_u128(out: &mut Vec<u8>, value: u128) {
-    put_varint(out, (value >> 64) as u64);
-    put_varint(out, value as u64);
+pub(crate) fn put_u128(out: &mut Vec<u8>, value: u128) -> Result<(), PartsCodecError> {
+    put_varint(out, (value >> 64) as u64)?;
+    put_varint(out, value as u64)
 }
 
-pub(crate) fn put_text(out: &mut Vec<u8>, text: &str) {
-    put_usize(out, text.len());
-    out.extend_from_slice(text.as_bytes());
+pub(crate) fn put_text(out: &mut Vec<u8>, text: &str) -> Result<(), PartsCodecError> {
+    put_usize(out, text.len())?;
+    put_bytes(out, text.as_bytes())
 }
 
 const TERM_IRI: u8 = 0;
@@ -184,8 +202,8 @@ const TERM_BLANK: u8 = 1;
 const TERM_LITERAL: u8 = 2;
 const TERM_TRIPLE: u8 = 3;
 
-fn put_id(out: &mut Vec<u8>, id: GlobalTermId) {
-    put_varint(out, id.index());
+fn put_id(out: &mut Vec<u8>, id: GlobalTermId) -> Result<(), PartsCodecError> {
+    put_varint(out, id.index())
 }
 
 impl GlobalDictionary {
@@ -197,22 +215,22 @@ impl GlobalDictionary {
     /// therefore reproduces every [`GlobalTermId`] exactly.
     ///
     /// # Errors
-    /// Returns a typed refusal if a term id cannot be addressed, which a
-    /// dictionary built through its own interning functions never produces.
+    /// Returns a storage or term-address refusal. The destination can retain
+    /// a partial dictionary after a refusal.
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), PartsCodecError> {
-        put_usize(out, self.len());
+        put_usize(out, self.len())?;
         for index in 0..self.len() {
             let id = GlobalTermId::checked_from_index(index as u64)
                 .ok_or(PartsCodecError::Malformed("dictionary id out of range"))?;
             match self.resolve(id) {
                 TermRef::Iri(iri) => {
-                    out.push(TERM_IRI);
-                    put_text(out, iri);
+                    put_byte(out, TERM_IRI)?;
+                    put_text(out, iri)?;
                 }
                 TermRef::Blank { label, scope } => {
-                    out.push(TERM_BLANK);
-                    put_text(out, label);
-                    put_varint(out, u64::from(scope.ordinal()));
+                    put_byte(out, TERM_BLANK)?;
+                    put_text(out, label)?;
+                    put_varint(out, u64::from(scope.ordinal()))?;
                 }
                 TermRef::Literal {
                     lexical,
@@ -220,27 +238,30 @@ impl GlobalDictionary {
                     language,
                     direction,
                 } => {
-                    out.push(TERM_LITERAL);
-                    put_text(out, lexical);
-                    put_id(out, datatype);
+                    put_byte(out, TERM_LITERAL)?;
+                    put_text(out, lexical)?;
+                    put_id(out, datatype)?;
                     match language {
-                        None => out.push(0),
+                        None => put_byte(out, 0)?,
                         Some(tag) => {
-                            out.push(1);
-                            put_text(out, tag);
+                            put_byte(out, 1)?;
+                            put_text(out, tag)?;
                         }
                     }
-                    out.push(match direction {
-                        None => 0,
-                        Some(RdfTextDirection::Ltr) => 1,
-                        Some(RdfTextDirection::Rtl) => 2,
-                    });
+                    put_byte(
+                        out,
+                        match direction {
+                            None => 0,
+                            Some(RdfTextDirection::Ltr) => 1,
+                            Some(RdfTextDirection::Rtl) => 2,
+                        },
+                    )?;
                 }
                 TermRef::Triple { s, p, o } => {
-                    out.push(TERM_TRIPLE);
-                    put_id(out, s);
-                    put_id(out, p);
-                    put_id(out, o);
+                    put_byte(out, TERM_TRIPLE)?;
+                    put_id(out, s)?;
+                    put_id(out, p)?;
+                    put_id(out, o)?;
                 }
             }
         }
@@ -337,8 +358,8 @@ mod tests {
             (QUERY_BLANK_SCOPE, false),
         ] {
             let mut bytes = vec![1, TERM_BLANK];
-            put_text(&mut bytes, "b");
-            put_varint(&mut bytes, u64::from(scope.ordinal()));
+            put_text(&mut bytes, "b").unwrap();
+            put_varint(&mut bytes, u64::from(scope.ordinal())).unwrap();
             if valid {
                 let (dictionary, _) = GlobalDictionary::decode(&bytes).unwrap();
                 let mut encoded = Vec::new();
@@ -353,12 +374,12 @@ mod tests {
     #[test]
     fn persisted_literals_require_an_iri_datatype() {
         let mut bytes = vec![3, TERM_BLANK];
-        put_text(&mut bytes, "b");
-        put_varint(&mut bytes, 0);
+        put_text(&mut bytes, "b").unwrap();
+        put_varint(&mut bytes, 0).unwrap();
         bytes.push(TERM_IRI);
-        put_text(&mut bytes, "https://example.org/datatype");
+        put_text(&mut bytes, "https://example.org/datatype").unwrap();
         bytes.push(TERM_LITERAL);
-        put_text(&mut bytes, "lexical");
+        put_text(&mut bytes, "lexical").unwrap();
         let datatype = bytes.len();
         bytes.extend_from_slice(&[1, 0, 0]);
         assert!(GlobalDictionary::decode(&bytes).is_ok());

@@ -464,10 +464,14 @@ impl PagePart {
 
     /// Append this part's persisted form: translation, summary, capabilities,
     /// quad count and byte charge. [`Self::decode`] is the exact inverse.
-    pub fn encode(&self, out: &mut Vec<u8>) {
-        self.translation.encode(out);
+    ///
+    /// # Errors
+    /// Returns a storage refusal. The destination can retain a partial part.
+    pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), PartsCodecError> {
+        self.translation.encode(out)?;
         let caps = self.capabilities;
-        out.push(
+        persist::put_byte(
+            out,
             u8::from(caps.named_graphs)
                 | u8::from(caps.quoted_triples) << 1
                 | u8::from(caps.reifiers) << 2
@@ -475,9 +479,15 @@ impl PagePart {
                 | u8::from(caps.source_locations) << 4
                 | u8::from(caps.loss_records) << 5
                 | u8::from(caps.lookaside) << 6,
-        );
-        persist::put_varint(out, self.quad_count);
-        persist::put_varint(out, self.byte_len);
+        )?;
+        persist::put_varint(out, self.quad_count)?;
+        persist::put_varint(out, self.byte_len)
+    }
+
+    /// The sealed provider byte charge for reading this page.
+    #[must_use]
+    pub const fn byte_charge(&self) -> u64 {
+        self.byte_len
     }
 
     /// Read one part written by [`Self::encode`] against a dictionary of

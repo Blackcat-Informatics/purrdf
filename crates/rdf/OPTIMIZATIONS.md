@@ -108,9 +108,10 @@ Build a `SegmentSetIndex` while each generation 2 segment is closed
 with a seekable index reader and a `SegmentSource` for the bodies. Use the
 returned set's `query_view` with the evaluator's fallible view entry point.
 Segments must be quad-disjoint. The set keeps no overlap ledger.
-An index checksum detects damage, not authorship. Use `verify_parts` to
-check decoded metadata against every segment when the index does not come
-from your own seal.
+An index checksum detects damage, not authorship. Before querying a foreign
+seal, compare the index with the intended segment inventory. Use
+`verify_parts` to check decoded metadata against every indexed segment.
+Verification does not discover missing members of the inventory.
 
 Opening reads and checks 89 bytes plus 88 bytes per segment, regardless of
 the number of terms or rows. It verifies the directory against the physical

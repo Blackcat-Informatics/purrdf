@@ -17,26 +17,29 @@ use super::{
 };
 use crate::StatisticsStream;
 use crate::ir::pack::bits::DeltaListRef;
-use crate::ir::paged::persist::{PartsCodecError, Reader, put_u128, put_usize, put_varint};
+use crate::ir::paged::persist::{
+    PartsCodecError, Reader, put_byte, put_bytes, put_u128, put_usize, put_varint,
+};
 use crate::ir::source_directory::SourceRecord;
 use crate::source::SourceSummary;
 
-fn put_term(out: &mut Vec<u8>, term: TermId) {
-    put_usize(out, term.index());
+fn put_term(out: &mut Vec<u8>, term: TermId) -> Result<(), PartsCodecError> {
+    put_usize(out, term.index())
 }
 
-fn put_multiset(out: &mut Vec<u8>, set: &Multiset256) {
-    out.extend_from_slice(set.sum());
-    put_u128(out, set.population());
+fn put_multiset(out: &mut Vec<u8>, set: &Multiset256) -> Result<(), PartsCodecError> {
+    put_bytes(out, set.sum())?;
+    put_u128(out, set.population())
 }
 
-fn put_directory(out: &mut Vec<u8>, directory: &SourceDirectory) {
-    put_usize(out, directory.len());
+fn put_directory(out: &mut Vec<u8>, directory: &SourceDirectory) -> Result<(), PartsCodecError> {
+    put_usize(out, directory.len())?;
     for record in directory.records() {
-        out.extend_from_slice(&record.digest);
-        put_varint(out, u64::from(record.ordinal));
-        out.push(record.stream as u8);
+        put_bytes(out, &record.digest)?;
+        put_varint(out, u64::from(record.ordinal))?;
+        put_byte(out, record.stream as u8)?;
     }
+    Ok(())
 }
 
 fn read_term(reader: &mut Reader<'_>, term_count: usize) -> Result<TermId, PartsCodecError> {
@@ -109,71 +112,72 @@ fn relation_from(code: u8) -> Result<Relation, PartsCodecError> {
 
 impl LocalStatistics {
     /// Append this table's persisted form.
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) {
-        put_usize(out, self.predicates.len());
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<(), PartsCodecError> {
+        put_usize(out, self.predicates.len())?;
         for entry in &self.predicates {
-            out.push(relation_code(entry.key.0));
+            put_byte(out, relation_code(entry.key.0))?;
             match entry.key.1 {
-                Scope::Any => out.push(0),
-                Scope::Graph(None) => out.push(1),
+                Scope::Any => put_byte(out, 0)?,
+                Scope::Graph(None) => put_byte(out, 1)?,
                 Scope::Graph(Some(graph)) => {
-                    out.push(2);
-                    put_term(out, graph);
+                    put_byte(out, 2)?;
+                    put_term(out, graph)?;
                 }
             }
-            put_term(out, entry.key.2);
-            put_varint(out, entry.rows);
+            put_term(out, entry.key.2)?;
+            put_varint(out, entry.rows)?;
             for set in [
                 &entry.source.literals[0],
                 &entry.source.literals[1],
                 &entry.source.records,
             ] {
-                put_multiset(out, set);
+                put_multiset(out, set)?;
             }
             for domain in [entry.subjects, entry.objects] {
-                put_usize(out, domain.offset);
-                put_usize(out, domain.bytes);
-                put_usize(out, domain.count);
+                put_usize(out, domain.offset)?;
+                put_usize(out, domain.bytes)?;
+                put_usize(out, domain.count)?;
             }
             match entry.frequencies {
-                None => out.push(0),
+                None => put_byte(out, 0)?,
                 Some((offset, count)) => {
-                    out.push(1);
-                    put_usize(out, offset);
-                    put_usize(out, count);
+                    put_byte(out, 1)?;
+                    put_usize(out, offset)?;
+                    put_usize(out, count)?;
                 }
             }
-            out.push(u8::from(entry.unbounded_frequencies));
-            put_usize(out, entry.kinds.0);
-            put_usize(out, entry.kinds.1);
+            put_byte(out, u8::from(entry.unbounded_frequencies))?;
+            put_usize(out, entry.kinds.0)?;
+            put_usize(out, entry.kinds.1)?;
         }
-        put_usize(out, self.domains.len());
-        out.extend_from_slice(&self.domains);
-        put_usize(out, self.frequencies.len());
+        put_usize(out, self.domains.len())?;
+        put_bytes(out, &self.domains)?;
+        put_usize(out, self.frequencies.len())?;
         for value in &self.frequencies {
-            put_term(out, value.object);
-            put_varint(out, value.rows);
+            put_term(out, value.object)?;
+            put_varint(out, value.rows)?;
         }
-        put_usize(out, self.kinds.len());
+        put_usize(out, self.kinds.len())?;
         for value in &self.kinds {
-            out.push(value.kind);
+            put_byte(out, value.kind)?;
             match value.datatype {
-                None => out.push(0),
+                None => put_byte(out, 0)?,
                 Some(datatype) => {
-                    out.push(1);
-                    put_term(out, datatype);
+                    put_byte(out, 1)?;
+                    put_term(out, datatype)?;
                 }
             }
-            put_varint(out, value.rows);
+            put_varint(out, value.rows)?;
         }
-        put_directory(out, &self.directory);
+        put_directory(out, &self.directory)?;
         match &self.effective_directory {
-            None => out.push(0),
+            None => put_byte(out, 0)?,
             Some(directory) => {
-                out.push(1);
-                put_directory(out, directory);
+                put_byte(out, 1)?;
+                put_directory(out, directory)?;
             }
         }
+        Ok(())
     }
 
     /// Read a table written by [`Self::encode`] for a page of `term_count` terms.

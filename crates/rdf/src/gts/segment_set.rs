@@ -248,8 +248,7 @@ impl SegmentSetIndex {
     /// separately checksummed dictionary and sealed page parts.
     ///
     /// # Errors
-    /// Returns a directory size or storage refusal, or a codec error if the
-    /// dictionary cannot be addressed.
+    /// Returns a size, storage or codec refusal.
     pub fn encode(&self) -> Result<Vec<u8>, SegmentSetError> {
         let mut directory = Vec::new();
         resize_bytes(
@@ -273,7 +272,7 @@ impl SegmentSetIndex {
             put_u64_le(header, 32, entry.byte_len).ok_or(SegmentSetError::Capacity)?;
             put_u64_le(header, 40, entry.scopes).ok_or(SegmentSetError::Capacity)?;
             let offset = directory.len();
-            entry.part.encode(&mut directory);
+            entry.part.encode(&mut directory)?;
             write_chunk_header(&mut directory, start + ENTRY_HEADER - CHUNK_HEADER, offset)?;
         }
         let checksum = blake3::hash(&directory[..checksum_start]);
@@ -296,8 +295,9 @@ impl SegmentSetIndex {
     ///
     /// The reader must expose the entire index as one stable byte sequence,
     /// beginning at offset zero. The directory is checked for accidental damage,
-    /// not authenticated. Verify metadata from a foreign seal with
-    /// [`PersistedSegmentSet::verify_parts`] before querying it.
+    /// not authenticated. Before querying a foreign seal, check its segment
+    /// inventory independently and verify its indexed parts with
+    /// [`PersistedSegmentSet::verify_parts`].
     ///
     /// # Errors
     /// Returns an index I/O failure or a refusal for an invalid directory, extent
@@ -341,6 +341,11 @@ impl SegmentSetIndex {
             let (part, used) = PagePart::decode(part_bytes, dictionary_len)?;
             if used != part_bytes.len() {
                 return Err(SegmentSetError::Format("trailing bytes in page part"));
+            }
+            if part.byte_charge() != byte_len {
+                return Err(SegmentSetError::Format(
+                    "segment length differs from the sealed page byte charge",
+                ));
             }
             scopes = scopes
                 .checked_add(segment_scopes)
@@ -439,9 +444,10 @@ impl<R: Read + Seek + Send> PersistedSegmentSet<R> {
         self.dataset().map(|dataset| dataset.query_view(limits))
     }
 
-    /// Read every segment and verify that its contents match the sealed metadata.
+    /// Read every indexed segment and check its contents against the sealed metadata.
     ///
     /// This is a cold certification pass, not part of normal opening or querying.
+    /// It does not establish that the index includes every intended segment.
     ///
     /// # Errors
     /// Returns an index preparation failure, segment read failure or seal mismatch.

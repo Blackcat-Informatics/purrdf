@@ -86,11 +86,11 @@ fn persisted_parts_certify_and_round_trip_byte_for_byte() {
     let mut decoded_parts = Vec::new();
     for part in &parts {
         let mut bytes = Vec::new();
-        part.encode(&mut bytes);
+        part.encode(&mut bytes).unwrap();
         let (back, used) = PagePart::decode(&bytes, decoded.len() as u64).unwrap();
         assert_eq!(used, bytes.len());
         let mut again = Vec::new();
-        back.encode(&mut again);
+        back.encode(&mut again).unwrap();
         assert_eq!(again, bytes, "the encoding is a fixed point");
         decoded_parts.push(back);
     }
@@ -129,7 +129,7 @@ fn damaged_encodings_are_refused() {
         );
     }
     let mut bytes = Vec::new();
-    parts[0].encode(&mut bytes);
+    parts[0].encode(&mut bytes).unwrap();
     for cut in 0..bytes.len() {
         assert!(
             PagePart::decode(&bytes[..cut], dictionary.len() as u64).is_err(),
@@ -158,7 +158,7 @@ fn damaged_encodings_are_refused() {
 fn cold_verification_refuses_a_different_local_to_global_map() {
     let (mut pages, dictionary, parts) = sealed();
     let mut bytes = Vec::new();
-    parts[0].encode(&mut bytes);
+    parts[0].encode(&mut bytes).unwrap();
     // In this small page the count and each dictionary id occupy one byte.
     assert!(bytes[0] < 128 && bytes[1] < 128 && bytes[2] < 128);
     let page = pages.remove(0);

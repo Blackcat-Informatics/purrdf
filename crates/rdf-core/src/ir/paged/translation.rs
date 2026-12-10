@@ -250,12 +250,12 @@ impl PageTranslation {
     }
 
     /// Append this translation and its summary in persisted form.
-    pub(super) fn encode(&self, out: &mut Vec<u8>) {
-        put_usize(out, self.local_to_global.len());
+    pub(super) fn encode(&self, out: &mut Vec<u8>) -> Result<(), PartsCodecError> {
+        put_usize(out, self.local_to_global.len())?;
         for global in &self.local_to_global {
-            put_varint(out, global.index());
+            put_varint(out, global.index())?;
         }
-        self.summary.encode(out);
+        self.summary.encode(out)
     }
 
     /// Read a translation written by [`Self::encode`] against a dictionary of

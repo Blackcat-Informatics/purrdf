@@ -12,15 +12,18 @@ use super::{PageCounts, PageSummary};
 use crate::annotation_range::ValueInterval;
 use crate::ir::TermId;
 use crate::ir::pack::bits::IntVector;
-use crate::ir::paged::persist::{PartsCodecError, Reader, put_usize, put_varint};
+use crate::ir::paged::persist::{
+    PartsCodecError, Reader, put_byte, put_bytes, put_usize, put_varint,
+};
 use crate::ir::statistics::LocalStatistics;
 use purrdf_hash::hex::Digest32;
 
-fn put_vector(out: &mut Vec<u8>, vector: &IntVector) {
-    put_usize(out, vector.len());
+fn put_vector(out: &mut Vec<u8>, vector: &IntVector) -> Result<(), PartsCodecError> {
+    put_usize(out, vector.len())?;
     for index in 0..vector.len() {
-        put_varint(out, vector.get(index));
+        put_varint(out, vector.get(index))?;
     }
+    Ok(())
 }
 
 fn read_values(reader: &mut Reader<'_>, expected: usize) -> Result<Vec<u64>, PartsCodecError> {
@@ -51,26 +54,26 @@ fn read_term(reader: &mut Reader<'_>, term_count: usize) -> Result<TermId, Parts
 
 impl PageSummary {
     /// Append this summary's persisted form.
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(self.snapshot_identity.as_bytes());
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<(), PartsCodecError> {
+        put_bytes(out, self.snapshot_identity.as_bytes())?;
         for stream in &self.intervals {
-            put_usize(out, stream.len());
+            put_usize(out, stream.len())?;
             for interval in stream {
-                put_usize(out, interval.predicate.index());
+                put_usize(out, interval.predicate.index())?;
                 match interval.endpoints {
-                    None => out.push(0),
+                    None => put_byte(out, 0)?,
                     Some((low, high)) => {
-                        out.push(1);
-                        put_usize(out, low.index());
-                        put_usize(out, high.index());
+                        put_byte(out, 1)?;
+                        put_usize(out, low.index())?;
+                        put_usize(out, high.index())?;
                     }
                 }
             }
         }
-        self.statistics.encode(out);
-        put_usize(out, self.graphs.len());
+        self.statistics.encode(out)?;
+        put_usize(out, self.graphs.len())?;
         for graph in &self.graphs {
-            put_usize(out, graph.index());
+            put_usize(out, graph.index())?;
         }
         for vector in [
             &self.subject,
@@ -82,7 +85,7 @@ impl PageSummary {
             &self.graph_reifier_rows,
             &self.graph_annotation_rows,
         ] {
-            put_vector(out, vector);
+            put_vector(out, vector)?;
         }
         for rows in [
             self.default_base_rows,
@@ -90,8 +93,9 @@ impl PageSummary {
             self.default_annotation_rows,
             self.digest,
         ] {
-            put_varint(out, rows);
+            put_varint(out, rows)?;
         }
+        Ok(())
     }
 
     /// Read a summary written by [`Self::encode`] for a page of `term_count` terms.
