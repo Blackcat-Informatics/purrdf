@@ -21,3 +21,8 @@
 
 - Model events are dynamically dispatched. A codec's storage and work costs
   depend on its wire format and materialization policy.
+- The XML reader projects Lex's depth-bounded document into a flat model
+  event sequence. The writer stages model values so attributes can precede
+  content in XML even when an application emits fields in another order.
+  The model storage ceiling covers these buffers, and the writer sends
+  escaped value fragments directly to the caller's sink.

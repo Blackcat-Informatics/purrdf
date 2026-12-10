@@ -897,7 +897,7 @@ pub fn find_first_json_string_special(bytes: &[u8]) -> Option<usize> {
 /// because §2.11 would normalize it away; and, inside a double-quoted
 /// attribute, `"`, TAB and LINE FEED, because §3.3.3 would normalize the two
 /// whitespace scalars to SPACE. This is the replacement set of the workspace's
-/// XML escaper (`purrdf_core::xml_escape`), which the SPARQL results XML writer
+/// XML escaper (`purrdf_lex::xml::escape`), which the SPARQL results XML writer
 /// delegates to, written as ranges.
 const XML_REFERENCED_RANGES: &[ScalarRange] = &[
     (0x09, 0x0A), // TAB, LINE FEED (attribute context)
@@ -1041,7 +1041,7 @@ const _: () = {
 ///
 /// * **replace** — `&`, `<`, `>` and CARRIAGE RETURN in both contexts; `"`,
 ///   TAB and LINE FEED in an attribute (XML 1.0 §2.4, §2.11, §3.3.3). This is
-///   the replacement set of `purrdf_core::xml_escape`, the escaper the SPARQL
+///   the replacement set of `purrdf_lex::xml::escape`, the escaper the SPARQL
 ///   results XML writer delegates to. A character-data caller that reaches a
 ///   `"`, TAB or LINE FEED copies it and scans on.
 /// * **check** — every byte that can begin a scalar outside XML 1.0 §2.2 `[2]`

@@ -17,6 +17,9 @@ XML readers. Module detail is in the [crate README](README.md).
   escapes need no allocation.
 - **Streaming Unicode.** `unicode::is_nfc` streams the NFC against the input
   rather than building the normalized string.
+- **XML egress.** `xml::escape::push_into` validates a value before emitting
+  any bytes, and writes its clean runs without an allocation. Values with
+  more references than fit in a small stack array rescan only the tail.
 - **No `unsafe` in this crate's scanners or readers, and it builds for
   `wasm32-unknown-unknown`.**
 
