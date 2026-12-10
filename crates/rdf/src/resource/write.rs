@@ -1,0 +1,408 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+use std::{borrow::Cow, sync::Arc};
+
+use purrdf_core::{
+    DatasetView, GraphMatch, GraphSelector, RdfDataset, RdfDatasetBuilder, RecordKind,
+    RecordValues, TermId, TermValue,
+    backend::TermFactory,
+    collections::{ListVocab, try_build_rdf_list},
+    ir::NativeBuildError,
+};
+use purrdf_iri::vocab::rdf;
+
+use super::{
+    Cardinality, Fault, Field, FieldFault, ListSpine, Mapping, ResourceModel, ResourceRef,
+    ResourceTerm, StatementLayer, push, validate_resource,
+};
+
+/// A write of the declared fields. Values are staged until the complete model
+/// and graph are ready for native construction.
+pub struct ResourceWriter<'a> {
+    mapping: &'a Mapping<'a>,
+    subject: &'a TermValue,
+    graph: &'a GraphSelector,
+    fields: Vec<Option<Vec<TermValue>>>,
+}
+
+purrdf_hash::debug_non_exhaustive!(ResourceWriter<'_> { subject, graph });
+
+/// Write a typed resource and its statement layer into a fresh native dataset.
+///
+/// The list cell factory supplies an IRI or scoped blank for each ordered
+/// member. The cell must be new to the selected graph, including terms supplied
+/// by other fields and statement-layer rows. A retained list spine is replayed
+/// from its original identities and must still match the mapped list values.
+/// A reifier's assertion observation must match the final ordinary rows.
+/// It does not add or remove any ordinary row.
+///
+/// # Errors
+/// Refuses invalid mappings, fields, statement records, list cells or native
+/// builder admission, including a mismatched assertion observation. No
+/// partially built dataset is returned.
+pub fn write_resource<T: ResourceModel>(
+    mapping: &Mapping<'_>,
+    reference: &ResourceRef<T>,
+    value: &T,
+    statements: &StatementLayer,
+    mut list_cell: impl FnMut(&Field<'_>, usize) -> Result<TermValue, Fault>,
+) -> Result<Arc<RdfDataset>, Fault> {
+    reference.check_class(mapping)?;
+    if let Some(layer) = &statements.lists
+        && (&layer.subject != reference.subject() || &layer.graph != reference.graph())
+    {
+        return Err(Fault::Mapping(
+            "retained list spines belong to another resource",
+        ));
+    }
+    let mut fields = Vec::new();
+    for _ in mapping.fields() {
+        push(&mut fields, None)?;
+    }
+    let mut writer = ResourceWriter {
+        mapping,
+        subject: reference.subject(),
+        graph: reference.graph(),
+        fields,
+    };
+    value.write(&mut writer)?;
+    if let Some(index) = writer.fields.iter().position(Option::is_none) {
+        return Err(writer.field_fault(&mapping.fields()[index], FieldFault::Binding));
+    }
+
+    let mut builder = RdfDatasetBuilder::new();
+    let graph_value = match reference.graph() {
+        GraphSelector::Default => None,
+        GraphSelector::Named(graph) => Some(graph),
+        GraphSelector::Any => return Err(Fault::Mapping("resource graph must be exact")),
+    };
+    let graph = graph_value
+        .map(|term| builder.intern_value(term))
+        .transpose()?;
+    if let Some(graph) = graph {
+        builder.declare_named_graph(graph)?;
+    }
+    let subject = builder.intern_value(reference.subject())?;
+    let type_predicate = builder.intern_iri(rdf::TYPE)?;
+    let class = builder.intern_iri(mapping.class())?;
+    builder.push_quad(subject, type_predicate, class, graph)?;
+
+    write_statements(
+        &mut builder,
+        statements,
+        mapping,
+        reference.subject(),
+        graph_value,
+    )?;
+    let staged = stage_fields(&mut builder, &writer, statements)?;
+    let list_vocab = mapping
+        .fields()
+        .iter()
+        .any(|field| field.cardinality == Cardinality::List)
+        .then(|| intern_list_vocabulary(&mut builder))
+        .transpose()?;
+    for (field, staged) in mapping.fields().iter().zip(staged) {
+        if field.cardinality != Cardinality::List {
+            for object in staged.objects {
+                builder.push_quad(subject, staged.predicate, object, graph)?;
+            }
+            continue;
+        }
+        let Some(vocab) = &list_vocab else {
+            return Err(Fault::Mapping("list vocabulary was not staged"));
+        };
+        let cells = match staged.retained_cells {
+            Some(cells) => cells,
+            None => fresh_cells(
+                &mut builder,
+                &writer,
+                field,
+                staged.objects.len(),
+                &mut list_cell,
+            )?,
+        };
+        let head = try_build_rdf_list(
+            staged.objects,
+            vocab,
+            |index| Ok::<_, Fault>(cells[index]),
+            |s, p, o| Ok(builder.push_quad(s, p, o, graph)?),
+        )?;
+        builder.push_quad(subject, staged.predicate, head, graph)?;
+    }
+    let dataset = builder
+        .validate()
+        .map_err(NativeBuildError::from)?
+        .freeze()?;
+    check_assertions(&dataset, statements, graph_value)?;
+    Ok(dataset)
+}
+
+fn intern_list_vocabulary(builder: &mut RdfDatasetBuilder) -> Result<ListVocab<TermId>, Fault> {
+    Ok(ListVocab {
+        first: builder.intern_iri(rdf::FIRST)?,
+        rest: builder.intern_iri(rdf::REST)?,
+        nil: builder.intern_iri(rdf::NIL)?,
+    })
+}
+
+fn check_assertions(
+    dataset: &RdfDataset,
+    statements: &StatementLayer,
+    graph: Option<&TermValue>,
+) -> Result<(), Fault> {
+    if statements.reifications.is_empty() {
+        return Ok(());
+    }
+    let lookup = |value: &TermValue| {
+        dataset.term_id_by_value(value).ok_or(Fault::Mapping(
+            "native construction lost a term of a reification",
+        ))
+    };
+    let graph = match graph {
+        Some(term) => GraphMatch::Named(lookup(term)?),
+        None => GraphMatch::Default,
+    };
+    for (binding, reification) in statements.reifications.iter().enumerate() {
+        let (s, p, o) = target(&reification.binding)?;
+        let actual = dataset
+            .quads_for_pattern(Some(lookup(s)?), Some(lookup(p)?), Some(lookup(o)?), graph)
+            .next()
+            .is_some();
+        if reification.asserted != actual {
+            return Err(Fault::AssertionStatus {
+                binding,
+                supplied: reification.asserted,
+                actual,
+            });
+        }
+    }
+    Ok(())
+}
+
+struct StagedField {
+    predicate: TermId,
+    objects: Vec<TermId>,
+    retained_cells: Option<Vec<TermId>>,
+}
+
+fn stage_fields(
+    builder: &mut RdfDatasetBuilder,
+    writer: &ResourceWriter<'_>,
+    statements: &StatementLayer,
+) -> Result<Vec<StagedField>, Fault> {
+    let mut staged = Vec::new();
+    for (field, values) in writer.mapping.fields().iter().zip(&writer.fields) {
+        let Some(values) = values else {
+            return Err(writer.field_fault(field, FieldFault::Binding));
+        };
+        let predicate = builder.intern_iri(field.predicate)?;
+        let mut objects = Vec::new();
+        for value in values {
+            push(&mut objects, builder.intern_value(value)?)?;
+        }
+        let retained_cells = statements
+            .list_spines()
+            .iter()
+            .find(|spine| spine.field == field.name)
+            .map(|spine| retain_cells(builder, writer, field, spine, values))
+            .transpose()?;
+        push(
+            &mut staged,
+            StagedField {
+                predicate,
+                objects,
+                retained_cells,
+            },
+        )?;
+    }
+    for spine in statements.list_spines() {
+        writer.mapping.field(spine.field)?;
+    }
+    Ok(staged)
+}
+
+fn retain_cells(
+    builder: &mut RdfDatasetBuilder,
+    writer: &ResourceWriter<'_>,
+    field: &Field<'_>,
+    spine: &ListSpine,
+    values: &[TermValue],
+) -> Result<Vec<TermId>, Fault> {
+    if field.cardinality != Cardinality::List
+        || field.predicate != spine.predicate
+        || values.len() != spine.cells.len()
+        || values
+            .iter()
+            .zip(&spine.cells)
+            .any(|(value, cell)| value != &cell.member)
+    {
+        return Err(writer.field_fault(field, FieldFault::ListIdentity));
+    }
+    let mut cells = Vec::new();
+    for cell in &spine.cells {
+        push(&mut cells, builder.intern_value(&cell.identity)?)?;
+    }
+    Ok(cells)
+}
+
+fn fresh_cells(
+    builder: &mut RdfDatasetBuilder,
+    writer: &ResourceWriter<'_>,
+    field: &Field<'_>,
+    count: usize,
+    list_cell: &mut impl FnMut(&Field<'_>, usize) -> Result<TermValue, Fault>,
+) -> Result<Vec<TermId>, Fault> {
+    let mut cells = Vec::new();
+    for index in 0..count {
+        let cell = list_cell(field, index)?;
+        if validate_resource(&cell).is_err() {
+            return Err(writer.field_fault(field, FieldFault::ListCell));
+        }
+        let before = builder.term_count();
+        let id = builder.intern_value(&cell)?;
+        if before == builder.term_count() {
+            return Err(writer.field_fault(field, FieldFault::ListCell));
+        }
+        push(&mut cells, id)?;
+    }
+    Ok(cells)
+}
+
+fn write_statements(
+    builder: &mut RdfDatasetBuilder,
+    statements: &StatementLayer,
+    mapping: &Mapping<'_>,
+    subject: &TermValue,
+    graph: Option<&TermValue>,
+) -> Result<(), Fault> {
+    for reification in &statements.reifications {
+        validate_binding(&reification.binding, statements, mapping, subject, graph)?;
+        builder.push_record(&reification.binding)?;
+    }
+    for annotation in &statements.annotations {
+        if annotation.kind != RecordKind::Annotation
+            || annotation.quad.g.as_ref() != graph
+            || !statements
+                .reifications
+                .iter()
+                .any(|r| r.binding.quad.s == annotation.quad.s)
+        {
+            return Err(Fault::Mapping(
+                "annotation is not attached to a selected reifier",
+            ));
+        }
+        builder.push_record(annotation)?;
+    }
+    Ok(())
+}
+
+impl ResourceWriter<'_> {
+    /// Write the mandatory scalar of a declared field.
+    ///
+    /// # Errors
+    /// Refuses an incompatible field or value, duplicate write or storage failure.
+    pub fn scalar<V: ResourceTerm>(&mut self, name: &'static str, value: &V) -> Result<(), Fault> {
+        self.put(name, Cardinality::Scalar, core::iter::once(value))
+    }
+
+    /// Write zero or one value of a declared optional field.
+    ///
+    /// # Errors
+    /// Refuses an incompatible field or value, duplicate write or storage failure.
+    pub fn optional<V: ResourceTerm>(
+        &mut self,
+        name: &'static str,
+        value: Option<&V>,
+    ) -> Result<(), Fault> {
+        self.put(name, Cardinality::Optional, value)
+    }
+
+    /// Write an unordered set. The native dataset collapses duplicate terms.
+    ///
+    /// # Errors
+    /// Refuses an incompatible field or value, duplicate write or storage failure.
+    pub fn set<V: ResourceTerm>(&mut self, name: &'static str, values: &[V]) -> Result<(), Fault> {
+        self.put(name, Cardinality::Set, values)
+    }
+
+    /// Write an ordered RDF list, keeping duplicate members.
+    ///
+    /// # Errors
+    /// Refuses an incompatible field or value, duplicate write or storage failure.
+    pub fn list<V: ResourceTerm>(&mut self, name: &'static str, values: &[V]) -> Result<(), Fault> {
+        self.put(name, Cardinality::List, values)
+    }
+
+    fn put<'value, V: ResourceTerm + 'value>(
+        &mut self,
+        name: &'static str,
+        cardinality: Cardinality,
+        values: impl IntoIterator<Item = &'value V>,
+    ) -> Result<(), Fault> {
+        let (index, field) = self.mapping.field(name)?;
+        if field.cardinality != cardinality {
+            return Err(self.field_fault(field, FieldFault::Accessor));
+        }
+        if self.fields[index].is_some() {
+            return Err(self.field_fault(field, FieldFault::Binding));
+        }
+        let mut prepared = Vec::new();
+        for value in values {
+            let term = value
+                .to_term(field.value, self.graph)
+                .map_err(|error| self.field_fault(field, FieldFault::Value(error)))?;
+            let term = match term {
+                Cow::Borrowed(term) => term.try_clone()?,
+                Cow::Owned(term) => term,
+            };
+            push(&mut prepared, term)?;
+        }
+        self.fields[index] = Some(prepared);
+        Ok(())
+    }
+
+    fn field_fault(&self, field: &Field<'_>, kind: FieldFault) -> Fault {
+        Fault::field(self.subject, self.graph, field, kind)
+    }
+}
+
+fn validate_binding(
+    binding: &RecordValues,
+    statements: &StatementLayer,
+    mapping: &Mapping<'_>,
+    subject: &TermValue,
+    graph: Option<&TermValue>,
+) -> Result<(), Fault> {
+    let (s, p, o) = target(binding)?;
+    let TermValue::Iri(predicate) = p else {
+        return Err(Fault::Mapping("reifier target predicate must be an IRI"));
+    };
+    let class_assertion =
+        predicate == rdf::TYPE && matches!(o, TermValue::Iri(class) if class == mapping.class());
+    let mapped = s == subject
+        && (class_assertion
+            || mapping
+                .fields()
+                .iter()
+                .any(|field| field.predicate == predicate));
+    let spine = matches!(predicate.as_str(), rdf::FIRST | rdf::REST)
+        && statements
+            .list_spines()
+            .iter()
+            .any(|spine| spine.cells.iter().any(|cell| &cell.identity == s));
+    if binding.kind != RecordKind::Reifier || binding.quad.g.as_ref() != graph || !(mapped || spine)
+    {
+        return Err(Fault::Mapping(
+            "reifier target is outside the selected resource fields",
+        ));
+    }
+    Ok(())
+}
+
+fn target(binding: &RecordValues) -> Result<(&TermValue, &TermValue, &TermValue), Fault> {
+    let TermValue::Triple { s, p, o } = &binding.quad.o else {
+        return Err(Fault::Mapping("reifier must describe a triple term"));
+    };
+    Ok((s, p, o))
+}

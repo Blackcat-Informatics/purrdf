@@ -2809,9 +2809,9 @@ impl RdfDatasetBuilder {
         }
     }
 
-    /// The number of distinct interned terms. Used by validation (the ID-reference
-    /// bound) and as the frozen dataset's term count.
-    pub(crate) fn term_count(&self) -> usize {
+    /// Number of distinct terms currently interned, including terms not used in a row.
+    #[must_use]
+    pub fn term_count(&self) -> usize {
         self.interner.term_count()
     }
 

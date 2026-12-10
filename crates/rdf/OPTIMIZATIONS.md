@@ -34,6 +34,10 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
 - **Reuse a compiled JSON-LD context.** `CompiledJsonLdContext::compile` once, then
   `serialize_dataset_to_jsonld_with_context(&view, &context)` across many
   datasets (documented as the allocation-light overload).
+- **Typed resource reads.** `resource::read_resource` uses the view's native
+  graph and pattern operations without freezing the view or serializing it.
+  Reading one resource owns its field values and statement layer. Writing
+  stages complete fields and freezes a fresh dataset.
 - **Governed parsing.** `parse_dataset_controlled` parses Turtle 1.2 or TriG
   under an `Admission` and a `Progress` for caller-owned storage, work and stop
   authority. It refuses every other format and always retains the source
