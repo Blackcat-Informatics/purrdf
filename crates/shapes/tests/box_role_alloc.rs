@@ -122,7 +122,7 @@ mod roles;
 
 use std::sync::Arc;
 
-use measured::{assert_parallel_path_is_reachable, measure};
+use measured::{assert_parallel_path_is_reachable, measure, warm_every_worker};
 use roles::role_iris;
 
 use purrdf_alloc_probe::CountingAllocator;
@@ -431,6 +431,7 @@ fn a_box_role_vocabulary_adds_no_allocation_to_the_conforming_path() {
             // the default pool, the class-membership index and the allocator's
             // arenas are first-touch lazies, and charging them to whichever
             // measurement ran first would make this a statement about start-up.
+            warm_every_worker(|| drop(fixture.validate_conforming(configured, 1)));
             drop(fixture.validate_conforming(configured, focus_nodes));
             let (report, sample) = measure(|| fixture.validate_conforming(configured, focus_nodes));
             drop(report);

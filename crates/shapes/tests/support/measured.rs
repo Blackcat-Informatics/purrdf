@@ -94,6 +94,24 @@ pub fn assert_parallel_path_is_reachable() {
     );
 }
 
+/// Run `warm` once on every pool worker, twice, before a measured window opens.
+///
+/// A worker that has never run a per-thread cache allocates it on first use. A
+/// warm-up on the calling thread, or on whichever workers a chunk plan happens to
+/// schedule, leaves some workers cold, so the figure then depends on scheduling.
+/// [`purrdf_par::broadcast`] runs the closure on every thread of the pool, and the
+/// second pass covers state that a first sighting only builds (a per-worker memo
+/// that builds on its second use). `warm` should validate a single focus node so
+/// each invocation stays serial on the worker that runs it.
+///
+/// This changes which threads are warm before the window opens. It does not change
+/// anything counted once the window is open.
+pub fn warm_every_worker(warm: impl Fn() + Sync) {
+    for _ in 0..2 {
+        purrdf_par::broadcast(|_| warm()).expect("broadcast runs from outside every plan");
+    }
+}
+
 /// Whether `attrs` carries a bare `#[test]` attribute.
 ///
 /// Matches by attribute PATH, not by scanning the source text for the word

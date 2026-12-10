@@ -38,6 +38,7 @@ mod reifier_index;
 use reifier_index::ReifierIndex;
 
 use purrdf_lex::cbor::{self, BorrowedItem, Value, ValueRef};
+mod admission;
 mod encoded_frame;
 pub mod indexed;
 mod replay;
@@ -128,6 +129,14 @@ pub fn public_blob_digest(value: &Value) -> Option<String> {
 /// bytes" from "the container is corrupt" without parsing the detail string.
 /// Only a sink that supplies a blob byte limit can provoke it.
 pub const BLOB_BUDGET_DIAGNOSTIC: &str = "BlobBudget";
+
+/// Diagnostic code for caller scratch storage that failed during whole-read
+/// admission.
+///
+/// The diagnostic carries the original storage failure as its native cause and
+/// has no frame index. It is distinct from `DamagedFrame`: the container is not
+/// at fault, and the read stopped before any other sink callback.
+pub const SCRATCH_FAILURE_DIAGNOSTIC: &str = "ScratchStorageFailure";
 
 /// Diagnostic code for a whole non-blob frame refused by a caller-supplied
 /// byte ceiling.
@@ -450,7 +459,11 @@ pub trait StreamingSink {
         None
     }
     /// Supply provisional replay storage for bounded transformed-frame decoding.
-    /// A supplied failure is fatal; it never selects resident fallback storage.
+    /// The reader calls this once per transformed non-blob frame in each pass,
+    /// and the whole-read limit entry points make an admission pass before the
+    /// fold. A supplied failure, at open or while the frame is spooled, is
+    /// reported with its native cause and never selects resident fallback
+    /// storage; the admission pass stops on it before the real drive runs.
     fn frame_scratch(&mut self) -> Option<std::io::Result<Box<dyn cbor::ReplayStorage>>> {
         None
     }
@@ -990,8 +1003,7 @@ impl Folder<'_, '_, '_> {
             self.h_blob_frame(frame, index, data);
             return;
         }
-        if ftype == "snapshot"
-            && self.content_key.is_none()
+        if self.content_key.is_none()
             && let Some(Value::Array(ids)) = map_get(frame, "x")
             && !ids.is_empty()
             && let Some(scratch) = self
@@ -999,7 +1011,7 @@ impl Folder<'_, '_, '_> {
                 .as_deref_mut()
                 .and_then(StreamingSink::frame_scratch)
         {
-            if let Err(error) = self.spool_snapshot(frame, index, data, ids, scratch) {
+            if let Err(error) = self.spool_frame(frame, ftype, index, data, ids, scratch) {
                 self.failed_payload(frame, ftype, index, error);
             }
             return;
@@ -2494,6 +2506,15 @@ pub fn read_to_sink_with_options(
 /// The returned usage belongs to the complete accepted drive. A refusal stops
 /// before finalizing the active segment and returns no partial result.
 ///
+/// A sink that supplies [`StreamingSink::frame_scratch`] has the whole-read
+/// admission pass spool transformed frames to that scratch. If the scratch fails
+/// there, at open or while in use, the failure is not a limit refusal and this
+/// function returns `Ok`: the read stops before the real drive, the sink's
+/// [`StreamingSink::diagnostic`] receives one [`SCRATCH_FAILURE_DIAGNOSTIC`]
+/// diagnostic carrying the original failure as its native cause, and the result
+/// holds only that diagnostic. No other sink callback fires. A caller must treat
+/// a non-empty `diagnostics` list in the result as a failed read.
+///
 /// # Errors
 /// Returns the first typed whole-read resource refusal.
 pub fn read_to_sink_with_limits(
@@ -2504,7 +2525,20 @@ pub fn read_to_sink_with_limits(
 ) -> Result<(StreamingReadResult, GtsReadUsage), GtsReadLimitError> {
     let limits = limits_for_sink(limits, sink);
     with_stable_content_keys(options, |options| {
-        let (_, envelope) = check_read_limits_with_envelope(data, options, limits)?;
+        let admitted =
+            admission::check_read_limits_with_envelope(data, options, limits, Some(&mut *sink))?;
+        if let Some(failure) = admitted.scratch_failure {
+            let diagnostic = failure.diagnostic();
+            sink.diagnostic(&diagnostic);
+            return Ok((
+                StreamingReadResult {
+                    diagnostics: vec![diagnostic],
+                    ..StreamingReadResult::default()
+                },
+                admitted.usage,
+            ));
+        }
+        let envelope = admitted.envelope;
         let (result, mut usage, mut error) =
             read_to_sink_limited_with_envelope(data, options, limits, sink, envelope.work);
         merge_envelope_shape(&mut usage, envelope);
@@ -2566,28 +2600,8 @@ pub fn check_read_limits(
     options: ReadOptions<'_>,
     limits: GtsReadLimits,
 ) -> Result<GtsReadUsage, GtsReadLimitError> {
-    check_read_limits_with_envelope(data, options, limits).map(|(usage, _)| usage)
-}
-
-fn check_read_limits_with_envelope(
-    data: &[u8],
-    options: ReadOptions<'_>,
-    limits: GtsReadLimits,
-) -> Result<(GtsReadUsage, GtsReadUsage), GtsReadLimitError> {
-    let envelope = check_sequence_envelope(data, limits)?;
-    struct Preflight;
-    impl StreamingSink for Preflight {}
-    let mut sink = Preflight;
-    let (_, mut usage, mut error) =
-        read_to_sink_limited_with_envelope(data, options, limits, &mut sink, envelope.work);
-    merge_envelope_shape(&mut usage, envelope);
-    if let Some(error) = error.as_mut() {
-        merge_envelope_shape(&mut error.usage, envelope);
-    }
-    match error {
-        Some(error) => Err(error),
-        None => Ok((usage, envelope)),
-    }
+    admission::check_read_limits_with_envelope(data, options, limits, None)
+        .map(|admitted| admitted.usage)
 }
 
 fn merge_envelope_shape(usage: &mut GtsReadUsage, envelope: GtsReadUsage) {
@@ -2758,7 +2772,10 @@ fn read_to_sink_with_dictionary_inner(
 ///
 /// # Errors
 /// Returns the first whole-read refusal as a dictionary limit, followed by the
-/// original dictionary storage, admission and cancellation failures.
+/// original dictionary storage, admission and cancellation failures. A failure
+/// of the sink's frame scratch during admission is returned as
+/// [`DictionaryError::Io`] with the original failure as its source, before any
+/// sink callback or storage mutation.
 pub fn read_to_sink_with_dictionary_and_limits(
     data: &[u8],
     options: ReadOptions<'_>,
@@ -2768,8 +2785,17 @@ pub fn read_to_sink_with_dictionary_and_limits(
 ) -> Result<StreamingReadResult, DictionaryError> {
     let read_limits = limits_for_sink(read_limits, sink);
     with_stable_content_keys(options, |options| {
-        let (_, envelope) = check_read_limits_with_envelope(data, options, read_limits)
-            .map_err(|error| dictionary_read_limit(&error))?;
+        let admitted = admission::check_read_limits_with_envelope(
+            data,
+            options,
+            read_limits,
+            Some(&mut *sink),
+        )
+        .map_err(|error| dictionary_read_limit(&error))?;
+        if let Some(failure) = &admitted.scratch_failure {
+            return Err(failure.dictionary_error());
+        }
+        let envelope = admitted.envelope;
         let mut limiter = read_limits::ReadLimiter::with_admitted_envelope(
             sink,
             read_limits,

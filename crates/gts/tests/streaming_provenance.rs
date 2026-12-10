@@ -143,11 +143,61 @@ struct OrderingSink {
     leases: Vec<TermLease>,
     refuse_scratch: bool,
     replay_scratch: bool,
+    scratch_opened: usize,
+    fail_first_scratch: bool,
+    scratch_fault: Option<&'static str>,
+    diagnostics: Vec<purrdf_gts::model::Diagnostic>,
     refuse_in_frame: Option<(&'static str, Arc<std::sync::atomic::AtomicBool>)>,
 }
 
 #[derive(Default)]
 struct LocalReplay(std::io::Cursor<Vec<u8>>);
+
+/// Replay storage whose one named operation fails.
+struct FaultyReplay {
+    inner: LocalReplay,
+    fault: &'static str,
+}
+impl FaultyReplay {
+    fn check(&self, operation: &str) -> std::io::Result<()> {
+        if self.fault == operation {
+            Err(std::io::Error::other(format!("{operation} fault")))
+        } else {
+            Ok(())
+        }
+    }
+}
+impl std::io::Read for FaultyReplay {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        self.check("read")?;
+        self.inner.read(bytes)
+    }
+}
+impl std::io::Write for FaultyReplay {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.check("write")?;
+        if self.fault == "zero-write" {
+            return Ok(0);
+        }
+        self.inner.write(bytes)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.check("flush")?;
+        self.inner.flush()
+    }
+}
+impl std::io::Seek for FaultyReplay {
+    fn seek(&mut self, position: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.check("seek")?;
+        self.inner.seek(position)
+    }
+}
+impl purrdf_lex::cbor::ReplayStorage for FaultyReplay {
+    fn finish(&mut self) -> std::io::Result<()> {
+        self.check("finish")?;
+        Ok(())
+    }
+}
 impl std::io::Read for LocalReplay {
     fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
         std::io::Read::read(&mut self.0, bytes)
@@ -183,6 +233,16 @@ impl StreamingSink for OrderingSink {
         &mut self,
     ) -> Option<std::io::Result<Box<dyn purrdf_lex::cbor::ReplayStorage>>> {
         if self.replay_scratch {
+            self.scratch_opened += 1;
+            if let Some(fault) = self.scratch_fault {
+                return Some(Ok(Box::new(FaultyReplay {
+                    inner: LocalReplay::default(),
+                    fault,
+                })));
+            }
+            if self.fail_first_scratch && self.scratch_opened == 1 {
+                return Some(Err(std::io::Error::other("transient scratch failure")));
+            }
             return Some(Ok(Box::new(LocalReplay::default())));
         }
         self.refuse_scratch.then(|| {
@@ -228,6 +288,17 @@ impl StreamingSink for OrderingSink {
     }
     fn opaque(&mut self, segment_index: u64, _opaque: &OpaqueNode) {
         self.log.push(format!("opaque:{segment_index}"));
+    }
+    fn diagnostic(&mut self, diagnostic: &purrdf_gts::model::Diagnostic) {
+        self.diagnostics.push(diagnostic.clone());
+    }
+    fn suppression(&mut self, segment_index: u64, suppression: &purrdf_gts::model::Suppression) {
+        self.log.push(format!(
+            "suppression:{segment_index}:{}:{:?}:{:?}",
+            suppression.targets.len(),
+            suppression.reason,
+            suppression.by
+        ));
     }
 }
 
@@ -1190,4 +1261,359 @@ fn frame_event_precedes_its_own_row_events_for_every_frame() {
         "unexpected trailing events after the last frame's rows: {:?}",
         sink.log
     );
+}
+
+/// Every transformed frame kind folds identically through caller scratch and
+/// resident decoding: the same event log, diagnostics and segment metadata.
+///
+/// Terms, quads, reifies and annot spool row by row; meta, suppress, index,
+/// opaque and an unknown kind spool and then materialize the value they keep.
+/// A suppression changes the dataset, so the comparison also requires the
+/// event to arrive and the suppression to be recorded.
+#[test]
+fn every_transformed_frame_kind_folds_the_same_through_scratch_and_resident() {
+    use purrdf_gts::writer::FrameOptions;
+    use purrdf_lex::cbor::Value;
+
+    let mut plain = Writer::new("rdf12");
+    plain.add_terms(&[
+        Term::iri("https://example.org/s"),
+        Term::iri("https://example.org/p"),
+        Term::iri("https://example.org/o"),
+    ]);
+    plain.add_quads(&[(0, 1, 2, None)]);
+    plain.add_reifies(&[(0, (0, 1, 2), None)]);
+    plain.add_annot(&[(0, 1, 2, None)]);
+    plain.add_meta(Value::Map(vec![("title".into(), "chunked".into())]));
+    plain.add_suppress(
+        vec![Value::Map(vec![("quad".into(), 0.into())])],
+        Some("withdrawn"),
+        None,
+    );
+    plain.add_frame(
+        "index",
+        Some(Value::Map(vec![
+            ("count".into(), 1.into()),
+            ("head".into(), Value::Bytes(vec![7; 32])),
+            ("mmr".into(), Value::Bytes(vec![0; 32])),
+        ])),
+        None,
+        None,
+        None,
+    );
+    plain.add_frame(
+        "opaque",
+        Some(Value::Map(vec![
+            ("id".into(), Value::Bytes(vec![1, 2, 3])),
+            ("type".into(), "sealed".into()),
+            ("reason".into(), "no-key".into()),
+        ])),
+        None,
+        None,
+        None,
+    );
+    plain.add_frame(
+        "zz-unknown",
+        Some(Value::Map(vec![("any".into(), 1.into())])),
+        None,
+        None,
+        None,
+    );
+    let (items, torn) = purrdf_gts::wire::iter_items(&plain.into_bytes());
+    assert!(torn.is_none());
+    let rebuild = |transform: bool| {
+        let mut writer = Writer::new("rdf12");
+        for (_, frame) in items.iter().skip(1) {
+            let Value::Map(entries) = frame else {
+                panic!("frame map");
+            };
+            let kind = purrdf_gts::wire::map_get(entries, "t")
+                .and_then(Value::as_text)
+                .expect("frame type");
+            writer
+                .add_frame_with_options(
+                    kind,
+                    FrameOptions {
+                        payload: purrdf_gts::wire::map_get(entries, "d").cloned(),
+                        transform: if transform {
+                            vec!["zstd".into()]
+                        } else {
+                            Vec::new()
+                        },
+                        ..FrameOptions::default()
+                    },
+                )
+                .expect("frame");
+        }
+        writer.into_bytes()
+    };
+    let frames = items.len() - 1;
+    let transformed = rebuild(true);
+
+    let mut resident_sink = OrderingSink::default();
+    let resident = read_to_sink(&transformed, false, None, &mut resident_sink);
+    let mut spooled_sink = OrderingSink {
+        replay_scratch: true,
+        ..OrderingSink::default()
+    };
+    let spooled = read_to_sink(&transformed, false, None, &mut spooled_sink);
+
+    assert_eq!(resident_sink.scratch_opened, 0);
+    assert_eq!(
+        spooled_sink.scratch_opened, frames,
+        "each transformed frame opens exactly one scratch"
+    );
+    assert_eq!(spooled_sink.log, resident_sink.log);
+    assert!(
+        spooled_sink
+            .log
+            .iter()
+            .any(|event| event.starts_with("suppression:0:1:Some(\"withdrawn\")")),
+        "the suppression reaches the sink: {:?}",
+        spooled_sink.log
+    );
+    assert_eq!(
+        spooled
+            .diagnostics
+            .iter()
+            .map(|d| (&d.code, &d.detail, d.frame_index))
+            .collect::<Vec<_>>(),
+        resident
+            .diagnostics
+            .iter()
+            .map(|d| (&d.code, &d.detail, d.frame_index))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        spooled
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "UnknownFrameType"),
+        "the unknown kind is reported: {:?}",
+        spooled.diagnostics
+    );
+    assert!(
+        spooled
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "IndexMmrError"),
+        "the index frame's mmr is checked: {:?}",
+        spooled.diagnostics
+    );
+    assert_eq!(spooled.segment_meta, resident.segment_meta);
+    assert!(
+        spooled.segment_meta[0]
+            .iter()
+            .any(|(key, value)| key == "title" && value.as_text() == Some("chunked")),
+        "meta frame content is folded"
+    );
+    // The same read of the untransformed source is the oracle for both.
+    let mut plain_sink = OrderingSink::default();
+    let oracle = read_to_sink(&rebuild(false), false, None, &mut plain_sink);
+    assert_eq!(spooled.segment_meta, oracle.segment_meta);
+    let graph = purrdf_gts::reader::read(&transformed, false, None);
+    assert_eq!(graph.suppressions.len(), 1);
+}
+
+/// A transformed frame whose decoded bytes are not one CBOR item is reported
+/// with the same diagnostic code and frame index through scratch as resident.
+/// The detail text comes from the decoder that met the bytes and may differ.
+#[test]
+fn malformed_transformed_cbor_keeps_its_diagnostic_code_through_scratch() {
+    use purrdf_gts::writer::FrameOptions;
+
+    let mut writer = Writer::new("rdf12");
+    writer
+        .add_frame_with_options(
+            "terms",
+            FrameOptions {
+                // A map header promising one pair, then nothing.
+                raw: Some(vec![0xa1]),
+                transform: vec!["zstd".into()],
+                ..FrameOptions::default()
+            },
+        )
+        .expect("malformed transformed frame");
+    let bytes = writer.into_bytes();
+    let resident = read_to_sink(&bytes, false, None, &mut OrderingSink::default());
+    let mut sink = OrderingSink {
+        replay_scratch: true,
+        ..OrderingSink::default()
+    };
+    let spooled = read_to_sink(&bytes, false, None, &mut sink);
+    assert_eq!(sink.scratch_opened, 1);
+    let keys = |result: &purrdf_gts::reader::StreamingReadResult| {
+        result
+            .diagnostics
+            .iter()
+            .map(|d| (d.code.clone(), d.frame_index))
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        !keys(&resident).is_empty(),
+        "the malformed frame is reported"
+    );
+    assert_eq!(keys(&spooled), keys(&resident));
+}
+
+fn two_term_snapshot() -> Vec<u8> {
+    use purrdf_gts::writer::FrameOptions;
+    use purrdf_lex::cbor::Value;
+
+    let term = |iri: &str| Value::Map(vec![("k".into(), 0.into()), ("v".into(), iri.into())]);
+    let mut writer = Writer::new("rdf12");
+    writer
+        .add_frame_with_options(
+            "snapshot",
+            FrameOptions {
+                payload: Some(Value::Map(vec![(
+                    "terms".into(),
+                    Value::Array(vec![
+                        term("https://example.org/a"),
+                        term("https://example.org/b"),
+                    ]),
+                )])),
+                transform: vec!["zstd".into()],
+                ..FrameOptions::default()
+            },
+        )
+        .expect("snapshot");
+    writer.into_bytes()
+}
+
+/// A scratch that fails to open during admission stops the read before any
+/// callback, even though the same scratch would open for the real drive.
+///
+/// With terms limited to one, a read that skipped the failed frame in admission
+/// would deliver the first term and then refuse the second. The neighbour with
+/// a working scratch imports both terms under an adequate limit.
+#[test]
+fn a_transient_scratch_failure_in_admission_publishes_no_callbacks() {
+    let bytes = two_term_snapshot();
+    let mut limits = GtsReadLimits::UNBOUNDED;
+    limits.terms = 1;
+
+    let mut sink = OrderingSink {
+        replay_scratch: true,
+        fail_first_scratch: true,
+        ..OrderingSink::default()
+    };
+    let (result, _) = purrdf_gts::reader::read_to_sink_with_limits(
+        &bytes,
+        ReadOptions::default(),
+        limits,
+        &mut sink,
+    )
+    .expect("a scratch failure is a diagnostic, not a limit refusal");
+    assert!(
+        !sink.log.iter().any(|event| event.starts_with("term:")),
+        "no term callback precedes the refusal: {:?}",
+        sink.log
+    );
+    assert_eq!(sink.scratch_opened, 1, "the real drive never ran");
+    let [diagnostic] = result.diagnostics.as_slice() else {
+        panic!(
+            "only the scratch diagnostic is returned: {:?}",
+            result.diagnostics
+        );
+    };
+    assert_eq!(
+        diagnostic.code,
+        purrdf_gts::reader::SCRATCH_FAILURE_DIAGNOSTIC
+    );
+    assert_eq!(diagnostic.frame_index, None);
+    assert_eq!(
+        sink.diagnostics.len(),
+        1,
+        "the sink received the diagnostic"
+    );
+    assert_eq!(sink.diagnostics[0].code, diagnostic.code);
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(
+        sink.diagnostics[0]
+            .native_cause()
+            .expect("the diagnostic keeps its native cause"),
+    );
+    let mut original = false;
+    while let Some(error) = cause {
+        original |= error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.to_string() == "transient scratch failure");
+        cause = error.source();
+    }
+    assert!(
+        original,
+        "the original storage failure is in the cause chain"
+    );
+
+    let mut storage = StoredTerms::default();
+    let mut sink = OrderingSink {
+        replay_scratch: true,
+        fail_first_scratch: true,
+        ..OrderingSink::default()
+    };
+    let error = read_to_sink_with_dictionary_and_limits(
+        &bytes,
+        ReadOptions::default(),
+        limits,
+        &mut storage,
+        &mut sink,
+    )
+    .expect_err("the admission scratch failure is returned");
+    assert_eq!(
+        purrdf_testkit::error_capture::Capture::read(&error).code,
+        "gts-dictionary-io"
+    );
+    assert!(sink.log.is_empty(), "no callback fired: {:?}", sink.log);
+    assert_eq!(storage.commits, 0);
+
+    // Neighbour: a working scratch, and a limit that admits both terms.
+    let mut limits = GtsReadLimits::UNBOUNDED;
+    limits.terms = 2;
+    let mut sink = OrderingSink {
+        replay_scratch: true,
+        ..OrderingSink::default()
+    };
+    purrdf_gts::reader::read_to_sink_with_limits(&bytes, ReadOptions::default(), limits, &mut sink)
+        .expect("a working scratch imports");
+    assert_eq!(
+        sink.log
+            .iter()
+            .filter(|event| event.starts_with("term:"))
+            .count(),
+        2
+    );
+}
+
+/// Each operation of the scratch, not only its open, stops admission with the
+/// dedicated diagnostic and no other callback.
+#[test]
+fn a_scratch_operation_failure_in_admission_publishes_no_callbacks() {
+    let bytes = two_term_snapshot();
+    for fault in ["write", "zero-write", "seek", "read", "finish"] {
+        let mut sink = OrderingSink {
+            replay_scratch: true,
+            scratch_fault: Some(fault),
+            ..OrderingSink::default()
+        };
+        let (result, _) = purrdf_gts::reader::read_to_sink_with_limits(
+            &bytes,
+            ReadOptions::default(),
+            GtsReadLimits::UNBOUNDED,
+            &mut sink,
+        )
+        .expect("a scratch failure is a diagnostic, not a limit refusal");
+        assert!(
+            sink.log.is_empty(),
+            "{fault}: callbacks fired: {:?}",
+            sink.log
+        );
+        assert_eq!(sink.scratch_opened, 1, "{fault}: the real drive never ran");
+        let [diagnostic] = result.diagnostics.as_slice() else {
+            panic!("{fault}: {:?}", result.diagnostics);
+        };
+        assert_eq!(
+            diagnostic.code,
+            purrdf_gts::reader::SCRATCH_FAILURE_DIAGNOSTIC
+        );
+    }
 }

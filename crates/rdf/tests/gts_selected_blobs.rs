@@ -4,7 +4,7 @@
 //! Native import with bounded selected payloads: product-independent carrier contracts.
 
 use purrdf_gts::model::{Term, TermKind};
-use purrdf_gts::reader::FrameContext;
+use purrdf_gts::reader::{FrameContext, GtsReadLimits};
 use purrdf_gts::wire::digest_str;
 use purrdf_gts::writer::Writer;
 use purrdf_hash::error::ErrorValue;
@@ -13,7 +13,7 @@ use purrdf_testkit::error_capture::Capture;
 
 use purrdf_rdf::{
     DEFAULT_MAX_METADATA_BYTES, GtsBlobLimits, GtsBlobSelector, import_gts_events,
-    import_gts_events_with_blobs,
+    import_gts_events_with_blobs, import_gts_events_with_blobs_and_read_limits,
 };
 
 fn limits() -> GtsBlobLimits {
@@ -1133,6 +1133,73 @@ fn a_snapshot_cannot_smuggle_payloads_past_the_ceilings() {
     framed.max_frame_decoded_bytes = 0;
     import_gts_events_with_blobs(&bytes, &[], framed)
         .expect_err("a zero frame ceiling refuses this nonempty decode");
+}
+
+/// Whole-read limits own the enclosing-frame ceiling.
+///
+/// With whole-read limits, `decoded_frame_bytes` alone bounds the snapshot frame.
+/// A blob frame field below the frame must not refuse a frame the read limits
+/// admit, and an unbounded blob field must not admit a frame the read limits
+/// refuse. Each refusal sits beside the neighbour that must still import.
+#[test]
+fn whole_read_limits_own_the_enclosing_frame_ceiling() {
+    let embedded = vec![b'x'; 100_000];
+    let snapshot = Value::Map(vec![(
+        "blobs".into(),
+        Value::Map(vec![("0".into(), Value::Bytes(embedded.clone()))]),
+    )]);
+    let frame_len = purrdf_gts::wire::canonical(&snapshot).len();
+    let mut writer = Writer::new("generic");
+    writer
+        .add_frame_with_options(
+            "snapshot",
+            purrdf_gts::writer::FrameOptions {
+                payload: Some(snapshot),
+                transform: vec!["zstd".into()],
+                ..purrdf_gts::writer::FrameOptions::default()
+            },
+        )
+        .expect("compressed snapshot frame");
+    let bytes = writer.into_bytes();
+    let selectors = [GtsBlobSelector::Digest(&digest_str(&embedded))];
+
+    // Without whole-read limits the blob field below the frame refuses it.
+    let mut blob_tight = limits();
+    blob_tight.max_frame_decoded_bytes = 1_000;
+    import_gts_events_with_blobs(&bytes, &selectors, blob_tight)
+        .expect_err("with no read limits the blob frame ceiling refuses the frame");
+
+    // The same bytes and blob field import under the literal unbounded read
+    // limits: they own the enclosing-frame ceiling.
+    let imported = import_gts_events_with_blobs_and_read_limits(
+        &bytes,
+        &selectors,
+        blob_tight,
+        GtsReadLimits::UNBOUNDED,
+    )
+    .expect("the unbounded read limits admit the frame, so the blob field does not refuse it");
+    assert_eq!(&*imported.blobs[0].bytes, &embedded[..]);
+
+    // Read limits that name the frame length admit it as well.
+    let read_admits = GtsReadLimits {
+        decoded_frame_bytes: frame_len,
+        ..GtsReadLimits::UNBOUNDED
+    };
+    import_gts_events_with_blobs_and_read_limits(&bytes, &selectors, blob_tight, read_admits)
+        .expect("read limits at the frame admit it");
+
+    // The read limit is below the frame; the unbounded blob field does not admit it.
+    let read_refuses = GtsReadLimits {
+        decoded_frame_bytes: 1_000,
+        ..GtsReadLimits::UNBOUNDED
+    };
+    import_gts_events_with_blobs_and_read_limits(
+        &bytes,
+        &selectors,
+        GtsBlobLimits::UNBOUNDED,
+        read_refuses,
+    )
+    .expect_err("the read limit refuses the frame whatever the blob field admits");
 }
 
 /// An unknown extension key never refuses a payload.
