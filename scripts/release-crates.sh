@@ -44,6 +44,7 @@
 PURRDF_RELEASE_CRATES=(
   purrdf-alloc-probe
   purrdf-hash
+  purrdf-model
   purrdf-testkit
   purrdf-stack
   purrdf-par

@@ -59,6 +59,10 @@ name = "purrdf-hash"
 deps = []
 
 [[crate]]
+name = "purrdf-model"
+deps = ["purrdf-hash"]
+
+[[crate]]
 name = "purrdf-stack"
 deps = ["purrdf-hash"]
 
