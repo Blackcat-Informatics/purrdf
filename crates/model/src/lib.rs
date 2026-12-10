@@ -3,6 +3,8 @@
 
 //! `purrdf-model` — a standalone typed model and codec contract.
 //!
+//! Optimization guide: [`OPTIMIZATIONS.md`](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/model/OPTIMIZATIONS.md)
+//!
 //! An application implements [`Encode`] and [`Decode`] for its own types and
 //! for its own formats without importing the umbrella crate or the query
 //! engine. Values are read from borrowed input and written into caller-owned
@@ -36,6 +38,7 @@ pub struct ModelPath {
 
 /// One step of a [`ModelPath`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PathSegment {
     /// A named field of a record.
     Field(&'static str),
@@ -70,6 +73,12 @@ impl ModelPath {
     #[must_use]
     pub fn index(&self, index: usize) -> Self {
         self.with(PathSegment::Index(index))
+    }
+
+    /// This path extended by one map key, kept as its source text.
+    #[must_use]
+    pub fn key(&self, key: impl Into<String>) -> Self {
+        self.with(PathSegment::Key(key.into()))
     }
 
     fn with(&self, segment: PathSegment) -> Self {
@@ -116,6 +125,14 @@ pub enum ModelErrorKind {
     },
     /// The output sink refused a write. The original failure is the source.
     Sink(std::io::Error),
+    /// The input held a value of the right shape that could not be read, such as
+    /// invalid UTF-8 or an out-of-range number. The native cause is the source.
+    Malformed {
+        /// The model type the caller asked for.
+        expected: &'static str,
+        /// The native failure from the reader.
+        cause: Box<dyn std::error::Error + Send + Sync>,
+    },
 }
 
 impl ModelError {
@@ -126,6 +143,19 @@ impl ModelError {
             rendered: path.to_string(),
             path,
             kind: ModelErrorKind::Mismatch { expected },
+        }
+    }
+
+    /// A malformed value at `path`, keeping the reader's native cause.
+    pub fn malformed(
+        path: ModelPath,
+        expected: &'static str,
+        cause: Box<dyn std::error::Error + Send + Sync>,
+    ) -> Self {
+        Self {
+            rendered: path.to_string(),
+            path,
+            kind: ModelErrorKind::Malformed { expected, cause },
         }
     }
 
@@ -159,6 +189,9 @@ impl fmt::Display for ModelError {
                 write!(f, "value at {} is not a {expected}", self.path)
             }
             ModelErrorKind::Sink(_) => write!(f, "output refused at {}", self.path),
+            ModelErrorKind::Malformed { expected, .. } => {
+                write!(f, "value at {} is not a readable {expected}", self.path)
+            }
         }
     }
 }
@@ -167,6 +200,7 @@ impl std::error::Error for ModelError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &self.kind {
             ModelErrorKind::Sink(error) => Some(error),
+            ModelErrorKind::Malformed { cause, .. } => Some(cause.as_ref()),
             ModelErrorKind::Mismatch { .. } => None,
         }
     }
@@ -179,7 +213,14 @@ impl StructuredError for ModelError {
                 visitor.variant("model.mismatch");
                 visitor.value(Some("expected"), ErrorValue::Code(expected));
             }
-            ModelErrorKind::Sink(_) => visitor.variant("model.sink"),
+            ModelErrorKind::Sink(error) => {
+                visitor.variant("model.sink");
+                visitor.value(Some("cause"), ErrorValue::Cause(error));
+            }
+            ModelErrorKind::Malformed { expected, .. } => {
+                visitor.variant("model.malformed");
+                visitor.value(Some("expected"), ErrorValue::Code(expected));
+            }
         }
         visitor.value(Some("path"), ErrorValue::Text(&self.rendered));
     }
@@ -196,21 +237,31 @@ pub trait Sink {
     /// The sink's own failure, unchanged.
     fn write_some(&mut self, bytes: &[u8]) -> std::io::Result<usize>;
 
-    /// Accept every byte of `bytes`, retrying short writes.
+    /// Accept every byte of `bytes`, retrying short writes and interruptions.
     ///
     /// # Errors
-    /// The first failure from [`write_some`](Self::write_some), or
-    /// [`std::io::ErrorKind::WriteZero`] when a sink accepts nothing.
+    /// The first failure from [`write_some`](Self::write_some) other than
+    /// [`std::io::ErrorKind::Interrupted`]; [`std::io::ErrorKind::WriteZero`]
+    /// when a sink accepts nothing; and [`std::io::ErrorKind::InvalidData`] when
+    /// a sink reports more bytes than it was offered.
     fn write_all_bytes(&mut self, mut bytes: &[u8]) -> std::io::Result<()> {
         while !bytes.is_empty() {
-            match self.write_some(bytes)? {
-                0 => {
+            match self.write_some(bytes) {
+                Ok(0) => {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::WriteZero,
                         "sink accepted no bytes",
                     ));
                 }
-                taken => bytes = &bytes[taken..],
+                Ok(taken) if taken <= bytes.len() => bytes = &bytes[taken..],
+                Ok(_) => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "sink reported more bytes than it was offered",
+                    ));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
             }
         }
         Ok(())
@@ -235,11 +286,15 @@ pub trait Encode {
 
 /// A value that can be read from borrowed input.
 pub trait Decode<'de>: Sized {
-    /// Read a value of this type from `input`.
+    /// Read a value of this type from the front of `input`.
+    ///
+    /// Returns the value and the number of bytes it occupies, so a record decoder
+    /// can read its fields in sequence over one borrowed input.
     ///
     /// # Errors
-    /// [`ModelError`] carrying the path of the value that did not match.
-    fn decode(path: &ModelPath, input: &'de [u8]) -> Result<Self, ModelError>;
+    /// [`ModelError`] carrying the path of the value that did not match or could
+    /// not be read.
+    fn decode(path: &ModelPath, input: &'de [u8]) -> Result<(Self, usize), ModelError>;
 }
 
 #[cfg(test)]
@@ -274,6 +329,58 @@ mod tests {
         }
         let error = Closed.write_all_bytes(b"x").unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::WriteZero);
+    }
+
+    #[test]
+    fn a_sink_that_reports_more_than_offered_is_invalid_data_not_a_panic() {
+        struct Greedy;
+        impl Sink for Greedy {
+            fn write_some(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                Ok(bytes.len() + 1)
+            }
+        }
+        let error = Greedy.write_all_bytes(b"x").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn an_interrupted_write_is_retried_and_other_failures_are_not() {
+        struct Interrupting(bool);
+        impl Sink for Interrupting {
+            fn write_some(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                if self.0 {
+                    self.0 = false;
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+                }
+                Ok(bytes.len())
+            }
+        }
+        let mut sink = Interrupting(true);
+        sink.write_all_bytes(b"ok").unwrap();
+
+        struct Broken;
+        impl Sink for Broken {
+            fn write_some(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("broken"))
+            }
+        }
+        assert!(Broken.write_all_bytes(b"x").is_err());
+    }
+
+    #[test]
+    fn a_map_key_segment_renders_in_the_path_and_the_neighbour_field_does_not() {
+        let path = ModelPath::root().field("labels").key("en-GB");
+        assert_eq!(path.to_string(), ".labels[\"en-GB\"]");
+        assert_eq!(ModelPath::root().field("labels").to_string(), ".labels");
+    }
+
+    #[test]
+    fn a_malformed_value_keeps_the_reader_cause_as_its_source() {
+        let cause = String::from_utf8(vec![0xff]).unwrap_err();
+        let error =
+            ModelError::malformed(ModelPath::root().field("title"), "text", Box::new(cause));
+        assert_eq!(error.to_string(), "value at .title is not a readable text");
+        assert!(std::error::Error::source(&error).is_some());
     }
 
     #[test]
