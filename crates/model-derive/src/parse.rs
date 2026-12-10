@@ -799,11 +799,17 @@ fn split(tokens: &[TokenTree], variants: bool) -> Vec<&[TokenTree]> {
                     cast_path &= ch == ':' || (operand && matches!(ch, '*' | '&'));
                     !matches!(ch, ':' | '.')
                 }
-                TokenTree::Ident(name) => {
-                    let after_cast = name.to_string() == "as";
-                    cast_path |= after_cast;
-                    after_cast
-                }
+                TokenTree::Ident(name) => match name.to_string().as_str() {
+                    "as" => {
+                        cast_path = true;
+                        true
+                    }
+                    "if" | "match" => {
+                        cast_path = false;
+                        true
+                    }
+                    _ => false,
+                },
                 _ => {
                     cast_path = false;
                     false

@@ -359,11 +359,13 @@ fn nested_positional_types_keep_where_clauses_and_default_the_omitted_tail()
 fn tag_metadata_preserves_variant_payload_shape() -> Result<(), ModelError> {
     trait Discriminant {
         const VALUE: u8;
+        const FLAG: bool;
         type Repr;
     }
     struct Pair<L, R>(PhantomData<(L, R)>);
     impl Discriminant for Pair<u8, u16> {
         const VALUE: u8 = 3;
+        const FLAG: bool = true;
         type Repr = u8;
     }
     type Repr<L, R> = <Pair<L, R> as Discriminant>::Repr;
@@ -374,6 +376,16 @@ fn tag_metadata_preserves_variant_payload_shape() -> Result<(), ModelError> {
         Lower = 1 + <Pair<u8, u16> as Discriminant>::VALUE,
         Upper = 1 << 3,
         Cast = 9_u16 as Repr<u8, u16>,
+        Conditional = if <Pair<u8, u16> as Discriminant>::FLAG {
+            11
+        } else {
+            12
+        },
+        Comparison = if 1 < 2 { 13 } else { 14 },
+        Matched = match <Pair<u8, u16> as Discriminant>::VALUE {
+            3 => 15,
+            _ => 16,
+        },
     }
     #[derive(Model)]
     #[model(crate = crate::renamed_runtime, tag = "kind")]
@@ -416,8 +428,116 @@ fn tag_metadata_preserves_variant_payload_shape() -> Result<(), ModelError> {
         External::decode(&path, &mut reader)?,
         External::Upper
     ));
-    assert!(matches!(External::describe().shape, Shape::Enum([_, _, _])));
+    assert!(matches!(
+        External::describe().shape,
+        Shape::Enum([_, _, _, _, _, _])
+    ));
     Ok(())
+}
+
+#[test]
+fn derive_preserves_caller_default_paths_and_const_names() -> Result<(), ModelError> {
+    #[allow(
+        non_snake_case,
+        reason = "exercise an authored Option constructor name"
+    )]
+    const fn Some() -> u8 {
+        17
+    }
+    #[allow(
+        non_snake_case,
+        reason = "exercise an authored Result constructor name"
+    )]
+    const fn Ok() -> bool {
+        true
+    }
+    #[derive(Model)]
+    #[model(crate = crate::renamed_runtime)]
+    #[allow(
+        non_upper_case_globals,
+        reason = "exercise authored generated binding names"
+    )]
+    struct Port<const __model_reader: usize, const __model_member_1: usize>(
+        #[model(default = Some)] u8,
+        #[model(default = "Ok")] bool,
+    );
+    let input = [
+        Event::Begin {
+            kind: Compound::Tuple,
+            members: ::core::option::Option::Some(0),
+        },
+        Event::End,
+    ];
+    let port = Port::<0, 1>::decode(&ModelPath::root(), &mut EventInput(input.into_iter()))?;
+    assert_eq!(port.0, 17);
+    assert!(port.1);
+    ::core::result::Result::Ok(())
+}
+
+#[cfg(test)]
+mod exact_lifetime {
+    use super::{
+        Decode, Describe, Description, Encode, Event, EventInput, Model, ModelError, ModelPath,
+        ReadHint, ValueReader, ValueWriter, field, record, text,
+    };
+
+    struct Borrowed<'a>(&'a str);
+
+    impl<'a> Decode<'a> for Borrowed<'a> {
+        fn decode(
+            path: &ModelPath<'_>,
+            reader: &mut dyn ValueReader<'a>,
+        ) -> Result<Self, ModelError> {
+            <&str>::decode(path, reader).map(Self)
+        }
+    }
+
+    struct Shorter<'read, 'de>(&'read mut dyn ValueReader<'de>);
+
+    impl<'a, 'de: 'a> ValueReader<'a> for Shorter<'_, 'de> {
+        fn read(
+            &mut self,
+            path: &ModelPath<'_>,
+            hint: ReadHint,
+        ) -> Result<Option<Event<'a>>, ModelError> {
+            self.0.read(path, hint)
+        }
+    }
+
+    fn describe() -> Description {
+        <&str>::describe()
+    }
+
+    fn encode(
+        value: &Borrowed<'_>,
+        path: &ModelPath<'_>,
+        writer: &mut dyn ValueWriter,
+    ) -> Result<(), ModelError> {
+        value.0.encode(path, writer)
+    }
+
+    fn decode<'a, 'de: 'a>(
+        path: &ModelPath<'_>,
+        reader: &mut dyn ValueReader<'de>,
+    ) -> Result<Borrowed<'a>, ModelError> {
+        Borrowed::decode(path, &mut Shorter(reader))
+    }
+
+    #[derive(Model)]
+    #[model(crate = crate::renamed_runtime)]
+    struct Holder<'a> {
+        #[model(with = self)]
+        value: Borrowed<'a>,
+    }
+
+    #[test]
+    fn delegates_to_a_decoder_with_an_exact_input_lifetime() -> Result<(), ModelError> {
+        let owned = String::from("borrowed through the custom decoder");
+        let input = [record::<1>(), field("value"), text(&owned), Event::End];
+        let holder = Holder::decode(&ModelPath::root(), &mut EventInput(input.into_iter()))?;
+        assert!(std::ptr::eq(holder.value.0, owned.as_str()));
+        Ok(())
+    }
 }
 
 #[test]

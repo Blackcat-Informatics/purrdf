@@ -98,6 +98,14 @@ distinguish alternatives without changing the model's field rules.
 Unknown record fields are refused. An alias and its canonical spelling fill the
 same slot and cannot both occur.
 
+For a generic recursive field, write the model type as `Self`, its bare
+name, or its `self::` path. Other qualified paths are treated as distinct
+types because the derive cannot resolve their targets.
+
+When a hand-written decoder requires the input lifetime to match the field's
+lifetime exactly, use `with` to select a conversion. A forwarding reader can
+shorten the borrow on each returned event before calling the field's decoder.
+
 The [derived configuration example](examples/derived_config.rs) combines
 renaming, borrowing, flattening, a generic field, a tagged enum, and custom
 conversion. Its adapter exchanges typed events directly. A document codec can

@@ -9,11 +9,10 @@ use proc_macro::{Group, Span, TokenStream, TokenTree};
 use crate::Diagnostic;
 use crate::parse::{self, Attributes, Body, DefaultValue, Field, Fields, Item, Variant};
 
-const PATH: &str = "__model_path";
-const READ: &str = "__model_reader";
-const WRITE: &str = "__model_writer";
-const NAME: &str = "__model_name";
-const VALUES: &str = "__model_values";
+const SOME: &str = "::core::option::Option::Some";
+const NONE: &str = "::core::option::Option::None";
+const OK: &str = "::core::result::Result::Ok";
+const ERR: &str = "::core::result::Result::Err";
 
 pub(crate) fn generate(item: &Item) -> Result<TokenStream, Diagnostic> {
     let code = Emitter::new(item).generate();
@@ -47,6 +46,7 @@ struct Emitter<'a> {
     target: String,
     base: String,
     state_name: String,
+    local: String,
 }
 
 impl<'a> Emitter<'a> {
@@ -55,12 +55,19 @@ impl<'a> Emitter<'a> {
         let target = format!("{}{}", item.name, brackets(&item.generics.arguments));
         let base = unused_name("__purrdf_model", &item.identifiers);
         let state_name = unused_name("PurrdfRecordState", &item.identifiers);
+        // A single fresh namespace covers all emitted bindings, including the
+        // indexed names used for enum and positional fields.
+        let mut local = "__model_".to_owned();
+        while item.identifiers.iter().any(|name| name.starts_with(&local)) {
+            local.push('_');
+        }
         Self {
             item,
             de,
             target,
             base,
             state_name,
+            local,
         }
     }
 
@@ -72,12 +79,7 @@ impl<'a> Emitter<'a> {
             .crate_path
             .as_deref()
             .unwrap_or("::purrdf_model");
-        let mut out = format!(
-            "const _: () = {{
-                use {alias} as {base};
-                use ::core::option::Option::{{None, Some}};
-                use ::core::result::Result::{{Err, Ok}};"
-        );
+        let mut out = format!("const _: () = {{ use {alias} as {base};");
         let shape = match &self.item.body {
             Body::Struct(fields) => struct_shape(base, fields),
             Body::Enum(variants) => enum_shape(base, variants, &self.item.attributes),
@@ -85,7 +87,7 @@ impl<'a> Emitter<'a> {
         let name = parse::canonical(&self.item.name, &self.item.attributes);
         let describe = format!(
             "fn describe() -> {base}::Description {{
-                {base}::Description {{ name: Some({name:?}), shape: {shape} }}
+                {base}::Description {{ name: {SOME}({name:?}), shape: {shape} }}
             }}"
         );
         out.push_str(&self.implementation("Describe", Mode::Describe, &describe));
@@ -190,12 +192,13 @@ impl<'a> Emitter<'a> {
     }
 
     fn encode_impl(&self, body: &str) -> String {
+        let local = &self.local;
         let base = &self.base;
         self.implementation(
             "Encode",
             Mode::Encode,
             &format!(
-            "fn encode(&self, {PATH}: &{base}::ModelPath<'_>, {WRITE}: &mut dyn {base}::ValueWriter)
+            "fn encode(&self, {local}path: &{base}::ModelPath<'_>, {local}writer: &mut dyn {base}::ValueWriter)
              -> ::core::result::Result<(), {base}::ModelError> {{
                 {body}
              }}"
@@ -204,13 +207,14 @@ impl<'a> Emitter<'a> {
     }
 
     fn decode_impl(&self, body: &str) -> String {
+        let local = &self.local;
         let base = &self.base;
         let de = &self.de;
         self.implementation(
             &format!("Decode<{de}>"),
             Mode::Decode,
             &format!(
-            "fn decode({PATH}: &{base}::ModelPath<'_>, {READ}: &mut dyn {base}::ValueReader<{de}>)
+            "fn decode({local}path: &{base}::ModelPath<'_>, {local}reader: &mut dyn {base}::ValueReader<{de}>)
              -> ::core::result::Result<Self, {base}::ModelError> {{
                 {body}
              }}"
@@ -219,14 +223,15 @@ impl<'a> Emitter<'a> {
     }
 
     fn positional_struct(&self, fields: &Fields) -> String {
+        let local = &self.local;
         let base = &self.base;
         let (encode, decode) = match fields {
             Fields::Unit => (
-                format!("{WRITE}.write({PATH}, {base}::Event::Scalar({base}::Scalar::Unit))"),
+                format!("{local}writer.write({local}path, {base}::Event::Scalar({base}::Scalar::Unit))"),
                 format!(
-                    "match {READ}.read({PATH}, {base}::ReadHint::Value({base}::Shape::Unit))? {{
-                        Some({base}::Event::Scalar({base}::Scalar::Unit)) => Ok(Self),
-                        _ => Err({base}::ModelError::mismatch({PATH}, \"unit model\")),
+                    "match {local}reader.read({local}path, {base}::ReadHint::Value({base}::Shape::Unit))? {{
+                        {SOME}({base}::Event::Scalar({base}::Scalar::Unit)) => {OK}(Self),
+                        _ => {ERR}({base}::ModelError::mismatch({local}path, \"unit model\")),
                     }}"
                 ),
             ),
@@ -237,18 +242,18 @@ impl<'a> Emitter<'a> {
                     "Tuple"
                 };
                 let count = count(fields);
-                let member_code = tuple_write(base, fields, |index| format!("&self.{index}"));
+                let member_code = tuple_write(base, local, fields, |index| format!("&self.{index}"));
                 let read = self.tuple_read(fields, "Self");
                 (
                     format!(
-                        "{WRITE}.write({PATH}, {base}::Event::Begin {{ kind: {base}::Compound::{kind}, members: Some({count}) }})?;
+                        "{local}writer.write({local}path, {base}::Event::Begin {{ kind: {base}::Compound::{kind}, members: {SOME}({count}) }})?;
                          {member_code}
-                         {WRITE}.write({PATH}, {base}::Event::End)"
+                         {local}writer.write({local}path, {base}::Event::End)"
                     ),
                     format!(
-                        "let Some({base}::Event::Begin {{ kind: {base}::Compound::{kind}, members: __model_members }}) =
-                            {READ}.read({PATH}, {base}::ReadHint::Value(<Self as {base}::Describe>::describe().shape))?
-                         else {{ return Err({base}::ModelError::mismatch({PATH}, \"positional model\")); }};
+                        "let {SOME}({base}::Event::Begin {{ kind: {base}::Compound::{kind}, members: {local}members }}) =
+                            {local}reader.read({local}path, {base}::ReadHint::Value(<Self as {base}::Describe>::describe().shape))?
+                         else {{ return {ERR}({base}::ModelError::mismatch({local}path, \"positional model\")); }};
                          {read}"
                     ),
                 )
@@ -259,13 +264,14 @@ impl<'a> Emitter<'a> {
     }
 
     fn record(&self, fields: &[Field]) -> String {
+        let local = &self.local;
         let base = &self.base;
-        let (claim, visits) = names(base, fields);
+        let (claim, visits) = names(base, local, fields);
         let names = self.implementation("RecordNames", Mode::Names, &format!(
-            "fn claim({NAME}: &str) -> {base}::FieldClaim {{ {claim} }}
-             fn visit_names(__model_visit: &mut dyn FnMut(&'static str) ->
+            "fn claim({local}name: &str) -> {base}::FieldClaim {{ {claim} }}
+             fn visit_names({local}visit: &mut dyn FnMut(&'static str) ->
                 ::core::result::Result<(), {base}::ModelError>) -> ::core::result::Result<(), {base}::ModelError>
-             {{ {visits} Ok(()) }}"
+             {{ {visits} {OK}(()) }}"
         ));
         let flattened = has_flatten(fields);
         let encode = self.record_encoding(fields, flattened);
@@ -295,47 +301,50 @@ impl<'a> Emitter<'a> {
              fn start_fields() -> Self::Fields {{
                  {state_name} {{ slots: {start}, marker: ::core::marker::PhantomData }}
              }}
-             fn decode_field(__model_state: &mut Self::Fields, {NAME}: &str, {PATH}: &{base}::ModelPath<'_>,
-                {READ}: &mut dyn {base}::ValueReader<{de}>) -> ::core::result::Result<(), {base}::ModelError> {{
-                let {VALUES} = &mut __model_state.slots;
-                if <Self as {base}::RecordNames>::claim({NAME}) != {base}::FieldClaim::One {{
-                    return Err({base}::ModelError::mismatch(&{PATH}.key({NAME}), \"unique known model field\"));
+             fn decode_field({local}state: &mut Self::Fields, {local}name: &str, {local}path: &{base}::ModelPath<'_>,
+                {local}reader: &mut dyn {base}::ValueReader<{de}>) -> ::core::result::Result<(), {base}::ModelError> {{
+                let {local}values = &mut {local}state.slots;
+                if <Self as {base}::RecordNames>::claim({local}name) != {base}::FieldClaim::One {{
+                    return {ERR}({base}::ModelError::mismatch(&{local}path.key({local}name), \"unique known model field\"));
                 }}
                 {dispatch}
              }}
-             fn finish_fields(__model_state: Self::Fields, {PATH}: &{base}::ModelPath<'_>)
+             fn finish_fields({local}state: Self::Fields, {local}path: &{base}::ModelPath<'_>)
                 -> ::core::result::Result<Self, {base}::ModelError> {{
-                let {VALUES} = __model_state.slots;
-                let _ = (&{VALUES}, {PATH});
+                let {local}values = {local}state.slots;
+                let _ = (&{local}values, {local}path);
                 {finish}
              }}"
         ));
         let decode = self.decode_impl(&format!(
-            "{base}::decode_record({PATH}, {READ}, <Self as {base}::Describe>::describe().shape, {flattened})"
+            "{base}::decode_record({local}path, {local}reader, <Self as {base}::Describe>::describe().shape, {flattened})"
         ));
         names + &encode + &state + &decode_record + &decode
     }
 
     fn record_encoding(&self, fields: &[Field], flattened: bool) -> String {
+        let local = &self.local;
         let base = &self.base;
-        let encode_fields = record_write(base, fields, |field, _| {
+        let encode_fields = record_write(base, local, fields, |field, _| {
             format!("&self.{}", field.name.as_deref().unwrap_or_default())
         });
         let fields_method = format!(
-            "fn encode_fields(&self, {PATH}: &{base}::ModelPath<'_>, {WRITE}: &mut dyn {base}::ValueWriter)
+            "fn encode_fields(&self, {local}path: &{base}::ModelPath<'_>, {local}writer: &mut dyn {base}::ValueWriter)
              -> ::core::result::Result<(), {base}::ModelError>"
         );
         let write_fields = format!(
             "{fields_method} {{
-                let _ = ({PATH}, &mut *{WRITE});
+                let _ = ({local}path, &mut *{local}writer);
                 {encode_fields}
-                Ok(())
+                {OK}(())
              }}"
         );
         let (check, write, encode_record) = if flattened {
             let field_writer = unused_name("PurrdfWriteFields", &self.item.identifiers);
-            let check = format!("{base}::check_record_names::<Self>({PATH}, None)?;");
-            let write = format!("<Self as {field_writer}>::encode_fields(self, {PATH}, {WRITE})");
+            let check = format!("{base}::check_record_names::<Self>({local}path, {NONE})?;");
+            let write = format!(
+                "<Self as {field_writer}>::encode_fields(self, {local}path, {local}writer)"
+            );
             // The record and field-only entry points share the emitter, but
             // each checks the combined names before its first write.
             let field_only = self.implementation(
@@ -352,16 +361,18 @@ impl<'a> Emitter<'a> {
         } else {
             (
                 String::new(),
-                format!("<Self as {base}::EncodeRecord>::encode_fields(self, {PATH}, {WRITE})"),
+                format!(
+                    "<Self as {base}::EncodeRecord>::encode_fields(self, {local}path, {local}writer)"
+                ),
                 self.implementation("EncodeRecord", Mode::Encode, &write_fields),
             )
         };
         let count = count_hint(fields);
         let encode = self.encode_impl(&format!(
             "{check}
-             {WRITE}.write({PATH}, {base}::Event::Begin {{ kind: {base}::Compound::Record, members: {count} }})?;
+             {local}writer.write({local}path, {base}::Event::Begin {{ kind: {base}::Compound::Record, members: {count} }})?;
              {write}?;
-             {WRITE}.write({PATH}, {base}::Event::End)"
+             {local}writer.write({local}path, {base}::Event::End)"
         ));
         encode_record + &encode
     }
@@ -391,12 +402,13 @@ impl<'a> Emitter<'a> {
             } else if field.attributes.flatten.is_some() {
                 format!("<{ty} as {base}::DecodeRecord<{de}>>::start_fields()")
             } else {
-                "None".to_owned()
+                NONE.to_owned()
             }
         }))
     }
 
     fn record_dispatch(&self, fields: &[Field]) -> String {
+        let local = &self.local;
         let base = &self.base;
         let de = &self.de;
         let mut direct = String::new();
@@ -408,8 +420,8 @@ impl<'a> Emitter<'a> {
             let ty = &field.ty;
             if field.attributes.flatten.is_some() {
                 append(&mut flat, format_args!(
-                    "if <{ty} as {base}::RecordNames>::claim({NAME}) == {base}::FieldClaim::One {{
-                        return <{ty} as {base}::DecodeRecord<{de}>>::decode_field(&mut {VALUES}.{index}, {NAME}, {PATH}, {READ});
+                    "if <{ty} as {base}::RecordNames>::claim({local}name) == {base}::FieldClaim::One {{
+                        return <{ty} as {base}::DecodeRecord<{de}>>::decode_field(&mut {local}values.{index}, {local}name, {local}path, {local}reader);
                      }}"
                 ));
             } else {
@@ -419,20 +431,21 @@ impl<'a> Emitter<'a> {
                 append(
                     &mut direct,
                     format_args!(
-                        "{patterns} => return {base}::read_field(&mut {VALUES}.{index}, &{PATH}.field({primary:?}), {READ}, {decode}),"
+                        "{patterns} => return {base}::read_field(&mut {local}values.{index}, &{local}path.field({primary:?}), {local}reader, {decode}),"
                     ),
                 );
             }
         }
         format!(
-            "let _ = (&mut *{VALUES}, &mut *{READ});
-             match {NAME} {{ {direct} _ => {{}} }}
+            "let _ = (&mut *{local}values, &mut *{local}reader);
+             match {local}name {{ {direct} _ => {{}} }}
              {flat}
-             Err({base}::ModelError::mismatch(&{PATH}.key({NAME}), \"known model field\"))"
+             {ERR}({base}::ModelError::mismatch(&{local}path.key({local}name), \"known model field\"))"
         )
     }
 
     fn record_finish(&self, fields: &[Field], constructor: &str) -> String {
+        let local = &self.local;
         let base = &self.base;
         let de = &self.de;
         let mut values = String::new();
@@ -440,33 +453,34 @@ impl<'a> Emitter<'a> {
             let name = field.name.as_deref().unwrap_or_default();
             let primary = field_name(field);
             let ty = &field.ty;
-            let slot = format!("{VALUES}.{index}");
+            let slot = format!("{local}values.{index}");
             let expr = if field.attributes.skip.is_some() {
                 default_fn(&field.attributes).map_or_else(
                     || "::core::default::Default::default()".to_owned(),
                     |f| format!("{f}()"),
                 )
             } else if field.attributes.flatten.is_some() {
-                format!("<{ty} as {base}::DecodeRecord<{de}>>::finish_fields({slot}, {PATH})?")
+                format!("<{ty} as {base}::DecodeRecord<{de}>>::finish_fields({slot}, {local}path)?")
             } else {
                 default_fn(&field.attributes).map_or_else(
-                    || format!("{slot}.ok_or_else(|| {base}::ModelError::mismatch(&{PATH}.field({primary:?}), \"required model field\"))?"),
+                    || format!("{slot}.ok_or_else(|| {base}::ModelError::mismatch(&{local}path.field({primary:?}), \"required model field\"))?"),
                     |f| format!("{slot}.unwrap_or_else({f})"),
                 )
             };
             append(&mut values, format_args!("{name}: {expr},"));
         }
-        format!("Ok({constructor} {{ {values} }})")
+        format!("{OK}({constructor} {{ {values} }})")
     }
 
     fn tuple_read(&self, fields: &[Field], constructor: &str) -> String {
+        let local = &self.local;
         let base = &self.base;
         let de = &self.de;
         let mut steps = String::new();
         let mut values = String::new();
         let mut position = 0;
         for (index, field) in fields.iter().enumerate() {
-            let variable = format!("__model_member_{index}");
+            let variable = format!("{local}member_{index}");
             append(&mut values, format_args!("{variable},"));
             if field.attributes.skip.is_some() {
                 let default = default_fn(&field.attributes)
@@ -477,36 +491,37 @@ impl<'a> Emitter<'a> {
             let describe = field_operation(field, &format!("{base}::Describe"), "describe");
             let decode = field_operation(field, &format!("{base}::Decode<{de}>"), "decode");
             let value = default_fn(&field.attributes).map_or_else(
-                || format!("return Err({base}::ModelError::mismatch(&__model_at, \"required positional model field\"))"),
+                || format!("return {ERR}({base}::ModelError::mismatch(&{local}at, \"required positional model field\"))"),
                 |f| format!("{f}()"),
             );
             append(&mut steps, format_args!(
-                "let __model_at = {PATH}.index({position});
-                 let {variable} = match {base}::read_position(&mut __model_ended, &__model_at, {READ}, {describe}().shape, {decode})? {{
-                    Some(value) => {{ __model_seen += 1; value }}
-                    None => {{ {value} }}
+                "let {local}at = {local}path.index({position});
+                 let {variable} = match {base}::read_position(&mut {local}ended, &{local}at, {local}reader, {describe}().shape, {decode})? {{
+                    {SOME}({local}value) => {{ {local}seen += 1; {local}value }}
+                    {NONE} => {{ {value} }}
                  }};"
             ));
             position += 1;
         }
         format!(
-            "let mut __model_seen = 0;
-             let mut __model_ended = false;
+            "let mut {local}seen = 0;
+             let mut {local}ended = false;
              {steps}
-             if !__model_ended {{ {base}::read_model_end({PATH}, {READ})?; }}
-             if __model_members.is_some_and(|count| count != __model_seen) {{
-                 return Err({base}::ModelError::mismatch({PATH}, \"declared positional member count\"));
+             if !{local}ended {{ {base}::read_model_end({local}path, {local}reader)?; }}
+             if {local}members.is_some_and(|{local}count| {local}count != {local}seen) {{
+                 return {ERR}({base}::ModelError::mismatch({local}path, \"declared positional member count\"));
              }}
-             Ok({constructor}({values}))"
+             {OK}({constructor}({values}))"
         )
     }
 
     fn enumeration(&self, variants: &[Variant]) -> String {
+        let local = &self.local;
         let base = &self.base;
         if variants.is_empty() {
             return self.encode_impl("match *self {}")
                 + &self.decode_impl(&format!(
-                    "Err({base}::ModelError::mismatch({PATH}, \"inhabited model variant\"))"
+                    "{ERR}({base}::ModelError::mismatch({local}path, \"inhabited model variant\"))"
                 ));
         }
         let attrs = &self.item.attributes;
@@ -526,21 +541,21 @@ impl<'a> Emitter<'a> {
             let shape = variant_shape(&variant.fields);
             let count = count_hint(fields);
             let mut pattern = constructor.clone();
-            let binder = |index| format!("__model_member_{index}");
+            let binder = |index| format!("{local}member_{index}");
             let (check, encode, decode) = match &variant.fields {
                 Fields::Unit => (String::new(), String::new(), format!(
-                    "if __model_members.is_some_and(|count| count != 0) {{
-                        return Err({base}::ModelError::mismatch({PATH}, \"unit variant member count\"));
+                    "if {local}members.is_some_and(|{local}count| {local}count != 0) {{
+                        return {ERR}({base}::ModelError::mismatch({local}path, \"unit variant member count\"));
                      }}
-                     {base}::read_model_end({PATH}, {READ})?;
-                     Ok({constructor})"
+                     {base}::read_model_end({local}path, {local}reader)?;
+                     {OK}({constructor})"
                 )),
                 Fields::Tuple(fields) => {
                     let values = fields.iter().enumerate().map(|(index, field)| {
                         if field.attributes.skip.is_some() { "_, ".to_owned() } else { format!("{},", binder(index)) }
                     }).collect::<String>();
                     append(&mut pattern, format_args!("({values})"));
-                    (String::new(), tuple_write(base, fields, binder), self.tuple_read(fields, &constructor))
+                    (String::new(), tuple_write(base, local, fields, binder), self.tuple_read(fields, &constructor))
                 }
                 Fields::Record(fields) => {
                     let mut values = String::new();
@@ -548,20 +563,20 @@ impl<'a> Emitter<'a> {
                         append(&mut values, format_args!("{}: {},", field.name.as_deref().unwrap_or_default(), binder(index)));
                     }
                     append(&mut pattern, format_args!("{{ {values} .. }}"));
-                    let check = variant_record_names(base, fields, attrs);
-                    let encode = record_write(base, fields, |_, index| binder(index));
+                    let check = variant_record_names(base, local, fields, attrs);
+                    let encode = record_write(base, local, fields, |_, index| binder(index));
                     let start = self.record_start(fields);
                     let dispatch = self.record_dispatch(fields);
                     let finish = self.record_finish(fields, &constructor);
                     let decode = format!(
                         "{check}
-                         let mut __model_slots = {start};
-                         {base}::read_record_fields({PATH}, {READ}, __model_members, |{NAME}, {READ}| {{
-                            let {VALUES} = &mut __model_slots;
+                         let mut {local}slots = {start};
+                         {base}::read_record_fields({local}path, {local}reader, {local}members, |{local}name, {local}reader| {{
+                            let {local}values = &mut {local}slots;
                             {dispatch}
                          }})?;
-                         let {VALUES} = __model_slots;
-                         let _ = (&{VALUES}, {PATH});
+                         let {local}values = {local}slots;
+                         let _ = (&{local}values, {local}path);
                          {finish}"
                     );
                     (check, encode, decode)
@@ -575,54 +590,54 @@ impl<'a> Emitter<'a> {
                 format_args!(
                     "{pattern} => {{
                     {check}
-                    {WRITE}.write({PATH}, {base}::Event::Begin {{
+                    {local}writer.write({local}path, {base}::Event::Begin {{
                         kind: {base}::Compound::{variant_event} {{
                             name: ::std::borrow::Cow::Borrowed({name:?}),
-                            ordinal: Some({ordinal}),
+                            ordinal: {SOME}({ordinal}),
                             shape: {base}::VariantShape::{shape},
                             {tag_member}
                         }},
                         members: {count},
                     }})?;
                     {encode}
-                    {WRITE}.write({PATH}, {base}::Event::End)
+                    {local}writer.write({local}path, {base}::Event::End)
                  }},"
                 ),
             );
             append(
                 &mut decoders,
                 format_args!(
-                    "{cases} if __model_ordinal.is_none_or(|ordinal| ordinal == {ordinal})
-                    && __model_shape == {base}::VariantShape::{shape} => {{
+                    "{cases} if {local}ordinal.is_none_or(|{local}ordinal| {local}ordinal == {ordinal})
+                    && {local}shape == {base}::VariantShape::{shape} => {{
                     {decode}
                 }},"
                 ),
             );
         }
         let tag_pattern = if tag.is_some() {
-            "tag: __model_observed_tag,"
+            format!("tag: {local}observed_tag,")
         } else {
-            ""
+            String::new()
         };
         let check_tag = tag.as_ref().map_or_else(String::new, |tag| format!(
-            "if __model_observed_tag != ({tag}) {{ return Err({base}::ModelError::mismatch({PATH}, \"requested enum tag representation\")); }}"
+            "if {local}observed_tag != ({tag}) {{ return {ERR}({base}::ModelError::mismatch({local}path, \"requested enum tag representation\")); }}"
         ));
         self.encode_impl(&format!("match self {{ {encoders} }}"))
             + &self.decode_impl(&format!(
-                "let Some({base}::Event::Begin {{
+                "let {SOME}({base}::Event::Begin {{
                     kind: {base}::Compound::{variant_event} {{
-                        name: __model_variant,
-                        ordinal: __model_ordinal,
-                        shape: __model_shape,
+                        name: {local}variant,
+                        ordinal: {local}ordinal,
+                        shape: {local}shape,
                         {tag_pattern}
                     }},
-                    members: __model_members,
-                 }}) = {READ}.read({PATH}, {base}::ReadHint::Value(<Self as {base}::Describe>::describe().shape))?
-                 else {{ return Err({base}::ModelError::mismatch({PATH}, \"model variant\")); }};
+                    members: {local}members,
+                 }}) = {local}reader.read({local}path, {base}::ReadHint::Value(<Self as {base}::Describe>::describe().shape))?
+                 else {{ return {ERR}({base}::ModelError::mismatch({local}path, \"model variant\")); }};
                  {check_tag}
-                 match __model_variant.as_ref() {{
+                 match {local}variant.as_ref() {{
                     {decoders}
-                    _ => Err({base}::ModelError::mismatch(&{PATH}.key(&__model_variant), \"known variant with the expected payload\")),
+                    _ => {ERR}({base}::ModelError::mismatch(&{local}path.key(&{local}variant), \"known variant with the expected payload\")),
                  }}"
             ))
     }
@@ -770,9 +785,9 @@ fn field_operation(field: &Field, trait_path: &str, operation: &str) -> String {
     )
 }
 
-fn encode_field(base: &str, field: &Field, value: &str, at: &str) -> String {
+fn encode_field(base: &str, local: &str, field: &Field, value: &str, at: &str) -> String {
     let encode = field_operation(field, &format!("{base}::Encode"), "encode");
-    format!("{encode}({value}, {at}, {WRITE})?;")
+    format!("{encode}({value}, {at}, {local}writer)?;")
 }
 
 fn count(fields: &[Field]) -> usize {
@@ -784,9 +799,9 @@ fn count(fields: &[Field]) -> usize {
 
 fn count_hint(fields: &[Field]) -> String {
     if has_flatten(fields) {
-        "None".to_owned()
+        NONE.to_owned()
     } else {
-        format!("Some({})", count(fields))
+        format!("{SOME}({})", count(fields))
     }
 }
 
@@ -804,7 +819,7 @@ fn name_patterns(primary: &str, attrs: &Attributes) -> String {
         .join(" | ")
 }
 
-fn names(base: &str, fields: &[Field]) -> (String, String) {
+fn names(base: &str, local: &str, fields: &[Field]) -> (String, String) {
     let mut arms = String::new();
     let mut children = String::new();
     let mut visits = String::new();
@@ -816,11 +831,11 @@ fn names(base: &str, fields: &[Field]) -> (String, String) {
         if field.attributes.flatten.is_some() {
             append(
                 &mut children,
-                format_args!(".combine(<{ty} as {base}::RecordNames>::claim({NAME}))"),
+                format_args!(".combine(<{ty} as {base}::RecordNames>::claim({local}name))"),
             );
             append(
                 &mut visits,
-                format_args!("<{ty} as {base}::RecordNames>::visit_names(__model_visit)?;"),
+                format_args!("<{ty} as {base}::RecordNames>::visit_names({local}visit)?;"),
             );
         } else {
             let primary = field_name(field);
@@ -836,15 +851,20 @@ fn names(base: &str, fields: &[Field]) -> (String, String) {
                     .iter()
                     .map(|alias| alias.text.as_str()),
             ) {
-                append(&mut visits, format_args!("__model_visit({name:?})?;"));
+                append(&mut visits, format_args!("{local}visit({name:?})?;"));
             }
         }
     }
-    let claim = format!("(match {NAME} {{ {arms} _ => {base}::FieldClaim::None }}){children}");
+    let claim = format!("(match {local}name {{ {arms} _ => {base}::FieldClaim::None }}){children}");
     (claim, visits)
 }
 
-fn tuple_write(base: &str, fields: &[Field], access: impl Fn(usize) -> String) -> String {
+fn tuple_write(
+    base: &str,
+    local: &str,
+    fields: &[Field],
+    access: impl Fn(usize) -> String,
+) -> String {
     fields
         .iter()
         .enumerate()
@@ -853,27 +873,33 @@ fn tuple_write(base: &str, fields: &[Field], access: impl Fn(usize) -> String) -
         .map(|(position, (index, field))| {
             encode_field(
                 base,
+                local,
                 field,
                 &access(index),
-                &format!("&{PATH}.index({position})"),
+                &format!("&{local}path.index({position})"),
             )
         })
         .collect()
 }
 
-fn record_write(base: &str, fields: &[Field], access: impl Fn(&Field, usize) -> String) -> String {
+fn record_write(
+    base: &str,
+    local: &str,
+    fields: &[Field],
+    access: impl Fn(&Field, usize) -> String,
+) -> String {
     fields.iter().enumerate().filter(|(_, field)| field.attributes.skip.is_none())
         .map(|(index, field)| {
             let value = access(field, index);
             if field.attributes.flatten.is_some() {
                 let ty = &field.ty;
-                format!("<{ty} as {base}::EncodeRecord>::encode_fields({value}, {PATH}, {WRITE})?;")
+                format!("<{ty} as {base}::EncodeRecord>::encode_fields({value}, {local}path, {local}writer)?;")
             } else {
                 let name = field_name(field);
-                let encode = encode_field(base, field, &value, "&__model_at");
+                let encode = encode_field(base, local, field, &value, &format!("&{local}at"));
                 format!(
-                    "let __model_at = {PATH}.field({name:?});
-                     {WRITE}.write(&__model_at, {base}::Event::Field(::std::borrow::Cow::Borrowed({name:?})))?;
+                    "let {local}at = {local}path.field({name:?});
+                     {local}writer.write(&{local}at, {base}::Event::Field(::std::borrow::Cow::Borrowed({name:?})))?;
                      {encode}"
                 )
             }
@@ -1040,20 +1066,25 @@ fn enum_shape(base: &str, variants: &[Variant], attrs: &Attributes) -> String {
     }
 }
 
-fn variant_record_names(base: &str, fields: &[Field], attributes: &Attributes) -> String {
+fn variant_record_names(
+    base: &str,
+    local: &str,
+    fields: &[Field],
+    attributes: &Attributes,
+) -> String {
     if !has_flatten(fields) {
         return String::new();
     }
     let reserved = match (&attributes.tag, &attributes.content) {
-        (Some(tag), None) => format!("Some({:?})", tag.text),
-        _ => "None".to_owned(),
+        (Some(tag), None) => format!("{SOME}({:?})", tag.text),
+        _ => NONE.to_owned(),
     };
-    let (claim, visit) = names(base, fields);
+    let (claim, visit) = names(base, local, fields);
     format!(
-        "let mut __model_check = |{NAME}: &'static str| {{
-            {base}::check_record_name({PATH}, {NAME}, {reserved}, {claim})
+        "let mut {local}check = |{local}name: &'static str| {{
+            {base}::check_record_name({local}path, {local}name, {reserved}, {claim})
          }};
-         let __model_visit: &mut dyn FnMut(&'static str) -> ::core::result::Result<(), {base}::ModelError> = &mut __model_check;
+         let {local}visit: &mut dyn FnMut(&'static str) -> ::core::result::Result<(), {base}::ModelError> = &mut {local}check;
          {visit}"
     )
 }
