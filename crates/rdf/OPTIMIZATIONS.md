@@ -3,7 +3,7 @@
 
 The codec and GTS-adapter layer over `purrdf-core`. Overview in the
 [crate README](README.md). Benches in `benches/`: `native_codecs`,
-`stream_parse_alloc`, `gts_ingest`, `flat_view_canon` and others (report-only).
+`stream_parse_alloc`, `gts_ingest`, `flat_view_canon`, `archive_scope` and others (report-only).
 
 ## Automatic
 
@@ -59,6 +59,47 @@ let ds = parse_dataset_from_reader(file, "application/n-quads", None)?;
 let mut out = std::io::BufWriter::new(std::fs::File::create("out.nq")?);
 serialize_dataset_to_writer(&*ds, NativeRdfFormat::NQuads, None, &mut out)?;
 ```
+
+## Archive-sized segments
+
+An archive segment is one scope of about 128 records, each its own named graph,
+carried from a read dataset to a GTS file. `cargo bench -p purrdf-rdf --bench
+archive_scope` reproduces it at 64,000 quads (2.4 to 2.8 MB encoded) and 512,000
+quads (20 to 24 MB), through the shared harness, ten samples per row. Measured on
+an AMD Ryzen AI Max+ 395 (32 threads), Linux 7.3, rustc nightly 2026-11-16, the
+bench profile, with the host otherwise idle; medians:
+
+| Step | 64,000 quads | 512,000 quads |
+|---|---|---|
+| `DatasetImporter` into a builder, then freeze | 37 ms | 402 ms |
+| Write generation 1 (`to_gts`, `Writer::deterministic_owned`) | 404 ms | 3.08 s |
+| Write generation 2 (`to_gts_v2`, `SegmentWriter`) | 34 ms | 293 ms |
+| Read generation 1 (`read_gts_dataset`) | 383 ms | 2.88 s |
+| Read generation 2 (`read_gts_dataset`) | 280 ms | 1.44 s |
+
+- **Import is not the per-row cost.** The importer resolves each distinct source
+  term once through its memo and interns it once, so a 512,000-quad scope imports
+  in 0.4 s, about 0.8 microseconds per quad. The work is the hash and store of each distinct term, and
+  it is paid once per term, not once per row. `DatasetImporter` over a resident
+  `RdfDataset` has no cheaper public path to a builder, and none is needed: the
+  segment writers take the `RdfDataset` directly, so a consumer that holds one
+  skips the builder altogether. Time well beyond these figures is spent in the
+  source view's `resolve` and row iteration, which the importer calls once per
+  distinct term and once per row, so a view backed by a store pays the store's
+  read cost there. Materialize the scope into one resident dataset first and
+  import from that.
+- **Generation 2 is the faster carrier for this workload.** It writes 10 times
+  faster than generation 1 and reads 2 times faster at 512,000 quads, and its
+  segments are 14 percent smaller. Use `to_gts_v2` and `write_gts_v2`; they write
+  one committed canonical segment. Generation 2 writes terms in the dictionary's
+  arrival order, so two imports of one scope write the same segment, while an
+  import and its source may differ in bytes; generation 1 canonicalizes term
+  order and writes the same bytes for both.
+- **Remaining slow path.** The generation 1 writer costs about 6 microseconds per
+  quad (`SnapshotBuilder` ingest, the term remap and CBOR terms in
+  `Writer::deterministic_owned`) and its reader about the same. Its bytes are a
+  frozen carrier, so the cost is documented, not changed. A producer with no
+  generation 1 reader to serve writes generation 2.
 
 ## Maximum throughput
 
