@@ -109,7 +109,7 @@ pub fn close_orphan<W>(
             .map_err(|cause| OrphanCloseError::Stage(io::Error::other(cause).into()))?,
     );
     let suffix = writer
-        .finish_indexed(&labelled)
+        .finish_indexed(labelled.index_counts(), labelled.content_digest.as_ref())
         .map_err(OrphanCloseError::Stage)?;
     append_if_length(sink, end, &suffix.0)
         .map(|written| {

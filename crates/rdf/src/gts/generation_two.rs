@@ -165,6 +165,45 @@ pub fn read_gts_v2_dataset<'a>(
     Ok(GtsV2Dataset { dataset, graph })
 }
 
+/// Load the complete visible RDF of one generation 2 file under an explicit
+/// [`ReadCapacity`], without retaining the decoded fold.
+///
+/// [`read_gts_v2_dataset`] keeps the graph, its terms and its read evidence beside
+/// the dataset; this reader returns only the native dataset, so a caller that
+/// needs the RDF alone holds nothing else once it returns. An incomplete fold is
+/// refused, as in [`read_gts_dataset`].
+/// # Errors
+/// Returns a typed generation, GTS read or native RDF admission failure.
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve the typed read failure without allocating on the refusal path"
+)]
+pub fn read_gts_v2_rdf_dataset(
+    bytes: &[u8],
+    capacity: ReadCapacity,
+    inputs: &SignatureInputs<'_>,
+) -> Result<Arc<RdfDataset>, GtsV2DatasetError> {
+    read_scoped_rdf_dataset(bytes, capacity, inputs, 0).map(|(dataset, _)| dataset)
+}
+
+/// The dataset of one file whose blank-node scopes are allocated after
+/// `scope_base` earlier ones, with the number of scopes the file used.
+#[expect(
+    clippy::result_large_err,
+    reason = "preserve the typed read failure without allocating on the refusal path"
+)]
+pub(super) fn read_scoped_rdf_dataset(
+    bytes: &[u8],
+    capacity: ReadCapacity,
+    inputs: &SignatureInputs<'_>,
+    scope_base: u64,
+) -> Result<(Arc<RdfDataset>, u64), GtsV2DatasetError> {
+    let fold = read_v2_graph(bytes, capacity, inputs)?
+        .into_complete_rdf()
+        .map_err(GtsV2DatasetError::Read)?;
+    Ok(project_v2_fold_scoped(&fold, None, scope_base)?)
+}
+
 #[expect(
     clippy::result_large_err,
     reason = "preserve the typed read failure without allocating on the refusal path"
@@ -211,8 +250,16 @@ pub fn dataset_from_gts_v2_fold_with_losses(
 
 fn project_v2_fold(
     fold: &RdfFold,
-    mut losses: Option<&mut LossLedger>,
+    losses: Option<&mut LossLedger>,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
+    project_v2_fold_scoped(fold, losses, 0).map(|(dataset, _)| dataset)
+}
+
+fn project_v2_fold_scoped(
+    fold: &RdfFold,
+    mut losses: Option<&mut LossLedger>,
+    scope_base: u64,
+) -> Result<(Arc<RdfDataset>, u64), RdfDiagnostic> {
     let mut resident = Resident;
     let mut memory = Memory::new(&mut resident);
     let mut terms = used_terms(fold, &mut memory)?;
@@ -227,7 +274,7 @@ fn project_v2_fold(
         let native = match term {
             Term::Iri(iri) => builder.intern_iri_with_memory(iri, &mut memory)?,
             Term::Blank { segment, label } => {
-                let scope = blank_scope(&mut scopes, *segment)?;
+                let scope = blank_scope(&mut scopes, scope_base, *segment)?;
                 let capacity = label
                     .len()
                     .checked_mul(2)
@@ -299,6 +346,7 @@ fn project_v2_fold(
         terms[index] = TermSlot::Native(native);
     }
     memory.release_string(label_text)?;
+    let scope_count = scopes.len() as u64;
     drop(scopes);
     for line in fold.lines() {
         let id = |id| native_id(&terms, id);
@@ -329,7 +377,7 @@ fn project_v2_fold(
         }
     }
     memory.release_vec(terms)?;
-    builder.freeze()
+    Ok((builder.freeze()?, scope_count))
 }
 
 #[derive(Clone, Copy)]
@@ -445,12 +493,18 @@ fn native_id(terms: &[TermSlot], id: WireId) -> Result<TermId, RdfDiagnostic> {
 
 fn blank_scope(
     scopes: &mut FastMap<u64, BlankScope>,
+    scope_base: u64,
     segment: u64,
 ) -> Result<BlankScope, StorageError> {
     if let Some(&scope) = scopes.get(&segment) {
         return Ok(scope);
     }
-    let scope = allocatable_scope(CapacitySpace::ImportBlankScopes, scopes.len() as u64 + 1)?;
+    let scope = allocatable_scope(
+        CapacitySpace::ImportBlankScopes,
+        scope_base
+            .checked_add(scopes.len() as u64 + 1)
+            .ok_or(StorageError::SizeOverflow)?,
+    )?;
     scopes
         .try_reserve(1)
         .map_err(|_| StorageError::AllocationFailed)?;

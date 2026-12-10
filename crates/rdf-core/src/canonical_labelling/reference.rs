@@ -20,8 +20,8 @@ use super::walk::{
 };
 use super::{
     COMPONENT_CONTEXT, Component, ComponentRecord, Factor, FactorKind, FailureDiagnostic,
-    FailureRecord, Halt, Identity, LINES_CONTEXT, Labelled, Placement, Quantity, Refusal,
-    StatisticsRecord, Units, bits, digest_of,
+    FailureRecord, Halt, Identity, Labelled, Placement, Quantity, Refusal, StatisticsRecord, Units,
+    bits, canonical_line_hasher, digest_of,
 };
 use crate::FastMap;
 use crate::{StopSignal, governor::is_stopped};
@@ -1934,8 +1934,7 @@ impl Assembly {
             })
             .collect();
         lines.sort();
-        let mut digest = purrdf_hash::blake3::Hasher::new_derive_key(LINES_CONTEXT.as_str());
-        digest.update(&(lines.len() as u64).to_be_bytes());
+        let mut digest = canonical_line_hasher(lines.len());
         for line in &lines {
             digest.update(line);
         }

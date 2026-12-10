@@ -3,7 +3,7 @@
 
 The codec and GTS-adapter layer over `purrdf-core`. Overview in the
 [crate README](README.md). Benches in `benches/`: `native_codecs`,
-`stream_parse_alloc`, `gts_ingest`, `flat_view_canon`, `archive_scope` and others (report-only).
+`stream_parse_alloc`, `gts_ingest`, `flat_view_canon`, `archive_scope`, `segment_set` and others (report-only).
 
 ## Automatic
 
@@ -100,6 +100,34 @@ bench profile, with the host otherwise idle; medians:
   `Writer::deterministic_owned`) and its reader about the same. Its bytes are a
   frozen carrier, so the cost is documented, not changed. A producer with no
   generation 1 reader to serve writes generation 2.
+
+## A set of segment files
+
+Build a `SegmentSetIndex` while each generation 2 segment is closed
+(`push_segment`). Store `encode()` beside the segments. Call `open_persisted`
+with a seekable index reader and a `SegmentSource` for the bodies. Use the
+returned set's `query_view` with the evaluator's fallible view entry point.
+Segments must be quad-disjoint. The set keeps no overlap ledger.
+An index checksum detects damage, not authorship. Before querying a foreign
+seal, compare the index with the intended segment inventory. Use
+`verify_parts` to check decoded metadata against every indexed segment.
+Verification does not discover missing members of the inventory.
+
+Opening reads and checks 89 bytes plus 88 bytes per segment, regardless of
+the number of terms or rows. It verifies the directory against the physical
+index length and reads no segment bodies. The first query view verifies and
+decodes the entire metadata payload and merges page statistics before any
+summary can admit or skip a segment. Subsequent operations reuse that
+prepared metadata. Each operation decodes only the bodies it admits and
+keeps them resident for that operation.
+
+Use `cargo bench -p purrdf-rdf --bench segment_set` to compare directory
+opening (`open_index`), opening plus first query preparation (`prepare_index`),
+and cold and warm query paths on 64 segments of 2,000 quads. The bound query
+admits one segment and the full scan admits all 64. The index stores two
+source-directory records per row, so a cold query still pays a cost that
+scales with index size. Keep the prepared set across selective queries to
+amortize that cost.
 
 ## Maximum throughput
 

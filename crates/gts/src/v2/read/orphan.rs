@@ -6,12 +6,12 @@
 use purrdf_core::canonical_labelling::LabellingCapacity;
 use purrdf_lex::allocation::try_boxed;
 
+use crate::v2::canonical::CompactContent;
 use crate::v2::index::{IndexContent, TypeRuns};
 use crate::v2::range::Range;
 use crate::v2::sealing::SealingInputs;
 use crate::v2::{
-    ContentLabelling, DIGEST_LENGTH, FrameType, Profile, ReadGraph, ReadLimits, RebuildState,
-    SignatureInputs,
+    DIGEST_LENGTH, FrameType, Profile, ReadGraph, ReadLimits, RebuildState, SignatureInputs,
 };
 
 use super::{
@@ -50,7 +50,7 @@ pub(in crate::v2) fn read_for_orphan_close(
     limits: ReadLimits,
     signatures: &SignatureInputs<'_>,
     sealing: Option<&SealingInputs>,
-) -> Result<Option<(Box<ClosingPrefix>, ContentLabelling)>, ReadError> {
+) -> Result<Option<(Box<ClosingPrefix>, CompactContent)>, ReadError> {
     let mut evidence = InitialReadEvidence {
         readers: report_header::ReaderClaim::SecondOnly,
         closing_read: ClosingRead::Observe,
@@ -85,7 +85,7 @@ impl RdfGraph<'_> {
         &self,
         prefix: &ClosingPrefix,
         limits: ReadLimits,
-    ) -> Result<Option<ContentLabelling>, ReadError> {
+    ) -> Result<Option<CompactContent>, ReadError> {
         let Some(segment) = self.own_segments().last() else {
             return Ok(None);
         };

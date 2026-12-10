@@ -691,6 +691,7 @@ source on every run.
 | `b"purrdf-owl-dl-proof-v6"` | `MERGE_PROOF_ENCODING_TAG` | `crates/entail/src/owl_dl/proof.rs` |
 | `b"purrdf-owl-dl-proof-v7"` | `INTRODUCTION_PROOF_ENCODING_TAG` | `crates/entail/src/owl_dl/proof.rs` |
 | `b"purrdf-positive-preparation/v1"` | `PROGRAM_DOMAIN` | `crates/entail/src/owl_dl/proof/layout.rs` |
+| `b"purrdf-rdf/gts-segment-set/v1"` | `IDENTITY` | `crates/rdf/src/gts/segment_set.rs` |
 | `b"purrdf-retrieval/scoped-fused-row/v1"` | `(inline)` | `crates/retrieval/src/scope.rs` |
 | `b"purrdf-segmented-block-v1\0"` | `SEGMENTED_BLOCK_DOMAIN` | `crates/rdf-core/src/ir/segmented/mod.rs` |
 | `b"purrdf-segmented-node-v1\0"` | `SEGMENTED_NODE_DOMAIN` | `crates/rdf-core/src/ir/segmented/mod.rs` |

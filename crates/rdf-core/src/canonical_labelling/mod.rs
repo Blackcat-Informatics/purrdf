@@ -59,7 +59,9 @@ mod walk_tests;
 pub use certificate::{Certificate, Entry, EntryToken, RebuildError, rebuild};
 pub(crate) use document::write_line_with;
 pub use document::{DocumentError, write_document, write_line};
-pub use fold_input::{FoldLabelling, FoldLine, FoldRecord, FoldTerm, label_fold};
+pub use fold_input::{
+    FoldDigest, FoldLabelling, FoldLine, FoldRecord, FoldTerm, digest_fold, label_fold,
+};
 pub use lines::{Direction, GraphTerm, InputReason, Kind, Line, LineSet, Quantity, Term};
 pub(crate) use view::compact_view_with_memory;
 pub use view::{
@@ -82,6 +84,12 @@ pub const VERSION: u64 = 1;
 pub const COMPONENT_CONTEXT: Domain = Domain::new(b"nested-refinement-labelling 1 component");
 /// The derive-key context of the digest of the canonical line sequence.
 pub const LINES_CONTEXT: Domain = Domain::new(b"nested-refinement-labelling 1 lines");
+
+fn canonical_line_hasher(len: usize) -> purrdf_hash::blake3::Hasher {
+    let mut hasher = purrdf_hash::blake3::Hasher::new_derive_key(LINES_CONTEXT.as_str());
+    hasher.update(&(len as u64).to_be_bytes());
+    hasher
+}
 
 /// `H(context, message)`: BLAKE3 in key-derivation mode, 32 bytes.
 pub(crate) fn digest_of(context: Domain, message: &[u8]) -> [u8; 32] {
