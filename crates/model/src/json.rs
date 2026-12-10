@@ -215,7 +215,7 @@ impl<'de> ValueReader<'de> for Reader<'de> {
                 Some(Shape::Option(_)) if !matches!(wire, LexEvent::Null { .. }) => {
                     Some(Compound::Some)
                 }
-                Some(Shape::Newtype(_)) => Some(Compound::Newtype),
+                Some(Shape::Newtype(_) | Shape::MappedNewtype(_)) => Some(Compound::Newtype),
                 _ => None,
             };
             if let Some(kind) = wrapper {
@@ -244,7 +244,7 @@ impl<'de> ValueReader<'de> for Reader<'de> {
                     (
                         Container::Array,
                         match hint_shape {
-                            Some(Shape::Tuple(_)) => Compound::Tuple,
+                            Some(Shape::Tuple(_) | Shape::MappedTuple(_)) => Compound::Tuple,
                             _ => Compound::Sequence,
                         },
                     )
@@ -440,7 +440,7 @@ impl<S: Sink + ?Sized> ValueWriter for Writer<'_, S> {
                     Compound::Record => (Kind::Record, &b"{"[..]),
                     Compound::Some => (Kind::Some, &b""[..]),
                     Compound::Newtype => (Kind::Newtype, &b""[..]),
-                    Compound::Variant { .. } => {
+                    Compound::Variant { .. } | Compound::TaggedVariant { .. } => {
                         return Err(ModelError::mismatch(path, "JSON enum representation"));
                     }
                 };

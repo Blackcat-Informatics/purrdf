@@ -498,6 +498,14 @@ version = "5.1.2"
 dependencies = [
  "purrdf-hash",
  "purrdf-lex",
+ "purrdf-model-derive",
+]
+
+[[package]]
+name = "purrdf-model-derive"
+version = "5.1.2"
+dependencies = [
+ "purrdf-hash",
 ]
 
 [[package]]

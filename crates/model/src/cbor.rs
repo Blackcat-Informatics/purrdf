@@ -303,7 +303,7 @@ impl<'de> Reader<'de> {
         raw: BorrowedItem<'de>,
         shape: Option<Shape>,
     ) -> Result<Event<'de>, ModelError> {
-        if matches!(shape, Some(Shape::Newtype(_))) {
+        if matches!(shape, Some(Shape::Newtype(_) | Shape::MappedNewtype(_))) {
             self.push(path, InputFrame::Wrapper)?;
             self.pending = Some(raw);
             return Ok(Event::Begin {
@@ -328,7 +328,7 @@ impl<'de> Reader<'de> {
                         members: Some(1),
                     });
                 }
-                Some(Shape::Tuple(_)) => Compound::Tuple,
+                Some(Shape::Tuple(_) | Shape::MappedTuple(_)) => Compound::Tuple,
                 _ => Compound::Sequence,
             };
             self.push(path, InputFrame::Array(array))?;
@@ -651,7 +651,7 @@ impl<S: Sink + ?Sized> ValueWriter for Writer<'_, S> {
                     Compound::Record => Kind::Record,
                     Compound::Some => Kind::Some,
                     Compound::Newtype => Kind::Newtype,
-                    Compound::Variant { .. } => {
+                    Compound::Variant { .. } | Compound::TaggedVariant { .. } => {
                         return Err(ModelError::mismatch(path, "CBOR enum representation"));
                     }
                 };
