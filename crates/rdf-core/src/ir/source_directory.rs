@@ -211,6 +211,31 @@ impl SourceDirectory {
         Ok(self.nodes()?.root)
     }
 
+    /// The records in directory order, for persistence.
+    pub(crate) fn records(&self) -> &[SourceRecord] {
+        &self.records
+    }
+
+    /// Adopt records previously read from [`Self::records`], which are already in
+    /// directory order; no re-sort is applied so the bytes round-trip exactly.
+    ///
+    /// # Errors
+    /// Returns `None` when the digests are not in ascending order, and the
+    /// allocator refusal otherwise.
+    pub(crate) fn restore<S: Admission + ?Sized>(
+        records: Vec<SourceRecord>,
+        memory: &mut Memory<'_, S>,
+    ) -> Result<Option<Self>, StorageError> {
+        if records
+            .windows(2)
+            .any(|pair| pair[0].digest > pair[1].digest)
+        {
+            let _ = memory.release_vec(records);
+            return Ok(None);
+        }
+        Self::from_records(records, memory).map(Some)
+    }
+
     /// The admitted record storage. The lazily derived node index is a cache
     /// outside this account: at most [`NODE_CHECKPOINT_BYTES`] per checkpoint,
     /// allocated through the memory interfaces at the first node or root read.

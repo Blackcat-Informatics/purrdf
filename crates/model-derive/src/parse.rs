@@ -765,6 +765,10 @@ fn separated(tokens: &[TokenTree]) -> Vec<&[TokenTree]> {
 }
 
 fn split(tokens: &[TokenTree], variants: bool) -> Vec<&[TokenTree]> {
+    let joint = |token: Option<&TokenTree>, ch| {
+        matches!(token, Some(TokenTree::Punct(punct))
+            if punct.as_char() == ch && punct.spacing() == Spacing::Joint)
+    };
     let mut chunks = Vec::new();
     let mut from = 0;
     let mut depth = 0_i32;
@@ -774,6 +778,8 @@ fn split(tokens: &[TokenTree], variants: bool) -> Vec<&[TokenTree]> {
     let mut cast_path = false;
     for (i, token) in tokens.iter().enumerate() {
         let step = angle(tokens, i);
+        let next = tokens.get(i + 1);
+        let generic_open = step > 0 && !(joint(Some(token), '<') && punct(next, '='));
         if !discriminant || depth > 0 {
             depth += step;
             operand = false;
@@ -784,20 +790,25 @@ fn split(tokens: &[TokenTree], variants: bool) -> Vec<&[TokenTree]> {
             operand |= discriminant && punct(Some(token), '=');
         } else if shift_tail {
             shift_tail = false;
-        } else if step > 0 && (operand || cast_path || after_path_separator(tokens, i)) {
+        } else if generic_open && (operand || cast_path || after_path_separator(tokens, i)) {
             // At an operand boundary, < begins a qualified path. After a
             // value, the same punctuation is a comparison or shift.
             depth = 1;
             operand = false;
         } else {
-            shift_tail = step > 0
-                && matches!(token, TokenTree::Punct(punct) if punct.spacing() == Spacing::Joint)
-                && punct(tokens.get(i + 1), '<');
+            shift_tail = joint(Some(token), '<') && punct(next, '<');
             operand = match token {
                 TokenTree::Punct(punct) => {
                     let ch = punct.as_char();
                     cast_path &= ch == ':' || (operand && matches!(ch, '*' | '&'));
-                    !matches!(ch, ':' | '.')
+                    match ch {
+                        ':' => false,
+                        // Only the final dot of a range precedes an operand.
+                        '.' => i
+                            .checked_sub(1)
+                            .is_some_and(|previous| joint(tokens.get(previous), '.')),
+                        _ => true,
+                    }
                 }
                 TokenTree::Ident(name) => match name.to_string().as_str() {
                     "as" => {

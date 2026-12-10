@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::fmt::{self, Write};
 
-use proc_macro::{Group, Span, TokenStream, TokenTree};
+use proc_macro::{Delimiter, Group, Punct, Spacing, Span, TokenStream, TokenTree};
 
 use crate::Diagnostic;
 use crate::parse::{self, Attributes, Body, DefaultValue, Field, Fields, Item, Variant};
@@ -15,13 +15,44 @@ const OK: &str = "::core::result::Result::Ok";
 const ERR: &str = "::core::result::Result::Err";
 
 pub(crate) fn generate(item: &Item) -> Result<TokenStream, Diagnostic> {
-    let code = Emitter::new(item).generate();
-    code.parse().map_err(|_| {
+    let emitter = Emitter::new(item);
+    let items = emitter.generate().parse::<TokenStream>().map_err(|_| {
         Diagnostic::new(
             Span::call_site(),
             "Model could not generate a mapping for this Rust declaration",
         )
-    })
+    })?;
+    let mut scope = binding_shield(&items, &emitter.local);
+    scope.extend(items);
+    let mut output = "const _: () ="
+        .parse::<TokenStream>()
+        .expect("literal Model scope header");
+    output.extend([
+        TokenTree::Group(Group::new(Delimiter::Brace, scope)),
+        TokenTree::Punct(Punct::new(';', Spacing::Alone)),
+    ]);
+    Ok(output)
+}
+
+fn binding_shield(items: &TokenStream, prefix: &str) -> TokenStream {
+    // The prefix is absent from authored identifiers, including attribute
+    // paths. A function import shadows an ambient constant without resolving
+    // as a constant pattern where the generated name binds a value.
+    let mut names = BTreeSet::new();
+    parse::collect_identifiers(items.clone(), &mut names);
+    let mut imports = String::new();
+    for name in names.iter().filter(|name| name.starts_with(prefix)) {
+        append(&mut imports, format_args!("drop as {name},"));
+    }
+    if imports.is_empty() {
+        return TokenStream::new();
+    }
+    format!(
+        "#[allow(unused_imports, reason = \"keep generated bindings out of constant patterns\")]
+         use ::core::mem::{{{imports}}};"
+    )
+    .parse()
+    .expect("literal import path and compiler-accepted identifiers")
 }
 
 fn append(buffer: &mut String, text: fmt::Arguments<'_>) {
@@ -79,7 +110,7 @@ impl<'a> Emitter<'a> {
             .crate_path
             .as_deref()
             .unwrap_or("::purrdf_model");
-        let mut out = format!("const _: () = {{ use {alias} as {base};");
+        let mut out = format!("use {alias} as {base};");
         let shape = match &self.item.body {
             Body::Struct(fields) => struct_shape(base, fields),
             Body::Enum(variants) => enum_shape(base, variants, &self.item.attributes),
@@ -96,7 +127,6 @@ impl<'a> Emitter<'a> {
             Body::Struct(fields) => out.push_str(&self.positional_struct(fields)),
             Body::Enum(variants) => out.push_str(&self.enumeration(variants)),
         }
-        out.push_str("};");
         out
     }
 

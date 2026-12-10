@@ -326,13 +326,34 @@ impl LineSet {
         right: usize,
         position: impl Fn(usize) -> u64 + Copy,
     ) -> Ordering {
-        let chunks = |line: usize| {
-            let mut leaf = |node| Leaf::Fixed(position(node));
-            self.lines[line]
-                .iter()
-                .map(move |&token| encoded_token(&self.consts, token, &mut leaf))
+        let mut left = self.lines[left].as_ref();
+        let mut right = self.lines[right].as_ref();
+        // Equal tokens end at the same byte boundary. The common case of
+        // different interned leaves compares their bytes in that same slot.
+        while let (Some((&a, a_tail)), Some((&b, b_tail))) =
+            (left.split_first(), right.split_first())
+        {
+            if a != b {
+                let (Tok::Const(a), Tok::Const(b)) = (a, b) else {
+                    break;
+                };
+                let (a, b) = (&self.consts[a], &self.consts[b]);
+                let prefix = a.len().min(b.len());
+                match a[..prefix].cmp(&b[..prefix]) {
+                    Ordering::Equal if a.len() == b.len() => {}
+                    Ordering::Equal => break,
+                    order => return order,
+                }
+            }
+            left = a_tail;
+            right = b_tail;
+        }
+        // A strict token prefix does not decide the order of the full
+        // sequences. Compare the remaining bytes across chunk boundaries.
+        let chunk = |&token: &Tok| {
+            encoded_token(&self.consts, token, &mut |node| Leaf::Fixed(position(node)))
         };
-        compare_chunks(chunks(left), chunks(right))
+        compare_chunks(left.iter().map(chunk), right.iter().map(chunk))
     }
 
     /// The bytes the set holds on the heap: constants, source identifiers and
@@ -440,16 +461,31 @@ fn compare_chunks<'a>(
 #[cfg(test)]
 #[test]
 fn fixed_order_compares_flattened_bytes_across_chunk_boundaries() {
-    let compare = |a: &[&[u8]], b: &[&[u8]]| {
-        let chunks = |bytes| EncodedToken::Borrowed(bytes);
-        compare_chunks(a.iter().copied().map(chunks), b.iter().copied().map(chunks))
+    let mut set = LineSet::default();
+    let mut push = |pieces: &[&[u8]]| {
+        let line = pieces
+            .iter()
+            .map(|bytes| {
+                let index = set.consts.len();
+                set.consts.push(Box::from(*bytes));
+                Tok::Const(index)
+            })
+            .collect();
+        let index = set.lines.len();
+        set.lines.push(line);
+        index
     };
-    assert_eq!(
-        compare(&[b"ab", b"c"], &[b"a", b"bc", b""]),
-        Ordering::Equal
-    );
-    assert_eq!(compare(&[b"ab", b"c"], &[b"a", b"bcd"]), Ordering::Less);
-    assert_eq!(compare(&[b"abd"], &[b"a", b"bc"]), Ordering::Greater);
+    let abc = push(&[b"ab", b"c"]);
+    let differently_chunked = push(&[b"a", b"bc", b""]);
+    let abcd = push(&[b"a", b"bcd"]);
+    let abd = push(&[b"abd"]);
+    let abx = push(&[b"ab", b"x"]);
+    let az = push(&[b"a", b"z"]);
+    let compare = |a, b| set.cmp_fixed(a, b, |_| 0);
+    assert_eq!(compare(abc, differently_chunked), Ordering::Equal);
+    assert_eq!(compare(abc, abcd), Ordering::Less);
+    assert_eq!(compare(abd, differently_chunked), Ordering::Greater);
+    assert_eq!(compare(abx, az), Ordering::Less);
 }
 
 fn encoded_token<'a>(
