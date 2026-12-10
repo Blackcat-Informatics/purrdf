@@ -40,7 +40,7 @@ packages = [
   "purrdf-shex", "purrdf-markdown", "purrdf-hnsw", "purrdf-text", "purrdf-retrieval",
   "purrdf-columnar", "purrdf-geo", "purrdf-geo-kernel", "purrdf-gts", "purrdf-slice", "purrdf-deflate",
   "purrdf-hash", "purrdf-jsonschema", "purrdf-lex", "purrdf-ed25519", "purrdf-zstd", "purrdf-aes", "purrdf-par",
-  "purrdf-cli", "purrdf-args",
+  "purrdf-args",
 ]
 # purrdf-wasm is also a cdylib, and linking one needs a linker for the target, which the
 # cross configurations do not have and the asm does not need: it is built as an rlib.
