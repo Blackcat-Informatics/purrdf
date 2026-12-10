@@ -29,13 +29,16 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   rewrites any `DatasetView`, and `flat_default_graph_quads_view` streams its flat
   value quads, with no frozen copy of the view first. `canonical_relabel` and
   `RdfDataset::flat_default_graph_quads` delegate to them. Over a delta of 32 rows
-  on a 4,608-row base, relabelling the view requested 9.96 MB in 110,433
-  allocations against 11.14 MB in 111,115 for freezing the delta and relabelling
-  the copy (`view_relabel_alloc`; timing in `view_relabel`: medians 5.93 ms
-  against 5.63 ms). Measured on an AMD Ryzen AI Max+ 395 (32 threads), Linux
-  7.3, rustc nightly 2026-11-16, the release bench profile, one process, report
-  only. The output dataset is still built, so the saving is the intermediate
-  frozen copy alone.
+  on a 4,608-row base (`cargo bench -p purrdf-core --bench view_relabel_alloc`),
+  relabelling the view allocated 9,957,142 bytes in 110,433 allocations against
+  11,139,708 bytes in 111,115 for freezing the delta and relabelling the copy;
+  both retain 351,694 bytes. The 1.18 MB and 682 allocations the view path does
+  not pay are the freeze of the intermediate copy. The labelling alone allocates
+  109,759 times over the view and over the copy, with 8,333,128 and 8,194,904
+  bytes requested, so the labelling reads the view in place; what a relabel adds
+  to it is the one output build and freeze. Measured on an AMD Ryzen AI Max+ 395
+  (32 threads), Linux 7.3, rustc nightly 2026-11-16, the release bench profile,
+  report only. Wall time under host load is not stable enough to state.
 
 ## Opt-in
 
