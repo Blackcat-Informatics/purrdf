@@ -221,6 +221,26 @@ explicit trusted-input choice.
 - `read_with_limits` first drives the input through the streaming fold and then,
   if every ceiling holds, materializes the graph, so admission costs an extra
   pass over the input. Use `read` only for input you trust.
+- A sink that supplies `StreamingSink::frame_scratch` has every transformed
+  non-blob frame (snapshot, terms, quads, reifies, annot, meta, suppress, index,
+  opaque and unknown kinds) decoded straight into that scratch during the
+  whole-read admission pass as well as the fold, then read back one row or entry
+  at a time, so no allocation is sized to the decoded frame. Measured with
+  `purrdf_alloc_probe` on x86_64 Linux in the optimized test profile, a 1 GiB
+  frame of zeros imports with a peak working set of 1.6 MB (the decoder window),
+  against 1.08 GB resident. The cost is one extra decode of each such frame into
+  caller scratch, and one scratch open and finish per transformed frame per pass,
+  so a log of many small transformed frames pays that fixed cost per frame; write
+  such a log untransformed or in larger frames. The small map frames (`meta`,
+  `suppress`, `index`, `opaque`) materialize the value they retain. A scratch
+  failure during admission, at open or while spooling, stops the read before the
+  real drive with the failure as its native cause, so no callback precedes it. Without
+  scratch, or with a content key, frames decode resident. Malformed CBOR inside a
+  spooled frame is reported from the replay decoder, so its detail text can differ
+  from the resident decoder's; the diagnostic code and frame index are the same.
+  Spool mode also does not charge the malformed item's bytes to
+  `total_decoded_bytes` or `largest_decoded_frame_bytes`, which the resident
+  decoder does.
 - Parallel verification uses more cores and transient memory to cut wall time;
   `read_to_sink` uses one thread and less memory.
 - A larger `zstd-rsyncable` unit gives each frame more history to match against,
