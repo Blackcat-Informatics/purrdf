@@ -40,6 +40,7 @@ packages = [
   "purrdf-shex", "purrdf-markdown", "purrdf-hnsw", "purrdf-text", "purrdf-retrieval",
   "purrdf-columnar", "purrdf-geo", "purrdf-geo-kernel", "purrdf-gts", "purrdf-slice", "purrdf-deflate",
   "purrdf-hash", "purrdf-jsonschema", "purrdf-lex", "purrdf-ed25519", "purrdf-zstd", "purrdf-aes", "purrdf-par",
+  "purrdf-cli",
 ]
 # purrdf-wasm is also a cdylib, and linking one needs a linker for the target, which the
 # cross configurations do not have and the asm does not need: it is built as an rlib.
@@ -6390,6 +6391,18 @@ summary = "the CLI pack-input path: `ImmutableInput` acquisition, then `verify_p
   configs = ["x86_64", "x86_64-v3", "x86_64-v4", "aarch64", "aarch64-neoverse-v1", "wasm32", "wasm32-simd128"]
   crate = "purrdf_core"
   symbol = "purrdf_core::ir::pack::certify::verify_pack"
+  min_vector_ops = 0
+  max_fma = 0
+  forbid_relaxed = true
+
+[[site]]
+id = "cli.command-line"
+summary = "the command-line argument parser: each argument word is matched against the declared option names (`args::parse::parse_spec`); a native CLI, absent from the wasm32 builds"
+
+  [[site.measure]]
+  configs = ["x86_64", "x86_64-v3", "x86_64-v4", "aarch64", "aarch64-neoverse-v1"]
+  crate = "purrdf_cli"
+  symbol = "purrdf_cli::args::parse::parse_spec"
   min_vector_ops = 0
   max_fma = 0
   forbid_relaxed = true
