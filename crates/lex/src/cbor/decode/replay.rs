@@ -367,11 +367,7 @@ impl ItemRange {
             return Ok(selected);
         };
         while let Some((key, value)) = entries.next(reader)? {
-            if key.major(reader)? != 3 {
-                continue;
-            }
-            let key = key.decode(reader)?;
-            if let Some(index) = names.iter().position(|name| key.as_text() == Some(*name))
+            if let Some(index) = text_key_index(key, reader, names)?
                 && selected[index].is_none()
             {
                 selected[index] = Some(value);
@@ -398,6 +394,65 @@ impl ItemRange {
             scratch: Vec::new(),
         }))
     }
+}
+
+/// Bytes of a text key streamed at a time when it is compared with a name.
+const TEXT_KEY_CHUNK: usize = 64;
+
+/// The index of the first of `names` that equals the text key at `key`, or
+/// `None` when the item is not a text string or matches no name.
+///
+/// The key is never materialized: its bytes stream through a fixed chunk, and a
+/// name is eliminated at the first byte that differs from it. Once every name is
+/// eliminated the rest of the key is not read. Indefinite text keys are chunked
+/// as the native grammar defines them.
+fn text_key_index<R: Read + Seek + ?Sized, const N: usize>(
+    key: ItemRange,
+    reader: &mut R,
+    names: [&str; N],
+) -> Result<Option<usize>, DecodeError> {
+    let mut source = RangeSource::new(reader, key)?;
+    let first = source.byte()?;
+    if first >> 5 != 3 {
+        return Ok(None);
+    }
+    let length = argument(&mut source, first, 0, false)?;
+    let indefinite = length.is_none();
+    let mut remaining = length.unwrap_or(0);
+    let mut alive = [true; N];
+    let mut position = 0usize;
+    let mut chunk = Vec::with_capacity(TEXT_KEY_CHUNK);
+    loop {
+        if remaining == 0 {
+            if !indefinite {
+                break;
+            }
+            match next_string_chunk(&mut source, 3)? {
+                Some((length, _)) => remaining = length,
+                None => break,
+            }
+            continue;
+        }
+        if !alive.iter().any(|&live| live) {
+            return Ok(None);
+        }
+        let take = remaining.min(TEXT_KEY_CHUNK as u64);
+        chunk.clear();
+        source.take(take, &mut chunk)?;
+        for &byte in &chunk {
+            for (name, live) in names.iter().zip(alive.iter_mut()) {
+                if *live && name.as_bytes().get(position) != Some(&byte) {
+                    *live = false;
+                }
+            }
+            position += 1;
+        }
+        remaining -= take;
+    }
+    Ok(names
+        .iter()
+        .zip(alive)
+        .position(|(name, live)| live && name.len() == position))
 }
 
 /// An array cursor over admitted replay ranges.
@@ -510,4 +565,95 @@ impl<R: Read + Seek + ?Sized> Read for ByteRangeReader<'_, R> {
 fn native_io(error: impl Into<DecodeError>) -> io::Error {
     let error = error.into();
     purrdf_hash::error::io_error(io::ErrorKind::InvalidData, error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ItemRange, Limits};
+    use std::io::Cursor;
+
+    const NAMES: [&str; 3] = ["count", "head", "mmr"];
+
+    /// The encoded definite text string `text`, shorter than 24 bytes.
+    fn text(text: &str) -> Vec<u8> {
+        let mut out = vec![0x60 | u8::try_from(text.len()).expect("a short text")];
+        out.extend_from_slice(text.as_bytes());
+        out
+    }
+
+    /// An admitted map of the encoded `pairs`, which are concatenated as given.
+    fn map_item(pairs: &[Vec<u8>]) -> (Cursor<Vec<u8>>, ItemRange) {
+        let mut bytes = vec![0xa0 | u8::try_from(pairs.len()).expect("few pairs")];
+        for pair in pairs {
+            bytes.extend_from_slice(pair);
+        }
+        let length = bytes.len();
+        (
+            Cursor::new(bytes),
+            ItemRange {
+                start: 0,
+                length,
+                limits: Limits::default(),
+            },
+        )
+    }
+
+    /// Each selected value as the integer it encodes.
+    fn selected(fields: [Option<ItemRange>; 3], reader: &mut Cursor<Vec<u8>>) -> [Option<i128>; 3] {
+        fields.map(|field| {
+            field.map(|value| {
+                let value = value.decode(reader).expect("an integer value");
+                i128::from(value.as_integer().expect("an integer"))
+            })
+        })
+    }
+
+    fn pair(key: Vec<u8>, value: u8) -> Vec<u8> {
+        let mut out = key;
+        out.push(value);
+        out
+    }
+
+    #[test]
+    fn the_first_occurrence_of_a_name_is_selected() {
+        let (mut reader, map) = map_item(&[
+            pair(text("count"), 1),
+            pair(text("count"), 2),
+            pair(text("head"), 7),
+        ]);
+        let fields = map.first_fields(&mut reader, NAMES).expect("a map");
+        assert_eq!(selected(fields, &mut reader), [Some(1), Some(7), None]);
+    }
+
+    #[test]
+    fn an_indefinite_text_key_matches_its_joined_chunks() {
+        let mut key = vec![0x7f];
+        key.extend(text("co"));
+        key.extend(text("unt"));
+        key.push(0xff);
+        let (mut reader, map) = map_item(&[pair(key, 5)]);
+        let fields = map.first_fields(&mut reader, NAMES).expect("a map");
+        assert_eq!(selected(fields, &mut reader), [Some(5), None, None]);
+    }
+
+    #[test]
+    fn a_key_that_only_shares_a_prefix_with_a_name_does_not_match() {
+        let mut long = vec![0x78, 40];
+        long.extend(std::iter::repeat_n(b'x', 40));
+        let (mut reader, map) = map_item(&[
+            pair(text("counts"), 3),
+            pair(text("cou"), 4),
+            pair(long, 6),
+            pair(text("mmr"), 8),
+        ]);
+        let fields = map.first_fields(&mut reader, NAMES).expect("a map");
+        assert_eq!(selected(fields, &mut reader), [None, None, Some(8)]);
+    }
+
+    #[test]
+    fn a_non_text_key_is_ignored() {
+        let (mut reader, map) = map_item(&[pair(vec![0x01], 1), pair(text("head"), 7)]);
+        let fields = map.first_fields(&mut reader, NAMES).expect("a map");
+        assert_eq!(selected(fields, &mut reader), [None, Some(7), None]);
+    }
 }

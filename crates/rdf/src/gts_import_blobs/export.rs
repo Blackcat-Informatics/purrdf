@@ -6,6 +6,7 @@
 use super::{
     BlobCollector, CollectedPayload, GtsBlobLimits, GtsBlobMetadataSource, GtsBlobRecord,
     GtsBlobRetentionRefusal, GtsBlobStager, GtsBlobUsage, GtsStagedPayload, RdfDiagnostic,
+    limits_under_read_limits,
 };
 use purrdf_gts::reader::{BlobPayload, BlobRefusalKind};
 use purrdf_lex::allocation::{Memory, Resident};
@@ -177,7 +178,7 @@ fn import_gts_inline_for_export_impl(
     limits: GtsBlobLimits,
     read_limits: Option<purrdf_gts::reader::GtsReadLimits>,
 ) -> Result<GtsInlineExport, RdfDiagnostic> {
-    let mut collector = BlobCollector::new(&[], limits)?;
+    let mut collector = BlobCollector::new(&[], limits_under_read_limits(limits, read_limits))?;
     collector.export = Some(Vec::new());
     let (bundle, collector) = match read_limits {
         Some(read_limits) => crate::gts_import_sink::import_with_collector_limits(
@@ -233,7 +234,7 @@ fn import_gts_inline_to_impl(
     stager: &mut dyn GtsBlobStager,
     read_limits: Option<purrdf_gts::reader::GtsReadLimits>,
 ) -> Result<GtsInlineExport<GtsStagedPayload>, RdfDiagnostic> {
-    let mut collector = BlobCollector::new(&[], limits)?;
+    let mut collector = BlobCollector::new(&[], limits_under_read_limits(limits, read_limits))?;
     collector.export = Some(Vec::new());
     collector.stager = Some(stager);
     let (bundle, collector) = match read_limits {
