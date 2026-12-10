@@ -179,7 +179,7 @@ Cost on each frontier:
 | `purrdf-hash` | [crates/hash/OPTIMIZATIONS.md](../crates/hash/OPTIMIZATIONS.md) | `FixedState` map hasher, caller-scheduled `hash_with_join`, `RecordHasher`, `Multiset256` |
 | `purrdf-lex` | [crates/lex/OPTIMIZATIONS.md](../crates/lex/OPTIMIZATIONS.md) | `json::Reader` pull reading, `json::Limits`, `*_with_memory` reads, `validate_deterministic`, YAML stream limits |
 | `purrdf-model` | [crates/model/OPTIMIZATIONS.md](../crates/model/OPTIMIZATIONS.md) | Borrowed scalar values, streaming value events, caller-owned sinks |
-| `purrdf-capnp` | [crates/capnp/OPTIMIZATIONS.md](../crates/capnp/OPTIMIZATIONS.md) | Borrowed terms, shared wire references, bounded materialization, direct builder writes |
+| `purrdf-capnp` | [crates/capnp/OPTIMIZATIONS.md](../crates/capnp/OPTIMIZATIONS.md) | Borrowed terms, shared wire references, bounded result pages, direct builder writes |
 | `purrdf-iri` | [crates/iri/OPTIMIZATIONS.md](../crates/iri/OPTIMIZATIONS.md) | Allocation-free `absolute_verdict`, borrowed `components`, `BaseIri`, `*_with_memory` variants |
 | `purrdf-xsd` | [crates/xsd/OPTIMIZATIONS.md](../crates/xsd/OPTIMIZATIONS.md) | `XsdDatatype::from_iri` once, memory-admitted parsing, prepared coefficients, explicit XSD 1.0 parsing |
 | `purrdf-events` | [crates/rdf-events/OPTIMIZATIONS.md](../crates/rdf-events/OPTIMIZATIONS.md) | Batch `quads` rows, skip forward-reference buffering, cancel early |

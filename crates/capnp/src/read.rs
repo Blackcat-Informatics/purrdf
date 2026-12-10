@@ -116,6 +116,14 @@ impl<'bytes> Unpacked<'bytes> {
     pub fn document(&self) -> Result<Document<'_>, Error> {
         Document::from_reader(self.message.get_root()?, self.limits)
     }
+
+    /// Borrow the result-page envelope and validate its structural bounds.
+    ///
+    /// # Errors
+    /// Returns the original transport or result-page refusal.
+    pub fn page(&self) -> Result<crate::Page<'_>, Error> {
+        crate::Page::from_reader(self.message.get_root()?, self.limits)
+    }
 }
 
 /// The semantic payload selected by a versioned envelope.
@@ -227,7 +235,7 @@ impl<'message> Document<'message> {
 /// triple children, and text points into the message.
 #[derive(Clone, Copy, Debug)]
 pub struct Flat<'message> {
-    terms: capnp::struct_list::Reader<'message, terms_capnp::term::Owned>,
+    pub(crate) terms: capnp::struct_list::Reader<'message, terms_capnp::term::Owned>,
     pub(crate) limits: Limits,
 }
 
@@ -294,7 +302,7 @@ impl<'message> Flat<'message> {
     }
 }
 
-fn text(value: capnp::text::Reader<'_>, limits: Limits) -> Result<&str, Error> {
+pub(crate) fn text(value: capnp::text::Reader<'_>, limits: Limits) -> Result<&str, Error> {
     bounded(Dimension::Bytes, value.len(), limits.bytes)?;
     Ok(value.to_str()?)
 }

@@ -132,7 +132,6 @@ workflow, the bootstrap script and the crates.io preflight all source, and which
 - `purrdf-ed25519`
 - `purrdf-aes`
 - `purrdf-core`
-- `purrdf-capnp`
 - `purrdf-gts`
 - `purrdf-geo-kernel`
 - `purrdf-columnar`
@@ -141,6 +140,7 @@ workflow, the bootstrap script and the crates.io preflight all source, and which
 - `purrdf-sparql-algebra`
 - `purrdf-sparql-results`
 - `purrdf-sparql-eval`
+- `purrdf-capnp`
 - `purrdf-hnsw`
 - `purrdf-text`
 - `purrdf-retrieval`
@@ -240,7 +240,7 @@ first tagged run can publish the complete workspace in dependency order.
 
 Two crates are in the release set above without a crates.io record.
 `purrdf-model` is the **seventh** crate in the publish order.
-`purrdf-capnp` is the **eighteenth** crate in the publish order. Create both
+`purrdf-capnp` is the **twenty-sixth** crate in the publish order. Create both
 empty registry records and configure Trusted Publishing before cutting the release
 tag. The strict preflight verifies **Require trusted publishing** on every
 release record (`trustpub_only=true`).

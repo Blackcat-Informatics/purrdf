@@ -335,21 +335,25 @@ existing JSON, YAML, CBOR and XML grammars.
 
 ### `purrdf-capnp`
 
-**What it is.** An RDF 1.2 term and dataset boundary for Cap’n Proto.
+**What it is.** A Cap’n Proto boundary for RDF 1.2 terms, datasets and
+independently readable SPARQL result pages.
 
 **Why use it.** Inspect terms while a message still owns the text, import
 into a native dataset, or write to a builder without producing owned term
-trees. The flat table shares repeated term references.
+trees. The flat table shares repeated term references. Result pages keep
+solution order and distinguish continuation from source completion.
 
 **Its job inside PurRDF.** Supplies a portable schema and an adapter for
 independently generated nested term representations. The native builder
-validates the result. The crate does not define RPC or a queryable snapshot.
+validates terms and the evaluator supplies retained results and completion
+evidence. The crate does not define RPC or a queryable snapshot.
 
 **Outside PurRDF.** Use [the transport guide](../crates/capnp/README.md) to
 choose a borrowed, owned or direct builder operation.
 
 **Pairs with.** [`purrdf-core`](#purrdf-core) for native dataset builders
-and borrowed views.
+and borrowed views, and [`purrdf-sparql-eval`](#purrdf-sparql-eval) for
+retained results and SELECT cursors.
 
 **Performance page.** [OPTIMIZATIONS](../crates/capnp/OPTIMIZATIONS.md)
 
