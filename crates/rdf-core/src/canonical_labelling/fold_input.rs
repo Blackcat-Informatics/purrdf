@@ -8,15 +8,15 @@ use purrdf_lex::allocation::StorageError;
 use purrdf_lex::walk::WorkList;
 
 use super::lines::{
-    Admitter, Facts, TAG_ABSENT, TAG_PRESENT, TAG_TRIPLE, Tok, iri_encoding, literal_encoding,
+    Admitter, Facts, Leaf, TAG_ABSENT, TAG_PRESENT, TAG_TRIPLE, Tok, iri_encoding, literal_encoding,
 };
 use super::nested::{
     NestedTerms, Part, iri_source, literal_source, nested_term_digest, text_blank_source,
 };
-use super::view::finish_nested;
+use super::view::{finish_nested, fixed_line_order};
 use super::{
     Direction, GraphTerm, Halt, InputReason, Kind, Labelled, LabellingCapacity, Limit, LineSet,
-    Quantity, Refusal, ViewError, optimised,
+    Placement, Quantity, Refusal, ViewError, canonical_line_hasher, optimised,
 };
 use crate::{FastMap, FastSet, RdfTextDirection};
 
@@ -305,6 +305,72 @@ pub fn label_fold<'a, R: FoldRecord>(
     limits: FoldLabelling,
     capacity: &mut LabellingCapacity,
 ) -> Result<(LineSet, Labelled), ViewError<R::Error>> {
+    let set = lower_fold(lines, records, lookup, limits, capacity)?;
+    let labelled = optimised::label_set(&set, limits.limit.get(), false, None)
+        .map_err(|halt| ViewError::Refused(Halt::expect_refusal(halt)))?;
+    Ok((set, labelled))
+}
+
+/// A fold's admitted lines, placements, and canonical digest without owned encodings.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct FoldDigest {
+    /// The admitted typed lines and node source identifiers.
+    pub lines: LineSet,
+    /// Canonical placements by node index.
+    pub placements: Vec<Placement>,
+    /// The number of admitted lines other than records.
+    pub non_record_lines: usize,
+    /// The digest of the fixed lines in canonical order.
+    pub digest: [u8; 32],
+}
+
+/// Label and hash a folded input without retaining expanded canonical encodings.
+///
+/// The input requirements and size and weight accounting are those of [`label_fold`].
+/// # Errors
+/// Returns source, storage, decoding, lowering or labelling failures.
+pub fn digest_fold<'a, R: FoldRecord>(
+    lines: impl Iterator<Item = FoldLine>,
+    records: impl Iterator<Item = R> + Clone,
+    lookup: impl Fn(usize) -> Option<FoldTerm<'a>>,
+    limits: FoldLabelling,
+    capacity: &mut LabellingCapacity,
+) -> Result<FoldDigest, ViewError<R::Error>> {
+    let lines = lower_fold(lines, records, lookup, limits, capacity)?;
+    let (assembly, _) = optimised::label_assembly(&lines, limits.limit.get(), false, None)
+        .map_err(|halt| ViewError::Refused(Halt::expect_refusal(halt)))?;
+    let placements = assembly.into_placements();
+    let (order, longest) = fixed_line_order(&lines, &placements, None)?;
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(longest).map_err(storage)?;
+    let mut hasher = canonical_line_hasher(lines.len());
+    let mut non_record_lines = 0;
+    for line in order {
+        buffer.clear();
+        lines.encode(
+            line,
+            |node| Leaf::Fixed(placements[node].position),
+            &mut buffer,
+        );
+        non_record_lines += usize::from(buffer.first() != Some(&(Kind::Record as u8)));
+        hasher.update(&buffer);
+    }
+    Ok(FoldDigest {
+        lines,
+        placements,
+        non_record_lines,
+        digest: *hasher.finalize().as_bytes(),
+    })
+}
+
+fn lower_fold<'a, R: FoldRecord>(
+    lines: impl Iterator<Item = FoldLine>,
+    records: impl Iterator<Item = R> + Clone,
+    lookup: impl Fn(usize) -> Option<FoldTerm<'a>>,
+    limits: FoldLabelling,
+    capacity: &mut LabellingCapacity,
+) -> Result<LineSet, ViewError<R::Error>> {
     capacity
         .admit_exact_size(limits.size)
         .map_err(ViewError::Lowering)?;
@@ -369,9 +435,7 @@ pub fn label_fold<'a, R: FoldRecord>(
             quantity: Quantity::Count,
         }));
     }
-    let labelled = optimised::label_set(&set, limits.limit.get(), false, None)
-        .map_err(|halt| ViewError::Refused(Halt::expect_refusal(halt)))?;
-    Ok((set, labelled))
+    Ok(set)
 }
 
 struct Lower<'a> {

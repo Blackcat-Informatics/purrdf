@@ -284,6 +284,7 @@ pub fn convert(
             return Err(stop(ConversionReason::ContentMismatch, 0));
         };
 
+        drop(source_labels);
         let mut compact_capacity =
             LabellingCapacity::new(capacity.labelled_lines, capacity.labelled_bytes_per_read);
         let compact_labels = constructed
@@ -292,7 +293,7 @@ pub fn convert(
         let compression = FrameCompression::level(CANONICAL_LEVEL)
             .map_err(|error| map_write_error(SegmentWriteError::Io(io::Error::other(error))))?;
         let result = constructed
-            .write(&compact_labels, compression, Vec::new())
+            .write(compact_labels, compression, Vec::new())
             .map_err(map_write_error)?;
         Ok((result, source_content))
     })?;

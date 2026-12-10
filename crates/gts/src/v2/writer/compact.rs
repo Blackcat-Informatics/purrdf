@@ -8,7 +8,7 @@ use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
 use purrdf_lex::allocation::try_boxed;
 
 use crate::FastMap;
-use crate::v2::canonical::{PackRegion, label_constructed_content};
+use crate::v2::canonical::{CompactContent, PackRegion, digest_constructed_content};
 use crate::v2::parity::Recorder;
 use crate::v2::read::blob::media_type_order;
 use crate::v2::{
@@ -70,10 +70,12 @@ pub enum CompactionStop {
 ///
 /// The returned coverage applies to the source. Hidden statements and blob
 /// declarations remain in the compacted content. The native zstd encoder
-/// supplies stored bytes. Provide the source read's labelling limit and a
-/// fresh weight account. The segments' own folds charge it before the file
-/// fold. The optional profile code is declared in the output header. A
-/// distribution refuses an oversized frame instead of writing it.
+/// supplies stored bytes. Use the original whole-read fold, its labelling
+/// limit and a fresh weight account. When the sole walked segment covers the
+/// entire file without omissions or recovery, the shared fold is labelled once.
+/// Otherwise the segments' own folds charge the account before the file fold.
+/// The optional profile code is declared in the output header. A distribution
+/// refuses an oversized frame instead of writing it.
 /// # Errors
 /// Returns a labelling, allocation, range, distribution size or sink
 /// failure. A sink can contain a partial segment when writing fails.
@@ -222,7 +224,7 @@ pub fn write_canonical_segment<W: Write>(
         None,
         compression,
         sink,
-        &labelled,
+        labelled,
     )
 }
 
@@ -276,7 +278,7 @@ fn compact_fold<W: Write>(
     blank_scope: Option<u64>,
     compression: FrameCompression,
     sink: W,
-    label: impl FnOnce() -> Result<Result<ContentLabelling, ContentLabellingRefusal>, SegmentWriteError>,
+    label: impl FnOnce() -> Result<Result<CompactContent, ContentLabellingRefusal>, SegmentWriteError>,
 ) -> Result<Compaction<W>, SegmentWriteError> {
     use CompactionOutcome::{Stopped, Written};
 
@@ -326,7 +328,7 @@ fn compact_fold<W: Write>(
         blank_scope,
         compression,
         sink,
-        &labelled,
+        labelled,
     )
     .map(|sink| report(Written(sink)))
 }
@@ -343,9 +345,13 @@ fn write_canonical_parts<W: Write>(
     blank_scope: Option<u64>,
     compression: FrameCompression,
     sink: W,
-    labelled: &ContentLabelling,
+    labelled: CompactContent,
 ) -> Result<W, SegmentWriteError> {
-    let dictionary = Dictionary::with_positions(rdf, references, labelled, blank_scope)?;
+    let dictionary =
+        Dictionary::with_positions(rdf, references, labelled.positioned(), blank_scope)?;
+    let counts = labelled.index_counts();
+    let digest = labelled.content_digest;
+    drop(labelled);
     let index = try_boxed(IndexObservations::default()).map_err(io::Error::other)?;
     let parity = try_boxed(Recorder::new_closing()?).map_err(io::Error::other)?;
     let mut writer = SegmentWriter::open_with(
@@ -358,7 +364,7 @@ fn write_canonical_parts<W: Write>(
         Some(compression),
     )?;
     write_prefix(rdf, references, dictionary, blobs, &mut writer, |_, _| {})?;
-    writer.finish_indexed(labelled)
+    writer.finish_indexed(counts, digest.as_ref())
 }
 
 type BlobPlan<'a, 'file> = Vec<(&'a BlobEntry<'file>, Option<&'a [u8]>)>;
@@ -389,11 +395,11 @@ impl ConstructedCanonical<'_> {
         &self,
         limit: Limit,
         capacity: &mut LabellingCapacity,
-    ) -> Result<ContentLabelling, SegmentWriteError> {
+    ) -> Result<CompactContent, SegmentWriteError> {
         if self.rdf.has_held_rows() {
             return Err(SegmentWriteError::IncompleteFold);
         }
-        label_constructed_content(
+        digest_constructed_content(
             self.rdf,
             self.references,
             self.blobs.iter().map(|(entry, _)| *entry),
@@ -406,7 +412,7 @@ impl ConstructedCanonical<'_> {
 
     pub(crate) fn write<W: Write>(
         &self,
-        labelled: &ContentLabelling,
+        labelled: CompactContent,
         compression: FrameCompression,
         sink: W,
     ) -> Result<W, SegmentWriteError> {
@@ -603,8 +609,9 @@ mod tests {
         let prepared = constructed
             .label(limit, &mut LabellingCapacity::new(6, u64::MAX))
             .unwrap();
+        let digest = prepared.content_digest;
         let level = FrameCompression::level(CANONICAL_LEVEL).unwrap();
-        let file = constructed.write(&prepared, level, Vec::new()).unwrap();
+        let file = constructed.write(prepared, level, Vec::new()).unwrap();
         let ReadGraph::Second(graph) = read(&file, ReadCapacity::default()).unwrap() else {
             panic!("constructed canonical file is generation 2");
         };
@@ -612,9 +619,6 @@ mod tests {
         let reread = graph
             .label_read(limit, &mut LabellingCapacity::new(6, u64::MAX))
             .unwrap();
-        assert_eq!(
-            reread.file.unwrap().unwrap().content_digest,
-            prepared.content_digest
-        );
+        assert_eq!(reread.file.unwrap().unwrap().content_digest, digest);
     }
 }
