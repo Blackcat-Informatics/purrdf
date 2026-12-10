@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+[package]
+name = "purrdf-model-derive"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+homepage.workspace = true
+license = "(MIT OR Apache-2.0 OR MulanPSL-2.0) AND CC-BY-4.0"
+description = "Compiler-native derive for PurRDF typed application models"
+documentation = "https://docs.rs/purrdf-model-derive"
+keywords = ["serialization", "derive", "codec"]
+categories = ["encoding", "rust-patterns"]
+
+[lib]
+proc-macro = true
+
+[lints]
+workspace = true

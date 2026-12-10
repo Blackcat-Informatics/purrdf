@@ -1,0 +1,558 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! A downstream configuration with borrowed data and explicit model mappings.
+
+use std::borrow::Cow;
+use std::marker::PhantomData;
+
+use purrdf_model as renamed_runtime;
+
+use renamed_runtime::{
+    Compound, Decode, Describe, Description, Encode, EnumTag, Event, Model, ModelError, ModelPath,
+    ReadHint, Scalar, Shape, ValueReader, ValueWriter, VariantShape,
+};
+#[cfg(test)]
+use renamed_runtime::{PathSegment, RecordMember, VariantPayload};
+
+/// Application configuration with borrowed labels and typed service limits.
+#[derive(Debug, Model, PartialEq)]
+#[model(crate = crate::renamed_runtime)]
+pub struct Configuration<'host, 'label, T, const N: usize>
+where
+    T: Clone,
+{
+    #[model(rename = "host", alias = "server")]
+    endpoint: &'host str,
+    label: &'label str,
+    #[model(flatten)]
+    limits: Limits<T>,
+    mode: Mode<T>,
+    #[model(default = initial_timeout, with = seconds)]
+    timeout: Seconds,
+    #[model(skip)]
+    _local: PhantomData<[u8; N]>,
+}
+
+#[derive(Debug, Model, PartialEq)]
+#[model(crate = crate::renamed_runtime)]
+struct Limits<T> {
+    #[model(alias = "cap")]
+    limit: T,
+    #[model(default)]
+    burst: Option<u32>,
+}
+
+#[derive(Debug, Model, PartialEq)]
+#[model(crate = crate::renamed_runtime, tag = "kind", content = "arguments")]
+enum Mode<T> {
+    Off,
+    #[model(rename = "fixed", alias = "constant")]
+    Fixed(T),
+    Batch(T, u8),
+    Named {
+        count: T,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+struct Seconds(u32);
+
+const fn initial_timeout() -> Seconds {
+    Seconds(15)
+}
+
+mod seconds {
+    use super::{
+        Decode, Describe, Description, Encode, ModelError, ModelPath, Seconds, ValueReader,
+        ValueWriter,
+    };
+
+    pub(super) fn describe() -> Description {
+        u32::describe()
+    }
+
+    pub(super) fn encode(
+        value: &Seconds,
+        path: &ModelPath<'_>,
+        writer: &mut dyn ValueWriter,
+    ) -> Result<(), ModelError> {
+        value.0.encode(path, writer)
+    }
+
+    pub(super) fn decode(
+        path: &ModelPath<'_>,
+        reader: &mut dyn ValueReader<'_>,
+    ) -> Result<Seconds, ModelError> {
+        u32::decode(path, reader).map(Seconds)
+    }
+}
+
+struct EventInput<I>(I);
+
+impl<'de, I: Iterator<Item = Event<'de>>> ValueReader<'de> for EventInput<I> {
+    fn read(&mut self, _: &ModelPath<'_>, _: ReadHint) -> Result<Option<Event<'de>>, ModelError> {
+        Ok(self.0.next())
+    }
+}
+
+#[derive(Default)]
+struct Output {
+    fields: Vec<String>,
+    variants: Vec<(String, EnumTag)>,
+    numbers: Vec<u128>,
+}
+
+impl ValueWriter for Output {
+    fn write(&mut self, _: &ModelPath<'_>, event: Event<'_>) -> Result<(), ModelError> {
+        match event {
+            Event::Field(name) => self.fields.push(name.into_owned()),
+            Event::Begin {
+                kind: Compound::TaggedVariant { name, tag, .. },
+                ..
+            } => {
+                self.variants.push((name.into_owned(), tag));
+            }
+            Event::Scalar(Scalar::Unsigned(number)) => self.numbers.push(number),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self, _: &ModelPath<'_>) -> Result<(), ModelError> {
+        Ok(())
+    }
+}
+
+const MODE_TAG: EnumTag = EnumTag::Adjacent {
+    tag: "kind",
+    content: "arguments",
+};
+
+const fn record<const N: usize>() -> Event<'static> {
+    Event::Begin {
+        kind: Compound::Record,
+        members: Some(N),
+    }
+}
+
+fn field(name: &str) -> Event<'_> {
+    Event::Field(Cow::Borrowed(name))
+}
+
+fn text(value: &str) -> Event<'_> {
+    Event::Scalar(Scalar::Text(Cow::Borrowed(value)))
+}
+
+const fn number(value: u128) -> Event<'static> {
+    Event::Scalar(Scalar::Unsigned(value))
+}
+
+fn fixed(name: &str) -> Event<'_> {
+    Event::Begin {
+        kind: Compound::TaggedVariant {
+            name: Cow::Borrowed(name),
+            ordinal: Some(1),
+            shape: VariantShape::Newtype,
+            tag: MODE_TAG,
+        },
+        members: Some(1),
+    }
+}
+
+fn read_config<'input: 'host + 'label, 'host, 'label>(
+    input: impl Iterator<Item = Event<'input>>,
+) -> Result<Configuration<'host, 'label, u64, 5>, ModelError> {
+    Configuration::decode(&ModelPath::root(), &mut EventInput(input))
+}
+
+fn main() -> Result<(), ModelError> {
+    let host = String::from("edge.example.org");
+    let label = String::from("primary");
+    let input = [
+        record::<4>(),
+        field("cap"),
+        number(128),
+        field("mode"),
+        fixed("constant"),
+        number(4),
+        Event::End,
+        field("label"),
+        text(&label),
+        field("server"),
+        text(&host),
+        Event::End,
+    ];
+    let config = read_config(input.into_iter())?;
+    assert!(std::ptr::eq(config.endpoint.as_ptr(), host.as_ptr()));
+    assert!(std::ptr::eq(config.label.as_ptr(), label.as_ptr()));
+    assert_eq!(
+        config.limits,
+        Limits {
+            limit: 128,
+            burst: None
+        }
+    );
+    assert_eq!(config.mode, Mode::Fixed(4));
+    assert_eq!(config.timeout, Seconds(15));
+    let mut output = Output::default();
+    config.encode(&ModelPath::root(), &mut output)?;
+    assert_eq!(
+        output.fields,
+        ["host", "label", "limit", "burst", "mode", "timeout"]
+    );
+    assert_eq!(output.variants, [(String::from("fixed"), MODE_TAG)]);
+    assert_eq!(output.numbers, [128, 4, 15]);
+    assert!(matches!(
+        Configuration::<u64, 5>::describe().shape,
+        Shape::MappedRecord(_)
+    ));
+    Ok(())
+}
+
+#[test]
+fn borrowed_generic_configuration_rounds_through_model_events() -> Result<(), ModelError> {
+    main()
+}
+
+#[test]
+fn canonical_and_alias_share_one_presence_slot() {
+    let input = [
+        record::<2>(),
+        field("host"),
+        text("edge.example.org"),
+        field("server"),
+        text("alternate.example.org"),
+        Event::End,
+    ];
+    let issue = read_config(input.into_iter()).expect_err("canonical and alias are one field");
+    assert_eq!(issue.path(), Ok([PathSegment::Field("host")].as_slice()));
+}
+
+#[test]
+fn custom_wire_value_converts_a_present_field() -> Result<(), ModelError> {
+    let input = [
+        record::<5>(),
+        field("host"),
+        text("edge.example.org"),
+        field("label"),
+        text("primary"),
+        field("limit"),
+        number(128),
+        field("mode"),
+        fixed("fixed"),
+        number(4),
+        Event::End,
+        field("timeout"),
+        number(2),
+        Event::End,
+    ];
+    assert_eq!(read_config(input.into_iter())?.timeout, Seconds(2));
+    Ok(())
+}
+
+#[test]
+fn flattened_name_collisions_refuse_before_field_values() {
+    #[derive(Debug, Model)]
+    #[model(crate = crate::renamed_runtime)]
+    struct Child {
+        #[model(alias = "shared")]
+        separate: bool,
+    }
+    #[derive(Debug, Model)]
+    #[model(crate = crate::renamed_runtime)]
+    struct Parent {
+        shared: bool,
+        #[model(flatten)]
+        child: Child,
+    }
+    let issue = Parent::decode(&ModelPath::root(), &mut EventInput(std::iter::empty()))
+        .expect_err("the schema is invalid before asking for source data");
+    assert_eq!(
+        issue.path(),
+        Ok([PathSegment::Key(String::from("shared"))].as_slice())
+    );
+    let mut writer = Output::default();
+    let value = Parent {
+        shared: true,
+        child: Child { separate: false },
+    };
+    assert!(value.encode(&ModelPath::root(), &mut writer).is_err());
+    assert!(writer.fields.is_empty());
+
+    #[derive(Model)]
+    #[model(crate = crate::renamed_runtime, tag = "shared")]
+    enum Tagged {
+        Child {
+            #[model(flatten)]
+            child: Child,
+        },
+    }
+    let conflict = Tagged::Child {
+        child: Child { separate: true },
+    };
+    let issue = conflict
+        .encode(&ModelPath::root(), &mut writer)
+        .expect_err("an internal tag cannot also denote a flattened alias");
+    assert_eq!(
+        issue.path(),
+        Ok([PathSegment::Key(String::from("shared"))].as_slice())
+    );
+    assert!(writer.variants.is_empty());
+}
+
+#[test]
+fn nested_positional_types_keep_where_clauses_and_default_the_omitted_tail()
+-> Result<(), ModelError> {
+    #[derive(Model)]
+    #[model(crate = crate::renamed_runtime)]
+    struct Positions<F, const N: usize>(
+        Vec<Vec<u32>>,
+        #[model(skip)] PhantomData<(F, [u8; N])>,
+        #[model(default)] Option<u8>,
+    )
+    where
+        F: Fn(u32) -> u32;
+    let open = || Event::Begin {
+        kind: Compound::Sequence,
+        members: Some(1),
+    };
+    let input = [
+        Event::Begin {
+            kind: Compound::Tuple,
+            members: Some(1),
+        },
+        open(),
+        open(),
+        number(9),
+        Event::End,
+        Event::End,
+        Event::End,
+    ];
+    let actual = Positions::<fn(u32) -> u32, 2>::decode(
+        &ModelPath::root(),
+        &mut EventInput(input.into_iter()),
+    )?;
+    assert_eq!(actual.0, [vec![9]]);
+    let PhantomData = actual.1;
+    assert!(actual.2.is_none());
+    Ok(())
+}
+
+#[test]
+fn tag_metadata_preserves_variant_payload_shape() -> Result<(), ModelError> {
+    #[derive(Model)]
+    #[model(crate = crate::renamed_runtime)]
+    #[repr(u8)]
+    enum External {
+        Lower = 1 << 2,
+        Upper = 1 << 3,
+    }
+    #[derive(Model)]
+    #[model(crate = crate::renamed_runtime, tag = "kind")]
+    enum Internal {
+        Named { value: u64 },
+    }
+    #[derive(Model)]
+    #[model(crate = crate::renamed_runtime, untagged)]
+    enum Untagged {
+        Number(u64),
+    }
+
+    let path = ModelPath::root();
+    let mut output = Output::default();
+    Internal::Named { value: 7 }.encode(&path, &mut output)?;
+    Untagged::Number(8).encode(&path, &mut output)?;
+    assert_eq!(output.fields, ["value"]);
+    assert_eq!(output.numbers, [7, 8]);
+    assert_eq!(
+        output.variants,
+        [
+            ("Named".to_owned(), EnumTag::Internal { tag: "kind" }),
+            ("Number".to_owned(), EnumTag::Untagged),
+        ]
+    );
+
+    let input = [
+        Event::Begin {
+            kind: Compound::Variant {
+                name: Cow::Borrowed("Upper"),
+                ordinal: Some(1),
+                shape: VariantShape::Unit,
+            },
+            members: Some(0),
+        },
+        Event::End,
+    ];
+    let mut reader = EventInput(input.into_iter());
+    assert!(matches!(
+        External::decode(&path, &mut reader)?,
+        External::Upper
+    ));
+    assert!(matches!(External::describe().shape, Shape::Enum([_, _])));
+    Ok(())
+}
+
+#[test]
+fn projection_bounds_attach_to_mapped_fields_not_type_or_lifetime_markers() -> Result<(), ModelError>
+{
+    trait Source {
+        type Item;
+    }
+    struct Unmapped;
+    impl Source for Unmapped {
+        type Item = String;
+    }
+    #[derive(Model)]
+    #[model(crate = crate::renamed_runtime)]
+    struct Projected<'marker, r#T: Source> {
+        value: r#T::Item,
+        #[model(skip)]
+        _marker: PhantomData<&'marker r#T>,
+    }
+    let short = String::from("borrowed source for an owned output");
+    let input = [record::<1>(), field("value"), text(&short), Event::End];
+    let decoded: Projected<'static, Unmapped> =
+        Projected::decode(&ModelPath::root(), &mut EventInput(input.into_iter()))?;
+    assert_eq!(decoded.value, short);
+    Ok(())
+}
+
+#[test]
+fn recursive_field_and_self_predicate_keep_the_original_model_type() -> Result<(), ModelError> {
+    trait Node {}
+    #[derive(Model)]
+    #[model(crate = crate::renamed_runtime)]
+    struct Recursive
+    where
+        Self: Node,
+    {
+        children: Vec<Self>,
+    }
+    impl Node for Recursive {}
+
+    let sequence = |members| Event::Begin {
+        kind: Compound::Sequence,
+        members: Some(members),
+    };
+    let input = [
+        record::<1>(),
+        field("children"),
+        sequence(1),
+        record::<1>(),
+        field("children"),
+        sequence(0),
+        Event::End,
+        Event::End,
+        Event::End,
+        Event::End,
+    ];
+    let tree = Recursive::decode(&ModelPath::root(), &mut EventInput(input.into_iter()))?;
+    assert_eq!(tree.children.len(), 1);
+    assert!(tree.children[0].children.is_empty());
+    Ok(())
+}
+
+#[test]
+fn untagged_record_selection_uses_read_aliases_and_requiredness() -> Result<(), ModelError> {
+    #[derive(Debug, Model, PartialEq)]
+    #[model(crate = crate::renamed_runtime, untagged)]
+    enum Setting {
+        Numeric {
+            #[model(rename = "limit", alias = "cap", default)]
+            value: u32,
+        },
+        Named {
+            name: String,
+        },
+    }
+
+    #[derive(Default)]
+    struct Untagged<'de> {
+        // The sample wire record carries zero or one unsigned field.
+        wire_name: Option<&'de str>,
+        started: bool,
+        tail: std::collections::VecDeque<Event<'de>>,
+    }
+
+    impl<'de> ValueReader<'de> for Untagged<'de> {
+        fn read(
+            &mut self,
+            path: &ModelPath<'_>,
+            hint: ReadHint,
+        ) -> Result<Option<Event<'de>>, ModelError> {
+            if self.started {
+                return Ok(self.tail.pop_front());
+            }
+            self.started = true;
+            let ReadHint::Value(Shape::TaggedEnum {
+                variants,
+                tag: EnumTag::Untagged,
+                ..
+            }) = hint
+            else {
+                return Err(ModelError::mismatch(
+                    path,
+                    "described untagged alternatives",
+                ));
+            };
+            let mut matches = variants.iter().filter(|variant| match variant.payload {
+                VariantPayload::MappedRecord(
+                    [
+                        RecordMember::Field {
+                            description,
+                            aliases,
+                            required,
+                        },
+                    ],
+                ) => self.wire_name.map_or(!required, |wire| {
+                    (wire == description.name || aliases.contains(&wire))
+                        && matches!((description.value)().shape, Shape::Unsigned(_))
+                }),
+                VariantPayload::Record([description]) => self.wire_name.is_some_and(|wire| {
+                    wire == description.name
+                        && matches!((description.value)().shape, Shape::Unsigned(_))
+                }),
+                _ => false,
+            });
+            let selected = matches
+                .next()
+                .filter(|_| matches.next().is_none())
+                .ok_or_else(|| ModelError::mismatch(path, "one matching untagged record"))?;
+            if let Some(wire_name) = self.wire_name {
+                self.tail.push_back(field(wire_name));
+                self.tail.push_back(number(7));
+            }
+            self.tail.push_back(Event::End);
+            Ok(Some(Event::Begin {
+                kind: Compound::TaggedVariant {
+                    name: Cow::Borrowed(selected.name),
+                    ordinal: None,
+                    shape: VariantShape::Record,
+                    tag: EnumTag::Untagged,
+                },
+                members: Some(usize::from(self.wire_name.is_some())),
+            }))
+        }
+    }
+
+    let path = ModelPath::root();
+    let mut aliased = Untagged {
+        wire_name: Some("cap"),
+        ..Untagged::default()
+    };
+    assert_eq!(
+        Setting::decode(&path, &mut aliased)?,
+        Setting::Numeric { value: 7 }
+    );
+    assert_eq!(
+        Setting::decode(&path, &mut Untagged::default())?,
+        Setting::Numeric { value: 0 }
+    );
+    let mut unknown = Untagged {
+        wire_name: Some("other"),
+        ..Untagged::default()
+    };
+    assert!(Setting::decode(&path, &mut unknown).is_err());
+    Ok(())
+}

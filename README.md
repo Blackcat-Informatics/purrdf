@@ -595,6 +595,7 @@ surfaces install no federation resolver, and the core ships no HTTP client.
 | [`purrdf-lex`](./crates/lex/) | Shared terminals, Unicode and JSON/YAML/CBOR/XML codecs. |
 | [`purrdf-hash`](./crates/hash/) | Zero-dependency hashes and shared identity kernels. |
 | [`purrdf-model`](./crates/model/) | Standalone typed mappings and codec interfaces. |
+| [`purrdf-model-derive`](./crates/model-derive/) | Compiler-host derive for typed application mappings. |
 | [`purrdf-deflate`](./crates/deflate/) | Native deterministic DEFLATE/gzip. |
 | [`purrdf-zstd`](./crates/zstd/) | Native Zstandard frames and deterministic FastCOVER dictionary training. |
 | [`purrdf-yaml`](./crates/yaml/) | Lossless YAML document model and RDF cover. |

@@ -121,6 +121,7 @@ workflow, the bootstrap script and the crates.io preflight all source, and which
 - `purrdf-stack`
 - `purrdf-par`
 - `purrdf-lex`
+- `purrdf-model-derive`
 - `purrdf-model`
 - `purrdf-events`
 - `purrdf-iri`
@@ -235,11 +236,12 @@ first tagged run can publish the complete workspace in dependency order.
    records; deleting a crate would undo the setup. Yank can be reversed with
    `cargo yank --undo --version 0.0.0 "$new_crate"`.
 
-### Outstanding bootstrap: `purrdf-model`
+### Outstanding bootstrap: `purrdf-model-derive` and `purrdf-model`
 
-One crate is in the release set above without a crates.io record.
-`purrdf-model` is the **seventh** crate in the publish order. Create its empty
-registry record and configure Trusted Publishing before cutting the release
+Two crates are in the release set above without crates.io records.
+`purrdf-model-derive` is the **seventh** crate in the publish order.
+`purrdf-model` is the **eighth**. Create their empty
+registry records and configure Trusted Publishing before cutting the release
 tag. The strict preflight verifies **Require trusted publishing** on every
 release record (`trustpub_only=true`).
 
@@ -364,7 +366,7 @@ git push origin rust-v0.1.5
 
 The workflow refuses before publication if any release crate lacks its record
 or publishing lock, or the bootstrap ledger has not been reconciled with the
-registry; see [bootstrap status](#outstanding-bootstrap-purrdf-model). It publishes
+registry; see [bootstrap status](#outstanding-bootstrap-purrdf-model-derive-and-purrdf-model). It publishes
 functional crates in the declared dependency order and skips a version already
 present. Retry failed jobs with `gh run rerun <run-id> --failed`. The publish job
 uses the artifact from the successful preparation job in the same run. Its own
