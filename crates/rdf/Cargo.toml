@@ -202,6 +202,12 @@ name = "viz_layout"
 harness = false
 
 [[bench]]
+# One archive segment of 128 records: scope import into a builder, generation 1
+# and generation 2 write, and read back. Report-only; asserts no magnitude.
+name = "archive_scope"
+harness = false
+
+[[bench]]
 # Graph/tabular projection mapping plus deterministic carrier write/read paths.
 # Reports both timed throughput and one-shot allocation count/bytes.
 name = "projections"
