@@ -73,8 +73,9 @@ purrdf-validate = { workspace = true }
 purrdf-lex = { workspace = true }
 # Checked digest word identities use the zero-dependency native identity owner.
 purrdf-hash = { workspace = true }
-# Command-tree argument parsing (`Parser`/`Subcommand`/`ValueEnum`).
-clap = { workspace = true }
+# The declarative argument parser the command tree is declared with; it reads no
+# environment and no filesystem, so the same arguments parse the same everywhere.
+purrdf-args = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The immutable-input authority's kernel path (`src/mmap.rs`): a read-only
@@ -120,6 +121,11 @@ harness = false
 # allocator's atomics do not contaminate the timed bench (mirrors `jsonld_alloc`).
 [[bench]]
 name = "pack_input_alloc"
+harness = false
+
+# Reading the command line: the largest invocation, the smallest, and a refusal.
+[[bench]]
+name = "command_line"
 harness = false
 
 # Native qualification tools are separate executable observers, never benchmarked

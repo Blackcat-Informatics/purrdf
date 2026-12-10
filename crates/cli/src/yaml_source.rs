@@ -8,37 +8,90 @@ use crate::{
     error::{CliError, CliOutcome},
     sink, source,
 };
-use clap::Subcommand;
+use purrdf_args::{Arg, ArgError, Kind, Parsed, Spec, Subcommands, Variant, parse_number};
 use purrdf_core::RdfDiagnostic;
 use purrdf_validate::yaml_source as boundary;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub(crate) enum Command {
-    /// Export exact YAML presentation as lossless N-Quads metadata.
     Export {
-        #[arg(long)]
         source_iri: String,
-        #[arg(long)]
         profile: String,
-        /// Write the computed root IRI and newline to a distinct named file.
-        #[arg(long)]
         root_output: Option<String>,
         input: String,
         output: String,
     },
-    /// Reconstruct exact YAML bytes after native cover and reprojection checks.
     Reconstruct {
-        #[arg(long)]
         root: String,
-        #[arg(long)]
         profile: String,
-        /// Raw RDF acquisition limit only; excludes parser/native decode storage.
-        #[arg(long, default_value_t = 64 << 20)]
         max_rdf_bytes: u32,
         input: String,
         output: String,
     },
+}
+
+impl Subcommands for Command {
+    fn variants() -> Vec<Variant> {
+        vec![
+            Variant { name: "export", summary: "Export exact YAML presentation as lossless N-Quads metadata.", details: "Export exact YAML presentation as lossless N-Quads metadata.", spec: Spec { args: Vec::from([
+Arg::new("source_iri", Kind::Value, "SOURCE_IRI", "")
+                .long("source-iri")
+                .required(),
+Arg::new("profile", Kind::Value, "PROFILE", "")
+                .long("profile")
+                .required(),
+Arg::new("root_output", Kind::Value, "ROOT_OUTPUT", "Write the computed root IRI and newline to a distinct named file.")
+                .long("root-output"),
+Arg::new("input", Kind::Positional, "INPUT", "")
+                .required(),
+Arg::new("output", Kind::Positional, "OUTPUT", "")
+                .required(),
+]), groups: Vec::new(), subcommands: None } },
+            Variant { name: "reconstruct", summary: "Reconstruct exact YAML bytes after native cover and reprojection checks.", details: "Reconstruct exact YAML bytes after native cover and reprojection checks.", spec: Spec { args: Vec::from([
+Arg::new("root", Kind::Value, "ROOT", "")
+                .long("root")
+                .required(),
+Arg::new("profile", Kind::Value, "PROFILE", "")
+                .long("profile")
+                .required(),
+Arg::new("max_rdf_bytes", Kind::Value, "MAX_RDF_BYTES", "Raw RDF acquisition limit only; excludes parser/native decode storage.")
+                .long("max-rdf-bytes")
+                .default_value("67108864")
+                .checked(|raw| parse_number::<u32>(raw).map(drop)),
+Arg::new("input", Kind::Positional, "INPUT", "")
+                .required(),
+Arg::new("output", Kind::Positional, "OUTPUT", "")
+                .required(),
+]), groups: Vec::new(), subcommands: None } },
+        ]
+    }
+
+    fn build(p: &Parsed) -> Result<Self, ArgError> {
+        match p.name {
+            "export" => {
+                let m = &p.matches;
+                Ok(Self::Export {
+                    source_iri: m.string("source_iri")?,
+                    profile: m.string("profile")?,
+                    root_output: m.opt_string("root_output")?,
+                    input: m.string("input")?,
+                    output: m.string("output")?,
+                })
+            }
+            "reconstruct" => {
+                let m = &p.matches;
+                Ok(Self::Reconstruct {
+                    root: m.string("root")?,
+                    profile: m.string("profile")?,
+                    max_rdf_bytes: m.parsed_req("max_rdf_bytes", parse_number::<u32>)?,
+                    input: m.string("input")?,
+                    output: m.string("output")?,
+                })
+            }
+            other => Err(ArgError(format!("unknown subcommand '{other}'"))),
+        }
+    }
 }
 
 /// Original boundary, raw acquisition or N-Quads parser refusal.

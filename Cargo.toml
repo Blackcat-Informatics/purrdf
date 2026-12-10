@@ -6,6 +6,7 @@ resolver = "2"
 members = [
     "bindings/python",
     "crates/aes",
+    "crates/args",
     "crates/alloc-probe",
     "crates/bench",
     "crates/cdt",
@@ -85,6 +86,7 @@ purrdf-rs = { package = "purrdf", path = "crates/purrdf", version = "5.1.2" }
 # Published development instruments keep explicit versions so registry packages
 # retain their dev-dependencies and publication can verify the complete graph.
 purrdf-aes = { path = "crates/aes", version = "5.1.2" }
+purrdf-args = { path = "crates/args" }
 purrdf-alloc-probe = { path = "crates/alloc-probe", version = "5.1.2" }
 purrdf-cdt = { path = "crates/cdt", version = "5.1.2" }
 purrdf-columnar = { path = "crates/columnar", version = "5.1.2" }
@@ -138,7 +140,6 @@ syn = { version = "3", features = ["full", "visit"] }
 # its command tree with. Not a library dependency, so the wasm gate (which
 # builds `--lib` on an explicit `-p` allowlist that omits `purrdf-cli`) is
 # unaffected.
-clap = { version = "4", features = ["derive"] }
 # OS entropy for the SPARQL RAND()/UUID()/STRUUID() seed on native targets (see
 # crates/sparql-eval's target-gated dependency section).
 getrandom = "0.4"
@@ -336,7 +337,7 @@ debug = false
 # unoptimized one. The deleted `[profile.dev.package."*"] opt-level = 2` table
 # reached them only because `package."*"` outranks `build-override`, so raising
 # the base alone would have QUIETLY DE-OPTIMIZED sixty units that are pure build
-# time: `clap_derive`, `pyo3-macros`, `wasm-bindgen-macro` and the rest expand on every
+# time: `pyo3-macros`, `wasm-bindgen-macro` and the rest expand on every
 # compile of every crate that uses them. Named here, where the population is
 # named, instead of riding on a glob that means something else.
 [profile.dev.build-override]

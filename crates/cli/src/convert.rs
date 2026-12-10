@@ -367,7 +367,7 @@ fn refuse_inapplicable_combinations(
     // `--rules` names the RIF-in-XML rule document `--entailment rif` runs; without
     // `--entailment` at all, `options.rules` is never even read (only the
     // `--entailment`/`--canonical` transform lane below consults it), so a bare
-    // `--rules FILE` would otherwise be accepted by clap and silently do nothing —
+    // `--rules FILE` would otherwise be accepted by the argument parser and silently do nothing —
     // the same no-op shape this pipeline refuses everywhere else.
     if options.rules.is_some() && options.entailment.is_none() {
         return Err(CliError::Usage(

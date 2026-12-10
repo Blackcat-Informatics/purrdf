@@ -1,0 +1,799 @@
+argv: 
+status: 2
+--- stdout
+--- stderr
+PurRDF: convert, query, update, reason, decide entailment, decide consistency, validate with SHACL or ShEx, describe a resource, project, and lift RDF 1.2 data
+
+Usage: purrdf [OPTIONS] <COMMAND>
+
+Commands:
+  document-expand       Expand JSON-LD/YAML-LD document structure without creating an RDF dataset
+  document-compact      Compact JSON-LD/YAML-LD document structure under an explicit output context
+  document-flatten      Flatten JSON-LD/YAML-LD, optionally compacting under an output context
+  document-frame        Frame original source and frame documents without constructing an RDF dataset
+  yaml-source           Export and reconstruct exact YAML presentation through RDF metadata
+  word-id               Convert complete checked BLAKE3 word identities with explicit formats
+  fingerprint           Present a full BLAKE3 identity with native emoji, spoken labels and randomart
+  glob-rdf              Execute an RDF-authored plan and emit its description and membership provenance
+  glob-files-rdf        Expand an RDF-authored path plan within a Linux directory and emit provenance
+  glob-description-rdf  Create or verify a versioned compiled RDF glob description
+  glob-set              Return every matching index from an ordered compiled pattern set
+  glob                  Match one complete literal or explicitly selected IRI surface
+  geo                   Execute a strict geographic scalar, batch, conversion, cover or index request
+  convert               Convert RDF between syntaxes, and to/from the native pack container
+  query                 Evaluate a SPARQL query over an RDF or pack data source
+  update                Apply a SPARQL UPDATE and serialize the resulting RDF dataset
+  reason                Materialize an entailment regime's closure over a source graph
+  entails               Decide whether a premise entails a conclusion under an entailment regime
+  consistency           Decide whether an OWL-Direct ontology has a model
+  project               Project RDF into a deterministic graph, tabular, or research-object USTAR carrier
+  lift                  Lift a strict bidirectional graph, tabular, or research-object carrier into RDF
+  validate              Validate an RDF data graph against a SHACL shapes graph
+  shex                  Validate RDF nodes against a ShEx 2.1 schema through a query shape map
+  describe              Extract the Symmetric Concise Bounded Description of one or more resources
+  pack                  Pack container utilities
+  shacl                 Prepared SHACL shapes-product utilities
+  rules                 Run a rule set over a data graph and write the INFERENCE GRAPH: the SHACL 1.2 rules of a shapes graph (`--shapes`), or a SPARQL 1.2 RL rule set (`--srl`)
+  node-expr             Evaluate ONE node expression of a shapes graph against a focus node of a data graph — SHACL 1.2 Node Expressions' `evalExpr(expr, focusGraph, focusNode, scope)`
+  shapes                Shapes-graph authoring tools
+  help                  Print this message or the help of the given subcommand(s)
+
+Options:
+      --canonical-search <CANONICAL_SEARCH>
+          Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
+      --canonicalization-receipts <DEST>
+          Required canonical-search evidence destination; '-' writes stderr
+      --gts-safe-read
+          Bound GTS input and transport expansion before parsing either generation
+      --gts-read-limit <RESOURCE=MAX>
+          Override a bounded GTS read ceiling as `RESOURCE=MAX`. Repeat for multiple resources; supplying any override selects bounded reading. `encoded-input-bytes`, `items`, and `total-decoded-bytes` apply to both generations. `rows` also applies to authenticated generation 2 reads; other overrides are for generation 1. Resources are `encoded-input-bytes`, `items`, `encoded-frame-bytes`, `decoded-frame-bytes`, `decoded-blob-bytes`, `total-decoded-bytes`, `terms`, `rows`, `metadata-entries`, `diagnostics`, and `work`
+      --gts-trusted-key <KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX>
+          Caller-pinned GTS key as `KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX`. Repeat for key rotation. `ALGORITHM` is `ed25519` or `composite`
+      --gts-expected-head <GTS_EXPECTED_HEAD>
+          Exact expected final GTS chain head as canonical lowercase hex. Authenticated generation 1 accepts exactly one visible segment
+      --gts-signature-policy <POLICY>
+          Authenticated GTS signature law. The supported V1 value is `v1-all-trusted`
+      --gts-authentication-evidence
+          Write authenticated GTS evidence as one JSON record to standard error
+      --loss-ledger[=<PATH>]
+          Surface the conversion/projection loss ledger: bare writes it to stderr, `--loss-ledger=PATH` writes it to PATH
+      --jsonld-options <PATH>
+          Versioned JSON options document for configured JSON-LD/YAML-LD output. The selected output must be JSON-LD or YAML-LD; otherwise the option is rejected instead of ignored
+      --geo-profile <PATH>
+          Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
+  -h, --help
+          Print help
+  -V, --version
+          Print version
+
+argv: --bogus
+status: 2
+--- stdout
+--- stderr
+error: unexpected argument '--bogus' found
+
+Usage: purrdf [OPTIONS] <COMMAND>
+
+For more information, try '--help'.
+
+argv: bogus
+status: 2
+--- stdout
+--- stderr
+error: unrecognized subcommand 'bogus'
+
+Usage: purrdf [OPTIONS] <COMMAND>
+
+For more information, try '--help'.
+
+argv: -x
+status: 2
+--- stdout
+--- stderr
+error: unexpected argument '-x' found
+
+Usage: purrdf [OPTIONS] <COMMAND>
+
+For more information, try '--help'.
+
+argv: convert --nonexistent-flag
+status: 2
+--- stdout
+--- stderr
+error: unexpected argument '--nonexistent-flag' found
+
+Usage: purrdf convert [OPTIONS] [IN] [OUT]
+
+For more information, try '--help'.
+
+argv: convert -x
+status: 2
+--- stdout
+--- stderr
+error: unexpected argument '-x' found
+
+Usage: purrdf convert [OPTIONS] [IN] [OUT]
+
+For more information, try '--help'.
+
+argv: convert a b c
+status: 2
+--- stdout
+--- stderr
+error: unexpected argument 'c' found
+
+Usage: purrdf convert [OPTIONS] [IN] [OUT]
+
+For more information, try '--help'.
+
+argv: convert --from
+status: 2
+--- stdout
+--- stderr
+error: a value is required for '--from <FROM>' but none was supplied
+  [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+
+For more information, try '--help'.
+
+argv: convert --from notaformat
+status: 2
+--- stdout
+--- stderr
+error: invalid value 'notaformat' for '--from <FROM>'
+  [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+
+For more information, try '--help'.
+
+argv: convert --from turtle --from trig
+status: 2
+--- stdout
+--- stderr
+error: the argument '--from <FROM>' cannot be used multiple times
+
+Usage: purrdf convert [OPTIONS] [IN] [OUT]
+
+For more information, try '--help'.
+
+argv: convert --to nope
+status: 2
+--- stdout
+--- stderr
+error: invalid value 'nope' for '--to <TO>'
+  [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+
+For more information, try '--help'.
+
+argv: convert --gts-safe-read=1
+status: 2
+--- stdout
+--- stderr
+error: unexpected value '1' for '--gts-safe-read' found; no more were expected
+
+Usage: purrdf convert [OPTIONS] [IN] [OUT]
+
+For more information, try '--help'.
+
+argv: convert --entailment rdfs --report=out.json --report=again.json
+status: 2
+--- stdout
+--- stderr
+error: the argument '--report[=<PATH>]' cannot be used multiple times
+
+Usage: purrdf convert [OPTIONS] [IN] [OUT]
+
+For more information, try '--help'.
+
+argv: convert --transport zip
+status: 2
+--- stdout
+--- stderr
+error: invalid value 'zip' for '--transport <ENCODING>'
+  [possible values: auto, none, gzip, zstd]
+
+For more information, try '--help'.
+
+argv: convert --canonical-search 5
+status: 2
+--- stdout
+--- stderr
+error: the argument '--canonical-search <CANONICAL_SEARCH>' requires '--canonicalization-receipts <DEST>'
+
+Usage: purrdf convert [OPTIONS] [IN] [OUT]
+
+For more information, try '--help'.
+
+argv: convert --canonicalization-receipts -
+status: 2
+--- stdout
+--- stderr
+error: the argument '--canonicalization-receipts <DEST>' requires '--canonical-search <CANONICAL_SEARCH>'
+
+Usage: purrdf convert [OPTIONS] [IN] [OUT]
+
+For more information, try '--help'.
+
+argv: convert --canonical-search 5 --canonicalization-receipts - --canonical-search 6
+status: 2
+--- stdout
+--- stderr
+error: the argument '--canonical-search <CANONICAL_SEARCH>' cannot be used multiple times
+
+Usage: purrdf convert [OPTIONS] [IN] [OUT]
+
+For more information, try '--help'.
+
+argv: --loss-ledger x convert
+status: 2
+--- stdout
+--- stderr
+error: unrecognized subcommand 'x'
+
+Usage: purrdf [OPTIONS] <COMMAND>
+
+For more information, try '--help'.
+
+argv: query
+status: 2
+--- stdout
+--- stderr
+error: the following required arguments were not provided:
+  --data <DATA>
+  <QUERY>
+
+Usage: purrdf query [OPTIONS] --data <DATA> <QUERY>
+
+For more information, try '--help'.
+
+argv: query --data
+status: 2
+--- stdout
+--- stderr
+error: a value is required for '--data <DATA>' but none was supplied
+
+For more information, try '--help'.
+
+argv: query --data x.ttl
+status: 2
+--- stdout
+--- stderr
+error: the following required arguments were not provided:
+  <QUERY>
+
+Usage: purrdf query [OPTIONS] --data <DATA> <QUERY>
+
+For more information, try '--help'.
+
+argv: query --data x.ttl --data y.ttl q
+status: 2
+--- stdout
+--- stderr
+error: the argument '--data <DATA>' cannot be used multiple times
+
+Usage: purrdf query [OPTIONS] --data <DATA> <QUERY>
+
+For more information, try '--help'.
+
+argv: query --data x.ttl q --fuel notanumber
+status: 2
+--- stdout
+--- stderr
+error: invalid value 'notanumber' for '--fuel <UNITS>': invalid digit found in string
+
+For more information, try '--help'.
+
+argv: query --data x.ttl q --fuel -1
+status: 2
+--- stdout
+--- stderr
+error: a value is required for '--fuel <UNITS>' but none was supplied
+
+For more information, try '--help'.
+
+argv: query --data x.ttl q --results-format nope
+status: 2
+--- stdout
+--- stderr
+error: invalid value 'nope' for '--results-format <RESULTS_FORMAT>'
+  [possible values: json, xml, csv, tsv, turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld]
+
+For more information, try '--help'.
+
+argv: query --data x.ttl q --max-answers
+status: 2
+--- stdout
+--- stderr
+error: a value is required for '--max-answers <ROWS>' but none was supplied
+
+For more information, try '--help'.
+
+argv: query --data x.ttl q extra
+status: 2
+--- stdout
+--- stderr
+error: unexpected argument 'extra' found
+
+Usage: purrdf query [OPTIONS] --data <DATA> <QUERY>
+
+For more information, try '--help'.
+
+argv: query --data x.ttl q -- extra
+status: 2
+--- stdout
+--- stderr
+error: unexpected argument 'extra' found
+
+Usage: purrdf query [OPTIONS] --data <DATA> <QUERY>
+
+For more information, try '--help'.
+
+argv: query --data x.ttl q --xpath-regex nope
+status: 2
+--- stdout
+--- stderr
+error: invalid value 'nope' for '--xpath-regex <PROFILE>'
+  [possible values: xpath-2.0-2010-12-14, xpath-3.1-2017-03-21]
+
+For more information, try '--help'.
+
+argv: query --data x.ttl q --explain=
+status: 2
+--- stdout
+--- stderr
+error: unexpected value '' for '--explain' found; no more were expected
+
+Usage: purrdf query [OPTIONS] --data <DATA> <QUERY>
+
+For more information, try '--help'.
+
+argv: entails --regime rdfs
+status: 2
+--- stdout
+--- stderr
+error: the following required arguments were not provided:
+  --premise <FILE>
+  --conclusion <FILE>
+
+Usage: purrdf entails [OPTIONS] --regime <REGIME> --premise <FILE> [OUT]
+
+For more information, try '--help'.
+
+argv: entails --premise p.ttl
+status: 2
+--- stdout
+--- stderr
+error: the following required arguments were not provided:
+  --regime <REGIME>
+  --conclusion <FILE>
+
+Usage: purrdf entails [OPTIONS] --regime <REGIME> --premise <FILE> [OUT]
+
+For more information, try '--help'.
+
+argv: entails --regime nope --premise p.ttl
+status: 2
+--- stdout
+--- stderr
+error: invalid value 'nope' for '--regime <REGIME>'
+  [possible values: simple, rdf, rdfs, owl-rl, owl-direct, rif, d]
+
+For more information, try '--help'.
+
+argv: entails --regime rdfs --premise p.ttl --conclusion c.ttl --pattern q.ttl
+status: 2
+--- stdout
+--- stderr
+error: the argument '--conclusion <FILE>' cannot be used with '--pattern <FILE>'
+
+Usage: purrdf entails [OPTIONS] --regime <REGIME> --premise <FILE> [OUT]
+
+For more information, try '--help'.
+
+argv: pack
+status: 2
+--- stdout
+--- stderr
+Pack container utilities
+
+Usage: purrdf pack [OPTIONS] <COMMAND>
+
+Commands:
+  verify  Verify a pack container's full integrity — every section digest AND the canonical-identity digest, recomputed with the function that recorded it (format 1: the `purrdf-rdfc12` profile; format 2: the canonical line sequence), neither of which is an RDFC-1.0 digest. Prints the verified 64-hex digest and exits 0; a corrupt or non-pack input exits non-zero with a message
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --canonical-search <CANONICAL_SEARCH>
+          Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
+      --canonicalization-receipts <DEST>
+          Required canonical-search evidence destination; '-' writes stderr
+      --gts-safe-read
+          Bound GTS input and transport expansion before parsing either generation
+      --gts-read-limit <RESOURCE=MAX>
+          Override a bounded GTS read ceiling as `RESOURCE=MAX`. Repeat for multiple resources; supplying any override selects bounded reading. `encoded-input-bytes`, `items`, and `total-decoded-bytes` apply to both generations. `rows` also applies to authenticated generation 2 reads; other overrides are for generation 1. Resources are `encoded-input-bytes`, `items`, `encoded-frame-bytes`, `decoded-frame-bytes`, `decoded-blob-bytes`, `total-decoded-bytes`, `terms`, `rows`, `metadata-entries`, `diagnostics`, and `work`
+      --gts-trusted-key <KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX>
+          Caller-pinned GTS key as `KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX`. Repeat for key rotation. `ALGORITHM` is `ed25519` or `composite`
+      --gts-expected-head <GTS_EXPECTED_HEAD>
+          Exact expected final GTS chain head as canonical lowercase hex. Authenticated generation 1 accepts exactly one visible segment
+      --gts-signature-policy <POLICY>
+          Authenticated GTS signature law. The supported V1 value is `v1-all-trusted`
+      --gts-authentication-evidence
+          Write authenticated GTS evidence as one JSON record to standard error
+      --loss-ledger[=<PATH>]
+          Surface the conversion/projection loss ledger: bare writes it to stderr, `--loss-ledger=PATH` writes it to PATH
+      --jsonld-options <PATH>
+          Versioned JSON options document for configured JSON-LD/YAML-LD output. The selected output must be JSON-LD or YAML-LD; otherwise the option is rejected instead of ignored
+      --geo-profile <PATH>
+          Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
+  -h, --help
+          Print help
+  -V, --version
+          Print version
+
+argv: pack bogus
+status: 2
+--- stdout
+--- stderr
+error: unrecognized subcommand 'bogus'
+
+Usage: purrdf pack [OPTIONS] <COMMAND>
+
+For more information, try '--help'.
+
+argv: shacl
+status: 2
+--- stdout
+--- stderr
+Prepared SHACL shapes-product utilities
+
+Usage: purrdf shacl [OPTIONS] <COMMAND>
+
+Commands:
+  pack     Parse a shapes graph, fold its `owl:imports` closure, prepare the result, and write the prepared product
+  verify   Corroborate a prepared product's shapes dataset against the identity it claims
+  explain  Print what a prepared product says it was compiled from, WITHOUT admitting it
+  diff     Compare two prepared products' declared identities, WITHOUT admitting either
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --canonical-search <CANONICAL_SEARCH>
+          Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
+      --canonicalization-receipts <DEST>
+          Required canonical-search evidence destination; '-' writes stderr
+      --gts-safe-read
+          Bound GTS input and transport expansion before parsing either generation
+      --gts-read-limit <RESOURCE=MAX>
+          Override a bounded GTS read ceiling as `RESOURCE=MAX`. Repeat for multiple resources; supplying any override selects bounded reading. `encoded-input-bytes`, `items`, and `total-decoded-bytes` apply to both generations. `rows` also applies to authenticated generation 2 reads; other overrides are for generation 1. Resources are `encoded-input-bytes`, `items`, `encoded-frame-bytes`, `decoded-frame-bytes`, `decoded-blob-bytes`, `total-decoded-bytes`, `terms`, `rows`, `metadata-entries`, `diagnostics`, and `work`
+      --gts-trusted-key <KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX>
+          Caller-pinned GTS key as `KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX`. Repeat for key rotation. `ALGORITHM` is `ed25519` or `composite`
+      --gts-expected-head <GTS_EXPECTED_HEAD>
+          Exact expected final GTS chain head as canonical lowercase hex. Authenticated generation 1 accepts exactly one visible segment
+      --gts-signature-policy <POLICY>
+          Authenticated GTS signature law. The supported V1 value is `v1-all-trusted`
+      --gts-authentication-evidence
+          Write authenticated GTS evidence as one JSON record to standard error
+      --loss-ledger[=<PATH>]
+          Surface the conversion/projection loss ledger: bare writes it to stderr, `--loss-ledger=PATH` writes it to PATH
+      --jsonld-options <PATH>
+          Versioned JSON options document for configured JSON-LD/YAML-LD output. The selected output must be JSON-LD or YAML-LD; otherwise the option is rejected instead of ignored
+      --geo-profile <PATH>
+          Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
+  -h, --help
+          Print help (see more with '--help')
+  -V, --version
+          Print version
+
+argv: shacl bogus
+status: 2
+--- stdout
+--- stderr
+error: unrecognized subcommand 'bogus'
+
+Usage: purrdf shacl [OPTIONS] <COMMAND>
+
+For more information, try '--help'.
+
+argv: word-id
+status: 2
+--- stdout
+--- stderr
+Convert complete checked BLAKE3 word identities with explicit formats
+
+Usage: purrdf word-id [OPTIONS] <COMMAND>
+
+Commands:
+  plan            Build a `PURRAL01` snapshot from canonical hex lines; report exact lengths and the retained revision on stderr. The scope belongs to the caller
+  shorten         Shorten a member of the exact retained snapshot
+  expand          Expand a checked reference in the required original snapshot revision
+  inspect-scoped  Inspect a checked reference and its uniquely resolved complete identity
+  batch-scoped    Convert explicit LF-framed formats using one retained snapshot index
+  encode          Encode one 64-digit canonical hex or exact 32-byte input record
+  decode          Validate a full word ID and emit canonical hex or exact digest bytes
+  inspect         Show the full identity, payload/check separation and canonical spelling
+  batch           Convert LF-framed records, reusing buffers. Invalid records produce no output record, report their original input record/byte on stderr, and make the final exit code one. Successful records keep input order
+  help            Print this message or the help of the given subcommand(s)
+
+Options:
+      --canonical-search <CANONICAL_SEARCH>
+          Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
+      --canonicalization-receipts <DEST>
+          Required canonical-search evidence destination; '-' writes stderr
+      --gts-safe-read
+          Bound GTS input and transport expansion before parsing either generation
+      --gts-read-limit <RESOURCE=MAX>
+          Override a bounded GTS read ceiling as `RESOURCE=MAX`. Repeat for multiple resources; supplying any override selects bounded reading. `encoded-input-bytes`, `items`, and `total-decoded-bytes` apply to both generations. `rows` also applies to authenticated generation 2 reads; other overrides are for generation 1. Resources are `encoded-input-bytes`, `items`, `encoded-frame-bytes`, `decoded-frame-bytes`, `decoded-blob-bytes`, `total-decoded-bytes`, `terms`, `rows`, `metadata-entries`, `diagnostics`, and `work`
+      --gts-trusted-key <KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX>
+          Caller-pinned GTS key as `KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX`. Repeat for key rotation. `ALGORITHM` is `ed25519` or `composite`
+      --gts-expected-head <GTS_EXPECTED_HEAD>
+          Exact expected final GTS chain head as canonical lowercase hex. Authenticated generation 1 accepts exactly one visible segment
+      --gts-signature-policy <POLICY>
+          Authenticated GTS signature law. The supported V1 value is `v1-all-trusted`
+      --gts-authentication-evidence
+          Write authenticated GTS evidence as one JSON record to standard error
+      --loss-ledger[=<PATH>]
+          Surface the conversion/projection loss ledger: bare writes it to stderr, `--loss-ledger=PATH` writes it to PATH
+      --jsonld-options <PATH>
+          Versioned JSON options document for configured JSON-LD/YAML-LD output. The selected output must be JSON-LD or YAML-LD; otherwise the option is rejected instead of ignored
+      --geo-profile <PATH>
+          Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
+  -h, --help
+          Print help
+  -V, --version
+          Print version
+
+argv: word-id encode --from
+status: 2
+--- stdout
+--- stderr
+error: a value is required for '--from <FROM>' but none was supplied
+  [possible values: hex, raw]
+
+For more information, try '--help'.
+
+argv: word-id encode --to nope
+status: 2
+--- stdout
+--- stderr
+error: unexpected argument '--to' found
+
+Usage: purrdf word-id encode [OPTIONS] --from <FROM>
+
+For more information, try '--help'.
+
+argv: word-id shorten --from hex
+status: 2
+--- stdout
+--- stderr
+error: the following required arguments were not provided:
+  --manifest <MANIFEST>
+  --scope <SCOPE>
+  --revision <REVISION>
+  --length <LENGTH>
+
+Usage: purrdf word-id shorten [OPTIONS] --manifest <MANIFEST> --scope <SCOPE> --revision <REVISION> --from <FROM> --length <LENGTH>
+
+For more information, try '--help'.
+
+argv: word-id help nope
+status: 2
+--- stdout
+--- stderr
+error: unrecognized subcommand 'nope'
+
+Usage: purrdf word-id [OPTIONS] <COMMAND>
+
+For more information, try '--help'.
+
+argv: help nope
+status: 2
+--- stdout
+--- stderr
+error: unrecognized subcommand 'nope'
+
+Usage: purrdf [OPTIONS] <COMMAND>
+
+For more information, try '--help'.
+
+argv: node-expr --shapes s.ttl --focus x
+status: 2
+--- stdout
+--- stderr
+error: the following required arguments were not provided:
+  <--expr <IRI|_:LABEL>|--expr-at <IRI|_:LABEL>|--expr-turtle <TURTLE>|--expr-turtle-file <FILE>>
+
+Usage: purrdf node-expr [OPTIONS] --shapes <FILE> --focus <TERM> <--expr <IRI|_:LABEL>|--expr-at <IRI|_:LABEL>|--expr-turtle <TURTLE>|--expr-turtle-file <FILE>> [IN] [OUT]
+
+For more information, try '--help'.
+
+argv: node-expr --shapes s.ttl --focus x --expr a --expr-at b
+status: 2
+--- stdout
+--- stderr
+error: the argument '--expr <IRI|_:LABEL>' cannot be used with '--expr-at <IRI|_:LABEL>'
+
+Usage: purrdf node-expr [OPTIONS] --shapes <FILE> --focus <TERM> <--expr <IRI|_:LABEL>|--expr-at <IRI|_:LABEL>|--expr-turtle <TURTLE>|--expr-turtle-file <FILE>> [IN] [OUT]
+
+For more information, try '--help'.
+
+argv: glob-set --mode text --surface literal --max-work 5
+status: 2
+--- stdout
+--- stderr
+error: the following required arguments were not provided:
+  <VALUE>
+
+Usage: purrdf glob-set [OPTIONS] --mode <MODE> --surface <SURFACE> --max-work <MAX_WORK> <VALUE>
+
+For more information, try '--help'.
+
+argv: glob-set --mode nope --surface literal --max-work 5 v
+status: 2
+--- stdout
+--- stderr
+error: invalid value 'nope' for '--mode <MODE>'
+  [possible values: text, path]
+
+For more information, try '--help'.
+
+argv: glob-set --mode text --surface literal --max-work x v
+status: 2
+--- stdout
+--- stderr
+error: invalid value 'x' for '--max-work <MAX_WORK>': invalid digit found in string
+
+For more information, try '--help'.
+
+argv: convert --help --nonexistent
+status: 0
+--- stdout
+Convert RDF between syntaxes, and to/from the native pack container
+
+Usage: purrdf convert [OPTIONS] [IN] [OUT]
+
+Arguments:
+  [IN]
+          First input path `IN`, or `-` for stdin (which requires `--from`). Every `--input` is appended AFTER this one
+          
+          [default: -]
+
+  [OUT]
+          Output path `OUT`, or `-` for stdout (which requires `--to`)
+          
+          [default: -]
+
+Options:
+      --import-yamlld-input-options <IRI=PATH>
+          Independent YAML-LD Basic options for one premise RDF import; repeatable
+
+      --yamlld-input-options <PATH>
+          Closed version-one YAML-LD Basic input-options JSON file
+
+      --from <FROM>
+          Input format override; inferred from each input's extension when omitted. Applies to EVERY source in the list, including each `--input`
+
+          Possible values:
+          - turtle:    Turtle
+          - trig:      TriG
+          - ntriples:  N-Triples
+          - nquads:    N-Quads
+          - rdfxml:    RDF/XML
+          - trix:      TriX
+          - hextuples: HexTuples
+          - jsonld:    JSON-LD
+          - yamlld:    YAML-LD
+          - pack:      The native PurRDF pack container
+          - gts:       Read GTS v1 or v2. With convert, write one committed GTS v2 segment
+
+      --input <PATH>
+          An ADDITIONAL input source, repeatable. The effective ordered source list is the positional `IN` followed by each `--input` in the order written; two or more sources are merged with the deterministic dataset union, under a separate blank-node scope per source
+
+      --transport <ENCODING>
+          How a gzip/zstd transport wrapper around each input is handled: `auto` sniffs the leading bytes then the filename suffix, `none` reads the bytes verbatim, and `gzip`/`zstd` decode under exactly that encoding. A truncated or corrupt stream is always a hard failure, never a short read
+
+          Possible values:
+          - auto: Sniff the leading bytes (gzip `1f 8b`, zstd `28 b5 2f fd`), then the filename suffix, and decode whatever is found
+          - none: Read the bytes verbatim; do not decode even a stream that sniffs as wrapped
+          - gzip: Decode as gzip. A stream that is not gzip hard-fails
+          - zstd: Decode as zstd. A stream that is not zstd hard-fails
+          
+          [default: auto]
+
+      --to <TO>
+          Output format override; inferred from the output extension when omitted
+
+          Possible values:
+          - turtle:    Turtle
+          - trig:      TriG
+          - ntriples:  N-Triples
+          - nquads:    N-Quads
+          - rdfxml:    RDF/XML
+          - trix:      TriX
+          - hextuples: HexTuples
+          - jsonld:    JSON-LD
+          - yamlld:    YAML-LD
+          - pack:      The native PurRDF pack container
+          - gts:       Read GTS v1 or v2. With convert, write one committed GTS v2 segment
+
+      --base <IRI>
+          Base IRI, on BOTH legs of the conversion. A relative IRI in the input resolves against it while parsing, and a target syntax that can write a base directive (turtle, trig, rdfxml, jsonld, yamlld) emits it as the output document's base and relativizes against it; a target that cannot (ntriples, nquads, trix, hextuples) writes absolute IRIs. When omitted, a filesystem input still parses under its own `file://` retrieval IRI — stdin has none, so a relative IRI there is an error — and no base is written on output
+
+      --entailment <REGIME>
+          Materialize an entailment regime's closure in memory before serializing (applied before `--canonical`)
+
+          Possible values:
+          - simple:     Simple entailment (a faithful copy of the source)
+          - rdf:        RDF entailment
+          - rdfs:       RDFS entailment
+          - owl-rl:     OWL 2 RL entailment
+          - owl-direct: OWL Direct (DL) entailment via the tableau. A document pipeline has no query to direct it, so it runs the query-independent augmentation
+          - rif:        RIF-Core entailment under the rule set `--rules` names
+          - d:          Datatype (D) entailment — Simple plus OWL 2 Profiles §4.3 Table 8
+
+      --rules <FILE>
+          RIF-in-XML rule document for `rif`; required by that regime and refused for every other (their rule table is the specification's)
+
+      --report[=<PATH>]
+          Surface the reasoning report for `--entailment`: bare writes it to stderr, `--report=PATH` writes it to PATH. Requires `--entailment`
+
+      --max-stored-facts <N>
+          Permit exactly `N` facts in each evaluation store — one per graph of the input, holding its triples, the regime's axioms and every conclusion — for the `rdf`, `rdfs`, `owl-rl` and `d` regimes; one more fails the run (exit 1) naming the limit and the numbers. Omitted, no logical ceiling is applied. The limit can only refuse: a run it admits writes exactly the closure a larger limit would
+
+      --max-join-steps <N>
+          Permit exactly `N` join steps — candidate solutions the rule bodies enumerate — for the `rdf`, `rdfs`, `owl-rl` and `d` regimes; one more fails the run (exit 1) naming the limit and the numbers. Omitted, no logical ceiling is applied
+
+      --max-term-arena-bytes <BYTES>
+          Permit exactly `BYTES` bytes of interned term spellings while materializing the `rdf`, `rdfs`, `owl-rl` or `d` closure; one more fails the run (exit 1) naming the limit and the numbers. Omitted, no logical ceiling is applied
+
+      --import <IRI=FILE>
+          An `owl:imports` the premise declares, resolved to a local document: repeatable, `IRI=FILE`, followed transitively. OWL 2 defines an ontology's imports closure to BE the ontology, so the `--entailment` closure is materialized over the premise — the merged sources — with every imported document. PurRDF fetches nothing: an `owl:imports` no pair resolves, that does not name the premise document itself (a source's `file://` retrieval IRI or `--base`), and whose ontology the premise does not already hold, is refused by name (exit 1), and a pair the closure never reaches is refused as unused (exit 2). The premise's imports are the `owl:imports` on its own IRI, on an `owl:Ontology` header, on a `sh:ShapesGraph`, or on a node naming one of those as its `owl:versionIRI`; any other is a premise triple. The IRI half must be ABSOLUTE
+
+      --canonical
+          Emit the canonical line-sequence N-Quads instead of `--to`. Canonical output is always N-Quads, so `--to` may be omitted — and is REFUSED (not silently ignored) when named beside `--canonical`, since it would otherwise be accepted and never read. Combine with `--entailment` to canonicalize the closure
+
+      --canonical-search <CANONICAL_SEARCH>
+          Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
+
+      --canonicalization-receipts <DEST>
+          Required canonical-search evidence destination; '-' writes stderr
+
+      --gts-safe-read
+          Bound GTS input and transport expansion before parsing either generation
+
+      --gts-read-limit <RESOURCE=MAX>
+          Override a bounded GTS read ceiling as `RESOURCE=MAX`. Repeat for multiple resources; supplying any override selects bounded reading. `encoded-input-bytes`, `items`, and `total-decoded-bytes` apply to both generations. `rows` also applies to authenticated generation 2 reads; other overrides are for generation 1. Resources are `encoded-input-bytes`, `items`, `encoded-frame-bytes`, `decoded-frame-bytes`, `decoded-blob-bytes`, `total-decoded-bytes`, `terms`, `rows`, `metadata-entries`, `diagnostics`, and `work`
+
+      --gts-trusted-key <KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX>
+          Caller-pinned GTS key as `KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX`. Repeat for key rotation. `ALGORITHM` is `ed25519` or `composite`
+
+      --gts-expected-head <GTS_EXPECTED_HEAD>
+          Exact expected final GTS chain head as canonical lowercase hex. Authenticated generation 1 accepts exactly one visible segment
+
+      --gts-signature-policy <POLICY>
+          Authenticated GTS signature law. The supported V1 value is `v1-all-trusted`
+
+      --gts-authentication-evidence
+          Write authenticated GTS evidence as one JSON record to standard error
+
+      --loss-ledger[=<PATH>]
+          Surface the conversion/projection loss ledger: bare writes it to stderr, `--loss-ledger=PATH` writes it to PATH
+
+      --jsonld-options <PATH>
+          Versioned JSON options document for configured JSON-LD/YAML-LD output. The selected output must be JSON-LD or YAML-LD; otherwise the option is rejected instead of ignored
+
+      --geo-profile <PATH>
+          Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+--- stderr
+
+argv: validate --shapes s.ttl --shapes-from
+status: 2
+--- stdout
+--- stderr
+error: a value is required for '--shapes-from <SHAPES_FROM>' but none was supplied
+  [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+
+For more information, try '--help'.
+

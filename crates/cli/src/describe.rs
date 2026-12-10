@@ -115,7 +115,7 @@ use crate::{format, ledger, sink, source};
 pub(crate) struct DescribeOptions<'a> {
     /// Explicit Basic controls for the primary data document only.
     pub(crate) yamlld_input_options: Option<&'a std::path::Path>,
-    /// `--iri`, in the order the operator wrote them; at least one (clap enforces it).
+    /// `--iri`, in the order the operator wrote them; at least one (the argument parser enforces it).
     pub(crate) iris: &'a [String],
     /// `--from`: the input-format override.
     pub(crate) from: Option<CliRdfFormat>,

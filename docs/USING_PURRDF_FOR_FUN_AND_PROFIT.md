@@ -788,13 +788,25 @@ under `crates/` differs for a few, and the performance link names the directory.
 
 **Performance page.** [OPTIMIZATIONS](../crates/validate/OPTIMIZATIONS.md)
 
+### `purrdf-args`
+
+**What it is.** The declarative command-line argument parser behind the `purrdf` command: each command is a `Spec` of `Arg` declarations, and one declaration drives parsing, `--help`, `--version` and the legal values of a usage error.
+
+**Why use it.** It takes arguments as `OsString` from the caller and reads no environment variable, file or terminal, so the same arguments give the same outcome on every host, including `wasm32-unknown-unknown`. A refusal is a typed `Outcome` carrying the complete diagnostic. It has no dependencies and no procedural macro.
+
+**Its job inside PurRDF.** It is the parser `purrdf-cli` declares its command tree with, so no argument-parsing package is linked. The crate is not published.
+
+**Pairs with.** [`purrdf-cli`](#purrdf-cli) for the command tree declared with it.
+
+**Performance page.** [OPTIMIZATIONS](../crates/args/OPTIMIZATIONS.md)
+
 ### `purrdf-cli`
 
 **What it is.** The `purrdf` command-line tool: every invocation is one source, transform, sink pipeline over RDF files or the native pack container, exposed as subcommands such as `convert`, `query`, `update`, `reason`, `entails`, `validate`, `shex`, `describe`, `project` and `lift`.
 
 **Why use it.** It is a thin shell over the same engines the libraries expose, so a shell script gets byte-for-byte the behavior of the Rust, Python, WebAssembly and C surfaces. It reads and writes nine native syntaxes plus the pack container, infers formats from extensions, uses `-` for stdin and stdout, and offers a global `--loss-ledger` flag that records what a conversion, projection or lift could not carry.
 
-**Its job inside PurRDF.** It is the end-user binary of the workspace. No other workspace crate depends on it; it depends on `purrdf-rdf`, `purrdf-sparql-eval`, `purrdf-sparql-results`, `purrdf-entail`, `purrdf-validate` and the umbrella `purrdf` crate, and it is native-only because it memory-maps pack files.
+**Its job inside PurRDF.** It is the end-user binary of the workspace. No other workspace crate depends on it; it depends on `purrdf-rdf`, `purrdf-sparql-eval`, `purrdf-sparql-results`, `purrdf-entail`, `purrdf-validate` and the umbrella `purrdf` crate, it reads its own command line with the `purrdf-args` table-driven parser, so no argument-parsing package is linked, and it is native-only because it memory-maps pack files.
 
 **Outside PurRDF.** The tool needs files, not a store.
 

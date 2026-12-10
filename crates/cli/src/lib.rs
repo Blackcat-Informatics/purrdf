@@ -65,7 +65,7 @@
 //! which rules fired, which constructs the run could not fully handle, what it
 //! cost, and the contract hash of the calculus that produced the closure.
 //!
-//! Exit codes: clap rejects a malformed command line with **2**; the pipeline maps
+//! Exit codes: the argument parser rejects a malformed command line with **2**; the pipeline maps
 //! its own failures the same way — usage errors → **2**, every other runtime
 //! failure → **1** (see `CliError` in the `error` module). Nothing is swallowed: the error's
 //! message is printed to stderr and its category becomes the process exit code.
@@ -128,6 +128,9 @@ mod source;
 mod update;
 mod validate;
 mod word_id;
+
+#[cfg(test)]
+mod round_trip;
 mod yaml_source;
 pub use source::RawReadError;
 pub use word_id::Failure as WordIdFailure;
@@ -141,7 +144,6 @@ pub use crate::source::file_retrieval_iri;
 use std::fs::File;
 use std::io::Read as _;
 
-use clap::Parser as _;
 use purrdf_rdf::{JsonLdContextLimits, JsonLdSerializeOptions};
 
 use crate::cli::{
@@ -153,6 +155,56 @@ use crate::cli::{
 use crate::error::{CliError, CliOutcome};
 use crate::governors::GovernorFlags;
 
+/// How a command line that does not run a command ends the process: help and version on
+/// standard output with status 0, a usage error on standard error with status 2.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandLineExit {
+    /// The process exit status.
+    pub status: i32,
+    /// The text for standard output.
+    pub stdout: String,
+    /// The text for standard error.
+    pub stderr: String,
+}
+
+impl From<&purrdf_args::Outcome> for CommandLineExit {
+    fn from(outcome: &purrdf_args::Outcome) -> Self {
+        let (stdout, stderr) = match outcome {
+            purrdf_args::Outcome::Help(text) | purrdf_args::Outcome::Version(text) => {
+                (text.clone(), String::new())
+            }
+            purrdf_args::Outcome::HelpRequired(text) => (String::new(), text.clone()),
+            purrdf_args::Outcome::Usage(error) => (String::new(), error.to_string()),
+        };
+        Self {
+            status: outcome.exit_code(),
+            stdout,
+            stderr,
+        }
+    }
+}
+
+/// Reads `argv`, which excludes the program name, as a `purrdf` command line without
+/// running it. Nothing is read from the environment or the filesystem.
+///
+/// # Errors
+///
+/// Returns how the process ends when the line asks for help or the version, or is refused
+/// as a usage error.
+pub fn check_command_line(argv: &[std::ffi::OsString]) -> Result<(), CommandLineExit> {
+    cli::parse_argv(argv)
+        .map(drop)
+        .map_err(|outcome| CommandLineExit::from(&outcome))
+}
+
+/// Writes a parse outcome that ends the process and exits with its status.
+fn exit_on_outcome(outcome: &purrdf_args::Outcome) -> ! {
+    let exit = CommandLineExit::from(outcome);
+    print!("{}", exit.stdout);
+    eprint!("{}", exit.stderr);
+    std::process::exit(exit.status)
+}
+
 /// The `purrdf` pipeline entry point: parse the command line, dispatch it, and map
 /// the outcome to a process exit code.
 ///
@@ -160,7 +212,10 @@ use crate::governors::GovernorFlags;
 /// the library is what makes it reachable by the crate's benchmarks (the pack input
 /// path) and integration tests, not only by the binary.
 pub fn run() {
-    let parsed = Cli::parse();
+    let parsed = match cli::parse_command_line() {
+        Ok(parsed) => parsed,
+        Err(outcome) => exit_on_outcome(&outcome),
+    };
     match dispatch(&parsed) {
         // The ordinary success path returns, so stdout's own drop-time flush still
         // runs; every write the pipeline makes is already flushed by `sink::write_out`.
@@ -1291,19 +1346,21 @@ mod tests {
     const VALID_AUTHENTICATED_GTS_KEY: &str = "d519e4273f46432028dcc1e5368194b2928c393f3ea5e9bea846df682976440f:ed25519:a6d2455ea3a5771aba9fcb037924114c92f9f325049f6b4269e739d9048bb869";
 
     fn authentication_cli(key: String) -> Cli {
-        Cli::try_parse_from([
-            "purrdf".to_owned(),
-            "--gts-safe-read".to_owned(),
-            "--gts-trusted-key".to_owned(),
-            key,
-            "--gts-expected-head".to_owned(),
-            "00".repeat(32),
-            "--gts-signature-policy=v1-all-trusted".to_owned(),
-            "--gts-authentication-evidence".to_owned(),
-            "convert".to_owned(),
-            "input.gts".to_owned(),
-            "output.nq".to_owned(),
-        ])
+        cli::parse_argv(
+            &[
+                "--gts-safe-read".to_owned(),
+                "--gts-trusted-key".to_owned(),
+                key,
+                "--gts-expected-head".to_owned(),
+                "00".repeat(32),
+                "--gts-signature-policy=v1-all-trusted".to_owned(),
+                "--gts-authentication-evidence".to_owned(),
+                "convert".to_owned(),
+                "input.gts".to_owned(),
+                "output.nq".to_owned(),
+            ]
+            .map(std::ffi::OsString::from),
+        )
         .expect("complete authentication arguments parse")
     }
 

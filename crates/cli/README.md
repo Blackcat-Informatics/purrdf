@@ -1462,13 +1462,38 @@ purrdf --loss-ledger convert star-data.ttl plain.rdf
 purrdf --loss-ledger=convert.loss.json convert star-data.ttl plain.trix
 ```
 
+## Command-line grammar
+
+The command line is read by one table-driven parser in `src/args`. Each subcommand, option
+group and set of choices is declared once as data, and the same declaration drives parsing,
+`--help`, `--version` and the legal values a usage error lists. The parser reads only the
+arguments it is given: no environment, no file, no terminal, no colour, no suggestions. The
+same arguments therefore yield the same text and status on every host.
+
+- Options are long: `--name VALUE` or `--name=VALUE`. A value that begins with a hyphen is
+  accepted only by an option declared to take one (`--now`, `--entropy-seed`); write any other
+  such value after `--` or attach it with `=`. `--` makes every later word positional.
+- An optional-value option (`--loss-ledger`, `--report`, `--explain`) takes its value only
+  as `--name=VALUE`; a bare `--name` never consumes the next word.
+- Global options (`--canonical-search`, `--gts-*`, `--loss-ledger`, `--jsonld-options`,
+  `--geo-profile`) are accepted before and after the subcommand, and listed after a
+  subcommand's own options in its help.
+- `-h` prints each argument's first paragraph; `--help` and `help [COMMAND]` print every
+  paragraph and describe each choice. `--version` prints `purrdf VERSION`, and on a
+  subcommand `purrdf-COMMAND VERSION`.
+- A usage error names the option, the offending value and the legal values, goes to standard
+  error, and exits 2. A command that needs a subcommand and is given no argument prints its
+  help to standard error and exits 2.
+
+`purrdf_cli::check_command_line` reads a command line without running it, for hosts and tests.
+
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
 | `0` | success — including every **decided negative verdict** (see below) |
 | `1` | runtime failure — a parse/serialize diagnostic, a pack-integrity failure, an I/O error, a result/shape mismatch, a pattern the [`--xpath-regex`](#dated-xpath-pattern-laws---xpath-regex) law refused on a resource limit, a refusal from the entailment boundary (an unserved regime, an unresolved `owl:imports`, an inconsistent premise), an unsupported or structurally incomplete SHACL construct, a ShEx schema whose semantics this boundary cannot supply (an unresolved `IMPORT`, an `EXTERNAL` shape, a semantic action), a [`rules`](#rules) run that fails or passes `--max-term-generating-rounds`, `--max-generated-terms`, `--max-stored-facts` or `--max-join-steps`, a `reason` or `convert --entailment` run that passes `--max-stored-facts` or `--max-join-steps`, or a [`shapes lint`](#shapes-lint) report with a finding |
-| `2` | usage error — a malformed command line (clap), or a pipeline usage error such as `-` without an explicit format, `--regime rif` without `--rules`, a malformed `--import` pair, two documents reading stdin, or a flag that names something the selected mode does not produce |
+| `2` | usage error — a malformed command line (the argument parser), or a pipeline usage error such as `-` without an explicit format, `--regime rif` without `--rules`, a malformed `--import` pair, two documents reading stdin, or a flag that names something the selected mode does not produce |
 | `3` | a caller-set [execution governor](#execution-governors) stopped a `query`, an `update` or a [`validate`](#validate); or [`consistency`](#consistency) answered `unknown`. **Not a failure**: for `query`, the certified answers are on stdout and the governor report is on stderr; for `update` and `validate`, nothing was produced (a mutation is atomic and a truncated SHACL run cannot license a verdict) and the receipt is on stderr; for `consistency`, the verdict and the full certificate — including which cap it was — are on stdout as always |
 
 On any failure the error's message is printed to stderr and its category becomes

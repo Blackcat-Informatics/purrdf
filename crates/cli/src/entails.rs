@@ -132,7 +132,7 @@ use crate::source;
 /// The question asked of the premise: a conclusion graph, or a basic graph pattern.
 ///
 /// A closed enum rather than two `Option`s so the "exactly one" invariant is carried by the
-/// type after clap has enforced it, and so [`run`] cannot be reached with neither or both.
+/// type after the argument parser has enforced it, and so [`run`] cannot be reached with neither or both.
 #[derive(Debug, Clone, Copy)]
 enum Question<'a> {
     /// `--conclusion FILE`: a conclusion GRAPH, whose answer is a verdict.
@@ -358,7 +358,7 @@ pub(crate) fn run(
 
 /// The question the flags name, as the closed [`Question`].
 ///
-/// Clap already enforces "exactly one of `--conclusion` / `--pattern`" (they conflict, and
+/// The parser already enforces "exactly one of `--conclusion` / `--pattern`" (they conflict, and
 /// `--conclusion` is required unless `--pattern` is present), so the impossible arm is an
 /// internal inconsistency rather than a caller error — and it is still a named refusal
 /// rather than a panic.

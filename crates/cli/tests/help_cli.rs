@@ -396,6 +396,12 @@ fn entails_help_lists_the_boundary_flags_and_regime_choices() {
 #[test]
 fn unknown_flag_is_a_usage_error_exit_2() {
     let (code, _, stderr) = run(&["convert", "--nonexistent-flag"]);
-    assert_eq!(code, 2, "clap rejects an unknown flag with exit 2");
-    assert!(!stderr.is_empty(), "clap prints a diagnostic to stderr");
+    assert_eq!(
+        code, 2,
+        "the argument parser rejects an unknown flag with exit 2"
+    );
+    assert!(
+        !stderr.is_empty(),
+        "the argument parser prints a diagnostic to stderr"
+    );
 }

@@ -1896,6 +1896,26 @@ constants = []
 fingerprints = []
 names = ["^(rule|infer)_options$", "^run_rules_(dispatch|for_host)$"]
 
+[[job]]
+id = "command-line-arguments"
+summary = "Reading the `purrdf` command line: the table-driven parser, its help and version text and its typed usage errors"
+home = "purrdf_args::parse"
+entry_points = ["purrdf_cli::check_command_line"]
+spec = "the purrdf-cli argument contract in crates/cli/README.md: long options only, `--name VALUE` or `--name=VALUE`, optional values spelled only with `=`, the `--` terminator, one usage-error shape and exit status 2"
+vectors = [
+    "crates/cli/tests/golden/command_line_help.txt",
+    "crates/cli/tests/golden/command_line_usage_errors.txt",
+]
+bench = ["purrdf-cli:command_line"]
+sites = []
+replaces_external = ["clap"]
+enforced = true
+
+[job.forbidden]
+constants = []
+fingerprints = []
+names = []
+
 [[distinct]]
 members = [
     "purrdf_hash::arch::sha2_aarch64::sha256_entry",
@@ -4500,3 +4520,25 @@ kind = "shim"
 criterion = "b"
 anchor = "purrdf_core::ir::paged::persist::PartsCodecError::from"
 reason = "The parts codec maps a packed-bit refusal onto its own truncated, malformed and storage variants; the GeoJSON reader maps a JSON lexer error onto its read-failure variants. Each conversion carries a different job, and the bodies coincide only in their match shape."
+
+[[distinct]]
+members = [
+    "purrdf_cli::cli::DocumentCompactArgs::args",
+    "purrdf_cli::cli::DocumentExpandArgs::args",
+    "purrdf_cli::cli::DocumentFlattenArgs::args",
+]
+kind = "body"
+criterion = "b"
+anchor = "purrdf_cli::cli::DocumentExpandArgs"
+reason = "The three JSON-LD document subcommands declare the same request, input and destination arguments and read them into their own structs. Each struct is that command's interface: the parser reads it for one subcommand and its help text names that subcommand's output."
+
+[[distinct]]
+members = [
+    "purrdf_cli::cli::DocumentCompactArgs::build",
+    "purrdf_cli::cli::DocumentExpandArgs::build",
+    "purrdf_cli::cli::DocumentFlattenArgs::build",
+]
+kind = "body"
+criterion = "b"
+anchor = "purrdf_cli::cli::DocumentExpandArgs"
+reason = "The three JSON-LD document subcommands declare the same request, input and destination arguments and read them into their own structs. Each struct is that command's interface: the parser reads it for one subcommand and its help text names that subcommand's output."

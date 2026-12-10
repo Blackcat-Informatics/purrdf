@@ -382,8 +382,8 @@ impl ViewOp for QueryOp<'_> {
 ///
 /// A bare split on the first `=` — [`ProvenanceNamespace::new`] does the real
 /// validation (a well-formed XML NCName prefix that is neither `xml` nor `xmlns`, and an
-/// absolute IRI) once [`run`] builds the namespace, so this clap `value_parser` only has
-/// to find the separator and name a missing one.
+/// absolute IRI) once [`run`] builds the namespace, so this `value_parser` only has to find
+/// the separator and name a missing one.
 pub(crate) fn parse_provenance_namespace(text: &str) -> Result<(String, String), String> {
     let (prefix, iri) = text.split_once('=').ok_or_else(|| {
         format!(
@@ -995,10 +995,8 @@ pub(crate) fn run(
         .map(|path| source::read_yamlld_input_options(path, &[data_format]))
         .transpose()?;
 
-    // Resolved ONCE, here: `None` (the flag not named) defaults to `json`, exactly as
-    // clap's own `default_value_t` used to before `--results-format` became an
-    // `Option` — the only thing that changed is that "not named" and "named `json`"
-    // are now distinguishable, which is what lets `--explain` refuse the former.
+    // Resolved ONCE, here: `None` (the flag not named) defaults to `json`. "Not named" and
+    // "named `json`" are distinguishable, which is what lets `--explain` refuse the former.
     let results_format = options.results_format.unwrap_or(QueryFormat::DEFAULT);
 
     // The selection is the ENGINE's, so every lane below — plain, governed, `--explain`
@@ -1283,7 +1281,7 @@ fn refuse_unenforceable_combinations(
     }
     // `--rules` names the RIF-in-XML rule document `--entailment rif` runs; `options.rules`
     // is read only inside the `--entailment` lane below, so a bare `--rules FILE` with no
-    // `--entailment` would otherwise be accepted by clap and silently do nothing.
+    // `--entailment` would otherwise be accepted by the argument parser and silently do nothing.
     if options.rules.is_some() && options.entailment.is_none() {
         return Err(CliError::Usage(
             "--rules names the rule document an entailment regime runs under; it has no \
