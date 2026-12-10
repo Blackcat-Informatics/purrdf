@@ -6,22 +6,28 @@
 
 use core::fmt;
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use purrdf_core::{
     GlobalDictionary, PageFault, PageGeneration, PageId, PageMaterialization, PagePart,
-    PageProvider, PagedDataset, PagedFreezeError, PartsCodecError,
+    PageProvider, PagedDataset, PagedFreezeError, PagedQueryError, PagedQueryLimits,
+    PagedQueryView, PartsCodecError,
 };
 use purrdf_gts::v2::{ReadCapacity, SignatureInputs};
 use purrdf_hash::Domain;
 use purrdf_hash::blake3;
+use purrdf_lex::allocation::StorageError;
 
 use super::generation_two::{GtsV2DatasetError, read_scoped_rdf_dataset};
 
 const MAGIC: &[u8; 8] = b"PRDFSSET";
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 const IDENTITY: Domain = Domain::new(b"purrdf-rdf/gts-segment-set/v1");
 const TRAILER: usize = 32;
+const CHUNK_HEADER: usize = 8 + TRAILER;
+const ENTRY_HEADER: usize = 32 + 8 + 8 + CHUNK_HEADER;
+const PREFIX_LEN: usize = 8 + 1 + 8;
 
 /// The bytes of segment files, by position in the set.
 ///
@@ -70,6 +76,12 @@ pub enum SegmentSetError {
     Format(&'static str),
     /// The set does not fit its counters.
     Capacity,
+    /// Memory for the index metadata could not be allocated.
+    Storage(StorageError),
+    /// The index reader failed to read or seek.
+    IndexIo(std::io::Error),
+    /// Another operation panicked while holding the index reader.
+    IndexReaderPoisoned,
 }
 
 impl fmt::Display for SegmentSetError {
@@ -80,6 +92,9 @@ impl fmt::Display for SegmentSetError {
             Self::Codec(cause) => cause.fmt(f),
             Self::Format(reason) => write!(f, "segment set index refused: {reason}"),
             Self::Capacity => f.write_str("segment set exceeds its counters"),
+            Self::Storage(cause) => write!(f, "segment index storage refused: {cause}"),
+            Self::IndexIo(cause) => write!(f, "segment index cannot be read: {cause}"),
+            Self::IndexReaderPoisoned => f.write_str("segment index reader is poisoned"),
         }
     }
 }
@@ -90,8 +105,23 @@ impl std::error::Error for SegmentSetError {
             Self::Read(cause) => Some(&**cause),
             Self::Seal(cause) => Some(cause),
             Self::Codec(cause) => Some(cause),
-            Self::Format(_) | Self::Capacity => None,
+            Self::Storage(cause) => Some(cause),
+            Self::IndexIo(cause) => Some(cause),
+            Self::Format(_) | Self::Capacity | Self::IndexReaderPoisoned => None,
         }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for SegmentSetError {
+    purrdf_hash::error_visit! {
+        Read(cause) => "gts-segment-set-read" { "cause" => Cause(&**cause) },
+        Seal(cause) => "gts-segment-set-seal" { "cause" => Cause(cause) },
+        Codec(cause) => "gts-segment-set-codec" { "cause" => Cause(cause) },
+        Format(reason) => "gts-segment-set-format" { "reason" => Text(reason) },
+        Capacity => "gts-segment-set-capacity" {},
+        Storage(cause) => "gts-segment-set-storage" { "cause" => Cause(cause) },
+        IndexIo(cause) => "gts-segment-set-index-io" { "cause" => Cause(cause) },
+        IndexReaderPoisoned => "gts-segment-set-index-reader-poisoned" {},
     }
 }
 
@@ -104,6 +134,8 @@ impl From<GtsV2DatasetError> for SegmentSetError {
 purrdf_lex::variant_from!(SegmentSetError {
     Seal(PagedFreezeError),
     Codec(PartsCodecError),
+    Storage(StorageError),
+    IndexIo(std::io::Error),
 });
 
 /// What the index records about one segment file.
@@ -121,25 +153,24 @@ struct Entry {
 /// the segments are closed: [`push_segment`](Self::push_segment) decodes a segment
 /// once, folds its terms into the set's shared dictionary and seals its
 /// translation and summary. [`encode`](Self::encode) persists the result beside
-/// the segments. [`open`](Self::open) installs it with
-/// [`PagedDataset::from_parts`], which reads no segment body: the index supplies
-/// the dictionary, every translation and every summary, and a segment is fetched
-/// and decoded only when a query's patterns are admitted by its summary.
+/// the segments. [`open_persisted`](Self::open_persisted) reopens the saved set
+/// without reading segment bodies or decoding dictionary and page metadata.
 ///
 /// # Contract
 ///
 /// - The segments are quad-disjoint: no quad, reifier binding or annotation
-///   occurs in two segments. Rolled, time-partitioned files satisfy this by
-///   construction. The set skips the overlap ledger a general seal keeps, so an
-///   overlap is not detected and is answered once per segment holding it.
+///   occurs in two segments. The set skips the overlap ledger a general seal
+///   keeps, so an overlap is not detected and is answered once per segment
+///   holding it. A time partition alone does not establish disjointness.
 /// - Blank nodes belong to their file. Two segments never share a blank node,
 ///   even when their wire labels are equal.
 /// - Each segment is read as an unauthenticated generation 2 file, as
 ///   [`read_gts_dataset`](super::read_gts_dataset) reads one, and must be
 ///   complete. A segment is bound to the index by its length and BLAKE3 digest,
 ///   so a changed segment is refused when it is fetched.
-/// - Opening costs the decode of the index, proportional to its bytes. It never
-///   reads or hashes a segment.
+/// - Opening a persisted set reads a fixed-size directory entry per segment.
+///   First query preparation verifies and decodes the metadata without reading
+///   a segment. A segment is fetched only after the query admits it.
 /// - Evaluation goes through [`PagedDataset::query_view`] and an evaluator's
 ///   fallible view entry point; a segment that cannot be produced is a typed
 ///   failure of the operation, never an absent fact.
@@ -182,9 +213,8 @@ impl SegmentSetIndex {
     /// the dictionary may keep terms no segment refers to, which no query observes.
     ///
     /// # Errors
-    /// [`SegmentSetError::Read`] when the bytes are not complete generation 2 RDF
-    /// within `capacity`, and [`SegmentSetError::Seal`] when its metadata cannot be
-    /// sealed.
+    /// Refuses a segment that is not complete generation 2 RDF within
+    /// `capacity`, a metadata seal failure, or exhausted counters or storage.
     pub fn push_segment(
         &mut self,
         bytes: &[u8],
@@ -199,6 +229,9 @@ impl SegmentSetIndex {
         let byte_len = u64::try_from(bytes.len()).map_err(|_| SegmentSetError::Capacity)?;
         let page =
             PageId(u64::try_from(self.entries.len()).map_err(|_| SegmentSetError::Capacity)?);
+        self.entries
+            .try_reserve(1)
+            .map_err(|_| StorageError::AllocationFailed)?;
         let part = PagePart::seal(page, &dataset, &mut self.dictionary, byte_len)?;
         self.scopes = next_scopes;
         self.entries.push(Entry {
@@ -210,82 +243,113 @@ impl SegmentSetIndex {
         Ok(())
     }
 
-    /// The persisted form: dictionary, then each segment's digest, length, blank
-    /// scope count and sealed part, closed by a BLAKE3 checksum of everything before
-    /// it. Byte-deterministic.
+    /// The byte-deterministic persisted form: a checksummed directory followed by
+    /// separately checksummed dictionary and sealed page parts.
     ///
     /// # Errors
-    /// [`SegmentSetError::Codec`] when the dictionary cannot be addressed.
+    /// Returns a directory size or storage refusal, or a codec error if the
+    /// dictionary cannot be addressed.
     pub fn encode(&self) -> Result<Vec<u8>, SegmentSetError> {
-        let mut out = Vec::new();
-        out.extend_from_slice(MAGIC);
-        out.push(VERSION);
-        self.dictionary.encode(&mut out)?;
-        varint(&mut out, self.entries.len() as u64);
-        for entry in &self.entries {
-            out.extend_from_slice(&entry.digest);
-            varint(&mut out, entry.byte_len);
-            varint(&mut out, entry.scopes);
-            entry.part.encode(&mut out);
+        let mut directory = Vec::new();
+        resize_bytes(
+            &mut directory,
+            directory_len(self.entries.len())?
+                .checked_add(PREFIX_LEN + TRAILER)
+                .ok_or(SegmentSetError::Capacity)?,
+        )?;
+        let payload_start = directory.len();
+        let checksum_start = payload_start - TRAILER;
+        directory[..MAGIC.len()].copy_from_slice(MAGIC);
+        directory[MAGIC.len()] = VERSION;
+        directory[MAGIC.len() + 1..PREFIX_LEN]
+            .copy_from_slice(&(self.entries.len() as u64).to_le_bytes());
+        self.dictionary.encode(&mut directory)?;
+        write_chunk_header(&mut directory, PREFIX_LEN, payload_start);
+        for (index, entry) in self.entries.iter().enumerate() {
+            let start = PREFIX_LEN + CHUNK_HEADER + index * ENTRY_HEADER;
+            let header = &mut directory[start..start + ENTRY_HEADER];
+            header[..32].copy_from_slice(&entry.digest);
+            header[32..40].copy_from_slice(&entry.byte_len.to_le_bytes());
+            header[40..48].copy_from_slice(&entry.scopes.to_le_bytes());
+            let offset = directory.len();
+            entry.part.encode(&mut directory);
+            write_chunk_header(&mut directory, start + ENTRY_HEADER - CHUNK_HEADER, offset);
         }
-        let checksum = blake3::hash(&out);
-        out.extend_from_slice(checksum.as_bytes());
-        Ok(out)
+        let checksum = blake3::hash(&directory[..checksum_start]);
+        directory[checksum_start..payload_start].copy_from_slice(checksum.as_bytes());
+        Ok(directory)
     }
 
     /// Read an index written by [`Self::encode`]. No segment is consulted.
     ///
     /// # Errors
-    /// [`SegmentSetError::Format`] for a foreign, unsupported or damaged index and
-    /// [`SegmentSetError::Codec`] for inconsistent content.
+    /// Returns an index read failure, including premature end of input, or a
+    /// format, codec or storage refusal.
     pub fn decode(bytes: &[u8]) -> Result<Self, SegmentSetError> {
-        let body_len = bytes
-            .len()
-            .checked_sub(TRAILER)
-            .ok_or(SegmentSetError::Format("truncated before its checksum"))?;
-        let (body, checksum) = bytes.split_at(body_len);
-        if blake3::hash(body).as_bytes().as_slice() != checksum {
-            return Err(SegmentSetError::Format("checksum does not match"));
+        let mut reader = Cursor::new(bytes);
+        let directory = read_directory(&mut reader)?;
+        Self::decode_index(&directory, &mut reader)
+    }
+
+    /// Open a persisted set by reading and checking only its directory.
+    ///
+    /// The reader must expose the entire index as one stable byte sequence,
+    /// beginning at offset zero. The directory is checked for accidental damage,
+    /// not authenticated. Verify metadata from a foreign seal with
+    /// [`PersistedSegmentSet::verify_parts`] before querying it.
+    ///
+    /// # Errors
+    /// Returns an index I/O failure or a refusal for an invalid directory, extent
+    /// or capacity. Payload failures are reported by [`PersistedSegmentSet::query_view`].
+    pub fn open_persisted<R: Read + Seek + Send>(
+        mut reader: R,
+        source: Arc<dyn SegmentSource>,
+        capacity: ReadCapacity,
+    ) -> Result<PersistedSegmentSet<R>, SegmentSetError> {
+        let directory = read_directory(&mut reader)?;
+        Ok(PersistedSegmentSet {
+            pending: Mutex::new(Some((directory, reader))),
+            source,
+            capacity,
+            dataset: OnceLock::new(),
+        })
+    }
+
+    fn decode_index(
+        directory: &IndexDirectory,
+        reader: &mut impl Read,
+    ) -> Result<Self, SegmentSetError> {
+        let mut count_entries = directory.entries.as_slice();
+        let mut scratch = Vec::new();
+        let dictionary_bytes = read_chunk(&mut count_entries, reader, &mut scratch)?;
+        let (dictionary, used) = GlobalDictionary::decode(dictionary_bytes)?;
+        if used != dictionary_bytes.len() {
+            return Err(SegmentSetError::Format("trailing bytes in dictionary"));
         }
-        let rest = body
-            .strip_prefix(MAGIC.as_slice())
-            .ok_or(SegmentSetError::Format("not a segment set index"))?;
-        let (&version, rest) = rest
-            .split_first()
-            .ok_or(SegmentSetError::Format("truncated before its version"))?;
-        if version != VERSION {
-            return Err(SegmentSetError::Format("unsupported version"));
-        }
-        let (dictionary, used) = GlobalDictionary::decode(rest)?;
-        let mut rest = &rest[used..];
-        let count = read_varint(&mut rest)?;
         let dictionary_len = dictionary.len() as u64;
         let mut entries = Vec::new();
+        entries
+            .try_reserve_exact(directory.count)
+            .map_err(|_| StorageError::AllocationFailed)?;
         let mut scopes = 0_u64;
-        for _ in 0..count {
-            let (digest, tail) = rest
-                .split_first_chunk::<32>()
-                .ok_or(PartsCodecError::Truncated)?;
-            rest = tail;
-            let byte_len = read_varint(&mut rest)?;
-            let segment_scopes = read_varint(&mut rest)?;
-            let (part, used) = PagePart::decode(rest, dictionary_len)?;
-            rest = &rest[used..];
+        for _ in 0..directory.count {
+            let digest = *take_array(&mut count_entries)?;
+            let byte_len = u64::from_le_bytes(*take_array(&mut count_entries)?);
+            let segment_scopes = u64::from_le_bytes(*take_array(&mut count_entries)?);
+            let part_bytes = read_chunk(&mut count_entries, reader, &mut scratch)?;
+            let (part, used) = PagePart::decode(part_bytes, dictionary_len)?;
+            if used != part_bytes.len() {
+                return Err(SegmentSetError::Format("trailing bytes in page part"));
+            }
             scopes = scopes
                 .checked_add(segment_scopes)
                 .ok_or(SegmentSetError::Capacity)?;
-            entries
-                .try_reserve(1)
-                .map_err(|_| SegmentSetError::Capacity)?;
             entries.push(Entry {
-                digest: *digest,
+                digest,
                 byte_len,
                 scopes: segment_scopes,
                 part,
             });
-        }
-        if !rest.is_empty() {
-            return Err(SegmentSetError::Format("trailing bytes"));
         }
         Ok(Self {
             dictionary,
@@ -294,15 +358,7 @@ impl SegmentSetIndex {
         })
     }
 
-    /// Install the index over `source` without reading any segment.
-    ///
-    /// `capacity` bounds each later segment decode. The returned dataset is read
-    /// through [`PagedDataset::query_view`].
-    ///
-    /// # Errors
-    /// [`SegmentSetError::Seal`] when the parts and the provider disagree, which
-    /// the index built here never does.
-    pub fn open(
+    fn attach(
         self,
         source: Arc<dyn SegmentSource>,
         capacity: ReadCapacity,
@@ -310,8 +366,14 @@ impl SegmentSetIndex {
         let mut hasher = blake3::Hasher::new();
         hasher.update(IDENTITY.as_bytes());
         hasher.update(&(self.entries.len() as u64).to_le_bytes());
-        let mut segments = Vec::with_capacity(self.entries.len());
-        let mut parts = Vec::with_capacity(self.entries.len());
+        let mut segments = Vec::new();
+        let mut parts = Vec::new();
+        segments
+            .try_reserve_exact(self.entries.len())
+            .map_err(|_| StorageError::AllocationFailed)?;
+        parts
+            .try_reserve_exact(self.entries.len())
+            .map_err(|_| StorageError::AllocationFailed)?;
         let mut scope_base = 0_u64;
         for entry in self.entries {
             hasher.update(&entry.digest);
@@ -320,6 +382,7 @@ impl SegmentSetIndex {
                 digest: entry.digest,
                 byte_len: entry.byte_len,
                 scope_base,
+                scopes: entry.scopes,
             });
             scope_base += entry.scopes;
             parts.push(entry.part);
@@ -342,33 +405,172 @@ impl SegmentSetIndex {
     }
 }
 
-fn varint(out: &mut Vec<u8>, mut value: u64) {
-    loop {
-        let byte = (value & 0x7f) as u8;
-        value >>= 7;
-        if value == 0 {
-            out.push(byte);
-            return;
-        }
-        out.push(byte | 0x80);
+/// A persisted directory opened over seekable metadata and independently supplied
+/// segment bodies. First query preparation reads the sealed metadata once and
+/// shares the result or failure with concurrent and subsequent operations.
+pub struct PersistedSegmentSet<R> {
+    pending: Mutex<Option<(IndexDirectory, R)>>,
+    source: Arc<dyn SegmentSource>,
+    capacity: ReadCapacity,
+    dataset: OnceLock<Result<PagedDataset, Arc<SegmentSetError>>>,
+}
+
+impl<R> fmt::Debug for PersistedSegmentSet<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PersistedSegmentSet")
+            .field("prepared", &self.dataset.get().map(Result::is_ok))
+            .finish_non_exhaustive()
     }
 }
 
-fn read_varint(bytes: &mut &[u8]) -> Result<u64, PartsCodecError> {
-    let mut value = 0_u64;
-    for shift in (0..64).step_by(7) {
-        let (&byte, rest) = bytes.split_first().ok_or(PartsCodecError::Truncated)?;
-        *bytes = rest;
-        let bits = u64::from(byte & 0x7f);
-        if shift == 63 && bits > 1 {
-            return Err(PartsCodecError::Malformed("varint exceeds 64 bits"));
-        }
-        value |= bits << shift;
-        if byte & 0x80 == 0 {
-            return Ok(value);
-        }
+impl<R: Read + Seek + Send> PersistedSegmentSet<R> {
+    /// Prepare an operation-local view for a fallible evaluator.
+    ///
+    /// Preparation reads and verifies all index payloads before any summary may
+    /// authorize a skip. It does not read or charge any segment body.
+    ///
+    /// # Errors
+    /// Returns an index read, integrity, decoding, or dataset construction failure.
+    pub fn query_view(
+        &self,
+        limits: PagedQueryLimits,
+    ) -> Result<PagedQueryView<'_>, Arc<SegmentSetError>> {
+        self.dataset().map(|dataset| dataset.query_view(limits))
     }
-    Err(PartsCodecError::Malformed("varint exceeds 64 bits"))
+
+    /// Read every segment and verify that its contents match the sealed metadata.
+    ///
+    /// This is a cold certification pass, not part of normal opening or querying.
+    ///
+    /// # Errors
+    /// Returns an index preparation failure, segment read failure or seal mismatch.
+    pub fn verify_parts(&self) -> Result<(), Arc<SegmentSetError>> {
+        self.dataset()?
+            .verify_parts()
+            .map_err(|cause| Arc::new(cause.into()))
+    }
+
+    fn dataset(&self) -> Result<&PagedDataset, Arc<SegmentSetError>> {
+        self.dataset
+            .get_or_init(|| self.prepare().map_err(Arc::new))
+            .as_ref()
+            .map_err(Arc::clone)
+    }
+
+    fn prepare(&self) -> Result<PagedDataset, SegmentSetError> {
+        let mut pending = self
+            .pending
+            .lock()
+            .map_err(|_| SegmentSetError::IndexReaderPoisoned)?;
+        let (directory, reader) = pending
+            .as_mut()
+            .ok_or(SegmentSetError::IndexReaderPoisoned)?;
+        let result = SegmentSetIndex::decode_index(directory, reader)
+            .and_then(|index| index.attach(self.source.clone(), self.capacity));
+        *pending = None;
+        result
+    }
+}
+
+struct IndexDirectory {
+    count: usize,
+    entries: Vec<u8>,
+}
+
+fn write_chunk_header(index: &mut [u8], header: usize, payload: usize) {
+    let (prefix, bytes) = index.split_at_mut(payload);
+    prefix[header..header + 8].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
+    prefix[header + 8..header + CHUNK_HEADER].copy_from_slice(blake3::hash(bytes).as_bytes());
+}
+
+fn directory_len(count: usize) -> Result<usize, SegmentSetError> {
+    count
+        .checked_mul(ENTRY_HEADER)
+        .and_then(|size| size.checked_add(CHUNK_HEADER))
+        .ok_or(SegmentSetError::Capacity)
+}
+
+fn read_directory(reader: &mut (impl Read + Seek)) -> Result<IndexDirectory, SegmentSetError> {
+    let end = reader.seek(SeekFrom::End(0))?;
+    reader.seek(SeekFrom::Start(0))?;
+    let mut prefix = [0; PREFIX_LEN];
+    reader.read_exact(&mut prefix)?;
+    let mut entries = prefix
+        .strip_prefix(MAGIC.as_slice())
+        .ok_or(SegmentSetError::Format("not a segment set index"))?;
+    if *take_array::<1>(&mut entries)? != [VERSION] {
+        return Err(SegmentSetError::Format("unsupported version"));
+    }
+    let count = usize::try_from(u64::from_le_bytes(*take_array(&mut entries)?))
+        .map_err(|_| SegmentSetError::Capacity)?;
+    let size = directory_len(count)?;
+    let metadata_offset = (size as u64)
+        .checked_add((PREFIX_LEN + TRAILER) as u64)
+        .filter(|offset| *offset <= end)
+        .ok_or(PartsCodecError::Truncated)?;
+    let mut entries = Vec::new();
+    reader.read_exact(resize_bytes(&mut entries, size)?)?;
+    let mut checksum = [0; TRAILER];
+    reader.read_exact(&mut checksum)?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&prefix);
+    hasher.update(&entries);
+    if hasher.finalize().as_bytes() != &checksum {
+        return Err(SegmentSetError::Format("directory checksum does not match"));
+    }
+    let mut expected = metadata_offset;
+    for chunk in std::iter::once(&entries[..CHUNK_HEADER]).chain(
+        entries[CHUNK_HEADER..]
+            .as_chunks::<ENTRY_HEADER>()
+            .0
+            .iter()
+            .map(|record| &record[ENTRY_HEADER - CHUNK_HEADER..]),
+    ) {
+        let mut chunk = chunk;
+        let length = u64::from_le_bytes(*take_array(&mut chunk)?);
+        expected = expected
+            .checked_add(length)
+            .ok_or(SegmentSetError::Capacity)?;
+    }
+    if expected != end {
+        return Err(SegmentSetError::Format(
+            "index extent disagrees with directory",
+        ));
+    }
+    Ok(IndexDirectory { count, entries })
+}
+
+fn take_array<'a, const N: usize>(bytes: &mut &'a [u8]) -> Result<&'a [u8; N], PartsCodecError> {
+    let (array, rest) = bytes
+        .split_first_chunk()
+        .ok_or(PartsCodecError::Truncated)?;
+    *bytes = rest;
+    Ok(array)
+}
+
+fn read_chunk<'a>(
+    directory: &mut &[u8],
+    reader: &mut impl Read,
+    scratch: &'a mut Vec<u8>,
+) -> Result<&'a [u8], SegmentSetError> {
+    let length = usize::try_from(u64::from_le_bytes(*take_array(directory)?))
+        .map_err(|_| SegmentSetError::Capacity)?;
+    let checksum = take_array::<TRAILER>(directory)?;
+    reader.read_exact(resize_bytes(scratch, length)?)?;
+    if blake3::hash(scratch).as_bytes() != checksum {
+        return Err(SegmentSetError::Format(
+            "metadata chunk checksum does not match",
+        ));
+    }
+    Ok(scratch)
+}
+
+fn resize_bytes(bytes: &mut Vec<u8>, len: usize) -> Result<&mut [u8], SegmentSetError> {
+    bytes
+        .try_reserve_exact(len.saturating_sub(bytes.len()))
+        .map_err(|_| StorageError::AllocationFailed)?;
+    bytes.resize(len, 0);
+    Ok(bytes)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -376,6 +578,7 @@ struct Segment {
     digest: [u8; 32],
     byte_len: u64,
     scope_base: u64,
+    scopes: u64,
 }
 
 /// The page provider of one opened set.
@@ -396,6 +599,16 @@ impl PageProvider for SegmentProvider {
     }
 
     fn materialize(&self, page: PageId) -> Result<PageMaterialization, PageFault> {
+        self.materialize_fallible(page)
+            .map_err(|error| match error {
+                PagedQueryError::InvalidData { message, .. } => {
+                    PageFault::invalid_data(page, message)
+                }
+                error => PageFault::provider(page, error.to_string()),
+            })
+    }
+
+    fn materialize_fallible(&self, page: PageId) -> Result<PageMaterialization, PagedQueryError> {
         let segment = usize::try_from(page.0)
             .ok()
             .and_then(|index| self.segments.get(index))
@@ -403,22 +616,28 @@ impl PageProvider for SegmentProvider {
         let bytes = self
             .source
             .segment(page.0)
-            .map_err(|cause| PageFault::provider(page, cause.to_string()))?;
+            .map_err(|cause| PagedQueryError::provider_read(page, cause))?;
         if bytes.len() as u64 != segment.byte_len
             || blake3::hash(&bytes).as_bytes() != &segment.digest
         {
-            return Err(PageFault::invalid_data(
+            return Err(PagedQueryError::InvalidData {
                 page,
-                "segment bytes differ from the bytes the index was built over",
-            ));
+                message: "segment bytes differ from the bytes the index was built over".into(),
+            });
         }
-        let (dataset, _) = read_scoped_rdf_dataset(
+        let (dataset, scopes) = read_scoped_rdf_dataset(
             &bytes,
             self.capacity,
             &SignatureInputs::default(),
             segment.scope_base,
         )
-        .map_err(|cause| PageFault::invalid_data(page, cause.to_string()))?;
+        .map_err(|cause| PagedQueryError::provider_native(page, cause))?;
+        if scopes != segment.scopes {
+            return Err(PagedQueryError::InvalidData {
+                page,
+                message: "segment blank scope count differs from the index".into(),
+            });
+        }
         Ok(PageMaterialization::new(
             dataset,
             self.generation,

@@ -9,17 +9,18 @@
 //!
 //! `cargo bench -p purrdf-rdf --bench segment_set`. The set is 64 segments of
 //! 2,000 quads each. Every lazy row starts from the persisted index bytes and the
-//! segment bytes, so it pays the index decode, the open and the decode of each
+//! segment bytes, so it pays directory opening, first-query preparation and the decode of each
 //! segment the query touches; every resident row pays the decode of all 64
-//! segments before the same query. `open_index` isolates the open, which reads no
-//! segment. The `*_opened_set` rows query a set opened once and already queried,
-//! the steady state of a consumer that keeps the set; a materialized segment stays
-//! resident after its first use. Asserts no magnitude; the two sides are checked to agree on the answer
-//! before timing.
+//! segments before the same query. `open_index` isolates directory opening.
+//! `prepare_index` includes opening and the first payload decode but no segment. The `*_opened_set` rows query a set opened once and already queried,
+//! the steady state of a consumer that keeps the index prepared. Each operation
+//! still fetches and decodes its admitted segments. The two paths must agree on
+//! projected variables and bindings before timing.
 
+use std::io::Cursor;
 use std::sync::Arc;
 
-use purrdf_core::{PagedQueryLimits, SparqlRequest, SparqlResult};
+use purrdf_core::{PagedQueryLimits, SparqlRequest};
 use purrdf_gts::v2::{Line, RdfFold, ReadCapacity, SegmentWriter, Term};
 use purrdf_rdf::gts::{SegmentSetIndex, SegmentSource, read_gts_dataset};
 use purrdf_sparql_eval::{NativeSparqlEngine, QueryOptions};
@@ -66,13 +67,6 @@ fn segment(index: usize) -> Vec<u8> {
     writer.into_inner()
 }
 
-fn rows(result: &SparqlResult) -> usize {
-    match result {
-        SparqlResult::Solutions { rows, .. } => rows.len(),
-        _ => panic!("SELECT returns solutions"),
-    }
-}
-
 fn benchmark(c: &mut Bench) {
     let segments: Arc<Vec<Vec<u8>>> = Arc::new((0..SEGMENTS).map(segment).collect());
     let whole: Vec<u8> = segments.concat();
@@ -87,12 +81,17 @@ fn benchmark(c: &mut Bench) {
         stored.len(),
     );
     let engine = NativeSparqlEngine::new();
+    let open = || {
+        SegmentSetIndex::open_persisted(
+            Cursor::new(black_box(stored.as_slice())),
+            Arc::new(Shared(segments.clone())),
+            ReadCapacity::default(),
+        )
+        .unwrap()
+    };
     let lazy = |query: &str| {
-        let paged = SegmentSetIndex::decode(&stored)
-            .unwrap()
-            .open(Arc::new(Shared(segments.clone())), ReadCapacity::default())
-            .unwrap();
-        let view = paged.query_view(PagedQueryLimits::UNBOUNDED);
+        let paged = open();
+        let view = paged.query_view(PagedQueryLimits::UNBOUNDED).unwrap();
         let answer = engine
             .query_fallible_view(
                 &view,
@@ -104,24 +103,24 @@ fn benchmark(c: &mut Bench) {
                 &QueryOptions::EMPTY,
             )
             .unwrap();
-        (
-            answer.result.solutions().unwrap().1.len(),
-            answer.evidence.consumed_pages,
-        )
+        (answer.result, answer.evidence.consumed_pages)
     };
     let resident = |query: &str| {
         let dataset = read_gts_dataset(&whole).unwrap();
         let plan = engine.prepare_query(query, None).unwrap();
-        rows(
-            &engine
-                .query_prepared(&dataset, &plan, &[], &QueryOptions::EMPTY)
-                .unwrap(),
-        )
+        engine
+            .query_prepared(&dataset, &plan, &[], &QueryOptions::EMPTY)
+            .unwrap()
     };
     for (name, body) in [("bound", BOUND), ("scan", SCAN)] {
         let query = format!("{PREFIX}{body}");
-        let (lazy_rows, pages) = lazy(&query);
-        assert_eq!(lazy_rows, resident(&query), "{name}: answers agree");
+        let (lazy_result, pages) = lazy(&query);
+        let resident_result = resident(&query);
+        assert_eq!(
+            lazy_result.solutions().unwrap(),
+            resident_result.solutions().unwrap(),
+            "{name}: answers agree"
+        );
         println!("[segment_set] {name}: segments decoded by the lazy path = {pages}");
     }
 
@@ -129,23 +128,19 @@ fn benchmark(c: &mut Bench) {
     group.sample_size(10);
     group.throughput(Throughput::Elements((SEGMENTS * QUADS) as u64));
     group.bench_function("open_index", |bencher| {
+        bencher.iter(|| black_box(open()));
+    });
+    group.bench_function("prepare_index", |bencher| {
         bencher.iter(|| {
-            black_box(
-                SegmentSetIndex::decode(black_box(&stored))
-                    .unwrap()
-                    .open(Arc::new(Shared(segments.clone())), ReadCapacity::default())
-                    .unwrap(),
-            )
+            let opened = open();
+            black_box(opened.query_view(PagedQueryLimits::UNBOUNDED).unwrap());
         });
     });
-    let opened = SegmentSetIndex::decode(&stored)
-        .unwrap()
-        .open(Arc::new(Shared(segments.clone())), ReadCapacity::default())
-        .unwrap();
+    let opened = open();
     for (name, body) in [("bound", BOUND), ("scan", SCAN)] {
         let query = format!("{PREFIX}{body}");
         let query_opened = || {
-            let view = opened.query_view(PagedQueryLimits::UNBOUNDED);
+            let view = opened.query_view(PagedQueryLimits::UNBOUNDED).unwrap();
             let answer = engine
                 .query_fallible_view(
                     &view,
@@ -157,7 +152,7 @@ fn benchmark(c: &mut Bench) {
                     &QueryOptions::EMPTY,
                 )
                 .unwrap();
-            answer.result.solutions().unwrap().1.len()
+            answer.result
         };
         black_box(query_opened());
         group.bench_function(format!("{name}_opened_set"), |bencher| {

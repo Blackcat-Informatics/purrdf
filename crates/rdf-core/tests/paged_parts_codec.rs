@@ -13,7 +13,8 @@ use std::sync::Arc;
 
 use purrdf_core::{
     GlobalDictionary, InMemoryPageProvider, PageGeneration, PageId, PagePart, PageProvider,
-    PagedDataset, PartsCodecError, RdfDataset, RdfDatasetBuilder, RdfLiteral, RdfTextDirection,
+    PagedDataset, PagedFreezeError, PartsCodecError, RdfDataset, RdfDatasetBuilder, RdfLiteral,
+    RdfTextDirection,
 };
 
 fn rich_page(shift: u32) -> Arc<RdfDataset> {
@@ -94,8 +95,12 @@ fn persisted_parts_certify_and_round_trip_byte_for_byte() {
         decoded_parts.push(back);
     }
 
-    let provider = Arc::new(InMemoryPageProvider::with_generation(
-        pages,
+    let provider = Arc::new(InMemoryPageProvider::with_byte_lengths(
+        pages
+            .into_iter()
+            .enumerate()
+            .map(|(i, page)| (page, 100 + i as u64))
+            .collect(),
         PageGeneration(7),
     ));
     let dataset = PagedDataset::from_parts(
@@ -136,4 +141,48 @@ fn damaged_encodings_are_refused() {
         PagePart::decode(&bytes, 1),
         Err(PartsCodecError::Malformed(_))
     ));
+    // The charge in this fixture is 100, so both suffix counters occupy one byte.
+    let quad_count = bytes.len() - 2;
+    assert_eq!(bytes[quad_count], 5);
+    bytes[quad_count] = 0;
+    assert!(matches!(
+        PagePart::decode(&bytes, dictionary.len() as u64),
+        Err(PartsCodecError::Malformed(
+            "quad count differs from the summary"
+        ))
+    ));
+}
+
+/// Cold certification checks even an in-range translation with swapped terms.
+#[test]
+fn cold_verification_refuses_a_different_local_to_global_map() {
+    let (mut pages, dictionary, parts) = sealed();
+    let mut bytes = Vec::new();
+    parts[0].encode(&mut bytes);
+    // In this small page the count and each dictionary id occupy one byte.
+    assert!(bytes[0] < 128 && bytes[1] < 128 && bytes[2] < 128);
+    let page = pages.remove(0);
+    let generation = PageGeneration(7);
+    let provider = Arc::new(InMemoryPageProvider::with_byte_lengths(
+        vec![(page, 100)],
+        generation,
+    ));
+    for intact in [true, false] {
+        let (part, _) = PagePart::decode(&bytes, dictionary.len() as u64).unwrap();
+        let dataset =
+            PagedDataset::from_parts(dictionary.clone(), provider.clone(), generation, vec![part])
+                .unwrap();
+        if intact {
+            dataset.verify_parts().unwrap();
+        } else {
+            assert!(matches!(
+                dataset.verify_parts(),
+                Err(PagedFreezeError::SummaryDrift {
+                    page: PageId(0),
+                    ..
+                })
+            ));
+        }
+        bytes.swap(1, 2);
+    }
 }

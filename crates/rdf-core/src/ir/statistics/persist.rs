@@ -9,13 +9,14 @@
 //! decoded table cannot disagree with itself about them.
 
 use purrdf_hash::multiset::Multiset256;
-use purrdf_lex::allocation::{Memory, Resident};
+use purrdf_lex::allocation::{Memory, Resident, StorageError};
 
 use super::{
     Domain, Frequency, KindCount, LocalStatistics, Predicate, Relation, Scope, SourceDirectory,
     TermId,
 };
 use crate::StatisticsStream;
+use crate::ir::pack::bits::DeltaListRef;
 use crate::ir::paged::persist::{PartsCodecError, Reader, put_u128, put_usize, put_varint};
 use crate::ir::source_directory::SourceRecord;
 use crate::source::SourceSummary;
@@ -58,10 +59,14 @@ fn read_multiset(reader: &mut Reader<'_>) -> Result<Multiset256, PartsCodecError
 
 fn read_directory(reader: &mut Reader<'_>) -> Result<SourceDirectory, PartsCodecError> {
     let count = reader.count()?;
+    // Digest, smallest ordinal encoding and stream tag.
+    if count > reader.remaining() / 34 {
+        return Err(PartsCodecError::Truncated);
+    }
+    let mut resident = Resident;
+    let mut memory = Memory::new(&mut resident);
     let mut records = Vec::new();
-    records
-        .try_reserve_exact(count)
-        .map_err(|_| purrdf_lex::allocation::StorageError::AllocationFailed)?;
+    memory.reserve(&mut records, count)?;
     for _ in 0..count {
         let digest = reader.digest()?;
         let ordinal = u32::try_from(reader.varint()?)
@@ -78,10 +83,9 @@ fn read_directory(reader: &mut Reader<'_>) -> Result<SourceDirectory, PartsCodec
             stream,
         });
     }
-    let mut resident = Resident;
-    SourceDirectory::restore(records, &mut Memory::new(&mut resident))?.ok_or(
-        PartsCodecError::Malformed("source directory is not ordered"),
-    )
+    SourceDirectory::restore(records, &mut memory)?.ok_or(PartsCodecError::Malformed(
+        "source directory is not ordered",
+    ))
 }
 
 fn relation_code(relation: Relation) -> u8 {
@@ -183,7 +187,7 @@ impl LocalStatistics {
         let predicate_count = reader.count()?;
         let mut raw = Vec::new();
         raw.try_reserve_exact(predicate_count)
-            .map_err(|_| purrdf_lex::allocation::StorageError::AllocationFailed)?;
+            .map_err(|_| StorageError::AllocationFailed)?;
         for _ in 0..predicate_count {
             let relation = relation_from(reader.byte()?)?;
             let scope = match reader.byte()? {
@@ -233,12 +237,17 @@ impl LocalStatistics {
             ));
         }
         let domain_len = reader.count()?;
-        let domains: Box<[u8]> = reader.take(domain_len)?.into();
+        let domain_bytes = reader.take(domain_len)?;
+        validate_domains(&raw, domain_bytes, term_count)?;
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let copied = memory.collect(domain_bytes.iter().copied())?;
+        let domains = memory.boxed_slice(copied)?;
         let frequency_count = reader.count()?;
         let mut frequencies = Vec::new();
         frequencies
             .try_reserve_exact(frequency_count)
-            .map_err(|_| purrdf_lex::allocation::StorageError::AllocationFailed)?;
+            .map_err(|_| StorageError::AllocationFailed)?;
         for _ in 0..frequency_count {
             frequencies.push(Frequency {
                 object: read_term(reader, term_count)?,
@@ -249,7 +258,7 @@ impl LocalStatistics {
         let mut kinds = Vec::new();
         kinds
             .try_reserve_exact(kind_count)
-            .map_err(|_| purrdf_lex::allocation::StorageError::AllocationFailed)?;
+            .map_err(|_| StorageError::AllocationFailed)?;
         for _ in 0..kind_count {
             let kind = reader.byte()?;
             if kind > 3 {
@@ -267,16 +276,6 @@ impl LocalStatistics {
             });
         }
         for entry in &raw {
-            for domain in [entry.subjects, entry.objects] {
-                match domain.offset.checked_add(domain.bytes) {
-                    Some(end) if end <= domains.len() => {}
-                    _ => {
-                        return Err(PartsCodecError::Malformed(
-                            "a statistics domain leaves its table",
-                        ));
-                    }
-                }
-            }
             if let Some((offset, count)) = entry.frequencies {
                 check_range(offset, count, frequencies.len())?;
             }
@@ -319,11 +318,134 @@ impl LocalStatistics {
     }
 }
 
+fn validate_domains(
+    entries: &[Predicate<TermId>],
+    bytes: &[u8],
+    term_count: usize,
+) -> Result<(), PartsCodecError> {
+    let mut ranges = Vec::new();
+    let slots = entries
+        .len()
+        .checked_mul(2)
+        .ok_or(StorageError::SizeOverflow)?;
+    ranges
+        .try_reserve_exact(slots)
+        .map_err(|_| StorageError::AllocationFailed)?;
+    for entry in entries {
+        for (axis, domain) in [entry.subjects, entry.objects].into_iter().enumerate() {
+            check_range(domain.offset, domain.bytes, bytes.len())?;
+            if domain.bytes == 0 && domain.count == 0 {
+                continue;
+            }
+            ranges.push((domain, entry, axis));
+        }
+    }
+    ranges.sort_unstable_by_key(|(domain, entry, _)| (domain.offset, entry.key));
+    let mut remaining = ranges.as_slice();
+    let mut previous_end = 0;
+    while let Some(((domain, entry, axis), rest)) = remaining.split_first() {
+        if domain.offset < previous_end {
+            return Err(PartsCodecError::Malformed("statistics domains overlap"));
+        }
+        // The encoder only shares a nonempty range between one any-graph entry
+        // and its full graph partition for the same relation, predicate and axis.
+        remaining = rest;
+        if let Some(((alias, partition, alias_axis), tail)) = rest.split_first()
+            && alias.offset == domain.offset
+        {
+            if alias.bytes != domain.bytes
+                || alias.count != domain.count
+                || entry.key.0 != partition.key.0
+                || entry.key.2 != partition.key.2
+                || !matches!(
+                    (entry.key.1, partition.key.1),
+                    (Scope::Any, Scope::Graph(_))
+                )
+                || entry.rows != partition.rows
+                || axis != alias_axis
+            {
+                return Err(PartsCodecError::Malformed(
+                    "unrelated statistics domains share storage",
+                ));
+            }
+            remaining = tail;
+        }
+        previous_end = domain.offset + domain.bytes;
+        validate_domain(
+            &bytes[domain.offset..previous_end],
+            domain.count,
+            term_count,
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_domain(bytes: &[u8], count: usize, term_count: usize) -> Result<(), PartsCodecError> {
+    let mut values = DeltaListRef::new(bytes, count);
+    let mut previous = None;
+    for id in values.by_ref() {
+        let id = id?;
+        if id >= term_count as u64 || previous.is_some_and(|prior| id <= prior) {
+            return Err(PartsCodecError::Malformed(
+                "invalid term order or id in statistics domain",
+            ));
+        }
+        previous = Some(id);
+    }
+    if values.consumed_len() != bytes.len() {
+        return Err(PartsCodecError::Malformed(
+            "statistics domain has trailing values",
+        ));
+    }
+    Ok(())
+}
+
 fn check_range(offset: usize, count: usize, limit: usize) -> Result<(), PartsCodecError> {
     match offset.checked_add(count) {
         Some(end) if end <= limit => Ok(()),
         _ => Err(PartsCodecError::Malformed(
             "a statistics range leaves its table",
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn persisted_domain_requires_exact_count_order_and_page_term_ids() {
+        assert!(validate_domain(&[0, 3], 2, 4).is_ok());
+        for (bytes, count) in [([0, 3], 1), ([0, 3], 3), ([0, 4], 2), ([0, 0], 2)] {
+            assert!(validate_domain(&bytes, count, 4).is_err());
+        }
+    }
+
+    #[test]
+    fn persisted_domains_share_storage_only_with_their_full_graph_partition() {
+        let predicate = |scope, id| Predicate {
+            key: (Relation::Asserted, scope, TermId::from_index(id).unwrap()),
+            rows: 1,
+            source: SourceSummary::default(),
+            subjects: Domain {
+                offset: 0,
+                bytes: 1,
+                count: 1,
+            },
+            objects: Domain {
+                offset: 1,
+                bytes: 1,
+                count: 1,
+            },
+            frequencies: None,
+            unbounded_frequencies: false,
+            kinds: (0, 0),
+        };
+        let any = predicate(Scope::Any, 1);
+        let graph = predicate(Scope::Graph(None), 1);
+        let unrelated = predicate(Scope::Any, 2);
+        assert!(validate_domains(&[any, graph], &[0, 1], 3).is_ok());
+        assert!(validate_domains(&[any, unrelated], &[0, 1], 3).is_err());
+        assert!(validate_domains(&[any, graph, unrelated], &[0, 1], 3).is_err());
     }
 }

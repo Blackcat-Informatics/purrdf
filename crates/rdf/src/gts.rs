@@ -31,7 +31,7 @@ pub use generation_two::{
 };
 
 mod segment_set;
-pub use segment_set::{SegmentSetError, SegmentSetIndex, SegmentSource};
+pub use segment_set::{PersistedSegmentSet, SegmentSetError, SegmentSetIndex, SegmentSource};
 
 mod shard_view;
 mod snapshot;

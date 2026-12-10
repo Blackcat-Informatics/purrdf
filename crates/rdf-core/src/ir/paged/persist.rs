@@ -17,15 +17,16 @@
 
 use std::fmt;
 
+use purrdf_iri::{IriError, IriReadError};
 use purrdf_lex::allocation::{CapacitySpace, StorageError};
 
 use crate::RdfTextDirection;
-use crate::blank_label::allocatable_scope;
+use crate::blank_label::{UNBOUND_TRIPLE_BLANK_SCOPE, allocatable_scope};
 use crate::ir::pack::bits::{PackBitsError, read_varint, write_varint};
 use crate::ir::{BlankScope, GlobalDictionary, GlobalTermId, TermRef};
 
 /// Why persisted seal metadata could not be decoded.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PartsCodecError {
     /// The bytes ended before the encoding was complete.
@@ -34,6 +35,8 @@ pub enum PartsCodecError {
     Malformed(&'static str),
     /// Decoding could not allocate the metadata it describes.
     Storage(StorageError),
+    /// A dictionary IRI failed lexical recognition.
+    Iri(IriError),
 }
 
 impl fmt::Display for PartsCodecError {
@@ -44,6 +47,7 @@ impl fmt::Display for PartsCodecError {
             Self::Storage(error) => {
                 write!(f, "persisted page metadata cannot be admitted: {error}")
             }
+            Self::Iri(error) => write!(f, "persisted dictionary IRI is invalid: {error}"),
         }
     }
 }
@@ -52,8 +56,18 @@ impl std::error::Error for PartsCodecError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Storage(error) => Some(error),
+            Self::Iri(error) => Some(error),
             Self::Truncated | Self::Malformed(_) => None,
         }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for PartsCodecError {
+    purrdf_hash::error_visit! {
+        Truncated => "paged-parts-truncated" {},
+        Malformed(reason) => "paged-parts-malformed" { "reason" => Text(reason) },
+        Storage(cause) => "paged-parts-storage" { "cause" => Cause(cause) },
+        Iri(cause) => "paged-parts-iri" { "cause" => Cause(cause) },
     }
 }
 
@@ -261,12 +275,17 @@ impl GlobalDictionary {
             let id = match reader.byte()? {
                 TERM_IRI => dictionary
                     .intern_iri(reader.text()?)
-                    .map_err(|_| PartsCodecError::Malformed("a dictionary IRI is not absolute"))?,
+                    .map_err(|error| match error {
+                        IriReadError::Lexical(error) => PartsCodecError::Iri(error),
+                        IriReadError::Storage(error) => PartsCodecError::Storage(error),
+                    })?,
                 TERM_BLANK => {
                     let label = reader.text()?;
                     let ordinal = reader.varint()?;
                     let scope = if ordinal == 0 {
                         BlankScope::DEFAULT
+                    } else if ordinal == u64::from(UNBOUND_TRIPLE_BLANK_SCOPE.ordinal()) {
+                        UNBOUND_TRIPLE_BLANK_SCOPE
                     } else {
                         allocatable_scope(CapacitySpace::ImportBlankScopes, ordinal)?
                     };
@@ -275,6 +294,9 @@ impl GlobalDictionary {
                 TERM_LITERAL => {
                     let lexical = reader.text()?;
                     let datatype = earlier(reader)?;
+                    if !matches!(dictionary.resolve(datatype), TermRef::Iri(_)) {
+                        return Err(PartsCodecError::Malformed("literal datatype is not an IRI"));
+                    }
                     let language = match reader.byte()? {
                         0 => None,
                         1 => Some(reader.text()?),
@@ -299,5 +321,51 @@ impl GlobalDictionary {
             }
         }
         Ok(dictionary)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::blank_label::{MAX_ALLOCATED_SCOPE, QUERY_BLANK_SCOPE};
+
+    #[test]
+    fn persisted_blank_scopes_preserve_existing_identity_not_query_reservations() {
+        for (scope, valid) in [
+            (BlankScope(MAX_ALLOCATED_SCOPE), true),
+            (UNBOUND_TRIPLE_BLANK_SCOPE, true),
+            (QUERY_BLANK_SCOPE, false),
+        ] {
+            let mut bytes = vec![1, TERM_BLANK];
+            put_text(&mut bytes, "b");
+            put_varint(&mut bytes, u64::from(scope.ordinal()));
+            if valid {
+                let (dictionary, _) = GlobalDictionary::decode(&bytes).unwrap();
+                let mut encoded = Vec::new();
+                dictionary.encode(&mut encoded).unwrap();
+                assert_eq!(encoded, bytes);
+            } else {
+                assert!(GlobalDictionary::decode(&bytes).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn persisted_literals_require_an_iri_datatype() {
+        let mut bytes = vec![3, TERM_BLANK];
+        put_text(&mut bytes, "b");
+        put_varint(&mut bytes, 0);
+        bytes.push(TERM_IRI);
+        put_text(&mut bytes, "https://example.org/datatype");
+        bytes.push(TERM_LITERAL);
+        put_text(&mut bytes, "lexical");
+        let datatype = bytes.len();
+        bytes.extend_from_slice(&[1, 0, 0]);
+        assert!(GlobalDictionary::decode(&bytes).is_ok());
+        bytes[datatype] = 0;
+        assert!(matches!(
+            GlobalDictionary::decode(&bytes),
+            Err(PartsCodecError::Malformed("literal datatype is not an IRI"))
+        ));
     }
 }

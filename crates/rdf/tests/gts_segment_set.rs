@@ -8,15 +8,21 @@
 //! the set: opening reads no segment, and a query decodes only the segments whose
 //! summaries admit its patterns.
 
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use purrdf_core::{PageId, PagedQueryLimits, SparqlRequest, SparqlResult};
 use purrdf_gts::v2::{
-    Line, LiteralDirection, RdfFold, ReadCapacity, SegmentWriter, Term, TermId as WireId,
+    Line, LiteralDirection, RdfFold, ReadCapacity, SegmentWriter, SignatureInputs, Term,
+    TermId as WireId,
 };
-use purrdf_rdf::gts::{SegmentSetError, SegmentSetIndex, SegmentSource, read_gts_dataset};
-use purrdf_sparql_eval::{NativeSparqlEngine, QueryOptions};
+use purrdf_rdf::gts::{
+    GtsV2DatasetError, PersistedSegmentSet, SegmentSetError, SegmentSetIndex, SegmentSource,
+    read_gts_dataset, read_gts_v2_rdf_dataset,
+};
+use purrdf_sparql_eval::{FallibleSparqlError, NativeSparqlEngine, QueryOptions};
 
 const SEGMENTS: usize = 6;
 const PREFIXES: &str = "PREFIX ex: <https://example.org/>\n\
@@ -148,18 +154,42 @@ const QUERIES: &[&str] = &[
     "SELECT ?o WHERE { ex:s3 ex:p ?o }",
 ];
 
-fn open(source: Arc<dyn SegmentSource>, segments: &[Vec<u8>]) -> purrdf_core::PagedDataset {
+fn persist(segments: &[Vec<u8>]) -> Vec<u8> {
     let mut index = SegmentSetIndex::new();
     for bytes in segments {
         index.push_segment(bytes, ReadCapacity::default()).unwrap();
     }
     // Persist and reopen, so the dataset under test is built only from the stored
     // index and never from the in-memory build state.
-    let stored = index.encode().unwrap();
-    SegmentSetIndex::decode(&stored)
-        .unwrap()
-        .open(source, ReadCapacity::default())
-        .unwrap()
+    index.encode().unwrap()
+}
+
+#[test]
+fn the_fold_free_reader_honors_its_item_capacity() {
+    let bytes = segment(0);
+    let inputs = SignatureInputs::default();
+    let capacity = ReadCapacity {
+        items: 0,
+        ..ReadCapacity::default()
+    };
+    assert!(matches!(
+        read_gts_v2_rdf_dataset(&bytes, capacity, &inputs),
+        Err(GtsV2DatasetError::Read(_))
+    ));
+    let dataset = read_gts_v2_rdf_dataset(&bytes, ReadCapacity::default(), &inputs).unwrap();
+    assert!(dataset.quad_count() > 0);
+}
+
+fn open(
+    source: Arc<dyn SegmentSource>,
+    segments: &[Vec<u8>],
+) -> PersistedSegmentSet<Cursor<Vec<u8>>> {
+    SegmentSetIndex::open_persisted(
+        Cursor::new(persist(segments)),
+        source,
+        ReadCapacity::default(),
+    )
+    .unwrap()
 }
 
 /// The set answers every query as the union of its segments loaded resident does,
@@ -185,7 +215,7 @@ fn set_answers_equal_the_union_loaded_resident() {
             panic!("SELECT returns solutions")
         };
         let (variables, rows) = normalized(&variables, &rows);
-        let view = paged.query_view(PagedQueryLimits::UNBOUNDED);
+        let view = paged.query_view(PagedQueryLimits::UNBOUNDED).unwrap();
         let actual = engine
             .query_fallible_view(
                 &view,
@@ -208,6 +238,7 @@ fn set_answers_equal_the_union_loaded_resident() {
             "{query} selects something"
         );
     }
+    paged.verify_parts().unwrap();
 }
 
 /// Opening reads no segment, and a query bound to one subject decodes exactly the
@@ -226,7 +257,7 @@ fn opening_reads_no_segment_and_a_bound_query_decodes_only_its_segment() {
     );
     let engine = NativeSparqlEngine::new();
     let bound = request("SELECT ?o WHERE { ex:s3 ex:p ?o }");
-    let view = paged.query_view(PagedQueryLimits::UNBOUNDED);
+    let view = paged.query_view(PagedQueryLimits::UNBOUNDED).unwrap();
     let answer = engine
         .query_fallible_view(
             &view,
@@ -244,7 +275,7 @@ fn opening_reads_no_segment_and_a_bound_query_decodes_only_its_segment() {
 
     source.fetched.lock().unwrap().clear();
     let all = request("SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }");
-    let view = paged.query_view(PagedQueryLimits::UNBOUNDED);
+    let view = paged.query_view(PagedQueryLimits::UNBOUNDED).unwrap();
     let answer = engine
         .query_fallible_view(
             &view,
@@ -269,8 +300,9 @@ fn a_changed_segment_is_refused_and_unrelated_segments_still_answer() {
     let last = altered[1].len() - 1;
     altered[1][last] ^= 1;
     let paged = open(Arc::new(altered), &segments);
+    assert!(paged.verify_parts().is_err());
     let engine = NativeSparqlEngine::new();
-    let view = paged.query_view(PagedQueryLimits::UNBOUNDED);
+    let view = paged.query_view(PagedQueryLimits::UNBOUNDED).unwrap();
     let refused = request("SELECT ?o WHERE { ex:s1 ex:p ?o }");
     assert!(
         engine
@@ -285,7 +317,7 @@ fn a_changed_segment_is_refused_and_unrelated_segments_still_answer() {
             )
             .is_err()
     );
-    let view = paged.query_view(PagedQueryLimits::UNBOUNDED);
+    let view = paged.query_view(PagedQueryLimits::UNBOUNDED).unwrap();
     let neighbour = request("SELECT ?o WHERE { ex:s0 ex:p ?o }");
     let answer = engine
         .query_fallible_view(
@@ -299,6 +331,138 @@ fn a_changed_segment_is_refused_and_unrelated_segments_still_answer() {
         )
         .unwrap();
     assert_eq!(answer.result.solutions().unwrap().1.len(), 1);
+}
+
+struct MissingSegment(Vec<Vec<u8>>);
+
+impl SegmentSource for MissingSegment {
+    fn segment(
+        &self,
+        ordinal: u64,
+    ) -> Result<std::borrow::Cow<'_, [u8]>, Box<dyn std::error::Error + Send + Sync>> {
+        if ordinal == 1 {
+            return Err(io::Error::from(io::ErrorKind::NotFound).into());
+        }
+        self.0.segment(ordinal)
+    }
+}
+
+#[test]
+fn a_segment_read_failure_keeps_its_native_cause() {
+    use std::error::Error;
+
+    let segments: Vec<Vec<u8>> = (0..SEGMENTS).map(segment).collect();
+    let paged = open(Arc::new(MissingSegment(segments.clone())), &segments);
+    let engine = NativeSparqlEngine::new();
+    for (subject, missing) in [("s0", false), ("s1", true)] {
+        let view = paged.query_view(PagedQueryLimits::UNBOUNDED).unwrap();
+        let query = request(&format!("SELECT ?o WHERE {{ ex:{subject} ex:p ?o }}"));
+        let result = engine.query_fallible_view(
+            &view,
+            SparqlRequest {
+                query: &query,
+                base_iri: None,
+                substitutions: &[],
+            },
+            &QueryOptions::EMPTY,
+        );
+        if missing {
+            let Err(FallibleSparqlError::Operational { error, .. }) = result else {
+                panic!("the missing segment must fail the query");
+            };
+            let cause = error
+                .source()
+                .and_then(|source| source.downcast_ref::<io::Error>());
+            assert_eq!(cause.map(io::Error::kind), Some(io::ErrorKind::NotFound));
+        } else {
+            assert_eq!(result.unwrap().result.solutions().unwrap().1.len(), 1);
+        }
+    }
+}
+
+struct MeteredIndex {
+    reader: Cursor<Vec<u8>>,
+    bytes_read: Arc<AtomicUsize>,
+}
+
+impl Read for MeteredIndex {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        let count = self.reader.read(output)?;
+        self.bytes_read.fetch_add(count, Ordering::Relaxed);
+        Ok(count)
+    }
+}
+
+impl Seek for MeteredIndex {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.reader.seek(position)
+    }
+}
+
+/// Opening needs only the bounded directory. Query preparation refuses damaged
+/// metadata even in the last page, before any summary can suppress a page read.
+#[test]
+fn persisted_open_reads_only_the_directory_and_checks_payload_before_pruning() {
+    let segments: Vec<Vec<u8>> = (0..SEGMENTS).map(segment).collect();
+    let good = persist(&segments);
+    let mut damaged = good.clone();
+    let last = damaged.len() - 1;
+    damaged[last] ^= 1;
+    let source = Arc::new(Recording {
+        segments,
+        fetched: Mutex::new(Vec::new()),
+    });
+    for (bytes, intact) in [(good, true), (damaged, false)] {
+        let index_bytes = bytes.len();
+        let bytes_read = Arc::new(AtomicUsize::new(0));
+        let reader = MeteredIndex {
+            reader: Cursor::new(bytes),
+            bytes_read: bytes_read.clone(),
+        };
+        let set = SegmentSetIndex::open_persisted(reader, source.clone(), ReadCapacity::default())
+            .unwrap();
+        assert!(bytes_read.load(Ordering::Relaxed) <= 128 * (SEGMENTS + 1));
+        assert!(bytes_read.load(Ordering::Relaxed) < index_bytes);
+        let view = set.query_view(PagedQueryLimits::UNBOUNDED);
+        if intact {
+            assert!(view.is_ok());
+            assert_eq!(bytes_read.load(Ordering::Relaxed), index_bytes);
+            assert!(set.query_view(PagedQueryLimits::UNBOUNDED).is_ok());
+            assert_eq!(bytes_read.load(Ordering::Relaxed), index_bytes);
+        } else {
+            assert!(matches!(view, Err(cause) if matches!(&*cause, SegmentSetError::Format(_))));
+        }
+        assert!(source.fetched.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn cold_verification_checks_the_segment_blank_scope_count() {
+    let segments: Vec<Vec<u8>> = (0..SEGMENTS).map(segment).collect();
+    let mut index = persist(&segments);
+    let source = Arc::new(segments);
+    let capacity = ReadCapacity::default();
+    SegmentSetIndex::open_persisted(Cursor::new(&index), source.clone(), capacity)
+        .unwrap()
+        .verify_parts()
+        .unwrap();
+
+    // Change only the last directory record, so no subsequent scope base moves.
+    let last = 57 + (SEGMENTS - 1) * 88;
+    let stored_scopes = &mut index[last + 40..last + 48];
+    let scopes = u64::from_le_bytes(stored_scopes.try_into().unwrap());
+    stored_scopes.copy_from_slice(&(scopes + 1).to_le_bytes());
+    let checksum = last + 88;
+    let digest = purrdf_hash::blake3::hash(&index[..checksum]);
+    index[checksum..checksum + 32].copy_from_slice(digest.as_bytes());
+
+    let set = SegmentSetIndex::open_persisted(Cursor::new(index), source, capacity).unwrap();
+    assert!(matches!(
+        &*set.verify_parts().unwrap_err(),
+        SegmentSetError::Seal(purrdf_core::PagedFreezeError::Page(fault))
+            if fault.page == PageId((SEGMENTS - 1) as u64)
+                && fault.message.contains("scope count")
+    ));
 }
 
 /// A damaged persisted index is refused, and the intact index round-trips to the
