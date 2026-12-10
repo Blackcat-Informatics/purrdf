@@ -71,8 +71,9 @@ pub use decode::{
 };
 pub use encode::{
     WriteError, canonical, canonical_into, canonical_wide_key, encode, encode_into, encoded_len,
-    write, write_canonical, write_canonical_borrowed_map, write_canonical_map,
-    write_canonical_structural_map, write_canonical_structural_map_wide, write_canonical_wide,
+    sort_encoded_map_keys, with_encoded_float, with_encoded_float32, write, write_canonical,
+    write_canonical_borrowed_map, write_canonical_map, write_canonical_structural_map,
+    write_canonical_structural_map_wide, write_canonical_wide,
 };
 pub use value::{Integer, IntegerRangeError, Value, map_get};
 

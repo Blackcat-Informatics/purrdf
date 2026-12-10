@@ -1003,7 +1003,7 @@ fn f16_to_f64(half: u16) -> f64 {
     f64::from_bits(bits)
 }
 
-fn f32_to_f64_bits(single: u32) -> u64 {
+pub(super) fn f32_to_f64_bits(single: u32) -> u64 {
     let bits = u64::from(single);
     if bits & 0x7f80_0000 == 0x7f80_0000 {
         ((bits & 0x8000_0000) << 32) | (0x7ff << 52) | ((bits & 0x007f_ffff) << 29)

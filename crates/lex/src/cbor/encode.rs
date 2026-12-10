@@ -89,6 +89,23 @@ pub(crate) fn float_item(value: f64) -> ([u8; 9], usize) {
     }
 }
 
+/// Visit the shortest CBOR float item that preserves every 64-bit float bit.
+pub fn with_encoded_float<R>(value: f64, visit: impl FnOnce(&[u8]) -> R) -> R {
+    let (item, length) = float_item(value);
+    visit(&item[..length])
+}
+
+/// Visit the shortest CBOR float item that preserves every 32-bit float bit.
+pub fn with_encoded_float32<R>(value: f32, visit: impl FnOnce(&[u8]) -> R) -> R {
+    let wide = super::decode::f32_to_f64_bits(value.to_bits());
+    with_encoded_float(f64::from_bits(wide), visit)
+}
+
+/// Convert a 64-bit float to a 32-bit float only if every bit survives widening.
+pub(crate) fn exact_float32(value: f64) -> Option<f32> {
+    f32_bits(value).map(f32::from_bits)
+}
+
 /// Write a value that owns no value; `false` for a container, which the
 /// caller walks.
 #[derive(Clone, Copy)]
@@ -412,6 +429,20 @@ impl Write for KeyBytes {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+/// Sort entries by their already deterministically encoded CBOR keys.
+///
+/// Ordering is bytewise as required by RFC 8949 §4.2.1. Equal keys retain
+/// their input order. This does not validate the supplied encodings.
+///
+/// # Errors
+/// Returns the original index-buffer reservation failure.
+pub fn sort_encoded_map_keys<T>(
+    entries: &mut [T],
+    encoded_key: impl Fn(&T) -> &[u8],
+) -> Result<(), TryReserveError> {
+    sort_entries(entries, encoded_key)
 }
 
 /// Order equal encoded keys by their input position. The index array is the only sort scratch.

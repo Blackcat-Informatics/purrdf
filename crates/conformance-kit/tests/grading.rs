@@ -695,6 +695,23 @@ fn earl_verdicts_require_valid_expectations_and_actual_observations() {
     };
     let json = good.to_json();
     assert_eq!(outcome::Record::from_json(&json).unwrap(), good);
+    let bytes = purrdf_lex::json::write_compact(&json);
+    assert_eq!(
+        bytes,
+        concat!(
+            r#"{"case":"http://example.org/case","profile":"shacl-20170720","surface":"native","#,
+            r#""expected":{"kind":"intended-rejection","reason":"prebound-values","message":""},"#,
+            r#""observed":{"kind":"intended-rejection","reason":"prebound-values","message":""},"#,
+            r#""passed":true,"artifacts":[]}"#,
+        ),
+    );
+    assert_eq!(
+        purrdf_lex::json::record::from_slice::<outcome::Record>(bytes.as_bytes()).unwrap(),
+        good,
+    );
+    let mut typed = Vec::new();
+    purrdf_model::encode(&purrdf_model::json::Json::default(), &good, &mut typed).unwrap();
+    assert_eq!(typed, bytes.as_bytes());
     let mut records = vec![good];
     let to_earl = |records: &[outcome::Record]| {
         outcome::to_earl(
@@ -715,6 +732,29 @@ fn earl_verdicts_require_valid_expectations_and_actual_observations() {
     to_earl(&records).unwrap();
     records[0].expected.kind = outcome::OutcomeKind::Crash;
     assert!(to_earl(&records).is_err());
+}
+
+fn conformance_json_keeps_declared_field_errors_and_null_reason() {
+    use outcome::Observation;
+    use purrdf_lex::json::record::{ToJson as _, from_slice};
+    let absent = from_slice::<Observation>(br#"{"kind":"compared","message":"ok"}"#).unwrap();
+    let explicit =
+        from_slice::<Observation>(br#"{"kind":"compared","reason":null,"message":"ok"}"#).unwrap();
+    assert_eq!(absent, explicit);
+    assert_eq!(
+        purrdf_lex::json::write_compact(&absent.to_json()),
+        r#"{"kind":"compared","reason":null,"message":"ok"}"#,
+    );
+    let duplicate = from_slice::<Observation>(
+        br#"{"message":false,"kind":"compared","kind":"compared","unknown":0}"#,
+    )
+    .unwrap_err();
+    assert_eq!(duplicate.pointer(), "/kind");
+    assert!(duplicate.message().contains("duplicate field"));
+    let invalid = from_slice::<Observation>(br#"{"unknown":0,"message":false,"kind":"compared"}"#)
+        .unwrap_err();
+    assert_eq!(invalid.pointer(), "/message");
+    assert!(invalid.message().contains("a string"));
 }
 
 const EX_SUBJECT: &str = "http://example.org/engine";
@@ -1267,6 +1307,7 @@ purrdf_testkit::harness_main!(
     composite_blank_renaming_is_global_across_permuted_rows,
     source_metadata_and_empty_graph_declarations_are_observable,
     earl_verdicts_require_valid_expectations_and_actual_observations,
+    conformance_json_keeps_declared_field_errors_and_null_reason,
     a_report_renders_both_projections_over_two_iri_styles,
     inapplicable_and_other_unfinished_outcomes_map_to_their_earl_terms,
     the_earl_rendering_matches_its_golden,

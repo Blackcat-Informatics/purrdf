@@ -1,0 +1,219 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! Typed JSON and CBOR behavior at the model and wire boundaries.
+use std::{borrow::Cow, error::Error as _};
+
+use purrdf_model::{
+    Codec, Compound, Describe, Event, InputLimits, ModelPath, PathSegment, ReadHint, Scalar, Shape,
+    ValueReader, ValueWriter, cbor::Cbor, decode, encode, json::Json,
+};
+
+fn read<'de, T: purrdf_model::Decode<'de>>(
+    codec: &impl Codec,
+    input: &'de [u8],
+) -> Result<T, purrdf_model::ModelError> {
+    decode(codec, input, InputLimits { max_bytes: 128 })
+}
+
+#[test]
+fn json_integer_lexemes_and_rust_ranges_stay_exact() {
+    let json = Json::default();
+    let mut out = Vec::new();
+    encode(&json, &u128::MAX, &mut out).unwrap();
+    assert_eq!(out, b"340282366920938463463374607431768211455");
+    assert_eq!(read::<u128>(&json, &out).unwrap(), u128::MAX);
+    assert!(read::<u128>(&json, b"340282366920938463463374607431768211456").is_err());
+    assert_eq!(
+        read::<i128>(&json, b"-170141183460469231731687303715884105728").unwrap(),
+        i128::MIN
+    );
+    assert!(read::<i128>(&json, b"-170141183460469231731687303715884105729").is_err());
+    assert_eq!(
+        read::<i128>(&json, b"170141183460469231731687303715884105727").unwrap(),
+        i128::MAX
+    );
+    assert!(read::<i128>(&json, b"170141183460469231731687303715884105728").is_err());
+    assert_eq!(read::<u8>(&json, b"255").unwrap(), 255);
+    assert!(read::<u8>(&json, b"256").is_err());
+    assert_eq!(read::<u8>(&json, b"1").unwrap(), 1);
+    assert!(read::<u8>(&json, b"1.0").is_err());
+    assert!(read::<u8>(&json, b"1e0").is_err());
+    assert_eq!(read::<u8>(&json, b"0").unwrap(), 0);
+    assert!(read::<u8>(&json, b"-0").is_err());
+}
+
+#[test]
+fn json_borrowing_and_duplicate_field_offset() {
+    let json = Json::default();
+    let token = br#""clean""#;
+    assert!(core::ptr::eq(
+        read::<&str>(&json, token).unwrap().as_ptr(),
+        token[1..].as_ptr()
+    ));
+    let escaped = br#""cl\u0065an""#;
+    assert!(read::<&str>(&json, escaped).is_err());
+    assert!(
+        matches!(read::<Cow<'_, str>>(&json, escaped).unwrap(), Cow::Owned(value) if value == "clean")
+    );
+
+    let path = ModelPath::root();
+    let mut reader = json.reader(br#"{"id":1,"\u0069d":2}"#).unwrap();
+    let record = ReadHint::Value(Shape::Record(&[]));
+    assert!(matches!(
+        reader.read(&path, record).unwrap(),
+        Some(Event::Begin {
+            kind: Compound::Record,
+            ..
+        })
+    ));
+    assert_eq!(
+        reader.read(&path, ReadHint::Field).unwrap(),
+        Some(Event::Field(Cow::Borrowed("id")))
+    );
+    assert_eq!(
+        reader
+            .read(&path.field("id"), ReadHint::Value(u8::describe().shape))
+            .unwrap(),
+        Some(Event::Scalar(Scalar::Unsigned(1)))
+    );
+    let refusal = reader.read(&path, ReadHint::Field).unwrap_err();
+    assert_eq!(
+        refusal.path().unwrap(),
+        &[PathSegment::Key("id".to_owned())]
+    );
+    let cause = refusal
+        .source()
+        .unwrap()
+        .downcast_ref::<purrdf_lex::json::Error>()
+        .unwrap();
+    assert_eq!(cause.kind(), purrdf_lex::json::ErrorKind::DuplicateMember);
+    assert_eq!(cause.offset(), 8);
+}
+
+#[test]
+fn cbor_wide_integers_use_bignums_only_beyond_the_native_heads() {
+    let cbor = Cbor::default();
+    let mut bytes = Vec::new();
+    encode(&cbor, &u64::MAX, &mut bytes).unwrap();
+    assert_eq!(bytes, [0x1b, 255, 255, 255, 255, 255, 255, 255, 255]);
+
+    bytes.clear();
+    encode(&cbor, &(u128::from(u64::MAX) + 1), &mut bytes).unwrap();
+    assert_eq!(bytes, [0xc2, 0x49, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(
+        read::<u128>(&cbor, &bytes).unwrap(),
+        u128::from(u64::MAX) + 1
+    );
+    assert!(read::<u64>(&cbor, &bytes).is_err());
+
+    bytes.clear();
+    encode(&cbor, &u128::MAX, &mut bytes).unwrap();
+    assert_eq!(bytes[..2], [0xc2, 0x50]);
+    assert_eq!(bytes[2..], [255; 16]);
+    assert_eq!(read::<u128>(&cbor, &bytes).unwrap(), u128::MAX);
+    bytes[1] += 1;
+    bytes.insert(2, 1);
+    assert!(read::<u128>(&cbor, &bytes).is_err());
+
+    bytes.clear();
+    encode(&cbor, &i128::MIN, &mut bytes).unwrap();
+    assert_eq!(bytes[..3], [0xc3, 0x50, 0x7f]);
+    assert_eq!(read::<i128>(&cbor, &bytes).unwrap(), i128::MIN);
+    bytes[2] = 0x80;
+    assert!(read::<i128>(&cbor, &bytes).is_err());
+
+    assert_eq!(read::<u8>(&cbor, &[0xc2, 0x41, 1]).unwrap(), 1);
+    assert!(read::<u8>(&cbor, &[0xc2, 1]).is_err());
+    assert!(read::<u8>(&cbor, &[0xc4, 1]).is_err());
+}
+
+#[test]
+fn cbor_distinguishes_borrowed_text_and_bytes_and_preserves_nested_option() {
+    let cbor = Cbor::default();
+    let text = [0x61, b'x'];
+    let bytes = [0x41, b'x'];
+    assert!(core::ptr::eq(
+        read::<&str>(&cbor, &text).unwrap().as_ptr(),
+        text[1..].as_ptr()
+    ));
+    assert!(core::ptr::eq(
+        read::<&[u8]>(&cbor, &bytes).unwrap().as_ptr(),
+        bytes[1..].as_ptr()
+    ));
+    assert!(read::<&str>(&cbor, &bytes).is_err());
+    assert!(read::<&[u8]>(&cbor, &text).is_err());
+    assert!(
+        matches!(read::<Cow<'_, str>>(&cbor, &[0x7f, 0x61, b'x', 0x61, b'y', 0xff]).unwrap(), Cow::Owned(value) if value == "xy")
+    );
+    let mut out = Vec::new();
+    encode(&cbor, &Some(None::<()>), &mut out).unwrap();
+    assert_eq!(out, [0x81, 0x80]);
+    assert_eq!(read::<Option<Option<()>>>(&cbor, &out).unwrap(), Some(None));
+    assert!(encode(&Json::default(), &Some(None::<()>), &mut Vec::new()).is_err());
+}
+
+#[test]
+fn cbor_map_order_uses_encoded_keys_and_never_stringifies_a_typed_key() {
+    let cbor = Cbor::default();
+    let root = ModelPath::root();
+    let mut out = Vec::new();
+    let mut writer = cbor.writer(&mut out).unwrap();
+    writer
+        .write(
+            &root,
+            Event::Begin {
+                kind: Compound::Map,
+                members: Some(2),
+            },
+        )
+        .unwrap();
+    writer
+        .write(
+            &root.index(0),
+            Event::Scalar(Scalar::Text(Cow::Borrowed("1"))),
+        )
+        .unwrap();
+    writer
+        .write(&root.index(0), Event::Scalar(Scalar::Bool(false)))
+        .unwrap();
+    writer
+        .write(&root.index(1), Event::Scalar(Scalar::Unsigned(1)))
+        .unwrap();
+    writer
+        .write(&root.index(1), Event::Scalar(Scalar::Bool(true)))
+        .unwrap();
+    writer.write(&root, Event::End).unwrap();
+    writer.finish(&root).unwrap();
+    assert_eq!(out, [0xa2, 1, 0xf5, 0x61, b'1', 0xf4]);
+
+    let mut reader = cbor.reader(&out).unwrap();
+    let hint = ReadHint::Value(Shape::Map {
+        key: u8::describe,
+        value: bool::describe,
+    });
+    assert!(matches!(
+        reader.read(&root, hint).unwrap(),
+        Some(Event::Begin {
+            kind: Compound::Map,
+            ..
+        })
+    ));
+    assert_eq!(
+        reader.read(&root, ReadHint::Any).unwrap(),
+        Some(Event::Scalar(Scalar::Unsigned(1)))
+    );
+    assert_eq!(
+        reader.read(&root, ReadHint::Any).unwrap(),
+        Some(Event::Scalar(Scalar::Bool(true)))
+    );
+    assert_eq!(
+        reader.read(&root, ReadHint::Any).unwrap(),
+        Some(Event::Scalar(Scalar::Text(Cow::Borrowed("1"))))
+    );
+    assert_eq!(
+        reader.read(&root, ReadHint::Any).unwrap(),
+        Some(Event::Scalar(Scalar::Bool(false)))
+    );
+    assert_eq!(reader.read(&root, ReadHint::End).unwrap(), Some(Event::End));
+}

@@ -1,0 +1,689 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! Typed CBOR through the Lex reader and deterministic encoding primitives.
+//!
+//! Integers use the ordinary CBOR integer heads when possible and RFC 8949
+//! bignum tags 2 and 3 otherwise. Other tags and unmodeled simple values are
+//! refused. Text and bytes retain their distinct types, and definite strings
+//! borrow the input. Typed keys use their own CBOR representations. Records
+//! have text field names. Options use an array of zero or one element, unit
+//! uses null, and newtypes are transparent. This codec does not choose a wire
+//! representation for enum compounds.
+
+use std::{borrow::Cow, fmt};
+
+use purrdf_lex::{
+    allocation::{Memory, Resident},
+    cbor::{self as lex, BorrowedChildren, BorrowedEntries, BorrowedItem, StructuralItem, head},
+};
+
+use crate::codec::push_resident;
+use crate::{
+    Codec, Compound, Event, ModelError, ModelPath, ReadHint, Scalar, Shape, Sink, ValueReader,
+    ValueWriter,
+};
+
+const POSITIVE_BIGNUM: u64 = 2;
+const NEGATIVE_BIGNUM: u64 = 3;
+
+/// CBOR adapter with a maximum wire nesting depth.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Cbor {
+    limits: lex::Limits,
+}
+
+impl Cbor {
+    /// Use the supplied Lex limits for input and output.
+    #[must_use]
+    pub const fn new(limits: lex::Limits) -> Self {
+        Self { limits }
+    }
+}
+
+impl Codec for Cbor {
+    type Reader<'codec, 'de> = Reader<'de>;
+    type Writer<'codec, 'out, S: Sink + ?Sized + 'out> = Writer<'out, S>;
+
+    fn reader<'de>(&self, input: &'de [u8]) -> Result<Reader<'de>, ModelError> {
+        Ok(Reader {
+            input,
+            limits: self.limits,
+            at: 0,
+            frames: Vec::new(),
+            pending: None,
+        })
+    }
+
+    fn writer<'out, S: Sink + ?Sized + 'out>(
+        &self,
+        sink: &'out mut S,
+    ) -> Result<Writer<'out, S>, ModelError> {
+        Ok(Writer {
+            sink,
+            maximum_depth: self.limits.max_depth,
+            depth: 0,
+            frames: Vec::new(),
+            wrote_root: false,
+        })
+    }
+}
+
+#[derive(Debug)]
+enum ProjectionKind {
+    Tag(u64),
+    BignumPayload,
+    IntegerRange,
+    FloatRange,
+    Simple,
+    DuplicateField,
+    OptionArity,
+}
+
+impl fmt::Display for ProjectionKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Tag(tag) => write!(f, "unsupported CBOR tag {tag}"),
+            Self::BignumPayload => f.write_str("a CBOR bignum requires a byte string"),
+            Self::IntegerRange => f.write_str("CBOR integer exceeds the requested model range"),
+            Self::FloatRange => {
+                f.write_str("CBOR float is not exactly representable at the requested width")
+            }
+            Self::Simple => f.write_str("CBOR simple value has no model representation"),
+            Self::DuplicateField => f.write_str("CBOR record repeats a field name"),
+            Self::OptionArity => f.write_str("a CBOR option array has more than one element"),
+        }
+    }
+}
+
+impl purrdf_hash::error::StructuredError for ProjectionKind {
+    purrdf_hash::error_visit! {
+        Tag(tag) => "model-cbor-unsupported-tag" { "tag" => Unsigned(u128::from(*tag)) },
+        BignumPayload => "model-cbor-bignum-payload" {},
+        IntegerRange => "model-cbor-integer-range" {},
+        FloatRange => "model-cbor-float-range" {},
+        Simple => "model-cbor-simple" {},
+        DuplicateField => "model-cbor-duplicate-field" {},
+        OptionArity => "model-cbor-option-arity" {},
+    }
+}
+
+#[derive(Debug)]
+struct ProjectionError {
+    at: usize,
+    kind: ProjectionKind,
+}
+
+impl fmt::Display for ProjectionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "CBOR byte {}: {}", self.at, self.kind)
+    }
+}
+
+impl std::error::Error for ProjectionError {}
+
+impl purrdf_hash::error::StructuredError for ProjectionError {
+    purrdf_hash::error_visit! {
+        @record self { at, kind } => "model-cbor-item" {
+            "offset" => ByteCount(self.at as u128),
+            "kind" => Cause(&self.kind),
+        }
+    }
+}
+
+enum InputFrame<'de> {
+    Array(BorrowedChildren<'de>),
+    Record(BorrowedEntries<'de>, Vec<Cow<'de, str>>),
+    Map(BorrowedEntries<'de>, Option<BorrowedItem<'de>>),
+    Wrapper,
+}
+
+/// Source-backed typed CBOR event reader.
+pub struct Reader<'de> {
+    input: &'de [u8],
+    limits: lex::Limits,
+    at: usize,
+    frames: Vec<InputFrame<'de>>,
+    pending: Option<BorrowedItem<'de>>,
+}
+
+purrdf_hash::debug_non_exhaustive!(Reader<'_> { limits, at });
+
+impl<'de> Reader<'de> {
+    fn refuse(
+        &self,
+        path: &ModelPath<'_>,
+        raw: BorrowedItem<'_>,
+        kind: ProjectionKind,
+    ) -> ModelError {
+        let at = raw.encoded().as_ptr() as usize - self.input.as_ptr() as usize;
+        ModelError::malformed(
+            path,
+            "representable CBOR model item",
+            ProjectionError { at, kind },
+        )
+    }
+
+    fn push(&mut self, path: &ModelPath<'_>, frame: InputFrame<'de>) -> Result<(), ModelError> {
+        push_resident(path, &mut self.frames, frame)
+    }
+
+    fn word(
+        &self,
+        path: &ModelPath<'_>,
+        raw: BorrowedItem<'_>,
+        shape: Option<Shape>,
+    ) -> Result<Scalar<'de>, ModelError> {
+        let major = raw.major();
+        let mut bytes = raw.encoded();
+        let (negative, argument) = if let Some((tag, child)) = raw.tag() {
+            if !matches!(tag, POSITIVE_BIGNUM | NEGATIVE_BIGNUM) {
+                return Err(self.refuse(path, raw, ProjectionKind::Tag(tag)));
+            }
+            let chunks = child
+                .byte_chunks()
+                .ok_or_else(|| self.refuse(path, child, ProjectionKind::BignumPayload))?;
+            let mut value = 0_u128;
+            for byte in chunks.flatten() {
+                value = value
+                    .checked_mul(256)
+                    .and_then(|value| value.checked_add(u128::from(*byte)))
+                    .ok_or_else(|| self.refuse(path, raw, ProjectionKind::IntegerRange))?;
+            }
+            (tag == NEGATIVE_BIGNUM, value)
+        } else {
+            let argument = head::read_argument(&mut bytes, major)
+                .ok_or_else(|| self.refuse(path, raw, ProjectionKind::IntegerRange))?;
+            (major == head::NEGATIVE, u128::from(argument))
+        };
+
+        let signed = || {
+            i128::try_from(argument)
+                .ok()
+                .map(|value| if negative { !value } else { value })
+                .map(Scalar::Signed)
+        };
+        let unsigned = || (!negative).then_some(Scalar::Unsigned(argument));
+        let value = match shape {
+            Some(Shape::Signed(_)) => signed(),
+            Some(Shape::Unsigned(_)) => unsigned(),
+            _ if negative => signed(),
+            _ => unsigned(),
+        };
+        value.ok_or_else(|| self.refuse(path, raw, ProjectionKind::IntegerRange))
+    }
+
+    fn scalar(
+        &self,
+        path: &ModelPath<'_>,
+        item: BorrowedItem<'de>,
+        shape: Option<Shape>,
+    ) -> Result<Scalar<'de>, ModelError> {
+        let fault = |cause| ModelError::malformed(path, "CBOR string", cause);
+        match item.major() {
+            head::UNSIGNED | head::NEGATIVE | head::TAG => self.word(path, item, shape),
+            head::TEXT => {
+                let text = item
+                    .text()
+                    .map_err(fault)?
+                    .ok_or_else(|| ModelError::mismatch(path, "CBOR text"))?;
+                if matches!(shape, Some(Shape::Char)) {
+                    let mut chars = text.chars();
+                    return match (chars.next(), chars.next()) {
+                        (Some(value), None) => Ok(Scalar::Char(value)),
+                        _ => Err(ModelError::mismatch(path, "one Unicode scalar")),
+                    };
+                }
+                Ok(Scalar::Text(text))
+            }
+            head::BYTES => item
+                .bytes()
+                .map_err(fault)?
+                .map(Scalar::Bytes)
+                .ok_or_else(|| ModelError::mismatch(path, "CBOR bytes")),
+            head::SIMPLE => {
+                let value = StructuralItem::from(item);
+                if let Some(bits) = value.float_bits() {
+                    if matches!(shape, Some(Shape::Float32)) {
+                        return value
+                            .exact_float32()
+                            .map(Scalar::Float32)
+                            .ok_or_else(|| self.refuse(path, item, ProjectionKind::FloatRange));
+                    }
+                    return Ok(Scalar::Float64(f64::from_bits(bits)));
+                }
+                match item.encoded() {
+                    [0xf4] => Ok(Scalar::Bool(false)),
+                    [0xf5] => Ok(Scalar::Bool(true)),
+                    [0xf6] => Ok(Scalar::Unit),
+                    _ => Err(self.refuse(path, item, ProjectionKind::Simple)),
+                }
+            }
+            _ => Err(ModelError::mismatch(path, "CBOR scalar")),
+        }
+    }
+
+    fn record_key(
+        &mut self,
+        path: &ModelPath<'_>,
+        raw: BorrowedItem<'de>,
+    ) -> Result<Event<'de>, ModelError> {
+        let text = raw
+            .text()
+            .map_err(|cause| ModelError::malformed(path, "CBOR field name", cause))?
+            .ok_or_else(|| ModelError::mismatch(path, "CBOR text field name"))?;
+        let at = path.key(&text);
+        let Some(InputFrame::Record(_, fields)) = self.frames.last_mut() else {
+            return Err(ModelError::mismatch(path, "CBOR record frame"));
+        };
+        let Err(index) = fields.binary_search_by(|field| field.as_ref().cmp(text.as_ref())) else {
+            return Err(self.refuse(&at, raw, ProjectionKind::DuplicateField));
+        };
+        let bytes = fields.capacity() * size_of::<Cow<'_, str>>();
+        let mut resident = Resident;
+        let mut memory = Memory::resume(&mut resident, bytes);
+        let stored = match &text {
+            Cow::Borrowed(value) => Cow::Borrowed(*value),
+            Cow::Owned(value) => Cow::Owned(
+                memory
+                    .string(value)
+                    .map_err(|cause| ModelError::storage(&at, cause))?,
+            ),
+        };
+        memory
+            .reserve_for_push(fields)
+            .map_err(|cause| ModelError::storage(&at, cause))?;
+        fields.insert(index, stored);
+        Ok(Event::Field(text))
+    }
+
+    fn item(
+        &mut self,
+        path: &ModelPath<'_>,
+        raw: BorrowedItem<'de>,
+        shape: Option<Shape>,
+    ) -> Result<Event<'de>, ModelError> {
+        if matches!(shape, Some(Shape::Newtype(_))) {
+            self.push(path, InputFrame::Wrapper)?;
+            self.pending = Some(raw);
+            return Ok(Event::Begin {
+                kind: Compound::Newtype,
+                members: Some(1),
+            });
+        }
+        if let Some(mut array) = raw.array() {
+            let kind = match shape {
+                Some(Shape::Option(_)) => {
+                    let fault = |cause| ModelError::malformed(path, "CBOR option", cause);
+                    let Some(child) = array.next().transpose().map_err(fault)? else {
+                        return Ok(Event::Scalar(Scalar::None));
+                    };
+                    if array.next().transpose().map_err(fault)?.is_some() {
+                        return Err(self.refuse(path, raw, ProjectionKind::OptionArity));
+                    }
+                    self.push(path, InputFrame::Wrapper)?;
+                    self.pending = Some(child);
+                    return Ok(Event::Begin {
+                        kind: Compound::Some,
+                        members: Some(1),
+                    });
+                }
+                Some(Shape::Tuple(_)) => Compound::Tuple,
+                _ => Compound::Sequence,
+            };
+            self.push(path, InputFrame::Array(array))?;
+            return Ok(Event::Begin {
+                kind,
+                members: None,
+            });
+        }
+        if let Some(entries) = raw.map() {
+            let (frame, kind) = if matches!(shape, Some(Shape::Map { .. })) {
+                (InputFrame::Map(entries, None), Compound::Map)
+            } else {
+                (InputFrame::Record(entries, Vec::new()), Compound::Record)
+            };
+            self.push(path, frame)?;
+            return Ok(Event::Begin {
+                kind,
+                members: None,
+            });
+        }
+        self.scalar(path, raw, shape).map(Event::Scalar)
+    }
+}
+
+impl<'de> ValueReader<'de> for Reader<'de> {
+    fn read(
+        &mut self,
+        path: &ModelPath<'_>,
+        hint: ReadHint,
+    ) -> Result<Option<Event<'de>>, ModelError> {
+        let shape = hint.shape();
+        let fault = |cause| ModelError::malformed(path, "CBOR value", cause);
+        if let Some(item) = self.pending.take() {
+            return self.item(path, item, shape).map(Some);
+        }
+        match self.frames.last_mut() {
+            Some(InputFrame::Array(children)) => {
+                if let Some(item) = children.next().transpose().map_err(fault)? {
+                    return self.item(path, item, shape).map(Some);
+                }
+            }
+            Some(InputFrame::Record(entries, _)) => {
+                if let Some((key, value)) = entries.next().transpose().map_err(fault)? {
+                    self.pending = Some(value);
+                    return self.record_key(path, key).map(Some);
+                }
+            }
+            Some(InputFrame::Map(entries, next_value)) => {
+                if let Some(value) = next_value.take() {
+                    return self.item(path, value, shape).map(Some);
+                }
+                if let Some((key, value)) = entries.next().transpose().map_err(fault)? {
+                    *next_value = Some(value);
+                    return self.item(path, key, shape).map(Some);
+                }
+            }
+            Some(InputFrame::Wrapper) => {}
+            None => {
+                if self.at == self.input.len() {
+                    return Ok(None);
+                }
+                if self.at != 0 {
+                    return Err(ModelError::trailing_input(path));
+                }
+                let (item, size) = lex::borrowed_prefix(self.input, self.limits).map_err(fault)?;
+                self.at += size;
+                return self.item(path, item, shape).map(Some);
+            }
+        }
+        self.frames.pop();
+        Ok(Some(Event::End))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Array,
+    Record,
+    Map,
+    Some,
+    Newtype,
+}
+
+impl Kind {
+    const fn uses_wire_depth(self) -> bool {
+        !matches!(self, Self::Newtype)
+    }
+}
+
+struct OutputFrame {
+    kind: Kind,
+    expected: Option<usize>,
+    parts: Vec<Vec<u8>>,
+}
+
+/// Definite-length writer with bytewise deterministic key ordering.
+pub struct Writer<'out, S: ?Sized> {
+    sink: &'out mut S,
+    maximum_depth: usize,
+    depth: usize,
+    frames: Vec<OutputFrame>,
+    wrote_root: bool,
+}
+
+purrdf_hash::debug_non_exhaustive!(['out, S: ?Sized] Writer<'out, S> { depth, maximum_depth });
+
+fn append(path: &ModelPath<'_>, out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), ModelError> {
+    let required = out
+        .len()
+        .checked_add(bytes.len())
+        .ok_or_else(|| ModelError::storage(path, crate::StorageError::SizeOverflow))?;
+    Memory::resume(&mut Resident, out.capacity())
+        .reserve(out, required)
+        .map_err(|cause| ModelError::storage(path, cause))?;
+    out.extend_from_slice(bytes);
+    Ok(())
+}
+
+fn head_bytes(
+    path: &ModelPath<'_>,
+    out: &mut Vec<u8>,
+    major: u8,
+    argument: u64,
+) -> Result<(), ModelError> {
+    head::with_encoded_head(major, argument, |header| append(path, out, header))
+}
+
+fn string(
+    path: &ModelPath<'_>,
+    out: &mut Vec<u8>,
+    major: u8,
+    bytes: &[u8],
+) -> Result<(), ModelError> {
+    head_bytes(path, out, major, bytes.len() as u64)?;
+    append(path, out, bytes)
+}
+
+impl<S: Sink + ?Sized> Writer<'_, S> {
+    fn check_depth(&self, path: &ModelPath<'_>) -> Result<(), ModelError> {
+        if self.depth == self.maximum_depth {
+            return Err(ModelError::mismatch(
+                path,
+                "CBOR value within the nesting limit",
+            ));
+        }
+        Ok(())
+    }
+
+    fn integer(
+        &self,
+        path: &ModelPath<'_>,
+        out: &mut Vec<u8>,
+        negative: bool,
+        argument: u128,
+    ) -> Result<(), ModelError> {
+        if let Ok(argument) = u64::try_from(argument) {
+            let major = if negative {
+                head::NEGATIVE
+            } else {
+                head::UNSIGNED
+            };
+            return head_bytes(path, out, major, argument);
+        }
+        self.check_depth(path)?;
+        let tag = if negative {
+            NEGATIVE_BIGNUM
+        } else {
+            POSITIVE_BIGNUM
+        };
+        head_bytes(path, out, head::TAG, tag)?;
+        let bytes = argument.to_be_bytes();
+        let start = (argument.leading_zeros() / 8) as usize;
+        string(path, out, head::BYTES, &bytes[start..])
+    }
+
+    fn value(
+        &mut self,
+        path: &ModelPath<'_>,
+        bytes: Vec<u8>,
+        field: bool,
+    ) -> Result<(), ModelError> {
+        if let Some(parent) = self.frames.last_mut() {
+            if field != (parent.kind == Kind::Record && parent.parts.len().is_multiple_of(2)) {
+                return Err(ModelError::mismatch(
+                    path,
+                    "CBOR record field followed by a value",
+                ));
+            }
+            return push_resident(path, &mut parent.parts, bytes);
+        }
+        if field || self.wrote_root {
+            return Err(ModelError::mismatch(path, "one CBOR root value"));
+        }
+        self.sink
+            .write_all_bytes(&bytes)
+            .map_err(|cause| ModelError::sink(path, cause))?;
+        self.wrote_root = true;
+        Ok(())
+    }
+
+    fn scalar(&mut self, path: &ModelPath<'_>, value: Scalar<'_>) -> Result<(), ModelError> {
+        let mut bytes = Vec::new();
+        match value {
+            Scalar::Bool(value) => {
+                head_bytes(path, &mut bytes, head::SIMPLE, if value { 21 } else { 20 })?;
+            }
+            Scalar::Unit => head_bytes(path, &mut bytes, head::SIMPLE, 22)?,
+            Scalar::None => {
+                self.check_depth(path)?;
+                head_bytes(path, &mut bytes, head::ARRAY, 0)?;
+            }
+            Scalar::Unsigned(value) => self.integer(path, &mut bytes, false, value)?,
+            Scalar::Signed(value) => {
+                let negative = value < 0;
+                let argument = if negative { !value } else { value };
+                self.integer(path, &mut bytes, negative, argument.unsigned_abs())?;
+            }
+            Scalar::Text(text) => string(path, &mut bytes, head::TEXT, text.as_bytes())?,
+            Scalar::Char(ch) => string(
+                path,
+                &mut bytes,
+                head::TEXT,
+                ch.encode_utf8(&mut [0; 4]).as_bytes(),
+            )?,
+            Scalar::Bytes(value) => string(path, &mut bytes, head::BYTES, &value)?,
+            Scalar::Float32(value) => {
+                lex::with_encoded_float32(value, |item| append(path, &mut bytes, item))?;
+            }
+            Scalar::Float64(value) => {
+                lex::with_encoded_float(value, |item| append(path, &mut bytes, item))?;
+            }
+        }
+        self.value(path, bytes, false)
+    }
+
+    fn compound(&mut self, path: &ModelPath<'_>, mut frame: OutputFrame) -> Result<(), ModelError> {
+        if frame.kind.uses_wire_depth() {
+            self.depth -= 1;
+        }
+        let mut bytes = Vec::new();
+        match frame.kind {
+            Kind::Array | Kind::Some => {
+                let count = frame.parts.len();
+                verify_members(
+                    path,
+                    count,
+                    if frame.kind == Kind::Some {
+                        Some(1)
+                    } else {
+                        frame.expected
+                    },
+                )?;
+                head_bytes(path, &mut bytes, head::ARRAY, count as u64)?;
+            }
+            Kind::Map | Kind::Record => {
+                let (pairs, dangling) = frame.parts.as_chunks_mut::<2>();
+                if !dangling.is_empty() {
+                    return Err(ModelError::mismatch(
+                        path,
+                        "CBOR map key followed by a value",
+                    ));
+                }
+                verify_members(path, pairs.len(), frame.expected)?;
+                lex::sort_encoded_map_keys(pairs, |pair| &pair[0]).map_err(|cause| {
+                    ModelError::malformed(path, "deterministic CBOR map", cause)
+                })?;
+                if pairs.windows(2).any(|pair| pair[0][0] == pair[1][0]) {
+                    return Err(ModelError::mismatch(path, "distinct CBOR map keys"));
+                }
+                head_bytes(path, &mut bytes, head::MAP, pairs.len() as u64)?;
+            }
+            Kind::Newtype => {
+                verify_members(path, frame.parts.len(), Some(1))?;
+                let body = frame
+                    .parts
+                    .pop()
+                    .ok_or_else(|| ModelError::mismatch(path, "one CBOR newtype member"))?;
+                return self.value(path, body, false);
+            }
+        }
+        let required = frame.parts.iter().try_fold(bytes.len(), |length, part| {
+            length
+                .checked_add(part.len())
+                .ok_or_else(|| ModelError::storage(path, crate::StorageError::SizeOverflow))
+        })?;
+        Memory::resume(&mut Resident, bytes.capacity())
+            .reserve(&mut bytes, required)
+            .map_err(|cause| ModelError::storage(path, cause))?;
+        for part in frame.parts {
+            bytes.extend_from_slice(&part);
+        }
+        self.value(path, bytes, false)
+    }
+}
+
+fn verify_members(
+    path: &ModelPath<'_>,
+    count: usize,
+    expected: Option<usize>,
+) -> Result<(), ModelError> {
+    if expected.is_some_and(|expected| expected != count) {
+        return Err(ModelError::mismatch(path, "complete CBOR compound"));
+    }
+    Ok(())
+}
+
+impl<S: Sink + ?Sized> ValueWriter for Writer<'_, S> {
+    fn write(&mut self, path: &ModelPath<'_>, event: Event<'_>) -> Result<(), ModelError> {
+        match event {
+            Event::Scalar(value) => self.scalar(path, value),
+            Event::Field(name) => {
+                let mut bytes = Vec::new();
+                string(path, &mut bytes, head::TEXT, name.as_bytes())?;
+                self.value(path, bytes, true)
+            }
+            Event::Begin { kind, members } => {
+                let kind = match kind {
+                    Compound::Sequence | Compound::Tuple => Kind::Array,
+                    Compound::Map => Kind::Map,
+                    Compound::Record => Kind::Record,
+                    Compound::Some => Kind::Some,
+                    Compound::Newtype => Kind::Newtype,
+                    Compound::Variant { .. } => {
+                        return Err(ModelError::mismatch(path, "CBOR enum representation"));
+                    }
+                };
+                if kind.uses_wire_depth() {
+                    self.check_depth(path)?;
+                    self.depth += 1;
+                }
+                push_resident(
+                    path,
+                    &mut self.frames,
+                    OutputFrame {
+                        kind,
+                        expected: members,
+                        parts: Vec::new(),
+                    },
+                )
+            }
+            Event::End => {
+                let frame = self
+                    .frames
+                    .pop()
+                    .ok_or_else(|| ModelError::mismatch(path, "open CBOR compound"))?;
+                self.compound(path, frame)
+            }
+        }
+    }
+
+    fn finish(&mut self, path: &ModelPath<'_>) -> Result<(), ModelError> {
+        if self.wrote_root && self.frames.is_empty() {
+            Ok(())
+        } else {
+            Err(ModelError::mismatch(path, "complete CBOR value"))
+        }
+    }
+}

@@ -19,8 +19,10 @@ use purrdf_lex::allocation::{Memory, Resident};
 pub use purrdf_hash::error;
 pub use purrdf_lex::allocation::StorageError;
 
+pub mod cbor;
 mod codec;
 mod describe;
+pub mod json;
 mod primitive;
 mod value;
 

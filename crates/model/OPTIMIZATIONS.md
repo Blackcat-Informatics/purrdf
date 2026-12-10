@@ -21,3 +21,8 @@
 
 - Model events are dynamically dispatched. A codec's storage and work costs
   depend on its wire format and materialization policy.
+- JSON writes to the sink as events arrive. Reads keep decoded member identities
+  only for open objects, and borrow names and text without escapes.
+- CBOR validates source slices before borrowing strings. It buffers encoded
+  compound members to write definite lengths and order maps by their encoded
+  keys. Its output scratch grows with the compound's encoded size.
