@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use purrdf_core::bytes::put_u64_le;
 use purrdf_core::{
     GlobalDictionary, PageFault, PageGeneration, PageId, PageMaterialization, PagePart,
     PageProvider, PagedDataset, PagedFreezeError, PagedQueryError, PagedQueryLimits,
@@ -261,19 +262,19 @@ impl SegmentSetIndex {
         let checksum_start = payload_start - TRAILER;
         directory[..MAGIC.len()].copy_from_slice(MAGIC);
         directory[MAGIC.len()] = VERSION;
-        directory[MAGIC.len() + 1..PREFIX_LEN]
-            .copy_from_slice(&(self.entries.len() as u64).to_le_bytes());
+        put_u64_le(&mut directory, MAGIC.len() + 1, self.entries.len() as u64)
+            .ok_or(SegmentSetError::Capacity)?;
         self.dictionary.encode(&mut directory)?;
-        write_chunk_header(&mut directory, PREFIX_LEN, payload_start);
+        write_chunk_header(&mut directory, PREFIX_LEN, payload_start)?;
         for (index, entry) in self.entries.iter().enumerate() {
             let start = PREFIX_LEN + CHUNK_HEADER + index * ENTRY_HEADER;
             let header = &mut directory[start..start + ENTRY_HEADER];
             header[..32].copy_from_slice(&entry.digest);
-            header[32..40].copy_from_slice(&entry.byte_len.to_le_bytes());
-            header[40..48].copy_from_slice(&entry.scopes.to_le_bytes());
+            put_u64_le(header, 32, entry.byte_len).ok_or(SegmentSetError::Capacity)?;
+            put_u64_le(header, 40, entry.scopes).ok_or(SegmentSetError::Capacity)?;
             let offset = directory.len();
             entry.part.encode(&mut directory);
-            write_chunk_header(&mut directory, start + ENTRY_HEADER - CHUNK_HEADER, offset);
+            write_chunk_header(&mut directory, start + ENTRY_HEADER - CHUNK_HEADER, offset)?;
         }
         let checksum = blake3::hash(&directory[..checksum_start]);
         directory[checksum_start..payload_start].copy_from_slice(checksum.as_bytes());
@@ -477,10 +478,15 @@ struct IndexDirectory {
     entries: Vec<u8>,
 }
 
-fn write_chunk_header(index: &mut [u8], header: usize, payload: usize) {
+fn write_chunk_header(
+    index: &mut [u8],
+    header: usize,
+    payload: usize,
+) -> Result<(), SegmentSetError> {
     let (prefix, bytes) = index.split_at_mut(payload);
-    prefix[header..header + 8].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
+    put_u64_le(prefix, header, bytes.len() as u64).ok_or(SegmentSetError::Capacity)?;
     prefix[header + 8..header + CHUNK_HEADER].copy_from_slice(blake3::hash(bytes).as_bytes());
+    Ok(())
 }
 
 fn directory_len(count: usize) -> Result<usize, SegmentSetError> {
