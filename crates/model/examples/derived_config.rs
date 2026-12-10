@@ -454,6 +454,13 @@ fn tag_metadata_preserves_variant_payload_shape() -> Result<(), ModelError> {
     Ok(())
 }
 
+#[cfg(test)]
+#[allow(
+    non_upper_case_globals,
+    reason = "exercise a caller-module constant with a generated binding name"
+)]
+const __model__reader: usize = 0;
+
 #[test]
 fn derive_preserves_caller_default_paths_and_const_names() -> Result<(), ModelError> {
     #[allow(
@@ -487,7 +494,8 @@ fn derive_preserves_caller_default_paths_and_const_names() -> Result<(), ModelEr
         },
         Event::End,
     ];
-    let port = Port::<0, 1>::decode(&ModelPath::root(), &mut EventInput(input.into_iter()))?;
+    let port =
+        Port::<__model__reader, 1>::decode(&ModelPath::root(), &mut EventInput(input.into_iter()))?;
     assert_eq!(port.0, 17);
     assert!(port.1);
     ::core::result::Result::Ok(())
