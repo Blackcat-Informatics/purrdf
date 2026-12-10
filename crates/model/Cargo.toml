@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+[package]
+name = "purrdf-model"
+description = "Standalone typed model and codec traits for PurRDF: encode and decode application values through caller-owned sinks and borrowed input, with typed errors that carry the model path"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license = "(MIT OR Apache-2.0 OR MulanPSL-2.0) AND CC-BY-4.0"
+homepage.workspace = true
+documentation = "https://docs.rs/purrdf-model"
+rust-version.workspace = true
+keywords = ["serialization", "rdf", "codec"]
+categories = ["encoding", "data-structures"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["rlib"]
+path = "src/lib.rs"
+name = "purrdf_model"
+
+[dependencies]
+purrdf-hash = { workspace = true }
+purrdf-lex = { workspace = true }

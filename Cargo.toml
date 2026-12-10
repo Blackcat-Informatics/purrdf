@@ -32,6 +32,7 @@ members = [
     "crates/lex",
     "crates/markdown",
     "crates/mime",
+    "crates/model",
     "crates/par",
     "crates/purrdf",
     "crates/rdf",

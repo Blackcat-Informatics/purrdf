@@ -1,0 +1,335 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+use std::borrow::Cow;
+
+use purrdf_lex::allocation::{Memory, Resident};
+
+use crate::{
+    Compound, Decode, Describe, Description, Encode, Event, ModelError, ModelPath, ReadHint,
+    Scalar, Shape, ValueReader, ValueWriter,
+};
+
+fn scalar<'de, T: Describe>(
+    path: &ModelPath<'_>,
+    reader: &mut dyn ValueReader<'de>,
+    expected: &'static str,
+) -> Result<Scalar<'de>, ModelError> {
+    match reader.read(path, ReadHint::Value(T::describe().shape))? {
+        Some(Event::Scalar(value)) => Ok(value),
+        _ => Err(ModelError::mismatch(path, expected)),
+    }
+}
+
+fn integer<T>(
+    path: &ModelPath<'_>,
+    value: &Scalar<'_>,
+    expected: &'static str,
+) -> Result<T, ModelError>
+where
+    T: TryFrom<i128> + TryFrom<u128>,
+    <T as TryFrom<i128>>::Error: purrdf_hash::error::NativeError + 'static,
+    <T as TryFrom<u128>>::Error: purrdf_hash::error::NativeError + 'static,
+{
+    match value {
+        Scalar::Signed(value) => {
+            T::try_from(*value).map_err(|cause| ModelError::malformed(path, expected, cause))
+        }
+        Scalar::Unsigned(value) => {
+            T::try_from(*value).map_err(|cause| ModelError::malformed(path, expected, cause))
+        }
+        _ => Err(ModelError::mismatch(path, expected)),
+    }
+}
+
+macro_rules! integers {
+    ($kind:ident, $wide:ty; $($int:ty),+ $(,)?) => {$(
+        impl Describe for $int {
+            fn describe() -> Description {
+                Description { name: None, shape: Shape::$kind(<$int>::BITS) }
+            }
+        }
+        impl Encode for $int {
+            fn encode(&self, path: &ModelPath<'_>, writer: &mut dyn ValueWriter) -> Result<(), ModelError> {
+                writer.write(path, Event::Scalar(Scalar::$kind(<$wide>::from(*self))))
+            }
+        }
+        impl<'de> Decode<'de> for $int {
+            fn decode(path: &ModelPath<'_>, reader: &mut dyn ValueReader<'de>) -> Result<Self, ModelError> {
+                let expected = stringify!($int);
+                integer(path, &scalar::<Self>(path, reader, expected)?, expected)
+            }
+        }
+    )+};
+}
+
+integers!(Signed, i128; i8, i16, i32, i64, i128);
+integers!(Unsigned, u128; u8, u16, u32, u64, u128);
+
+macro_rules! scalar_mapping {
+    ($($ty:ty => $kind:ident),+ $(,)?) => {$(
+        impl Describe for $ty {
+            fn describe() -> Description {
+                Description { name: None, shape: Shape::$kind }
+            }
+        }
+        impl Encode for $ty {
+            fn encode(&self, path: &ModelPath<'_>, writer: &mut dyn ValueWriter) -> Result<(), ModelError> {
+                writer.write(path, Event::Scalar(Scalar::$kind(*self)))
+            }
+        }
+        impl<'de> Decode<'de> for $ty {
+            fn decode(path: &ModelPath<'_>, reader: &mut dyn ValueReader<'de>) -> Result<Self, ModelError> {
+                let expected = stringify!($ty);
+                match scalar::<Self>(path, reader, expected)? {
+                    Scalar::$kind(value) => Ok(value),
+                    _ => Err(ModelError::mismatch(path, expected)),
+                }
+            }
+        }
+    )+};
+}
+
+scalar_mapping!(bool => Bool, char => Char, f32 => Float32, f64 => Float64);
+
+impl Describe for () {
+    fn describe() -> Description {
+        Description {
+            name: None,
+            shape: Shape::Unit,
+        }
+    }
+}
+
+impl Encode for () {
+    fn encode(&self, path: &ModelPath<'_>, writer: &mut dyn ValueWriter) -> Result<(), ModelError> {
+        writer.write(path, Event::Scalar(Scalar::Unit))
+    }
+}
+
+impl<'de> Decode<'de> for () {
+    fn decode(path: &ModelPath<'_>, reader: &mut dyn ValueReader<'de>) -> Result<Self, ModelError> {
+        match scalar::<Self>(path, reader, "unit")? {
+            Scalar::Unit => Ok(()),
+            _ => Err(ModelError::mismatch(path, "unit")),
+        }
+    }
+}
+
+macro_rules! borrowed_mapping {
+    ($ty:ty, $kind:ident, $label:literal, $borrowed_label:literal) => {
+        impl Describe for &$ty {
+            fn describe() -> Description {
+                Description {
+                    name: None,
+                    shape: Shape::$kind,
+                }
+            }
+        }
+        impl Encode for &$ty {
+            fn encode(
+                &self,
+                path: &ModelPath<'_>,
+                writer: &mut dyn ValueWriter,
+            ) -> Result<(), ModelError> {
+                writer.write(path, Event::Scalar(Scalar::$kind(Cow::Borrowed(*self))))
+            }
+        }
+        impl<'de> Decode<'de> for &'de $ty {
+            fn decode(
+                path: &ModelPath<'_>,
+                reader: &mut dyn ValueReader<'de>,
+            ) -> Result<Self, ModelError> {
+                match scalar::<Self>(path, reader, $borrowed_label)? {
+                    Scalar::$kind(Cow::Borrowed(value)) => Ok(value),
+                    _ => Err(ModelError::mismatch(path, $borrowed_label)),
+                }
+            }
+        }
+        impl Describe for Cow<'_, $ty> {
+            fn describe() -> Description {
+                <&$ty>::describe()
+            }
+        }
+        impl Encode for Cow<'_, $ty> {
+            fn encode(
+                &self,
+                path: &ModelPath<'_>,
+                writer: &mut dyn ValueWriter,
+            ) -> Result<(), ModelError> {
+                self.as_ref().encode(path, writer)
+            }
+        }
+        impl<'de> Decode<'de> for Cow<'de, $ty> {
+            fn decode(
+                path: &ModelPath<'_>,
+                reader: &mut dyn ValueReader<'de>,
+            ) -> Result<Self, ModelError> {
+                match scalar::<Self>(path, reader, $label)? {
+                    Scalar::$kind(value) => Ok(value),
+                    _ => Err(ModelError::mismatch(path, $label)),
+                }
+            }
+        }
+    };
+}
+
+borrowed_mapping!(str, Text, "text", "borrowed text");
+borrowed_mapping!([u8], Bytes, "bytes", "borrowed bytes");
+
+impl Describe for String {
+    fn describe() -> Description {
+        <&str>::describe()
+    }
+}
+
+impl Encode for String {
+    fn encode(&self, path: &ModelPath<'_>, writer: &mut dyn ValueWriter) -> Result<(), ModelError> {
+        self.as_str().encode(path, writer)
+    }
+}
+
+impl<'de> Decode<'de> for String {
+    fn decode(path: &ModelPath<'_>, reader: &mut dyn ValueReader<'de>) -> Result<Self, ModelError> {
+        match Cow::<str>::decode(path, reader)? {
+            Cow::Owned(value) => Ok(value),
+            Cow::Borrowed(value) => {
+                let mut admission = Resident;
+                Memory::new(&mut admission)
+                    .string(value)
+                    .map_err(|cause| ModelError::storage(path, cause))
+            }
+        }
+    }
+}
+
+impl<T: Describe> Describe for Option<T> {
+    fn describe() -> Description {
+        Description {
+            name: None,
+            shape: Shape::Option(T::describe),
+        }
+    }
+}
+
+impl<T: Encode> Encode for Option<T> {
+    fn encode(&self, path: &ModelPath<'_>, writer: &mut dyn ValueWriter) -> Result<(), ModelError> {
+        let Some(value) = self else {
+            return writer.write(path, Event::Scalar(Scalar::None));
+        };
+        writer.write(
+            path,
+            Event::Begin {
+                kind: Compound::Some,
+                members: Some(1),
+            },
+        )?;
+        value.encode(path, writer)?;
+        writer.write(path, Event::End)
+    }
+}
+
+impl<'de, T: Decode<'de> + Describe> Decode<'de> for Option<T> {
+    fn decode(path: &ModelPath<'_>, reader: &mut dyn ValueReader<'de>) -> Result<Self, ModelError> {
+        match reader.read(path, ReadHint::Value(Self::describe().shape))? {
+            Some(Event::Scalar(Scalar::None)) => Ok(None),
+            Some(Event::Begin {
+                kind: Compound::Some,
+                members: None | Some(1),
+            }) => {
+                let value = T::decode(path, reader)?;
+                match reader.read(path, ReadHint::End)? {
+                    Some(Event::End) => Ok(Some(value)),
+                    _ => Err(ModelError::mismatch(path, "end of option")),
+                }
+            }
+            _ => Err(ModelError::mismatch(path, "option")),
+        }
+    }
+}
+
+impl<T: Describe> Describe for Vec<T> {
+    fn describe() -> Description {
+        Description {
+            name: None,
+            shape: Shape::Sequence(T::describe),
+        }
+    }
+}
+
+impl<T: Encode> Encode for Vec<T> {
+    fn encode(&self, path: &ModelPath<'_>, writer: &mut dyn ValueWriter) -> Result<(), ModelError> {
+        writer.write(
+            path,
+            Event::Begin {
+                kind: Compound::Sequence,
+                members: Some(self.len()),
+            },
+        )?;
+        for (index, value) in self.iter().enumerate() {
+            value.encode(&path.index(index), writer)?;
+        }
+        writer.write(path, Event::End)
+    }
+}
+
+struct FirstEvent<'a, 'de> {
+    event: Option<Event<'de>>,
+    reader: &'a mut dyn ValueReader<'de>,
+}
+
+impl<'de> ValueReader<'de> for FirstEvent<'_, 'de> {
+    fn read(
+        &mut self,
+        path: &ModelPath<'_>,
+        hint: ReadHint,
+    ) -> Result<Option<Event<'de>>, ModelError> {
+        match self.event.take() {
+            Some(event) => Ok(Some(event)),
+            None => self.reader.read(path, hint),
+        }
+    }
+}
+
+impl<'de, T: Decode<'de> + Describe> Decode<'de> for Vec<T> {
+    fn decode(path: &ModelPath<'_>, reader: &mut dyn ValueReader<'de>) -> Result<Self, ModelError> {
+        let Some(Event::Begin {
+            kind: Compound::Sequence,
+            members,
+        }) = reader.read(path, ReadHint::Value(Self::describe().shape))?
+        else {
+            return Err(ModelError::mismatch(path, "sequence"));
+        };
+        let mut admission = Resident;
+        let mut memory = Memory::new(&mut admission);
+        let mut values = Self::new();
+        loop {
+            let at = path.index(values.len());
+            let read = reader.read(&at, ReadHint::Value(T::describe().shape))?;
+            match read {
+                Some(Event::End) if members.is_none_or(|count| count == values.len()) => {
+                    return Ok(values);
+                }
+                Some(Event::End) | None => {
+                    return Err(ModelError::mismatch(&at, "sequence member"));
+                }
+                Some(event) => {
+                    if members == Some(values.len()) {
+                        return Err(ModelError::mismatch(&at, "end of sequence"));
+                    }
+                    let mut replay = FirstEvent {
+                        event: Some(event),
+                        reader,
+                    };
+                    let value = T::decode(&at, &mut replay)?;
+                    if replay.event.is_some() {
+                        return Err(ModelError::mismatch(&at, "consumed sequence member"));
+                    }
+                    memory
+                        .push(&mut values, value)
+                        .map_err(|cause| ModelError::storage(&at, cause))?;
+                }
+            }
+        }
+    }
+}
