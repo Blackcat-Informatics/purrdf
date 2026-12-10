@@ -143,8 +143,20 @@ Project commitments:
 * What a sub-agent reports is a claim. Read the evidence before you repeat it
   or build on it. Judge a coder by its diff, logs and the hook.
 * Before merging, the session that merges reads the merging diff itself, after
-  the independent review and not in place of it. Hosted checks must be green on
-  that exact head.
+  the independent review and not in place of it. Applicable hosted checks must
+  pass on that exact head, subject to the architecture timeout rule below.
+* A hosted architecture shard cancelled by its configured job timeout does not
+  hold a merge if it reported no failure. Confirm the timeout in the job log.
+  An aggregate check may remain red only if the timed-out shard is its sole
+  cause. Record the shard, the timeout and the job link on the pull request.
+  A reported verification failure, a setup failure or a cancellation without
+  evidence of a timeout still holds the merge. All other applicable hosted
+  checks must pass on the exact head.
+* Do not rerun a shard solely to clear a confirmed timeout. Less common hosted
+  architectures can spend their runner budget before producing a test verdict.
+  The next pull request still runs the full matrix and can expose a recurring
+  failure. Build and allocation improvements address recurring timeouts without
+  spending additional CI credits on the same head.
 
 ---
 
