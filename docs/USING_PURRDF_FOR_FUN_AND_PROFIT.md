@@ -131,6 +131,24 @@ existing JSON, YAML, CBOR and XML grammars.
 
 **Performance page.** [OPTIMIZATIONS](../crates/model/OPTIMIZATIONS.md)
 
+### `purrdf-model-derive`
+
+**What it is.** The host macro that generates typed model mappings for Rust
+structs and enums from their declarations.
+
+**Why use it.** The macro uses compiler token trees without a third-party parser.
+Generated mappings preserve borrowed fields and write directly to the adapter.
+
+**Its job inside PurRDF.** It generates the same runtime traits that an
+application can implement by hand. It does not supply a wire codec.
+
+**Outside PurRDF.** Import `Model` from the runtime crate and derive it on the
+application type. A crate-path setting supports a renamed runtime dependency.
+
+**Pairs with.** [`purrdf-model`](#purrdf-model) for the runtime traits.
+
+**Performance page.** [OPTIMIZATIONS](../crates/model-derive/OPTIMIZATIONS.md)
+
 ### `purrdf-lex`
 
 **What it is.** The lexical foundation under every PurRDF grammar: exact character classes, byte scanners, escapers, percent encoding, and readers and writers for JSON, YAML, CBOR and XML, plus Unicode normalization and shared structure macros.

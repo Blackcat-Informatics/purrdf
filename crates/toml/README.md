@@ -42,8 +42,10 @@ A standalone typed consumer uses `purrdf-model` and `purrdf-toml`. Apart from
 the model, the TOML crate keeps its direct dependencies on `purrdf-core`,
 `purrdf-hash`, `purrdf-lex` and `purrdf-xsd`. The transitive workspace
 dependencies are `purrdf-cdt`, `purrdf-deflate`, `purrdf-events`,
-`purrdf-iri` and `purrdf-stack`. The external normal dependencies are
-`regex`, `regex-automata` and `regex-syntax` through the core, and
+`purrdf-iri` and `purrdf-stack`. The model's `purrdf-model-derive` procedural
+macro runs on the compiler host and adds no runtime library. The external
+normal dependencies are `regex`, `regex-automata` and `regex-syntax` through
+the core, and
 `libc` on Unix or `windows-sys` and `windows-link` on Windows through
 the stack crate. There are no build-dependency packages in this graph.
 

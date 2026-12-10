@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 
 use purrdf_model::{
-    Compound, Decode, Describe, Description, Encode, Event, InputLimits, ModelError,
+    Compound, Decode, Describe, Description, Encode, Event, InputLimits, Model, ModelError,
     ModelErrorKind, ModelPath, PathSegment, ReadHint, Scalar, Shape, TemporalKind, ValueReader,
     ValueWriter, decode, encode,
 };
@@ -102,6 +102,46 @@ local = 2001-02-03T04:05:06.700
 date = 2001-02-03
 clock = 04:05:06.007
 "#;
+
+#[test]
+fn derived_positional_defaults_apply_only_to_omitted_members() {
+    #[derive(Debug, Model, PartialEq)]
+    struct Pair(u8, #[model(default)] bool);
+
+    #[derive(Debug, Model, PartialEq)]
+    struct Single(#[model(default)] u8);
+
+    #[derive(Debug, Model, PartialEq)]
+    struct PositionalConfig {
+        pair: Pair,
+        single: Single,
+    }
+
+    let codec = Toml::default();
+    let omitted = b"pair = [7]\nsingle = 3\n";
+    assert_eq!(
+        decode::<PositionalConfig>(&codec, omitted, LIMITS).unwrap(),
+        PositionalConfig {
+            pair: Pair(7, false),
+            single: Single(3)
+        }
+    );
+    let present = b"pair = [7, true]\nsingle = 3\n";
+    let config: PositionalConfig = decode(&codec, present, LIMITS).unwrap();
+    assert_eq!(
+        config,
+        PositionalConfig {
+            pair: Pair(7, true),
+            single: Single(3)
+        }
+    );
+    let mut output = Vec::new();
+    encode(&codec, &config, &mut output).unwrap();
+    assert_eq!(
+        decode::<PositionalConfig>(&codec, &output, LIMITS).unwrap(),
+        config
+    );
+}
 
 #[test]
 fn fresh_toml_round_trips_nested_configuration_and_exact_temporal_kinds() {

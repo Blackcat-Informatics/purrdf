@@ -87,7 +87,7 @@ impl Reader {
         if let Some(shape) = shape {
             let wrapper = match shape {
                 Shape::Option(_) => Some(Compound::Some),
-                Shape::Newtype(_) => Some(Compound::Newtype),
+                Shape::Newtype(_) | Shape::MappedNewtype(_) => Some(Compound::Newtype),
                 _ => None,
             };
             if let Some(wrapper) = wrapper {
@@ -103,7 +103,7 @@ impl Reader {
             }
             Kind::Table(_) => self.begin(path, node, Mode::Record, Compound::Record, members),
             Kind::Array | Kind::ArrayOfTables => {
-                let kind = if matches!(shape, Some(Shape::Tuple(_))) {
+                let kind = if matches!(shape, Some(Shape::Tuple(_) | Shape::MappedTuple(_))) {
                     Compound::Tuple
                 } else {
                     Compound::Sequence

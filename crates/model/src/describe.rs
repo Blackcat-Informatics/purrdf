@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-use crate::TemporalKind;
+use crate::{EnumTag, TemporalKind};
 
 /// A function that yields one shallow model description. Following child
 /// edges is explicit, so a recursive model need not build a recursive object.
@@ -31,6 +31,32 @@ pub struct FieldDescription {
     pub value: DescriptionFn,
 }
 
+/// One element in the declaration order of a record with an explicit read mapping.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub enum RecordMember {
+    /// One named field, its accepted read names, and its absence rule.
+    Field {
+        /// Canonical name and value description.
+        description: FieldDescription,
+        /// Additional accepted input names.
+        aliases: &'static [&'static str],
+        /// Whether input must supply this field.
+        required: bool,
+    },
+    /// A child record whose fields appear in the enclosing record.
+    Flatten(DescriptionFn),
+}
+
+/// One positional member whose presence is described separately from its value.
+#[derive(Clone, Copy, Debug)]
+pub struct PositionDescription {
+    /// The member's value description.
+    pub value: DescriptionFn,
+    /// Whether input must supply this member.
+    pub required: bool,
+}
+
 /// One enumerated model alternative.
 #[derive(Clone, Copy, Debug)]
 pub struct VariantDescription {
@@ -38,6 +64,15 @@ pub struct VariantDescription {
     pub name: &'static str,
     /// Its unit, newtype, tuple or record payload.
     pub payload: VariantPayload,
+}
+
+/// An additional accepted wire name for a variant.
+#[derive(Clone, Copy, Debug)]
+pub struct VariantAlias {
+    /// The additional accepted name.
+    pub name: &'static str,
+    /// The variant's ordinal in its description.
+    pub ordinal: u32,
 }
 
 /// Descriptive shape of a variant payload.
@@ -52,6 +87,12 @@ pub enum VariantPayload {
     Tuple(&'static [DescriptionFn]),
     /// Named mapped fields.
     Record(&'static [FieldDescription]),
+    /// A record with aliases, defaults or flattened child records.
+    MappedRecord(&'static [RecordMember]),
+    /// A newtype payload whose value can be absent in the input.
+    MappedNewtype(PositionDescription),
+    /// Positional members with explicit input presence rules.
+    MappedTuple(&'static [PositionDescription]),
 }
 
 /// A format-independent model shape. Its children are descriptor functions,
@@ -94,8 +135,23 @@ pub enum Shape {
     },
     /// Named fields in model order.
     Record(&'static [FieldDescription]),
+    /// A record with aliases, defaults or child fields inserted at a flatten position.
+    MappedRecord(&'static [RecordMember]),
     /// A distinct model wrapping one child.
     Newtype(DescriptionFn),
+    /// A newtype with an explicit input presence rule.
+    MappedNewtype(PositionDescription),
+    /// Positional members with explicit input presence rules.
+    MappedTuple(&'static [PositionDescription]),
     /// The complete ordered set of enum alternatives.
     Enum(&'static [VariantDescription]),
+    /// An enum with explicit wire representation or additional read names.
+    TaggedEnum {
+        /// The enum's model alternatives.
+        variants: &'static [VariantDescription],
+        /// Additional accepted wire names.
+        aliases: &'static [VariantAlias],
+        /// How the format represents a selected alternative.
+        tag: EnumTag,
+    },
 }

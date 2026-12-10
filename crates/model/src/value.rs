@@ -70,6 +70,34 @@ pub enum VariantShape {
     Record,
 }
 
+/// How a format adapter represents a selected enum variant.
+///
+/// Tag choices preserve the model's variant payload events. Adapters must
+/// implement or refuse the selected representation, not silently substitute
+/// one. An untagged reader must select a unique alternative or return a
+/// typed error if it cannot determine one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum EnumTag {
+    /// The format's ordinary external variant tag, exchanged through
+    /// [`Compound::Variant`] even when the description lists aliases.
+    External,
+    /// Place the tag among named payload fields or alone for a unit variant.
+    Internal {
+        /// The tag field name.
+        tag: &'static str,
+    },
+    /// Place the tag and nested payload in separate fields.
+    Adjacent {
+        /// The tag field name.
+        tag: &'static str,
+        /// The nested payload field name.
+        content: &'static str,
+    },
+    /// Carry only the selected variant's payload, with no wire tag.
+    Untagged,
+}
+
 /// The kind of a compound value.
 #[derive(Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -94,6 +122,17 @@ pub enum Compound<'a> {
         ordinal: Option<u32>,
         /// How to interpret members of the variant.
         shape: VariantShape,
+    },
+    /// A variant whose payload uses an explicit wire tag representation.
+    TaggedVariant {
+        /// The variant's model name.
+        name: Cow<'a, str>,
+        /// The model's ordinal, when supplied by the producer.
+        ordinal: Option<u32>,
+        /// How to interpret members of the variant.
+        shape: VariantShape,
+        /// The wire representation the adapter must implement.
+        tag: EnumTag,
     },
 }
 

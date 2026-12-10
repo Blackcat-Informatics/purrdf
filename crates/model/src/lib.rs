@@ -18,20 +18,139 @@ use purrdf_lex::allocation::{Memory, Resident};
 
 pub use purrdf_hash::error;
 pub use purrdf_lex::allocation::StorageError;
+/// Generate the public encode, decode and description traits.
+///
+/// A supported declaration may combine a field alias with a default, a
+/// flattened child with separate fields, or both names of an adjacent tag.
+///
+/// ```
+/// use purrdf_model::Model;
+/// #[derive(Model)]
+/// struct Child { separate: bool }
+/// #[derive(Model)]
+/// struct Record {
+///     #[model(rename = "name", alias = "old", default)]
+///     label: String,
+///     #[model(flatten)]
+///     child: Child,
+///     #[model(skip, default)]
+///     local: bool,
+/// }
+/// #[derive(Model)]
+/// #[model(tag = "kind", content = "value")]
+/// enum Adjacent { Unit, Value(u32) }
+/// #[derive(Model)]
+/// #[model(tag = "kind")]
+/// enum Internal { Unit, Value { number: u32 } }
+/// #[derive(Model)]
+/// #[model(untagged)]
+/// enum Plain { Value(u32) }
+/// #[derive(Model)]
+/// struct Newtype(u32);
+/// ```
+///
+/// Unsupported settings and settings that conflict fail at the declaration.
+///
+/// ```compile_fail
+/// use purrdf_model::Model;
+/// macro_rules! compile_error { ($($token:tt)*) => {} }
+/// compile_error!("caller macro does not report an error");
+/// #[derive(Model)]
+/// struct Record { #[model(unknown)] field: bool }
+/// ```
+///
+/// ```compile_fail
+/// use purrdf_model::Model;
+/// #[derive(Model)]
+/// struct Record { #[model(rename = 7)] field: bool }
+/// ```
+///
+/// ```compile_fail
+/// use purrdf_model::Model;
+/// #[derive(Model)]
+/// struct Record { #[model(default, default)] field: bool }
+/// ```
+///
+/// ```compile_fail
+/// use purrdf_model::Model;
+/// #[derive(Model)]
+/// struct Record { first: bool, #[model(alias = "first")] second: bool }
+/// ```
+///
+/// ```compile_fail
+/// use purrdf_model::Model;
+/// #[derive(Model)]
+/// struct Child { separate: bool }
+/// #[derive(Model)]
+/// struct Record { #[model(flatten, rename = "nested")] child: Child }
+/// ```
+///
+/// ```compile_fail
+/// use purrdf_model::Model;
+/// #[derive(Model)]
+/// struct Record { #[model(skip, alias = "old")] local: bool }
+/// ```
+///
+/// ```compile_fail
+/// use purrdf_model::Model;
+/// #[derive(Model)]
+/// struct Newtype(#[model(skip)] u32);
+/// ```
+///
+/// ```compile_fail
+/// use purrdf_model::Model;
+/// #[derive(Model)]
+/// #[model(content = "value")]
+/// enum MissingTag { Value(u32) }
+/// ```
+///
+/// ```compile_fail
+/// use purrdf_model::Model;
+/// #[derive(Model)]
+/// #[model(tag = "same", content = "same")]
+/// enum DuplicateWrapper { Value(u32) }
+/// ```
+///
+/// ```compile_fail
+/// use purrdf_model::Model;
+/// #[derive(Model)]
+/// #[model(untagged, tag = "kind")]
+/// enum ConflictingTag { Value(u32) }
+/// ```
+///
+/// ```compile_fail
+/// use purrdf_model::Model;
+/// #[derive(Model)]
+/// #[model(tag = "kind")]
+/// enum InternalTuple { Value(u32) }
+/// ```
+///
+/// ```compile_fail
+/// use purrdf_model::Model;
+/// #[derive(Model)]
+/// #[model(tag = "kind")]
+/// enum InternalCollision { Value { kind: u32 } }
+/// ```
+pub use purrdf_model_derive::Model;
 
 mod codec;
 mod describe;
 mod primitive;
+mod record;
 mod value;
 
 pub use codec::{Codec, InputLimits, decode, encode};
 pub use describe::{
-    Describe, Description, DescriptionFn, FieldDescription, Shape, VariantDescription,
-    VariantPayload,
+    Describe, Description, DescriptionFn, FieldDescription, PositionDescription, RecordMember,
+    Shape, VariantAlias, VariantDescription, VariantPayload,
+};
+pub use record::{
+    DecodeRecord, EncodeRecord, FieldClaim, RecordNames, check_record_name, check_record_names,
+    decode_record, read_field, read_model_end, read_position, read_record_fields,
 };
 pub use value::{
-    Compound, Decode, Encode, Event, ReadHint, Scalar, TemporalKind, ValueReader, ValueWriter,
-    VariantShape,
+    Compound, Decode, Encode, EnumTag, Event, ReadHint, Scalar, TemporalKind, ValueReader,
+    ValueWriter, VariantShape,
 };
 
 /// A borrowed cursor naming a value inside a model. Extending it does not
