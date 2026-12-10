@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock, TryLockError};
 use crate::RdfStoreCapabilities;
 use crate::dataset_view::{DatasetView, FallibleDatasetView, GraphMatch, ViewOperationStatus};
 use crate::governor::{ResourceDimension, ResourceVector, StopCause};
-use crate::ir::{GlobalTermId, QuadIds, RdfDataset, TermId, TermValue};
+use crate::ir::{GlobalTermId, QuadIds, RdfDataset, TermValue};
 
 use super::admission::{self, PageAdmission};
 use super::summary::{PageStream, PageSummary};
@@ -168,6 +168,13 @@ pub enum PagedQueryError {
         /// Provider diagnostic detail.
         message: String,
     },
+    /// A provider could not read the page and returned its original cause.
+    ProviderRead {
+        /// The requested page.
+        page: PageId,
+        /// The original provider failure.
+        cause: PageReadCause,
+    },
     /// A page or the provider belongs to a different immutable snapshot.
     StaleGeneration {
         /// The requested page at which drift was observed, or `None` when a status
@@ -225,6 +232,75 @@ pub enum PagedQueryError {
     },
 }
 
+/// A shareable cause of an operation-scoped page read failure.
+///
+/// Equality means two references name the same original failure, not that
+/// distinct errors happened to render the same diagnostic.
+#[derive(Debug, Clone)]
+pub struct PageReadCause(PageReadError);
+
+#[derive(Debug, Clone)]
+enum PageReadError {
+    Opaque(Arc<dyn std::error::Error + Send + Sync>),
+    Native(Arc<dyn purrdf_hash::error::NativeError>),
+}
+
+impl PageReadCause {
+    fn error(&self) -> &(dyn std::error::Error + 'static) {
+        match &self.0 {
+            PageReadError::Opaque(cause) => cause.as_ref(),
+            PageReadError::Native(cause) => cause.as_ref(),
+        }
+    }
+
+    fn structured(&self) -> Option<&dyn purrdf_hash::error::StructuredError> {
+        match &self.0 {
+            PageReadError::Opaque(cause) => cause
+                .downcast_ref::<std::io::Error>()
+                .map(|error| error as &dyn purrdf_hash::error::StructuredError),
+            PageReadError::Native(cause) => Some(cause.as_ref()),
+        }
+    }
+}
+
+impl PartialEq for PageReadCause {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (PageReadError::Opaque(left), PageReadError::Opaque(right)) => Arc::ptr_eq(left, right),
+            (PageReadError::Native(left), PageReadError::Native(right)) => Arc::ptr_eq(left, right),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for PageReadCause {}
+
+impl PagedQueryError {
+    /// Preserve a provider's original materialization error at the query boundary.
+    #[must_use]
+    pub fn provider_read(
+        page: PageId,
+        cause: impl Into<Arc<dyn std::error::Error + Send + Sync>>,
+    ) -> Self {
+        Self::ProviderRead {
+            page,
+            cause: PageReadCause(PageReadError::Opaque(cause.into())),
+        }
+    }
+
+    /// Preserve a page read failure that supports structured inspection.
+    #[must_use]
+    pub fn provider_native(
+        page: PageId,
+        cause: impl purrdf_hash::error::NativeError + 'static,
+    ) -> Self {
+        Self::ProviderRead {
+            page,
+            cause: PageReadCause(PageReadError::Native(Arc::new(cause))),
+        }
+    }
+}
+
 impl purrdf_hash::error::StructuredError for PagedQueryError {
     purrdf_hash::error_visit! {
         RangeStorage(cause) => "paged-query-range-storage" { "cause" => Cause(cause) },
@@ -236,6 +312,11 @@ impl purrdf_hash::error::StructuredError for PagedQueryError {
         },
         Provider { page, message } => "paged-query-provider" {
             "page" => Unsigned(u128::from(page.0)), "message" => Text(message),
+        },
+        ProviderRead { page, cause } => "paged-query-provider-read" {
+            "page" => Unsigned(u128::from(page.0)),
+            "cause" => Value(cause.structured().map_or(
+                purrdf_hash::error::ErrorValue::Absent, purrdf_hash::error::ErrorValue::Cause)),
         },
         StaleGeneration { page, expected, actual } => "paged-query-stale-generation" {
             "page" => Value(page.map_or(purrdf_hash::error::ErrorValue::Absent,
@@ -300,6 +381,12 @@ impl std::fmt::Display for PagedQueryError {
                     page.0
                 )
             }
+            Self::ProviderRead { page, cause } => write!(
+                f,
+                "provider failure materializing page {}: {}",
+                page.0,
+                cause.error()
+            ),
             Self::StaleGeneration {
                 page,
                 expected,
@@ -360,6 +447,7 @@ impl std::error::Error for PagedQueryError {
         match self {
             Self::RangeStorage(error) => Some(error),
             Self::SourceSnapshot { error, .. } => Some(error.as_ref()),
+            Self::ProviderRead { cause, .. } => Some(cause.error()),
             _ => None,
         }
     }
@@ -714,9 +802,9 @@ impl<'dataset> PagedQueryView<'dataset> {
             );
         }
 
-        let materialization = match self.dataset.provider.materialize(id) {
+        let materialization = match self.dataset.provider.materialize_fallible(id) {
             Ok(materialization) => materialization,
-            Err(fault) => return fail(&mut state, fault.into()),
+            Err(error) => return fail(&mut state, error),
         };
         if let Err(error) = self.validate_materialization(id, &materialization) {
             return fail(&mut state, error);
@@ -749,59 +837,8 @@ impl<'dataset> PagedQueryView<'dataset> {
                 actual: materialization.generation,
             });
         }
-        if materialization.byte_len != slot.byte_len {
-            return Err(PagedQueryError::InvalidData {
-                page: id,
-                message: format!(
-                    "byte charge changed from sealed {} to materialized {}",
-                    slot.byte_len, materialization.byte_len
-                ),
-            });
-        }
-        if materialization.dataset.as_ref().term_count() != slot.translation.term_count() {
-            return Err(PagedQueryError::InvalidData {
-                page: id,
-                message: format!(
-                    "term count changed from sealed {} to materialized {}",
-                    slot.translation.term_count(),
-                    materialization.dataset.as_ref().term_count()
-                ),
-            });
-        }
-        if u64::try_from(materialization.dataset.quad_count()).expect("bounded page count fits u64")
-            != slot.quad_count
-        {
-            return Err(PagedQueryError::InvalidData {
-                page: id,
-                message: format!(
-                    "quad count changed from sealed {} to materialized {}",
-                    slot.quad_count,
-                    materialization.dataset.quad_count()
-                ),
-            });
-        }
-        if materialization.dataset.capabilities() != slot.caps {
-            return Err(PagedQueryError::InvalidData {
-                page: id,
-                message: "page capabilities changed after sealing".to_owned(),
-            });
-        }
-        // The translation is built over the page-local term table. Equal counts are
-        // insufficient: reordered or corrupted values would silently remap quads to
-        // the wrong global ids. Compare each value before admitting any row.
-        for local_index in 0..slot.translation.term_count() {
-            let local =
-                TermId::from_index(u32::try_from(local_index).expect("page term index fits u32"))
-                    .expect("stored term index is representable");
-            let global = slot.translation.to_global(local);
-            if materialization.dataset.term_value(local).ok()
-                != Some(self.dataset.dictionary.term_value(global))
-            {
-                return Err(PagedQueryError::InvalidData {
-                    page: id,
-                    message: format!("term value changed at local index {local_index}"),
-                });
-            }
+        if let Some(message) = slot.metadata_mismatch(materialization, &self.dataset.dictionary) {
+            return Err(PagedQueryError::InvalidData { page: id, message });
         }
         // UNCONDITIONAL certification, in every build profile: recompute the page's
         // O(1) summary digest from the freshly materialized content and compare it to

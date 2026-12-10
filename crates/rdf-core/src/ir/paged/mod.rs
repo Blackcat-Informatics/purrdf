@@ -8,7 +8,7 @@
 //! # What a page is, and how ids compose
 //!
 //! Each page is a frozen [`RdfDataset`] with its own dense, dataset-local
-//! [`TermId`](crate::ir::TermId) space. The paged view addresses terms in the shared
+//! [`TermId`] space. The paged view addresses terms in the shared
 //! [`GlobalTermId`] space of a single
 //! [`GlobalDictionary`]: every page term is re-interned
 //! BY VALUE into that dictionary (boundary G1, in
@@ -47,7 +47,7 @@
 //! [`PageTranslation`] carries an exact summary — per-term occurrence counts for the
 //! base-quad subject, predicate and object positions and for each side table's
 //! reifier column, plus per-graph row counts for all three composed streams — keyed
-//! in that page's own LOCAL [`TermId`](crate::ir::TermId) space. Local keying is what
+//! in that page's own LOCAL [`TermId`] space. Local keying is what
 //! makes the summary invariant under [`compact`](PagedDataset::compact), which renumbers only the
 //! global side.
 //!
@@ -86,6 +86,7 @@
 
 pub(crate) mod admission;
 pub(crate) mod graph_index;
+pub(crate) mod persist;
 pub mod provider;
 pub mod query;
 pub mod stack;
@@ -98,18 +99,21 @@ use std::sync::{Arc, OnceLock};
 
 use super::statistics::{LocalStatistics, StatisticsMergeError};
 use crate::dataset_view::{DatasetView, GraphMatch};
-use crate::ir::{GlobalDictionary, GlobalTermId, QuadIds, RdfDataset, TermValue};
+use crate::ir::{GlobalDictionary, GlobalTermId, QuadIds, RdfDataset, TermId, TermValue};
 use crate::{FastHasher, FastMap, RdfStoreCapabilities};
 use admission::PageAdmission;
 use graph_index::GraphPageIndex;
 use purrdf_lex::allocation::{Memory, Resident};
 use summary::{PageStream, PageSummary};
 
+pub use persist::PartsCodecError;
 pub use provider::{
     CountingDemandProvider, InMemoryPageProvider, PageFault, PageFaultKind, PageGeneration, PageId,
     PageMaterialization, PageProvider, SubsetPageProvider,
 };
-pub use query::{PagedQueryError, PagedQueryEvidence, PagedQueryLimits, PagedQueryView};
+pub use query::{
+    PageReadCause, PagedQueryError, PagedQueryEvidence, PagedQueryLimits, PagedQueryView,
+};
 pub use stack::{
     CanonicalPagedError, PagedStack, PagedStackError, PagedStackEvidence, PagedStackQueryView,
     PagedStackSnapshot, PagedStackSnapshotError, StackPageOrigin, StackSource,
@@ -139,6 +143,62 @@ pub(crate) struct PageSlot {
     quad_count: u64,
     /// The deterministic provider-reported byte charge captured at seal time.
     byte_len: u64,
+}
+
+impl PageSlot {
+    fn shape_mismatch(&self, materialization: &PageMaterialization) -> Option<String> {
+        let page = materialization.dataset.as_ref();
+        if materialization.byte_len != self.byte_len {
+            return Some(format!(
+                "byte charge changed from sealed {} to materialized {}",
+                self.byte_len, materialization.byte_len
+            ));
+        }
+        if page.term_count() != self.translation.term_count() {
+            return Some(format!(
+                "term count changed from sealed {} to materialized {}",
+                self.translation.term_count(),
+                page.term_count()
+            ));
+        }
+        if u64::try_from(page.quad_count()).expect("bounded page count fits u64") != self.quad_count
+        {
+            return Some(format!(
+                "quad count changed from sealed {} to materialized {}",
+                self.quad_count,
+                page.quad_count()
+            ));
+        }
+        if page.capabilities() != self.caps {
+            return Some("page capabilities changed after sealing".to_owned());
+        }
+        None
+    }
+
+    fn metadata_mismatch(
+        &self,
+        materialization: &PageMaterialization,
+        dictionary: &GlobalDictionary,
+    ) -> Option<String> {
+        if let Some(message) = self.shape_mismatch(materialization) {
+            return Some(message);
+        }
+        let page = materialization.dataset.as_ref();
+        // Equal counts do not certify the local-to-global map.
+        for local_index in 0..self.translation.term_count() {
+            let local =
+                TermId::from_index(u32::try_from(local_index).expect("page term index fits u32"))
+                    .expect("stored term index is representable");
+            let global = self.translation.to_global(local);
+            let translated = page
+                .resolve(local)
+                .map_ids(|id| self.translation.to_global(id));
+            if translated != dictionary.resolve(global) {
+                return Some(format!("term value changed at local index {local_index}"));
+            }
+        }
+        None
+    }
 }
 
 /// Why sealing a provider into a [`PagedDataset`] failed.
@@ -313,6 +373,32 @@ impl std::error::Error for PagedFreezeError {
     }
 }
 
+impl purrdf_hash::error::StructuredError for PagedFreezeError {
+    purrdf_hash::error_visit! {
+        Storage(cause) => "paged-freeze-storage" { "cause" => Cause(cause) },
+        Page(cause) => "paged-freeze-page" { "cause" => Cause(cause) },
+        LogicalCountExhausted => "paged-freeze-logical-count-exhausted" {},
+        GenerationMismatch { expected, actual } => "paged-freeze-generation-mismatch" {
+            "expected" => Unsigned(u128::from(expected.0)), "actual" => Unsigned(u128::from(actual.0)),
+        },
+        PageCountMismatch { metadata, provider } => "paged-freeze-page-count-mismatch" {
+            "metadata" => Unsigned(u128::from(*metadata)), "provider" => Unsigned(u128::from(*provider)),
+        },
+        QuadOverlap(overlap) => "paged-freeze-quad-overlap" {
+            "first_page" => Unsigned(u128::from(overlap.first_page.0)),
+            "second_page" => Unsigned(u128::from(overlap.second_page.0)),
+            "stream" => Text(overlap.table.label()),
+            "subject" => Record(&overlap.subject), "predicate" => Record(&overlap.predicate),
+            "object" => Record(&overlap.object),
+            "graph" => Value(overlap.graph.as_ref().map_or(purrdf_hash::error::ErrorValue::Absent,
+                |value| purrdf_hash::error::ErrorValue::Record(value))),
+        },
+        SummaryDrift { page, message } => "paged-freeze-summary-drift" {
+            "page" => Unsigned(u128::from(page.0)), "message" => Text(message),
+        },
+    }
+}
+
 /// One page's pre-built seal metadata, the unit of
 /// [`PagedDataset::from_parts`]/[`to_parts`](PagedDataset::to_parts).
 ///
@@ -336,6 +422,124 @@ pub struct PagePart {
     pub quad_count: u64,
     /// The provider-reported byte charge, captured at seal time.
     pub byte_len: u64,
+}
+
+impl PagePart {
+    /// Seal the metadata of one closed page: fold its terms into the shared
+    /// `dictionary` by value and record its translation, summary, capabilities
+    /// and quad count. `byte_len` is the charge a provider reports when it later
+    /// materializes the page.
+    ///
+    /// This is the only way to produce a part for a page that has no dataset-level
+    /// seal pass. The part belongs to `dictionary` and to every part sealed
+    /// against it.
+    ///
+    /// # Errors
+    /// [`PagedFreezeError::SummaryDrift`] if the page names a term or graph its own
+    /// tables lack, [`PagedFreezeError::Storage`] if the dictionary or summary
+    /// cannot be admitted, and [`PagedFreezeError::LogicalCountExhausted`] if the
+    /// quad count does not fit.
+    pub fn seal(
+        page_id: PageId,
+        page: &RdfDataset,
+        dictionary: &mut GlobalDictionary,
+        byte_len: u64,
+    ) -> Result<Self, PagedFreezeError> {
+        let translation =
+            PageTranslation::try_build(page, dictionary).map_err(|error| match error {
+                translation::TranslationError::Storage(error) => PagedFreezeError::Storage(error),
+                translation::TranslationError::Summary(defect) => PagedFreezeError::SummaryDrift {
+                    page: page_id,
+                    message: defect.to_string(),
+                },
+            })?;
+        Ok(Self {
+            translation,
+            capabilities: page.capabilities(),
+            quad_count: u64::try_from(page.quad_count())
+                .map_err(|_| PagedFreezeError::LogicalCountExhausted)?,
+            byte_len,
+        })
+    }
+
+    /// Append this part's persisted form: translation, summary, capabilities,
+    /// quad count and byte charge. [`Self::decode`] is the exact inverse.
+    ///
+    /// # Errors
+    /// Returns a storage refusal. The destination can retain a partial part.
+    pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), PartsCodecError> {
+        self.translation.encode(out)?;
+        let caps = self.capabilities;
+        persist::put_byte(
+            out,
+            u8::from(caps.named_graphs)
+                | u8::from(caps.quoted_triples) << 1
+                | u8::from(caps.reifiers) << 2
+                | u8::from(caps.annotations) << 3
+                | u8::from(caps.source_locations) << 4
+                | u8::from(caps.loss_records) << 5
+                | u8::from(caps.lookaside) << 6,
+        )?;
+        persist::put_varint(out, self.quad_count)?;
+        persist::put_varint(out, self.byte_len)
+    }
+
+    /// The sealed provider byte charge for reading this page.
+    #[must_use]
+    pub const fn byte_charge(&self) -> u64 {
+        self.byte_len
+    }
+
+    /// Read one part written by [`Self::encode`] against a dictionary of
+    /// `dictionary_len` terms, returning it with the number of bytes consumed.
+    ///
+    /// The decoded counts and statistics reproduce their sealed digest. This
+    /// codec does not authenticate bytes, including the value intervals used
+    /// for pruning. Verify the enclosing carrier's integrity before use.
+    /// [`PagedDataset::verify_parts`] checks that the parts describe their pages,
+    /// including parts for pages a query would otherwise skip.
+    ///
+    /// # Errors
+    /// A typed refusal for truncated or inconsistent bytes.
+    pub fn decode(bytes: &[u8], dictionary_len: u64) -> Result<(Self, usize), PartsCodecError> {
+        let mut reader = persist::Reader::new(bytes);
+        let translation = PageTranslation::decode(&mut reader, dictionary_len)?;
+        let flags = reader.byte()?;
+        if flags >> 7 != 0 {
+            return Err(PartsCodecError::Malformed("unknown capability flag"));
+        }
+        let capabilities = RdfStoreCapabilities {
+            named_graphs: flags & 1 != 0,
+            quoted_triples: flags & 2 != 0,
+            reifiers: flags & 4 != 0,
+            annotations: flags & 8 != 0,
+            source_locations: flags & 16 != 0,
+            loss_records: flags & 32 != 0,
+            lookaside: flags & 64 != 0,
+        };
+        let quad_count = reader.varint()?;
+        let byte_len = reader.varint()?;
+        let summary = translation.summary();
+        let summarized = summary
+            .declared_graphs()
+            .try_fold(summary.default_rows(PageStream::Base), |total, graph| {
+                total.checked_add(summary.graph_rows(graph, PageStream::Base))
+            });
+        if summarized != Some(quad_count) {
+            return Err(PartsCodecError::Malformed(
+                "quad count differs from the summary",
+            ));
+        }
+        Ok((
+            Self {
+                translation,
+                capabilities,
+                quad_count,
+                byte_len,
+            },
+            bytes.len() - reader.remaining(),
+        ))
+    }
 }
 
 /// A reference demand-paged dataset composing many frozen [`RdfDataset`] pages into
@@ -988,7 +1192,7 @@ impl PagedDataset {
 
     /// The [`PageTranslation`] of a page, by ordinal. `None` if `id` is out of range.
     /// Exposed so a test can prove one [`GlobalTermId`] maps to DISTINCT local
-    /// [`TermId`](crate::ir::TermId)s on different pages.
+    /// [`TermId`]s on different pages.
     #[must_use]
     pub fn translation(&self, id: PageId) -> Option<&PageTranslation> {
         let index = usize::try_from(id.0).ok()?;
@@ -1137,42 +1341,8 @@ impl PagedDataset {
                 materialization.generation,
             ));
         }
-        if materialization.byte_len != slot.byte_len {
-            return Err(PageFault::invalid_data(
-                id,
-                format!(
-                    "byte charge changed from sealed {} to materialized {}",
-                    slot.byte_len, materialization.byte_len
-                ),
-            ));
-        }
-        if materialization.dataset.as_ref().term_count() != slot.translation.term_count() {
-            return Err(PageFault::invalid_data(
-                id,
-                format!(
-                    "term count changed from sealed {} to materialized {}",
-                    slot.translation.term_count(),
-                    materialization.dataset.as_ref().term_count()
-                ),
-            ));
-        }
-        if u64::try_from(materialization.dataset.quad_count()).expect("bounded page count fits u64")
-            != slot.quad_count
-        {
-            return Err(PageFault::invalid_data(
-                id,
-                format!(
-                    "quad count changed from sealed {} to materialized {}",
-                    slot.quad_count,
-                    materialization.dataset.quad_count()
-                ),
-            ));
-        }
-        if materialization.dataset.capabilities() != slot.caps {
-            return Err(PageFault::invalid_data(
-                id,
-                "page capabilities changed after sealing",
-            ));
+        if let Some(message) = slot.shape_mismatch(&materialization) {
+            return Err(PageFault::invalid_data(id, message));
         }
         // UNCONDITIONAL certification, in every build profile: recompute the page's
         // O(1) summary digest from the freshly materialized content and compare it to
@@ -1221,8 +1391,8 @@ impl PagedDataset {
     }
 
     /// Materialize EVERY page through the provider and certify each one's freshly
-    /// re-derived `PageSummary` against the summary it was sealed with — the
-    /// explicitly-paid, cold certification pass.
+    /// re-derived page metadata, dictionary translation and summary against the
+    /// seal. This is the cold certification pass.
     ///
     /// The pruning law never materializes a page it decides to skip, so an
     /// UNDER-reporting sealed summary (one that claims fewer rows, or rows in fewer
@@ -1250,8 +1420,8 @@ impl PagedDataset {
     /// [`PagedFreezeError::Page`] if the provider cannot materialize a page;
     /// [`PagedFreezeError::GenerationMismatch`] if a materialization reports a
     /// different generation than this dataset's certified one; or
-    /// [`PagedFreezeError::SummaryDrift`], naming the first page whose freshly
-    /// re-derived summary disagrees with the one it was sealed with.
+    /// [`PagedFreezeError::SummaryDrift`], naming the first page whose metadata
+    /// disagrees with its seal.
     pub fn verify_parts(&self) -> Result<(), PagedFreezeError> {
         for slot in &self.pages {
             let materialization = self.provider.materialize(slot.id)?;
@@ -1259,6 +1429,12 @@ impl PagedDataset {
                 return Err(PagedFreezeError::GenerationMismatch {
                     expected: self.generation,
                     actual: materialization.generation,
+                });
+            }
+            if let Some(message) = slot.metadata_mismatch(&materialization, &self.dictionary) {
+                return Err(PagedFreezeError::SummaryDrift {
+                    page: slot.id,
+                    message,
                 });
             }
             let fresh =

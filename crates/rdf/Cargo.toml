@@ -202,6 +202,13 @@ name = "viz_layout"
 harness = false
 
 [[bench]]
+# A set of 64 GTS v2 segment files queried through one lazily materialized
+# dataset, against materializing the whole set first. Report-only; asserts no
+# magnitude.
+name = "segment_set"
+harness = false
+
+[[bench]]
 # One archive segment of 128 records: scope import into a builder, generation 1
 # and generation 2 write, and read back. Report-only; asserts no magnitude.
 name = "archive_scope"

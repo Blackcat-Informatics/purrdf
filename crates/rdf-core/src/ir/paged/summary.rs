@@ -42,6 +42,8 @@ use crate::ir::pack::bits::IntVector;
 
 use crate::ir::{RdfDataset, TermId};
 
+mod persist;
+
 /// Which of a page's three quad-shaped record streams a [`PageSummary`] query
 /// concerns: the base (asserted) quads, the RDF 1.2 reifier side-table, or the RDF
 /// 1.2 annotation side-table. Mirrors [`PagedQuadTable`](super::PagedQuadTable) one

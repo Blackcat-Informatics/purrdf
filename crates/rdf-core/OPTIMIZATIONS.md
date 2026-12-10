@@ -65,6 +65,15 @@ segmented snapshots and the shared fixed-key tables. Overview in the
 - **Segmented snapshots.** `SegmentedBuilder` (`intern_batch`) seals a front-coded
   dictionary and row streams; `SegmentedSession` reopens it for sparse reads under
   explicit budgets (STORAGE.md).
+- **Persisted page metadata.** `PagePart::seal` builds a closed page's translation
+  and summary once; `PagePart::encode` and `GlobalDictionary::encode` write them
+  and `PagePart::decode` and `GlobalDictionary::decode` read them back, so
+  `PagedDataset::from_parts` opens a set of pages without decoding any page. The
+  stored summary carries one source-directory record of 37 bytes per row, so the
+  stored size grows with the row count of the page; reading it is cheaper than
+  decoding the page but is not constant in the page size. Decoding recomputes the
+  summary digest and the statistics fingerprint, and the admission digest check
+  still certifies each page that is read.
 - **Compiled-pattern reuse.** `xsd_regex::xpath::PatternCache` retains at most one
   successful compiled program and reuses it when the profile, source and flags
   match; it keeps no lookup table.

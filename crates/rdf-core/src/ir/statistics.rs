@@ -19,6 +19,7 @@ use crate::{
 };
 
 mod codec;
+mod persist;
 mod source;
 use crate::source::SourceSummary;
 pub(super) use codec::{
