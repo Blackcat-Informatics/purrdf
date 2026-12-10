@@ -86,6 +86,7 @@
 
 pub(crate) mod admission;
 pub(crate) mod graph_index;
+pub(crate) mod persist;
 pub mod provider;
 pub mod query;
 pub mod stack;
@@ -105,6 +106,7 @@ use graph_index::GraphPageIndex;
 use purrdf_lex::allocation::{Memory, Resident};
 use summary::{PageStream, PageSummary};
 
+pub use persist::PartsCodecError;
 pub use provider::{
     CountingDemandProvider, InMemoryPageProvider, PageFault, PageFaultKind, PageGeneration, PageId,
     PageMaterialization, PageProvider, SubsetPageProvider,
@@ -336,6 +338,102 @@ pub struct PagePart {
     pub quad_count: u64,
     /// The provider-reported byte charge, captured at seal time.
     pub byte_len: u64,
+}
+
+impl PagePart {
+    /// Seal the metadata of one closed page: fold its terms into the shared
+    /// `dictionary` by value and record its translation, summary, capabilities
+    /// and quad count. `byte_len` is the charge a provider reports when it later
+    /// materializes the page.
+    ///
+    /// This is the only way to produce a part for a page that has no dataset-level
+    /// seal pass. The part belongs to `dictionary` and to every part sealed
+    /// against it.
+    ///
+    /// # Errors
+    /// [`PagedFreezeError::SummaryDrift`] if the page names a term or graph its own
+    /// tables lack, [`PagedFreezeError::Storage`] if the dictionary or summary
+    /// cannot be admitted, and [`PagedFreezeError::LogicalCountExhausted`] if the
+    /// quad count does not fit.
+    pub fn seal(
+        page_id: PageId,
+        page: &RdfDataset,
+        dictionary: &mut GlobalDictionary,
+        byte_len: u64,
+    ) -> Result<Self, PagedFreezeError> {
+        let translation =
+            PageTranslation::try_build(page, dictionary).map_err(|error| match error {
+                translation::TranslationError::Storage(error) => PagedFreezeError::Storage(error),
+                translation::TranslationError::Summary(defect) => PagedFreezeError::SummaryDrift {
+                    page: page_id,
+                    message: defect.to_string(),
+                },
+            })?;
+        Ok(Self {
+            translation,
+            capabilities: page.capabilities(),
+            quad_count: u64::try_from(page.quad_count())
+                .map_err(|_| PagedFreezeError::LogicalCountExhausted)?,
+            byte_len,
+        })
+    }
+
+    /// Append this part's persisted form: translation, summary, capabilities,
+    /// quad count and byte charge. [`Self::decode`] is the exact inverse.
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        self.translation.encode(out);
+        let caps = self.capabilities;
+        out.push(
+            u8::from(caps.named_graphs)
+                | u8::from(caps.quoted_triples) << 1
+                | u8::from(caps.reifiers) << 2
+                | u8::from(caps.annotations) << 3
+                | u8::from(caps.source_locations) << 4
+                | u8::from(caps.loss_records) << 5
+                | u8::from(caps.lookaside) << 6,
+        );
+        persist::put_varint(out, self.quad_count);
+        persist::put_varint(out, self.byte_len);
+    }
+
+    /// Read one part written by [`Self::encode`] against a dictionary of
+    /// `dictionary_len` terms, returning it with the number of bytes consumed.
+    ///
+    /// The decoded summary is internally consistent (its digest is recomputed),
+    /// but nothing here proves it describes the page it will be paired with: a
+    /// page read through [`PagedDataset::from_parts`] is certified as it is
+    /// admitted.
+    ///
+    /// # Errors
+    /// A typed refusal for truncated or inconsistent bytes.
+    pub fn decode(bytes: &[u8], dictionary_len: u64) -> Result<(Self, usize), PartsCodecError> {
+        let mut reader = persist::Reader::new(bytes);
+        let translation = PageTranslation::decode(&mut reader, dictionary_len)?;
+        let flags = reader.byte()?;
+        if flags >> 7 != 0 {
+            return Err(PartsCodecError::Malformed("unknown capability flag"));
+        }
+        let capabilities = RdfStoreCapabilities {
+            named_graphs: flags & 1 != 0,
+            quoted_triples: flags & 2 != 0,
+            reifiers: flags & 4 != 0,
+            annotations: flags & 8 != 0,
+            source_locations: flags & 16 != 0,
+            loss_records: flags & 32 != 0,
+            lookaside: flags & 64 != 0,
+        };
+        let quad_count = reader.varint()?;
+        let byte_len = reader.varint()?;
+        Ok((
+            Self {
+                translation,
+                capabilities,
+                quad_count,
+                byte_len,
+            },
+            bytes.len() - reader.remaining(),
+        ))
+    }
 }
 
 /// A reference demand-paged dataset composing many frozen [`RdfDataset`] pages into

@@ -1,0 +1,299 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! The byte codec that persists a page's seal metadata and the shared dictionary.
+//!
+//! [`PagePart::seal`](super::PagePart::seal) builds a page's translation and summary
+//! when the page is closed. [`PagePart::encode`](super::PagePart::encode) and
+//! [`GlobalDictionary::encode`] write them, and the matching `decode` functions
+//! rebuild them without reading the page, which is the input
+//! [`PagedDataset::from_parts`](super::PagedDataset::from_parts) needs.
+//!
+//! The encoding is little-endian varints and fixed 32-byte digests, so it is
+//! byte-identical on every platform. Decoding refuses a structurally impossible
+//! input with a typed error and never allocates from an unvalidated length: every
+//! count is bounded by the bytes that remain. The codec carries no checksum; the
+//! container that stores it states the integrity of its bytes.
+
+use std::fmt;
+
+use purrdf_lex::allocation::{CapacitySpace, StorageError};
+
+use crate::RdfTextDirection;
+use crate::blank_label::allocatable_scope;
+use crate::ir::pack::bits::{PackBitsError, read_varint, write_varint};
+use crate::ir::{BlankScope, GlobalDictionary, GlobalTermId, TermRef};
+
+/// Why persisted seal metadata could not be decoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PartsCodecError {
+    /// The bytes ended before the encoding was complete.
+    Truncated,
+    /// A value is outside its domain or contradicts another value.
+    Malformed(&'static str),
+    /// Decoding could not allocate the metadata it describes.
+    Storage(StorageError),
+}
+
+impl fmt::Display for PartsCodecError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Truncated => f.write_str("persisted page metadata is truncated"),
+            Self::Malformed(reason) => write!(f, "persisted page metadata is malformed: {reason}"),
+            Self::Storage(error) => {
+                write!(f, "persisted page metadata cannot be admitted: {error}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for PartsCodecError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Storage(error) => Some(error),
+            Self::Truncated | Self::Malformed(_) => None,
+        }
+    }
+}
+
+impl From<StorageError> for PartsCodecError {
+    fn from(error: StorageError) -> Self {
+        Self::Storage(error)
+    }
+}
+
+impl From<PackBitsError> for PartsCodecError {
+    fn from(error: PackBitsError) -> Self {
+        match error {
+            PackBitsError::Truncated { .. } => Self::Truncated,
+            PackBitsError::Malformed(reason) => Self::Malformed(reason),
+            PackBitsError::Storage(error) => Self::Storage(error),
+        }
+    }
+}
+
+/// A bounds-checked cursor over persisted bytes.
+pub(crate) struct Reader<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Reader<'a> {
+    pub(crate) const fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, pos: 0 }
+    }
+
+    pub(crate) const fn remaining(&self) -> usize {
+        self.bytes.len() - self.pos
+    }
+
+    pub(crate) fn byte(&mut self) -> Result<u8, PartsCodecError> {
+        let byte = *self.bytes.get(self.pos).ok_or(PartsCodecError::Truncated)?;
+        self.pos += 1;
+        Ok(byte)
+    }
+
+    pub(crate) fn varint(&mut self) -> Result<u64, PartsCodecError> {
+        Ok(read_varint(self.bytes, &mut self.pos)?)
+    }
+
+    pub(crate) fn usize(&mut self) -> Result<usize, PartsCodecError> {
+        usize::try_from(self.varint()?)
+            .map_err(|_| PartsCodecError::Malformed("a size does not fit this platform"))
+    }
+
+    /// An element count, bounded by the remaining bytes because every element
+    /// occupies at least one, so a hostile length cannot force a large reservation.
+    pub(crate) fn count(&mut self) -> Result<usize, PartsCodecError> {
+        let count = self.usize()?;
+        if count > self.remaining() {
+            return Err(PartsCodecError::Truncated);
+        }
+        Ok(count)
+    }
+
+    pub(crate) fn take(&mut self, len: usize) -> Result<&'a [u8], PartsCodecError> {
+        let end = self
+            .pos
+            .checked_add(len)
+            .filter(|&end| end <= self.bytes.len())
+            .ok_or(PartsCodecError::Truncated)?;
+        let taken = &self.bytes[self.pos..end];
+        self.pos = end;
+        Ok(taken)
+    }
+
+    pub(crate) fn digest(&mut self) -> Result<[u8; 32], PartsCodecError> {
+        let mut out = [0_u8; 32];
+        out.copy_from_slice(self.take(32)?);
+        Ok(out)
+    }
+
+    pub(crate) fn u128(&mut self) -> Result<u128, PartsCodecError> {
+        let high = u128::from(self.varint()?);
+        let low = u128::from(self.varint()?);
+        Ok((high << 64) | low)
+    }
+
+    pub(crate) fn text(&mut self) -> Result<&'a str, PartsCodecError> {
+        let len = self.usize()?;
+        std::str::from_utf8(self.take(len)?)
+            .map_err(|_| PartsCodecError::Malformed("text is not UTF-8"))
+    }
+}
+
+pub(crate) fn put_varint(out: &mut Vec<u8>, value: u64) {
+    write_varint(out, value);
+}
+
+pub(crate) fn put_usize(out: &mut Vec<u8>, value: usize) {
+    put_varint(out, value as u64);
+}
+
+pub(crate) fn put_u128(out: &mut Vec<u8>, value: u128) {
+    put_varint(out, (value >> 64) as u64);
+    put_varint(out, value as u64);
+}
+
+pub(crate) fn put_text(out: &mut Vec<u8>, text: &str) {
+    put_usize(out, text.len());
+    out.extend_from_slice(text.as_bytes());
+}
+
+const TERM_IRI: u8 = 0;
+const TERM_BLANK: u8 = 1;
+const TERM_LITERAL: u8 = 2;
+const TERM_TRIPLE: u8 = 3;
+
+fn put_id(out: &mut Vec<u8>, id: GlobalTermId) {
+    put_varint(out, id.index());
+}
+
+impl GlobalDictionary {
+    /// Append this dictionary's persisted form: every term, in id order, by value.
+    ///
+    /// A literal's datatype and a triple term's components are written as the
+    /// ids of terms that precede them, which holds because interning a term first
+    /// interns what it refers to. [`Self::decode`] re-interns in the same order and
+    /// therefore reproduces every [`GlobalTermId`] exactly.
+    ///
+    /// # Errors
+    /// Returns a typed refusal if a term id cannot be addressed, which a
+    /// dictionary built through its own interning functions never produces.
+    pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), PartsCodecError> {
+        put_usize(out, self.len());
+        for index in 0..self.len() {
+            let id = GlobalTermId::checked_from_index(index as u64)
+                .ok_or(PartsCodecError::Malformed("dictionary id out of range"))?;
+            match self.resolve(id) {
+                TermRef::Iri(iri) => {
+                    out.push(TERM_IRI);
+                    put_text(out, iri);
+                }
+                TermRef::Blank { label, scope } => {
+                    out.push(TERM_BLANK);
+                    put_text(out, label);
+                    put_varint(out, u64::from(scope.ordinal()));
+                }
+                TermRef::Literal {
+                    lexical,
+                    datatype,
+                    language,
+                    direction,
+                } => {
+                    out.push(TERM_LITERAL);
+                    put_text(out, lexical);
+                    put_id(out, datatype);
+                    match language {
+                        None => out.push(0),
+                        Some(tag) => {
+                            out.push(1);
+                            put_text(out, tag);
+                        }
+                    }
+                    out.push(match direction {
+                        None => 0,
+                        Some(RdfTextDirection::Ltr) => 1,
+                        Some(RdfTextDirection::Rtl) => 2,
+                    });
+                }
+                TermRef::Triple { s, p, o } => {
+                    out.push(TERM_TRIPLE);
+                    put_id(out, s);
+                    put_id(out, p);
+                    put_id(out, o);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Read a dictionary written by [`Self::encode`].
+    ///
+    /// # Errors
+    /// Returns a typed refusal for a truncated encoding, a reference to a term that
+    /// does not precede its user, a repeated term, or an IRI that is not absolute.
+    pub fn decode(bytes: &[u8]) -> Result<(Self, usize), PartsCodecError> {
+        let mut reader = Reader::new(bytes);
+        let dictionary = Self::read(&mut reader)?;
+        Ok((dictionary, bytes.len() - reader.remaining()))
+    }
+
+    pub(crate) fn read(reader: &mut Reader<'_>) -> Result<Self, PartsCodecError> {
+        let count = reader.count()?;
+        let mut dictionary = Self::new();
+        for index in 0..count {
+            let earlier = |reader: &mut Reader<'_>| -> Result<GlobalTermId, PartsCodecError> {
+                let referenced = reader.varint()?;
+                if referenced >= index as u64 {
+                    return Err(PartsCodecError::Malformed(
+                        "a dictionary term refers to a later term",
+                    ));
+                }
+                GlobalTermId::checked_from_index(referenced)
+                    .ok_or(PartsCodecError::Malformed("dictionary id out of range"))
+            };
+            let id = match reader.byte()? {
+                TERM_IRI => dictionary
+                    .intern_iri(reader.text()?)
+                    .map_err(|_| PartsCodecError::Malformed("a dictionary IRI is not absolute"))?,
+                TERM_BLANK => {
+                    let label = reader.text()?;
+                    let ordinal = reader.varint()?;
+                    let scope = if ordinal == 0 {
+                        BlankScope::DEFAULT
+                    } else {
+                        allocatable_scope(CapacitySpace::ImportBlankScopes, ordinal)?
+                    };
+                    dictionary.intern_blank(label, scope)?
+                }
+                TERM_LITERAL => {
+                    let lexical = reader.text()?;
+                    let datatype = earlier(reader)?;
+                    let language = match reader.byte()? {
+                        0 => None,
+                        1 => Some(reader.text()?),
+                        _ => return Err(PartsCodecError::Malformed("unknown language flag")),
+                    };
+                    let direction = match reader.byte()? {
+                        0 => None,
+                        1 => Some(RdfTextDirection::Ltr),
+                        2 => Some(RdfTextDirection::Rtl),
+                        _ => return Err(PartsCodecError::Malformed("unknown direction")),
+                    };
+                    dictionary.intern_literal(lexical, datatype, language, direction)?
+                }
+                TERM_TRIPLE => {
+                    let (s, p, o) = (earlier(reader)?, earlier(reader)?, earlier(reader)?);
+                    dictionary.intern_triple(s, p, o)?
+                }
+                _ => return Err(PartsCodecError::Malformed("unknown dictionary term kind")),
+            };
+            if id.index() != index as u64 {
+                return Err(PartsCodecError::Malformed("a dictionary term is repeated"));
+            }
+        }
+        Ok(dictionary)
+    }
+}

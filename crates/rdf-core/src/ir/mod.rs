@@ -122,7 +122,7 @@ pub use paged::{
     PagedDataset, PagedFreezeError, PagedQuadOverlap, PagedQuadTable, PagedQueryError,
     PagedQueryEvidence, PagedQueryLimits, PagedQueryView, PagedStack, PagedStackError,
     PagedStackEvidence, PagedStackQueryView, PagedStackSnapshot, PagedStackSnapshotError,
-    StackPageOrigin, StackSource, SubsetPageProvider, canonical_paged_seal,
+    PartsCodecError, StackPageOrigin, StackSource, SubsetPageProvider, canonical_paged_seal,
 };
 pub use pipeline_bundle::{
     BundleDigestWork, CanonScopeName, GraphLayer, HandleEntry, HandleKey, PIPELINE_ROOT_DOMAIN,

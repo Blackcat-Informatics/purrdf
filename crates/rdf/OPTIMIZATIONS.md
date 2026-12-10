@@ -3,7 +3,7 @@
 
 The codec and GTS-adapter layer over `purrdf-core`. Overview in the
 [crate README](README.md). Benches in `benches/`: `native_codecs`,
-`stream_parse_alloc`, `gts_ingest`, `flat_view_canon`, `archive_scope` and others (report-only).
+`stream_parse_alloc`, `gts_ingest`, `flat_view_canon`, `archive_scope`, `segment_set` and others (report-only).
 
 ## Automatic
 
@@ -100,6 +100,46 @@ bench profile, with the host otherwise idle; medians:
   `Writer::deterministic_owned`) and its reader about the same. Its bytes are a
   frozen carrier, so the cost is documented, not changed. A producer with no
   generation 1 reader to serve writes generation 2.
+
+## A set of segment files
+
+`SegmentSetIndex` queries a set of generation 2 segment files as one dataset that
+decodes a segment only when a query touches it (`gts::segment_set` states the
+contract). Build the index while each segment is closed (`push_segment`), store
+`encode()` beside the segments, and later `decode` and `open` it over a
+`SegmentSource`; evaluate through `PagedDataset::query_view` and the evaluator's
+fallible view entry point. The segments must be quad-disjoint, which rolled,
+time-partitioned files are; the set keeps no overlap ledger.
+
+`cargo bench -p purrdf-rdf --bench segment_set` measures 64 segments of 2,000 quads
+each (128,000 quads, 65,686 bytes per segment, a 9.4 MB index) through the shared
+harness, ten samples per row. Measured on an AMD Ryzen AI Max+ 395 (32 threads),
+Linux 7.3, rustc nightly 2026-11-16, the bench profile, while other builds shared
+the host, so the spread is wide; medians of one run:
+
+| Row | Median |
+|---|---|
+| `open_index` (decode the index, install the parts) | 99 ms |
+| `bound_lazy_set` (decode, open, one subject query: 1 of 64 segments decoded) | 202 ms |
+| `bound_materialize_then_query` (decode all 64, same query) | 191 ms |
+| `bound_opened_set` (same query on a set already opened and queried) | 20 ms |
+| `scan_lazy_set` (decode, open, count every row: 64 of 64 segments decoded) | 398 ms |
+| `scan_materialize_then_query` | 143 ms |
+| `scan_opened_set` | 284 ms |
+
+- **What the lazy path saves.** The decode of segments no query touches: a subject
+  query decodes one segment in 64. Against materializing first, a cold one-shot
+  query is level (the index decode costs as much as the 63 decodes it avoids) and
+  the saving appears once the set is kept open: a repeated bound query costs a tenth
+  of materializing.
+- **What it costs.** The index is not small: it stores a source-directory record
+  of 37 bytes per row in each of two directories, about 74 bytes per quad here, and
+  opening decodes all of it and merges every page's statistics. Opening reads no
+  segment, but it is proportional to the index, not to the segment count. A query
+  that touches every segment is slower than resident evaluation, 2.0 times with the
+  set open (the paged read path concatenates streams across pages and keeps each
+  admitted page resident) and 2.8 times from cold. Use the set when queries are
+  selective; materialize the union when they scan.
 
 ## Maximum throughput
 
