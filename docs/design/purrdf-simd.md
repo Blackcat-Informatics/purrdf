@@ -85,6 +85,15 @@ target directory. The gate refuses assembly that resolves outside those outputs.
 runs reuse the last successfully measured generation for the checkout and configuration.
 Runs without a generation use the ordinary Cargo output directories.
 
+Fresh attempts retain their private Cargo output, including attempts that fail
+before promotion. Replacing a generation pointer does not reclaim that space.
+To reclaim it, stop new assembly gate invocations and wait for all active and
+queued invocations sharing the resolved Cargo target directory to finish. Save
+any needed reports or failure logs. Under that target directory, clear only
+`simd-asm/contexts` and `simd-asm/generations`. Clear both so no pointer names
+deleted output. Preserve `simd-asm/lease.lock` and all ordinary Cargo output
+directories. The next `--fresh` run creates and verifies a new generation.
+
 ```sh
 make simd-asm SIMD_ASM_ARGS="--config x86_64 --jobs 1"  # checked partial shard
 make simd-asm SIMD_ASM_ARGS="--fresh"                  # new Cargo/reader contexts
