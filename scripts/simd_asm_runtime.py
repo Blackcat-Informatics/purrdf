@@ -74,7 +74,8 @@ class Runner:
         self.lock = threading.Lock()
         self.children = set()
         self.compiler = subprocess.check_output(["rustc", "-vV"], text=True)
-        self.root = Path(os.environ.get("CARGO_TARGET_DIR", str(gate.REPO_ROOT / "target"))) / "simd-asm"
+        metadata = subprocess.check_output(["cargo", "metadata", "--locked", "--no-deps", "--format-version=1"], cwd=gate.REPO_ROOT)
+        self.root = Path(json.loads(metadata)["target_directory"]).resolve() / "simd-asm"
         self.nonce = uuid.uuid4().hex if options.fresh else ""
         budget = subprocess.run(
             ["cargo", "-Z", "unstable-options", "config", "get", "build.jobs"],
@@ -151,21 +152,16 @@ class Runner:
         identity = dict(schema=SCHEMA, compiler=self.compiler, config=dataclasses.asdict(config),
                         commands=commands, fresh="",
                         environment={k: v for k, v in env.items() if k.startswith(("CARGO_PROFILE_", "CARGO_TARGET_", "RUST", "CC", "AR", "CFLAGS", "CXXFLAGS"))})
-        # Sequential graphs reuse Cargo's compatible units, but every graph still
-        # supplies its own membership and logs. One lease protects their shared
-        # artifacts and receipts until the entire configuration is judged.
-        generation_path = self.root / "generations" / (digest(encoded(identity)) + ".json")
-        if self.nonce:
-            atomic_json(generation_path, self.nonce)
-        generation = read_json(generation_path)
-        if generation is not None:
+        generation_path = self.root / "generations" / (digest(encoded([str(gate.REPO_ROOT.resolve()), identity])) + ".json")
+        if (generation := self.nonce or read_json(generation_path)) is not None:
             if not isinstance(generation, str) or len(generation) != 32 or any(c not in "0123456789abcdef" for c in generation):
                 raise gate.GateError("invalid assembly generation pointer; rerun with --fresh")
             identity["fresh"] = generation
         waiting = time.monotonic()
         with self.context(identity) as (root, key, lease):
             stats["lock_seconds"] += time.monotonic() - waiting
-            child_env = env
+            output = root / "build"
+            child_env = dict(env, CARGO_TARGET_DIR=str(output), CARGO_BUILD_BUILD_DIR=str(output)) if generation else env
             for graph, cmd in enumerate(commands):
                 split = cmd.index("--") if "--" in cmd else len(cmd)
                 actual_cmd = [*cmd[:split], "--jobs", str(self.cargo_jobs), "--timings", *cmd[split:]]
@@ -188,7 +184,10 @@ class Runner:
                              and any(f"/{config.triple}/" in f for f in m["filenames"])]
                 t = time.monotonic()
                 for artifact in artifacts:
-                    path = gate.asm_paths(json.dumps(artifact), config)[0]
+                    foreign = next((f for f in artifact["filenames"] if not Path(f).resolve().is_relative_to(output)), None) if generation else None
+                    path = Path(foreign) if foreign is not None else gate.asm_paths(json.dumps(artifact), config)[0]
+                    if generation and not (path := path.resolve()).is_relative_to(output):
+                        raise gate.GateError(f"{config.name}: {artifact['package_id']} artifact {path} is outside Cargo build output {output}; producer log: {log_path}")
                     data = path.read_bytes()
                     asm_hash = digest(data)
                     receipt_path = root / "evidence" / (digest(str(path).encode()) + ".json")
@@ -203,9 +202,8 @@ class Runner:
                     if not invocations or gate.verify_command_lines("\n".join(invocations), config):
                         raise gate.GateError(f"{config.name}: no verified compiler invocation for {path}; rerun with --fresh")
                     atomic_json(receipt_path, dict(context=key, assembly=asm_hash, commands=invocations))
-                    # Cargo may repeat an artifact message within one graph. A
-                    # reused unit belongs to every graph reporting it: dropping
-                    # that membership would hide a second copy in a later graph.
+                    # Collapse repeated messages within a graph, not between
+                    # graphs. A later graph can contain additional copies.
                     unit = (graph, artifact["package_id"], name, tuple(artifact.get("features", [])), str(path), asm_hash)
                     if unit in seen:
                         continue
@@ -234,6 +232,8 @@ class Runner:
                 problems = [p for r in gate.evaluate_config(manifest, config, functions) for p in r.problems]
                 if problems:
                     raise gate.GateError("\n".join(problems))
+            if self.nonce:
+                atomic_json(generation_path, self.nonce)
         stats["seconds"] = time.monotonic() - start
         self.timings[config.name] = stats
         print(f"== {config.name}: " + json.dumps(stats, sort_keys=True), flush=True)

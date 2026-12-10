@@ -1918,6 +1918,16 @@ names = []
 
 [[distinct]]
 members = [
+    "helper_census::normalize::is_punct",
+    "purrdf_model_derive::parse::punct",
+]
+kind = "shim"
+criterion = "layering"
+anchor = "purrdf_model_derive::parse::punct"
+reason = "The derive works on compiler-owned proc_macro token trees. The standalone census works on proc_macro2 token trees outside a compiler expansion, where compiler token construction is unavailable."
+
+[[distinct]]
+members = [
     "purrdf_hash::arch::sha2_aarch64::sha256_entry",
     "purrdf_hash::arch::sha2_x86::sha256_entry",
 ]

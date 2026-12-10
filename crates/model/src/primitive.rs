@@ -135,7 +135,7 @@ macro_rules! borrowed_mapping {
                 writer.write(path, Event::Scalar(Scalar::$kind(Cow::Borrowed(*self))))
             }
         }
-        impl<'de> Decode<'de> for &'de $ty {
+        impl<'de: 'value, 'value> Decode<'de> for &'value $ty {
             fn decode(
                 path: &ModelPath<'_>,
                 reader: &mut dyn ValueReader<'de>,
@@ -160,7 +160,7 @@ macro_rules! borrowed_mapping {
                 self.as_ref().encode(path, writer)
             }
         }
-        impl<'de> Decode<'de> for Cow<'de, $ty> {
+        impl<'de: 'value, 'value> Decode<'de> for Cow<'value, $ty> {
             fn decode(
                 path: &ModelPath<'_>,
                 reader: &mut dyn ValueReader<'de>,
@@ -273,24 +273,6 @@ impl<T: Encode> Encode for Vec<T> {
     }
 }
 
-struct FirstEvent<'a, 'de> {
-    event: Option<Event<'de>>,
-    reader: &'a mut dyn ValueReader<'de>,
-}
-
-impl<'de> ValueReader<'de> for FirstEvent<'_, 'de> {
-    fn read(
-        &mut self,
-        path: &ModelPath<'_>,
-        hint: ReadHint,
-    ) -> Result<Option<Event<'de>>, ModelError> {
-        match self.event.take() {
-            Some(event) => Ok(Some(event)),
-            None => self.reader.read(path, hint),
-        }
-    }
-}
-
 impl<'de, T: Decode<'de> + Describe> Decode<'de> for Vec<T> {
     fn decode(path: &ModelPath<'_>, reader: &mut dyn ValueReader<'de>) -> Result<Self, ModelError> {
         let Some(Event::Begin {
@@ -317,14 +299,13 @@ impl<'de, T: Decode<'de> + Describe> Decode<'de> for Vec<T> {
                     if members == Some(values.len()) {
                         return Err(ModelError::mismatch(&at, "end of sequence"));
                     }
-                    let mut replay = FirstEvent {
-                        event: Some(event),
+                    let value = crate::record::decode_from_event(
+                        event,
+                        &at,
                         reader,
-                    };
-                    let value = T::decode(&at, &mut replay)?;
-                    if replay.event.is_some() {
-                        return Err(ModelError::mismatch(&at, "consumed sequence member"));
-                    }
+                        "consumed sequence member",
+                        T::decode,
+                    )?;
                     memory
                         .push(&mut values, value)
                         .map_err(|cause| ModelError::storage(&at, cause))?;

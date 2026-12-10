@@ -150,6 +150,9 @@ Whole-file content order and its `read__content-order` fixtures follow the
 and the [frozen P7 vectors](https://github.com/Blackcat-Informatics/gmeow-gts/tree/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/vectors/v2/P7).
 The `read__frame-type-ill-typed` fixture is from those frozen P7 vectors.
 Its link findings follow [P1 section 5.2](https://github.com/Blackcat-Informatics/gmeow-gts/blob/38cef58973c5190ccdc5b0a38973b79e1dc64ae3/docs/v2/P1.md#52-healing).
+The orphan-closure pair comes byte for byte from the
+[P1 frozen corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/03fcf1b9b7fdeb8169173f761f48c6f32be45795/vectors/v2/P1)
+and exercises the [verifying restart closure](https://github.com/Blackcat-Informatics/gmeow-gts/blob/4dd7320aabe4292bcaf4b87d7cf2c205c088b045/docs/v2/P1.md#21a-growing-a-file).
 The `resync-stream-end-declared` fixture is from the same P7 vectors.
 Its live point projects the recovered prefix without settling arrivals.
 The `read__capacity__total-sealed` fixture is from the same P7 vectors.
@@ -645,11 +648,7 @@ here: its loss-note prose carried an issue-tracker token, which
 `scripts/check-issue-refs.py` refuses in published text. The edit is deliberate
 — shipping the token is the thing the gate exists to prevent — but it is a local
 divergence from the generator, and the next upstream regeneration will restore
-the token and re-fail the gate. The fix belongs at the source and has been filed
-there (sister repository issue 1670). Until that lands and is regenerated, this
-one file is knowingly ahead of its generator; the gate failing after a future
-sync is the correct signal that the upstream fix has not yet arrived, not a
-regression to silence.
+the token and fail the gate unless the upstream generator is corrected.
 
 ## Flat GTS vectors (`vectors/*.gts`)
 
