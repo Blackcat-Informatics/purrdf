@@ -3378,15 +3378,14 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 self.graph.repaired = None;
             }
         }
-        let complete = !withheld
-            && self.items < self.item_limit
+        let observations_complete = !withheld
             && !self.payload.total_refused()
             && !self.formed.total_refused()
             && !self.rebuilt.total_refused()
             && !self.stop_after_segment
             && !self.state_replay;
         if matches!(self.closing_read, orphan::ClosingRead::Observe)
-            && complete
+            && observations_complete
             && offset == self.bytes.len()
             && self.graph.framing_tail.is_none()
             && let Some(segment) = segment.as_mut()
@@ -3415,7 +3414,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 .filter(|_| !withheld)
                 .map(|segment| (*segment.verifier.head(), segment.ordinal)),
             #[cfg(test)]
-            complete,
+            complete: observations_complete && self.items < self.item_limit,
             changed_healing_witness: self
                 .append_filled
                 .as_ref()

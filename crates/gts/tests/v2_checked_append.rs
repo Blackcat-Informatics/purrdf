@@ -21,11 +21,14 @@ fn restart_closes_the_frozen_orphan_at_its_observed_end() {
     let mut file = ORPHAN.to_vec();
     let mut appends = 0;
     let limits = ReadLimits::default();
+    let mut close_limits = limits;
+    // The segment has an opener followed by four ordinary frames.
+    close_limits.second_generation.items = 5;
     let signatures = SignatureInputs::default();
     let result = close_orphan(
         &mut file,
         ORPHAN,
-        limits,
+        close_limits,
         &signatures,
         None,
         |file, at, suffix| {
