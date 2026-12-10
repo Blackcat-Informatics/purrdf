@@ -755,6 +755,7 @@ dependencies = [
  "purrdf-core",
  "purrdf-hash",
  "purrdf-lex",
+ "purrdf-model",
  "purrdf-rdf",
  "purrdf-sparql-eval",
  "purrdf-testkit",

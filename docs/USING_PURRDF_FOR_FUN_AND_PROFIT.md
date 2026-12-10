@@ -397,6 +397,7 @@ existing JSON, YAML, CBOR and XML grammars.
 **Outside PurRDF.**
 
 - Read a config file with comments preserved and located: `analyze(source, &profile)` then `Document::statements()` and `keys()`. You supply the bytes and a `Profile`.
+- Read or write a Rust configuration as TOML: pass `purrdf_toml::typed::Toml` to `purrdf_model::decode` or `purrdf_model::encode`. You supply the application mapping and select its defaults.
 - Make a one-field edit that leaves every other byte intact by splicing the span of one `Node`. You supply the new value text.
 - Query jobs or settings with SPARQL after `project`; the README shows a query over `t:kind` and `t:key`. You supply the engine.
 

@@ -1,0 +1,295 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! A downstream-style configuration through both sides of the typed codec.
+
+use std::borrow::Cow;
+
+use purrdf_model::{
+    Compound, Decode, Describe, Description, Encode, Event, InputLimits, ModelError,
+    ModelErrorKind, ModelPath, PathSegment, ReadHint, Scalar, Shape, TemporalKind, ValueReader,
+    ValueWriter, decode, encode,
+};
+use purrdf_toml::Bounds;
+use purrdf_toml::typed::{LocalDate, LocalDateTime, LocalTime, OffsetDateTime, Toml};
+
+// Keep this consumer independent of a particular derive implementation.
+macro_rules! record {
+    ($name:ident { $($field:ident : $ty:ty => $key:literal $(= $default:expr)?),* $(,)? }) => {
+        #[derive(Debug, PartialEq)]
+        struct $name { $($field: $ty),* }
+
+        impl Describe for $name {
+            fn describe() -> Description {
+                Description { name: Some(stringify!($name)), shape: Shape::Record(&[]) }
+            }
+        }
+
+        impl Encode for $name {
+            fn encode(&self, path: &ModelPath<'_>, writer: &mut dyn ValueWriter) -> Result<(), ModelError> {
+                writer.write(path, Event::Begin { kind: Compound::Record, members: None })?;
+                $(
+                    let field = path.field($key);
+                    writer.write(&field, Event::Field(Cow::Borrowed($key)))?;
+                    self.$field.encode(&field, writer)?;
+                )*
+                writer.write(path, Event::End)
+            }
+        }
+
+        impl<'de> Decode<'de> for $name {
+            fn decode(path: &ModelPath<'_>, reader: &mut dyn ValueReader<'de>) -> Result<Self, ModelError> {
+                if !matches!(reader.read(path, ReadHint::Value(Self::describe().shape))?,
+                    Some(Event::Begin { kind: Compound::Record, .. })) {
+                    return Err(ModelError::mismatch(path, "configuration record"));
+                }
+                $(let mut $field: Option<$ty> = None;)*
+                loop {
+                    match reader.read(path, ReadHint::Field)? {
+                        Some(Event::Field(key)) => match key.as_ref() {
+                            $($key => $field = Some(<$ty>::decode(&path.field($key), reader)?),)*
+                            _ => return Err(ModelError::mismatch(&path.key(&key), "known configuration field")),
+                        },
+                        Some(Event::End) => break,
+                        _ => return Err(ModelError::mismatch(path, "configuration field")),
+                    }
+                }
+                Ok(Self { $($field: record!(@finish $field path $key $($default)?)),* })
+            }
+        }
+    };
+    (@finish $field:ident $path:ident $key:literal $default:expr) => { $field.unwrap_or($default) };
+    (@finish $field:ident $path:ident $key:literal) => {
+        $field.ok_or_else(|| ModelError::mismatch(&$path.field($key), "required configuration field"))?
+    };
+}
+
+record!(Empty {});
+record!(Server { tags: Vec<String> => "quoted.key", empty: Empty => "empty", jobs: Vec<Job> => "jobs" });
+record!(Job {
+    name: String => "name",
+    count: u16 => "count",
+    at: OffsetDateTime => "at",
+    local: LocalDateTime => "local",
+    date: LocalDate => "date",
+    clock: LocalTime => "clock",
+});
+record!(Config {
+    note: Option<String> => "note" = None,
+    server: Server => "server",
+});
+record!(Values { values: Vec<Option<u8>> => "values" });
+record!(OptionField { a: Option<u8> => "a" = None });
+
+const LIMITS: InputLimits = InputLimits { max_bytes: 4_096 };
+const SOURCE: &[u8] = br#"# retained only by the source reconstruction API
+server."quoted.key" = ["worker", "\u007f"]
+server.empty = {}
+
+[[server.jobs]]
+name = "daily"
+count = 2
+at = 1979-05-27T07:32:00.123456789123-07:00
+local = 1979-05-27 07:32:00.123456789123
+date = 1979-05-27
+clock = 07:32
+
+[[server.jobs]]
+name = "weekly"
+count = 1
+at = 2001-02-03T04:05:06Z
+local = 2001-02-03T04:05:06.700
+date = 2001-02-03
+clock = 04:05:06.007
+"#;
+
+#[test]
+fn fresh_toml_round_trips_nested_configuration_and_exact_temporal_kinds() {
+    let codec = Toml::default();
+    let config: Config = decode(&codec, SOURCE, LIMITS).unwrap();
+    assert_eq!(config.note, None);
+    assert_eq!(config.server.tags, ["worker", "\u{7f}"]);
+    let [first, second] = config.server.jobs.as_slice() else {
+        panic!("both authored tables belong to the array");
+    };
+    assert_eq!((first.name.as_str(), first.count), ("daily", 2));
+    assert_eq!(second.name, "weekly");
+    assert_eq!(first.at.as_str(), "1979-05-27T07:32:00.123456789123-07:00");
+    assert_eq!(first.local.as_str(), "1979-05-27 07:32:00.123456789123");
+    assert_eq!(first.date.as_str(), "1979-05-27");
+    assert_eq!(first.clock.as_str(), "07:32:00");
+
+    let mut output = Vec::new();
+    encode(&codec, &config, &mut output).unwrap();
+    let text = std::str::from_utf8(&output).unwrap();
+    assert!(text.contains("\"server\".\"quoted.key\" = [\"worker\", \"\\u007f\"]"));
+    assert!(text.contains("\"server\".\"empty\" = {}"));
+    assert_eq!(text.matches("[[\"server\".\"jobs\"]]").count(), 2);
+    assert!(!text.contains("\"note\""));
+    assert_eq!(decode::<Config>(&codec, &output, LIMITS).unwrap(), config);
+
+    let mut another = Vec::new();
+    encode(&codec, &config, &mut another).unwrap();
+    assert_eq!(output, another);
+}
+
+#[test]
+fn explicit_null_array_member_refuses_at_its_path_and_neighbors_round_trip() {
+    let codec = Toml::default();
+    let mut output = Vec::new();
+    let invalid = Values {
+        values: vec![Some(1), None],
+    };
+    let error = encode(&codec, &invalid, &mut output).unwrap_err();
+    assert_eq!(
+        error.path().unwrap(),
+        [PathSegment::Field("values"), PathSegment::Index(1)]
+    );
+    assert!(
+        matches!(error.kind(), ModelErrorKind::Mismatch { expected } if expected.contains("null"))
+    );
+    assert_eq!(output, b"");
+
+    for values in [vec![Some(1), Some(2)], Vec::new()] {
+        let model = Values { values };
+        output.clear();
+        encode(&codec, &model, &mut output).unwrap();
+        assert_eq!(decode::<Values>(&codec, &output, LIMITS).unwrap(), model);
+    }
+    assert_eq!(output, b"\"values\" = []\n");
+}
+
+#[test]
+fn transparent_options_do_not_use_toml_depth() {
+    let codec = Toml::new(Bounds {
+        max_depth: 1,
+        ..Bounds::standard()
+    });
+    let mut bytes = Vec::new();
+    let model = OptionField { a: Some(7) };
+    encode(&codec, &model, &mut bytes).unwrap();
+    assert_eq!(
+        decode::<OptionField>(&codec, &bytes, LIMITS).unwrap(),
+        model
+    );
+
+    let mut refused = Vec::new();
+    let deeper = Values {
+        values: vec![Some(7)],
+    };
+    assert!(encode(&codec, &deeper, &mut refused).is_err());
+    assert_eq!(refused, b"");
+    assert!(decode::<Values>(&codec, b"values = [7]", LIMITS).is_err());
+}
+
+#[test]
+fn declared_member_count_is_checked_before_output() {
+    struct Counted(usize);
+    impl Encode for Counted {
+        fn encode(
+            &self,
+            path: &ModelPath<'_>,
+            writer: &mut dyn ValueWriter,
+        ) -> Result<(), ModelError> {
+            writer.write(
+                path,
+                Event::Begin {
+                    kind: Compound::Record,
+                    members: Some(self.0),
+                },
+            )?;
+            let field = path.field("a");
+            writer.write(&field, Event::Field("a".into()))?;
+            7_u8.encode(&field, writer)?;
+            writer.write(path, Event::End)
+        }
+    }
+    let codec = Toml::default();
+    let mut bytes = Vec::new();
+    let error = encode(&codec, &Counted(2), &mut bytes).unwrap_err();
+    assert!(
+        matches!(error.kind(), ModelErrorKind::Mismatch { expected } if expected.contains("declared members"))
+    );
+    assert_eq!(bytes, b"");
+    encode(&codec, &Counted(1), &mut bytes).unwrap();
+    assert_eq!(
+        decode::<OptionField>(&codec, &bytes, LIMITS).unwrap().a,
+        Some(7)
+    );
+}
+
+#[test]
+fn a_map_null_cannot_erase_its_explicit_key() {
+    struct Entry(Option<u8>);
+    impl Encode for Entry {
+        fn encode(
+            &self,
+            path: &ModelPath<'_>,
+            writer: &mut dyn ValueWriter,
+        ) -> Result<(), ModelError> {
+            writer.write(
+                path,
+                Event::Begin {
+                    kind: Compound::Map,
+                    members: Some(1),
+                },
+            )?;
+            let key = path.key("a");
+            "a".encode(&key, writer)?;
+            self.0.encode(&key, writer)?;
+            writer.write(path, Event::End)
+        }
+    }
+    let codec = Toml::default();
+    let mut bytes = Vec::new();
+    let error = encode(&codec, &Entry(None), &mut bytes).unwrap_err();
+    assert_eq!(error.path().unwrap(), [PathSegment::Key("a".into())]);
+    assert_eq!(bytes, b"");
+    encode(&codec, &Entry(Some(7)), &mut bytes).unwrap();
+    assert_eq!(
+        decode::<OptionField>(&codec, &bytes, LIMITS).unwrap().a,
+        Some(7)
+    );
+}
+
+#[test]
+fn caller_temporal_text_is_admitted_before_normalization() {
+    struct Time<'a>(&'a str);
+    impl Encode for Time<'_> {
+        fn encode(
+            &self,
+            path: &ModelPath<'_>,
+            writer: &mut dyn ValueWriter,
+        ) -> Result<(), ModelError> {
+            writer.write(
+                path,
+                Event::Begin {
+                    kind: Compound::Record,
+                    members: Some(1),
+                },
+            )?;
+            let field = path.field("value");
+            writer.write(&field, Event::Field("value".into()))?;
+            writer.write(
+                &field,
+                Event::Scalar(Scalar::Temporal {
+                    kind: TemporalKind::LocalTime,
+                    text: self.0.into(),
+                }),
+            )?;
+            writer.write(path, Event::End)
+        }
+    }
+    let codec = Toml::new(Bounds {
+        max_model_bytes: 4_096,
+        ..Bounds::standard()
+    });
+    let long = format!("07:32:00.{}", "5".repeat(8_192));
+    let mut bytes = Vec::new();
+    let error = encode(&codec, &Time(&long), &mut bytes).unwrap_err();
+    assert!(matches!(error.kind(), ModelErrorKind::Storage(_)));
+    assert_eq!(error.path().unwrap(), [PathSegment::Field("value")]);
+    assert_eq!(bytes, b"");
+    encode(&codec, &Time("07:32:00.555"), &mut bytes).unwrap();
+    assert_eq!(bytes, b"\"value\" = 07:32:00.555\n");
+}

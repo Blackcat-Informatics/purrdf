@@ -10,6 +10,45 @@ the shared native RDF dataset. Scalar verbatim spans and maximal structure runs
 cover every byte, including comments, whitespace, CRLF, quotes and numeric
 spellings. Decoded semantic values remain separate from those original bytes.
 
+## Typed configurations
+
+Use `typed::Toml` with `purrdf_model::decode` and `purrdf_model::encode` to
+exchange a Rust model as TOML without a source IRI or vocabulary. This path
+uses the same TOML grammar, scalar validation and bounds as source analysis.
+It writes new TOML rather than reconstructing the original presentation.
+
+```rust
+use purrdf_model::{Decode, Encode, InputLimits, ModelError, Sink, decode, encode};
+use purrdf_toml::typed::Toml;
+
+fn load<'de, T: Decode<'de>>(input: &'de [u8]) -> Result<T, ModelError> {
+    decode(&Toml::default(), input, InputLimits { max_bytes: 64 * 1024 })
+}
+
+fn save(value: &impl Encode, output: &mut impl Sink) -> Result<(), ModelError> {
+    encode(&Toml::default(), value, output)
+}
+```
+
+Model fields use `typed::OffsetDateTime`, `LocalDateTime`, `LocalDate` or
+`LocalTime` for temporal values. Their validated text keeps every fractional
+digit and the distinction between local and offset values. Missing keys do
+not produce events. Default a missing field to `None` in the application
+mapping if absence is allowed. Encoding an absent option omits a record
+field. It rejects null array elements and map entries at their model paths.
+Empty tables and arrays retain their values.
+
+A standalone typed consumer uses `purrdf-model` and `purrdf-toml`. Apart from
+the model, the TOML crate keeps its direct dependencies on `purrdf-core`,
+`purrdf-hash`, `purrdf-lex` and `purrdf-xsd`. The transitive workspace
+dependencies are `purrdf-cdt`, `purrdf-deflate`, `purrdf-events`,
+`purrdf-iri` and `purrdf-stack`. The external normal dependencies are
+`regex`, `regex-automata` and `regex-syntax` through the core, and
+`libc` on Unix or `windows-sys` and `windows-link` on Windows through
+the stack crate. There are no build-dependency packages in this graph.
+
+## Exact source reconstruction
+
 ```rust
 use purrdf_toml::{Profile, SourceDocument, analyze, project, decode_document};
 
@@ -26,7 +65,7 @@ assert_eq!(restored.as_bytes(), source.bytes);
 ```
 
 The same API is available at `purrdf::toml`. `encode` combines analysis and
-projection. Every operation uses an explicit profile. `Profile::standard()`
+projection. Source analysis and reconstruction use an explicit profile. `Profile::standard()`
 deliberately selects the shipped `https://w3id.org/purrdf/toml#` vocabulary;
 `Profile::new` accepts a caller's name, version, vocabulary and resource bounds.
 Changing any profile field changes its identity and the derived document IRI.

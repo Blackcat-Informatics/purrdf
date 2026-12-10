@@ -211,7 +211,7 @@ deps = ["purrdf-core", "purrdf-hash", "purrdf-lex"]
 
 [[crate]]
 name = "purrdf-toml"
-deps = ["purrdf-core", "purrdf-hash", "purrdf-lex", "purrdf-xsd"]
+deps = ["purrdf-core", "purrdf-hash", "purrdf-lex", "purrdf-model", "purrdf-xsd"]
 
 [[crate]]
 name = "purrdf-yaml"

@@ -30,7 +30,8 @@ pub use describe::{
     VariantPayload,
 };
 pub use value::{
-    Compound, Decode, Encode, Event, ReadHint, Scalar, ValueReader, ValueWriter, VariantShape,
+    Compound, Decode, Encode, Event, ReadHint, Scalar, TemporalKind, ValueReader, ValueWriter,
+    VariantShape,
 };
 
 /// A borrowed cursor naming a value inside a model. Extending it does not

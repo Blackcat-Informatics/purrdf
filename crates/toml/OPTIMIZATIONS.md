@@ -27,6 +27,7 @@ Tuning guidance for the lossless TOML 1.1.0 codec. The contract is in the
 | Build RDF | `project(&document, &profile)`, or `encode` for analysis plus projection |
 | Resource bounds | `Profile::new(name, version, vocabulary, Bounds { .. })`; `Bounds::standard()` is 16 MiB input, 1,048,576 nodes, depth 256, 256 MiB retained model |
 | Verified read-back | `decode_document(&dataset, document.id(), &profile)` |
+| Typed configuration | Pass `typed::Toml` to `purrdf_model::decode` or `purrdf_model::encode` |
 
 ```rust,ignore
 use purrdf_toml::{Bounds, Profile, SourceDocument, Vocabulary, analyze};
@@ -62,6 +63,9 @@ Bounds are part of profile identity.
   suffices.
 - **No streaming interface.** The whole source is one slice, and the model
   holds every node.
+- **Typed encoding.** A flat value arena holds the model before keys are
+  sorted and table headers are placed. The emitter writes into the caller's
+  sink without keeping a second copy of the full TOML document.
 
 ## Trade-offs
 
