@@ -293,7 +293,7 @@ BANNED_ANY_EDGE: dict[str, str] = {
     "unsafe-libyaml": "purrdf_lex::yaml (the YAML 1.2 core-schema reader and writer)",
     "indexmap": "purrdf_lex::json::Object (members in document order)",
     "equivalent": "purrdf_lex::json::Object (members in document order)",
-    **dict.fromkeys(("rayon", "rayon-core", "crossbeam-deque", "crossbeam-epoch", "crossbeam-utils", "either"), "purrdf_par (the pool, chunk plans, join and the ordered sort)"), **dict.fromkeys(("anstream", "anstyle", "anstyle-parse", "anstyle-query", "anstyle-wincon", "clap", "clap_builder", "clap_derive", "clap_lex", "colorchoice", "is_terminal_polyfill", "once_cell_polyfill", "strsim", "utf8parse"), "purrdf-cli in-house command-line parser (crates/cli/src/args)"),
+    **dict.fromkeys(("rayon", "rayon-core", "crossbeam-deque", "crossbeam-epoch", "crossbeam-utils", "either"), "purrdf_par (the pool, chunk plans, join and the ordered sort)"), **dict.fromkeys(("anstream", "anstyle", "anstyle-parse", "anstyle-query", "anstyle-wincon", "clap", "clap_builder", "clap_derive", "clap_lex", "colorchoice", "is_terminal_polyfill", "once_cell_polyfill", "strsim", "utf8parse"), "purrdf-args in-house command-line parser (crates/args)"),
 }
 
 # Removed as a direct dependency of every workspace member, while a direct

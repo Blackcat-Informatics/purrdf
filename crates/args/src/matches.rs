@@ -14,7 +14,7 @@ use std::str::FromStr;
 /// built, so a build reports an error only when a declaration disagrees with the struct
 /// it builds.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ArgError(pub(crate) String);
+pub struct ArgError(pub String);
 
 impl fmt::Display for ArgError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -26,7 +26,7 @@ impl std::error::Error for ArgError {}
 
 /// An enumeration of values a command line names, each by a canonical name and optional
 /// aliases.
-pub(crate) trait ValueChoice: Sized + Copy {
+pub trait ValueChoice: Sized + Copy {
     /// The canonical names, in the order usage errors and help list them.
     const NAMES: &'static [&'static str];
 
@@ -61,7 +61,7 @@ pub(crate) fn check_choice<T: ValueChoice>(raw: &str) -> Result<(), String> {
 /// # Errors
 ///
 /// Returns the parser's own message when `raw` is not a number of type `T`.
-pub(crate) fn parse_number<T>(raw: &str) -> Result<T, String>
+pub fn parse_number<T>(raw: &str) -> Result<T, String>
 where
     T: FromStr,
     T::Err: fmt::Display,
@@ -72,9 +72,11 @@ where
 /// One supplied occurrence of an argument. `value` is `None` for a bare optional-value
 /// argument, a switch, or an occurrence with no value.
 #[derive(Debug)]
-pub(crate) struct Occurrence {
-    pub(crate) id: &'static str,
-    pub(crate) value: Option<OsString>,
+pub struct Occurrence {
+    /// The identifier of the argument this occurrence belongs to.
+    pub id: &'static str,
+    /// The value written, if any.
+    pub value: Option<OsString>,
 }
 
 /// What the command line said about one argument.
@@ -87,24 +89,23 @@ enum Slot<'a> {
 
 /// The occurrences one command received, in the order written.
 #[derive(Debug, Default)]
-pub(crate) struct Matches {
+pub struct Matches {
     occurrences: Vec<Occurrence>,
 }
 
 impl Matches {
     /// Wraps the occurrences a command received.
-    pub(crate) fn new(occurrences: Vec<Occurrence>) -> Self {
+    pub fn new(occurrences: Vec<Occurrence>) -> Self {
         Self { occurrences }
     }
 
     /// Every occurrence, in the order recorded.
-    #[cfg(test)]
-    pub(crate) fn occurrences(&self) -> &[Occurrence] {
+    pub fn occurrences(&self) -> &[Occurrence] {
         &self.occurrences
     }
 
     /// Whether the argument `id` was supplied at all.
-    pub(crate) fn flag(&self, id: &str) -> bool {
+    pub fn flag(&self, id: &str) -> bool {
         self.occurrences
             .iter()
             .any(|occurrence| occurrence.id == id)
@@ -145,7 +146,7 @@ impl Matches {
     /// # Errors
     ///
     /// Returns an error when `id` was not supplied or its value is not UTF-8.
-    pub(crate) fn string(&self, id: &str) -> Result<String, ArgError> {
+    pub fn string(&self, id: &str) -> Result<String, ArgError> {
         self.opt_string(id)?.ok_or_else(|| Self::missing(id))
     }
 
@@ -154,7 +155,7 @@ impl Matches {
     /// # Errors
     ///
     /// Returns an error when the value is not UTF-8.
-    pub(crate) fn opt_string(&self, id: &str) -> Result<Option<String>, ArgError> {
+    pub fn opt_string(&self, id: &str) -> Result<Option<String>, ArgError> {
         match self.slot(id) {
             Slot::Value(value) => Ok(Some(Self::text(value, id)?.to_owned())),
             Slot::Bare | Slot::Absent => Ok(None),
@@ -166,14 +167,14 @@ impl Matches {
     /// # Errors
     ///
     /// Returns an error when a value is not UTF-8.
-    pub(crate) fn strings(&self, id: &str) -> Result<Vec<String>, ArgError> {
+    pub fn strings(&self, id: &str) -> Result<Vec<String>, ArgError> {
         self.values(id)
             .map(|value| Self::text(value, id).map(str::to_owned))
             .collect()
     }
 
     /// An optional path value.
-    pub(crate) fn opt_path(&self, id: &str) -> Option<PathBuf> {
+    pub fn opt_path(&self, id: &str) -> Option<PathBuf> {
         match self.slot(id) {
             Slot::Value(value) => Some(PathBuf::from(value)),
             Slot::Bare | Slot::Absent => None,
@@ -185,7 +186,7 @@ impl Matches {
         clippy::option_option,
         reason = "the three states of an optional-value flag are the field type of the command structs"
     )]
-    pub(crate) fn opt_opt_path(&self, id: &str) -> Option<Option<PathBuf>> {
+    pub fn opt_opt_path(&self, id: &str) -> Option<Option<PathBuf>> {
         match self.slot(id) {
             Slot::Absent => None,
             Slot::Bare => Some(None),
@@ -198,7 +199,7 @@ impl Matches {
     /// # Errors
     ///
     /// Returns the parser's message when the value is not legal.
-    pub(crate) fn parsed<T>(
+    pub fn parsed<T>(
         &self,
         id: &str,
         parse: fn(&str) -> Result<T, String>,
@@ -214,7 +215,7 @@ impl Matches {
     /// # Errors
     ///
     /// Returns an error when `id` was not supplied or the parser refuses its value.
-    pub(crate) fn parsed_req<T>(
+    pub fn parsed_req<T>(
         &self,
         id: &str,
         parse: fn(&str) -> Result<T, String>,
@@ -227,7 +228,7 @@ impl Matches {
     /// # Errors
     ///
     /// Returns the parser's message for the first value it refuses.
-    pub(crate) fn parsed_vec<T>(
+    pub fn parsed_vec<T>(
         &self,
         id: &str,
         parse: fn(&str) -> Result<T, String>,
@@ -242,7 +243,7 @@ impl Matches {
     /// # Errors
     ///
     /// Returns an error when the value is not a legal name of `T`.
-    pub(crate) fn choice<T: ValueChoice>(&self, id: &str) -> Result<Option<T>, ArgError> {
+    pub fn choice<T: ValueChoice>(&self, id: &str) -> Result<Option<T>, ArgError> {
         self.parsed(id, choice_value::<T>)
     }
 
@@ -251,7 +252,7 @@ impl Matches {
     /// # Errors
     ///
     /// Returns an error when `id` was not supplied or the value is not a legal name of `T`.
-    pub(crate) fn choice_req<T: ValueChoice>(&self, id: &str) -> Result<T, ArgError> {
+    pub fn choice_req<T: ValueChoice>(&self, id: &str) -> Result<T, ArgError> {
         self.parsed_req(id, choice_value::<T>)
     }
 

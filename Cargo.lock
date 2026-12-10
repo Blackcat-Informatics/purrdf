@@ -145,6 +145,10 @@ name = "purrdf-alloc-probe"
 version = "5.1.2"
 
 [[package]]
+name = "purrdf-args"
+version = "5.1.2"
+
+[[package]]
 name = "purrdf-bench"
 version = "5.1.2"
 dependencies = [
@@ -192,6 +196,7 @@ dependencies = [
  "libc",
  "purrdf",
  "purrdf-alloc-probe",
+ "purrdf-args",
  "purrdf-core",
  "purrdf-deflate",
  "purrdf-entail",

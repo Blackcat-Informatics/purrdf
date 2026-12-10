@@ -10,7 +10,7 @@ use std::fmt;
 
 /// Why a command line was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum UsageKind {
+pub enum UsageKind {
     /// An option or stray argument the command does not declare.
     UnknownArgument {
         /// The argument as written, without any `=VALUE`.
@@ -91,11 +91,11 @@ pub(crate) enum UsageKind {
 
 /// A refused command line: the reason and the usage line of the command that refused it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct UsageError {
+pub struct UsageError {
     /// The reason.
-    pub(crate) kind: UsageKind,
+    pub kind: UsageKind,
     /// The usage line of the command that refused the line, empty when none applies.
-    pub(crate) usage: String,
+    pub usage: String,
 }
 
 /// Writes the legal values of a closed set on their own line.

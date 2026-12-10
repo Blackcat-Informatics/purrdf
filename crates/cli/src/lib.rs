@@ -89,7 +89,6 @@
 //!
 //! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/cli.html>
 
-mod args;
 mod argv_documents;
 mod canonical;
 mod cli;
@@ -129,6 +128,9 @@ mod source;
 mod update;
 mod validate;
 mod word_id;
+
+#[cfg(test)]
+mod round_trip;
 mod yaml_source;
 pub use source::RawReadError;
 pub use word_id::Failure as WordIdFailure;
@@ -165,14 +167,14 @@ pub struct CommandLineExit {
     pub stderr: String,
 }
 
-impl From<&args::Outcome> for CommandLineExit {
-    fn from(outcome: &args::Outcome) -> Self {
+impl From<&purrdf_args::Outcome> for CommandLineExit {
+    fn from(outcome: &purrdf_args::Outcome) -> Self {
         let (stdout, stderr) = match outcome {
-            args::Outcome::Help(text) | args::Outcome::Version(text) => {
+            purrdf_args::Outcome::Help(text) | purrdf_args::Outcome::Version(text) => {
                 (text.clone(), String::new())
             }
-            args::Outcome::HelpRequired(text) => (String::new(), text.clone()),
-            args::Outcome::Usage(error) => (String::new(), error.to_string()),
+            purrdf_args::Outcome::HelpRequired(text) => (String::new(), text.clone()),
+            purrdf_args::Outcome::Usage(error) => (String::new(), error.to_string()),
         };
         Self {
             status: outcome.exit_code(),
@@ -196,7 +198,7 @@ pub fn check_command_line(argv: &[std::ffi::OsString]) -> Result<(), CommandLine
 }
 
 /// Writes a parse outcome that ends the process and exits with its status.
-fn exit_on_outcome(outcome: &args::Outcome) -> ! {
+fn exit_on_outcome(outcome: &purrdf_args::Outcome) -> ! {
     let exit = CommandLineExit::from(outcome);
     print!("{}", exit.stdout);
     eprint!("{}", exit.stderr);

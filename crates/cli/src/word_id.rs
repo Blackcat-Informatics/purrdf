@@ -3,7 +3,7 @@
 
 //! Explicit full-ID conversion and bounded buffered record framing.
 
-use crate::args::{Arg, ArgError, Kind, Node, Parsed, Spec, Subcommands, ValueChoice, Variant};
+use purrdf_args::{Arg, ArgError, Kind, Node, Parsed, Spec, Subcommands, ValueChoice, Variant};
 use std::fmt;
 use std::io::{self, Read as _, Write as _};
 use std::path::PathBuf;

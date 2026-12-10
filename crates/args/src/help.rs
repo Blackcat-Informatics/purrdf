@@ -11,7 +11,7 @@
 //! longer than their summary, or choices with descriptions, renders `--help` with one
 //! block per argument; every other command renders both forms alike.
 
-use super::spec::{Arg, Kind, Spec};
+use crate::spec::{Arg, Kind, Spec};
 
 const INDENT: &str = "          ";
 

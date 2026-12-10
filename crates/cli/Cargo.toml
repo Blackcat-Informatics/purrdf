@@ -73,6 +73,9 @@ purrdf-validate = { workspace = true }
 purrdf-lex = { workspace = true }
 # Checked digest word identities use the zero-dependency native identity owner.
 purrdf-hash = { workspace = true }
+# The declarative argument parser the command tree is declared with; it reads no
+# environment and no filesystem, so the same arguments parse the same everywhere.
+purrdf-args = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The immutable-input authority's kernel path (`src/mmap.rs`): a read-only

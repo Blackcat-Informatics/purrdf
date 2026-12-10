@@ -1899,7 +1899,7 @@ names = ["^(rule|infer)_options$", "^run_rules_(dispatch|for_host)$"]
 [[job]]
 id = "command-line-arguments"
 summary = "Reading the `purrdf` command line: the table-driven parser, its help and version text and its typed usage errors"
-home = "purrdf_cli::args::parse"
+home = "purrdf_args::parse"
 entry_points = ["purrdf_cli::check_command_line"]
 spec = "the purrdf-cli argument contract in crates/cli/README.md: long options only, `--name VALUE` or `--name=VALUE`, optional values spelled only with `=`, the `--` terminator, one usage-error shape and exit status 2"
 vectors = [

@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! The `purrdf` command-line parser.
+//! The `purrdf` command-line parser, a leaf crate that reads no environment or filesystem.
+//!
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/args.html>
 //!
 //! Each command is declared once as data: a [`Spec`] of [`Arg`] declarations and, for a
 //! subcommand group, a list of [`Variant`]s. The same declaration drives the walk over
@@ -20,9 +22,7 @@ mod matches;
 mod parse;
 mod spec;
 
-pub(crate) use matches::{ArgError, ValueChoice, parse_number};
-pub(crate) use parse::{Meta, Outcome, parse};
-
-#[cfg(test)]
-mod round_trip;
-pub(crate) use spec::{Arg, Group, Kind, Node, Parsed, Spec, Subcommands, Variant};
+pub use error::{UsageError, UsageKind};
+pub use matches::{ArgError, Matches, Occurrence, ValueChoice, parse_number};
+pub use parse::{Meta, Outcome, parse, parse_spec};
+pub use spec::{Arg, Check, Group, Kind, Node, Parsed, Spec, Subcommands, Variant};

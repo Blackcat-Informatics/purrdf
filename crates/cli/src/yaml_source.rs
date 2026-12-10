@@ -3,12 +3,12 @@
 
 //! Raw source and N-Quads transport around the shared native YAML boundary.
 
-use crate::args::{Arg, ArgError, Kind, Parsed, Spec, Subcommands, Variant, parse_number};
 use crate::{
     canonical,
     error::{CliError, CliOutcome},
     sink, source,
 };
+use purrdf_args::{Arg, ArgError, Kind, Parsed, Spec, Subcommands, Variant, parse_number};
 use purrdf_core::RdfDiagnostic;
 use purrdf_validate::yaml_source as boundary;
 use std::path::{Path, PathBuf};

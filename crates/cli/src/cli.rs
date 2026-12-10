@@ -5,7 +5,7 @@
 //!
 //! One pipeline of subcommands ([`Command`]), with global document, geographic and
 //! explicit canonical-search policy/receipt flags. Each subcommand, option group and value
-//! enumeration is declared once in [`crate::args`]; the declaration drives parsing, `--help`
+//! enumeration is declared once in [`purrdf_args`]; the declaration drives parsing, `--help`
 //! and the legal values a usage error lists. The format / regime / results-format choices
 //! are [`ValueChoice`] implementations, and each choice carries a total conversion into its
 //! library counterpart.
@@ -96,7 +96,7 @@
 //! its patterns, so it carries no flag. Absent, every surface keeps the compatibility
 //! pattern engine.
 
-use crate::args::{
+use purrdf_args::{
     Arg, ArgError, Group, Kind, Node, Parsed, Spec, Subcommands, ValueChoice, Variant, parse_number,
 };
 use std::path::PathBuf;
@@ -278,7 +278,7 @@ Arg::new("geo_profile", Kind::Value, "PATH", "Strict version-one geographic prof
 }
 
 /// The identity of the `purrdf` command: its name, its version and its description.
-pub(crate) const META: crate::args::Meta = crate::args::Meta {
+pub(crate) const META: purrdf_args::Meta = purrdf_args::Meta {
     name: "purrdf",
     version: env!("CARGO_PKG_VERSION"),
     about: "PurRDF: convert, query, update, reason, decide entailment, decide consistency, \
@@ -290,7 +290,7 @@ pub(crate) const META: crate::args::Meta = crate::args::Meta {
 /// # Errors
 ///
 /// Returns the outcome that ends the process: help, version, or a usage error.
-pub(crate) fn parse_command_line() -> Result<Cli, crate::args::Outcome> {
+pub(crate) fn parse_command_line() -> Result<Cli, purrdf_args::Outcome> {
     let argv: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     parse_argv(&argv)
 }
@@ -300,8 +300,8 @@ pub(crate) fn parse_command_line() -> Result<Cli, crate::args::Outcome> {
 /// # Errors
 ///
 /// Returns the outcome that ends the process: help, version, or a usage error.
-pub(crate) fn parse_argv(argv: &[std::ffi::OsString]) -> Result<Cli, crate::args::Outcome> {
-    crate::args::parse::<Cli>(argv, &META)
+pub(crate) fn parse_argv(argv: &[std::ffi::OsString]) -> Result<Cli, purrdf_args::Outcome> {
+    purrdf_args::parse::<Cli>(argv, &META)
 }
 
 /// Where (if anywhere) the loss ledger should be surfaced — the decoded form of

@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+[package]
+name = "purrdf-args"
+description = "Declarative command-line argument parser for the PurRDF command: one data declaration drives parsing, help text and usage errors, over OsString arguments with no environment or filesystem access"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+keywords = ["command-line", "arguments", "parser"]
+categories = ["command-line-interface"]
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+# rlib-only, no dependencies: pure computation over caller-supplied OsString
+# arguments, so it builds for wasm32 and takes no part in a host's I/O.
+crate-type = ["rlib"]
+path = "src/lib.rs"
+name = "purrdf_args"

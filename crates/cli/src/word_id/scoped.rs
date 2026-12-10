@@ -4,7 +4,7 @@
 //! Restore the existing snapshot law and retain one native plan per operation.
 
 use super::{Command, Failure, Format, Lines, Refusals, digest, io, word_id, write_digest};
-use crate::args::{Arg, ArgError, Kind, Node, Parsed, ValueChoice};
+use purrdf_args::{Arg, ArgError, Kind, Node, Parsed, ValueChoice};
 use purrdf_core::{
     content_alias::{self, AliasScope, MappingRevision, Presentation, ScopeId},
     content_prefix::{BuildError, Length, PrefixPlan, ScopedReference},

@@ -18,12 +18,15 @@ Regenerate this reference with `make write-shared-job-homes`.
 - `counting-allocator` — `purrdf_alloc_probe::CountingAllocator`
   Additional entry points are `purrdf_alloc_probe::CurrentThreadWindow`, `purrdf_alloc_probe::WholeProcessWindow`, `purrdf_alloc_probe::Measurement`.
 
+## `purrdf-args`
+
+- `command-line-arguments` — `purrdf_args::parse`
+  Additional entry points are `purrdf_cli::check_command_line`.
+
 ## `purrdf-cli`
 
 - `cli-import-pairs` — `purrdf_cli::argv_documents::parse_import_pairs`
 - `cli-shared-stdin` — `purrdf_cli::argv_documents::refuse_shared_stdin`
-- `command-line-arguments` — `purrdf_cli::args::parse`
-  Additional entry points are `purrdf_cli::check_command_line`.
 
 ## `purrdf-core`
 

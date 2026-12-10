@@ -12,14 +12,14 @@
 
 use std::ffi::OsString;
 
-use super::error::{UsageError, UsageKind};
-use super::help;
-use super::matches::{Matches, Occurrence, lossy};
-use super::spec::{Arg, Kind, Node, Parsed, Spec};
+use crate::error::{UsageError, UsageKind};
+use crate::help;
+use crate::matches::{Matches, Occurrence, lossy};
+use crate::spec::{Arg, Kind, Node, Parsed, Spec};
 
 /// Where a parse ended without a command to run.
 #[derive(Debug)]
-pub(crate) enum Outcome {
+pub enum Outcome {
     /// `--help`: the text, written to standard output.
     Help(String),
     /// `--version`: the one version line, written to standard output.
@@ -33,7 +33,7 @@ pub(crate) enum Outcome {
 
 impl Outcome {
     /// The process exit status this outcome maps to: 0 for help and version, 2 for usage.
-    pub(crate) const fn exit_code(&self) -> i32 {
+    pub const fn exit_code(&self) -> i32 {
         match self {
             Self::Help(_) | Self::Version(_) => 0,
             Self::HelpRequired(_) | Self::Usage(_) => 2,
@@ -42,10 +42,14 @@ impl Outcome {
 }
 
 /// The identity of the root command: its name, its version and its one-line description.
-pub(crate) struct Meta {
-    pub(crate) name: &'static str,
-    pub(crate) version: &'static str,
-    pub(crate) about: &'static str,
+#[derive(Debug)]
+pub struct Meta {
+    /// The command name shown in usage lines.
+    pub name: &'static str,
+    /// The version line `--version` prints.
+    pub version: &'static str,
+    /// The one-line description shown in help.
+    pub about: &'static str,
 }
 
 /// One command on the path the walk has descended.
@@ -75,7 +79,7 @@ struct Walk<'a> {
 /// Returns [`Outcome::Help`] for `--help` and for a subcommand-bearing command given no
 /// arguments, [`Outcome::Version`] for `--version`, and [`Outcome::Usage`] for every
 /// refusal of the command line.
-pub(crate) fn parse<T: Node>(argv: &[OsString], meta: &Meta) -> Result<T, Outcome> {
+pub fn parse<T: Node>(argv: &[OsString], meta: &Meta) -> Result<T, Outcome> {
     let tree = parse_spec(argv, meta, &T::spec())?;
     T::build(&tree).map_err(|error| {
         Outcome::Usage(UsageError {
@@ -90,7 +94,7 @@ pub(crate) fn parse<T: Node>(argv: &[OsString], meta: &Meta) -> Result<T, Outcom
 /// # Errors
 ///
 /// Returns the same outcomes as [`parse`].
-pub(crate) fn parse_spec(argv: &[OsString], meta: &Meta, root: &Spec) -> Result<Parsed, Outcome> {
+pub fn parse_spec(argv: &[OsString], meta: &Meta, root: &Spec) -> Result<Parsed, Outcome> {
     let mut walk = Walk {
         meta,
         frames: vec![Frame {

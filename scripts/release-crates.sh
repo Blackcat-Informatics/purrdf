@@ -12,7 +12,7 @@
 # A crate present in one copy and absent from another is what made the preflight
 # necessary in the first place; there is now only one copy.
 #
-# `purrdf-python`, `purrdf-cli`, `purrdf-capi`, `purrdf-sparql-conformance`,
+# `purrdf-python`, `purrdf-args`, `purrdf-cli`, `purrdf-capi`, `purrdf-sparql-conformance`,
 # `purrdf-hash-conformance`, `purrdf-envelope-probe`,
 # `purrdf-bench`, `purrdf-shacl-conformance`, `wasm-link` and
 # `helper-census` are deliberately NOT here — see docs/RELEASE.md.

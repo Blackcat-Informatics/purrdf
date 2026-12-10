@@ -13,11 +13,9 @@
 
 use std::ffi::OsString;
 
+use purrdf_args::{Arg, Kind, Node, Occurrence, Parsed, Spec, parse_spec};
 use purrdf_testkit::prop::prelude::*;
 
-use super::matches::Occurrence;
-use super::parse::parse_spec;
-use super::spec::{Arg, Kind, Node, Parsed, Spec};
 use crate::cli::{Cli, META};
 
 /// Values an unconstrained argument may take: plain, spaced, hyphenated, numeric, empty and
