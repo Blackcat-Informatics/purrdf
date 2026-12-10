@@ -353,7 +353,7 @@ package/crate/binary identifiers are lowercase `purrdf`. See
 
 ## 6. Releases
 
-Tag-driven trusted publishing: `rust-v*` → crates.io (42 crates, ordered),
+Tag-driven trusted publishing: `rust-v*` → crates.io (in dependency order),
 `py-v*` → PyPI (`purrdf`). See [`docs/RELEASE.md`](./docs/RELEASE.md). Version
 is single-sourced in `[workspace.package]`. Eleven members never reach
 crates.io: `purrdf-args`, `purrdf-capi`, `purrdf-sparql-conformance`,

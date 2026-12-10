@@ -160,6 +160,26 @@ impl std::fmt::Display for PageFault {
 
 impl std::error::Error for PageFault {}
 
+impl purrdf_hash::error::StructuredError for PageFaultKind {
+    purrdf_hash::error_visit! {
+        Provider => "page-provider" {},
+        InvalidData => "page-invalid-data" {},
+        StaleGeneration { expected, actual } => "page-stale-generation" {
+            "expected" => Unsigned(u128::from(expected.0)), "actual" => Unsigned(u128::from(actual.0)),
+        },
+        Stopped(cause) => "page-stopped" { "cause" => Record(cause) },
+    }
+}
+
+impl purrdf_hash::error::StructuredError for PageFault {
+    purrdf_hash::error_visit! {
+        @record self { page, kind, message } => "page-fault" {
+            "page" => Unsigned(u128::from(self.page.0)),
+            "kind" => Record(&self.kind), "message" => Text(&self.message),
+        }
+    }
+}
+
 /// One atomic page-materialization result.
 ///
 /// `generation` certifies which immutable snapshot produced `dataset`; `byte_len`
@@ -252,6 +272,20 @@ pub trait PageProvider: Send + Sync {
 
     /// Materialize one page or return a typed operational failure.
     fn materialize(&self, page: PageId) -> Result<PageMaterialization, PageFault>;
+
+    /// Materialize one page for an operation-scoped view.
+    ///
+    /// Implementations with native read errors can override this method to
+    /// retain their original causes.
+    ///
+    /// # Errors
+    /// Returns the original operational fault if the page cannot be read.
+    fn materialize_fallible(
+        &self,
+        page: PageId,
+    ) -> Result<PageMaterialization, super::PagedQueryError> {
+        Ok(self.materialize(page)?)
+    }
 }
 
 /// The trivial reference provider: every page is already resident in memory.

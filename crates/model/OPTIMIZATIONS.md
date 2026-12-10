@@ -1,0 +1,23 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# Optimizations: purrdf-model
+
+## Current contract
+
+- A `ValueReader` can give the model borrowed text and bytes from the input.
+  An adapter that transforms the data can transfer owned storage in the
+  same events. Models exchange one event at a time, without a temporary tree.
+- `Sink::write_all_bytes` loops over short writes and retries interruptions
+  without allocating. It refuses a sink that reports more bytes than offered
+  with `InvalidData` rather than indexing past the slice.
+- Paths borrow their parent steps and do not allocate on descent. An error
+  captures an owned path through shared fallible storage. Structured
+  inspection borrows that path without rendering it.
+- A model that needs owned text takes the codec's owned value directly or
+  admits one copy of a borrowed value. Sequence mapping admits storage as
+  elements arrive rather than reserving a count claimed by the input.
+
+## Trade-offs
+
+- Model events are dynamically dispatched. A codec's storage and work costs
+  depend on its wire format and materialization policy.

@@ -222,13 +222,22 @@ impl IntVector {
     /// here.
     #[must_use]
     pub fn from_values(values: &[u64]) -> Self {
+        Self::try_from_values(values).expect("resident packed vector allocation")
+    }
+
+    /// Pack the values at their narrowest width, preserving allocation refusals.
+    ///
+    /// # Errors
+    /// Returns a packed layout overflow or allocator refusal.
+    pub(crate) fn try_from_values(
+        values: &[u64],
+    ) -> Result<Self, purrdf_lex::allocation::StorageError> {
         let mut vector = Self::with_width(bits_for(values.iter().copied().max().unwrap_or(0)));
-        let bits = values.len() as u64 * u64::from(vector.width);
-        vector.words.reserve_exact(bits.div_ceil(64) as usize);
+        vector.try_reserve(values.len())?;
         for &value in values {
             vector.push(value);
         }
-        vector
+        Ok(vector)
     }
 
     /// Append `value`.

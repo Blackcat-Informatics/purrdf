@@ -27,7 +27,11 @@ pub(crate) use generation_two::validate_v2_composites;
 pub use generation_two::{
     GtsDatasetReadError, GtsV2Dataset, GtsV2DatasetError, dataset_from_gts_v2_fold,
     dataset_from_gts_v2_fold_with_losses, has_gts_v2_opener, read_gts_dataset, read_gts_v2_dataset,
+    read_gts_v2_rdf_dataset,
 };
+
+mod segment_set;
+pub use segment_set::{PersistedSegmentSet, SegmentSetError, SegmentSetIndex, SegmentSource};
 
 mod shard_view;
 mod snapshot;

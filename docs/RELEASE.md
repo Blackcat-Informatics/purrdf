@@ -121,6 +121,7 @@ workflow, the bootstrap script and the crates.io preflight all source, and which
 - `purrdf-stack`
 - `purrdf-par`
 - `purrdf-lex`
+- `purrdf-model`
 - `purrdf-events`
 - `purrdf-iri`
 - `purrdf-xsd`
@@ -234,14 +235,13 @@ first tagged run can publish the complete workspace in dependency order.
    records; deleting a crate would undo the setup. Yank can be reversed with
    `cargo yank --undo --version 0.0.0 "$new_crate"`.
 
-### Bootstrap: complete (ledger empty)
+### Outstanding bootstrap: `purrdf-model`
 
-All 42 release crates have crates.io records, and each carries a Trusted
-Publisher entry and the *Require trusted publishing* lock. The strict public
-preflight verifies **Require trusted publishing** on every release record
-(`trustpub_only=true`). Publisher entries have no public read API; maintainer
-confirmation and registry locks are separate evidence. The release lane repeats
-the strict preflight before functional publication.
+One crate is in the release set above without a crates.io record.
+`purrdf-model` is the **seventh** crate in the publish order. Create its empty
+registry record and configure Trusted Publishing before cutting the release
+tag. The strict preflight verifies **Require trusted publishing** on every
+release record (`trustpub_only=true`).
 
 Each bootstrap record is an empty, dependency-free **0.0.0** version that
 exposes no runtime API. The bootstrap script never publishes a functional
@@ -364,7 +364,7 @@ git push origin rust-v0.1.5
 
 The workflow refuses before publication if any release crate lacks its record
 or publishing lock, or the bootstrap ledger has not been reconciled with the
-registry; see [bootstrap status](#bootstrap-complete-ledger-empty). It publishes
+registry; see [bootstrap status](#outstanding-bootstrap-purrdf-model). It publishes
 functional crates in the declared dependency order and skips a version already
 present. Retry failed jobs with `gh run rerun <run-id> --failed`. The publish job
 uses the artifact from the successful preparation job in the same run. Its own

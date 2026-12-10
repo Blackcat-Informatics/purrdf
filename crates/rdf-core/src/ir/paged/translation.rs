@@ -20,6 +20,7 @@
 //! automatically. It is NEVER a numeric offset remap — a page's local id space is
 //! meaningless outside that page (C0.8).
 
+use super::persist::{PartsCodecError, Reader, put_usize, put_varint};
 use super::summary::{PageSummary, SummaryDefect, SummarySealError};
 use crate::ir::{GlobalDictionary, GlobalTermId, RdfDataset, TermId};
 use purrdf_lex::allocation::StorageError;
@@ -246,5 +247,75 @@ impl PageTranslation {
     #[inline]
     pub(crate) fn summary(&self) -> &PageSummary {
         &self.summary
+    }
+
+    /// Append this translation and its summary in persisted form.
+    pub(super) fn encode(&self, out: &mut Vec<u8>) -> Result<(), PartsCodecError> {
+        put_usize(out, self.local_to_global.len())?;
+        for global in &self.local_to_global {
+            put_varint(out, global.index())?;
+        }
+        self.summary.encode(out)
+    }
+
+    /// Read a translation written by [`Self::encode`] against a dictionary of
+    /// `dictionary_len` terms. The reverse table is rebuilt, so only the forward
+    /// map and the summary are stored.
+    pub(super) fn decode(
+        reader: &mut Reader<'_>,
+        dictionary_len: u64,
+    ) -> Result<Self, PartsCodecError> {
+        let count = reader.count()?;
+        let mut local_to_global = Vec::new();
+        local_to_global
+            .try_reserve_exact(count)
+            .map_err(|_| StorageError::AllocationFailed)?;
+        let mut global_to_local = Vec::new();
+        global_to_local
+            .try_reserve_exact(count)
+            .map_err(|_| StorageError::AllocationFailed)?;
+        let mut order_preserving = true;
+        for i in 0..count {
+            let index = reader.varint()?;
+            if index >= dictionary_len {
+                return Err(PartsCodecError::Malformed(
+                    "a translation names a term outside the dictionary",
+                ));
+            }
+            let global = GlobalTermId::checked_from_index(index)
+                .ok_or(PartsCodecError::Malformed("translation id out of range"))?;
+            let local = u32::try_from(i)
+                .ok()
+                .and_then(|i| TermId::from_index(i).ok())
+                .ok_or(PartsCodecError::Malformed(
+                    "page term index exceeds the id space",
+                ))?;
+            order_preserving = order_preserving
+                && local_to_global
+                    .last()
+                    .is_none_or(|&previous| previous < global);
+            local_to_global.push(global);
+            global_to_local.push((global, local));
+        }
+        if !order_preserving {
+            global_to_local.sort_unstable_by_key(|&(g, _)| g);
+        }
+        if global_to_local
+            .windows(2)
+            .any(|pair| pair[0].0 == pair[1].0)
+        {
+            return Err(PartsCodecError::Malformed(
+                "a translation maps two page terms to one global term",
+            ));
+        }
+        let summary = PageSummary::decode(reader, count)?;
+        Ok(Self {
+            identity: Arc::new(()),
+            statistics_bundle: None,
+            local_to_global: local_to_global.into_boxed_slice(),
+            order_preserving,
+            global_to_local: global_to_local.into_boxed_slice(),
+            summary: Arc::new(summary),
+        })
     }
 }
