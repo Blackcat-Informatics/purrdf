@@ -150,11 +150,7 @@ pub struct SegmentSetIndex {
     scopes: u64,
 }
 
-impl Default for SegmentSetIndex {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+purrdf_hash::default_from_new!(SegmentSetIndex);
 
 impl SegmentSetIndex {
     /// An index of no segments.

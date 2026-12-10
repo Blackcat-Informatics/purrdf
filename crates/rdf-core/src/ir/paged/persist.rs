@@ -58,12 +58,16 @@ impl std::error::Error for PartsCodecError {
 }
 
 impl From<StorageError> for PartsCodecError {
+    /// Wraps a storage refusal as [`Self::Storage`], keeping its typed cause.
     fn from(error: StorageError) -> Self {
         Self::Storage(error)
     }
 }
 
 impl From<PackBitsError> for PartsCodecError {
+    /// Maps a packed-bit decoding refusal onto the parts codec: a truncated stream
+    /// stays [`Self::Truncated`], a malformed one keeps its reason, and a storage
+    /// failure keeps its typed cause.
     fn from(error: PackBitsError) -> Self {
         match error {
             PackBitsError::Truncated { .. } => Self::Truncated,
