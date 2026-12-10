@@ -71,6 +71,7 @@ SPDX-License-Identifier: CC-BY-4.0
   - [purrdf-args](guides/crates/args.md)
   - [purrdf-bench](guides/crates/bench.md)
   - [purrdf-cdt](guides/crates/cdt.md)
+  - [purrdf-capnp](guides/crates/capnp.md)
   - [purrdf-cli](guides/crates/cli.md)
   - [purrdf-columnar](guides/crates/columnar.md)
   - [purrdf-conformance-kit](guides/crates/conformance-kit.md)

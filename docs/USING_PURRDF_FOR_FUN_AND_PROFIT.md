@@ -67,6 +67,7 @@ what it uses.
 | Build, canonicalize and hash an RDF graph | [`purrdf-core`](#purrdf-core) |
 | Convert between Turtle, TriG, N-Triples, N-Quads, RDF/XML and JSON-LD | [`purrdf-rdf`](#purrdf-rdf) |
 | Ship a graph as Parquet or as a signed append-only file | [`purrdf-columnar`](#purrdf-columnar), [`purrdf-gts`](#purrdf-gts) |
+| Exchange typed RDF 1.2 terms and datasets in Cap’n Proto messages | [`purrdf-capnp`](#purrdf-capnp) |
 | Run SPARQL and write its results | [`purrdf-sparql-algebra`](#purrdf-sparql-algebra), [`purrdf-sparql-eval`](#purrdf-sparql-eval), [`purrdf-sparql-results`](#purrdf-sparql-results) |
 | Validate data against shapes | [`purrdf-shapes`](#purrdf-shapes), [`purrdf-shex`](#purrdf-shex), [`purrdf-validate`](#purrdf-validate) |
 | Run rules or reason over an ontology | [`purrdf-datalog`](#purrdf-datalog), [`purrdf-entail`](#purrdf-entail) |
@@ -331,6 +332,26 @@ existing JSON, YAML, CBOR and XML grammars.
 
 
 ## Formats and containers
+
+### `purrdf-capnp`
+
+**What it is.** An RDF 1.2 term and dataset boundary for Cap’n Proto.
+
+**Why use it.** Inspect terms while a message still owns the text, import
+into a native dataset, or write to a builder without producing owned term
+trees. The flat table shares repeated term references.
+
+**Its job inside PurRDF.** Supplies a portable schema and an adapter for
+independently generated nested term representations. The native builder
+validates the result. The crate does not define RPC or a queryable snapshot.
+
+**Outside PurRDF.** Use [the transport guide](../crates/capnp/README.md) to
+choose a borrowed, owned or direct builder operation.
+
+**Pairs with.** [`purrdf-core`](#purrdf-core) for native dataset builders
+and borrowed views.
+
+**Performance page.** [OPTIMIZATIONS](../crates/capnp/OPTIMIZATIONS.md)
 
 ### `purrdf-gts`
 
