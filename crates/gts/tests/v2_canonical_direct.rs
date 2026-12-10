@@ -6,11 +6,11 @@
 
 use std::borrow::Cow;
 
-use purrdf_core::canonical_labelling::{LabellingCapacity, Limit};
+use purrdf_core::canonical_labelling::{LabellingCapacity, Limit, LoweringRefusal};
 use purrdf_gts::v2::{
-    CanonicalBlob, CompactionOutcome, FrameCompression, Line, RdfFold, ReadCapacity, ReadGraph,
-    ReferenceFold, SegmentWriteError, SegmentWriter, Term, ValueName, compact, read,
-    write_canonical_segment, write_rdf_segment,
+    CanonicalBlob, CompactionOutcome, CompactionStop, ContentLabellingRefusal, FrameCompression,
+    Line, RdfFold, ReadCapacity, ReadGraph, ReferenceFold, SegmentWriteError, SegmentWriter, Term,
+    ValueName, compact, read, write_canonical_segment, write_rdf_segment,
 };
 
 fn fold(rows: u32) -> RdfFold {
@@ -60,18 +60,94 @@ fn direct_canonical_output_equals_write_read_compact_at_the_reference_level() {
     let ReadGraph::Second(source) = read(&segment, ReadCapacity::default()).unwrap() else {
         panic!("the plain segment reads as GTS v2 generation 2");
     };
-    let compacted = compact(
-        &source,
-        None,
-        Limit::new(u64::MAX),
-        &mut LabellingCapacity::new(u64::MAX, u64::MAX),
-        Vec::new(),
-    )
-    .unwrap();
+    let limit = Limit::new(u64::MAX);
+    let mut file_only = LabellingCapacity::new(u64::MAX, u64::MAX);
+    assert!(
+        source
+            .label_content(limit, &mut file_only)
+            .unwrap()
+            .is_some()
+    );
+    let one_pass = file_only.total();
+    let mut exact = LabellingCapacity::new(u64::MAX, one_pass);
+    let compacted = compact(&source, None, limit, &mut exact, Vec::new()).unwrap();
     let CompactionOutcome::Written(pipeline) = compacted.outcome else {
         panic!("the plain fold compacts");
     };
+    assert_eq!(exact.total(), one_pass);
     assert_eq!(direct(&fold, 12), pipeline);
+
+    let mut insufficient = LabellingCapacity::new(u64::MAX, one_pass.checked_sub(1).unwrap());
+    let mut untouched = Vec::new();
+    let refused = compact(&source, None, limit, &mut insufficient, &mut untouched).unwrap();
+    assert!(matches!(
+        refused.outcome,
+        CompactionOutcome::Stopped(CompactionStop::Labelling(
+            ContentLabellingRefusal::Lowering(LoweringRefusal::Weight { .. })
+        ))
+    ));
+    assert_eq!(untouched, [] as [u8; 0]);
+
+    // Read reports still debit the own fold and the file fold separately.
+    let mut report_capacity = LabellingCapacity::new(u64::MAX, one_pass);
+    let report = source.label_read(limit, &mut report_capacity).unwrap();
+    assert_eq!(report.segments.len(), 1);
+    assert!(matches!(&report.segments[0].content_digest, Ok(Some(_))));
+    assert!(matches!(
+        report.file,
+        Err(ContentLabellingRefusal::Lowering(
+            LoweringRefusal::Weight { .. }
+        ))
+    ));
+}
+
+#[test]
+fn a_skipped_second_segment_does_not_admit_single_segment_compaction() {
+    let input = include_bytes!("fixtures/v2/P1/links-unavailable-lineage-not-compared.bin");
+    let ReadGraph::Second(source) = read(input, ReadCapacity::default()).unwrap() else {
+        panic!("the fixture reads as GTS v2");
+    };
+    assert_eq!(source.segment_extents().count(), 2);
+    assert_eq!(source.skipped_segments.len(), 1);
+    assert_own_fold_charge_precedes_file(&source);
+}
+
+#[test]
+fn an_omitted_binding_does_not_admit_single_segment_compaction() {
+    let input = include_bytes!("fixtures/v2/P3/bindings-forward-reference.bin");
+    let ReadGraph::Second(source) = read(input, ReadCapacity::default()).unwrap() else {
+        panic!("the fixture reads as GTS v2");
+    };
+    assert_eq!(source.segment_extents().count(), 1);
+    assert_eq!(source.left_out, 0);
+    assert!(
+        source
+            .reference_findings
+            .iter()
+            .any(|finding| finding.forward_reference),
+    );
+    assert_own_fold_charge_precedes_file(&source);
+}
+
+fn assert_own_fold_charge_precedes_file(source: &purrdf_gts::v2::RdfGraph<'_>) {
+    let limit = Limit::new(u64::MAX);
+    let mut file_only = LabellingCapacity::new(u64::MAX, u64::MAX);
+    assert!(
+        source
+            .label_content(limit, &mut file_only)
+            .unwrap()
+            .is_some()
+    );
+    let mut exact = LabellingCapacity::new(u64::MAX, file_only.total());
+    let mut sink = Vec::new();
+    let report = compact(source, None, limit, &mut exact, &mut sink).unwrap();
+    assert!(matches!(
+        report.outcome,
+        CompactionOutcome::Stopped(CompactionStop::Labelling(
+            ContentLabellingRefusal::Lowering(LoweringRefusal::Weight { .. })
+        ))
+    ));
+    assert_eq!(sink, [] as [u8; 0]);
 }
 
 #[test]

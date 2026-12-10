@@ -24,7 +24,10 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   `DeltaDatasetView` sharing the base dictionary and indexes; only added rows
   are frozen.
 - **Digest without a document.** `try_canonical_digest_view` hashes the canonical
-  line sequence with the document never built.
+  line sequence with the document never built. For an already folded input,
+  `canonical_labelling::digest_fold` returns placements and a canonical digest.
+  It sorts line ordinals and reuses one encoding buffer instead of keeping
+  every expanded canonical line.
 - **Relabel and flatten a view in place.** `canonical_relabel_view` labels and
   rewrites any `DatasetView`, and `flat_default_graph_quads_view` streams its flat
   value quads, with no frozen copy of the view first. `canonical_relabel` and

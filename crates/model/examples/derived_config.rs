@@ -381,11 +381,26 @@ fn tag_metadata_preserves_variant_payload_shape() -> Result<(), ModelError> {
         } else {
             12
         },
-        Comparison = if 1 < 2 { 13 } else { 14 },
+        Comparison = if (1_u8,).0 < 2 { 13 } else { 14 },
         Matched = match <Pair<u8, u16> as Discriminant>::VALUE {
             3 => 15,
             _ => 16,
         },
+        Range = match ..<Pair<u8, u16> as Discriminant>::VALUE {
+            core::ops::RangeTo { end: 3 } => 17,
+            _ => 18,
+        },
+        InclusiveRange = match ..=<Pair<u8, u16> as Discriminant>::VALUE {
+            core::ops::RangeToInclusive { end: 3 } => 19,
+            _ => 20,
+        },
+    }
+    #[derive(Model)]
+    #[model(crate = crate::renamed_runtime)]
+    #[repr(u8)]
+    enum CastComparison {
+        Within = if 1_u16 as u8 <= 2 { 1 } else { 2 },
+        After = 3,
     }
     #[derive(Model)]
     #[model(crate = crate::renamed_runtime, tag = "kind")]
@@ -430,10 +445,21 @@ fn tag_metadata_preserves_variant_payload_shape() -> Result<(), ModelError> {
     ));
     assert!(matches!(
         External::describe().shape,
-        Shape::Enum([_, _, _, _, _, _])
+        Shape::Enum([_, _, _, _, _, _, _, _])
+    ));
+    assert!(matches!(
+        CastComparison::describe().shape,
+        Shape::Enum([_, _])
     ));
     Ok(())
 }
+
+#[cfg(test)]
+#[allow(
+    non_upper_case_globals,
+    reason = "exercise a caller-module constant with a generated binding name"
+)]
+const __model__reader: usize = 0;
 
 #[test]
 fn derive_preserves_caller_default_paths_and_const_names() -> Result<(), ModelError> {
@@ -468,7 +494,8 @@ fn derive_preserves_caller_default_paths_and_const_names() -> Result<(), ModelEr
         },
         Event::End,
     ];
-    let port = Port::<0, 1>::decode(&ModelPath::root(), &mut EventInput(input.into_iter()))?;
+    let port =
+        Port::<__model__reader, 1>::decode(&ModelPath::root(), &mut EventInput(input.into_iter()))?;
     assert_eq!(port.0, 17);
     assert!(port.1);
     ::core::result::Result::Ok(())

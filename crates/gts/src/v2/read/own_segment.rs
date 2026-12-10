@@ -180,6 +180,35 @@ impl<'a> OwnSegment<'a> {
 }
 
 impl RdfGraph<'_> {
+    /// The only walked segment covers the complete original file fold.
+    pub(in crate::v2) fn has_single_unreplayed_fold(&self) -> bool {
+        let [segment] = self.own_segments.0.as_slice() else {
+            return false;
+        };
+        // The initial replay checkpoint has no earlier definitions to exclude.
+        // Exact byte and wire coverage rule out any separately walked material.
+        segment.ordinal == 0
+            && matches!(segment.reach, ResyncReach::Walked)
+            && segment.opener.start == 0
+            && self
+                .state_source
+                .input()
+                .is_some_and(|input| segment.end == input.len())
+            && segment.wire == (0..self.frame_wire.len())
+            && segment.wire == (0..self.ordinary_folds.len())
+            && self.labelling_size() == Some(segment.size)
+            && self.skipped_segments.is_empty()
+            && self.left_out == 0
+            && self.first_content_omission.is_none()
+            && self.annotation_width_offset.is_none()
+            && self.item_refusal.is_none()
+            && self.source_read_failure().is_none()
+            && self.framing_tail.is_none()
+            && self.resynchronizations.is_empty()
+            && self.parity_recoveries.is_empty()
+            && self.recovery_refusal.is_none()
+    }
+
     /// P7 segment ordinals and byte ranges in file order, including unreadable
     /// openers. Torn bytes and the suffix left unread at the item limit are
     /// excluded. Undelimitable regions within a segment are included.
