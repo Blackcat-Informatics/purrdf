@@ -2,15 +2,30 @@
 
 # Optimizing purrdf-model-derive
 
+## Automatic
+
 The derive runs on the compiler host. It scans compiler token trees and emits
 model implementations without a third-party parsing or quotation package.
 The macro's parser and emitter are not part of the application binary.
 
+## Opt-in
+
+The derive has no optimization switches.
+
+## Maximum throughput
+
 Generated record decoders keep typed field slots and consume each accepted
-field directly from the adapter. A flattened child writes into the same
-stream and receives fields routed by their names without a document tree.
-Flattened names are checked for ambiguity before the mapping starts. Ordinary
-records do not perform that runtime check because declaration-level names
-are checked by the macro.
+field directly from the adapter. Ordinary records rely on the macro's
+declaration-level name check and do not repeat it at runtime.
+
+## Minimum memory
+
+A flattened child writes into the same stream and receives fields routed by
+their names without an intermediate document tree.
+
+## Trade-offs
+
+Flattened names are checked for ambiguity before the mapping starts. Checking
+each spelling can visit multiple child records without retaining a name table.
 
 See the [runtime guide](../model/OPTIMIZATIONS.md) for value and path costs.

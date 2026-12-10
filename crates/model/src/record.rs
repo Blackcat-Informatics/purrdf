@@ -46,7 +46,8 @@ pub trait EncodeRecord: Encode + RecordNames {
     /// Emit only the field names and values, without opening or closing a record.
     ///
     /// # Errors
-    /// Propagate value, format, and sink errors at their model paths.
+    /// Refuse ambiguous record names before emitting any fields. Propagate
+    /// value, format, and sink errors at their model paths.
     fn encode_fields(
         &self,
         path: &ModelPath<'_>,

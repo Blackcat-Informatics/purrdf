@@ -13,7 +13,7 @@ use renamed_runtime::{
     ReadHint, Scalar, Shape, ValueReader, ValueWriter, VariantShape,
 };
 #[cfg(test)]
-use renamed_runtime::{PathSegment, RecordMember, VariantPayload};
+use renamed_runtime::{EncodeRecord, PathSegment, RecordMember, VariantPayload};
 
 /// Application configuration with borrowed labels and typed service limits.
 #[derive(Debug, Model, PartialEq)]
@@ -98,6 +98,8 @@ impl<'de, I: Iterator<Item = Event<'de>>> ValueReader<'de> for EventInput<I> {
 
 #[derive(Default)]
 struct Output {
+    #[cfg(test)]
+    events: usize,
     fields: Vec<String>,
     variants: Vec<(String, EnumTag)>,
     numbers: Vec<u128>,
@@ -105,6 +107,10 @@ struct Output {
 
 impl ValueWriter for Output {
     fn write(&mut self, _: &ModelPath<'_>, event: Event<'_>) -> Result<(), ModelError> {
+        #[cfg(test)]
+        {
+            self.events += 1;
+        }
         match event {
             Event::Field(name) => self.fields.push(name.into_owned()),
             Event::Begin {
@@ -256,7 +262,7 @@ fn flattened_name_collisions_refuse_before_field_values() {
     #[derive(Debug, Model)]
     #[model(crate = crate::renamed_runtime)]
     struct Child {
-        #[model(alias = "shared")]
+        #[model(alias = "sh\u{61}r\x65d")]
         separate: bool,
     }
     #[derive(Debug, Model)]
@@ -278,7 +284,17 @@ fn flattened_name_collisions_refuse_before_field_values() {
         child: Child { separate: false },
     };
     assert!(value.encode(&ModelPath::root(), &mut writer).is_err());
-    assert!(writer.fields.is_empty());
+    assert!(
+        value
+            .encode_fields(&ModelPath::root(), &mut writer)
+            .is_err()
+    );
+    assert_eq!(writer.events, 0);
+    value
+        .child
+        .encode_fields(&ModelPath::root(), &mut writer)
+        .expect("the child alone has unambiguous names");
+    assert_eq!(writer.fields, ["separate"]);
 
     #[derive(Model)]
     #[model(crate = crate::renamed_runtime, tag = "shared")]
@@ -307,8 +323,8 @@ fn nested_positional_types_keep_where_clauses_and_default_the_omitted_tail()
     #[derive(Model)]
     #[model(crate = crate::renamed_runtime)]
     struct Positions<F, const N: usize>(
-        Vec<Vec<u32>>,
-        #[model(skip)] PhantomData<(F, [u8; N])>,
+        pub(crate) Vec<Vec<u32>>,
+        #[model(skip)] pub (PhantomData<F>, PhantomData<[u8; N]>),
         #[model(default)] Option<u8>,
     )
     where
@@ -334,19 +350,30 @@ fn nested_positional_types_keep_where_clauses_and_default_the_omitted_tail()
         &mut EventInput(input.into_iter()),
     )?;
     assert_eq!(actual.0, [vec![9]]);
-    let PhantomData = actual.1;
+    let (PhantomData, PhantomData) = actual.1;
     assert!(actual.2.is_none());
     Ok(())
 }
 
 #[test]
 fn tag_metadata_preserves_variant_payload_shape() -> Result<(), ModelError> {
+    trait Discriminant {
+        const VALUE: u8;
+        type Repr;
+    }
+    struct Pair<L, R>(PhantomData<(L, R)>);
+    impl Discriminant for Pair<u8, u16> {
+        const VALUE: u8 = 3;
+        type Repr = u8;
+    }
+    type Repr<L, R> = <Pair<L, R> as Discriminant>::Repr;
     #[derive(Model)]
     #[model(crate = crate::renamed_runtime)]
     #[repr(u8)]
     enum External {
-        Lower = 1 << 2,
+        Lower = 1 + <Pair<u8, u16> as Discriminant>::VALUE,
         Upper = 1 << 3,
+        Cast = 9_u16 as Repr<u8, u16>,
     }
     #[derive(Model)]
     #[model(crate = crate::renamed_runtime, tag = "kind")]
@@ -389,26 +416,33 @@ fn tag_metadata_preserves_variant_payload_shape() -> Result<(), ModelError> {
         External::decode(&path, &mut reader)?,
         External::Upper
     ));
-    assert!(matches!(External::describe().shape, Shape::Enum([_, _])));
+    assert!(matches!(External::describe().shape, Shape::Enum([_, _, _])));
     Ok(())
 }
 
 #[test]
 fn projection_bounds_attach_to_mapped_fields_not_type_or_lifetime_markers() -> Result<(), ModelError>
 {
-    trait Source {
-        type Item;
+    mod upstream {
+        pub(crate) trait Source {
+            type Item;
+        }
+        pub(crate) type Projected<T> = <T as Source>::Item;
     }
     struct Unmapped;
-    impl Source for Unmapped {
+    impl upstream::Source for Unmapped {
         type Item = String;
     }
     #[derive(Model)]
     #[model(crate = crate::renamed_runtime)]
-    struct Projected<'marker, r#T: Source> {
-        value: r#T::Item,
+    #[allow(
+        non_camel_case_types,
+        reason = "exercise an authored runtime alias collision"
+    )]
+    struct Projected<'marker, __purrdf_model: upstream::Source> {
+        value: upstream::Projected<__purrdf_model>,
         #[model(skip)]
-        _marker: PhantomData<&'marker r#T>,
+        _marker: PhantomData<&'marker __purrdf_model>,
     }
     let short = String::from("borrowed source for an owned output");
     let input = [record::<1>(), field("value"), text(&short), Event::End];
@@ -416,6 +450,62 @@ fn projection_bounds_attach_to_mapped_fields_not_type_or_lifetime_markers() -> R
         Projected::decode(&ModelPath::root(), &mut EventInput(input.into_iter()))?;
     assert_eq!(decoded.value, short);
     Ok(())
+}
+
+#[test]
+fn generated_names_do_not_shadow_the_model_or_its_field_type() -> Result<(), ModelError> {
+    #[derive(Model)]
+    #[model(crate = crate::renamed_runtime)]
+    struct PurrdfRecordState(bool);
+    #[derive(Model)]
+    #[model(crate = crate::renamed_runtime)]
+    #[allow(
+        non_camel_case_types,
+        reason = "exercise an authored runtime alias collision"
+    )]
+    struct __purrdf_model {
+        state: PurrdfRecordState,
+    }
+
+    let input = [
+        record::<1>(),
+        field("state"),
+        Event::Begin {
+            kind: Compound::Newtype,
+            members: Some(1),
+        },
+        Event::Scalar(Scalar::Bool(true)),
+        Event::End,
+        Event::End,
+    ];
+    let decoded = __purrdf_model::decode(&ModelPath::root(), &mut EventInput(input.into_iter()))?;
+    assert!(decoded.state.0);
+    Ok(())
+}
+
+#[cfg(test)]
+mod recursive_declarations {
+    use super::{Describe, Model, Shape};
+
+    #[derive(Model)]
+    #[model(crate = crate::renamed_runtime)]
+    #[allow(
+        unused_qualifications,
+        reason = "exercise the qualified recursive form"
+    )]
+    struct Tree<T> {
+        value: T,
+        children: Vec<Self>,
+        later: Vec<self::Tree<T>>,
+    }
+
+    #[test]
+    fn recursive_paths_do_not_create_cyclic_mapping_bounds() {
+        assert!(matches!(
+            Tree::<u8>::describe().shape,
+            Shape::Record([_, _, _])
+        ));
+    }
 }
 
 #[test]

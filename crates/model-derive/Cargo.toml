@@ -17,5 +17,8 @@ categories = ["encoding", "rust-patterns"]
 [lib]
 proc-macro = true
 
+[dependencies]
+purrdf-hash.workspace = true
+
 [lints]
 workspace = true

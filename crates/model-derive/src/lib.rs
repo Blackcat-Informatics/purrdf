@@ -8,7 +8,7 @@
 mod emit;
 mod parse;
 
-use proc_macro::{Delimiter, Group, Ident, Literal, Punct, Spacing, Span, TokenStream, TokenTree};
+use proc_macro::{Delimiter, Group, Literal, Span, TokenStream, TokenTree};
 
 #[derive(Debug)]
 struct Diagnostic {
@@ -32,15 +32,16 @@ impl Diagnostic {
             TokenStream::from(TokenTree::Literal(message)),
         );
         group.set_span(self.span);
-        let mut bang = Punct::new('!', Spacing::Alone);
-        bang.set_span(self.span);
-        [
-            TokenTree::Ident(Ident::new("compile_error", self.span)),
-            TokenTree::Punct(bang),
-            TokenTree::Group(group),
-        ]
-        .into_iter()
-        .collect()
+        "::core::compile_error!"
+            .parse::<TokenStream>()
+            .expect("literal Rust macro path")
+            .into_iter()
+            .map(|mut token| {
+                token.set_span(self.span);
+                token
+            })
+            .chain([TokenTree::Group(group)])
+            .collect()
     }
 }
 

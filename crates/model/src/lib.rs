@@ -53,6 +53,8 @@ pub use purrdf_lex::allocation::StorageError;
 ///
 /// ```compile_fail
 /// use purrdf_model::Model;
+/// macro_rules! compile_error { ($($token:tt)*) => {} }
+/// compile_error!("caller macro does not report an error");
 /// #[derive(Model)]
 /// struct Record { #[model(unknown)] field: bool }
 /// ```

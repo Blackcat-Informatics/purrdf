@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-use proc_macro::{Delimiter, Group, Span, TokenStream, TokenTree};
+use std::collections::BTreeSet;
+
+use proc_macro::{Delimiter, Group, Spacing, Span, TokenStream, TokenTree};
+use purrdf_hash::hex::nibble;
 
 use crate::Diagnostic;
 
@@ -12,6 +15,7 @@ pub(crate) struct Item {
     pub(crate) attributes: Attributes,
     pub(crate) generics: Generics,
     pub(crate) body: Body,
+    pub(crate) identifiers: BTreeSet<String>,
 }
 
 pub(crate) enum Body {
@@ -85,6 +89,8 @@ struct Attribute {
 }
 
 pub(crate) fn parse(input: TokenStream) -> Result<Item> {
+    let mut identifiers = BTreeSet::new();
+    collect_identifiers(input.clone(), &mut identifiers);
     let tokens: Vec<_> = input.into_iter().collect();
     let (attrs, offset) = take_attributes(&tokens)?;
     let tokens = visibility(&tokens[offset..]);
@@ -106,6 +112,7 @@ pub(crate) fn parse(input: TokenStream) -> Result<Item> {
     };
     let name = identifier(name)?;
     let attributes = attributes(&attrs, context)?;
+    collect_path_identifiers(&attributes, &mut identifiers);
     let (mut generics, tail) = generics(tail)?;
     let body = match context {
         Context::Enum => {
@@ -157,12 +164,60 @@ pub(crate) fn parse(input: TokenStream) -> Result<Item> {
         }
         _ => return Err(Diagnostic::new(keyword.span(), "invalid Model declaration")),
     };
+    match &body {
+        Body::Struct(fields) => collect_field_path_identifiers(fields, &mut identifiers),
+        Body::Enum(variants) => {
+            for variant in variants {
+                collect_field_path_identifiers(&variant.fields, &mut identifiers);
+            }
+        }
+    }
     Ok(Item {
         name,
         attributes,
         generics,
         body,
+        identifiers,
     })
+}
+
+fn collect_field_path_identifiers(fields: &Fields, names: &mut BTreeSet<String>) {
+    if let Fields::Tuple(fields) | Fields::Record(fields) = fields {
+        for field in fields {
+            collect_path_identifiers(&field.attributes, names);
+        }
+    }
+}
+
+fn collect_path_identifiers(attrs: &Attributes, names: &mut BTreeSet<String>) {
+    let default = match &attrs.default {
+        Some(DefaultValue::Function(path)) => Some(path),
+        _ => None,
+    };
+    for path in [&attrs.crate_path, &attrs.with]
+        .into_iter()
+        .filter_map(Option::as_ref)
+        .chain(default)
+    {
+        // String-valued paths are checked by the attribute parser.
+        collect_identifiers(path.parse().expect("validated Model path"), names);
+    }
+}
+
+pub(crate) fn collect_identifiers(input: TokenStream, names: &mut BTreeSet<String>) {
+    let mut pending = vec![input];
+    while let Some(stream) = pending.pop() {
+        for token in stream {
+            match token {
+                TokenTree::Ident(ident) => {
+                    let name = ident.to_string();
+                    names.insert(name.strip_prefix("r#").unwrap_or(&name).to_owned());
+                }
+                TokenTree::Group(group) => pending.push(group.stream()),
+                _ => {}
+            }
+        }
+    }
 }
 
 fn final_body(tokens: &[TokenTree], delimiter: Delimiter) -> Result<(&[TokenTree], &Group)> {
@@ -346,7 +401,7 @@ fn variants(group: &Group) -> Result<Vec<Variant>> {
 }
 
 fn check_names<'a>(entries: impl Iterator<Item = (&'a str, &'a Attributes)>) -> Result<()> {
-    let mut names = std::collections::BTreeSet::new();
+    let mut names = BTreeSet::new();
     for (fallback, attrs) in entries {
         for (name, span) in std::iter::once((
             canonical(fallback, attrs),
@@ -406,8 +461,21 @@ fn visibility(tokens: &[TokenTree]) -> &[TokenTree] {
         return tokens;
     }
     match &tokens[1..] {
-        [TokenTree::Group(group), rest @ ..] if group.delimiter() == Delimiter::Parenthesis => rest,
+        [TokenTree::Group(group), rest @ ..]
+            if group.delimiter() == Delimiter::Parenthesis && restricted_visibility(group) =>
+        {
+            rest
+        }
         rest => rest,
+    }
+}
+
+fn restricted_visibility(group: &Group) -> bool {
+    let mut tokens = group.stream().into_iter();
+    match word(tokens.next().as_ref()).as_deref() {
+        Some("in") => true,
+        Some("crate" | "self" | "super") => tokens.next().is_none(),
+        _ => false,
     }
 }
 
@@ -462,7 +530,7 @@ fn take_attributes(tokens: &[TokenTree]) -> Result<(Vec<Attribute>, usize)> {
 
 fn attributes(attrs: &[Attribute], context: Context) -> Result<Attributes> {
     let mut parsed = Attributes::default();
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     for attr in attrs {
         let key = attr.key.as_str();
         if key != "alias" && !seen.insert(key) {
@@ -646,6 +714,7 @@ fn string_literal(text: &str) -> Option<String> {
     let body = text.strip_prefix('"')?.strip_suffix('"')?;
     let mut value = String::with_capacity(body.len());
     let mut input = body.chars().peekable();
+    let hex = |ch| nibble(u8::try_from(ch).ok()?);
     while let Some(ch) = input.next() {
         if ch != '\\' {
             value.push(ch);
@@ -660,9 +729,9 @@ fn string_literal(text: &str) -> Option<String> {
             '"' => value.push('"'),
             '\'' => value.push('\''),
             'x' => {
-                let high = input.next()?.to_digit(16)?;
-                let low = input.next()?.to_digit(16)?;
-                value.push(char::from_u32(high * 16 + low)?);
+                let high = hex(input.next()?)?;
+                let low = hex(input.next()?)?;
+                value.push(char::from((high << 4) | low));
             }
             'u' if input.next()? == '{' => {
                 let mut scalar = 0_u32;
@@ -671,7 +740,9 @@ fn string_literal(text: &str) -> Option<String> {
                         '}' => break,
                         '_' => {}
                         digit => {
-                            scalar = scalar.checked_mul(16)?.checked_add(digit.to_digit(16)?)?;
+                            scalar = scalar
+                                .checked_mul(16)?
+                                .checked_add(u32::from(hex(digit)?))?;
                         }
                     }
                 }
@@ -697,34 +768,63 @@ fn split(tokens: &[TokenTree], variants: bool) -> Vec<&[TokenTree]> {
     let mut chunks = Vec::new();
     let mut from = 0;
     let mut depth = 0_i32;
-    let mut discriminant = None;
+    let mut discriminant = false;
+    let mut operand = false;
+    let mut shift_tail = false;
+    let mut cast_path = false;
     for (i, token) in tokens.iter().enumerate() {
-        if variants && depth == 0 && discriminant.is_none() && punct(Some(token), '=') {
-            discriminant = Some(i);
-        }
         let step = angle(tokens, i);
-        if let Some(equal) = discriminant {
-            // Outside a type argument list an angle in a discriminant is
-            // normally a comparison or shift, not generic punctuation.
-            let turbofish = i.checked_sub(2).is_some_and(|prior| {
-                punct(tokens.get(prior), ':') && punct(tokens.get(prior + 1), ':')
-            });
-            if depth > 0 || (step > 0 && (turbofish || equal + 1 == i)) {
-                depth += step;
-            }
-        } else {
+        if !discriminant || depth > 0 {
             depth += step;
+            operand = false;
+            if depth == 0 && !punct(tokens.get(i + 1), ':') {
+                cast_path = false;
+            }
+            discriminant |= variants && depth == 0 && punct(Some(token), '=');
+            operand |= discriminant && punct(Some(token), '=');
+        } else if shift_tail {
+            shift_tail = false;
+        } else if step > 0 && (operand || cast_path || after_path_separator(tokens, i)) {
+            // At an operand boundary, < begins a qualified path. After a
+            // value, the same punctuation is a comparison or shift.
+            depth = 1;
+            operand = false;
+        } else {
+            shift_tail = step > 0
+                && matches!(token, TokenTree::Punct(punct) if punct.spacing() == Spacing::Joint)
+                && punct(tokens.get(i + 1), '<');
+            operand = match token {
+                TokenTree::Punct(punct) => {
+                    let ch = punct.as_char();
+                    cast_path &= ch == ':' || (operand && matches!(ch, '*' | '&'));
+                    !matches!(ch, ':' | '.')
+                }
+                TokenTree::Ident(name) => {
+                    let after_cast = name.to_string() == "as";
+                    cast_path |= after_cast;
+                    after_cast
+                }
+                _ => {
+                    cast_path = false;
+                    false
+                }
+            };
         }
         if depth == 0 && punct(Some(token), ',') {
             chunks.push(&tokens[from..i]);
             from = i + 1;
-            discriminant = None;
+            discriminant = false;
         }
     }
     if from != tokens.len() {
         chunks.push(&tokens[from..]);
     }
     chunks
+}
+
+fn after_path_separator(tokens: &[TokenTree], at: usize) -> bool {
+    at.checked_sub(2)
+        .is_some_and(|first| punct(tokens.get(first), ':') && punct(tokens.get(first + 1), ':'))
 }
 
 fn prefix_before(tokens: &[TokenTree], needle: char) -> &[TokenTree] {
@@ -753,6 +853,10 @@ fn angle(tokens: &[TokenTree], i: usize) -> i32 {
     }
 }
 
+/// Inspect a compiler punctuation token without leaving its host representation.
+///
+/// The standalone helper census reads source through its own token type and
+/// cannot consume compiler-backed tokens outside a derive expansion.
 fn punct(token: Option<&TokenTree>, ch: char) -> bool {
     matches!(token, Some(TokenTree::Punct(punct)) if punct.as_char() == ch)
 }
