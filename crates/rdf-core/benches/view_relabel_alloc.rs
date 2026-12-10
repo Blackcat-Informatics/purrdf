@@ -49,10 +49,6 @@ fn measure<T>(
     quads
 }
 
-fn control() -> CanonicalizationControl<'static> {
-    CanonicalizationControl::new(CANON_CORPUS_POLICY, None)
-}
-
 fn main() {
     let base = fixture::base();
     let delta = fixture::delta(&base);
@@ -64,13 +60,23 @@ fn main() {
         "delta_freeze_then_relabel",
         || {
             let frozen = delta.freeze().expect("delta freezes");
-            canonical_relabel(&frozen, &mut control()).expect("dataset relabels")
+            canonical_relabel(
+                &frozen,
+                &mut CanonicalizationControl::new(CANON_CORPUS_POLICY, None),
+            )
+            .expect("dataset relabels")
         },
         dataset_quads,
     );
     let in_place = measure(
         "delta_view_relabel",
-        || canonical_relabel_view(&view, &mut control()).expect("view relabels"),
+        || {
+            canonical_relabel_view(
+                &view,
+                &mut CanonicalizationControl::new(CANON_CORPUS_POLICY, None),
+            )
+            .expect("view relabels")
+        },
         dataset_quads,
     );
     assert_eq!(
@@ -83,12 +89,24 @@ fn main() {
     );
     let digest_of_copy = measure(
         "frozen_label_only",
-        || try_canonical_digest_view(&*frozen, &mut control()).expect("dataset labels"),
+        || {
+            try_canonical_digest_view(
+                &*frozen,
+                &mut CanonicalizationControl::new(CANON_CORPUS_POLICY, None),
+            )
+            .expect("dataset labels")
+        },
         |_| expected,
     );
     let digest_of_view = measure(
         "delta_view_label_only",
-        || try_canonical_digest_view(&view, &mut control()).expect("view labels"),
+        || {
+            try_canonical_digest_view(
+                &view,
+                &mut CanonicalizationControl::new(CANON_CORPUS_POLICY, None),
+            )
+            .expect("view labels")
+        },
         |_| expected,
     );
     assert_eq!(digest_of_copy, digest_of_view);
