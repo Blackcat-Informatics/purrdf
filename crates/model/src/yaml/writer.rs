@@ -322,7 +322,7 @@ impl ValueWriter for Writer {
                     Compound::Record => (Kind::Record, "{"),
                     Compound::Some => (Kind::Some, ""),
                     Compound::Newtype => (Kind::Newtype, ""),
-                    Compound::Variant { .. } => {
+                    Compound::Variant { .. } | Compound::TaggedVariant { .. } => {
                         return Err(ModelError::mismatch(path, "YAML enum representation"));
                     }
                 };

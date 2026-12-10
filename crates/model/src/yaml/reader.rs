@@ -194,7 +194,7 @@ impl<'arena, 'input, 'values> Reader<'arena, 'input, 'values> {
                 Some(Shape::Option(_)) if !matches!(native, Some(lex::CoreScalar::Null)) => {
                     Some(Compound::Some)
                 }
-                Some(Shape::Newtype(_)) => Some(Compound::Newtype),
+                Some(Shape::Newtype(_) | Shape::MappedNewtype(_)) => Some(Compound::Newtype),
                 _ => None,
             };
             if let Some(kind) = wrapper {
@@ -225,7 +225,7 @@ impl<'arena, 'input, 'values> Reader<'arena, 'input, 'values> {
                         next: 0,
                         location,
                     },
-                    if matches!(shape, Some(Shape::Tuple(_))) {
+                    if matches!(shape, Some(Shape::Tuple(_) | Shape::MappedTuple(_))) {
                         Compound::Tuple
                     } else {
                         Compound::Sequence

@@ -11,6 +11,54 @@ use purrdf_model::{
     yaml::{ErrorKind, WriteProgress, Yaml},
 };
 
+#[derive(Debug, PartialEq, purrdf_model::Model)]
+struct Label(#[model(default)] String);
+
+#[derive(Debug, PartialEq, purrdf_model::Model)]
+struct LabeledCount(Label, #[model(default)] u16);
+
+#[test]
+fn native_yaml_round_trips_derived_positional_models() {
+    let yaml = Yaml::default();
+    let expected = LabeledCount(Label("example".to_owned()), 17);
+    assert_eq!(
+        yaml.decode::<LabeledCount>("[example, 17]\n").unwrap(),
+        expected
+    );
+    assert_eq!(
+        yaml.decode::<LabeledCount>("[example]\n").unwrap(),
+        LabeledCount(Label("example".to_owned()), 0)
+    );
+    let mut output = Vec::new();
+    yaml.encode(&expected, &mut output).unwrap();
+    assert_eq!(
+        yaml.decode::<LabeledCount>(std::str::from_utf8(&output).unwrap())
+            .unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn unsupported_tagged_enum_does_not_emit_a_document() {
+    #[derive(purrdf_model::Model)]
+    #[model(tag = "kind", content = "payload")]
+    enum Setting {
+        Count(u16),
+    }
+
+    let mut output = Vec::new();
+    let failure = Yaml::default()
+        .encode(&Setting::Count(17), &mut output)
+        .unwrap_err();
+    assert!(matches!(
+        failure.kind(),
+        ErrorKind::Model(error)
+            if matches!(error.kind(), ModelErrorKind::Mismatch { expected: "YAML enum representation" })
+    ));
+    assert_eq!(failure.document(), Some(1));
+    assert_eq!(output, b"");
+}
+
 #[test]
 fn absent_and_explicitly_empty_documents_are_distinct() {
     let yaml = Yaml::default();
