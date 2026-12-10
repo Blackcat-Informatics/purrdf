@@ -79,11 +79,11 @@ compiler. A run that spans a nightly publish therefore measures with one compile
 rerunning one job installs the same dated toolchain. The floating channel of
 `rust-toolchain.toml` is unchanged for every other gate.
 
-Two configurations run concurrently by default, sharing the effective Cargo job
-budget. `--jobs` changes the number of configuration workers, not the total compiler
-budget. The Stage Cargo shim recognizes the gate's explicit assembly context, retains
-its lease through analysis, and keeps these artifacts out of normal release outputs.
-Other Cargo invocations retain their usual directory, cache and publication policies.
+The gate holds its assembly lease across all graphs and their analysis. A fresh
+generation puts Cargo's target and build outputs beside its evidence under the resolved
+target directory. The gate refuses assembly that resolves outside those outputs. Later
+runs reuse the last successfully measured generation for the checkout and configuration.
+Runs without a generation use the ordinary Cargo output directories.
 
 ```sh
 make simd-asm SIMD_ASM_ARGS="--config x86_64 --jobs 1"  # checked partial shard
