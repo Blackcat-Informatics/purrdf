@@ -269,6 +269,12 @@ is a tagged enum and never a numeric threshold.
   `s`/`p`/`o` slots. The implementer resolves a filter value to its internal handle
   without minting; a value interned in neither base nor delta matches nothing.
 
+`MutableDataset::apply_record_patch` applies explicit physical record changes
+by value in one existing graph. A named graph must contain a row before and
+after the patch. The operation admits record terms and all table growth before
+publishing membership. On refusal it discards the attempted delta term suffix
+without changing any existing record or reclassifying its physical role.
+
 ### C7 — capabilities
 
 `RdfStoreCapabilities` is the capability probe a view exposes for its backing
@@ -357,7 +363,7 @@ disk-backed or memory-mapped tier belongs to the **external consumer**, not to a
 published crate, because every published crate must stay
 `wasm32-unknown-unknown`-clean: no filesystem, no threads, no wall-clock, no RNG.
 The in-memory provider satisfies the G4 contract on every target, including
-wasm32; a consumer that needs persistence implements the same deterministic,
+`wasm32`; a consumer that needs persistence implements the same deterministic,
 `Send + Sync` `PageProvider` seam against its own storage tier. Cancellation
 tokens, deadlines, filesystem I/O, key management, and clocks remain host-owned;
 the provider only reports their typed outcomes to PurRDF.
@@ -945,7 +951,7 @@ on-disk layout docs) exists precisely so that slice can be read zero-copy,
 without the codec ever knowing it is backed by a mapped file rather than a
 `Vec<u8>`. `crates/rdf-core/tests/pack_mmap.rs` demonstrates exactly this
 seam end to end: it is the only place in the crate's test suite that depends
-on an mmap crate, gated off the wasm32 target, and confined to
+on an mmap crate, gated off the `wasm32` target, and confined to
 `[dev-dependencies]`.
 
 ---
@@ -1061,7 +1067,7 @@ quad result.
 
 Determinism in PurRDF comes from **id-sorting and BTree egress** and from applying
 **canonical ordering before serialization** — never from hash iteration order. The
-interners use the fixed-key `FixedHasher` rather than a randomized hasher (wasm32 has no
+interners use the fixed-key `FixedHasher` rather than a randomized hasher (`wasm32` has no
 entropy source, and ids are insertion-ordered), so hash-map iteration order is never a
 source of observable order: every serializer and the GTS writer sort or fold
 through ordered structures first. The `TermId` niche, `GraphMatch`, the by-value

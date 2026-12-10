@@ -62,6 +62,65 @@ fn read_inner<D: DatasetView, T: ResourceModel>(
     mapping: &Mapping<'_>,
     reference: &ResourceRef<T>,
 ) -> Result<Option<ReadResource<T>>, ReadError<D::ReadError>> {
+    let Some(mut reader) = open_reader(view, mapping, reference)? else {
+        return Ok(None);
+    };
+    let value = T::read(&mut reader)?;
+    reader.finish()?;
+    let statements = reader.statements()?;
+    Ok(Some(ReadResource { value, statements }))
+}
+
+#[derive(Debug)]
+pub(super) struct OriginalField {
+    pub(super) objects: Vec<TermValue>,
+    pub(super) cells: Vec<ListCell>,
+}
+
+pub(super) struct EditRead<T> {
+    pub(super) value: T,
+    pub(super) original: Vec<OriginalField>,
+}
+
+pub(super) fn read_for_edit<D: DatasetView, T: ResourceModel>(
+    view: &D,
+    mapping: &Mapping<'_>,
+    reference: &ResourceRef<T>,
+) -> Result<Option<EditRead<T>>, ReadError<D::ReadError>> {
+    view.checked_read(|view| {
+        let Some(mut reader) = open_reader(view, mapping, reference)? else {
+            return Ok(None);
+        };
+        let value = T::read(&mut reader)?;
+        reader.finish()?;
+        let mut fields = Vec::new();
+        for (index, field) in mapping.fields().iter().enumerate() {
+            let cells = reader
+                .lists
+                .iter_mut()
+                .find(|spine| spine.field == field.name)
+                .map_or_else(Vec::new, |spine| std::mem::take(&mut spine.cells));
+            let mut objects = Vec::new();
+            for id in reader.objects(reader.predicates[index]) {
+                push(&mut objects, term(view, id)?)?;
+            }
+            objects.sort_unstable();
+            objects.dedup();
+            push(&mut fields, OriginalField { objects, cells })?;
+        }
+        Ok(Some(EditRead {
+            value,
+            original: fields,
+        }))
+    })
+    .map_err(ReadError::Dataset)?
+}
+
+fn open_reader<'a, D: DatasetView, T>(
+    view: &'a D,
+    mapping: &'a Mapping<'a>,
+    reference: &'a ResourceRef<T>,
+) -> Result<Option<ResourceReader<'a, D>>, ReadError<D::ReadError>> {
     reference.check_class(mapping)?;
     let Some(graph) = reference
         .graph()
@@ -91,7 +150,7 @@ fn read_inner<D: DatasetView, T: ResourceModel>(
         push(&mut predicates, lookup(view, field.predicate)?)?;
         push(&mut taken, false)?;
     }
-    let mut reader = ResourceReader {
+    Ok(Some(ResourceReader {
         view,
         mapping,
         subject,
@@ -104,11 +163,7 @@ fn read_inner<D: DatasetView, T: ResourceModel>(
         lists: Vec::new(),
         list_predicates: [None; 2],
         cell_ids: Vec::new(),
-    };
-    let value = T::read(&mut reader)?;
-    reader.finish()?;
-    let statements = reader.statements()?;
-    Ok(Some(ReadResource { value, statements }))
+    }))
 }
 
 fn lookup<D: DatasetView>(view: &D, iri: &str) -> Result<Option<D::Id>, ReadError<D::ReadError>> {
@@ -131,7 +186,10 @@ fn exists<D: DatasetView>(
     .map_err(ReadError::Dataset)
 }
 
-fn term<D: DatasetView>(view: &D, id: D::Id) -> Result<TermValue, ReadError<D::ReadError>> {
+pub(super) fn term<D: DatasetView>(
+    view: &D,
+    id: D::Id,
+) -> Result<TermValue, ReadError<D::ReadError>> {
     view.term_value_with_memory(
         id,
         &mut Memory::new(&mut Resident),

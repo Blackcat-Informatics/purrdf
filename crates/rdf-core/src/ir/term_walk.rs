@@ -282,6 +282,71 @@ impl TermValue {
         Ok(answer)
     }
 
+    /// Canonicalize language tags for native term identity, including inside
+    /// triple terms. All other bytes remain unchanged. A term that already
+    /// uses the native spelling is borrowed.
+    ///
+    /// # Errors
+    /// Returns native storage refusal during traversal or construction.
+    pub fn language_identity(
+        &self,
+    ) -> Result<std::borrow::Cow<'_, Self>, purrdf_lex::allocation::StorageError> {
+        use purrdf_lex::allocation::{Memory, Resident, StorageError};
+        use std::borrow::Cow;
+
+        let mut resident = Resident;
+        let mut memory = Memory::new(&mut resident);
+        let needs_fold = self
+            .visit_terms_with_memory(
+                |term, _| {
+                    Ok(match term {
+                        Self::Literal {
+                            language: Some(tag),
+                            ..
+                        } if !purrdf_iri::langtag::is_identity_folded(tag) => {
+                            ControlFlow::Break(())
+                        }
+                        _ => ControlFlow::Continue(()),
+                    })
+                },
+                &mut memory,
+            )?
+            .is_break();
+        if !needs_fold {
+            return Ok(Cow::Borrowed(self));
+        }
+        let owned = self
+            .try_clone()
+            .map_err(|_| StorageError::AllocationFailed)?;
+        owned
+            .try_fold_owned_with_memory(
+                |mut term, memory| {
+                    if let Self::Literal {
+                        language: Some(tag),
+                        ..
+                    } = &mut term
+                        && let Cow::Owned(folded) =
+                            super::term::interned_language_with_memory(tag, memory)?
+                    {
+                        *tag = folded;
+                    }
+                    Ok(term)
+                },
+                |s, p, o, memory| {
+                    Ok(Self::Triple {
+                        s: memory.boxed(s)?.into(),
+                        p: memory.boxed(p)?.into(),
+                        o: memory.boxed(o)?.into(),
+                    })
+                },
+                &mut memory,
+            )
+            .map(Cow::Owned)
+            .map_err(|error| match error {
+                OwnedTermFoldError::Storage(cause) | OwnedTermFoldError::Visitor(cause) => cause,
+            })
+    }
+
     /// Visit every term of this one in pre-order — a triple term first, then its
     /// subject, predicate and object, each with everything below it — over a work
     /// list. The first `Break` ends the visit and is returned.

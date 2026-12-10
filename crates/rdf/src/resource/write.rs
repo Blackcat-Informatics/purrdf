@@ -23,7 +23,7 @@ pub struct ResourceWriter<'a> {
     mapping: &'a Mapping<'a>,
     subject: &'a TermValue,
     graph: &'a GraphSelector,
-    fields: Vec<Option<Vec<TermValue>>>,
+    pub(super) fields: Vec<Option<Vec<TermValue>>>,
 }
 
 purrdf_hash::debug_non_exhaustive!(ResourceWriter<'_> { subject, graph });
@@ -56,20 +56,7 @@ pub fn write_resource<T: ResourceModel>(
             "retained list spines belong to another resource",
         ));
     }
-    let mut fields = Vec::new();
-    for _ in mapping.fields() {
-        push(&mut fields, None)?;
-    }
-    let mut writer = ResourceWriter {
-        mapping,
-        subject: reference.subject(),
-        graph: reference.graph(),
-        fields,
-    };
-    value.write(&mut writer)?;
-    if let Some(index) = writer.fields.iter().position(Option::is_none) {
-        return Err(writer.field_fault(&mapping.fields()[index], FieldFault::Binding));
-    }
+    let writer = encode_fields(mapping, reference, value)?;
 
     let mut builder = RdfDatasetBuilder::new();
     let graph_value = match reference.graph() {
@@ -136,6 +123,29 @@ pub fn write_resource<T: ResourceModel>(
         .freeze()?;
     check_assertions(&dataset, statements, graph_value)?;
     Ok(dataset)
+}
+
+pub(super) fn encode_fields<'a, T: ResourceModel>(
+    mapping: &'a Mapping<'a>,
+    reference: &'a ResourceRef<T>,
+    value: &T,
+) -> Result<ResourceWriter<'a>, Fault> {
+    let mut fields = Vec::new();
+    for _ in mapping.fields() {
+        push(&mut fields, None)?;
+    }
+    let mut writer = ResourceWriter {
+        mapping,
+        subject: reference.subject(),
+        graph: reference.graph(),
+        fields,
+    };
+    value.write(&mut writer)?;
+    if let Some(index) = writer.fields.iter().position(Option::is_none) {
+        return Err(writer.field_fault(&mapping.fields()[index], FieldFault::Binding));
+    }
+
+    Ok(writer)
 }
 
 fn intern_list_vocabulary(builder: &mut RdfDatasetBuilder) -> Result<ListVocab<TermId>, Fault> {

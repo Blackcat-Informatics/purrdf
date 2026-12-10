@@ -52,7 +52,7 @@ use std::sync::Arc;
 use crate::backend::DatasetHandle;
 
 use purrdf_iri::{IriError, IriReadError};
-use purrdf_lex::allocation::{CapacitySpace, StorageError};
+use purrdf_lex::allocation::{CapacitySpace, Memory, Resident, StorageError};
 
 use crate::backend::TermFactory as _;
 use crate::dataset_view::{DatasetMut, GraphMatch, GraphMatchValue};
@@ -64,6 +64,7 @@ use super::term::TermId;
 use super::term_walk::{Nested, try_fold_nested};
 
 mod delta_view;
+mod record_patch;
 pub use delta_view::{DeltaDatasetView, DeltaViewId};
 
 /// The lifetime of named-graph declarations in a mutable branch.
@@ -600,22 +601,34 @@ impl MutableDataset {
     /// The first `Break` ends the visit.
     pub fn visit_blank_identities<B>(
         &self,
-        mut visit: impl FnMut(&str, crate::BlankScope) -> ControlFlow<B>,
+        visit: impl FnMut(&str, crate::BlankScope) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
+        self.visit_blank_identities_with_memory(visit, &mut Memory::new(&mut Resident))
+            .expect("resident blank inventory allocation")
+    }
+
+    fn visit_blank_identities_with_memory<B>(
+        &self,
+        mut visit: impl FnMut(&str, crate::BlankScope) -> ControlFlow<B>,
+        memory: &mut Memory<'_, Resident>,
+    ) -> Result<ControlFlow<B>, StorageError> {
         for index in 0..self.base.term_count() {
             let id = TermId::from_index(u32::try_from(index).expect("native index fits u32"))
                 .expect("stored term index is representable");
-            if let TermRef::Blank { label, scope } = self.base.resolve(id) {
-                visit(label, scope)?;
+            if let TermRef::Blank { label, scope } = self.base.resolve(id)
+                && let ControlFlow::Break(value) = visit(label, scope)
+            {
+                return Ok(ControlFlow::Break(value));
             }
         }
-        for value in &self.delta.values {
-            value.visit_blank_identities(&mut visit)?;
+        for value in self.delta.values.iter().chain(&self.declared_graphs) {
+            if let ControlFlow::Break(value) = value
+                .visit_blank_identities_with_memory(|label, scope, _| visit(label, scope), memory)?
+            {
+                return Ok(ControlFlow::Break(value));
+            }
         }
-        for graph in &self.declared_graphs {
-            graph.visit_blank_identities(&mut visit)?;
-        }
-        ControlFlow::Continue(())
+        Ok(ControlFlow::Continue(()))
     }
 
     // -- value ↔ MutTermId resolution -------------------------------------------------
@@ -718,13 +731,23 @@ impl MutableDataset {
     /// Returns the original lexical or storage cause. Terms minted for earlier
     /// components are removed on failure; prior identities and rows remain intact.
     fn key_of(&mut self, quad: &QuadValues) -> Result<QuadKey, IriReadError> {
+        self.key_of_terms(&quad.s, &quad.p, &quad.o, quad.g.as_ref())
+    }
+
+    fn key_of_terms(
+        &mut self,
+        subject: &TermValue,
+        predicate: &TermValue,
+        object: &TermValue,
+        graph: Option<&TermValue>,
+    ) -> Result<QuadKey, IriReadError> {
         let checkpoint = self.delta.values.len();
         let result = (|| {
             Ok(QuadKey {
-                s: self.resolve_value(&quad.s)?,
-                p: self.resolve_value(&quad.p)?,
-                o: self.resolve_value(&quad.o)?,
-                g: match quad.g.as_ref() {
+                s: self.resolve_value(subject)?,
+                p: self.resolve_value(predicate)?,
+                o: self.resolve_value(object)?,
+                g: match graph {
                     Some(g) => Some(self.resolve_value(g)?),
                     None => None,
                 },
@@ -904,16 +927,22 @@ impl MutableDataset {
     }
 
     fn caller_remove(&mut self, key: RecordKey) {
-        let origins: Vec<_> = self
-            .reclassified
-            .get(&(key.quad.s, key.quad.g))
-            .into_iter()
-            .flat_map(|conversions| conversions.iter())
-            .filter_map(|(&source, conversion)| (conversion.target == key).then_some(source))
-            .collect();
         self.caller_remove_origin(key);
-        for source in origins {
-            self.caller_remove_origin(source);
+        for kind in RecordKind::ALL {
+            // A classification changes only the physical role. Its source
+            // therefore has exactly the same native quad as its target.
+            let source = RecordKey {
+                kind,
+                quad: key.quad,
+            };
+            let converted_here = self
+                .reclassified
+                .get(&(key.quad.s, key.quad.g))
+                .and_then(|conversions| conversions.get(&source))
+                .is_some_and(|conversion| conversion.target == key);
+            if converted_here {
+                self.caller_remove_origin(source);
+            }
         }
     }
 
