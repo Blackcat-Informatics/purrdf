@@ -496,6 +496,7 @@ name = "purrdf-model"
 version = "5.1.2"
 dependencies = [
  "purrdf-hash",
+ "purrdf-lex",
 ]
 
 [[package]]

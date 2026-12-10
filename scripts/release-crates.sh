@@ -44,11 +44,11 @@
 PURRDF_RELEASE_CRATES=(
   purrdf-alloc-probe
   purrdf-hash
-  purrdf-model
   purrdf-testkit
   purrdf-stack
   purrdf-par
   purrdf-lex
+  purrdf-model
   purrdf-events
   purrdf-iri
   purrdf-xsd
@@ -108,4 +108,6 @@ PURRDF_RELEASE_CRATES=(
 # refuses any entry that has a record, by name.
 
 # shellcheck disable=SC2034  # consumed by the sourcing script.
-PURRDF_UNBOOTSTRAPPED_CRATES=()
+PURRDF_UNBOOTSTRAPPED_CRATES=(
+  purrdf-model
+)

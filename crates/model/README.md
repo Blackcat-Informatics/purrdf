@@ -1,27 +1,46 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
 # purrdf-model
 
 A standalone typed model and codec contract for PurRDF.
 
-An application implements `Encode` and `Decode` for its own types and formats
-without importing the umbrella crate or the query engine. Values decode from
-borrowed input and encode into caller-owned sinks. Every failure is a
-`ModelError` that names the model path where it occurred and keeps the original
-cause.
+An application implements `Encode`, `Decode` and `Describe` for its own types
+without importing the umbrella crate or the query engine. Those mappings
+exchange typed events with a format adapter and do not need an intermediate
+document or dataset. The adapter decides how to represent typed map keys,
+compound shapes and values it cannot carry.
+
+A `Codec` reads from a borrowed slice and writes into a caller-owned `Sink`
+or standard writer. The public decode function checks its input byte ceiling
+before opening the reader. Format adapters define separate work, storage and
+nesting limits as needed. Errors retain the model path and any native cause.
+Output is not transactional. A failed write or finalization can leave a
+prefix, including bytes accepted from the value that failed.
 
 ## Build and test
 
 ```bash
-cargo test -p purrdf-model
+cargo test -p purrdf-model --lib --example independent_codec
+cargo run -p purrdf-model --example independent_codec
 cargo clippy -p purrdf-model --all-targets -- -D warnings
 ```
 
 ## Dependencies
 
-The only first-party dependency is `purrdf-hash`, the zero-dependency root, for
-the `StructuredError` inspection trait. The crate has no external packages.
+The normal dependency closure contains `purrdf-hash` for structured error
+inspection and `purrdf-lex` for fallible storage. It contains no external
+Cargo packages or build scripts.
 
-See `OPTIMIZATIONS.md` for the performance contract of the sink and decode
-paths.
+Vectors map to sequences, including vectors of octets. Use a borrowed slice
+or `Cow<[u8]>` for a binary scalar. For text, use a borrowed string slice
+when the codec can borrow, `Cow<str>` when it may transform the input, or
+`String` when the model owns the text.
+
+The [independent codec example](examples/independent_codec.rs) implements a
+borrowing application model and a separate binary codec using only the
+public interfaces. It checks the input byte ceiling, retained output prefixes,
+short writes and an incomplete record. See [the optimization guide](OPTIMIZATIONS.md)
+for the performance contract.
 
 ## License
 

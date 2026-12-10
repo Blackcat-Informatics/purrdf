@@ -594,6 +594,7 @@ surfaces install no federation resolver, and the core ships no HTTP client.
 | [`purrdf-events`](./crates/rdf-events/) | Ingestion protocol and the shared RDF 1.2 text-direction type. |
 | [`purrdf-lex`](./crates/lex/) | Shared terminals, Unicode and JSON/YAML/CBOR/XML codecs. |
 | [`purrdf-hash`](./crates/hash/) | Zero-dependency hashes and shared identity kernels. |
+| [`purrdf-model`](./crates/model/) | Standalone typed mappings and codec interfaces. |
 | [`purrdf-deflate`](./crates/deflate/) | Native deterministic DEFLATE/gzip. |
 | [`purrdf-zstd`](./crates/zstd/) | Native Zstandard frames and deterministic FastCOVER dictionary training. |
 | [`purrdf-yaml`](./crates/yaml/) | Lossless YAML document model and RDF cover. |
@@ -606,7 +607,8 @@ surfaces install no federation resolver, and the core ships no HTTP client.
 | [`purrdf-alloc-probe`](./crates/alloc-probe/) | Published development library: allocation measurement. |
 | [`purrdf-conformance-kit`](./crates/conformance-kit/) | Published development library: conformance grading. |
 
-These 42 crates are published to crates.io. The C ABI, CLI, Python extension,
+The [Rust release order](docs/RELEASE.md#trusted-publisher-setup) lists
+the crates for crates.io. The C ABI, CLI, Python extension,
 conformance harnesses and benchmark tools live in the same workspace but are not
 published as Cargo packages. Shared first-party lexical,
 codec, hashing and signature foundations reduce the external dependency surface;

@@ -32,7 +32,7 @@ what it uses.
 
 1. **Foundations.** `purrdf-hash` is the zero-dependency root. `purrdf-lex`
    (scanners, JSON, YAML, CBOR, XML, Unicode), `purrdf-iri`, `purrdf-xsd`,
-   `purrdf-events`, `purrdf-cdt`, `purrdf-stack`, `purrdf-par`, and the native
+   `purrdf-events`, `purrdf-cdt`, `purrdf-model`, `purrdf-stack`, `purrdf-par`, and the native
    `purrdf-deflate`, `purrdf-zstd`, `purrdf-ed25519` and `purrdf-aes` sit on it.
 2. **Formats and containers.** `purrdf-gts` and the lossless document covers
    (`purrdf-json`, `purrdf-yaml`, `purrdf-toml`, `purrdf-markdown`,
@@ -53,6 +53,7 @@ what it uses.
 | Your problem | Start with |
 |---|---|
 | Hash bytes, or keep a map's iteration order reproducible | [`purrdf-hash`](#purrdf-hash) |
+| Map application types through independent document or RDF adapters | [`purrdf-model`](#purrdf-model) |
 | Compress or decompress gzip, DEFLATE or Zstandard safely | [`purrdf-deflate`](#purrdf-deflate), [`purrdf-zstd`](#purrdf-zstd) |
 | Sign and verify with Ed25519 | [`purrdf-ed25519`](#purrdf-ed25519) |
 | Encrypt and authenticate bytes with AES-256-GCM or nonce-misuse-resistant AES-256-GCM-SIV | [`purrdf-aes`](#purrdf-aes) |
@@ -107,6 +108,27 @@ under `crates/` differs for a few, and the performance link names the directory.
 **Pairs with.** [`purrdf-lex`](#purrdf-lex) for the lexical layer built directly on it; [`purrdf-ed25519`](#purrdf-ed25519) for signatures over its digests; [`purrdf-zstd`](#purrdf-zstd) for the `xxh64` checksum; [`purrdf-core`](#purrdf-core) for the content identities built on it.
 
 **Performance page.** [OPTIMIZATIONS](../crates/hash/OPTIMIZATIONS.md)
+
+### `purrdf-model`
+
+**What it is.** A format-independent mapping between application types and
+typed value events, with public model descriptions and byte codec interfaces.
+
+**Why use it.** A mapping does not depend on the query engine, choose a wire
+format or allocate an intermediate document. Text and bytes can borrow from
+the original input.
+
+**Its job inside PurRDF.** Document and RDF adapters share the model's value
+shapes while retaining their own materialization and refusal rules.
+
+**Outside PurRDF.** Implement `Encode`, `Decode` and `Describe` for an
+application type. An independent `Codec` reads borrowed input and writes into
+a caller-owned `Sink`.
+
+**Pairs with.** [`purrdf-lex`](#purrdf-lex) for implementing adapters with the
+existing JSON, YAML, CBOR and XML grammars.
+
+**Performance page.** [OPTIMIZATIONS](../crates/model/OPTIMIZATIONS.md)
 
 ### `purrdf-lex`
 

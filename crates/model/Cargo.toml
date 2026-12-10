@@ -27,3 +27,4 @@ name = "purrdf_model"
 
 [dependencies]
 purrdf-hash = { workspace = true }
+purrdf-lex = { workspace = true }

@@ -3,37 +3,61 @@
 
 //! `purrdf-model` — a standalone typed model and codec contract.
 //!
-//! Optimization guide: [`OPTIMIZATIONS.md`](https://github.com/Blackcat-Informatics/purrdf/blob/main/crates/model/OPTIMIZATIONS.md)
+//! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/model.html>
 //!
-//! An application implements [`Encode`] and [`Decode`] for its own types and
-//! for its own formats without importing the umbrella crate or the query
-//! engine. Values are read from borrowed input and written into caller-owned
-//! sinks. Every failure is a [`ModelError`] that names the model path where it
-//! occurred and keeps the original cause.
-//!
-//! # Contract
-//!
-//! - [`Decode::decode`] borrows from its input for `'de`. An implementation
-//!   that does not need to own its data returns values that point into the
-//!   input and allocates nothing for them.
-//! - [`Encode::encode`] writes through a [`Sink`]. A sink may accept fewer
-//!   bytes than offered; the encoder must continue with the remainder. A sink
-//!   that fails returns that failure, and the path of the value being written
-//!   is reported with it.
-//! - A [`ModelError`] carries its [`ModelPath`]. Nothing in this crate renders
-//!   an error to text except its `Display` implementation.
+//! Application types implement [`Encode`], [`Decode`] and [`Describe`]
+//! independently of the byte format or RDF mapping. Adapters use [`Event`] to
+//! exchange values without materializing an intermediate document. A
+//! [`Codec`] reads from borrowed input and writes into a caller-owned [`Sink`].
+//! Failures carry a typed [`ModelPath`] and retain any original native cause.
 
 use std::fmt;
 
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
+use purrdf_hash::error::{ErrorValue, ErrorVisitor, NativeError, StructuredError};
+use purrdf_lex::allocation::{Memory, Resident};
 
-/// The position of a value inside a model: the names and indices from the root.
-///
-/// A path is built by the codec as it descends. Each segment is a field name, a
-/// sequence index or a map key rendered as text.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ModelPath {
-    segments: Vec<PathSegment>,
+pub use purrdf_hash::error;
+pub use purrdf_lex::allocation::StorageError;
+
+mod codec;
+mod describe;
+mod primitive;
+mod value;
+
+pub use codec::{Codec, InputLimits, decode, encode};
+pub use describe::{
+    Describe, Description, DescriptionFn, FieldDescription, Shape, VariantDescription,
+    VariantPayload,
+};
+pub use value::{
+    Compound, Decode, Encode, Event, ReadHint, Scalar, ValueReader, ValueWriter, VariantShape,
+};
+
+/// A borrowed cursor naming a value inside a model. Extending it does not
+/// copy the parent or allocate storage.
+#[derive(Default)]
+pub struct ModelPath<'a> {
+    step: Option<(&'a Self, PathStep<'a>)>,
+}
+
+impl fmt::Debug for ModelPath<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModelPath")
+            .field("leaf", &self.step.map(|(_, leaf)| leaf))
+            .finish_non_exhaustive()
+    }
+}
+
+/// One borrowed step of a model path.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub enum PathStep<'a> {
+    /// A record field name.
+    Field(&'static str),
+    /// A position in a sequence or map.
+    Index(usize),
+    /// A text map key without an owned copy.
+    Key(&'a str),
 }
 
 /// One step of a [`ModelPath`].
@@ -48,69 +72,86 @@ pub enum PathSegment {
     Key(String),
 }
 
-impl ModelPath {
+impl ModelPath<'_> {
     /// The root path, naming the value the caller started from.
     #[must_use]
     pub const fn root() -> Self {
-        Self {
-            segments: Vec::new(),
-        }
-    }
-
-    /// The segments from the root, outermost first.
-    #[must_use]
-    pub fn segments(&self) -> &[PathSegment] {
-        &self.segments
+        Self { step: None }
     }
 
     /// This path extended by one field.
     #[must_use]
-    pub fn field(&self, name: &'static str) -> Self {
-        self.with(PathSegment::Field(name))
+    pub const fn field(&self, name: &'static str) -> ModelPath<'_> {
+        ModelPath {
+            step: Some((self, PathStep::Field(name))),
+        }
     }
 
     /// This path extended by one sequence index.
     #[must_use]
-    pub fn index(&self, index: usize) -> Self {
-        self.with(PathSegment::Index(index))
+    pub const fn index(&self, index: usize) -> ModelPath<'_> {
+        ModelPath {
+            step: Some((self, PathStep::Index(index))),
+        }
     }
 
     /// This path extended by one map key, kept as its source text.
     #[must_use]
-    pub fn key(&self, key: impl Into<String>) -> Self {
-        self.with(PathSegment::Key(key.into()))
+    pub const fn key<'a>(&'a self, key: &'a str) -> ModelPath<'a> {
+        ModelPath {
+            step: Some((self, PathStep::Key(key))),
+        }
     }
 
-    fn with(&self, segment: PathSegment) -> Self {
-        let mut segments = Vec::with_capacity(self.segments.len() + 1);
-        segments.extend_from_slice(&self.segments);
-        segments.push(segment);
-        Self { segments }
+    /// The immediately enclosing path and this step, or no step at the root.
+    #[must_use]
+    pub const fn step(&self) -> Option<(&Self, PathStep<'_>)> {
+        self.step
+    }
+
+    fn capture(&self) -> Result<Vec<PathSegment>, StorageError> {
+        let mut admission = Resident;
+        let mut memory = Memory::new(&mut admission);
+        let mut segments = Vec::new();
+        let mut cursor = self;
+        while let Some((parent, step)) = cursor.step {
+            let segment = match step {
+                PathStep::Field(name) => PathSegment::Field(name),
+                PathStep::Index(index) => PathSegment::Index(index),
+                PathStep::Key(key) => PathSegment::Key(memory.string(key)?),
+            };
+            memory.push(&mut segments, segment)?;
+            cursor = parent;
+        }
+        segments.reverse();
+        Ok(segments)
     }
 }
 
-impl fmt::Display for ModelPath {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.segments.is_empty() {
-            return f.write_str("<root>");
-        }
-        for segment in &self.segments {
-            match segment {
-                PathSegment::Field(name) => write!(f, ".{name}")?,
-                PathSegment::Index(index) => write!(f, "[{index}]")?,
-                PathSegment::Key(key) => write!(f, "[{key:?}]")?,
-            }
-        }
-        Ok(())
+fn format_path(
+    path: Result<&[PathSegment], StorageError>,
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    let Ok(segments) = path else {
+        return f.write_str("<path storage refused>");
+    };
+    if segments.is_empty() {
+        return f.write_str("<root>");
     }
+    for segment in segments {
+        match segment {
+            PathSegment::Field(name) => write!(f, ".{name}")?,
+            PathSegment::Index(index) => write!(f, "[{index}]")?,
+            PathSegment::Key(key) => write!(f, "[{key:?}]")?,
+        }
+    }
+    Ok(())
 }
 
 /// Why a value could not be encoded or decoded, with the path where it failed.
 #[derive(Debug)]
 pub struct ModelError {
-    path: ModelPath,
-    /// The path rendered once, so structured inspection can borrow it.
-    rendered: String,
+    path: Result<Vec<PathSegment>, StorageError>,
     kind: ModelErrorKind,
 }
 
@@ -131,48 +172,91 @@ pub enum ModelErrorKind {
         /// The model type the caller asked for.
         expected: &'static str,
         /// The native failure from the reader.
-        cause: Box<dyn std::error::Error + Send + Sync>,
+        cause: Box<dyn NativeError>,
     },
+    /// The supplied input exceeds the total byte ceiling.
+    InputLimit {
+        /// The input length in bytes.
+        actual: usize,
+        /// The maximum input length in bytes.
+        maximum: usize,
+    },
+    /// Content remains after decoding one complete value.
+    TrailingInput,
+    /// The shared resident storage admission refused model construction.
+    Storage(StorageError),
 }
 
 impl ModelError {
     /// A mismatch at `path` against the expected model type.
     #[must_use]
-    pub fn mismatch(path: ModelPath, expected: &'static str) -> Self {
+    pub fn mismatch(path: &ModelPath<'_>, expected: &'static str) -> Self {
         Self {
-            rendered: path.to_string(),
-            path,
+            path: path.capture(),
             kind: ModelErrorKind::Mismatch { expected },
         }
     }
 
     /// A malformed value at `path`, keeping the reader's native cause.
+    /// If physical storage for the cause is refused, retain that refusal.
     pub fn malformed(
-        path: ModelPath,
+        path: &ModelPath<'_>,
         expected: &'static str,
-        cause: Box<dyn std::error::Error + Send + Sync>,
+        cause: impl NativeError + 'static,
     ) -> Self {
+        let mut admission = Resident;
+        let mut memory = Memory::new(&mut admission);
+        let cause = match memory.boxed(cause) {
+            Ok(cause) => cause,
+            Err(cause) => return Self::storage(path, cause),
+        };
         Self {
-            rendered: path.to_string(),
-            path,
+            path: path.capture(),
             kind: ModelErrorKind::Malformed { expected, cause },
         }
     }
 
     /// A sink failure at `path`.
     #[must_use]
-    pub fn sink(path: ModelPath, error: std::io::Error) -> Self {
+    pub fn sink(path: &ModelPath<'_>, error: std::io::Error) -> Self {
         Self {
-            rendered: path.to_string(),
-            path,
+            path: path.capture(),
             kind: ModelErrorKind::Sink(error),
         }
     }
 
-    /// The model path where the failure occurred.
+    /// Name the input byte ceiling and the length that exceeded it.
     #[must_use]
-    pub const fn path(&self) -> &ModelPath {
-        &self.path
+    pub fn input_limit(path: &ModelPath<'_>, actual: usize, maximum: usize) -> Self {
+        Self {
+            path: path.capture(),
+            kind: ModelErrorKind::InputLimit { actual, maximum },
+        }
+    }
+
+    fn trailing_input(path: &ModelPath<'_>) -> Self {
+        Self {
+            path: path.capture(),
+            kind: ModelErrorKind::TrailingInput,
+        }
+    }
+
+    /// An original physical model storage refusal at this path.
+    #[must_use]
+    pub fn storage(path: &ModelPath<'_>, cause: StorageError) -> Self {
+        Self {
+            path: path.capture(),
+            kind: ModelErrorKind::Storage(cause),
+        }
+    }
+
+    /// The path where the failure occurred, in root-to-leaf order.
+    ///
+    /// # Errors
+    /// Return the original diagnostic storage refusal if the path could not
+    /// be retained. The model failure and its cause remain available.
+    pub fn path(&self) -> Result<&[PathSegment], StorageError> {
+        self.path.as_deref().map_err(|cause| *cause)
     }
 
     /// The reason for the failure.
@@ -184,14 +268,25 @@ impl ModelError {
 
 impl fmt::Display for ModelError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("at ")?;
+        format_path(self.path(), f)?;
+        f.write_str(": ")?;
         match &self.kind {
             ModelErrorKind::Mismatch { expected } => {
-                write!(f, "value at {} is not a {expected}", self.path)
+                write!(f, "value is not a {expected}")
             }
-            ModelErrorKind::Sink(_) => write!(f, "output refused at {}", self.path),
+            ModelErrorKind::Sink(_) => f.write_str("output refused"),
             ModelErrorKind::Malformed { expected, .. } => {
-                write!(f, "value at {} is not a readable {expected}", self.path)
+                write!(f, "value is not a readable {expected}")
             }
+            ModelErrorKind::InputLimit { actual, maximum } => {
+                write!(
+                    f,
+                    "input is {actual} bytes, above the {maximum}-byte ceiling"
+                )
+            }
+            ModelErrorKind::TrailingInput => f.write_str("content follows the model"),
+            ModelErrorKind::Storage(_) => f.write_str("model storage refused"),
         }
     }
 }
@@ -201,7 +296,10 @@ impl std::error::Error for ModelError {
         match &self.kind {
             ModelErrorKind::Sink(error) => Some(error),
             ModelErrorKind::Malformed { cause, .. } => Some(cause.as_ref()),
-            ModelErrorKind::Mismatch { .. } => None,
+            ModelErrorKind::Storage(cause) => Some(cause),
+            ModelErrorKind::Mismatch { .. }
+            | ModelErrorKind::InputLimit { .. }
+            | ModelErrorKind::TrailingInput => None,
         }
     }
 }
@@ -217,12 +315,48 @@ impl StructuredError for ModelError {
                 visitor.variant("model.sink");
                 visitor.value(Some("cause"), ErrorValue::Cause(error));
             }
-            ModelErrorKind::Malformed { expected, .. } => {
+            ModelErrorKind::Malformed { expected, cause } => {
                 visitor.variant("model.malformed");
                 visitor.value(Some("expected"), ErrorValue::Code(expected));
+                visitor.value(Some("cause"), ErrorValue::Cause(cause.as_ref()));
+            }
+            ModelErrorKind::InputLimit { actual, maximum } => {
+                visitor.variant("model.input-limit");
+                visitor.value(Some("actual"), ErrorValue::ByteCount(*actual as u128));
+                visitor.value(Some("maximum"), ErrorValue::ByteCount(*maximum as u128));
+            }
+            ModelErrorKind::TrailingInput => visitor.variant("model.trailing-input"),
+            ModelErrorKind::Storage(cause) => {
+                visitor.variant("model.storage");
+                visitor.value(Some("cause"), ErrorValue::Cause(cause));
             }
         }
-        visitor.value(Some("path"), ErrorValue::Text(&self.rendered));
+        let segments = match &self.path {
+            Ok(segments) => segments,
+            Err(cause) => {
+                visitor.value(Some("path"), ErrorValue::Cause(cause));
+                return;
+            }
+        };
+        visitor.begin_list(Some("path"), segments.len());
+        for segment in segments {
+            match segment {
+                PathSegment::Field(name) => {
+                    visitor.begin_record(None, "model.path.field");
+                    visitor.value(Some("name"), ErrorValue::Text(name));
+                }
+                PathSegment::Index(index) => {
+                    visitor.begin_record(None, "model.path.index");
+                    visitor.value(Some("index"), ErrorValue::Unsigned(*index as u128));
+                }
+                PathSegment::Key(key) => {
+                    visitor.begin_record(None, "model.path.key");
+                    visitor.value(Some("key"), ErrorValue::Text(key));
+                }
+            }
+            visitor.end_record();
+        }
+        visitor.end_list();
     }
 }
 
@@ -244,6 +378,7 @@ pub trait Sink {
     /// [`std::io::ErrorKind::Interrupted`]; [`std::io::ErrorKind::WriteZero`]
     /// when a sink accepts nothing; and [`std::io::ErrorKind::InvalidData`] when
     /// a sink reports more bytes than it was offered.
+    /// The sink retains the prefix accepted before a failure.
     fn write_all_bytes(&mut self, mut bytes: &[u8]) -> std::io::Result<()> {
         while !bytes.is_empty() {
             match self.write_some(bytes) {
@@ -268,56 +403,15 @@ pub trait Sink {
     }
 }
 
-impl Sink for Vec<u8> {
+impl<W: std::io::Write + ?Sized> Sink for W {
     fn write_some(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.extend_from_slice(bytes);
-        Ok(bytes.len())
+        self.write(bytes)
     }
-}
-
-/// A value that can be written to a [`Sink`].
-pub trait Encode {
-    /// Write this value into `sink`.
-    ///
-    /// # Errors
-    /// [`ModelError`] carrying the path of the value whose write failed.
-    fn encode<S: Sink>(&self, path: &ModelPath, sink: &mut S) -> Result<(), ModelError>;
-}
-
-/// A value that can be read from borrowed input.
-pub trait Decode<'de>: Sized {
-    /// Read a value of this type from the front of `input`.
-    ///
-    /// Returns the value and the number of bytes it occupies, so a record decoder
-    /// can read its fields in sequence over one borrowed input.
-    ///
-    /// # Errors
-    /// [`ModelError`] carrying the path of the value that did not match or could
-    /// not be read.
-    fn decode(path: &ModelPath, input: &'de [u8]) -> Result<(Self, usize), ModelError>;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A sink that accepts at most two bytes per call, to exercise short writes.
-    struct Trickle(Vec<u8>);
-
-    impl Sink for Trickle {
-        fn write_some(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            let take = bytes.len().min(2);
-            self.0.extend_from_slice(&bytes[..take]);
-            Ok(take)
-        }
-    }
-
-    #[test]
-    fn short_writes_are_retried_until_the_slice_is_taken() {
-        let mut sink = Trickle(Vec::new());
-        sink.write_all_bytes(b"typed model").unwrap();
-        assert_eq!(sink.0, b"typed model");
-    }
 
     #[test]
     fn a_sink_that_takes_nothing_is_a_write_zero_failure() {
@@ -369,25 +463,14 @@ mod tests {
 
     #[test]
     fn a_map_key_segment_renders_in_the_path_and_the_neighbour_field_does_not() {
-        let path = ModelPath::root().field("labels").key("en-GB");
-        assert_eq!(path.to_string(), ".labels[\"en-GB\"]");
-        assert_eq!(ModelPath::root().field("labels").to_string(), ".labels");
-    }
-
-    #[test]
-    fn a_malformed_value_keeps_the_reader_cause_as_its_source() {
-        let cause = String::from_utf8(vec![0xff]).unwrap_err();
-        let error =
-            ModelError::malformed(ModelPath::root().field("title"), "text", Box::new(cause));
-        assert_eq!(error.to_string(), "value at .title is not a readable text");
-        assert!(std::error::Error::source(&error).is_some());
-    }
-
-    #[test]
-    fn an_error_names_its_path_and_keeps_the_sink_cause() {
-        let path = ModelPath::root().field("server").index(2);
-        let error = ModelError::sink(path, std::io::Error::other("disk full"));
-        assert_eq!(error.to_string(), "output refused at .server[2]");
-        assert!(std::error::Error::source(&error).is_some());
+        let root = ModelPath::root();
+        let labels = root.field("labels");
+        let error = ModelError::mismatch(&labels.key("en-GB"), "label");
+        assert_eq!(
+            error.to_string(),
+            "at .labels[\"en-GB\"]: value is not a label"
+        );
+        let error = ModelError::mismatch(&labels, "map");
+        assert_eq!(error.to_string(), "at .labels: value is not a map");
     }
 }
