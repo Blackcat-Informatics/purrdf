@@ -1,34 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! A set of GTS v2 segment files queried as one lazily materialized dataset.
-//!
-//! Each segment file is a page of a [`PagedDataset`]. A [`SegmentSetIndex`] is
-//! built while the segments are closed: [`SegmentSetIndex::push_segment`] decodes a
-//! segment once, folds its terms into the set's shared dictionary and seals its
-//! translation and summary. [`SegmentSetIndex::encode`] persists the result beside
-//! the segments. [`SegmentSetIndex::open`] installs it with
-//! [`PagedDataset::from_parts`], which reads no segment body: the index supplies the
-//! dictionary, every translation and every summary, and a segment is fetched and
-//! decoded only when a query's patterns are admitted by its summary.
-//!
-//! # Contract
-//!
-//! - The segments are quad-disjoint: no quad, reifier binding or annotation occurs
-//!   in two segments. Rolled, time-partitioned files satisfy this by construction.
-//!   The set skips the overlap ledger a general seal keeps, so an overlap is not
-//!   detected and is answered once per segment holding it.
-//! - Blank nodes belong to their file. Two segments never share a blank node, even
-//!   when their wire labels are equal.
-//! - Each segment is read as an unauthenticated generation 2 file, as
-//!   [`read_gts_dataset`](super::read_gts_dataset) reads one, and must be complete.
-//!   A segment is bound to the index by its length and BLAKE3 digest, so a changed
-//!   segment is refused when it is fetched.
-//! - Opening costs the decode of the index, proportional to its bytes. It never
-//!   reads or hashes a segment.
-//! - Evaluation goes through [`PagedDataset::query_view`] and an evaluator's
-//!   fallible view entry point; a segment that cannot be produced is a typed
-//!   failure of the operation, never an absent fact.
+//! A set of GTS v2 segment files queried as one lazily materialized dataset. The
+//! contract is on [`SegmentSetIndex`], the public entry point.
 
 use core::fmt;
 use std::borrow::Cow;
@@ -143,7 +117,32 @@ struct Entry {
 
 /// The persisted dictionary, translations and summaries of a set of segments.
 ///
-/// See the [module contract](self).
+/// Each segment file is a page of a [`PagedDataset`]. The index is built while
+/// the segments are closed: [`push_segment`](Self::push_segment) decodes a segment
+/// once, folds its terms into the set's shared dictionary and seals its
+/// translation and summary. [`encode`](Self::encode) persists the result beside
+/// the segments. [`open`](Self::open) installs it with
+/// [`PagedDataset::from_parts`], which reads no segment body: the index supplies
+/// the dictionary, every translation and every summary, and a segment is fetched
+/// and decoded only when a query's patterns are admitted by its summary.
+///
+/// # Contract
+///
+/// - The segments are quad-disjoint: no quad, reifier binding or annotation
+///   occurs in two segments. Rolled, time-partitioned files satisfy this by
+///   construction. The set skips the overlap ledger a general seal keeps, so an
+///   overlap is not detected and is answered once per segment holding it.
+/// - Blank nodes belong to their file. Two segments never share a blank node,
+///   even when their wire labels are equal.
+/// - Each segment is read as an unauthenticated generation 2 file, as
+///   [`read_gts_dataset`](super::read_gts_dataset) reads one, and must be
+///   complete. A segment is bound to the index by its length and BLAKE3 digest,
+///   so a changed segment is refused when it is fetched.
+/// - Opening costs the decode of the index, proportional to its bytes. It never
+///   reads or hashes a segment.
+/// - Evaluation goes through [`PagedDataset::query_view`] and an evaluator's
+///   fallible view entry point; a segment that cannot be produced is a typed
+///   failure of the operation, never an absent fact.
 #[derive(Debug, Clone)]
 pub struct SegmentSetIndex {
     dictionary: GlobalDictionary,
