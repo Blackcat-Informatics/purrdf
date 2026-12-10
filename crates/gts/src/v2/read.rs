@@ -49,7 +49,9 @@ pub(in crate::v2) mod file_findings;
 mod frame_wire;
 mod labelling_size;
 mod ordered;
+mod orphan;
 mod own_segment;
+pub(super) use orphan::read_for_orphan_close;
 mod references;
 pub(in crate::v2) mod report_file;
 mod report_frame;
@@ -436,6 +438,7 @@ pub struct RdfGraph<'a> {
     pub(super) append_tail: AppendReadTail,
     whole_read_charge: WholeReadCharge,
     whole_read_limits: ReadLimits,
+    orphan_close: Option<Box<orphan::ClosingPrefix>>,
     nested_bundle_reads: Vec<NestedBundleRead>,
     ordinary_folds: Vec<Option<bool>>,
     readable_openers: Vec<(u64, Range<usize>, OpenerState)>,
@@ -1390,6 +1393,7 @@ struct InitialReadEvidence<'a> {
     source_failure: Option<SourceReadFailure>,
     readers: report_header::ReaderClaim,
     append_extension: Option<&'a [u8]>,
+    closing_read: orphan::ClosingRead,
     nested: bool,
     unopened_charge: WholeReadCharge,
 }
@@ -1800,6 +1804,7 @@ fn read_whole_graph<'a>(
             .with_source_failure(evidence.source_failure)
             .with_proof_observation(proof)
             .with_append_extension(evidence.append_extension)
+            .with_closing_read(evidence.closing_read)
             .recover_initial(error, None, evidence)
             .map(ReadGraph::Second);
         }
@@ -1840,6 +1845,7 @@ fn read_whole_graph<'a>(
             .with_source_failure(evidence.source_failure)
             .with_proof_observation(proof)
             .with_append_extension(evidence.append_extension)
+            .with_closing_read(evidence.closing_read)
             .read_first(opener, generation, evidence)
             .map(ReadGraph::Second)
         }
@@ -2128,6 +2134,7 @@ struct GraphReader<'a, 'keys> {
     append_extension: Option<&'a [u8]>,
     append_filled: Option<FilledAppendTail>,
     append_healing_witness: Option<usize>,
+    closing_read: orphan::ClosingRead,
     source_failure: Option<SourceReadFailure>,
     scan: ResyncScan<'a>,
     initial_scan: Option<ResyncScan<'a>>,
@@ -2215,6 +2222,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
             append_extension: None,
             append_filled: None,
             append_healing_witness: None,
+            closing_read: orphan::ClosingRead::Skip,
             source_failure: None,
             scan,
             initial_scan,
@@ -3370,6 +3378,21 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 self.graph.repaired = None;
             }
         }
+        let complete = !withheld
+            && self.items < self.item_limit
+            && !self.payload.total_refused()
+            && !self.formed.total_refused()
+            && !self.rebuilt.total_refused()
+            && !self.stop_after_segment
+            && !self.state_replay;
+        if matches!(self.closing_read, orphan::ClosingRead::Observe)
+            && complete
+            && offset == self.bytes.len()
+            && self.graph.framing_tail.is_none()
+            && let Some(segment) = segment.as_mut()
+        {
+            self.graph.capture_closing_prefix(segment, offset)?;
+        }
         self.graph.visibility = self.visibility.finish_with(None);
         self.graph.order_content_findings();
         self.graph.frame_failures.sort_unstable_by_key(|error| {
@@ -3392,13 +3415,7 @@ impl<'a, 'keys> GraphReader<'a, 'keys> {
                 .filter(|_| !withheld)
                 .map(|segment| (*segment.verifier.head(), segment.ordinal)),
             #[cfg(test)]
-            complete: !withheld
-                && self.items < self.item_limit
-                && !self.payload.total_refused()
-                && !self.formed.total_refused()
-                && !self.rebuilt.total_refused()
-                && !self.stop_after_segment
-                && !self.state_replay,
+            complete,
             changed_healing_witness: self
                 .append_filled
                 .as_ref()

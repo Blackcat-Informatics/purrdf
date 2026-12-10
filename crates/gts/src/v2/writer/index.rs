@@ -27,6 +27,21 @@ pub(super) struct IndexObservations {
 }
 
 impl IndexObservations {
+    pub(super) const fn observed(
+        runs: TypeRuns,
+        content: IndexContent,
+        lengths: Vec<u64>,
+        written: u64,
+    ) -> Self {
+        Self {
+            runs,
+            content,
+            lengths,
+            written,
+            retained: None,
+        }
+    }
+
     /// Observations that also mirror the written fold, for a closable writer.
     pub(super) fn retaining() -> Self {
         Self {
