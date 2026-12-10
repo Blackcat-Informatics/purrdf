@@ -5,6 +5,7 @@ use super::rdf::RdfFrameSink;
 use core::cmp::Ordering;
 use std::io::{self, Write};
 
+use crate::v2::canonical::PositionedLines;
 use crate::v2::fields::push;
 use crate::v2::parity::RecordingWriter;
 use crate::v2::references::LeafNode;
@@ -56,13 +57,13 @@ impl<'a> Dictionary<'a> {
                 true,
             );
         };
-        Self::with_positions(&graph.rdf, &graph.references, labels, None)
+        Self::with_positions(&graph.rdf, &graph.references, labels.positioned(), None)
     }
 
     pub(super) fn with_positions(
         rdf: &'a RdfFold,
         references: &ReferenceFold,
-        labels: &ContentLabelling,
+        labels: PositionedLines<'_>,
         scope: Option<u64>,
     ) -> Result<Self, SegmentWriteError> {
         let positions = labels.blank_positions(|ordinal, label| Ok((ordinal, label)))?;

@@ -74,7 +74,7 @@ cargo lane:
   publishing;
 - every workspace crate version must match the tag version.
 
-Every functional version of every crate in the 43-crate release set is
+Every functional version of every crate in the 44-crate release set is
 published by that lane. Functional publication requires the crate records to be
 locked with *Require trusted publishing* (`trustpub_only`). That setting prevents
 an API token from publishing a new version: crates.io answers with

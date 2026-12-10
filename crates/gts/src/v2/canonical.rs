@@ -11,8 +11,9 @@ use std::collections::TryReserveError;
 use std::io::{self, Write};
 
 use purrdf_core::canonical_labelling::{
-    Direction, FoldLabelling, FoldLine, FoldRecord, FoldTerm, Kind, LabellingCapacity, Limit,
-    LineSet, LoweringRefusal, Placement, Refusal, StatisticsRecord, ViewError, label_fold,
+    Direction, FoldDigest, FoldLabelling, FoldLine, FoldRecord, FoldTerm, Kind, LabellingCapacity,
+    Limit, LineSet, LoweringRefusal, Placement, Refusal, StatisticsRecord, ViewError, digest_fold,
+    label_fold,
 };
 use purrdf_iri::vocab::rdf;
 use purrdf_lex::cbor::head::{self, write_bytes, write_text};
@@ -216,17 +217,35 @@ impl ContentLabelling {
             .iter()
             .filter(|line| line.first() != Some(&(Kind::Record as u8)))
             .count();
-        let nodes = self.lines.blank_nodes();
-        let blank_nodes = (0..nodes)
-            .filter(|&index| self.lines.source(index).first() == Some(&0x82))
-            .count();
-        // Every lowered term node has exactly one nested-term record.
-        let records = self.canonical_lines.len() - rdf_lines - (nodes - blank_nodes);
-        [rdf_lines as u64, records as u64, blank_nodes as u64]
+        index_counts(&self.lines, rdf_lines)
     }
 
-    pub(super) fn blank_positions<'a, K: Eq + core::hash::Hash>(
-        &'a self,
+    pub(super) const fn positioned(&self) -> PositionedLines<'_> {
+        PositionedLines {
+            lines: &self.lines,
+            placements: self.placements.as_slice(),
+        }
+    }
+}
+
+fn index_counts(lines: &LineSet, rdf_lines: usize) -> [u64; 3] {
+    let nodes = lines.blank_nodes();
+    let blank_nodes = (0..nodes)
+        .filter(|&index| lines.source(index).first() == Some(&0x82))
+        .count();
+    // Every lowered term node has exactly one nested-term record.
+    let records = lines.len() - rdf_lines - (nodes - blank_nodes);
+    [rdf_lines as u64, records as u64, blank_nodes as u64]
+}
+
+pub(super) struct PositionedLines<'a> {
+    lines: &'a LineSet,
+    placements: &'a [Placement],
+}
+
+impl<'a> PositionedLines<'a> {
+    pub(super) fn blank_positions<K: Eq + core::hash::Hash>(
+        self,
         mut key: impl FnMut(u64, &'a [u8]) -> io::Result<K>,
     ) -> io::Result<FastMap<K, u64>> {
         let mut result = FastMap::default();
@@ -248,6 +267,33 @@ impl ContentLabelling {
             }
         }
         Ok(result)
+    }
+}
+
+/// Writer evidence without ownership of expanded canonical line encodings.
+pub(crate) struct CompactContent {
+    fold: FoldDigest,
+    pub(crate) content_digest: Option<[u8; 32]>,
+}
+
+impl CompactContent {
+    fn new(fold: FoldDigest, held: bool) -> Self {
+        let content_digest = (!held).then_some(fold.digest);
+        Self {
+            fold,
+            content_digest,
+        }
+    }
+
+    pub(super) fn index_counts(&self) -> [u64; 3] {
+        index_counts(&self.fold.lines, self.fold.non_record_lines)
+    }
+
+    pub(super) const fn positioned(&self) -> PositionedLines<'_> {
+        PositionedLines {
+            lines: &self.fold.lines,
+            placements: self.fold.placements.as_slice(),
+        }
     }
 }
 
@@ -301,7 +347,8 @@ impl<'a> RdfGraph<'a> {
         capacity: &mut LabellingCapacity,
         segments: &mut Vec<SegmentContentLabelling>,
     ) -> Result<Result<ContentLabelling, ContentLabellingRefusal>, ReadLabellingError> {
-        self.for_labelled_segments(limit, capacity, None, |segment, fold, labelled| {
+        self.for_segment_folds(None, |segment, fold| {
+            let labelled = read_labelling(fold.label_scoped(limit, capacity, Some(0)))?;
             let closing_index = labelled.as_ref().ok().and_then(|result| {
                 let (offset, check) = fold.own_closing_index()?;
                 let (statistics_match, content_digest_matches) =
@@ -337,9 +384,11 @@ impl<'a> RdfGraph<'a> {
         &self,
         limit: Limit,
         capacity: &mut LabellingCapacity,
-    ) -> Result<Result<ContentLabelling, ContentLabellingRefusal>, ReadLabellingError> {
-        self.for_labelled_segments(limit, capacity, None, |_, _, _| Ok(()))?;
-        read_labelling(self.label_content(limit, capacity))
+    ) -> Result<Result<CompactContent, ContentLabellingRefusal>, ReadLabellingError> {
+        if !self.has_single_unreplayed_fold() {
+            self.charge_own_folds(limit, capacity, None)?;
+        }
+        read_labelling(self.digest_scoped(limit, capacity, None))
     }
 
     pub(super) fn label_segment_for_compaction(
@@ -348,29 +397,60 @@ impl<'a> RdfGraph<'a> {
         fold: &Self,
         limit: Limit,
         capacity: &mut LabellingCapacity,
-    ) -> Result<Result<ContentLabelling, ContentLabellingRefusal>, ReadLabellingError> {
-        self.for_labelled_segments(limit, capacity, Some(ordinal), |_, _, _| Ok(()))?;
-        read_labelling(fold.label_scoped(limit, capacity, Some(0)))
+    ) -> Result<Result<CompactContent, ContentLabellingRefusal>, ReadLabellingError> {
+        self.charge_own_folds(limit, capacity, Some(ordinal))?;
+        read_labelling(fold.digest_scoped(limit, capacity, Some(0)))
     }
 
-    fn for_labelled_segments(
+    fn charge_own_folds(
         &self,
         limit: Limit,
         capacity: &mut LabellingCapacity,
         before: Option<u64>,
-        mut visit: impl FnMut(
-            &OwnSegment<'a>,
-            &Self,
-            Result<ContentLabelling, ContentLabellingRefusal>,
-        ) -> Result<(), ReadLabellingError>,
+    ) -> Result<(), ReadLabellingError> {
+        self.for_segment_folds(before, |_, fold| {
+            // Replay or engine failures stop compaction. An individual fold's
+            // typed labelling refusal does not replace the file fold's outcome.
+            let _ = read_labelling(fold.digest_scoped(limit, capacity, Some(0)))?;
+            Ok(())
+        })
+    }
+
+    fn digest_scoped(
+        &self,
+        limit: Limit,
+        capacity: &mut LabellingCapacity,
+        ordinal: Option<u64>,
+    ) -> Result<Option<CompactContent>, ViewError<io::Error>> {
+        let Some(limits) = self.scoped_limits(limit) else {
+            return Ok(None);
+        };
+        let records = content_records(&self.rdf, &self.references, self.blob_set.iter());
+        let fold = digest_fold(
+            self.rdf.lines().map(fold_line),
+            records,
+            |index| {
+                fold_term(&self.rdf, index, |_, segment, label| {
+                    (ordinal.unwrap_or(segment), label)
+                })
+            },
+            limits,
+            capacity,
+        )?;
+        Ok(Some(CompactContent::new(fold, self.held_content())))
+    }
+
+    fn for_segment_folds(
+        &self,
+        before: Option<u64>,
+        mut visit: impl FnMut(&OwnSegment<'a>, &Self) -> Result<(), ReadLabellingError>,
     ) -> Result<(), ReadLabellingError> {
         for segment in self
             .own_segments()
             .take_while(|segment| before.is_none_or(|end| segment.ordinal < end))
         {
             let fold = segment.fold(self).map_err(ReadLabellingError::Segment)?;
-            let labelled = read_labelling(fold.label_scoped(limit, capacity, Some(0)))?;
-            visit(segment, &fold, labelled)?;
+            visit(segment, &fold)?;
         }
         Ok(())
     }
@@ -398,27 +478,33 @@ impl<'a> RdfGraph<'a> {
         capacity: &mut LabellingCapacity,
         ordinal: Option<u64>,
     ) -> Result<Option<ContentLabelling>, ViewError<io::Error>> {
-        let Some(size) = self.labelling_size() else {
+        let Some(limits) = self.scoped_limits(limit) else {
             return Ok(None);
         };
         let records = content_records(&self.rdf, &self.references, self.blob_set.iter());
-        let limits = FoldLabelling {
-            size,
-            annotation_width: self.rdf.annotation_width_exceeded(),
-            limit,
-        };
         let mut result = label_rdf(&self.rdf, records, limits, capacity, |_, segment, label| {
             (ordinal.unwrap_or(segment), label)
         })?;
-        let held = self.rdf.has_held_rows()
-            || self
-                .reference_findings
-                .iter()
-                .any(|finding| finding.opaque_term);
-        if held {
+        if self.held_content() {
             result.content_digest = None;
         }
         Ok(Some(result))
+    }
+
+    fn scoped_limits(&self, limit: Limit) -> Option<FoldLabelling> {
+        Some(FoldLabelling {
+            size: self.labelling_size()?,
+            annotation_width: self.rdf.annotation_width_exceeded(),
+            limit,
+        })
+    }
+
+    fn held_content(&self) -> bool {
+        self.rdf.has_held_rows()
+            || self
+                .reference_findings
+                .iter()
+                .any(|finding| finding.opaque_term)
     }
 }
 
@@ -464,6 +550,28 @@ pub(super) fn label_constructed_content<'a>(
         capacity,
         |_, scope, label| (scope, label),
     )
+}
+
+pub(super) fn digest_constructed_content<'a>(
+    rdf: &'a RdfFold,
+    references: &'a ReferenceFold,
+    blobs: impl Iterator<Item = &'a BlobEntry<'a>> + Clone,
+    size: u128,
+    limit: Limit,
+    capacity: &mut LabellingCapacity,
+) -> Result<CompactContent, ViewError<io::Error>> {
+    let fold = digest_fold(
+        rdf.lines().map(fold_line),
+        content_records(rdf, references, blobs),
+        |index| fold_term(rdf, index, |_, scope, label| (scope, label)),
+        FoldLabelling {
+            size,
+            annotation_width: rdf.annotation_width_exceeded(),
+            limit,
+        },
+        capacity,
+    )?;
+    Ok(CompactContent::new(fold, false))
 }
 
 #[derive(Clone, Copy)]
@@ -572,9 +680,9 @@ fn label_rdf<'a>(
     })
 }
 
-fn read_labelling(
-    labelled: Result<Option<ContentLabelling>, ViewError<io::Error>>,
-) -> Result<Result<ContentLabelling, ContentLabellingRefusal>, ReadLabellingError> {
+fn read_labelling<T>(
+    labelled: Result<Option<T>, ViewError<io::Error>>,
+) -> Result<Result<T, ContentLabellingRefusal>, ReadLabellingError> {
     match labelled {
         Ok(Some(result)) => Ok(Ok(result)),
         Ok(None) => Err(ReadLabellingError::MissingFold),

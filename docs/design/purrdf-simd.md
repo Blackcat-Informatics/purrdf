@@ -79,11 +79,20 @@ compiler. A run that spans a nightly publish therefore measures with one compile
 rerunning one job installs the same dated toolchain. The floating channel of
 `rust-toolchain.toml` is unchanged for every other gate.
 
-Two configurations run concurrently by default, sharing the effective Cargo job
-budget. `--jobs` changes the number of configuration workers, not the total compiler
-budget. The Stage Cargo shim recognizes the gate's explicit assembly context, retains
-its lease through analysis, and keeps these artifacts out of normal release outputs.
-Other Cargo invocations retain their usual directory, cache and publication policies.
+The gate holds its assembly lease across all graphs and their analysis. A fresh
+generation puts Cargo's target and build outputs beside its evidence under the resolved
+target directory. The gate refuses assembly that resolves outside those outputs. Later
+runs reuse the last successfully measured generation for the checkout and configuration.
+Runs without a generation use the ordinary Cargo output directories.
+
+Fresh attempts retain their private Cargo output, including attempts that fail
+before promotion. Replacing a generation pointer does not reclaim that space.
+To reclaim it, stop new assembly gate invocations and wait for all active and
+queued invocations sharing the resolved Cargo target directory to finish. Save
+any needed reports or failure logs. Under that target directory, clear only
+`simd-asm/contexts` and `simd-asm/generations`. Clear both so no pointer names
+deleted output. Preserve `simd-asm/lease.lock` and all ordinary Cargo output
+directories. The next `--fresh` run creates and verifies a new generation.
 
 ```sh
 make simd-asm SIMD_ASM_ARGS="--config x86_64 --jobs 1"  # checked partial shard
@@ -896,6 +905,7 @@ floor of 0 and says so. A crate-level row names no function and has no cells.
 | `jsonschema.compile-validate` | `purrdf-jsonschema` | `schema::Schema::from_document`, `schema::Schema::is_valid` | `crates/jsonschema/src/lib.rs:162` | `validate` | — | I | — | leave | compiling walks the schema document and validating walks the instance, both ordinary recursion over `serde_json::Value`; regular `pattern` and `patternProperties` expressions run through `regex`; lookaround, backreferences and scoped modifiers use a bounded first-party explicit-stack VM, while `format: regex` checks syntax. These control-flow-heavy paths have no fixed-width independent work identified for SIMD | scalar on both builds | from_document v0·f0·r0<br>is_valid v0·f0·r0 | from_document v0·f0·r0<br>is_valid v0·f0·r0 | from_document v0·f0·r0<br>is_valid v0·f0·r0 | from_document v0·f0·r0<br>is_valid v0·f0·r0 | from_document v0·f0·r0<br>is_valid v0·f0·r0 | from_document v0·f0·r0<br>is_valid v0·f0·r0 | from_document v0·f0·r0<br>is_valid v0·f0·r0 |
 | `events.crate` | `purrdf-events` | — | — | — | — | — | — | leave | a zero-dependency event vocabulary with no hot path; `crates/rdf-events/benches/` does not exist | — | — | — | — | — | — | — | — |
 | `model.crate` | `purrdf-model` | — | — | — | — | — | — | leave | typed value events and format adapter dispatch, without a vector kernel; `crates/model/benches/` does not exist | — | — | — | — | — | — | — | — |
+| `model-derive.crate` | `purrdf-model-derive` | — | — | — | — | — | — | leave | compiler-host token transformation with no runtime kernel; `crates/model-derive/benches/` does not exist | — | — | — | — | — | — | — | — |
 | `mime.crate` | `purrdf-mime` | — | — | — | — | — | — | leave | lossless MIME parsing and RDF projection use ordered structural state and the shared lexical, transfer and digest homes; `crates/mime/benches/` does not exist, so no MIME benchmark site is registered | — | — | — | — | — | — | — | — |
 | `glob.crate` | `purrdf-glob` | — | — | — | — | — | — | leave | the scalar compiled matcher uses two retry checkpoints and deterministic work accounting; `crates/glob/benches/` does not exist, so no glob benchmark site is registered | — | — | — | — | — | — | — | — |
 | `toml.crate` | `purrdf-toml` | — | — | — | — | — | — | leave | lossless TOML parsing and RDF projection use explicit structural frames and the shared escape, temporal and digest homes; `crates/toml/benches/` does not exist, so no TOML benchmark site is registered | — | — | — | — | — | — | — | — |
@@ -1163,6 +1173,7 @@ when a member has no row.
 | `purrdf-lex` | `crates/lex` | present | `lex.scan-trivia`, `lex.scan-iri-body`, `lex.scan-json-string`, `lex.json-escape-controls`, `lex.json-escape-ascii`, `lex.scan-xml`, `lex.terminals-in-ranges` |
 | `purrdf-markdown` | `crates/markdown` | present | `markdown.lines` |
 | `purrdf-model` | `crates/model` | absent | `model.crate` |
+| `purrdf-model-derive` | `crates/model-derive` | absent | `model-derive.crate` |
 | `purrdf` | `crates/purrdf` | present | `facade.multimodal-read` |
 | `purrdf-rdf` | `crates/rdf` | present | `lex.find-byte2-line-split`, `rdf.escape-scan`, `rdf.sort-canonical`, `rdf.viz-layout`, `rdf.projections`, `lex.percent-encode` |
 | `purrdf-capi` | `crates/rdf-capi` | absent | `capi.crate` |

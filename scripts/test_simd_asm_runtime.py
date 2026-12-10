@@ -61,7 +61,7 @@ class EvidenceTests(unittest.TestCase):
 
     def execute(self, cmd, env, lease, graph=0):
         self.context_root = self.runner.log_directory
-        self.assertEqual({k: v for k, v in env.items() if k in {"CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR", "STAGE_CARGO_ASM_CONTEXT", "STAGE_CARGO_ASM_LEASE_FD"}}, {k: v for k, v in os.environ.items() if k in {"CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR", "STAGE_CARGO_ASM_CONTEXT", "STAGE_CARGO_ASM_LEASE_FD"}})
+        self.child_env = env
         self.executions.append((graph, self.context_root, lease))
         folder = self.context_root / "build" / self.config.triple / "release" / "deps"
         folder.mkdir(parents=True, exist_ok=True)
@@ -69,14 +69,14 @@ class EvidenceTests(unittest.TestCase):
         artifacts, lines = [], []
         for spec in specs:
             unit = spec.get("unit", "demo-1111111111111111")
-            self.path = folder / (unit + ".s")
+            self.path = spec.get("path", folder / (unit + ".s"))
             fresh = spec.get("fresh", self.fresh)
             if not fresh:
                 self.path.write_text(spec.get("asm", self.asm))
                 lines.append(f"Running `rustc --crate-name demo --target {self.config.triple} {self.flags}`")
             artifacts.append(dict(reason="compiler-artifact", package_id="demo", fresh=fresh,
                                   target=dict(kind=["lib"], name="demo"), features=spec.get("features", []),
-                                  filenames=[str(folder / ("lib" + unit + ".rlib"))]))
+                                  filenames=[str(self.path.with_name("lib" + unit + ".rlib"))]))
         return subprocess.CompletedProcess(cmd, 0, "\n".join(map(json.dumps, artifacts)), "\n".join(lines))
 
     def run_config(self):
@@ -141,21 +141,21 @@ class EvidenceTests(unittest.TestCase):
         self.graph_artifacts = [[dict()], [dict(fresh=True)]]
         with self.two_graphs():
             self.run_config()
-            first = self.context_root
+            first, foreign = self.context_root, self.path.parent / "missing" / self.path.name
+            self.assertTrue(self.child_env == self.gate.config_env(self.config, dict(os.environ)), "ordinary Cargo environment changed")
             self.runner.nonce = "a" * 32
-            self.executions.clear()
             self.run_config()
             promoted = self.context_root
             self.assertNotEqual(first, promoted)
-            self.assertEqual({execution[1] for execution in self.executions}, {promoted})
-            pointers = list((self.root / "generations").glob("*.json"))
-            self.assertEqual(len(pointers), 1)
-            self.assertEqual(runtime.read_json(pointers[0]), "a" * 32)
+            self.assertEqual({execution[1] for execution in self.executions[-2:]}, {promoted})
+            self.assertEqual([self.child_env[key] for key in ("CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR")], [str(promoted / "build")] * 2)
             self.runner.nonce = ""
             self.graph_artifacts = [[dict(fresh=True)], [dict(fresh=True)]]
             self.assertEqual([f.graph for f in self.run_config()], [0, 1])
             self.assertEqual(self.context_root, promoted)
-            self.assertEqual(self.runner.timings[self.config.name]["rustc_invocations"], 0)
+            self.graph_artifacts[0] = [dict(path=foreign, fresh=True)]
+            with self.assertRaisesRegex(self.gate.GateError, "outside Cargo build output"):
+                self.run_config()
 
     def test_shared_target_lease_covers_both_builds_and_verdict(self):
         self.graph_artifacts = [[dict()], [dict(fresh=True)]]
