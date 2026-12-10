@@ -181,15 +181,43 @@ explicit trusted-input choice.
 - **Write to a sink.** `v2::SegmentWriter<W>` writes to a caller-owned `Write`
   rather than building a `Vec`.
 - **Write canonical output from the fold.** `v2::write_canonical_segment` labels
-  and writes one fold with no intermediate segment and no read. At 1,000,000
-  rows it peaks at 0.83 GB on a log-shaped fold and 1.26 GB on a quad-heavy fold,
-  against 1.54 GB and 2.31 GB for write, read and compact on the same folds. Its
-  allocations are 15.0M and 18.0M, against 32.0M and 40.1M. Output bytes are
-  identical to the old path. The figures come from `purrdf_alloc_probe` on a warm
-  build, with host load between 15 and 70, so they are exact for memory and
-  allocations and are not timings. The peak remains about 0.8 to 1.3 KB per row.
-  The figures above are for 1,000,000 rows. `benches/v2_canonical_direct.rs`
-  reports the same quantities for the row count `PURRDF_BENCH_ROWS` sets.
+  and writes one fold with no intermediate segment or read. Direct writing and
+  compaction hash the canonical order without retaining an expanded encoding
+  for each line. The writer releases the admitted lines after constructing its
+  output dictionary and index counts.
+- **Compact a complete single-segment fold once.** Whole-file compaction labels
+  the file fold once when the sole segment covers the read without omissions or
+  recoveries. Other files still charge their own folds before the file fold.
+  At one million rows, this reduces the compact phase's peak working allocation
+  from 1,100 to 795 MiB on the log-shaped fixture and from 1,649 to 1,206 MiB
+  on the quad-heavy fixture. Process resident high water falls from 1,908 to
+  1,590 MiB and from 2,824 to 2,354 MiB, respectively. The direct path's peak
+  working allocation is unchanged. Its allocations fall from 15 to 10 million
+  on the log-shaped fixture and from 18 to 13 million on the quad-heavy fixture.
+
+  The following million-row observations use the optimized benchmark profile,
+  Rust 1.102 nightly, and Linux x86-64 on an AMD Ryzen AI Max+ 395. Host load
+  varied between runs. The rates describe the recorded runs and do not
+  establish a wall-clock speedup.
+
+  | Fixture | Phase | Rows per second | Incremental working MiB | Process RSS MiB |
+  | --- | --- | ---: | ---: | ---: |
+  | Log | Direct canonical write | 200,887 | 795 | 1,228 |
+  | Log | Plain write | 7,490,805 | 62 | 391 |
+  | Log | Read | 528,931 | 598 | 1,022 |
+  | Log | Compact | 171,166 | 795 | 1,590 |
+  | Quad-heavy | Direct canonical write | 102,022 | 1,206 | 1,814 |
+  | Quad-heavy | Plain write | 3,430,849 | 114 | 595 |
+  | Quad-heavy | Read | 237,660 | 829 | 1,439 |
+  | Quad-heavy | Compact | 67,372 | 1,206 | 2,354 |
+
+  Set the row count with `PURRDF_BENCH_ROWS` for `v2_canonical_direct`. Its
+  default comparison checks byte equality at the reference compression level.
+  To measure resident high water, run the benchmark executable under a host
+  process timer. Select `PURRDF_BENCH_FIXTURE=log` or `quad` and set
+  `PURRDF_BENCH_THROUGH` to `canonical`, `write`, `read` or `compact`. Resident
+  high water includes fixture construction and all prerequisites. The
+  benchmark's allocation window isolates working storage for each phase.
 - **Closing an incremental segment holds its fold.** A writer opened by
   `new_indexed`, `new_indexed_with_parity` or `new_indexed_live` mirrors each
   term definition, row and blob declaration it writes, because the closing

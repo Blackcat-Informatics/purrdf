@@ -12,7 +12,7 @@ use crate::v2::fields::{push, write_option};
 use crate::v2::index::{IndexContent, TypeRuns};
 use crate::v2::item::{LOCATOR_KIND, OFFSETS_KIND};
 use crate::v2::parity::{Recorder, RecordingWriter};
-use crate::v2::{ContentLabelling, FrameType, RdfFold};
+use crate::v2::{FrameType, RdfFold};
 
 use super::retained::Retained;
 use super::{Buffer, Digest, SegmentWriteError, SegmentWriter, write_parity};
@@ -123,15 +123,16 @@ fn write_indexed<W: Write>(
     };
     writer.add_rdf(fold)?;
     writer.add_commit()?;
-    writer.finish_indexed(&labelled)
+    writer.finish_indexed(labelled.index_counts(), labelled.content_digest.as_ref())
 }
 
 impl<W: Write> SegmentWriter<W> {
     pub(super) fn finish_indexed(
         mut self,
-        labelled: &ContentLabelling,
+        counts: [u64; 3],
+        digest: Option<&[u8; 32]>,
     ) -> Result<W, SegmentWriteError> {
-        self.write_closing(labelled)?;
+        self.write_closing(counts, digest)?;
         Ok(self.sink)
     }
 
@@ -139,15 +140,15 @@ impl<W: Write> SegmentWriter<W> {
     /// final span when the segment carries parity, `offsets`, the locator.
     pub(super) fn write_closing(
         &mut self,
-        labelled: &ContentLabelling,
+        counts: [u64; 3],
+        digest: Option<&[u8; 32]>,
     ) -> Result<(), SegmentWriteError> {
         let index_offset = self
             .index
             .as_ref()
             .expect("the indexed writer observes its prefix")
             .written;
-        let anchor =
-            self.append_index(labelled.index_counts(), labelled.content_digest.as_ref())?;
+        let anchor = self.append_index(counts, digest)?;
         if let Some(retained) = self
             .index
             .as_mut()
@@ -208,7 +209,7 @@ impl<W: Write> SegmentWriter<W> {
         let labelled = label_written_segment(fold, &blobs, limit, capacity)
             .map_err(SegmentWriteError::Labelling)?;
         drop(blobs);
-        self.write_closing(&labelled)
+        self.write_closing(labelled.index_counts(), labelled.content_digest.as_ref())
     }
 
     pub(super) fn append_index(
@@ -288,7 +289,9 @@ mod tests {
             writer.add_blob(b"prefix", None).unwrap();
         }
         writer.add_rdf(&fold).unwrap();
-        let bytes = writer.finish_indexed(&labelled).unwrap();
+        let bytes = writer
+            .finish_indexed(labelled.index_counts(), labelled.content_digest.as_ref())
+            .unwrap();
         let ReadGraph::Second(graph) = read(&bytes, ReadCapacity::default()).unwrap() else {
             panic!("the indexed live writer emits a generation 2 stream");
         };

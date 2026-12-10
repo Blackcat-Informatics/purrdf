@@ -1764,34 +1764,47 @@ pub(crate) struct CompactLines {
     pub(crate) walked: u64,
 }
 
-impl CompactLines {
-    fn ordering<E>(
-        &self,
-        check: impl Fn() -> Result<(), ViewError<E>>,
-    ) -> Result<(Vec<usize>, usize), ViewError<E>> {
-        check()?;
-        let mut order = Vec::new();
-        order
-            .try_reserve_exact(self.lines.len())
-            .map_err(|_| ViewError::Storage(StorageError::AllocationFailed))?;
-        let mut longest = 0;
-        for line in 0..self.lines.len() {
-            check()?;
-            longest = longest.max(
-                self.lines
-                    .fixed_len(line)
-                    .ok_or(ViewError::Storage(StorageError::SizeOverflow))?,
-            );
-            order.push(line);
+pub(super) fn fixed_line_order<E>(
+    lines: &LineSet,
+    placements: &[Placement],
+    stop: Option<&dyn StopSignal>,
+) -> Result<(Vec<usize>, usize), ViewError<E>> {
+    let check = || {
+        if is_stopped(stop) {
+            Err(ViewError::Stopped)
+        } else {
+            Ok(())
         }
-        let position = |node: usize| self.placements[node].position;
-        try_sort_unstable_by(&mut order, |&a, &b| {
-            check()?;
-            Ok(self.lines.cmp_fixed(a, b, position).then_with(|| a.cmp(&b)))
-        })?;
-        Ok((order, longest))
+    };
+    check()?;
+    let mut order = Vec::new();
+    order
+        .try_reserve_exact(lines.len())
+        .map_err(|_| ViewError::Storage(StorageError::AllocationFailed))?;
+    let mut longest = 0;
+    for line in 0..lines.len() {
+        check()?;
+        longest = longest.max(
+            lines
+                .fixed_len(line)
+                .ok_or(ViewError::Storage(StorageError::SizeOverflow))?,
+        );
+        order.push(line);
     }
+    let position = |node: usize| placements[node].position;
+    let compare = |&a: &usize, &b: &usize| lines.cmp_fixed(a, b, position).then_with(|| a.cmp(&b));
+    if stop.is_some() {
+        try_sort_unstable_by(&mut order, |a, b| {
+            check()?;
+            Ok(compare(a, b))
+        })?;
+    } else {
+        order.sort_unstable_by(compare);
+    }
+    Ok((order, longest))
+}
 
+impl CompactLines {
     fn encode(&self, line: usize, encoding: &mut Vec<u8>) {
         encoding.clear();
         self.lines.encode(
@@ -1822,7 +1835,7 @@ impl CompactLines {
         const {
             assert!(size_of::<Placement>() <= 32 * size_of::<usize>());
         }
-        let (order, longest) = self.ordering(check)?;
+        let (order, longest) = fixed_line_order(&self.lines, &self.placements, stop)?;
 
         let mut encoding = Vec::new();
         encoding
@@ -1944,7 +1957,8 @@ mod compact_tests {
             walked: 0,
         };
         assert_eq!(compact.placements, owning.placements);
-        let (order, longest) = compact.ordering::<()>(|| Ok(())).unwrap();
+        let (order, longest) =
+            fixed_line_order::<()>(&compact.lines, &compact.placements, None).unwrap();
         assert_eq!(order.len(), 5);
         let mut bytes = Vec::with_capacity(longest);
         let mut digest = purrdf_hash::blake3::Hasher::new_derive_key(LINES_CONTEXT.as_str());

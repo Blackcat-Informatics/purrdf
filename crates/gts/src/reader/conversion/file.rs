@@ -671,7 +671,7 @@ mod tests {
                 )?;
                 let compression = crate::v2::FrameCompression::level(crate::v2::CANONICAL_LEVEL)
                     .map_err(|error| SegmentWriteError::Io(std::io::Error::other(error)))?;
-                fold.write(&labels, compression, Vec::new())
+                fold.write(labels, compression, Vec::new())
             })
             .unwrap();
         let ReadGraph::Second(reread) = read(&canonical, ReadCapacity::default()).unwrap() else {

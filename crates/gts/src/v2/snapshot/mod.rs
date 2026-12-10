@@ -215,6 +215,7 @@ impl RdfGraph<'_> {
         let (import, quads, loss) = project(selected, variant)?;
         let label = label_constructed_rdf(&import, BlankSource::SourceRun, limit, capacity)?;
         let blanks = label
+            .positioned()
             .blank_positions(|segment, source| {
                 import
                     .find_term(&Term::Blank {
