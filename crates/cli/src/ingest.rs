@@ -9,7 +9,7 @@
 //!
 //! # The command-line contract, and why it is shaped this way
 //!
-//! `IN` and `OUT` are positional, and clap fills positionals in order. A variadic
+//! `IN` and `OUT` are positional, and the argument parser fills positionals in order. A variadic
 //! `IN... OUT` is therefore not expressible: with `convert a.ttl b.ttl`, nothing in the
 //! grammar says whether `b.ttl` is a second input or the output. Rather than change what
 //! `convert a.ttl out.nq` has always meant, the extra sources arrive through a REPEATABLE

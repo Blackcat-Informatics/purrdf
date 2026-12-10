@@ -64,7 +64,7 @@
 //! # The command line is decided FIRST, and its faults are exit 2
 //!
 //! [`crate::error`] draws the exit line at when a fault is KNOWABLE: exit **2** is a malformed
-//! command line (matching clap's own code), exit **1** is a failure discovered by reading a
+//! command line (matching the usual code), exit **1** is a failure discovered by reading a
 //! document. Two of this subcommand's arguments used to fall on the wrong side of it, because
 //! nothing decided them until a document had already been opened:
 //!

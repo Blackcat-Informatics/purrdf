@@ -536,7 +536,7 @@ fn pack_input_is_reconstructed_and_reasoned() {
 /// spend it: the native pack container stores fully-resolved terms and has no relative-IRI
 /// syntax in either direction (`source::load_dataset`'s and `sink::write_rdf`'s pack arms
 /// never read the base they are handed), so a pack on BOTH ends, or a pack paired with a
-/// syntax that admits no relative IRI, would otherwise be accepted by clap and silently do
+/// syntax that admits no relative IRI, would otherwise be accepted by the argument parser and silently do
 /// nothing.
 ///
 /// A pack `--to` beside a TURTLE `--from` is NOT refused: the parse leg spends the base

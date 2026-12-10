@@ -305,8 +305,10 @@ _CLI_COMMAND_TREE = Path("crates/cli/src/cli.rs")
 _CLI_MODULE = Path("crates/cli/src/entails.rs")
 _CLI_DISPATCH = Path("crates/cli/src/lib.rs")
 
-# The clap variant that carries the conclusion-directed surface.
+# The enum variant, and the subcommand name it is declared under, that carry the
+# conclusion-directed surface.
 _CLI_VARIANT = "Entails"
+_CLI_SUBCOMMAND = "entails"
 
 # Matched pairs the parameter splitter must not split inside. Angle brackets are here
 # for `&ImportList<'_>` and `Vec<(String, String)>`; the splitter only ever runs over
@@ -506,40 +508,29 @@ def _braced_block(text: str, opener: str, what: str) -> str:
 
 
 def _cli_flags(command_tree: str) -> list[str]:
-    """Every long flag the `Entails` clap variant declares, in declaration order.
+    """Every long flag the `entails` subcommand declares, in declaration order.
 
-    clap derives a long name from the field name unless the `#[arg]` attribute spells one,
-    so both forms are read: `long = "import"` on a field named `imports` is `--import`, and
-    a bare `long` on `regime` is `--regime`. A field with no `long` at all is positional
-    (`OUT`) and is not a flag.
+    The subcommand's arguments are declared as `Arg::new("<id>", Kind::…, …)` followed by
+    its builder calls. A `.long("<name>")` call gives the argument a flag; an argument with
+    no `.long` is positional (`OUT`) and is not a flag.
     """
-    block = _braced_block(
-        command_tree, f"    {_CLI_VARIANT} {{", f"the clap `{_CLI_VARIANT}` variant"
-    )
+    marker = f'name: "{_CLI_SUBCOMMAND}",'
+    start = command_tree.find(marker)
+    if start < 0:
+        raise SystemExit(
+            f"check-entailment-surface: cannot find the `{_CLI_SUBCOMMAND}` subcommand's "
+            "declaration; the file's layout moved — update this gate rather than leaving it vacuous"
+        )
+    end = command_tree.find("Variant { name: ", start + len(marker))
+    block = command_tree[start : end if end > 0 else len(command_tree)]
     flags: list[str] = []
-    attributes = ""
-    for line in block.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("#["):
-            attributes += stripped
-            continue
-        if stripped.startswith("///") or not stripped:
-            continue
-        field = re.match(r"^(\w+):", stripped)
-        if field is None:
-            # A continuation line of a multi-line attribute, or of a field's type.
-            if attributes:
-                attributes += stripped
-            continue
-        named = re.search(r'\blong\s*=\s*"([\w-]+)"', attributes)
+    for declaration in block.split("Arg::new(")[1:]:
+        named = re.search(r'\.long\("([\w-]+)"\)', declaration)
         if named:
             flags.append(f"--{named.group(1)}")
-        elif re.search(r"\blong\b(?!\s*=)", attributes):
-            flags.append("--" + field.group(1).replace("_", "-"))
-        attributes = ""
     if not flags:
         raise SystemExit(
-            f"check-entailment-surface: the clap `{_CLI_VARIANT}` variant declares no long "
+            f"check-entailment-surface: the `{_CLI_SUBCOMMAND}` subcommand declares no long "
             "flag; the file's layout moved — update this gate rather than leaving it vacuous"
         )
     return flags
@@ -1241,10 +1232,11 @@ _MUTATIONS: tuple[tuple[str, str, Callable[[str], str]], ...] = (
     (
         "the selector flag loses its `long`",
         "crates/cli/src/cli.rs",
-        lambda text: _swap(
+        lambda text: _swap_after(
             text,
-            '#[arg(long, value_name = "FILE")]\n        pattern: Option<String>,',
-            '#[arg(value_name = "FILE")]\n        pattern: Option<String>,',
+            'Arg::new("pattern", Kind::Value',
+            '.long("pattern")',
+            "",
         ),
     ),
     (
@@ -1255,9 +1247,9 @@ _MUTATIONS: tuple[tuple[str, str, Callable[[str], str]], ...] = (
         # subcommand's would leave this surface whole and prove nothing.
         lambda text: _swap_after(
             text,
-            "    Entails {\n",
-            '#[arg(long = "import", value_name = "IRI=FILE")]',
-            '#[arg(value_name = "IRI=FILE")]',
+            f'name: "{_CLI_SUBCOMMAND}",',
+            '.long("import")',
+            "",
         ),
     ),
     (
@@ -1265,9 +1257,10 @@ _MUTATIONS: tuple[tuple[str, str, Callable[[str], str]], ...] = (
         "crates/cli/src/cli.rs",
         lambda text: _swap(
             text,
-            "        /// Answer path `OUT`, or `-` for stdout.",
-            "        #[arg(long)]\n        unanswerable: bool,\n"
-            "        /// Answer path `OUT`, or `-` for stdout.",
+            'Arg::new("output", Kind::Positional, "OUT", "Answer path `OUT`, or `-` for stdout.")',
+            'Arg::new("unanswerable", Kind::Switch, "UNANSWERABLE", "Unanswerable.")'
+            '.long("unanswerable"), '
+            'Arg::new("output", Kind::Positional, "OUT", "Answer path `OUT`, or `-` for stdout.")',
         ),
     ),
     (

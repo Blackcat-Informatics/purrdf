@@ -745,10 +745,9 @@ fn collect_candidates() -> Vec<Candidate> {
         }
     }
 
-    // Every crate's rustdoc — INCLUDING `crates/cli/src/cli.rs`, whose clap
-    // `///` doc comments become the `--help` text a caller reads: clap
-    // derives its help strings straight from the field-level `///` comments
-    // this same rustdoc sweep is already reading, so `--help` needs no
+    // Every crate's rustdoc — INCLUDING `crates/cli/src/cli.rs`, whose argument
+    // declarations carry the `--help` text a caller reads: that text sits in the
+    // same source file this rustdoc sweep is already reading, so `--help` needs no
     // separate extraction pass, only naming here as one of the surfaces this
     // sweep exists to cover.
     for crate_dir in walk(&root.join("crates")) {

@@ -192,6 +192,7 @@ Cost on each frontier:
 | `purrdf-capi` | [crates/rdf-capi/OPTIMIZATIONS.md](../crates/rdf-capi/OPTIMIZATIONS.md) | Compiled JSON-LD context, callback serialization, governed queries, GTS read limits, `PurrdfTermView` |
 | Python package | [bindings/python/OPTIMIZATIONS.md](../bindings/python/OPTIMIZATIONS.md) | `CompiledJsonLdContext`, reusable `Shapes`, `Store.checkpoint()`, `query_governed`, `GtsBlobLimits` |
 | `purrdf-rdflib` | [bindings/python-rdflib-shadow/OPTIMIZATIONS.md](../bindings/python-rdflib-shadow/OPTIMIZATIONS.md) | No flag; install `purrdf[rdflib]` |
+| `purrdf-args` | [crates/args/OPTIMIZATIONS.md](../crates/args/OPTIMIZATIONS.md) | One table-driven walk over `OsString` arguments; no flag |
 | `purrdf-cli` | [crates/cli/OPTIMIZATIONS.md](../crates/cli/OPTIMIZATIONS.md) | Pack container for repeated reads, prepared SHACL products, `--fuel` and `--deadline` governors, entailment limits, `--explain` |
 | `purrdf-testkit` | [crates/testkit/OPTIMIZATIONS.md](../crates/testkit/OPTIMIZATIONS.md) | Bench time options, `--save-baseline` and `--baseline`, batched setup, property depth |
 | `purrdf-alloc-probe` | [crates/alloc-probe/OPTIMIZATIONS.md](../crates/alloc-probe/OPTIMIZATIONS.md) | `CountingAllocator` with thread and whole-process windows |

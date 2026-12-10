@@ -32,7 +32,7 @@
 //!   `work`/`work-budget` lines say which one it was — a round is a pass rather than a
 //!   unit of cost, so the two caps bound different quantities and a run can reach either;
 //! * `--loss-ledger`/`--jsonld-options` are refused rather than silently ignored, since
-//!   clap makes both global and this subcommand produces neither a ledger nor RDF.
+//!   the argument parser makes both global and this subcommand produces neither a ledger nor RDF.
 
 use std::process::Output;
 
@@ -565,7 +565,7 @@ fn ntriples_input_is_inferred_from_the_extension() {
 
 /// `--base` resolves relative IRIs on parse; the native pack container stores
 /// fully-resolved terms and has no relative-IRI syntax, so `--base` combined with
-/// `--from pack` would otherwise be accepted by clap and silently do nothing
+/// `--from pack` would otherwise be accepted by the argument parser and silently do nothing
 /// (`source::load_dataset`'s pack arm never reads the base it is handed) — refused
 /// by name instead, the same no-op shape `--loss-ledger`/`--jsonld-options` are
 /// refused for below.
@@ -667,7 +667,7 @@ fn base_with_a_relative_incapable_input_is_refused_by_name() {
     );
 }
 
-/// `--loss-ledger` is refused rather than silently ignored: it is a GLOBAL clap flag, so
+/// `--loss-ledger` is refused rather than silently ignored: it is a GLOBAL flag, so
 /// without a refusal it would be accepted and do nothing, the no-op this repository
 /// refuses everywhere else.
 #[test]

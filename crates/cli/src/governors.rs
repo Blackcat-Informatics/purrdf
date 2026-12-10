@@ -6,7 +6,7 @@
 //!
 //! `purrdf query` reaches the engine's governed lane through six flags — `--fuel`,
 //! `--deadline`, `--max-answers`, `--max-intermediate-cells`, `--max-scratch-bytes`, and
-//! `--max-remote-requests` — plus `--no-ceiling`. [`GovernorFlags`] is what clap parsed;
+//! `--max-remote-requests` — plus `--no-ceiling`. [`GovernorFlags`] is what the argument parser parsed;
 //! [`GovernorFlags::to_governors`] is the one place they become a [`QueryGovernors`].
 //! `purrdf update` uses the same contract except that `--max-answers` does not apply to a
 //! mutation.
@@ -71,7 +71,7 @@ use crate::error::CliError;
 /// rather than silently reshaping a document they parse.
 pub(crate) const GOVERNOR_REPORT_BANNER: &str = "purrdf-governor-report 1";
 
-/// A `query` or `update` subcommand's governor flags, exactly as clap parsed them.
+/// A `query` or `update` subcommand's governor flags, exactly as the argument parser parsed them.
 ///
 /// Every field is `Option`: `None` is "the operator named no ceiling on this dimension",
 /// which is the only thing that may become an unbounded dimension. There is deliberately

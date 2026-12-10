@@ -4,7 +4,7 @@
 //! Restore the existing snapshot law and retain one native plan per operation.
 
 use super::{Command, Failure, Format, Lines, Refusals, digest, io, word_id, write_digest};
-use clap::{Args, ValueEnum};
+use purrdf_args::{Arg, ArgError, Kind, Node, Parsed, ValueChoice};
 use purrdf_core::{
     content_alias::{self, AliasScope, MappingRevision, Presentation, ScopeId},
     content_prefix::{BuildError, Length, PrefixPlan, ScopedReference},
@@ -13,24 +13,71 @@ use purrdf_hash::{hex::Digest32, word_id::Reference};
 use purrdf_lex::allocation::{Memory, OwnedAdmission, Resident};
 use std::io::{Read as _, Write as _};
 
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub(crate) struct Snapshot {
-    /// Exact original `PURRAL01` export; this must be a file.
-    #[arg(long)]
     pub(super) manifest: String,
-    /// Caller-owned scope, as canonical full hex.
-    #[arg(long)]
     scope: String,
-    /// Revision retained when the references were presented, as canonical hex.
-    #[arg(long)]
     revision: String,
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+impl Node for Snapshot {
+    fn args() -> Vec<Arg> {
+        vec![
+            Arg::new(
+                "manifest",
+                Kind::Value,
+                "MANIFEST",
+                "Exact original `PURRAL01` export; this must be a file.",
+            )
+            .long("manifest")
+            .required(),
+            Arg::new(
+                "scope",
+                Kind::Value,
+                "SCOPE",
+                "Caller-owned scope, as canonical full hex.",
+            )
+            .long("scope")
+            .required(),
+            Arg::new(
+                "revision",
+                Kind::Value,
+                "REVISION",
+                "Revision retained when the references were presented, as canonical hex.",
+            )
+            .long("revision")
+            .required(),
+        ]
+    }
+
+    fn build(p: &Parsed) -> Result<Self, ArgError> {
+        let m = &p.matches;
+        Ok(Self {
+            manifest: m.string("manifest")?,
+            scope: m.string("scope")?,
+            revision: m.string("revision")?,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum LengthChoice {
     Uniform,
     PerEntry,
 }
+
+impl ValueChoice for LengthChoice {
+    const NAMES: &'static [&'static str] = &["uniform", "per-entry"];
+
+    fn from_choice(raw: &str) -> Option<Self> {
+        match raw {
+            "uniform" => Some(Self::Uniform),
+            "per-entry" => Some(Self::PerEntry),
+            _ => None,
+        }
+    }
+}
+
 impl From<LengthChoice> for Length {
     fn from(value: LengthChoice) -> Self {
         match value {

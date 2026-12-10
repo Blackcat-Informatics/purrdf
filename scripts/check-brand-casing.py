@@ -111,7 +111,6 @@ PRE_EXISTING_BRAND_CASING: frozenset[tuple[str, int]] = frozenset(
         ("bindings/python-rdflib-shadow/README.md", 3),
         ("bindings/python/src/rdf.rs", 1),
         ("bindings/python/tests/README.md", 1),
-        ("crates/cli/src/cli.rs", 2),
         ("crates/cli/src/query.rs", 1),
         ("crates/cli/src/update.rs", 1),
         ("crates/cli/tests/convert_cli.rs", 2),

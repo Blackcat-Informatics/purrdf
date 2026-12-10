@@ -434,8 +434,13 @@ deps = [
 ]
 
 [[crate]]
+name = "purrdf-args"
+deps = []
+
+[[crate]]
 name = "purrdf-cli"
 deps = [
+    "purrdf-args",
     "purrdf",
     "purrdf-core",
     "purrdf-entail",

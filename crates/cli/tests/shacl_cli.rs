@@ -818,7 +818,7 @@ fn the_shapes_parse_flags_are_refused_against_a_product() {
         );
     }
 
-    // …and naming both spellings of the shapes input at once is refused by clap.
+    // …and naming both spellings of the shapes input at once is refused by the argument parser.
     let both = run(&[
         "validate",
         "--shapes",

@@ -7,10 +7,10 @@
 //! Every fallible step in the pipeline funnels its error into [`CliError`], whose
 //! [`CliError::exit_code`] classifies it into the exit contract the shell sees:
 //!
-//! * **2** — argument / usage errors ([`CliError::Usage`]). This matches clap's own
+//! * **2** — argument / usage errors ([`CliError::Usage`]). This matches the parser's own
 //!   exit code for a malformed command line, so a usage error the pipeline detects
 //!   (e.g. stdin with no explicit format, or `--regime rif` without `--rules`) is
-//!   indistinguishable to a caller from one clap rejects.
+//!   indistinguishable to a caller from one the argument parser rejects.
 //! * **1** — every other runtime failure ([`CliError::Runtime`]): a parse/serialize
 //!   diagnostic, a pack-integrity failure, an I/O error, or a results-serialization
 //!   error.

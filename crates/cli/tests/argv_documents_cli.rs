@@ -230,7 +230,7 @@ fn rules_runs_with_one_stdin_import_and_refuses_it_beside_another_reader() {
 
 /// `validate --shapes-product` counts as a stdin reader beside `IN`: both `-` is refused, a
 /// product file with a stdin data graph runs. (`--shapes` and `--shapes-product` are
-/// mutually exclusive at the clap layer, so that pair never reaches the shared check.)
+/// mutually exclusive at the parser layer, so that pair never reaches the shared check.)
 #[test]
 fn validate_runs_with_a_product_file_and_refuses_a_product_on_stdin_beside_input() {
     let canonical_receipt_dir = purrdf_testkit::temp_dir!().expect("canonical receipt directory");
