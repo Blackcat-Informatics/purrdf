@@ -111,7 +111,9 @@ mod scalar;
 mod syntax;
 mod write;
 
-pub use project::{SyntaxProjectionLimits, SyntaxRootPolicy, SyntaxSelection};
+pub use project::{
+    CoreScalar, CoreScalars, SyntaxProjectionLimits, SyntaxRootPolicy, SyntaxSelection,
+};
 pub use read::{
     Error, ErrorKind, Limits, StreamLimits, TrailingContext, read, read_stream, read_with,
 };
@@ -120,7 +122,7 @@ pub use syntax::{
     ProjectionLimits, ScalarStyle, Span, SyntaxArena, SyntaxDocument, SyntaxDocumentRoot,
     SyntaxEntry, SyntaxEscape, SyntaxKeyPolicy, SyntaxLimits, SyntaxNode, SyntaxScalar,
     SyntaxStream, SyntaxStreamLimits, Trivia, TriviaKind, read_syntax, read_syntax_stream,
-    read_syntax_stream_with,
+    read_syntax_stream_located, read_syntax_stream_with,
 };
 pub use write::{
     EmitError, EmitLimits, EmitPolicy, EmitStyle, EmittedScalar, EscapeSet, PlainMode,

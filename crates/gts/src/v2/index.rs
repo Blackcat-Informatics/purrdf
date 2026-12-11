@@ -310,6 +310,10 @@ pub(super) struct StorageIndex {
 }
 
 impl StorageIndex {
+    pub(super) const fn has_hints(&self) -> bool {
+        !self.claims.is_empty()
+    }
+
     pub(super) const fn closing_index(&mut self, offset: usize) {
         self.last_index = Some(offset);
     }
