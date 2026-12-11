@@ -12,8 +12,8 @@ use purrdf_lex::json::{self, Object as Map, Value};
 use super::{
     ActiveContext, CompiledJsonLdContext, InverseContext, JsonLdContainer, JsonLdContextLimits,
     JsonLdContextRegistry, JsonLdDirection, JsonLdNullable, JsonLdTermDefinition,
-    JsonLdTermSelection, JsonLdTermSelectionKind, JsonLdTypeMapping, canonicalize, context_error,
-    context_limit, validate_absolute_iri,
+    JsonLdTermSelection, JsonLdTermSelectionKind, JsonLdTypeMapping, WrittenLanguages,
+    canonicalize, context_error, context_limit, validate_absolute_iri,
 };
 use crate::RdfDiagnostic;
 use purrdf_iri::langtag::identity_fold;
@@ -400,7 +400,11 @@ impl Compiler<'_> {
             .then(|| active.previous_context.clone())
             .flatten();
         let propagate = active.propagate;
+        let track_language = active.written_languages.is_some();
         *active = ActiveContext::new(self.initial_base.clone());
+        if track_language {
+            active.written_languages = Some(WrittenLanguages::default());
+        }
         if !propagate {
             active.propagate = false;
             active.previous_context = previous_context;
@@ -608,6 +612,9 @@ impl Compiler<'_> {
                     return Err(context_error("JSON-LD @language must be a string or null"));
                 }
             };
+            if let Some(written) = &mut active.written_languages {
+                written.default = value.as_str().map(str::to_owned);
+            }
         }
         if let Some(value) = object.get("@direction") {
             active.default_direction = match value {
@@ -737,6 +744,12 @@ impl Compiler<'_> {
             .get(term)
             .ok_or_else(|| context_error(format!("missing local definition for `{term}`")))?
             .clone();
+        let written_language = active
+            .written_languages
+            .as_ref()
+            .and_then(|_| value.get("@language"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         let old = active.terms.remove(term);
         let compiled = self.compile_term_definition(
             active,
@@ -771,6 +784,12 @@ impl Compiler<'_> {
                 )));
             }
             definition = old;
+        } else if let Some(written) = &mut active.written_languages {
+            if let Some(spelling) = written_language {
+                written.terms.insert(term.to_owned(), spelling);
+            } else {
+                written.terms.remove(term);
+            }
         }
         active.terms.insert(term.to_owned(), definition);
         states.insert(term.to_owned(), DefinitionState::Defined);

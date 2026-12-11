@@ -4,6 +4,7 @@
 //! JSON-LD 1.1 API §§7.1–7.2, shared by native flattening and RDF conversion.
 
 use super::{RdfDiagnostic, decode, ordered_object};
+use crate::language_tag_forms::LanguageTagCensus;
 use purrdf_core::hash::{hash_table_retained_bound, reserve_table_with_memory, table::HashTable};
 use purrdf_hash::fixed::{FixedHasher, hash_one};
 use purrdf_lex::allocation::{Ceiling, Memory, StorageError};
@@ -153,7 +154,16 @@ pub(super) fn flatten(
     limits: JsonLdFlattenLimits,
     issuance: Issuance,
 ) -> Result<Mapped, RdfDiagnostic> {
-    match build(input, limits, issuance, false)? {
+    flatten_observed(input, limits, issuance, None)
+}
+
+pub(super) fn flatten_observed(
+    input: Input<'_>,
+    limits: JsonLdFlattenLimits,
+    issuance: Issuance,
+    census: Option<&mut LanguageTagCensus>,
+) -> Result<Mapped, RdfDiagnostic> {
+    match build(input, limits, issuance, false, census)? {
         Built::Flattened(mapped) => Ok(mapped),
         Built::Graphs(_) => unreachable!("flatten finish selected"),
     }
@@ -163,7 +173,13 @@ pub(super) fn build_graphs(
     input: &Value,
     limits: JsonLdFlattenLimits,
 ) -> Result<NodeMap, RdfDiagnostic> {
-    match build(Input::Borrowed(input), limits, Issuance::Normative, true)? {
+    match build(
+        Input::Borrowed(input),
+        limits,
+        Issuance::Normative,
+        true,
+        None,
+    )? {
         Built::Graphs(map) => Ok(map),
         Built::Flattened(_) => unreachable!("graph finish selected"),
     }
@@ -174,11 +190,13 @@ fn build(
     limits: JsonLdFlattenLimits,
     issuance: Issuance,
     graphs: bool,
+    census: Option<&mut LanguageTagCensus>,
 ) -> Result<Built, RdfDiagnostic> {
     let mut ceiling = Ceiling(usize::try_from(limits.max_allocation_bytes).unwrap_or(usize::MAX));
     Memory::new(&mut ceiling).try_scope(|memory| {
         let mut walk = Walk {
             memory,
+            census,
             graphs: Vec::new(),
             nodes: Vec::new(),
             index: HashTable::new(),
@@ -223,8 +241,9 @@ fn build(
     })
 }
 
-struct Walk<'m, 's> {
+struct Walk<'m, 's, 'c> {
     memory: &'m mut Memory<'s, Ceiling>,
+    census: Option<&'c mut LanguageTagCensus>,
     graphs: Vec<Graph>,
     nodes: Vec<Node>,
     index: HashTable<Index>,
@@ -237,7 +256,62 @@ struct Walk<'m, 's> {
     issuance: Issuance,
     results: Vec<Value>,
 }
-impl Walk<'_, '_> {
+
+fn take_written_languages(
+    value: &mut Value,
+    census: &mut LanguageTagCensus,
+    memory: &mut Memory<'_, Ceiling>,
+) -> Result<(), RdfDiagnostic> {
+    let mut pending: WorkList<_, 8> = WorkList::new();
+    pending.try_push_admitted(value, memory)?;
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Array(values) => {
+                for value in values {
+                    pending.try_push_admitted(value, memory)?;
+                }
+            }
+            Value::Object(object) => {
+                let marker = super::structural::WRITTEN_LANGUAGE;
+                let marker_bytes = object
+                    .keys()
+                    .find(|key| key.as_str() == marker)
+                    .map(String::capacity);
+                if let Some(bytes) = marker_bytes {
+                    let mut spelling = object.remove(marker).expect("the marker key was present");
+                    memory.release_bytes(bytes)?;
+                    let tag = spelling
+                        .as_str()
+                        .ok_or_else(|| decode("invalid language spelling metadata"))?;
+                    let lexical =
+                        object
+                            .get("@value")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| {
+                                decode("language spelling metadata requires a string value")
+                            })?;
+                    let direction = object
+                        .get("@direction")
+                        .and_then(Value::as_str)
+                        .and_then(purrdf_events::TextDirection::from_str_token);
+                    census.record(lexical, tag, direction)?;
+                    spelling.release_with_memory(memory)?;
+                }
+                // An opaque @json lexical value is never an RDF value object.
+                for (name, value) in object.iter_mut() {
+                    if name != "@value" {
+                        pending.try_push_admitted(value, memory)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    pending.release_admitted(memory)?;
+    Ok(())
+}
+
+impl Walk<'_, '_, '_> {
     fn root(&mut self, input: &Value) -> Result<(), RdfDiagnostic> {
         // Borrowed task frames live only for this root. Persistent maps contain
         // owned descriptions, so no reference survives a consumed root's drop.
@@ -507,6 +581,9 @@ impl Walk<'_, '_> {
         member: usize,
         mut value: Value,
     ) -> Result<(), RdfDiagnostic> {
+        if let Some(census) = self.census.as_deref_mut() {
+            take_written_languages(&mut value, census, self.memory)?;
+        }
         // The caller admitted and selected this array member.
         let target = self.nodes[node].members[member]
             .1

@@ -527,6 +527,7 @@ application type. A crate-path setting supports a renamed runtime dependency.
 **Outside PurRDF.**
 
 - Convert a document between syntaxes with `parse_dataset` and `serialize_dataset`; the caller supplies the bytes and the media types.
+- Use `parse_dataset_with_language_tag_forms` when sizing readers requires written tag counts as well as the folded dataset.
 - Render a graph as a deterministic SVG with `viz::render_dataset_svg` over a `VizSpec`, for documentation or review.
 - Export a graph to a property-graph or research-object format such as GraphML or RO-Crate through its carrier APIs, with a loss ledger of what did not carry.
 
@@ -855,6 +856,7 @@ application type. A crate-path setting supports a renamed runtime dependency.
 - A build pipeline can run `purrdf convert` to normalize Turtle, N-Triples, JSON-LD or RDF/XML files to one deterministic syntax before diffing or hashing them; the user supplies the files.
 - A data-quality job can run `purrdf validate` with a SHACL shapes file, or `purrdf shex` with a ShEx schema and shape map, and fail a build on a nonconforming graph.
 - An analyst can run `purrdf query` with a SPARQL file against any supported source and choose the results format with `--results-format`.
+- Use [`purrdf shape`](../crates/cli/README.md#shape) to share aggregate sizing figures without sharing RDF terms or source paths.
 
 **Pairs with.** [`purrdf-shapes`](#purrdf-shapes) for the `validate` and `shapes lint` subcommands, [`purrdf-sparql-eval`](#purrdf-sparql-eval) for `query` and `update`, [`purrdf-entail`](#purrdf-entail) for `reason` and `entails`, [`purrdf-gts`](#purrdf-gts) for pack containers.
 
