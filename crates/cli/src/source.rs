@@ -719,7 +719,12 @@ pub(crate) fn load_gts_with_forms(
             Ok(0) => break,
             Ok(bytes) => len += bytes,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                return Err(CliError::DocumentInput {
+                    path: display_path(path).to_owned(),
+                    cause: RawReadError::Io(error),
+                });
+            }
         }
     }
     let prefix = &prefix[..len];
@@ -727,8 +732,7 @@ pub(crate) fn load_gts_with_forms(
     let source = display_path(path);
     if !has_gts_v2_opener(prefix) {
         let (bundle, forms) =
-            import_gts_events_from_reader_with_language_tag_forms(decoded, limits.legacy)
-                .map_err(|diagnostic| CliError::Runtime(format!("{source}: {diagnostic}")))?;
+            import_gts_events_from_reader_with_language_tag_forms(decoded, limits.legacy)?;
         return Ok((bundle.dataset, forms));
     }
     check_gts_v2_limits(limits, false, source)?;
@@ -750,6 +754,43 @@ pub(crate) fn load_gts_with_forms(
     let forms =
         forms.ok_or_else(|| CliError::Runtime("shape requires GTS language tag counts".into()))?;
     Ok((dataset, forms))
+}
+
+/// Name a GTS read ceiling without rendering the retained native error or its location.
+pub(crate) fn shape_gts_limit(error: &CliError) -> Option<&'static str> {
+    use purrdf::gts::reader::{GtsReadLimitError, GtsReadResource};
+    use purrdf::gts::v2::{PayloadRefusal, ReadFailure};
+
+    if let CliError::DocumentInput { cause, .. } = error {
+        match cause {
+            RawReadError::DecodedLimit { .. } => return Some("decoded-gts-input-bytes"),
+            RawReadError::GtsTransportLimit { .. } => {
+                return Some(GtsReadResource::EncodedInputBytes.label());
+            }
+            _ => {}
+        }
+    }
+    if gts_transport_input_limit(error).is_some() {
+        return Some(GtsReadResource::EncodedInputBytes.label());
+    }
+
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(cause) = current {
+        if let Some(refusal) = cause.downcast_ref::<GtsReadLimitError>() {
+            return Some(refusal.resource.label());
+        }
+        if let Some(failure) = cause.downcast_ref::<ReadFailure>() {
+            match failure {
+                ReadFailure::ItemCapacity(_) => return Some(GtsReadResource::Items.label()),
+                ReadFailure::PayloadRefusal(PayloadRefusal::TotalDecoded(_)) => {
+                    return Some(GtsReadResource::TotalDecodedBytes.label());
+                }
+                _ => {}
+            }
+        }
+        current = cause.source();
+    }
+    None
 }
 
 type GtsProjection = (Arc<RdfDataset>, LossLedger, Option<LanguageTagForms>);

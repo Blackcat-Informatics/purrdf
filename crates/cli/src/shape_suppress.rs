@@ -7,9 +7,9 @@
 //! total equals the sum of each of its breakdowns, and structural facts of an RDF 1.2 dataset
 //! bound one count by others (a literal is the object of some statement, a parent is a blank
 //! node, and so on). A reader who knows those ties can combine the printed figures, so the
-//! figures are chosen together: [`suppress`] treats each printed form as an interval,
-//! propagates every tie to find what a reader learns, and hides further counts until no
-//! hidden count is narrowed to fewer values than its own printed form leaves it.
+//! figures are chosen together. Interval propagation rules out impossible values. A
+//! bounded witness search must then exhibit concrete assignments that satisfy all
+//! the modelled relations together. If it cannot, more figures are hidden.
 //!
 //! An exact count is a point, `"<5"` is `[1, 4]`, `"withheld"` is `[5, inf)` and `">=N"` is
 //! `[N, inf)`. Each tie is a linear inequality over the counts, and an equality is two
@@ -24,7 +24,7 @@ pub(crate) const SMALL_COUNT_THRESHOLD: u64 = 5;
 const INF: i128 = i128::MAX / 4;
 
 /// The values a hidden `"<5"` count must keep possible.
-const SMALL_KEEPS: i128 = 3;
+const SMALL_KEEPS: u8 = 3;
 
 /// The values a withheld or lower-bounded count must keep possible.
 const LARGE_KEEPS: i128 = 2;
@@ -219,9 +219,256 @@ fn pinned(count: Count, bound: (i128, i128)) -> bool {
     let values = bound.1.saturating_sub(bound.0).saturating_add(1);
     match count {
         Count::Exact(_) | Count::Omitted => false,
-        Count::Small => bound.1 < i128::from(SMALL_COUNT_THRESHOLD) - 1 || values < SMALL_KEEPS,
+        Count::Small => {
+            bound.1 < i128::from(SMALL_COUNT_THRESHOLD) - 1 || values < i128::from(SMALL_KEEPS)
+        }
         Count::Withheld | Count::AtLeast(_) => values < LARGE_KEEPS,
     }
+}
+
+/// The variable locations for the maximum number of distinct ordinary quad rows.
+#[derive(Clone, Copy)]
+pub(crate) struct RowCapacity {
+    pub(crate) quads: usize,
+    pub(crate) iris: usize,
+    pub(crate) blanks: usize,
+    pub(crate) literals: usize,
+    pub(crate) triples: usize,
+    pub(crate) graphs: usize,
+}
+
+impl RowCapacity {
+    pub(crate) fn maximum(self, values: &[u64]) -> u64 {
+        // An asserted subject is an IRI or blank node, a predicate is an IRI,
+        // and the object may additionally be a literal or triple term. The
+        // graph is either named or the default.
+        let subjects = values[self.iris].saturating_add(values[self.blanks]);
+        let objects = subjects
+            .saturating_add(values[self.literals])
+            .saturating_add(values[self.triples]);
+        subjects
+            .saturating_mul(values[self.iris])
+            .saturating_mul(objects)
+            .saturating_mul(values[self.graphs].saturating_add(1))
+    }
+}
+
+// A witness attempt has a fixed number of repairs and a fixed stack bound.
+// Neither budget depends on an input count or the size of its interval.
+const WITNESS_WORK: usize = 48;
+const WITNESS_DEPTH: usize = 8;
+
+struct Witness<'a> {
+    bounds: &'a [(i128, i128)],
+    constraints: &'a [Linear],
+    rows: Option<RowCapacity>,
+}
+
+impl Witness<'_> {
+    fn permits(&self, index: usize, value: u64) -> bool {
+        let (low, high) = self.bounds[index];
+        (low..=high).contains(&i128::from(value))
+    }
+
+    fn prove(&self, values: &mut [u64], index: usize, candidate: u64) -> bool {
+        if !self.permits(index, candidate) {
+            return false;
+        }
+        let original = std::mem::replace(&mut values[index], candidate);
+        let mut locked = [index; WITNESS_DEPTH];
+        let mut remaining = WITNESS_WORK;
+        let result = self.repair(values, &mut locked, 1, &mut remaining);
+        values[index] = original;
+        result
+    }
+
+    fn repair(
+        &self,
+        values: &mut [u64],
+        locked: &mut [usize; WITNESS_DEPTH],
+        depth: usize,
+        remaining: &mut usize,
+    ) -> bool {
+        if *remaining == 0 {
+            return false;
+        }
+        *remaining -= 1;
+        for tie in self.constraints {
+            let total = tie
+                .terms
+                .iter()
+                .try_fold(0_i128, |sum, &(coefficient, index)| {
+                    sum.checked_add(coefficient.checked_mul(i128::from(values[index]))?)
+                });
+            let Some(total) = total else {
+                return false;
+            };
+            if total > tie.limit {
+                let Some(excess) = total.checked_sub(tie.limit) else {
+                    return false;
+                };
+                return self.repair_linear(tie, excess, values, locked, depth, remaining);
+            }
+        }
+        if let Some(rows) = self.rows
+            && values[rows.quads] > rows.maximum(values)
+        {
+            return self.repair_rows(rows, values, locked, depth, remaining);
+        }
+        true
+    }
+
+    fn repair_linear(
+        &self,
+        tie: &Linear,
+        excess: i128,
+        values: &mut [u64],
+        locked: &mut [usize; WITNESS_DEPTH],
+        depth: usize,
+        remaining: &mut usize,
+    ) -> bool {
+        for &(coefficient, index) in &tie.terms {
+            if coefficient == 0 {
+                continue;
+            }
+            let units = 1 + (excess - 1) / coefficient.abs();
+            let current = i128::from(values[index]);
+            let (low, high) = self.bounds[index];
+            let value = if coefficient > 0 {
+                current.saturating_sub(units).max(low)
+            } else {
+                current.saturating_add(units).min(high)
+            };
+            let Ok(value) = u64::try_from(value) else {
+                continue;
+            };
+            if self.try_value(index, value, values, locked, depth, remaining) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn repair_rows(
+        &self,
+        rows: RowCapacity,
+        values: &mut [u64],
+        locked: &mut [usize; WITNESS_DEPTH],
+        depth: usize,
+        remaining: &mut usize,
+    ) -> bool {
+        let required = values[rows.quads];
+        let maximum = rows.maximum(values);
+        let minimum = u64::try_from(self.bounds[rows.quads].0).unwrap_or(0);
+        if self.try_value(
+            rows.quads,
+            maximum.max(minimum),
+            values,
+            locked,
+            depth,
+            remaining,
+        ) {
+            return true;
+        }
+        for index in [
+            rows.iris,
+            rows.blanks,
+            rows.literals,
+            rows.triples,
+            rows.graphs,
+        ] {
+            let original = values[index];
+            let mut high = u64::try_from(self.bounds[index].1).unwrap_or(u64::MAX);
+            if high <= original || locked[..depth].contains(&index) {
+                continue;
+            }
+            // Find the first value that repairs this bound, or the best contribution
+            // of this variable when the remaining dimensions must change as well.
+            let mut low = original + 1;
+            while low < high {
+                let mid = low.midpoint(high);
+                values[index] = mid;
+                if rows.maximum(values) >= required {
+                    high = mid;
+                } else {
+                    low = mid + 1;
+                }
+            }
+            values[index] = original;
+            if self.try_value(index, high, values, locked, depth, remaining) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn try_value(
+        &self,
+        index: usize,
+        value: u64,
+        values: &mut [u64],
+        locked: &mut [usize; WITNESS_DEPTH],
+        depth: usize,
+        remaining: &mut usize,
+    ) -> bool {
+        if depth == WITNESS_DEPTH
+            || *remaining == 0
+            || locked[..depth].contains(&index)
+            || value == values[index]
+            || !self.permits(index, value)
+        {
+            return false;
+        }
+        locked[depth] = index;
+        let original = std::mem::replace(&mut values[index], value);
+        let result = self.repair(values, locked, depth + 1, remaining);
+        values[index] = original;
+        result
+    }
+}
+
+/// Return the first count that lacks enough concrete alternative assignments.
+///
+/// The measured assignment is feasible. For each reported bucket, a probe
+/// locks another value for that count and searches for a joint assignment
+/// under the same printed bounds. Exhaustion is not evidence of feasibility.
+fn uncertified(
+    vars: &[(Count, u64)],
+    bounds: &[(i128, i128)],
+    constraints: &[Linear],
+    rows: Option<RowCapacity>,
+) -> Option<usize> {
+    let mut values = vars.iter().map(|var| var.1).collect::<Vec<_>>();
+    let witness = Witness {
+        bounds,
+        constraints,
+        rows,
+    };
+    vars.iter()
+        .enumerate()
+        .position(|(index, &(count, truth))| match count {
+            Count::Exact(_) | Count::Omitted => false,
+            Count::Small => {
+                let top = SMALL_COUNT_THRESHOLD - 1;
+                if truth != top && !witness.prove(&mut values, index, top) {
+                    return true;
+                }
+                let established = 1 + usize::from(truth != top);
+                let needed = usize::from(SMALL_KEEPS) - established;
+                let extra = (1..top)
+                    .filter(|&value| value != truth && witness.prove(&mut values, index, value))
+                    .take(needed)
+                    .count();
+                extra < needed
+            }
+            Count::AtLeast(_) | Count::Withheld => !(1..=4).any(|distance| {
+                truth
+                    .checked_add(distance)
+                    .into_iter()
+                    .chain(truth.checked_sub(distance))
+                    .any(|value| witness.prove(&mut values, index, value))
+            }),
+        })
 }
 
 /// Hide the exact count `variable`: a small one as `"<5"` and any other as withheld.
@@ -253,8 +500,17 @@ pub(crate) fn suppress(
     ties: &[Linear],
     fixed: &[usize],
     candidates: Option<&[usize]>,
+    rows: Option<RowCapacity>,
 ) -> bool {
-    suppress_within(vars, sums, ties, fixed, candidates, pass_cap(vars.len()))
+    suppress_within(
+        vars,
+        sums,
+        ties,
+        fixed,
+        candidates,
+        pass_cap(vars.len()),
+        rows,
+    )
 }
 
 /// [`suppress`] with propagation limited to `passes` per search step. A step whose propagation
@@ -267,6 +523,7 @@ fn suppress_within(
     fixed: &[usize],
     candidates: Option<&[usize]>,
     passes: usize,
+    rows: Option<RowCapacity>,
 ) -> bool {
     let mut settled: Vec<usize> = fixed.to_vec();
     for sum in sums.iter().rev() {
@@ -298,7 +555,9 @@ fn suppress_within(
     for _ in 0..=2 * vars.len() {
         let (bounds, converged) = derive(vars, &constraints, passes);
         let violation = if converged {
-            (0..vars.len()).find(|&i| pinned(vars[i].0, bounds[i]))
+            (0..vars.len())
+                .find(|&i| pinned(vars[i].0, bounds[i]))
+                .or_else(|| uncertified(vars, &bounds, &constraints, rows))
         } else {
             // Not at a fixpoint: no interval can be trusted, so leave a hidden count out.
             (0..vars.len()).find(|&i| !matches!(vars[i].0, Count::Exact(_) | Count::Omitted))
@@ -338,14 +597,21 @@ fn suppress_within(
         hide(vars, cell);
     }
     let (bounds, converged) = derive(vars, &constraints, passes);
-    converged && !(0..vars.len()).any(|i| pinned(vars[i].0, bounds[i]))
+    converged
+        && !(0..vars.len()).any(|i| pinned(vars[i].0, bounds[i]))
+        && uncertified(vars, &bounds, &constraints, rows).is_none()
 }
 
 /// Choose how every variable prints, whatever the ties: [`suppress`], and if that cannot reach a
 /// state with nothing pinned (propagation never settles), leave out every count that is not
 /// zero, which no tie can pin.
-pub(crate) fn suppress_everywhere(vars: &mut [(Count, u64)], sums: &[Sum], ties: &[Linear]) {
-    suppress_everywhere_within(vars, sums, ties, pass_cap(vars.len()));
+pub(crate) fn suppress_everywhere(
+    vars: &mut [(Count, u64)],
+    sums: &[Sum],
+    ties: &[Linear],
+    rows: RowCapacity,
+) {
+    suppress_everywhere_within(vars, sums, ties, pass_cap(vars.len()), Some(rows));
 }
 
 /// [`suppress_everywhere`] with propagation limited to `passes`.
@@ -354,8 +620,9 @@ fn suppress_everywhere_within(
     sums: &[Sum],
     ties: &[Linear],
     passes: usize,
+    rows: Option<RowCapacity>,
 ) {
-    if !suppress_within(vars, sums, ties, &[], None, passes) {
+    if !suppress_within(vars, sums, ties, &[], None, passes, rows) {
         for var in vars.iter_mut() {
             if !matches!(var.0, Count::Exact(0)) {
                 var.0 = Count::Omitted;
@@ -408,8 +675,7 @@ impl Linear {
 #[cfg(test)]
 mod tests {
     use super::{
-        Count, Linear, Sum, derive, pinned, suppress, suppress_everywhere,
-        suppress_everywhere_within, suppress_within,
+        Count, Linear, Sum, derive, pinned, suppress, suppress_everywhere_within, suppress_within,
     };
 
     /// Two breakdowns of ten literals leave neither the hidden length bin nor the withheld
@@ -437,7 +703,7 @@ mod tests {
         ];
         // literals <= statements
         let ties = [Linear::at_most(&[(1, 0)], 0, &[(1, 1)])];
-        assert!(suppress(&mut vars, &sums, &ties, &[], None));
+        assert!(suppress(&mut vars, &sums, &ties, &[], None, None));
         let constraints = super::linearize(&sums, &ties);
         let (bounds, _) = derive(&vars, &constraints, super::pass_cap(vars.len()));
         for (index, var) in vars.iter().enumerate() {
@@ -461,18 +727,27 @@ mod tests {
         // x <= 10, so propagation changes a bound and needs a second pass to see it settle
         let ties = [Linear::at_most(&[(1, 0)], 0, &[]).with_limit(10)];
         let mut hurried = system();
-        assert!(!suppress_within(&mut hurried, &[], &ties, &[], None, 1));
+        assert!(!suppress_within(
+            &mut hurried,
+            &[],
+            &ties,
+            &[],
+            None,
+            1,
+            None
+        ));
         assert_eq!(hurried[0].0, Count::Omitted);
         assert_eq!(hurried[1].0, Count::Omitted);
         let mut everywhere = system();
-        suppress_everywhere_within(&mut everywhere, &[], &ties, 1);
+        suppress_everywhere_within(&mut everywhere, &[], &ties, 1, None);
         assert_eq!(everywhere[0].0, Count::Omitted);
         assert_eq!(everywhere[2].0, Count::Exact(0));
         let mut settled = system();
-        assert!(suppress(&mut settled, &[], &ties, &[], None));
+        assert!(suppress(&mut settled, &[], &ties, &[], None, None));
         assert_eq!(settled[0].0, Count::Withheld);
         let mut full = system();
-        suppress_everywhere(&mut full, &[], &ties);
+        let passes = super::pass_cap(full.len());
+        suppress_everywhere_within(&mut full, &[], &ties, passes, None);
         assert_eq!(full[0].0, Count::Withheld);
     }
 }

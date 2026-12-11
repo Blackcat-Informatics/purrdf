@@ -382,9 +382,18 @@ fn pack_integrity_is_verified_without_side_output() {
     assert_eq!(code(&no_labelling), 0, "{}", stderr(&no_labelling));
     assert_eq!(stderr(&no_labelling), "");
     assert!(stdout(&no_labelling).contains("\"canonical_labelling\":{\"status\":\"omitted\""));
-    let broken_without_report = shape(&["--no-labelling", &not_pack]);
+    // The identity digest occupies bytes 32–63 of the fixed pack header,
+    // outside the section hashes. The pack still opens, but certification fails.
+    let mut changed_digest = std::fs::read(&pack).expect("read the original pack");
+    changed_digest[32] ^= 1;
+    assert!(purrdf_core::PackView::from_bytes(&changed_digest).is_ok());
+    let stale = support::path(dir.path(), "stale-identity.purrpck");
+    std::fs::write(&stale, changed_digest).expect("write the structurally readable pack");
+    let broken_without_report = shape(&["--no-labelling", &stale]);
     assert_eq!(code(&broken_without_report), 1);
     assert_eq!(stdout(&broken_without_report), "");
+    assert!(stderr(&broken_without_report).contains("could not be read as"));
+    assert!(!stderr(&broken_without_report).contains("stale-identity"));
 
     // `--base` has nothing to resolve in a pack, and still resolves a text input.
     let based = shape(&["--base", "http://example.org/", &pack]);
@@ -852,6 +861,12 @@ fn small_integer_datasets_print_without_pinning_or_refusing() {
         assert_eq!(code(&out), 0, "{name}: {}", stderr(&out));
         let printed = stdout(&out);
         let document = purrdf_lex::json::read(&printed).expect("one JSON document");
+        assert!(
+            document["literal_length_bytes_histogram"]
+                .as_array()
+                .is_some_and(|bins| !bins.is_empty()),
+            "{name}: expected the literal-length histogram: {printed}"
+        );
         assert!(nothing_recoverable(&document), "{name}: {printed}");
     }
     let exact_neighbour = write_file(
@@ -1153,10 +1168,24 @@ fn case_forms_never_expose_a_small_count() {
                 }
             }
             "bucket" => assert_eq!(forms["upper"].as_str(), Some("<5"), "{printed}"),
-            "hidden" => assert!(
-                forms["lower"].as_u64().is_none(),
-                "{name}: the lower count is not printed exactly: {printed}"
-            ),
+            "hidden" => match forms["status"].as_str() {
+                Some("reported") => {
+                    let lower = &forms["lower"];
+                    assert!(
+                        matches!(lower.as_str(), Some("<5" | "withheld"))
+                            || (lower["status"].as_str() == Some("omitted")
+                                && lower["reason"].as_str()
+                                    == Some("small-counts-would-be-exposed")),
+                        "{name}: the reported lower count remains suppressed: {printed}"
+                    );
+                }
+                Some("omitted") => assert_eq!(
+                    forms["reason"].as_str(),
+                    Some("small-counts-would-be-exposed"),
+                    "{name}: {printed}"
+                ),
+                _ => panic!("{name}: expected a valid case-forms object: {printed}"),
+            },
             _ => unreachable!("fixture expectation"),
         }
     }
@@ -1306,8 +1335,37 @@ fn trig_nquads_and_gts_v2_agree_on_variants_repeated_across_graphs() {
     }
     let trig = write_file(dir.path(), "named-variants.trig", &trig);
     let nq = write_file(dir.path(), "named-variants.nq", &nq);
+    let bytes = rdf_segment_bytes(&fold).unwrap();
     let gts = support::path(dir.path(), "named-variants.gts");
-    std::fs::write(&gts, rdf_segment_bytes(&fold).unwrap()).unwrap();
+    std::fs::write(&gts, &bytes).unwrap();
+
+    // Reuse the same GTS with a transport wrapper. The smaller ceiling
+    // refuses transport bytes and the larger one admits the compressed
+    // stream but refuses its expanded GTS bytes before parsing the fold.
+    let compressed = purrdf_deflate::gzip::compress(&bytes, purrdf_deflate::Level::DEFAULT);
+    assert!(compressed.len() < bytes.len());
+    let decoded_ceiling = compressed.len().midpoint(bytes.len());
+    let wrapped = support::path(dir.path(), "private-source.gts.gz");
+    std::fs::write(&wrapped, compressed).unwrap();
+    for (ceiling, resource) in [
+        (1, "encoded-input-bytes"),
+        (decoded_ceiling, "decoded-gts-input-bytes"),
+    ] {
+        let selection = format!("encoded-input-bytes={ceiling}");
+        let refused = run(&[
+            "--gts-read-limit",
+            &selection,
+            "shape",
+            "--no-labelling",
+            &wrapped,
+        ]);
+        assert_eq!(code(&refused), 1);
+        assert_eq!(stdout(&refused), "");
+        assert_eq!(
+            stderr(&refused).trim(),
+            format!("purrdf: shape: the GTS read limit for {resource} was exceeded")
+        );
+    }
     let output = [trig, nq, gts].map(|path| {
         let out = shape(&[&path]);
         assert_eq!(code(&out), 0, "{}", stderr(&out));
@@ -1463,4 +1521,130 @@ fn annotations_do_not_pin_the_triple_term_count() {
             "{printed}"
         );
     }
+}
+
+/// At capacity, the exact number of distinct rows determines the size of
+/// the IRI universe. A smaller report can keep both its total and its bucket.
+#[test]
+fn distinct_row_capacity_does_not_reveal_a_small_iri_count() {
+    let dir = purrdf_testkit::temp_dir!().expect("temporary inputs");
+    for (name, quads) in [("full", 64), ("neighbour", 8)] {
+        let input = numbered_rows(quads, |row| {
+            let (s, p, o) = (row / 16, row / 4 % 4, row % 4);
+            format!(
+                "<http://example.org/i{s}> <http://example.org/i{p}> <http://example.org/i{o}> .\n"
+            )
+        });
+        let input = write_file(dir.path(), &format!("{name}.nq"), &input);
+        let out = shape(&["--no-labelling", &input]);
+        assert_eq!(code(&out), 0, "{}", stderr(&out));
+        let printed = stdout(&out);
+        let document = purrdf_lex::json::read(&printed).expect("shape JSON");
+        assert_eq!(
+            document["counts"]["distinct_iris"].as_str(),
+            Some("<5"),
+            "{printed}"
+        );
+        let total = &document["counts"]["quads"];
+        if name == "full" {
+            assert_eq!(total.as_str(), Some("withheld"), "{printed}");
+        } else {
+            assert_eq!(total.as_u64(), Some(8), "{printed}");
+        }
+    }
+}
+
+/// The sibling weighted minimum and a parent lower bound constrain the
+/// same latent counts. A neighboring larger source retains the exact bins.
+#[test]
+fn joined_sibling_bounds_leave_alternatives_for_the_top_bucket() {
+    let dir = purrdf_testkit::temp_dir!().expect("temporary inputs");
+    let mut family = String::new();
+    for (size, parents) in [(1, 24), (2, 5), (4, 5), (8, 1)] {
+        for parent in 0..parents {
+            for child in 0..size {
+                push(
+                    &mut family,
+                    &format!(
+                        "_:p{size}x{parent} <http://example.org/p> _:c{size}x{parent}x{child} .\n"
+                    ),
+                );
+            }
+        }
+    }
+    for (name, extra) in [("tight", 5), ("neighbour", 26)] {
+        let extra = numbered_rows(extra, |index| {
+            format!(
+                "<http://example.org/s{index}> <http://example.org/p> <http://example.org/o> .\n"
+            )
+        });
+        let input = write_file(
+            dir.path(),
+            &format!("{name}.nq"),
+            &format!("{family}{extra}"),
+        );
+        let out = shape(&["--no-labelling", &input]);
+        assert_eq!(code(&out), 0, "{}", stderr(&out));
+        let printed = stdout(&out);
+        let document = purrdf_lex::json::read(&printed).expect("shape JSON");
+        let bins = document["blank_siblings"]["largest_like_group_histogram"]
+            .as_array()
+            .expect("sibling histogram");
+        assert_eq!(bins.len(), 4, "{printed}");
+        assert_eq!(bins[3]["count"].as_str(), Some("<5"), "{printed}");
+        let total = &document["counts"]["quads"];
+        if name == "tight" {
+            assert_eq!(total.as_str(), Some("withheld"), "{printed}");
+        } else {
+            assert_eq!(total.as_u64(), Some(88), "{printed}");
+            assert_eq!(
+                (
+                    bins[0]["count"].as_u64(),
+                    bins[1]["count"].as_u64(),
+                    bins[2]["count"].as_u64()
+                ),
+                (Some(24), Some(5), Some(5)),
+                "{printed}"
+            );
+        }
+    }
+}
+
+/// A GTS policy limit names only the static resource, while malformed
+/// input remains a different redacted failure. Neither emits a report.
+#[test]
+fn gts_read_limits_are_distinct_from_malformed_shape_inputs() {
+    let dir = purrdf_testkit::temp_dir!().expect("temporary inputs");
+    let valid = support::path(dir.path(), "private-valid.gts");
+    std::fs::write(&valid, gts_with_literals(&["321654"], &[])).expect("write the GTS fixture");
+    let malformed = write_file(dir.path(), "private-malformed.gts", "private input");
+    let limited = run(&[
+        "--gts-read-limit",
+        "items=1",
+        "shape",
+        "--no-labelling",
+        &valid,
+    ]);
+    assert_eq!(code(&limited), 1);
+    assert_eq!(stdout(&limited), "");
+    assert_eq!(
+        stderr(&limited).trim(),
+        "purrdf: shape: the GTS read limit for items was exceeded"
+    );
+    let malformed = shape(&["--no-labelling", &malformed]);
+    assert_eq!(code(&malformed), 1);
+    assert_eq!(stdout(&malformed), "");
+    assert_eq!(
+        stderr(&malformed).trim(),
+        "purrdf: shape: the input could not be read as gts; no detail is printed, because it could quote the input"
+    );
+    let admitted = run(&[
+        "--gts-read-limit",
+        "items=100",
+        "shape",
+        "--no-labelling",
+        &valid,
+    ]);
+    assert_eq!(code(&admitted), 0, "{}", stderr(&admitted));
+    assert!(purrdf_lex::json::read(&stdout(&admitted)).is_ok());
 }

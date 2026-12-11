@@ -103,3 +103,28 @@ fn linked_data_observes_used_language_spellings_before_value_deduplication() {
         assert_counts(json, media, (1, 1, 5));
     }
 }
+
+/// An equivalent definition replaces the written spelling, not the
+/// protected meaning. An explicit opt-out cannot unprotect the term.
+#[test]
+fn equivalent_protected_redefinition_updates_only_the_written_language() {
+    let json = r#"{
+      "@context": [
+        {"p": {"@id": "https://example.org/p", "@language": "en", "@protected": true}},
+        {"p": {"@id": "https://example.org/p", "@language": "EN", "@protected": false}}
+      ],
+      "@id": "https://example.org/s",
+      "p": "value"
+    }"#;
+    for media in ["application/ld+json", "application/ld+yaml"] {
+        assert_counts(json, media, (0, 1, 0));
+        let conflicting = json.replacen(
+            r#""@protected": false}}"#,
+            r#""@protected": false}}, {"p": {"@id": "https://example.org/p", "@language": "fr"}}"#,
+            1,
+        );
+        let error = parse_dataset_with_language_tag_forms(conflicting.as_bytes(), media, None)
+            .expect_err("the original protected definition remains in force");
+        assert!(error.message.contains("cannot be redefined"), "{error}");
+    }
+}

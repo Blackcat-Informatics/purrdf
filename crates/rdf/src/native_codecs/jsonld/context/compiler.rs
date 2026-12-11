@@ -784,7 +784,8 @@ impl Compiler<'_> {
                 )));
             }
             definition = old;
-        } else if let Some(written) = &mut active.written_languages {
+        }
+        if let Some(written) = &mut active.written_languages {
             if let Some(spelling) = written_language {
                 written.terms.insert(term.to_owned(), spelling);
             } else {

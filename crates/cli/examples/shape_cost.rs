@@ -7,8 +7,9 @@
 //! statements: subjects with several predicates, plain, typed and language-tagged literals
 //! of varying length, and groups of like blank siblings. Any other argv is the ordinary CLI
 //! command line; `PURRDF_SHAPE_COST_RECEIPT` names the file that receives the allocation
-//! counts of the whole run, taken through the workspace's shared instrument. Measure
-//! instructions separately on the ordinary binary with `perf stat -e instructions:u`.
+//! counts during CLI dispatch. A receipt is written only when dispatch returns
+//! normally. Measure instructions separately on the ordinary binary with
+//! `perf stat -e instructions:u`.
 //! This tool measures no time.
 
 use std::fmt::Write as _;

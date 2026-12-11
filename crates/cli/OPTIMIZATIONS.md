@@ -28,9 +28,11 @@
 
 - **Shape figures without canonical labelling.** `shape --no-labelling`
   keeps the structural counts, histograms and written language-tag census
-  without building canonical report lines. Pack integrity checks still run.
-  See the [shape contract](README.md#shape)
-  for the input and scratch memory of each source.
+  without building canonical report lines. Pack certification still uses a
+  temporary dataset. Shape measurement admits its indexes before growth, and
+  the bounded privacy check works on the fixed report schema rather than the
+  source rows. See the [shape contract](README.md#shape) for source and scratch
+  memory.
 
 - **Use the pack container for repeated reads.** Convert once, then query the pack:
 

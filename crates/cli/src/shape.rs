@@ -7,22 +7,26 @@
 //! census. Suppression is calculated before rendering so the JSON writer
 //! receives fixed schema keys, bounded counts and static diagnostic names.
 
+use std::collections::{TryReserveError, hash_map::Entry};
 use std::convert::Infallible;
+use std::hash::Hash;
 
 use purrdf::xsd::XsdDatatype;
 use purrdf_core::canonical_labelling::{Limit, Refusal, Scope, ViewError, label_view};
 use purrdf_core::{
     CanonicalizationControl, DatasetView, FastMap, FastSet, PackView, SearchPolicy, TermRef,
 };
+use purrdf_lex::allocation::string_with_reserve;
+use purrdf_lex::walk::try_push;
 use purrdf_rdf::{LanguageTagForms, SourceFormat};
 
 use crate::cli::ShapeArgs;
 use crate::error::CliError;
 use crate::shape_suppress::{
-    Count, Linear, SMALL_COUNT_THRESHOLD, Sum, confined, suppress, suppress_everywhere,
+    Count, Linear, RowCapacity, SMALL_COUNT_THRESHOLD, Sum, confined, suppress, suppress_everywhere,
 };
 use crate::source::InputView;
-use crate::{format, source};
+use crate::{format, sink, source};
 
 /// The version of the document layout. A figure added, removed or renamed raises it.
 const SCHEMA_VERSION: u64 = 1;
@@ -72,8 +76,12 @@ pub(crate) fn run(options: &ShapeArgs, limits: source::GtsInputLimits) -> Result
             measure(&*dataset, labelling, CaseForms::Reported(forms))
         }
         SourceFormat::Gts => {
-            let (dataset, forms) =
-                source::load_gts_with_forms(input, limits).map_err(|_| read_failure())?;
+            let (dataset, forms) = source::load_gts_with_forms(input, limits).map_err(|error| {
+                CliError::ShapeGtsRead {
+                    resource: source::shape_gts_limit(&error),
+                    original: Box::new(error),
+                }
+            })?;
             measure(&*dataset, labelling, CaseForms::Reported(forms))
         }
         SourceFormat::Pack => {
@@ -95,11 +103,7 @@ pub(crate) fn run(options: &ShapeArgs, limits: source::GtsInputLimits) -> Result
         _ => return Err(read_failure()),
     }?;
     let document = measured.render();
-    use std::io::Write as _;
-    let mut out = std::io::stdout().lock();
-    out.write_all(document.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|_| CliError::Runtime("shape: the figures could not be written".to_owned()))
+    sink::write_out("-", document.as_bytes())
 }
 
 /// The reason a pack reports no case forms: it holds only the lower-cased tag.
@@ -265,6 +269,18 @@ fn infallible<T>(result: Result<T, Infallible>) -> T {
     result.unwrap_or_else(|never| match never {})
 }
 
+/// Keep the standard fixed-key table's original refusal before opening a new entry.
+/// An occupied entry does not need space, including when the table is full.
+fn try_entry<K: Eq + Hash, V>(
+    map: &mut FastMap<K, V>,
+    key: K,
+) -> Result<Entry<'_, K, V>, TryReserveError> {
+    if map.len() == map.capacity() && !map.contains_key(&key) {
+        map.try_reserve(1)?;
+    }
+    Ok(map.entry(key))
+}
+
 /// Take every figure of `view`.
 fn measure<D: InputView>(
     view: &D,
@@ -275,20 +291,23 @@ fn measure<D: InputView>(
     let mut quads = 0_u64;
     for quad in view.quads() {
         quads += 1;
-        census.reach(view, quad.s);
-        census.reach(view, quad.p);
-        census.reach(view, quad.o);
+        census.reach(view, quad.s)?;
+        census.reach(view, quad.p)?;
+        census.reach(view, quad.o)?;
         if let Some(graph) = quad.g {
-            census.reach(view, graph);
+            census.reach(view, graph)?;
         }
     }
     let mut reifiers = FastSet::default();
     for quad in view.reifier_quads() {
-        reifiers.insert(quad.s);
-        census.reach(view, quad.s);
-        census.reach(view, quad.o);
+        if !reifiers.contains(&quad.s) {
+            reifiers.try_reserve(1)?;
+            reifiers.insert(quad.s);
+        }
+        census.reach(view, quad.s)?;
+        census.reach(view, quad.o)?;
         if let Some(graph) = quad.g {
-            census.reach(view, graph);
+            census.reach(view, graph)?;
         }
     }
     let mut annotations = 0_u64;
@@ -299,24 +318,26 @@ fn measure<D: InputView>(
     for quad in view.annotation_quads() {
         annotations += 1;
         annotations_bound &= reifiers.contains(&quad.s);
-        census.reach(view, quad.s);
-        census.reach(view, quad.p);
-        census.reach(view, quad.o);
+        census.reach(view, quad.s)?;
+        census.reach(view, quad.p)?;
+        census.reach(view, quad.o)?;
         if let Some(graph) = quad.g {
-            census.reach(view, graph);
+            census.reach(view, graph)?;
         }
     }
     let mut named_graphs = 0_u64;
     for graph in view.named_graphs() {
         named_graphs += 1;
-        census.reach(view, graph);
+        census.reach(view, graph)?;
     }
 
-    let (sibling_parents, sibling_largest) = like_siblings(view, &census);
-    let max_triple_depth = census.max_triple_depth();
+    let (sibling_parents, sibling_largest) = like_siblings(view, &census)?;
+    let max_triple_depth = census.max_triple_depth()?;
     let count_class =
         |class: Class| census.classes.values().filter(|&&c| c == class).count() as u64;
-    let mut named: Vec<(&'static str, u64)> = census.named_datatypes.into_iter().collect();
+    let mut named = Vec::new();
+    named.try_reserve_exact(census.named_datatypes.len())?;
+    named.extend(census.named_datatypes);
     named.sort_unstable();
     Ok(Figures {
         quads,
@@ -350,7 +371,8 @@ struct Census<Id> {
     named_datatypes: FastMap<&'static str, u64>,
     other_datatypes: u64,
     tagged_literals: u64,
-    tags: FastSet<Box<str>>,
+    tags: FastSet<String>,
+    pending: Vec<Id>,
 }
 
 impl<Id> Default for Census<Id> {
@@ -364,85 +386,120 @@ impl<Id> Default for Census<Id> {
             other_datatypes: 0,
             tagged_literals: 0,
             tags: FastSet::default(),
+            pending: Vec::new(),
         }
     }
 }
 
 impl<Id: purrdf_core::ViewTermId> Census<Id> {
     /// Visit `root` and, when it is a triple term, everything inside it, once each.
-    fn reach<D: DatasetView<Id = Id, ReadError = Infallible>>(&mut self, view: &D, root: Id) {
-        let mut pending = vec![root];
-        while let Some(id) = pending.pop() {
+    fn reach<D: DatasetView<Id = Id, ReadError = Infallible>>(
+        &mut self,
+        view: &D,
+        root: Id,
+    ) -> Result<(), TryReserveError> {
+        if self.classes.contains_key(&root) {
+            return Ok(());
+        }
+        try_push(&mut self.pending, root)?;
+        while let Some(id) = self.pending.pop() {
             if self.classes.contains_key(&id) {
                 continue;
             }
-            let class = infallible(view.with_term(id, |term| match term {
-                TermRef::Iri(_) => (Class::Iri, None),
-                TermRef::Blank { .. } => (Class::Blank, None),
-                TermRef::Literal {
-                    lexical,
-                    datatype,
-                    language,
-                    ..
-                } => {
-                    self.literal_lengths.add(lexical.len() as u64);
-                    match language {
-                        Some(tag) => {
-                            self.tagged_literals += 1;
-                            if !self.tags.contains(tag) {
-                                self.tags.insert(tag.into());
-                            }
-                            (Class::Literal, None)
-                        }
-                        None => (Class::Literal, Some(datatype)),
+            let (class, datatype) = infallible(view.with_term(id, |term| self.classify(id, term)))?;
+            self.classes.try_reserve(1)?;
+            self.classes.insert(id, class);
+            if let Some(datatype) = datatype {
+                match self.datatype(view, datatype)? {
+                    Datatype::Named(name) => {
+                        *try_entry(&mut self.named_datatypes, name)?.or_insert(0) += 1;
                     }
-                }
-                TermRef::Triple { s, p, o } => {
-                    self.triples.insert(id, [s, p, o]);
-                    pending.extend([s, p, o]);
-                    (Class::Triple, None)
-                }
-            }));
-            self.classes.insert(id, class.0);
-            if let Some(datatype) = class.1 {
-                match self.datatype(view, datatype) {
-                    Datatype::Named(name) => *self.named_datatypes.entry(name).or_insert(0) += 1,
                     Datatype::Other => self.other_datatypes += 1,
                 }
             }
         }
+        Ok(())
+    }
+
+    fn classify(
+        &mut self,
+        id: Id,
+        term: TermRef<'_, Id>,
+    ) -> Result<(Class, Option<Id>), TryReserveError> {
+        Ok(match term {
+            TermRef::Iri(_) => (Class::Iri, None),
+            TermRef::Blank { .. } => (Class::Blank, None),
+            TermRef::Literal {
+                lexical,
+                datatype,
+                language,
+                ..
+            } => {
+                self.literal_lengths.add(lexical.len() as u64);
+                match language {
+                    Some(tag) => {
+                        self.tagged_literals += 1;
+                        if !self.tags.contains(tag) {
+                            self.tags.try_reserve(1)?;
+                            self.tags
+                                .insert(string_with_reserve(tag, String::try_reserve_exact)?);
+                        }
+                        (Class::Literal, None)
+                    }
+                    None => (Class::Literal, Some(datatype)),
+                }
+            }
+            TermRef::Triple { s, p, o } => {
+                self.triples.try_reserve(1)?;
+                self.triples.insert(id, [s, p, o]);
+                self.pending.try_reserve(3)?;
+                self.pending.extend([s, p, o]);
+                (Class::Triple, None)
+            }
+        })
     }
 
     fn datatype<D: DatasetView<Id = Id, ReadError = Infallible>>(
         &mut self,
         view: &D,
         id: Id,
-    ) -> Datatype {
-        *self.datatypes.entry(id).or_insert_with(|| {
-            infallible(view.with_term(id, |term| match term {
-                TermRef::Iri(iri) => named_xsd(iri).map_or(Datatype::Other, Datatype::Named),
-                _ => Datatype::Other,
-            }))
-        })
+    ) -> Result<Datatype, TryReserveError> {
+        if let Some(datatype) = self.datatypes.get(&id) {
+            return Ok(*datatype);
+        }
+        let datatype = infallible(view.with_term(id, |term| match term {
+            TermRef::Iri(iri) => named_xsd(iri).map_or(Datatype::Other, Datatype::Named),
+            _ => Datatype::Other,
+        }));
+        self.datatypes.try_reserve(1)?;
+        self.datatypes.insert(id, datatype);
+        Ok(datatype)
     }
 
     /// The deepest triple term: a triple term holding none has depth one.
-    fn max_triple_depth(&self) -> u64 {
+    fn max_triple_depth(&self) -> Result<u64, TryReserveError> {
         let mut depth: FastMap<Id, u64> = FastMap::default();
+        depth.try_reserve(self.triples.len())?;
+        let mut stack = Vec::new();
         let mut deepest = 0;
         for &root in self.triples.keys() {
-            let mut stack = vec![root];
+            if depth.contains_key(&root) {
+                continue;
+            }
+            try_push(&mut stack, root)?;
             while let Some(&top) = stack.last() {
                 if depth.contains_key(&top) {
                     stack.pop();
                     continue;
                 }
                 let parts = self.triples[&top];
-                let waiting: Vec<Id> = parts
-                    .into_iter()
-                    .filter(|part| self.triples.contains_key(part) && !depth.contains_key(part))
-                    .collect();
-                if waiting.is_empty() {
+                let previous = stack.len();
+                for part in parts {
+                    if self.triples.contains_key(&part) && !depth.contains_key(&part) {
+                        try_push(&mut stack, part)?;
+                    }
+                }
+                if previous == stack.len() {
                     let inner = parts
                         .into_iter()
                         .filter_map(|part| depth.get(&part).copied())
@@ -451,12 +508,10 @@ impl<Id: purrdf_core::ViewTermId> Census<Id> {
                     depth.insert(top, inner + 1);
                     deepest = deepest.max(inner + 1);
                     stack.pop();
-                } else {
-                    stack.extend(waiting);
                 }
             }
         }
-        deepest
+        Ok(deepest)
     }
 }
 
@@ -484,7 +539,7 @@ fn named_xsd(iri: &str) -> Option<&'static str> {
 fn like_siblings<D: DatasetView<ReadError = Infallible>>(
     view: &D,
     census: &Census<D::Id>,
-) -> (u64, Pow2) {
+) -> Result<(u64, Pow2), TryReserveError> {
     let blank = |id: &D::Id| census.classes.get(id) == Some(&Class::Blank);
     let mut children: FastMap<D::Id, Vec<D::Id>> = FastMap::default();
     let mut edges: FastMap<D::Id, Vec<Edge<D::Id>>> = FastMap::default();
@@ -507,11 +562,14 @@ fn like_siblings<D: DatasetView<ReadError = Infallible>>(
                 },
                 graph: quad.g,
             };
-            edges.entry(near).or_default().push(edge);
+            try_push(try_entry(&mut edges, near)?.or_default(), edge)?;
             if far_blank && near != far {
-                parent_edges.entry((far, near)).or_default().push(edge);
+                try_push(
+                    try_entry(&mut parent_edges, (far, near))?.or_default(),
+                    edge,
+                )?;
                 if !incoming {
-                    children.entry(near).or_default().push(far);
+                    try_push(try_entry(&mut children, near)?.or_default(), far)?;
                 }
             }
         }
@@ -522,10 +580,14 @@ fn like_siblings<D: DatasetView<ReadError = Infallible>>(
     // edges on each comparison, not its whole incidence list.
     let mut signatures = FastMap::default();
     let mut by_child = FastMap::default();
+    by_child.try_reserve(edges.len())?;
     for (child, mut description) in edges {
         description.sort_unstable();
         let next = signatures.len();
-        by_child.insert(child, *signatures.entry(description).or_insert(next));
+        by_child.insert(
+            child,
+            *try_entry(&mut signatures, description)?.or_insert(next),
+        );
     }
     drop(signatures);
     let mut parents = 0_u64;
@@ -540,12 +602,12 @@ fn like_siblings<D: DatasetView<ReadError = Infallible>>(
                 .remove(&(parent, kid))
                 .expect("every child has an incoming edge from its parent");
             marked.sort_unstable();
-            *groups.entry((by_child[&kid], marked)).or_insert(0_u64) += 1;
+            *try_entry(&mut groups, (by_child[&kid], marked))?.or_insert(0_u64) += 1;
         }
         parents += 1;
         histogram.add(groups.values().copied().max().unwrap_or(0));
     }
-    (parents, histogram)
+    Ok((parents, histogram))
 }
 
 /// The line weight of the canonical labelling, a typed refusal of the definition, or a
@@ -593,6 +655,7 @@ struct Plan {
     vars: Vec<(Count, u64)>,
     sums: Vec<Sum>,
     ties: Vec<Linear>,
+    rows: RowCapacity,
     at: At,
 }
 
@@ -720,6 +783,8 @@ impl Figures {
             Linear::at_most(&[one(parents)], 0, &[one(quads)]),
             // a triple term is nested as deep as its depth
             Linear::at_most(&[one(depth)], 0, &[one(triples)]),
+            // Every graph name is an IRI or a blank node.
+            Linear::at_most(&[one(graphs)], 0, &[one(iris), one(blanks)]),
             // blank nodes and identifiers occupy at most the positions that name them
             Linear::at_most(
                 &[one(blanks)],
@@ -754,15 +819,20 @@ impl Figures {
         if !sibling_cells.is_empty() {
             // each parent of a bin has at least the bin's minimum of like children and a
             // statement to each
-            let weighted: Vec<(i128, usize)> = sibling_cells
+            let mut weighted: Vec<(i128, usize)> = sibling_cells
                 .iter()
                 .enumerate()
                 .map(|(index, cell)| (i128::from(cell.0), siblings + index))
                 .collect();
-            ties.push(Linear::at_most(&weighted, 0, &[one(quads)]));
-            // the largest group lies within the highest bin that has a parent, and needs that
-            // many blank nodes besides its parent
+            // One group reaches the exact maximum. Its rows above the highest
+            // bin's minimum also fit within the same ordinary row total.
             if let Some(highest) = sibling_cells.last() {
+                weighted.push(one(group));
+                ties.push(Linear::at_most(
+                    &weighted,
+                    -i128::from(highest.0),
+                    &[one(quads)],
+                ));
                 ties.push(Linear::at_most(&[], i128::from(highest.0), &[one(group)]));
                 ties.push(Linear::at_most(&[one(group)], -i128::from(highest.1), &[]));
             }
@@ -773,6 +843,14 @@ impl Figures {
             vars,
             sums,
             ties,
+            rows: RowCapacity {
+                quads,
+                iris,
+                blanks,
+                literals,
+                triples,
+                graphs,
+            },
             at: At {
                 quads,
                 iris,
@@ -800,7 +878,7 @@ impl Figures {
         // Choose every printed count together. A count that cannot be hidden by any other
         // form is left out, so the search ends with nothing pinned.
         let mut plan = self.plan();
-        suppress_everywhere(&mut plan.vars, &plan.sums, &plan.ties);
+        suppress_everywhere(&mut plan.vars, &plan.sums, &plan.ties, plan.rows);
         // A maximum that the printed histogram bounds already confine to one value gives
         // nothing away, so it prints as that value.
         let bounds = confined(&plan.vars, &plan.sums, &plan.ties);
@@ -859,7 +937,14 @@ impl Figures {
                     ties.push(Linear::at_most(&[(1, cell)], 0, &[(1, at.tagged)]));
                 }
                 let fixed: Vec<usize> = (0..form_at).collect();
-                if suppress(&mut joint, &plan.sums, &ties, &fixed, Some(&only_forms)) {
+                if suppress(
+                    &mut joint,
+                    &plan.sums,
+                    &ties,
+                    &fixed,
+                    Some(&only_forms),
+                    Some(plan.rows),
+                ) {
                     Ok([joint[form_at].0, joint[form_at + 1].0, joint[form_at + 2].0])
                 } else {
                     Err(SUPPRESSION_OMISSION)
@@ -1039,6 +1124,7 @@ mod tests {
             .expect("figures");
             let plan = figures.plan();
             let truth: Vec<u64> = plan.vars.iter().map(|var| var.1).collect();
+            assert!(truth[plan.rows.quads] <= plan.rows.maximum(&truth));
             for sum in &plan.sums {
                 let cells: u64 = sum.cells.iter().map(|&cell| truth[cell]).sum();
                 assert_eq!(truth[sum.total], cells, "a total is the sum of its cells");

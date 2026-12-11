@@ -1369,15 +1369,17 @@ depth can print exactly unless it would pin a hidden count.
 
 The verb also withholds figures when published totals, histograms or statement
 position bounds would let a reader recover a small count. The calculation
-uses each printed form as an interval. A cell marked `"<5"` retains an upper
-bound of four and at least three possibilities. A withheld cell or a
-lower-bounded total retains at least two. The literal totals constrain both
+uses each printed form as an interval. A bounded check then looks for
+concrete joint assignments under the aggregate constraints. A cell marked
+`"<5"` retains at least three possibilities, including four. A withheld
+cell or a lower-bounded total retains at least two. The literal totals constrain both
 the length and datatype breakdowns. Every folded tagged literal has at
 least one written variant and at most one in each of the all-lower and
-all-upper classes. Parent counts constrain the sibling histogram.
-Triple-term depth and term positions constrain the structure counts. If
-bounding these relations cannot protect a cell, the cell reports
-`small-counts-would-be-exposed` as a typed omission. The labelling weight
+all-upper classes. Parent counts and the minimum ordinary rows required
+by the sibling groups constrain the histogram together. Distinct row
+totals cannot exceed the combinations of permitted terms and graph slots.
+If the bounded check cannot establish alternatives, related figures are
+withheld or report `small-counts-would-be-exposed` as a typed omission. The labelling weight
 prints when the canonical line count is already known from the printed
 default-graph quad count. Named graphs, reifier subjects and annotation
 occurrences do not disclose the extra line counts for those layers. Labelling
@@ -1388,12 +1390,12 @@ and labelling. N-Triples, N-Quads and HexTuples stream decoded source lines.
 Other text sources buffer the input first. Legacy GTS streams into its native
 fold. Generation two buffers the input for its native fold. A pack is
 verified and measured over the same immutable bytes.
-Pack certification uses the engine's finite search budget independently of
-the optional labelling report. The
-written-tag census uses temporary storage proportional to the distinct
-lexical spellings and the aggregate pass holds term and blank-incidence
-indexes. `--no-labelling` skips the report's canonical lines. Pack
-certification still runs.
+Pack certification uses the engine's finite search budget and reconstructs
+a temporary owned dataset to compute the canonical digest. That dataset
+contributes to peak memory even with `--no-labelling`, which skips only
+the report's canonical lines. The written-tag census uses temporary
+storage proportional to the distinct lexical spellings. The aggregate
+pass admits the term and blank-incidence indexes before growing them.
 
 Output goes only to stdout. Receipt requests, loss ledgers, JSON-LD output
 options and GTS authentication controls are not accepted by this verb.
