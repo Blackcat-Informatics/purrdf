@@ -1073,31 +1073,40 @@ impl ScratchInterner {
         workspace: &crate::WorkspaceCapability,
         source_error: impl Fn(D::ReadError) -> crate::EvalError,
     ) -> Result<crate::WorkspaceTerm, crate::EvalError> {
-        self.try_owned_value_with_lookup_error(dataset, term, workspace, |error| match error {
-            purrdf_core::TermLookupError::Read(error) => source_error(error),
-            purrdf_core::TermLookupError::ForeignId => {
-                if workspace.is_bounded() {
-                    crate::NativeDiagnostic::error(
-                        crate::NativeDiagnosticKind::Internal,
-                        "foreign dataset term id",
-                        workspace,
-                    )
-                } else {
-                    crate::EvalError::source_read("foreign dataset term id")
+        self.try_owned_value_with_lookup_error(
+            dataset,
+            term,
+            workspace,
+            |error| match error {
+                purrdf_core::TermLookupError::Read(error) => source_error(error),
+                purrdf_core::TermLookupError::ForeignId => {
+                    if workspace.is_bounded() {
+                        crate::NativeDiagnostic::error(
+                            crate::NativeDiagnosticKind::Internal,
+                            "foreign dataset term id",
+                            workspace,
+                        )
+                    } else {
+                        crate::EvalError::source_read("foreign dataset term id")
+                    }
                 }
-            }
-        })
+            },
+            std::convert::identity,
+        )
     }
 
-    pub(crate) fn try_owned_value_with_lookup_error<D: DatasetView>(
+    pub(crate) fn try_owned_value_with_lookup_error<D: DatasetView, E>(
         &self,
         dataset: &D,
         term: SolutionTerm<D::Id>,
         workspace: &crate::WorkspaceCapability,
-        lookup_error: impl Fn(purrdf_core::TermLookupError<D::ReadError>) -> crate::EvalError,
-    ) -> Result<crate::WorkspaceTerm, crate::EvalError> {
+        lookup_error: impl Fn(purrdf_core::TermLookupError<D::ReadError>) -> E,
+        workspace_error: impl Fn(crate::EvalError) -> E,
+    ) -> Result<crate::WorkspaceTerm, E> {
         if let SolutionTerm::Computed(id) = term {
-            return workspace.clone_term(self.computed_value(id));
+            return workspace
+                .clone_term(self.computed_value(id))
+                .map_err(workspace_error);
         }
         let SolutionTerm::Existing(id) = term else {
             unreachable!("computed terms returned above")
@@ -1112,17 +1121,21 @@ impl ScratchInterner {
                 &mut memory,
                 lookup_error,
                 |error, memory| {
-                    memory
-                        .admission_mut()
-                        .storage_error(error, "resolved term value")
+                    workspace_error(
+                        memory
+                            .admission_mut()
+                            .storage_error(error, "resolved term value"),
+                    )
                 },
             )?)
         };
-        frame.finish_term(|| {
-            value
-                .take()
-                .expect("original term checked before publication")
-        })
+        frame
+            .finish_term(|| {
+                value
+                    .take()
+                    .expect("original term checked before publication")
+            })
+            .map_err(workspace_error)
     }
 
     pub(crate) fn try_value_of_admitted<D: DatasetView>(

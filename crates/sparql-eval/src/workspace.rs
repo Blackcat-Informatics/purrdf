@@ -3985,25 +3985,31 @@ pub(crate) mod owned_row_regressions {
                             .is_none()
                     );
                     let expected = purrdf_core::TermValue::iri("http://example.org/s");
-                    assert_eq!(solutions.try_cell(row, 0).unwrap(), Some(expected.clone()));
+                    assert_eq!(
+                        solutions.try_cell_typed(row, 0).unwrap(),
+                        Some(expected.clone())
+                    );
                     let owned = solutions
-                        .try_cell_owned(row, 0, &capability)
+                        .try_cell_owned_typed(row, 0, &capability)
                         .unwrap()
                         .unwrap();
                     assert_eq!(&*owned, &expected);
+                    let base = QueryWorkspace::<Refusal>::control_bytes().unwrap();
+                    let (full, ledger, _) = account(base);
+                    let full_capability = full.capability();
                     let formats_before = formats.load(Ordering::Relaxed);
                     let value_failure = solutions
-                        .try_cell(row, 1)
-                        .expect_err("ordinary cell read reports the point fault");
+                        .try_cell_typed(row, 1)
+                        .expect_err("typed cell read reports the point fault");
                     let owned_failure = solutions
-                        .try_cell_owned(row, 1, &capability)
-                        .expect_err("ordinary owned cell read reports the point fault");
+                        .try_cell_owned_typed(row, 1, &full_capability)
+                        .expect_err("a full account does not hide the original point fault");
                     for failure in [&value_failure, &owned_failure] {
                         use purrdf_hash::error::ErrorValue;
                         use purrdf_testkit::error_capture::Capture;
-                        assert_eq!(failure.diagnostic_code(), Some("native-sparql-source-read"));
                         let capture = Capture::read(failure);
-                        let lookup = capture.child("cause").child("cause");
+                        assert_eq!(capture.code, "sparql-point-read-lookup");
+                        let lookup = capture.child("cause");
                         assert_eq!(lookup.code, "term-lookup-read");
                         assert!(matches!(
                             lookup.child("cause").field("identity"),
@@ -4034,6 +4040,21 @@ pub(crate) mod owned_row_regressions {
                         );
                         assert!(formats.load(Ordering::Relaxed) > before_display);
                     }
+                    assert!(matches!(
+                        solutions.try_cell_owned(row, 1, &full_capability),
+                        Err(EvalError::SourceRead(_))
+                    ));
+                    assert_eq!(ledger.live.load(Ordering::Relaxed), base);
+                    assert!(!full.has_failed());
+                    let storage_failure = solutions
+                        .try_cell_owned_typed(row, 0, &full_capability)
+                        .expect_err("the valid cell still needs a payload grant");
+                    assert!(matches!(
+                        std::error::Error::source(&storage_failure)
+                            .and_then(|cause| cause.downcast_ref::<EvalError>()),
+                        Some(EvalError::WorkspaceStopped)
+                    ));
+                    assert_eq!(full.take_failure().unwrap().identity, 7);
                     assert!(matches!(
                         solutions.try_cell_owned_in_read(row, 1, &capability, &operation),
                         Err(EvalError::WorkspaceStopped)

@@ -77,41 +77,66 @@ impl<E> StructuredError for ProviderReadCause<E> {
     }
 }
 
-#[derive(Debug)]
-struct ForeignOwnedCell;
+/// The original lookup or workspace failure from a typed result-cell read.
+///
+/// A lookup failure does not borrow the dataset or allocate diagnostic storage.
+/// Its standard source chain retains the provider error, and structured
+/// inspection reports its original fields when the provider exposes them.
+pub struct PointReadError<E>(PointReadFailure<E>);
 
-impl core::fmt::Display for ForeignOwnedCell {
+enum PointReadFailure<E> {
+    Lookup(TermLookupError<ProviderReadCause<E>>),
+    Workspace(crate::EvalError),
+}
+
+purrdf_hash::debug_non_exhaustive!([E] PointReadError<E> {});
+
+impl<E> PointReadError<E> {
+    fn lookup<D: DatasetView<ReadError = E>>(error: TermLookupError<E>) -> Self {
+        let cause = match error {
+            TermLookupError::ForeignId => TermLookupError::ForeignId,
+            TermLookupError::Read(error) => TermLookupError::Read(ProviderReadCause {
+                error,
+                visit: D::visit_read_error,
+            }),
+        };
+        Self(PointReadFailure::Lookup(cause))
+    }
+
+    fn workspace(error: crate::EvalError) -> Self {
+        Self(PointReadFailure::Workspace(error))
+    }
+}
+
+impl<E: core::fmt::Display> core::fmt::Display for PointReadError<E> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("foreign dataset term id")
+        match &self.0 {
+            PointReadFailure::Lookup(cause) => write!(f, "dataset read failed: {cause}"),
+            PointReadFailure::Workspace(cause) => cause.fmt(f),
+        }
     }
 }
 
-impl std::error::Error for ForeignOwnedCell {
+impl<E: std::error::Error + 'static> std::error::Error for PointReadError<E> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&FOREIGN_CELL_LOOKUP)
+        Some(match &self.0 {
+            PointReadFailure::Lookup(cause) => cause,
+            PointReadFailure::Workspace(cause) => cause,
+        })
     }
 }
 
-const FOREIGN_CELL_LOOKUP: TermLookupError = TermLookupError::ForeignId;
-
-impl StructuredError for ForeignOwnedCell {
+impl<E> StructuredError for PointReadError<E> {
     fn visit<'error>(&'error self, visitor: &mut dyn ErrorVisitor<'error>) {
-        FOREIGN_CELL_LOOKUP.visit(visitor);
+        self.0.visit(visitor);
     }
 }
 
-fn retain_point_read_failure<D: DatasetView>(
-    error: TermLookupError<D::ReadError>,
-    workspace: &crate::WorkspaceCapability,
-) -> crate::EvalError {
-    let cause = match error {
-        TermLookupError::ForeignId => TermLookupError::ForeignId,
-        TermLookupError::Read(error) => TermLookupError::Read(ProviderReadCause {
-            error,
-            visit: D::visit_read_error,
-        }),
-    };
-    crate::RetainedNativeFailure::error(crate::NativeDiagnosticKind::SourceRead, cause, workspace)
+impl<E> StructuredError for PointReadFailure<E> {
+    purrdf_hash::error_visit! {
+        Lookup(cause) => "sparql-point-read-lookup" { "cause" => Cause(cause) },
+        Workspace(cause) => "sparql-point-read-workspace" { "cause" => Cause(cause) },
+    }
 }
 
 /// One pre-binding on an interned entry point: a **borrowed** variable name and
@@ -419,14 +444,12 @@ impl<'a, 'd, D: DatasetView + Sync> InternedSolutions<'a, 'd, D> {
     /// caller that reads one column of a wide result pays for that column alone.
     ///
     /// # Errors
-    /// Returns the original lookup cause or a failure to admit that cause.
+    /// Returns a source-read diagnostic if the term cannot be materialized.
     pub fn try_value_of(&self, term: SolutionTerm<D::Id>) -> Result<TermValue, crate::EvalError> {
         self.ctx
             .scratch
             .try_value_of(self.ctx.dataset, term)
-            .map_err(|error| {
-                retain_point_read_failure::<D>(error, &self.ctx.workspace.capability())
-            })
+            .map_err(crate::EvalError::source_read)
     }
 
     /// The owned [`TermValue`] of `row`'s `column`-th cell, when the row binds it.
@@ -439,11 +462,35 @@ impl<'a, 'd, D: DatasetView + Sync> InternedSolutions<'a, 'd, D> {
         row: &Solution<D::Id>,
         column: usize,
     ) -> Result<Option<TermValue>, crate::EvalError> {
-        row.get(column)
-            .copied()
-            .flatten()
-            .map(|term| self.try_value_of(term))
-            .transpose()
+        Self::try_cell_with(row, column, |term| self.try_value_of(term))
+    }
+
+    /// Materialize one interned term, retaining lookup failures by value.
+    ///
+    /// # Errors
+    /// Returns an invalid-id or provider failure without formatting it or
+    /// charging the query workspace for a diagnostic.
+    pub fn try_value_of_typed(
+        &self,
+        term: SolutionTerm<D::Id>,
+    ) -> Result<TermValue, PointReadError<D::ReadError>> {
+        self.ctx
+            .scratch
+            .try_value_of(self.ctx.dataset, term)
+            .map_err(PointReadError::lookup::<D>)
+    }
+
+    /// Materialize a bound cell with the typed errors of [`Self::try_value_of_typed`].
+    /// An absent or unbound column returns `None`.
+    ///
+    /// # Errors
+    /// Returns the original lookup failure without allocating a diagnostic.
+    pub fn try_cell_typed(
+        &self,
+        row: &Solution<D::Id>,
+        column: usize,
+    ) -> Result<Option<TermValue>, PointReadError<D::ReadError>> {
+        Self::try_cell_with(row, column, |term| self.try_value_of_typed(term))
     }
 
     /// Copy one bound cell through the native physical allocation factory.
@@ -451,30 +498,43 @@ impl<'a, 'd, D: DatasetView + Sync> InternedSolutions<'a, 'd, D> {
     /// borrowed result and its evaluation context have been dropped.
     ///
     /// # Errors
-    /// Returns the original source-read cause or workspace admission failure.
+    /// Returns a source-read diagnostic or the original workspace admission failure.
     pub fn try_cell_owned(
         &self,
         row: &Solution<D::Id>,
         column: usize,
         workspace: &crate::WorkspaceCapability,
     ) -> Result<Option<crate::WorkspaceTerm>, crate::EvalError> {
-        Self::try_cell_owned_with(row, column, |term| {
+        Self::try_cell_with(row, column, |term| {
+            self.ctx.scratch.try_owned_value_of(
+                self.ctx.dataset,
+                term,
+                workspace,
+                crate::EvalError::source_read,
+            )
+        })
+    }
+
+    /// Copy a bound cell under `workspace`, retaining a typed failure by value.
+    /// The returned owner keeps its original allocation grant. An absent or
+    /// unbound column returns `None`.
+    ///
+    /// # Errors
+    /// Returns the original lookup failure without allocating a diagnostic, or
+    /// the workspace failure if the cell's storage is refused.
+    pub fn try_cell_owned_typed(
+        &self,
+        row: &Solution<D::Id>,
+        column: usize,
+        workspace: &crate::WorkspaceCapability,
+    ) -> Result<Option<crate::WorkspaceTerm>, PointReadError<D::ReadError>> {
+        Self::try_cell_with(row, column, |term| {
             self.ctx.scratch.try_owned_value_with_lookup_error(
                 self.ctx.dataset,
                 term,
                 workspace,
-                |error| match error {
-                    TermLookupError::ForeignId => crate::RetainedNativeFailure::error(
-                        if workspace.is_bounded() {
-                            crate::NativeDiagnosticKind::Internal
-                        } else {
-                            crate::NativeDiagnosticKind::SourceRead
-                        },
-                        ForeignOwnedCell,
-                        workspace,
-                    ),
-                    TermLookupError::Read(_) => retain_point_read_failure::<D>(error, workspace),
-                },
+                PointReadError::lookup::<D>,
+                PointReadError::workspace,
             )
         })
     }
@@ -495,7 +555,7 @@ impl<'a, 'd, D: DatasetView + Sync> InternedSolutions<'a, 'd, D> {
         workspace: &crate::WorkspaceCapability,
         operation: &crate::ReadOperation<D::ReadError>,
     ) -> Result<Option<crate::WorkspaceTerm>, crate::EvalError> {
-        Self::try_cell_owned_with(row, column, |term| {
+        Self::try_cell_with(row, column, |term| {
             self.ctx
                 .scratch
                 .try_owned_value_of(self.ctx.dataset, term, workspace, |error| {
@@ -504,11 +564,11 @@ impl<'a, 'd, D: DatasetView + Sync> InternedSolutions<'a, 'd, D> {
         })
     }
 
-    fn try_cell_owned_with(
+    fn try_cell_with<T, E>(
         row: &Solution<D::Id>,
         column: usize,
-        materialize: impl FnOnce(SolutionTerm<D::Id>) -> Result<crate::WorkspaceTerm, crate::EvalError>,
-    ) -> Result<Option<crate::WorkspaceTerm>, crate::EvalError> {
+        materialize: impl FnOnce(SolutionTerm<D::Id>) -> Result<T, E>,
+    ) -> Result<Option<T>, E> {
         row.get(column)
             .copied()
             .flatten()
