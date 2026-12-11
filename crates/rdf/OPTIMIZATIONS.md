@@ -36,8 +36,11 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
   datasets (documented as the allocation-light overload).
 - **Typed resource reads.** `resource::read_resource` uses the view's native
   graph and pattern operations without freezing the view or serializing it.
-  Reading one resource owns its field values and statement layer. Writing
-  stages complete fields and freezes a fresh dataset.
+  Resident field reads use the frozen subject and predicate prefix without
+  warming a secondary index. Component-indexed views probe reifiers for the
+  distinct resource and list cell subjects. Other views scan the selected
+  graph's reifier layer once. Reading owns the field values and statement
+  layer. Writing stages complete fields and returns a fresh owned dataset.
 - **Governed parsing.** `parse_dataset_controlled` parses Turtle 1.2 or TriG
   under an `Admission` and a `Progress` for caller-owned storage, work and stop
   authority. It refuses every other format and always retains the source

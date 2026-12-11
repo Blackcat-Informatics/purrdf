@@ -124,7 +124,7 @@ fn exists<D: DatasetView>(
     graph: GraphMatch<D::Id>,
 ) -> Result<bool, ReadError<D::ReadError>> {
     view.checked_read(|view| {
-        view.quads_for_pattern(Some(subject), Some(predicate), Some(object), graph)
+        view.quads_for_subject_predicate(subject, predicate, Some(object), graph)
             .next()
             .is_some()
     })
@@ -248,7 +248,7 @@ impl<'a, D: DatasetView> ResourceReader<'a, D> {
             predicate.map_or(SoleObject::None, |predicate| {
                 SoleObject::of(
                     self.view
-                        .quads_for_pattern(Some(cell), Some(predicate), None, self.graph)
+                        .quads_for_subject_predicate(cell, predicate, None, self.graph)
                         .map(|row| row.o),
                 )
             })
@@ -308,7 +308,7 @@ impl<'a, D: DatasetView> ResourceReader<'a, D> {
     fn objects(&self, predicate: Option<D::Id>) -> impl Iterator<Item = D::Id> + '_ {
         predicate.into_iter().flat_map(|predicate| {
             self.view
-                .quads_for_pattern(Some(self.subject), Some(predicate), None, self.graph)
+                .quads_for_subject_predicate(self.subject, predicate, None, self.graph)
                 .map(|row| row.o)
         })
     }
@@ -364,44 +364,17 @@ impl<'a, D: DatasetView> ResourceReader<'a, D> {
         }
         self.cell_ids.sort_unstable();
         self.cell_ids.dedup();
-        let target_subject = self.cell_ids.is_empty().then_some(self.subject);
         let mut reifiers = Vec::new();
-        for binding in self
-            .view
-            .reifier_quads_for_components([target_subject, None, None], self.graph)
-        {
-            let Some((s, p, o)) = self
-                .view
-                .with_term(binding.o, |term| {
-                    if let TermRef::Triple { s, p, o } = term {
-                        Some((s, p, o))
-                    } else {
-                        None
-                    }
-                })
-                .map_err(ReadError::Dataset)?
-            else {
-                return Err(ReadError::ForeignTerm);
-            };
-            let mapped = s == self.subject
-                && ((p, o) == self.class_assertion || self.predicates.contains(&Some(p)));
-            let spine =
-                self.cell_ids.binary_search(&s).is_ok() && self.list_predicates.contains(&Some(p));
-            if !mapped && !spine {
-                continue;
+        if self.view.statement_indexes().reifier_components {
+            self.collect_reifications(Some(self.subject), &mut layer, &mut reifiers)?;
+            for &cell in &self.cell_ids {
+                if cell != self.subject {
+                    self.collect_reifications(Some(cell), &mut layer, &mut reifiers)?;
+                }
             }
-            let asserted = exists(self.view, s, p, o, self.graph)?;
-            let binding_record = self.record(binding, RecordKind::Reifier)?;
-            push(&mut reifiers, binding.s)?;
-            push(
-                &mut layer.reifications,
-                Reification {
-                    binding: binding_record,
-                    asserted,
-                },
-            )?;
+        } else {
+            self.collect_reifications(None, &mut layer, &mut reifiers)?;
         }
-        self.view.checked_read(|_| ()).map_err(ReadError::Dataset)?;
         reifiers.sort_unstable();
         reifiers.dedup();
         for reifier in reifiers {
@@ -429,6 +402,53 @@ impl<'a, D: DatasetView> ResourceReader<'a, D> {
         layer.annotations.sort_unstable();
         layer.annotations.dedup();
         Ok(layer)
+    }
+
+    fn collect_reifications(
+        &self,
+        bound: Option<D::Id>,
+        layer: &mut StatementLayer,
+        reifiers: &mut Vec<D::Id>,
+    ) -> Result<(), ReadError<D::ReadError>> {
+        let rows = self
+            .view
+            .try_reifier_quads_for_components([bound, None, None], self.graph)?;
+        for binding in rows {
+            let Some((s, p, o)) = self
+                .view
+                .with_term(binding.o, |term| {
+                    if let TermRef::Triple { s, p, o } = term {
+                        Some((s, p, o))
+                    } else {
+                        None
+                    }
+                })
+                .map_err(ReadError::Dataset)?
+            else {
+                return Err(ReadError::ForeignTerm);
+            };
+            if bound.is_some_and(|id| id != s) {
+                continue;
+            }
+            let mapped = s == self.subject
+                && ((p, o) == self.class_assertion || self.predicates.contains(&Some(p)));
+            let spine =
+                self.cell_ids.binary_search(&s).is_ok() && self.list_predicates.contains(&Some(p));
+            if !mapped && !spine {
+                continue;
+            }
+            let asserted = exists(self.view, s, p, o, self.graph)?;
+            let binding_record = self.record(binding, RecordKind::Reifier)?;
+            push(reifiers, binding.s)?;
+            push(
+                &mut layer.reifications,
+                Reification {
+                    binding: binding_record,
+                    asserted,
+                },
+            )?;
+        }
+        self.view.checked_read(|_| ()).map_err(ReadError::Dataset)
     }
 
     fn record(

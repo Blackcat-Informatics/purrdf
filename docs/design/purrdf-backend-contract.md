@@ -209,12 +209,15 @@ The graph slot is stored as `g: Option<TermId>` where `None` is the default
 graph. Because `Option<TermId>` alone cannot distinguish *any graph* from *the
 default graph*, the read view uses the dedicated three-way `GraphMatch` enum, which
 is deliberately exhaustive (a quad's graph is either the default or exactly one
-named graph). All `DatasetView` methods have an infallible iterator shape. For a
-frozen, validated resident dataset, that shape is also an operational guarantee. A
-lazy backend whose storage can fail keeps the same shape but additionally implements
-`FallibleDatasetView`; its iterators stop at the first fault and its operation status
-becomes failed. Such a view is complete only through the guarded execution boundary
-described by G7, never from iterator exhaustion alone.
+named graph). Ordinary pattern iterators retain their infallible shape.
+`quads_for_subject_predicate` uses the resident dataset's frozen subject and
+predicate prefix instead of warming a lazy permutation. The
+`try_reifier_quads_for_components` probe reports a local storage refusal if
+opening the resident component range cannot allocate its index. A lazy backend
+whose read can fail implements `FallibleDatasetView`. Its iterators stop at the
+first fault and its operation status becomes failed. Such a view is complete
+only through the guarded execution boundary described by G7, never from
+iterator exhaustion alone.
 
 `annotation_quads_for_range` accepts ordered XSD value bounds, independently
 inclusive or exclusive. These are semantic values, never ordered term IDs.
@@ -357,7 +360,7 @@ disk-backed or memory-mapped tier belongs to the **external consumer**, not to a
 published crate, because every published crate must stay
 `wasm32-unknown-unknown`-clean: no filesystem, no threads, no wall-clock, no RNG.
 The in-memory provider satisfies the G4 contract on every target, including
-wasm32; a consumer that needs persistence implements the same deterministic,
+`wasm32`; a consumer that needs persistence implements the same deterministic,
 `Send + Sync` `PageProvider` seam against its own storage tier. Cancellation
 tokens, deadlines, filesystem I/O, key management, and clocks remain host-owned;
 the provider only reports their typed outcomes to PurRDF.
@@ -945,7 +948,7 @@ on-disk layout docs) exists precisely so that slice can be read zero-copy,
 without the codec ever knowing it is backed by a mapped file rather than a
 `Vec<u8>`. `crates/rdf-core/tests/pack_mmap.rs` demonstrates exactly this
 seam end to end: it is the only place in the crate's test suite that depends
-on an mmap crate, gated off the wasm32 target, and confined to
+on an mmap crate, gated off the `wasm32` target, and confined to
 `[dev-dependencies]`.
 
 ---
@@ -1061,7 +1064,7 @@ quad result.
 
 Determinism in PurRDF comes from **id-sorting and BTree egress** and from applying
 **canonical ordering before serialization** — never from hash iteration order. The
-interners use the fixed-key `FixedHasher` rather than a randomized hasher (wasm32 has no
+interners use the fixed-key `FixedHasher` rather than a randomized hasher (`wasm32` has no
 entropy source, and ids are insertion-ordered), so hash-map iteration order is never a
 source of observable order: every serializer and the GTS writer sort or fold
 through ordered structures first. The `TermId` niche, `GraphMatch`, the by-value

@@ -1731,6 +1731,27 @@ impl RdfDataset {
         self.quads_for_pattern_with_plan(&plan, s, p, o, g)
     }
 
+    pub(crate) fn quads_for_subject_predicate(
+        &self,
+        subject: TermId,
+        predicate: TermId,
+        object: Option<TermId>,
+        graph: GraphMatch,
+    ) -> impl Iterator<Item = QuadIds> + '_ {
+        let prefix = if object.is_none() {
+            2
+        } else if matches!(graph, GraphMatch::Any) {
+            3
+        } else {
+            4
+        };
+        let plan = QuadProbePlan {
+            perm: QuadPermutation::Spog,
+            prefix,
+        };
+        self.quads_for_pattern_with_plan(&plan, Some(subject), Some(predicate), object, graph)
+    }
+
     /// Open an owned, lazy cursor over quads matching `(s, p, o, g)`.
     ///
     /// This uses the same permutation selection, binary-searched candidate run,
@@ -2202,7 +2223,7 @@ impl RdfDataset {
         })
     }
 
-    pub(in crate::ir) fn try_reifier_quads_for_components(
+    pub(crate) fn try_reifier_quads_for_components(
         &self,
         components: [Option<TermId>; 3],
         graph: GraphMatch,
@@ -3073,6 +3094,15 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(dataset.try_reifiers_of(target).err(), Some(expected));
             assert_eq!(
+                crate::DatasetView::try_reifier_quads_for_components(
+                    &dataset,
+                    [Some(subject), None, None],
+                    GraphMatch::Default
+                )
+                .err(),
+                Some(expected)
+            );
+            assert_eq!(
                 dataset.warm_query_indexes_with_memory(&mut memory),
                 Err(expected)
             );
@@ -3083,6 +3113,16 @@ mod tests {
         dataset.warm_query_indexes_with_memory(&mut memory).unwrap();
         assert_eq!(memory.admitted_bytes(), 3 * 8 * size_of::<u32>());
         assert_eq!(dataset.try_reifiers_of(target).unwrap().count(), 3);
+        assert_eq!(
+            crate::DatasetView::try_reifier_quads_for_components(
+                &dataset,
+                [Some(subject), None, None],
+                GraphMatch::Default
+            )
+            .unwrap()
+            .count(),
+            3
+        );
         dataset.warm_query_indexes_with_memory(&mut memory).unwrap();
         assert_eq!(memory.admitted_bytes(), 3 * 8 * size_of::<u32>());
     }

@@ -3,13 +3,14 @@
 
 //! Typed resource identity, statement fidelity and operational read behavior.
 
-use std::sync::Arc;
+use std::{error::Error, str::ParseBoolError, sync::Arc};
 
 use purrdf_core::{
     BlankScope, DatasetView, GraphMatch, GraphSelector, QuadIds, RdfDataset, RdfStoreCapabilities,
     RdfTextDirection, RecordKind, TermId, TermRef, TermValue,
     term_fixture::{ProbeFault, RowBudget},
 };
+use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf_iri::vocab::rdf;
 use purrdf_model::Describe;
 use purrdf_rdf::{
@@ -21,6 +22,7 @@ use purrdf_rdf::{
     },
     serialize_dataset,
 };
+use purrdf_testkit::error_capture::Capture;
 use purrdf_xsd::XsdDatatype;
 
 const BASE: &str = "https://example.org/";
@@ -211,10 +213,7 @@ fn typed_resource_and_statement_layer_survive_trig_without_asserting_the_quote()
         |_, _| unreachable!(),
     )
     .unwrap();
-    let direct = resource
-        .follow(written.as_ref(), &mapping)
-        .unwrap()
-        .unwrap();
+    let direct = resource.follow(&written, &mapping).unwrap().unwrap();
     assert_eq!(direct.value.terms.len(), 4);
     assert!(direct.value.terms.contains(&scoped_blank(7)));
     assert!(direct.value.terms.contains(&scoped_blank(9)));
@@ -298,10 +297,7 @@ fn check_default_graph(ds: &RdfDataset, mapping: &Mapping<'_>) {
         |_, _| unreachable!(),
     )
     .unwrap();
-    let reread = default_ref
-        .follow(rebuilt.as_ref(), mapping)
-        .unwrap()
-        .unwrap();
+    let reread = default_ref.follow(&rebuilt, mapping).unwrap().unwrap();
     assert_eq!(reread.value.score, ModelLiteral(17));
     assert_eq!(reread.value.members, []);
 }
@@ -316,7 +312,7 @@ fn check_fresh_construction(mapping: &Mapping<'_>, resource: &ResourceRef<Rich>,
         Ok(iri(&format!("{BASE}new-cell-{index}")))
     })
     .unwrap();
-    let read = resource.follow(fresh.as_ref(), mapping).unwrap().unwrap();
+    let read = resource.follow(&fresh, mapping).unwrap().unwrap();
     assert_eq!(read.value.members, value.members);
     let [spine] = read.statements.list_spines() else {
         panic!("expected a single list spine");
@@ -327,19 +323,186 @@ fn check_fresh_construction(mapping: &Mapping<'_>, resource: &ResourceRef<Rich>,
     );
 }
 
+#[test]
+fn shared_list_rows_are_consistent_with_mapped_fields() {
+    let fields = [
+        SCORE_FIELD,
+        Field {
+            predicate: rdf::FIRST,
+            ..RICH_FIELDS[1]
+        },
+        Field {
+            predicate: rdf::REST,
+            ..RICH_FIELDS[2]
+        },
+        RICH_FIELDS[3],
+    ];
+    let mapping = Mapping::new(CLASS, &fields).unwrap();
+    let ds = source(
+        "ex:g { ex:a a ex:Resource ; ex:score 5 ; ex:members ex:a ; rdf:first ex:b ; rdf:rest rdf:nil . }",
+    );
+    let reference = ResourceRef::<Rich>::new(iri(A), named(G)).unwrap();
+    let mut read = reference.follow(&ds, &mapping).unwrap().unwrap();
+    let write = |value: &Rich| {
+        write_resource(
+            &mapping,
+            &reference,
+            value,
+            &read.statements,
+            |_, _| unreachable!(),
+        )
+    };
+
+    let written = write(&read.value).unwrap();
+    let roundtrip = reference.follow(&written, &mapping).unwrap().unwrap();
+    assert_eq!(roundtrip.value.note, Some(iri(B)));
+    assert_eq!(roundtrip.value.terms, [iri(rdf::NIL)]);
+    assert_eq!(roundtrip.value.members, [iri(B)]);
+    assert_eq!(written.quad_count(), 5);
+
+    for other in [Some(iri(C)), None] {
+        read.value.note = other;
+        assert!(matches!(
+            write(&read.value),
+            Err(Fault::Field(f)) if f.location.field == "note" && matches!(f.kind, FieldFault::ListIdentity)
+        ));
+    }
+    read.value.note = Some(iri(B));
+    read.value.terms.clear();
+    assert!(matches!(
+        write(&read.value),
+        Err(Fault::Field(f)) if f.location.field == "terms" && matches!(f.kind, FieldFault::ListIdentity)
+    ));
+
+    let nil = ResourceRef::<Rich>::new(iri(rdf::NIL), named(G)).unwrap();
+    read.value.members.clear();
+    let write_nil = |value: &Rich| {
+        write_resource(
+            &mapping,
+            &nil,
+            value,
+            &StatementLayer::default(),
+            |_, _| unreachable!(),
+        )
+    };
+    assert!(matches!(
+        write_nil(&read.value),
+        Err(Fault::Field(f)) if f.location.field == "note" && matches!(f.kind, FieldFault::ListIdentity)
+    ));
+    read.value.note = None;
+    let empty = write_nil(&read.value).unwrap();
+    let roundtrip = nil.follow(&empty, &mapping).unwrap().unwrap();
+    assert_eq!(roundtrip.value.members, []);
+}
+
+#[test]
+fn a_fresh_list_cell_conflicts_with_used_but_not_absent_predicate_identity() {
+    let mapping = Mapping::new(CLASS, RICH_FIELDS).unwrap();
+    let reference = ResourceRef::<Rich>::new(iri(A), named(G)).unwrap();
+    let mut value = Rich {
+        score: ModelLiteral(5),
+        note: None,
+        terms: Vec::new(),
+        members: vec![iri(B)],
+    };
+    let candidate = RICH_FIELDS[1].predicate;
+    let write = |value: &Rich| {
+        write_resource(
+            &mapping,
+            &reference,
+            value,
+            &StatementLayer::default(),
+            |_, _| Ok(iri(candidate)),
+        )
+    };
+    let written = write(&value).unwrap();
+    let reread = reference.follow(&written, &mapping).unwrap().unwrap();
+    let [spine] = reread.statements.list_spines() else {
+        panic!("missing list spine")
+    };
+    assert_eq!(spine.cells[0].identity, iri(candidate));
+    value.note = Some(iri(C));
+    assert!(matches!(
+        write(&value),
+        Err(Fault::Field(f)) if f.location.field == "members" && matches!(f.kind, FieldFault::ListCell)
+    ));
+}
+
 fn check_statements(layer: &StatementLayer) {
+    const CELL: &str = "https://example.org/cell";
+    let integer = |value: &str| TermValue::Literal {
+        lexical_form: value.to_owned(),
+        datatype: XsdDatatype::Integer.iri().to_owned(),
+        language: None,
+        direction: None,
+    };
+    let note = TermValue::Literal {
+        lexical_form: "مرحبا".to_owned(),
+        datatype: rdf::DIR_LANG_STRING.to_owned(),
+        language: Some("ar".to_owned()),
+        direction: Some(RdfTextDirection::Rtl),
+    };
     let expected = [
-        ("https://example.org/cellClaim", true, C),
-        ("https://example.org/cellQuote", false, B),
-        ("https://example.org/classClaim", true, C),
-        ("https://example.org/listClaim", true, B),
-        ("https://example.org/noteClaim", true, B),
-        ("https://example.org/observed", true, B),
-        ("https://example.org/quoted", false, C),
+        (
+            "https://example.org/cellClaim",
+            true,
+            C,
+            CELL,
+            rdf::FIRST,
+            iri(B),
+        ),
+        (
+            "https://example.org/cellQuote",
+            false,
+            B,
+            CELL,
+            rdf::FIRST,
+            iri("https://example.org/foreign"),
+        ),
+        (
+            "https://example.org/classClaim",
+            true,
+            C,
+            A,
+            rdf::TYPE,
+            iri(CLASS),
+        ),
+        (
+            "https://example.org/listClaim",
+            true,
+            B,
+            A,
+            RICH_FIELDS[3].predicate,
+            iri(CELL),
+        ),
+        (
+            "https://example.org/noteClaim",
+            true,
+            B,
+            A,
+            RICH_FIELDS[1].predicate,
+            note,
+        ),
+        (
+            "https://example.org/observed",
+            true,
+            B,
+            A,
+            SCORE,
+            integer("5"),
+        ),
+        (
+            "https://example.org/quoted",
+            false,
+            C,
+            A,
+            SCORE,
+            integer("8"),
+        ),
     ];
     assert_eq!(layer.reifications.len(), expected.len(), "{layer:?}");
     assert_eq!(layer.annotations.len(), expected.len(), "{layer:?}");
-    for ((binding, annotation), (reifier, asserted, source)) in layer
+    for ((binding, annotation), (reifier, asserted, source, subject, predicate, object)) in layer
         .reifications
         .iter()
         .zip(&layer.annotations)
@@ -347,10 +510,19 @@ fn check_statements(layer: &StatementLayer) {
     {
         assert_eq!(binding.binding.quad.s, iri(reifier));
         assert_eq!(binding.binding.kind, RecordKind::Reifier);
+        assert_eq!(binding.binding.quad.p, iri(rdf::REIFIES));
+        let TermValue::Triple { s, p, o } = &binding.binding.quad.o else {
+            panic!("binding target must be a triple term");
+        };
+        assert_eq!(
+            (&**s, &**p, &**o),
+            (&iri(subject), &iri(predicate), &object)
+        );
         assert_eq!(binding.binding.quad.g, Some(iri(G)));
         assert_eq!(binding.asserted, asserted);
         assert_eq!(annotation.kind, RecordKind::Annotation);
         assert_eq!(annotation.quad.s, iri(reifier));
+        assert_eq!(annotation.quad.p, iri("https://example.org/source"));
         assert_eq!(annotation.quad.o, iri(source));
         assert_eq!(annotation.quad.g, Some(iri(G)));
     }
@@ -469,7 +641,7 @@ ex:h {
     .unwrap();
     assert_eq!(
         local
-            .follow(written.as_ref(), &mapping)
+            .follow(&written, &mapping)
             .unwrap()
             .unwrap()
             .value
@@ -590,5 +762,43 @@ fn iterator_stop_is_not_a_cardinality_conflict_or_a_successful_prefix() {
         Err(ReadError::Dataset(ProbeFault(
             "the probe view exhausted its row budget"
         )))
+    ));
+}
+
+#[test]
+fn an_opaque_dataset_error_keeps_its_source_and_allows_outer_inspection() {
+    struct Outer<'a>(&'a ReadError<ParseBoolError>);
+    impl StructuredError for Outer<'_> {
+        fn visit<'error>(&'error self, visitor: &mut dyn ErrorVisitor<'error>) {
+            self.0.visit_outer(visitor);
+        }
+    }
+
+    let cause = "neither true nor false".parse::<bool>().unwrap_err();
+    let error = ReadError::Dataset(cause.clone());
+    assert_eq!(
+        error.source().unwrap().downcast_ref::<ParseBoolError>(),
+        Some(&cause)
+    );
+    let outer = Outer(&error);
+    let captured = Capture::read(&outer);
+    assert_eq!(captured.code, "rdf-resource-dataset");
+    assert!(matches!(
+        captured.field("cause"),
+        ErrorValue::Code("opaque")
+    ));
+
+    let error = ReadError::Resource(Fault::UnknownField("missing"));
+    let outer = Outer(&error);
+    let captured = Capture::read(&outer);
+    assert_eq!(captured.code, "rdf-resource-read");
+    let ErrorValue::Cause(field) = captured.field("cause") else {
+        panic!("missing resource fault")
+    };
+    let captured = Capture::read(field);
+    assert_eq!(captured.code, "rdf-resource-unknown-field");
+    assert!(matches!(
+        captured.field("field"),
+        ErrorValue::Text("missing")
     ));
 }

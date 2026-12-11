@@ -7,7 +7,7 @@ use purrdf_core::{
     GraphSelector, TermValue, collections::ListErrorKind, dataset_view::TermLookupError,
     ir::NativeBuildError,
 };
-use purrdf_hash::error::StructuredError;
+use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
 use purrdf_lex::allocation::{Memory, Resident, StorageError};
 use purrdf_model::ModelError;
 
@@ -86,8 +86,8 @@ impl StructuredError for ValueError {
         ReferenceIdentity => "rdf-resource-reference-identity" {},
         LexicalIdentity => "rdf-resource-lexical-identity" {},
         Xsd(code) => "rdf-resource-xsd" {
-            "code" => Value(code.map_or(purrdf_hash::error::ErrorValue::Absent, |code| {
-                purrdf_hash::error::ErrorValue::Code(code.qname())
+            "code" => Value(code.map_or(ErrorValue::Absent, |code| {
+                ErrorValue::Code(code.qname())
             })),
         },
         Model(cause) => "rdf-resource-model" { "cause" => Cause(cause) },
@@ -352,10 +352,37 @@ impl<E: Error + 'static> Error for ReadError<E> {
     }
 }
 
+impl<E> ReadError<E> {
+    /// Inspect the resource error without requiring a structured backend.
+    ///
+    /// A backend cause is reported as opaque, not formatted. For structured
+    /// backend errors, use [`StructuredError::visit`] to inspect the cause as
+    /// well. The standard error source still gives access to the original cause.
+    pub fn visit_outer<'error>(&'error self, visitor: &mut dyn ErrorVisitor<'error>) {
+        self.visit_with_cause(visitor, |_| ErrorValue::Code("opaque"));
+    }
+
+    fn visit_with_cause<'error>(
+        &'error self,
+        visitor: &mut dyn ErrorVisitor<'error>,
+        dataset_cause: impl FnOnce(&'error E) -> ErrorValue<'error>,
+    ) {
+        match self {
+            Self::Dataset(cause) => {
+                visitor.variant("rdf-resource-dataset");
+                visitor.value(Some("cause"), dataset_cause(cause));
+            }
+            Self::ForeignTerm => visitor.variant("rdf-resource-foreign-term"),
+            Self::Resource(cause) => {
+                visitor.variant("rdf-resource-read");
+                visitor.value(Some("cause"), ErrorValue::Cause(cause));
+            }
+        }
+    }
+}
+
 impl<E: StructuredError> StructuredError for ReadError<E> {
-    purrdf_hash::error_visit! {
-        Dataset(cause) => "rdf-resource-dataset" { "cause" => Cause(cause) },
-        ForeignTerm => "rdf-resource-foreign-term" {},
-        Resource(cause) => "rdf-resource-read" { "cause" => Cause(cause) },
+    fn visit<'error>(&'error self, visitor: &mut dyn ErrorVisitor<'error>) {
+        self.visit_with_cause(visitor, |cause| ErrorValue::Cause(cause));
     }
 }
