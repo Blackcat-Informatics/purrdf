@@ -154,6 +154,18 @@ impl SegmentVerifier {
         self.range.count().get() - 1
     }
 
+    pub(super) fn closing_range(&mut self) -> Option<(Range, TypeRuns)> {
+        if self.incomplete_prefix
+            || self.content_stopped
+            || self.predecessor() != self.head()
+            || self.ordinary_count() == 0
+            || self.types.last_code() == Some(FrameType::Index as u64)
+        {
+            return None;
+        }
+        Some((self.range.clone(), std::mem::take(&mut self.types)))
+    }
+
     pub(super) fn predecessor(&self) -> &Digest {
         self.resume_anchor.as_ref().unwrap_or(&self.head)
     }

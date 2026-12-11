@@ -89,5 +89,7 @@ ordered mappings against the same input.
 The XML adapter is part of `purrdf-model`. It uses `purrdf-lex` for XML and
 fallible storage and `purrdf-hash` for structured error inspection. Lex also
 uses `purrdf-hash`. The adapter adds no Cargo dependency edges or build
-dependencies. The standalone runtime has no external normal or build
-packages, and does not depend on `purrdf-core` or `purrdf-rdf`.
+dependencies. The model crate's `purrdf-model-derive` dependency runs on the
+compiler host and adds no runtime library. The standalone closure has no
+external normal or build packages, and does not depend on `purrdf-core`
+or `purrdf-rdf`.

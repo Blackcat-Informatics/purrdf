@@ -16,6 +16,10 @@
 - A model that needs owned text takes the codec's owned value directly or
   admits one copy of a borrowed value. Sequence mapping admits storage as
   elements arrive rather than reserving a count claimed by the input.
+- Derived record decoders route input by name into typed field slots.
+  Flattened children receive events without copying buffered records.
+  The names and aliases of flattened records are checked before reading
+  or writing the fields.
 
 ## Trade-offs
 

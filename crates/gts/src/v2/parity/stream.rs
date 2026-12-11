@@ -170,6 +170,38 @@ impl<'a> ParityStream<'a> {
         self.items.iter().map(|item| item.bytes.len())
     }
 
+    pub(in crate::v2) fn closing_lengths(
+        &self,
+        end: usize,
+    ) -> Option<impl ExactSizeIterator<Item = usize> + '_> {
+        let mut at = self.first.physical.start;
+        if self.items.iter().any(|item| {
+            let has_gap = item.bytes.start != at;
+            at = item.bytes.end;
+            has_gap
+        }) || at != end
+        {
+            return None;
+        }
+        // A terminal short parity frame is itself a closing item. A
+        // terminal parity frame without a verified full geometry cannot
+        // establish that there is no closing item.
+        if self
+            .pending
+            .iter()
+            .rev()
+            .take_while(|pending| pending.position == self.length)
+            .any(|pending| {
+                !matches!(&pending.check,
+                ParityCheck::Table { table, payload_damaged: false }
+                    if table.geometry.span_bytes == SPAN_BYTES)
+            })
+        {
+            return None;
+        }
+        Some(self.item_lengths())
+    }
+
     pub(in crate::v2) fn other_item(&mut self, bytes: Range<usize>) -> Result<(), TryReserveError> {
         push(
             &mut self.items,

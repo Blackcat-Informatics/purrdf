@@ -10,9 +10,8 @@ use purrdf_model::xml::{
     Attribute, Child, Content, Element, Item, Limits, MappingError, Name, Xml,
 };
 use purrdf_model::{
-    Compound, Decode, Describe, Description, Encode, Event, InputLimits, ModelError, ModelPath,
-    PathSegment, ReadHint, Shape, ValueReader, ValueWriter, VariantDescription, VariantPayload,
-    VariantShape, decode, encode,
+    Compound, Decode, Encode, Event, InputLimits, Model, ModelError, ModelPath, PathSegment,
+    ReadHint, Shape, ValueReader, ValueWriter, decode, encode,
 };
 
 const NS: &str = "https://example.org/document";
@@ -139,81 +138,21 @@ impl<'de, T: Decode<'de>> Decode<'de> for Document<T> {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Model, PartialEq)]
 enum Part {
     Text(String),
     Entry(String),
 }
 
-impl Describe for Part {
-    fn describe() -> Description {
-        const VARIANTS: &[VariantDescription] = &[
-            VariantDescription {
-                name: "Text",
-                payload: VariantPayload::Newtype(String::describe),
-            },
-            VariantDescription {
-                name: "Entry",
-                payload: VariantPayload::Newtype(String::describe),
-            },
-        ];
-        Description {
-            name: Some("Part"),
-            shape: Shape::Enum(VARIANTS),
-        }
-    }
-}
-
-impl Encode for Part {
-    fn encode(&self, path: &ModelPath<'_>, writer: &mut dyn ValueWriter) -> Result<(), ModelError> {
-        let (name, value) = match self {
-            Self::Text(value) => ("Text", value),
-            Self::Entry(value) => ("Entry", value),
-        };
-        writer.write(
-            path,
-            Event::Begin {
-                kind: Compound::Variant {
-                    name: name.into(),
-                    ordinal: None,
-                    shape: VariantShape::Newtype,
-                },
-                members: Some(1),
-            },
-        )?;
-        value.encode(&path.index(0), writer)?;
-        writer.write(path, Event::End)
-    }
-}
-
-impl<'de> Decode<'de> for Part {
-    fn decode(path: &ModelPath<'_>, reader: &mut dyn ValueReader<'de>) -> Result<Self, ModelError> {
-        let Some(Event::Begin {
-            kind:
-                Compound::Variant {
-                    name,
-                    shape: VariantShape::Newtype,
-                    ..
-                },
-            ..
-        }) = reader.read(path, ReadHint::Value(Self::describe().shape))?
-        else {
-            return Err(ModelError::mismatch(path, "ordered XML variant"));
-        };
-        let value = String::decode(&path.index(0), reader)?;
-        if reader.read(path, ReadHint::End)? != Some(Event::End) {
-            return Err(ModelError::mismatch(path, "exactly one variant payload"));
-        }
-        match name.as_ref() {
-            "Text" => Ok(Self::Text(value)),
-            "Entry" => Ok(Self::Entry(value)),
-            _ => Err(ModelError::mismatch(path, "text or entry variant")),
-        }
-    }
-}
-
 #[test]
 fn namespace_prefixes_and_attribute_order_do_not_change_the_mixed_model() {
+    #[derive(Model)]
+    struct DerivedDocument {
+        plain: String,
+        qualified: String,
+        body: Vec<Part>,
+    }
+
     let codec = Xml::new(&ORDERED, Limits::default());
     let doc = decode::<Document<Vec<Part>>>(&codec, MIXED.as_bytes(), BYTES).unwrap();
     assert_eq!(
@@ -250,8 +189,9 @@ fn namespace_prefixes_and_attribute_order_do_not_change_the_mixed_model() {
         decode::<Document<Vec<Part>>>(&codec, &output, BYTES).unwrap(),
         doc
     );
+    let derived: DerivedDocument = decode(&codec, PREFIXED, BYTES).unwrap();
     let mut again = Vec::new();
-    encode(&codec, &doc, &mut again).unwrap();
+    encode(&codec, &derived, &mut again).unwrap();
     assert_eq!(again, output);
 }
 

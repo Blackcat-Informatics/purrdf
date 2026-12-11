@@ -48,6 +48,7 @@ PURRDF_RELEASE_CRATES=(
   purrdf-stack
   purrdf-par
   purrdf-lex
+  purrdf-model-derive
   purrdf-model
   purrdf-events
   purrdf-iri
@@ -109,5 +110,6 @@ PURRDF_RELEASE_CRATES=(
 
 # shellcheck disable=SC2034  # consumed by the sourcing script.
 PURRDF_UNBOOTSTRAPPED_CRATES=(
+  purrdf-model-derive
   purrdf-model
 )
