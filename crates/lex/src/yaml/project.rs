@@ -80,13 +80,16 @@ fn tag(node: &SyntaxNode) -> Option<(Tag, usize)> {
 fn plain(style: ScalarStyle) -> bool {
     matches!(style, ScalarStyle::Plain | ScalarStyle::Empty)
 }
-fn target(nodes: &[SyntaxNode], mut id: NodeId) -> &SyntaxNode {
+pub(super) fn target_id(nodes: &[SyntaxNode], mut id: NodeId) -> Option<NodeId> {
     loop {
-        match nodes[id.0].kind {
+        match nodes.get(id.0)?.kind {
             NodeKind::Alias { target, .. } => id = target,
-            _ => return &nodes[id.0],
+            _ => return Some(id),
         }
     }
+}
+fn target(nodes: &[SyntaxNode], id: NodeId) -> &SyntaxNode {
+    &nodes[target_id(nodes, id).expect("an admitted occurrence").0]
 }
 fn storage(error: StorageError, limit: usize, at: usize) -> Refusal {
     (
@@ -203,82 +206,8 @@ impl SyntaxStream<'_> {
             SyntaxSelection::First => &self.documents[..self.documents.len().min(1)],
             SyntaxSelection::All => &self.documents,
         };
-        let count = documents.last().map_or(0, |doc| doc.root.0 + 1);
-        let mut metrics = Vec::new();
-        builder
-            .allocations
-            .memory(|memory| memory.reserve(&mut metrics, count))
-            .map_err(|cause| storage(cause, limit, 0))?;
-        for node in &nodes[..count] {
-            let (mut size, mut height) = (1_u64, 0_usize);
-            let mut overflow = false;
-            let mut include = |id: NodeId| {
-                let (child_size, child_height): (u64, usize) = metrics[id.0];
-                size = size.checked_add(child_size).unwrap_or_else(|| {
-                    overflow = true;
-                    u64::MAX
-                });
-                height = height.max(child_height);
-            };
-            match &node.kind {
-                NodeKind::Scalar(_) => {}
-                NodeKind::Alias { target, .. } => {
-                    (size, height) = metrics[target.0];
-                }
-                NodeKind::Sequence { items, .. } => {
-                    for &id in items {
-                        include(id);
-                    }
-                    height = height.saturating_add(1);
-                }
-                NodeKind::Mapping { entries, .. } => {
-                    for entry in entries {
-                        include(entry.key);
-                        include(entry.value);
-                    }
-                    height = height.saturating_add(1);
-                }
-            }
-            if overflow {
-                return Err((
-                    ErrorKind::Nodes {
-                        limit: limits.max_nodes,
-                    },
-                    node.span.start,
-                ));
-            }
-            metrics.push((size, height));
-        }
-        let mut total = 0_u64;
-        for doc in documents {
-            let (size, height) = metrics[doc.root.0];
-            total = total.checked_add(size).ok_or((
-                ErrorKind::Nodes {
-                    limit: limits.max_nodes,
-                },
-                nodes[doc.root.0].span.start,
-            ))?;
-            if total > limits.max_nodes {
-                return Err((
-                    ErrorKind::Nodes {
-                        limit: limits.max_nodes,
-                    },
-                    nodes[doc.root.0].span.start,
-                ));
-            }
-            if height > limits.max_depth {
-                return Err((
-                    ErrorKind::Depth {
-                        limit: limits.max_depth,
-                    },
-                    nodes[doc.root.0].span.start,
-                ));
-            }
-        }
-        builder
-            .allocations
-            .discard_vec(metrics)
-            .map_err(|cause| storage(cause, limit, 0))?;
+        let count = check_expanded(nodes, documents, limits, &mut builder.allocations)
+            .map_err(|(_, refusal)| refusal)?;
         let mut cache: Vec<Option<CoreNode>> = Vec::new();
         builder
             .allocations
@@ -375,6 +304,100 @@ impl SyntaxStream<'_> {
     }
 }
 
+fn check_expanded(
+    nodes: &[SyntaxNode],
+    documents: &[super::syntax::SyntaxDocumentRoot],
+    limits: SyntaxProjectionLimits,
+    allocations: &mut Allocations,
+) -> Result<usize, (Option<usize>, Refusal)> {
+    let limit = limits.max_allocation_bytes;
+    let count = documents.last().map_or(0, |doc| doc.root.0 + 1);
+    let mut metrics = Vec::new();
+    allocations
+        .memory(|memory| memory.reserve(&mut metrics, count))
+        .map_err(|cause| (None, storage(cause, limit, 0)))?;
+    for (index, node) in nodes[..count].iter().enumerate() {
+        let (mut size, mut height) = (1_u64, 0_usize);
+        let mut overflow = false;
+        let mut include = |id: NodeId| {
+            let (child_size, child_height): (u64, usize) = metrics[id.0];
+            size = size.checked_add(child_size).unwrap_or_else(|| {
+                overflow = true;
+                u64::MAX
+            });
+            height = height.max(child_height);
+        };
+        match &node.kind {
+            NodeKind::Scalar(_) => {}
+            NodeKind::Alias { target, .. } => {
+                (size, height) = metrics[target.0];
+            }
+            NodeKind::Sequence { items, .. } => {
+                for &id in items {
+                    include(id);
+                }
+                height = height.saturating_add(1);
+            }
+            NodeKind::Mapping { entries, .. } => {
+                for entry in entries {
+                    include(entry.key);
+                    include(entry.value);
+                }
+                height = height.saturating_add(1);
+            }
+        }
+        if overflow {
+            let document = documents.partition_point(|doc| doc.root.0 < index) + 1;
+            return Err((
+                Some(document),
+                (
+                    ErrorKind::Nodes {
+                        limit: limits.max_nodes,
+                    },
+                    node.span.start,
+                ),
+            ));
+        }
+        metrics.push((size, height));
+    }
+    let mut total = 0_u64;
+    for (index, doc) in documents.iter().enumerate() {
+        let (size, height) = metrics[doc.root.0];
+        let document = Some(index + 1);
+        let at = nodes[doc.root.0].span.start;
+        let nodes_limit = || {
+            (
+                document,
+                (
+                    ErrorKind::Nodes {
+                        limit: limits.max_nodes,
+                    },
+                    at,
+                ),
+            )
+        };
+        total = total.checked_add(size).ok_or_else(nodes_limit)?;
+        if total > limits.max_nodes {
+            return Err(nodes_limit());
+        }
+        if height > limits.max_depth {
+            return Err((
+                document,
+                (
+                    ErrorKind::Depth {
+                        limit: limits.max_depth,
+                    },
+                    at,
+                ),
+            ));
+        }
+    }
+    allocations
+        .discard_vec(metrics)
+        .map_err(|cause| (None, storage(cause, limit, 0)))?;
+    Ok(count)
+}
+
 fn copy(
     builder: &mut CoreBuilder,
     cache: &[Option<CoreNode>],
@@ -387,4 +410,192 @@ fn copy(
             .expect("an earlier completed occurrence"),
         at,
     )
+}
+
+/// A scalar resolved by the native Core profile, without projecting a map
+/// into JSON. Numbers retain their exact normalized lexeme.
+#[derive(Clone, Copy, Debug)]
+pub enum CoreScalar<'a> {
+    /// Core null, including the omitted root of an explicit empty document.
+    Null,
+    /// A Core boolean.
+    Bool(bool),
+    /// A finite Core number.
+    Number(&'a crate::json::Number),
+    /// Decoded Unicode text from the syntax occurrence.
+    Text(&'a str),
+}
+
+enum CachedScalar {
+    Null,
+    Bool(bool),
+    Number(Value),
+    Text,
+}
+
+/// Admitted Core scalar and tag access to one lexical stream.
+/// Expanded nodes and depth are checked over the complete stream up front.
+/// Aliases reuse the original resolved scalar and its numeric work.
+pub struct CoreScalars<'arena, 'input> {
+    stream: &'arena SyntaxStream<'input>,
+    builder: CoreBuilder,
+    cache: Vec<Option<CachedScalar>>,
+}
+
+purrdf_hash::debug_non_exhaustive!(CoreScalars<'_, '_> {});
+
+impl<'input> SyntaxStream<'input> {
+    /// Admit typed traversal of this complete stream under the Core limits.
+    ///
+    /// # Errors
+    /// Returns a positioned expanded-node, depth or storage refusal.
+    pub fn core_scalars(
+        &self,
+        limits: SyntaxProjectionLimits,
+    ) -> Result<CoreScalars<'_, 'input>, (Option<usize>, Error)> {
+        let source = self.source();
+        let limit = limits.max_allocation_bytes;
+        let mut allocations = Allocations::resume(limit, self.arena.retained_bytes)
+            .map_err(|cause| (None, Error::storage(source, Some(limit), cause, 0)))?;
+        let count = check_expanded(&self.arena.nodes, &self.documents, limits, &mut allocations)
+            .map_err(|(doc, (kind, at))| (doc, Error::new(source, kind, at)))?;
+        let mut cache = Vec::new();
+        allocations
+            .memory(|memory| memory.reserve(&mut cache, count))
+            .map_err(|cause| (None, Error::storage(source, Some(limit), cause, 0)))?;
+        cache.resize_with(count, || None);
+        let builder = CoreBuilder::new(
+            Limits {
+                max_depth: limits.max_depth,
+                max_nodes: limits.max_nodes,
+                max_numeric_work: limits.max_numeric_work,
+                max_numeric_bytes: limits.max_numeric_bytes,
+                ..Limits::DEFAULT
+            },
+            allocations,
+        );
+        Ok(CoreScalars {
+            stream: self,
+            builder,
+            cache,
+        })
+    }
+}
+
+impl CoreScalars<'_, '_> {
+    /// Validate the tag of a collection or resolve the scalar at this
+    /// occurrence. Returns no scalar for a valid collection.
+    ///
+    /// # Errors
+    /// Refuses an out-of-range handle, unsupported or incompatible tag,
+    /// non-finite scalar, or numeric or storage exhaustion.
+    pub fn resolve(&mut self, id: NodeId) -> Result<Option<CoreScalar<'_>>, Error> {
+        let source = self.stream.source();
+        let occurrence = id;
+        let original = self
+            .stream
+            .node(occurrence)
+            .ok_or_else(|| Error::new(source, ErrorKind::Syntax("an admitted occurrence"), 0))?;
+        let at = original.span.start;
+        let id = self
+            .stream
+            .resolve_alias(id)
+            .ok_or_else(|| Error::new(source, ErrorKind::Syntax("an admitted alias target"), at))?;
+        let node = &self.stream.arena.nodes[id.0];
+        let refusal = |(kind, original_at)| {
+            Error::new(
+                source,
+                kind,
+                if id == occurrence { original_at } else { at },
+            )
+        };
+        let scalar = match &node.kind {
+            NodeKind::Sequence { .. } => {
+                self.builder
+                    .collection_tag(tag(node), Tag::Seq)
+                    .map_err(refusal)?;
+                return Ok(None);
+            }
+            NodeKind::Mapping { .. } => {
+                self.builder
+                    .collection_tag(tag(node), Tag::Map)
+                    .map_err(refusal)?;
+                return Ok(None);
+            }
+            NodeKind::Scalar(scalar) => scalar,
+            NodeKind::Alias { .. } => unreachable!("the admitted alias was resolved"),
+        };
+        if self.cache[id.0].is_none() {
+            let text = self.copy_text(&scalar.text, at)?;
+            let value = self
+                .builder
+                .scalar(
+                    text,
+                    plain(scalar.style),
+                    tag(node),
+                    node.span.start,
+                    scalar.raw.end,
+                )
+                .map_err(refusal)?;
+            let cached = if value.value.as_number().is_some() {
+                CachedScalar::Number(value.value)
+            } else {
+                let scalar = match &value.value {
+                    Value::Null => CachedScalar::Null,
+                    Value::Bool(value) => CachedScalar::Bool(*value),
+                    Value::String(_) => CachedScalar::Text,
+                    _ => unreachable!("the native scalar builder never creates collections"),
+                };
+                self.builder.discard_node(value).map_err(refusal)?;
+                scalar
+            };
+            self.cache[id.0] = Some(cached);
+        }
+        let cached = self.cache[id.0]
+            .as_ref()
+            .expect("resolved scalar cached before borrowing");
+        Ok(Some(match cached {
+            CachedScalar::Null => CoreScalar::Null,
+            CachedScalar::Bool(value) => CoreScalar::Bool(*value),
+            CachedScalar::Number(value) => CoreScalar::Number(
+                value
+                    .as_number()
+                    .expect("only a normalized number occupies this slot"),
+            ),
+            CachedScalar::Text => CoreScalar::Text(&scalar.text),
+        }))
+    }
+
+    /// Lend the existing Core allocation account to the traversal adapter.
+    ///
+    /// Pass only storage owned by this account to the callback. Retained
+    /// adapter state competes with the lexical arena and resolved scalars.
+    /// Release adapter state when it is no longer needed.
+    ///
+    /// # Errors
+    /// Preserves the callback's original refusal.
+    pub fn with_memory<T, E>(
+        &mut self,
+        body: impl FnOnce(
+            &mut crate::allocation::Memory<'_, crate::allocation::Ceiling>,
+        ) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.builder.allocations.try_memory(body)
+    }
+
+    /// Copy decoded text for a consumer that cannot borrow it from original
+    /// input. Copies remain charged for the rest of this stream traversal.
+    ///
+    /// # Errors
+    /// Returns a positioned storage refusal.
+    pub fn copy_text(&mut self, text: &str, at: usize) -> Result<String, Error> {
+        self.builder.allocations.string(text).map_err(|cause| {
+            Error::storage(
+                self.stream.source(),
+                self.builder.allocations.limit(),
+                cause,
+                at,
+            )
+        })
+    }
 }

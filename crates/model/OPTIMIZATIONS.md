@@ -25,8 +25,24 @@
 
 - Model events are dynamically dispatched. A codec's storage and work costs
   depend on its wire format and materialization policy.
+
+### Typed XML
+
 - The XML reader projects Lex's depth-bounded document into a flat model
   event sequence. The writer stages model values so attributes can precede
   content in XML even when an application emits fields in another order.
   The model storage ceiling covers these buffers, and the writer sends
   escaped value fragments directly to the caller's sink.
+
+### Typed YAML
+
+- The reader traverses the admitted Lex syntax arena and checks expansion
+  before visiting aliases. Shared lexical scalar results are cached by original
+  occurrence instead of copying an expanded tree. Numeric work and expanded
+  node allowances cover the complete stream.
+- The read account covers the Lex arena, Core scalar cache, adapter frame
+  stack and key indexes. Input-backed text can borrow where its original
+  bytes equal the decoded value.
+- The writer buffers one complete document. Its allocation ceiling includes
+  output, scalar spelling, keys and transparent frames. Model failures leave
+  that document unsent, and sink failures report only the confirmed prefix.

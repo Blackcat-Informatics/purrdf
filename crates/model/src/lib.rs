@@ -139,6 +139,7 @@ mod primitive;
 mod record;
 mod value;
 pub mod xml;
+pub mod yaml;
 
 pub use codec::{Codec, InputLimits, decode, encode};
 pub use describe::{

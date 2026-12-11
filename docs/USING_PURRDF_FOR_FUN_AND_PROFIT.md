@@ -118,14 +118,16 @@ typed value events, with public model descriptions and byte codec interfaces.
 format or allocate an intermediate document. Text and bytes can borrow from
 the original input.
 
-**Its job inside PurRDF.** Defines shared value shapes for typed codecs. Its
-[XML adapter](../crates/model/XML.md) maps expanded names and ordered
-content without RDF. Adapters supply their own materialization and refusal
-rules.
+**Its job inside PurRDF.** Defines shared value shapes for typed codecs.
+The YAML adapter reads single documents and complete streams through the
+native Lex Core profile. The [XML adapter](../crates/model/XML.md) maps expanded
+names and ordered content. Neither requires RDF. Each adapter defines its own
+materialization and refusal rules.
 
 **Outside PurRDF.** Implement `Encode`, `Decode` and `Describe` for an
-application type. An independent `Codec` reads borrowed input and writes into
-a caller-owned `Sink`.
+application type. Use `yaml::Yaml` for typed YAML, including scalar map keys
+and located errors. Use `xml::Xml` with an explicit element layout. An independent
+`Codec` can read borrowed input and write to a caller-owned `Sink`.
 
 **Pairs with.** [`purrdf-lex`](#purrdf-lex) for implementing adapters with the
 existing JSON, YAML, CBOR and XML grammars.
