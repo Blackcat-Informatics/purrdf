@@ -2809,9 +2809,9 @@ impl RdfDatasetBuilder {
         }
     }
 
-    /// The number of distinct interned terms. Used by validation (the ID-reference
-    /// bound) and as the frozen dataset's term count.
-    pub(crate) fn term_count(&self) -> usize {
+    /// Number of distinct terms currently interned, including terms not used in a row.
+    #[must_use]
+    pub fn term_count(&self) -> usize {
         self.interner.term_count()
     }
 
@@ -2884,15 +2884,28 @@ impl RdfDatasetBuilder {
         &mut self,
         record: &super::mutable::RecordValues,
     ) -> Result<(), NativeBuildError> {
+        self.push_record_with_ids(record).map(|_| ())
+    }
+
+    /// Append a validated physical record and return its interned term IDs.
+    ///
+    /// These IDs belong to this builder and retain their identity in the dataset
+    /// frozen from it. The graph slot is the exact graph of the admitted record.
+    ///
+    /// # Errors
+    /// Returns the same validation and storage refusals as [`Self::push_record`].
+    pub fn push_record_with_ids(
+        &mut self,
+        record: &super::mutable::RecordValues,
+    ) -> Result<QuadIds, NativeBuildError> {
         super::validate::validate_record(record)?;
-        self.push_record_unchecked(record)?;
-        Ok(())
+        Ok(self.push_record_unchecked(record)?)
     }
 
     pub(crate) fn push_record_unchecked(
         &mut self,
         record: &super::mutable::RecordValues,
-    ) -> Result<(), StorageError> {
+    ) -> Result<QuadIds, StorageError> {
         use super::mutable::RecordKind;
         use crate::backend::TermFactory as _;
         let q = &record.quad;
@@ -2904,7 +2917,8 @@ impl RdfDatasetBuilder {
             RecordKind::Ordinary => self.push_quad(s, p, o, g),
             RecordKind::Reifier => self.push_reifier_in_graph(s, o, g),
             RecordKind::Annotation => self.push_annotation_in_graph(s, p, o, g),
-        }
+        }?;
+        Ok(QuadIds { s, p, o, g })
     }
 
     /// Push a quad and return its actual deduplicated-row handle.

@@ -311,6 +311,9 @@ pub struct RdfListWalk<Id, F, R> {
 
 purrdf_hash::debug_non_exhaustive!([Id: std::fmt::Debug, F, R] RdfListWalk<Id, F, R> { head, cell, yielded, pending });
 
+/// One original cons cell and its member, or the fault that stopped the walk.
+pub type ListStep<Id> = Result<(Id, Id), ListFault<Id>>;
+
 impl<Id, F, R> RdfListWalk<Id, F, R>
 where
     Id: Copy + Eq,
@@ -360,6 +363,19 @@ where
         &mut self,
         progress: &mut impl FnMut(u64) -> Result<(), E>,
     ) -> Result<Option<Result<Id, ListFault<Id>>>, E> {
+        self.try_next_with_cell(progress)
+            .map(|next| next.map(|row| row.map(|(_, member)| member)))
+    }
+
+    /// Advance like [`Self::try_next`], retaining each member's original cell.
+    /// Neither the terminator nor a cell without a member is yielded.
+    ///
+    /// # Errors
+    /// Returns the original callback error before the refused lookup or step.
+    pub fn try_next_with_cell<E>(
+        &mut self,
+        progress: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<ListStep<Id>>, E> {
         let result = self.advance(progress);
         if result.is_err() {
             self.cell = None;
@@ -371,7 +387,7 @@ where
     fn advance<E>(
         &mut self,
         progress: &mut impl FnMut(u64) -> Result<(), E>,
-    ) -> Result<Option<Result<Id, ListFault<Id>>>, E> {
+    ) -> Result<Option<ListStep<Id>>, E> {
         progress(1)?;
         if let Some(fault) = self.pending.take() {
             return Ok(Some(Err(fault)));
@@ -421,11 +437,11 @@ where
         let next = match (self.rest)(cell) {
             SoleObject::None => {
                 self.pending = Some(self.fault(ListErrorKind::MissingRest, cell, self.yielded));
-                return Ok(Some(Ok(member)));
+                return Ok(Some(Ok((cell, member))));
             }
             SoleObject::Many => {
                 self.pending = Some(self.fault(ListErrorKind::MultipleRest, cell, self.yielded));
-                return Ok(Some(Ok(member)));
+                return Ok(Some(Ok((cell, member))));
             }
             SoleObject::One(next) => next,
         };
@@ -437,7 +453,7 @@ where
             let (prefix, entry) = cycle_start(self.head, self.steps, &mut self.rest, progress)?;
             let distinct = prefix + self.steps;
             self.pending = Some(self.fault(ListErrorKind::Cycle, entry, distinct));
-            return Ok(Some(Ok(member)));
+            return Ok(Some(Ok((cell, member))));
         }
         if self.steps == self.power {
             self.saved = next;
@@ -445,7 +461,7 @@ where
             self.steps = 0;
         }
         self.cell = Some(next);
-        Ok(Some(Ok(member)))
+        Ok(Some(Ok((cell, member))))
     }
 }
 

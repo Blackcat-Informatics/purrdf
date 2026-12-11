@@ -35,10 +35,10 @@ use purrdf_events::{
 use super::builder::RdfDatasetBuilder;
 use super::dataset::{RdfDataset, TermRef};
 use super::term::{BlankScope, TermId};
+use crate::FastMap;
 #[cfg(test)]
 use crate::FastSet;
-use crate::{FastMap, RdfLiteral};
-use purrdf_lex::allocation::{CapacitySpace, Memory, Resident, StorageError};
+use purrdf_lex::allocation::{Admission, CapacitySpace, Memory, Resident, StorageError};
 
 mod error;
 use error::IngestError;
@@ -55,6 +55,49 @@ fn event_storage_error(error: StorageError) -> EventError {
         StorageError::AllocationFailed => EventError::StorageAllocationFailed,
         StorageError::AdmissionFailed => EventError::StorageAdmissionFailed,
         StorageError::FormattingFailed => EventError::StorageFormattingFailed,
+    }
+}
+
+impl RdfDatasetBuilder {
+    /// Intern one borrowed RDF event term through the caller's storage account.
+    ///
+    /// Triple children resolve through the drive's own event ID mapping. Blank
+    /// scopes and any composite literal's embedded labels are already bound to
+    /// the destination namespace. Lexical forms retain their original spelling.
+    ///
+    /// # Errors
+    /// Preserves resolution failures and passes native storage refusals to
+    /// `storage_error`. The caller must validate or freeze the builder before
+    /// using the resulting RDF.
+    pub fn intern_event_term_with_memory<S: Admission + ?Sized, E>(
+        &mut self,
+        term: EventTerm<'_>,
+        mut resolve: impl FnMut(EventTermId) -> Result<TermId, E>,
+        storage_error: impl FnOnce(StorageError) -> E,
+        memory: &mut Memory<'_, S>,
+    ) -> Result<TermId, E> {
+        match term {
+            EventTerm::Iri(iri) => self.intern_iri_with_memory(iri, memory),
+            EventTerm::Blank { label, scope } => {
+                self.intern_blank_with_memory(label, BlankScope(scope.0), memory)
+            }
+            EventTerm::Literal {
+                lexical,
+                datatype,
+                language,
+                direction,
+            } => self.intern_literal_parts_with_memory(
+                lexical,
+                Some(datatype),
+                language,
+                direction,
+                memory,
+            ),
+            EventTerm::Triple(EventTriple { s, p, o }) => {
+                self.intern_triple_with_memory(resolve(s)?, resolve(p)?, resolve(o)?, memory)
+            }
+        }
+        .map_err(storage_error)
     }
 }
 
@@ -104,6 +147,28 @@ impl RawTerm {
                 triple,
                 active: false,
             },
+        }
+    }
+
+    fn as_event(&self) -> EventTerm<'_> {
+        match self {
+            Self::Iri(iri) => EventTerm::Iri(iri),
+            Self::Blank { label, scope } => EventTerm::Blank {
+                label,
+                scope: *scope,
+            },
+            Self::Literal {
+                lexical,
+                datatype,
+                language,
+                direction,
+            } => EventTerm::Literal {
+                lexical,
+                datatype,
+                language: language.as_deref(),
+                direction: *direction,
+            },
+            Self::Triple { triple, .. } => EventTerm::Triple(*triple),
         }
     }
 }
@@ -266,64 +331,25 @@ impl DatasetSink {
     /// Intern an already-located raw term. Triple components have been completed
     /// by the shared fold before this interning boundary is reached.
     fn intern_raw(&mut self, raw: RawTerm) -> Result<TermId, EventError> {
-        let our_id = match raw {
-            RawTerm::Iri(iri) => self.builder_mut().intern_iri(&iri),
-            RawTerm::Blank { label, scope } => {
-                // Scope 0 (DEFAULT) maps to the IR default scope; a protocol scope `n`
-                // maps to IR `BlankScope(n)` so same-label blanks in different scopes
-                // intern to DISTINCT ids (mirrors GTS per-segment scope).
-                self.builder_mut().intern_blank(&label, BlankScope(scope.0))
-            }
-            RawTerm::Literal {
-                lexical,
-                datatype,
-                language,
-                direction,
-            } => {
-                // Ill-typed lexical forms are preserved verbatim — interning never
-                // rejects them (the protocol flags, never auto-rejects).
-                let literal = RdfLiteral {
-                    lexical_form: lexical,
-                    // Language and direction determine the datatype at intern time; an
-                    // explicit datatype is otherwise carried through by value.
-                    datatype: if language.is_some() {
-                        None
-                    } else {
-                        Some(datatype)
-                    },
-                    language,
-                    direction,
-                };
-                self.builder_mut().intern_literal(literal)
-            }
-            RawTerm::Triple {
-                triple: EventTriple { s, p, o },
-                ..
-            } => {
-                let s = *self
-                    .remaps
-                    .get(&s)
-                    .ok_or(EventError::Unresolved { id: s })?;
-                let p = *self
-                    .remaps
-                    .get(&p)
-                    .ok_or(EventError::Unresolved { id: p })?;
-                let o = *self
-                    .remaps
-                    .get(&o)
-                    .ok_or(EventError::Unresolved { id: o })?;
-                self.builder_mut().intern_triple(s, p, o)
-            }
-        };
-        our_id.map_err(event_storage_error)
-    }
-
-    /// Mutably borrow the phase-2 builder, which is present for the whole of
-    /// [`finish`](RdfEventSink::finish).
-    fn builder_mut(&mut self) -> &mut RdfDatasetBuilder {
-        self.builder
+        let builder = self
+            .builder
             .as_mut()
-            .expect("builder present during resolution")
+            .expect("builder present during resolution");
+        let bytes = builder.native_buffer_bytes().map_err(event_storage_error)?;
+        let result = builder.intern_event_term_with_memory(
+            raw.as_event(),
+            |id| {
+                self.remaps
+                    .get(&id)
+                    .copied()
+                    .ok_or(EventError::Unresolved { id })
+            },
+            event_storage_error,
+            &mut Memory::resume(&mut Resident, bytes),
+        );
+        // Retire the raw strings before the caller grows the resolved-ID map.
+        drop(raw);
+        result
     }
 }
 
