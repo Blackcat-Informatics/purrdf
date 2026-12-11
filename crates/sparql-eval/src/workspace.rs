@@ -2581,7 +2581,6 @@ pub(crate) mod owned_row_regressions {
     pub(crate) struct Refusal {
         pub(crate) identity: u64,
         clones: Arc<AtomicUsize>,
-        formats: Option<Arc<AtomicUsize>>,
     }
     impl Clone for Refusal {
         fn clone(&self) -> Self {
@@ -2589,15 +2588,11 @@ pub(crate) mod owned_row_regressions {
             Self {
                 identity: self.identity,
                 clones: self.clones.clone(),
-                formats: self.formats.clone(),
             }
         }
     }
     impl std::fmt::Display for Refusal {
         fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            if let Some(formats) = &self.formats {
-                formats.fetch_add(1, Ordering::Relaxed);
-            }
             formatter.write_str("non-latching reservation refusal")
         }
     }
@@ -2605,7 +2600,7 @@ pub(crate) mod owned_row_regressions {
 
     impl purrdf_hash::error::StructuredError for Refusal {
         purrdf_hash::error_visit! {
-            @record self { identity, clones, formats } => "test-workspace-refusal" {
+            @record self { identity, clones } => "test-workspace-refusal" {
                 "identity" => Unsigned(u128::from(self.identity)),
             }
         }
@@ -2649,7 +2644,6 @@ pub(crate) mod owned_row_regressions {
                 return Err(Refusal {
                     identity: 7,
                     clones: self.ledger.clones.clone(),
-                    formats: None,
                 });
             }
             self.ledger.live.store(bytes, Ordering::Relaxed);
@@ -3770,18 +3764,43 @@ pub(crate) mod owned_row_regressions {
         assert_eq!(ledger.live.load(Ordering::Relaxed), 0);
     }
 
-    /// Deliberately non-latching backing failure: the engine must retain the
-    /// original typed cause without cloning or formatting it.
-    struct GroundFaultView<'a> {
-        inner: &'a purrdf_core::RdfDataset,
-        failed_id: TermId,
-        clones: Arc<AtomicUsize>,
-        formats: Option<Arc<AtomicUsize>>,
+    /// Track rendering separately from the refusal stored in accounting fixtures.
+    #[derive(Debug, Clone)]
+    struct PointReadRefusal {
+        cause: Refusal,
+        formats: Arc<AtomicUsize>,
     }
 
-    impl purrdf_core::DatasetView for GroundFaultView<'_> {
+    impl std::fmt::Display for PointReadRefusal {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            self.formats.fetch_add(1, Ordering::Relaxed);
+            self.cause.fmt(formatter)
+        }
+    }
+
+    impl std::error::Error for PointReadRefusal {}
+
+    impl purrdf_hash::error::StructuredError for PointReadRefusal {
+        fn visit<'error>(&'error self, visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>) {
+            self.cause.visit(visitor);
+        }
+    }
+
+    /// Deliberately non-latching backing failure: the engine must retain the
+    /// original typed cause without cloning or formatting it.
+    struct GroundFaultView<'a, F> {
+        inner: &'a purrdf_core::RdfDataset,
+        failed_id: TermId,
+        failure: F,
+    }
+
+    impl<E, F> purrdf_core::DatasetView for GroundFaultView<'_, F>
+    where
+        E: std::error::Error + Clone + Send + Sync + 'static + purrdf_hash::error::StructuredError,
+        F: Fn() -> E,
+    {
         type Id = TermId;
-        type ReadError = Refusal;
+        type ReadError = E;
         fn visit_read_error<'error>(
             error: &'error Self::ReadError,
             visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
@@ -3797,21 +3816,14 @@ pub(crate) mod owned_row_regressions {
         fn quads(&self) -> impl Iterator<Item = purrdf_core::QuadIds> + '_ {
             purrdf_core::DatasetView::quads(self.inner)
         }
-        fn resolve(&self, id: TermId) -> Result<Self::TermGuard<'_>, Refusal> {
+        fn resolve(&self, id: TermId) -> Result<Self::TermGuard<'_>, E> {
             if id == self.failed_id {
-                Err(Refusal {
-                    identity: 41,
-                    clones: self.clones.clone(),
-                    formats: self.formats.clone(),
-                })
+                Err((self.failure)())
             } else {
                 Ok(self.inner.resolve(id))
             }
         }
-        fn term_id_by_value(
-            &self,
-            value: &purrdf_core::TermValue,
-        ) -> Result<Option<TermId>, Refusal> {
+        fn term_id_by_value(&self, value: &purrdf_core::TermValue) -> Result<Option<TermId>, E> {
             Ok(self.inner.term_id_by_value(value))
         }
         fn capabilities(&self) -> purrdf_core::RdfStoreCapabilities {
@@ -3841,11 +3853,15 @@ pub(crate) mod owned_row_regressions {
         }
     }
 
-    impl purrdf_core::FallibleDatasetView for GroundFaultView<'_> {
-        type Error = Refusal;
+    impl<E, F> purrdf_core::FallibleDatasetView for GroundFaultView<'_, F>
+    where
+        Self: purrdf_core::DatasetView<ReadError = E>,
+        E: std::error::Error + Clone + Send + Sync + 'static,
+    {
+        type Error = E;
         type Evidence = ();
 
-        fn operation_status(&self) -> purrdf_core::ViewOperationStatus<Refusal, ()> {
+        fn operation_status(&self) -> purrdf_core::ViewOperationStatus<E, ()> {
             // This fixture reports point-read failures directly, without latching.
             purrdf_core::ViewOperationStatus::Ready { evidence: () }
         }
@@ -3876,12 +3892,12 @@ pub(crate) mod owned_row_regressions {
                 Ok(None)
             }
         }
-        fn refused<R>(result: crate::FallibleScopedResult<R, Refusal, ()>) {
+        fn refused<R>(result: crate::FallibleScopedResult<R, PointReadRefusal, ()>) {
             match result {
                 Err(crate::FallibleSparqlError::Operational {
                     error,
                     evidence: (),
-                }) => assert_eq!(error.identity, 41),
+                }) => assert_eq!(error.cause.identity, 41),
                 Err(error) => panic!("the original read error became a query refusal: {error:?}"),
                 Ok(_) => panic!("a non-latching read error cannot publish success"),
             }
@@ -3899,8 +3915,13 @@ pub(crate) mod owned_row_regressions {
         let view = GroundFaultView {
             inner: &dataset,
             failed_id: object,
-            clones: clones.clone(),
-            formats: Some(formats.clone()),
+            failure: || PointReadRefusal {
+                cause: Refusal {
+                    identity: 41,
+                    clones: clones.clone(),
+                },
+                formats: formats.clone(),
+            },
         };
         assert!(purrdf_core::DatasetView::storage_live_budget(&view).is_none());
         let engine = crate::NativeSparqlEngine::new();
@@ -3965,7 +3986,7 @@ pub(crate) mod owned_row_regressions {
                     )
                     .expect("prepare a projected point read");
                 let visited = std::cell::Cell::new(false);
-                let visit = |outcome: crate::InternedOutcome<'_, '_, GroundFaultView<'_>>| {
+                let visit = |outcome: crate::InternedOutcome<'_, '_, GroundFaultView<'_, _>>| {
                     let crate::InternedOutcome::Solutions(solutions) = outcome else {
                         panic!("expected a projected SELECT row");
                     };
@@ -4021,8 +4042,9 @@ pub(crate) mod owned_row_regressions {
                         }
                         assert_eq!(
                             cause
-                                .downcast_ref::<Refusal>()
+                                .downcast_ref::<PointReadRefusal>()
                                 .expect("original provider error")
+                                .cause
                                 .identity,
                             41
                         );
@@ -4131,8 +4153,10 @@ pub(crate) mod owned_row_regressions {
         let view = GroundFaultView {
             inner: dataset.as_ref(),
             failed_id: datatype,
-            clones: ledger.clones.clone(),
-            formats: None,
+            failure: || Refusal {
+                identity: 41,
+                clones: ledger.clones.clone(),
+            },
         };
         let failure =
             crate::substitute::ground_term_from_id_admitted(&view, root, &capability, |cause| {
@@ -5375,7 +5399,6 @@ pub(crate) mod owned_row_regressions {
                     return Err(Refusal {
                         identity: 7,
                         clones: Arc::clone(&self.ledger.clones),
-                        formats: None,
                     });
                 }
                 self.ledger.live.store(bytes, Ordering::Relaxed);
@@ -5647,8 +5670,10 @@ pub(crate) mod owned_row_regressions {
         let view = GroundFaultView {
             inner: dataset.as_ref(),
             failed_id: datatype,
-            clones: ledger.clones.clone(),
-            formats: None,
+            failure: || Refusal {
+                identity: 41,
+                clones: ledger.clones.clone(),
+            },
         };
         assert!(purrdf_core::DatasetView::max_owned_term_bytes(&view).is_none());
         let scratch = crate::scratch::ScratchInterner::default();
