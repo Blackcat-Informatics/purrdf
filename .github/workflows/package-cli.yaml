@@ -43,8 +43,10 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-musl
+            compiler-host: x86_64-unknown-linux-gnu
             runner: ubuntu-24.04
           - target: aarch64-unknown-linux-musl
+            compiler-host: aarch64-unknown-linux-gnu
             runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -55,10 +57,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends musl-tools rpm cpio bzip2 binutils
-      - name: Install the verified Rust standalone runtime
+      - name: Install the verified GNU-host Rust compiler
+        uses: ./.github/actions/verified-rust-standalone
+        with:
+          target: ${{ matrix.compiler-host }}
+      - name: Install the verified musl target libraries
         uses: ./.github/actions/verified-rust-standalone
         with:
           target: ${{ matrix.target }}
+          stdlib-only: 'true'
       - name: Verify the exact package inventory admission rule
         run: |
           rustc --edition 2024 -D warnings --test scripts/package-release-cli.rs -o "$RUNNER_TEMP/package-release-cli-test"
@@ -66,12 +73,13 @@ jobs:
       - name: Build the portable static release CLI
         env:
           TARGET: ${{ matrix.target }}
+          COMPILER_HOST: ${{ matrix.compiler-host }}
           RELEASE_SHA: ${{ inputs.source_sha || github.sha }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
-          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "$COMPILER_HOST"
           test -f Cargo.lock
           version=$(cargo metadata --offline --locked --no-deps --format-version 1 |
             jq -er '.packages[] | select(.name == "purrdf-cli") | .version')

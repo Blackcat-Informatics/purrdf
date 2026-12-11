@@ -362,10 +362,11 @@ stop immediately; an index that has not propagated times out visibly.
 The Rust release builds one static musl CLI for Linux `x86_64` and one for
 Linux `aarch64`. Neither requires a dynamic loader or uses build-host CPU
 extensions. The native Ubuntu 24.04 runners supply musl development and package
-utilities from signed Ubuntu repositories. Rust uses the digest-pinned
-standalone toolchain and the workspace release profile, including optimization
-level three. The build links the installed static musl library and startup
-files, with only the unwind archive taken from the pinned Rust target sysroot.
+utilities from signed Ubuntu repositories. Rust uses a digest-pinned GNU-host
+compiler and the matching verified musl target libraries. The workspace
+release profile uses optimization level three. The build links the installed
+static musl library and startup files, with the unwind archive taken from the
+pinned Rust target sysroot.
 The notice bundle retains the system musl copyright alongside the pinned
 compiler's standard-library and unwind notices.
 
@@ -398,7 +399,7 @@ target/package-release-cli "$version" "$target" "target/$target/release/purrdf" 
   "$notices" target/cli-dist "$(git show -s --format=%ct HEAD)"
 ```
 
-Use the native musl toolchain on the target architecture and a new output path
+Use a native GNU-host compiler with the musl target installed and a new output path
 for each assembly. The packager checks architecture, static linkage, executable
 version and extracted payloads. Compare package bytes using the same input
 binary, notices, source timestamp and versions of the packaging tools. The
