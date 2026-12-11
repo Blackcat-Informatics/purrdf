@@ -51,6 +51,7 @@ harness = false
 # purrdf always re-exports its shipped modules.
 # Shared native tables retain explicit fixed hashes and store each value once.
 purrdf-core = { workspace = true }
+purrdf-model = { workspace = true }
 # The native, zero-dependency XSD value space: non-optional, so purrdf's
 # always-on native codec path can reach W3C-canonical literal canonicalization
 # without any feature gate (carrier-purity — `.goals` forbids optional

@@ -119,18 +119,37 @@ typed value events, with public model descriptions and byte codec interfaces.
 format or allocate an intermediate document. Text and bytes can borrow from
 the original input.
 
-**Its job inside PurRDF.** Defines shared value shapes for typed codecs. This
-crate does not provide document or RDF adapters. An adapter supplies its own
-materialization and refusal rules.
+**Its job inside PurRDF.** Defines shared value shapes for typed codecs. Its
+YAML adapter reads single documents and complete streams through the native Lex
+Core profile without involving the RDF engine.
 
 **Outside PurRDF.** Implement `Encode`, `Decode` and `Describe` for an
-application type. An independent `Codec` reads borrowed input and writes into
+application type. Use `yaml::Yaml` for typed YAML, including scalar map keys
+and located errors, or implement an independent `Codec` over borrowed input and
 a caller-owned `Sink`.
 
 **Pairs with.** [`purrdf-lex`](#purrdf-lex) for implementing adapters with the
 existing JSON, YAML, CBOR and XML grammars.
 
 **Performance page.** [OPTIMIZATIONS](../crates/model/OPTIMIZATIONS.md)
+
+### `purrdf-model-derive`
+
+**What it is.** The host macro that generates typed model mappings for Rust
+structs and enums from their declarations.
+
+**Why use it.** The macro uses compiler token trees without a third-party parser.
+Generated mappings preserve borrowed fields and write directly to the adapter.
+
+**Its job inside PurRDF.** It generates the same runtime traits that an
+application can implement by hand. It does not supply a wire codec.
+
+**Outside PurRDF.** Import `Model` from the runtime crate and derive it on the
+application type. A crate-path setting supports a renamed runtime dependency.
+
+**Pairs with.** [`purrdf-model`](#purrdf-model) for the runtime traits.
+
+**Performance page.** [OPTIMIZATIONS](../crates/model-derive/OPTIMIZATIONS.md)
 
 ### `purrdf-lex`
 
@@ -533,6 +552,11 @@ retained results and SELECT cursors.
 **Outside PurRDF.**
 
 - Convert a document between syntaxes with `parse_dataset` and `serialize_dataset`; the caller supplies the bytes and the media types.
+- Read or write Rust resources in the default graph or one named graph with
+  `resource::Mapping`, `resource::read_resource` and `resource::write_resource`.
+  The caller supplies class and predicate IRIs. Native terms preserve their
+  lexical form and statement metadata, and typed references follow only on
+  request.
 - Render a graph as a deterministic SVG with `viz::render_dataset_svg` over a `VizSpec`, for documentation or review.
 - Export a graph to a property-graph or research-object format such as GraphML or RO-Crate through its carrier APIs, with a loss ledger of what did not carry.
 

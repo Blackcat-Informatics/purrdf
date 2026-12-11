@@ -3163,61 +3163,73 @@ pub(super) fn parse_stream<B: Builder, R>(
     limits: Limits,
     builder: B,
     max_documents: usize,
-    mut record: impl FnMut(B::Node, DocumentBoundary) -> R,
+    record: impl FnMut(B::Node, DocumentBoundary) -> R,
 ) -> Result<(Vec<R>, B), Error> {
+    parse_stream_located(text, limits, builder, max_documents, record).map_err(|(_, error)| error)
+}
+
+pub(super) fn parse_stream_located<B: Builder, R>(
+    text: &str,
+    limits: Limits,
+    builder: B,
+    max_documents: usize,
+    mut record: impl FnMut(B::Node, DocumentBoundary) -> R,
+) -> Result<(Vec<R>, B), (usize, Error)> {
     let mut parser = parser(text, limits, builder);
     let mut documents = Vec::new();
-    loop {
-        let prefix = parser.pos;
-        if !parser.stream_prefix()? {
-            break;
+    let outcome = (|| {
+        loop {
+            let prefix = parser.pos;
+            if !parser.stream_prefix()? {
+                break;
+            }
+            if documents.len() >= max_documents {
+                return Err(parser.error(
+                    ErrorKind::Documents {
+                        limit: max_documents,
+                    },
+                    parser.pos,
+                ));
+            }
+            admit!(
+                parser,
+                parser
+                    .builder
+                    .allocations()
+                    .push(&mut parser.stack, Frame::Root(None))
+            );
+            parser.document_start = None;
+            let node = parser.document(true)?;
+            // Preserve Core stream refusal order: admit the retained result slot
+            // and release document-local state before examining its end marker.
+            admit!(
+                parser,
+                parser
+                    .builder
+                    .allocations()
+                    .memory(|memory| memory.reserve_for_push(&mut documents))
+            );
+            parser.clear_document()?;
+            let end_marker = if parser.at_marker() && parser.peek() == Some(b'.') {
+                let marker = Span::new(parser.pos, parser.pos + 3);
+                parser.end_marker()?;
+                Some(marker)
+            } else {
+                None
+            };
+            let boundaries = DocumentBoundary {
+                span: Span::new(prefix, parser.pos),
+                prologue: Span::new(prefix, parser.prologue_end),
+                start_marker: parser.document_start,
+                end_marker,
+            };
+            documents.push(record(node, boundaries));
         }
-        if documents.len() >= max_documents {
-            return Err(parser.error(
-                ErrorKind::Documents {
-                    limit: max_documents,
-                },
-                parser.pos,
-            ));
-        }
-        admit!(
-            parser,
-            parser
-                .builder
-                .allocations()
-                .push(&mut parser.stack, Frame::Root(None))
-        );
-        parser.document_start = None;
-        let node = parser.document(true)?;
-        // Preserve Core stream refusal order: admit the retained result slot
-        // and release document-local state before examining its end marker.
-        admit!(
-            parser,
-            parser
-                .builder
-                .allocations()
-                .memory(|memory| memory.reserve_for_push(&mut documents))
-        );
-        parser.clear_document()?;
-        let end_marker = if parser.at_marker() && parser.peek() == Some(b'.') {
-            let marker = Span::new(parser.pos, parser.pos + 3);
-            parser.end_marker()?;
-            Some(marker)
-        } else {
-            None
-        };
-        let boundaries = DocumentBoundary {
-            span: Span::new(prefix, parser.pos),
-            prologue: Span::new(prefix, parser.prologue_end),
-            start_marker: parser.document_start,
-            end_marker,
-        };
-        documents.push(record(node, boundaries));
-    }
-    admit!(
-        parser,
-        parser.builder.allocations().discard_vec(parser.stack)
-    );
+        let stack = mem::take(&mut parser.stack);
+        admit!(parser, parser.builder.allocations().discard_vec(stack));
+        Ok::<(), Error>(())
+    })();
+    outcome.map_err(|error| (documents.len() + 1, error))?;
     Ok((documents, parser.builder))
 }
 

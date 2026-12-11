@@ -34,6 +34,7 @@ members = [
     "crates/markdown",
     "crates/mime",
     "crates/model",
+    "crates/model-derive",
     "crates/par",
     "crates/purrdf",
     "crates/rdf",
@@ -80,6 +81,7 @@ homepage = "https://blackcatinformatics.ca/purrdf/"
 # re-enabled per crate with `default-features = true` where required.
 [workspace.dependencies]
 capnp = "0.28.6"
+purrdf-model-derive = { path = "crates/model-derive", version = "5.1.2" }
 purrdf-toml = { path = "crates/toml", version = "5.1.2" }
 purrdf-yaml = { path = "crates/yaml", version = "5.1.2" }
 # --- internal crates (paths are relative to the WORKSPACE ROOT) ---
@@ -114,6 +116,7 @@ purrdf-jsonschema = { path = "crates/jsonschema", version = "5.1.2" }
 purrdf-lex = { path = "crates/lex", version = "5.1.2" }
 purrdf-markdown = { path = "crates/markdown", version = "5.1.2" }
 purrdf-mime = { path = "crates/mime", version = "5.1.2" }
+purrdf-model = { path = "crates/model", version = "5.1.2" }
 purrdf-par = { path = "crates/par", version = "5.1.2" }
 purrdf-rdf = { path = "crates/rdf", version = "5.1.2" }
 purrdf-retrieval = { path = "crates/retrieval", version = "5.1.2" }
