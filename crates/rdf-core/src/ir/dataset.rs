@@ -1731,6 +1731,32 @@ impl RdfDataset {
         self.quads_for_pattern_with_plan(&plan, s, p, o, g)
     }
 
+    pub(crate) fn quads_for_subject_predicate(
+        &self,
+        subject: TermId,
+        predicate: TermId,
+        object: Option<TermId>,
+        graph: GraphMatch,
+    ) -> impl Iterator<Item = QuadIds> + '_ {
+        let exact_graph = !matches!(graph, GraphMatch::Any);
+        let (perm, prefix) = match (object, exact_graph) {
+            (None, true) if self.indexes.gspo.get().is_some() => (QuadPermutation::Gspo, 3),
+            (None, _) => (QuadPermutation::Spog, 2),
+            (Some(_), false) => (QuadPermutation::Spog, 3),
+            (Some(_), true) => (QuadPermutation::Spog, 4),
+        };
+        let plan = QuadProbePlan { perm, prefix };
+        let s = Some(subject);
+        let p = Some(predicate);
+        // A present GSPO index stays initialized for this immutable dataset.
+        let (_, lo, hi) = self.candidate_run(&plan, s, p, object, graph);
+        let access = match perm {
+            QuadPermutation::Spog => QuadCandidateAccess::Sequential,
+            _ => QuadCandidateAccess::Permuted(perm),
+        };
+        self.quads_matching(access, lo, hi, QuadKey::new(s, p, object, graph))
+    }
+
     /// Open an owned, lazy cursor over quads matching `(s, p, o, g)`.
     ///
     /// This uses the same permutation selection, binary-searched candidate run,
@@ -1765,9 +1791,17 @@ impl RdfDataset {
         g: GraphMatch,
     ) -> impl Iterator<Item = QuadIds> + '_ + use<'_> {
         let (access, lo, hi) = self.candidate_access(plan, s, p, o, g);
-        // The same predicate the linear-scan default applies (dataset_view.rs),
-        // as masked word comparisons.
-        let key = QuadKey::new(s, p, o, g);
+        self.quads_matching(access, lo, hi, QuadKey::new(s, p, o, g))
+    }
+
+    // Both prefix probes and planned searches apply the same residual mask.
+    fn quads_matching(
+        &self,
+        access: QuadCandidateAccess,
+        lo: usize,
+        hi: usize,
+        key: QuadKey,
+    ) -> impl Iterator<Item = QuadIds> + '_ {
         let matches = match access {
             QuadCandidateAccess::Sequential => {
                 QuadMatches::Scan(ScanMatches::new(&self.quads[lo..hi], key))
@@ -2202,7 +2236,7 @@ impl RdfDataset {
         })
     }
 
-    pub(in crate::ir) fn try_reifier_quads_for_components(
+    pub(crate) fn try_reifier_quads_for_components(
         &self,
         components: [Option<TermId>; 3],
         graph: GraphMatch,
@@ -3073,6 +3107,15 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(dataset.try_reifiers_of(target).err(), Some(expected));
             assert_eq!(
+                crate::DatasetView::try_reifier_quads_for_components(
+                    &dataset,
+                    [Some(subject), None, None],
+                    GraphMatch::Default
+                )
+                .err(),
+                Some(expected)
+            );
+            assert_eq!(
                 dataset.warm_query_indexes_with_memory(&mut memory),
                 Err(expected)
             );
@@ -3083,6 +3126,16 @@ mod tests {
         dataset.warm_query_indexes_with_memory(&mut memory).unwrap();
         assert_eq!(memory.admitted_bytes(), 3 * 8 * size_of::<u32>());
         assert_eq!(dataset.try_reifiers_of(target).unwrap().count(), 3);
+        assert_eq!(
+            crate::DatasetView::try_reifier_quads_for_components(
+                &dataset,
+                [Some(subject), None, None],
+                GraphMatch::Default
+            )
+            .unwrap()
+            .count(),
+            3
+        );
         dataset.warm_query_indexes_with_memory(&mut memory).unwrap();
         assert_eq!(memory.admitted_bytes(), 3 * 8 * size_of::<u32>());
     }

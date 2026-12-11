@@ -1121,6 +1121,23 @@ pub trait DatasetView {
         })
     }
 
+    /// Ordinary rows with a bound subject and predicate. An optional object
+    /// and the graph scope restrict that prefix further.
+    ///
+    /// The resident implementation searches frozen SPOG storage or an already
+    /// initialized graph-leading prefix without allocating an index. Other views
+    /// use their ordinary pattern probe,
+    /// including its normal `checked_read` error reporting.
+    fn quads_for_subject_predicate(
+        &self,
+        subject: Self::Id,
+        predicate: Self::Id,
+        object: Option<Self::Id>,
+        graph: GraphMatch<Self::Id>,
+    ) -> impl Iterator<Item = QuadIds<Self::Id>> + '_ {
+        self.quads_for_pattern(Some(subject), Some(predicate), object, graph)
+    }
+
     /// Resolve a term **value** to its dataset-local id, without minting.
     ///
     /// A value interned nowhere in this view yields `None` (it names no term), so a
@@ -1533,6 +1550,22 @@ pub trait DatasetView {
     ) -> impl Iterator<Item = QuadIds<Self::Id>> + '_ {
         let _ = components;
         self.reifier_quads_in_graph(graph)
+    }
+
+    /// Open a reifier component probe without turning a resident index
+    /// allocation refusal into a panic. Candidates can still be conservative.
+    ///
+    /// # Errors
+    /// Reports local storage refusal while opening the probe. Operational
+    /// backend errors from opening or iterating are reported by
+    /// [`Self::checked_read`].
+    fn try_reifier_quads_for_components(
+        &self,
+        components: [Option<Self::Id>; 3],
+        graph: GraphMatch<Self::Id>,
+    ) -> Result<impl Iterator<Item = QuadIds<Self::Id>> + '_, purrdf_lex::allocation::StorageError>
+    {
+        Ok(self.reifier_quads_for_components(components, graph))
     }
 
     /// Annotation rows matching the predicate/object bounds and graph scope.
@@ -2331,6 +2364,16 @@ impl DatasetView for RdfDataset {
         Self::quads_for_pattern_indexed(self, s, p, o, g)
     }
 
+    fn quads_for_subject_predicate(
+        &self,
+        subject: TermId,
+        predicate: TermId,
+        object: Option<TermId>,
+        graph: GraphMatch,
+    ) -> impl Iterator<Item = QuadIds> + '_ {
+        Self::quads_for_subject_predicate(self, subject, predicate, object, graph)
+    }
+
     #[inline]
     fn term_id_by_value(&self, value: &TermValue) -> Result<Option<Self::Id>, Self::ReadError> {
         Ok({
@@ -2465,6 +2508,14 @@ impl DatasetView for RdfDataset {
         graph: GraphMatch,
     ) -> impl Iterator<Item = QuadIds> + '_ {
         Self::reifier_quads_for_components(self, components, graph)
+    }
+
+    fn try_reifier_quads_for_components(
+        &self,
+        components: [Option<TermId>; 3],
+        graph: GraphMatch,
+    ) -> Result<impl Iterator<Item = QuadIds> + '_, purrdf_lex::allocation::StorageError> {
+        Self::try_reifier_quads_for_components(self, components, graph)
     }
 
     fn annotation_quads_for_pattern(
@@ -2622,6 +2673,16 @@ impl<T: DatasetView> DatasetView for Arc<T> {
         g: GraphMatch<Self::Id>,
     ) -> impl Iterator<Item = QuadIds<Self::Id>> + '_ {
         (**self).quads_for_pattern(s, p, o, g)
+    }
+
+    fn quads_for_subject_predicate(
+        &self,
+        subject: Self::Id,
+        predicate: Self::Id,
+        object: Option<Self::Id>,
+        graph: GraphMatch<Self::Id>,
+    ) -> impl Iterator<Item = QuadIds<Self::Id>> + '_ {
+        (**self).quads_for_subject_predicate(subject, predicate, object, graph)
     }
 
     #[inline]
@@ -2814,6 +2875,15 @@ impl<T: DatasetView> DatasetView for Arc<T> {
         graph: GraphMatch<Self::Id>,
     ) -> impl Iterator<Item = QuadIds<Self::Id>> + '_ {
         (**self).reifier_quads_for_components(components, graph)
+    }
+
+    fn try_reifier_quads_for_components(
+        &self,
+        components: [Option<Self::Id>; 3],
+        graph: GraphMatch<Self::Id>,
+    ) -> Result<impl Iterator<Item = QuadIds<Self::Id>> + '_, purrdf_lex::allocation::StorageError>
+    {
+        (**self).try_reifier_quads_for_components(components, graph)
     }
 
     fn annotation_quads_for_pattern(

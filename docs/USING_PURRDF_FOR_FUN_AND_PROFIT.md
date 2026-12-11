@@ -67,6 +67,7 @@ what it uses.
 | Build, canonicalize and hash an RDF graph | [`purrdf-core`](#purrdf-core) |
 | Convert between Turtle, TriG, N-Triples, N-Quads, RDF/XML and JSON-LD | [`purrdf-rdf`](#purrdf-rdf) |
 | Ship a graph as Parquet or as a signed append-only file | [`purrdf-columnar`](#purrdf-columnar), [`purrdf-gts`](#purrdf-gts) |
+| Exchange typed RDF 1.2 terms and datasets in Cap’n Proto messages | [`purrdf-capnp`](#purrdf-capnp) |
 | Run SPARQL and write its results | [`purrdf-sparql-algebra`](#purrdf-sparql-algebra), [`purrdf-sparql-eval`](#purrdf-sparql-eval), [`purrdf-sparql-results`](#purrdf-sparql-results) |
 | Validate data against shapes | [`purrdf-shapes`](#purrdf-shapes), [`purrdf-shex`](#purrdf-shex), [`purrdf-validate`](#purrdf-validate) |
 | Run rules or reason over an ontology | [`purrdf-datalog`](#purrdf-datalog), [`purrdf-entail`](#purrdf-entail) |
@@ -353,6 +354,26 @@ application type. A crate-path setting supports a renamed runtime dependency.
 
 ## Formats and containers
 
+### `purrdf-capnp`
+
+**What it is.** An RDF 1.2 term and dataset boundary for Cap’n Proto.
+
+**Why use it.** Inspect terms while a message still owns the text, import
+into a native dataset, or write to a builder without producing owned term
+trees. The flat table shares repeated term references.
+
+**Its job inside PurRDF.** Supplies a portable schema and an adapter for
+independently generated nested term representations. The native builder
+validates the result. The crate does not define RPC or a queryable snapshot.
+
+**Outside PurRDF.** Use [the transport guide](../crates/capnp/README.md) to
+choose a borrowed, owned or direct builder operation.
+
+**Pairs with.** [`purrdf-core`](#purrdf-core) for native dataset builders
+and borrowed views.
+
+**Performance page.** [OPTIMIZATIONS](../crates/capnp/OPTIMIZATIONS.md)
+
 ### `purrdf-gts`
 
 **What it is.** The GTS (Graph Transport Substrate) container engine: a single-file, content-addressed, append-only format for shipping RDF 1.2 graphs, and the binary blobs they reference, between systems.
@@ -529,6 +550,11 @@ application type. A crate-path setting supports a renamed runtime dependency.
 **Outside PurRDF.**
 
 - Convert a document between syntaxes with `parse_dataset` and `serialize_dataset`; the caller supplies the bytes and the media types.
+- Read or write Rust resources in the default graph or one named graph with
+  `resource::Mapping`, `resource::read_resource` and `resource::write_resource`.
+  The caller supplies class and predicate IRIs. Native terms preserve their
+  lexical form and statement metadata, and typed references follow only on
+  request.
 - Render a graph as a deterministic SVG with `viz::render_dataset_svg` over a `VizSpec`, for documentation or review.
 - Export a graph to a property-graph or research-object format such as GraphML or RO-Crate through its carrier APIs, with a loss ledger of what did not carry.
 
