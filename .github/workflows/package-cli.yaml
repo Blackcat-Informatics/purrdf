@@ -112,8 +112,8 @@ jobs:
           deb_root="$RUNNER_TEMP/purrdf-deb-root"
           rpm_root="$RUNNER_TEMP/purrdf-rpm-root"
           mkdir -p "$deb_root" "$rpm_root"
-          sudo dpkg --root="$deb_root" -i target/cli-dist/purrdf_*.deb
-          sudo rpm --root "$rpm_root" -i target/cli-dist/purrdf-*.rpm
+          sudo dpkg --root="$deb_root" -i target/cli-dist/purrdf*.deb
+          sudo rpm --root "$rpm_root" -i target/cli-dist/purrdf*.rpm
           printf '%s\n' '@prefix ex: <http://example.org/> .' 'ex:alice ex:knows ex:bob .' > "$RUNNER_TEMP/probe.ttl"
           printf '%s\n' '<http://example.org/alice> <http://example.org/knows> <http://example.org/bob> .' > "$RUNNER_TEMP/expected.nt"
           for root in "$deb_root" "$rpm_root"; do
@@ -131,7 +131,6 @@ jobs:
         with:
           name: cli-dist-${{ matrix.target }}
           if-no-files-found: error
-          path: |
-            target/cli-dist/purrdf_*.deb
-            target/cli-dist/purrdf-*.rpm
-            target/cli-dist/purrdf-cli-*.bz2
+          # The packager creates a fresh output directory and moves exactly four
+          # admitted packages to its root. Verification files stay under audit.
+          path: target/cli-dist/purrdf*

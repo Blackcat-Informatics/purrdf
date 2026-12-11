@@ -348,9 +348,9 @@ jobs:
             target/dist/purrdf-capi-*.tar.gz
             target/dist/purrdf-text-lexicons-*.tar.gz
             target/dist/purrdf-source-*.tar.gz
-            target/dist/purrdf_*.deb
-            target/dist/purrdf-*.rpm
-            target/dist/purrdf-cli-*.bz2
+            target/dist/purrdf*.deb
+            target/dist/purrdf*.rpm
+            target/dist/purrdf*.bz2
             target/dist/*.license-receipt.json
             target/dist/SHA256SUMS
             target/dist/purrdf-shacl-earl.ttl
@@ -411,9 +411,9 @@ jobs:
             target/dist/purrdf-text-lexicons-*.tar.gz
             target/dist/purrdf-source-*.tar.gz
             target/dist/purrdf-source-*.license-receipt.json
-            target/dist/purrdf_*.deb
-            target/dist/purrdf-*.rpm
-            target/dist/purrdf-cli-*.bz2
+            target/dist/purrdf*.deb
+            target/dist/purrdf*.rpm
+            target/dist/purrdf*.bz2
             target/dist/purrdf-shacl-earl.ttl
             target/dist/purrdf-shacl12-earl.ttl
       - name: Attest build provenance for crates
