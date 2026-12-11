@@ -1,0 +1,16 @@
+(version = 1, dataset = (
+  terms = [
+    (iri = "https://example.org/subject"),
+    (iri = "https://example.org/predicate"),
+    (iri = "http://www.w3.org/2001/XMLSchema#integer"),
+    (literal = (lexical = "007", datatype = 3)),
+    (triple = (subject = 1, predicate = 2, object = 4)),
+    (blank = (label = "reifier", scope = 9)),
+    (iri = "https://example.org/graph"),
+    (iri = "https://example.org/unoccupied")
+  ],
+  asserted = [(subject = 1, predicate = 2, object = 4, graph = 0)],
+  reifiers = [(reifier = 6, target = 5, graph = 7)],
+  annotations = [(subject = 6, predicate = 2, object = 4, graph = 7)],
+  namedGraphs = [7, 8]
+))

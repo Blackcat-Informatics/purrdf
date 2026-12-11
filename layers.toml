@@ -69,6 +69,11 @@ deps = ["purrdf-hash"]
 external = []
 
 [[crate]]
+name = "purrdf-capnp"
+deps = ["purrdf-core", "purrdf-events", "purrdf-hash", "purrdf-lex"]
+external = ["capnp"]
+
+[[crate]]
 name = "purrdf-stack"
 deps = ["purrdf-hash"]
 
