@@ -175,6 +175,7 @@ holds the detail):
 |---|---|
 | `purrdf` | Umbrella facade |
 | `purrdf-core` (`crates/rdf-core`) | Interned IR kernel, store traits, diagnostics, provenance, canonicalization |
+| `purrdf-capnp` | Typed RDF 1.2 messages and caller-owned Cap’n Proto adapters |
 | `purrdf-rdf` (`crates/rdf`) | Text, XML and JSON-LD codecs, GTS adapters, describe |
 | `purrdf-columnar` | Five-table Parquet codec for RDF 1.2 and blobs |
 | `purrdf-gts` | GTS container engine: CBOR log, BLAKE3, COSE, signatures |

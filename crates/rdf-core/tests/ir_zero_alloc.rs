@@ -142,6 +142,33 @@ fn build_dataset() -> std::sync::Arc<purrdf_core::RdfDataset> {
     b.freeze().expect("dataset is structurally valid")
 }
 
+#[test]
+fn resident_subject_predicate_probe_allocates_nothing_before_or_after_warming() {
+    use purrdf_core::{DatasetView, GraphMatch};
+
+    let dataset = build_dataset();
+    let s = dataset.term_id_by_iri("http://example.org/s0").unwrap();
+    let p = dataset.term_id_by_iri("http://example.org/p").unwrap();
+    let graph = GraphMatch::Named(dataset.term_id_by_iri("http://example.org/g").unwrap());
+    let mut ordinary = dataset
+        .quads()
+        .filter(|row| row.s == s && row.p == p && graph.matches(row.g));
+    let expected = [ordinary.next(), ordinary.next(), ordinary.next()];
+    assert!(matches!(expected, [Some(_), Some(_), None]));
+
+    let probe = || {
+        let window = CurrentThreadWindow::open();
+        let mut rows = dataset.quads_for_subject_predicate(s, p, None, graph);
+        let actual = [rows.next(), rows.next(), rows.next()];
+        let measured = window.close();
+        assert_eq!(actual, expected);
+        assert_eq!(measured.allocations, 0);
+    };
+    probe();
+    dataset.warm_query_indexes().unwrap();
+    probe();
+}
+
 /// Fold a `Hash` value into a stack-allocated hasher — observes the value fully
 /// without copying any owned/heap data out of the dataset.
 fn fold<H: Hash>(hasher: &mut purrdf_hash::fixed::FixedHasher, value: &H) {

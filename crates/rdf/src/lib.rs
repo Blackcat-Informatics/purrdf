@@ -37,6 +37,7 @@
 // no path edits.
 // ---------------------------------------------------------------------------
 pub mod gts_write;
+pub mod resource;
 pub use purrdf_core::{
     backend, blank_label, bundle, content_alias, content_store, dataset_view, diagnostic, fno, ir,
     lookaside, loss, model, provenance, sssom, store, turtle, turtle_render,
