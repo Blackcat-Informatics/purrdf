@@ -13,6 +13,7 @@ Commands:
   yaml-source           Export and reconstruct exact YAML presentation through RDF metadata
   word-id               Convert complete checked BLAKE3 word identities with explicit formats
   fingerprint           Present a full BLAKE3 identity with native emoji, spoken labels and randomart
+  shape                 Print aggregate figures of an RDF dataset as one JSON document
   glob-rdf              Execute an RDF-authored plan and emit its description and membership provenance
   glob-files-rdf        Expand an RDF-authored path plan within a Linux directory and emit provenance
   glob-description-rdf  Create or verify a versioned compiled RDF glob description
@@ -81,6 +82,7 @@ Commands:
   yaml-source           Export and reconstruct exact YAML presentation through RDF metadata
   word-id               Convert complete checked BLAKE3 word identities with explicit formats
   fingerprint           Present a full BLAKE3 identity with native emoji, spoken labels and randomart
+  shape                 Print aggregate figures of an RDF dataset as one JSON document
   glob-rdf              Execute an RDF-authored plan and emit its description and membership provenance
   glob-files-rdf        Expand an RDF-authored path plan within a Linux directory and emit provenance
   glob-description-rdf  Create or verify a versioned compiled RDF glob description
@@ -734,6 +736,132 @@ Options:
           Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
   -h, --help
           Print help
+  -V, --version
+          Print version
+--- stderr
+
+argv: shape -h
+status: 0
+--- stdout
+Print aggregate figures without term spellings or input paths. Counts from one through four are bucketed
+
+Usage: purrdf shape [OPTIONS] [IN]
+
+Arguments:
+  [IN]  Input path, or - for stdin [default: -]
+
+Options:
+      --from <FORMAT>
+          Input format override [possible values: turtle, trig, ntriples, nquads, rdfxml, trix, hextuples, jsonld, yamlld, pack, gts]
+      --base <IRI>
+          Base IRI for relative input references
+      --no-labelling
+          Omit the canonical labelling figure
+      --labelling-limit <UNITS>
+          Bound the search for the canonical labelling figure
+      --canonical-search <CANONICAL_SEARCH>
+          Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
+      --canonicalization-receipts <DEST>
+          Required canonical-search evidence destination; '-' writes stderr
+      --gts-safe-read
+          Bound GTS input and transport expansion before parsing either generation
+      --gts-read-limit <RESOURCE=MAX>
+          Override a bounded GTS read ceiling as `RESOURCE=MAX`. Repeat for multiple resources; supplying any override selects bounded reading. `encoded-input-bytes`, `items`, and `total-decoded-bytes` apply to both generations. `rows` also applies to authenticated generation 2 reads; other overrides are for generation 1. Resources are `encoded-input-bytes`, `items`, `encoded-frame-bytes`, `decoded-frame-bytes`, `decoded-blob-bytes`, `total-decoded-bytes`, `terms`, `rows`, `metadata-entries`, `diagnostics`, and `work`
+      --gts-trusted-key <KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX>
+          Caller-pinned GTS key as `KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX`. Repeat for key rotation. `ALGORITHM` is `ed25519` or `composite`
+      --gts-expected-head <GTS_EXPECTED_HEAD>
+          Exact expected final GTS chain head as canonical lowercase hex. Authenticated generation 1 accepts exactly one visible segment
+      --gts-signature-policy <POLICY>
+          Authenticated GTS signature law. The supported V1 value is `v1-all-trusted`
+      --gts-authentication-evidence
+          Write authenticated GTS evidence as one JSON record to standard error
+      --loss-ledger[=<PATH>]
+          Surface the conversion/projection loss ledger: bare writes it to stderr, `--loss-ledger=PATH` writes it to PATH
+      --jsonld-options <PATH>
+          Versioned JSON options document for configured JSON-LD/YAML-LD output. The selected output must be JSON-LD or YAML-LD; otherwise the option is rejected instead of ignored
+      --geo-profile <PATH>
+          Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
+  -h, --help
+          Print help (see more with '--help')
+  -V, --version
+          Print version
+--- stderr
+
+argv: shape --help
+status: 0
+--- stdout
+Print aggregate figures without term spellings or input paths. Counts from one through four are bucketed
+
+Usage: purrdf shape [OPTIONS] [IN]
+
+Arguments:
+  [IN]
+          Input path, or - for stdin
+          
+          [default: -]
+
+Options:
+      --from <FORMAT>
+          Input format override
+
+          Possible values:
+          - turtle:    Turtle
+          - trig:      TriG
+          - ntriples:  N-Triples
+          - nquads:    N-Quads
+          - rdfxml:    RDF/XML
+          - trix:      TriX
+          - hextuples: HexTuples
+          - jsonld:    JSON-LD
+          - yamlld:    YAML-LD
+          - pack:      The native PurRDF pack container
+          - gts:       Read GTS v1 or v2. With convert, write one committed GTS v2 segment
+
+      --base <IRI>
+          Base IRI for relative input references
+
+      --no-labelling
+          Omit the canonical labelling figure
+
+      --labelling-limit <UNITS>
+          Bound the search for the canonical labelling figure
+
+      --canonical-search <CANONICAL_SEARCH>
+          Exact canonical search policy (a bound on the labelling engine's work): unlimited or canonical unsigned decimal u64, with no default
+
+      --canonicalization-receipts <DEST>
+          Required canonical-search evidence destination; '-' writes stderr
+
+      --gts-safe-read
+          Bound GTS input and transport expansion before parsing either generation
+
+      --gts-read-limit <RESOURCE=MAX>
+          Override a bounded GTS read ceiling as `RESOURCE=MAX`. Repeat for multiple resources; supplying any override selects bounded reading. `encoded-input-bytes`, `items`, and `total-decoded-bytes` apply to both generations. `rows` also applies to authenticated generation 2 reads; other overrides are for generation 1. Resources are `encoded-input-bytes`, `items`, `encoded-frame-bytes`, `decoded-frame-bytes`, `decoded-blob-bytes`, `total-decoded-bytes`, `terms`, `rows`, `metadata-entries`, `diagnostics`, and `work`
+
+      --gts-trusted-key <KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX>
+          Caller-pinned GTS key as `KEY_ID_HEX:ALGORITHM:PUBLIC_KEY_HEX`. Repeat for key rotation. `ALGORITHM` is `ed25519` or `composite`
+
+      --gts-expected-head <GTS_EXPECTED_HEAD>
+          Exact expected final GTS chain head as canonical lowercase hex. Authenticated generation 1 accepts exactly one visible segment
+
+      --gts-signature-policy <POLICY>
+          Authenticated GTS signature law. The supported V1 value is `v1-all-trusted`
+
+      --gts-authentication-evidence
+          Write authenticated GTS evidence as one JSON record to standard error
+
+      --loss-ledger[=<PATH>]
+          Surface the conversion/projection loss ledger: bare writes it to stderr, `--loss-ledger=PATH` writes it to PATH
+
+      --jsonld-options <PATH>
+          Versioned JSON options document for configured JSON-LD/YAML-LD output. The selected output must be JSON-LD or YAML-LD; otherwise the option is rejected instead of ignored
+
+      --geo-profile <PATH>
+          Strict version-one geographic profile for geo, query, and update. Omitting it selects the declared standard `CRS84` profile
+
+  -h, --help
+          Print help (see a summary with '-h')
+
   -V, --version
           Print version
 --- stderr
@@ -6224,6 +6352,7 @@ Commands:
   yaml-source           Export and reconstruct exact YAML presentation through RDF metadata
   word-id               Convert complete checked BLAKE3 word identities with explicit formats
   fingerprint           Present a full BLAKE3 identity with native emoji, spoken labels and randomart
+  shape                 Print aggregate figures of an RDF dataset as one JSON document
   glob-rdf              Execute an RDF-authored plan and emit its description and membership provenance
   glob-files-rdf        Expand an RDF-authored path plan within a Linux directory and emit provenance
   glob-description-rdf  Create or verify a versioned compiled RDF glob description

@@ -69,8 +69,9 @@ impl RdfCodec for RdfXmlCodec {
         text: &str,
         base: &mut purrdf_iri::BaseScope,
         _mode: LineParseMode,
+        census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
     ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
-        super::parse::parse_rdfxml_without_panicking(text, base, None)
+        super::parse::parse_rdfxml_without_panicking(text, base, None, census)
     }
 
     fn serialize_into(
@@ -177,10 +178,20 @@ struct XmlRow {
 /// The document's namespace declarations are also written into `namespaces` when it
 /// is `Some` (see [`declared_namespaces`]); `None` — the hot path — walks nothing
 /// extra.
-pub(super) fn parse_rdfxml_document(
+#[cfg(test)]
+fn parse_rdfxml_document(
     text: &str,
     base: &mut purrdf_iri::BaseScope,
     namespaces: Option<&mut Vec<(String, String)>>,
+) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
+    parse_rdfxml_document_observed(text, base, namespaces, None)
+}
+
+pub(super) fn parse_rdfxml_document_observed(
+    text: &str,
+    base: &mut purrdf_iri::BaseScope,
+    namespaces: Option<&mut Vec<(String, String)>>,
+    census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
     // The reader refuses element nesting past the parser limit, and that is also what
     // bounds the walk below: the tree it descends came from this very call, so its element
@@ -202,7 +213,7 @@ pub(super) fn parse_rdfxml_document(
         ..Default::default()
     };
     *base = parser.parse_document(document.root_element(), &context)?;
-    let dataset = parser.freeze()?;
+    let dataset = parser.freeze(census)?;
     if let Some(namespaces) = namespaces {
         *namespaces = declared_namespaces(document.root_element());
     }
@@ -318,13 +329,16 @@ impl RdfXmlParser {
     /// through the shared [`fold_statement_layer`], then freeze. Term interning is
     /// shared across all rows, so identical terms collapse to one id (the same fold the
     /// line/Turtle-family path applies).
-    fn freeze(self) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
+    fn freeze(
+        self,
+        mut census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
+    ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
         let mut builder = RdfDatasetBuilder::new();
         let mut fold_rows: Vec<FoldRow> = Vec::with_capacity(self.rows.len());
         for row in &self.rows {
-            let subject = intern_term(&mut builder, &row.subject)?;
+            let subject = intern_term(&mut builder, &row.subject, &mut census)?;
             let predicate = builder.intern_iri(&row.predicate)?;
-            let object = intern_node(&mut builder, &row.object)?;
+            let object = intern_node(&mut builder, &row.object, &mut census)?;
             fold_rows.push(FoldRow {
                 subject,
                 is_reifies: row.predicate == RDF_REIFIES_IRI,
@@ -861,8 +875,12 @@ fn fresh_labelled_bnode(counter: &mut usize, prefix: &str) -> Result<XmlNode, Rd
 
 /// Intern an [`XmlTerm`] subject position into the builder, returning its [`TermId`].
 /// A triple term resolves its `(s, p, o)` components and interns as a triple.
-fn intern_term(builder: &mut RdfDatasetBuilder, term: &XmlTerm) -> Result<TermId, RdfDiagnostic> {
-    match intern_node(builder, term)? {
+fn intern_term(
+    builder: &mut RdfDatasetBuilder,
+    term: &XmlTerm,
+    census: &mut Option<&mut crate::language_tag_forms::LanguageTagCensus>,
+) -> Result<TermId, RdfDiagnostic> {
+    match intern_node(builder, term, census)? {
         FoldNode::Term(id) => Ok(id),
         FoldNode::Triple { s, p, o } => Ok(builder.intern_triple(s, p, o)?),
     }
@@ -872,7 +890,11 @@ fn intern_term(builder: &mut RdfDatasetBuilder, term: &XmlTerm) -> Result<TermId
 /// becomes `Term`, a triple term becomes `Triple` (its components already interned) so
 /// the shared fold can bind it as a reifier when it is the object of an `rdf:reifies`
 /// row, or re-intern it as a quoted-triple object otherwise.
-fn intern_node(builder: &mut RdfDatasetBuilder, term: &XmlTerm) -> Result<FoldNode, RdfDiagnostic> {
+fn intern_node(
+    builder: &mut RdfDatasetBuilder,
+    term: &XmlTerm,
+    census: &mut Option<&mut crate::language_tag_forms::LanguageTagCensus>,
+) -> Result<FoldNode, RdfDiagnostic> {
     match term {
         XmlTerm::Iri(iri) => Ok(FoldNode::Term(builder.intern_iri(iri)?)),
         // Text ingress: decode the `(label, scope)` encoding this codec's serializer
@@ -884,15 +906,20 @@ fn intern_node(builder: &mut RdfDatasetBuilder, term: &XmlTerm) -> Result<FoldNo
         )),
         // A composite literal's embedded blank labels bind through the SAME rule
         // the `rdf:nodeID` tokens above use, so both spellings of one node agree.
-        XmlTerm::Literal(literal) => Ok(FoldNode::Term(builder.intern_literal_bound(
-            literal.clone(),
-            BlankBinding::Decoded(LabelAlphabet::NcName),
-        )?)),
+        XmlTerm::Literal(literal) => {
+            if let Some(census) = census.as_deref_mut() {
+                census.record_literal(literal)?;
+            }
+            Ok(FoldNode::Term(builder.intern_literal_bound(
+                literal.clone(),
+                BlankBinding::Decoded(LabelAlphabet::NcName),
+            )?))
+        }
         XmlTerm::Triple(components) => {
             let (subject, predicate, object) = components.as_ref();
-            let s = intern_term(builder, subject)?;
-            let p = intern_term(builder, predicate)?;
-            let o = intern_term(builder, object)?;
+            let s = intern_term(builder, subject, census)?;
+            let p = intern_term(builder, predicate, census)?;
+            let o = intern_term(builder, object, census)?;
             Ok(FoldNode::Triple { s, p, o })
         }
     }

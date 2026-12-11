@@ -152,7 +152,7 @@ Cost on each frontier:
 |---|---|---|
 | `purrdf` | [crates/purrdf/OPTIMIZATIONS.md](../crates/purrdf/OPTIMIZATIONS.md) | GTS-to-Parquet in one step (`prepare_gts_columnar`), PURREMB streaming writer, governed entailment |
 | `purrdf-core` | [crates/rdf-core/OPTIMIZATIONS.md](../crates/rdf-core/OPTIMIZATIONS.md) | Bulk `replay_quads`, `*_with_memory` admission, `prepare_canon_view` prepared canonical state, view limits, folded input digest without retained line encodings (`digest_fold`), `canonical_relabel_view` and `flat_default_graph_quads_view` over a view without freezing it |
-| `purrdf-rdf` | [crates/rdf/OPTIMIZATIONS.md](../crates/rdf/OPTIMIZATIONS.md) | Reader and writer entry points, reusable `CompiledJsonLdContext`, governed parsing, selected GTS blobs |
+| `purrdf-rdf` | [crates/rdf/OPTIMIZATIONS.md](../crates/rdf/OPTIMIZATIONS.md) | Reader and writer entry points, reusable `CompiledJsonLdContext`, governed parsing, opt-in written-tag counts, selected GTS blobs |
 | `purrdf-columnar` | [crates/columnar/OPTIMIZATIONS.md](../crates/columnar/OPTIMIZATIONS.md) | `WriteOptions` compression and encoding, per-column overrides, bloom filters, streaming and blob-streaming writes |
 | `purrdf-gts` | [crates/gts/OPTIMIZATIONS.md](../crates/gts/OPTIMIZATIONS.md) | Read limits for untrusted input, `read_to_sink` without a final union graph, stream readers, direct canonical writing and single-pass compaction of a complete segment, per-frame zstd for live generation 2 writers (`SegmentWriter::compressed`), recorded frame positions and `forward::read_frame_at` for single-frame reads, a bounded persistent term table for live row appends (`SegmentWriter::with_term_table`, `intern_term`, `add_lines`), live packs of a chosen size (`SegmentWriter::add_pack`) |
 | `purrdf-sparql-algebra` | [crates/sparql-algebra/OPTIMIZATIONS.md](../crates/sparql-algebra/OPTIMIZATIONS.md) | `parse_query_admitted` and the `_with_memory` twins of lexer, walkers and validators |
@@ -196,7 +196,7 @@ Cost on each frontier:
 | Python package | [bindings/python/OPTIMIZATIONS.md](../bindings/python/OPTIMIZATIONS.md) | `CompiledJsonLdContext`, reusable `Shapes`, `Store.checkpoint()`, `query_governed`, `GtsBlobLimits` |
 | `purrdf-rdflib` | [bindings/python-rdflib-shadow/OPTIMIZATIONS.md](../bindings/python-rdflib-shadow/OPTIMIZATIONS.md) | No flag; install `purrdf[rdflib]` |
 | `purrdf-args` | [crates/args/OPTIMIZATIONS.md](../crates/args/OPTIMIZATIONS.md) | One table-driven walk over `OsString` arguments; no flag |
-| `purrdf-cli` | [crates/cli/OPTIMIZATIONS.md](../crates/cli/OPTIMIZATIONS.md) | Pack container for repeated reads, prepared SHACL products, `--fuel` and `--deadline` governors, entailment limits, `--explain` |
+| `purrdf-cli` | [crates/cli/OPTIMIZATIONS.md](../crates/cli/OPTIMIZATIONS.md) | Pack container for repeated reads, prepared SHACL products, `shape --no-labelling`, `--fuel` and `--deadline` governors, entailment limits, `--explain` |
 | `purrdf-testkit` | [crates/testkit/OPTIMIZATIONS.md](../crates/testkit/OPTIMIZATIONS.md) | Bench time options, `--save-baseline` and `--baseline`, batched setup, property depth |
 | `purrdf-alloc-probe` | [crates/alloc-probe/OPTIMIZATIONS.md](../crates/alloc-probe/OPTIMIZATIONS.md) | `CountingAllocator` with thread and whole-process windows |
 | `purrdf-conformance-kit` | [crates/conformance-kit/OPTIMIZATIONS.md](../crates/conformance-kit/OPTIMIZATIONS.md) | Bounded solution comparison, explicit `GraphMatch` selection |

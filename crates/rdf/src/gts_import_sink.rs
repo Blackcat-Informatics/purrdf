@@ -51,6 +51,7 @@ use crate::{
 
 mod export;
 mod indexed;
+mod reached_language;
 pub use export::{
     GtsTextExport, export_gts_rdf_nquads_from_reader_with_dictionary,
     export_gts_rdf_nquads_with_dictionary, export_gts_rdf_nquads_with_dictionary_and_limits,
@@ -73,6 +74,7 @@ struct SinkImporter<'a> {
     lookaside: RdfLookaside,
     /// Losses of the read that the dataset cannot represent.
     losses: purrdf_core::LossLedger,
+    language_census: Option<reached_language::ReachedLanguage<'a>>,
 }
 
 impl SinkImporter<'_> {
@@ -106,6 +108,9 @@ impl SinkImporter<'_> {
         let bytes = self.builder.native_buffer_bytes()?;
         let mut memory = purrdf_lex::allocation::Memory::resume(&mut resident, bytes);
         if let Some(tag) = lang {
+            if let Some(census) = &mut self.language_census {
+                census.literal(segment_index, gts_id, lexical, tag, direction)?;
+            }
             crate::gts_language_fold::record_language_fold_loss(
                 &mut self.losses,
                 lexical,
@@ -136,6 +141,7 @@ impl SinkImporter<'_> {
             builder: RdfDatasetBuilder::new(),
             lookaside: RdfLookaside::default(),
             losses: purrdf_core::LossLedger::new(),
+            language_census: None,
         }
     }
 }
@@ -281,6 +287,30 @@ impl ResolvedSink for SinkImporter<'_> {
         o: TermId,
     ) -> Result<TermId, RdfDiagnostic> {
         Ok(self.builder.intern_triple(s, p, o)?)
+    }
+
+    fn resolved_triple_source(
+        &mut self,
+        segment_index: u64,
+        key: usize,
+        components: purrdf_gts::model::Triple3,
+    ) -> Result<(), RdfDiagnostic> {
+        if let Some(census) = &mut self.language_census {
+            census.triple(segment_index, key, components)?;
+        }
+        Ok(())
+    }
+
+    fn emitted_row_source(
+        &mut self,
+        segment_index: u64,
+        terms: &[usize],
+        graph: Option<usize>,
+    ) -> Result<(), RdfDiagnostic> {
+        if let Some(census) = &mut self.language_census {
+            census.row(segment_index, terms, graph)?;
+        }
+        Ok(())
     }
 
     fn push_quad(
@@ -644,6 +674,29 @@ pub fn import_gts_events_with_limits(
     limits: purrdf_gts::reader::GtsReadLimits,
 ) -> Result<GtsBundle, RdfDiagnostic> {
     import_with_collector_limits(bytes, None, limits).map(|(bundle, _)| bundle)
+}
+
+/// Stream GTS v1 with the distinct written spellings of reached language literals.
+///
+/// # Errors
+/// Returns the original import, resource or census storage diagnostic.
+pub fn import_gts_events_from_reader_with_language_tag_forms(
+    reader: impl std::io::Read,
+    limits: purrdf_gts::reader::GtsReadLimits,
+) -> Result<(GtsBundle, crate::LanguageTagForms), RdfDiagnostic> {
+    let mut census = crate::language_tag_forms::LanguageTagCensus::default();
+    let mut importer = SinkImporter::new();
+    importer.language_census = Some(reached_language::ReachedLanguage::new(&mut census));
+    let mut resolver = SegmentResolver::new(importer);
+    purrdf_gts::reader::read_to_sink_from_reader_with_limits(
+        reader,
+        purrdf_gts::reader::ReadOptions::new(true, None),
+        limits,
+        &mut resolver,
+    )
+    .map_err(crate::gts_core::read_limit_failure)?;
+    let (bundle, _) = finish_collected_import(resolver)?;
+    Ok((bundle, census.forms()))
 }
 
 /// Import through the authoritative scoped builder with external dictionary state.
