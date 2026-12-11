@@ -50,11 +50,12 @@ purrdf_lex::json_string_enum!(OutcomeKind {
 });
 
 /// A typed observation, including the stable rejection reason when relevant.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, purrdf_model::Model)]
 pub struct Observation {
     /// The actual execution category.
     pub kind: OutcomeKind,
     /// Stable reason identity; not an arbitrary display-message substring.
+    #[model(default)]
     pub reason: Option<String>,
     /// Human-readable evidence, never used to infer the category.
     pub message: String,
@@ -93,7 +94,7 @@ pub fn grade(expected: &Observation, actual: &Observation) -> Result<(), GradeEr
 }
 
 /// One replayable conformance observation. `passed` is established by `grade`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, purrdf_model::Model)]
 pub struct Record {
     /// Stable case IRI.
     pub case: String,

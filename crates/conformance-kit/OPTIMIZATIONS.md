@@ -16,6 +16,9 @@ transport; this crate only compares observations and renders reports.
   header order as transport metadata; ordered results keep row positions.
 - A malformed input or an exhausted comparison is a typed `GradeError` and never
   counts as a pass.
+- Observation and record JSON reads project the existing value tree into model
+  events in declaration order. The projection borrows text and does not build
+  another tree or serialize and parse the input again.
 
 ## Opt-in
 

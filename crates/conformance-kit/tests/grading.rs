@@ -712,6 +712,15 @@ fn earl_verdicts_require_valid_expectations_and_actual_observations() {
     let mut typed = Vec::new();
     purrdf_model::encode(&purrdf_model::json::Json::default(), &good, &mut typed).unwrap();
     assert_eq!(typed, bytes.as_bytes());
+    let decoded: outcome::Record = purrdf_model::decode(
+        &purrdf_model::json::Json::default(),
+        &typed,
+        purrdf_model::InputLimits {
+            max_bytes: typed.len(),
+        },
+    )
+    .unwrap();
+    assert_eq!(decoded, good);
     let mut records = vec![good];
     let to_earl = |records: &[outcome::Record]| {
         outcome::to_earl(
@@ -755,6 +764,22 @@ fn conformance_json_keeps_declared_field_errors_and_null_reason() {
         .unwrap_err();
     assert_eq!(invalid.pointer(), "/message");
     assert!(invalid.message().contains("a string"));
+    let nested = from_slice::<outcome::Record>(
+        br#"{"artifacts":false,"passed":false,"observed":null,"expected":{"message":0,"kind":"wrong"},"surface":"native","profile":"default","case":"case"}"#,
+    )
+    .unwrap_err();
+    assert_eq!(nested.pointer(), "/expected/kind");
+    assert!(nested.message().contains("unknown variant"));
+
+    let item = from_slice::<outcome::Record>(
+        br#"{"artifacts":["ok",false],"passed":true,"observed":{"kind":"compared","message":"ok"},"expected":{"kind":"compared","message":"ok"},"surface":"native","profile":"default","case":"case"}"#,
+    )
+    .unwrap_err();
+    assert_eq!(item.pointer(), "/artifacts/1");
+    assert_eq!(
+        item.message(),
+        "invalid type: boolean `false`, expected a string"
+    );
 }
 
 const EX_SUBJECT: &str = "http://example.org/engine";

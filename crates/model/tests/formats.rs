@@ -92,6 +92,88 @@ fn json_borrowing_and_duplicate_field_offset() {
 }
 
 #[test]
+fn json_writer_refuses_duplicate_decoded_names_before_their_output() {
+    use purrdf_lex::json::{Error, ErrorKind};
+    use purrdf_model::{Encode, ModelError};
+
+    struct Object {
+        record: bool,
+        second: &'static str,
+    }
+
+    impl Encode for Object {
+        fn encode(
+            &self,
+            root: &ModelPath<'_>,
+            out: &mut dyn ValueWriter,
+        ) -> Result<(), ModelError> {
+            out.write(
+                root,
+                Event::Begin {
+                    kind: if self.record {
+                        Compound::Record
+                    } else {
+                        Compound::Map
+                    },
+                    members: Some(2),
+                },
+            )?;
+            for (index, name) in ["é\n", self.second].into_iter().enumerate() {
+                let key = if index == 0 {
+                    Cow::Borrowed(name)
+                } else {
+                    Cow::Owned(name.to_owned())
+                };
+                let (path, event) = if self.record {
+                    (root.field(name), Event::Field(key))
+                } else {
+                    (root.index(index), Event::Scalar(Scalar::Text(key)))
+                };
+                out.write(&path, event)?;
+                out.write(&path, Event::Scalar(Scalar::Bool(true)))?;
+            }
+            out.write(root, Event::End)
+        }
+    }
+
+    let results = [true, false].map(|record| {
+        let mut bytes = Vec::new();
+        let valid = Object {
+            record,
+            second: "other",
+        };
+        encode(&Json::default(), &valid, &mut bytes).unwrap();
+        assert_eq!(bytes, r#"{"é\n":true,"other":true}"#.as_bytes());
+
+        bytes.clear();
+        let duplicate = Object {
+            record,
+            second: "é\n",
+        };
+        let result = encode(&Json::default(), &duplicate, &mut bytes);
+        (record, result, bytes)
+    });
+    assert!(
+        results.iter().all(|(_, result, _)| result.is_err()),
+        "{results:?}"
+    );
+    for (record, result, bytes) in results {
+        let error = result.unwrap_err();
+        let prefix = r#"{"é\n":true"#.as_bytes();
+        assert_eq!(bytes, prefix);
+        let native = error.source().unwrap().downcast_ref::<Error>().unwrap();
+        assert_eq!(native.kind(), ErrorKind::DuplicateMember);
+        assert_eq!(native.offset(), prefix.len() + 1);
+        let segment = if record {
+            PathSegment::Field("é\n")
+        } else {
+            PathSegment::Index(1)
+        };
+        assert_eq!(error.path().unwrap(), &[segment]);
+    }
+}
+
+#[test]
 fn cbor_wide_integers_use_bignums_only_beyond_the_native_heads() {
     let cbor = Cbor::default();
     let mut bytes = Vec::new();

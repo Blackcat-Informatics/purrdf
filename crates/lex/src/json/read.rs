@@ -220,13 +220,41 @@ impl<'a> MemberNames<'a> {
         at: usize,
         memory: &mut Memory<'_, S>,
     ) -> Result<(), Error> {
+        self.remember_with(text, at, memory, |memory| match text {
+            Cow::Borrowed(text) => Ok(Cow::Borrowed(*text)),
+            Cow::Owned(text) => memory.string(text).map(Cow::Owned),
+        })
+    }
+
+    /// Remember decoded text whose borrow cannot outlive the current event.
+    ///
+    /// `at` is the byte offset of the opening quote. Duplicate refusal
+    /// precedes allocation of a name copy.
+    ///
+    /// # Errors
+    /// Returns a located duplicate or storage refusal.
+    pub fn remember_copy<S: Admission + ?Sized>(
+        &mut self,
+        text: &str,
+        at: usize,
+        memory: &mut Memory<'_, S>,
+    ) -> Result<(), Error> {
+        self.remember_with(text, at, memory, |memory| {
+            memory.string(text).map(Cow::Owned)
+        })
+    }
+
+    fn remember_with<S: Admission + ?Sized>(
+        &mut self,
+        text: &str,
+        at: usize,
+        memory: &mut Memory<'_, S>,
+        retain: impl FnOnce(&mut Memory<'_, S>) -> Result<Cow<'a, str>, StorageError>,
+    ) -> Result<(), Error> {
         let index = self.position(text, at)?;
         let storage = |cause| Error::new(ErrorKind::Storage(cause), at);
         memory.reserve_for_push(&mut self.0).map_err(storage)?;
-        let retained = match text {
-            Cow::Borrowed(text) => Cow::Borrowed(*text),
-            Cow::Owned(text) => Cow::Owned(memory.string(text).map_err(storage)?),
-        };
+        let retained = retain(memory).map_err(storage)?;
         self.0.insert(index, retained);
         Ok(())
     }

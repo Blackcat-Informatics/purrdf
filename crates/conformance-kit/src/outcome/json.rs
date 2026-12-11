@@ -8,108 +8,66 @@ use std::borrow::Cow;
 use purrdf_lex::allocation::{Memory, Resident};
 use purrdf_lex::json::{
     Object, Value,
-    record::{DecodeError, FromJson, Record as LexRecord, ToJson, items_with},
+    record::{DecodeError, FromJson, JsonKey, ToJson},
 };
 use purrdf_model::{
-    Compound, Decode, Encode, Event, ModelError, ModelPath, ReadHint, Scalar, ValueReader,
-    ValueWriter,
+    Compound, Decode, Describe, Description, Encode, Event, ModelError, ModelPath, ReadHint,
+    Scalar, Shape, ValueReader, ValueWriter,
 };
 
 use super::{Observation, OutcomeKind, Record};
 
-macro_rules! model_record {
-    ($type:ty, $expected:literal, {
-        $($field:ident : $presence:ident => $read:path),+ $(,)?
-    }) => {
-        impl Encode for $type {
-            fn encode(
-                &self,
-                path: &ModelPath<'_>,
-                out: &mut dyn ValueWriter,
-            ) -> Result<(), ModelError> {
-                out.write(path, Event::Begin {
-                    kind: Compound::Record,
-                    members: Some([$(stringify!($field)),+].len()),
-                })?;
-                $(
-                    let name = stringify!($field);
-                    let field = path.field(name);
-                    out.write(&field, Event::Field(Cow::Borrowed(name)))?;
-                    self.$field.encode(&field, out)?;
-                )+
-                out.write(path, Event::End)
-            }
-        }
+mod input;
 
-        impl FromJson for $type {
-            fn from_json(value: &Value) -> Result<Self, DecodeError> {
-                let mut record = LexRecord::new(value, $expected)?;
-                $(let $field = record.$presence(stringify!($field), $read)?;)+
-                record.deny_unknown()?;
-                Ok(Self { $($field),+ })
-            }
-        }
-
-        impl ToJson for $type {
-            fn to_json(&self) -> Value {
-                conformance_value(self)
-            }
-        }
-    };
+impl FromJson for Observation {
+    fn from_json(value: &Value) -> Result<Self, DecodeError> {
+        input::decode(value)
+    }
 }
 
-model_record!(Observation, "conformance observation", {
-    kind: required_with => OutcomeKind::from_json,
-    reason: optional_with => text,
-    message: required_with => text,
-});
+impl ToJson for Observation {
+    fn to_json(&self) -> Value {
+        conformance_value(self)
+    }
+}
 
-model_record!(Record, "conformance record", {
-    case: required_with => text,
-    profile: required_with => text,
-    surface: required_with => text,
-    expected: required_with => Observation::from_json,
-    observed: required_with => Observation::from_json,
-    passed: required_with => boolean,
-    artifacts: required_with => text_list,
-});
+impl FromJson for Record {
+    fn from_json(value: &Value) -> Result<Self, DecodeError> {
+        input::decode(value)
+    }
+}
+
+impl ToJson for Record {
+    fn to_json(&self) -> Value {
+        conformance_value(self)
+    }
+}
+
+impl Describe for OutcomeKind {
+    fn describe() -> Description {
+        Description {
+            name: Some("OutcomeKind"),
+            shape: Shape::Text,
+        }
+    }
+}
+
+impl<'de> Decode<'de> for OutcomeKind {
+    fn decode(path: &ModelPath<'_>, reader: &mut dyn ValueReader<'de>) -> Result<Self, ModelError> {
+        let Some(Event::Scalar(Scalar::Text(text))) =
+            reader.read(path, ReadHint::Value(Shape::Text))?
+        else {
+            return Err(ModelError::mismatch(path, "conformance outcome"));
+        };
+        Self::from_key(&text)
+            .map_err(|cause| ModelError::malformed(path, "conformance outcome", cause))
+    }
+}
 
 impl Encode for OutcomeKind {
     fn encode(&self, path: &ModelPath<'_>, out: &mut dyn ValueWriter) -> Result<(), ModelError> {
         self.json_str().encode(path, out)
     }
-}
-
-/// Preserve the Lex record's original type, index and member errors before
-/// projecting admitted scalar input into the shared typed mapping.
-fn text(value: &Value) -> Result<String, DecodeError> {
-    let text = value
-        .as_str()
-        .ok_or_else(|| DecodeError::invalid_type(value, "a string"))?;
-    decode_scalar(Scalar::Text(Cow::Borrowed(text)))
-}
-
-fn boolean(value: &Value) -> Result<bool, DecodeError> {
-    let value = value
-        .as_bool()
-        .ok_or_else(|| DecodeError::invalid_type(value, "a boolean"))?;
-    decode_scalar(Scalar::Bool(value))
-}
-
-fn text_list(value: &Value) -> Result<Vec<String>, DecodeError> {
-    items_with(value, text)
-}
-
-struct OneScalar<'de>(Option<Scalar<'de>>);
-
-impl<'de> ValueReader<'de> for OneScalar<'de> {
-    fn read(&mut self, _: &ModelPath<'_>, _: ReadHint) -> Result<Option<Event<'de>>, ModelError> {
-        Ok(self.0.take().map(Event::Scalar))
-    }
-}
-
-fn decode_scalar<'de, T: Decode<'de>>(scalar: Scalar<'de>) -> Result<T, DecodeError> {
-    T::decode(&ModelPath::root(), &mut OneScalar(Some(scalar))).map_err(DecodeError::native)
 }
 
 enum Frame {

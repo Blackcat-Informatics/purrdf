@@ -3,7 +3,8 @@
 
 //! Typed JSON using the Lex grammar, number conversions and string escaping.
 //!
-//! Records and text-keyed maps use objects. Byte strings and non-text map
+//! Records and text-keyed maps use objects with unique decoded member names.
+//! Byte strings and non-text map
 //! keys have no implicit JSON representation. Unit and absence use `null`,
 //! and newtypes and present options are transparent. A present option cannot
 //! contain a value that would itself encode as `null`. Integer destinations
@@ -68,6 +69,7 @@ impl Codec for Json {
             sink,
             frames: Vec::new(),
             started: false,
+            emitted: 0,
         })
     }
 }
@@ -287,6 +289,7 @@ struct Frame {
     count: usize,
     expected: Option<usize>,
     pending_value: bool,
+    names: lex::MemberNames<'static>,
 }
 
 /// Streaming writer for compact JSON.
@@ -294,15 +297,22 @@ pub struct Writer<'out, S: ?Sized> {
     sink: &'out mut S,
     frames: Vec<Frame>,
     started: bool,
+    emitted: usize,
 }
 
 purrdf_hash::debug_non_exhaustive!(['out, S: ?Sized] Writer<'out, S> { started });
 
 impl<S: Sink + ?Sized> Writer<'_, S> {
     fn bytes(&mut self, path: &ModelPath<'_>, bytes: &[u8]) -> Result<(), ModelError> {
+        let end = self
+            .emitted
+            .checked_add(bytes.len())
+            .ok_or_else(|| ModelError::storage(path, crate::StorageError::SizeOverflow))?;
         self.sink
             .write_all_bytes(bytes)
-            .map_err(|error| ModelError::sink(path, error))
+            .map_err(|error| ModelError::sink(path, error))?;
+        self.emitted = end;
+        Ok(())
     }
 
     fn string(&mut self, path: &ModelPath<'_>, text: &str) -> Result<(), ModelError> {
@@ -376,6 +386,15 @@ impl<S: Sink + ?Sized> Writer<'_, S> {
             return Err(ModelError::mismatch(path, "JSON object member"));
         }
         let comma = frame.count != 0;
+        let at = self
+            .emitted
+            .checked_add(usize::from(comma))
+            .ok_or_else(|| ModelError::storage(path, crate::StorageError::SizeOverflow))?;
+        let storage = frame.names.table_storage_bytes();
+        frame
+            .names
+            .remember_copy(text, at, &mut Memory::resume(&mut Resident, storage))
+            .map_err(|cause| malformed(path, "unique JSON object member", cause))?;
         frame.pending_value = true;
         if comma {
             self.bytes(path, b",")?;
@@ -453,6 +472,7 @@ impl<S: Sink + ?Sized> ValueWriter for Writer<'_, S> {
                         expected: members,
                         count: 0,
                         pending_value: false,
+                        names: lex::MemberNames::default(),
                     },
                 )?;
                 self.bytes(path, opening)

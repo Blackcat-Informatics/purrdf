@@ -288,12 +288,13 @@ pub enum ModelErrorKind {
     },
     /// The output sink refused a write. The original failure is the source.
     Sink(std::io::Error),
-    /// The input held a value of the right shape that could not be read, such as
-    /// invalid UTF-8 or an out-of-range number. The native cause is the source.
+    /// A native-format value violated a format boundary, such as invalid
+    /// UTF-8, an out-of-range number or a repeated object member. The original
+    /// native failure is the source.
     Malformed {
         /// The model type the caller asked for.
         expected: &'static str,
-        /// The native failure from the reader.
+        /// The native codec failure.
         cause: Box<dyn NativeError>,
     },
     /// The supplied input exceeds the total byte ceiling.
@@ -319,7 +320,7 @@ impl ModelError {
         }
     }
 
-    /// A malformed value at `path`, keeping the reader's native cause.
+    /// A malformed value at `path`, keeping the codec's native cause.
     /// If physical storage for the cause is refused, retain that refusal.
     pub fn malformed(
         path: &ModelPath<'_>,
