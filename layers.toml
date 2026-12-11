@@ -44,7 +44,7 @@ deps = ["purrdf-core", "purrdf-iri", "purrdf-rdf", "purrdf-shapes", "purrdf-spar
 
 [[crate]]
 name = "purrdf-conformance-kit"
-deps = ["purrdf-core", "purrdf-hash", "purrdf-iri", "purrdf-lex", "purrdf-sparql-results"]
+deps = ["purrdf-core", "purrdf-hash", "purrdf-iri", "purrdf-lex", "purrdf-model", "purrdf-sparql-results"]
 
 [[crate]]
 name = "purrdf-alloc-probe"
@@ -70,7 +70,7 @@ external = []
 
 [[crate]]
 name = "purrdf-capnp"
-deps = ["purrdf-core", "purrdf-events", "purrdf-hash", "purrdf-lex"]
+deps = ["purrdf-core", "purrdf-events", "purrdf-hash", "purrdf-lex", "purrdf-sparql-eval"]
 external = ["capnp"]
 
 [[crate]]

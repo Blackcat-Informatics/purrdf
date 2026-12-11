@@ -88,6 +88,47 @@ the version to zero while emitting and to one on completion. If a late
 backing read or a nested target callback fails, discard the changed target.
 There is no success receipt or rollback promise for caller-owned callbacks.
 
+## SPARQL result pages
+
+The [result schema](schema/results.capnp) has file ID `0xcb3386e2f15874a9`
+and version one. It imports the same term table as the RDF envelope. Each
+page owns its reference namespace and carries its projected SELECT columns,
+ASK presence or graph records. A zero SELECT cell is unbound. Named-graph
+declarations, asserted statements, reifiers and annotations retain separate
+record kinds. The primary or auxiliary membership tag is independent of both
+record kind and the RDF graph coordinate.
+
+`write_graph_page` takes an ordered window of records from one owning
+`DatasetView`. `graph_items` exposes all four native record streams with a
+caller-selected membership tag. The writer resolves source-local IDs and
+shares native terms without making an owned tree for each occurrence.
+`write_retained_select_page` borrows the evaluator's solution rows and accepts
+an explicit auxiliary window from the same result. Both windows keep their
+source order. A repeated solution is not a repeated term-table row and is
+never removed.
+
+The prepared and fallible SELECT cursor entry points advance at most the
+requested number of solution rows. A full page reports continuation without
+settling the source. Only a terminal read settles the cursor, so a complete
+final page can have no rows. The page ordinal does not assert completeness.
+Incomplete pages carry the native stop category and its lower, upper or
+withheld certificate. Rows in a continued page do not have a final
+certificate. A failed read preserves its typed cause locally and returns
+no completed page. Discard the cursor and scratch builder after an error.
+
+`Unpacked::page` borrows the page with the message still live.
+`Page::materialize` detaches an owned term store and row coordinates. Their
+term IDs belong to that store alone. Expanded work is charged for every
+reference, including duplicates, before a native result can be returned.
+The [separate-lifetime example](examples/result_page.rs) releases the
+evaluator's result before reading the new message. Pass an output path to
+save the frame for an independent reader.
+
+```sh
+cargo run --locked -p purrdf-capnp --example result_page -- result.bin
+capnp decode crates/capnp/schema/results.capnp Page < result.bin
+```
+
 ## Reference interchange and regeneration
 
 The commands use Cap’n Proto 1.5.0. The binary fixtures are the standard
@@ -113,10 +154,11 @@ Regenerate Rust bindings when a schema changes. From `crates/capnp`, run
 CLI and the workspace's Rust formatter installed. This isolated generator
 is not a runtime build dependency.
 
-The adapter adds `capnp` to the runtime. The inherited external dependencies
-are the Core regex stack (`regex`, `regex-automata` and `regex-syntax`) and
-the native stack probes (`libc` or `windows-sys` and `windows-link`, by
-target). The adapter has no build dependencies. An optional edge retains
+The adapter adds `capnp` to the runtime and uses the native evaluator for
+retained results and cursor completion. The evaluator adds native
+`getrandom` for entropy-backed SPARQL functions. The wire encoding of a
+given result does not read entropy. The adapter also inherits regex and stack
+probes. The adapter has no build dependencies. An optional edge retains
 `embedded-io` in the lockfile, but the released graph does not enable or build
 it. See the
 [optimization guide](OPTIMIZATIONS.md) and [sources](PROVENANCE.md).

@@ -8,6 +8,8 @@ use purrdf_iri::vocab::{earl, rdf};
 
 use crate::GradeError;
 
+mod json;
+
 /// The observed execution category. Environmental failures remain distinct from
 /// the intended semantic/profile rejection that a negative case requires.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,21 +50,16 @@ purrdf_lex::json_string_enum!(OutcomeKind {
 });
 
 /// A typed observation, including the stable rejection reason when relevant.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, purrdf_model::Model)]
 pub struct Observation {
     /// The actual execution category.
     pub kind: OutcomeKind,
     /// Stable reason identity; not an arbitrary display-message substring.
+    #[model(default)]
     pub reason: Option<String>,
     /// Human-readable evidence, never used to infer the category.
     pub message: String,
 }
-
-purrdf_lex::json_record!(Observation as "conformance observation" {
-    "kind" => kind: required,
-    "reason" => reason: optional,
-    "message" => message: required,
-});
 
 /// Compare an observed category and stable reason with a declared expectation.
 ///
@@ -97,7 +94,7 @@ pub fn grade(expected: &Observation, actual: &Observation) -> Result<(), GradeEr
 }
 
 /// One replayable conformance observation. `passed` is established by `grade`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, purrdf_model::Model)]
 pub struct Record {
     /// Stable case IRI.
     pub case: String,
@@ -114,16 +111,6 @@ pub struct Record {
     /// Content-addressed evidence artifacts, independently supplied by caller.
     pub artifacts: Vec<String>,
 }
-
-purrdf_lex::json_record!(Record as "conformance record" {
-    "case" => case: required,
-    "profile" => profile: required,
-    "surface" => surface: required,
-    "expected" => expected: required,
-    "observed" => observed: required,
-    "passed" => passed: required,
-    "artifacts" => artifacts: required,
-});
 
 /// The object of a caller-supplied description statement.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

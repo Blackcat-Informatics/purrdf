@@ -60,7 +60,6 @@ PURRDF_RELEASE_CRATES=(
   purrdf-ed25519
   purrdf-aes
   purrdf-core
-  purrdf-capnp
   purrdf-gts
   purrdf-geo-kernel
   purrdf-columnar
@@ -69,6 +68,7 @@ PURRDF_RELEASE_CRATES=(
   purrdf-sparql-algebra
   purrdf-sparql-results
   purrdf-sparql-eval
+  purrdf-capnp
   purrdf-hnsw
   purrdf-text
   purrdf-retrieval
