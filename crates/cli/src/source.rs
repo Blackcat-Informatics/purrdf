@@ -761,9 +761,11 @@ pub(crate) fn shape_gts_limit(error: &CliError) -> Option<&'static str> {
     use purrdf::gts::reader::{GtsReadLimitError, GtsReadResource};
     use purrdf::gts::v2::{PayloadRefusal, ReadFailure};
 
+    const DECODED_INPUT_BYTES: &str = "decoded-gts-input-bytes";
+
     if let CliError::DocumentInput { cause, .. } = error {
         match cause {
-            RawReadError::DecodedLimit { .. } => return Some("decoded-gts-input-bytes"),
+            RawReadError::DecodedLimit { .. } => return Some(DECODED_INPUT_BYTES),
             RawReadError::GtsTransportLimit { .. } => {
                 return Some(GtsReadResource::EncodedInputBytes.label());
             }
@@ -777,7 +779,11 @@ pub(crate) fn shape_gts_limit(error: &CliError) -> Option<&'static str> {
     let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error);
     while let Some(cause) = current {
         if let Some(refusal) = cause.downcast_ref::<GtsReadLimitError>() {
-            return Some(refusal.resource.label());
+            // The GTS reader counts its input after transport decoding.
+            return Some(match refusal.resource {
+                GtsReadResource::EncodedInputBytes => DECODED_INPUT_BYTES,
+                resource => resource.label(),
+            });
         }
         if let Some(failure) = cause.downcast_ref::<ReadFailure>() {
             match failure {

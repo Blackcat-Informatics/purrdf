@@ -1343,29 +1343,9 @@ fn trig_nquads_and_gts_v2_agree_on_variants_repeated_across_graphs() {
     // refuses transport bytes and the larger one admits the compressed
     // stream but refuses its expanded GTS bytes before parsing the fold.
     let compressed = purrdf_deflate::gzip::compress(&bytes, purrdf_deflate::Level::DEFAULT);
-    assert!(compressed.len() < bytes.len());
-    let decoded_ceiling = compressed.len().midpoint(bytes.len());
     let wrapped = support::path(dir.path(), "private-source.gts.gz");
-    std::fs::write(&wrapped, compressed).unwrap();
-    for (ceiling, resource) in [
-        (1, "encoded-input-bytes"),
-        (decoded_ceiling, "decoded-gts-input-bytes"),
-    ] {
-        let selection = format!("encoded-input-bytes={ceiling}");
-        let refused = run(&[
-            "--gts-read-limit",
-            &selection,
-            "shape",
-            "--no-labelling",
-            &wrapped,
-        ]);
-        assert_eq!(code(&refused), 1);
-        assert_eq!(stdout(&refused), "");
-        assert_eq!(
-            stderr(&refused).trim(),
-            format!("purrdf: shape: the GTS read limit for {resource} was exceeded")
-        );
-    }
+    std::fs::write(&wrapped, &compressed).unwrap();
+    assert_gts_transport_byte_limits(&wrapped, compressed.len(), bytes.len());
     let output = [trig, nq, gts].map(|path| {
         let out = shape(&[&path]);
         assert_eq!(code(&out), 0, "{}", stderr(&out));
@@ -1378,6 +1358,30 @@ fn trig_nquads_and_gts_v2_agree_on_variants_repeated_across_graphs() {
         case_forms(&output[0]),
         "\"case_forms\":{\"status\":\"reported\",\"lower\":6,\"upper\":6,\"mixed\":12}"
     );
+}
+
+fn assert_gts_transport_byte_limits(path: &str, compressed: usize, expanded: usize) {
+    assert!(compressed < expanded);
+    let decoded_ceiling = compressed.midpoint(expanded);
+    for (ceiling, resource) in [
+        (1, "encoded-input-bytes"),
+        (decoded_ceiling, "decoded-gts-input-bytes"),
+    ] {
+        let selection = format!("encoded-input-bytes={ceiling}");
+        let refused = run(&[
+            "--gts-read-limit",
+            &selection,
+            "shape",
+            "--no-labelling",
+            path,
+        ]);
+        assert_eq!(code(&refused), 1);
+        assert_eq!(stdout(&refused), "");
+        assert_eq!(
+            stderr(&refused).trim(),
+            format!("purrdf: shape: the GTS read limit for {resource} was exceeded")
+        );
+    }
 }
 
 /// Only written spellings reached from emitted rows count, including literals
@@ -1412,8 +1416,14 @@ fn gts_v1_stream_counts_reached_spelling_not_every_dictionary_entry() {
         }
         writer.add_terms(&terms);
         writer.add_quads(&quads);
-        let compressed =
-            purrdf_deflate::gzip::compress(&writer.into_bytes(), purrdf_deflate::Level::DEFAULT);
+        let bytes = writer.into_bytes();
+        let compressed = purrdf_deflate::gzip::compress(&bytes, purrdf_deflate::Level::DEFAULT);
+        if upper_is_reached {
+            let dir = purrdf_testkit::temp_dir!().expect("temporary inputs");
+            let wrapped = support::path(dir.path(), "private-legacy.gts.gz");
+            std::fs::write(&wrapped, &compressed).unwrap();
+            assert_gts_transport_byte_limits(&wrapped, compressed.len(), bytes.len());
+        }
         let out =
             support::run_with_input(&["shape", "--from", "gts", "--no-labelling"], &compressed);
         assert_eq!(code(&out), 0, "{}", stderr(&out));
