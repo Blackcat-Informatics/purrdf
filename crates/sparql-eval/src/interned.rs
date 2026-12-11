@@ -40,13 +40,79 @@
 //! [`SparqlEngine`](purrdf_core::SparqlEngine) consumer keeps the owned egress; a
 //! caller that wants the interned one asks for it by name.
 
-use purrdf_core::{DatasetView, RdfDataset, TermValue};
+use purrdf_core::{DatasetView, RdfDataset, TermLookupError, TermValue};
+use purrdf_hash::error::{ErrorVisitor, StructuredError};
 use purrdf_sparql_algebra::Variable;
 
 use crate::eval::EvalCtx;
 use crate::governed::{BudgetExhausted, RelationIdentity};
 use crate::scratch::SolutionTerm;
 use crate::solution::{Solution, SolutionSeq};
+
+/// Retain a provider error while keeping the dataset borrow out of the cause.
+struct ProviderReadCause<E> {
+    error: E,
+    visit: ReadErrorVisitor<E>,
+}
+
+type ReadErrorVisitor<E> = for<'error> fn(&'error E, &mut dyn ErrorVisitor<'error>);
+
+purrdf_hash::debug_non_exhaustive!([E] ProviderReadCause<E> {});
+
+impl<E: core::fmt::Display> core::fmt::Display for ProviderReadCause<E> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl<E: std::error::Error + 'static> std::error::Error for ProviderReadCause<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
+impl<E> StructuredError for ProviderReadCause<E> {
+    fn visit<'error>(&'error self, visitor: &mut dyn ErrorVisitor<'error>) {
+        (self.visit)(&self.error, visitor);
+    }
+}
+
+#[derive(Debug)]
+struct ForeignOwnedCell;
+
+impl core::fmt::Display for ForeignOwnedCell {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("foreign dataset term id")
+    }
+}
+
+impl std::error::Error for ForeignOwnedCell {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&FOREIGN_CELL_LOOKUP)
+    }
+}
+
+const FOREIGN_CELL_LOOKUP: TermLookupError = TermLookupError::ForeignId;
+
+impl StructuredError for ForeignOwnedCell {
+    fn visit<'error>(&'error self, visitor: &mut dyn ErrorVisitor<'error>) {
+        FOREIGN_CELL_LOOKUP.visit(visitor);
+    }
+}
+
+fn retain_point_read_failure<D: DatasetView>(
+    error: TermLookupError<D::ReadError>,
+    workspace: &crate::WorkspaceCapability,
+) -> crate::EvalError {
+    let cause = match error {
+        TermLookupError::ForeignId => TermLookupError::ForeignId,
+        TermLookupError::Read(error) => TermLookupError::Read(ProviderReadCause {
+            error,
+            visit: D::visit_read_error,
+        }),
+    };
+    crate::RetainedNativeFailure::error(crate::NativeDiagnosticKind::SourceRead, cause, workspace)
+}
 
 /// One pre-binding on an interned entry point: a **borrowed** variable name and
 /// the term it binds.
@@ -351,11 +417,16 @@ impl<'a, 'd, D: DatasetView + Sync> InternedSolutions<'a, 'd, D> {
     ///
     /// This is the only conversion out of the id space, and it is per CELL: a
     /// caller that reads one column of a wide result pays for that column alone.
+    ///
+    /// # Errors
+    /// Returns the original lookup cause or a failure to admit that cause.
     pub fn try_value_of(&self, term: SolutionTerm<D::Id>) -> Result<TermValue, crate::EvalError> {
         self.ctx
             .scratch
             .try_value_of(self.ctx.dataset, term)
-            .map_err(crate::EvalError::source_read)
+            .map_err(|error| {
+                retain_point_read_failure::<D>(error, &self.ctx.workspace.capability())
+            })
     }
 
     /// The owned [`TermValue`] of `row`'s `column`-th cell, when the row binds it.
@@ -380,14 +451,32 @@ impl<'a, 'd, D: DatasetView + Sync> InternedSolutions<'a, 'd, D> {
     /// borrowed result and its evaluation context have been dropped.
     ///
     /// # Errors
-    /// Returns a source-read diagnostic or the original workspace admission failure.
+    /// Returns the original source-read cause or workspace admission failure.
     pub fn try_cell_owned(
         &self,
         row: &Solution<D::Id>,
         column: usize,
         workspace: &crate::WorkspaceCapability,
     ) -> Result<Option<crate::WorkspaceTerm>, crate::EvalError> {
-        self.try_cell_owned_with_source(row, column, workspace, crate::EvalError::source_read)
+        Self::try_cell_owned_with(row, column, |term| {
+            self.ctx.scratch.try_owned_value_with_lookup_error(
+                self.ctx.dataset,
+                term,
+                workspace,
+                |error| match error {
+                    TermLookupError::ForeignId => crate::RetainedNativeFailure::error(
+                        if workspace.is_bounded() {
+                            crate::NativeDiagnosticKind::Internal
+                        } else {
+                            crate::NativeDiagnosticKind::SourceRead
+                        },
+                        ForeignOwnedCell,
+                        workspace,
+                    ),
+                    TermLookupError::Read(_) => retain_point_read_failure::<D>(error, workspace),
+                },
+            )
+        })
     }
 
     /// Copy one bound cell within its original fallible read operation.
@@ -406,26 +495,24 @@ impl<'a, 'd, D: DatasetView + Sync> InternedSolutions<'a, 'd, D> {
         workspace: &crate::WorkspaceCapability,
         operation: &crate::ReadOperation<D::ReadError>,
     ) -> Result<Option<crate::WorkspaceTerm>, crate::EvalError> {
-        self.try_cell_owned_with_source(row, column, workspace, |error| {
-            operation.source_error(error)
+        Self::try_cell_owned_with(row, column, |term| {
+            self.ctx
+                .scratch
+                .try_owned_value_of(self.ctx.dataset, term, workspace, |error| {
+                    operation.source_error(error)
+                })
         })
     }
 
-    fn try_cell_owned_with_source(
-        &self,
+    fn try_cell_owned_with(
         row: &Solution<D::Id>,
         column: usize,
-        workspace: &crate::WorkspaceCapability,
-        source_error: impl Fn(D::ReadError) -> crate::EvalError,
+        materialize: impl FnOnce(SolutionTerm<D::Id>) -> Result<crate::WorkspaceTerm, crate::EvalError>,
     ) -> Result<Option<crate::WorkspaceTerm>, crate::EvalError> {
         row.get(column)
             .copied()
             .flatten()
-            .map(|term| {
-                self.ctx
-                    .scratch
-                    .try_owned_value_of(self.ctx.dataset, term, workspace, source_error)
-            })
+            .map(materialize)
             .transpose()
     }
 

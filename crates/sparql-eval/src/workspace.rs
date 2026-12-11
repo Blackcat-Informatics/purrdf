@@ -2581,6 +2581,7 @@ pub(crate) mod owned_row_regressions {
     pub(crate) struct Refusal {
         pub(crate) identity: u64,
         clones: Arc<AtomicUsize>,
+        formats: Option<Arc<AtomicUsize>>,
     }
     impl Clone for Refusal {
         fn clone(&self) -> Self {
@@ -2588,15 +2589,27 @@ pub(crate) mod owned_row_regressions {
             Self {
                 identity: self.identity,
                 clones: self.clones.clone(),
+                formats: self.formats.clone(),
             }
         }
     }
     impl std::fmt::Display for Refusal {
         fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            if let Some(formats) = &self.formats {
+                formats.fetch_add(1, Ordering::Relaxed);
+            }
             formatter.write_str("non-latching reservation refusal")
         }
     }
     impl std::error::Error for Refusal {}
+
+    impl purrdf_hash::error::StructuredError for Refusal {
+        purrdf_hash::error_visit! {
+            @record self { identity, clones, formats } => "test-workspace-refusal" {
+                "identity" => Unsigned(u128::from(self.identity)),
+            }
+        }
+    }
 
     #[test]
     fn resident_composed_read_retains_first_direct_cause_across_clones() {
@@ -2636,6 +2649,7 @@ pub(crate) mod owned_row_regressions {
                 return Err(Refusal {
                     identity: 7,
                     clones: self.ledger.clones.clone(),
+                    formats: None,
                 });
             }
             self.ledger.live.store(bytes, Ordering::Relaxed);
@@ -3762,11 +3776,18 @@ pub(crate) mod owned_row_regressions {
         inner: &'a purrdf_core::RdfDataset,
         failed_id: TermId,
         clones: Arc<AtomicUsize>,
+        formats: Option<Arc<AtomicUsize>>,
     }
 
     impl purrdf_core::DatasetView for GroundFaultView<'_> {
         type Id = TermId;
         type ReadError = Refusal;
+        fn visit_read_error<'error>(
+            error: &'error Self::ReadError,
+            visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+        ) {
+            purrdf_hash::error::StructuredError::visit(error, visitor);
+        }
         type TermGuard<'a>
             = purrdf_core::TermRef<'a>
         where
@@ -3781,6 +3802,7 @@ pub(crate) mod owned_row_regressions {
                 Err(Refusal {
                     identity: 41,
                     clones: self.clones.clone(),
+                    formats: self.formats.clone(),
                 })
             } else {
                 Ok(self.inner.resolve(id))
@@ -3873,10 +3895,12 @@ pub(crate) mod owned_row_regressions {
         builder.push_quad(subject, predicate, object, None).unwrap();
         let dataset = builder.freeze().unwrap();
         let clones = Arc::new(AtomicUsize::new(0));
+        let formats = Arc::new(AtomicUsize::new(0));
         let view = GroundFaultView {
             inner: &dataset,
             failed_id: object,
             clones: clones.clone(),
+            formats: Some(formats.clone()),
         };
         assert!(purrdf_core::DatasetView::storage_live_budget(&view).is_none());
         let engine = crate::NativeSparqlEngine::new();
@@ -3960,6 +3984,56 @@ pub(crate) mod owned_row_regressions {
                             .expect("unbound result does not read the source")
                             .is_none()
                     );
+                    let expected = purrdf_core::TermValue::iri("http://example.org/s");
+                    assert_eq!(solutions.try_cell(row, 0).unwrap(), Some(expected.clone()));
+                    let owned = solutions
+                        .try_cell_owned(row, 0, &capability)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(&*owned, &expected);
+                    let formats_before = formats.load(Ordering::Relaxed);
+                    let value_failure = solutions
+                        .try_cell(row, 1)
+                        .expect_err("ordinary cell read reports the point fault");
+                    let owned_failure = solutions
+                        .try_cell_owned(row, 1, &capability)
+                        .expect_err("ordinary owned cell read reports the point fault");
+                    for failure in [&value_failure, &owned_failure] {
+                        use purrdf_hash::error::ErrorValue;
+                        use purrdf_testkit::error_capture::Capture;
+                        assert_eq!(failure.diagnostic_code(), Some("native-sparql-source-read"));
+                        let capture = Capture::read(failure);
+                        let lookup = capture.child("cause").child("cause");
+                        assert_eq!(lookup.code, "term-lookup-read");
+                        assert!(matches!(
+                            lookup.child("cause").field("identity"),
+                            ErrorValue::Unsigned(41)
+                        ));
+                        let mut cause: &(dyn std::error::Error + 'static) = failure;
+                        while let Some(next) = cause.source() {
+                            cause = next;
+                        }
+                        assert_eq!(
+                            cause
+                                .downcast_ref::<Refusal>()
+                                .expect("original provider error")
+                                .identity,
+                            41
+                        );
+                    }
+                    assert_eq!(
+                        formats.load(Ordering::Relaxed),
+                        formats_before,
+                        "retaining and inspecting point-read failures does not render them"
+                    );
+                    for failure in [&value_failure, &owned_failure] {
+                        let before_display = formats.load(Ordering::Relaxed);
+                        assert_eq!(
+                            failure.to_string(),
+                            "dataset read failed: non-latching reservation refusal"
+                        );
+                        assert!(formats.load(Ordering::Relaxed) > before_display);
+                    }
                     assert!(matches!(
                         solutions.try_cell_owned_in_read(row, 1, &capability, &operation),
                         Err(EvalError::WorkspaceStopped)
@@ -4037,6 +4111,7 @@ pub(crate) mod owned_row_regressions {
             inner: dataset.as_ref(),
             failed_id: datatype,
             clones: ledger.clones.clone(),
+            formats: None,
         };
         let failure =
             crate::substitute::ground_term_from_id_admitted(&view, root, &capability, |cause| {
@@ -5279,6 +5354,7 @@ pub(crate) mod owned_row_regressions {
                     return Err(Refusal {
                         identity: 7,
                         clones: Arc::clone(&self.ledger.clones),
+                        formats: None,
                     });
                 }
                 self.ledger.live.store(bytes, Ordering::Relaxed);
@@ -5551,6 +5627,7 @@ pub(crate) mod owned_row_regressions {
             inner: dataset.as_ref(),
             failed_id: datatype,
             clones: ledger.clones.clone(),
+            formats: None,
         };
         assert!(purrdf_core::DatasetView::max_owned_term_bytes(&view).is_none());
         let scratch = crate::scratch::ScratchInterner::default();

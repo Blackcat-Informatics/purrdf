@@ -408,6 +408,14 @@ Provider failure, snapshot drift, budget exhaustion, cancellation, deadline, or
 invalid data produces `FallibleSparqlError::Operational`; any internal partial rows
 are discarded.
 
+Materializing a single borrowed solution cell without an operation handle
+retains the original provider error as a standard source. The provider's
+`DatasetView::visit_read_error` supplies borrowed structured fields without
+requiring the view to stay alive. An external provider that does not supply
+that visitor still retains its source and identifies it as opaque to
+structured inspection. With an operation handle, the first provider fault
+still belongs to the operation and takes precedence over later outcomes.
+
 That discard is specific to **operational** failure, and it is not a blanket refusal
 of partial results. A page that could not be read bounds nothing: what it held is
 unknown, so the rows computed without it are neither a subset nor a superset of the

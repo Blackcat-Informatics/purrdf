@@ -731,6 +731,18 @@ pub trait DatasetView {
     /// [`std::convert::Infallible`]; operational sessions preserve the root cause.
     type ReadError: std::error::Error + Clone + Send + Sync + 'static;
 
+    /// Inspect a provider read error without formatting or borrowing the view.
+    ///
+    /// The default reports an opaque provider error. Override this method
+    /// when the provider exposes typed fields. A retained read error still
+    /// keeps the original standard error and its source chain either way.
+    fn visit_read_error<'error>(
+        _error: &'error Self::ReadError,
+        visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+    ) {
+        visitor.variant("dataset-read-error-opaque");
+    }
+
     /// The pin returned by one term read. A guard may borrow resident storage or
     /// own a decoded-block pin; its references never escape its lifetime.
     type TermGuard<'a>: TermGuard<Self::Id>
@@ -2522,6 +2534,13 @@ impl<T: DatasetView> DatasetView for Arc<T> {
     }
     type Id = T::Id;
     type ReadError = T::ReadError;
+
+    fn visit_read_error<'error>(
+        error: &'error Self::ReadError,
+        visitor: &mut dyn purrdf_hash::error::ErrorVisitor<'error>,
+    ) {
+        T::visit_read_error(error, visitor);
+    }
     type TermGuard<'a>
         = T::TermGuard<'a>
     where

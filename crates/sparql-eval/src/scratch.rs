@@ -1073,6 +1073,29 @@ impl ScratchInterner {
         workspace: &crate::WorkspaceCapability,
         source_error: impl Fn(D::ReadError) -> crate::EvalError,
     ) -> Result<crate::WorkspaceTerm, crate::EvalError> {
+        self.try_owned_value_with_lookup_error(dataset, term, workspace, |error| match error {
+            purrdf_core::TermLookupError::Read(error) => source_error(error),
+            purrdf_core::TermLookupError::ForeignId => {
+                if workspace.is_bounded() {
+                    crate::NativeDiagnostic::error(
+                        crate::NativeDiagnosticKind::Internal,
+                        "foreign dataset term id",
+                        workspace,
+                    )
+                } else {
+                    crate::EvalError::source_read("foreign dataset term id")
+                }
+            }
+        })
+    }
+
+    pub(crate) fn try_owned_value_with_lookup_error<D: DatasetView>(
+        &self,
+        dataset: &D,
+        term: SolutionTerm<D::Id>,
+        workspace: &crate::WorkspaceCapability,
+        lookup_error: impl Fn(purrdf_core::TermLookupError<D::ReadError>) -> crate::EvalError,
+    ) -> Result<crate::WorkspaceTerm, crate::EvalError> {
         if let SolutionTerm::Computed(id) = term {
             return workspace.clone_term(self.computed_value(id));
         }
@@ -1087,20 +1110,7 @@ impl ScratchInterner {
             Some(dataset.term_value_with_memory(
                 id,
                 &mut memory,
-                |error| match error {
-                    purrdf_core::TermLookupError::Read(error) => source_error(error),
-                    purrdf_core::TermLookupError::ForeignId => {
-                        if workspace.is_bounded() {
-                            crate::NativeDiagnostic::error(
-                                crate::NativeDiagnosticKind::Internal,
-                                "foreign dataset term id",
-                                workspace,
-                            )
-                        } else {
-                            crate::EvalError::source_read("foreign dataset term id")
-                        }
-                    }
-                },
+                lookup_error,
                 |error, memory| {
                     memory
                         .admission_mut()
