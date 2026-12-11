@@ -18,10 +18,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 
 [[package]]
+name = "capnp"
+version = "0.28.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cbf2df5db1760ea8ca173720f3363ae7cf64294f9216faf6f6b0b8aee5f0cefb"
+dependencies = [
+ "embedded-io",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+
+[[package]]
+name = "embedded-io"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9eb1aa714776b75c7e67e1da744b81a129b3ff919c8712b5e1b32252c1f07cc7"
 
 [[package]]
 name = "getrandom"
@@ -173,6 +188,18 @@ dependencies = [
  "purrdf-sparql-results",
  "purrdf-testkit",
  "purrdf-validate",
+]
+
+[[package]]
+name = "purrdf-capnp"
+version = "5.1.2"
+dependencies = [
+ "capnp",
+ "purrdf-alloc-probe",
+ "purrdf-core",
+ "purrdf-events",
+ "purrdf-hash",
+ "purrdf-lex",
 ]
 
 [[package]]
@@ -497,6 +524,14 @@ version = "5.1.2"
 dependencies = [
  "purrdf-hash",
  "purrdf-lex",
+ "purrdf-model-derive",
+]
+
+[[package]]
+name = "purrdf-model-derive"
+version = "5.1.2"
+dependencies = [
+ "purrdf-hash",
 ]
 
 [[package]]

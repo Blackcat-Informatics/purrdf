@@ -114,15 +114,19 @@ pub fn open_resource_edit<'a, D: DatasetView, T: ResourceModel>(
 impl<'a, T: ResourceModel> ResourceEdit<'a, T> {
     /// Plan only changed ordinary assertions. A changed list gets new cells
     /// rather than rewriting its old spine, which may belong to other heads.
+    /// A field cannot change a first or rest row on an opened list cell or
+    /// its terminator, even when the list is empty or its head is replaced.
     /// The factory supplies a fresh native cell for each new list member.
     ///
     /// # Errors
-    /// Returns an incompatible typed value, invalid fresh cell or storage refusal.
+    /// Returns an incompatible typed value, a retained-spine conflict,
+    /// an invalid fresh cell or a storage refusal.
     pub fn plan(
         self,
         mut list_cell: impl FnMut(&Field<'_>, usize) -> Result<TermValue, Fault>,
     ) -> Result<ResourceEditPlan<'a, T>, Fault> {
         let updated = normalized_fields(self.mapping, self.reference, &self.value)?;
+        self.check_retained_spine(&updated)?;
         let mut plan = ResourceEditPlan {
             mapping: self.mapping,
             reference: self.reference,
@@ -147,6 +151,58 @@ impl<'a, T: ResourceModel> ResourceEdit<'a, T> {
             plan.add_field(index, original, &updated, &mut list_cell)?;
         }
         Ok(plan)
+    }
+
+    fn check_retained_spine(&self, updated: &[Option<Vec<TermValue>>]) -> Result<(), Fault> {
+        let conflict = self
+            .mapping
+            .fields()
+            .iter()
+            .zip(self.original.iter().zip(&self.encoded).zip(updated))
+            .find(|(field, ((original, initial), updated))| {
+                matches!(field.predicate, rdf::FIRST | rdf::REST)
+                    && initial != updated
+                    && updated
+                        .as_deref()
+                        .is_some_and(|values| changes_assertions(field, original, values))
+            });
+        let Some((field, _)) = conflict else {
+            return Ok(());
+        };
+        let subject = self.reference.subject();
+        let is_terminator = matches!(subject, TermValue::Iri(iri) if iri == rdf::NIL)
+            && self
+                .mapping
+                .fields()
+                .iter()
+                .any(|field| field.cardinality == Cardinality::List);
+        if is_terminator
+            || self
+                .original
+                .iter()
+                .flat_map(|field| &field.cells)
+                .any(|cell| &cell.identity == subject)
+        {
+            return Err(Fault::field(
+                subject,
+                self.reference.graph(),
+                field,
+                FieldFault::ListIdentity,
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn changes_assertions(field: &Field<'_>, original: &OriginalField, updated: &[TermValue]) -> bool {
+    if field.cardinality == Cardinality::List {
+        !original
+            .cells
+            .iter()
+            .map(|cell| &cell.member)
+            .eq(updated.iter())
+    } else {
+        original.objects != updated
     }
 }
 
@@ -212,31 +268,23 @@ impl<T> ResourceEditPlan<'_, T> {
         list_cell: &mut impl FnMut(&Field<'_>, usize) -> Result<TermValue, Fault>,
     ) -> Result<(), Fault> {
         let field = &self.mapping.fields()[index];
+        if !changes_assertions(field, &original, updated) {
+            return Ok(());
+        }
         let predicate = iri(field.predicate)?;
-        let before = (self.remove.len(), self.insert.len());
         if field.cardinality == Cardinality::List {
-            if original
-                .cells
-                .iter()
-                .map(|cell| &cell.member)
-                .eq(updated.iter())
-            {
-                return Ok(());
-            }
             self.replace_list(field, &predicate, &original.objects, updated, list_cell)?;
         } else {
             self.diff_values(&predicate, &original.objects, updated)?;
         }
-        if before != (self.remove.len(), self.insert.len()) {
-            push(
-                &mut self.checks,
-                FieldCheck {
-                    index,
-                    predicate,
-                    original,
-                },
-            )?;
-        }
+        push(
+            &mut self.checks,
+            FieldCheck {
+                index,
+                predicate,
+                original,
+            },
+        )?;
         Ok(())
     }
 

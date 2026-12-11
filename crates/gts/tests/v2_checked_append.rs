@@ -5,13 +5,173 @@
 
 use purrdf_gts::v2::{
     AppendOutcome, CheckedAppend, DisplacedAppend, FrameField, FramingDamage, Item, Line,
-    LinkState, PayloadBudget, RdfFold, ReadGraph, ReadLimits, ResyncScan, SegmentWriteError,
-    SegmentWriter, SignatureInputs, SourceReadFailure, Term, WholeFileRead, append_checked,
-    append_checked_with, read_second_only_with_file_outcome,
+    LinkState, OrphanClose, PayloadBudget, RdfFold, ReadGraph, ReadLimits, ResyncScan,
+    SegmentWriteError, SegmentWriter, SignatureInputs, SourceReadFailure, Term, WholeFileRead,
+    append_checked, append_checked_with, close_orphan, read_second_only_with_file_outcome,
 };
 use std::borrow::Cow;
 use std::io::Write;
 use std::num::NonZeroUsize;
+
+const ORPHAN: &[u8] = include_bytes!("fixtures/v2/P1/orphan-closed-by-later-writer.orphan.bin");
+const CLOSED: &[u8] = include_bytes!("fixtures/v2/P1/orphan-closed-by-later-writer.closed.bin");
+
+#[test]
+fn restart_closes_the_frozen_orphan_at_its_observed_end() {
+    let mut file = ORPHAN.to_vec();
+    let mut appends = 0;
+    let limits = ReadLimits::default();
+    let mut close_limits = limits;
+    // The segment has an opener followed by four ordinary frames.
+    close_limits.second_generation.items = 5;
+    let signatures = SignatureInputs::default();
+    let result = close_orphan(
+        &mut file,
+        ORPHAN,
+        close_limits,
+        &signatures,
+        None,
+        |file, at, suffix| {
+            appends += 1;
+            assert_eq!(at, file.len() as u64);
+            file.write_all(suffix)?;
+            Ok(true)
+        },
+    )
+    .unwrap();
+    assert_eq!(result, OrphanClose::Closed);
+    assert_eq!(appends, 1);
+    assert_eq!(file, CLOSED);
+    let WholeFileRead::Opened(read) =
+        read_second_only_with_file_outcome(&file, limits, &signatures, None).unwrap()
+    else {
+        panic!("expected the completed file");
+    };
+    let ReadGraph::Second(graph) = read.graph else {
+        panic!("expected generation 2");
+    };
+    assert_eq!(graph.framing_findings().unwrap(), []);
+    assert_eq!(graph.frame_wire_findings, []);
+    assert!(graph.frame_failures.is_empty());
+    assert_eq!(graph.index_storage_findings, []);
+    assert_eq!(graph.parity_findings, []);
+    let [index] = graph.index_checks.as_slice() else {
+        panic!("expected one closing index");
+    };
+    let prefix = index.prefix.as_ref().unwrap();
+    assert!(prefix.head_matches && prefix.root_matches && prefix.type_runs_match);
+    assert_eq!(prefix.graph_directory_matches, Some(true));
+    assert_eq!(prefix.pack_members_match, Some(true));
+    let claims = graph.read_labelling().unwrap().segments[0]
+        .closing_index
+        .unwrap();
+    assert!(claims.statistics_match && claims.content_digest_matches);
+}
+
+#[test]
+fn orphan_closure_does_not_write_after_length_changes() {
+    let mut file = CLOSED.to_vec();
+    let result = close_orphan(
+        &mut file,
+        ORPHAN,
+        ReadLimits::default(),
+        &SignatureInputs::default(),
+        None,
+        |file, at, suffix| {
+            if file.len() as u64 != at {
+                return Ok(false);
+            }
+            file.write_all(suffix)?;
+            Ok(true)
+        },
+    )
+    .unwrap();
+    assert_eq!(result, OrphanClose::LengthChanged);
+    assert_eq!(file, CLOSED);
+}
+
+#[test]
+fn orphan_closure_refuses_torn_closed_or_capacity_limited_reads() {
+    let limits = ReadLimits::default();
+    let mut limited = limits;
+    limited.second_generation.items = 4;
+    for (bytes, limits) in [
+        (&ORPHAN[..ORPHAN.len() - 1], limits),
+        (CLOSED, limits),
+        (ORPHAN, limited),
+    ] {
+        let mut file = bytes.to_vec();
+        let result = close_orphan(
+            &mut file,
+            bytes,
+            limits,
+            &SignatureInputs::default(),
+            None,
+            |_, _, _| panic!("an ineligible tail must never reach the append boundary"),
+        )
+        .unwrap();
+        assert_eq!(result, OrphanClose::NotEligible);
+        assert_eq!(file, bytes);
+    }
+}
+
+#[test]
+fn orphan_closure_keeps_prior_parity_without_protecting_an_unread_span() {
+    use purrdf_gts::v2::FrameType;
+
+    let mut writer = SegmentWriter::new_with_parity(Vec::new()).unwrap();
+    // The first blob completes a full span and causes its parity to be
+    // written. The second blob leaves another span and no commit.
+    writer.add_blob(&vec![0x2a; 4 << 20], None).unwrap();
+    writer.add_blob(b"open span", None).unwrap();
+    let orphan = writer.into_inner();
+    let mut file = orphan.clone();
+    let limits = ReadLimits::default();
+    let signatures = SignatureInputs::default();
+    let outcome = close_orphan(
+        &mut file,
+        &orphan,
+        limits,
+        &signatures,
+        None,
+        |file, at, suffix| {
+            assert_eq!(at, file.len() as u64);
+            file.write_all(suffix)?;
+            Ok(true)
+        },
+    )
+    .unwrap();
+    assert_eq!(outcome, OrphanClose::Closed);
+    assert!(file.starts_with(&orphan));
+    let WholeFileRead::Opened(read) =
+        read_second_only_with_file_outcome(&file, limits, &signatures, None).unwrap()
+    else {
+        panic!("expected the completed file");
+    };
+    let ReadGraph::Second(graph) = read.graph else {
+        panic!("expected generation 2");
+    };
+    let types: Vec<_> = graph
+        .frame_wire
+        .iter()
+        .map(|frame| frame.frame_type)
+        .collect();
+    assert_eq!(
+        types,
+        [
+            FrameType::Blob,
+            FrameType::Parity,
+            FrameType::Blob,
+            FrameType::Index
+        ]
+        .map(|kind| Some(kind as u64))
+    );
+    assert_eq!(graph.index_storage_findings, []);
+    let claims = graph.read_labelling().unwrap().segments[0]
+        .closing_index
+        .unwrap();
+    assert!(claims.statistics_match && claims.content_digest_matches);
+}
 
 #[test]
 fn checked_append_defines_row_terms_inside_the_new_scope() {

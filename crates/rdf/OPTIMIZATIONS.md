@@ -36,8 +36,14 @@ The codec and GTS-adapter layer over `purrdf-core`. Overview in the
   datasets (documented as the allocation-light overload).
 - **Typed resource reads.** `resource::read_resource` uses the view's native
   graph and pattern operations without freezing the view or serializing it.
-  Reading one resource owns its field values and statement layer. Writing
-  stages complete fields and freezes a fresh dataset.
+  Resident field reads use a warm graph-leading prefix when available and
+  otherwise search the frozen subject and predicate prefix, without warming
+  a secondary index. Component-indexed views probe reifiers for the
+  distinct resource and list cell subjects. Other views scan the selected
+  graph's reifier layer once. Reading owns the field values and statement
+  layer. Writing stages complete fields and returns a fresh owned dataset.
+  Reifier assertion checks use native IDs carried through freeze instead of
+  looking up the quoted values again.
 - **Typed field edits.** Open a resource for editing with
   `resource::open_resource_edit`. A plan checks the exact facts of changed
   fields and publishes only its admitted physical record changes to the

@@ -67,6 +67,7 @@ what it uses.
 | Build, canonicalize and hash an RDF graph | [`purrdf-core`](#purrdf-core) |
 | Convert between Turtle, TriG, N-Triples, N-Quads, RDF/XML and JSON-LD | [`purrdf-rdf`](#purrdf-rdf) |
 | Ship a graph as Parquet or as a signed append-only file | [`purrdf-columnar`](#purrdf-columnar), [`purrdf-gts`](#purrdf-gts) |
+| Exchange typed RDF 1.2 terms and datasets in Cap’n Proto messages | [`purrdf-capnp`](#purrdf-capnp) |
 | Run SPARQL and write its results | [`purrdf-sparql-algebra`](#purrdf-sparql-algebra), [`purrdf-sparql-eval`](#purrdf-sparql-eval), [`purrdf-sparql-results`](#purrdf-sparql-results) |
 | Validate data against shapes | [`purrdf-shapes`](#purrdf-shapes), [`purrdf-shex`](#purrdf-shex), [`purrdf-validate`](#purrdf-validate) |
 | Run rules or reason over an ontology | [`purrdf-datalog`](#purrdf-datalog), [`purrdf-entail`](#purrdf-entail) |
@@ -118,18 +119,37 @@ typed value events, with public model descriptions and byte codec interfaces.
 format or allocate an intermediate document. Text and bytes can borrow from
 the original input.
 
-**Its job inside PurRDF.** Defines shared value shapes for typed codecs. This
-crate does not provide document or RDF adapters. An adapter supplies its own
-materialization and refusal rules.
+**Its job inside PurRDF.** Defines shared value shapes for typed codecs. Its
+YAML adapter reads single documents and complete streams through the native Lex
+Core profile without involving the RDF engine.
 
 **Outside PurRDF.** Implement `Encode`, `Decode` and `Describe` for an
-application type. An independent `Codec` reads borrowed input and writes into
+application type. Use `yaml::Yaml` for typed YAML, including scalar map keys
+and located errors, or implement an independent `Codec` over borrowed input and
 a caller-owned `Sink`.
 
 **Pairs with.** [`purrdf-lex`](#purrdf-lex) for implementing adapters with the
 existing JSON, YAML, CBOR and XML grammars.
 
 **Performance page.** [OPTIMIZATIONS](../crates/model/OPTIMIZATIONS.md)
+
+### `purrdf-model-derive`
+
+**What it is.** The host macro that generates typed model mappings for Rust
+structs and enums from their declarations.
+
+**Why use it.** The macro uses compiler token trees without a third-party parser.
+Generated mappings preserve borrowed fields and write directly to the adapter.
+
+**Its job inside PurRDF.** It generates the same runtime traits that an
+application can implement by hand. It does not supply a wire codec.
+
+**Outside PurRDF.** Import `Model` from the runtime crate and derive it on the
+application type. A crate-path setting supports a renamed runtime dependency.
+
+**Pairs with.** [`purrdf-model`](#purrdf-model) for the runtime traits.
+
+**Performance page.** [OPTIMIZATIONS](../crates/model-derive/OPTIMIZATIONS.md)
 
 ### `purrdf-lex`
 
@@ -331,6 +351,26 @@ existing JSON, YAML, CBOR and XML grammars.
 
 
 ## Formats and containers
+
+### `purrdf-capnp`
+
+**What it is.** An RDF 1.2 term and dataset boundary for Cap’n Proto.
+
+**Why use it.** Inspect terms while a message still owns the text, import
+into a native dataset, or write to a builder without producing owned term
+trees. The flat table shares repeated term references.
+
+**Its job inside PurRDF.** Supplies a portable schema and an adapter for
+independently generated nested term representations. The native builder
+validates the result. The crate does not define RPC or a queryable snapshot.
+
+**Outside PurRDF.** Use [the transport guide](../crates/capnp/README.md) to
+choose a borrowed, owned or direct builder operation.
+
+**Pairs with.** [`purrdf-core`](#purrdf-core) for native dataset builders
+and borrowed views.
+
+**Performance page.** [OPTIMIZATIONS](../crates/capnp/OPTIMIZATIONS.md)
 
 ### `purrdf-gts`
 

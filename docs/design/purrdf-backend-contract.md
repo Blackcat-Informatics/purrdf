@@ -209,12 +209,16 @@ The graph slot is stored as `g: Option<TermId>` where `None` is the default
 graph. Because `Option<TermId>` alone cannot distinguish *any graph* from *the
 default graph*, the read view uses the dedicated three-way `GraphMatch` enum, which
 is deliberately exhaustive (a quad's graph is either the default or exactly one
-named graph). All `DatasetView` methods have an infallible iterator shape. For a
-frozen, validated resident dataset, that shape is also an operational guarantee. A
-lazy backend whose storage can fail keeps the same shape but additionally implements
-`FallibleDatasetView`; its iterators stop at the first fault and its operation status
-becomes failed. Such a view is complete only through the guarded execution boundary
-described by G7, never from iterator exhaustion alone.
+named graph). Ordinary pattern iterators retain their infallible shape.
+`quads_for_subject_predicate` uses the resident dataset's frozen subject and
+predicate prefix or an already initialized graph-leading prefix without
+warming a lazy permutation. The
+`try_reifier_quads_for_components` probe reports a local storage refusal if
+opening the resident component range cannot allocate its index. A lazy backend
+whose read can fail implements `FallibleDatasetView`. Its iterators stop at the
+first fault and its operation status becomes failed. Such a view is complete
+only through the guarded execution boundary described by G7, never from
+iterator exhaustion alone.
 
 `annotation_quads_for_range` accepts ordered XSD value bounds, independently
 inclusive or exclusive. These are semantic values, never ordered term IDs.

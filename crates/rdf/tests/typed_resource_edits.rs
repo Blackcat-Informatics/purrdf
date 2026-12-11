@@ -451,3 +451,156 @@ ex:g {
     );
     assert!(records(&valid).contains(&shared));
 }
+
+const CELL_FIELDS: &[Field<'static>] = &[
+    LIST_FIELDS[0],
+    Field {
+        name: "first",
+        predicate: rdf::FIRST,
+        cardinality: Cardinality::Optional,
+        value: ValueKind::Native,
+    },
+    Field {
+        name: "rest",
+        predicate: rdf::REST,
+        cardinality: Cardinality::Optional,
+        value: ValueKind::Native,
+    },
+    Field {
+        name: "note",
+        predicate: SOURCE,
+        cardinality: Cardinality::Scalar,
+        value: ValueKind::Native,
+    },
+];
+
+#[derive(Debug)]
+struct ListCellResource {
+    items: Vec<TermValue>,
+    first: Option<TermValue>,
+    rest: Option<TermValue>,
+    note: TermValue,
+}
+
+impl ResourceModel for ListCellResource {
+    fn read<D: DatasetView>(
+        reader: &mut ResourceReader<'_, D>,
+    ) -> Result<Self, ReadError<D::ReadError>> {
+        Ok(Self {
+            items: reader.list("items")?,
+            first: reader.optional("first")?,
+            rest: reader.optional("rest")?,
+            note: reader.scalar("note")?,
+        })
+    }
+
+    fn write(&self, writer: &mut ResourceWriter<'_>) -> Result<(), Fault> {
+        writer.list("items", &self.items)?;
+        writer.optional("first", self.first.as_ref())?;
+        writer.optional("rest", self.rest.as_ref())?;
+        writer.scalar("note", &self.note)
+    }
+}
+
+#[test]
+fn mapped_cell_fields_cannot_rewrite_an_opened_spine() {
+    let base = parse(
+        r"
+ex:g {
+    ex:a a ex:Book ; ex:items ex:head ; rdf:first ex:tailItem ; rdf:rest rdf:nil ; ex:source ex:old .
+    ex:b a ex:Book ; ex:items ex:head .
+    ex:head rdf:first ex:firstItem ; rdf:rest ex:a .
+}
+",
+    );
+    let mapping = Mapping::new(CLASS, CELL_FIELDS).unwrap();
+    let address =
+        ResourceRef::<ListCellResource>::new(iri(A), GraphSelector::Named(iri(G))).unwrap();
+    let open = || {
+        open_resource_edit(base.as_ref(), &mapping, &address)
+            .unwrap()
+            .unwrap()
+    };
+
+    let mut edit = open();
+    assert_eq!(edit.value.items.len(), 2);
+    edit.value.first = Some(iri(REPLACEMENT));
+    assert!(matches!(
+        edit.plan(|_, _| unreachable!()),
+        Err(Fault::Field(failure)) if failure.location.field == "first"
+            && matches!(failure.kind, FieldFault::ListIdentity)
+    ));
+
+    let mut edit = open();
+    edit.value.items = vec![iri(REPLACEMENT)];
+    edit.value.rest = Some(iri(REPLACEMENT));
+    assert!(matches!(
+        edit.plan(|_, _| panic!("the conflict must precede fresh-cell generation")),
+        Err(Fault::Field(failure)) if failure.location.field == "rest"
+            && matches!(failure.kind, FieldFault::ListIdentity)
+    ));
+
+    let mut edit = open();
+    let original_items = edit.value.items.clone();
+    edit.value.items = vec![iri(REPLACEMENT)];
+    edit.value.note = iri(PRIOR);
+    let plan = edit
+        .plan(|_, _| Ok(iri("https://example.org/fresh")))
+        .unwrap();
+    let mut dataset = MutableDataset::new(Arc::clone(&base));
+    plan.apply(&mut dataset, &[]).unwrap();
+    let view = dataset.snapshot_view().unwrap();
+    let changed = address.follow(&view, &mapping).unwrap().unwrap().value;
+    assert_eq!(changed.items, [iri(REPLACEMENT)]);
+    assert_eq!(changed.note, iri(PRIOR));
+
+    let shared = ResourceRef::<ListResource>::new(iri(B), GraphSelector::Named(iri(G))).unwrap();
+    let shared_mapping = Mapping::new(CLASS, LIST_FIELDS).unwrap();
+    let unchanged = shared.follow(&view, &shared_mapping).unwrap().unwrap();
+    assert_eq!(unchanged.value.0, original_items);
+}
+
+#[test]
+fn an_opened_empty_list_protects_its_terminator_in_the_selected_graph() {
+    let base = parse(
+        r"
+ex:g { rdf:nil a ex:Book ; ex:items rdf:nil ; ex:source ex:old . }
+ex:h { rdf:nil rdf:first ex:other . }
+",
+    );
+    let mapping = Mapping::new(CLASS, CELL_FIELDS).unwrap();
+    let address =
+        ResourceRef::<ListCellResource>::new(iri(rdf::NIL), GraphSelector::Named(iri(G))).unwrap();
+    let open = || {
+        open_resource_edit(base.as_ref(), &mapping, &address)
+            .unwrap()
+            .unwrap()
+    };
+    let mut edit = open();
+    assert_eq!(edit.value.items, Vec::<TermValue>::new());
+    edit.value.first = Some(iri(REPLACEMENT));
+    assert!(matches!(
+        edit.plan(|_, _| unreachable!()),
+        Err(Fault::Field(failure)) if failure.location.field == "first"
+            && failure.location.graph == GraphSelector::Named(iri(G))
+            && matches!(failure.kind, FieldFault::ListIdentity)
+    ));
+
+    let mut edit = open();
+    edit.value.note = iri(PRIOR);
+    let plan = edit.plan(|_, _| unreachable!()).unwrap();
+    let mut dataset = MutableDataset::new(Arc::clone(&base));
+    plan.apply(&mut dataset, &[]).unwrap();
+    let view = dataset.snapshot_view().unwrap();
+    let changed = address.follow(&view, &mapping).unwrap().unwrap().value;
+    assert_eq!(changed.items, Vec::<TermValue>::new());
+    assert_eq!(changed.first, None);
+    assert_eq!(changed.note, iri(PRIOR));
+    assert!(records(&dataset).contains(&row(
+        RecordKind::Ordinary,
+        rdf::NIL,
+        rdf::FIRST,
+        iri("https://example.org/other"),
+        H,
+    )));
+}
