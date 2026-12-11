@@ -494,14 +494,9 @@ jobs:
           fi
           cli_assets=()
           if [[ -f scripts/release-cli-platforms.tsv ]]; then
-            while IFS=$'\t' read -r target _deb _rpm _elf deb rpm tar flat; do
-              [[ "$target" == '#'* ]] && continue
-              for name in "$deb" "$rpm" "$tar" "$flat"; do
-                name="${name//\{version\}/$version}"
-                [[ "$name" =~ ^purrdf[A-Za-z0-9_.+-]*\.(deb|rpm|bz2)$ ]]
-                cli_assets+=("dist/$name")
-              done
-            done < scripts/release-cli-platforms.tsv
+            rustc --edition 2024 -D warnings scripts/package-release-cli.rs -o "$RUNNER_TEMP/package-release-cli"
+            cli_inventory=$("$RUNNER_TEMP/package-release-cli" --inventory "$version")
+            mapfile -t cli_assets <<< "$cli_inventory"
           fi
           members=(license-evidence-cargo.json dist/SHA256SUMS "$sdk.license-receipt.json"
             "$sdk.tar.gz" "$lexicons" "${earl[@]}" "${source_assets[@]}" "${cli_assets[@]}")

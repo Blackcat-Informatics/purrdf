@@ -6,10 +6,13 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, Error};
+use std::io::{self, Error, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+const PLATFORM_TABLE: &str = include_str!("release-cli-platforms.tsv");
+const SUPPORTED_TARGETS: [&str; 2] = ["aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"];
 
 struct Platform {
     deb: &'static str,
@@ -21,11 +24,11 @@ struct Platform {
     flat_asset: &'static str,
 }
 
-fn platform(target: &str) -> io::Result<Platform> {
-    platform_from_manifest(target, include_str!("release-cli-platforms.tsv"))
-}
-
-fn platform_from_manifest(target: &str, manifest: &'static str) -> io::Result<Platform> {
+fn platform_from_manifest(
+    target: &str,
+    version: &str,
+    manifest: &'static str,
+) -> io::Result<Platform> {
     let mut targets = BTreeSet::new();
     let mut assets = BTreeSet::new();
     let mut selected = None;
@@ -62,7 +65,7 @@ fn platform_from_manifest(target: &str, manifest: &'static str) -> io::Result<Pl
             (tar_asset, ".tar.bz2"),
             (flat_asset, ".bz2"),
         ] {
-            let expanded = asset.replace("{version}", "0.0.0");
+            let expanded = asset.replace("{version}", version);
             if !asset.starts_with("purrdf")
                 || !asset.ends_with(extension)
                 || asset.matches("{version}").count() != 1
@@ -86,10 +89,7 @@ fn platform_from_manifest(target: &str, manifest: &'static str) -> io::Result<Pl
             });
         }
     }
-    if !targets
-        .into_iter()
-        .eq(["aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"])
-    {
+    if !targets.into_iter().eq(SUPPORTED_TARGETS) {
         return Err(Error::other(
             "CLI release inventory must name both supported Linux musl targets",
         ));
@@ -397,13 +397,7 @@ fn bzip(
     Ok([archive, bz2])
 }
 
-fn main() -> io::Result<()> {
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
-    let [version, target, binary, notices, dist, epoch] = args.as_slice() else {
-        return Err(Error::other(
-            "usage: package-release-cli VERSION TARGET BINARY NOTICES NEW_DIST SOURCE_DATE_EPOCH",
-        ));
-    };
+fn validate_version(version: &str) -> io::Result<()> {
     if version.split('.').count() != 3
         || !version
             .split('.')
@@ -413,12 +407,44 @@ fn main() -> io::Result<()> {
             "package version must be a final three-part release version",
         ));
     }
+    Ok(())
+}
+
+fn write_inventory(version: &str, table: &'static str, output: &mut impl Write) -> io::Result<()> {
+    validate_version(version)?;
+    for target in SUPPORTED_TARGETS {
+        let platform = platform_from_manifest(target, version, table)?;
+        for template in [
+            platform.deb_asset,
+            platform.rpm_asset,
+            platform.tar_asset,
+            platform.flat_asset,
+        ] {
+            writeln!(output, "dist/{}", template.replace("{version}", version))?;
+        }
+    }
+    Ok(())
+}
+
+fn main() -> io::Result<()> {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if let [flag, version] = args.as_slice()
+        && flag == "--inventory"
+    {
+        return write_inventory(version, PLATFORM_TABLE, &mut io::stdout().lock());
+    }
+    let [version, target, binary, notices, dist, epoch] = args.as_slice() else {
+        return Err(Error::other(
+            "usage: package-release-cli VERSION TARGET BINARY NOTICES NEW_DIST SOURCE_DATE_EPOCH or package-release-cli --inventory VERSION",
+        ));
+    };
+    validate_version(version)?;
     if epoch.parse::<u32>().is_err() {
         return Err(Error::other(
             "source timestamp must be an unsigned 32-bit Unix timestamp",
         ));
     }
-    let platform = platform(target)?;
+    let platform = platform_from_manifest(target, version, PLATFORM_TABLE)?;
     let binary = fs::canonicalize(binary)?;
     let notices = fs::canonicalize(notices)?;
     for notice in ["inventory.json", "runtime/inventory.json", "musl/COPYRIGHT"] {
@@ -452,15 +478,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn recovery_inventory_includes_the_final_row_without_a_line_ending() {
+        let mut expected = Vec::new();
+        write_inventory("5.1.2", PLATFORM_TABLE, &mut expected).unwrap();
+
+        let mut recovered = Vec::new();
+        let unterminated = PLATFORM_TABLE.trim_end_matches(['\r', '\n']);
+        write_inventory("5.1.2", unterminated, &mut recovered).unwrap();
+        assert_eq!(recovered, expected);
+        assert_eq!(std::str::from_utf8(&recovered).unwrap().lines().count(), 8);
+    }
+
+    #[test]
     fn malformed_second_architecture_blocks_even_first_architecture_assembly() {
         let manifest = include_str!("release-cli-platforms.tsv");
         let target = "x86_64-unknown-linux-musl";
-        assert!(platform_from_manifest(target, manifest).is_ok());
+        assert!(platform_from_manifest(target, "5.1.2", manifest).is_ok());
         let (incomplete, _) = manifest
             .trim_end()
             .rsplit_once('\t')
             .expect("flat asset field");
-        let error = platform_from_manifest(target, incomplete)
+        let error = platform_from_manifest(target, "5.1.2", incomplete)
             .err()
             .expect("incomplete second architecture must block assembly");
         assert!(
@@ -468,5 +506,23 @@ mod tests {
                 .to_string()
                 .contains("invalid CLI release inventory row")
         );
+    }
+
+    #[test]
+    fn an_expanded_name_collision_blocks_inventory_for_the_requested_version() {
+        let table = concat!(
+            "x86_64-unknown-linux-musl\tamd64\tx86_64\tX86-64\tpurrdf-{version}-amd64.deb\tpurrdf-{version}-x86_64.rpm\tpurrdf-{version}-x86_64.tar.bz2\tpurrdf-{version}-5.1.2.bz2\n",
+            "aarch64-unknown-linux-musl\tarm64\taarch64\tAArch64\tpurrdf-{version}-arm64.deb\tpurrdf-{version}-aarch64.rpm\tpurrdf-{version}-aarch64.tar.bz2\tpurrdf-5.1.2-{version}.bz2\n",
+        );
+        let mut output = Vec::new();
+        let error = write_inventory("5.1.2", table, &mut output).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("invalid CLI release inventory row 2")
+        );
+        assert!(output.is_empty());
+        write_inventory("5.1.3", table, &mut output).unwrap();
+        assert_eq!(std::str::from_utf8(&output).unwrap().lines().count(), 8);
     }
 }
