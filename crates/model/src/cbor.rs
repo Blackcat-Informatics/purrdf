@@ -14,8 +14,11 @@
 use std::{borrow::Cow, fmt};
 
 use purrdf_lex::{
-    allocation::{Memory, Resident},
-    cbor::{self as lex, BorrowedChildren, BorrowedEntries, BorrowedItem, StructuralItem, head},
+    allocation::{Memory, OrderedTable, Resident},
+    cbor::{
+        self as lex, BorrowedChildren, BorrowedEntries, BorrowedItem, CompoundIndex,
+        StructuralItem, head,
+    },
 };
 
 use crate::codec::push_resident;
@@ -50,6 +53,7 @@ impl Codec for Cbor {
             input,
             limits: self.limits,
             at: 0,
+            index: None,
             frames: Vec::new(),
             pending: None,
         })
@@ -64,6 +68,7 @@ impl Codec for Cbor {
             maximum_depth: self.limits.max_depth,
             depth: 0,
             frames: Vec::new(),
+            pieces: Vec::new(),
             wrote_root: false,
         })
     }
@@ -133,7 +138,7 @@ impl purrdf_hash::error::StructuredError for ProjectionError {
 
 enum InputFrame<'de> {
     Array(BorrowedChildren<'de>),
-    Record(BorrowedEntries<'de>, Vec<Cow<'de, str>>),
+    Record(BorrowedEntries<'de>, OrderedTable<Cow<'de, str>, ()>),
     Map(BorrowedEntries<'de>, Option<BorrowedItem<'de>>),
     Wrapper,
 }
@@ -143,6 +148,7 @@ pub struct Reader<'de> {
     input: &'de [u8],
     limits: lex::Limits,
     at: usize,
+    index: Option<CompoundIndex<'de>>,
     frames: Vec<InputFrame<'de>>,
     pending: Option<BorrowedItem<'de>>,
 }
@@ -276,12 +282,17 @@ impl<'de> Reader<'de> {
         let Some(InputFrame::Record(_, fields)) = self.frames.last_mut() else {
             return Err(ModelError::mismatch(path, "CBOR record frame"));
         };
-        let Err(index) = fields.binary_search_by(|field| field.as_ref().cmp(text.as_ref())) else {
+        if fields.get(&text).is_some() {
             return Err(self.refuse(&at, raw, ProjectionKind::DuplicateField));
-        };
-        let bytes = fields.capacity() * size_of::<Cow<'_, str>>();
+        }
+        let bytes = fields
+            .storage_bytes()
+            .map_err(|cause| ModelError::storage(&at, cause))?;
         let mut resident = Resident;
         let mut memory = Memory::resume(&mut resident, bytes);
+        fields
+            .reserve_insert(&mut memory)
+            .map_err(|cause| ModelError::storage(&at, cause))?;
         let stored = match &text {
             Cow::Borrowed(value) => Cow::Borrowed(*value),
             Cow::Owned(value) => Cow::Owned(
@@ -290,10 +301,9 @@ impl<'de> Reader<'de> {
                     .map_err(|cause| ModelError::storage(&at, cause))?,
             ),
         };
-        memory
-            .reserve_for_push(fields)
+        fields
+            .insert(stored, (), &mut memory)
             .map_err(|cause| ModelError::storage(&at, cause))?;
-        fields.insert(index, stored);
         Ok(Event::Field(text))
     }
 
@@ -315,10 +325,20 @@ impl<'de> Reader<'de> {
             let kind = match shape {
                 Some(Shape::Option(_)) => {
                     let fault = |cause| ModelError::malformed(path, "CBOR option", cause);
-                    let Some(child) = array.next().transpose().map_err(fault)? else {
+                    let index = self
+                        .index
+                        .as_ref()
+                        .expect("every projected item belongs to the root index");
+                    let Some(child) = index.next_child(&mut array).transpose().map_err(fault)?
+                    else {
                         return Ok(Event::Scalar(Scalar::None));
                     };
-                    if array.next().transpose().map_err(fault)?.is_some() {
+                    if index
+                        .next_child(&mut array)
+                        .transpose()
+                        .map_err(fault)?
+                        .is_some()
+                    {
                         return Err(self.refuse(path, raw, ProjectionKind::OptionArity));
                     }
                     self.push(path, InputFrame::Wrapper)?;
@@ -341,7 +361,10 @@ impl<'de> Reader<'de> {
             let (frame, kind) = if matches!(shape, Some(Shape::Map { .. })) {
                 (InputFrame::Map(entries, None), Compound::Map)
             } else {
-                (InputFrame::Record(entries, Vec::new()), Compound::Record)
+                (
+                    InputFrame::Record(entries, OrderedTable::default()),
+                    Compound::Record,
+                )
             };
             self.push(path, frame)?;
             return Ok(Event::Begin {
@@ -364,14 +387,31 @@ impl<'de> ValueReader<'de> for Reader<'de> {
         if let Some(item) = self.pending.take() {
             return self.item(path, item, shape).map(Some);
         }
+        if self.frames.is_empty() {
+            if self.at == self.input.len() {
+                return Ok(None);
+            }
+            if self.at != 0 {
+                return Err(ModelError::trailing_input(path));
+            }
+            let index = CompoundIndex::prefix(self.input, self.limits).map_err(fault)?;
+            let item = index.item();
+            self.at = item.encoded().len();
+            self.index = Some(index);
+            return self.item(path, item, shape).map(Some);
+        }
+        let index = self
+            .index
+            .as_ref()
+            .expect("open frames belong to the root index");
         match self.frames.last_mut() {
             Some(InputFrame::Array(children)) => {
-                if let Some(item) = children.next().transpose().map_err(fault)? {
+                if let Some(item) = index.next_child(children).transpose().map_err(fault)? {
                     return self.item(path, item, shape).map(Some);
                 }
             }
             Some(InputFrame::Record(entries, _)) => {
-                if let Some((key, value)) = entries.next().transpose().map_err(fault)? {
+                if let Some((key, value)) = index.next_entry(entries).transpose().map_err(fault)? {
                     self.pending = Some(value);
                     return self.record_key(path, key).map(Some);
                 }
@@ -380,23 +420,12 @@ impl<'de> ValueReader<'de> for Reader<'de> {
                 if let Some(value) = next_value.take() {
                     return self.item(path, value, shape).map(Some);
                 }
-                if let Some((key, value)) = entries.next().transpose().map_err(fault)? {
+                if let Some((key, value)) = index.next_entry(entries).transpose().map_err(fault)? {
                     *next_value = Some(value);
                     return self.item(path, key, shape).map(Some);
                 }
             }
-            Some(InputFrame::Wrapper) => {}
-            None => {
-                if self.at == self.input.len() {
-                    return Ok(None);
-                }
-                if self.at != 0 {
-                    return Err(ModelError::trailing_input(path));
-                }
-                let (item, size) = lex::borrowed_prefix(self.input, self.limits).map_err(fault)?;
-                self.at += size;
-                return self.item(path, item, shape).map(Some);
-            }
+            Some(InputFrame::Wrapper) | None => {}
         }
         self.frames.pop();
         Ok(Some(Event::End))
@@ -421,7 +450,20 @@ impl Kind {
 struct OutputFrame {
     kind: Kind,
     expected: Option<usize>,
-    parts: Vec<Vec<u8>>,
+    parts: Vec<Part>,
+}
+
+/// An encoded item whose leaf buffers are linked in wire order.
+#[derive(Clone, Copy)]
+struct Part {
+    first: usize,
+    last: usize,
+    len: usize,
+}
+
+struct Piece {
+    bytes: Vec<u8>,
+    next: Option<usize>,
 }
 
 /// Definite-length writer with bytewise deterministic key ordering.
@@ -430,6 +472,7 @@ pub struct Writer<'out, S: ?Sized> {
     maximum_depth: usize,
     depth: usize,
     frames: Vec<OutputFrame>,
+    pieces: Vec<Piece>,
     wrote_root: bool,
 }
 
@@ -504,12 +547,7 @@ impl<S: Sink + ?Sized> Writer<'_, S> {
         string(path, out, head::BYTES, &bytes[start..])
     }
 
-    fn value(
-        &mut self,
-        path: &ModelPath<'_>,
-        bytes: Vec<u8>,
-        field: bool,
-    ) -> Result<(), ModelError> {
+    fn value(&mut self, path: &ModelPath<'_>, part: Part, field: bool) -> Result<(), ModelError> {
         if let Some(parent) = self.frames.last_mut() {
             if field != (parent.kind == Kind::Record && parent.parts.len().is_multiple_of(2)) {
                 return Err(ModelError::mismatch(
@@ -517,16 +555,68 @@ impl<S: Sink + ?Sized> Writer<'_, S> {
                     "CBOR record field followed by a value",
                 ));
             }
-            return push_resident(path, &mut parent.parts, bytes);
+            return push_resident(path, &mut parent.parts, part);
         }
         if field || self.wrote_root {
             return Err(ModelError::mismatch(path, "one CBOR root value"));
         }
+        let bytes = if part.first == part.last {
+            std::mem::take(&mut self.pieces[part.first].bytes)
+        } else {
+            let mut bytes = Vec::new();
+            Memory::new(&mut Resident)
+                .reserve(&mut bytes, part.len)
+                .map_err(|cause| ModelError::storage(path, cause))?;
+            for chunk in self.chunks(part) {
+                bytes.extend_from_slice(chunk);
+            }
+            bytes
+        };
+        self.pieces.clear();
         self.sink
             .write_all_bytes(&bytes)
             .map_err(|cause| ModelError::sink(path, cause))?;
         self.wrote_root = true;
         Ok(())
+    }
+
+    fn piece(&mut self, path: &ModelPath<'_>, bytes: Vec<u8>) -> Result<Part, ModelError> {
+        let id = self.pieces.len();
+        let len = bytes.len();
+        push_resident(path, &mut self.pieces, Piece { bytes, next: None })?;
+        Ok(Part {
+            first: id,
+            last: id,
+            len,
+        })
+    }
+
+    fn chunks(&self, part: Part) -> impl Iterator<Item = &[u8]> {
+        let mut next = Some(part.first);
+        std::iter::from_fn(move || {
+            let id = next?;
+            let piece = &self.pieces[id];
+            next = if id == part.last { None } else { piece.next };
+            Some(piece.bytes.as_slice())
+        })
+    }
+
+    fn joined(
+        &mut self,
+        path: &ModelPath<'_>,
+        prefix: Vec<u8>,
+        children: Vec<Part>,
+    ) -> Result<Part, ModelError> {
+        let mut part = self.piece(path, prefix)?;
+        for child in children {
+            part.len = part
+                .len
+                .checked_add(child.len)
+                .ok_or_else(|| ModelError::storage(path, crate::StorageError::SizeOverflow))?;
+            self.pieces[part.last].next = Some(child.first);
+            part.last = child.last;
+        }
+        Ok(part)
     }
 
     fn scalar(&mut self, path: &ModelPath<'_>, value: Scalar<'_>) -> Result<(), ModelError> {
@@ -561,7 +651,8 @@ impl<S: Sink + ?Sized> Writer<'_, S> {
                 lex::with_encoded_float(value, |item| append(path, &mut bytes, item))?;
             }
         }
-        self.value(path, bytes, false)
+        let part = self.piece(path, bytes)?;
+        self.value(path, part, false)
     }
 
     fn compound(&mut self, path: &ModelPath<'_>, mut frame: OutputFrame) -> Result<(), ModelError> {
@@ -592,10 +683,16 @@ impl<S: Sink + ?Sized> Writer<'_, S> {
                     ));
                 }
                 verify_members(path, pairs.len(), frame.expected)?;
-                lex::sort_encoded_map_keys(pairs, |pair| &pair[0]).map_err(|cause| {
+                let compare = |a: &[Part; 2], b: &[Part; 2]| {
+                    self.chunks(a[0]).flatten().cmp(self.chunks(b[0]).flatten())
+                };
+                lex::sort_encoded_map_keys_by(pairs, compare).map_err(|cause| {
                     ModelError::malformed(path, "deterministic CBOR map", cause)
                 })?;
-                if pairs.windows(2).any(|pair| pair[0][0] == pair[1][0]) {
+                if pairs
+                    .windows(2)
+                    .any(|pair| compare(&pair[0], &pair[1]).is_eq())
+                {
                     return Err(ModelError::mismatch(path, "distinct CBOR map keys"));
                 }
                 head_bytes(path, &mut bytes, head::MAP, pairs.len() as u64)?;
@@ -609,18 +706,8 @@ impl<S: Sink + ?Sized> Writer<'_, S> {
                 return self.value(path, body, false);
             }
         }
-        let required = frame.parts.iter().try_fold(bytes.len(), |length, part| {
-            length
-                .checked_add(part.len())
-                .ok_or_else(|| ModelError::storage(path, crate::StorageError::SizeOverflow))
-        })?;
-        Memory::resume(&mut Resident, bytes.capacity())
-            .reserve(&mut bytes, required)
-            .map_err(|cause| ModelError::storage(path, cause))?;
-        for part in frame.parts {
-            bytes.extend_from_slice(&part);
-        }
-        self.value(path, bytes, false)
+        let part = self.joined(path, bytes, frame.parts)?;
+        self.value(path, part, false)
     }
 }
 
@@ -642,7 +729,8 @@ impl<S: Sink + ?Sized> ValueWriter for Writer<'_, S> {
             Event::Field(name) => {
                 let mut bytes = Vec::new();
                 string(path, &mut bytes, head::TEXT, name.as_bytes())?;
-                self.value(path, bytes, true)
+                let part = self.piece(path, bytes)?;
+                self.value(path, part, true)
             }
             Event::Begin { kind, members } => {
                 let kind = match kind {

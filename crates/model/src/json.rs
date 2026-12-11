@@ -70,6 +70,7 @@ impl Codec for Json {
             frames: Vec::new(),
             started: false,
             emitted: 0,
+            failed: false,
         })
     }
 }
@@ -190,10 +191,7 @@ impl<'de> ValueReader<'de> for Reader<'de> {
         path: &ModelPath<'_>,
         hint: ReadHint,
     ) -> Result<Option<Event<'de>>, ModelError> {
-        if self.pending.is_none()
-            && matches!(hint, ReadHint::End)
-            && self.wrappers.last() == Some(&self.containers.len())
-        {
+        if self.pending.is_none() && self.wrappers.last() == Some(&self.containers.len()) {
             self.wrappers.pop();
             return Ok(Some(Event::End));
         }
@@ -208,13 +206,12 @@ impl<'de> ValueReader<'de> for Reader<'de> {
         let hint_shape = hint.shape();
         if !matches!(
             wire,
-            LexEvent::End
-                | LexEvent::EndArray { .. }
-                | LexEvent::EndObject { .. }
-                | LexEvent::Key(_)
+            LexEvent::End | LexEvent::EndArray { .. } | LexEvent::EndObject { .. }
         ) {
             let wrapper = match hint_shape {
-                Some(Shape::Option(_)) if !matches!(wire, LexEvent::Null { .. }) => {
+                Some(Shape::Option(_))
+                    if !matches!(wire, LexEvent::Null { .. } | LexEvent::Key(_)) =>
+                {
                     Some(Compound::Some)
                 }
                 Some(Shape::Newtype(_) | Shape::MappedNewtype(_)) => Some(Compound::Newtype),
@@ -282,6 +279,7 @@ enum Kind {
     Map,
     Some,
     Newtype,
+    KeyNewtype(usize),
 }
 
 struct Frame {
@@ -292,12 +290,14 @@ struct Frame {
     names: lex::MemberNames<'static>,
 }
 
-/// Streaming writer for compact JSON.
+/// Streaming writer for compact JSON. After a failed event, the writer
+/// refuses more events and cannot report complete output.
 pub struct Writer<'out, S: ?Sized> {
     sink: &'out mut S,
     frames: Vec<Frame>,
     started: bool,
     emitted: usize,
+    failed: bool,
 }
 
 purrdf_hash::debug_non_exhaustive!(['out, S: ?Sized] Writer<'out, S> { started });
@@ -353,6 +353,9 @@ impl<S: Sink + ?Sized> Writer<'_, S> {
                 }
                 false
             }
+            Kind::KeyNewtype(_) => {
+                return Err(ModelError::mismatch(path, "text JSON map key"));
+            }
             Kind::Record | Kind::Map => {
                 if !frame.pending_value {
                     return Err(ModelError::mismatch(path, "JSON object member name"));
@@ -379,9 +382,21 @@ impl<S: Sink + ?Sized> Writer<'_, S> {
     }
 
     fn key(&mut self, path: &ModelPath<'_>, text: &str, kind: Kind) -> Result<(), ModelError> {
-        let Some(frame) = self.frames.last_mut() else {
-            return Err(ModelError::mismatch(path, "JSON object"));
-        };
+        let index = self.frames.len().saturating_sub(1);
+        self.key_at(path, text, kind, index)
+    }
+
+    fn key_at(
+        &mut self,
+        path: &ModelPath<'_>,
+        text: &str,
+        kind: Kind,
+        index: usize,
+    ) -> Result<(), ModelError> {
+        let frame = self
+            .frames
+            .get_mut(index)
+            .ok_or_else(|| ModelError::mismatch(path, "JSON object"))?;
         if frame.kind != kind || frame.pending_value || frame.expected == Some(frame.count) {
             return Err(ModelError::mismatch(path, "JSON object member"));
         }
@@ -404,6 +419,21 @@ impl<S: Sink + ?Sized> Writer<'_, S> {
     }
 
     fn scalar(&mut self, path: &ModelPath<'_>, scalar: Scalar<'_>) -> Result<(), ModelError> {
+        if let Some(Frame {
+            kind: Kind::KeyNewtype(map),
+            count,
+            ..
+        }) = self.frames.last_mut()
+        {
+            if let Scalar::Text(text) = scalar
+                && *count == 0
+            {
+                let map = *map;
+                *count = 1;
+                return self.key_at(path, &text, Kind::Map, map);
+            }
+            return Err(ModelError::mismatch(path, "one text JSON map key"));
+        }
         if self
             .frames
             .last()
@@ -447,12 +477,30 @@ impl<S: Sink + ?Sized> Writer<'_, S> {
     }
 }
 
-impl<S: Sink + ?Sized> ValueWriter for Writer<'_, S> {
-    fn write(&mut self, path: &ModelPath<'_>, event: Event<'_>) -> Result<(), ModelError> {
+impl<S: Sink + ?Sized> Writer<'_, S> {
+    fn event(&mut self, path: &ModelPath<'_>, event: Event<'_>) -> Result<(), ModelError> {
         match event {
             Event::Scalar(scalar) => self.scalar(path, scalar),
             Event::Field(text) => self.key(path, &text, Kind::Record),
             Event::Begin { kind, members } => {
+                if matches!(kind, Compound::Newtype) {
+                    let target = match self.frames.last() {
+                        Some(Frame {
+                            kind: Kind::Map,
+                            pending_value: false,
+                            ..
+                        }) => Some(self.frames.len() - 1),
+                        Some(Frame {
+                            kind: Kind::KeyNewtype(map),
+                            count: 0,
+                            ..
+                        }) => Some(*map),
+                        _ => None,
+                    };
+                    if let Some(map) = target {
+                        return self.open_frame(path, Kind::KeyNewtype(map), members);
+                    }
+                }
                 let (kind, opening) = match kind {
                     Compound::Sequence | Compound::Tuple => (Kind::Array, &b"["[..]),
                     Compound::Map => (Kind::Map, &b"{"[..]),
@@ -464,17 +512,7 @@ impl<S: Sink + ?Sized> ValueWriter for Writer<'_, S> {
                     }
                 };
                 self.value(path, false)?;
-                push_resident(
-                    path,
-                    &mut self.frames,
-                    Frame {
-                        kind,
-                        expected: members,
-                        count: 0,
-                        pending_value: false,
-                        names: lex::MemberNames::default(),
-                    },
-                )?;
+                self.open_frame(path, kind, members)?;
                 self.bytes(path, opening)
             }
             Event::End => {
@@ -483,7 +521,7 @@ impl<S: Sink + ?Sized> ValueWriter for Writer<'_, S> {
                     .pop()
                     .ok_or_else(|| ModelError::mismatch(path, "open compound"))?;
                 let expected = match frame.kind {
-                    Kind::Some | Kind::Newtype => Some(1),
+                    Kind::Some | Kind::Newtype | Kind::KeyNewtype(_) => Some(1),
                     _ => frame.expected,
                 };
                 if frame.pending_value || expected.is_some_and(|count| count != frame.count) {
@@ -493,13 +531,54 @@ impl<S: Sink + ?Sized> ValueWriter for Writer<'_, S> {
                     Kind::Array => self.bytes(path, b"]"),
                     Kind::Record | Kind::Map => self.bytes(path, b"}"),
                     Kind::Some | Kind::Newtype => Ok(()),
+                    Kind::KeyNewtype(_) => {
+                        if let Some(Frame {
+                            kind: Kind::KeyNewtype(_),
+                            count,
+                            ..
+                        }) = self.frames.last_mut()
+                        {
+                            *count = 1;
+                        }
+                        Ok(())
+                    }
                 }
             }
         }
     }
 
+    fn open_frame(
+        &mut self,
+        path: &ModelPath<'_>,
+        kind: Kind,
+        expected: Option<usize>,
+    ) -> Result<(), ModelError> {
+        push_resident(
+            path,
+            &mut self.frames,
+            Frame {
+                kind,
+                expected,
+                count: 0,
+                pending_value: false,
+                names: lex::MemberNames::default(),
+            },
+        )
+    }
+}
+
+impl<S: Sink + ?Sized> ValueWriter for Writer<'_, S> {
+    fn write(&mut self, path: &ModelPath<'_>, event: Event<'_>) -> Result<(), ModelError> {
+        if self.failed {
+            return Err(ModelError::mismatch(path, "writer without a failed event"));
+        }
+        let result = self.event(path, event);
+        self.failed = result.is_err();
+        result
+    }
+
     fn finish(&mut self, path: &ModelPath<'_>) -> Result<(), ModelError> {
-        if self.started && self.frames.is_empty() {
+        if !self.failed && self.started && self.frames.is_empty() {
             Ok(())
         } else {
             Err(ModelError::mismatch(path, "complete JSON value"))

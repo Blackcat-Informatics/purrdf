@@ -310,6 +310,9 @@ trait Source {
     }
     /// The bytes already read, for the deterministic key-order check.
     fn consumed(&self) -> Option<&[u8]>;
+    fn borrows_input(&self) -> bool {
+        false
+    }
 }
 
 struct Slice<'a> {
@@ -348,6 +351,10 @@ impl Source for Slice<'_> {
 
     fn take(&mut self, len: u64, out: &mut Vec<u8>) -> Result<(), WalkError> {
         let extent = self.extent(len)?;
+        out.try_reserve(extent.len()).map_err(|cause| WalkError {
+            cause: DecodeCause::Inspection(cause),
+            offset: self.pos as u64,
+        })?;
         out.extend_from_slice(&self.bytes[extent.clone()]);
         self.pos = extent.end;
         Ok(())
@@ -355,6 +362,10 @@ impl Source for Slice<'_> {
 
     fn consumed(&self) -> Option<&[u8]> {
         Some(&self.bytes[..self.pos])
+    }
+
+    fn borrows_input(&self) -> bool {
+        true
     }
 }
 
@@ -440,6 +451,9 @@ trait DecodeOutput {
     type Array: Default;
     type Map: Default;
 
+    fn check(&mut self) -> Result<(), WalkError> {
+        Ok(())
+    }
     fn scalar(&mut self, value: Value, span: WalkSpan, depth: usize) -> Self::Item;
     fn push_array(&mut self, array: &mut Self::Array, item: Self::Item);
     fn push_map(&mut self, map: &mut Self::Map, key: Self::Item, value: Self::Item);
@@ -491,7 +505,7 @@ impl<F: FnMut(WalkSpan), const TRUSTED: bool, const WIDE: bool, const EXACT: boo
     SpanOutput<'_, F, TRUSTED, WIDE, EXACT>
 {
     fn record(&mut self, span: WalkSpan, depth: usize) {
-        if depth == self.depth {
+        if self.depth == depth {
             (self.visit)(span);
         }
     }
@@ -573,32 +587,41 @@ impl<S: Source, F: FnMut(WalkSpan), const EXACT: bool> DecodeString<S>
         depth: usize,
     ) -> Result<(), WalkError> {
         let text = major != super::head::BYTES;
-        if text && !(deterministic && source.consumed().is_some()) {
+        if text && !(source.borrows_input() || (deterministic && source.consumed().is_some())) {
             return string_value(self, source, major, length, deterministic, at, depth);
         }
-        string_chunks(
-            source,
-            major,
-            length,
-            deterministic,
-            at,
-            true,
-            |source, len, chunk_at| {
-                let start = source.offset() as usize;
-                source.skip_bytes(len)?;
-                if text {
-                    // Skipping established the full extent. The source keeps
-                    // exposing its original prefix through the current offset.
-                    let prefix = source.consumed().expect("the source retains its prefix");
-                    std::str::from_utf8(&prefix[start..])
-                        .map_err(|_| WalkError::new(DecodeErrorKind::InvalidUtf8, chunk_at))?;
-                }
-                Ok(())
-            },
-        )?;
+        validate_span_string(source, major, length, deterministic, at)?;
         self.record((at, source.offset()), depth);
         Ok(())
     }
+}
+
+fn validate_span_string<S: Source>(
+    source: &mut S,
+    major: u8,
+    length: Option<u64>,
+    deterministic: bool,
+    at: u64,
+) -> Result<(), WalkError> {
+    string_chunks(
+        source,
+        major,
+        length,
+        deterministic,
+        at,
+        true,
+        |source, len, chunk_at| {
+            let start = source.offset();
+            source.skip_bytes(len)?;
+            if major == super::head::TEXT {
+                // Skipping established the full extent in the source's original prefix.
+                let prefix = source.consumed().expect("the source retains its prefix");
+                std::str::from_utf8(&prefix[native_offset(start)..])
+                    .map_err(|_| WalkError::new(DecodeErrorKind::InvalidUtf8, chunk_at))?;
+            }
+            Ok(())
+        },
+    )
 }
 
 impl<S: Source, F: FnMut(WalkSpan), const WIDE: bool> DecodeString<S>
@@ -660,9 +683,8 @@ fn decode_item<S: Source>(
 /// Its records are provisional until this function returns Ok, because a later
 /// child can make the enclosing item malformed. The original input owns bytes.
 ///
-/// Retains only open-container state and the current primitive. The existing
-/// string decoder can still own one complete string; this does not yet provide
-/// a borrowed-string decoder or a complete GTS memory bound.
+/// Retains only open-container state. Slice-backed strings are validated in
+/// place without materializing their payloads.
 fn visit_prefix<const DETERMINISTIC: bool>(
     bytes: &[u8],
     limits: Limits,
@@ -693,6 +715,7 @@ fn attach_to<S: Source, B: DecodeOutput>(
 ) -> Result<Option<B::Item>, WalkError> {
     let mut item = Some(item);
     loop {
+        output.check()?;
         let completed = match open.last_mut() {
             None => return Ok(item),
             Some(Open::Tag { .. }) => true,
@@ -1411,6 +1434,126 @@ pub fn borrowed_prefix(
     ))
 }
 
+/// Indexed navigation through one admitted CBOR item.
+///
+/// The enclosing item is validated once. Only array and map extents are
+/// stored, so subsequent navigation does not rescan their descendants or
+/// retain one entry for every primitive value.
+#[derive(Debug)]
+pub struct CompoundIndex<'a> {
+    item: BorrowedItem<'a>,
+    spans: Vec<ItemSpan>,
+}
+
+impl<'a> CompoundIndex<'a> {
+    /// Validate the first item and record its compound extents.
+    ///
+    /// # Errors
+    /// Returns the original grammar, string, extent, or allocation failure.
+    pub fn prefix(input: &'a [u8], limits: Limits) -> Result<Self, DecodeError> {
+        let mut source = Slice {
+            bytes: input,
+            pos: 0,
+        };
+        let mut output = CompoundSpans::default();
+        decode_item_to(&mut source, limits, false, &mut output)?;
+        output.spans.sort_unstable();
+        Ok(Self {
+            item: BorrowedItem {
+                encoded: &input[..source.pos],
+                limits,
+            },
+            spans: output.spans,
+        })
+    }
+
+    /// The admitted enclosing item, excluding trailing input.
+    pub const fn item(&self) -> BorrowedItem<'a> {
+        self.item
+    }
+
+    /// Advance an admitted child cursor, using any matching known compound extent.
+    pub fn next_child(
+        &self,
+        children: &mut BorrowedChildren<'a>,
+    ) -> Option<Result<BorrowedItem<'a>, DecodeError>> {
+        if let Some(&head) = children.remaining.first()
+            && matches!(head >> 5, super::head::ARRAY | super::head::MAP)
+            && let Some(start) = (children.remaining.as_ptr() as usize)
+                .checked_sub(self.item.encoded.as_ptr() as usize)
+            && let Ok(index) = self.spans.binary_search_by_key(&start, |span| span.0)
+        {
+            let len = self.spans[index].1 - start;
+            if len <= children.remaining.len() {
+                return Some(Ok(children.advance(len)));
+            }
+        }
+        children.next()
+    }
+
+    /// Advance a map cursor while preserving key and value order.
+    pub fn next_entry(
+        &self,
+        entries: &mut BorrowedEntries<'a>,
+    ) -> Option<Result<(BorrowedItem<'a>, BorrowedItem<'a>), DecodeError>> {
+        next_entry(|| self.next_child(&mut entries.children))
+    }
+}
+
+#[derive(Default)]
+struct CompoundSpans {
+    spans: Vec<ItemSpan>,
+    failure: Option<WalkError>,
+}
+
+impl CompoundSpans {
+    fn remember(&mut self, span: WalkSpan) {
+        if let Err(cause) = self.spans.try_reserve(1) {
+            self.failure = Some(WalkError {
+                cause: DecodeCause::Inspection(cause),
+                offset: span.0,
+            });
+            return;
+        }
+        self.spans.push(native_span(span));
+    }
+}
+
+impl DecodeOutput for CompoundSpans {
+    type Item = ();
+    type Array = ();
+    type Map = ();
+
+    fn check(&mut self) -> Result<(), WalkError> {
+        self.failure.take().map_or(Ok(()), Err)
+    }
+
+    fn scalar(&mut self, _: Value, _: WalkSpan, _: usize) {}
+    fn push_array(&mut self, (): &mut (), (): ()) {}
+    fn push_map(&mut self, (): &mut (), (): (), (): ()) {}
+    fn array(&mut self, (): (), span: WalkSpan, _: usize) {
+        self.remember(span);
+    }
+    fn map(&mut self, (): (), span: WalkSpan, _: usize) {
+        self.remember(span);
+    }
+    fn tag(&mut self, _: u64, (): (), _: WalkSpan, _: usize) {}
+}
+
+impl DecodeString<Slice<'_>> for CompoundSpans {
+    fn string(
+        &mut self,
+        source: &mut Slice<'_>,
+        major: u8,
+        length: Option<u64>,
+        deterministic: bool,
+        at: u64,
+        _: usize,
+    ) -> Result<(), WalkError> {
+        validate_span_string(source, major, length, deterministic, at)
+    }
+}
+
 impl<'a> BorrowedItem<'a> {
     /// Borrow the chunks of an admitted byte string without flattening them.
     pub fn byte_chunks(self) -> Option<ByteChunks<'a>> {
@@ -1560,6 +1703,17 @@ pub struct BorrowedChildren<'a> {
     limits: Limits,
 }
 
+impl<'a> BorrowedChildren<'a> {
+    fn advance(&mut self, size: usize) -> BorrowedItem<'a> {
+        let (encoded, remaining) = self.remaining.split_at(size);
+        self.remaining = remaining;
+        BorrowedItem {
+            encoded,
+            limits: self.limits,
+        }
+    }
+}
+
 impl<'a> Iterator for BorrowedChildren<'a> {
     type Item = Result<BorrowedItem<'a>, DecodeError>;
 
@@ -1594,14 +1748,7 @@ impl<'a> Iterator for BorrowedChildren<'a> {
             },
         );
         match result {
-            Ok(()) => {
-                let (encoded, remaining) = self.remaining.split_at(source.pos);
-                self.remaining = remaining;
-                Some(Ok(BorrowedItem {
-                    encoded,
-                    limits: self.limits,
-                }))
-            }
+            Ok(()) => Some(Ok(self.advance(source.pos))),
             Err(error) => {
                 self.remaining = &[];
                 Some(Err(error.into()))
@@ -1630,20 +1777,20 @@ impl<'a> Iterator for BorrowedEntries<'a> {
     }
 
     fn next(&mut self) -> Option<Self::Item> {
-        let key = match self.children.next()? {
-            Ok(key) => key,
-            Err(error) => return Some(Err(error)),
-        };
-        let value = match self
-            .children
-            .next()
-            .expect("a checked map has a value for every key")
-        {
-            Ok(value) => value,
-            Err(error) => return Some(Err(error)),
-        };
-        Some(Ok((key, value)))
+        next_entry(|| self.children.next())
     }
+}
+
+fn next_entry<'a>(
+    mut child: impl FnMut() -> Option<Result<BorrowedItem<'a>, DecodeError>>,
+) -> Option<Result<(BorrowedItem<'a>, BorrowedItem<'a>), DecodeError>> {
+    let key = match child()? {
+        Ok(key) => key,
+        Err(error) => return Some(Err(error)),
+    };
+    // Checked map extents have an even number of direct children.
+    let value = child().expect("a checked map has a value for every key");
+    Some(value.map(|value| (key, value)))
 }
 
 impl std::iter::FusedIterator for BorrowedEntries<'_> {}

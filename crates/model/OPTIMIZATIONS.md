@@ -28,13 +28,17 @@
 
 ### Typed JSON and CBOR
 
-- JSON writes to the sink as events arrive. Reads and writes retain decoded
-  member identities only while an object is open. Reads borrow names and text
-  without escapes. Writes admit one retained copy per member name because the
-  event borrow ends before the next member.
-- CBOR validates source slices before borrowing strings. It buffers encoded
-  compound members to write definite lengths and order maps by their encoded
-  keys. Its output scratch grows with the compound's encoded size.
+- JSON writes to the sink as events arrive. Reads and writes use an admitted
+  ordered index for decoded names in each open object. Reads borrow unescaped
+  names and text, and check decoded length before allocating escaped text.
+  Writes admit one copy per member name because its event borrow ends before
+  the next member.
+- CBOR validates strings in place and retains a sparse array and map extent
+  index instead of traversing each nested subtree again. Definite text and
+  bytes still borrow the input. The writer links encoded pieces at compound
+  close and compares map keys across those pieces in byte order. An output
+  item is assembled once when ready to send to the sink. Scratch includes
+  the encoded pieces, their links and the contiguous sink buffer.
 
 ### Typed YAML
 

@@ -228,11 +228,51 @@ fn cbor_distinguishes_borrowed_text_and_bytes_and_preserves_nested_option() {
     assert!(
         matches!(read::<Cow<'_, str>>(&cbor, &[0x7f, 0x61, b'x', 0x61, b'y', 0xff]).unwrap(), Cow::Owned(value) if value == "xy")
     );
+    assert!(matches!(
+        read::<Cow<'_, [u8]>>(&cbor, &[0x5f, 0x41, 0xff, 0x41, 0x00, 0xff]).unwrap(),
+        Cow::Owned(value) if value == [0xff, 0x00]
+    ));
+    // Text chunks must each be UTF-8, even when their concatenation is valid.
+    assert!(read::<Cow<'_, str>>(&cbor, &[0x7f, 0x61, 0xc3, 0x61, 0xa9, 0xff]).is_err());
+    assert_eq!(
+        read::<Cow<'_, str>>(&cbor, &[0x7f, 0x62, 0xc3, 0xa9, 0xff]).unwrap(),
+        "é"
+    );
     let mut out = Vec::new();
     encode(&cbor, &Some(None::<()>), &mut out).unwrap();
     assert_eq!(out, [0x81, 0x80]);
     assert_eq!(read::<Option<Option<()>>>(&cbor, &out).unwrap(), Some(None));
     assert!(encode(&Json::default(), &Some(None::<()>), &mut Vec::new()).is_err());
+}
+
+#[test]
+fn cbor_typed_float_preserves_bits_outside_ordinary_validator_contract() {
+    use purrdf_lex::cbor::{DecodeErrorKind, Limits, validate_deterministic};
+
+    let codec = Cbor::default();
+    let nan = f32::from_bits(0xff81_0012);
+    let mut bytes = Vec::new();
+    encode(&codec, &nan, &mut bytes).unwrap();
+    assert_eq!(bytes, [0xfa, 0xff, 0x81, 0, 0x12]);
+    assert_eq!(
+        read::<f32>(&codec, &bytes).unwrap().to_bits(),
+        nan.to_bits()
+    );
+    assert!(matches!(
+        validate_deterministic(&bytes, Limits::DEFAULT)
+            .unwrap_err()
+            .kind(),
+        DecodeErrorKind::NotDeterministic(_)
+    ));
+
+    bytes.clear();
+    let finite = 1.25_f32;
+    encode(&codec, &finite, &mut bytes).unwrap();
+    validate_deterministic(&bytes, Limits::DEFAULT).unwrap();
+    assert_eq!(
+        read::<f32>(&codec, &bytes).unwrap().to_bits(),
+        finite.to_bits()
+    );
 }
 
 #[test]
@@ -298,4 +338,190 @@ fn cbor_map_order_uses_encoded_keys_and_never_stringifies_a_typed_key() {
         Some(Event::Scalar(Scalar::Bool(false)))
     );
     assert_eq!(reader.read(&root, ReadHint::End).unwrap(), Some(Event::End));
+}
+
+#[test]
+fn cbor_orders_compound_keys_by_their_complete_wire_bytes() {
+    let codec = Cbor::default();
+    let p = ModelPath::root();
+    let mut bytes = Vec::new();
+    let mut writer = codec.writer(&mut bytes).unwrap();
+    let compound = |kind, members| Event::Begin {
+        kind,
+        members: Some(members),
+    };
+    writer.write(&p, compound(Compound::Map, 2)).unwrap();
+    for (number, text, value) in [(1, "z", true), (0, "aa", false)] {
+        writer.write(&p, compound(Compound::Sequence, 2)).unwrap();
+        writer
+            .write(&p, Event::Scalar(Scalar::Unsigned(number)))
+            .unwrap();
+        writer
+            .write(&p, Event::Scalar(Scalar::Text(Cow::Borrowed(text))))
+            .unwrap();
+        writer.write(&p, Event::End).unwrap();
+        writer
+            .write(&p, Event::Scalar(Scalar::Bool(value)))
+            .unwrap();
+    }
+    writer.write(&p, Event::End).unwrap();
+    writer.finish(&p).unwrap();
+    // Bytewise order puts the longer encoded key first because its integer
+    // component sorts earlier. A length-first sort reverses these entries.
+    assert_eq!(
+        bytes,
+        [
+            0xa2, 0x82, 0, 0x62, b'a', b'a', 0xf4, 0x82, 1, 0x61, b'z', 0xf5
+        ]
+    );
+
+    let mut reader = codec.reader(&bytes).unwrap();
+    let hint = ReadHint::Value(Shape::Map {
+        key: u8::describe,
+        value: bool::describe,
+    });
+    assert!(matches!(
+        reader.read(&p, hint).unwrap(),
+        Some(Event::Begin {
+            kind: Compound::Map,
+            ..
+        })
+    ));
+    for (number, text, value) in [(0, "aa", false), (1, "z", true)] {
+        assert!(matches!(
+            reader.read(&p, ReadHint::Any).unwrap(),
+            Some(Event::Begin {
+                kind: Compound::Sequence,
+                ..
+            })
+        ));
+        assert_eq!(
+            reader.read(&p, ReadHint::Any).unwrap(),
+            Some(Event::Scalar(Scalar::Unsigned(number)))
+        );
+        assert_eq!(
+            reader.read(&p, ReadHint::Any).unwrap(),
+            Some(Event::Scalar(Scalar::Text(Cow::Borrowed(text))))
+        );
+        assert_eq!(reader.read(&p, ReadHint::Any).unwrap(), Some(Event::End));
+        assert_eq!(
+            reader.read(&p, ReadHint::Any).unwrap(),
+            Some(Event::Scalar(Scalar::Bool(value)))
+        );
+    }
+    assert_eq!(reader.read(&p, ReadHint::Any).unwrap(), Some(Event::End));
+}
+
+#[test]
+fn json_text_key_wrappers_end_before_the_sibling_value() {
+    let codec = Json::default();
+    let p = ModelPath::root();
+    let mut bytes = Vec::new();
+    let mut writer = codec.writer(&mut bytes).unwrap();
+    writer
+        .write(
+            &p,
+            Event::Begin {
+                kind: Compound::Map,
+                members: Some(1),
+            },
+        )
+        .unwrap();
+    let wrap = || Event::Begin {
+        kind: Compound::Newtype,
+        members: Some(1),
+    };
+    writer.write(&p, wrap()).unwrap();
+    writer.write(&p, wrap()).unwrap();
+    writer
+        .write(&p, Event::Scalar(Scalar::Text(Cow::Borrowed("id"))))
+        .unwrap();
+    writer.write(&p, Event::End).unwrap();
+    writer.write(&p, Event::End).unwrap();
+    writer.write(&p, Event::Scalar(Scalar::Bool(true))).unwrap();
+    writer.write(&p, Event::End).unwrap();
+    writer.finish(&p).unwrap();
+    assert_eq!(bytes, br#"{"id":true}"#);
+
+    let mut reader = codec.reader(&bytes).unwrap();
+    let map = ReadHint::Value(Shape::Map {
+        key: String::describe,
+        value: bool::describe,
+    });
+    let key = ReadHint::Value(Shape::Newtype(String::describe));
+    assert!(matches!(
+        reader.read(&p, map).unwrap(),
+        Some(Event::Begin {
+            kind: Compound::Map,
+            ..
+        })
+    ));
+    assert_eq!(reader.read(&p, key).unwrap(), Some(wrap()));
+    assert_eq!(reader.read(&p, key).unwrap(), Some(wrap()));
+    assert_eq!(
+        reader.read(&p, ReadHint::Value(Shape::Text)).unwrap(),
+        Some(Event::Scalar(Scalar::Text(Cow::Borrowed("id"))))
+    );
+    assert_eq!(reader.read(&p, ReadHint::Any).unwrap(), Some(Event::End));
+    assert_eq!(reader.read(&p, ReadHint::Any).unwrap(), Some(Event::End));
+    assert_eq!(
+        reader.read(&p, ReadHint::Any).unwrap(),
+        Some(Event::Scalar(Scalar::Bool(true)))
+    );
+    assert_eq!(reader.read(&p, ReadHint::Any).unwrap(), Some(Event::End));
+}
+
+#[test]
+fn json_sink_refusal_cannot_be_reported_as_complete_output() {
+    struct CloseRefusal {
+        refuse: bool,
+        accepted: Vec<u8>,
+    }
+    impl purrdf_model::Sink for CloseRefusal {
+        fn write_some(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if self.refuse && bytes == b"]" {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            self.accepted.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+    }
+    let codec = Json::default();
+    let p = ModelPath::root();
+    for refuse in [false, true] {
+        let mut sink = CloseRefusal {
+            refuse,
+            accepted: Vec::new(),
+        };
+        {
+            let mut writer = codec.writer(&mut sink).unwrap();
+            writer
+                .write(
+                    &p,
+                    Event::Begin {
+                        kind: Compound::Sequence,
+                        members: Some(0),
+                    },
+                )
+                .unwrap();
+            let closed = writer.write(&p, Event::End);
+            if refuse {
+                let error = closed.unwrap_err();
+                assert_eq!(
+                    error
+                        .source()
+                        .unwrap()
+                        .downcast_ref::<std::io::Error>()
+                        .unwrap()
+                        .kind(),
+                    std::io::ErrorKind::BrokenPipe,
+                );
+                assert!(writer.finish(&p).is_err());
+            } else {
+                closed.unwrap();
+                writer.finish(&p).unwrap();
+            }
+        }
+        assert_eq!(sink.accepted, if refuse { &b"["[..] } else { &b"[]"[..] });
+    }
 }

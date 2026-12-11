@@ -445,18 +445,40 @@ pub fn sort_encoded_map_keys<T>(
     sort_entries(entries, encoded_key)
 }
 
+/// Sort entries by a bytewise comparison of their complete encoded CBOR keys.
+///
+/// Accepts a comparison instead of a slice projection so a caller can keep
+/// a key in pieces. Equal keys retain their original order. The comparison
+/// must implement the same total byte order as [sort_encoded_map_keys].
+///
+/// # Errors
+/// Returns the original index-buffer reservation failure.
+pub fn sort_encoded_map_keys_by<T>(
+    entries: &mut [T],
+    compare: impl Fn(&T, &T) -> core::cmp::Ordering,
+) -> Result<(), TryReserveError> {
+    sort_entries_by(entries, compare)
+}
+
 /// Order equal encoded keys by their input position. The index array is the only sort scratch.
 fn sort_entries<T, K: Ord + ?Sized>(
     entries: &mut [T],
     key: impl Fn(&T) -> &K,
 ) -> Result<(), TryReserveError> {
-    if entries.is_sorted_by(|a, b| key(a) <= key(b)) {
+    sort_entries_by(entries, |a, b| key(a).cmp(key(b)))
+}
+
+fn sort_entries_by<T>(
+    entries: &mut [T],
+    compare: impl Fn(&T, &T) -> core::cmp::Ordering,
+) -> Result<(), TryReserveError> {
+    if entries.is_sorted_by(|a, b| !compare(a, b).is_gt()) {
         return Ok(());
     }
     let mut order = Vec::new();
     order.try_reserve_exact(entries.len())?;
     order.extend(0..entries.len());
-    order.sort_unstable_by(|&a, &b| key(&entries[a]).cmp(key(&entries[b])).then(a.cmp(&b)));
+    order.sort_unstable_by(|&a, &b| compare(&entries[a], &entries[b]).then(a.cmp(&b)));
     // order[destination] is the source. Apply each cycle once.
     for start in 0..order.len() {
         let mut position = start;

@@ -3,7 +3,7 @@
 
 //! The pull reader, and the tree, skip and occurrence readers built on it.
 
-use crate::allocation::{Admission, Memory, Resident, StorageError};
+use crate::allocation::{Admission, Memory, OrderedTable, Resident, StorageError};
 use std::borrow::Cow;
 
 use std::ops::Range;
@@ -189,18 +189,15 @@ impl<'a> Str<'a> {
 
 /// Decoded names already admitted for one JSON object.
 #[derive(Debug, Default)]
-pub struct MemberNames<'a>(Vec<Cow<'a, str>>);
+pub struct MemberNames<'a>(OrderedTable<Cow<'a, str>, ()>);
 
 impl<'a> MemberNames<'a> {
-    /// Bytes held by the retained names vector, exclusive of decoded text.
+    /// Bytes held by the name index, exclusive of decoded text.
     pub const fn table_storage_bytes(&self) -> usize {
-        self.0.capacity() * size_of::<Cow<'_, str>>()
-    }
-
-    fn position(&self, text: &str, at: usize) -> Result<usize, Error> {
-        match self.0.binary_search_by(|name| name.as_ref().cmp(text)) {
-            Ok(_) => Err(Error::new(ErrorKind::DuplicateMember, at)),
-            Err(index) => Ok(index),
+        match self.0.storage_bytes() {
+            Ok(bytes) => bytes,
+            // An allocated Vec already satisfies its physical array layout.
+            Err(_) => unreachable!(),
         }
     }
 
@@ -251,12 +248,25 @@ impl<'a> MemberNames<'a> {
         memory: &mut Memory<'_, S>,
         retain: impl FnOnce(&mut Memory<'_, S>) -> Result<Cow<'a, str>, StorageError>,
     ) -> Result<(), Error> {
-        let index = self.position(text, at)?;
         let storage = |cause| Error::new(ErrorKind::Storage(cause), at);
-        memory.reserve_for_push(&mut self.0).map_err(storage)?;
+        self.admit_name(text, at, memory)?;
         let retained = retain(memory).map_err(storage)?;
-        self.0.insert(index, retained);
+        self.0.insert(retained, (), memory).map_err(storage)?;
         Ok(())
+    }
+
+    fn admit_name<S: Admission + ?Sized>(
+        &mut self,
+        text: &str,
+        at: usize,
+        memory: &mut Memory<'_, S>,
+    ) -> Result<(), Error> {
+        if self.0.get_by(|name| text.cmp(name)).is_some() {
+            return Err(Error::new(ErrorKind::DuplicateMember, at));
+        }
+        self.0
+            .reserve_insert(memory)
+            .map_err(|cause| Error::new(ErrorKind::Storage(cause), at))
     }
 }
 
@@ -1230,21 +1240,15 @@ impl<'a> Reader<'a> {
                         };
                         let decoded = self.decoded_with_memory(raw, memory)?;
                         if let Some(names) = names {
-                            let index = match names.position(&decoded, raw.at - 1) {
-                                Ok(index) => index,
-                                Err(error) => {
-                                    release_text(decoded, memory)
-                                        .map_err(|error| self.error(ErrorKind::Storage(error)))?;
-                                    return Err(error);
-                                }
-                            };
-                            let required = names.0.len().checked_add(1).ok_or_else(|| {
-                                self.error(ErrorKind::Storage(StorageError::SizeOverflow))
-                            })?;
-                            memory
-                                .reserve(&mut names.0, required)
+                            if let Err(error) = names.admit_name(&decoded, raw.at - 1, memory) {
+                                release_text(decoded, memory)
+                                    .map_err(|error| self.error(ErrorKind::Storage(error)))?;
+                                return Err(error);
+                            }
+                            names
+                                .0
+                                .insert(decoded, (), memory)
                                 .map_err(|error| self.error(ErrorKind::Storage(error)))?;
-                            names.0.insert(index, decoded);
                         } else {
                             release_text(decoded, memory)
                                 .map_err(|error| self.error(ErrorKind::Storage(error)))?;
@@ -1288,17 +1292,22 @@ impl<'a> Reader<'a> {
         raw: Str<'a>,
         memory: &mut Memory<'_, S>,
     ) -> Result<Cow<'a, str>, Error> {
-        let decoded = raw.decode_with_memory(memory)?;
-        if decoded.len() > self.limits.max_string_bytes {
-            release_text(decoded, memory).map_err(|error| self.error(ErrorKind::Storage(error)))?;
-            return Err(Error::new(
-                ErrorKind::StringBytes {
-                    limit: self.limits.max_string_bytes,
-                },
-                raw.at,
-            ));
+        let limit = self.limits.max_string_bytes;
+        if raw.raw.len() <= limit {
+            return raw.decode_with_memory(memory);
         }
-        Ok(decoded)
+        let fault = |error: json_escape::JsonEscapeError| {
+            Error::new(ErrorKind::Escape(error.kind), raw.at + error.offset)
+        };
+        let size = if raw.escaped {
+            json_escape::decoded_len(raw.raw).map_err(fault)?
+        } else {
+            raw.raw.len()
+        };
+        if size > limit {
+            return Err(Error::new(ErrorKind::StringBytes { limit }, raw.at));
+        }
+        json_escape::unescape_measured_with_memory(raw.raw, size, memory).map_err(fault)
     }
 
     /// Require the document to be complete: only whitespace after the
@@ -1343,10 +1352,10 @@ fn release_names<S: Admission + ?Sized>(
     memory: &mut Memory<'_, S>,
 ) -> Result<(), StorageError> {
     if let Some(mut names) = names {
-        while let Some(name) = names.0.pop() {
+        while let Some((name, ())) = names.0.pop_first() {
             release_text(name, memory)?;
         }
-        memory.release_vec(names.0)?;
+        names.0.release(memory)?;
     }
     Ok(())
 }

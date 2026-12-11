@@ -494,11 +494,65 @@ pub fn unescape(body: &str) -> Result<Cow<'_, str>, JsonEscapeError> {
     unescape_with_memory(body, &mut Memory::new(&mut Resident))
 }
 
+/// Measure the exact decoded UTF-8 extent without retaining the decoded bytes.
+///
+/// # Errors
+/// Returns the first invalid escape and its offset.
+pub(crate) fn decoded_len(body: &str) -> Result<usize, JsonEscapeError> {
+    let mut length = 0;
+    if let Some(first) = body.as_bytes().iter().position(|&byte| byte == b'\\') {
+        walk_escaped(body, first, |text, _| {
+            // An escape's decoded UTF-8 is never longer than its wire spelling.
+            length += text.len();
+            Ok(())
+        })?;
+    } else {
+        length = body.len();
+    }
+    Ok(length)
+}
+
+fn walk_escaped(
+    body: &str,
+    first: usize,
+    mut visit: impl FnMut(&str, usize) -> Result<(), JsonEscapeError>,
+) -> Result<(), JsonEscapeError> {
+    let bytes = body.as_bytes();
+    visit(&body[..first], first)?;
+    let mut at = first;
+    loop {
+        let (decoded, width) = decode_escape(&bytes[at..]).map_err(|error| JsonEscapeError {
+            offset: at + error.offset,
+            ..error
+        })?;
+        visit(decoded.encode_utf8(&mut [0; 4]), at)?;
+        at += width;
+        // A backslash starts on a UTF-8 boundary, as does the end of an escape.
+        let run = bytes[at..]
+            .iter()
+            .position(|&byte| byte == b'\\')
+            .map_or(bytes.len(), |next| at + next);
+        visit(&body[at..run], at)?;
+        if run == bytes.len() {
+            return Ok(());
+        }
+        at = run;
+    }
+}
+
 /// Decode through the original caller's admission before creating escaped text.
 /// # Errors
 /// Returns the original escape defect or typed physical refusal.
 pub fn unescape_with_memory<'a, S: Admission + ?Sized>(
     body: &'a str,
+    memory: &mut Memory<'_, S>,
+) -> Result<Cow<'a, str>, JsonEscapeError> {
+    unescape_measured_with_memory(body, body.len(), memory)
+}
+
+pub(crate) fn unescape_measured_with_memory<'a, S: Admission + ?Sized>(
+    body: &'a str,
+    capacity: usize,
     memory: &mut Memory<'_, S>,
 ) -> Result<Cow<'a, str>, JsonEscapeError> {
     let bytes = body.as_bytes();
@@ -507,38 +561,13 @@ pub fn unescape_with_memory<'a, S: Admission + ?Sized>(
     };
     let mut out = String::new();
     memory
-        .reserve_string(&mut out, body.len())
+        .reserve_string(&mut out, capacity)
         .map_err(|error| JsonEscapeError::at(JsonEscapeErrorKind::Storage(error), first))?;
-    let result: Result<(), JsonEscapeError> = (|| {
+    let result = walk_escaped(body, first, |text, at| {
         memory
-            .push_str(&mut out, &body[..first])
-            .map_err(|error| JsonEscapeError::at(JsonEscapeErrorKind::Storage(error), first))?;
-        let mut at = first;
-        loop {
-            let (decoded, width) =
-                decode_escape(&bytes[at..]).map_err(|error| JsonEscapeError {
-                    offset: at + error.offset,
-                    ..error
-                })?;
-            memory
-                .push_char(&mut out, decoded)
-                .map_err(|error| JsonEscapeError::at(JsonEscapeErrorKind::Storage(error), at))?;
-            at += width;
-            // The run up to the next backslash is copied whole; a backslash is
-            // ASCII, so both ends are `char` boundaries.
-            let run = bytes[at..]
-                .iter()
-                .position(|&b| b == b'\\')
-                .map_or(bytes.len(), |next| at + next);
-            memory
-                .push_str(&mut out, &body[at..run])
-                .map_err(|error| JsonEscapeError::at(JsonEscapeErrorKind::Storage(error), at))?;
-            if run == bytes.len() {
-                return Ok(());
-            }
-            at = run;
-        }
-    })();
+            .push_str(&mut out, text)
+            .map_err(|error| JsonEscapeError::at(JsonEscapeErrorKind::Storage(error), at))
+    });
     match result {
         Ok(()) => Ok(Cow::Owned(out)),
         Err(error) => {
