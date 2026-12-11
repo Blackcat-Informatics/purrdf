@@ -939,6 +939,14 @@ criterion = "a"
 anchor = "purrdf_core::canonical_labelling::lines::push_bytes"
 reason = "The canonical labelling's line encoding writes bytes(b) behind a big-endian u64 length, as its definition requires so that integers compare numerically bytewise; the encoding enters every certificate, component identity and line digest, so the little-endian workspace frame would change published values."
 
+[[job.variant]]
+symbol = "purrdf_model::cbor::string"
+file = "crates/model/src/cbor.rs"
+detector = "forbidden"
+criterion = "a"
+anchor = "purrdf_lex::cbor::head::with_encoded_head"
+reason = "CBOR byte and text strings use the shortest major-type head before the payload. Its variable-width argument is not a fixed little-endian length frame."
+
 [[job]]
 id = "le-bytes"
 summary = "Fixed-width little-endian integers read from and written into byte buffers at an offset, bounds-checked"
@@ -1915,6 +1923,16 @@ enforced = true
 constants = []
 fingerprints = []
 names = []
+
+[[distinct]]
+members = [
+    "purrdf_conformance_kit::outcome::Observation::from_json",
+    "purrdf_conformance_kit::outcome::Record::from_json",
+]
+kind = "shim"
+criterion = "a"
+anchor = "purrdf_conformance_kit::outcome::json::input::decode"
+reason = "Both public types implement FromJson with their respective result types. Each forwards to one declaration-ordered decoder for native field errors."
 
 [[distinct]]
 members = [

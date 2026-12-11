@@ -87,11 +87,11 @@ mod value;
 mod write;
 
 pub use error::{Error, ErrorKind};
-pub use number::{Decimal, Exponent, Number};
+pub use number::{Decimal, Exponent, Number, NumberRef};
 pub use output::OutputLayout;
 pub use read::{
-    Event, Kind, Limits, Occurrence, ReadObserver, Reader, Str, occurrences, read, read_slice,
-    read_with,
+    Event, Kind, Limits, MemberNames, Occurrence, ReadObserver, Reader, Str, occurrences, read,
+    read_slice, read_with,
 };
 pub use value::{Object, Value};
 pub use write::{

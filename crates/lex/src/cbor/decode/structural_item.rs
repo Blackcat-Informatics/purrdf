@@ -148,6 +148,11 @@ impl<'a> StructuralItem<'a> {
             .map_err(Into::into)
     }
 
+    /// The float as a 32-bit float if every bit survives conversion.
+    pub fn exact_float32(self) -> Option<f32> {
+        super::super::encode::exact_float32(f64::from_bits(self.float_bits()?))
+    }
+
     /// The float widened to 64 bits, preserving the sign and payload of every NaN.
     pub fn float_bits(self) -> Option<u64> {
         let mut encoded = self.encoded();
