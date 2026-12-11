@@ -553,9 +553,10 @@ impl Reader<'_> {
                         break;
                     }
                     if byte == b' ' {
+                        let bytes = self.text.as_bytes();
                         let date_separator = self.at == start + 10
-                            && self.text.as_bytes().get(start + 4) == Some(&b'-')
-                            && self.text.as_bytes().get(self.at + 3) == Some(&b':');
+                            && has_temporal_prefix(&bytes[start..self.at], 4, b'-')
+                            && bytes.get(self.at + 3) == Some(&b':');
                         if !date_separator {
                             break;
                         }
@@ -567,13 +568,13 @@ impl Reader<'_> {
                     self.at += scalar.len_utf8();
                 }
                 let raw = &self.text[start..self.at];
-                let value = if raw.as_bytes().get(4) == Some(&b'-')
-                    || raw.as_bytes().get(2) == Some(&b':')
-                {
-                    temporal(raw, &mut Memory::new(&mut Resident))?
-                } else {
-                    atom(raw)
-                };
+                let bytes = raw.as_bytes();
+                let value =
+                    if has_temporal_prefix(bytes, 4, b'-') || has_temporal_prefix(bytes, 2, b':') {
+                        temporal(raw, &mut Memory::new(&mut Resident))?
+                    } else {
+                        atom(raw)
+                    };
                 let scalar = value.ok_or_else(|| TomlError::Syntax {
                     location: self.location(),
                     expected: "a TOML scalar value",
@@ -628,6 +629,10 @@ impl Reader<'_> {
         }
         Ok(root)
     }
+}
+
+fn has_temporal_prefix(bytes: &[u8], digits: usize, separator: u8) -> bool {
+    bytes.get(digits) == Some(&separator) && bytes[..digits].iter().all(u8::is_ascii_digit)
 }
 
 fn digit_group(text: &str, radix: u32) -> bool {

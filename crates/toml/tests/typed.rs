@@ -69,6 +69,7 @@ record!(Server { tags: Vec<String> => "quoted.key", empty: Empty => "empty", job
 record!(Job {
     name: String => "name",
     count: u16 => "count",
+    rate: f64 => "rate",
     at: OffsetDateTime => "at",
     local: LocalDateTime => "local",
     date: LocalDate => "date",
@@ -89,6 +90,7 @@ server.empty = {}
 [[server.jobs]]
 name = "daily"
 count = 2
+rate = 0.00000000012
 at = 1979-05-27T07:32:00.123456789123-07:00
 local = 1979-05-27 07:32:00.123456789123
 date = 1979-05-27
@@ -97,6 +99,7 @@ clock = 07:32
 [[server.jobs]]
 name = "weekly"
 count = 1
+rate = 0.5
 at = 2001-02-03T04:05:06Z
 local = 2001-02-03T04:05:06.700
 date = 2001-02-03
@@ -153,6 +156,7 @@ fn fresh_toml_round_trips_nested_configuration_and_exact_temporal_kinds() {
         panic!("both authored tables belong to the array");
     };
     assert_eq!((first.name.as_str(), first.count), ("daily", 2));
+    assert_eq!(first.rate, 1.2e-10);
     assert_eq!(second.name, "weekly");
     assert_eq!(first.at.as_str(), "1979-05-27T07:32:00.123456789123-07:00");
     assert_eq!(first.local.as_str(), "1979-05-27 07:32:00.123456789123");
@@ -166,7 +170,9 @@ fn fresh_toml_round_trips_nested_configuration_and_exact_temporal_kinds() {
     assert!(text.contains("\"server\".\"empty\" = {}"));
     assert_eq!(text.matches("[[\"server\".\"jobs\"]]").count(), 2);
     assert!(!text.contains("\"note\""));
-    assert_eq!(decode::<Config>(&codec, &output, LIMITS).unwrap(), config);
+    let reread = decode::<Config>(&codec, &output, LIMITS)
+        .unwrap_or_else(|error| panic!("{error:?} when decoding generated TOML:\n{text}"));
+    assert_eq!(reread, config);
 
     let mut another = Vec::new();
     encode(&codec, &config, &mut another).unwrap();
