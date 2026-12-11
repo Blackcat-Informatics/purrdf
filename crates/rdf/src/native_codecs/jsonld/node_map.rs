@@ -1218,6 +1218,7 @@ mod tests {
         let mut memory = Memory::new(&mut ceiling);
         let mut walk = Walk {
             memory: &mut memory,
+            census: None,
             graphs: Vec::new(),
             nodes: Vec::new(),
             index: HashTable::new(),
