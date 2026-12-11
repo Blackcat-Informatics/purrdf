@@ -425,6 +425,11 @@ impl<'a> SyntaxArena<'a> {
     pub fn node(&self, id: NodeId) -> Option<&SyntaxNode> {
         self.nodes.get(id.0)
     }
+    /// Follow the admitted acyclic aliases to the original occurrence.
+    /// An out-of-range handle is refused.
+    pub fn resolve_alias(&self, id: NodeId) -> Option<NodeId> {
+        super::project::target_id(&self.nodes, id)
+    }
     /// Occurrences in grammar-completion order, with stable local handles.
     pub fn nodes(&self) -> impl Iterator<Item = (NodeId, &SyntaxNode)> {
         self.nodes
@@ -913,9 +918,23 @@ pub fn read_syntax_stream_with(
     limits: SyntaxStreamLimits,
     policy: SyntaxKeyPolicy,
 ) -> Result<SyntaxStream<'_>, Error> {
-    let (parser_limits, mut builder) = prepare(source, limits.syntax)?;
+    read_syntax_stream_located(source, limits, policy).map_err(|(_, error)| error)
+}
+
+/// Read a syntax stream and keep the one-based document ordinal of a refusal.
+///
+/// # Errors
+/// Returns the native positioned failure and the document attempt that
+/// encountered it. A stream-wide admission failure can have no ordinal.
+pub fn read_syntax_stream_located(
+    source: &str,
+    limits: SyntaxStreamLimits,
+    policy: SyntaxKeyPolicy,
+) -> Result<SyntaxStream<'_>, (Option<usize>, Error)> {
+    let (parser_limits, mut builder) =
+        prepare(source, limits.syntax).map_err(|error| (None, error))?;
     builder.key_policy = policy;
-    let (documents, builder) = read::parse_stream(
+    let (documents, builder) = read::parse_stream_located(
         source,
         parser_limits,
         builder,
@@ -927,10 +946,11 @@ pub fn read_syntax_stream_with(
             start_marker: boundary.start_marker,
             end_marker: boundary.end_marker,
         },
-    )?;
+    )
+    .map_err(|(document, error)| (Some(document), error))?;
     let arena = builder
         .finish(&documents)
-        .map_err(|(kind, at)| Error::new(source, kind, at))?;
+        .map_err(|(kind, at)| (None, Error::new(source, kind, at)))?;
     Ok(SyntaxStream { documents, arena })
 }
 
