@@ -4,8 +4,8 @@
 use std::borrow::Cow;
 
 use purrdf_core::{
-    DatasetView, GraphMatch, GraphSelector, RdfDataset, RdfDatasetBuilder, RecordKind,
-    RecordValues, TermId, TermValue,
+    DatasetView, GraphMatch, GraphSelector, QuadIds, RdfDataset, RdfDatasetBuilder, RecordKind,
+    RecordValues, TermId, TermRef, TermValue,
     backend::TermFactory,
     collections::{ListVocab, try_build_rdf_list},
 };
@@ -90,7 +90,7 @@ pub fn write_resource<T: ResourceModel>(
     let class = builder.intern_iri(mapping.class())?;
     builder.push_quad(subject, type_predicate, class, graph)?;
 
-    write_statements(
+    let assertions = write_statements(
         &mut builder,
         statements,
         mapping,
@@ -127,7 +127,7 @@ pub fn write_resource<T: ResourceModel>(
     let dataset = builder
         .validate_with_memory(&mut memory)?
         .freeze_with_memory(&mut memory)?;
-    check_assertions(&dataset, statements, graph_value)?;
+    check_assertions(&dataset, &assertions)?;
     Ok(dataset)
 }
 
@@ -213,33 +213,23 @@ fn intern_list_vocabulary(
     })
 }
 
-fn check_assertions(
-    dataset: &RdfDataset,
-    statements: &StatementLayer,
-    graph: Option<&TermValue>,
-) -> Result<(), Fault> {
-    if statements.reifications.is_empty() {
-        return Ok(());
-    }
-    let lookup = |value: &TermValue| {
-        dataset.term_id_by_value(value).ok_or(Fault::Mapping(
-            "native construction lost a term of a reification",
-        ))
-    };
-    let graph = match graph {
-        Some(term) => GraphMatch::Named(lookup(term)?),
-        None => GraphMatch::Default,
-    };
-    for (binding, reification) in statements.reifications.iter().enumerate() {
-        let (s, p, o) = target(&reification.binding)?;
+struct StagedAssertion {
+    target: QuadIds,
+    asserted: bool,
+}
+
+fn check_assertions(dataset: &RdfDataset, assertions: &[StagedAssertion]) -> Result<(), Fault> {
+    for (binding, staged) in assertions.iter().enumerate() {
+        let QuadIds { s, p, o, g } = staged.target;
+        let graph = g.map_or(GraphMatch::Default, GraphMatch::Named);
         let actual = dataset
-            .quads_for_subject_predicate(lookup(s)?, lookup(p)?, Some(lookup(o)?), graph)
+            .quads_for_subject_predicate(s, p, Some(o), graph)
             .next()
             .is_some();
-        if reification.asserted != actual {
+        if staged.asserted != actual {
             return Err(Fault::AssertionStatus {
                 binding,
-                supplied: reification.asserted,
+                supplied: staged.asserted,
                 actual,
             });
         }
@@ -344,10 +334,28 @@ fn write_statements(
     mapping: &Mapping<'_>,
     subject: &TermValue,
     graph: Option<&TermValue>,
-) -> Result<(), Fault> {
+) -> Result<Vec<StagedAssertion>, Fault> {
+    let mut assertions = Vec::new();
     for reification in &statements.reifications {
         validate_binding(&reification.binding, statements, mapping, subject, graph)?;
-        builder.push_record(&reification.binding)?;
+        let binding = builder.push_record_with_ids(&reification.binding)?;
+        let TermRef::Triple { s, p, o } = builder.resolve(binding.o) else {
+            return Err(Fault::Mapping(
+                "admitted reifier target must be a triple term",
+            ));
+        };
+        push(
+            &mut assertions,
+            StagedAssertion {
+                target: QuadIds {
+                    s,
+                    p,
+                    o,
+                    g: binding.g,
+                },
+                asserted: reification.asserted,
+            },
+        )?;
     }
     for annotation in &statements.annotations {
         if annotation.kind != RecordKind::Annotation
@@ -363,7 +371,7 @@ fn write_statements(
         }
         builder.push_record(annotation)?;
     }
-    Ok(())
+    Ok(assertions)
 }
 
 impl ResourceWriter<'_> {

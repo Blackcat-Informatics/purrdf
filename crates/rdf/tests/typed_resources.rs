@@ -243,6 +243,58 @@ fn typed_resource_and_statement_layer_survive_trig_without_asserting_the_quote()
     check_statements(&after.statements);
 }
 
+#[test]
+fn quoted_nested_assertion_is_checked_in_its_exact_graph() {
+    let ds = source(
+        r"
+        ex:g {
+            ex:a a ex:Resource ; ex:score 5 ; ex:members () ;
+                ex:terms <<( ex:b ex:p ex:c )>> .
+            ex:observed rdf:reifies <<( ex:a ex:terms <<( ex:b ex:p ex:c )>> )>> .
+            ex:quoted rdf:reifies <<( ex:a ex:terms <<( ex:c ex:p ex:b )>> )>> .
+        }
+        ex:h { ex:a ex:terms <<( ex:c ex:p ex:b )>> . }
+    ",
+    );
+    let mapping = Mapping::new(CLASS, RICH_FIELDS).unwrap();
+    let reference = ResourceRef::<Rich>::new(iri(A), named(G)).unwrap();
+    let mut read = reference.follow(&ds, &mapping).unwrap().unwrap();
+    let write = |read: &ReadResource<Rich>| {
+        write_resource(
+            &mapping,
+            &reference,
+            &read.value,
+            &read.statements,
+            |_, _| unreachable!(),
+        )
+    };
+    let written = write(&read).unwrap();
+    let reread = reference.follow(&written, &mapping).unwrap().unwrap();
+    let original = &read.statements.reifications;
+    let rebuilt = &reread.statements.reifications;
+    assert_eq!(original.len(), 2);
+    assert_eq!(rebuilt.len(), original.len());
+    for (expected, actual) in original.iter().zip(rebuilt) {
+        assert_eq!(actual.binding, expected.binding);
+        assert_eq!(actual.binding.quad.g, Some(iri(G)));
+        assert_eq!(
+            actual.asserted,
+            expected.binding.quad.s == iri("https://example.org/observed")
+        );
+    }
+
+    for index in 0..read.statements.reifications.len() {
+        let actual = read.statements.reifications[index].asserted;
+        read.statements.reifications[index].asserted = !actual;
+        assert!(matches!(
+            write(&read),
+            Err(Fault::AssertionStatus { binding, supplied, actual: found })
+                if binding == index && found == actual && supplied != actual
+        ));
+        read.statements.reifications[index].asserted = actual;
+    }
+}
+
 fn check_assertion_refusals(
     mapping: &Mapping<'_>,
     resource: &ResourceRef<Rich>,

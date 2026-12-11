@@ -211,7 +211,8 @@ default graph*, the read view uses the dedicated three-way `GraphMatch` enum, wh
 is deliberately exhaustive (a quad's graph is either the default or exactly one
 named graph). Ordinary pattern iterators retain their infallible shape.
 `quads_for_subject_predicate` uses the resident dataset's frozen subject and
-predicate prefix instead of warming a lazy permutation. The
+predicate prefix or an already initialized graph-leading prefix without
+warming a lazy permutation. The
 `try_reifier_quads_for_components` probe reports a local storage refusal if
 opening the resident component range cannot allocate its index. A lazy backend
 whose read can fail implements `FallibleDatasetView`. Its iterators stop at the

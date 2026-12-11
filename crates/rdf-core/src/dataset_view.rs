@@ -1124,8 +1124,9 @@ pub trait DatasetView {
     /// Ordinary rows with a bound subject and predicate. An optional object
     /// and the graph scope restrict that prefix further.
     ///
-    /// The resident implementation uses frozen SPOG storage without allocating
-    /// a lazy permutation. Other views use their ordinary pattern probe,
+    /// The resident implementation searches frozen SPOG storage or an already
+    /// initialized graph-leading prefix without allocating an index. Other views
+    /// use their ordinary pattern probe,
     /// including its normal `checked_read` error reporting.
     fn quads_for_subject_predicate(
         &self,

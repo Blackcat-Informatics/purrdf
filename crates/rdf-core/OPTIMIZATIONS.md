@@ -53,8 +53,9 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   an `Admission`, so a caller can refuse growth with a typed error
   (`StorageError`, or `NativeBuildError` from `freeze_with_memory`).
 - **Bound subject and predicate reads.** `DatasetView::quads_for_subject_predicate`
-  uses the resident dataset's frozen SPOG prefix, without initializing a
-  secondary index. `try_reifier_quads_for_components` exposes a resident
+  uses the resident dataset's frozen SPOG prefix or a warm graph-leading
+  prefix, without initializing a secondary index. `try_reifier_quads_for_components`
+  exposes a resident
   reifier index allocation refusal separately from an operational view error.
 - **Prepared canonical state.** `prepare_canon_view(view, request, &mut control)`
   returns a `PreparedCanon`; `try_canonicalize_prepared_view`,

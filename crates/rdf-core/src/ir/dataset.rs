@@ -1738,18 +1738,23 @@ impl RdfDataset {
         object: Option<TermId>,
         graph: GraphMatch,
     ) -> impl Iterator<Item = QuadIds> + '_ {
-        let prefix = if object.is_none() {
-            2
-        } else if matches!(graph, GraphMatch::Any) {
-            3
-        } else {
-            4
+        let exact_graph = !matches!(graph, GraphMatch::Any);
+        let (perm, prefix) = match (object, exact_graph) {
+            (None, true) if self.indexes.gspo.get().is_some() => (QuadPermutation::Gspo, 3),
+            (None, _) => (QuadPermutation::Spog, 2),
+            (Some(_), false) => (QuadPermutation::Spog, 3),
+            (Some(_), true) => (QuadPermutation::Spog, 4),
         };
-        let plan = QuadProbePlan {
-            perm: QuadPermutation::Spog,
-            prefix,
+        let plan = QuadProbePlan { perm, prefix };
+        let s = Some(subject);
+        let p = Some(predicate);
+        // A present GSPO index stays initialized for this immutable dataset.
+        let (_, lo, hi) = self.candidate_run(&plan, s, p, object, graph);
+        let access = match perm {
+            QuadPermutation::Spog => QuadCandidateAccess::Sequential,
+            _ => QuadCandidateAccess::Permuted(perm),
         };
-        self.quads_for_pattern_with_plan(&plan, Some(subject), Some(predicate), object, graph)
+        self.quads_matching(access, lo, hi, QuadKey::new(s, p, object, graph))
     }
 
     /// Open an owned, lazy cursor over quads matching `(s, p, o, g)`.
@@ -1786,9 +1791,17 @@ impl RdfDataset {
         g: GraphMatch,
     ) -> impl Iterator<Item = QuadIds> + '_ + use<'_> {
         let (access, lo, hi) = self.candidate_access(plan, s, p, o, g);
-        // The same predicate the linear-scan default applies (dataset_view.rs),
-        // as masked word comparisons.
-        let key = QuadKey::new(s, p, o, g);
+        self.quads_matching(access, lo, hi, QuadKey::new(s, p, o, g))
+    }
+
+    // Both prefix probes and planned searches apply the same residual mask.
+    fn quads_matching(
+        &self,
+        access: QuadCandidateAccess,
+        lo: usize,
+        hi: usize,
+        key: QuadKey,
+    ) -> impl Iterator<Item = QuadIds> + '_ {
         let matches = match access {
             QuadCandidateAccess::Sequential => {
                 QuadMatches::Scan(ScanMatches::new(&self.quads[lo..hi], key))
