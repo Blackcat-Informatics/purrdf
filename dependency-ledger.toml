@@ -195,10 +195,16 @@ holder = "wasm-bindgen"
 metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
 
 [packages.capnp]
-category = "format"
-reason = "Native Cap’n Proto reader and builder support only at the publishable RDF message boundary"
+category = "spec-codec"
+reason = "Cap’n Proto readers and builders for the RDF message boundary and the isolated schema compiler"
 distinct = "Cap’n Proto 64-bit word layout, pointer bounds and generated Rust accessors"
 metrics = { direct = true, exclusive_closure = 2, release = true, wasm = true, build_script = false, proc_macro = false }
+
+[packages.capnpc]
+category = "binding"
+reason = "Generate Rust readers and builders from the Cap’n Proto schemas in the isolated host tool"
+distinct = "The RDF adapter consumes checked-in Rust bindings and does not implement schema compilation"
+metrics = { direct = true, exclusive_closure = 3, release = false, wasm = false, build_script = false, proc_macro = false }
 
 [packages.cc]
 category = "transitive:libfuzzer-sys"
