@@ -106,12 +106,13 @@ pub use writer::{
     AppendOutcome, CanonicalBlob, CheckedAppend, CheckedAppendError, CoSignError, Compaction,
     CompactionOutcome, CompactionStop, CompositeSigning, CompressionLevelError, ContainerBlob,
     ContainerExportCommits, ContainerWriteError, DisplacedAppend, FilesAppendError, FilesBlob,
-    FilesWriteProblem, FrameCompression, FramePosition, LiveLine, LiveTerm, PackMember,
-    PackWritten, SegmentWriteError, SegmentWriter, SignatureWriteError, TermHandle, TermTableBound,
-    append_checked, append_checked_with, append_container_export, append_cosigned_commit,
-    append_cosigned_commit_with_mode, append_files_segment, compact, compact_segment, compact_with,
-    rdf_segment_bytes, write_canonical_segment, write_indexed_rdf_segment,
-    write_live_indexed_rdf_segment, write_rdf_segment,
+    FilesWriteProblem, FrameCompression, FramePosition, LiveLine, LiveTerm, OrphanClose,
+    OrphanCloseError, PackMember, PackWritten, SegmentWriteError, SegmentWriter,
+    SignatureWriteError, TermHandle, TermTableBound, append_checked, append_checked_with,
+    append_container_export, append_cosigned_commit, append_cosigned_commit_with_mode,
+    append_files_segment, close_orphan, compact, compact_segment, compact_with, rdf_segment_bytes,
+    write_canonical_segment, write_indexed_rdf_segment, write_live_indexed_rdf_segment,
+    write_rdf_segment,
 };
 
 /// The reason a wire value violates the GTS v2 grammar.
