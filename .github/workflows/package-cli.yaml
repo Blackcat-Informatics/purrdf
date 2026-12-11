@@ -1,0 +1,129 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+name: Qualify Linux CLI packages
+
+on:
+  workflow_call:
+    inputs:
+      source_sha:
+        type: string
+        required: true
+      release_tag:
+        type: string
+        required: true
+  pull_request:
+    paths:
+      - '.github/workflows/package-cli.yaml'
+      - '.github/workflows/release-cargo.yaml'
+      - '.github/release-downloads.tsv'
+      - '.github/actions/verified-rust-standalone/**'
+      - 'LICENSING.md'
+      - 'license-inventory.toml'
+      - 'scripts/release-cli-platforms.tsv'
+      - 'scripts/package-release-cli.rs'
+      - 'scripts/package-licenses.py'
+      - 'scripts/check-release-notes.py'
+      - 'scripts/publish-github-release.py'
+      - 'scripts/test_github_release.py'
+      - 'scripts/release-assets-*.fixture'
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: 1.100.1
+
+jobs:
+  package:
+    name: Build installable Linux CLI (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Install the runner's signed native packaging and musl tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools rpm cpio bzip2 binutils
+      - name: Install the verified Rust standalone runtime
+        uses: ./.github/actions/verified-rust-standalone
+        with:
+          target: ${{ matrix.target }}
+      - name: Verify the exact package inventory admission rule
+        run: |
+          rustc --edition 2024 -D warnings --test scripts/package-release-cli.rs -o "$RUNNER_TEMP/package-release-cli-test"
+          "$RUNNER_TEMP/package-release-cli-test"
+      - name: Build the portable static release CLI
+        env:
+          TARGET: ${{ matrix.target }}
+          RELEASE_SHA: ${{ inputs.source_sha || github.sha }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
+          test -f Cargo.lock
+          version=$(cargo metadata --offline --locked --no-deps --format-version 1 |
+            jq -er '.packages[] | select(.name == "purrdf-cli") | .version')
+          [[ -z "$RELEASE_TAG" || "$RELEASE_TAG" == "rust-v$version" ]]
+          printf 'PURRDF_CLI_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
+          # Select the system musl libc. The verified Rust sysroot supplies
+          # the matching static unwind archive but not the C startup files.
+          mkdir -p target/cli-link
+          cp "$(rustc --print target-libdir --target "$TARGET")/self-contained/libunwind.a" target/cli-link/
+          export RUSTFLAGS="-C linker=musl-gcc -C link-self-contained=no -C link-arg=-static -L native=$PWD/target/cli-link"
+          # release-download: cargo-cli-dependencies
+          cargo fetch --locked
+          cargo build --offline --locked --release --target "$TARGET" -p purrdf-cli --bin purrdf
+      - name: Assemble and verify the supported package formats
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          umask 022
+          notices=target/cli-recipient/licenses
+          python3 scripts/package-licenses.py --write --profile cli --recipient-root target/cli-recipient
+          python3 scripts/package-licenses.py --runtime-dir "$notices/runtime"
+          install -D -m 644 /usr/share/doc/musl/copyright "$notices/musl/COPYRIGHT"
+          rustc --edition 2024 -D warnings scripts/package-release-cli.rs -o target/package-release-cli
+          target/package-release-cli "$PURRDF_CLI_VERSION" "$TARGET" "target/$TARGET/release/purrdf" \
+            "$notices" target/cli-dist "$(git show -s --format=%ct HEAD)"
+      - name: Verify native package install and remove in isolated roots
+        run: |
+          set -euo pipefail
+          deb_root="$RUNNER_TEMP/purrdf-deb-root"
+          rpm_root="$RUNNER_TEMP/purrdf-rpm-root"
+          mkdir -p "$deb_root" "$rpm_root"
+          sudo dpkg --root="$deb_root" -i target/cli-dist/purrdf_*.deb
+          sudo rpm --root "$rpm_root" -i target/cli-dist/purrdf-*.rpm
+          printf '%s\n' '@prefix ex: <http://example.org/> .' 'ex:alice ex:knows ex:bob .' > "$RUNNER_TEMP/probe.ttl"
+          printf '%s\n' '<http://example.org/alice> <http://example.org/knows> <http://example.org/bob> .' > "$RUNNER_TEMP/expected.nt"
+          for root in "$deb_root" "$rpm_root"; do
+            test "$("$root/usr/bin/purrdf" --version)" = "purrdf $PURRDF_CLI_VERSION"
+            "$root/usr/bin/purrdf" convert --from ttl --to nt "$RUNNER_TEMP/probe.ttl" - > "$RUNNER_TEMP/installed.nt"
+            cmp "$RUNNER_TEMP/expected.nt" "$RUNNER_TEMP/installed.nt"
+            diff -r target/cli-recipient/licenses "$root/usr/share/licenses/purrdf"
+          done
+          sudo dpkg --root="$deb_root" --purge purrdf
+          sudo rpm --root "$rpm_root" -e purrdf
+          test ! -e "$deb_root/usr/bin/purrdf"
+          test ! -e "$rpm_root/usr/bin/purrdf"
+      - name: Upload verified CLI packages
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: cli-dist-${{ matrix.target }}
+          if-no-files-found: error
+          path: |
+            target/cli-dist/purrdf_*.deb
+            target/cli-dist/purrdf-*.rpm
+            target/cli-dist/purrdf-cli-*.bz2

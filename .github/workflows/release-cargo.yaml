@@ -232,10 +232,20 @@ jobs:
             -p purrdf-wasm --lib
           test -s target/wasm32-unknown-unknown/release/purrdf_wasm.wasm
 
+  cli:
+    if: github.event_name == 'push'
+    needs: source
+    uses: ./.github/workflows/package-cli.yaml
+    permissions:
+      contents: read
+    with:
+      source_sha: ${{ needs.source.outputs.sha }}
+      release_tag: ${{ needs.source.outputs.tag }}
+
   prepare:
     name: Prepare audited artifacts
     if: github.event_name == 'push'
-    needs: source
+    needs: [source, cli]
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -313,6 +323,18 @@ jobs:
           test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
           version=${RELEASE_TAG#rust-v}
           bash scripts/package-release-source.sh build "$RELEASE_SHA" "$version" target/dist
+
+      - name: Collect verified CLI packages
+        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          pattern: cli-dist-*
+          merge-multiple: true
+          path: target/dist
+      - name: Checksum the exact release inventory
+        env:
+          RELEASE_TAG: ${{ needs.source.outputs.tag }}
+        run: |
+          version=${RELEASE_TAG#rust-v}
           python3 scripts/check-release-notes.py --version "$version" --checksum-output target/dist/SHA256SUMS
 
       - name: Upload artifact license evidence
@@ -326,6 +348,9 @@ jobs:
             target/dist/purrdf-capi-*.tar.gz
             target/dist/purrdf-text-lexicons-*.tar.gz
             target/dist/purrdf-source-*.tar.gz
+            target/dist/purrdf_*.deb
+            target/dist/purrdf-*.rpm
+            target/dist/purrdf-cli-*.bz2
             target/dist/*.license-receipt.json
             target/dist/SHA256SUMS
             target/dist/purrdf-shacl-earl.ttl
@@ -386,6 +411,9 @@ jobs:
             target/dist/purrdf-text-lexicons-*.tar.gz
             target/dist/purrdf-source-*.tar.gz
             target/dist/purrdf-source-*.license-receipt.json
+            target/dist/purrdf_*.deb
+            target/dist/purrdf-*.rpm
+            target/dist/purrdf-cli-*.bz2
             target/dist/purrdf-shacl-earl.ttl
             target/dist/purrdf-shacl12-earl.ttl
       - name: Attest build provenance for crates
@@ -464,8 +492,19 @@ jobs:
           if [[ -f scripts/package-release-source.sh ]]; then
             source_assets=("dist/purrdf-source-$version.tar.gz" "dist/purrdf-source-$version.license-receipt.json")
           fi
+          cli_assets=()
+          if [[ -f scripts/release-cli-platforms.tsv ]]; then
+            while IFS=$'\t' read -r target _deb _rpm _elf deb rpm tar flat; do
+              [[ "$target" == '#'* ]] && continue
+              for name in "$deb" "$rpm" "$tar" "$flat"; do
+                name="${name//\{version\}/$version}"
+                [[ "$name" =~ ^purrdf[A-Za-z0-9_.+-]*\.(deb|rpm|bz2)$ ]]
+                cli_assets+=("dist/$name")
+              done
+            done < scripts/release-cli-platforms.tsv
+          fi
           members=(license-evidence-cargo.json dist/SHA256SUMS "$sdk.license-receipt.json"
-            "$sdk.tar.gz" "$lexicons" "${earl[@]}" "${source_assets[@]}")
+            "$sdk.tar.gz" "$lexicons" "${earl[@]}" "${source_assets[@]}" "${cli_assets[@]}")
           actual=$(unzip -Z1 "$archive" | LC_ALL=C sort)
           expected=$(printf '%s\n' "${members[@]}" | LC_ALL=C sort)
           test "$actual" = "$expected"
@@ -473,7 +512,7 @@ jobs:
           python3 scripts/check-release-notes.py --version "$version" \
             --checksum-output "$RUNNER_TEMP/release-checksums"
           cmp target/dist/SHA256SUMS "$RUNNER_TEMP/release-checksums"
-          for asset in "$sdk.tar.gz" "$lexicons" "${earl[@]}" "${source_assets[@]}"; do
+          for asset in "$sdk.tar.gz" "$lexicons" "${earl[@]}" "${source_assets[@]}" "${cli_assets[@]}"; do
             gh attestation verify "target/$asset" --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-cargo.yaml" \
               --source-ref "refs/tags/$RELEASE_TAG" --source-digest "$RELEASE_SHA"
