@@ -630,6 +630,22 @@ pub(crate) fn invert(path: &Path) -> Path {
     copy_path(path, true)
 }
 
+impl purrdf_hash::error::StructuredError for Path {
+    purrdf_hash::error_visit! {
+        Predicate(iri) => "shacl-path-predicate" { "iri" => Iri(iri.as_str()) },
+        Inverse(path) => "shacl-path-inverse" { "path" => Record(path.as_ref()) },
+        Sequence(paths) => "shacl-path-sequence" {
+            "paths" => List(paths.iter().map(|path| purrdf_hash::error::ErrorValue::Record(path)))
+        },
+        Alternative(paths) => "shacl-path-alternative" {
+            "paths" => List(paths.iter().map(|path| purrdf_hash::error::ErrorValue::Record(path)))
+        },
+        ZeroOrMore(path) => "shacl-path-zero-or-more" { "path" => Record(path.as_ref()) },
+        OneOrMore(path) => "shacl-path-one-or-more" { "path" => Record(path.as_ref()) },
+        ZeroOrOne(path) => "shacl-path-zero-or-one" { "path" => Record(path.as_ref()) },
+    }
+}
+
 impl Clone for Path {
     fn clone(&self) -> Self {
         copy_path(self, false)
