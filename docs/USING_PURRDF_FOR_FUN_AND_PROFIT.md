@@ -548,6 +548,11 @@ and borrowed views.
 **Outside PurRDF.**
 
 - Convert a document between syntaxes with `parse_dataset` and `serialize_dataset`; the caller supplies the bytes and the media types.
+- Read or write Rust resources in the default graph or one named graph with
+  `resource::Mapping`, `resource::read_resource` and `resource::write_resource`.
+  The caller supplies class and predicate IRIs. Native terms preserve their
+  lexical form and statement metadata, and typed references follow only on
+  request.
 - Render a graph as a deterministic SVG with `viz::render_dataset_svg` over a `VizSpec`, for documentation or review.
 - Export a graph to a property-graph or research-object format such as GraphML or RO-Crate through its carrier APIs, with a loss ledger of what did not carry.
 
