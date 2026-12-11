@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
+use purrdf_lex::allocation::{Memory, Resident};
+
 use crate::{Decode, Encode, ModelError, ModelPath, ReadHint, Sink, ValueReader, ValueWriter};
 
 /// Open model event streams for an independent byte format.
@@ -85,4 +87,16 @@ pub fn encode(
     let mut writer = codec.writer(sink)?;
     value.encode(&path, &mut writer)?;
     writer.finish(&path)
+}
+
+pub(crate) fn push_resident<T>(
+    path: &ModelPath<'_>,
+    items: &mut Vec<T>,
+    value: T,
+) -> Result<(), ModelError> {
+    // Vec guarantees that the capacity of an allocated buffer is addressable.
+    let bytes = items.capacity() * size_of::<T>();
+    Memory::resume(&mut Resident, bytes)
+        .push(items, value)
+        .map_err(|cause| ModelError::storage(path, cause))
 }

@@ -18,6 +18,7 @@ workspace = true
 purrdf-core.workspace = true
 purrdf-iri.workspace = true
 purrdf-lex.workspace = true
+purrdf-model.workspace = true
 purrdf-hash.workspace = true
 purrdf-sparql-results.workspace = true
 

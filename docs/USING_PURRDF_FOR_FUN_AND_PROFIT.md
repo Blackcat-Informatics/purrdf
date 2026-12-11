@@ -119,17 +119,18 @@ typed value events, with public model descriptions and byte codec interfaces.
 format or allocate an intermediate document. Text and bytes can borrow from
 the original input.
 
-**Its job inside PurRDF.** Defines shared value shapes for typed codecs. Its
-YAML adapter reads single documents and complete streams through the native Lex
-Core profile without involving the RDF engine.
+**Its job inside PurRDF.** Defines shared value shapes and provides typed
+JSON, CBOR and YAML adapters over the native lexical codecs. The YAML adapter
+reads single documents and complete streams under the Lex Core profile.
+These document adapters do not depend on the RDF engine.
 
 **Outside PurRDF.** Implement `Encode`, `Decode` and `Describe` for an
-application type. Use `yaml::Yaml` for typed YAML, including scalar map keys
-and located errors, or implement an independent `Codec` over borrowed input and
-a caller-owned `Sink`.
+application type. Use `json::Json` for text-keyed records and maps,
+`cbor::Cbor` for typed keys and distinct text and byte strings, and `yaml::Yaml`
+for scalar map keys and located YAML errors. An independent `Codec` reads
+borrowed input and writes into a caller-owned `Sink`.
 
-**Pairs with.** [`purrdf-lex`](#purrdf-lex) for implementing adapters with the
-existing JSON, YAML, CBOR and XML grammars.
+**Pairs with.** [`purrdf-lex`](#purrdf-lex) for its native document grammars.
 
 **Performance page.** [OPTIMIZATIONS](../crates/model/OPTIMIZATIONS.md)
 
