@@ -68,6 +68,7 @@ PURRDF_RELEASE_CRATES=(
   purrdf-sparql-algebra
   purrdf-sparql-results
   purrdf-sparql-eval
+  purrdf-capnp
   purrdf-hnsw
   purrdf-text
   purrdf-retrieval
@@ -112,4 +113,5 @@ PURRDF_RELEASE_CRATES=(
 PURRDF_UNBOOTSTRAPPED_CRATES=(
   purrdf-model-derive
   purrdf-model
+  purrdf-capnp
 )

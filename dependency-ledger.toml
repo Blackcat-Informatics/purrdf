@@ -194,6 +194,18 @@ distinct = "internal to wasm-bindgen's JavaScript binding; PurRDF has no JavaScr
 holder = "wasm-bindgen"
 metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
 
+[packages.capnp]
+category = "spec-codec"
+reason = "Cap’n Proto readers and builders for the RDF message boundary and the isolated schema compiler"
+distinct = "Cap’n Proto 64-bit word layout, pointer bounds and generated Rust accessors"
+metrics = { direct = true, exclusive_closure = 2, release = true, wasm = true, build_script = false, proc_macro = false }
+
+[packages.capnpc]
+category = "binding"
+reason = "Generate Rust readers and builders from the Cap’n Proto schemas in the isolated host tool"
+distinct = "The RDF adapter consumes checked-in Rust bindings and does not implement schema compilation"
+metrics = { direct = true, exclusive_closure = 3, release = false, wasm = false, build_script = false, proc_macro = false }
+
 [packages.cc]
 category = "transitive:libfuzzer-sys"
 reason = "compiles the fuzz runtime at host build time only"
@@ -206,6 +218,13 @@ category = "transitive:wasm-bindgen"
 reason = "conditional compilation inside wasm-bindgen and getrandom"
 distinct = "internal dependency; no first-party code calls it"
 holder = "wasm-bindgen"
+metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
+
+[packages.embedded-io]
+category = "transitive:capnp"
+reason = "locked, never built: the Cap’n Proto runtime references optional embedded I/O features through weak feature edges"
+distinct = "embedded I/O support in the external Cap’n Proto runtime; the RDF adapter uses std and alloc only"
+holder = "capnp"
 metrics = { direct = false, exclusive_closure = 0, release = true, wasm = true, build_script = false, proc_macro = false }
 
 [packages.find-msvc-tools]

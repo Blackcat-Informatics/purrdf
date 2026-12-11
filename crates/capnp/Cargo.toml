@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+[package]
+name = "purrdf-capnp"
+description = "Cap'n Proto transport for RDF 1.2 values, datasets, and bounded SPARQL result pages"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+license = "(MIT OR Apache-2.0 OR MulanPSL-2.0) AND CC-BY-4.0"
+documentation = "https://docs.rs/purrdf-capnp"
+rust-version.workspace = true
+keywords = ["rdf", "capnp", "serialization"]
+categories = ["data-structures", "encoding"]
+exclude = ["codegen/**"]
+
+[lints]
+workspace = true
+
+[dependencies]
+capnp.workspace = true
+purrdf-core.workspace = true
+purrdf-events.workspace = true
+purrdf-hash.workspace = true
+purrdf-lex.workspace = true
+purrdf-sparql-eval.workspace = true
+
+[dev-dependencies]
+purrdf-alloc-probe.workspace = true
+purrdf-testkit.workspace = true

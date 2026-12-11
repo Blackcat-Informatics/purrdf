@@ -326,6 +326,111 @@ pub(crate) fn number_end_observed(
     Ok(pos)
 }
 
+/// A borrowed, grammar-checked JSON number lexeme.
+#[derive(Clone, Copy, Debug)]
+pub struct NumberRef<'a>(&'a str);
+
+impl<'a> NumberRef<'a> {
+    /// Borrow a complete JSON number without allocating.
+    ///
+    /// # Errors
+    /// Return a syntax error at the first rejected byte.
+    pub fn from_lexeme(lexeme: &'a str) -> Result<Self, Error> {
+        let end = number_end(lexeme.as_bytes(), 0)?;
+        if end != lexeme.len() {
+            return Err(Error::new(ErrorKind::Trailing, end));
+        }
+        Ok(Self(lexeme))
+    }
+
+    /// Borrow the lexeme exactly as written.
+    pub const fn lexeme(self) -> &'a str {
+        self.0
+    }
+
+    /// Whether the lexeme has neither a fraction nor an exponent.
+    pub fn is_integer(&self) -> bool {
+        !self.0.bytes().any(|b| matches!(b, b'.' | b'e' | b'E'))
+    }
+
+    /// The magnitude and sign of an integer lexeme, or `None` when the lexeme
+    /// has a fraction or an exponent or does not fit `u128`.
+    fn integer_parts(&self) -> Option<(bool, u128)> {
+        if !self.is_integer() {
+            return None;
+        }
+        let (negative, digits) = match self.0.strip_prefix('-') {
+            Some(digits) => (true, digits),
+            None => (false, self.0),
+        };
+        let mut magnitude = 0_u128;
+        for byte in digits.bytes() {
+            magnitude = magnitude
+                .checked_mul(10)?
+                .checked_add(u128::from(byte - b'0'))?;
+        }
+        Some((negative, magnitude))
+    }
+
+    /// The value of an integer lexeme without a sign, when it fits `u64`.
+    ///
+    /// `None` for a fraction or exponent (`1.0`, `1e2`), for a negative lexeme
+    /// (`-0` included), and past `u64::MAX`.
+    pub fn as_u64(&self) -> Option<u64> {
+        u64::try_from(self.as_u128()?).ok()
+    }
+
+    /// The value of an unsigned integer lexeme, when it fits `u128`.
+    ///
+    /// A negative sign (including `-0`), fraction or exponent returns `None`.
+    pub fn as_u128(&self) -> Option<u128> {
+        match self.integer_parts()? {
+            (false, magnitude) => Some(magnitude),
+            (true, _) => None,
+        }
+    }
+
+    /// The value of an integer lexeme, when it fits `i64`. `-0` is `0`.
+    pub fn as_i64(&self) -> Option<i64> {
+        self.as_i128().and_then(|value| i64::try_from(value).ok())
+    }
+
+    /// The value of an integer lexeme, when it fits `i128`. `-0` is `0`.
+    pub fn as_i128(&self) -> Option<i128> {
+        let (negative, magnitude) = self.integer_parts()?;
+        if negative {
+            if magnitude == 1_u128 << 127 {
+                return Some(i128::MIN);
+            }
+            i128::try_from(magnitude).ok().map(|value| -value)
+        } else {
+            i128::try_from(magnitude).ok()
+        }
+    }
+
+    /// The nearest `binary64` to the lexeme's decimal value, correctly rounded
+    /// (round half to even). A lexeme beyond the `binary64` range is `±inf`, and
+    /// one below its smallest subnormal is `±0.0`; the lexeme is never refused,
+    /// since every JSON number is a decimal the conversion defines.
+    pub fn as_f64(&self) -> f64 {
+        // The JSON number grammar is a subset of the grammar `f64::from_str`
+        // accepts, and that conversion is correctly rounded.
+        self.0
+            .parse()
+            .expect("a JSON number lexeme is a decimal floating-point literal")
+    }
+
+    /// The nearest `binary32`, rounded directly from the decimal lexeme.
+    ///
+    /// An out-of-range magnitude yields infinity, and a magnitude below half
+    /// the smallest subnormal yields signed zero.
+    pub fn as_f32(&self) -> f32 {
+        self.0
+            .parse()
+            .expect("a JSON number lexeme is a decimal floating-point literal")
+    }
+}
+
 impl Number {
     /// A number from a lexeme the caller vouches for; the reader's path, whose
     /// scan has already matched the grammar.
@@ -350,10 +455,7 @@ impl Number {
     /// [`Error`] at the first byte the grammar refuses.
     pub fn from_lexeme(lexeme: impl Into<String>) -> Result<Self, Error> {
         let lexeme = lexeme.into();
-        let end = number_end(lexeme.as_bytes(), 0)?;
-        if end != lexeme.len() {
-            return Err(Error::new(ErrorKind::Trailing, end));
-        }
+        NumberRef::from_lexeme(&lexeme)?;
         Ok(Self(lexeme))
     }
 
@@ -468,28 +570,14 @@ impl Number {
         self.0
     }
 
-    /// Whether the lexeme has neither a fraction nor an exponent.
-    pub fn is_integer(&self) -> bool {
-        !self.0.bytes().any(|b| matches!(b, b'.' | b'e' | b'E'))
+    /// Borrow the grammar-checked lexeme for exact machine conversions.
+    pub fn as_number_ref(&self) -> NumberRef<'_> {
+        NumberRef(&self.0)
     }
 
-    /// The magnitude and sign of an integer lexeme, or `None` when the lexeme
-    /// has a fraction or an exponent or does not fit `u128`.
-    fn integer_parts(&self) -> Option<(bool, u128)> {
-        if !self.is_integer() {
-            return None;
-        }
-        let (negative, digits) = match self.0.strip_prefix('-') {
-            Some(digits) => (true, digits),
-            None => (false, self.0.as_str()),
-        };
-        let mut magnitude = 0_u128;
-        for byte in digits.bytes() {
-            magnitude = magnitude
-                .checked_mul(10)?
-                .checked_add(u128::from(byte - b'0'))?;
-        }
-        Some((negative, magnitude))
+    /// Whether the lexeme has neither a fraction nor an exponent.
+    pub fn is_integer(&self) -> bool {
+        self.as_number_ref().is_integer()
     }
 
     /// The value of an integer lexeme without a sign, when it fits `u64`.
@@ -497,46 +585,30 @@ impl Number {
     /// `None` for a fraction or exponent (`1.0`, `1e2`), for a negative lexeme
     /// (`-0` included), and past `u64::MAX`.
     pub fn as_u64(&self) -> Option<u64> {
-        match self.integer_parts()? {
-            (false, magnitude) => u64::try_from(magnitude).ok(),
-            (true, _) => None,
-        }
+        self.as_number_ref().as_u64()
     }
 
     /// The value of an integer lexeme, when it fits `i64`. `-0` is `0`.
     pub fn as_i64(&self) -> Option<i64> {
-        self.as_i128().and_then(|value| i64::try_from(value).ok())
+        self.as_number_ref().as_i64()
     }
 
     /// The value of an integer lexeme, when it fits `i128`. `-0` is `0`.
     pub fn as_i128(&self) -> Option<i128> {
-        let (negative, magnitude) = self.integer_parts()?;
-        if negative {
-            if magnitude == 1_u128 << 127 {
-                return Some(i128::MIN);
-            }
-            i128::try_from(magnitude).ok().map(|value| -value)
-        } else {
-            i128::try_from(magnitude).ok()
-        }
+        self.as_number_ref().as_i128()
     }
 
-    /// The nearest binary64 to the lexeme's decimal value, correctly rounded
-    /// (round half to even). A lexeme beyond the binary64 range is `±inf`, and
-    /// one below its smallest subnormal is `±0.0`; the lexeme is never refused,
-    /// since every JSON number is a decimal the conversion defines.
+    /// The nearest `binary64`, correctly rounded from the decimal value.
+    ///
+    /// Out-of-range magnitudes yield signed infinity or signed zero.
     pub fn as_f64(&self) -> f64 {
-        // The JSON number grammar is a subset of the grammar `f64::from_str`
-        // accepts, and that conversion is correctly rounded.
-        self.0
-            .parse()
-            .expect("a JSON number lexeme is a decimal floating-point literal")
+        self.as_number_ref().as_f64()
     }
 
     /// The shortest lexeme that reads back as `value`, or `None` for NaN and
     /// the infinities, which JSON cannot spell.
     ///
-    /// The digits are the shortest that round-trip through binary64. They are
+    /// The digits are the shortest that round-trip through `binary64`. They are
     /// laid out as `serde_json` lays them out: positional notation, with `.0`
     /// after an integer, when the decimal exponent is in `-5..=15`, and
     /// otherwise one digit, the rest after a point, and a signed exponent.
@@ -568,10 +640,21 @@ impl Number {
         Self::from_shortest_with_memory(value.is_finite(), value, -5..=15, memory)
     }
 
-    /// [`Number::from_f64`] for a binary32: the shortest digits that round-trip
-    /// through binary32, positional when the decimal exponent is in `-6..=12`.
+    /// [`Number::from_f64`] for a `binary32`: the shortest digits that round-trip
+    /// through `binary32`, positional when the decimal exponent is in `-6..=12`.
     pub fn from_f32(value: f32) -> Option<Self> {
         Self::from_shortest(value.is_finite(), value, -6..=12)
+    }
+
+    /// Construct the `binary32` spelling using the caller's storage account.
+    ///
+    /// # Errors
+    /// Return the original layout, admission or physical allocation refusal.
+    pub fn from_f32_with_memory<S: Admission + ?Sized>(
+        value: f32,
+        memory: &mut Memory<'_, S>,
+    ) -> Result<Option<Self>, StorageError> {
+        Self::from_shortest_with_memory(value.is_finite(), value, -6..=12, memory)
     }
 
     /// The number of a finite binary float, from Rust's shortest round-trip

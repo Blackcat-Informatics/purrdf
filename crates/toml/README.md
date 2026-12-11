@@ -38,16 +38,22 @@ mapping if absence is allowed. Encoding an absent option omits a record
 field. It rejects null array elements and map entries at their model paths.
 Empty tables and arrays retain their values.
 
+The native JSON and CBOR model codecs refuse temporal fields at their model
+paths. Select an explicit representation in the application schema when
+transferring a temporal value to either format. Preserve its kind and
+validated spelling.
+
 A standalone typed consumer uses `purrdf-model` and `purrdf-toml`. Apart from
 the model, the TOML crate keeps its direct dependencies on `purrdf-core`,
 `purrdf-hash`, `purrdf-lex` and `purrdf-xsd`. The transitive workspace
 dependencies are `purrdf-cdt`, `purrdf-deflate`, `purrdf-events`,
 `purrdf-iri` and `purrdf-stack`. The model's `purrdf-model-derive` procedural
-macro runs on the compiler host and adds no runtime library. The external
-normal dependencies are `regex`, `regex-automata` and `regex-syntax` through
-the core, and
-`libc` on Unix or `windows-sys` and `windows-link` on Windows through
-the stack crate. There are no build-dependency packages in this graph.
+macro runs on the compiler host and adds no runtime library. The core's
+regex stack contributes `regex`, `regex-automata`, `regex-syntax`,
+`aho-corasick` and `memchr`. The stack crate uses `libc` on Unix and
+`windows-sys` and `windows-link` on Windows. These external dependencies
+are inherited from the untyped TOML crate. There are no build-dependency
+packages in this graph.
 
 ## Exact source reconstruction
 

@@ -9,6 +9,7 @@ members = [
     "crates/args",
     "crates/alloc-probe",
     "crates/bench",
+    "crates/capnp",
     "crates/cdt",
     "crates/cli",
     "crates/columnar",
@@ -61,6 +62,7 @@ members = [
     "crates/zstd",
 ]
 exclude = [
+    "crates/capnp/codegen",
     "crates/gts/fuzz",
 ]
 
@@ -78,7 +80,7 @@ homepage = "https://blackcatinformatics.ca/purrdf/"
 # Where a use site needs default features OFF, they are disabled HERE and
 # re-enabled per crate with `default-features = true` where required.
 [workspace.dependencies]
-purrdf-model = { path = "crates/model", version = "5.1.2" }
+capnp = "0.28.6"
 purrdf-model-derive = { path = "crates/model-derive", version = "5.1.2" }
 purrdf-toml = { path = "crates/toml", version = "5.1.2" }
 purrdf-yaml = { path = "crates/yaml", version = "5.1.2" }
@@ -114,6 +116,7 @@ purrdf-jsonschema = { path = "crates/jsonschema", version = "5.1.2" }
 purrdf-lex = { path = "crates/lex", version = "5.1.2" }
 purrdf-markdown = { path = "crates/markdown", version = "5.1.2" }
 purrdf-mime = { path = "crates/mime", version = "5.1.2" }
+purrdf-model = { path = "crates/model", version = "5.1.2" }
 purrdf-par = { path = "crates/par", version = "5.1.2" }
 purrdf-rdf = { path = "crates/rdf", version = "5.1.2" }
 purrdf-retrieval = { path = "crates/retrieval", version = "5.1.2" }

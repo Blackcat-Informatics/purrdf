@@ -6,9 +6,9 @@
 use std::borrow::Cow;
 
 use purrdf_model::{
-    Compound, Decode, Describe, Description, Encode, Event, InputLimits, Model, ModelError,
+    Codec, Compound, Decode, Describe, Description, Encode, Event, InputLimits, Model, ModelError,
     ModelErrorKind, ModelPath, PathSegment, ReadHint, Scalar, Shape, TemporalKind, ValueReader,
-    ValueWriter, decode, encode,
+    ValueWriter, cbor::Cbor, decode, encode, json::Json,
 };
 use purrdf_toml::Bounds;
 use purrdf_toml::typed::{LocalDate, LocalDateTime, LocalTime, OffsetDateTime, Toml};
@@ -105,6 +105,50 @@ local = 2001-02-03T04:05:06.700
 date = 2001-02-03
 clock = 04:05:06.007
 "#;
+
+#[test]
+fn json_and_cbor_require_an_explicit_temporal_representation() {
+    #[derive(Debug, Model, PartialEq)]
+    struct NativeSchedule {
+        local: LocalDateTime,
+    }
+
+    #[derive(Debug, Model, PartialEq)]
+    struct TextSchedule {
+        local: String,
+    }
+
+    fn check(codec: &impl Codec, native: &NativeSchedule, text: &TextSchedule) {
+        let mut output = Vec::new();
+        let refusal = encode(codec, native, &mut output).unwrap_err();
+        assert_eq!(refusal.path().unwrap(), &[PathSegment::Field("local")]);
+        assert!(matches!(
+            refusal.kind(),
+            ModelErrorKind::Mismatch { expected } if expected.contains("temporal")
+        ));
+
+        output.clear();
+        encode(codec, text, &mut output).unwrap();
+        let recovered: TextSchedule = decode(codec, &output, LIMITS).unwrap();
+        assert_eq!(&recovered, text);
+        assert_eq!(
+            recovered.local.parse::<LocalDateTime>().unwrap(),
+            native.local
+        );
+    }
+
+    let native: NativeSchedule = decode(
+        &Toml::default(),
+        b"local = 1979-05-27T07:32:00.123456789123\n",
+        LIMITS,
+    )
+    .unwrap();
+    let text = TextSchedule {
+        local: native.local.as_str().to_owned(),
+    };
+    check(&Json::default(), &native, &text);
+    check(&Cbor::default(), &native, &text);
+}
 
 #[test]
 fn derived_positional_defaults_apply_only_to_omitted_members() {
