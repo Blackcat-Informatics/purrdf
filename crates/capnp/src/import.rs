@@ -79,7 +79,7 @@ impl Kind {
 }
 
 #[derive(Clone, Copy)]
-struct Row {
+pub(crate) struct Row {
     id: TermId,
     extent: Extent,
     kind: Kind,
@@ -120,8 +120,8 @@ impl ScopeMap {
     }
 }
 
-struct Import {
-    builder: RdfDatasetBuilder,
+pub(crate) struct Import {
+    pub(crate) builder: RdfDatasetBuilder,
     limits: Limits,
     highest_scope: u32,
     nodes: usize,
@@ -131,7 +131,7 @@ struct Import {
 }
 
 impl Import {
-    fn new(limits: Limits) -> Self {
+    pub(crate) fn new(limits: Limits) -> Self {
         Self {
             builder: RdfDatasetBuilder::new(),
             limits,
@@ -143,7 +143,7 @@ impl Import {
         }
     }
 
-    fn charge_rows(&mut self, count: usize) -> Result<(), Error> {
+    pub(crate) fn charge_rows(&mut self, count: usize) -> Result<(), Error> {
         self.nodes = add(self.nodes, count)?;
         bounded(Dimension::Nodes, self.nodes, self.limits.nodes)
     }
@@ -192,7 +192,7 @@ impl Import {
         )
     }
 
-    fn table(
+    pub(crate) fn table(
         &mut self,
         view: Flat<'_>,
         memory: &mut Memory<'_, Ceiling>,
@@ -390,6 +390,31 @@ impl Import {
         } else {
             Ok(None)
         }
+    }
+
+    pub(crate) fn result_bytes(&mut self, bytes: usize) -> Result<(), Error> {
+        charge_bytes(&mut self.bytes, bytes, self.limits.bytes)
+    }
+
+    pub(crate) fn result_term(
+        &mut self,
+        terms: &[Row],
+        source: WireRef,
+        position: Position,
+    ) -> Result<TermId, Error> {
+        let row = lookup(terms, source.ordinal(), position)?;
+        match position {
+            Position::Root | Position::Object => {}
+            Position::Subject | Position::Graph | Position::Reifier => {
+                require(row.kind.resource(), position)?;
+            }
+            Position::Predicate | Position::Datatype => {
+                require(matches!(row.kind, Kind::Iri), position)?;
+            }
+            Position::Target => require(matches!(row.kind, Kind::Triple), position)?,
+        }
+        self.charge_top(row.extent)?;
+        Ok(row.id)
     }
 }
 

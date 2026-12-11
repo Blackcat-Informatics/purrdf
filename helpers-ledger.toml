@@ -1966,6 +1966,16 @@ reason = "The Arm bridge enters the processor's SHA-512 rounds; the x86 bridge p
 
 [[distinct]]
 members = [
+    "purrdf_capnp::page_cursor::write_fallible_select_cursor_page",
+    "purrdf_capnp::page_cursor::write_select_cursor_page",
+]
+kind = "shim"
+criterion = "b"
+anchor = "purrdf_capnp::page_cursor::write_fallible_select_cursor_page"
+reason = "The cursor entry points accept distinct evaluator capabilities and preserve their original failure types, including operational evidence for fallible data. Both forward to one page planner and writer without duplicating admission or encoding."
+
+[[distinct]]
+members = [
     "purrdf_geo_kernel::geojson::parse",
     "purrdf_geo_kernel::wkt::parse",
 ]

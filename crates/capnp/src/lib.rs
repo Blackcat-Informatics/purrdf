@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! The Cap’n Proto message boundary for RDF 1.2 terms and datasets.
+//! Cap’n Proto transport for RDF 1.2 values, datasets and SPARQL result pages.
 //!
 //! Optimization guide: <https://blackcat-informatics.github.io/purrdf/guides/crates/capnp.html>
 
@@ -17,6 +17,21 @@
     reason = "These are generated bindings. The schema documents transport members."
 )]
 pub mod rdf_capnp;
+
+/// Bindings for independently readable SPARQL result pages.
+#[path = "generated/results_capnp.rs"]
+#[allow(
+    missing_docs,
+    missing_debug_implementations,
+    clippy::expl_impl_clone_on_copy,
+    clippy::needless_pass_by_ref_mut,
+    clippy::semicolon_if_nothing_returned,
+    clippy::unnecessary_struct_initialization,
+    clippy::use_self,
+    clippy::used_underscore_binding,
+    reason = "These are generated bindings. The schema documents transport members."
+)]
+pub mod results_capnp;
 
 /// Bindings for the child-before-parent term table.
 #[path = "generated/terms_capnp.rs"]
@@ -34,12 +49,29 @@ pub mod terms_capnp;
 mod error;
 mod import;
 mod nested;
+mod page;
+mod page_completion;
+mod page_cursor;
+mod page_owned;
+mod page_select;
+mod page_write;
 mod read;
 mod write;
 
 pub use error::{Dimension, Error, Position};
 pub use import::{import_datasets, import_term};
 pub use nested::{TermSource, TermTarget, TermValueSource, import_nested, write_nested};
+pub use page::{
+    GraphItem, GraphKind, GraphRows, Membership, Page, PagePayload, Solution, Solutions,
+};
+pub use page_completion::{PageBound, PageCompletion};
+pub use page_cursor::{
+    CursorPageError, FallibleCursorPageError, write_fallible_select_cursor_page,
+    write_select_cursor_page,
+};
+pub use page_owned::{OwnedPage, OwnedPagePayload, OwnedSolutions};
+pub use page_select::{AuxiliaryGraph, write_retained_select_page};
+pub use page_write::{graph_items, write_ask_page, write_graph_page};
 pub use read::{Document, Flat, Payload, Term, Unpacked, WireRef};
 pub use write::{WriteError, WriteReceipt, write_dataset, write_term};
 
@@ -55,8 +87,9 @@ pub struct Limits {
     pub transport_nesting: i32,
     /// Maximum RDF triple-term depth, including nested children.
     pub term_depth: u32,
-    /// Maximum transport term and statement rows processed. In a nested
-    /// application schema each term occurrence is a separate row.
+    /// Maximum structural entries, including term entries, graph records,
+    /// SELECT columns, rows and cells, or one ASK record. In a nested
+    /// application schema each term occurrence is a separate entry.
     pub nodes: usize,
     /// Maximum unpacked frame bytes and total logical lexical payload bytes.
     pub bytes: usize,

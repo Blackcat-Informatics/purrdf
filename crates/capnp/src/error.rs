@@ -37,7 +37,7 @@ impl Dimension {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Position {
-    /// Standalone document root.
+    /// A standalone document root or a bound result cell.
     Root,
     /// One of a statement or triple term's coordinates.
     Subject,
@@ -112,6 +112,17 @@ pub enum Error<View = Infallible> {
     },
     /// A demand could not be represented by the transport or host.
     Overflow,
+    /// A SELECT wire row does not match the projected column count.
+    RowWidth {
+        /// The number of projected columns.
+        expected: usize,
+        /// The number of encoded cells.
+        actual: usize,
+    },
+    /// A source completion variant does not have a representation in this version.
+    UnsupportedCompletion(&'static str),
+    /// The payload violates the selected result form's contract.
+    ResultShape(&'static str),
     /// Extra bytes after a document's framed message.
     TrailingData,
 }
@@ -146,6 +157,12 @@ impl<View: StructuredError> StructuredError for Error<View> {
             "limit" => Unsigned(*limit as u128),
         },
         Overflow => "rdf-capnp-overflow" {},
+        RowWidth { expected, actual } => "rdf-capnp-row-width" {
+            "expected" => Unsigned(*expected as u128),
+            "actual" => Unsigned(*actual as u128),
+        },
+        UnsupportedCompletion(kind) => "rdf-capnp-unsupported-completion" { "kind" => Code(kind) },
+        ResultShape(reason) => "rdf-capnp-result-shape" { "reason" => Code(reason) },
         TrailingData => "rdf-capnp-trailing-data" {},
     }
 }
@@ -187,6 +204,13 @@ impl<View: fmt::Display> fmt::Display for Error<View> {
                 )
             }
             Self::Overflow => out.write_str("RDF transport demand exceeds a representable size"),
+            Self::RowWidth { expected, actual } => {
+                write!(out, "result row has {actual} cells for {expected} columns")
+            }
+            Self::UnsupportedCompletion(kind) => {
+                write!(out, "result completion cannot represent this {kind}")
+            }
+            Self::ResultShape(reason) => write!(out, "invalid result page: {reason}"),
             Self::TrailingData => out.write_str("bytes remain after the RDF message"),
         }
     }
