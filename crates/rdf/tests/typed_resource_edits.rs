@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use purrdf_core::{
     DatasetView, GraphMatchValue, GraphSelector, MutableDataset, NativeBuildError, QuadValues,
-    RdfDataset, RdfDatasetBuilder, RecordKind, RecordValues, TermBox, TermValue,
+    RdfDataset, RdfDatasetBuilder, RecordKind, RecordValues, TermBox, TermValue, ViewLimits,
 };
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
+use purrdf_hash::error::ErrorValue;
 use purrdf_iri::vocab::rdf;
 use purrdf_model::Describe;
 use purrdf_rdf::{
@@ -20,6 +20,7 @@ use purrdf_rdf::{
     },
     serialize_dataset,
 };
+use purrdf_testkit::error_capture::Capture;
 use purrdf_xsd::XsdDatatype;
 
 const BASE: &str = "https://example.org/";
@@ -231,10 +232,10 @@ fn check_claim_refusals(
     annotation: &RecordValues,
 ) {
     let reused = binding(PRIOR, &title("New", G));
-    assert!(matches!(
-        plan.apply(dataset, &[reused]),
-        Err(EditError::Claim(_))
-    ));
+    assert_claim(
+        &plan.apply(dataset, &[reused]).unwrap_err(),
+        "a replacement reifier already owns statement metadata in this graph",
+    );
     assert_eq!(records(dataset), before);
 
     // The native validator reaches this only after the ordinary replacement
@@ -405,7 +406,15 @@ ex:g {
         edit.value.0 = duplicates.to_vec();
         edit.plan(factory).unwrap()
     };
-    let reused = create_plan(|_, _| Ok(iri("https://example.org/tail")));
+    // One member reuses a retained cell; the other is fresh, so only the reuse
+    // can be the cause of the refusal.
+    let reused = create_plan(|_, i| {
+        Ok(if i == 0 {
+            iri("https://example.org/tail")
+        } else {
+            iri(&format!("{BASE}cell-{i}"))
+        })
+    });
     let plan = create_plan(|_, i| Ok(iri(&format!("{BASE}cell-{i}"))));
     let mut stale = MutableDataset::new(Arc::clone(&base));
     let shared = row(
@@ -606,37 +615,107 @@ ex:h { rdf:nil rdf:first ex:other . }
     )));
 }
 
-/// The stable variant code and optional `reason` text of a structured error.
-#[derive(Default)]
-struct Inspect {
-    code: &'static str,
-    reason: Option<String>,
+const FIRST_ONLY_FIELDS: &[Field<'static>] = &[CELL_FIELDS[1], CELL_FIELDS[3]];
+
+#[derive(Debug)]
+struct FirstOnly {
+    first: Option<TermValue>,
+    note: TermValue,
 }
 
-impl<'error> ErrorVisitor<'error> for Inspect {
-    fn variant(&mut self, code: &'static str) {
-        self.code = code;
+impl ResourceModel for FirstOnly {
+    fn read<D: DatasetView>(
+        reader: &mut ResourceReader<'_, D>,
+    ) -> Result<Self, ReadError<D::ReadError>> {
+        Ok(Self {
+            first: reader.optional("first")?,
+            note: reader.scalar("note")?,
+        })
     }
 
-    fn value(&mut self, name: Option<&'static str>, value: ErrorValue<'error>) {
-        if let (Some("reason"), ErrorValue::Text(text)) = (name, value) {
-            self.reason = Some(text.to_owned());
-        }
+    fn write(&self, writer: &mut ResourceWriter<'_>) -> Result<(), Fault> {
+        writer.optional("first", self.first.as_ref())?;
+        writer.scalar("note", &self.note)
     }
-
-    fn begin_list(&mut self, _: Option<&'static str>, _: usize) {}
-
-    fn end_list(&mut self) {}
-
-    fn begin_record(&mut self, _: Option<&'static str>, _: &'static str) {}
-
-    fn end_record(&mut self) {}
 }
 
-fn inspect(error: &EditError) -> (&'static str, Option<String>) {
-    let mut probe = Inspect::default();
-    error.visit(&mut probe);
-    (probe.code, probe.reason)
+#[test]
+fn the_list_terminator_refuses_a_first_edge_even_without_a_list_field() {
+    let base = parse(
+        r"
+ex:g {
+    rdf:nil a ex:Book ; ex:source ex:old .
+    ex:a a ex:Book ; ex:source ex:old .
+    ex:b a ex:Book ; ex:items rdf:nil .
+}
+",
+    );
+    let mapping = Mapping::new(CLASS, FIRST_ONLY_FIELDS).unwrap();
+    let nil = ResourceRef::<FirstOnly>::new(iri(rdf::NIL), GraphSelector::Named(iri(G))).unwrap();
+    let book = ResourceRef::<FirstOnly>::new(iri(A), GraphSelector::Named(iri(G))).unwrap();
+    let open = |address| {
+        open_resource_edit(base.as_ref(), &mapping, address)
+            .unwrap()
+            .unwrap()
+    };
+    let mut edit = open(&nil);
+    edit.value.first = Some(iri(REPLACEMENT));
+    assert!(matches!(
+        edit.plan(|_, _| unreachable!()),
+        Err(Fault::Field(failure)) if failure.location.field == "first"
+            && matches!(failure.kind, FieldFault::ListIdentity)
+    ));
+
+    // The terminator keeps accepting an ordinary field, and another resource
+    // keeps accepting a first edge.
+    let mut edit = open(&nil);
+    edit.value.note = iri(PRIOR);
+    let mut dataset = MutableDataset::new(Arc::clone(&base));
+    edit.plan(|_, _| unreachable!())
+        .unwrap()
+        .apply(&mut dataset, &[])
+        .unwrap();
+    let mut edit = open(&book);
+    edit.value.first = Some(iri(REPLACEMENT));
+    edit.plan(|_, _| unreachable!())
+        .unwrap()
+        .apply(&mut dataset, &[])
+        .unwrap();
+}
+
+#[test]
+fn apply_with_limits_uses_the_callers_snapshot_ceilings() {
+    let base = books();
+    let mapping = Mapping::new(CLASS, BOOK_FIELDS).unwrap();
+    let address = ResourceRef::<Book>::new(iri(A), GraphSelector::Named(iri(G))).unwrap();
+    let mut edit = open_resource_edit(base.as_ref(), &mapping, &address)
+        .unwrap()
+        .unwrap();
+    edit.value.title.0 = "New".to_owned();
+    let plan = edit.plan(|_, _| unreachable!()).unwrap();
+
+    let tight = ViewLimits {
+        max_rows: 1,
+        ..ViewLimits::default()
+    };
+    let mut dataset = MutableDataset::new(Arc::clone(&base));
+    let before = records(&dataset);
+    assert!(matches!(
+        plan.apply_with_limits(&mut dataset, &[], tight),
+        Err(EditError::Native(_))
+    ));
+    assert_eq!(records(&dataset), before);
+
+    plan.apply_with_limits(&mut dataset, &[], ViewLimits::default())
+        .unwrap();
+    assert!(records(&dataset).contains(&title("New", G)));
+}
+
+/// Assert a claim refusal carries exactly this reason.
+fn assert_claim(error: &EditError, reason: &str) {
+    let captured = Capture::read(error);
+    assert_eq!(captured.code, "rdf-resource-edit-claim");
+    assert!(matches!(captured.field("reason"), ErrorValue::Text(text) if text == reason));
 }
 
 #[test]
@@ -658,7 +737,10 @@ fn a_plan_refuses_a_resource_whose_class_assertion_is_gone_in_the_selected_graph
     let before = records(&gone);
     let error = plan.apply(&mut gone, &[]).unwrap_err();
     assert!(matches!(error, EditError::ResourceMissing));
-    assert_eq!(inspect(&error).0, "rdf-resource-edit-resource-missing");
+    assert_eq!(
+        Capture::read(&error).code,
+        "rdf-resource-edit-resource-missing"
+    );
     assert_eq!(records(&gone), before);
 
     // Restoring the assertion in the selected graph lets the same plan apply.
@@ -716,10 +798,7 @@ fn claims_that_do_not_describe_an_added_assertion_are_refused_and_valid_claims_a
     let before = records(&dataset);
     for (reason, claims) in refused {
         let error = plan.apply(&mut dataset, claims).unwrap_err();
-        assert_eq!(
-            inspect(&error),
-            ("rdf-resource-edit-claim", Some(reason.to_owned()))
-        );
+        assert_claim(&error, reason);
         assert_eq!(records(&dataset), before);
         assert_eq!((dataset.added_len(), dataset.suppressed_len()), (0, 0));
     }
@@ -729,13 +808,7 @@ fn claims_that_do_not_describe_an_added_assertion_are_refused_and_valid_claims_a
     let error = untouched
         .apply(&mut empty, std::slice::from_ref(&valid_binding))
         .unwrap_err();
-    assert_eq!(
-        inspect(&error),
-        (
-            "rdf-resource-edit-claim",
-            Some("an empty edit has no replacement targets".to_owned())
-        )
-    );
+    assert_claim(&error, "an empty edit has no replacement targets");
     assert_eq!(records(&empty), before);
     untouched.apply(&mut empty, &[]).unwrap();
 

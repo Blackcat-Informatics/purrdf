@@ -5,7 +5,7 @@ use std::{convert::Infallible, fmt};
 
 use purrdf_core::{
     DatasetView, DeltaDatasetView, DeltaViewId, GraphMatch, GraphSelector, MutableDataset,
-    QuadValues, RecordKind, RecordValues, TermValue,
+    QuadValues, RecordKind, RecordValues, TermValue, ViewLimits,
     collections::{ListVocab, try_build_rdf_list},
     ir::NativeBuildError,
 };
@@ -90,6 +90,9 @@ impl StructuredError for EditError {
 
 /// Open a resource in one exact graph and bind subsequent edits to the
 /// original ordinary facts. The view need not stay alive after this returns.
+/// It must present one consistent state for the call, as every read of a
+/// [`DatasetView`] does; the recorded facts and the model come from that state,
+/// and [`ResourceEditPlan::apply`] refuses any later change to them.
 ///
 /// # Errors
 /// Returns the native read, typed field, or initial encoding refusal.
@@ -142,7 +145,7 @@ impl<'a, T: ResourceModel> ResourceEdit<'a, T> {
             .zip(updated)
             .enumerate()
         {
-            if initial == updated {
+            if fields_equal(initial.as_deref(), updated.as_deref())? {
                 continue;
             }
             let Some(updated) = updated else {
@@ -154,35 +157,39 @@ impl<'a, T: ResourceModel> ResourceEdit<'a, T> {
     }
 
     fn check_retained_spine(&self, updated: &[Option<Vec<TermValue>>]) -> Result<(), Fault> {
-        let conflict = self
+        let mut conflict = None;
+        for (field, ((original, initial), updated)) in self
             .mapping
             .fields()
             .iter()
             .zip(self.original.iter().zip(&self.encoded).zip(updated))
-            .find(|(field, ((original, initial), updated))| {
-                matches!(field.predicate, rdf::FIRST | rdf::REST)
-                    && initial != updated
-                    && updated
-                        .as_deref()
-                        .is_some_and(|values| changes_assertions(field, original, values))
-            });
-        let Some((field, _)) = conflict else {
+        {
+            if matches!(field.predicate, rdf::FIRST | rdf::REST)
+                && !fields_equal(initial.as_deref(), updated.as_deref())?
+                && match updated.as_deref() {
+                    Some(values) => changes_assertions(field, original, values)?,
+                    None => false,
+                }
+            {
+                conflict = Some(field);
+                break;
+            }
+        }
+        let Some(field) = conflict else {
             return Ok(());
         };
         let subject = self.reference.subject();
-        let is_terminator = matches!(subject, TermValue::Iri(iri) if iri == rdf::NIL)
-            && self
-                .mapping
-                .fields()
-                .iter()
-                .any(|field| field.cardinality == Cardinality::List);
-        if is_terminator
-            || self
-                .original
-                .iter()
-                .flat_map(|field| &field.cells)
-                .any(|cell| &cell.identity == subject)
-        {
+        // The terminator ends every list in the graph, so it can never gain a
+        // first or rest edge, whatever this mapping declares.
+        let is_terminator = matches!(subject, TermValue::Iri(iri) if iri == rdf::NIL);
+        let mut is_cell = false;
+        for cell in self.original.iter().flat_map(|field| &field.cells) {
+            if cell.identity.try_eq(subject)? {
+                is_cell = true;
+                break;
+            }
+        }
+        if is_terminator || is_cell {
             return Err(Fault::field(
                 subject,
                 self.reference.graph(),
@@ -194,15 +201,76 @@ impl<'a, T: ResourceModel> ResourceEdit<'a, T> {
     }
 }
 
-fn changes_assertions(field: &Field<'_>, original: &OriginalField, updated: &[TermValue]) -> bool {
+/// Equality of two normalized encodings through the fallible term comparison.
+fn fields_equal(a: Option<&[TermValue]>, b: Option<&[TermValue]>) -> Result<bool, Fault> {
+    match (a, b) {
+        (None, None) => Ok(true),
+        (Some(a), Some(b)) => terms_equal(a, b),
+        _ => Ok(false),
+    }
+}
+
+fn terms_equal(a: &[TermValue], b: &[TermValue]) -> Result<bool, Fault> {
+    if a.len() != b.len() {
+        return Ok(false);
+    }
+    for (a, b) in a.iter().zip(b) {
+        if !a.try_eq(b)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Sort and deduplicate terms, returning the first comparison storage refusal.
+pub(super) fn sort_terms(values: &mut Vec<TermValue>) -> Result<(), Fault> {
+    let mut refusal = None;
+    values.sort_unstable_by(|a, b| {
+        a.try_cmp(b).unwrap_or_else(|error| {
+            refusal.get_or_insert(error);
+            std::cmp::Ordering::Equal
+        })
+    });
+    values.dedup_by(|a, b| {
+        a.try_eq(b).unwrap_or_else(|error| {
+            refusal.get_or_insert(error);
+            false
+        })
+    });
+    refusal.map_or(Ok(()), |error| Err(error.into()))
+}
+
+/// Membership in a term slice ordered by [`sort_terms`].
+fn contains_sorted(sorted: &[TermValue], value: &TermValue) -> Result<bool, Fault> {
+    let (mut low, mut high) = (0, sorted.len());
+    while low < high {
+        let middle = low + (high - low) / 2;
+        match sorted[middle].try_cmp(value)? {
+            std::cmp::Ordering::Equal => return Ok(true),
+            std::cmp::Ordering::Less => low = middle + 1,
+            std::cmp::Ordering::Greater => high = middle,
+        }
+    }
+    Ok(false)
+}
+
+fn changes_assertions(
+    field: &Field<'_>,
+    original: &OriginalField,
+    updated: &[TermValue],
+) -> Result<bool, Fault> {
     if field.cardinality == Cardinality::List {
-        !original
-            .cells
-            .iter()
-            .map(|cell| &cell.member)
-            .eq(updated.iter())
+        if original.cells.len() != updated.len() {
+            return Ok(true);
+        }
+        for (cell, member) in original.cells.iter().zip(updated) {
+            if !cell.member.try_eq(member)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     } else {
-        original.objects != updated
+        Ok(!terms_equal(&original.objects, updated)?)
     }
 }
 
@@ -234,6 +302,22 @@ impl<T> ResourceEditPlan<'_, T> {
         dataset: &mut MutableDataset,
         claims: &[RecordValues],
     ) -> Result<(), EditError> {
+        self.apply_with_limits(dataset, claims, ViewLimits::default())
+    }
+
+    /// [`Self::apply`] with the retention ceilings of the snapshot that checks
+    /// the affected facts. Use it when the dataset is larger than the default
+    /// ceilings admit.
+    ///
+    /// # Errors
+    /// The refusals of [`Self::apply`], and a native refusal when the snapshot
+    /// exceeds `limits`.
+    pub fn apply_with_limits(
+        &self,
+        dataset: &mut MutableDataset,
+        claims: &[RecordValues],
+        limits: ViewLimits,
+    ) -> Result<(), EditError> {
         if self.is_empty() {
             return if claims.is_empty() {
                 Ok(())
@@ -241,7 +325,9 @@ impl<T> ResourceEditPlan<'_, T> {
                 Err(EditError::Claim("an empty edit has no replacement targets"))
             };
         }
-        let view = dataset.snapshot_view().map_err(NativeBuildError::from)?;
+        let view = dataset
+            .snapshot_view_with_limits(limits)
+            .map_err(NativeBuildError::from)?;
         let graph = self.check_snapshot(&view)?;
         self.check_claims(&view, graph, claims)?;
         drop(view);
@@ -268,7 +354,7 @@ impl<T> ResourceEditPlan<'_, T> {
         list_cell: &mut impl FnMut(&Field<'_>, usize) -> Result<TermValue, Fault>,
     ) -> Result<(), Fault> {
         let field = &self.mapping.fields()[index];
-        if !changes_assertions(field, &original, updated) {
+        if !changes_assertions(field, &original, updated)? {
             return Ok(());
         }
         let predicate = iri(field.predicate)?;
@@ -297,12 +383,12 @@ impl<T> ResourceEditPlan<'_, T> {
         let subject = self.reference.subject();
         let graph = graph_value(self.reference.graph());
         for old in original {
-            if updated.binary_search(old).is_err() {
+            if !contains_sorted(updated, old)? {
                 push(&mut self.remove, ordinary(subject, predicate, old, graph)?)?;
             }
         }
         for new in updated {
-            if original.binary_search(new).is_err() {
+            if !contains_sorted(original, new)? {
                 push(&mut self.insert, ordinary(subject, predicate, new, graph)?)?;
             }
         }
@@ -462,10 +548,13 @@ impl<T> ResourceEditPlan<'_, T> {
             return Ok(false);
         };
         let object = o.language_identity()?;
-        Ok(self.insert.iter().any(|record| {
+        for record in &self.insert {
             let q = &record.quad;
-            q.s == **s && q.p == **p && &q.o == object.as_ref()
-        }))
+            if q.s.try_eq(s)? && q.p.try_eq(p)? && q.o.try_eq(object.as_ref())? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -485,8 +574,7 @@ fn normalized_fields<T: ResourceModel>(
                 }
             }
             if field.cardinality == Cardinality::Set {
-                values.sort_unstable();
-                values.dedup();
+                sort_terms(values)?;
             }
         }
     }
@@ -508,10 +596,7 @@ fn match_objects(
         if remaining == 0 {
             return Ok(false);
         }
-        if expected
-            .binary_search(&term(view, row.o).map_err(read_error)?)
-            .is_err()
-        {
+        if !contains_sorted(expected, &term(view, row.o).map_err(read_error)?)? {
             return Ok(false);
         }
         remaining -= 1;

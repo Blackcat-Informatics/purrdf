@@ -192,6 +192,26 @@ impl TermValue {
         )
     }
 
+    /// [`Self::try_fold`] whose traversal scratch is allocated fallibly: a
+    /// refusal is returned through `storage` instead of panicking.
+    pub(crate) fn try_fold_storage<T, E>(
+        &self,
+        mut leaf: impl FnMut(&Self) -> Result<T, E>,
+        mut triple: impl FnMut(T, T, T) -> Result<T, E>,
+        storage: impl FnMut(std::collections::TryReserveError) -> E,
+    ) -> Result<T, E> {
+        try_fold_nested_with_storage(
+            self,
+            &mut (),
+            |(), term| match term {
+                Self::Triple { s, p, o } => Ok(Nested::Triple(&**s, &**p, &**o)),
+                term => leaf(term).map(Nested::Leaf),
+            },
+            |(), _, s, p, o| triple(s, p, o),
+            storage,
+        )
+    }
+
     /// [`Self::try_fold`] for a fold that cannot fail.
     pub fn fold<T>(
         &self,
@@ -315,36 +335,40 @@ impl TermValue {
         if !needs_fold {
             return Ok(Cow::Borrowed(self));
         }
-        let owned = self
-            .try_clone()
-            .map_err(|_| StorageError::AllocationFailed)?;
-        owned
-            .try_fold_owned_with_memory(
-                |mut term, memory| {
+        // One borrowed pass builds each leaf and each triple's boxes once.
+        try_fold_nested_with_memory(
+            self,
+            &mut (),
+            |(), term, memory| match term {
+                Self::Triple { s, p, o } => Ok(Nested::Triple(&**s, &**p, &**o)),
+                leaf => {
+                    let mut leaf = leaf
+                        .try_clone()
+                        .map_err(|_| StorageError::AllocationFailed)?;
                     if let Self::Literal {
                         language: Some(tag),
                         ..
-                    } = &mut term
+                    } = &mut leaf
                         && let Cow::Owned(folded) =
                             super::term::interned_language_with_memory(tag, memory)?
                     {
                         *tag = folded;
                     }
-                    Ok(term)
-                },
-                |s, p, o, memory| {
-                    Ok(Self::Triple {
-                        s: memory.boxed(s)?.into(),
-                        p: memory.boxed(p)?.into(),
-                        o: memory.boxed(o)?.into(),
-                    })
-                },
-                &mut memory,
-            )
-            .map(Cow::Owned)
-            .map_err(|error| match error {
-                OwnedTermFoldError::Storage(cause) | OwnedTermFoldError::Visitor(cause) => cause,
-            })
+                    Ok(Nested::Leaf(leaf))
+                }
+            },
+            |(), _, s, p, o, memory| {
+                Ok(Self::Triple {
+                    s: memory.boxed(s)?.into(),
+                    p: memory.boxed(p)?.into(),
+                    o: memory.boxed(o)?.into(),
+                })
+            },
+            |(), answer, _| drop(answer),
+            |error, _| error,
+            &mut memory,
+        )
+        .map(Cow::Owned)
     }
 
     /// Visit every term of this one in pre-order — a triple term first, then its

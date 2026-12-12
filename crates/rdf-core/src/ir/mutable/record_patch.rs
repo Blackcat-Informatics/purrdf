@@ -127,7 +127,8 @@ impl MutableDataset {
         let graph_id = graph
             .map(|name| {
                 Self::check_graph_name(name)?;
-                self.find_value(name).ok_or_else(empty_graph)
+                self.try_find_value(name)?
+                    .ok_or_else(|| NativeBuildError::from(empty_graph()))
             })
             .transpose()?;
         self.check_patch_freshness(fresh)?;
@@ -151,7 +152,7 @@ impl MutableDataset {
             };
             let fact = entry.key();
             if !self
-                .patch_existing_keys(fact, &aliases, graph_id)
+                .patch_existing_keys(fact, &aliases, graph_id)?
                 .any(|key| self.contains_record_key(key))
             {
                 let quad = self
@@ -175,7 +176,7 @@ impl MutableDataset {
                 .into());
             }
             if let Entry::Vacant(entry) = removals.entry(fact) {
-                for key in self.patch_existing_keys(entry.key(), &aliases, graph_id) {
+                for key in self.patch_existing_keys(entry.key(), &aliases, graph_id)? {
                     if self.contains_record_key(key) {
                         removed.try_reserve(1).map_err(allocation)?;
                         removed.push(key);
@@ -214,7 +215,8 @@ impl MutableDataset {
                 TermValue::Iri(iri) => iris.insert(iri.as_str()),
                 _ => false,
             };
-            if !unique || self.find_value(identity).is_some() || self.has_named_graph(identity) {
+            if !unique || self.try_find_value(identity)?.is_some() || self.has_named_graph(identity)
+            {
                 return Err(identity_in_use().into());
             }
         }
@@ -296,24 +298,27 @@ impl MutableDataset {
         fact: &'a PatchFact<'_>,
         aliases: &'a DeltaAliases,
         graph: Option<MutTermId>,
-    ) -> impl Iterator<Item = RecordKey> + 'a {
-        let positions = self
-            .find_value(fact.subject)
-            .zip(self.find_value(fact.predicate));
-        let canonical = self.find_value(&fact.object);
+    ) -> Result<impl Iterator<Item = RecordKey> + 'a, StorageError> {
+        let positions = match self.try_find_value(fact.subject)? {
+            Some(subject) => self
+                .try_find_value(fact.predicate)?
+                .map(|predicate| (subject, predicate)),
+            None => None,
+        };
+        let canonical = self.try_find_value(&fact.object)?;
         let aliases = aliases
             .get(fact.object.as_ref())
             .into_iter()
             .flatten()
             .copied()
             .map(MutTermId::Delta);
-        canonical
+        Ok(canonical
             .into_iter()
             .chain(aliases)
             .filter_map(move |object| {
                 let (subject, predicate) = positions?;
                 Some(fact.key(subject, predicate, object, graph))
-            })
+            }))
     }
 
     fn patch_graph_rows(
@@ -391,14 +396,15 @@ impl MutableDataset {
 fn check_record_graph(
     record: &RecordValues,
     graph: Option<&TermValue>,
-) -> Result<(), RdfDiagnostic> {
+) -> Result<(), NativeBuildError> {
     if record.quad.g.as_ref() != graph {
         return Err(RdfDiagnostic::error(
             "rdf-ir-patch-graph",
             "a patch record names a different graph",
-        ));
+        )
+        .into());
     }
-    super::super::validate::validate_record(record)
+    super::super::validate::validate_record_native(record)
 }
 
 fn patch_touches_language<'a>(

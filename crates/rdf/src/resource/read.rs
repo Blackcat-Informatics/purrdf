@@ -104,8 +104,7 @@ pub(super) fn read_for_edit<D: DatasetView, T: ResourceModel>(
             for id in reader.objects(reader.predicates[index]) {
                 push(&mut objects, term(view, id)?)?;
             }
-            objects.sort_unstable();
-            objects.dedup();
+            super::edit::sort_terms(&mut objects)?;
             push(&mut fields, OriginalField { objects, cells })?;
         }
         Ok(Some(EditRead {

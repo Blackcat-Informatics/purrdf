@@ -200,12 +200,15 @@ impl DeltaBuilder {
     /// [`IriError`] when the value carries a non-absolute IRI — its own, a literal's
     /// datatype, or one nested in a triple term.
     fn intern(&mut self, value: &TermValue) -> Result<DeltaTermId, IriReadError> {
-        let h = crate::hash::hash_of(value);
+        let h = try_hash_of(value)?;
         // Probe read-only (as `find` does): a hash miss must not mint an empty
         // bucket — least of all for a value that then fails the check below.
         if let Some(bucket) = self.index.get(&h) {
             for &did in bucket {
-                if self.values[did.index()] == *value {
+                if self.values[did.index()]
+                    .try_eq(value)
+                    .map_err(|_| StorageError::AllocationFailed)?
+                {
                     return Ok(did);
                 }
             }
@@ -271,6 +274,22 @@ impl DeltaBuilder {
     #[inline]
     fn value(&self, id: DeltaTermId) -> &TermValue {
         &self.values[id.index()]
+    }
+
+    /// [`Self::find`] with fallible hashing and comparison scratch.
+    fn try_find(&self, value: &TermValue) -> Result<Option<DeltaTermId>, StorageError> {
+        let Some(bucket) = self.index.get(&try_hash_of(value)?) else {
+            return Ok(None);
+        };
+        for &did in bucket {
+            if self.values[did.index()]
+                .try_eq(value)
+                .map_err(|_| StorageError::AllocationFailed)?
+            {
+                return Ok(Some(did));
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -807,6 +826,18 @@ impl MutableDataset {
         self.delta.find(value).map(MutTermId::Delta)
     }
 
+    /// [`Self::find_value`] that returns a traversal allocation refusal.
+    fn try_find_value(&self, value: &TermValue) -> Result<Option<MutTermId>, StorageError> {
+        if let Some(id) = self
+            .base
+            .try_term_id_by_value(value)
+            .map_err(|_| StorageError::AllocationFailed)?
+        {
+            return Ok(Some(MutTermId::Base(id)));
+        }
+        Ok(self.delta.try_find(value)?.map(MutTermId::Delta))
+    }
+
     fn base_contains_record(&self, key: RecordKey) -> bool {
         let q = key.quad;
         let (MutTermId::Base(s), MutTermId::Base(p), MutTermId::Base(o)) = (q.s, q.p, q.o) else {
@@ -940,7 +971,9 @@ impl MutableDataset {
                 .get(&(key.quad.s, key.quad.g))
                 .and_then(|conversions| conversions.get(&source))
                 .is_some_and(|conversion| conversion.target == key);
-            if converted_here {
+            // A source restored by an earlier patch is still visible and was
+            // not suppressed by this removal.
+            if converted_here && !self.contains_record_key(source) {
                 self.caller_remove_origin(source);
             }
         }
@@ -1752,6 +1785,17 @@ impl<'a> DeltaAdmission<'a> {
 /// The IRIs are checked in [`TermValue::visit_terms`]'s pre-order — a triple term's
 /// subject fully before its predicate, before its object — and the first one refused
 /// is the error.
+/// The table hash of a term, with fallible traversal scratch. It is the same
+/// value as `crate::hash::hash_of`.
+fn try_hash_of(value: &TermValue) -> Result<u64, StorageError> {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let mut hasher = crate::hash::FastHasher::new().build_hasher();
+    value
+        .try_hash(&mut hasher)
+        .map_err(|_| StorageError::AllocationFailed)?;
+    Ok(hasher.finish())
+}
+
 fn check_value_absolute(value: &TermValue) -> Result<(), IriError> {
     let checked = value.visit_terms(|term| {
         let checked = match term {
@@ -2355,6 +2399,45 @@ mod tests {
         assert_eq!((mutable.added_len(), mutable.suppressed_len()), (1, 0));
         assert!(mutable.remove(&declaration));
         assert_eq!((mutable.added_len(), mutable.suppressed_len()), (0, 0));
+    }
+
+    #[test]
+    fn record_patch_removing_a_converted_target_does_not_count_a_restored_source() {
+        let row = q("r", "p", "o");
+        let declaration = QuadValues::triple(
+            iri_val("r"),
+            TermValue::iri(RDF_REIFIES),
+            TermValue::Triple {
+                s: iri_val("s").into(),
+                p: iri_val("p").into(),
+                o: iri_val("o").into(),
+            },
+        );
+        let ordinary = RecordValues {
+            kind: RecordKind::Ordinary,
+            quad: row.clone(),
+        };
+        let annotation = RecordValues {
+            kind: RecordKind::Annotation,
+            quad: row,
+        };
+        for restore in [true, false] {
+            let mut builder = RdfDatasetBuilder::new();
+            builder.push_record(&ordinary).unwrap();
+            let mut mutable = MutableDataset::new(builder.freeze().unwrap());
+            assert!(mutable.insert(declaration.clone()).unwrap());
+            if restore {
+                mutable
+                    .apply_record_patch(None, &[], std::slice::from_ref(&ordinary), &[])
+                    .unwrap();
+            }
+            mutable
+                .apply_record_patch(None, std::slice::from_ref(&annotation), &[], &[])
+                .unwrap();
+            // A restored source stays visible, so only the unrestored
+            // conversion is a caller-visible suppression.
+            assert_eq!(mutable.suppressed_len(), usize::from(!restore));
+        }
     }
 
     #[test]
