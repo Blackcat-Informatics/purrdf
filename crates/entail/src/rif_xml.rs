@@ -540,8 +540,13 @@ fn parse_xsd_const(text: String, kind: String) -> Result<TermValue, RifXmlError>
 /// checked against the datatype's lexical space. Any other `xsd:` IRI keeps its text.
 fn parse_xml_name_family_const(text: String, kind: String) -> Result<TermValue, RifXmlError> {
     let lexical = normalize_whitespace_collapse(&text);
+    if kind == XSD_LANGUAGE {
+        return match purrdf_iri::langtag::validate_xsd_language(&lexical) {
+            Ok(()) => Ok(TermValue::typed_literal(lexical, kind)),
+            Err(cause) => Err(RifXmlError::InvalidLanguageConstant { value: text, cause }),
+        };
+    }
     let valid = match kind.as_str() {
-        XSD_LANGUAGE => purrdf_iri::langtag::validate_xsd_language(&lexical).is_ok(),
         XSD_NAME => purrdf_lex::terminals::is_xml_name(&lexical),
         XSD_NCNAME => purrdf_lex::terminals::is_ncname(&lexical),
         XSD_NMTOKEN => purrdf_lex::terminals::is_xml_nmtoken(&lexical),
@@ -942,13 +947,38 @@ mod tests {
                 ),
                 "{name}"
             );
-            let error = object(name, refused).expect_err("outside the lexical space");
-            assert!(
-                matches!(error, EntailError::RifXml(cause) if matches!(
-                    cause.as_ref(), RifXmlError::InvalidTokenConstant { value, .. } if value == refused
-                )),
-                "{name}"
-            );
+            let EntailError::RifXml(cause) =
+                object(name, refused).expect_err("outside the lexical space")
+            else {
+                panic!("{name}: expected a RIF XML refusal");
+            };
+            if name == "language" {
+                let RifXmlError::InvalidLanguageConstant {
+                    value,
+                    cause: native,
+                } = cause.as_ref()
+                else {
+                    panic!("language: expected InvalidLanguageConstant");
+                };
+                assert_eq!(value, refused);
+                let record = purrdf_testkit::error_capture::Capture::read(cause.as_ref());
+                assert_eq!(record.code, "rif-xml-invalid-language-constant");
+                assert_eq!(record.child("cause").code, "xsd-language-shape");
+                assert_eq!(
+                    std::error::Error::source(cause.as_ref()).and_then(|source| {
+                        source.downcast_ref::<purrdf_iri::langtag::XsdLanguageError>()
+                    }),
+                    Some(native)
+                );
+            } else {
+                assert!(
+                    matches!(
+                        cause.as_ref(),
+                        RifXmlError::InvalidTokenConstant { value, .. } if value == refused
+                    ),
+                    "{name}"
+                );
+            }
         }
     }
 

@@ -180,8 +180,15 @@ pub enum RifXmlError {
         /// The native datatype refusal.
         cause: purrdf_xsd::XsdError,
     },
-    /// An `xsd:language`, `xsd:Name`, `xsd:NCName` or `xsd:NMTOKEN` constant is outside its
-    /// lexical space after whitespace collapse.
+    /// An `xsd:language` constant is outside its lexical space after whitespace collapse.
+    InvalidLanguageConstant {
+        /// Original decoded text value.
+        value: String,
+        /// The native `xsd:language` refusal.
+        cause: purrdf_iri::langtag::XsdLanguageError,
+    },
+    /// An `xsd:Name`, `xsd:NCName` or `xsd:NMTOKEN` constant is outside its lexical space
+    /// after whitespace collapse.
     InvalidTokenConstant {
         /// Original resolved datatype IRI.
         datatype: String,
@@ -247,6 +254,9 @@ impl purrdf_hash::error::StructuredError for RifXmlError {
         InvalidConstant { datatype, value, cause } => "rif-xml-invalid-constant" {
             "datatype" => Iri(datatype), "value" => Text(value), "cause" => Cause(cause),
         },
+        InvalidLanguageConstant { value, cause } => "rif-xml-invalid-language-constant" {
+            "value" => Text(value), "cause" => Cause(cause),
+        },
         InvalidTokenConstant { datatype, value } => "rif-xml-invalid-token-constant" {
             "datatype" => Iri(datatype), "value" => Text(value),
         },
@@ -284,6 +294,7 @@ impl core::fmt::Display for RifXmlError {
             Self::LocalConstant { .. } => output.write_str("rif:local const outside <meta> is unsupported"),
             Self::UnsupportedConstant { datatype, .. } => write!(output, "unsupported Const type {datatype}"),
             Self::InvalidConstant { datatype, value, cause } => write!(output, "constant {value:?} is not in the lexical space of {datatype}: {cause}"),
+            Self::InvalidLanguageConstant { value, cause } => write!(output, "constant {value:?} is not an xsd:language: {cause}"),
             Self::InvalidTokenConstant { datatype, value } => write!(output, "constant {value:?} is not in the lexical space of {datatype}"),
             Self::PlainLiteralSeparator { value } => write!(output, "rdf:PlainLiteral constant {value:?} needs an @ separator before its optional language tag"),
             Self::PlainLiteralLanguage { value, cause } => write!(output, "invalid rdf:PlainLiteral language tag in {value:?}: {cause}"),
@@ -299,6 +310,7 @@ impl std::error::Error for RifXmlError {
             Self::Iri { cause, .. } => Some(cause),
             Self::PlainLiteralLanguage { cause, .. } => Some(cause),
             Self::InvalidConstant { cause, .. } => Some(cause),
+            Self::InvalidLanguageConstant { cause, .. } => Some(cause),
             Self::Variable(cause) => Some(cause),
             _ => None,
         }
