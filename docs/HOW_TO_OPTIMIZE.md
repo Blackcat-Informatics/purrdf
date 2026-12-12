@@ -52,7 +52,9 @@ per-package pages name the exact entry points.
   a build, so it never serves as a stored identity.
 - **Interned values and borrowed views.** `purrdf-core` stores each term once
   and quad rows are copyable ids; reads of resident datasets hand out borrowed
-  terms and allocate nothing. Parsers in `purrdf-lex` and `purrdf-iri` return
+  terms and allocate nothing. Pack construction shares the dictionary’s term ids
+  across sections. Canonical labelling shares incidence rows and moves only
+  touched members during refinement. Parsers in `purrdf-lex` and `purrdf-iri` return
   borrowed results where no escape forces a copy.
 - **Cached plans and join orders.** `purrdf-sparql-eval` memoizes parsed plans
   and basic-graph-pattern join orders in bounded caches, orders patterns by

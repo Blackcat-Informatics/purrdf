@@ -2906,19 +2906,30 @@ impl RdfDatasetBuilder {
         &mut self,
         record: &super::mutable::RecordValues,
     ) -> Result<QuadIds, StorageError> {
-        use super::mutable::RecordKind;
         use crate::backend::TermFactory as _;
         let q = &record.quad;
         let s = self.intern_value(&q.s)?;
         let p = self.intern_value(&q.p)?;
         let o = self.intern_value(&q.o)?;
         let g = q.g.as_ref().map(|g| self.intern_value(g)).transpose()?;
-        match record.kind {
+        let ids = QuadIds { s, p, o, g };
+        self.push_record_ids(record.kind, ids)?;
+        Ok(ids)
+    }
+
+    /// Replay an already classified record whose ids belong to this builder.
+    pub(super) fn push_record_ids(
+        &mut self,
+        kind: super::mutable::RecordKind,
+        ids: QuadIds,
+    ) -> Result<(), StorageError> {
+        use super::mutable::RecordKind;
+        let QuadIds { s, p, o, g } = ids;
+        match kind {
             RecordKind::Ordinary => self.push_quad(s, p, o, g),
             RecordKind::Reifier => self.push_reifier_in_graph(s, o, g),
             RecordKind::Annotation => self.push_annotation_in_graph(s, p, o, g),
-        }?;
-        Ok(QuadIds { s, p, o, g })
+        }
     }
 
     /// Push a quad and return its actual deduplicated-row handle.

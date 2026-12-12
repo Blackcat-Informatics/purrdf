@@ -209,7 +209,7 @@ impl From<DatasetImportError<Infallible>> for crate::RdfDiagnostic {
 /// the source view directly should keep doing so. Nothing is published until
 /// the destination builder's ordinary validated freeze succeeds.
 pub struct DatasetImporter<'builder, 'view, D: DatasetView> {
-    builder: &'builder mut RdfDatasetBuilder,
+    pub(super) builder: &'builder mut RdfDatasetBuilder,
     view: &'view D,
     terms: FastMap<D::Id, TermId>,
     stats: DatasetImportStats,
@@ -225,6 +225,16 @@ impl<D: DatasetView> core::fmt::Debug for DatasetImporter<'_, '_, D> {
 }
 
 impl<'builder, 'view, D: DatasetView> DatasetImporter<'builder, 'view, D> {
+    /// Import only referenced terms, without reserving for unrelated base rows.
+    pub(super) fn sparse(builder: &'builder mut RdfDatasetBuilder, view: &'view D) -> Self {
+        Self {
+            builder,
+            view,
+            terms: FastMap::default(),
+            stats: DatasetImportStats::default(),
+        }
+    }
+
     /// Bind a new import. No source rows or terms are copied at construction — the
     /// only work done here is RESERVING the destination tables and this import's own
     /// memo against the source's self-reported size.
@@ -268,15 +278,12 @@ impl<'builder, 'view, D: DatasetView> DatasetImporter<'builder, 'view, D> {
         let bytes = hint(view.term_bytes_hint().unwrap_or(0));
         let rows = hint(view.len_hint().unwrap_or(0));
         builder.reserve_for_replay(terms, bytes, rows)?;
-        let mut memo = FastMap::default();
-        memo.try_reserve(terms)
+        let mut importer = Self::sparse(builder, view);
+        importer
+            .terms
+            .try_reserve(terms)
             .map_err(|_| StorageError::AllocationFailed)?;
-        Ok(Self {
-            builder,
-            view,
-            terms: memo,
-            stats: DatasetImportStats::default(),
-        })
+        Ok(importer)
     }
 
     /// Transfer one source-local term, preserving its complete RDF 1.2 value.

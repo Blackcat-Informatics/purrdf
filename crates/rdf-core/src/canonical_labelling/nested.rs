@@ -34,7 +34,7 @@ use purrdf_lex::cbor::head::{
 
 use super::digest_of;
 use crate::governor::is_stopped;
-use crate::{FastMap, RdfTextDirection, StopSignal, TermValue};
+use crate::{FastMap, RdfTextDirection, ShallowTermKey, StopSignal};
 
 /// The hash context of the digests `d` and `h` of a term node's source
 /// identifier.
@@ -270,16 +270,16 @@ pub(crate) fn parse_text_blank_source(source: &[u8]) -> Option<(u32, &[u8])> {
 /// `K` of the IRI or literal `value`, the byte string of `E(v)`, or `None`
 /// for a blank node or a triple term, whose sources are formed from digests.
 /// Every text is taken whole, as the view holds it: no case is folded.
-pub(crate) fn leaf_source(value: &TermValue) -> Option<Box<[u8]>> {
+pub(crate) fn leaf_source(value: ShallowTermKey<'_>) -> Option<Box<[u8]>> {
     Some(match value {
-        TermValue::Iri(iri) => iri_source(iri),
-        TermValue::Literal {
-            lexical_form,
+        ShallowTermKey::Iri(iri) => iri_source(iri),
+        ShallowTermKey::Literal {
+            lexical,
             datatype,
             language,
             direction,
-        } => literal_source(lexical_form, datatype, language.as_deref(), *direction),
-        TermValue::Blank { .. } | TermValue::Triple { .. } => return None,
+        } => literal_source(lexical, datatype, language, direction),
+        ShallowTermKey::Blank { .. } | ShallowTermKey::Triple { .. } => return None,
     })
 }
 

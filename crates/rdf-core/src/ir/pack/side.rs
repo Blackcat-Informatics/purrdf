@@ -263,17 +263,24 @@ impl SideTables {
         dict: &PackDict,
         view: &D,
     ) -> Result<Self, TermLookupError<D::ReadError>> {
+        Self::encode_using(dict, view, |id| {
+            view.term_value(id).map(|value| resolve_any(dict, &value))
+        })
+        .map(|bytes| Self { bytes })
+    }
+
+    pub(super) fn encode_using<D: DatasetView>(
+        dict: &PackDict,
+        view: &D,
+        resolve: impl Fn(D::Id) -> Result<PackTermId, TermLookupError<D::ReadError>>,
+    ) -> Result<Vec<u8>, TermLookupError<D::ReadError>> {
         view.checked_read(|view| {
             let mut reifier_rows: Vec<(PackTermId, PackTermId, PackTermId)> = view
                 .reifier_quads()
                 .map(|binding| {
-                    let r = resolve_any(dict, &view.term_value(binding.s)?);
-                    let t = resolve_any(dict, &view.term_value(binding.o)?);
-                    let g = binding
-                        .g
-                        .map(|g| view.term_value(g).map(|value| resolve_any(dict, &value)))
-                        .transpose()?
-                        .unwrap_or(0);
+                    let r = resolve(binding.s)?;
+                    let t = resolve(binding.o)?;
+                    let g = binding.g.map(&resolve).transpose()?.unwrap_or(0);
                     Ok((r, t, g))
                 })
                 .collect::<Result<_, TermLookupError<D::ReadError>>>()?;
@@ -283,14 +290,10 @@ impl SideTables {
             let mut annotation_rows: Vec<(PackTermId, PackTermId, PackTermId, PackTermId)> = view
                 .annotation_quads()
                 .map(|annotation| {
-                    let r = resolve_any(dict, &view.term_value(annotation.s)?);
-                    let p = resolve_any(dict, &view.term_value(annotation.p)?);
-                    let o = resolve_any(dict, &view.term_value(annotation.o)?);
-                    let g = annotation
-                        .g
-                        .map(|g| view.term_value(g).map(|value| resolve_any(dict, &value)))
-                        .transpose()?
-                        .unwrap_or(0);
+                    let r = resolve(annotation.s)?;
+                    let p = resolve(annotation.p)?;
+                    let o = resolve(annotation.o)?;
+                    let g = annotation.g.map(&resolve).transpose()?.unwrap_or(0);
                     Ok((r, p, o, g))
                 })
                 .collect::<Result<_, TermLookupError<D::ReadError>>>()?;
@@ -354,7 +357,7 @@ impl SideTables {
                     .to_bytes(),
             );
 
-            Ok(Self { bytes: out })
+            Ok(out)
         })
         .map_err(TermLookupError::Read)?
     }

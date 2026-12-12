@@ -76,9 +76,21 @@ use purrdf_iri::IriError;
 use purrdf_lex::allocation::{Admission, Memory, Resident, StorageError};
 use purrdf_lex::walk::WorkList;
 
+use crate::ShallowTermKey;
 use crate::TermLookupError;
 use crate::dataset_view::DatasetView;
-use crate::hash::{FastMap, FastSet};
+
+mod encode;
+
+type Encoding<Id> = (EncodedDict, crate::FastMap<Id, PackTermId>);
+
+pub(super) enum EncodeError<E> {
+    Source(TermLookupError<E>),
+    Storage(StorageError),
+}
+
+purrdf_lex::variant_from!(impl<E> EncodeError<E> { Source(TermLookupError<E>) });
+purrdf_lex::variant_from!(impl<E> EncodeError<E> { Storage(StorageError) });
 use crate::ir::term::{StrRange, arena_str, canonical_kind_tag};
 use crate::ir::term_walk::{Nested, try_fold_nested};
 use crate::{BlankScope, RdfTextDirection, TermRef, TermValue};
@@ -107,7 +119,7 @@ pub type PackTermId = u64;
 // Errors
 // ---------------------------------------------------------------------------
 
-/// Why decoding a [`PackDict`] byte buffer failed.
+/// Why building or decoding a [`PackDict`] byte buffer failed.
 ///
 /// Not `Copy`: [`RelativeIri`](Self::RelativeIri) quotes the offending IRI verbatim,
 /// because a decode failure that named only the *kind* of problem would leave a
@@ -115,7 +127,7 @@ pub type PackTermId = u64;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PackDictError {
-    /// Original physical allocation or storage-account refusal during validation.
+    /// Physical allocation or storage-account refusal during construction or validation.
     Storage(StorageError),
     /// The buffer ended before all the bytes a header promised were present.
     Truncated {
@@ -272,36 +284,23 @@ enum RawRecordRef<'a> {
     },
 }
 
-/// Encode `value`'s canonical byte-record: a 1-byte tag then a self-terminating
-/// payload (every variable-length field is length-prefixed via [`write_varint`], so
-/// the record needs no external length to decode). `value_to_id` resolves a literal's
-/// datatype IRI and a triple term's `s`/`p`/`o` components to their unified ids —
-/// [`PackDict::encode`] builds it so every such reference is guaranteed present
-/// (see that method's closure step).
-///
-/// The record is written into the caller-owned `out` (cleared first) so the
-/// bulk encoder can reuse two buffers across every term instead of allocating
-/// a fresh `Vec` per record; the byte output is unchanged.
-fn encode_record_into(
-    out: &mut Vec<u8>,
-    value: &TermValue,
-    value_to_id: &FastMap<TermValue, PackTermId>,
-) {
+/// Write a single self-terminating record with unified references.
+fn encode_record_into(out: &mut Vec<u8>, value: TermRef<'_, PackTermId>) {
     out.clear();
     match value {
-        TermValue::Iri(s) => {
+        TermRef::Iri(s) => {
             out.push(TAG_IRI);
             write_varint(out, s.len() as u64);
             out.extend_from_slice(s.as_bytes());
         }
-        TermValue::Blank { label, scope } => {
+        TermRef::Blank { label, scope } => {
             out.push(TAG_BLANK);
             write_varint(out, label.len() as u64);
             out.extend_from_slice(label.as_bytes());
             write_varint(out, u64::from(scope.ordinal()));
         }
-        TermValue::Literal {
-            lexical_form,
+        TermRef::Literal {
+            lexical: lexical_form,
             datatype,
             language,
             direction,
@@ -309,10 +308,7 @@ fn encode_record_into(
             out.push(TAG_LITERAL);
             write_varint(out, lexical_form.len() as u64);
             out.extend_from_slice(lexical_form.as_bytes());
-            let datatype_id = *value_to_id.get(&TermValue::Iri(datatype.clone())).expect(
-                "PackDict::encode's closure guarantees a literal's datatype is a dictionary entry",
-            );
-            write_varint(out, datatype_id);
+            write_varint(out, datatype);
             match language {
                 Some(lang) => {
                     out.push(1);
@@ -327,20 +323,11 @@ fn encode_record_into(
                 Some(RdfTextDirection::Rtl) => DIR_RTL,
             });
         }
-        TermValue::Triple { s, p, o } => {
+        TermRef::Triple { s, p, o } => {
             out.push(TAG_TRIPLE);
-            let sid = *value_to_id.get(s.as_ref()).expect(
-                "PackDict::encode's closure guarantees a triple term's subject is a dictionary entry",
-            );
-            let pid = *value_to_id.get(p.as_ref()).expect(
-                "PackDict::encode's closure guarantees a triple term's predicate is a dictionary entry",
-            );
-            let oid = *value_to_id.get(o.as_ref()).expect(
-                "PackDict::encode's closure guarantees a triple term's object is a dictionary entry",
-            );
-            write_varint(out, sid);
-            write_varint(out, pid);
-            write_varint(out, oid);
+            write_varint(out, s);
+            write_varint(out, p);
+            write_varint(out, o);
         }
     }
 }
@@ -432,7 +419,7 @@ fn read_len_prefixed_str<'a>(bytes: &'a [u8], pos: &mut usize) -> Result<&'a str
 /// of per-bucket BYTE offsets into the bucket-data stream (so a bucket can be
 /// located without scanning from the start), then the bucket-data stream
 /// itself.
-fn encode_values(values: &[TermValue], value_to_id: &FastMap<TermValue, PackTermId>) -> Vec<u8> {
+fn encode_values<'a>(values: impl ExactSizeIterator<Item = TermRef<'a, PackTermId>>) -> Vec<u8> {
     let term_count = values.len();
     let bucket_count = term_count.div_ceil(BUCKET_SIZE);
     let mut bucket_data = Vec::new();
@@ -442,8 +429,8 @@ fn encode_values(values: &[TermValue], value_to_id: &FastMap<TermValue, PackTerm
     let mut prev_record: Vec<u8> = Vec::new();
     let mut record: Vec<u8> = Vec::new();
 
-    for (i, value) in values.iter().enumerate() {
-        encode_record_into(&mut record, value, value_to_id);
+    for (i, value) in values.enumerate() {
+        encode_record_into(&mut record, value);
         if i % BUCKET_SIZE == 0 {
             offsets.push(bucket_data.len() as u64);
             bucket_data.extend_from_slice(&record);
@@ -622,24 +609,24 @@ fn push_entry(dict: &mut PackDict, raw: RawRecordRef<'_>) -> Result<(), PackDict
 /// [`StrRange`]s into [`PackDict`]'s owned arena; id-carrying components are other
 /// unified [`PackTermId`]s in THIS dictionary.
 #[derive(Debug, Clone, Copy)]
-enum DictEntry {
+enum DictEntry<W = u32> {
     /// An IRI, by its arena range.
-    Iri(StrRange),
+    Iri(StrRange<W>),
     /// A blank node, `(label, scope)`.
     Blank {
         /// The blank-node label's arena range.
-        label: StrRange,
+        label: StrRange<W>,
         /// The blank-node scope.
         scope: BlankScope,
     },
     /// A literal.
     Literal {
         /// The lexical form's arena range.
-        lexical: StrRange,
+        lexical: StrRange<W>,
         /// The datatype IRI's unified id.
         datatype: PackTermId,
         /// The language tag's arena range, if any.
-        language: Option<StrRange>,
+        language: Option<StrRange<W>>,
         /// The base direction, if any.
         direction: Option<RdfTextDirection>,
     },
@@ -654,7 +641,56 @@ enum DictEntry {
     },
 }
 
-impl DictEntry {
+impl<W: crate::ir::term::ArenaOffset> DictEntry<W> {
+    fn resolve<'a>(&self, arena: &'a [u8]) -> TermRef<'a, PackTermId> {
+        match self {
+            Self::Iri(r) => TermRef::Iri(arena_str(arena, *r)),
+            Self::Blank { label, scope } => TermRef::Blank {
+                label: arena_str(arena, *label),
+                scope: *scope,
+            },
+            Self::Literal {
+                lexical,
+                datatype,
+                language,
+                direction,
+            } => TermRef::Literal {
+                lexical: arena_str(arena, *lexical),
+                datatype: *datatype,
+                language: language.map(|r| arena_str(arena, r)),
+                direction: *direction,
+            },
+            Self::Triple { s, p, o } => TermRef::Triple {
+                s: *s,
+                p: *p,
+                o: *o,
+            },
+        }
+    }
+
+    fn key(
+        self,
+        arena: &[u8],
+        datatype_iri: impl FnOnce(PackTermId) -> StrRange<W>,
+    ) -> ShallowTermKey<'_> {
+        match self.resolve(arena) {
+            TermRef::Iri(s) => ShallowTermKey::Iri(s),
+            TermRef::Blank { label, scope } => ShallowTermKey::Blank { label, scope },
+            TermRef::Triple { .. } => ShallowTermKey::Triple {},
+            TermRef::Literal {
+                lexical,
+                datatype,
+                language,
+                direction,
+            } => ShallowTermKey::Literal {
+                lexical,
+                language,
+                direction,
+                datatype: arena_str(arena, datatype_iri(datatype)),
+            },
+        }
+    }
+
     /// The canonical kind tag, which differs from the record wire tags: the
     /// [`canonical_kind_tag!`] rank every term value orders by.
     const fn canonical_tag(self) -> u8 {
@@ -796,24 +832,19 @@ impl PackDict {
     /// [module docs](self) for the exact id-assignment rule), returning the
     /// PFC-encoded, not-yet-parsed [`EncodedDict`].
     ///
-    /// The scan reads the [`DatasetView`] seam and nothing narrower, so a frozen
-    /// dataset, a delta snapshot, a composite and a pack-backed projection all
-    /// encode through this one body. A view's ids are its own and never reach the
-    /// output: every term is resolved to its [`TermValue`] and the id space is
-    /// re-derived from the canonical value order, so two views holding the same
-    /// content produce the same dictionary bytes whatever they call their terms.
+    /// Ids follow canonical [`TermValue`] order. Views with equal content
+    /// produce identical bytes regardless of their local ids.
     ///
     /// # The auxiliary-value closure
     ///
-    /// A literal's datatype IRI and a triple term's `s`/`p`/`o` components must each
-    /// hold their OWN unified id (records reference them by id, not by embedded
-    /// value), but they do not necessarily appear as a subject/predicate/object of
-    /// any base quad (e.g. `xsd:integer` as a literal's datatype is rarely itself a
-    /// triple's subject or object). After the base-role scan, this method computes
-    /// the closure of every such auxiliary reference, transitively (an auxiliary
-    /// value can itself be a literal or a nested triple term), folding in any value
-    /// not already collected. A value already present keeps its existing id and is
-    /// never duplicated.
+    /// Base quads, reifiers, annotations and graph declarations contribute
+    /// roots. Every reachable literal datatype and triple component also
+    /// receives an id, including nested components with no row of their own.
+    /// Equal values in different roles share one id.
+    ///
+    /// # Panics
+    /// Panics if a resident view supplies an invalid term or resident
+    /// dictionary allocation fails.
     #[must_use]
     pub fn encode<D: DatasetView<ReadError = Infallible>>(view: &D) -> EncodedDict {
         Self::try_encode(view).expect("a validated resident view resolves its own terms")
@@ -823,137 +854,25 @@ impl PackDict {
     ///
     /// # Errors
     /// Returns the source's typed read refusal or an invalid source term.
+    ///
+    /// # Panics
+    /// As with [`DatasetView::term_value`], resident allocation failure
+    /// panics. The result type carries term lookup errors only.
     pub fn try_encode<D: DatasetView>(
         view: &D,
     ) -> Result<EncodedDict, TermLookupError<D::ReadError>> {
-        view.checked_read(|view| {
-            // Step 1: every distinct term id used in ANY base-quad role — subject,
-            // predicate, object, or graph name — collapsed into ONE set (this is
-            // the crux of the single-id-space fix: unlike an HDT-style split, a
-            // predicate and a subject/object share the very same membership test).
-            let mut base_ids: FastSet<D::Id> = FastSet::default();
-            for q in view.quads() {
-                base_ids.insert(q.s);
-                base_ids.insert(q.p);
-                base_ids.insert(q.o);
-                if let Some(g) = q.g {
-                    base_ids.insert(g);
-                }
-            }
-            let mut values: Vec<TermValue> = base_ids
-                .iter()
-                .map(|&id| view.term_value(id))
-                .collect::<Result<_, _>>()?;
+        match Self::encode_with_ids(view) {
+            Ok((dict, _)) => Ok(dict),
+            Err(EncodeError::Source(error)) => Err(error),
+            Err(EncodeError::Storage(error)) => panic!("resident dictionary allocation: {error}"),
+        }
+    }
 
-            // Step 1.5: RDF 1.2 side-table term closure roots. A
-            // reifier row (`reifier, triple-term, graph`) and an annotation row
-            // (`reifier, predicate, object, graph`) may reference terms that hold NO
-            // base-quad role at all — e.g. a reifier resource that is never itself a
-            // triple's subject/object. Collect every such reference here as an
-            // ADDITIONAL root, so [`super::side::SideTables`] always finds a unified
-            // id for every side-table reference it needs to resolve. A referenced
-            // triple term's own `s`/`p`/`o` components are handled transitively by
-            // the shared `while qi < queue.len()` worklist loop below — a
-            // `TermValue::Triple` entry always expands its components there,
-            // whatever put it in the queue.
-            //
-            // The reifier layer arrives through the view seam as the virtual quad
-            // `(reifier, rdf:reifies, triple-term, graph)`, so the binding's own three
-            // roots are its `s`, `o` and `g` slots; the `p` slot is the indirection
-            // predicate, folded in below on the condition it is interned under.
-            let mut has_reifiers = false;
-            for binding in view.reifier_quads() {
-                has_reifiers = true;
-                values.push(view.term_value(binding.s)?);
-                values.push(view.term_value(binding.o)?);
-                if let Some(g) = binding.g {
-                    values.push(view.term_value(g)?);
-                }
-            }
-            for annotation in view.annotation_quads() {
-                values.push(view.term_value(annotation.s)?);
-                values.push(view.term_value(annotation.p)?);
-                values.push(view.term_value(annotation.o)?);
-                if let Some(g) = annotation.g {
-                    values.push(view.term_value(g)?);
-                }
-            }
-            // The `rdf:reifies` indirection predicate itself: see the [`RDF_REIFIES`]
-            // doc comment for why it must be folded in on the SAME condition
-            // (reifiers non-empty) the ingest path uses to intern it.
-            if has_reifiers {
-                values.push(TermValue::Iri(RDF_REIFIES.to_owned()));
-            }
-
-            // Step 1.6: named-graph declarations. A graph the view declares but gives
-            // no row of any kind is carried by the TRIPLES section as a zero-row
-            // partition keyed by the graph's unified id, so its name needs an entry
-            // too. A graph that owns a base quad is already in `base_ids`; one that
-            // owns only statement-layer rows was pushed above, and the dedup below
-            // folds the repeat — so a view with no declaration-only graph produces
-            // exactly the value list it produced before declarations were carried.
-            for g in view.named_graphs() {
-                if !base_ids.contains(&g) {
-                    values.push(view.term_value(g)?);
-                }
-            }
-
-            // Deterministic regardless of hash-set iteration order: `values` is
-            // sorted+deduped here (and again after the closure step below) before
-            // any id is assigned — no hash-iteration order ever reaches the output
-            // (byte-determinism discipline).
-            values.sort();
-            values.dedup();
-
-            // Step 2: closure over auxiliary structural references (literal
-            // datatypes, triple components) not already collected — transitively,
-            // since an auxiliary value can itself be a literal or a nested triple
-            // term.
-            let mut present: FastSet<TermValue> = values.iter().cloned().collect();
-            let mut queue: Vec<TermValue> = values.clone();
-            let mut extra: Vec<TermValue> = Vec::new();
-            let mut qi = 0usize;
-            while qi < queue.len() {
-                // Collect the <= 3 values to enqueue into a small local array while
-                // borrowing the entry, instead of deep-cloning the whole entry (a
-                // nested triple term clones its entire subtree) just to read it.
-                // Components already present are not cloned at all; the loop below
-                // still applies the same membership test, in the same order.
-                let candidates: [Option<TermValue>; 3] = match &queue[qi] {
-                    TermValue::Literal { datatype, .. } => {
-                        [Some(TermValue::Iri(datatype.clone())), None, None]
-                    }
-                    TermValue::Triple { s, p, o } => {
-                        let pick =
-                            |comp: &TermValue| (!present.contains(comp)).then(|| comp.clone());
-                        [pick(s), pick(p), pick(o)]
-                    }
-                    TermValue::Iri(_) | TermValue::Blank { .. } => [None, None, None],
-                };
-                for cand in candidates.into_iter().flatten() {
-                    if present.insert(cand.clone()) {
-                        extra.push(cand.clone());
-                        queue.push(cand);
-                    }
-                }
-                qi += 1;
-            }
-            values.extend(extra);
-            values.sort();
-            values.dedup();
-
-            // Step 3: assign unified ids 1..=N in canonical TermValue order.
-            let mut value_to_id: FastMap<TermValue, PackTermId> = FastMap::default();
-            for (i, v) in values.iter().enumerate() {
-                value_to_id.insert(v.clone(), (i + 1) as PackTermId);
-            }
-
-            Ok(EncodedDict {
-                n_terms: values.len() as u64,
-                values_bytes: encode_values(&values, &value_to_id),
-            })
-        })
-        .map_err(TermLookupError::Read)?
+    pub(super) fn encode_with_ids<D: DatasetView>(
+        view: &D,
+    ) -> Result<Encoding<D::Id>, EncodeError<D::ReadError>> {
+        view.checked_read(encode::collect)
+            .map_err(TermLookupError::Read)?
     }
 
     /// Parse and decode a dictionary from [`EncodedDict::to_bytes`]'s output in one
@@ -1047,29 +966,7 @@ impl PackDict {
     /// Panics if `id` is out of range — see [`entry`](Self::entry).
     #[must_use]
     pub fn resolve(&self, id: PackTermId) -> TermRef<'_, PackTermId> {
-        match self.entry(id) {
-            DictEntry::Iri(r) => TermRef::Iri(arena_str(&self.arena, *r)),
-            DictEntry::Blank { label, scope } => TermRef::Blank {
-                label: arena_str(&self.arena, *label),
-                scope: *scope,
-            },
-            DictEntry::Literal {
-                lexical,
-                datatype,
-                language,
-                direction,
-            } => TermRef::Literal {
-                lexical: arena_str(&self.arena, *lexical),
-                datatype: *datatype,
-                language: language.map(|r| arena_str(&self.arena, r)),
-                direction: *direction,
-            },
-            DictEntry::Triple { s, p, o } => TermRef::Triple {
-                s: *s,
-                p: *p,
-                o: *o,
-            },
-        }
+        self.entry(id).resolve(&self.arena)
     }
 
     /// Resolve a unified id to its self-contained, dataset-independent
@@ -1131,8 +1028,7 @@ impl PackDict {
 
     /// The unified id of `value`, searching the WHOLE dictionary (there is only
     /// one id space — see the [module docs](self)). `None` if `value` was never
-    /// interned by [`encode`](Self::encode). `O(log n_terms)`, using
-    /// [`term_value`](Self::term_value) as the (canonically-ordered) comparator.
+    /// interned by [`encode`](Self::encode). Takes logarithmically many term comparisons.
     #[must_use]
     pub fn id_by_value(&self, value: &TermValue) -> Option<PackTermId> {
         let mut lo = 0u64;
@@ -1140,13 +1036,41 @@ impl PackDict {
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
             let id = mid + 1;
-            match self.term_value(id).cmp(value) {
+            match self.compare_value(id, value) {
                 Ordering::Less => lo = mid + 1,
                 Ordering::Greater => hi = mid,
                 Ordering::Equal => return Some(id),
             }
         }
         None
+    }
+
+    fn compare_value(&self, id: PackTermId, value: &TermValue) -> Ordering {
+        let mut pending = WorkList::<_, 8>::new();
+        pending.push((id, value));
+        while let Some((id, value)) = pending.pop() {
+            let entry = *self.entry(id);
+            if let (DictEntry::Triple { s, p, o }, TermValue::Triple { s: a, p: b, o: c }) =
+                (entry, value)
+            {
+                pending.push((o, c.as_ref()));
+                pending.push((p, b.as_ref()));
+                pending.push((s, a.as_ref()));
+                continue;
+            }
+            let key = entry.key(&self.arena, |dt| {
+                // Dictionary admission validates every datatype reference.
+                let DictEntry::Iri(range) = self.entry(dt) else {
+                    unreachable!()
+                };
+                *range
+            });
+            let order = key.cmp(&ShallowTermKey::from(value));
+            if !order.is_eq() {
+                return order;
+            }
+        }
+        Ordering::Equal
     }
 
     /// The unified id of `value` in its predicate role. Kept for
@@ -1442,7 +1366,6 @@ mod tests {
     use crate::backend::TermFactory as _;
     use crate::{RdfDataset, RdfDatasetBuilder, RdfLiteral, TermId};
     use purrdf_testkit::prop::prelude::*;
-    use std::collections::HashSet;
 
     /// Build a frozen dataset from `(s, p, o)` triples in the default graph.
     fn build_dataset(triples: &[(TermValue, TermValue, TermValue)]) -> std::sync::Arc<RdfDataset> {
@@ -1546,15 +1469,7 @@ mod tests {
                     direction,
                 },
             ];
-            let ids = values
-                .iter()
-                .enumerate()
-                .map(|(i, value)| (value.clone(), i as u64 + 1))
-                .collect();
-            let encoded = EncodedDict {
-                n_terms: 2,
-                values_bytes: encode_values(&values, &ids),
-            };
+            let encoded = encode_test_values(&values);
             let cause = PackDict::open(&encoded.to_bytes()).expect_err("inconsistent components");
             let expected = RdfLiteral::validate_components(datatype, language, direction)
                 .expect_err("same native component refusal");
@@ -1574,14 +1489,36 @@ mod tests {
     /// Encode deliberately supplied id order without the native writer's sorting
     /// and deduplication, so these tests exercise untrusted dictionary admission.
     fn encode_test_values(values: &[TermValue]) -> EncodedDict {
-        let ids = values
+        let ids: crate::FastMap<_, _> = values
             .iter()
             .enumerate()
             .map(|(i, value)| (value.clone(), i as u64 + 1))
             .collect();
         EncodedDict {
             n_terms: values.len() as u64,
-            values_bytes: encode_values(values, &ids),
+            values_bytes: encode_values(values.iter().map(|value| match value {
+                TermValue::Iri(s) => TermRef::Iri(s),
+                TermValue::Blank { label, scope } => TermRef::Blank {
+                    label,
+                    scope: *scope,
+                },
+                TermValue::Literal {
+                    lexical_form,
+                    datatype,
+                    language,
+                    direction,
+                } => TermRef::Literal {
+                    lexical: lexical_form,
+                    datatype: ids[&TermValue::Iri(datatype.clone())],
+                    language: language.as_deref(),
+                    direction: *direction,
+                },
+                TermValue::Triple { s, p, o } => TermRef::Triple {
+                    s: ids[s.as_ref()],
+                    p: ids[p.as_ref()],
+                    o: ids[o.as_ref()],
+                },
+            })),
         }
     }
 
@@ -1731,6 +1668,35 @@ mod tests {
         assert_eq!(dict.term_value(outer_id), outer);
         assert!(matches!(dict.entry(outer_id), DictEntry::Triple { o, .. } if *o == middle_id));
         assert!(matches!(dict.entry(middle_id), DictEntry::Triple { o, .. } if *o == inner_id));
+    }
+
+    fn ordered_values(dataset: &RdfDataset) -> Vec<TermValue> {
+        let mut values: Vec<_> = (0..dataset.term_count())
+            .map(|i| dataset.term_value(TermId::from_index(i as u32).unwrap()))
+            .collect();
+        values.sort_unstable();
+        values.dedup();
+        values
+    }
+
+    /// Two object chains share long prefixes, but their terminal IRIs
+    /// reverse discovery order. Shorter chains must precede longer ones.
+    #[test]
+    fn dictionary_bytes_follow_deep_object_order() {
+        let chain = |leaf| {
+            (0..17).fold(iri(leaf), |o, _| TermValue::Triple {
+                s: TermBox::new(iri("s")),
+                p: TermBox::new(iri("p")),
+                o: TermBox::new(o),
+            })
+        };
+        let dataset = build_dataset(&[
+            (iri("a"), iri("p"), chain("z")),
+            (iri("b"), iri("p"), chain("a")),
+        ]);
+        let expected = ordered_values(&dataset);
+        let encoded = PackDict::encode(dataset.as_ref());
+        assert_eq!(encoded.to_bytes(), encode_test_values(&expected).to_bytes());
     }
 
     #[test]
@@ -2120,16 +2086,13 @@ mod tests {
             prop_assert_eq!(dict.n_terms(), encoded.n_terms());
 
             // Ground truth: every value the dataset itself ever interned.
-            let truth: HashSet<TermValue> = (0..dataset.term_count())
-                .map(|i| dataset.term_value(TermId::from_index(i as u32).expect("stored term index is representable")).unwrap())
-                .collect();
+            let truth = ordered_values(&dataset);
+            // A view's private ids and discovery order cannot affect any
+            // dictionary byte, including nested forward references.
+            prop_assert_eq!(bytes, encode_test_values(&truth).to_bytes());
 
             for id in 1..=dict.n_terms() {
                 let value = dict.term_value(id);
-                // Fidelity: every resolved value must be one the dataset actually
-                // interned (no corruption, no drift).
-                prop_assert!(truth.contains(&value), "resolved value {value:?} not in dataset truth set");
-
                 // The single unified id space round-trips this id exactly, via
                 // EITHER lookup method — they must always agree.
                 prop_assert_eq!(dict.id_by_value(&value), Some(id));

@@ -143,6 +143,10 @@ name = "canonical_labelling"
 harness = false
 
 [[bench]]
+name = "core_counts"
+harness = false
+
+[[bench]]
 # Separate allocator instrumentation for freeze, materialization and build costs.
 name = "freeze_alloc"
 harness = false

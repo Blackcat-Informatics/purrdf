@@ -22,7 +22,33 @@ segmented snapshots and the shared fixed-key tables. Overview in the
   `RdfDataset`).
 - **Cheap snapshots.** `MutableDataset::snapshot_view()` returns a
   `DeltaDatasetView` sharing the base dictionary and indexes; only added rows
-  are frozen.
+  are frozen. Snapshot publication translates referenced ids once and
+  borrows delta terms. Source ids use a sparse map. Delta ids use an array
+  when the slot count fits within four times the live row count and a sparse
+  map otherwise, so deletions cannot force a large translation table.
+  The array uses four temporary bytes per delta slot during replay. It can
+  increase peak memory even when it reduces total bytes requested.
+- **Mutable inserts.** The delta takes ownership of new values on the owned
+  insert path, including spare string capacity. Each delta term carries an
+  eight-byte hash so rollback can remove ids without walking nested terms
+  again. A single automatically classified record for a subject and graph
+  stays inline. A second distinct record promotes the group to a set.
+- **Canonical labelling.** Both directions of the incidence graph use
+  contiguous rows shared across initial searches. Splitting a cell moves only
+  touched vertices. Untouched vertices keep their colour. The branch visit
+  order still comes from source identifiers.
+- **Pack dictionaries.** The encoder stores scalar text in one arena and
+  represents nested terms by child ids. Equal child tuples share an identity.
+  A sorted sequence of tuples already gives canonical order. For unordered
+  object chains, prefix doubling ranks twice as many levels per pass and
+  stops when the ranks are distinct. If a view also nests a triple in the
+  subject or predicate, comparison follows the first unequal child.
+  The pack writer reuses the id translation across sections and builds
+  contiguous predicate and object postings. Dictionary lookup borrows text
+  and uses a work list for nested values.
+- **SSSOM TSV.** The writer borrows cells and writes each record into the
+  output string. It retains the stable sort of row references and reuses a
+  buffer for numeric confidence values.
 - **Digest without a document.** `try_canonical_digest_view` hashes the canonical
   line sequence with the document never built. For an already folded input,
   `canonical_labelling::digest_fold` returns placements and a canonical digest.
@@ -31,17 +57,39 @@ segmented snapshots and the shared fixed-key tables. Overview in the
 - **Relabel and flatten a view in place.** `canonical_relabel_view` labels and
   rewrites any `DatasetView`, and `flat_default_graph_quads_view` streams its flat
   value quads, with no frozen copy of the view first. `canonical_relabel` and
-  `RdfDataset::flat_default_graph_quads` delegate to them. Over a delta of 32 rows
-  on a 4,608-row base (`cargo bench -p purrdf-core --bench view_relabel_alloc`),
-  relabelling the view allocated 9,957,142 bytes in 110,433 allocations against
-  11,139,708 bytes in 111,115 for freezing the delta and relabelling the copy;
-  both retain 351,694 bytes. The 1.18 MB and 682 allocations the view path does
-  not pay are the freeze of the intermediate copy. The labelling alone allocates
-  109,759 times over the view and over the copy, with 8,333,128 and 8,194,904
-  bytes requested, so the labelling reads the view in place; what a relabel adds
-  to it is the one output build and freeze. Measured on an AMD Ryzen AI Max+ 395
-  (32 threads), Linux 7.3, rustc nightly 2026-11-16, the release bench profile,
-  report only. Wall time under host load is not stable enough to state.
+  `RdfDataset::flat_default_graph_quads` delegate to them. With one removal and
+  32 additions to a 4,608-row base, relabelling the view directly requests
+  7,582,751 bytes in 70,719 allocations. Freezing first and relabelling the
+  copy requests 8,756,385 bytes in 70,955 allocations. Both paths retain
+  351,694 bytes. Labelling alone takes 70,045 allocations on either input.
+
+## Measurement
+
+Run `cargo bench -p purrdf-core --bench view_relabel_alloc` for the comparison
+above. For the table, run `cargo bench -p purrdf-core --bench core_counts -- --counts`
+at its default size of 256. The chain row uses
+`PURRDF_LABELLING_COUNT_NODES=10000 cargo bench -p purrdf-core --bench canonical_labelling -- --counts chain`.
+Inputs are ready before measurement. Instruction counts are medians of three runs.
+
+| Workload | Allocations | Requested bytes | Peak working bytes | Retired instructions |
+| --- | ---: | ---: | ---: | ---: |
+| Insert 256 rows | 70 | 428,964 | 202,606 | 2,306,667 |
+| Add 256 records in a patch | 1,058 | 371,369 | 276,381 | 3,900,382 |
+| Publish a snapshot of 256 rows | 1,112 | 216,861 | 71,704 | 2,590,781 |
+| Pack 256 rows | 4,865 | 842,517 | 176,416 | 6,315,498 |
+| Look up 256 language literals | 0 | 0 | 16 | 452,534 |
+| Encode a dictionary 256 levels deep | 317 | 141,366 | 73,048 | 493,588 |
+| Write 256 SSSOM mappings | 16 | 43,198 | 22,664 | 380,530 |
+| Label 10,000 nested triple terms | 551,991 | 68,648,294 | 27,489,341 | 412,584,470 |
+
+Peak working bytes measure the span between the highest and lowest live
+byte counts during the window. The lookup window frees the 16-byte benchmark
+closure and makes no allocations.
+
+The host uses an AMD Ryzen AI Max+ 395 running Linux `7.3.8-1-cachyos`.
+The Cargo bench profile uses optimization level 3 and fat LTO with
+`rustc 1.102.0-nightly (5df8c02af)` and LLVM 23.1.5. These measurements
+describe the fixtures on this host. They impose no performance limits.
 
 ## Opt-in
 
@@ -146,8 +194,6 @@ let ds = b.freeze()?;
   expose, as `materialize` carries none; it builds under the content addressing
   the view reports through `DatasetView::rewrite_builder`. `canonical_relabel`
   over a frozen dataset keeps its locations. The shared rewrite resolves each
-  term through the view's guard rather than the dataset's inherent accessor, and
-  copies the label of each declaration-only blank graph once to order the
-  continuation numbering; the concrete path's cost change against the previous
-  direct accessors was not benchmarked.
+  term through the view's guard and copies each declaration-only blank graph
+  label once to order the continuation numbering.
 - Hash-table order is unspecified: determinism costs an explicit sort at egress.

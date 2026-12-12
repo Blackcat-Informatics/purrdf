@@ -45,6 +45,7 @@
 //!    and remove→insert→… both return to "present").
 
 use crate::TermBox;
+use std::borrow::Cow;
 use std::convert::Infallible;
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -56,7 +57,7 @@ use purrdf_lex::allocation::{CapacitySpace, Memory, Resident, StorageError};
 
 use crate::backend::TermFactory as _;
 use crate::dataset_view::{DatasetMut, GraphMatch, GraphMatchValue};
-use crate::hash::{FastMap, FastSet};
+use crate::hash::{FastMap, FastSet, table::HashTable};
 use crate::ir::{RdfDataset, RdfDatasetBuilder, TermValue};
 
 use super::dataset::{QuadHandle, TermRef};
@@ -176,12 +177,10 @@ struct DeltaBuilder {
     capacity: super::builder::LocalCapacity,
     /// The sole owner of each delta term value, in mint order.
     values: Vec<TermValue>,
-    /// Reverse hash→id index: keyed by a hash of the term VALUE with
-    /// `Vec<DeltaTermId>` collision buckets, so interning and lookup are O(1) expected
-    /// instead of a linear scan. The hash only chooses a bucket and is never
-    /// persisted; equal values always meet in one bucket and are then compared by
-    /// `==`, so the hasher's choice affects speed, never results.
-    index: FastMap<u64, Vec<DeltaTermId>>,
+    /// Keep hash codes in mint order. Rehash and rollback then need no
+    /// traversal scratch, even for a deeply nested term.
+    hashes: Vec<u64>,
+    index: HashTable<DeltaTermId>,
 }
 
 impl DeltaBuilder {
@@ -199,76 +198,57 @@ impl DeltaBuilder {
     ///
     /// [`IriError`] when the value carries a non-absolute IRI — its own, a literal's
     /// datatype, or one nested in a triple term.
-    fn intern(&mut self, value: &TermValue) -> Result<DeltaTermId, IriReadError> {
-        let h = try_hash_of(value)?;
-        // Probe read-only (as `find` does): a hash miss must not mint an empty
-        // bucket — least of all for a value that then fails the check below.
-        if let Some(bucket) = self.index.get(&h) {
-            for &did in bucket {
-                if self.values[did.index()]
-                    .try_eq(value)
-                    .map_err(|_| StorageError::AllocationFailed)?
-                {
-                    return Ok(did);
-                }
-            }
+    fn intern(&mut self, value: Cow<'_, TermValue>) -> Result<DeltaTermId, IriReadError> {
+        let h = try_hash_of(&value)?;
+        if let Some(id) = self.try_find_hashed(&value, h)? {
+            return Ok(id);
         }
-        // Miss: this value is entering the delta for the first time, so it is owed the
-        // check.
-        check_value_absolute(value)?;
+        check_value_absolute(&value)?;
         self.capacity
             .required(CapacitySpace::DeltaTerms, self.values.len(), 1)?;
         let i = u32::try_from(self.values.len()).map_err(|_| StorageError::SizeOverflow)?;
-        let value = value
-            .try_clone()
-            .map_err(|_| StorageError::AllocationFailed)?;
+        let value = match value {
+            Cow::Owned(value) => value,
+            Cow::Borrowed(value) => value
+                .try_clone()
+                .map_err(|_| StorageError::AllocationFailed)?,
+        };
         self.values
             .try_reserve(1)
             .map_err(|_| StorageError::AllocationFailed)?;
-        self.index
+        self.hashes
             .try_reserve(1)
+            .map_err(|_| StorageError::AllocationFailed)?;
+        self.index
+            .try_reserve(1, |id| self.hashes[id.index()])
             .map_err(|_| StorageError::AllocationFailed)?;
         let did = DeltaTermId(i);
-        let mut fresh = Vec::new();
-        let bucket = self.index.get_mut(&h).unwrap_or(&mut fresh);
-        bucket
-            .try_reserve(1)
-            .map_err(|_| StorageError::AllocationFailed)?;
-        bucket.push(did);
-        if !fresh.is_empty() {
-            self.index.insert(h, fresh);
-        }
         self.values.push(value);
+        self.hashes.push(h);
+        self.index
+            .insert_unique(h, did, |id| self.hashes[id.index()]);
         Ok(did)
     }
 
-    /// Remove only this attempted compound insertion's suffix, while each value
-    /// still owns the lexical payload needed to find its original hash bucket.
     fn rollback(&mut self, len: usize) {
         for index in (len..self.values.len()).rev() {
-            let hash = crate::hash::hash_of(&self.values[index]);
-            let bucket = self
-                .index
-                .get_mut(&hash)
-                .expect("minted delta term has a bucket");
-            let removed = bucket
-                .pop()
-                .expect("minted delta term is the latest bucket entry");
-            debug_assert_eq!(removed.index(), index);
-            if bucket.is_empty() {
-                self.index.remove(&hash);
-            }
+            // Every published id has exactly one index entry.
+            self.index
+                .find_entry(self.hashes[index], |id| id.index() == index)
+                .expect("minted delta term has an index entry")
+                .remove();
         }
+        self.hashes.truncate(len);
         self.values.truncate(len);
     }
 
-    /// Find an already-interned [`TermValue`] WITHOUT minting; `None` if absent.
     fn find(&self, value: &TermValue) -> Option<DeltaTermId> {
-        let bucket = self.index.get(&crate::hash::hash_of(value))?;
-        bucket
-            .iter()
+        let hash = crate::hash::hash_of(value);
+        self.index
+            .find(hash, |id| {
+                self.hashes[id.index()] == hash && self.values[id.index()] == *value
+            })
             .copied()
-            .find(|&did| self.values[did.index()] == *value)
     }
 
     #[inline]
@@ -278,10 +258,18 @@ impl DeltaBuilder {
 
     /// [`Self::find`] with fallible hashing and comparison scratch.
     fn try_find(&self, value: &TermValue) -> Result<Option<DeltaTermId>, StorageError> {
-        let Some(bucket) = self.index.get(&try_hash_of(value)?) else {
-            return Ok(None);
-        };
-        for &did in bucket {
+        self.try_find_hashed(value, try_hash_of(value)?)
+    }
+
+    fn try_find_hashed(
+        &self,
+        value: &TermValue,
+        hash: u64,
+    ) -> Result<Option<DeltaTermId>, StorageError> {
+        for &did in self.index.iter_hash(hash) {
+            if self.hashes[did.index()] != hash {
+                continue;
+            }
             if self.values[did.index()]
                 .try_eq(value)
                 .map_err(|_| StorageError::AllocationFailed)?
@@ -290,6 +278,41 @@ impl DeltaBuilder {
             }
         }
         Ok(None)
+    }
+}
+
+/// Most subjects have only one automatically classified record in a graph.
+/// Keep that origin inline until a distinct second record arrives.
+#[derive(Debug, Default)]
+enum Origins {
+    #[default]
+    Empty,
+    One(RecordKey),
+    Many(FastSet<RecordKey>),
+}
+
+impl Origins {
+    fn insert(&mut self, key: RecordKey) {
+        match self {
+            Self::Empty => *self = Self::One(key),
+            Self::One(first) if *first != key => {
+                *self = Self::Many([*first, key].into_iter().collect());
+            }
+            Self::One(_) => {}
+            Self::Many(keys) => {
+                keys.insert(key);
+            }
+        }
+    }
+
+    fn remove(&mut self, key: &RecordKey) {
+        match self {
+            Self::One(first) if first == key => *self = Self::Empty,
+            Self::Many(keys) => {
+                keys.remove(key);
+            }
+            Self::Empty | Self::One(_) => {}
+        }
     }
 }
 
@@ -335,7 +358,7 @@ pub struct MutableDataset {
     added_values: FastMap<QuadKey, usize>,
     suppressed_values: FastMap<QuadKey, usize>,
     /// Delta records admitted through the classifying, value-only API.
-    automatic: FastMap<(MutTermId, Option<MutTermId>), FastSet<RecordKey>>,
+    automatic: FastMap<(MutTermId, Option<MutTermId>), Origins>,
     reclassified: FastMap<(MutTermId, Option<MutTermId>), FastMap<RecordKey, Reclassification>>,
     added_reifiers: FastMap<(MutTermId, Option<MutTermId>), usize>,
     classification_created: FastSet<RecordKey>,
@@ -735,10 +758,10 @@ impl MutableDataset {
     /// A base hit needs no absoluteness check: the base is a FROZEN [`RdfDataset`],
     /// which could not have been constructed carrying a relative IRI. Only the delta
     /// mint below can introduce a new one, and it is checked there.
-    fn resolve_value(&mut self, value: &TermValue) -> Result<MutTermId, IriReadError> {
+    fn resolve_value(&mut self, value: Cow<'_, TermValue>) -> Result<MutTermId, IriReadError> {
         if let Some(id) = self
             .base
-            .try_term_id_by_value(value)
+            .try_term_id_by_value(&value)
             .map_err(|_| StorageError::AllocationFailed)?
         {
             return Ok(MutTermId::Base(id));
@@ -764,6 +787,21 @@ impl MutableDataset {
         object: &TermValue,
         graph: Option<&TermValue>,
     ) -> Result<QuadKey, IriReadError> {
+        self.key_from_parts(
+            Cow::Borrowed(subject),
+            Cow::Borrowed(predicate),
+            Cow::Borrowed(object),
+            graph.map(Cow::Borrowed),
+        )
+    }
+
+    fn key_from_parts(
+        &mut self,
+        subject: Cow<'_, TermValue>,
+        predicate: Cow<'_, TermValue>,
+        object: Cow<'_, TermValue>,
+        graph: Option<Cow<'_, TermValue>>,
+    ) -> Result<QuadKey, IriReadError> {
         let checkpoint = self.delta.values.len();
         let result = (|| {
             Ok(QuadKey {
@@ -782,31 +820,8 @@ impl MutableDataset {
         result
     }
 
-    /// Build a [`QuadKey`] from a value-quad WITHOUT minting: every component must
-    /// already resolve to a base id, else the quad cannot be present and we return
-    /// `None`. Used by the read paths (`contains`/`remove`) so a probe for an absent
-    /// quad never grows the delta interner.
+    /// Resolve each position once, without minting a missing term.
     fn key_of_existing(&self, quad: &QuadValues) -> Option<QuadKey> {
-        let resolve = |v: &TermValue| self.base.term_id_by_value(v).map(MutTermId::Base);
-        // A component that is not in the base can still match a delta-added quad, so a
-        // base miss is NOT a definitive absence — fall back to scanning the delta.
-        let base_key = (|| {
-            Some(QuadKey {
-                s: resolve(&quad.s)?,
-                p: resolve(&quad.p)?,
-                o: resolve(&quad.o)?,
-                g: match &quad.g {
-                    None => None,
-                    Some(g) => Some(resolve(g)?),
-                },
-            })
-        })();
-        if let Some(k) = base_key {
-            return Some(k);
-        }
-        // Some component is delta-only: reconstruct the key against the delta interner
-        // by value (no mint). If any component is absent from BOTH base and delta, the
-        // quad cannot exist, so return None.
         Some(QuadKey {
             s: self.find_value(&quad.s)?,
             p: self.find_value(&quad.p)?,
@@ -1135,8 +1150,10 @@ impl MutableDataset {
                     .filter(|key| matches(key.quad)),
             );
         }
-        if let Some(origins) = self.automatic.get(&(subject, graph)) {
-            candidates.extend(origins.iter().copied());
+        match self.automatic.get(&(subject, graph)) {
+            Some(Origins::One(key)) => candidates.push(*key),
+            Some(Origins::Many(keys)) => candidates.extend(keys.iter().copied()),
+            Some(Origins::Empty) | None => {}
         }
         // Base origins have a canonical typed-key order. Delta origins follow
         // their unique insertion ordinal; a total tie-break never exposes hash
@@ -1632,29 +1649,60 @@ impl MutableDataset {
             })
             .collect();
         caller_terms.sort_unstable_by_key(|(_, ordinal)| **ordinal);
+        let mut importer = super::import::DatasetImporter::sparse(builder, &*self.base);
+        // A live row can reference at most four delta slots. After heavy
+        // deletion, avoid allocating for the branch's historical high water.
+        let mut dense = Vec::new();
+        if self.delta.values.len() <= self.added.len().saturating_mul(4) {
+            dense
+                .try_reserve_exact(self.delta.values.len())
+                .map_err(|_| StorageError::AllocationFailed)?;
+            dense.resize(self.delta.values.len(), None);
+        }
+        let mut mapped = FastMap::default();
+        let mut translate = |id,
+                             importer: &mut super::import::DatasetImporter<'_, '_, RdfDataset>|
+         -> Result<TermId, StorageError> {
+            match id {
+                MutTermId::Base(id) => Ok(importer.term(id)?),
+                MutTermId::Delta(id) => {
+                    if let Some(slot) = dense.get_mut(id.index()) {
+                        if let Some(term) = *slot {
+                            return Ok(term);
+                        }
+                        let term = importer.builder.intern_value(self.delta.value(id))?;
+                        *slot = Some(term);
+                        return Ok(term);
+                    }
+                    if let Some(&term) = mapped.get(&id) {
+                        return Ok(term);
+                    }
+                    mapped
+                        .try_reserve(1)
+                        .map_err(|_| StorageError::AllocationFailed)?;
+                    let term = importer.builder.intern_value(self.delta.value(id))?;
+                    mapped.insert(id, term);
+                    Ok(term)
+                }
+            }
+        };
         for (key, _) in caller_terms {
-            let quad = self.quad_values_of(&key.quad);
-            for term in [&quad.s, &quad.p, &quad.o]
-                .into_iter()
-                .chain(quad.g.as_ref())
-            {
-                builder.intern_value(term)?;
-                admission.check(builder)?;
+            let QuadKey { s, p, o, g } = key.quad;
+            for term in [s, p, o].into_iter().chain(g) {
+                translate(term, &mut importer)?;
+                admission.check(importer.builder)?;
             }
         }
         for key in self.added_in_order() {
-            let record = RecordValues {
-                kind: key.kind,
-                quad: self.quad_values_of(&key.quad),
+            let QuadKey { s, p, o, g } = key.quad;
+            let ids = super::QuadIds {
+                s: translate(s, &mut importer)?,
+                p: translate(p, &mut importer)?,
+                o: translate(o, &mut importer)?,
+                g: g.map(|id| translate(id, &mut importer)).transpose()?,
             };
-            builder.push_record_unchecked(&record)?;
-            let graph = record
-                .quad
-                .g
-                .as_ref()
-                .map(|g| builder.intern_value(g))
-                .transpose()?;
-            admission.row(builder, graph)?;
+            importer.builder.push_record_ids(key.kind, ids)?;
+            admission.row(importer.builder, ids.g)?;
         }
         for graph in &self.declared_graphs {
             let id = builder.intern_value(graph)?;
@@ -1951,7 +1999,12 @@ impl DatasetMut for MutableDataset {
     type Quad = QuadValues;
 
     fn insert(&mut self, quad: Self::Quad) -> Result<bool, IriReadError> {
-        let key = self.key_of(&quad)?;
+        let key = self.key_from_parts(
+            Cow::Owned(quad.s),
+            Cow::Owned(quad.p),
+            Cow::Owned(quad.o),
+            quad.g.map(Cow::Owned),
+        )?;
         Ok(self.insert_key(key))
     }
 

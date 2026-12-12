@@ -8,7 +8,7 @@ use purrdf_lex::allocation::{Memory, Resident, StorageError};
 
 use crate::{
     RdfDiagnostic, TermValue,
-    hash::{FastMap, FastSet},
+    hash::{FastSet, table::HashTable},
     ir::NativeBuildError,
 };
 
@@ -81,52 +81,44 @@ impl<'a> PatchFact<'a> {
 /// Distinct physical facts of one patch side, keyed by a fallible hash and
 /// compared through fallible equality.
 #[derive(Default)]
-struct FactSet<'a>(FastMap<u64, Vec<PatchFact<'a>>>);
+struct FactSet<'a>(HashTable<(u64, PatchFact<'a>)>);
 
 impl<'a> FactSet<'a> {
     fn with_capacity(facts: usize) -> Result<Self, StorageError> {
-        let mut buckets = FastMap::default();
-        buckets.try_reserve(facts).map_err(allocation)?;
-        Ok(Self(buckets))
+        let mut table = HashTable::new();
+        table
+            .try_reserve(facts, |entry: &(u64, PatchFact<'a>)| entry.0)
+            .map_err(|_| StorageError::AllocationFailed)?;
+        Ok(Self(table))
     }
 
-    fn contains(&self, fact: &PatchFact<'_>) -> Result<bool, StorageError> {
-        let Some(bucket) = self.0.get(&fact.try_hash()?) else {
-            return Ok(false);
-        };
-        for known in bucket {
-            if known.try_eq(fact)? {
+    fn contains(&self, hash: u64, fact: &PatchFact<'_>) -> Result<bool, StorageError> {
+        for (stored, known) in self.0.iter_hash(hash) {
+            if *stored == hash && known.try_eq(fact)? {
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    fn insert(&mut self, fact: PatchFact<'a>) -> Result<(), StorageError> {
-        let hash = fact.try_hash()?;
-        self.0.try_reserve(1).map_err(allocation)?;
-        let bucket = self.0.entry(hash).or_default();
-        bucket.try_reserve(1).map_err(allocation)?;
-        bucket.push(fact);
-        Ok(())
+    fn insert(&mut self, hash: u64, fact: PatchFact<'a>) {
+        // The input length bounds all insertions and was reserved up front.
+        self.0.insert_unique(hash, (hash, fact), |entry| entry.0);
     }
 }
 
-/// Delta terms whose frozen identity folds to another term, bucketed by a
-/// fallible hash and found by fallible equality. Only older value-based
-/// insertions create them.
+/// Older value inserts may fold to one language identity on freeze.
 #[derive(Default)]
-struct DeltaAliases(FastMap<u64, Vec<(TermValue, Vec<DeltaTermId>)>>);
+struct DeltaAliases(HashTable<(u64, TermValue, Vec<DeltaTermId>)>);
 
 impl DeltaAliases {
     fn add(&mut self, identity: TermValue, id: DeltaTermId) -> Result<(), StorageError> {
         let hash = super::try_hash_of(&identity)?;
-        self.0.try_reserve(1).map_err(allocation)?;
-        let bucket = self.0.entry(hash).or_default();
-        for (known, ids) in &mut *bucket {
-            if known
-                .try_eq(&identity)
-                .map_err(|_| StorageError::AllocationFailed)?
+        for (stored, known, ids) in self.0.iter_hash_mut(hash) {
+            if *stored == hash
+                && known
+                    .try_eq(&identity)
+                    .map_err(|_| StorageError::AllocationFailed)?
             {
                 ids.try_reserve(1).map_err(allocation)?;
                 ids.push(id);
@@ -134,21 +126,23 @@ impl DeltaAliases {
             }
         }
         let mut ids = Vec::new();
-        ids.try_reserve(1).map_err(allocation)?;
+        ids.try_reserve_exact(1).map_err(allocation)?;
         ids.push(id);
-        bucket.try_reserve(1).map_err(allocation)?;
-        bucket.push((identity, ids));
+        self.0
+            .try_reserve(1, |entry| entry.0)
+            .map_err(|_| StorageError::AllocationFailed)?;
+        self.0
+            .insert_unique(hash, (hash, identity, ids), |entry| entry.0);
         Ok(())
     }
 
     fn get(&self, identity: &TermValue) -> Result<&[DeltaTermId], StorageError> {
-        let Some(bucket) = self.0.get(&super::try_hash_of(identity)?) else {
-            return Ok(&[]);
-        };
-        for (known, ids) in bucket {
-            if known
-                .try_eq(identity)
-                .map_err(|_| StorageError::AllocationFailed)?
+        let hash = super::try_hash_of(identity)?;
+        for (stored, known, ids) in self.0.iter_hash(hash) {
+            if *stored == hash
+                && known
+                    .try_eq(identity)
+                    .map_err(|_| StorageError::AllocationFailed)?
             {
                 return Ok(ids);
             }
@@ -237,7 +231,8 @@ impl MutableDataset {
         for record in insert {
             check_record_graph(record, graph)?;
             let fact = PatchFact::new(record)?;
-            if additions.contains(&fact)? {
+            let hash = fact.try_hash()?;
+            if additions.contains(hash, &fact)? {
                 continue;
             }
             if !self
@@ -252,26 +247,27 @@ impl MutableDataset {
                     quad,
                 });
             }
-            additions.insert(fact)?;
+            additions.insert(hash, fact);
         }
         for record in remove {
             check_record_graph(record, graph)?;
             let fact = PatchFact::new(record)?;
-            if additions.contains(&fact)? {
+            let hash = fact.try_hash()?;
+            if additions.contains(hash, &fact)? {
                 return Err(RdfDiagnostic::error(
                     "rdf-ir-patch-overlap",
                     "the same physical record is both removed and inserted",
                 )
                 .into());
             }
-            if !removals.contains(&fact)? {
+            if !removals.contains(hash, &fact)? {
                 for key in self.patch_existing_keys(&fact, &aliases, graph_id)? {
                     if self.contains_record_key(key) {
                         removed.try_reserve(1).map_err(allocation)?;
                         removed.push(key);
                     }
                 }
-                removals.insert(fact)?;
+                removals.insert(hash, fact);
             }
         }
         let graph_rows = graph_id
@@ -460,8 +456,12 @@ impl MutableDataset {
             .ok_or(StorageError::SizeOverflow)?;
         self.added.try_reserve(additions).map_err(allocation)?;
         self.added_ord.try_reserve(additions).map_err(allocation)?;
+        let reifiers = inserted
+            .iter()
+            .filter(|row| row.kind == RecordKind::Reifier)
+            .count();
         self.added_reifiers
-            .try_reserve(additions)
+            .try_reserve(reifiers)
             .map_err(allocation)?;
         self.caller_added
             .try_reserve(additions)
