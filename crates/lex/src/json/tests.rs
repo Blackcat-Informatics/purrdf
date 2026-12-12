@@ -634,12 +634,19 @@ fn checking_a_value_refuses_what_reading_it_refuses_and_skipping_it_does_not() {
     assert_eq!(&text[span], r#"[1, "\n"]"#);
     assert_eq!(reader.next_key().unwrap().map(|name| name.raw()), Some("b"));
     // Misuse between members, or at a close, is a typed error.
-    for text in [r#"{"a":1}"#, "{}", "[]"] {
+    for (text, events, offset) in [
+        (r#"{"a":1}"#, 1, 1),
+        (r#"{"a":1 , "b":2}"#, 3, 7),
+        ("{}", 1, 1),
+        ("[]", 1, 1),
+    ] {
         let mut check = Reader::new(text, unique);
         let mut read = Reader::new(text, unique);
-        check.next_event().unwrap();
-        read.next_event().unwrap();
-        let expected = Error::new(ErrorKind::Expected("a JSON value"), 1);
+        for _ in 0..events {
+            check.next_event().unwrap();
+            read.next_event().unwrap();
+        }
+        let expected = Error::new(ErrorKind::Expected("a JSON value"), offset);
         assert_eq!(check.check_value(), Err(expected));
         assert_eq!(read.read_value(), Err(expected));
         assert!(Reader::new(text, unique).read_value().is_ok());

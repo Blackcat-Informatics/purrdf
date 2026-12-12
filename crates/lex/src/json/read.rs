@@ -1042,6 +1042,7 @@ impl<'a> Reader<'a> {
         }
         let baseline = memory.admitted_bytes();
         let reader_capacity = self.open.capacity();
+        let start = self.pos;
         let result = (|| {
             let mut open: Vec<Open> = Vec::new();
             let mut items: Vec<Value> = Vec::new();
@@ -1100,8 +1101,11 @@ impl<'a> Reader<'a> {
                             }
                         ));
                     }
-                    Event::Key(raw) if open.is_empty() => {
-                        return Err(Error::new(ErrorKind::Expected("a JSON value"), raw.at - 1));
+                    Event::Key(_) if open.is_empty() => {
+                        // The key event may have consumed a comma. Like check_value,
+                        // report the first non-whitespace byte at the original cursor.
+                        let at = skip_ws(self.text.as_bytes(), start);
+                        return Err(Error::new(ErrorKind::Expected("a JSON value"), at));
                     }
                     Event::Key(raw) => {
                         let decoded = self.decoded_with_memory(raw, memory)?;
