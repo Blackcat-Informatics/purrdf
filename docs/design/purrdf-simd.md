@@ -1019,6 +1019,7 @@ and an identical warm-up remain outside each process-local allocation window.
 | `crates/purrdf/benches/hnsw_build.rs` | hnsw.search-build, distance.exact.sqeuclid, knn.norm, hnsw.distance-cache |
 | `crates/purrdf/benches/hnsw_recall.rs` | hnsw.search-build, distance.exact.dot, distance.exact.sqeuclid, distance.reassociated.sqeuclid, hnsw.distance-cache |
 | `crates/iri/benches/parse.rs` | iri.delimiter-scan, iri.validate-component, lex.terminals-in-ranges |
+| `crates/iri/benches/resolve_alloc.rs` | iri.delimiter-scan, iri.validate-component, lex.terminals-in-ranges |
 | `crates/json/benches/ordered_json.rs` | json.parser-string, json.parser-whitespace |
 | `crates/json/benches/ordered_json_alloc.rs` | json.parser-string |
 | `crates/json/benches/ordered_json_corpus.rs` | json.parser-string, json.parser-whitespace |

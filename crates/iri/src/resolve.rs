@@ -8,39 +8,17 @@
 //! absolute (§5.2.1) — a relative base is a hard [`IriError::NonAbsoluteBase`].
 
 use crate::error::{IriError, Result};
-use crate::parse::Iri;
-use crate::parse::{IriReadError, parse_owned_with_memory, parse_with_memory};
+use crate::parse::{Components, Iri, IriReadError, Scanned, parse_owned_with_memory};
 use purrdf_lex::allocation::{Admission, Memory, Resident, StorageError};
-use std::borrow::Cow;
 
-/// Owned component view used by the resolution algorithm. `None` = "undefined" in
-/// RFC terms (distinct from an empty string, which is "defined but empty").
-struct Parts<'a> {
-    scheme: Option<&'a str>,
-    authority: Option<&'a str>,
-    path: Cow<'a, str>,
-    query: Option<&'a str>,
-    fragment: Option<&'a str>,
-}
-
-impl<'a> Parts<'a> {
-    fn of(iri: &'a Iri) -> Self {
-        Self {
-            scheme: iri.scheme(),
-            authority: iri.authority(),
-            path: Cow::Borrowed(iri.path()),
-            query: iri.query(),
-            fragment: iri.fragment(),
-        }
-    }
-
+impl Components<'_> {
     /// The all-undefined reference: RFC-3986 §4.4's same-document reference `""`,
     /// which `parse` cannot produce because it is not a standalone IRI.
     fn same_document() -> Self {
         Self {
             scheme: None,
             authority: None,
-            path: Cow::Borrowed(""),
+            path: "",
             query: None,
             fragment: None,
         }
@@ -49,13 +27,25 @@ impl<'a> Parts<'a> {
     /// §5.3 component recomposition.
     fn recompose<S: Admission + ?Sized>(
         &self,
+        directory: &str,
         memory: &mut Memory<'_, S>,
     ) -> core::result::Result<String, StorageError> {
         // Exact-fit buffer from the known part lengths: one allocation per
         // recompose instead of the amortized-doubling reallocs of `String::new()`.
-        let guard =
-            recomposition_guard(self.scheme.is_some(), self.authority.is_some(), &self.path);
-        let mut capacity = self.path.len() + guard.len();
+        // A directory ends in '/' and only precedes a rootless reference.
+        // The first two slashes of a guarded path can never straddle that join.
+        let start = if directory.is_empty() {
+            self.path
+        } else {
+            directory
+        };
+        let guard = recomposition_guard(self.scheme.is_some(), self.authority.is_some(), start);
+        let mut capacity = self
+            .path
+            .len()
+            .checked_add(directory.len())
+            .and_then(|len| len.checked_add(guard.len()))
+            .ok_or(StorageError::SizeOverflow)?;
         for (part, delimiter) in [
             (self.scheme, 1),
             (self.authority, 2),
@@ -80,7 +70,8 @@ impl<'a> Parts<'a> {
             out.push_str(a);
         }
         out.push_str(guard);
-        out.push_str(&self.path);
+        out.push_str(directory);
+        out.push_str(self.path);
         if let Some(q) = &self.query {
             out.push('?');
             out.push_str(q);
@@ -141,55 +132,62 @@ impl Iri {
         // An EMPTY reference is the valid "same-document reference" (RFC-3986
         // §4.4 / §5.4.1 `"" = base`) — it is not a standalone IRI, so `parse`
         // (rightly) rejects it, but resolution must accept it as all-undefined.
-        if reference.is_empty() {
-            return self.transform_and_reparse(&Parts::same_document(), memory);
-        }
-        let parsed = parse_with_memory(reference, memory)?;
-        let result = self.resolve_iri_with_memory(&parsed, memory);
-        memory.release_string(parsed.text)?;
-        result
+        let parts = if reference.is_empty() {
+            Components::same_document()
+        } else {
+            Scanned::parse(reference, memory)?.components()
+        };
+        self.resolve_components(parts, memory)
     }
 
-    /// [`resolve`](Self::resolve) for a reference the caller has **already parsed**.
-    ///
-    /// The string entry point is exactly this plus a parse, so the two cannot
-    /// diverge. It exists because [`BaseScope`](crate::BaseScope) must inspect a
-    /// reference's scheme before deciding whether the grammar resolves it at all,
-    /// and re-parsing it afterwards would double the parse cost of every relative
-    /// IRI in a Turtle document.
-    pub(crate) fn resolve_iri(&self, r: &Self) -> Result<Self> {
-        let mut resident = Resident;
-        let mut memory = Memory::new(&mut resident);
-        resident_result(self.resolve_iri_with_memory(r, &mut memory))
-    }
-
-    pub(crate) fn resolve_iri_with_memory<S: Admission + ?Sized>(
-        &self,
-        r: &Self,
+    /// Transform an already validated reference against an absolute base.
+    /// Reparse the final text to validate its grammar and recover its spans.
+    pub(crate) fn resolve_components<'a, S: Admission + ?Sized>(
+        &'a self,
+        mut parts: Components<'a>,
         memory: &mut Memory<'_, S>,
     ) -> core::result::Result<Self, IriReadError> {
-        if !self.has_scheme() {
-            return Err(IriError::NonAbsoluteBase(memory.string(self.as_str())?).into());
+        debug_assert!(self.has_scheme());
+        let mut directory = "";
+        // RFC 3986 §5.2.2. An empty reference path inherits the base path verbatim,
+        // even when the base contains literal dot segments.
+        if parts.scheme.is_none() {
+            parts.scheme = self.scheme();
+            if parts.authority.is_none() {
+                parts.authority = self.authority();
+                if parts.path.is_empty() {
+                    parts.path = self.path();
+                    parts.query = parts.query.or_else(|| self.query());
+                    return parse_owned_with_memory(parts.recompose("", memory)?, memory);
+                }
+                if !parts.path.starts_with('/') {
+                    directory = self.merge_directory();
+                }
+            }
         }
-        self.transform_and_reparse(&Parts::of(r), memory)
-    }
-
-    /// §5.2.2 transform + §5.3 recomposition, then re-parse.
-    ///
-    /// Recomposing and re-parsing is what makes the returned `Iri` carry correct
-    /// spans and be itself validated: a resolution that produced something malformed
-    /// is a hard error, never a silently-returned bad IRI.
-    fn transform_and_reparse<S: Admission + ?Sized>(
-        &self,
-        r: &Parts<'_>,
-        memory: &mut Memory<'_, S>,
-    ) -> core::result::Result<Self, IriReadError> {
-        let transformed = transform(&Parts::of(self), r, memory)?;
-        let text = transformed.recompose(memory);
-        if let Cow::Owned(path) = transformed.path {
+        let text = if has_dot_segment(directory) || has_dot_segment(parts.path) {
+            let path = remove_dot_segments_with_memory(directory, parts.path, memory)?;
+            let normalized = Components {
+                path: &path,
+                ..parts
+            };
+            let result = normalized.recompose("", memory);
             memory.release_string(path)?;
+            result?
+        } else {
+            parts.recompose(directory, memory)?
+        };
+        parse_owned_with_memory(text, memory)
+    }
+
+    /// RFC 3986 §5.2.3. The merge contributes only this borrowed prefix.
+    fn merge_directory(&self) -> &str {
+        let path = self.path();
+        if path.is_empty() && self.authority().is_some() {
+            "/"
+        } else {
+            path.rfind('/').map_or("", |slash| &path[..=slash])
         }
-        parse_owned_with_memory(text?, memory)
     }
 }
 
@@ -234,155 +232,61 @@ fn first_segment_has_colon(path: &str) -> bool {
     !path.starts_with('/') && path.split('/').next().is_some_and(|seg| seg.contains(':'))
 }
 
-/// RFC-3986 §5.2.2 transform-references (strict mode: a reference scheme is never
-/// ignored, even when equal to the base scheme).
-fn transform<'a, S: Admission + ?Sized>(
-    base: &Parts<'a>,
-    r: &Parts<'a>,
-    memory: &mut Memory<'_, S>,
-) -> core::result::Result<Parts<'a>, StorageError> {
-    if r.scheme.is_some() {
-        return Ok(Parts {
-            scheme: r.scheme,
-            authority: r.authority,
-            path: Cow::Owned(remove_dot_segments_with_memory(&r.path, memory)?),
-            query: r.query,
-            fragment: r.fragment,
-        });
-    }
-    if r.authority.is_some() {
-        return Ok(Parts {
-            scheme: base.scheme,
-            authority: r.authority,
-            path: Cow::Owned(remove_dot_segments_with_memory(&r.path, memory)?),
-            query: r.query,
-            fragment: r.fragment,
-        });
-    }
-    let (path, query) = if r.path.is_empty() {
-        let q = if r.query.is_some() {
-            r.query
-        } else {
-            base.query
-        };
-        let path = match &base.path {
-            Cow::Borrowed(path) => Cow::Borrowed(*path),
-            Cow::Owned(path) => Cow::Owned(memory.string(path)?),
-        };
-        (path, q)
-    } else if r.path.starts_with('/') {
-        (
-            Cow::Owned(remove_dot_segments_with_memory(&r.path, memory)?),
-            r.query,
-        )
-    } else {
-        let merged = merge(base, &r.path, memory)?;
-        let path = remove_dot_segments_with_memory(&merged, memory);
-        memory.release_string(merged)?;
-        (Cow::Owned(path?), r.query)
-    };
-    Ok(Parts {
-        scheme: base.scheme,
-        authority: base.authority,
-        path,
-        query,
-        fragment: r.fragment,
-    })
+fn has_dot_segment(path: &str) -> bool {
+    path.as_bytes().contains(&b'.') && path.split('/').any(|segment| matches!(segment, "." | ".."))
 }
 
-/// RFC-3986 §5.2.3 merge: combine a relative-reference path with the base path.
-fn merge<S: Admission + ?Sized>(
-    base: &Parts<'_>,
-    ref_path: &str,
-    memory: &mut Memory<'_, S>,
-) -> core::result::Result<String, StorageError> {
-    if base.authority.is_some() && base.path.is_empty() {
-        let mut s = String::new();
-        memory.reserve_string(
-            &mut s,
-            ref_path
-                .len()
-                .checked_add(1)
-                .ok_or(StorageError::SizeOverflow)?,
-        )?;
-        s.push('/');
-        s.push_str(ref_path);
-        Ok(s)
-    } else {
-        match base.path.rfind('/') {
-            Some(slash) => {
-                let mut s = String::new();
-                memory.reserve_string(
-                    &mut s,
-                    (slash + 1)
-                        .checked_add(ref_path.len())
-                        .ok_or(StorageError::SizeOverflow)?,
-                )?;
-                s.push_str(&base.path[..=slash]);
-                s.push_str(ref_path);
-                Ok(s)
-            }
-            None => memory.string(ref_path),
-        }
-    }
-}
-
-/// RFC-3986 §5.2.4 remove-dot-segments. The canonical iterative algorithm: a
-/// working `input` cursor is drained segment-by-segment into `out`.
-///
-/// Borrowed cursor: every case-B/C rewrite (`"/./"++rest -> "/"++rest`,
-/// `"/../"++rest -> "/"++rest`) is a suffix of the input that already begins with
-/// `/`, so each transition is a slice — zero allocations per resolve where the
-/// owned-buffer form paid O(segments) `String` reallocs/`drain`s.
+/// Remove dot segments from a single path for syntax normalization.
 pub(crate) fn remove_dot_segments(path: &str) -> String {
     let mut resident = Resident;
     let mut memory = Memory::new(&mut resident);
-    remove_dot_segments_with_memory(path, &mut memory).expect("resident path storage")
+    remove_dot_segments_with_memory("", path, &mut memory).expect("resident path storage")
 }
 
+/// RFC 3986 §5.2.4 over the logical merge of a directory and a path.
+/// The directory's final slash separates the two inputs. Other empty
+/// segments, including the last one in the path, are significant.
 fn remove_dot_segments_with_memory<S: Admission + ?Sized>(
+    directory: &str,
     path: &str,
     memory: &mut Memory<'_, S>,
 ) -> core::result::Result<String, StorageError> {
-    let mut input: &str = path;
+    debug_assert!(directory.is_empty() || directory.ends_with('/'));
     let mut out = String::new();
-    memory.reserve_string(&mut out, path.len())?;
-    while !input.is_empty() {
-        // A: leading "../" or "./" -> drop the prefix.
-        if let Some(rest) = input.strip_prefix("../") {
-            input = rest;
-        } else if let Some(rest) = input.strip_prefix("./") {
-            input = rest;
+    let len = directory
+        .len()
+        .checked_add(path.len())
+        .ok_or(StorageError::SizeOverflow)?;
+    memory.reserve_string(&mut out, len)?;
+    // The first ordinary segment starts the output. Before it, cases A and D
+    // discard leading dots. A leading slash counts as an empty first segment.
+    let mut started = false;
+    let mut trailing_slash = false;
+    let mut append = |segment: &str| match segment {
+        "." | ".." => {
+            if started && segment == ".." {
+                pop_last_segment(&mut out);
+            }
+            trailing_slash = started;
         }
-        // B: "/./" -> "/"; exact "/." -> "/". `"/" ++ rest` is `&input[2..]`.
-        else if input.starts_with("/./") {
-            input = &input[2..];
-        } else if input == "/." {
-            input = "/";
+        _ => {
+            if started {
+                out.push('/');
+            }
+            out.push_str(segment);
+            started = true;
+            trailing_slash = false;
         }
-        // C: "/../" -> "/" and pop last output segment; exact "/.." likewise.
-        // `"/" ++ rest` is `&input[3..]`.
-        else if input.starts_with("/../") {
-            pop_last_segment(&mut out);
-            input = &input[3..];
-        } else if input == "/.." {
-            pop_last_segment(&mut out);
-            input = "/";
-        }
-        // D: input is exactly "." or ".." -> drop.
-        else if input == "." || input == ".." {
-            input = "";
-        }
-        // E: move the first path segment (incl. any leading '/') to output.
-        else {
-            let start = usize::from(input.starts_with('/'));
-            let seg_end = match input[start..].find('/') {
-                Some(i) => start + i,
-                None => input.len(),
-            };
-            out.push_str(&input[..seg_end]);
-            input = &input[seg_end..];
-        }
+    };
+    for segment in directory.split_terminator('/') {
+        append(segment);
+    }
+    for segment in path.split('/') {
+        append(segment);
+    }
+    // Cases B and C leave a slash even at the end of the path.
+    if trailing_slash {
+        out.push('/');
     }
     Ok(out)
 }
@@ -471,10 +375,37 @@ fn pop_last_segment(out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::remove_dot_segments;
-    use crate::parse::parse;
+    use crate::{BaseIri, BaseOrigin, BaseScope, IriReadError, parse};
+    use purrdf_lex::allocation::{Ceiling, Memory, StorageError};
 
-    /// The pre-cursor owned-buffer form of §5.2.4, kept verbatim as the oracle
-    /// the borrowed-slice rewrite must match byte-for-byte.
+    /// A relative reference without dot segments needs only its result budget.
+    #[test]
+    fn scoped_resolution_fits_the_exact_output_budget() {
+        let base = BaseIri::parse("https://example.org/a/doc").unwrap();
+        let scope = BaseScope::rooted(base, BaseOrigin::Caller);
+        let expected = "https://example.org/a/é.ttl?#";
+        let mut limit = Ceiling(expected.len() - 1);
+        let mut memory = Memory::new(&mut limit);
+        assert!(matches!(
+            scope.resolve_with_memory("é.ttl?#", &mut memory),
+            Err(IriReadError::Storage(StorageError::AdmissionFailed))
+        ));
+        assert_eq!(memory.admitted_bytes(), 0);
+        memory.admission_mut().0 = expected.len();
+        let iri = scope.resolve_with_memory("é.ttl?#", &mut memory).unwrap();
+        assert_eq!(iri, parse(expected).unwrap());
+        assert_eq!(memory.admitted_bytes(), iri.owned_text_bytes());
+    }
+
+    /// Only a merged path normalizes dot segments in the base directory.
+    #[test]
+    fn resolution_distinguishes_inherited_and_merged_paths() {
+        let base = parse("https://example.org/a/../b/doc").unwrap();
+        assert_eq!(base.resolve("#x").unwrap().path(), "/a/../b/doc");
+        assert_eq!(base.resolve("item").unwrap().path(), "/b/item");
+    }
+
+    /// The literal §5.2.4 input and output buffers define the expected bytes.
     fn remove_dot_segments_owned_reference(path: &str) -> String {
         let mut input = path.to_owned();
         let mut out = String::with_capacity(path.len());
@@ -509,7 +440,7 @@ mod tests {
     }
 
     #[test]
-    fn cursor_remove_dot_segments_matches_owned_reference() {
+    fn split_paths_match_rfc_dot_removal_at_every_directory_boundary() {
         for path in [
             "",
             "/",
@@ -541,39 +472,22 @@ mod tests {
             "//a/../b",
             "/ü/../ö/./ä",
         ] {
-            assert_eq!(
-                remove_dot_segments(path),
-                remove_dot_segments_owned_reference(path),
-                "path = {path:?}"
-            );
-        }
-    }
-
-    /// [`Iri::resolve_iri`] must be [`Iri::resolve`] minus the parse, or the base
-    /// layer that calls it would be a second resolver free to drift.
-    #[test]
-    fn resolve_iri_matches_the_string_entry_point() {
-        let base = parse("http://a/b/c/d;p?q").expect("base parses");
-        for reference in [
-            "g",
-            "./g",
-            "../g",
-            "/g",
-            "//g",
-            "?y",
-            "#s",
-            "g;x?y#s",
-            "g:h",
-            "http:g",
-            "http://a/b/../c",
-            "g/../h",
-        ] {
-            let parsed = parse(reference).expect("reference parses");
-            assert_eq!(
-                base.resolve_iri(&parsed).map(|iri| iri.as_str().to_owned()),
-                base.resolve(reference).map(|iri| iri.as_str().to_owned()),
-                "ref = {reference:?}"
-            );
+            let expected = remove_dot_segments_owned_reference(path);
+            assert_eq!(remove_dot_segments(path), expected, "path = {path:?}");
+            for (slash, _) in path.match_indices('/') {
+                let (directory, suffix) = path.split_at(slash + 1);
+                let mut resident = super::Resident;
+                let actual = super::remove_dot_segments_with_memory(
+                    directory,
+                    suffix,
+                    &mut Memory::new(&mut resident),
+                )
+                .unwrap();
+                assert_eq!(
+                    actual, expected,
+                    "directory = {directory:?}, suffix = {suffix:?}"
+                );
+            }
         }
     }
 }
