@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 use std::error::Error as _;
 
-use purrdf_hash::error::{ErrorValue, ErrorVisitor, StructuredError};
+use purrdf_hash::error::ErrorValue;
 use purrdf_lex::xml::XML_NAMESPACE;
 use purrdf_model::xml::{
     Attribute, Child, Content, Element, Item, Limits, MappingError, Name, Xml,
@@ -15,6 +15,7 @@ use purrdf_model::{
     Compound, Decode, Encode, Event, InputLimits, Model, ModelError, ModelPath, PathSegment,
     ReadHint, Scalar, Shape, ValueReader, ValueWriter, VariantShape, decode, encode,
 };
+use purrdf_testkit::error_capture::{Capture, Event as Captured};
 
 const NS: &str = "https://example.org/document";
 const ITEM: Element = Element::Scalar(Name {
@@ -337,37 +338,30 @@ fn element_text_field_does_not_consume_child_elements_as_text() {
     );
 }
 
-// Typed error inspection: every fact is read from the structured error, never
-// from rendered text.
-struct Facts(Vec<String>);
+/// Typed facts of an error: its variant code and each named field, read
+/// through the shared capture and flattened with its nested causes.
+fn facts(error: &ModelError) -> Vec<String> {
+    let mut facts = Vec::new();
+    flatten(&Capture::read(error), &mut facts);
+    facts
+}
 
-impl<'error> ErrorVisitor<'error> for Facts {
-    fn variant(&mut self, code: &'static str) {
-        self.0.push(code.to_owned());
-    }
-
-    fn value(&mut self, name: Option<&'static str>, value: ErrorValue<'error>) {
-        let name = name.unwrap_or("");
+fn flatten(capture: &Capture<'_>, facts: &mut Vec<String>) {
+    facts.push(capture.code.to_owned());
+    for event in &capture.events {
+        let Captured::Value(Some(name), value) = event else {
+            continue;
+        };
         match value {
             ErrorValue::Code(text) | ErrorValue::Text(text) => {
-                self.0.push(format!("{name}={text}"));
+                facts.push(format!("{name}={text}"));
             }
-            ErrorValue::ByteCount(count) => self.0.push(format!("{name}={count}")),
-            ErrorValue::Character(value) => self.0.push(format!("{name}={value}")),
-            ErrorValue::Cause(cause) => cause.visit(self),
+            ErrorValue::ByteCount(count) => facts.push(format!("{name}={count}")),
+            ErrorValue::Character(value) => facts.push(format!("{name}={value}")),
+            ErrorValue::Cause(cause) => flatten(&Capture::read(*cause), facts),
             _ => {}
         }
     }
-
-    fn begin_list(&mut self, _: Option<&'static str>, _: usize) {}
-
-    fn end_list(&mut self) {}
-
-    fn begin_record(&mut self, _: Option<&'static str>, code: &'static str) {
-        self.0.push(code.to_owned());
-    }
-
-    fn end_record(&mut self) {}
 }
 
 /// The leading facts of an error; a located error also reports its model path.
@@ -375,12 +369,6 @@ fn leading(error: &ModelError, count: usize) -> Vec<String> {
     let mut facts = facts(error);
     facts.truncate(count);
     facts
-}
-
-fn facts(error: &ModelError) -> Vec<String> {
-    let mut facts = Facts(Vec::new());
-    error.visit(&mut facts);
-    facts.0
 }
 
 /// The byte offset and rule of a refused mapping, after proving that the
