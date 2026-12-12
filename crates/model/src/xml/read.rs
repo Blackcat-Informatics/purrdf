@@ -46,15 +46,14 @@ impl<'de> Source<'de> {
     fn refusal(&self, path: &ModelPath<'_>, offset: usize, reason: &'static str) -> ModelError {
         // Native node and attribute offsets are UTF-8 boundaries in the text
         // the shared decoder supplied. A BOM is retained in either encoding.
-        let preceding = || {
-            self.text
-                .get(..offset)
-                .unwrap_or_else(|| self.text.as_ref())
+        // An offset off a boundary is a broken invariant, never a position.
+        let Some(preceding) = self.text.get(..offset) else {
+            return ModelError::mismatch(path, "an XML offset on a character boundary");
         };
         let byte_offset = match self.encoding {
             Encoding::Utf8 => offset,
-            Encoding::Utf16 => preceding().encode_utf16().count() * 2,
-            Encoding::Latin1 => preceding().chars().count(),
+            Encoding::Utf16 => preceding.encode_utf16().count() * 2,
+            Encoding::Latin1 => preceding.chars().count(),
         };
         ModelError::malformed(
             path,

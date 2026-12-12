@@ -1364,7 +1364,7 @@ enforced = true
 [job.forbidden]
 constants = []
 fingerprints = []
-names = []
+names = ['^(escape_xml_into|xml_escape_into|escape_xml_chars|escape_xml_body|push_xml_escaped|push_escaped_xml|write_xml_escaped)$']
 
 [[job]]
 id = "literal-and-iri-escape"
