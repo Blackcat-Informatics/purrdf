@@ -18,6 +18,31 @@ struct RefusingRead {
     interrupted_once: bool,
 }
 
+#[test]
+fn json_string_extent_refusal_precedes_payload_admission() {
+    use purrdf_lex::{
+        allocation::{Ceiling, Memory},
+        json::{ErrorKind, Limits, Reader, Value},
+    };
+
+    let limits = Limits {
+        max_string_bytes: 1,
+        ..Limits::DEFAULT
+    };
+    let mut rejected = Reader::new(r#""\u0061\u0062""#, limits);
+    let error = rejected
+        .read_value_with_memory(&mut Memory::new(&mut Ceiling(0)))
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::StringBytes { limit: 1 });
+    assert_eq!(error.offset(), 1);
+
+    let mut accepted = Reader::new(r#""\u0061""#, limits);
+    let value = accepted
+        .read_value_with_memory(&mut Memory::new(&mut Ceiling(1)))
+        .unwrap();
+    assert_eq!(value, Value::String("a".to_owned()));
+}
+
 purrdf_lex::message_error! {
     /// Exercise the exported macro from a downstream crate without the accessor.
     #[derive(Debug)]

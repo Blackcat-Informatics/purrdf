@@ -226,8 +226,9 @@ impl ClassicTerm {
 pub(super) fn freeze_classic_rows(
     rows: Vec<ClassicRow>,
     alphabet: LabelAlphabet,
+    census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
-    freeze_classic_rows_declaring(rows, Vec::new(), alphabet)
+    freeze_classic_rows_declaring(rows, Vec::new(), alphabet, census)
 }
 
 /// [`freeze_classic_rows`], additionally DECLARING every name in `declared_graphs` as
@@ -239,10 +240,14 @@ pub(super) fn freeze_classic_rows_declaring(
     rows: Vec<ClassicRow>,
     declared_graphs: Vec<ClassicTerm>,
     alphabet: LabelAlphabet,
+    mut census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
 ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
     let mut builder = RdfDatasetBuilder::new();
     let mut fold_rows: Vec<FoldRow> = Vec::with_capacity(rows.len());
     for (subject, predicate, object, graph) in rows {
+        if let (Some(census), ClassicTerm::Literal(literal)) = (census.as_deref_mut(), &object) {
+            census.record_literal(literal)?;
+        }
         let subject = subject.intern(&mut builder, alphabet)?;
         let is_reifies = predicate == RDF_REIFIES;
         let predicate = builder.intern_iri(&predicate)?;

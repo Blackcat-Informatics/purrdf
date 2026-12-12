@@ -26,6 +26,20 @@
 - Model events are dynamically dispatched. A codec's storage and work costs
   depend on its wire format and materialization policy.
 
+### Typed JSON and CBOR
+
+- JSON writes to the sink as events arrive. Reads and writes use an admitted
+  ordered index for decoded names in each open object. Reads borrow unescaped
+  names and text, and check decoded length before allocating escaped text.
+  Writes admit one copy per member name because its event borrow ends before
+  the next member.
+- CBOR validates strings in place and retains a sparse array and map extent
+  index instead of traversing each nested subtree again. Definite text and
+  bytes still borrow the input. The writer links encoded pieces at compound
+  close and compares map keys across those pieces in byte order. An output
+  item is assembled once when ready to send to the sink. Scratch includes
+  the encoded pieces, their links and the contiguous sink buffer.
+
 ### Typed YAML
 
 - The reader traverses the admitted Lex syntax arena and checks expansion

@@ -200,6 +200,8 @@ dependencies = [
  "purrdf-events",
  "purrdf-hash",
  "purrdf-lex",
+ "purrdf-sparql-eval",
+ "purrdf-testkit",
 ]
 
 [[package]]
@@ -264,6 +266,7 @@ dependencies = [
  "purrdf-hash",
  "purrdf-iri",
  "purrdf-lex",
+ "purrdf-model",
  "purrdf-rdf",
  "purrdf-sparql-results",
  "purrdf-testkit",

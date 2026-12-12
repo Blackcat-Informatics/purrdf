@@ -38,9 +38,14 @@ XML readers. Module detail is in the [crate README](README.md).
   reader (`next_event_with_memory`, `read_value_with_memory`, `skip_value_with_memory`)
   take an `allocation::Memory` over an `allocation::Admission` implementor, which
   can refuse growth; the refusal comes back through the reader's `Error`.
+  Escaped strings that may exceed the decoded length limit are measured before
+  the reader admits a decoded buffer. The admitted member index does not shift
+  existing names on insertion.
 - **Validate without building.** `cbor::validate_deterministic` checks a CBOR
   item without producing a `Value`; `cbor::borrowed_prefix` and
-  `cbor::decode_prefix` work on a prefix of a larger buffer.
+  `cbor::decode_prefix` work on a prefix of a larger buffer. Slice validation
+  checks UTF-8 in place. `cbor::CompoundIndex` retains array and map extents
+  for typed navigation without repeated subtree scans.
 - **YAML multi-document.** `yaml::read_stream` with `StreamLimits` reads a
   stream under one aggregate account.
 

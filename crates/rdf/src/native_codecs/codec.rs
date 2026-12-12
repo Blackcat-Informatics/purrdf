@@ -63,6 +63,7 @@ pub(super) trait RdfCodec {
         text: &str,
         base: &mut BaseScope,
         mode: LineParseMode,
+        census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
     ) -> Result<Arc<RdfDataset>, RdfDiagnostic>;
 
     /// Append this format's text for `graph` to `out`.
@@ -91,6 +92,7 @@ impl RdfCodec for LineCodec {
         text: &str,
         base: &mut BaseScope,
         mode: LineParseMode,
+        census: Option<&mut crate::language_tag_forms::LanguageTagCensus>,
     ) -> Result<Arc<RdfDataset>, RdfDiagnostic> {
         // The hot path never records spans; the span-tracking path in
         // `parse_dataset_with` calls `text_parse_without_panicking` with a `SpanTable`
@@ -112,11 +114,17 @@ impl RdfCodec for LineCodec {
         )?;
         let dataset =
             super::parse::dataset_from_text_ser_graph_in_context(&graph, None, &mut context);
+        let census = match (dataset.is_ok(), census) {
+            (true, Some(census)) => census.record_text_graph(&graph),
+            _ => Ok(()),
+        };
         let cleanup =
             context.release(|memory| super::text_parse::release_lowered_graph_rows(graph, memory));
-        super::parse::finish_dataset_in_context(dataset, cleanup, &mut context)
+        let dataset = super::parse::finish_dataset_in_context(dataset, cleanup, &mut context)
             .map(Arc::new)
-            .map_err(super::acquisition::resident_error)
+            .map_err(super::acquisition::resident_error)?;
+        census?;
+        Ok(dataset)
     }
 
     fn serialize_into(

@@ -168,6 +168,16 @@ pub enum ReadHint {
     End,
 }
 
+impl ReadHint {
+    pub(crate) const fn shape(self) -> Option<Shape> {
+        if let Self::Value(shape) = self {
+            Some(shape)
+        } else {
+            None
+        }
+    }
+}
+
 /// A format adapter that supplies model value events from borrowed input.
 pub trait ValueReader<'de> {
     /// Read one event, or return no event at clean end of input.

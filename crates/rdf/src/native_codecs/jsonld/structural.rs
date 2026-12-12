@@ -13,6 +13,9 @@ use purrdf_lex::json::{Object, Value};
 use purrdf_lex::walk::WorkList;
 use std::rc::Rc;
 
+/// Private expansion metadata consumed before node-map candidate equality.
+pub(super) const WRITTEN_LANGUAGE: &str = "@writtenLanguage";
+
 /// Native construction allowance for structural expansion, separate from input
 /// decoding, context compilation/resolution and subsequent RDF materialization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +115,16 @@ pub(super) fn expand(
     run(input, context, limits, Purpose::Document)
 }
 
+pub(super) fn expand_with_written_languages(
+    input: &Value,
+    context: &CompiledJsonLdContext,
+    limits: JsonLdExpansionLimits,
+) -> Result<JsonLdExpandedDocument, RdfDiagnostic> {
+    let mut context = context.clone();
+    context.track_written_languages();
+    run(input, &context, limits, Purpose::WrittenLanguages)
+}
+
 pub(super) fn expand_frame(
     input: &Value,
     context: &CompiledJsonLdContext,
@@ -124,6 +137,7 @@ pub(super) fn expand_frame(
 #[derive(Clone, Copy)]
 enum Purpose<'a> {
     Document,
+    WrittenLanguages,
     Frame(Option<&'a str>),
 }
 
@@ -139,12 +153,13 @@ fn run(
     memory.try_scope(|memory| {
         let mut walk = Walk {
             frame,
+            written_languages: matches!(purpose, Purpose::WrittenLanguages),
             tasks: WorkList::new(),
             results: Vec::new(),
             // The retrieval URL stays fixed when a local context changes @base.
             // Native contexts without an original URL use their entry base once.
             document_url: match purpose {
-                Purpose::Document => context
+                Purpose::Document | Purpose::WrittenLanguages => context
                     .original_document_iri()
                     .or_else(|| context.base_iri()),
                 Purpose::Frame(retrieval_base) => retrieval_base,
@@ -207,6 +222,7 @@ fn run(
 
 struct Walk<'a, 'm, 's> {
     frame: bool,
+    written_languages: bool,
     tasks: WorkList<Task<'a>, 8>,
     results: Vec<Value>,
     document_url: Option<String>,
@@ -449,11 +465,7 @@ impl<'a> Walk<'a, '_, '_> {
                     .map(|definition| context.apply_property_scope(definition))
                     .transpose()?;
                 let active = scoped.as_ref().unwrap_or(&context);
-                let value = self.scalar(
-                    request.raw,
-                    active,
-                    request.property.and_then(|key| active.term(key)),
-                )?;
+                let value = self.scalar(request.raw, active, request.property)?;
                 self.memory
                     .push(&mut self.results, value)
                     .map_err(RdfDiagnostic::from)
@@ -718,8 +730,9 @@ impl<'a> Walk<'a, '_, '_> {
         &mut self,
         raw: &Value,
         context: &CompiledJsonLdContext,
-        definition: Option<&JsonLdTermDefinition>,
+        property: Option<&str>,
     ) -> Result<Value, RdfDiagnostic> {
+        let definition = property.and_then(|name| context.term(name));
         if let Some(mapping @ (JsonLdTypeMapping::Id | JsonLdTypeMapping::Vocab)) =
             definition.and_then(JsonLdTermDefinition::type_mapping)
             && let Some(text) = raw.as_str()
@@ -748,12 +761,18 @@ impl<'a> Walk<'a, '_, '_> {
         } else if raw.as_str().is_some() {
             let language = match definition.and_then(JsonLdTermDefinition::language_mapping) {
                 Some(JsonLdNullable::Null) => None,
-                Some(JsonLdNullable::Value(value)) => Some(value),
-                None => context.default_language(),
+                Some(JsonLdNullable::Value(value)) => Some((
+                    value,
+                    property.and_then(|name| context.written_term_language(name)),
+                )),
+                None => context
+                    .default_language()
+                    .map(|value| (value, context.written_default_language())),
             };
-            if let Some(language) = language {
+            if let Some((language, written)) = language {
                 let value = self.string(language)?;
                 self.put(&mut members, "@language", value, false)?;
+                self.put_written_language(&mut members, written.unwrap_or(language))?;
             }
             let direction = match definition.and_then(JsonLdTermDefinition::direction_mapping) {
                 Some(JsonLdNullable::Null) => None,
@@ -814,6 +833,7 @@ impl<'a> Walk<'a, '_, '_> {
                         let folded = purrdf_iri::langtag::identity_fold(language);
                         let value = self.string(&folded)?;
                         self.put(&mut members, "@language", value, false)?;
+                        self.put_written_language(&mut members, language)?;
                     }
                     let direction =
                         match definition.and_then(JsonLdTermDefinition::direction_mapping) {
@@ -984,8 +1004,7 @@ impl<'a> Walk<'a, '_, '_> {
                             context,
                             context
                                 .term(term)
-                                .and_then(JsonLdTermDefinition::index_lexical)
-                                .and_then(|term| context.term(term)),
+                                .and_then(JsonLdTermDefinition::index_lexical),
                         )?;
                         raw.release_with_memory(self.memory)?;
                         let mut array = self.array(item)?;
@@ -1058,6 +1077,7 @@ impl<'a> Walk<'a, '_, '_> {
         reason = "Original admitted buffers remain alive until release_vec destroys and refunds them through the same account."
     )]
     fn finish_object(&mut self, mut plan: Plan<'a>, start: usize) -> Result<(), RdfDiagnostic> {
+        let mut written_language = None;
         let mut output: Members = Vec::new();
         let mut nests = Vec::new();
         let mut next = start;
@@ -1204,6 +1224,7 @@ impl<'a> Walk<'a, '_, '_> {
                         .as_str()
                         .ok_or_else(|| decode("@language must be a string"))?;
                     value = self.string(&purrdf_iri::langtag::identity_fold(language))?;
+                    written_language = Some(language);
                 }
                 "@direction" => {
                     let direction = member
@@ -1430,9 +1451,29 @@ impl<'a> Walk<'a, '_, '_> {
                 value.release_with_memory(self.memory)?;
             }
         }
+        if self.written_languages
+            && let Some(language) = written_language
+            && let Some(object) = value.as_object_mut()
+            && object.contains_key("@value")
+        {
+            let mut members = std::mem::take(object).into_members();
+            self.put_written_language(&mut members, language)?;
+            value = ordered_object(members);
+        }
         self.memory
             .push(&mut self.results, value)
             .map_err(RdfDiagnostic::from)
+    }
+    fn put_written_language(
+        &mut self,
+        members: &mut Members,
+        language: &str,
+    ) -> Result<(), RdfDiagnostic> {
+        if self.written_languages {
+            let value = self.string(language)?;
+            self.put(members, WRITTEN_LANGUAGE, value, false)?;
+        }
+        Ok(())
     }
     fn reverse(
         &mut self,

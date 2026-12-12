@@ -4,8 +4,11 @@ name: Install a verified Rust standalone runtime
 description: Install a repository-pinned Rust standalone archive for the current release runner.
 inputs:
   target:
-    description: Exact Rust host target for this runner
+    description: Exact Rust target of the verified archive
     required: true
+  stdlib-only:
+    description: Add only the musl target libraries to the installed GNU runtime
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -13,6 +16,7 @@ runs:
       shell: bash
       env:
         VERIFIED_RUST_TARGET: ${{ inputs.target }}
+        VERIFIED_RUST_STDLIB_ONLY: ${{ inputs.stdlib-only }}
       run: |
         set -euo pipefail
         # A Windows runner temp path begins with a drive letter, which tar reads as a
@@ -20,6 +24,16 @@ runs:
         archive_dir="$RUNNER_TEMP"
         if command -v cygpath >/dev/null; then archive_dir="$(cygpath -u "$RUNNER_TEMP")"; fi
         target="$VERIFIED_RUST_TARGET"
+        runtime="$archive_dir/rust-1.100.1"
+        case "$VERIFIED_RUST_STDLIB_ONLY/$target" in
+          false/*) ;;
+          true/x86_64-unknown-linux-musl | true/aarch64-unknown-linux-musl)
+            test -x "$runtime/bin/rustc"
+            test -d "$runtime/lib/rustlib"
+            test ! -e "$runtime/lib/rustlib/$target"
+            ;;
+          *) echo "unsupported Rust standard-library selection: $target" >&2; exit 1 ;;
+        esac
         case "$target" in
           x86_64-unknown-linux-gnu) artifact=rust-1.100.1-x86_64-unknown-linux-gnu.tar.xz digest=cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea ;;
           aarch64-unknown-linux-gnu) artifact=rust-1.100.1-aarch64-unknown-linux-gnu.tar.xz digest=480fe52727ce7372f0b2597c24e462bb3f25d1dc534a05c3e003cf7254e69153 ;;
@@ -33,13 +47,21 @@ runs:
         esac
         archive="$archive_dir/$artifact"
         source="$archive_dir/${artifact%.tar.xz}"
-        runtime="$archive_dir/rust-1.100.1"
         # release-download: rust-standalone-runtime
         curl --fail --location --proto '=https' --tlsv1.2 --max-time 180 \
           --output "$archive" "https://static.rust-lang.org/dist/2026-11-27/$artifact"
         test "$(openssl dgst -sha256 -r "$archive" | awk '{print $1}')" = "$digest"
-        tar -xJf "$archive" -C "$archive_dir"
-        "$source/install.sh" --prefix="$runtime" --disable-ldconfig
-        "$runtime/bin/rustc" --version | grep -F 'rustc 1.100.1 '
-        "$runtime/bin/cargo" --version | grep -F 'cargo 1.100.1 '
-        printf '%s\n' "$RUNNER_TEMP/rust-1.100.1/bin" >> "$GITHUB_PATH"
+        case "$VERIFIED_RUST_STDLIB_ONLY" in
+          false)
+            tar -xJf "$archive" -C "$archive_dir"
+            "$source/install.sh" --prefix="$runtime" --disable-ldconfig
+            "$runtime/bin/rustc" --version | grep -F 'rustc 1.100.1 '
+            "$runtime/bin/cargo" --version | grep -F 'cargo 1.100.1 '
+            printf '%s\n' "$RUNNER_TEMP/rust-1.100.1/bin" >> "$GITHUB_PATH"
+            ;;
+          true)
+            tar -xJf "$archive" -C "$runtime" --strip-components=2 \
+              "${artifact%.tar.xz}/rust-std-$target/lib/rustlib/$target"
+            test -s "$runtime/lib/rustlib/$target/lib/self-contained/libunwind.a"
+            ;;
+        esac

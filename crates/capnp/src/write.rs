@@ -11,12 +11,13 @@ use purrdf_lex::allocation::{Ceiling, Memory};
 
 use crate::import::{Extent, add};
 use crate::{
-    Dimension, Error, Limits, Position, VERSION, WireRef, bounded, rdf_capnp, require, terms_capnp,
+    Dimension, Error, GraphItem, GraphKind, Limits, Position, VERSION, WireRef, bounded,
+    charge_bytes, rdf_capnp, require, terms_capnp,
 };
 
 const MAX_LIST_ELEMENTS: usize = (1 << 29) - 1;
 
-fn text_size<E>(bytes: usize) -> Result<(), Error<E>> {
+pub(crate) fn text_size<E>(bytes: usize) -> Result<(), Error<E>> {
     // Cap’n Proto Text is a byte list whose element count includes its NUL.
     if bytes >= MAX_LIST_ELEMENTS {
         return Err(Error::Overflow);
@@ -57,7 +58,7 @@ pub struct WriteReceipt {
     /// Number of term rows written by the flat adapter, or term occurrences
     /// written by the nested adapter.
     pub terms: usize,
-    /// Number of asserted, reifier, annotation and named-graph records.
+    /// Number of top-level statement, declaration or query result records.
     pub records: usize,
 }
 
@@ -90,13 +91,7 @@ struct Entry<I> {
 
 type PlanEntry<Id, ReadError> = Result<Nested<Entry<Id>, WireRef>, Error<ReadError>>;
 
-#[derive(Clone, Copy)]
-struct Statement {
-    subject: WireRef,
-    predicate: WireRef,
-    object: WireRef,
-    graph: Option<WireRef>,
-}
+type Statement = QuadIds<WireRef>;
 
 #[derive(Clone, Copy)]
 struct Reifier {
@@ -105,7 +100,7 @@ struct Reifier {
     graph: Option<WireRef>,
 }
 
-struct Plan<'view, D: DatasetView + ?Sized> {
+pub(crate) struct Plan<'view, D: DatasetView + ?Sized> {
     view: &'view D,
     limits: Limits,
     ids: FastMap<D::Id, WireRef>,
@@ -122,7 +117,7 @@ struct Plan<'view, D: DatasetView + ?Sized> {
 }
 
 impl<'view, D: DatasetView + ?Sized> Plan<'view, D> {
-    fn new(view: &'view D, limits: Limits) -> Self {
+    pub(crate) fn new(view: &'view D, limits: Limits) -> Self {
         Self {
             view,
             limits,
@@ -140,37 +135,34 @@ impl<'view, D: DatasetView + ?Sized> Plan<'view, D> {
         }
     }
 
-    fn ready(&self) -> Result<(), Error<D::ReadError>> {
+    pub(crate) fn ready(&self) -> Result<(), Error<D::ReadError>> {
         if let Some(cause) = self.view.read_error() {
             return Err(Error::View(cause));
         }
         Ok(())
     }
 
-    fn receipt(&self) -> WriteReceipt {
+    pub(crate) fn receipt(&self) -> WriteReceipt {
         WriteReceipt {
             terms: self.terms.len(),
             records: self.records,
         }
     }
 
-    fn transport_sizes(&self) -> Result<(), Error<D::ReadError>> {
-        // Inline-composite lists use a 29-bit word count. The largest
-        // possible single allocation also fits under the same word bound.
-        let rows = add(self.terms.len(), self.records)?;
-        let per_record = rows.checked_mul(16).ok_or(Error::Overflow)?;
-        let words = add(add(per_record, self.bytes.div_ceil(8))?, 32)?;
-        if words > MAX_LIST_ELEMENTS {
-            return Err(Error::Overflow);
-        }
-        Ok(())
+    pub(crate) fn transport_sizes(&self) -> Result<(), Error<D::ReadError>> {
+        self.transport_sizes_with(0)
+    }
+
+    pub(crate) fn transport_sizes_with(&self, extra: usize) -> Result<(), Error<D::ReadError>> {
+        let rows = add(add(self.terms.len(), self.records)?, extra)?;
+        transport_words(rows, self.bytes)
     }
 
     fn charge_rows(&self, terms: usize, statements: usize) -> Result<(), Error<D::ReadError>> {
         bounded(Dimension::Nodes, add(terms, statements)?, self.limits.nodes)
     }
 
-    fn record(&mut self) -> Result<(), Error<D::ReadError>> {
+    pub(crate) fn record(&mut self) -> Result<(), Error<D::ReadError>> {
         self.records = add(self.records, 1)?;
         self.charge_rows(self.terms.len(), self.records)
     }
@@ -299,7 +291,7 @@ impl<'view, D: DatasetView + ?Sized> Plan<'view, D> {
         self.add_term(root.id, Shape::Triple([s, p, o]), extent, 0, memory)
     }
 
-    fn top(
+    pub(crate) fn top(
         &mut self,
         id: D::Id,
         memory: &mut Memory<'_, Ceiling>,
@@ -346,11 +338,83 @@ impl<'view, D: DatasetView + ?Sized> Plan<'view, D> {
             Position::Predicate,
         )?;
         Ok(Statement {
-            subject,
-            predicate,
-            object,
+            s: subject,
+            p: predicate,
+            o: object,
+            g: graph,
+        })
+    }
+
+    fn reifier(
+        &mut self,
+        resource: D::Id,
+        target: D::Id,
+        graph: Option<D::Id>,
+        memory: &mut Memory<'_, Ceiling>,
+    ) -> Result<Reifier, Error<D::ReadError>> {
+        self.record()?;
+        let resource = self.top(resource, memory)?;
+        let target = self.top(target, memory)?;
+        let graph = graph.map(|id| self.graph(id, memory)).transpose()?;
+        require(
+            self.terms[resource.index()].shape.resource(),
+            Position::Reifier,
+        )?;
+        require(
+            matches!(self.terms[target.index()].shape, Shape::Triple(_)),
+            Position::Target,
+        )?;
+        Ok(Reifier {
+            resource,
+            target,
             graph,
         })
+    }
+
+    pub(crate) fn graph_records(
+        &mut self,
+        rows: impl IntoIterator<Item = GraphItem<D::Id>>,
+        memory: &mut Memory<'_, Ceiling>,
+    ) -> Result<Vec<GraphItem<WireRef>>, Error<D::ReadError>> {
+        let mut records = Vec::new();
+        for row in rows {
+            let kind = match row.kind {
+                GraphKind::Asserted(statement) => {
+                    GraphKind::Asserted(self.statement(statement, memory)?)
+                }
+                GraphKind::Annotation(statement) => {
+                    GraphKind::Annotation(self.statement(statement, memory)?)
+                }
+                GraphKind::Reifier {
+                    resource,
+                    target,
+                    graph,
+                } => {
+                    let reifier = self.reifier(resource, target, graph, memory)?;
+                    GraphKind::Reifier {
+                        resource: reifier.resource,
+                        target: reifier.target,
+                        graph: reifier.graph,
+                    }
+                }
+                GraphKind::NamedGraph(graph) => {
+                    self.record()?;
+                    GraphKind::NamedGraph(self.graph(graph, memory)?)
+                }
+            };
+            memory.push(
+                &mut records,
+                GraphItem {
+                    membership: row.membership,
+                    kind,
+                },
+            )?;
+        }
+        Ok(records)
+    }
+
+    pub(crate) fn extra_bytes(&mut self, bytes: usize) -> Result<(), Error<D::ReadError>> {
+        charge_bytes(&mut self.bytes, bytes, self.limits.bytes)
     }
 
     fn dataset(&mut self, memory: &mut Memory<'_, Ceiling>) -> Result<(), Error<D::ReadError>> {
@@ -360,26 +424,8 @@ impl<'view, D: DatasetView + ?Sized> Plan<'view, D> {
             memory.push(&mut self.asserted, statement)?;
         }
         for row in view.reifier_quads() {
-            self.record()?;
-            let resource = self.top(row.s, memory)?;
-            let target = self.top(row.o, memory)?;
-            let graph = row.g.map(|id| self.graph(id, memory)).transpose()?;
-            require(
-                self.terms[resource.index()].shape.resource(),
-                Position::Reifier,
-            )?;
-            require(
-                matches!(self.terms[target.index()].shape, Shape::Triple(_)),
-                Position::Target,
-            )?;
-            memory.push(
-                &mut self.reifiers,
-                Reifier {
-                    resource,
-                    target,
-                    graph,
-                },
-            )?;
+            let reifier = self.reifier(row.s, row.o, row.g, memory)?;
+            memory.push(&mut self.reifiers, reifier)?;
         }
         for row in view.annotation_quads() {
             let statement = self.statement(row, memory)?;
@@ -396,7 +442,7 @@ impl<'view, D: DatasetView + ?Sized> Plan<'view, D> {
         self.transport_sizes()
     }
 
-    fn emit_terms(
+    pub(crate) fn emit_terms(
         &self,
         mut target: capnp::struct_list::Builder<'_, terms_capnp::term::Owned>,
     ) -> Result<(), Error<D::ReadError>> {
@@ -478,10 +524,12 @@ impl<'view, D: DatasetView + ?Sized> Plan<'view, D> {
         )?;
         let mut reifiers = output.reborrow().init_reifiers(width(self.reifiers.len())?);
         for (at, row) in self.reifiers.iter().enumerate() {
-            let mut reifier = reifiers.reborrow().get(width(at)?);
-            reifier.set_reifier(row.resource.ordinal());
-            reifier.set_target(row.target.ordinal());
-            reifier.set_graph(graph_ordinal(row.graph));
+            set_reifier(
+                reifiers.reborrow().get(width(at)?),
+                row.resource,
+                row.target,
+                row.graph,
+            );
         }
         let mut graphs = output.init_named_graphs(width(self.graphs.len())?);
         for (at, graph) in self.graphs.iter().enumerate() {
@@ -493,8 +541,20 @@ impl<'view, D: DatasetView + ?Sized> Plan<'view, D> {
     }
 }
 
-fn width<E>(value: usize) -> Result<u32, Error<E>> {
+pub(crate) fn width<E>(value: usize) -> Result<u32, Error<E>> {
+    if value > MAX_LIST_ELEMENTS {
+        return Err(Error::Overflow);
+    }
     u32::try_from(value).map_err(|_| Error::Overflow)
+}
+
+pub(crate) fn transport_words<E>(records: usize, lexical: usize) -> Result<(), Error<E>> {
+    // Inline-composite lists use a 29-bit word count. Bound any single
+    // allocation, including the per-record headers, pointers and text padding.
+    let per_record = records.checked_mul(16).ok_or(Error::Overflow)?;
+    let words = add(add(per_record, lexical.div_ceil(8))?, 32)?;
+    width(words)?;
+    Ok(())
 }
 
 fn graph_ordinal(graph: Option<WireRef>) -> u32 {
@@ -514,13 +574,27 @@ fn emit_statements<E>(
     mut output: capnp::struct_list::Builder<'_, rdf_capnp::statement::Owned>,
 ) -> Result<(), Error<E>> {
     for (at, row) in statements.iter().enumerate() {
-        let mut output = output.reborrow().get(width(at)?);
-        output.set_subject(row.subject.ordinal());
-        output.set_predicate(row.predicate.ordinal());
-        output.set_object(row.object.ordinal());
-        output.set_graph(graph_ordinal(row.graph));
+        set_statement(output.reborrow().get(width(at)?), *row);
     }
     Ok(())
+}
+
+pub(crate) fn set_statement(mut output: rdf_capnp::statement::Builder<'_>, row: Statement) {
+    output.set_subject(row.s.ordinal());
+    output.set_predicate(row.p.ordinal());
+    output.set_object(row.o.ordinal());
+    output.set_graph(graph_ordinal(row.g));
+}
+
+pub(crate) fn set_reifier(
+    mut output: rdf_capnp::reifier::Builder<'_>,
+    resource: WireRef,
+    target: WireRef,
+    graph: Option<WireRef>,
+) {
+    output.set_reifier(resource.ordinal());
+    output.set_target(target.ordinal());
+    output.set_graph(graph_ordinal(graph));
 }
 
 /// Emit a single term from its owning dataset view into a caller-owned message.

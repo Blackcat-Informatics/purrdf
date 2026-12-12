@@ -133,8 +133,10 @@ pub use purrdf_lex::allocation::StorageError;
 /// ```
 pub use purrdf_model_derive::Model;
 
+pub mod cbor;
 mod codec;
 mod describe;
+pub mod json;
 mod primitive;
 mod record;
 mod value;
@@ -287,12 +289,13 @@ pub enum ModelErrorKind {
     },
     /// The output sink refused a write. The original failure is the source.
     Sink(std::io::Error),
-    /// The input held a value of the right shape that could not be read, such as
-    /// invalid UTF-8 or an out-of-range number. The native cause is the source.
+    /// A codec or model conversion refused a value, such as invalid UTF-8,
+    /// an out-of-range number or a repeated object member. The original
+    /// failure is available for structured inspection or downcasting.
     Malformed {
         /// The model type the caller asked for.
         expected: &'static str,
-        /// The native failure from the reader.
+        /// The original codec or model conversion failure.
         cause: Box<dyn NativeError>,
     },
     /// The supplied input exceeds the total byte ceiling.
@@ -318,7 +321,7 @@ impl ModelError {
         }
     }
 
-    /// A malformed value at `path`, keeping the reader's native cause.
+    /// A malformed value at `path`, keeping the codec or conversion cause.
     /// If physical storage for the cause is refused, retain that refusal.
     pub fn malformed(
         path: &ModelPath<'_>,

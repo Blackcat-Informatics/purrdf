@@ -6,13 +6,14 @@ use std::{fs, io, path::Path, process::Command};
 const HEADER: &str = "// SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca>\n// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0\n\n";
 
 fn generate(
+    source_root: &str,
     schema: &str,
     directory: &Path,
     names: &[&str],
 ) -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all(directory)?;
     capnpc::CompilerCommand::new()
-        .src_prefix("schema")
+        .src_prefix(source_root)
         .file(schema)
         .output_path(directory)
         .run()?;
@@ -40,12 +41,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(io::Error::other("run the generator from crates/capnp").into());
     }
     let generated = Path::new("src/generated");
-    generate("schema/rdf.capnp", generated, &["rdf_capnp.rs"])?;
-    generate("schema/terms.capnp", generated, &["terms_capnp.rs"])?;
+    generate("schema", "schema/rdf.capnp", generated, &["rdf_capnp.rs"])?;
     generate(
+        "schema",
+        "schema/terms.capnp",
+        generated,
+        &["terms_capnp.rs"],
+    )?;
+    generate(
+        "schema",
+        "schema/results.capnp",
+        generated,
+        &["results_capnp.rs"],
+    )?;
+    generate(
+        "schema",
         "schema/nested.capnp",
         Path::new("examples/support/generated"),
         &["nested_capnp.rs"],
+    )?;
+    generate(
+        "schema/fixtures",
+        "schema/fixtures/sparrow-results.capnp",
+        Path::new("examples/support/generated"),
+        &["sparrow_results_capnp.rs"],
     )?;
     Ok(())
 }
