@@ -316,7 +316,9 @@ fn validate_schema(
                 "{path}/$ref is external or not a direct #/$defs reference: {reference:?}"
             ))
         })?;
-        if !definitions.contains_key(&key) {
+        // The catalog reader rejects duplicate keys and sorts every object
+        // before validation. A reference should not scan the entire catalog.
+        if purrdf_lex::assoc::get_sorted(definitions.members(), key.as_str()).is_none() {
             return Err(SchemaCatalogError::new(format!(
                 "{path}/$ref targets missing $defs key {key:?}"
             )));

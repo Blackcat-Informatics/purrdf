@@ -123,8 +123,8 @@ registration or to a host extension.
 
 **Ill-formed declarations and pre-binding.** A SHACL-SPARQL or SHACL-AF
 declaration that violates a syntax rule refuses the load whether or not any
-shape reaches it, because SHACL 1.2 Core says "A SHACL processor SHOULD produce
-a failure in this case" with no reachability qualifier: a non-SELECT value of
+shape reaches it. The SHACL 1.2 Core recommendation to fail does not depend
+on reachability. Refusals include a non-SELECT value of
 `sh:nodeValidator` or `sh:propertyValidator` and a non-ASK value of
 `sh:validator` (`nodeValidator-class`, `propertyValidator-class`,
 `validator-class`), on a built-in or a custom component; a malformed validator
@@ -803,6 +803,33 @@ passes the complete result through all four language emitters:
 cargo run -p purrdf-shapes --example ontology_schema_surface --locked
 ```
 
+## Rust resource models
+
+`rust_model::compile_rust_models` consumes the native ontology relation and the
+original parsed SHACL, not a JSON Schema projection. Its generated structs
+implement the existing RDF resource model contract. Direct writable
+predicates become fields, with stable generated names for classes and fields.
+Choose a native RDF term, compatible canonical XSD scalar, or typed resource
+reference for fields whose declared domain requires a representation decision.
+Refusals name the original property shape and path, or the ontology class and
+predicate for a field without a property shape. An accepted canonical scalar
+does not widen the native literal codec's lexical or Rust range admission.
+
+Validate an explicit graph against the original shapes with the generated
+catalog's `validate` method. Graph-only constraints, non-direct paths and count
+bounds on sets stay on that path. Native resource reads require the mapped
+class to be asserted on the subject in that graph. SHACL keeps its own target
+and class semantics, including subclass reasoning. A graph violation returns
+the complete SHACL report, and success in either check does not imply success
+in the other.
+
+`rust_model::emit_resource_shapes` emits structural SHACL from a native Rust
+resource mapping, caller-supplied node and property shape IRIs, and explicit
+native graph constraints supported by the binding. Declare cross-field
+constraints in those bindings. They are not inferred from Rust types. The
+[continuous consumer](../../docs/examples/shacl-rust-model/README.md) compiles
+the generated declarations and exercises both authoring routes.
+
 ## Schema → SHACL imports
 
 The schema-projection family is bidirectional. `SchemaImportConfig` requires a
@@ -843,7 +870,7 @@ cargo run -p purrdf-shapes --example schema_reverse --locked
 
 ## Pydantic v2 packages
 
-The Rust emitter consumes the same in-memory `CompiledSchema` produced by the
+The Pydantic emitter consumes the same in-memory `CompiledSchema` produced by the
 SHACL-to-JSON-Schema compiler. It returns deterministic package bytes and never
 reads or writes the filesystem. Package identity and all module docstrings are
 required caller input:

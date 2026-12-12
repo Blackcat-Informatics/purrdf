@@ -38,6 +38,14 @@ fn frozen_alphabet_and_full_prefix_vectors() {
         let text = decode_str(record.fields[2]).unwrap();
         let reference = Reference::from_digest(digest, payload).unwrap();
         assert_eq!(reference.to_text().unwrap(), text);
+        // The full-size fast path and exact-size buffers must emit the
+        // same checked spelling at every payload length.
+        assert_eq!(reference.encoded_len(), text.len());
+        for size in [text.len(), word_id::MAX_ENCODED_LEN] {
+            let mut buffer = [0; word_id::MAX_ENCODED_LEN];
+            assert_eq!(reference.encode(&mut buffer[..size]), Ok(text.len()));
+            assert_eq!(&buffer[..text.len()], text.as_bytes());
+        }
         assert_eq!(word_id::decode(text.as_bytes()), Ok(reference));
     }
 }
@@ -90,6 +98,11 @@ fn canonical_refusals_and_transactional_batches() {
     assert_eq!(
         word_id::decode(b"b3p1: zzzzzzzzzz"),
         Err(Error::UnknownWord { offset: 6, word: 0 })
+    );
+    // Syntax errors take precedence even beyond the longest dictionary word.
+    assert_eq!(
+        word_id::decode(b"b3p1: zzzzzzzzzz!"),
+        Err(Error::Syntax { offset: 16 })
     );
     let full = Reference::Full(sample(7));
     let text = full.to_text().unwrap();
@@ -184,10 +197,18 @@ fn field_weights_and_every_displayed_error_position() {
     for position in 0..23 {
         let mut changed = words.clone();
         changed[position] = word_id::dictionary_word(indices[position] ^ 1).unwrap();
-        assert!(
-            word_id::decode(format!("b3w1: {}", changed.join(" ")).as_bytes()).is_err(),
-            "substitution {position}"
-        );
+        let changed_text = format!("b3w1: {}", changed.join(" "));
+        let error = word_id::decode(changed_text.as_bytes()).unwrap_err();
+        let check_start = changed_text.rfind(' ').unwrap() + 1;
+        if position == 21 {
+            let offset = changed_text[..check_start - 1].rfind(' ').unwrap() + 1;
+            assert_eq!(error, Error::Padding { offset });
+        } else {
+            assert!(
+                matches!(error, Error::Check { offset, .. } if offset == check_start),
+                "substitution {position}: {error}"
+            );
+        }
         let other = (position + 1..position + 23)
             .map(|index| index % 23)
             .find(|index| words[*index] != words[position])
@@ -218,10 +239,15 @@ fn field_weights_and_every_displayed_error_position() {
             .find(|index| word_id::dictionary_word(*index) == Some(words[payload]))
             .unwrap();
         words[payload] = word_id::dictionary_word(current ^ 1).unwrap();
-        assert!(matches!(
-            word_id::decode(format!("b3p1: {}", words.join(" ")).as_bytes()),
-            Err(Error::Check { .. })
-        ));
+        let changed = format!("b3p1: {}", words.join(" "));
+        assert_eq!(
+            word_id::decode(changed.as_bytes()),
+            Err(Error::Check {
+                offset: changed.rfind(' ').unwrap() + 1,
+                expected: current,
+                actual: current ^ 1,
+            })
+        );
     }
 }
 

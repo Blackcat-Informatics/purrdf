@@ -33,6 +33,7 @@ use purrdf_datalog::clause::{ClauseAtom, ClauseTerm, DlClause};
 use purrdf_datalog::guard::NoGuards;
 use purrdf_datalog::seminaive::{BudgetReport, EvalOptions, compile, evaluate_guarded};
 use purrdf_datalog::store::RelationStore;
+use purrdf_lex::allocation::{Memory, Resident, StorageError};
 
 use crate::engine::{copy_into, evaluate_error, surface_of};
 use crate::interner::{Interner, intern_into};
@@ -122,12 +123,10 @@ impl Terms {
 ///
 /// # Errors
 ///
-/// [`EntailError::Parse`] if a rule is not range-restricted, and [`EntailError::Build`] if
-/// the derived dataset cannot be frozen. Those are the only two: this lane's rule set is
-/// definite Horn, so nothing in it can derive an inconsistency, and a report that
-/// contradicts its own evidence is unrepresentable rather than refused — completeness is
-/// computed from the boundary list by [`ReasoningReport::completeness`] and is not a field
-/// that could disagree with it.
+/// Returns [`EntailError::RifVariable`] for a rule that is not range-restricted,
+/// [`EntailError::Storage`] if premise insertion or output buffer reservation fails,
+/// and [`EntailError::Evaluate`] for compilation or fixpoint failures.
+/// Propagates source-read and RDF build errors.
 pub fn materialize_rif<D: DatasetView>(
     ds: &D,
     rules: &RuleSet,
@@ -195,7 +194,7 @@ pub fn materialize_rif_with<D: DatasetView>(
             let s = terms.intern(ds.term_value(q.s)?);
             let p = terms.intern(ds.term_value(q.p)?);
             let o = terms.intern(ds.term_value(q.o)?);
-            seed_fact(&mut edb, &terms, [s, p, o]);
+            seed_fact(&mut edb, &terms, [s, p, o])?;
             original.insert([s, p, o]);
         }
 
@@ -204,13 +203,29 @@ pub fn materialize_rif_with<D: DatasetView>(
             let s = terms.intern(s.clone());
             let p = terms.intern(p.clone());
             let o = terms.intern(o.clone());
-            seed_fact(&mut edb, &terms, [s, p, o]);
+            seed_fact(&mut edb, &terms, [s, p, o])?;
         }
 
         // Translate every rule into engine clauses, interning constants as they are met.
         let mut clauses: Vec<DlClause> = Vec::new();
         for rule in &rules.rules {
             clauses.extend(translate_rule(rule, &mut terms).map_err(EntailError::with_read_error)?);
+            if rule.body.is_empty() {
+                // An empty conjunction is true, so the head holds outright. Translation has
+                // already refused any head variable, which leaves only constants to seed.
+                for atom in &rule.head {
+                    let mut ids = [0u32; 3];
+                    for (id, slot) in ids.iter_mut().zip([&atom.s, &atom.p, &atom.o]) {
+                        let RifTerm::Const(value) = slot else {
+                            unreachable!(
+                                "translate_rule refused every head variable of a bodiless rule"
+                            );
+                        };
+                        *id = terms.intern(value.clone());
+                    }
+                    seed_fact(&mut edb, &terms, ids)?;
+                }
+            }
         }
 
         // The fixpoint is `purrdf-datalog`'s. The stop signal is polled at its round
@@ -232,26 +247,27 @@ pub fn materialize_rif_with<D: DatasetView>(
         // fact naming one of the input's blank nodes lands on the SAME term the copy carries —
         // `push_dataset` would have re-scoped the input and split the two apart.
         copy_into(&mut b, ds)?;
-        // Sort the model by its interned term ids to get the deterministic first-seen
-        // emission order.
-        let mut ordered: Vec<[u32; 3]> = evaluation
-            .facts()
-            .facts_sorted()
-            .iter()
-            .map(|fact| {
-                let id = |surface: &str| {
-                    terms
-                        .id_of_surface(surface)
-                        .expect("the evaluator mints no terms, so every surface was interned")
-                };
-                [id(&fact.subject), id(&fact.predicate), id(&fact.object)]
-            })
-            .collect();
+        // Read the store's live rows without owning a lexical copy of each term.
+        // Sort only the additions by first-seen RDF term ids for emission.
+        let model = evaluation.facts();
+        let dictionary = model.interner();
+        let mut ordered = Vec::new();
+        Memory::new(&mut Resident).reserve(&mut ordered, model.row_count())?;
+        ordered.extend(
+            model
+                .rows_from(0)
+                .map(|(_, [s, p, o, _])| {
+                    let id = |surface: &str| {
+                        terms
+                            .id_of_surface(surface)
+                            .expect("the evaluator mints no terms, so every surface was interned")
+                    };
+                    [s, p, o].map(|term| id(dictionary.resolve(term)))
+                })
+                .filter(|row| !original.contains(row)),
+        );
         ordered.sort_unstable();
         for t in ordered {
-            if original.contains(&t) {
-                continue;
-            }
             let s = intern_into(&mut b, terms.value(t[0]))?;
             let p = intern_into(&mut b, terms.value(t[1]))?;
             let o = intern_into(&mut b, terms.value(t[2]))?;
@@ -294,19 +310,24 @@ fn rif_report(named_graph: bool, budget: BudgetReport) -> ReasoningReport {
 }
 
 /// Insert one interned triple into the seed relation store's default graph.
-fn seed_fact(edb: &mut RelationStore, terms: &Terms, [s, p, o]: [u32; 3]) {
-    let _ = edb.insert(
+fn seed_fact(
+    edb: &mut RelationStore,
+    terms: &Terms,
+    [s, p, o]: [u32; 3],
+) -> Result<(), StorageError> {
+    edb.insert(
         terms.surface(s),
         terms.surface(p),
         terms.surface(o),
         RelationStore::DEFAULT_GRAPH,
-    );
+    )
+    .map(drop)
 }
 
 /// Translate one RIF rule into engine clauses, one per head atom (each sharing the body).
 ///
-/// A rule with an empty body derives nothing — the pre-existing lane semantics, kept here
-/// rather than letting the engine fire a bodiless clause once — so it yields no clause.
+/// A rule with an empty body yields no clause: its head is asserted as facts by the caller
+/// after this function has checked that the head is ground.
 ///
 /// # Errors
 ///
@@ -424,6 +445,34 @@ mod tests {
                 && &ds.term_value(q.p) == p
                 && &ds.term_value(q.o) == o
         })
+    }
+
+    #[test]
+    fn a_rule_with_an_empty_body_derives_its_ground_head() {
+        let fact = |o: &str| atom(con(iri("a")), con(iri("p")), con(iri(o)));
+        let rules = RuleSet {
+            facts: Vec::new(),
+            rules: vec![Rule {
+                body: Vec::new(),
+                head: vec![fact("b"), fact("c")],
+            }],
+        };
+        let (out, _) = materialize_rif(&empty_ds(), &rules).expect("materialize");
+        assert!(has(&out, &iri("a"), &iri("p"), &iri("b")));
+        assert!(has(&out, &iri("a"), &iri("p"), &iri("c")));
+
+        let unbound = RuleSet {
+            facts: Vec::new(),
+            rules: vec![Rule {
+                body: Vec::new(),
+                head: vec![atom(var("x"), con(iri("p")), con(iri("b")))],
+            }],
+        };
+        assert!(matches!(
+            materialize_rif(&empty_ds(), &unbound),
+            Err(EntailError::RifVariable(crate::RifVariableError::UnboundHead(name)))
+                if name == "x"
+        ));
     }
 
     #[test]
@@ -675,19 +724,6 @@ mod tests {
         assert!(has(&out, &iri("a"), &iri("reach"), &iri("d")));
         assert!(has(&out, &iri("d"), &iri("seen"), &iri("next")));
         assert!(has(&out, &iri("d"), &iri("seen"), &iri("reach")));
-    }
-
-    #[test]
-    fn a_bodiless_rule_derives_nothing() {
-        let rules = RuleSet {
-            facts: Vec::new(),
-            rules: vec![Rule {
-                body: Vec::new(),
-                head: vec![atom(con(iri("a")), con(iri("p")), con(iri("b")))],
-            }],
-        };
-        let (out, _) = materialize_rif(&empty_ds(), &rules).expect("materialize");
-        assert!(!has(&out, &iri("a"), &iri("p"), &iri("b")));
     }
 
     /// A chain of `n` edges closed transitively: `n(n+1)/2` `reach` facts.

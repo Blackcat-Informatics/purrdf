@@ -5,6 +5,20 @@ use std::borrow::Cow;
 
 use crate::{ModelError, ModelPath, Shape};
 
+/// The source-independent shape of a calendar or clock value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum TemporalKind {
+    /// A date and time with a UTC offset.
+    OffsetDateTime,
+    /// A date and time without an offset.
+    LocalDateTime,
+    /// A date with no time or offset.
+    LocalDate,
+    /// A time with no date or offset.
+    LocalTime,
+}
+
 /// An atomic model value. Text and bytes can point into input or own decoded
 /// storage, for example after removing escapes. Text is always Unicode.
 #[derive(Debug, PartialEq)]
@@ -26,6 +40,16 @@ pub enum Scalar<'a> {
     Text(Cow<'a, str>),
     /// Binary data without an assumed text encoding.
     Bytes(Cow<'a, [u8]>),
+    /// Calendar or clock data with exact lexical precision.
+    ///
+    /// A mapping or codec validates the spelling it accepts. Local kinds never
+    /// imply an offset, and a time alone never implies a date.
+    Temporal {
+        /// Which components the value carries.
+        kind: TemporalKind,
+        /// Exact text, including any fractional digits.
+        text: Cow<'a, str>,
+    },
     /// Unit, distinct from an absent optional value.
     Unit,
     /// An absent optional value.

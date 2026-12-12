@@ -20,6 +20,7 @@ purrdf-core.workspace = true
 purrdf-lex.workspace = true
 purrdf-xsd.workspace = true
 purrdf-hash.workspace = true
+purrdf-model.workspace = true
 
 [dev-dependencies]
 purrdf-rdf.workspace = true

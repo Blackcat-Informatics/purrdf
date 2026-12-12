@@ -106,6 +106,19 @@ fn main() {
     let compiled = compile_schema(&request, &mut control()).expect("compile_schema");
     let measured = window.close();
     report("compile_schema", measured);
+    println!(
+        "[schema_surface_alloc] schema_bytes={} openapi_bytes={} included_unshaped={}",
+        compiled.compiled.schema_json.len(),
+        compiled.compiled.openapi_json.len(),
+        compiled
+            .coverage
+            .properties
+            .iter()
+            .flat_map(|row| &row.classes)
+            .filter(|cell| cell.status
+                == purrdf_shapes::json_schema::SchemaCoverageStatus::IncludedUnshaped)
+            .count(),
+    );
     black_box(&compiled);
     drop(compiled);
 

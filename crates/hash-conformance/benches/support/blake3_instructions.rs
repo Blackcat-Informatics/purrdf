@@ -5,7 +5,7 @@
 
 use purrdf_hash::Backend as _;
 use purrdf_hash::blake3::{self, Backend, DeriveKeyContext, Hash};
-use purrdf_testkit::bench::counter::{CounterCommand, CounterControl, collect_instructions};
+use purrdf_testkit::bench::counter::{CounterCommand, CounterControl};
 use std::{env, hint::black_box, path::Path};
 
 const MESSAGES: usize = 16_384;
@@ -107,7 +107,18 @@ fn collect(directory: &Path) {
                 kinds.push("derived");
             }
             for kind in kinds {
-                let row = collect_row(&exe, directory, kind, name, len);
+                let args = [
+                    "--blake3-instruction-sample".into(),
+                    kind.into(),
+                    name.into(),
+                    len.to_string().into(),
+                ];
+                let row = super::instructions::collect_row(
+                    &exe,
+                    directory,
+                    &format!("{len}-{name}-{kind}"),
+                    &args,
+                );
                 if kind != "derived" {
                     assert_eq!(&row.1, plain.get_or_insert_with(|| row.1.clone()));
                 }
@@ -121,35 +132,8 @@ fn collect(directory: &Path) {
     }
 }
 
-fn collect_row(
-    exe: &Path,
-    directory: &Path,
-    kind: &str,
-    name: &str,
-    len: usize,
-) -> ([u64; 3], String) {
-    let mut counts = [0; 3];
-    let mut expected = None;
-    for (index, count) in counts.iter_mut().enumerate() {
-        let dir = directory.join(format!("{len}-{name}-{kind}-{index}"));
-        let args = [
-            "--blake3-instruction-sample".into(),
-            kind.into(),
-            name.into(),
-            len.to_string().into(),
-        ];
-        *count = collect_instructions(exe, &args, &dir)
-            .expect("complete counter receipt")
-            .instructions;
-        let witness = std::fs::read_to_string(dir.join("workload.stdout")).expect("sample witness");
-        assert_eq!(&witness, expected.get_or_insert_with(|| witness.clone()));
-    }
-    (counts, expected.expect("three retained samples"))
-}
-
-pub(super) fn dispatch() -> bool {
-    let args: Vec<_> = env::args().skip(1).filter(|arg| arg != "--bench").collect();
-    match args.as_slice() {
+pub(super) fn dispatch(args: &[String]) -> bool {
+    match args {
         [command, output] if command == "--blake3-instructions" => collect(Path::new(output)),
         [command, kind, name, len] if command == "--blake3-instruction-sample" => {
             sample(kind, name, len.parse().expect("message length"));

@@ -462,11 +462,6 @@ PRE_EXISTING_PROCESS_REFERENCES: frozenset[tuple[str, str]] = frozenset(
         # `F6:` in this same file was already registered; these are the same
         # debt spelled `F1 (variant)`, `F1 rows:` and `F<N> regression:`, which
         # a colon-or-dash pattern could not see.
-        ("crates/shapes/src/json_schema.rs", "F1"),
-        ("crates/shapes/src/json_schema.rs", "F6:"),
-        ("crates/shapes/src/json_schema.rs", "Task 3"),
-        ("crates/shapes/src/json_schema.rs", "Task 4"),
-        ("crates/shapes/src/json_schema.rs", "Task 6"),
         ("crates/shapes/src/shapes.rs", "Task 2"),
         ("crates/shapes/tests/rules_conformance.rs", "Task 6"),
         ("crates/sparql-conformance/tests/owl2_rl_conformance.rs", "the plan's"),
