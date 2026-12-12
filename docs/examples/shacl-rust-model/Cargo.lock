@@ -443,6 +443,7 @@ dependencies = [
  "purrdf-core",
  "purrdf-hash",
  "purrdf-lex",
+ "purrdf-model",
  "purrdf-xsd",
 ]
 

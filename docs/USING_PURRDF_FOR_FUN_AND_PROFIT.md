@@ -120,15 +120,17 @@ format or allocate an intermediate document. Text and bytes can borrow from
 the original input.
 
 **Its job inside PurRDF.** Defines shared value shapes and provides typed
-JSON, CBOR and YAML adapters over the native lexical codecs. The YAML adapter
-reads single documents and complete streams under the Lex Core profile.
+JSON, CBOR, YAML and [XML](../crates/model/XML.md) adapters over the native
+lexical codecs. YAML reads single documents and complete streams under the
+Lex Core profile. XML maps expanded names and ordered content.
 These document adapters do not depend on the RDF engine.
 
 **Outside PurRDF.** Implement `Encode`, `Decode` and `Describe` for an
 application type. Use `json::Json` for text-keyed records and maps,
 `cbor::Cbor` for typed keys and distinct text and byte strings, and `yaml::Yaml`
-for scalar map keys and located YAML errors. An independent `Codec` reads
-borrowed input and writes into a caller-owned `Sink`.
+for scalar map keys and located YAML errors. Use `xml::Xml` with an explicit
+element layout. An independent `Codec` reads borrowed input and writes into a
+caller-owned `Sink`.
 
 **Pairs with.** [`purrdf-lex`](#purrdf-lex) for its native document grammars.
 

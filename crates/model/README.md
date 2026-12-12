@@ -17,6 +17,8 @@ nesting limits as needed. Errors retain the model path and any native cause.
 Output is not transactional. A failed write or finalization can leave a
 prefix, including bytes accepted from the value that failed.
 
+Use [the XML mapping guide](XML.md) for namespace-aware application documents.
+
 ## Build and test
 
 ```bash
