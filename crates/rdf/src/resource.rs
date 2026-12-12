@@ -24,11 +24,13 @@ use purrdf_lex::allocation::{Memory, Resident};
 use purrdf_model::DescriptionFn;
 use purrdf_xsd::XsdDatatype;
 
+mod edit;
 mod error;
 mod literal;
 mod read;
 mod write;
 
+pub use edit::{EditError, ResourceEdit, ResourceEditPlan, open_resource_edit};
 pub use error::{Fault, FieldFailure, FieldFault, FieldLocation, ReadError, ValueError};
 pub use literal::ModelLiteral;
 pub use read::{ResourceReader, read_resource};

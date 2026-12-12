@@ -101,13 +101,17 @@ fn interned_kind(term: &InternedTerm) -> Kind {
 /// The borrowed-value door onto the same positional and literal rules freeze
 /// enforces. No temporary dataset or duplicate term table is constructed.
 pub(crate) fn validate_record(record: &super::mutable::RecordValues) -> Result<(), RdfDiagnostic> {
+    validate_record_native(record).map_err(RdfDiagnostic::from)
+}
+
+/// [`validate_record`] that keeps a storage refusal distinct from an invalid
+/// record, for callers that return the native build error.
+pub(crate) fn validate_record_native(
+    record: &super::mutable::RecordValues,
+) -> Result<(), NativeBuildError> {
     use super::term::TermValue;
     let value = |term: &TermValue| {
-        resident_validation(validate_value_with_memory(
-            term,
-            &mut Memory::new(&mut Resident),
-            &mut |_, _| Ok(()),
-        ))
+        validate_value_with_memory(term, &mut Memory::new(&mut Resident), &mut |_, _| Ok(()))
     };
     let q = &record.quad;
     let s = value(&q.s)?;
@@ -124,13 +128,15 @@ pub(crate) fn validate_record(record: &super::mutable::RecordValues) -> Result<(
             return Err(diag(
                 "rdf-ir-reifier-predicate",
                 "a reifier record must use rdf:reifies",
-            ));
+            )
+            .into());
         }
         if !matches!(o, Kind::Triple) {
             return Err(diag(
                 "rdf-ir-reifier-not-triple",
                 "a reifier record must bind a triple term",
-            ));
+            )
+            .into());
         }
     }
     Ok(())

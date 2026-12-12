@@ -559,6 +559,10 @@ retained results and SELECT cursors.
   The caller supplies class and predicate IRIs. Native terms preserve their
   lexical form and statement metadata, and typed references follow only on
   request.
+- Open a typed resource for editing with `resource::open_resource_edit`.
+  Apply its planned field changes to a mutable dataset. Changed field facts
+  are checked against the dataset before publication, and original claims
+  stay attached to their original statements.
 - Render a graph as a deterministic SVG with `viz::render_dataset_svg` over a `VizSpec`, for documentation or review.
 - Export a graph to a property-graph or research-object format such as GraphML or RO-Crate through its carrier APIs, with a loss ledger of what did not carry.
 

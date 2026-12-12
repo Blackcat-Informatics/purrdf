@@ -306,32 +306,49 @@ impl FrozenTerms {
 
     #[must_use]
     pub(super) fn term_id_by_value(&self, value: &TermValue) -> Option<TermId> {
-        value
-            .try_fold(
-                |leaf| {
-                    match leaf {
-                        TermValue::Iri(iri) => self.term_id_by_iri(iri),
-                        TermValue::Blank { label, scope } => self.term_id_by_blank(label, *scope),
-                        TermValue::Literal {
-                            lexical_form,
-                            datatype,
-                            language,
-                            direction,
-                        } => self.term_id_by_literal(
-                            lexical_form,
-                            datatype,
-                            language.as_deref(),
-                            *direction,
-                        ),
-                        TermValue::Triple { .. } => {
-                            unreachable!("a triple term is assembled from its components")
-                        }
+        self.try_term_id_by_value(value)
+            .expect("resident term lookup allocation")
+    }
+
+    /// [`Self::term_id_by_value`] that returns a traversal allocation refusal.
+    pub(super) fn try_term_id_by_value(
+        &self,
+        value: &TermValue,
+    ) -> Result<Option<TermId>, std::collections::TryReserveError> {
+        enum Stop {
+            Absent,
+            Storage(std::collections::TryReserveError),
+        }
+        let found = value.try_fold_storage(
+            |leaf| {
+                match leaf {
+                    TermValue::Iri(iri) => self.term_id_by_iri(iri),
+                    TermValue::Blank { label, scope } => self.term_id_by_blank(label, *scope),
+                    TermValue::Literal {
+                        lexical_form,
+                        datatype,
+                        language,
+                        direction,
+                    } => self.term_id_by_literal(
+                        lexical_form,
+                        datatype,
+                        language.as_deref(),
+                        *direction,
+                    ),
+                    TermValue::Triple { .. } => {
+                        unreachable!("a triple term is assembled from its components")
                     }
-                    .ok_or(())
-                },
-                |s, p, o| self.term_id_by_triple(s, p, o).ok_or(()),
-            )
-            .ok()
+                }
+                .ok_or(Stop::Absent)
+            },
+            |s, p, o| self.term_id_by_triple(s, p, o).ok_or(Stop::Absent),
+            Stop::Storage,
+        );
+        match found {
+            Ok(id) => Ok(Some(id)),
+            Err(Stop::Absent) => Ok(None),
+            Err(Stop::Storage(error)) => Err(error),
+        }
     }
 
     pub(super) fn resolve(&self, id: TermId) -> TermRef<'_> {

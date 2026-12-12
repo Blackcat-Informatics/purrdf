@@ -1873,6 +1873,13 @@ impl RdfDataset {
         self.dictionary.term_id_by_value(value)
     }
 
+    pub(crate) fn try_term_id_by_value(
+        &self,
+        value: &TermValue,
+    ) -> Result<Option<TermId>, std::collections::TryReserveError> {
+        self.dictionary.try_term_id_by_value(value)
+    }
+
     /// Iterate quads as ID-native [`QuadIds`]. **Zero allocations, infallible, no
     /// clone**: each frozen `QuadRow` is mapped to a `Copy` [`QuadIds`] in place;
     /// the iterator is not boxed and yields no `Result`.
