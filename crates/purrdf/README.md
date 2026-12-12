@@ -73,8 +73,8 @@ caller-supplied configuration.
   and a `SERVICE` resolver with per-service context — under `purrdf::sparql`.
 - **Full-text search** — `purrdf::text`: an in-memory inverted index over RDF
   1.2 literals with exact fixed-point BM25 ranking and no floating point, so
-  the same query ranks identically natively and on `wasm32`. SPARQL exposes
-  these property functions under caller-supplied IRIs.
+  the same query ranks identically natively and on wasm32; reached from SPARQL
+  as property functions under the caller's IRIs.
 - **Ranked retrieval** — `purrdf::retrieval`: the composition layer over those
   ranked producers. One request is planned against what each producer declares
   it accepts, admitted and compiled into per-stratum SPARQL, executed, and fused
@@ -202,7 +202,7 @@ let schema = purrdf::shex::parse_shexc(
 | `retrieval` | [`purrdf-retrieval`](https://crates.io/crates/purrdf-retrieval) (plan → compile → execute → fuse over the ranked producers) |
 | `validate` | [`purrdf-validate`](https://crates.io/crates/purrdf-validate) (SARIF 2.1.0 boundary) |
 | `markdown` | [`purrdf-markdown`](https://crates.io/crates/purrdf-markdown) (structural Markdown slicer under the shipped specification) |
-| `org` | [`purrdf-org`](../org/) (lossless Org notebooks and typed edits) |
+| `org` | [`purrdf-org`](https://crates.io/crates/purrdf-org) (lossless Org notebooks and typed edits) |
 | `datalog` | [`purrdf-datalog`](https://crates.io/crates/purrdf-datalog) (the semi-naive engine `entail`'s public types carry) |
 | `slice` | [`purrdf-slice`](https://crates.io/crates/purrdf-slice) (slice catalog) |
 | `viz` | RDF 1.2 semantic projection, deterministic layout, and SVG export |

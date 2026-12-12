@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Blackcat Informatics Inc. <paudley@blackcatinformatics.ca> -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
 # purrdf-org
 
 Keep an Org notebook as a self-contained, verifiable RDF 1.2 graph.
