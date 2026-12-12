@@ -40,6 +40,7 @@ use purrdf_iri::vocab::rif::NS as RIF_NS;
 /// The reserved XML namespace `xml:base` lives in (XML Base, §3).
 use purrdf_iri::vocab::xml::NS as XML_NS;
 use purrdf_xsd::datatype::XSD_NS;
+use purrdf_xsd::{XsdDatatype, normalize_whitespace_collapse, normalize_whitespace_replace};
 
 mod error;
 pub use error::{RifComponent, RifIriPhase, RifXmlError};
@@ -293,9 +294,17 @@ fn parse_statement(
 
 fn parse_forall(forall: &Node<'_, '_>, base: &BaseScope) -> Result<Rule, RifXmlError> {
     let mut formula = None;
+    let mut declared: Vec<String> = Vec::new();
     for child in forall.element_children() {
         match local_name(&child)? {
-            "declare" | "meta" | "id" => {}
+            "declare" => {
+                for var in child.element_children() {
+                    if let RifTerm::Var(name) = parse_term(&var, base)? {
+                        declared.push(name);
+                    }
+                }
+            }
+            "meta" | "id" => {}
             "formula" => {
                 require_unique_child("Forall", "formula", formula.is_some())?;
                 formula = Some(child);
@@ -313,7 +322,17 @@ fn parse_forall(forall: &Node<'_, '_>, base: &BaseScope) -> Result<Rule, RifXmlE
     let implies = single_element(&formula, "formula")?;
     require(&implies, "Implies")?;
     let base = enter(&implies, &base)?;
-    parse_implies(&implies, &base)
+    let rule = parse_implies(&implies, &base)?;
+    for atom in rule.body.iter().chain(&rule.head) {
+        for term in [&atom.s, &atom.p, &atom.o] {
+            if let RifTerm::Var(name) = term
+                && !declared.contains(name)
+            {
+                return Err(RifVariableError::Undeclared(name.clone()).into());
+            }
+        }
+    }
+    Ok(rule)
 }
 
 fn parse_implies(implies: &Node<'_, '_>, base: &BaseScope) -> Result<Rule, RifXmlError> {
@@ -465,7 +484,7 @@ fn parse_const(node: &Node<'_, '_>, base: &BaseScope) -> Result<TermValue, RifXm
     let kind = iri_ref(node.attribute("type").ok_or(RifComponent::ConstType)?, base)?;
     let text = text_of(node);
     if kind.starts_with(XSD_NS) {
-        return Ok(TermValue::typed_literal(text, kind));
+        return parse_xsd_const(text, kind);
     }
     if kind == PLAIN_LITERAL {
         return parse_plain_literal(text);
@@ -487,6 +506,28 @@ fn parse_const(node: &Node<'_, '_>, base: &BaseScope) -> Result<TermValue, RifXm
             value: value.to_owned(),
         })
     }
+}
+
+/// An `xsd:` constant under its datatype's `whiteSpace` facet: `xsd:string` keeps its text,
+/// `xsd:normalizedString` replaces whitespace characters and every other known datatype
+/// collapses, after which the lexical form must belong to the datatype.
+fn parse_xsd_const(text: String, kind: String) -> Result<TermValue, RifXmlError> {
+    let Some(datatype) = XsdDatatype::from_iri(&kind) else {
+        return Ok(TermValue::typed_literal(text, kind));
+    };
+    let lexical = match datatype {
+        XsdDatatype::String => return Ok(TermValue::typed_literal(text, kind)),
+        XsdDatatype::NormalizedString => normalize_whitespace_replace(&text),
+        _ => normalize_whitespace_collapse(&text),
+    };
+    if let Err(cause) = purrdf_xsd::parse(&lexical, datatype) {
+        return Err(RifXmlError::InvalidConstant {
+            datatype: kind,
+            value: text,
+            cause,
+        });
+    }
+    Ok(TermValue::typed_literal(lexical, kind))
 }
 
 fn parse_plain_literal(value: String) -> Result<TermValue, RifXmlError> {
@@ -747,6 +788,101 @@ mod tests {
                     if *actual_parent == parent && *actual_element == element
             )));
         }
+    }
+
+    fn frame_xml(object: &str, value: &str) -> String {
+        format!(
+            r#"<Frame><object>{object}</object><slot ordered="yes">
+            <Const type="{RIF_NS}iri">https://example.org/p</Const>{value}</slot></Frame>"#
+        )
+    }
+
+    fn rif_const_iri(local: &str) -> String {
+        format!(r#"<Const type="{RIF_NS}iri">https://example.org/{local}</Const>"#)
+    }
+
+    fn forall_document(declared: &str, body: &str, head: &str) -> String {
+        format!(
+            r#"<Document xmlns="{RIF_NS}"><payload><Group><sentence>
+            <Forall><declare>{declared}</declare><formula><Implies>
+            <if>{body}</if><then>{head}</then></Implies></formula></Forall>
+            </sentence></Group></payload></Document>"#
+        )
+    }
+
+    fn closure_facts(text: &str, source: &RdfDataset) -> Vec<(TermValue, TermValue, TermValue)> {
+        let parsed = parse_rif_xml(text, None).expect("valid RIF");
+        let (closure, _) =
+            materialize(source, Materialization::Rif(&parsed.ruleset)).expect("materialize RIF");
+        let mut facts = Vec::new();
+        fill_dataset_facts(&closure, &mut facts);
+        facts
+    }
+
+    #[test]
+    fn quantified_empty_premise_asserts_its_head_and_a_premise_still_gates_it() {
+        let head = frame_xml(&rif_const_iri("a"), &rif_const_iri("b"));
+        let empty = forall_document("<Var>x</Var>", "<And/>", &head);
+        let source = RdfDatasetBuilder::new().freeze().expect("empty source");
+        let derived = [(
+            TermValue::iri("https://example.org/a"),
+            TermValue::iri("https://example.org/p"),
+            TermValue::iri("https://example.org/b"),
+        )];
+        assert_eq!(closure_facts(&empty, &source), derived);
+
+        let gated = forall_document(
+            "<Var>x</Var>",
+            &frame_xml("<Var>x</Var>", &rif_const_iri("c")),
+            &head,
+        );
+        assert_eq!(closure_facts(&gated, &source).len(), 0);
+    }
+
+    #[test]
+    fn variables_must_be_declared_by_their_forall() {
+        let body = frame_xml("<Var>x</Var>", "<Var>y</Var>");
+        let head = frame_xml("<Var>x</Var>", "<Var>y</Var>");
+        let undeclared = forall_document("<Var>x</Var>", &body, &head);
+        let error = parse_rif_xml(&undeclared, None).expect_err("?y is not declared");
+        assert!(matches!(error, EntailError::RifXml(cause) if matches!(
+            cause.as_ref(), RifXmlError::Variable(RifVariableError::Undeclared(name)) if name == "y"
+        )));
+        let declared = forall_document("<Var>x</Var><Var>y</Var>", &body, &head);
+        assert_eq!(
+            parse_rif_xml(&declared, None)
+                .expect("both declared")
+                .ruleset
+                .rules
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn xsd_constants_follow_their_whitespace_facet() {
+        let xsd = |name: &str, text: &str| {
+            let value =
+                format!(r#"<Const type="http://www.w3.org/2001/XMLSchema#{name}">{text}</Const>"#);
+            format!(
+                r#"<Document xmlns="{RIF_NS}"><payload><Group><sentence>{}</sentence></Group></payload></Document>"#,
+                frame_xml(&rif_const_iri("a"), &value)
+            )
+        };
+        let object =
+            |text: &str| parse_rif_xml(text, None).map(|parsed| parsed.ruleset.facts[0].2.clone());
+        assert_eq!(
+            object(&xsd("integer", " \n 5 ")).expect("collapsed integer"),
+            TermValue::typed_literal("5", purrdf_xsd::datatype::XSD_INTEGER)
+        );
+        assert_eq!(
+            object(&xsd("string", " a ")).expect("string keeps its spaces"),
+            TermValue::typed_literal(" a ", purrdf_xsd::datatype::XSD_STRING)
+        );
+        let error = object(&xsd("integer", "5x")).expect_err("not an integer");
+        assert!(matches!(error, EntailError::RifXml(cause) if matches!(
+            cause.as_ref(), RifXmlError::InvalidConstant { value, .. } if value == "5x"
+        )));
     }
 
     #[test]

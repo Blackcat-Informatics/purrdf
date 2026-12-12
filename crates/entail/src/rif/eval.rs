@@ -210,6 +210,22 @@ pub fn materialize_rif_with<D: DatasetView>(
         let mut clauses: Vec<DlClause> = Vec::new();
         for rule in &rules.rules {
             clauses.extend(translate_rule(rule, &mut terms).map_err(EntailError::with_read_error)?);
+            if rule.body.is_empty() {
+                // An empty conjunction is true, so the head holds outright. Translation has
+                // already refused any head variable, which leaves only constants to seed.
+                for atom in &rule.head {
+                    let mut ids = [0u32; 3];
+                    for (id, slot) in ids.iter_mut().zip([&atom.s, &atom.p, &atom.o]) {
+                        let RifTerm::Const(value) = slot else {
+                            unreachable!(
+                                "translate_rule refused every head variable of a bodiless rule"
+                            );
+                        };
+                        *id = terms.intern(value.clone());
+                    }
+                    seed_fact(&mut edb, &terms, ids)?;
+                }
+            }
         }
 
         // The fixpoint is `purrdf-datalog`'s. The stop signal is polled at its round
@@ -310,8 +326,8 @@ fn seed_fact(
 
 /// Translate one RIF rule into engine clauses, one per head atom (each sharing the body).
 ///
-/// A rule with an empty body derives nothing — the pre-existing lane semantics, kept here
-/// rather than letting the engine fire a bodiless clause once — so it yields no clause.
+/// A rule with an empty body yields no clause: its head is asserted as facts by the caller
+/// after this function has checked that the head is ground.
 ///
 /// # Errors
 ///
@@ -429,6 +445,30 @@ mod tests {
                 && &ds.term_value(q.p) == p
                 && &ds.term_value(q.o) == o
         })
+    }
+
+    #[test]
+    fn a_rule_with_an_empty_body_derives_its_ground_head() {
+        let fact = |o: &str| atom(con(iri("a")), con(iri("p")), con(iri(o)));
+        let rules = RuleSet {
+            facts: Vec::new(),
+            rules: vec![Rule {
+                body: Vec::new(),
+                head: vec![fact("b"), fact("c")],
+            }],
+        };
+        let (out, _) = materialize_rif(&empty_ds(), &rules).expect("materialize");
+        assert!(has(&out, &iri("a"), &iri("p"), &iri("b")));
+        assert!(has(&out, &iri("a"), &iri("p"), &iri("c")));
+
+        let unbound = RuleSet {
+            facts: Vec::new(),
+            rules: vec![Rule {
+                body: Vec::new(),
+                head: vec![atom(var("x"), con(iri("p")), con(iri("b")))],
+            }],
+        };
+        assert!(materialize_rif(&empty_ds(), &unbound).is_err());
     }
 
     #[test]
@@ -680,19 +720,6 @@ mod tests {
         assert!(has(&out, &iri("a"), &iri("reach"), &iri("d")));
         assert!(has(&out, &iri("d"), &iri("seen"), &iri("next")));
         assert!(has(&out, &iri("d"), &iri("seen"), &iri("reach")));
-    }
-
-    #[test]
-    fn a_bodiless_rule_derives_nothing() {
-        let rules = RuleSet {
-            facts: Vec::new(),
-            rules: vec![Rule {
-                body: Vec::new(),
-                head: vec![atom(con(iri("a")), con(iri("p")), con(iri("b")))],
-            }],
-        };
-        let (out, _) = materialize_rif(&empty_ds(), &rules).expect("materialize");
-        assert!(!has(&out, &iri("a"), &iri("p"), &iri("b")));
     }
 
     /// A chain of `n` edges closed transitively: `n(n+1)/2` `reach` facts.

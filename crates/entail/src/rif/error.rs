@@ -13,6 +13,8 @@ pub enum RifVariableError {
     UnboundHead(String),
     /// An implication outside `Forall` contains this variable.
     Unquantified(String),
+    /// A `Forall` rule uses this variable without declaring it.
+    Undeclared(String),
 }
 
 impl purrdf_hash::error::StructuredError for RifVariableError {
@@ -20,6 +22,7 @@ impl purrdf_hash::error::StructuredError for RifVariableError {
         GroundFact(name) => "rif-ground-fact-variable" { "name" => Text(name) },
         UnboundHead(name) => "rif-unbound-head-variable" { "name" => Text(name) },
         Unquantified(name) => "rif-unquantified-variable" { "name" => Text(name) },
+        Undeclared(name) => "rif-undeclared-variable" { "name" => Text(name) },
     }
 }
 
@@ -32,6 +35,9 @@ impl core::fmt::Display for RifVariableError {
                     output,
                     "variable ?{name} in a RIF implication outside Forall"
                 )
+            }
+            Self::Undeclared(name) => {
+                write!(output, "variable ?{name} is not declared by its Forall")
             }
             Self::UnboundHead(name) => write!(
                 output,

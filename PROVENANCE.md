@@ -323,6 +323,10 @@ The [RIF Core XML schema](https://www.w3.org/TR/2013/REC-rif-core-20130205/#sec-
 sets the multiplicity of document, rule, frame and import fields.
 Its constant representation carries the lexical text, including the whitespace
 of an [XSD string](https://www.w3.org/TR/2012/REC-xmlschema11-2-20120405/#string).
+Every other XSD datatype applies its `whiteSpace` facet (`collapse`, or `replace` for
+`xsd:normalizedString`) and then requires the lexical form to belong to the datatype.
+Every variable of a rule is declared by its `Forall`. A rule with an empty premise
+asserts its head, whether it is quantified, unquantified or built directly.
 
 RIF represents RDF strings and language-tagged literals as `rdf:PlainLiteral`
 constants. The lexical form contains text followed by an `@` and a language
