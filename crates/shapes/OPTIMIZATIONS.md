@@ -95,7 +95,18 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   `n(n+1)/2` triples (`benches/srl_closure.rs`), so bound it with a stop signal or the
   `InferOptions` limits (`with_max_stored_facts`, `with_max_generated_terms`,
   `with_max_join_steps`, `with_max_term_generating_rounds`).
-- Schema coverage on a large ontology: the dense report holds one row per class and
+- Ontology-complete schemas share the value definition of an optional field that
+  appears on several classes. Each class keeps its property key. The field points to
+  a local definition outside the `Node` discriminator. Fields that record a loss tied
+  to their class stay inline. The compiler moves the definition tree from the JSON
+  Schema envelope to OpenAPI and rewrites local references in place.
+- LinkML shares a global slot when the same optional bare reference has the same
+  source key, generated name and slot URI. Each class names the slot. The emitter
+  retains local attributes for required properties, annotations and constraints.
+  Each use consumes expression budget and counts toward the class width. The
+  document limit counts a shared slot once. The source catalog and planning
+  indexes drop before the complete YAML document is parsed and compared.
+- The dense schema coverage report holds one row per class and
   property, each with its own copy of its provenance, so it grows with cells times
   provenance. Prefer `sparse_coverage_report`, or `compile_schema_relation` when the report
   is not needed, and state a `with_coverage_memory_limit` so an oversized request is refused
@@ -115,7 +126,8 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   the schema to emit: one cell of each distinct kind (a property with its restriction
   owners) is emitted into a scratch context and measured, each cell is charged its kind's
   measure, and the class bodies, the node discriminator and every restriction fragment are
-  measured the same way. The emission term is twice the definitions' tree bytes plus twice
+  measured the same way. The emission term reserves twice the tree payload for
+  container capacity, including shared definitions and each reference, plus twice
   both documents' pretty text (a growing string reaches twice its length) plus the loss
   ledger, and it is reported in `emission_bytes`. The count's work and memory grow with the
   distinct kinds, not with the cells. A request with no limit skips both checks.
@@ -152,22 +164,23 @@ for snapshot in snapshots {                      // Arc<RdfDataset>, already pro
   The sparse form holds 34,802 rows and 4,072 distinct provenance records for those
   cells. A refusal needs only the facts, so it peaks at a few percent of a build.
 
-  The compile path on the same generator at an eighth, a quarter and a half of that scale
-  (26,866, 108,199 and 433,862 cells; the full scale is the relation row above plus an
-  emission that grows with the cells). Unbounded `compile_schema`; the same request
-  refused by a one MiB limit (the relation check, before any cell is built); the request
-  admitted by the relation bytes alone, which builds the relation and refuses the emitted
-  schema; and the request admitted by the total the second refusal named:
+  The compile path at one eighth scale has 266 classes, 101 properties and
+  407 restrictions. All 26,866 cells emit a field. The JSON Schema occupies
+  10,532,143 bytes and OpenAPI occupies 11,698,260 bytes. These measurements
+  use the bench profile and the same counting allocator on one Linux host.
 
-  | Scale | `compile_schema` peak | Refused peak (relation) | Relation bytes | Refused at emission peak | Required bytes | Admitted peak |
-  |---|---|---|---|---|---|---|
-  | one eighth | 330,276,417 | 4,384,163 | 30,680,930 | 25,655,707 | 389,789,922 | 330,276,417 |
-  | one quarter | 1,310,858,245 | 9,748,899 | 106,215,711 | 90,393,430 | 1,523,712,469 | 1,310,858,245 |
-  | one half | 5,214,950,348 | 20,369,799 | 389,925,086 | 329,527,465 | 6,008,212,614 | 5,214,950,348 |
+  | API | Allocations | Requested bytes | Retained bytes | Peak bytes |
+  |---|---:|---:|---:|---:|
+  | `compile_schema` | 1,990,913 | 214,702,716 | 42,632,346 | 81,574,002 |
+  | `compile_schema_relation` | 1,847,413 | 204,123,532 | 33,554,496 | 72,496,152 |
 
-  A refusal on the relation allocates no cell, so its peak is the order of
-  `coverage_report/dense_refused`. The required bytes are 1.18, 1.16 and 1.15 times the
-  unbounded peak.
+  At this scale the recorded inline compilation peak is 330,276,417 bytes.
+  With shared definitions the dense relation requires 30,680,930 bytes and
+  the emission estimate adds 70,596,294 bytes. At the combined limit,
+  101,277,224 bytes, compilation succeeds at the same peak as an unlimited
+  request. A one MiB limit refuses before cell allocation, with a peak of
+  4,383,443 bytes. The relation limit alone refuses emission with a peak of
+  25,655,707 bytes.
 
   The relation count against the bytes the built relation retains, by form (the retained
   bytes are measured around the build; the count is made before it):

@@ -48,96 +48,115 @@ pub(super) fn emit(
     compiled: &CompiledSchema,
     config: &LinkmlConfig,
 ) -> Result<LinkmlPackage, LinkmlError> {
-    let catalog = CompiledSchemaCatalog::parse(compiled)
-        .map_err(|error| LinkmlError::new(error.to_string()))?;
-    let definitions = catalog.definitions();
-    let elements = element_infos(definitions)?;
-    let element_names: BTreeMap<String, String> = elements
-        .iter()
-        .map(|(key, info)| (key.clone(), info.name.clone()))
-        .collect();
+    // Release the source catalog and planning indexes before YAML readback.
+    let (document, element_names, ledger, slot_renames, slot_diagnostics) = {
+        let catalog = CompiledSchemaCatalog::parse(compiled)
+            .map_err(|error| LinkmlError::new(error.to_string()))?;
+        let definitions = catalog.definitions();
+        let elements = element_infos(definitions)?;
+        let element_names: BTreeMap<String, String> = elements
+            .iter()
+            .map(|(key, info)| (key.clone(), info.name.clone()))
+            .collect();
 
-    let mut renderer = Renderer::new(config, &elements, definitions, compiled.schema_json.len());
-    for (key, definition) in definitions {
-        renderer.audit_schema(definition, &definition_path(key))?;
-    }
-    for (key, definition) in definitions {
-        let info = elements
-            .get(key)
-            .expect("element_infos covers every definition")
-            .clone();
-        renderer.render_definition(key, &info, definition)?;
-    }
-    renderer.record_unstated_contains();
-    renderer.verify_rehome_hints()?;
-    renderer.slot_renames.sort_by(|left, right| {
-        left.source_class
-            .cmp(&right.source_class)
-            .then_with(|| left.source_path.cmp(&right.source_path))
-            .then_with(|| left.source_name.cmp(&right.source_name))
-    });
-    renderer.slot_diagnostics.sort_by(|left, right| {
-        left.source_class
-            .cmp(&right.source_class)
-            .then_with(|| left.source_path.cmp(&right.source_path))
-            .then_with(|| left.source_name.cmp(&right.source_name))
-    });
+        let mut renderer =
+            Renderer::new(config, &elements, definitions, compiled.schema_json.len());
+        for (key, definition) in definitions {
+            renderer.audit_schema(definition, &definition_path(key))?;
+        }
+        for (key, definition) in definitions {
+            let info = elements
+                .get(key)
+                .expect("element_infos covers every definition")
+                .clone();
+            renderer.render_definition(key, &info, definition)?;
+        }
+        renderer.record_unstated_contains();
+        renderer.verify_rehome_hints()?;
+        renderer.slot_renames.sort_by(|left, right| {
+            left.source_class
+                .cmp(&right.source_class)
+                .then_with(|| left.source_path.cmp(&right.source_path))
+                .then_with(|| left.source_name.cmp(&right.source_name))
+        });
+        renderer.slot_diagnostics.sort_by(|left, right| {
+            left.source_class
+                .cmp(&right.source_class)
+                .then_with(|| left.source_path.cmp(&right.source_path))
+                .then_with(|| left.source_name.cmp(&right.source_name))
+        });
 
-    let mut root = Map::new();
-    root.insert(
-        "id".to_owned(),
-        Value::String(config.schema_id().to_owned()),
-    );
-    root.insert(
-        "name".to_owned(),
-        Value::String(config.schema_name().to_owned()),
-    );
-    root.insert(
-        "description".to_owned(),
-        Value::String(config.description().to_owned()),
-    );
-    root.insert(
-        "metamodel_version".to_owned(),
-        Value::String(LINKML_METAMODEL_VERSION.to_owned()),
-    );
-    root.insert(
-        "prefixes".to_owned(),
-        Value::Object(
-            config
-                .prefixes()
-                .iter()
-                .map(|(prefix, namespace)| (prefix.clone(), Value::String(namespace.clone())))
-                .collect(),
-        ),
-    );
-    root.insert(
-        "default_prefix".to_owned(),
-        Value::String(config.default_prefix().to_owned()),
-    );
-    root.insert(
-        "imports".to_owned(),
-        Value::Array(vec![Value::String("linkml:types".to_owned())]),
-    );
-    if !renderer.types.is_empty() {
+        let mut root = Map::new();
         root.insert(
-            "types".to_owned(),
-            crate::json_model::object(renderer.types),
+            "id".to_owned(),
+            Value::String(config.schema_id().to_owned()),
         );
-    }
-    if !renderer.enums.is_empty() {
         root.insert(
-            "enums".to_owned(),
-            crate::json_model::object(renderer.enums),
+            "name".to_owned(),
+            Value::String(config.schema_name().to_owned()),
         );
-    }
-    if !renderer.classes.is_empty() {
         root.insert(
-            "classes".to_owned(),
-            crate::json_model::object(renderer.classes),
+            "description".to_owned(),
+            Value::String(config.description().to_owned()),
         );
-    }
+        root.insert(
+            "metamodel_version".to_owned(),
+            Value::String(LINKML_METAMODEL_VERSION.to_owned()),
+        );
+        root.insert(
+            "prefixes".to_owned(),
+            Value::Object(
+                config
+                    .prefixes()
+                    .iter()
+                    .map(|(prefix, namespace)| (prefix.clone(), Value::String(namespace.clone())))
+                    .collect(),
+            ),
+        );
+        root.insert(
+            "default_prefix".to_owned(),
+            Value::String(config.default_prefix().to_owned()),
+        );
+        root.insert(
+            "imports".to_owned(),
+            Value::Array(vec![Value::String("linkml:types".to_owned())]),
+        );
+        if !renderer.types.is_empty() {
+            root.insert(
+                "types".to_owned(),
+                crate::json_model::object(renderer.types),
+            );
+        }
+        if !renderer.enums.is_empty() {
+            root.insert(
+                "enums".to_owned(),
+                crate::json_model::object(renderer.enums),
+            );
+        }
+        if !renderer.classes.is_empty() {
+            root.insert(
+                "classes".to_owned(),
+                crate::json_model::object(renderer.classes),
+            );
+        }
 
-    let document = LinkmlDocument::from_value(crate::json_model::object(root))?;
+        if !renderer.global_slots.is_empty() {
+            let slots = renderer
+                .global_slots
+                .into_iter()
+                .map(|(name, (_, slot))| (name, slot))
+                .collect();
+            root.insert("slots".to_owned(), crate::json_model::object(slots));
+        }
+        let document = LinkmlDocument::from_value(crate::json_model::object(root))?;
+        (
+            document,
+            element_names,
+            renderer.ledger,
+            renderer.slot_renames,
+            renderer.slot_diagnostics,
+        )
+    };
     let yaml = write_linkml(&document)?;
     Ok(LinkmlPackage {
         document,
@@ -145,12 +164,12 @@ pub(super) fn emit(
         yaml,
         canonical_element_names: element_names.clone(),
         element_names,
-        losses: renderer.ledger.clone(),
-        slot_renames: renderer.slot_renames.clone(),
-        slot_diagnostics: renderer.slot_diagnostics.clone(),
-        canonical_losses: renderer.ledger,
-        canonical_slot_renames: renderer.slot_renames,
-        canonical_slot_diagnostics: renderer.slot_diagnostics,
+        losses: ledger.clone(),
+        slot_renames: slot_renames.clone(),
+        slot_diagnostics: slot_diagnostics.clone(),
+        canonical_losses: ledger,
+        canonical_slot_renames: slot_renames,
+        canonical_slot_diagnostics: slot_diagnostics,
     })
 }
 
@@ -685,6 +704,34 @@ fn is_linkml_continue(character: char) -> bool {
     super::is_ncname_char(character)
 }
 
+/// A bare reference carries no local annotation, constraint or cardinality.
+/// Only repeated name and target pairs can share one global slot expression.
+fn repeated_slot_references(definitions: &Object) -> BTreeSet<(&str, &str)> {
+    let mut seen = BTreeSet::new();
+    let mut repeated = BTreeSet::new();
+    for definition in definitions.values() {
+        let Some(properties) = definition.get("properties").and_then(Value::as_object) else {
+            continue;
+        };
+        for (name, value) in properties {
+            if let Some(reference) = bare_reference(value)
+                && !seen.insert((name.as_str(), reference))
+            {
+                repeated.insert((name.as_str(), reference));
+            }
+        }
+    }
+    repeated
+}
+
+fn bare_reference(value: &Value) -> Option<&str> {
+    let object = value.as_object()?;
+    if object.len() != 1 {
+        return None;
+    }
+    object.get("$ref")?.as_str()
+}
+
 struct Renderer<'a> {
     config: &'a LinkmlConfig,
     elements: &'a BTreeMap<String, ElementInfo>,
@@ -692,6 +739,8 @@ struct Renderer<'a> {
     slot_references: purrdf_core::SmallVec<[&'a Value; 4]>,
     slot_expressions_left: usize,
     classes: Map<String, Value>,
+    repeated_slots: BTreeSet<(&'a str, &'a str)>,
+    global_slots: Map<String, (String, Value)>,
     enums: Map<String, Value>,
     types: Map<String, Value>,
     ledger: LossLedger,
@@ -730,6 +779,8 @@ impl<'a> Renderer<'a> {
             slot_references: purrdf_core::SmallVec::new(),
             slot_expressions_left,
             classes: Map::new(),
+            repeated_slots: repeated_slot_references(definitions),
+            global_slots: Map::new(),
             enums: Map::new(),
             types: Map::new(),
             ledger: LossLedger::new(),
@@ -1225,10 +1276,37 @@ impl<'a> Renderer<'a> {
             let source_class = source_key.map_or_else(|| path.to_string(), str::to_owned);
             let slot_plan = self.plan_class_slots(name, &source_class, properties, path)?;
             let mut attributes = Map::new();
+            let mut slots = Vec::new();
+            // Count omitted slots too. A shared definition consumes one slot
+            // and each use still spends one expression from the input budget.
+            self.total_slots =
+                checked_slot_total(self.total_slots, properties.len() - slot_plan.len(), path)?;
             for planned in slot_plan {
-                let property_schema = properties
-                    .get(&planned.source_name)
-                    .expect("class slot plan covers source properties");
+                let property_schema =
+                    purrdf_lex::assoc::get_sorted(properties.members(), &planned.source_name)
+                        .expect("class slot plan covers source properties");
+                let mandatory = required.contains(planned.source_name.as_str());
+                let shared = bare_reference(property_schema).filter(|&reference| {
+                    !mandatory
+                        && planned.emitted_slot_uri.is_some()
+                        && self
+                            .repeated_slots
+                            .contains(&(planned.source_name.as_str(), reference))
+                        && self.global_slots.get(&planned.emitted_name).is_none_or(
+                            |(target, slot)| {
+                                target == reference
+                                    && slot["alias"].as_str() == Some(planned.source_name.as_str())
+                                    && slot["slot_uri"].as_str()
+                                        == planned.emitted_slot_uri.as_deref()
+                            },
+                        )
+                });
+                if shared.is_some() && self.global_slots.contains_key(&planned.emitted_name) {
+                    self.charge_slot_expression(&planned.source_path)?;
+                    slots.push(Value::String(planned.emitted_name));
+                    continue;
+                }
+                self.total_slots = checked_slot_total(self.total_slots, 1, path)?;
                 let mut slot =
                     self.render_slot_expression(property_schema, &planned.source_path)?;
                 slot.insert(
@@ -1238,16 +1316,25 @@ impl<'a> Renderer<'a> {
                 if let Some(slot_uri) = planned.emitted_slot_uri {
                     slot.insert("slot_uri".to_owned(), Value::String(slot_uri));
                 }
-                slot.insert(
-                    "required".to_owned(),
-                    Value::Bool(required.contains(planned.source_name.as_str())),
-                );
-                attributes.insert(planned.emitted_name, crate::json_model::object(slot));
+                slot.insert("required".to_owned(), Value::Bool(mandatory));
+                let slot = crate::json_model::object(slot);
+                if let Some(target) = shared {
+                    self.global_slots
+                        .insert(planned.emitted_name.clone(), (target.to_owned(), slot));
+                    slots.push(Value::String(planned.emitted_name));
+                } else {
+                    attributes.insert(planned.emitted_name, slot);
+                }
             }
-            class.insert(
-                "attributes".to_owned(),
-                crate::json_model::object(attributes),
-            );
+            if !slots.is_empty() {
+                class.insert("slots".to_owned(), Value::Array(slots));
+            }
+            if !attributes.is_empty() {
+                class.insert(
+                    "attributes".to_owned(),
+                    crate::json_model::object(attributes),
+                );
+            }
         }
 
         let extra = match object.get("additionalProperties") {
@@ -1405,7 +1492,7 @@ impl<'a> Renderer<'a> {
         properties: &Object,
         path: &SchemaPath,
     ) -> Result<Vec<PlannedSlot>, LinkmlError> {
-        self.total_slots = checked_slot_total(self.total_slots, properties.len(), path)?;
+        checked_slot_total(0, properties.len(), path)?;
 
         let mut classified = Vec::with_capacity(properties.len());
         for source_name in properties.keys() {
@@ -1654,18 +1741,12 @@ impl<'a> Renderer<'a> {
             .elements
             .get_key_value(&key)
             .ok_or_else(|| LinkmlError::new(format!("{path} targets missing $defs key {key:?}")))?;
-        let definition = self
-            .definitions
-            .get(key)
+        let definition = purrdf_lex::assoc::get_sorted(self.definitions.members(), key)
             .expect("element_infos covers exactly the catalog definitions");
         Ok((key, info, definition))
     }
 
-    fn render_slot_expression(
-        &mut self,
-        schema: &Value,
-        path: &SchemaPath,
-    ) -> Result<Map<String, Value>, LinkmlError> {
+    fn charge_slot_expression(&mut self, path: &SchemaPath) -> Result<(), LinkmlError> {
         // Reference diamonds can require exponentially many anonymous LinkML
         // expressions. Bound that work by the input byte budget, as the catalog
         // does for decoded nodes, rather than allocating the expanded graph.
@@ -1675,6 +1756,15 @@ impl<'a> Renderer<'a> {
                     "{path} exceeds the source-sized slot expression budget"
                 ))
             })?;
+        Ok(())
+    }
+
+    fn render_slot_expression(
+        &mut self,
+        schema: &Value,
+        path: &SchemaPath,
+    ) -> Result<Map<String, Value>, LinkmlError> {
+        self.charge_slot_expression(path)?;
         let Value::Object(object) = schema else {
             self.record(
                 "keyword-validation-dropped",

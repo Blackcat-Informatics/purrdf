@@ -1396,8 +1396,8 @@ fn iri_only_output_changes_only_in_owl_values_precision_and_openapi_references()
     // shaped-only schema and coverage are byte-identical. OpenAPI references
     // move to components/schemas without changing their targets. The ontology-complete ones
     // differ only in the value schemas of the OWL-derived properties and in
-    // coverage precision, plus the shared `Literal` definition they
-    // reference. Under the OWL 2 RDF-Based Semantics every property takes a
+    // coverage precision, plus the shared field and `Literal` definitions
+    // they reference. Under the OWL 2 RDF-Based Semantics every property takes a
     // node or a well-typed literal: a datatype range is read by value space
     // (`xsd:string` admits `xsd:token`, `xsd:integer` the other integer
     // datatypes) and admits a node, which may denote a data value; a class
@@ -1414,6 +1414,9 @@ fn iri_only_output_changes_only_in_owl_values_precision_and_openapi_references()
             return false;
         };
         rest.starts_with("Literal")
+            || rest
+                .strip_prefix("OntologyField")
+                .is_some_and(|suffix| suffix.parse::<usize>().is_ok())
             || (rest.contains("/properties/") && !rest.starts_with("Person/properties/ex:name"))
     };
     let allowed = |heading: &str, path: &str| -> bool {
@@ -1908,8 +1911,11 @@ fn reported_outcomes_match_every_emitter_on_an_agent_provenance_slice() {
     assert!(checked >= 9, "the slice exercises the outcomes ({checked})");
     // The global range from owl:Thing reaches every class's homepage field.
     assert!(
-        purrdf_lex::json::write_compact(&schema["$defs"]["Document"]["properties"]["ex:homepage"])
-            .contains("xsd:anyURI")
+        with_references(
+            &schema["$defs"]["Document"]["properties"]["ex:homepage"],
+            &schema
+        )
+        .contains("xsd:anyURI")
     );
     // The slice's named inverse resolves: Plan's restriction is on
     // wasGeneratedBy, which the class then requires.
@@ -2086,6 +2092,67 @@ fn graphql_names_literal_enumerations_beside_their_array_form() {
         .expect("an sh:in enumeration is a GraphQL enum");
     let sdl = std::str::from_utf8(&graphql.artifacts[GRAPHQL_SCHEMA_PATH]).expect("UTF-8");
     assert!(sdl.contains("enum "), "{sdl}");
+}
+
+/// A universal domain inherited through an inverse includes shape-only classes.
+/// Reusing the field preserves both document views and their language projections.
+#[test]
+fn inverse_universal_domain_shares_an_optional_field_across_classes() {
+    let (compilation, _) = compile_both(
+        "ex:Target a sh:NodeShape ; sh:targetClass ex:A .",
+        "ex:B a owl:Class .
+         ex:ontology-Field1 a owl:Class .
+         ex:OntologyField2 a owl:Class .
+         ex:impossible a owl:ObjectProperty, owl:FunctionalProperty ; rdfs:range owl:Nothing .
+         ex:tag a owl:ObjectProperty ; owl:inverseOf ex:taggedBy .
+         ex:taggedBy a owl:ObjectProperty ; rdfs:range owl:Thing .",
+        SchemaSurfaceMode::OntologyComplete,
+        &mut purrdf_core::CanonicalizationControl::new(purrdf_core::CANON_CORPUS_POLICY, None),
+    );
+    let compiled = &compilation.compiled;
+    let schema = purrdf_lex::json::read(&compiled.schema_json).expect("JSON Schema");
+    let api = purrdf_lex::json::read(&compiled.openapi_json).expect("OpenAPI");
+    let defs = &schema["$defs"];
+    let reference = defs["A"]["properties"]["ex:tag"]["$ref"]
+        .as_str()
+        .expect("shared field");
+    let key = reference.strip_prefix("#/$defs/").expect("local reference");
+    assert!(!matches!(key, "OntologyField1" | "OntologyField2"));
+    assert!(defs[key]["anyOf"].as_array().is_some());
+    for class in ["A", "B", "ontology-Field1", "OntologyField2"] {
+        assert_eq!(defs[class]["properties"]["ex:impossible"], false);
+        assert_eq!(
+            defs[class]["properties"]["ex:tag"]["$ref"].as_str(),
+            Some(reference)
+        );
+        let components = &api["components"]["schemas"];
+        let pointer = format!("#/components/schemas/{key}");
+        assert_eq!(
+            components[class]["properties"]["ex:tag"]["$ref"].as_str(),
+            Some(pointer.as_str())
+        );
+        assert!(components[key]["anyOf"].as_array().is_some());
+    }
+    let node = purrdf_lex::json::write_compact(&defs["Node"]);
+    assert!(!node.contains(reference));
+    emit_typescript(compiled, &typescript_config()).expect("shared field TypeScript");
+    emit_graphql(compiled, &graphql_config()).expect("shared field GraphQL");
+    let linkml = emit_linkml(compiled, &linkml_config()).expect("shared field LinkML");
+    let document = linkml.document.as_value();
+    assert_eq!(document["slots"]["ex:tag"]["required"], false);
+    assert_eq!(document["slots"]["ex:tag"]["alias"], "ex:tag");
+    for class in ["A", "B"] {
+        let slots = document["classes"][class]["slots"]
+            .as_array()
+            .expect("shared slots");
+        assert!(slots.iter().any(|slot| slot == "ex:tag"));
+        assert!(
+            document["classes"][class]["attributes"]
+                .get("ex:tag")
+                .is_none()
+        );
+    }
+    emit_pydantic(compiled, &pydantic_config()).expect("shared field Pydantic");
 }
 
 fn coverage_cell<'a>(

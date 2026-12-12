@@ -1451,9 +1451,10 @@ impl<'a> Planner<'a> {
                 let endpoint = self.reference_targets.get(&key).ok_or_else(|| {
                     GraphqlError::new(format!("missing resolved GraphQL reference for {key:?}"))
                 })?;
-                let target = self.definitions.get(endpoint).ok_or_else(|| {
-                    GraphqlError::new(format!("{path}/$ref targets missing $defs key {key:?}"))
-                })?;
+                let target = purrdf_lex::assoc::get_sorted(self.definitions.members(), endpoint)
+                    .ok_or_else(|| {
+                        GraphqlError::new(format!("{path}/$ref targets missing $defs key {key:?}"))
+                    })?;
                 self.type_expression(target, &definition_path(endpoint), position)
             }
             Representation::Union => {
@@ -1680,7 +1681,7 @@ impl<'a> Planner<'a> {
         ordered_fields.sort_by(|left, right| left.1.cmp(right.1));
         for (source, graphql) in ordered_fields {
             let child_path = path.child("properties").child(source);
-            let child = properties.get(source);
+            let child = purrdf_lex::assoc::get_sorted(properties.members(), source);
             if let Some(description) = child.map(schema_doc).transpose()?.flatten() {
                 writeln!(output, "  {}", graphql_string(description))
                     .expect("writing GraphQL SDL to a String cannot fail");
@@ -2391,7 +2392,8 @@ fn analyse_alternative(
         if !seen.insert(key.clone()) {
             return Ok(None);
         }
-        let Some(target) = definitions.get(&key) else {
+        let Some(target) = purrdf_lex::assoc::get_sorted(definitions.members(), key.as_str())
+        else {
             return Ok(None);
         };
         current = target;
@@ -2839,11 +2841,12 @@ fn schema_allows_null(
                     if !active_references.insert(key.clone()) {
                         return Ok(true);
                     }
-                    current = definitions.get(&key).ok_or_else(|| {
-                        GraphqlError::new(format!(
-                            "nullable schema targets missing definition {key:?}"
-                        ))
-                    })?;
+                    current = purrdf_lex::assoc::get_sorted(definitions.members(), key.as_str())
+                        .ok_or_else(|| {
+                            GraphqlError::new(format!(
+                                "nullable schema targets missing definition {key:?}"
+                            ))
+                        })?;
                     continue;
                 }
                 if let Some(kinds) = declared_types(object, &SchemaPath::root())? {
