@@ -5,12 +5,34 @@
 //! Table declaration identity is resolved against arena parents, never a flattened
 //! dotted string: quoted dots and distinct array elements cannot alias.
 
-use crate::{Bounds, Float, Key, Kind, Location, Node, Scalar, Statement, TableOrigin, TomlError};
+use crate::{
+    Bounds, Float, Key, Kind, Location, Node, Scalar, Statement, TableOrigin, TomlError, cost,
+};
+use purrdf_lex::allocation::{Admission, Memory, Resident, StorageError};
 use std::collections::BTreeMap;
 use std::ops::Range;
 
 type Parsed = (Vec<Node>, Vec<Statement>, Vec<Key>);
-pub(crate) fn parse(text: &str, bounds: Bounds) -> Result<Parsed, TomlError> {
+
+pub(crate) fn parse_bytes(input: &[u8], bounds: Bounds) -> Result<(&str, Parsed), TomlError> {
+    if input.len() as u64 > bounds.max_source_bytes {
+        return Err(TomlError::Limit {
+            location: Location {
+                byte: 0,
+                line: 1,
+                column: 1,
+            },
+            resource: "source bytes",
+            limit: bounds.max_source_bytes,
+        });
+    }
+    let text = std::str::from_utf8(input).map_err(|error| TomlError::Utf8 {
+        at: error.valid_up_to(),
+    })?;
+    Ok((text, parse(text, bounds)?))
+}
+
+fn parse(text: &str, bounds: Bounds) -> Result<Parsed, TomlError> {
     let mut reader = Reader {
         text,
         at: 0,
@@ -21,9 +43,6 @@ pub(crate) fn parse(text: &str, bounds: Bounds) -> Result<Parsed, TomlError> {
         names: BTreeMap::new(),
         retained: 0,
     };
-    if text.len() as u64 > bounds.max_source_bytes {
-        return reader.limit("source bytes", bounds.max_source_bytes);
-    }
     reader.add(None, None, Kind::Table(TableOrigin::Root), 0..text.len())?;
     let mut current = 0;
     loop {
@@ -51,13 +70,10 @@ pub(crate) fn parse(text: &str, bounds: Bounds) -> Result<Parsed, TomlError> {
             let node = reader.value(parent, Some(key))?;
             (keys, node, false)
         };
-        reader.charge(
-            (size_of::<Statement>()
-                + keys
-                    .iter()
-                    .map(|k| size_of::<Key>() + k.decoded.len())
-                    .sum::<usize>()) as u64,
-        )?;
+        reader.charge(cost::statement(
+            keys.len(),
+            keys.iter().map(|k| k.decoded.len()).sum(),
+        ))?;
         if reader.statements.len() as u64 >= u64::from(bounds.max_nodes) {
             return reader.limit("statements", u64::from(bounds.max_nodes));
         }
@@ -211,7 +227,7 @@ impl Reader<'_> {
             if keys.len() as u64 >= u64::from(self.bounds.max_depth) {
                 return self.limit("key depth", u64::from(self.bounds.max_depth));
             }
-            self.charge((size_of::<Key>() * 2 + decoded.len() * 2) as u64)?;
+            self.charge(cost::key(decoded.len()))?;
             let key = Key {
                 decoded,
                 span: start..self.at,
@@ -387,14 +403,22 @@ impl Reader<'_> {
             ) => s.len(),
             _ => 0,
         };
-        self.charge(
-            (size_of::<Node>() * 3
-                + path.len()
-                + scalar_bytes
-                + key.as_ref().map_or(0, |key| key.decoded.len() * 2)) as u64,
-        )?;
-        let index = self.nodes.len();
         let ordinal = parent.map_or(0, |parent| self.nodes[parent].children.len());
+        debug_assert_eq!(
+            path.len(),
+            parent.map_or(0, |p| cost::path_len(
+                self.nodes[p].path.len(),
+                key.as_ref().map(|key| key.decoded.as_str()),
+                ordinal,
+            )),
+            "the writer prices the pointer this parser builds",
+        );
+        self.charge(cost::node(
+            path.len(),
+            scalar_bytes,
+            key.as_ref().map(|key| key.decoded.len()),
+        ))?;
+        let index = self.nodes.len();
         if let Some(parent) = parent {
             if let Some(key) = &key {
                 if self.names.contains_key(&(parent, key.decoded.clone())) {
@@ -536,9 +560,10 @@ impl Reader<'_> {
                         break;
                     }
                     if byte == b' ' {
+                        let bytes = self.text.as_bytes();
                         let date_separator = self.at == start + 10
-                            && self.text.as_bytes().get(start + 4) == Some(&b'-')
-                            && self.text.as_bytes().get(self.at + 3) == Some(&b':');
+                            && has_temporal_prefix(&bytes[start..self.at], 4, b'-')
+                            && bytes.get(self.at + 3) == Some(&b':');
                         if !date_separator {
                             break;
                         }
@@ -549,7 +574,15 @@ impl Reader<'_> {
                         .expect("peek found a scalar");
                     self.at += scalar.len_utf8();
                 }
-                let scalar = atom(&self.text[start..self.at]).ok_or_else(|| TomlError::Syntax {
+                let raw = &self.text[start..self.at];
+                let bytes = raw.as_bytes();
+                let value =
+                    if has_temporal_prefix(bytes, 4, b'-') || has_temporal_prefix(bytes, 2, b':') {
+                        temporal(raw, &mut Memory::new(&mut Resident))?
+                    } else {
+                        atom(raw)
+                    };
+                let scalar = value.ok_or_else(|| TomlError::Syntax {
                     location: self.location(),
                     expected: "a TOML scalar value",
                 })?;
@@ -605,6 +638,10 @@ impl Reader<'_> {
     }
 }
 
+fn has_temporal_prefix(bytes: &[u8], digits: usize, separator: u8) -> bool {
+    bytes.get(digits) == Some(&separator) && bytes[..digits].iter().all(u8::is_ascii_digit)
+}
+
 fn digit_group(text: &str, radix: u32) -> bool {
     !text.is_empty()
         && text
@@ -627,9 +664,6 @@ fn atom(raw: &str) -> Option<Scalar> {
             }));
         }
         _ => {}
-    }
-    if raw.as_bytes().get(4) == Some(&b'-') || raw.as_bytes().get(2) == Some(&b':') {
-        return temporal(raw);
     }
     for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
         if let Some(digits) = raw.strip_prefix(prefix) {
@@ -673,43 +707,73 @@ fn atom(raw: &str) -> Option<Scalar> {
     }))
 }
 
-fn temporal(raw: &str) -> Option<Scalar> {
+pub(crate) fn temporal(
+    raw: &str,
+    memory: &mut Memory<'_, impl Admission>,
+) -> Result<Option<Scalar>, StorageError> {
     use purrdf_xsd::rfc3339::{self, LeapSecond, Separator};
     if raw.len() == 10 && raw.as_bytes().get(4) == Some(&b'-') {
-        rfc3339::parse_date(raw).ok()?;
-        return Some(Scalar::LocalDate(raw.to_owned()));
+        return if rfc3339::parse_date(raw).is_ok() {
+            memory.string(raw).map(|text| Some(Scalar::LocalDate(text)))
+        } else {
+            Ok(None)
+        };
     }
     let time_at = if raw.as_bytes().get(4) == Some(&b'-') {
         11
     } else {
         0
     };
-    let time = raw.get(time_at..)?;
+    let Some(time) = raw.get(time_at..) else {
+        return Ok(None);
+    };
     if time.len() < 5 {
-        return None;
+        return Ok(None);
     }
-    let mut normalized = raw.to_owned();
-    // TOML 1.1 permits omitted seconds; preserve that choice in the source span.
-    if time.len() == 5 || matches!(time.as_bytes().get(5), Some(b'Z' | b'z' | b'+' | b'-')) {
-        normalized.insert_str(time_at + 5, ":00");
+    let offset = time.contains(['Z', 'z', '+', '-']);
+    if time_at == 0 && offset {
+        return Ok(None);
     }
-    let offset = normalized[time_at..].contains(['Z', 'z', '+', '-']);
-    if time_at == 0 {
-        if offset {
-            return None;
-        }
-        rfc3339::parse_time(&format!("{normalized}Z")).ok()?;
-        Some(Scalar::LocalTime(normalized))
-    } else if offset {
-        rfc3339::parse(&normalized, Separator::GtsSpaceAllowed, LeapSecond::AnyDay).ok()?;
-        Some(Scalar::OffsetDateTime(normalized))
+    // Admit both omitted seconds and the temporary validator suffix before
+    // building the spelling. The suffix never becomes part of a local value.
+    let omitted =
+        time.len() == 5 || matches!(time.as_bytes().get(5), Some(b'Z' | b'z' | b'+' | b'-'));
+    let extra = if omitted { 3 } else { 0 } + usize::from(!offset);
+    let capacity = raw
+        .len()
+        .checked_add(extra)
+        .ok_or(StorageError::SizeOverflow)?;
+    let mut normalized = String::new();
+    memory.reserve_string(&mut normalized, capacity)?;
+    if omitted {
+        // It is safe to split before an ASCII offset marker or at the end.
+        let (head, tail) = raw.split_at(time_at + 5);
+        normalized.push_str(head);
+        normalized.push_str(":00");
+        normalized.push_str(tail);
     } else {
-        rfc3339::parse(
-            &format!("{normalized}Z"),
-            Separator::GtsSpaceAllowed,
-            LeapSecond::AnyDay,
-        )
-        .ok()?;
-        Some(Scalar::LocalDateTime(normalized))
+        normalized.push_str(raw);
     }
+    if !offset {
+        normalized.push('Z');
+    }
+    let valid = if time_at == 0 {
+        rfc3339::parse_time(&normalized).is_ok()
+    } else {
+        rfc3339::parse(&normalized, Separator::GtsSpaceAllowed, LeapSecond::AnyDay).is_ok()
+    };
+    if !valid {
+        memory.release_string(normalized)?;
+        return Ok(None);
+    }
+    if !offset {
+        normalized.pop();
+    }
+    Ok(Some(if offset {
+        Scalar::OffsetDateTime(normalized)
+    } else if time_at == 0 {
+        Scalar::LocalTime(normalized)
+    } else {
+        Scalar::LocalDateTime(normalized)
+    }))
 }

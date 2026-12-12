@@ -4,6 +4,7 @@
 //! Original XML, IRI and structural causes of RIF document refusal.
 
 use crate::rif::RifVariableError;
+use purrdf_iri::langtag::LanguageTagError;
 use purrdf_iri::{IriError, ScopedBase};
 use purrdf_lex::xml::XmlError;
 
@@ -135,6 +136,13 @@ pub enum RifXmlError {
         /// The observed lower bound; the parser does not scan an unnecessary tail.
         observed_at_least: usize,
     },
+    /// A parent contains a repeated child that is allowed only once.
+    DuplicateChild {
+        /// The grammar wrapper containing the child.
+        parent: &'static str,
+        /// The repeated child element.
+        element: &'static str,
+    },
     /// A required RIF element has another local name.
     ExpectedElement {
         /// The required local name.
@@ -163,7 +171,43 @@ pub enum RifXmlError {
         /// Original decoded text value.
         value: String,
     },
-    /// A ground fact contains an original variable.
+    /// An `xsd:` constant's lexical form is outside its datatype's lexical space.
+    InvalidConstant {
+        /// Original resolved datatype IRI.
+        datatype: String,
+        /// Original decoded text value.
+        value: String,
+        /// The native datatype refusal.
+        cause: purrdf_xsd::XsdError,
+    },
+    /// An `xsd:language` constant is outside its lexical space after whitespace collapse.
+    InvalidLanguageConstant {
+        /// Original decoded text value.
+        value: String,
+        /// The native `xsd:language` refusal.
+        cause: purrdf_iri::langtag::XsdLanguageError,
+    },
+    /// An `xsd:Name`, `xsd:NCName` or `xsd:NMTOKEN` constant is outside its lexical space
+    /// after whitespace collapse.
+    InvalidTokenConstant {
+        /// Original resolved datatype IRI.
+        datatype: String,
+        /// Original decoded text value.
+        value: String,
+    },
+    /// An `rdf:PlainLiteral` lexical form has no language separator.
+    PlainLiteralSeparator {
+        /// Decoded constant text.
+        value: String,
+    },
+    /// An `rdf:PlainLiteral` carries a malformed language tag.
+    PlainLiteralLanguage {
+        /// Decoded constant text, including the language suffix.
+        value: String,
+        /// The native language grammar refusal.
+        cause: LanguageTagError,
+    },
+    /// A fact or implication contains a variable where a ground term is required.
     Variable(RifVariableError),
 }
 
@@ -191,6 +235,9 @@ impl purrdf_hash::error::StructuredError for RifXmlError {
             "context" => Text(context), "maximum" => Unsigned(*maximum as u128),
             "observed_at_least" => Unsigned(*observed_at_least as u128),
         },
+        DuplicateChild { parent, element } => "rif-xml-duplicate-child" {
+            "parent" => Text(parent), "element" => Text(element),
+        },
         ExpectedElement { expected, actual } => "rif-xml-expected-element" {
             "expected" => Text(expected), "actual" => Text(actual),
         },
@@ -203,6 +250,21 @@ impl purrdf_hash::error::StructuredError for RifXmlError {
         },
         UnsupportedConstant { datatype, value } => "rif-xml-unsupported-constant" {
             "datatype" => Iri(datatype), "value" => Text(value),
+        },
+        InvalidConstant { datatype, value, cause } => "rif-xml-invalid-constant" {
+            "datatype" => Iri(datatype), "value" => Text(value), "cause" => Cause(cause),
+        },
+        InvalidLanguageConstant { value, cause } => "rif-xml-invalid-language-constant" {
+            "value" => Text(value), "cause" => Cause(cause),
+        },
+        InvalidTokenConstant { datatype, value } => "rif-xml-invalid-token-constant" {
+            "datatype" => Iri(datatype), "value" => Text(value),
+        },
+        PlainLiteralSeparator { value } => "rif-xml-plain-literal-separator" {
+            "value" => Text(value),
+        },
+        PlainLiteralLanguage { value, cause } => "rif-xml-plain-literal-language" {
+            "value" => Text(value), "cause" => Cause(cause),
         },
         Variable(cause) => "rif-xml-variable" { "cause" => Cause(cause) },
     }
@@ -226,10 +288,16 @@ impl core::fmt::Display for RifXmlError {
             Self::Empty { context } => write!(output, "<{context}> is empty"),
             Self::TooManyChildren { context: "slot", .. } => output.write_str("slot with more than two children"),
             Self::TooManyChildren { context, .. } => write!(output, "<{context}> has more than one child element"),
+            Self::DuplicateChild { parent, element } => write!(output, "<{parent}> has more than one <{element}> child"),
             Self::ExpectedElement { expected, actual } => write!(output, "expected <{expected}>, found <{actual}>"),
             Self::Namespace { element, actual } => write!(output, "element <{element}> is not in the RIF namespace (found {actual:?})"),
             Self::LocalConstant { .. } => output.write_str("rif:local const outside <meta> is unsupported"),
             Self::UnsupportedConstant { datatype, .. } => write!(output, "unsupported Const type {datatype}"),
+            Self::InvalidConstant { datatype, value, cause } => write!(output, "constant {value:?} is not in the lexical space of {datatype}: {cause}"),
+            Self::InvalidLanguageConstant { value, cause } => write!(output, "constant {value:?} is not an xsd:language: {cause}"),
+            Self::InvalidTokenConstant { datatype, value } => write!(output, "constant {value:?} is not in the lexical space of {datatype}"),
+            Self::PlainLiteralSeparator { value } => write!(output, "rdf:PlainLiteral constant {value:?} needs an @ separator before its optional language tag"),
+            Self::PlainLiteralLanguage { value, cause } => write!(output, "invalid rdf:PlainLiteral language tag in {value:?}: {cause}"),
             Self::Variable(cause) => cause.fmt(output),
         }
     }
@@ -240,6 +308,9 @@ impl std::error::Error for RifXmlError {
         match self {
             Self::Xml { cause, .. } => Some(cause),
             Self::Iri { cause, .. } => Some(cause),
+            Self::PlainLiteralLanguage { cause, .. } => Some(cause),
+            Self::InvalidConstant { cause, .. } => Some(cause),
+            Self::InvalidLanguageConstant { cause, .. } => Some(cause),
             Self::Variable(cause) => Some(cause),
             _ => None,
         }

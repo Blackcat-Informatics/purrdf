@@ -462,6 +462,10 @@ impl<S: Sink + ?Sized> Writer<'_, S> {
                 self.float(path, Number::from_f64_with_memory(value, &mut memory))
             }
             Scalar::Bytes(_) => Err(ModelError::mismatch(path, "JSON value other than bytes")),
+            Scalar::Temporal { .. } => Err(ModelError::mismatch(
+                path,
+                "explicit JSON representation for temporal values",
+            )),
         }
     }
 
